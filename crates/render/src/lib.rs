@@ -156,6 +156,10 @@ impl Renderer {
             ..wgpu::RequestAdapterOptions::default()
         }))
         .map_err(|error| RenderError::NoDevice(error.to_string()))?;
+        able(
+            adapter.get_downlevel_capabilities().flags,
+            &adapter.limits(),
+        )?;
         // Ask for what this adapter has, not wgpu's desktop defaults: the iOS
         // simulator, for one, falls short of them and its device would not open.
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -339,50 +343,12 @@ impl Renderer {
                     outgoing,
                     incoming,
                 } => {
-                    // Both sides are full-size pictures: they are mixed at
-                    // their own size, then shrunk onto the canvas.
-                    let whole = (outgoing.width, outgoing.height);
-                    for side in [outgoing, incoming] {
-                        if (side.width, side.height) != whole || whole != full {
-                            return Err(RenderError::Size {
-                                width: side.width,
-                                height: side.height,
-                            });
-                        }
-                    }
-                    let size = whole;
+                    let (mut outgoing, mut incoming, size) =
+                        self.two_sides(outgoing, incoming, full)?;
                     let canvas = Placement::canvas(size.0, size.1);
-                    let mut outgoing = layer::Pipelines::upload_rgba(device, queue, outgoing)?;
-                    let mut incoming = layer::Pipelines::upload_rgba(device, queue, incoming)?;
                     if let Some(recipe) = kind.recipe() {
-                        // Each picture through its own steps, then the swap.
-                        let crossing = recipe.at(*t);
-                        let mut sides = Vec::with_capacity(2);
-                        for (side, steps) in [
-                            (&outgoing, &crossing.outgoing),
-                            (&incoming, &crossing.incoming),
-                        ] {
-                            let first = blur::scratch(device, size);
-                            let second = blur::scratch(device, size);
-                            let bound = [self.layers.bind(device, queue, side, canvas)];
-                            Self::paint(&self.layers, encoder, &first, &bound);
-                            let result = self
-                                .effects
-                                .run(device, queue, encoder, &first, &second, size, steps)
-                                .clone();
-                            sides.push(result);
-                        }
-                        let mixed = blur::scratch(device, size);
-                        self.cross.run(
-                            device, queue, encoder, &sides[0], &sides[1], &mixed, &crossing, size,
-                        );
-                        let uploaded = layer::Uploaded {
-                            views: [mixed.clone(), mixed.clone(), mixed],
-                            size,
-                            yuv: false,
-                            tone: cutlass_gpu::YuvTone::NONE,
-                            interleaved: false,
-                        };
+                        let uploaded =
+                            self.crossed(encoder, &outgoing, &incoming, &recipe.at(*t), size);
                         bound.push(self.layers.bind(device, queue, &uploaded, fit(canvas)));
                         continue;
                     }
@@ -408,6 +374,16 @@ impl Renderer {
                         tone: cutlass_gpu::YuvTone::NONE,
                         interleaved: false,
                     };
+                    bound.push(self.layers.bind(device, queue, &uploaded, fit(canvas)));
+                }
+                Layer::Crossing {
+                    crossing,
+                    outgoing,
+                    incoming,
+                } => {
+                    let (outgoing, incoming, size) = self.two_sides(outgoing, incoming, full)?;
+                    let canvas = Placement::canvas(size.0, size.1);
+                    let uploaded = self.crossed(encoder, &outgoing, &incoming, crossing, size);
                     bound.push(self.layers.bind(device, queue, &uploaded, fit(canvas)));
                 }
                 Layer::Vector { scene, placement } => {
@@ -569,6 +545,69 @@ impl Renderer {
         Ok(())
     }
 
+    /// The two pictures of a transition, uploaded, and their size. Both
+    /// are full-size pictures: they are mixed at their own size, then
+    /// shrunk onto the canvas.
+    fn two_sides(
+        &self,
+        outgoing: &Rgba<'_>,
+        incoming: &Rgba<'_>,
+        full: (u32, u32),
+    ) -> Result<(layer::Uploaded, layer::Uploaded, (u32, u32)), RenderError> {
+        let whole = (outgoing.width, outgoing.height);
+        for side in [outgoing, incoming] {
+            if (side.width, side.height) != whole || whole != full {
+                return Err(RenderError::Size {
+                    width: side.width,
+                    height: side.height,
+                });
+            }
+        }
+        let outgoing = layer::Pipelines::upload_rgba(&self.device, &self.queue, outgoing)?;
+        let incoming = layer::Pipelines::upload_rgba(&self.device, &self.queue, incoming)?;
+        Ok((outgoing, incoming, whole))
+    }
+
+    /// One moment of a transition recipe as a picture: each side through
+    /// its own steps, then the swap.
+    fn crossed(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        outgoing: &layer::Uploaded,
+        incoming: &layer::Uploaded,
+        crossing: &cutlass_effects::Crossing,
+        size: (u32, u32),
+    ) -> layer::Uploaded {
+        let (device, queue) = (&self.device, &self.queue);
+        let canvas = Placement::canvas(size.0, size.1);
+        let mut sides = Vec::with_capacity(2);
+        for (side, steps) in [
+            (outgoing, &crossing.outgoing),
+            (incoming, &crossing.incoming),
+        ] {
+            let first = blur::scratch(device, size);
+            let second = blur::scratch(device, size);
+            let bound = [self.layers.bind(device, queue, side, canvas)];
+            Self::paint(&self.layers, encoder, &first, &bound);
+            let result = self
+                .effects
+                .run(device, queue, encoder, &first, &second, size, steps)
+                .clone();
+            sides.push(result);
+        }
+        let mixed = blur::scratch(device, size);
+        self.cross.run(
+            device, queue, encoder, &sides[0], &sides[1], &mixed, crossing, size,
+        );
+        layer::Uploaded {
+            views: [mixed.clone(), mixed.clone(), mixed],
+            size,
+            yuv: false,
+            tone: cutlass_gpu::YuvTone::NONE,
+            interleaved: false,
+        }
+    }
+
     /// Clear `target` and draw `bound` into it in one pass.
     fn paint(
         layers: &layer::Pipelines,
@@ -718,9 +757,34 @@ pub fn preview_size(size: (u32, u32), scale: f64) -> (u32, u32) {
     (side(size.0), side(size.1))
 }
 
+/// Whether an adapter runs what the renderer draws with. The blur, among
+/// others, is a compute pass writing a storage texture; OpenGL ES 3.0, which
+/// some Android emulators give, has neither, and wgpu would refuse the first
+/// pipeline with a panic rather than an error.
+fn able(flags: wgpu::DownlevelFlags, limits: &wgpu::Limits) -> Result<(), RenderError> {
+    if !flags.contains(wgpu::DownlevelFlags::COMPUTE_SHADERS)
+        || limits.max_storage_textures_per_shader_stage == 0
+    {
+        return Err(RenderError::NoDevice(
+            "the GPU runs no compute shaders".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Affine, Layer, Placement, Planes, Renderer, Rgba};
+
+    #[test]
+    fn a_gpu_without_compute_is_refused_before_a_pipeline_is_made() {
+        let full = wgpu::DownlevelFlags::all();
+        assert!(super::able(full, &wgpu::Limits::default()).is_ok());
+        let no_compute = full - wgpu::DownlevelFlags::COMPUTE_SHADERS;
+        assert!(super::able(no_compute, &wgpu::Limits::default()).is_err());
+        let gles3 = wgpu::Limits::downlevel_webgl2_defaults();
+        assert!(super::able(full, &gles3).is_err(), "no storage textures");
+    }
 
     fn renderer() -> Option<Renderer> {
         let renderer = Renderer::for_test().expect("a GPU is required");

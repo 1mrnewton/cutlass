@@ -8828,6 +8828,43 @@ fn paint_header(ui: &Ui, header: Rect, clip: Rect, chips: &[String], fill: Color
     }
 }
 
+/// A thin clip's label: its kind's icon and its name in one dark chip at
+/// its left, kept inside the clip and the part of `row` that shows.
+fn paint_thin_label(
+    painter: &egui::Painter,
+    clip: Rect,
+    row: Rect,
+    kind: &cutlass_model::TrackType,
+    name: &str,
+) {
+    let painter = painter.with_clip_rect(clip.shrink(1.0).intersect(row));
+    let galley = painter.layout_no_wrap(
+        name.to_owned(),
+        FontId::proportional(11.0),
+        tokens::CLIP_TEXT,
+    );
+    let height = (clip.height() - 6.0).clamp(10.0, 18.0);
+    let icon = height - 6.0;
+    let chip = Rect::from_min_size(
+        Pos2::new(clip.left() + 3.0, clip.center().y - height / 2.0),
+        Vec2::new(4.0 + icon + 4.0 + galley.size().x + 6.0, height),
+    );
+    painter.rect_filled(chip, CornerRadius::same(4), THIN_CHIP);
+    let mark = Rect::from_min_size(
+        Pos2::new(chip.left() + 4.0, chip.center().y - icon / 2.0),
+        Vec2::splat(icon),
+    );
+    let _ = icons::paint(&painter, mark, lane_icon(kind), tokens::CLIP_TEXT);
+    painter.galley(
+        Pos2::new(mark.right() + 4.0, chip.center().y - galley.size().y / 2.0),
+        galley,
+        tokens::CLIP_TEXT,
+    );
+}
+
+/// The chip under a thin clip's label: its own color, darker.
+const THIN_CHIP: Color32 = Color32::from_black_alpha(48);
+
 /// Where a curve clip runs fast and slow, drawn over its bar in timeline
 /// time: 1× is the faint middle line, 10× the top and 0.1× the bottom.
 fn paint_speed_curve(ui: &Ui, area: Rect, visible: Rect, curve: &[(f64, f64)]) {
@@ -8973,16 +9010,7 @@ fn paint_clip(
         };
         paint_header(ui, header, clip_rect.intersect(row), &chips, chip);
     } else {
-        let painter = ui
-            .painter()
-            .with_clip_rect(clip_rect.shrink(6.0).intersect(row));
-        painter.text(
-            clip_rect.left_center() + Vec2::new(8.0, 0.0),
-            Align2::LEFT_CENTER,
-            &clip.name,
-            FontId::proportional(11.0),
-            Color32::WHITE,
-        );
+        paint_thin_label(ui.painter(), clip_rect, row, &lane.kind, &clip.name);
     }
     if shell.speed_curves_shown()
         && let Some(curve) = &clip.speed_curve
@@ -9697,15 +9725,20 @@ fn paint_floating_clip(
         egui::Stroke::new(1.5, stroke),
         egui::StrokeKind::Inside,
     );
-    painter
-        .with_clip_rect(rect.shrink(6.0).intersect(painter.clip_rect()))
-        .text(
-            rect.left_top() + Vec2::new(8.0, 6.0),
-            Align2::LEFT_TOP,
-            &clip.name,
-            FontId::proportional(11.0),
-            Color32::WHITE,
-        );
+    if tall_lane(lane) || is_audio(lane) {
+        painter
+            .with_clip_rect(rect.shrink(6.0).intersect(painter.clip_rect()))
+            .text(
+                rect.left_top() + Vec2::new(8.0, 6.0),
+                Align2::LEFT_TOP,
+                &clip.name,
+                FontId::proportional(11.0),
+                Color32::WHITE,
+            );
+    } else {
+        let bounds = painter.clip_rect();
+        paint_thin_label(&painter, rect, bounds, &lane.kind, &clip.name);
+    }
 }
 
 fn editor_lane_y(index: usize) -> f64 {
@@ -9751,16 +9784,20 @@ fn paint_move_follower(
             egui::StrokeKind::Inside,
         );
     }
-    let painter = ui
-        .painter()
-        .with_clip_rect(clip_rect.shrink(6.0).intersect(row));
-    painter.text(
-        clip_rect.left_center() + Vec2::new(8.0, 0.0),
-        Align2::LEFT_CENTER,
-        &preview.name,
-        FontId::proportional(11.0),
-        Color32::WHITE,
-    );
+    if tall_lane(lane) || is_audio(lane) {
+        let painter = ui
+            .painter()
+            .with_clip_rect(clip_rect.shrink(6.0).intersect(row));
+        painter.text(
+            clip_rect.left_center() + Vec2::new(8.0, 0.0),
+            Align2::LEFT_CENTER,
+            &preview.name,
+            FontId::proportional(11.0),
+            Color32::WHITE,
+        );
+    } else {
+        paint_thin_label(ui.painter(), clip_rect, row, &lane.kind, &preview.name);
+    }
 }
 
 fn pointer_pos(ui: &Ui, response: &egui::Response) -> Option<Pos2> {

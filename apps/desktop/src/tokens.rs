@@ -81,6 +81,12 @@ pub const SWITCH_TRACK: Color32 = Color32::from_rgb(0x44, 0x44, 0x44);
 pub const SWITCH_TRACK_HOVER: Color32 = Color32::from_rgb(0x50, 0x50, 0x50);
 /// A slider's rail behind the filled part.
 pub const SLIDER_TRACK: Color32 = Color32::from_rgb(0x3a, 0x3a, 0x3a);
+/// The guides a drag shows: the line where a new lane opens and the
+/// line a clip snaps to. The accent, thin.
+pub const GUIDE: Color32 = EXPORT;
+pub const GUIDE_WIDTH: f32 = 1.0;
+/// Where a dragged clip will land: a faint slot, no edge.
+pub const LANDING: Color32 = Color32::from_rgba_premultiplied(0x1c, 0x1c, 0x1c, 0x1c);
 /// The ruler's band between the in and out marks.
 pub const MARKED: Color32 = Color32::from_rgba_premultiplied(0x00, 0x32, 0x36, 0x40);
 

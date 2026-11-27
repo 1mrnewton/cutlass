@@ -6613,7 +6613,7 @@ fn ruler_and_lanes(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: R
             ui.painter().vline(
                 x,
                 ruler.top()..=tracks.bottom(),
-                egui::Stroke::new(1.0, tokens::SELECTED),
+                egui::Stroke::new(tokens::GUIDE_WIDTH, tokens::GUIDE),
             );
         }
     }
@@ -7680,7 +7680,7 @@ fn paint_library_landing(
                 ui.painter().hline(
                     lanes_left..=right,
                     y,
-                    egui::Stroke::new(2.0, tokens::SELECTED),
+                    egui::Stroke::new(tokens::GUIDE_WIDTH, tokens::GUIDE),
                 );
             }
         }
@@ -8806,15 +8806,11 @@ fn clip_parts(clip_rect: Rect, main: bool, audio: bool, sound: bool) -> ClipPart
 
 /// The header's chips, left to right from its left edge: the clip's name,
 /// then its length when given.
-fn paint_header(ui: &Ui, header: Rect, clip: Rect, chips: &[String], fill: Color32, faded: bool) {
+fn paint_header(ui: &Ui, header: Rect, clip: Rect, chips: &[String], fill: Color32) {
     let painter = ui
         .painter()
         .with_clip_rect(clip.shrink(1.0).intersect(header));
-    let text = if faded {
-        tokens::CLIP_TEXT.gamma_multiply(0.45)
-    } else {
-        tokens::CLIP_TEXT
-    };
+    let text = tokens::CLIP_TEXT;
     let mut left = header.left() + 4.0;
     for chip in chips {
         let galley = painter.layout_no_wrap(chip.clone(), FontId::proportional(11.0), text);
@@ -8911,14 +8907,17 @@ fn paint_clip(
         shell.open_clip_menu(pos.x, pos.y);
     }
     let selected = shell.is_selected(&clip.id);
+    // A clip being dragged leaves its place empty: it floats under the
+    // pointer, and a faint slot shows where it lands.
     let ghost = shell.moving(&clip.id);
     let painter = ui.painter().with_clip_rect(row);
-    let fill = if ghost {
-        lane_color(&lane.kind).gamma_multiply(0.35)
-    } else {
-        lane_color(&lane.kind)
-    };
-    painter.rect_filled(clip_rect, CornerRadius::same(CLIP_RADIUS), fill);
+    if !ghost {
+        painter.rect_filled(
+            clip_rect,
+            CornerRadius::same(CLIP_RADIUS),
+            lane_color(&lane.kind),
+        );
+    }
     let audio = is_audio(lane);
     let span =
         f64::from(visible.left() - clip_rect.left())..f64::from(visible.right() - clip_rect.left());
@@ -8941,7 +8940,7 @@ fn paint_clip(
             paint_wave(ui.painter(), wave, clip_rect.left(), band, visible, colors);
         }
     }
-    if !clip.active {
+    if !clip.active && !ghost {
         // A deactivated clip stays in its place, dimmed.
         painter.rect_filled(
             clip_rect,
@@ -8949,7 +8948,7 @@ fn paint_clip(
             Color32::from_black_alpha(150),
         );
     }
-    if selected {
+    if selected && !ghost {
         painter.rect_stroke(
             clip_rect,
             CornerRadius::same(CLIP_RADIUS),
@@ -8957,7 +8956,9 @@ fn paint_clip(
             egui::StrokeKind::Inside,
         );
     }
-    if let Some(header) = parts.header {
+    if ghost {
+        // No label: the floating copy carries it.
+    } else if let Some(header) = parts.header {
         let mut chips = vec![clip.name.clone()];
         if lane.main {
             chips.push(shell.timecode_at(duration));
@@ -8970,7 +8971,7 @@ fn paint_clip(
         } else {
             tokens::CLIP_VIDEO_CHIP
         };
-        paint_header(ui, header, clip_rect.intersect(row), &chips, chip, ghost);
+        paint_header(ui, header, clip_rect.intersect(row), &chips, chip);
     } else {
         let painter = ui
             .painter()
@@ -8980,11 +8981,7 @@ fn paint_clip(
             Align2::LEFT_CENTER,
             &clip.name,
             FontId::proportional(11.0),
-            if ghost {
-                Color32::WHITE.gamma_multiply(0.45)
-            } else {
-                Color32::WHITE
-            },
+            Color32::WHITE,
         );
     }
     if shell.speed_curves_shown()
@@ -9140,10 +9137,12 @@ fn paint_clip(
         lanes_left,
         index,
     );
-    paint_clip_markers(shell, ui, clip, lanes_left, row);
-    paint_clip_beats(shell, ui, clip, lanes_left, row);
-    if shell.is_selected(&clip.id) {
-        paint_clip_keys(shell, ui, clip, clip_rect, row);
+    if !ghost {
+        paint_clip_markers(shell, ui, clip, lanes_left, row);
+        paint_clip_beats(shell, ui, clip, lanes_left, row);
+        if shell.is_selected(&clip.id) {
+            paint_clip_keys(shell, ui, clip, clip_rect, row);
+        }
     }
     if !ghost
         && shell.template_strip_shown(&clip.id)
@@ -9656,7 +9655,7 @@ fn paint_new_lane(shell: &Shell, ui: &Ui, boxes: &[Rect], lanes_left: f32) {
     ui.painter().hline(
         lanes_left..=right,
         y,
-        egui::Stroke::new(2.0, tokens::SELECTED),
+        egui::Stroke::new(tokens::GUIDE_WIDTH, tokens::GUIDE),
     );
 }
 
@@ -9734,22 +9733,13 @@ fn paint_move_follower(
         return;
     }
     let painter = ui.painter().with_clip_rect(row);
-    // The dragged clip floats under the pointer; its landing spot is an outline.
+    // The dragged clip floats under the pointer; where it lands is a faint
+    // slot.
     if shell
         .move_preview()
         .is_some_and(|lead| lead.id == preview.id)
     {
-        painter.rect_filled(
-            clip_rect,
-            CornerRadius::same(7),
-            lane_color(&lane.kind).gamma_multiply(0.25),
-        );
-        painter.rect_stroke(
-            clip_rect,
-            CornerRadius::same(7),
-            egui::Stroke::new(1.5, tokens::SELECTED),
-            egui::StrokeKind::Inside,
-        );
+        painter.rect_filled(clip_rect, CornerRadius::same(7), tokens::LANDING);
         return;
     }
     painter.rect_filled(clip_rect, CornerRadius::same(7), lane_color(&lane.kind));
@@ -17630,6 +17620,68 @@ mod tests {
     }
 
     #[test]
+    fn a_dragged_clip_leaves_its_place_empty_and_lands_in_a_faint_slot() {
+        let temp = std::env::temp_dir().join(format!("cutlass-dragslot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft.canvas_config.width = 2;
+        draft.canvas_config.height = 1;
+        draft.tracks[0].segments.push(cutlass_model::Segment::new(
+            "a",
+            "color",
+            cutlass_model::TimeRange::new(0, 4_000_000),
+        ));
+        cutlass_store::Folder::new(draft).save(&temp).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        let card = &cutlass_editor::effect_cards()[0];
+        shell.add_effect(&card.id).unwrap();
+        // Unselected, so the inspector does not show the name too.
+        shell.select(None);
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let mut frame = |shell: &mut Shell| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, &mut view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        frame(&mut shell);
+        let (row, effect, name) = shell
+            .lanes()
+            .iter()
+            .enumerate()
+            .find(|(_, lane)| lane.kind == cutlass_model::TrackType::Effect)
+            .map(|(row, lane)| (row, lane.clips[0].id.clone(), lane.clips[0].name.clone()))
+            .expect("the effect's lane");
+        let name = name.as_str();
+        // At rest the clip shows its name in its chip.
+        assert!(text_pos(&frame(&mut shell), name).is_some());
+
+        // Held in a drag, its place is empty and the spot it lands on is
+        // an unlabelled slot; only the copy under the pointer is named.
+        shell.begin_clip_drag(effect.clone(), None, (0.0, 0.0), (0.0, 0.0));
+        shell.preview_move(
+            effect.clone(),
+            2_000_000.0 * shell.pixel_size(),
+            editor_lane_y(row),
+        );
+        assert!(shell.moving(&effect));
+        assert!(text_pos(&frame(&mut shell), name).is_none());
+
+        // Called off, it is back.
+        shell.cancel_clip_drag();
+        assert!(text_pos(&frame(&mut shell), name).is_some());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
     fn a_right_click_in_a_gap_offers_close_gap_and_closes_it() {
         let temp = std::env::temp_dir().join(format!("cutlass-gap-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&temp);
@@ -20268,6 +20320,70 @@ mod tests {
     /// The stickers shelf, the Licenses window and the project settings painted by the real
     /// renderer, as the window shows them. With `CUTLASS_RENDER_DIR` set
     /// the pictures are kept there to look at.
+    #[test]
+    fn a_clip_drag_paints_its_landing_slot_and_the_new_lane_line() {
+        let temp = std::env::temp_dir().join(format!("cutlass-render-drag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft.canvas_config.width = 2;
+        draft.canvas_config.height = 1;
+        draft.tracks[0].segments.push(cutlass_model::Segment::new(
+            "a",
+            "color",
+            cutlass_model::TimeRange::new(0, 6_000_000),
+        ));
+        cutlass_store::Folder::new(draft).save(&temp).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        let cards = cutlass_editor::effect_cards();
+        shell.add_effect(&cards[0].id).unwrap();
+        shell.add_effect(&cards[1].id).unwrap();
+        shell.select(None);
+        let names: Vec<String> = shell
+            .lanes()
+            .iter()
+            .filter(|lane| lane.kind == cutlass_model::TrackType::Effect)
+            .map(|lane| lane.clips[0].name.clone())
+            .collect();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1280.0, 800.0))
+            .wgpu()
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, ViewState::new()),
+            );
+        harness.run_steps(4);
+        let keep = std::env::var_os("CUTLASS_RENDER_DIR").map(std::path::PathBuf::from);
+        let picture = |harness: &mut egui_kittest::Harness<'_, (Shell, ViewState)>, name: &str| {
+            let image = window_image(harness);
+            if let Some(dir) = &keep {
+                std::fs::create_dir_all(dir).unwrap();
+                image.save(dir.join(format!("{name}.png"))).unwrap();
+            }
+        };
+        picture(&mut harness, "drag-rest");
+        let top = text_pos(harness.output(), &names[0]).expect("the top effect's label");
+        let held = top + Vec2::new(10.0, 0.0);
+        harness.drag_at(held);
+        harness.run_steps(2);
+        for step in 1..=6 {
+            harness.hover_at(held + Vec2::new(30.0 * step as f32, 0.0));
+            harness.run_steps(1);
+        }
+        assert!(harness.state().0.clip_dragging());
+        picture(&mut harness, "drag-along");
+        // Down past the lower effect row, into the gap over main: a new lane.
+        let lower = text_pos(harness.output(), &names[1]).expect("the lower effect's label");
+        harness.hover_at(Pos2::new(held.x + 180.0, lower.y + 14.0));
+        harness.run_steps(2);
+        picture(&mut harness, "drag-new-lane");
+        harness.drop_at(Pos2::new(held.x + 180.0, lower.y + 14.0));
+        harness.run_steps(2);
+        picture(&mut harness, "drag-dropped");
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
     #[test]
     fn the_stickers_shelf_licenses_and_project_settings_paint() {
         let temp = std::env::temp_dir().join(format!("cutlass-render-{}", std::process::id()));

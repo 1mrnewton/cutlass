@@ -522,6 +522,10 @@ fn a_body_effect_on_its_own_lane_lights_the_clips_under_it() {
     let mut later = free(plain, "recipe/neon-outline");
     later.tracks[1].segments[0].target = TimeRange::new(4_000_000, 1_000_000);
     assert!(!crate::effect::body_bound(&later, &"v".into()));
+    // Nor drawn under the clip, where it cannot light it.
+    let mut under = draft.clone();
+    under.tracks[1].segments[0].render_index = -1;
+    assert!(!crate::effect::body_bound(&under, &"v".into()));
 }
 
 #[test]

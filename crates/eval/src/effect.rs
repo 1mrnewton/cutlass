@@ -687,18 +687,27 @@ fn effect_segments<'a>(
 
 /// Whether a visible body effect reads clip `id`'s subject: a recipe
 /// whose steps read the subject of what they run over, bound to the clip,
-/// or on a lane of its own at some of the same time when the clip is a
-/// video or photo, whose people it then lights.
+/// or on a lane of its own drawn over the clip at some of the same time
+/// when the clip is a video or photo, whose people it then lights.
 #[must_use]
 pub fn body_bound(draft: &Draft, id: &SegmentId) -> bool {
-    let picture = find_segment(draft, id).and_then(|(track, index)| {
-        let track = &draft.tracks[track];
+    let picture = find_segment(draft, id).and_then(|(track_index, index)| {
+        let track = &draft.tracks[track_index];
+        let segment = &track.segments[index];
         (track.kind == cutlass_model::TrackType::Video
             && !track.attribute.contains(TrackAttribute::HIDE))
-        .then(|| track.segments[index].target.clone())
+        .then(|| {
+            (
+                segment.target.clone(),
+                drawn_at((segment.render_index, track_index, index)),
+            )
+        })
     });
-    let overlaps = |segment: &Segment| {
-        picture.as_ref().is_some_and(|clip| {
+    let over = |key: (i32, usize, usize), segment: &Segment| {
+        picture.as_ref().is_some_and(|(clip, drawn)| {
+            if drawn_at(key) <= *drawn {
+                return false;
+            }
             let (start, end) = (clip.start.0, clip.start.0.saturating_add(clip.duration.0));
             let (from, to) = (
                 segment.target.start.0,
@@ -714,13 +723,20 @@ pub fn body_bound(draft: &Draft, id: &SegmentId) -> bool {
     draft
         .tracks
         .iter()
-        .filter(|track| !track.attribute.contains(TrackAttribute::HIDE))
-        .flat_map(|track| &track.segments)
-        .any(|segment| {
+        .enumerate()
+        .filter(|(_, track)| !track.attribute.contains(TrackAttribute::HIDE))
+        .flat_map(|(track_index, track)| {
+            track
+                .segments
+                .iter()
+                .enumerate()
+                .map(move |(index, segment)| ((segment.render_index, track_index, index), segment))
+        })
+        .any(|(key, segment)| {
             segment.visible
                 && match segment.bound_clip() {
                     Some(clip) => &clip == id,
-                    None => overlaps(segment),
+                    None => over(key, segment),
                 }
                 && is_effect_material(draft, segment)
                 && segment_package_id(draft, segment)

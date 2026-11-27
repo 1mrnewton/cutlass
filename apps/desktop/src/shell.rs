@@ -4201,9 +4201,12 @@ impl Shell {
     ///
     /// A body effect reads a clip's subject, so it goes over one clip
     /// alone: the selected picture clip, else the one under the playhead.
+    /// With neither, it goes on a row of its own like any effect, and
+    /// lights the people in the clips under it.
     pub fn add_effect(&mut self, card_id: &str) -> Result<(), ShellError> {
-        if is_body_card(card_id) {
-            let (clip, start, duration) = self.body_target()?;
+        if is_body_card(card_id)
+            && let Some((clip, start, duration)) = self.body_target()?
+        {
             return self.effect_onto(card_id, clip, start, duration);
         }
         let start = self.playhead;
@@ -4235,10 +4238,6 @@ impl Shell {
         if let Some((clip, start, duration)) = on_clip {
             return self.effect_onto(card_id, clip, start, duration);
         }
-        // Off a clip, a body effect still needs one to follow.
-        if is_body_card(card_id) {
-            return self.add_effect(card_id);
-        }
         let outcome = {
             let gesture = DropGesture {
                 kind: TrackType::Effect,
@@ -4264,8 +4263,8 @@ impl Shell {
     }
 
     /// The picture clip a body effect goes over and its span: the last
-    /// selected one, else the one under the playhead.
-    fn body_target(&self) -> Result<(SegmentId, Micros, Micros), ShellError> {
+    /// selected one, else the one under the playhead, else none.
+    fn body_target(&self) -> Result<Option<(SegmentId, Micros, Micros)>, ShellError> {
         let draft = self.session_draft()?;
         let picked = self
             .selection
@@ -4291,14 +4290,10 @@ impl Shell {
                         .map(|segment| segment.id.clone())
                 })
         };
-        let clip = picked.or_else(under).ok_or_else(|| {
-            ShellError::Unavailable(
-                "a body effect follows a clip: select one or move the playhead over one".to_owned(),
-            )
-        })?;
-        let (start, duration) = effect_target(draft, &clip)
-            .ok_or_else(|| ShellError::Unavailable("the clip cannot take an effect".to_owned()))?;
-        Ok((clip, start, duration))
+        Ok(picked.or_else(under).and_then(|clip| {
+            let (start, duration) = effect_target(draft, &clip)?;
+            Some((clip, start, duration))
+        }))
     }
 
     /// Place the effects shelf's `card_id` over the picture clip `clip`
@@ -13261,7 +13256,7 @@ mod tests {
     }
 
     #[test]
-    fn a_body_effect_follows_the_selected_clip_else_the_one_under_the_playhead() {
+    fn a_body_effect_follows_the_selected_clip_else_the_one_under_the_playhead_else_its_own_row() {
         let temp = Temp::new();
         touching_cut(&temp.path);
         let mut desktop = shell();
@@ -13298,19 +13293,21 @@ mod tests {
         desktop.select(Some(SegmentId::new("left")));
         desktop.add_effect(&card).unwrap();
         assert_eq!(bound_to(&desktop).0, Some(SegmentId::new("left")));
-        // Dropped off every clip, it still follows the one under the
-        // playhead.
+        // Dropped off every clip, it goes where it landed, on a row of
+        // its own, and lights whoever is under it.
         desktop.select(None);
+        let main_row = crate::tokens::LANE_HEIGHT / 2.0;
         desktop
-            .drop_effect(&card, lane_time(&desktop, 1_500_000.0), 4_000.0)
+            .drop_effect(&card, lane_time(&desktop, 3_000_000.0), main_row)
             .unwrap();
-        assert_eq!(bound_to(&desktop).0, Some(SegmentId::new("right")));
-        // With nothing picked and nothing under the playhead, it says so.
+        assert_eq!(bound_to(&desktop).0, None);
+        // With nothing picked and nothing under the playhead, the same.
         desktop.select(None);
         desktop.seek(Micros(9_000_000));
-        if desktop.playhead.0 >= 2_000_000 {
-            assert!(desktop.add_effect(&card).is_err());
-        }
+        let playhead = desktop.playhead;
+        desktop.add_effect(&card).unwrap();
+        let (bound, span) = bound_to(&desktop);
+        assert_eq!((bound, span.start), (None, playhead));
     }
 
     #[test]

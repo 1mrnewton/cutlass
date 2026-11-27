@@ -1690,6 +1690,21 @@ impl Recipe {
         check_version(self.version, self.least_version())
     }
 
+    /// Whether this recipe reads the subject of the clip it is bound to,
+    /// as a body effect does: a subject block, or a blend laid on or off
+    /// the subject.
+    #[must_use]
+    pub fn reads_subject(&self) -> bool {
+        self.passes.iter().any(|pass| {
+            pass.block.reads_subject()
+                || (pass.block == Block::Blend
+                    && pass
+                        .params
+                        .get("mode")
+                        .is_some_and(|mode| mode.at(0.0) > BLEND_PLAIN_MODES + 0.5))
+        })
+    }
+
     /// The lowest format version that can hold this recipe: what a file of
     /// it names, so an app from before a field reads "update" and not a
     /// broken file.
@@ -2117,7 +2132,7 @@ fn unit_hash(seed: u64, step: u64) -> f32 {
     (x >> 40) as f32 / (1u64 << 24) as f32
 }
 
-const BUNDLED_FILES: [&str; 242] = [
+const BUNDLED_FILES: [&str; 252] = [
     include_str!("../recipes/vignette.json"),
     include_str!("../recipes/black-white.json"),
     include_str!("../recipes/vivid.json"),
@@ -2360,6 +2375,16 @@ const BUNDLED_FILES: [&str; 242] = [
     include_str!("../recipes/tear-reveal.json"),
     include_str!("../recipes/burn-out.json"),
     include_str!("../recipes/burn-from-corner.json"),
+    include_str!("../recipes/neon-outline.json"),
+    include_str!("../recipes/electric-edge.json"),
+    include_str!("../recipes/golden-aura.json"),
+    include_str!("../recipes/rainbow-aura.json"),
+    include_str!("../recipes/body-fire.json"),
+    include_str!("../recipes/blue-flame.json"),
+    include_str!("../recipes/color-pop.json"),
+    include_str!("../recipes/background-blur.json"),
+    include_str!("../recipes/dark-room.json"),
+    include_str!("../recipes/color-echo.json"),
 ];
 
 /// The recipes that ship in the app, in picker order.
@@ -2675,6 +2700,30 @@ mod tests {
             eased(2, "[[0,1],[1,2]]", r#"["wobble"]"#),
             Err(RecipeError::Shape(_))
         ));
+    }
+
+    #[test]
+    fn body_recipes_and_only_they_read_the_subject() {
+        let body: Vec<&Recipe> = bundled()
+            .iter()
+            .filter(|recipe| recipe.category == super::BODY_CATEGORY)
+            .collect();
+        assert!(body.len() >= 10, "{}", body.len());
+        for recipe in bundled() {
+            assert_eq!(
+                recipe.reads_subject(),
+                recipe.category == super::BODY_CATEGORY,
+                "{}",
+                recipe.id
+            );
+            let steps = recipe.steps_with(Micros(500_000), &std::collections::BTreeMap::new());
+            assert_eq!(
+                super::steps_read_subject(&steps),
+                recipe.reads_subject(),
+                "{}",
+                recipe.id
+            );
+        }
     }
 
     #[test]

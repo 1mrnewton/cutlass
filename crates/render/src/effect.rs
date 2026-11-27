@@ -3457,7 +3457,12 @@ mod tests {
                 assert_eq!(got.len(), scene.len(), "{}", recipe.id);
                 changed |= got != scene;
             }
-            assert!(changed, "{} never changed the picture", recipe.id);
+            // With no subject, a body effect leaves the picture as it is.
+            if recipe.reads_subject() {
+                assert!(!changed, "{} changed a picture with no subject", recipe.id);
+            } else {
+                assert!(changed, "{} never changed the picture", recipe.id);
+            }
         }
     }
 }

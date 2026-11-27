@@ -1,0 +1,36 @@
+{
+  "version": 4,
+  "id": "blue-flame",
+  "name": "Blue Flame",
+  "category": "Body",
+  "preview": "skater",
+  "poster": 1.2,
+  "controls": [
+    {"id": "height", "name": "Height", "default": 0.1, "min": 0.03, "max": 0.3, "unit": "percent", "set": [[0, "height"]]},
+    {"id": "heat", "name": "Heat", "default": 1.2, "min": 0, "max": 2, "unit": "percent", "set": [[0, "amount"]]},
+    {"id": "speed", "name": "Speed", "default": 1, "min": 0.25, "max": 3, "unit": "times", "speed": true}
+  ],
+  "passes": [
+    {
+      "block": "subject_flames",
+      "params": {
+        "time": {"clock": {"rate": 1}},
+        "seed": 7,
+        "cool": 1
+      }
+    },
+    {
+      "block": "subject_sparks",
+      "params": {
+        "amount": 1,
+        "time": {"clock": {"rate": 1}},
+        "seed": 3,
+        "rise": 0.25,
+        "spread": 0.1,
+        "red": 0.45,
+        "green": 0.75,
+        "blue": 1
+      }
+    }
+  ]
+}

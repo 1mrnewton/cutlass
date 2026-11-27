@@ -90,8 +90,9 @@ pub fn preview_scene(name: &str) -> Option<&'static PreviewScene> {
 }
 
 /// The person in scene `name`: the scene cut to its matte, as
-/// premultiplied RGBA at the scene's size, made once and kept. `None` for
-/// a scene with no person in it.
+/// premultiplied RGBA at the scene's size, with the whole scene marked as
+/// its frame (see [`crate::SUBJECT_FRAME`]), made once and kept. `None`
+/// for a scene with no person in it.
 #[must_use]
 pub fn preview_subject(name: &str) -> Option<&'static [u8]> {
     static SUBJECTS: OnceLock<HashMap<&'static str, Vec<u8>>> = OnceLock::new();
@@ -114,7 +115,9 @@ pub fn preview_subject(name: &str) -> Option<&'static [u8]> {
                             let keep = |value: u8| {
                                 ((u32::from(value) * u32::from(*alpha) + 127) / 255) as u8
                             };
-                            [keep(*r), keep(*g), keep(*b), *alpha]
+                            // The whole scene is the clip's frame.
+                            let frame = (u32::from(255 - *alpha) * 2 + 127) / 255;
+                            [keep(*r), keep(*g), keep(*b), *alpha + frame as u8]
                         })
                         .collect();
                     Some((*name, cut))
@@ -192,6 +195,8 @@ mod tests {
                     .all(|pixel| pixel[..3].iter().all(|value| *value <= pixel[3]))
             );
         }
+        // The corner, far from anyone, is marked as the frame only.
+        assert_eq!(preview_subject("dancer").map(|subject| subject[3]), Some(2));
         assert!(preview_subject("city").is_none());
         // Every body effect's card is shown over a person.
         for recipe in crate::bundled() {

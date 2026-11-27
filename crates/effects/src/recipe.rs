@@ -1493,6 +1493,11 @@ pub struct Recipe {
 /// of the clip they are bound to, so the shelf lists them on their own.
 pub const BODY_CATEGORY: &str = "Body";
 
+/// The alpha a body effect's subject marks its clip's frame with where the
+/// subject itself is not, so the effect lights nothing outside the frame.
+/// The subject's own alpha runs from here to 1.
+pub const SUBJECT_FRAME: f32 = 2.0 / 255.0;
+
 /// The effects shelf's categories, in the order the shelf lists them.
 pub const EFFECT_CATEGORIES: &[&str] = &[
     "Basic",

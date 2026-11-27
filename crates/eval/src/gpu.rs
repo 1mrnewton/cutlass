@@ -149,6 +149,24 @@ impl GpuLayer {
         }
     }
 
+    /// A `width` by `height` canvas marked faintly all over as a clip's
+    /// frame, under the subject of a clip that fills its canvas, such as
+    /// a title or a colour: one pixel stretched over the canvas.
+    pub(crate) fn whole_frame(width: u32, height: u32) -> Option<Self> {
+        let pixel = CpuBytes::new(1, 1, vec![0, 0, 0, 255]).ok()?;
+        let (w, h) = (f64::from(width.max(1)), f64::from(height.max(1)));
+        Some(Self {
+            source: GpuSource::Rgba(pixel),
+            placement: Placement {
+                to_oriented: Affine([1.0 / w, 0.0, 0.0, 0.0, 1.0 / h, 0.0]),
+                oriented: (1, 1),
+                opacity: f64::from(cutlass_effects::SUBJECT_FRAME),
+                ..Placement::canvas(width, height)
+            },
+            backdrop: None,
+        })
+    }
+
     /// A body effect over everything below it, reading `subject`, a
     /// canvas of the same size.
     pub(crate) fn body(steps: Vec<Step>, subject: FrameLayers) -> Self {

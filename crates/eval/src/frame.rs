@@ -317,17 +317,26 @@ fn gpu_layers(
         // What a body effect bound here reads: a video clip cut down to
         // the matte that finds its subject, or a title, sticker or shape
         // as it is drawn, whose alpha is its own shape; then the clip's own
-        // masks and selection, so a cut-down clip's subject is cut too.
+        // masks and selection, so a cut-down clip's subject is cut too;
+        // then the clip's frame, marked faintly, so nothing past its edge
+        // is lit.
         let subject = bound_here
             .iter()
             .any(|mark| cutlass_effects::steps_read_subject(&mark.steps))
             .then(|| match &layer.paint {
-                Paint::Video(placed) => placed.subject_gpu(time),
-                _ => Some(drawn.clone()),
+                Paint::Video(placed) => placed.subject_gpu(time).zip(placed.frame_gpu(time)),
+                // A title or a colour has no frame edge to cut a subject:
+                // the whole canvas is its frame.
+                _ => GpuLayer::whole_frame(extent.width, extent.height)
+                    .map(|frame| (drawn.clone(), vec![frame])),
             })
             .flatten()
-            .map(|mut subject| {
+            .map(|(mut subject, frame)| {
                 subject.extend(own.iter().cloned());
+                // Faint over the subject, the frame leaves the subject's
+                // alpha the same once the mark is taken off; the clip's
+                // own masks do not cut it.
+                subject.extend(frame);
                 subject
             });
         own.extend(bound_here.into_iter().map(|mark| {

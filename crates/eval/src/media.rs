@@ -1043,6 +1043,33 @@ impl Placed<'_> {
         cut.gpu(time)
     }
 
+    /// The clip whole and faint, laid over its subject to mark its frame:
+    /// see [`cutlass_effects::SUBJECT_FRAME`].
+    pub(crate) fn frame_gpu(&self, time: Micros) -> Option<Vec<GpuLayer>> {
+        let whole = Placed {
+            source: self.source,
+            width: self.width,
+            height: self.height,
+            transform: self.transform,
+            crop: self.crop,
+            crop_scale: self.crop_scale,
+            backdrop: Backdrop::None,
+            steady: self.steady,
+            relight: None,
+            matte: None,
+            subject: None,
+        };
+        let layers = whole
+            .gpu(time)?
+            .into_iter()
+            .map(|mut layer| {
+                layer.placement.opacity *= f64::from(cutlass_effects::SUBJECT_FRAME);
+                layer
+            })
+            .collect();
+        Some(layers)
+    }
+
     /// This clip as GPU layers: a color backdrop, if any, then the decoded
     /// picture with the maps that place it, over a blurred copy of it when
     /// the backdrop is a blur.

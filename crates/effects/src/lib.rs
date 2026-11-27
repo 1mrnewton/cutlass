@@ -88,7 +88,7 @@ pub use recipe::{
     BLEND_PLAIN_MODES, BODY_CATEGORY, Block, CLOCK_VERSION, Clock, Control, ControlUnit, Curve,
     EASE_VERSION, EFFECT_CATEGORIES, Ease, Jitter, MAX_CONTROLS, MAX_JITTER_RATE, MAX_KEYS,
     MAX_PASSES, MAX_RECIPE_BYTES, MAX_SAVED, MAX_VALUES, ORIGINAL, PICTURE_VERSION, Param, Pass,
-    RECIPE_PREFIX, RECIPE_VERSION, Recipe, RecipeError, Step, Target, Wave, bundled,
+    RECIPE_PREFIX, RECIPE_VERSION, Recipe, RecipeError, SUBJECT_FRAME, Step, Target, Wave, bundled,
     bundled_recipe, gap_ease, steps_read_subject,
 };
 pub use relight::{

@@ -7,6 +7,11 @@
 //! leaves the picture as it is. The blocks find the subject's edge by
 //! looking round each pixel in rings ([`BODY`]'s `subject_near`), so a soft
 //! matte gives a soft distance and nothing is kept between frames.
+//!
+//! The clip's own frame is marked in the subject too, faintly: its alpha
+//! there is at least [`cutlass_effects::SUBJECT_FRAME`]. Outside the frame
+//! nothing is lit, so a person the frame's edge cuts through gets no line
+//! along that edge.
 
 /// The subject's binding and the body blocks, after the effect module's
 /// own WGSL and the drawn blocks' helpers it uses.
@@ -19,8 +24,20 @@ fn has_subject() -> bool {
     return textureDimensions(subject_map).x > 1u;
 }
 
-fn subject_at(uv: vec2<f32>) -> f32 {
+// The alpha the clip's frame is marked with where the subject is not.
+const SUBJECT_FRAME: f32 = 2.0 / 255.0;
+
+fn subject_raw(uv: vec2<f32>) -> f32 {
     return textureSampleLevel(subject_map, linear_sampler, uv, 0.0).a;
+}
+
+fn subject_at(uv: vec2<f32>) -> f32 {
+    return clamp((subject_raw(uv) - SUBJECT_FRAME) / (1.0 - SUBJECT_FRAME), 0.0, 1.0);
+}
+
+// Whether `uv` is inside the clip's frame, where its subject can be lit.
+fn in_frame(uv: vec2<f32>) -> bool {
+    return subject_raw(uv) >= SUBJECT_FRAME * 0.5;
 }
 
 // One shorter side, in uv, along each axis.
@@ -86,7 +103,7 @@ fn subject_share(uv: vec2<f32>, outside: bool) -> f32 {
 // amount, width, glow, time | pulse, crackle, red, green | blue, gap
 fn subject_outline(uv: vec2<f32>) -> vec4<f32> {
     let c = fetch(uv);
-    if (fx.a.x <= 0.0 || !has_subject()) {
+    if (fx.a.x <= 0.0 || !has_subject() || !in_frame(uv)) {
         return c;
     }
     let here = subject_at(uv);
@@ -132,7 +149,7 @@ fn subject_outline(uv: vec2<f32>) -> vec4<f32> {
 // amount, size, time, breathe | red, green, blue, rainbow
 fn subject_aura(uv: vec2<f32>) -> vec4<f32> {
     let c = fetch(uv);
-    if (fx.a.x <= 0.0 || !has_subject()) {
+    if (fx.a.x <= 0.0 || !has_subject() || !in_frame(uv)) {
         return c;
     }
     let here = subject_at(uv);
@@ -156,7 +173,7 @@ fn subject_aura(uv: vec2<f32>) -> vec4<f32> {
 // amount, height, time, seed | wild, cool
 fn subject_flames(uv: vec2<f32>) -> vec4<f32> {
     let c = fetch(uv);
-    if (fx.a.x <= 0.0 || !has_subject()) {
+    if (fx.a.x <= 0.0 || !has_subject() || !in_frame(uv)) {
         return c;
     }
     let here = subject_at(uv);
@@ -194,7 +211,7 @@ fn subject_flames(uv: vec2<f32>) -> vec4<f32> {
 // amount, time, seed, count | rise, spread, red, green | blue
 fn subject_sparks(uv: vec2<f32>) -> vec4<f32> {
     let c = fetch(uv);
-    if (fx.a.x <= 0.0 || !has_subject()) {
+    if (fx.a.x <= 0.0 || !has_subject() || !in_frame(uv)) {
         return c;
     }
     let here = subject_at(uv);
@@ -220,7 +237,7 @@ fn subject_sparks(uv: vec2<f32>) -> vec4<f32> {
 // amount, distance, time, speed | red, green, blue, red2 | green2, blue2
 fn subject_echo(uv: vec2<f32>) -> vec4<f32> {
     let c = fetch(uv);
-    if (fx.a.x <= 0.0 || !has_subject()) {
+    if (fx.a.x <= 0.0 || !has_subject() || !in_frame(uv)) {
         return c;
     }
     let here = subject_at(uv);
@@ -299,6 +316,23 @@ mod tests {
         )
     }
 
+    /// The whole canvas marked faintly as the clip's frame.
+    fn frame() -> Layer<'static> {
+        static OPAQUE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        let bytes = OPAQUE.get_or_init(|| [0, 0, 0, 255].repeat((SIDE * SIDE) as usize));
+        Layer::Rgba(
+            Rgba {
+                width: SIDE,
+                height: SIDE,
+                bytes,
+            },
+            Placement {
+                opacity: f64::from(cutlass_effects::SUBJECT_FRAME),
+                ..Placement::canvas(SIDE, SIDE)
+            },
+        )
+    }
+
     /// `under` with `steps` run over it, reading `subject` when there is
     /// one.
     fn draw(renderer: &Renderer, under: &[u8], subject: Option<&[u8]>, steps: &[Step]) -> Vec<u8> {
@@ -306,7 +340,7 @@ mod tests {
         let effect = match subject {
             Some(subject) => Layer::BodyEffect {
                 steps,
-                subject: vec![picture(subject)],
+                subject: vec![frame(), picture(subject)],
             },
             None => Layer::Effect(steps, None),
         };
@@ -444,6 +478,52 @@ mod tests {
         let got = draw(&renderer, &grey, None, &[invert, on_subject]);
         assert!(at(&got, 2, 2)[0].abs_diff(GREY) <= 2);
         assert!(at(&got, middle, middle)[0].abs_diff(GREY) <= 2);
+    }
+
+    #[test]
+    fn nothing_is_lit_outside_the_clips_frame() {
+        let Some(renderer) = renderer() else { return };
+        assert_eq!(cutlass_effects::SUBJECT_FRAME, 2.0 / 255.0);
+        assert!(super::BODY.contains("const SUBJECT_FRAME: f32 = 2.0 / 255.0;"));
+        // The clip's frame is the middle half across; the subject fills
+        // its lower part, cut by the frame's sides and the canvas bottom.
+        let inside = |x: u32| (16..48).contains(&x);
+        let mut subject = vec![0_u8; (SIDE * SIDE * 4) as usize];
+        for y in 0..SIDE {
+            for x in 0..SIDE {
+                let a = if !inside(x) {
+                    0
+                } else if y >= 32 {
+                    255
+                } else {
+                    2
+                };
+                let at = ((y * SIDE + x) * 4) as usize;
+                subject[at..at + 4].copy_from_slice(&[0, 0, 0, a]);
+            }
+        }
+        let grey = flat(255);
+        let canvas = renderer.canvas(SIDE, SIDE).expect("canvas");
+        let steps = [step(Block::SubjectOutline, &[(1, 0.05)])];
+        renderer
+            .draw(
+                &canvas,
+                &[
+                    picture(&grey),
+                    Layer::BodyEffect {
+                        steps: &steps,
+                        subject: vec![picture(&subject)],
+                    },
+                ],
+            )
+            .expect("draw");
+        let got = renderer.read(&canvas).expect("read");
+        // Above the subject, inside the frame, the line shows.
+        assert!(at(&got, 32, 29)[2] > GREY + 60, "{:?}", at(&got, 32, 29));
+        // Beside it, past the frame's edge, nothing is lit.
+        for x in [12, 14, 49, 51] {
+            assert_eq!(at(&got, x, 48), at(&grey, x, 48), "x {x}");
+        }
     }
 
     #[test]

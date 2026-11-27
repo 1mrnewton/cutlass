@@ -597,6 +597,7 @@ fn a_body_effect_bound_to_a_photo_reads_its_subject() {
 /// frames it reads.
 struct Finder {
     person: Option<u8>,
+    ready: bool,
     read: std::sync::Mutex<Vec<(u32, u32)>>,
 }
 
@@ -606,6 +607,10 @@ impl crate::SubjectFinder for Finder {
         self.read.lock().unwrap().push((width, height));
         self.person
             .map(|v| vec![v; width as usize * height as usize])
+    }
+
+    fn ready(&self) -> bool {
+        self.ready
     }
 }
 
@@ -646,6 +651,7 @@ fn a_finder_lights_a_body_effect_with_no_matte_made_reading_each_picture_once() 
     assert!(subject_video(&draft, Some(&temp.0), &"v".into()).is_none());
     let finder = Arc::new(Finder {
         person: Some(255),
+        ready: true,
         read: std::sync::Mutex::new(Vec::new()),
     });
     // Two draws of the one photo picture: it is read once, at its size.
@@ -657,6 +663,7 @@ fn a_finder_lights_a_body_effect_with_no_matte_made_reading_each_picture_once() 
     // A finder that cannot tell leaves the effect plain, as with no matte.
     let blind = Arc::new(Finder {
         person: None,
+        ready: true,
         read: std::sync::Mutex::new(Vec::new()),
     });
     let shapes = live_shapes(&draft, &temp.0, &[2_500_000], &blind);
@@ -672,4 +679,46 @@ fn a_finder_lights_a_body_effect_with_no_matte_made_reading_each_picture_once() 
         1,
         "its own matte, not the finder"
     );
+}
+
+#[test]
+fn the_preview_draws_on_while_the_finder_loads_and_export_waits_for_it() {
+    let (temp, plain) = project(None);
+    let draft = free(plain, "recipe/neon-outline");
+    let loading = Arc::new(Finder {
+        person: Some(255),
+        ready: false,
+        read: std::sync::Mutex::new(Vec::new()),
+    });
+    let draw = |clips: &mut OpenClips| {
+        let layers = crate::layers_in(
+            &Snapshot::new(&draft),
+            Micros(2_500_000),
+            &mut SoftwareDevice::new(),
+            &stills(),
+            clips,
+            0,
+            Some(&temp.0),
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        shape(&layers.layers, 0, &mut out);
+        out
+    };
+    let mut clips = OpenClips::new();
+    clips.set_subject_finder(Some(loading.clone()));
+    clips.set_patient(false);
+    // The preview draws the effect plain, asks to be drawn again, and has
+    // not waited on the finder.
+    assert_eq!(draw(&mut clips), ["rgba", "effect"]);
+    assert!(clips.take_stale());
+    assert!(!clips.take_stale());
+    assert!(loading.read.lock().unwrap().is_empty());
+    // Export asks the finder, which waits for its model.
+    clips.set_patient(true);
+    assert_eq!(
+        draw(&mut clips),
+        ["rgba", "body", "  nested", "    rgba", "    rgba"]
+    );
+    assert_eq!(loading.read.lock().unwrap().len(), 1);
 }

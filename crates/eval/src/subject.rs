@@ -9,6 +9,7 @@
 //! back stands where a made matte video's picture would. With no finder
 //! set, a body effect reads the matte a job made, as before.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use cutlass_codec::access::{ColorRange, PixelFormat};
@@ -29,7 +30,15 @@ pub trait SubjectFinder: Send + Sync {
     /// all, at the same size. `None` when the finder cannot tell, as when
     /// its model is missing; the body effects then leave the clip as it
     /// is.
+    /// It may wait for its model to load.
     fn find(&self, width: u32, height: u32, rgb: &[u8]) -> Option<Vec<u8>>;
+
+    /// Whether [`Self::find`] would answer without waiting for its model.
+    /// The preview does not wait: it draws the clip without its subject,
+    /// and draws it again until the finder is ready. Export waits.
+    fn ready(&self) -> bool {
+        true
+    }
 }
 
 static FINDER: RwLock<Option<Arc<dyn SubjectFinder>>> = RwLock::new(None);
@@ -72,14 +81,31 @@ pub(crate) struct LiveSubject {
     /// The last picture read and the matte found in it, in the picture's
     /// stored turn.
     last: Mutex<Option<(Seen, CpuBytes)>>,
+    /// Whether a draw waits for the finder, as export does.
+    patient: AtomicBool,
+    /// Whether a draw went without the subject because the finder was not
+    /// ready, since the last [`Self::take_waiting`].
+    waiting: AtomicBool,
 }
 
 impl LiveSubject {
-    pub(crate) fn new(finder: Arc<dyn SubjectFinder>) -> Self {
+    pub(crate) fn new(finder: Arc<dyn SubjectFinder>, patient: bool) -> Self {
         Self {
             finder,
             last: Mutex::new(None),
+            patient: AtomicBool::new(patient),
+            waiting: AtomicBool::new(false),
         }
+    }
+
+    pub(crate) fn set_patient(&self, patient: bool) {
+        self.patient.store(patient, Ordering::Relaxed);
+    }
+
+    /// Whether a draw since the last call went without the subject while
+    /// the finder was not ready. The flag clears.
+    pub(crate) fn take_waiting(&self) -> bool {
+        self.waiting.swap(false, Ordering::Relaxed)
     }
 
     /// The matte that finds the subject in `source`'s picture at `time`,
@@ -87,6 +113,10 @@ impl LiveSubject {
     /// it. `None` while the picture is not decoded or when the finder
     /// cannot tell.
     pub(crate) fn matte(&self, source: &VideoSource, time: Micros) -> Option<CpuBytes> {
+        if !self.patient.load(Ordering::Relaxed) && !self.finder.ready() {
+            self.waiting.store(true, Ordering::Relaxed);
+            return None;
+        }
         let decoded = source.decoded_at(time).ok()?;
         let decoded = decoded.on_cpu().ok()?;
         let seen = match decoded.as_ref() {

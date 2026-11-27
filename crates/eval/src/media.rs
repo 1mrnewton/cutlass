@@ -229,6 +229,11 @@ impl OpenClips {
         {
             source.set_patient(patient);
         }
+        for subject in self.subjects.values().flatten() {
+            if let Subject::Live(live) = subject {
+                live.set_patient(patient);
+            }
+        }
         for nest in self.nests.values_mut() {
             nest.set_patient(patient);
         }
@@ -246,6 +251,11 @@ impl OpenClips {
             .chain(self.subjects.values().flatten().filter_map(Subject::made))
         {
             stale |= source.take_stale();
+        }
+        for subject in self.subjects.values().flatten() {
+            if let Subject::Live(live) = subject {
+                stale |= live.take_waiting();
+            }
         }
         for nest in self.nests.values_mut() {
             stale |= nest.take_stale();
@@ -373,7 +383,9 @@ impl OpenClips {
                 .finder
                 .clone()
                 .or_else(crate::subject::subject_finder)
-                .map(|finder| Subject::Live(crate::subject::LiveSubject::new(finder)));
+                .map(|finder| {
+                    Subject::Live(crate::subject::LiveSubject::new(finder, self.patient))
+                });
             let found = live.or_else(|| {
                 crate::matte::subject_video(draft, self.root.as_deref(), &segment.id).and_then(
                     |(path, from)| {

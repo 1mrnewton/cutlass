@@ -2734,10 +2734,15 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
         }
         if view.effect_group == VIDEO_EFFECTS {
             column.add_space(8.0);
+            // Body effects have their own group.
+            let categories: Vec<&str> = cutlass_editor::effect_categories()
+                .into_iter()
+                .filter(|category| *category != cutlass_effects::BODY_CATEGORY)
+                .collect();
             category_chips(
                 &mut column,
                 "effect-categories",
-                &cutlass_editor::effect_categories(),
+                &categories,
                 &mut view.effect_category,
             );
         }
@@ -2813,18 +2818,6 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
                 );
                 return;
             }
-            if shelf == Shelf::Effects && view.effect_group == BODY_EFFECTS {
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("Effects that follow a body will show here.")
-                            .size(tokens::TYPE_SIZE)
-                            .color(tokens::MUTED),
-                    );
-                    inspector::later_badge(ui);
-                });
-                return;
-            }
             let group = view.sticker_group;
             if shelf == Shelf::Stickers && (group == YOURS || group == GIPHY) {
                 ui.add_space(8.0);
@@ -2877,12 +2870,21 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
             if shelf == Shelf::Stickers && group == SHAPES {
                 cards = shape_cards(&query);
             }
-            if shelf == Shelf::Effects && !view.effect_category.is_empty() {
+            if shelf == Shelf::Effects {
+                // Body effects in their group, the rest by the picked
+                // category in theirs.
+                let body = view.effect_group == BODY_EFFECTS;
                 let category = view.effect_category.as_str();
                 cards.retain(|card| {
-                    cutlass_editor::effect_of_card(&card.id)
+                    match cutlass_editor::effect_of_card(&card.id)
                         .and_then(|id| cutlass_effects::bundled_recipe(&id))
-                        .is_some_and(|recipe| recipe.category == category)
+                    {
+                        Some(recipe) => {
+                            (recipe.category == cutlass_effects::BODY_CATEGORY) == body
+                                && (body || category.is_empty() || recipe.category == category)
+                        }
+                        None => !body && category.is_empty(),
+                    }
                 });
             }
             if shelf == Shelf::Transitions && !view.transition_category.is_empty() {
@@ -15192,6 +15194,13 @@ mod tests {
         assert!(after.x < before.x, "{before:?} then {after:?}");
         assert_eq!(after.y, before.y);
         let output = frame(&mut shell, &mut view, Vec::new());
+        // Body effects stay out of the video effects and their chips.
+        let lines = galleys(&output);
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line == "Neon Outline" || line == "Body")
+        );
         let body = text_pos(&output, "Body effects").unwrap() + Vec2::new(4.0, 4.0);
         let press = |pressed| egui::Event::PointerButton {
             pos: body,
@@ -15204,12 +15213,10 @@ mod tests {
         assert_eq!(view.effect_group, BODY_EFFECTS);
         let output = frame(&mut shell, &mut view, Vec::new());
         let lines = galleys(&output);
-        assert!(
-            lines
-                .iter()
-                .any(|line| line == "Effects that follow a body will show here.")
-        );
-        assert!(lines.iter().any(|line| line == "Later"));
+        // The body effects, and none of the others.
+        assert!(lines.iter().any(|line| line == "Neon Outline"), "{lines:?}");
+        assert!(lines.iter().any(|line| line == "Golden Aura"), "{lines:?}");
+        assert!(!lines.iter().any(|line| line == "Later"));
         assert!(text_pos(&output, &first).is_none());
         let _ = std::fs::remove_dir_all(&temp);
     }

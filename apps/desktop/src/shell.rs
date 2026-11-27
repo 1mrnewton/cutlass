@@ -61,6 +61,7 @@ mod inspector;
 mod listen;
 mod masks;
 mod offscreen;
+
 #[cfg(test)]
 pub(crate) use offscreen::tests::{
     absent, movie_middle_and_corner, still_middle_and_corner, vignette_draft,
@@ -4186,7 +4187,14 @@ impl Shell {
 
     /// Add the effects shelf's `card_id` at the playhead, on the first effect
     /// row with room, else on a new one. It runs over every picture below.
+    ///
+    /// A body effect reads a clip's subject, so it goes over one clip
+    /// alone: the selected picture clip, else the one under the playhead.
     pub fn add_effect(&mut self, card_id: &str) -> Result<(), ShellError> {
+        if is_body_card(card_id) {
+            let (clip, start, duration) = self.body_target()?;
+            return self.effect_onto(card_id, clip, start, duration);
+        }
         let start = self.playhead;
         let track_id = free_row(
             self.session_draft()?,
@@ -4216,6 +4224,10 @@ impl Shell {
         if let Some((clip, start, duration)) = on_clip {
             return self.effect_onto(card_id, clip, start, duration);
         }
+        // Off a clip, a body effect still needs one to follow.
+        if is_body_card(card_id) {
+            return self.add_effect(card_id);
+        }
         let outcome = {
             let gesture = DropGesture {
                 kind: TrackType::Effect,
@@ -4238,6 +4250,44 @@ impl Shell {
             DropOutcome::NewLane { start, .. } => (TrackId::new(self.fresh("track")), start),
         };
         self.place_effect(card_id, track_id, start, EFFECT_LENGTH, None)
+    }
+
+    /// The picture clip a body effect goes over and its span: the last
+    /// selected one, else the one under the playhead.
+    fn body_target(&self) -> Result<(SegmentId, Micros, Micros), ShellError> {
+        let draft = self.session_draft()?;
+        let picked = self
+            .selection
+            .iter()
+            .rev()
+            .find(|id| effect_target(draft, id).is_some())
+            .cloned();
+        let time = self.playhead;
+        let under = || {
+            cutlass_editor::clip_under(draft, &[], time)
+                .filter(|id| effect_target(draft, id).is_some())
+                .or_else(|| {
+                    draft
+                        .tracks
+                        .iter()
+                        .flat_map(|track| &track.segments)
+                        .find(|segment| {
+                            let start = segment.target.start.0;
+                            let end = start.saturating_add(segment.target.duration.0);
+                            (start..end).contains(&time.0)
+                                && effect_target(draft, &segment.id).is_some()
+                        })
+                        .map(|segment| segment.id.clone())
+                })
+        };
+        let clip = picked.or_else(under).ok_or_else(|| {
+            ShellError::Unavailable(
+                "a body effect follows a clip: select one or move the playhead over one".to_owned(),
+            )
+        })?;
+        let (start, duration) = effect_target(draft, &clip)
+            .ok_or_else(|| ShellError::Unavailable("the clip cannot take an effect".to_owned()))?;
+        Ok((clip, start, duration))
     }
 
     /// Place the effects shelf's `card_id` over the picture clip `clip`
@@ -9778,6 +9828,15 @@ fn notice_file(file: &str) -> String {
     }
 }
 
+/// Whether the effects shelf's `card_id` is a body effect: one that reads
+/// the subject of the clip it goes over.
+#[must_use]
+pub(crate) fn is_body_card(card_id: &str) -> bool {
+    effect_of_card(card_id)
+        .and_then(|id| cutlass_effects::bundled_recipe(&id))
+        .is_some_and(|recipe| recipe.reads_subject())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ExportRequest, SHORT_SIDES, Shell, ShellError};
@@ -13159,6 +13218,59 @@ mod tests {
         desktop.undo().unwrap();
         assert_eq!(effects(&desktop).len(), 1);
         assert!(desktop.add_effect("effect:recipe/none").is_err());
+    }
+
+    #[test]
+    fn a_body_effect_follows_the_selected_clip_else_the_one_under_the_playhead() {
+        let temp = Temp::new();
+        touching_cut(&temp.path);
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.pixel_size = 0.001;
+        let card = format!("{}recipe/neon-outline", cutlass_editor::EFFECT_CARD_PREFIX);
+        assert!(crate::shell::is_body_card(&card));
+        assert!(!crate::shell::is_body_card(
+            &cutlass_editor::effect_cards()[0].id
+        ));
+        let bound_to = |desktop: &Shell| {
+            let draft = desktop.draft().unwrap();
+            let id = desktop.selected().unwrap();
+            let segment = draft
+                .tracks
+                .iter()
+                .filter(|track| track.kind == TrackType::Effect)
+                .flat_map(|track| &track.segments)
+                .find(|segment| &segment.id == id)
+                .unwrap();
+            (segment.bound_clip(), segment.target.clone())
+        };
+        desktop.select(None);
+        desktop.seek(Micros(1_500_000));
+        desktop.add_effect(&card).unwrap();
+        assert_eq!(
+            bound_to(&desktop),
+            (
+                Some(SegmentId::new("right")),
+                TimeRange::new(1_000_000, 1_000_000)
+            )
+        );
+        // A picked clip wins over the playhead.
+        desktop.select(Some(SegmentId::new("left")));
+        desktop.add_effect(&card).unwrap();
+        assert_eq!(bound_to(&desktop).0, Some(SegmentId::new("left")));
+        // Dropped off every clip, it still follows the one under the
+        // playhead.
+        desktop.select(None);
+        desktop
+            .drop_effect(&card, lane_time(&desktop, 1_500_000.0), 4_000.0)
+            .unwrap();
+        assert_eq!(bound_to(&desktop).0, Some(SegmentId::new("right")));
+        // With nothing picked and nothing under the playhead, it says so.
+        desktop.select(None);
+        desktop.seek(Micros(9_000_000));
+        if desktop.playhead.0 >= 2_000_000 {
+            assert!(desktop.add_effect(&card).is_err());
+        }
     }
 
     #[test]

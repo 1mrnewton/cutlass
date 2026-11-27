@@ -175,6 +175,8 @@ pub struct ViewState {
     preview: Option<egui::TextureHandle>,
     /// The clip menu asked for a file to replace the clip's media with.
     wants_replace: bool,
+    /// The Media shelf's Import button asked for a file to import.
+    wants_import: bool,
     /// The clip menu asked where the clip's missing file is now.
     wants_link: bool,
     export_open: bool,
@@ -327,6 +329,7 @@ impl Default for ViewState {
             system_menus: false,
             preview: None,
             wants_replace: false,
+            wants_import: false,
             wants_link: false,
             export_open: false,
             project_dialog: None,
@@ -414,6 +417,9 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
     }
     if std::mem::take(&mut view.inspector.wants_lut) {
         view.dialogs.lut(parent);
+    }
+    if std::mem::take(&mut view.wants_import) {
+        view.dialogs.import(parent);
     }
     // Replace clip and Link to media are asked for from a menu, whose own
     // window is closing: the dialog waits until that window is gone.
@@ -2688,6 +2694,22 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
     if shelf == Shelf::Media {
         column.add_space(8.0);
         source_switch(&mut column, view);
+        if !stock {
+            column.add_space(8.0);
+            let import = column
+                .add_enabled(
+                    shell.draft().is_some(),
+                    ui::Button::new("Import")
+                        .with_icon("plus")
+                        .min_size(Vec2::new(0.0, 34.0))
+                        .full_width()
+                        .tip("Import a photo, video or sound into this project"),
+                )
+                .on_disabled_hover_text("Open a project first");
+            if import.clicked() {
+                view.wants_import = true;
+            }
+        }
     }
     if shelf == Shelf::Stickers {
         column.add_space(8.0);
@@ -15030,6 +15052,56 @@ mod tests {
             .find(|pos| pos.y > first.y + 1.0)
             .expect("a second row");
         assert!((below.y - first.y - (SQUARE_CARD + CARD_LABEL + CARD_GAP)).abs() < 0.5);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn the_media_shelf_import_button_asks_for_a_file() {
+        let temp = std::env::temp_dir().join(format!("cutlass-import-btn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        cutlass_store::Folder::new(cutlass_model::Draft::empty("draft"))
+            .save(&temp)
+            .unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        let mut view = ViewState::new();
+        view.library_shelf = Shelf::Media;
+        let ctx = egui::Context::default();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0)));
+        let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: screen,
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        shell.open_folder(&temp).unwrap();
+        let output = frame(&mut shell, &mut view, Vec::new());
+        let button = text_pos(&output, "Import").expect("the Import button") + Vec2::new(4.0, 6.0);
+        frame(
+            &mut shell,
+            &mut view,
+            vec![egui::Event::PointerMoved(button)],
+        );
+        // The press asks; the next frame opens the picker File > Import opens.
+        let press = |pressed| egui::Event::PointerButton {
+            pos: button,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        frame(&mut shell, &mut view, vec![press(true), press(false)]);
+        assert!(view.wants_import);
+        // Free stock has nothing to import into.
+        view.wants_import = false;
+        view.library_stock = true;
+        let output = frame(&mut shell, &mut view, Vec::new());
+        assert!(text_pos(&output, "Import").is_none());
         let _ = std::fs::remove_dir_all(&temp);
     }
 

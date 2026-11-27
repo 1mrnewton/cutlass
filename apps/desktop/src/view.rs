@@ -267,6 +267,8 @@ pub struct ViewState {
     /// range starts from.
     library_picked: Vec<String>,
     library_anchor: Option<String>,
+    /// A box dragged over the library cards from the space between them.
+    library_box: Option<LibraryBox>,
     library_menu: Option<LibraryMenu>,
     /// The library folder shown; empty is the top.
     library_folder: String,
@@ -378,6 +380,7 @@ impl Default for ViewState {
             library_shelf: Shelf::Media,
             library_picked: Vec::new(),
             library_anchor: None,
+            library_box: None,
             library_menu: None,
             library_folder: String::new(),
             library_sort: cutlass_editor::LibrarySort::Name,
@@ -3358,6 +3361,16 @@ fn card_face(bin: bool) -> Vec2 {
     }
 }
 
+/// A box being dragged over the library cards.
+#[derive(Clone, Debug, PartialEq)]
+struct LibraryBox {
+    /// Where the drag began, from the grid's top-left, so the box keeps to
+    /// the cards as they scroll.
+    from: Vec2,
+    /// The cards picked before it, which Shift or Command keeps.
+    kept: Vec<String>,
+}
+
 /// Lay out the cards. Returns the card whose plus was pressed.
 fn card_grid(
     shell: &mut Shell,
@@ -3375,7 +3388,50 @@ fn card_grid(
     let rows = cards.len().div_ceil(cols);
     let pitch = face.y + CARD_LABEL + CARD_GAP;
     let height = rows as f32 * pitch;
-    let (area, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    // The media shelves take a drag from the space around the cards as a
+    // box that picks the cards it touches; it reaches to the foot of the
+    // view so a box can start under the last row.
+    let room = (ui.clip_rect().bottom() - ui.cursor().top()).max(0.0);
+    let (area, space) = if bin {
+        ui.allocate_exact_size(Vec2::new(width, height.max(room)), Sense::click_and_drag())
+    } else {
+        ui.allocate_exact_size(Vec2::new(width, height), Sense::hover())
+    };
+    // It covers the space behind it, so it answers clicks as that does: a
+    // click lets the cards go and a right-click opens the space's menu.
+    if bin && space.clicked() {
+        view.library_picked.clear();
+        view.library_anchor = None;
+        shell.stop_pen();
+    }
+    if bin
+        && space.secondary_clicked()
+        && let Some(at) = space.interact_pointer_pos()
+    {
+        view.library_menu = Some(LibraryMenu {
+            at,
+            target: LibraryTarget::Empty,
+        });
+    }
+    if bin
+        && space.drag_started_by(egui::PointerButton::Primary)
+        && let Some(press) = ui.input(|input| input.pointer.press_origin())
+    {
+        let keep = ui.input(|input| input.modifiers.shift || input.modifiers.command);
+        view.library_box = Some(LibraryBox {
+            from: press - area.min,
+            kept: if keep {
+                view.library_picked.clone()
+            } else {
+                Vec::new()
+            },
+        });
+    }
+    let boxed = view.library_box.as_ref().and_then(|held| {
+        let pointer = ui.input(|input| input.pointer.interact_pos())?;
+        Some(Rect::from_two_pos(area.min + held.from, pointer))
+    });
+    let mut touched = Vec::new();
     let mut hovered_effect = None;
     for (index, card) in cards.iter().enumerate() {
         let origin = area.min
@@ -3384,6 +3440,9 @@ fn card_grid(
                 (index / cols) as f32 * pitch,
             );
         let rect = Rect::from_min_size(origin, Vec2::new(face.x, face.y + CARD_LABEL));
+        if boxed.is_some_and(|boxed| boxed.intersects(rect)) {
+            touched.push(card.id.clone());
+        }
         let folder = card.look == CardLook::Folder;
         let pen = card.look == CardLook::Pen;
         let lit = view.library_picked.contains(&card.id) || (pen && shell.pen().is_some());
@@ -3472,6 +3531,33 @@ fn card_grid(
         }
     }
     note_effect_hover(ui.ctx(), hovered_effect);
+    if let (Some(held), Some(boxed)) = (view.library_box.clone(), boxed) {
+        let mut picked = held.kept;
+        for id in &touched {
+            if !picked.contains(id) {
+                picked.push(id.clone());
+            }
+        }
+        view.library_picked = picked;
+        if let Some(last) = touched.last() {
+            view.library_anchor = Some(last.clone());
+        }
+        let painter = ui.painter().with_clip_rect(ui.clip_rect());
+        painter.rect_filled(
+            boxed,
+            CornerRadius::ZERO,
+            tokens::SELECTED.gamma_multiply(0.25),
+        );
+        painter.rect_stroke(
+            boxed,
+            CornerRadius::ZERO,
+            egui::Stroke::new(1.0, tokens::SELECTED),
+            egui::StrokeKind::Outside,
+        );
+    }
+    if !space.dragged() {
+        view.library_box = None;
+    }
     added
 }
 
@@ -14364,7 +14450,7 @@ mod tests {
     }
 
     #[test]
-    fn command_and_shift_clicks_on_library_cards_pick_several() {
+    fn clicks_with_keys_and_a_dragged_box_pick_several_library_cards() {
         let temp = std::env::temp_dir().join(format!("cutlass-multipick-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&temp);
         cutlass_store::Folder::new(cutlass_model::Draft::empty("draft"))
@@ -14406,8 +14492,10 @@ mod tests {
             Vec::new(),
             egui::Modifiers::default(),
         );
-        let png = text_pos(&output, "pattern.png").expect("the png card");
-        let jpg = text_pos(&output, "pattern.jpg").expect("the jpg card");
+        // On the pictures, where a click lands, not on the names.
+        let up = Vec2::new(0.0, CARD_H / 2.0);
+        let png = text_pos(&output, "pattern.png").expect("the png card") - up;
+        let jpg = text_pos(&output, "pattern.jpg").expect("the jpg card") - up;
         let click = |pos: Pos2, modifiers: egui::Modifiers| {
             let event = |pressed| egui::Event::PointerButton {
                 pos,
@@ -14436,6 +14524,49 @@ mod tests {
         frame(&mut shell, &mut view, click(png, shift), shift);
         frame(&mut shell, &mut view, Vec::new(), shift);
         assert_eq!(view.library_picked.len(), 2, "{:?}", view.library_picked);
+
+        // A plain click on the space around the cards lets them all go.
+        // Under the first row, where a second row has no cards.
+        let empty = jpg + Vec2::new(0.0, 70.0);
+        frame(&mut shell, &mut view, click(empty, plain), plain);
+        frame(&mut shell, &mut view, Vec::new(), plain);
+        assert!(view.library_picked.is_empty(), "{:?}", view.library_picked);
+
+        // A box dragged from that space over both cards picks them both.
+        let drag = |from: Pos2, to: Pos2, modifiers: egui::Modifiers| {
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers,
+            };
+            let mut steps = vec![vec![egui::Event::PointerMoved(from), button(from, true)]];
+            for step in 1..=6 {
+                #[allow(clippy::cast_precision_loss)]
+                let at = from + (to - from) * (step as f32 / 6.0);
+                steps.push(vec![egui::Event::PointerMoved(at)]);
+            }
+            steps.push(vec![button(to, false)]);
+            steps
+        };
+        let corner = png + Vec2::new(20.0, -40.0);
+        for events in drag(empty, corner, plain) {
+            frame(&mut shell, &mut view, events, plain);
+        }
+        frame(&mut shell, &mut view, Vec::new(), plain);
+        assert_eq!(view.library_picked.len(), 2, "{:?}", view.library_picked);
+        assert!(view.library_box.is_none());
+        // Shift keeps what was picked; a box over only the jpg adds nothing
+        // new, and without Shift it picks the jpg alone.
+        let near_jpg = jpg - Vec2::new(0.0, 10.0);
+        for events in drag(empty, near_jpg, shift) {
+            frame(&mut shell, &mut view, events, shift);
+        }
+        assert_eq!(view.library_picked.len(), 2, "{:?}", view.library_picked);
+        for events in drag(empty, near_jpg, plain) {
+            frame(&mut shell, &mut view, events, plain);
+        }
+        assert_eq!(view.library_picked.len(), 1, "{:?}", view.library_picked);
         let _ = std::fs::remove_dir_all(&temp);
     }
 

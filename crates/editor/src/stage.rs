@@ -16,6 +16,8 @@
 use cutlass_model::{Crop, Draft, KeyframeGraph, MaterialRef, Segment, TrackAttribute, clip_at};
 use cutlass_session::{Micros, Request, SegmentId};
 
+use crate::DragKeys;
+
 /// A centre or an edge snaps within this share of the canvas's short side.
 pub const SNAP_REACH: f64 = 0.02;
 /// A turn snaps to a quarter within this many degrees.
@@ -319,6 +321,23 @@ impl StageGesture {
     /// turn to quarters, and the scale to 1.
     #[must_use]
     pub fn step(&self, shift_x: f64, shift_y: f64, pinch: f64, turn: f64) -> StageStep {
+        self.step_held(shift_x, shift_y, pinch, turn, DragKeys::default())
+    }
+
+    /// [`Self::step`] with `keys` held: Shift keeps the move on the axis it
+    /// has gone further along, and the primary key snaps to nothing.
+    #[must_use]
+    pub fn step_held(
+        &self,
+        shift_x: f64,
+        shift_y: f64,
+        pinch: f64,
+        turn: f64,
+        keys: DragKeys,
+    ) -> StageStep {
+        let finite = |value: f64| if value.is_finite() { value } else { 0.0 };
+        let (shift_x, shift_y) = keys.locked(finite(shift_x), finite(shift_y));
+        let snaps = !keys.no_snap;
         let (width, height) = self.canvas;
         let reach = width.min(height) * SNAP_REACH;
         let pinch = if pinch.is_finite() && pinch > 0.0 {
@@ -327,26 +346,26 @@ impl StageGesture {
             1.0
         };
         let mut scale = (self.start.scale * pinch).clamp(MIN_SCALE, MAX_SCALE);
-        if (scale - 1.0).abs() <= SCALE_REACH {
+        if snaps && (scale - 1.0).abs() <= SCALE_REACH {
             scale = 1.0;
         }
         let turn = if turn.is_finite() { turn } else { 0.0 };
         let mut rotation = (self.start.rotation - turn).rem_euclid(360.0);
         let quarter = (rotation / 90.0).round() * 90.0;
-        let square = (rotation - quarter).abs() <= TURN_REACH;
+        let square = snaps && (rotation - quarter).abs() <= TURN_REACH;
         if square {
             rotation = quarter.rem_euclid(360.0);
         }
         let (start_x, start_y) = centre_of(self.canvas, self.start);
-        let finite = |value: f64| if value.is_finite() { value } else { 0.0 };
-        let mut center_x = start_x + finite(shift_x);
-        let mut center_y = start_y + finite(shift_y);
+        let mut center_x = start_x + shift_x;
+        let mut center_y = start_y + shift_y;
         // The drawn half sizes along the canvas axes when the turn is square.
         let (mut half_w, mut half_h) = (self.fitted.0 * scale / 2.0, self.fitted.1 * scale / 2.0);
         if square && (rotation == 90.0 || rotation == 270.0) {
             (half_w, half_h) = (half_h, half_w);
         }
         let mut guides = StageGuides::default();
+        let reach = if snaps { reach } else { -1.0 };
         if let Some(snapped) = snap_axis(center_x, width, half_w, square, reach) {
             guides.vertical = snapped == width / 2.0;
             center_x = snapped;
@@ -909,6 +928,38 @@ mod tests {
         let step = gesture.step(5.0, 5.0, 1.0, 0.0);
         assert!(near(step.pose.x, 0.0) && near(step.pose.y, 0.0));
         assert!(step.guides.horizontal && step.guides.vertical);
+    }
+
+    #[test]
+    fn shift_keeps_a_move_on_one_axis_and_the_primary_key_lets_go_of_snaps() {
+        let draft = draft();
+        let gesture = stage_gesture(&draft, &SegmentId::new("main"), Micros(0), &NoText).unwrap();
+        let locked = DragKeys {
+            lock_axis: true,
+            ..DragKeys::default()
+        };
+        // Mostly across: the small move up or down is dropped.
+        let across = gesture.step_held(300.0, 40.0, 1.0, 0.0, locked);
+        assert!(near(across.pose.y, gesture.start().y));
+        assert!(!near(across.pose.x, gesture.start().x));
+        // Mostly down: the clip stays where it was across.
+        let down = gesture.step_held(25.0, -300.0, 1.0, 0.0, locked);
+        assert!(near(down.pose.x, gesture.start().x));
+        assert!(!near(down.pose.y, gesture.start().y));
+
+        // Close to the middle it snaps there, unless the primary key is held;
+        // so does a turn near a quarter and a scale near 1.
+        let snapped = gesture.step(5.0, 0.0, 1.02, 2.0);
+        assert!(snapped.guides.vertical);
+        let free = DragKeys {
+            no_snap: true,
+            ..DragKeys::default()
+        };
+        let held = gesture.step_held(5.0, 0.0, 1.02, 2.0, free);
+        assert!(!held.guides.vertical && !held.guides.horizontal);
+        assert!(!near(held.pose.x, snapped.pose.x));
+        assert!(!near(held.pose.scale, snapped.pose.scale));
+        assert!(!near(held.pose.rotation, snapped.pose.rotation));
     }
 
     #[test]

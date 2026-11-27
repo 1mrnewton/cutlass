@@ -868,6 +868,9 @@ pub struct Shell {
     gap_menu: Option<GapMenu>,
     /// Auto snap. A new window starts on. The draft does not store it.
     snapping: bool,
+    /// The keys held during the drag under way: Shift keeps it on one axis
+    /// and the primary key lets go of snapping while held.
+    drag_keys: cutlass_editor::DragKeys,
     /// The split tool cuts a clip at the pointer instead of moving it.
     blade: bool,
     /// Clips on a speed curve draw it on their bar.
@@ -1067,6 +1070,7 @@ impl Shell {
             clip_menu: None,
             gap_menu: None,
             snapping: true,
+            drag_keys: cutlass_editor::DragKeys::default(),
             blade: false,
             speed_curves: false,
             selected_marker: None,
@@ -3242,6 +3246,15 @@ impl Shell {
             .map_or((0.0, 0.0), |drag| (drag.grab_x, drag.grab_y))
     }
 
+    /// Where the pointer pressed for the drag of clip `id`, in points.
+    #[must_use]
+    pub fn clip_press(&self, id: &SegmentId) -> Option<(f32, f32)> {
+        self.clip_drag
+            .as_ref()
+            .filter(|drag| &drag.id == id)
+            .map(|drag| (drag.press_x, drag.press_y))
+    }
+
     /// A body drag that stayed on the press is a click, not a move.
     #[must_use]
     pub fn clip_drag_moved(&self, x: f32, y: f32) -> bool {
@@ -4621,8 +4634,19 @@ impl Shell {
         self.snapping = !self.snapping;
     }
 
+    /// The keys held now, which the next drag step reads. The window sets
+    /// them every frame.
+    pub fn set_drag_keys(&mut self, keys: cutlass_editor::DragKeys) {
+        self.drag_keys = keys;
+    }
+
+    #[must_use]
+    pub fn drag_keys(&self) -> cutlass_editor::DragKeys {
+        self.drag_keys
+    }
+
     fn snap_threshold(&self) -> Micros {
-        if self.snapping {
+        if self.snapping && !self.drag_keys.no_snap {
             snap_window(self.pixel_size)
         } else {
             Micros(-1)
@@ -6224,7 +6248,9 @@ impl Shell {
             .stage
             .as_ref()
             .ok_or_else(|| ShellError::Unavailable("no preview gesture is open".to_owned()))?;
-        let step = live.gesture.step(shift_x, shift_y, pinch, turn);
+        let step = live
+            .gesture
+            .step_held(shift_x, shift_y, pinch, turn, self.drag_keys);
         if step.pose == live.last {
             if let Some(live) = self.stage.as_mut() {
                 live.guides = step.guides;
@@ -21754,6 +21780,41 @@ mod tests {
     }
 
     #[test]
+    fn holding_the_primary_key_lets_go_of_snapping_for_that_drag_only() {
+        let temp = Temp::new();
+        trim_project(&temp.path);
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let id = desktop.draft().unwrap().tracks[0].segments[0].id.clone();
+        let y = crate::tokens::LANE_HEIGHT / 2.0;
+        desktop.seek(Micros(1_500_000));
+        let held = cutlass_editor::DragKeys {
+            no_snap: true,
+            ..cutlass_editor::DragKeys::default()
+        };
+        desktop.set_drag_keys(held);
+        desktop.preview_move(id.clone(), lane_time(&desktop, 1_501_000.0), y);
+        assert_eq!(
+            desktop.move_preview().expect("the drag is showing").start,
+            Micros(1_501_000)
+        );
+        assert!(desktop.snap_line().is_none());
+        desktop.preview_edge(id.clone(), TrimEdge::End, lane_time(&desktop, 1_501_000.0));
+        assert_eq!(
+            desktop.preview_span(&id).expect("the edge is showing").1,
+            Micros(1_501_000)
+        );
+        // Let go of the key and the switch, still on, snaps again.
+        desktop.set_drag_keys(cutlass_editor::DragKeys::default());
+        assert!(desktop.snap_enabled());
+        desktop.preview_move(id.clone(), lane_time(&desktop, 1_501_000.0), y);
+        assert_eq!(
+            desktop.move_preview().expect("the drag is showing").start,
+            Micros(1_500_000)
+        );
+    }
+
+    #[test]
     fn dragging_a_clip_follows_the_pointer_and_snaps_without_writing() {
         let temp = Temp::new();
         trim_project(&temp.path);
@@ -22491,6 +22552,28 @@ mod tests {
         let (_, y, _, rotation) = pose(&desktop, "over");
         assert_eq!((y, rotation), (0.0, 270.0));
         assert!(desktop.stage_guides().is_none());
+    }
+
+    #[test]
+    fn a_preview_drag_with_shift_keeps_one_axis_and_the_primary_key_no_snap() {
+        let temp = Temp::new();
+        let mut desktop = stage_project(&temp);
+        desktop.stage_begin(&SegmentId::new("over")).unwrap();
+        desktop.hold_edits(true);
+        desktop.set_drag_keys(cutlass_editor::DragKeys {
+            lock_axis: true,
+            no_snap: true,
+        });
+        // Mostly across, so the small move down is dropped; near the middle
+        // line it is not pulled onto it.
+        let step = desktop.stage_move(300.0, 40.0, 1.0, 87.0).unwrap();
+        assert!(!step.guides.horizontal && !step.guides.vertical);
+        desktop.hold_edits(false);
+        desktop.stage_end();
+        desktop.set_drag_keys(cutlass_editor::DragKeys::default());
+        let (_, y, _, rotation) = pose(&desktop, "over");
+        assert_eq!(y, 0.0, "it stayed on its line across");
+        assert!((rotation - 273.0).abs() < 1e-9, "{rotation}");
     }
 
     #[test]

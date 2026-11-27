@@ -437,6 +437,7 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
     }
     style(ui);
     shell.hold_edits(ui.input(|input| input.pointer.any_down()));
+    shell.set_drag_keys(drag_keys(ui));
     shell.chrome = crate::shell::Chrome::default();
     if shell.poll_job() {
         ui.ctx()
@@ -9206,8 +9207,12 @@ fn paint_clip(
                 shell.select(Some(clip.id.clone()));
             }
         }
-        let pos = pointer_pos(ui, &response);
-        let moved = pos.is_some_and(|pos| shell.clip_drag_moved(pos.x, pos.y));
+        let pointer = pointer_pos(ui, &response);
+        let moved = pointer.is_some_and(|pos| shell.clip_drag_moved(pos.x, pos.y));
+        // With Shift held the clip keeps its row or its time.
+        let held = pointer.map(|pos| held_on_axis(shell, &clip.id, pos, (clip_rect, index)));
+        let pos = held.map(|(pos, _)| pos);
+        let kept_row = held.and_then(|(_, row)| row);
         if moved
             && response.dragged_by(egui::PointerButton::Primary)
             && shell.clip_edge(&clip.id).is_none()
@@ -9217,7 +9222,8 @@ fn paint_clip(
             // The clip keeps the spot it was taken by, so it does not jump to the pointer.
             let (grab_x, grab_y) = shell.clip_grab(&clip.id);
             let x = f64::from(pos.x - grab_x - lanes_left).max(0.0);
-            match lane_spot(boxes, pos).unwrap_or(LaneSpot::On(index)) {
+            let spot = kept_row.or_else(|| lane_spot(boxes, pos));
+            match spot.unwrap_or(LaneSpot::On(index)) {
                 LaneSpot::On(row) => shell.preview_move(clip.id.clone(), x, editor_lane_y(row)),
                 LaneSpot::Between(row) => shell.preview_move_between(clip.id.clone(), x, row),
             }
@@ -9235,10 +9241,18 @@ fn paint_clip(
             }
             shell.cancel_clip_drag();
         } else {
-            let spot = pos
-                .and_then(|pos| lane_spot(boxes, pos))
+            let spot = kept_row
+                .or_else(|| pos.and_then(|pos| lane_spot(boxes, pos)))
                 .unwrap_or(LaneSpot::On(index));
-            finish_clip_pointer(shell, ui, &response, &clip.id, lanes_left, spot, None);
+            finish_clip_pointer(
+                shell,
+                ui,
+                &response,
+                (&clip.id, pos),
+                lanes_left,
+                spot,
+                None,
+            );
         }
     }
     if !ghost {
@@ -9511,11 +9525,12 @@ fn drag_clip_edge(
         let x = f64::from(pos.x - grab_x - lanes_left).max(0.0);
         shell.preview_edge(clip.id.clone(), edge, x);
     }
+    let pos = pointer_pos(ui, &response);
     finish_clip_pointer(
         shell,
         ui,
         &response,
-        &clip.id,
+        (&clip.id, pos),
         lanes_left,
         LaneSpot::On(index),
         Some(edge),
@@ -9700,7 +9715,7 @@ fn finish_clip_pointer(
     shell: &mut Shell,
     ui: &Ui,
     response: &egui::Response,
-    id: &SegmentId,
+    (id, pos): (&SegmentId, Option<Pos2>),
     lanes_left: f32,
     spot: LaneSpot,
     edge: Option<TrimEdge>,
@@ -9708,7 +9723,7 @@ fn finish_clip_pointer(
     if !response.drag_stopped_by(egui::PointerButton::Primary) {
         return;
     }
-    let Some(pos) = pointer_pos(ui, response) else {
+    let Some(pos) = pos else {
         shell.cancel_clip_drag();
         return;
     };
@@ -9727,6 +9742,50 @@ fn finish_clip_pointer(
     // The lanes above were painted from the draft before the drop, so this
     // frame would show the clip back where it was for a moment. Paint it again.
     ui.ctx().request_discard("a clip was dropped");
+}
+
+/// The keys held now, for the drag under way: Shift keeps it on one axis,
+/// and the primary key (Command on a Mac, Control elsewhere) lets go of
+/// snapping.
+fn drag_keys(ui: &Ui) -> cutlass_editor::DragKeys {
+    ui.input(|input| cutlass_editor::DragKeys {
+        lock_axis: input.modifiers.shift,
+        no_snap: input.modifiers.command,
+    })
+}
+
+/// The pointer of a body drag of clip `id`, drawn at `home` on row `row`,
+/// as the drag takes it. With Shift held it is kept on one axis: across,
+/// the clip stays on its row, which is given back to land on; up or down,
+/// it stays at its own time, with no snap to pull it off.
+fn held_on_axis(
+    shell: &mut Shell,
+    id: &SegmentId,
+    pos: Pos2,
+    (home, row): (Rect, usize),
+) -> (Pos2, Option<LaneSpot>) {
+    if !shell.drag_keys().lock_axis || shell.clip_edge(id).is_some() {
+        return (pos, None);
+    }
+    let Some((press_x, press_y)) = shell.clip_press(id) else {
+        return (pos, None);
+    };
+    let (grab_x, grab_y) = shell.clip_grab(id);
+    let across =
+        cutlass_editor::DragKeys::across(f64::from(pos.x - press_x), f64::from(pos.y - press_y));
+    if across {
+        (
+            Pos2::new(pos.x, home.top() + grab_y),
+            Some(LaneSpot::On(row)),
+        )
+    } else {
+        let keys = shell.drag_keys();
+        shell.set_drag_keys(cutlass_editor::DragKeys {
+            no_snap: true,
+            ..keys
+        });
+        (Pos2::new(home.left() + grab_x, pos.y), None)
+    }
 }
 
 /// Where a body drag is over: a row, or the gap above row `n` (the row count
@@ -17753,6 +17812,42 @@ mod tests {
         frame(&mut shell, &mut view, Vec::new());
         assert!(shell.clip_menu().is_none(), "the menu closed");
         assert_eq!(shell.effect_name().as_deref(), Some(second));
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn shift_keeps_a_clip_drag_on_its_row_or_at_its_time() {
+        let temp = std::env::temp_dir().join(format!("cutlass-axislock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft.tracks[0].segments.push(cutlass_model::Segment::new(
+            "a",
+            "color",
+            cutlass_model::TimeRange::new(0, 4_000_000),
+        ));
+        cutlass_store::Folder::new(draft).save(&temp).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        let id = SegmentId::new("a");
+        // Taken 30 points into a clip drawn from (100, 200) on row 2.
+        let home = Rect::from_min_size(Pos2::new(100.0, 200.0), Vec2::new(300.0, 40.0));
+        shell.begin_clip_drag(id.clone(), None, (130.0, 210.0), (30.0, 10.0));
+        let free = held_on_axis(&mut shell, &id, Pos2::new(260.0, 250.0), (home, 2));
+        assert_eq!(free, (Pos2::new(260.0, 250.0), None), "nothing held");
+
+        shell.set_drag_keys(cutlass_editor::DragKeys {
+            lock_axis: true,
+            ..cutlass_editor::DragKeys::default()
+        });
+        // Further across than down: the clip stays on its row.
+        let across = held_on_axis(&mut shell, &id, Pos2::new(260.0, 250.0), (home, 2));
+        assert_eq!(across, (Pos2::new(260.0, 210.0), Some(LaneSpot::On(2))));
+        assert!(!shell.drag_keys().no_snap);
+        // Further down than across: it stays at its own time, unsnapped.
+        let down = held_on_axis(&mut shell, &id, Pos2::new(150.0, 330.0), (home, 2));
+        assert_eq!(down, (Pos2::new(130.0, 330.0), None));
+        assert!(shell.drag_keys().no_snap);
         let _ = std::fs::remove_dir_all(&temp);
     }
 

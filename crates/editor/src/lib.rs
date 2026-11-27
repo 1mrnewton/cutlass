@@ -16,6 +16,7 @@ mod catalog;
 mod clip_rules;
 mod clipboard;
 mod controls;
+mod drag_keys;
 mod effect_shelf;
 mod filmstrip;
 mod fling;
@@ -71,6 +72,7 @@ pub use catalog::{catalog_entries, catalog_search, is_bundled};
 pub use clip_rules::{can_turn, magnet_request};
 pub use clipboard::{ClipboardMiss, CopiedClip, copy_clips, paste_requests, rehome};
 pub use controls::{MAX_VOLUME, SPEED_MARKS, speed_at, speed_position, volume_at, volume_position};
+pub use drag_keys::DragKeys;
 pub use effect_shelf::{
     ADJUSTMENT_CARD, ClipEffect, EFFECT_CARD_PREFIX, EFFECT_LENGTH, EffectCard, EffectPlace,
     FILTER_CARD_PREFIX, carries_clip_effects, effect_cards, effect_categories, effect_of_card,

@@ -669,3 +669,51 @@ fn opening_a_project_takes_out_the_mattes_no_clip_draws_with() {
     drop(shell);
     let _ = std::fs::remove_dir_all(temp);
 }
+
+#[test]
+fn a_body_effect_asks_for_its_clips_subject_and_keeps_that_matte() {
+    let (mut shell, temp) = open("body");
+    let temp: &Path = &temp;
+    shell.select(Some("v".into()));
+    let card = format!("{}recipe/neon-outline", cutlass_editor::EFFECT_CARD_PREFIX);
+    shell.add_effect(&card).unwrap();
+    let effect = shell.selected().unwrap().clone();
+    // No Remove BG on the clip, yet its subject's matte is wanted: the one
+    // Auto removal would make.
+    let wanted = shell.missing_matte(temp);
+    if auto_model_here() {
+        let ask = wanted.expect("the subject's matte is wanted");
+        let auto = matte_ask_with(
+            shell.draft().unwrap(),
+            Some(temp),
+            &"v".into(),
+            Matting::auto(),
+        )
+        .unwrap();
+        assert_eq!(ask.key(), auto.key());
+    } else {
+        assert!(wanted.is_none(), "no model, no job");
+    }
+    keep_matte(&shell, temp, &Matting::auto());
+    assert!(shell.missing_matte(temp).is_none());
+    shell.save().unwrap();
+    let folder = temp.join("Resources/video_matte");
+    let count = || std::fs::read_dir(&folder).unwrap().count();
+    let reopen = |shell: Shell| {
+        drop(shell);
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(temp).unwrap();
+        shell
+    };
+    let mut shell = reopen(shell);
+    assert_eq!(count(), 1, "the subject's matte stays");
+    // With the effect gone, nothing draws with it.
+    shell.select(Some(effect));
+    shell.delete_target().unwrap();
+    shell.save().unwrap();
+    let shell = reopen(shell);
+    assert_eq!(count(), 0);
+    drop(shell);
+    let _ = std::fs::remove_dir_all(temp);
+}

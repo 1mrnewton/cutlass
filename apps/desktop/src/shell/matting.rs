@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 
 use cutlass_effects::{Brush, Matting, MattingMode, Pick, PickClick, Stroke, segment_matting};
-use cutlass_eval::{MatteAsk, matte_ask, matte_ask_with};
+use cutlass_eval::{MatteAsk, matte_ask, matte_ask_with, subject_ask, subject_matting};
 use cutlass_model::{MaterialId, MaterialRef, Micros, SegmentId};
 use cutlass_session::Request;
 use cutlass_store::find_matte;
@@ -112,14 +112,18 @@ fn load_follower(dir: &Path, compute: Compute) -> Result<Box<dyn Follower + Send
 /// `keep`. `false` when that cannot be told for some clip.
 fn used_mattes(draft: &cutlass_model::Draft, root: &Path, keep: &mut Vec<PathBuf>) -> bool {
     for segment in draft.tracks.iter().flat_map(|track| &track.segments) {
-        let Some(matting) = segment_matting(draft, segment) else {
-            continue;
+        // Remove BG's matte, else the one a body effect finds the subject
+        // with.
+        let asked = match segment_matting(draft, segment) {
+            Some(matting) if !matting.ready() => continue,
+            Some(_) => matte_ask(draft, Some(root), &segment.id),
+            None if subject_matting(draft, segment).is_some() => {
+                subject_ask(draft, Some(root), &segment.id)
+            }
+            None => continue,
         };
-        if !matting.ready() {
-            continue;
-        }
         // A file that is gone may not even name a matte: keep them all.
-        let Ok(ask) = matte_ask(draft, Some(root), &segment.id) else {
+        let Ok(ask) = asked else {
             return false;
         };
         if !ask.source.is_file() {
@@ -501,7 +505,9 @@ impl Shell {
             .iter()
             .flat_map(|track| &track.segments)
             .filter_map(|segment| {
-                let matting = segment_matting(draft, segment)?;
+                // Remove BG's matte, else the subject a body effect reads.
+                let own = segment_matting(draft, segment);
+                let matting = own.clone().or_else(|| subject_matting(draft, segment))?;
                 let here = match matting.mode {
                     MattingMode::Auto => auto_model_here(),
                     MattingMode::Custom => follow_model_here(),
@@ -509,7 +515,11 @@ impl Shell {
                 if !here {
                     return None;
                 }
-                matte_ask(draft, Some(root), &segment.id).ok()
+                if own.is_some() {
+                    matte_ask(draft, Some(root), &segment.id).ok()
+                } else {
+                    subject_ask(draft, Some(root), &segment.id).ok()
+                }
             })
             .find(|ask| {
                 find_matte(root, &ask.key(), &ask.range).is_none()

@@ -474,7 +474,7 @@ impl Shell {
                 });
             let landing: Landing = Box::new(move |shell: &mut Shell| match made {
                 Ok(()) => {
-                    shell.preview_cache.borrow_mut().clear();
+                    shell.redraw_preview();
                     Ok(())
                 }
                 Err(None) => Ok(()),

@@ -584,11 +584,7 @@ impl Shell {
             };
             let landing: Landing = Box::new(move |shell: &mut Shell| match made {
                 Ok(()) => {
-                    // The same revision now draws differently.
-                    shell.preview_cache.borrow_mut().clear();
-                    if let Some(gpu) = shell.gpu.as_mut() {
-                        gpu.forget();
-                    }
+                    shell.redraw_preview();
                     Ok(())
                 }
                 Err(None) => Ok(()),

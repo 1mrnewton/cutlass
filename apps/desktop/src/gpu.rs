@@ -147,6 +147,12 @@ impl Preview {
         self.drawn = None;
     }
 
+    /// Whether a frame's key is held as drawn, for tests.
+    #[cfg(test)]
+    pub(crate) fn holds_a_frame(&self) -> bool {
+        self.drawn.is_some()
+    }
+
     /// The canvas as premultiplied RGBA, for tests.
     #[cfg(test)]
     pub(crate) fn read(&self) -> Option<Vec<u8>> {

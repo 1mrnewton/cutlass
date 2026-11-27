@@ -4185,6 +4185,17 @@ impl Shell {
         Ok(())
     }
 
+    /// Draw the preview again from its files: a job that just landed, such
+    /// as a matte or a depth map, makes the same revision and time draw
+    /// differently, so neither the stored frames nor the shown canvas is
+    /// current.
+    pub(crate) fn redraw_preview(&mut self) {
+        self.preview_cache.borrow_mut().clear();
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.forget();
+        }
+    }
+
     /// Add the effects shelf's `card_id` at the playhead, on the first effect
     /// row with room, else on a new one. It runs over every picture below.
     ///
@@ -13218,6 +13229,35 @@ mod tests {
         desktop.undo().unwrap();
         assert_eq!(effects(&desktop).len(), 1);
         assert!(desktop.add_effect("effect:recipe/none").is_err());
+    }
+
+    #[test]
+    fn a_job_that_lands_draws_the_preview_again() {
+        let instance = eframe::wgpu::Instance::new(
+            eframe::wgpu::InstanceDescriptor::new_without_display_handle(),
+        );
+        let Ok(state) = pollster::block_on(eframe::egui_wgpu::RenderState::create(
+            &eframe::egui_wgpu::WgpuConfiguration::default(),
+            &instance,
+            None,
+            eframe::egui_wgpu::RendererOptions::default(),
+        )) else {
+            eprintln!("skipped: no GPU");
+            return;
+        };
+        let temp = Temp::new();
+        Folder::new(Draft::empty("draft")).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.attach_gpu(&state);
+        desktop.add_shape("shape:Rectangle").unwrap();
+        desktop.preview_texture().unwrap().expect("a frame");
+        assert!(desktop.gpu.as_ref().unwrap().holds_a_frame());
+        // A matte, depth map or the like landed: the same key is stale.
+        desktop.redraw_preview();
+        assert!(!desktop.gpu.as_ref().unwrap().holds_a_frame());
+        desktop.preview_texture().unwrap().expect("drawn again");
+        assert!(desktop.gpu.as_ref().unwrap().holds_a_frame());
     }
 
     #[test]

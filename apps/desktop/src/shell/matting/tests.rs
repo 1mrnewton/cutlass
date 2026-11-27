@@ -682,7 +682,8 @@ fn a_body_effect_asks_for_its_clips_subject_and_keeps_that_matte() {
     // Auto removal would make.
     let wanted = shell.missing_matte(temp);
     if auto_model_here() {
-        let ask = wanted.expect("the subject's matte is wanted");
+        let (ask, body) = wanted.expect("the subject's matte is wanted");
+        assert!(body, "its job is named for the person, not Remove BG");
         let auto = matte_ask_with(
             shell.draft().unwrap(),
             Some(temp),

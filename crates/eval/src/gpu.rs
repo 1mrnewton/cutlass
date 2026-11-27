@@ -38,6 +38,13 @@ pub enum GpuSource {
     /// A recipe effect over every layer before it, with its values at this
     /// frame's time, shown only inside its mask when it has one.
     Effect(Vec<Step>, Option<CanvasMasks>),
+    /// A body effect over every layer before it, with its values at this
+    /// frame's time: its steps read `subject`, a canvas the size of this
+    /// one whose alpha is the subject of the clip the effect is bound to.
+    BodyEffect {
+        steps: Vec<Step>,
+        subject: Box<FrameLayers>,
+    },
     /// Colour work (a chroma key, grades, adjust sliders, a LUT) over every
     /// layer before it, its grain at `seed`, shown only inside its mask
     /// when it has one.
@@ -138,6 +145,20 @@ impl GpuLayer {
         Self {
             source: GpuSource::Effect(steps, mask),
             placement: Placement::canvas(width, height),
+            backdrop: None,
+        }
+    }
+
+    /// A body effect over everything below it, reading `subject`, a
+    /// canvas of the same size.
+    pub(crate) fn body(steps: Vec<Step>, subject: FrameLayers) -> Self {
+        let placement = Placement::canvas(subject.width, subject.height);
+        Self {
+            source: GpuSource::BodyEffect {
+                steps,
+                subject: Box::new(subject),
+            },
+            placement,
             backdrop: None,
         }
     }

@@ -685,6 +685,25 @@ fn effect_segments<'a>(
         })
 }
 
+/// Whether a visible body effect is bound to clip `id`: a recipe whose
+/// steps read the subject of the clip they run over.
+#[must_use]
+pub fn body_bound(draft: &Draft, id: &SegmentId) -> bool {
+    draft
+        .tracks
+        .iter()
+        .filter(|track| !track.attribute.contains(TrackAttribute::HIDE))
+        .flat_map(|track| &track.segments)
+        .any(|segment| {
+            segment.visible
+                && segment.bound_clip().as_ref() == Some(id)
+                && is_effect_material(draft, segment)
+                && segment_package_id(draft, segment)
+                    .and_then(bundled_recipe)
+                    .is_some_and(cutlass_effects::Recipe::reads_subject)
+        })
+}
+
 fn find_segment(draft: &Draft, id: &SegmentId) -> Option<(usize, usize)> {
     draft
         .tracks

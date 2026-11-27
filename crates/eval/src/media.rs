@@ -155,6 +155,10 @@ pub struct OpenClips {
     /// Cut-out clips' matte videos for this revision; `None` is a clip
     /// whose matte is not made yet.
     mattes: HashMap<SegmentId, Option<VideoSource>>,
+    /// The matte videos that find the subject of clips a body effect is
+    /// bound to, for clips with no Remove BG of their own; `None` is a
+    /// clip whose matte is not made yet.
+    subjects: HashMap<SegmentId, Option<VideoSource>>,
     nests: HashMap<SegmentId, OpenClips>,
     images: HashMap<String, CpuBytes>,
     /// Title rasters by segment, with the density each was drawn at. A
@@ -190,6 +194,7 @@ impl OpenClips {
             kept_nests: HashMap::new(),
             relights: HashMap::new(),
             mattes: HashMap::new(),
+            subjects: HashMap::new(),
             nests: HashMap::new(),
             images: HashMap::new(),
             texts: HashMap::new(),
@@ -211,6 +216,7 @@ impl OpenClips {
             .values()
             .chain(self.relights.values().flatten())
             .chain(self.mattes.values().flatten())
+            .chain(self.subjects.values().flatten())
         {
             source.set_patient(patient);
         }
@@ -228,6 +234,7 @@ impl OpenClips {
             .values()
             .chain(self.relights.values().flatten())
             .chain(self.mattes.values().flatten())
+            .chain(self.subjects.values().flatten())
         {
             stale |= source.take_stale();
         }
@@ -244,6 +251,7 @@ impl OpenClips {
         self.kept_nests.clear();
         self.relights.clear();
         self.mattes.clear();
+        self.subjects.clear();
         self.nests.clear();
         self.images.clear();
         self.texts.clear();
@@ -333,6 +341,49 @@ impl OpenClips {
     /// The matte video opened for clip `id`.
     fn matte(&self, id: &SegmentId) -> Option<&VideoSource> {
         self.mattes.get(id).and_then(Option::as_ref)
+    }
+
+    /// How the subject of `segment` is found for the body effects bound
+    /// to it, opening the matte video that finds it the first time it is
+    /// drawn this revision. A clip with Remove BG reads its own matte.
+    /// `None` when no body effect is bound to it.
+    fn subject(
+        &mut self,
+        media: &ReaderFactory,
+        draft: &Draft,
+        segment: &Segment,
+    ) -> Option<cutlass_effects::Matting> {
+        let matting = crate::matte::subject_matting(draft, segment)?;
+        if cutlass_effects::segment_matting(draft, segment).is_some() {
+            // Its own matte, opened for the cut.
+            self.matting(media, draft, segment);
+        } else if !self.subjects.contains_key(&segment.id) {
+            let found = crate::matte::subject_video(draft, self.root.as_deref(), &segment.id)
+                .and_then(|(path, from)| {
+                    let mut source = open_segment_from(
+                        media,
+                        draft,
+                        &segment.id,
+                        ClockKind::Export,
+                        1,
+                        path,
+                        from,
+                    )
+                    .ok()?;
+                    let _ = source.read_ahead(media, READ_AHEAD);
+                    source.set_patient(self.patient);
+                    Some(source)
+                });
+            self.subjects.insert(segment.id.clone(), found);
+        }
+        Some(matting)
+    }
+
+    /// The matte video that finds clip `id`'s subject: its own Remove
+    /// BG's, or the one opened for its body effects.
+    fn subject_matte(&self, id: &SegmentId) -> Option<&VideoSource> {
+        self.matte(id)
+            .or_else(|| self.subjects.get(id).and_then(Option::as_ref))
     }
 
     /// The depth video opened for clip `id`.
@@ -461,6 +512,7 @@ impl OpenClips {
         self.kept_nests = std::mem::take(&mut self.nests);
         self.relights.clear();
         self.mattes.clear();
+        self.subjects.clear();
         self.images.clear();
         self.texts.clear();
         self.captions.clear();
@@ -529,6 +581,9 @@ pub(crate) struct Placed<'a> {
     relight: Option<(&'a VideoSource, cutlass_effects::Lighting)>,
     /// The clip's matte video and its Remove BG settings.
     matte: Option<(&'a VideoSource, cutlass_effects::Matting)>,
+    /// The matte video that finds the clip's subject for the body effects
+    /// bound to it, and how it is cut.
+    subject: Option<(&'a VideoSource, Box<cutlass_effects::Matting>)>,
 }
 
 pub(crate) fn picture_transform(
@@ -679,13 +734,14 @@ pub(crate) fn video_layers<'a>(
             let steady = crate::steady::steady_at(clips, draft, segment, time);
             let light = clips.light(media, draft, segment, time);
             let matting = clips.matting(media, draft, segment);
+            let subject = clips.subject(media, draft, segment);
             chosen.push((
                 segment.render_index,
                 track_index,
                 segment_index,
                 segment.id.clone(),
                 transform,
-                (crop, crop_scale, steady, light, matting),
+                (crop, crop_scale, steady, light, matting, subject),
                 backdrop,
             ));
         }
@@ -697,7 +753,7 @@ pub(crate) fn video_layers<'a>(
         segment_index,
         id,
         transform,
-        (crop, crop_scale, steady, light, matting),
+        (crop, crop_scale, steady, light, matting, subject),
         backdrop,
     ) in chosen
     {
@@ -706,6 +762,7 @@ pub(crate) fn video_layers<'a>(
         };
         let relight = clips.depth(&id).zip(light);
         let matte = clips.matte(&id).zip(matting);
+        let subject = clips.subject_matte(&id).zip(subject.map(Box::new));
         layers.push(VideoLayer {
             render_index,
             track_index,
@@ -721,6 +778,7 @@ pub(crate) fn video_layers<'a>(
                 steady,
                 relight,
                 matte,
+                subject,
             },
         });
     }
@@ -764,6 +822,8 @@ pub(crate) fn video_picture(
     let source = clips.sources.get(&segment.id)?;
     let relight = clips.depth(&segment.id).zip(light);
     let matte = clips.matte(&segment.id).zip(matting);
+    // A picture drawn alone has no body effects run over it.
+    let subject = None;
     let placed = Placed {
         source,
         width,
@@ -775,6 +835,7 @@ pub(crate) fn video_picture(
         steady,
         relight,
         matte,
+        subject,
     };
     match placed.sample(time) {
         Sample::Ready(Picture::Cpu(bytes)) => Some(bytes),
@@ -956,6 +1017,30 @@ impl Placed<'_> {
         };
         let grey = orient(grey, matte.display())?;
         (grey.width() > 0 && grey.height() > 0).then_some(grey)
+    }
+
+    /// The clip's subject as GPU layers: the clip cut down to the matte
+    /// that finds it, with no backdrop, light or outline, so its alpha is
+    /// the subject's shape where the clip is placed. `None` until that
+    /// matte is made and decoded, or when the GPU path cannot draw the
+    /// clip: its body effects then leave it as it is.
+    pub(crate) fn subject_gpu(&self, time: Micros) -> Option<Vec<GpuLayer>> {
+        let (video, matting) = self.subject.as_ref()?;
+        let cut = Placed {
+            source: self.source,
+            width: self.width,
+            height: self.height,
+            transform: self.transform,
+            crop: self.crop,
+            crop_scale: self.crop_scale,
+            backdrop: Backdrop::None,
+            steady: self.steady,
+            relight: None,
+            matte: Some((*video, matting.as_ref().clone())),
+            subject: None,
+        };
+        cut.decoded_matte(time)?;
+        cut.gpu(time)
     }
 
     /// This clip as GPU layers: a color backdrop, if any, then the decoded

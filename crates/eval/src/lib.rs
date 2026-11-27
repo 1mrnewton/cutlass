@@ -47,7 +47,7 @@ pub use cutlass_engine::{
 };
 pub use cutlass_gpu::{ToneCurve, YuvMatrix, YuvTone};
 pub use cutlass_model::Micros;
-pub use effect::recipe_effect_clips;
+pub use effect::{body_bound, recipe_effect_clips};
 pub use enhance::{
     Blend, CopyLevels, DEFLICKER_MODEL, DENOISE_MODEL, ENHANCE_MODEL, EnhanceAsk, EnhanceError,
     EnhanceFrames, INTERPOLATE_MODEL, MOTION_BLUR_MODEL, clip_copy_ask, copy_ask, enhance_ask,
@@ -61,7 +61,10 @@ pub use freeze::{
 pub use gpu::{FrameLayers, GpuBackdrop, GpuLayer, GpuSource, SelectionCut, YuvSamples};
 pub use heard::{ClipAsk, Heard};
 pub use mask_art::text_mask_art;
-pub use matte::{MATTE_AUTO_MODEL, MATTE_FOLLOW_MODEL, MatteAsk, matte_ask, matte_ask_with};
+pub use matte::{
+    MATTE_AUTO_MODEL, MATTE_FOLLOW_MODEL, MatteAsk, matte_ask, matte_ask_with, subject_ask,
+    subject_matting,
+};
 pub use media::OpenClips;
 pub use reframe::{REFRAME_MODEL, REFRAME_RATE, ReframeAsk, reframe_ask};
 pub use relight::{RELIGHT_MODEL, RelightAsk, relight_ask};

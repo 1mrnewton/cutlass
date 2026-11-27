@@ -310,19 +310,48 @@ fn gpu_layers(
         }) {
             own.push(GpuLayer::package(pass, extent.width, extent.height));
         }
-        own.extend(
-            bound
-                .iter()
-                .filter(|mark| mark.bound == Some((layer.key.1, layer.key.2)))
-                .map(|mark| {
-                    effect(RecipeMark {
-                        key: mark.key,
-                        steps: mark.steps.clone(),
-                        bound: mark.bound,
-                        mask: mark.mask.clone(),
-                    })
+        let bound_here: Vec<&RecipeMark> = bound
+            .iter()
+            .filter(|mark| mark.bound == Some((layer.key.1, layer.key.2)))
+            .collect();
+        // What a body effect bound here reads: a video clip cut down to
+        // the matte that finds its subject, or a title, sticker or shape
+        // as it is drawn, whose alpha is its own shape; then the clip's own
+        // masks and selection, so a cut-down clip's subject is cut too.
+        let subject = bound_here
+            .iter()
+            .any(|mark| cutlass_effects::steps_read_subject(&mark.steps))
+            .then(|| match &layer.paint {
+                Paint::Video(placed) => placed.subject_gpu(time),
+                _ => Some(drawn.clone()),
+            })
+            .flatten()
+            .map(|mut subject| {
+                subject.extend(own.iter().cloned());
+                subject
+            });
+        own.extend(bound_here.into_iter().map(|mark| {
+            match &subject {
+                Some(subject) if cutlass_effects::steps_read_subject(&mark.steps) => {
+                    GpuLayer::body(
+                        mark.steps.clone(),
+                        FrameLayers {
+                            width: extent.width,
+                            height: extent.height,
+                            layers: subject.clone(),
+                        },
+                    )
+                }
+                // With no subject yet, a body effect's blocks leave the
+                // clip as it is.
+                _ => effect(RecipeMark {
+                    key: mark.key,
+                    steps: mark.steps.clone(),
+                    bound: mark.bound,
+                    mask: mark.mask.clone(),
                 }),
-        );
+            }
+        }));
         let mode = draft
             .tracks
             .get(layer.key.1)

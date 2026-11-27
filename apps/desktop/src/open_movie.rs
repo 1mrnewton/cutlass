@@ -755,6 +755,7 @@ fn decodes_on_gpu(frame: &cutlass_eval::FrameLayers) -> bool {
         cutlass_eval::GpuSource::Yuv { .. } => true,
         cutlass_eval::GpuSource::Nested(child)
         | cutlass_eval::GpuSource::Blend { layers: child, .. } => decodes_on_gpu(child),
+        cutlass_eval::GpuSource::BodyEffect { subject, .. } => decodes_on_gpu(subject),
         cutlass_eval::GpuSource::Rgba(_)
         | cutlass_eval::GpuSource::Effect(..)
         | cutlass_eval::GpuSource::Colour { .. }
@@ -776,6 +777,7 @@ fn decodes_in_place(frame: &cutlass_eval::FrameLayers) -> bool {
         }
         cutlass_eval::GpuSource::Nested(child)
         | cutlass_eval::GpuSource::Blend { layers: child, .. } => decodes_in_place(child),
+        cutlass_eval::GpuSource::BodyEffect { subject, .. } => decodes_in_place(subject),
         cutlass_eval::GpuSource::Rgba(_)
         | cutlass_eval::GpuSource::Effect(..)
         | cutlass_eval::GpuSource::Colour { .. }

@@ -122,6 +122,55 @@ mod tests {
     }
 
     #[test]
+    fn a_body_effect_card_lights_the_person_in_its_scene() {
+        let mut desktop = shell();
+        let instance = eframe::wgpu::Instance::new(
+            eframe::wgpu::InstanceDescriptor::new_without_display_handle(),
+        );
+        let Ok(state) = pollster::block_on(eframe::egui_wgpu::RenderState::create(
+            &eframe::egui_wgpu::WgpuConfiguration::default(),
+            &instance,
+            None,
+            eframe::egui_wgpu::RendererOptions::default(),
+        )) else {
+            eprintln!("skipped: no GPU");
+            return;
+        };
+        desktop.attach_gpu(&state);
+        let scene = cutlass_effects::preview_scene("dancer").unwrap();
+        let card = format!("{}recipe/neon-outline", cutlass_editor::EFFECT_CARD_PREFIX);
+        let (lit, _) = desktop.effect_still(&card).unwrap();
+        let changed = |x: usize, y: usize| {
+            let at = (y * 288 + x) * 4;
+            lit[at..at + 3] != scene.rgba[at..at + 3]
+        };
+        // The outline runs round the dancer, and the top-left corner, far
+        // from her, is as it was.
+        let lit_share = (0..192)
+            .flat_map(|y| (0..288).map(move |x| (x, y)))
+            .filter(|(x, y)| changed(*x, *y))
+            .count();
+        assert!(lit_share > 300, "{lit_share} pixels lit");
+        assert!(!changed(2, 2));
+        // Every body card differs from its plain scene.
+        for recipe in cutlass_effects::bundled() {
+            if !recipe.reads_subject() {
+                continue;
+            }
+            let card = format!(
+                "{}{}",
+                cutlass_editor::EFFECT_CARD_PREFIX,
+                recipe.effect_id()
+            );
+            let (drawn, _) = desktop.effect_still(&card).unwrap();
+            let plain = &cutlass_effects::preview_scene(recipe.preview_scene())
+                .unwrap()
+                .rgba;
+            assert_ne!(&drawn, plain, "{}", recipe.id);
+        }
+    }
+
+    #[test]
     fn a_transition_card_shows_its_scenes_crossing() {
         let mut desktop = shell();
         let card = super::super::transition_offers()

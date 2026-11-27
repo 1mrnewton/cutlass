@@ -81,8 +81,8 @@ pub use package::{
     plugin_package_id, segment_package_id, transition_package_id, video_package_id,
 };
 pub use preview::{
-    DEFAULT_POSTER, DEFAULT_PREVIEW_SCENE, PREVIEW_LOOP, PREVIEW_RATE, PreviewScene, preview_scene,
-    preview_scenes, preview_time,
+    DEFAULT_POSTER, DEFAULT_PREVIEW_SCENE, PREVIEW_LOOP, PREVIEW_RATE, PreviewScene,
+    SUBJECT_SCENES, preview_scene, preview_scenes, preview_subject, preview_time,
 };
 pub use recipe::{
     BLEND_PLAIN_MODES, BODY_CATEGORY, Block, CLOCK_VERSION, Clock, Control, ControlUnit, Curve,

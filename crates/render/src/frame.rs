@@ -72,7 +72,11 @@ fn layers_of(frame: &FrameLayers) -> Result<Vec<Layer<'_>>, RenderError> {
                     .map(|backdrop| (backdrop.cover, backdrop.radius)),
             },
             GpuSource::Effect(steps, mask) => Layer::Effect(steps, mask.as_ref()),
-            GpuSource::BodyEffect { steps, subject } => {
+            GpuSource::BodyEffect {
+                steps,
+                subject,
+                mask,
+            } => {
                 if (subject.width, subject.height) != (frame.width, frame.height) {
                     return Err(RenderError::Size {
                         width: subject.width,
@@ -82,6 +86,7 @@ fn layers_of(frame: &FrameLayers) -> Result<Vec<Layer<'_>>, RenderError> {
                 Layer::BodyEffect {
                     steps,
                     subject: layers_of(subject)?,
+                    mask: mask.as_ref(),
                 }
             }
             GpuSource::Colour { colour, seed, mask } => Layer::Colour {

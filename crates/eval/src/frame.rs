@@ -259,6 +259,7 @@ fn gpu_layers(
                 // Its subjects are filled in as the clips under it are drawn.
                 GpuLayer::body(
                     mark.steps,
+                    mark.mask,
                     FrameLayers {
                         width: extent.width,
                         height: extent.height,
@@ -377,6 +378,7 @@ fn gpu_layers(
                 Some(subject) if cutlass_effects::steps_read_subject(&mark.steps) => {
                     GpuLayer::body(
                         mark.steps.clone(),
+                        mark.mask.clone(),
                         FrameLayers {
                             width: extent.width,
                             height: extent.height,
@@ -450,7 +452,12 @@ fn gpu_layers(
 /// blocks leave the picture as it is. Any other layer as it is.
 fn with_subjects(layer: GpuLayer, below: &[GpuLayer]) -> GpuLayer {
     let GpuLayer {
-        source: crate::gpu::GpuSource::BodyEffect { steps, subject },
+        source:
+            crate::gpu::GpuSource::BodyEffect {
+                steps,
+                subject,
+                mask,
+            },
         placement,
         backdrop,
     } = layer
@@ -458,7 +465,7 @@ fn with_subjects(layer: GpuLayer, below: &[GpuLayer]) -> GpuLayer {
         return layer;
     };
     if below.is_empty() {
-        return GpuLayer::effect(steps, None, subject.width, subject.height);
+        return GpuLayer::effect(steps, mask, subject.width, subject.height);
     }
     GpuLayer {
         source: crate::gpu::GpuSource::BodyEffect {
@@ -467,6 +474,7 @@ fn with_subjects(layer: GpuLayer, below: &[GpuLayer]) -> GpuLayer {
                 layers: below.to_vec(),
                 ..*subject
             }),
+            mask,
         },
         placement,
         backdrop,

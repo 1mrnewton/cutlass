@@ -44,6 +44,7 @@ pub enum GpuSource {
     BodyEffect {
         steps: Vec<Step>,
         subject: Box<FrameLayers>,
+        mask: Option<CanvasMasks>,
     },
     /// Colour work (a chroma key, grades, adjust sliders, a LUT) over every
     /// layer before it, its grain at `seed`, shown only inside its mask
@@ -171,13 +172,14 @@ impl GpuLayer {
     }
 
     /// A body effect over everything below it, reading `subject`, a
-    /// canvas of the same size.
-    pub(crate) fn body(steps: Vec<Step>, subject: FrameLayers) -> Self {
+    /// canvas of the same size, shown only inside `mask` when it has one.
+    pub(crate) fn body(steps: Vec<Step>, mask: Option<CanvasMasks>, subject: FrameLayers) -> Self {
         let placement = Placement::canvas(subject.width, subject.height);
         Self {
             source: GpuSource::BodyEffect {
                 steps,
                 subject: Box::new(subject),
+                mask,
             },
             placement,
             backdrop: None,

@@ -341,6 +341,7 @@ mod tests {
             Some(subject) => Layer::BodyEffect {
                 steps,
                 subject: vec![frame(), picture(subject)],
+                mask: None,
             },
             None => Layer::Effect(steps, None),
         };
@@ -513,6 +514,7 @@ mod tests {
                     Layer::BodyEffect {
                         steps: &steps,
                         subject: vec![picture(&subject)],
+                        mask: None,
                     },
                 ],
             )

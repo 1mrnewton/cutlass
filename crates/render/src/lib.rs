@@ -576,17 +576,22 @@ impl Renderer {
                         Placement::canvas(size.0, size.1),
                     ));
                 }
-                Layer::BodyEffect { steps, subject } => {
+                Layer::BodyEffect {
+                    steps,
+                    subject,
+                    mask,
+                } => {
                     if steps.is_empty() {
                         continue;
                     }
                     let first = blur::scratch(&self.pool, device, size);
                     Self::paint(&self.layers, encoder, &first, &bound);
+                    let before = mask.map(|_| first.clone());
                     // The subject on a canvas of its own, placed as the
                     // clip is on this one.
                     let held = blur::scratch(&self.pool, device, size);
                     self.draw_into(encoder, &held, size, subject, full)?;
-                    let result = self.effects.run_with(
+                    let mut result = self.effects.run_with(
                         device,
                         queue,
                         encoder,
@@ -595,6 +600,14 @@ impl Renderer {
                         steps,
                         Some(&held),
                     );
+                    // A masked body effect shows only inside its shape.
+                    if let (Some(mask), Some(before)) = (mask, before) {
+                        let kept = blur::scratch(&self.pool, device, size);
+                        let mask = scaled_mask(mask, scale);
+                        self.keep
+                            .run(device, queue, encoder, &before, &result, &kept, &mask)?;
+                        result = kept;
+                    }
                     let uploaded = layer::Uploaded {
                         views: [result.clone(), result.clone(), result],
                         size,

@@ -88,6 +88,7 @@ fn preview(
                     },
                     place,
                 )],
+                mask: None,
             },
             None => Layer::Effect(&steps, None),
         };

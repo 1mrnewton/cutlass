@@ -142,10 +142,12 @@ pub enum Layer<'a> {
     Effect(&'a [Step], Option<&'a cutlass_effects::CanvasMasks>),
     /// A body effect over everything drawn before it in the same list: its
     /// steps read `subject`, layers drawn on a canvas the size of this one
-    /// whose alpha is the subject of the clip the effect is bound to.
+    /// whose alpha is the subject of the clip the effect is bound to,
+    /// shown only inside `mask` when it has one.
     BodyEffect {
         steps: &'a [Step],
         subject: Vec<Layer<'a>>,
+        mask: Option<&'a cutlass_effects::CanvasMasks>,
     },
     /// Colour work (a chroma key, grades, adjust sliders, a LUT) over
     /// everything drawn before it in the same list, shown only inside

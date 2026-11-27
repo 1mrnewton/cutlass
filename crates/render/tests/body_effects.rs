@@ -179,3 +179,36 @@ fn a_color_pop_keeps_colour_only_on_the_subject() {
         "the background is untouched: {world:?}"
     );
 }
+
+#[test]
+fn a_masked_outline_lights_only_inside_its_mask() {
+    let Some(renderer) = renderer() else { return };
+    let plain = draw(&renderer, &scene(None));
+    let lit = draw(&renderer, &scene(Some("recipe/neon-outline")));
+    // The effect cut to the same rectangle as the square: the ring just
+    // outside the square is outside the mask too.
+    let mut session = Session::open(scene(Some("recipe/neon-outline")));
+    session
+        .apply(
+            0,
+            &[Request::SetColorMask {
+                segment_id: "fx".into(),
+                material_id: "fx-mask".into(),
+                mask: Some(Mask::new(MaskShape::Rectangle)),
+            }],
+        )
+        .expect("mask");
+    let masked = draw(&renderer, session.draft());
+    let grey = |x: u32| at(&plain, x, 32)[0] > 64;
+    let left = (0..WIDTH).find(|x| grey(*x)).expect("the rectangle");
+    let ring = (left - 2, 32);
+    assert!(
+        at(&lit, ring.0, ring.1)[2] > at(&plain, ring.0, ring.1)[2] + 60,
+        "unmasked, the ring shows"
+    );
+    assert_eq!(
+        at(&masked, ring.0, ring.1),
+        at(&plain, ring.0, ring.1),
+        "masked, it does not"
+    );
+}

@@ -324,6 +324,7 @@ fn draw_effect(
                 },
                 place,
             )],
+            mask: None,
         },
         _ => Layer::Effect(&steps, None),
     };

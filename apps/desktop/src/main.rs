@@ -45,6 +45,7 @@ fn main() -> ExitCode {
     let _opened = cutlass::boot(None);
     if !matches!(command, Command::New(_)) {
         cutlass::gpu_trust::start_check();
+        cutlass::shell::find_subjects_live();
     }
     let opened = match command {
         Command::Mcp(path) => {

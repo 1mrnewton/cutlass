@@ -117,6 +117,13 @@ pub fn compute() -> Compute {
     Compute::best()
 }
 
+/// Whether no check is running: the GPU is trusted or it is not, and
+/// [`compute`] would not wait.
+#[must_use]
+pub fn settled() -> bool {
+    STATE.lock().map_or(true, |state| *state != State::Running)
+}
+
 /// Run `cutlass gpu-check` and read its answer.
 fn run_check() -> Result<GpuCheck, String> {
     let program = std::env::current_exe().map_err(|error| format!("no program path: {error}"))?;

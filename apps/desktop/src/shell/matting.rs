@@ -524,6 +524,9 @@ impl Shell {
                     matte_ask(draft, Some(root), &segment.id)
                         .ok()
                         .map(|ask| (ask, false))
+                } else if super::subject::live() {
+                    // Found as each frame is drawn.
+                    None
                 } else {
                     subject_ask(draft, Some(root), &segment.id)
                         .ok()

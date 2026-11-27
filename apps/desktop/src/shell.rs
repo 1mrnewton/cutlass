@@ -81,6 +81,8 @@ mod shape;
 mod sound;
 mod speech_model;
 mod stable;
+mod subject;
+pub use subject::install as find_subjects_live;
 mod sync;
 mod template;
 mod thumbnail;

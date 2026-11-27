@@ -6996,10 +6996,10 @@ fn chain_scroll(layout: &LaneLayout, up: f32, down: f32, delta: f32) -> (f32, f3
 /// Rows sit this far apart: a hairline of the panel shows between them.
 const LANE_GAP: f32 = 1.0;
 
-/// The space kept past the top lane and the bottom one: a regular lane and
-/// the gap beside it.
+/// The space kept past the top lane and the bottom one, room enough to
+/// drop a clip into a new lane there.
 fn lane_room() -> f32 {
-    row_height(RowSize::Thin) + LANE_GAP
+    40.0 + LANE_GAP
 }
 
 /// This frame's wheel, whether the zoom modifier is held, and the pointer.
@@ -8277,7 +8277,8 @@ fn clip_inset(size: RowSize) -> f32 {
     match size {
         RowSize::Main => tokens::MAIN_CLIP_INSET,
         RowSize::Picture => tokens::PICTURE_CLIP_INSET,
-        RowSize::Audio | RowSize::Thin => tokens::CLIP_INSET,
+        RowSize::Audio => tokens::CLIP_INSET,
+        RowSize::Thin => tokens::THIN_CLIP_INSET,
     }
 }
 
@@ -13335,7 +13336,7 @@ mod tests {
             area,
         );
         let heights: Vec<f32> = rows.iter().map(Rect::height).collect();
-        assert_eq!(heights, [40.0, 76.0, 58.0]);
+        assert_eq!(heights, [26.0, 76.0, 58.0]);
         assert_eq!(rows[1].center().y, 200.0);
         assert_eq!(rows[2].top() - rows[1].bottom(), LANE_GAP);
     }
@@ -13352,7 +13353,7 @@ mod tests {
         let (decoders, encoders) = crate::register_codecs();
         let shell = Shell::new(decoders, encoders, Settings::default());
         let grown = clip_bounds(&shell, RowSize::Thin, Micros(0), Micros(1), tall, 0.0);
-        assert_eq!(grown.height(), 100.0 - 2.0 * tokens::CLIP_INSET);
+        assert_eq!(grown.height(), 100.0 - 2.0 * tokens::THIN_CLIP_INSET);
         let kept = clip_bounds(&shell, RowSize::Thin, Micros(0), Micros(1), usual, 0.0);
         assert_eq!(kept.height(), tokens::CLIP_HEIGHT);
     }

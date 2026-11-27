@@ -216,14 +216,17 @@ pub const MAIN_CLIP_HEIGHT: f32 = 56.0;
 pub const PICTURE_CLIP_HEIGHT: f32 = 36.0;
 /// An audio clip: a header row over its waveform.
 pub const AUDIO_CLIP_HEIGHT: f32 = 46.0;
-/// Any other clip.
-pub const CLIP_HEIGHT: f32 = 28.0;
+/// Any other clip: text, stickers, effects, filters, adjustments. They
+/// stack tight, so many fit over the main track.
+pub const CLIP_HEIGHT: f32 = 22.0;
 /// The gap above and below a main-track clip inside its lane row.
 pub const MAIN_CLIP_INSET: f32 = 10.0;
 /// The gap above and below an overlay picture clip.
 pub const PICTURE_CLIP_INSET: f32 = 3.0;
-/// The gap above and below any other clip.
+/// The gap above and below an audio clip.
 pub const CLIP_INSET: f32 = 6.0;
+/// The gap above and below any other clip.
+pub const THIN_CLIP_INSET: f32 = 2.0;
 /// The level meter's column at the timeline's right edge.
 pub const METER_WIDTH: f32 = 40.0;
 /// The meter's bars: quiet, loud (from -12 dB), and near full scale (from

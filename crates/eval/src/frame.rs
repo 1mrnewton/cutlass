@@ -597,7 +597,7 @@ fn stack_of<'a>(layers: &'a [Ordered<'a>]) -> Vec<StackLayer<'a>> {
 enum Paint<'a> {
     Solid(SolidColor),
     Text(crate::text::PlacedText),
-    Video(Placed<'a>),
+    Video(Box<Placed<'a>>),
     Lottie(PlacedLottie),
     Nest(NestedPicture),
     Mixed(Mixed),
@@ -634,7 +634,7 @@ impl Ordered<'_> {
         match &self.paint {
             Paint::Solid(solid) => solid,
             Paint::Text(text) => text,
-            Paint::Video(video) => video,
+            Paint::Video(video) => video.as_ref(),
             Paint::Lottie(lottie) => lottie,
             Paint::Nest(nested) => nested,
             Paint::Mixed(mixed) => mixed,
@@ -743,7 +743,7 @@ fn ordered<'a>(
     for video in videos {
         layers.push(Ordered {
             key: (video.render_index, video.track_index, video.segment_index),
-            paint: Paint::Video(video.placed),
+            paint: Paint::Video(Box::new(video.placed)),
         });
     }
     for nested in nests {

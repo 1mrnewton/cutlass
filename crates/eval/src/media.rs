@@ -155,10 +155,10 @@ pub struct OpenClips {
     /// Cut-out clips' matte videos for this revision; `None` is a clip
     /// whose matte is not made yet.
     mattes: HashMap<SegmentId, Option<VideoSource>>,
-    /// The matte videos that find the subject of clips a body effect is
-    /// bound to, for clips with no Remove BG of their own; `None` is a
-    /// clip whose matte is not made yet.
-    subjects: HashMap<SegmentId, Option<VideoSource>>,
+    /// How the subject of clips a body effect is bound to is found, for
+    /// clips with no Remove BG of their own; `None` is a clip whose subject
+    /// cannot be found yet.
+    subjects: HashMap<SegmentId, Option<Subject>>,
     nests: HashMap<SegmentId, OpenClips>,
     images: HashMap<String, CpuBytes>,
     /// Title rasters by segment, with the density each was drawn at. A
@@ -179,6 +179,8 @@ pub struct OpenClips {
     steadies: HashMap<SegmentId, Arc<crate::steady::Steady>>,
     /// Reframed clips' planned windows, by segment.
     reframes: HashMap<SegmentId, Arc<crate::reframe::Reframed>>,
+    /// The finder these clips use in place of the process's, if any.
+    finder: Option<Arc<dyn crate::subject::SubjectFinder>>,
 }
 
 impl OpenClips {
@@ -204,7 +206,14 @@ impl OpenClips {
             lotties: HashMap::new(),
             steadies: HashMap::new(),
             reframes: HashMap::new(),
+            finder: None,
         }
+    }
+
+    /// Finds body-effect subjects with `finder` in place of the one
+    /// [`crate::set_subject_finder`] set, from the next revision.
+    pub fn set_subject_finder(&mut self, finder: Option<Arc<dyn crate::subject::SubjectFinder>>) {
+        self.finder = finder;
     }
 
     /// Wait for every clip's picture, as export must, or show a clip's last
@@ -216,7 +225,7 @@ impl OpenClips {
             .values()
             .chain(self.relights.values().flatten())
             .chain(self.mattes.values().flatten())
-            .chain(self.subjects.values().flatten())
+            .chain(self.subjects.values().flatten().filter_map(Subject::made))
         {
             source.set_patient(patient);
         }
@@ -234,7 +243,7 @@ impl OpenClips {
             .values()
             .chain(self.relights.values().flatten())
             .chain(self.mattes.values().flatten())
-            .chain(self.subjects.values().flatten())
+            .chain(self.subjects.values().flatten().filter_map(Subject::made))
         {
             stale |= source.take_stale();
         }
@@ -358,32 +367,46 @@ impl OpenClips {
             // Its own matte, opened for the cut.
             self.matting(media, draft, segment);
         } else if !self.subjects.contains_key(&segment.id) {
-            let found = crate::matte::subject_video(draft, self.root.as_deref(), &segment.id)
-                .and_then(|(path, from)| {
-                    let mut source = open_segment_from(
-                        media,
-                        draft,
-                        &segment.id,
-                        ClockKind::Export,
-                        1,
-                        path,
-                        from,
-                    )
-                    .ok()?;
-                    let _ = source.read_ahead(media, READ_AHEAD);
-                    source.set_patient(self.patient);
-                    Some(source)
-                });
+            // Found as it is drawn when the app gave a finder, else read
+            // from the matte a job made.
+            let live = self
+                .finder
+                .clone()
+                .or_else(crate::subject::subject_finder)
+                .map(|finder| Subject::Live(crate::subject::LiveSubject::new(finder)));
+            let found = live.or_else(|| {
+                crate::matte::subject_video(draft, self.root.as_deref(), &segment.id).and_then(
+                    |(path, from)| {
+                        let mut source = open_segment_from(
+                            media,
+                            draft,
+                            &segment.id,
+                            ClockKind::Export,
+                            1,
+                            path,
+                            from,
+                        )
+                        .ok()?;
+                        let _ = source.read_ahead(media, READ_AHEAD);
+                        source.set_patient(self.patient);
+                        Some(Subject::Made(Box::new(source)))
+                    },
+                )
+            });
             self.subjects.insert(segment.id.clone(), found);
         }
         Some(matting)
     }
 
-    /// The matte video that finds clip `id`'s subject: its own Remove
-    /// BG's, or the one opened for its body effects.
-    fn subject_matte(&self, id: &SegmentId) -> Option<&VideoSource> {
+    /// What finds clip `id`'s subject: its own Remove BG's matte, or the
+    /// matte or finder opened for its body effects.
+    fn subject_matte(&self, id: &SegmentId) -> Option<MatteFrom<'_>> {
         self.matte(id)
-            .or_else(|| self.subjects.get(id).and_then(Option::as_ref))
+            .map(MatteFrom::Made)
+            .or_else(|| match self.subjects.get(id)?.as_ref()? {
+                Subject::Made(video) => Some(MatteFrom::Made(video)),
+                Subject::Live(live) => Some(MatteFrom::Live(live)),
+            })
     }
 
     /// The depth video opened for clip `id`.
@@ -567,6 +590,30 @@ pub(crate) struct PictureTransform {
     density: f64,
 }
 
+/// How a clip's body-effect subject is found this revision.
+enum Subject {
+    /// From the matte video a job made.
+    Made(Box<VideoSource>),
+    /// By the app's finder as the clip is drawn.
+    Live(crate::subject::LiveSubject),
+}
+
+impl Subject {
+    fn made(&self) -> Option<&VideoSource> {
+        match self {
+            Self::Made(video) => Some(video),
+            Self::Live(_) => None,
+        }
+    }
+}
+
+/// Where a clip's matte comes from as it is drawn.
+#[derive(Clone, Copy)]
+pub(crate) enum MatteFrom<'a> {
+    Made(&'a VideoSource),
+    Live(&'a crate::subject::LiveSubject),
+}
+
 pub(crate) struct Placed<'a> {
     source: &'a VideoSource,
     width: u32,
@@ -580,10 +627,10 @@ pub(crate) struct Placed<'a> {
     /// The clip's depth video and the light over it at this frame.
     relight: Option<(&'a VideoSource, cutlass_effects::Lighting)>,
     /// The clip's matte video and its Remove BG settings.
-    matte: Option<(&'a VideoSource, cutlass_effects::Matting)>,
-    /// The matte video that finds the clip's subject for the body effects
-    /// bound to it, and how it is cut.
-    subject: Option<(&'a VideoSource, Box<cutlass_effects::Matting>)>,
+    matte: Option<(MatteFrom<'a>, cutlass_effects::Matting)>,
+    /// What finds the clip's subject for the body effects bound to it, and
+    /// how it is cut.
+    subject: Option<(MatteFrom<'a>, Box<cutlass_effects::Matting>)>,
 }
 
 pub(crate) fn picture_transform(
@@ -761,7 +808,7 @@ pub(crate) fn video_layers<'a>(
             continue;
         };
         let relight = clips.depth(&id).zip(light);
-        let matte = clips.matte(&id).zip(matting);
+        let matte = clips.matte(&id).map(MatteFrom::Made).zip(matting);
         let subject = clips.subject_matte(&id).zip(subject.map(Box::new));
         layers.push(VideoLayer {
             render_index,
@@ -821,7 +868,7 @@ pub(crate) fn video_picture(
     let matting = clips.matting(media, draft, segment);
     let source = clips.sources.get(&segment.id)?;
     let relight = clips.depth(&segment.id).zip(light);
-    let matte = clips.matte(&segment.id).zip(matting);
+    let matte = clips.matte(&segment.id).map(MatteFrom::Made).zip(matting);
     // A picture drawn alone has no body effects run over it.
     let subject = None;
     let placed = Placed {
@@ -1012,10 +1059,15 @@ impl Placed<'_> {
     /// decoded.
     fn decoded_matte(&self, time: Micros) -> Option<CpuBytes> {
         let (matte, _) = self.matte.as_ref()?;
-        let Sample::Ready(Picture::Cpu(grey)) = matte.sample(time) else {
-            return None;
+        let grey = match matte {
+            MatteFrom::Made(video) => {
+                let Sample::Ready(Picture::Cpu(grey)) = video.sample(time) else {
+                    return None;
+                };
+                orient(grey, video.display())?
+            }
+            MatteFrom::Live(live) => orient(live.matte(self.source, time)?, self.source.display())?,
         };
-        let grey = orient(grey, matte.display())?;
         (grey.width() > 0 && grey.height() > 0).then_some(grey)
     }
 

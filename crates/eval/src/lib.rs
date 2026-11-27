@@ -36,6 +36,7 @@ mod scenes;
 mod sources;
 mod stable;
 mod steady;
+mod subject;
 mod text;
 mod track;
 mod transition;
@@ -70,6 +71,7 @@ pub use reframe::{REFRAME_MODEL, REFRAME_RATE, ReframeAsk, reframe_ask};
 pub use relight::{RELIGHT_MODEL, RelightAsk, relight_ask};
 pub use scenes::{blend_blocks, kept_cuts, scene_split_times};
 pub use stable::{StableAsk, StableError, measure_camera, stable_ask};
+pub use subject::{SUBJECT_READ_SIDE, SubjectFinder, set_subject_finder};
 pub use text::{text_size, text_size_at};
 pub use track::{TrackAsk, TrackError, TrackSpan, path_in_clip, track_clip};
 

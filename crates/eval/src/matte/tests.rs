@@ -1,4 +1,5 @@
 use std::fs::{self, File};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use cutlass_container::{Demux, Input, OpenError, Probe, ProbeResult};
@@ -590,4 +591,85 @@ fn a_body_effect_bound_to_a_photo_reads_its_subject() {
     fs::write(&file, grey_png(8, 8, &[255; 64])).unwrap();
     let shape = gpu_shape(&draft, &temp.0, 2_500_000);
     assert!(shape.contains(&"  body".to_owned()), "{shape:?}");
+}
+
+/// A finder that says every pixel is a person, or none is, and counts the
+/// frames it reads.
+struct Finder {
+    person: Option<u8>,
+    read: std::sync::Mutex<Vec<(u32, u32)>>,
+}
+
+impl crate::SubjectFinder for Finder {
+    fn find(&self, width: u32, height: u32, rgb: &[u8]) -> Option<Vec<u8>> {
+        assert_eq!(rgb.len(), width as usize * height as usize * 3);
+        self.read.lock().unwrap().push((width, height));
+        self.person
+            .map(|v| vec![v; width as usize * height as usize])
+    }
+}
+
+/// `draft`'s GPU layers at each of `times` drawn with `finder`, as
+/// [`shape`] lists them.
+fn live_shapes(
+    draft: &Draft,
+    root: &Path,
+    times: &[i64],
+    finder: &Arc<Finder>,
+) -> Vec<Vec<String>> {
+    let mut clips = OpenClips::new();
+    clips.set_subject_finder(Some(finder.clone()));
+    times
+        .iter()
+        .map(|&at| {
+            let layers = crate::layers_in(
+                &Snapshot::new(draft),
+                Micros(at),
+                &mut SoftwareDevice::new(),
+                &stills(),
+                &mut clips,
+                0,
+                Some(root),
+            )
+            .unwrap();
+            let mut out = Vec::new();
+            shape(&layers.layers, 0, &mut out);
+            out
+        })
+        .collect()
+}
+
+#[test]
+fn a_finder_lights_a_body_effect_with_no_matte_made_reading_each_picture_once() {
+    let (temp, plain) = project(None);
+    let draft = free(plain, "recipe/neon-outline");
+    assert!(subject_video(&draft, Some(&temp.0), &"v".into()).is_none());
+    let finder = Arc::new(Finder {
+        person: Some(255),
+        read: std::sync::Mutex::new(Vec::new()),
+    });
+    // Two draws of the one photo picture: it is read once, at its size.
+    let shapes = live_shapes(&draft, &temp.0, &[2_500_000, 2_600_000], &finder);
+    for shape in &shapes {
+        assert_eq!(shape, &["rgba", "body", "  nested", "    rgba", "    rgba"]);
+    }
+    assert_eq!(*finder.read.lock().unwrap(), [(16, 16)]);
+    // A finder that cannot tell leaves the effect plain, as with no matte.
+    let blind = Arc::new(Finder {
+        person: None,
+        read: std::sync::Mutex::new(Vec::new()),
+    });
+    let shapes = live_shapes(&draft, &temp.0, &[2_500_000], &blind);
+    assert_eq!(shapes[0], ["rgba", "effect"]);
+    // A clip with Remove BG of its own still reads its own matte.
+    let (temp, removed) = project(Some(&Matting::auto()));
+    let draft = free(removed, "recipe/neon-outline");
+    keep_matte(&temp, &draft);
+    let shapes = live_shapes(&draft, &temp.0, &[2_500_000], &finder);
+    assert!(shapes[0].contains(&"body".to_owned()), "{:?}", shapes[0]);
+    assert_eq!(
+        finder.read.lock().unwrap().len(),
+        1,
+        "its own matte, not the finder"
+    );
 }

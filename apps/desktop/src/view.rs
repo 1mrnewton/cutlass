@@ -7595,6 +7595,8 @@ fn release_library_drop(
     lanes_left: f32,
     boxes: &[Rect],
 ) {
+    // Off the lanes, or with nothing held, the card is carried as itself.
+    ui.data_mut(|data| data.insert_temp(library_bar_id(), false));
     let Some(material_id) =
         egui::DragAndDrop::payload::<LibraryDrop>(ui.ctx()).map(|drop| drop.material_id.clone())
     else {
@@ -7616,9 +7618,28 @@ fn release_library_drop(
         Some(LaneSpot::Between(row)) => Some(row),
         _ => None,
     };
-    // Mark where the card really goes, which may be another lane or a new one.
-    if let Some(landing) = y.and_then(|y| shell.library_landing(&material_id, x, y, gap)) {
-        paint_library_landing(shell, ui, &landing, boxes, lanes_left);
+    // Mark where the card really goes, which may be another lane or a new
+    // one, and carry it as the clip it makes: a bar its length from the
+    // pointer, in place of the card.
+    let landing = y.and_then(|y| shell.library_landing(&material_id, x, y, gap));
+    if let Some(landing) = &landing {
+        paint_library_landing(shell, ui, landing, boxes, lanes_left);
+    }
+    let bar = landing.as_ref().and_then(|landing| {
+        let name = ghost_card(shell, &material_id)?.name;
+        drop_bar(shell, landing, pos, name)
+    });
+    ui.data_mut(|data| data.insert_temp(library_bar_id(), bar.is_some()));
+    if let Some((rect, kind, name)) = bar {
+        let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("library-bar"));
+        let painter = ui
+            .ctx()
+            .layer_painter(layer)
+            .with_clip_rect(Rect::from_x_y_ranges(
+                lanes_left..=tracks.right(),
+                tracks.y_range(),
+            ));
+        paint_drop_bar(&painter, rect, &kind, &name);
     }
     if !ui.input(|input| input.pointer.any_released()) {
         return;
@@ -7658,18 +7679,20 @@ fn paint_library_landing(
             else {
                 return;
             };
-            ui.painter().rect_stroke(
-                *row,
-                CornerRadius::same(4),
-                egui::Stroke::new(tokens::STROKE, tokens::EXPORT),
-                egui::StrokeKind::Inside,
-            );
             if duration.0 > 0 {
+                // A clip's span: a faint slot, as a moved clip's landing.
                 let spot = clip_bounds(shell, lane_size(lane), *start, *duration, *row, lanes_left);
-                ui.painter().with_clip_rect(*row).rect_stroke(
+                ui.painter().with_clip_rect(*row).rect_filled(
                     spot,
                     CornerRadius::same(7),
-                    egui::Stroke::new(2.0, tokens::SELECTED),
+                    tokens::LANDING,
+                );
+            } else {
+                // A transition: the main lane whose cut it takes.
+                ui.painter().rect_stroke(
+                    *row,
+                    CornerRadius::same(4),
+                    egui::Stroke::new(tokens::STROKE, tokens::EXPORT),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -7723,6 +7746,12 @@ fn paint_library_ghost(shell: &mut Shell, ui: &Ui) {
     let Some(pos) = ui.input(|input| input.pointer.interact_pos()) else {
         return;
     };
+    // Letting go adds a copy of the card to the project.
+    ui.ctx().set_cursor_icon(egui::CursorIcon::Copy);
+    // Over the lanes the card is carried as the bar of the clip it makes.
+    if ui.data(|data| data.get_temp::<bool>(library_bar_id()).unwrap_or(false)) {
+        return;
+    }
     let Some(mut card) = ghost_card(shell, &payload.material_id) else {
         return;
     };
@@ -7744,6 +7773,77 @@ fn paint_library_ghost(shell: &mut Shell, ui: &Ui) {
     let rect = Rect::from_center_size(pos, card_face(file));
     let layer = egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with("library-ghost"));
     paint_card_face(&ui.ctx().layer_painter(layer), rect, &card);
+}
+
+/// Whether this frame carries a library drag over the lanes as a clip bar.
+fn library_bar_id() -> egui::Id {
+    egui::Id::unique("library-bar-shown")
+}
+
+/// The bar a library card is carried as over the lanes: its left edge at
+/// the pointer, as long as the clip it lands as at this zoom, as tall as
+/// its kind's clips, the pointer a third of the way down. With it, the
+/// kind and the name. `None` for a transition, which lands on a cut.
+fn drop_bar(
+    shell: &Shell,
+    landing: &crate::shell::LibraryLanding,
+    pos: Pos2,
+    name: String,
+) -> Option<(Rect, cutlass_model::TrackType, String)> {
+    use crate::shell::LibraryLanding;
+    let (kind, duration) = match landing {
+        LibraryLanding::Row {
+            track_id, duration, ..
+        } => (
+            shell
+                .lanes()
+                .iter()
+                .find(|lane| &lane.track_id == track_id)?
+                .kind
+                .clone(),
+            *duration,
+        ),
+        LibraryLanding::NewLane { kind, duration, .. } => (kind.clone(), *duration),
+    };
+    if duration.0 <= 0 {
+        return None;
+    }
+    let height = clip_height(kind_size(&kind));
+    let width = (duration.0 as f32 * shell.pixel_size() as f32).max(8.0);
+    let rect = Rect::from_min_size(
+        Pos2::new(pos.x, pos.y - height / 3.0),
+        Vec2::new(width, height),
+    );
+    Some((rect, kind, name))
+}
+
+/// A row size by clip kind alone: pictures tall, sound for audio, the
+/// rest thin.
+fn kind_size(kind: &cutlass_model::TrackType) -> RowSize {
+    match kind {
+        cutlass_model::TrackType::Video | cutlass_model::TrackType::Mixed => RowSize::Picture,
+        cutlass_model::TrackType::Audio => RowSize::Audio,
+        _ => RowSize::Thin,
+    }
+}
+
+/// A library card carried over the lanes: a flat bar in its kind's color
+/// with its label, no pictures yet.
+fn paint_drop_bar(
+    painter: &egui::Painter,
+    rect: Rect,
+    kind: &cutlass_model::TrackType,
+    name: &str,
+) {
+    painter.rect_filled(rect, CornerRadius::same(7), lane_color(kind));
+    let bounds = painter.clip_rect();
+    if matches!(kind_size(kind), RowSize::Thin) {
+        paint_thin_label(painter, rect, bounds, kind, name);
+    } else {
+        // A picture or sound clip names itself in its header row.
+        let header = Rect::from_min_size(rect.min, Vec2::new(rect.width(), tokens::CLIP_HEADER));
+        paint_thin_label(painter, header, bounds, kind, name);
+    }
 }
 
 fn ghost_card(shell: &Shell, material_id: &str) -> Option<BinCard> {
@@ -20418,6 +20518,72 @@ mod tests {
         harness.drop_at(Pos2::new(held.x + 180.0, lower.y + 14.0));
         harness.run_steps(2);
         picture(&mut harness, "drag-dropped");
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn a_library_card_is_carried_over_the_lanes_as_the_clip_it_makes() {
+        let temp = std::env::temp_dir().join(format!("cutlass-render-lib-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft.canvas_config.width = 2;
+        draft.canvas_config.height = 1;
+        let mut video = cutlass_model::MaterialVideo::new("wide");
+        video.duration = Micros(8_000_000);
+        draft.materials.videos.push(video);
+        draft.tracks[0].segments.push(cutlass_model::Segment::new(
+            "a",
+            "wide",
+            cutlass_model::TimeRange::new(0, 6_000_000),
+        ));
+        cutlass_store::Folder::new(draft).save(&temp).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1280.0, 800.0))
+            .wgpu()
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, ViewState::new()),
+            );
+        harness.run_steps(4);
+        let keep = std::env::var_os("CUTLASS_RENDER_DIR").map(std::path::PathBuf::from);
+        let picture = |harness: &mut egui_kittest::Harness<'_, (Shell, ViewState)>, name: &str| {
+            let image = window_image(harness);
+            if let Some(dir) = &keep {
+                std::fs::create_dir_all(dir).unwrap();
+                image.save(dir.join(format!("{name}.png"))).unwrap();
+            }
+        };
+        let main = text_pos(harness.output(), "a").expect("the main clip's label");
+        let shown = |harness: &egui_kittest::Harness<'_, (Shell, ViewState)>| {
+            harness
+                .ctx
+                .data(|data| data.get_temp::<bool>(library_bar_id()))
+                .unwrap_or(false)
+        };
+        let effect = cutlass_editor::effect_cards()[0].clone();
+        for (material, name) in [("wide", "video"), (effect.id.as_str(), "effect")] {
+            egui::DragAndDrop::set_payload(
+                &harness.ctx,
+                LibraryDrop {
+                    material_id: material.to_owned(),
+                },
+            );
+            // Over the library the card itself is carried.
+            harness.hover_at(Pos2::new(120.0, 200.0));
+            harness.run_steps(2);
+            assert!(!shown(&harness), "{name}: the card, off the lanes");
+            picture(&mut harness, &format!("library-{name}-panel"));
+            // Over the lanes, above main, it is the bar of its clip.
+            harness.hover_at(Pos2::new(main.x + 200.0, main.y - 40.0));
+            harness.run_steps(2);
+            assert!(shown(&harness), "{name}: the bar, over the lanes");
+            picture(&mut harness, &format!("library-{name}-lanes"));
+            egui::DragAndDrop::clear_payload(&harness.ctx);
+            harness.run_steps(2);
+        }
         let _ = std::fs::remove_dir_all(&temp);
     }
 

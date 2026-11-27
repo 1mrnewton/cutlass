@@ -37,8 +37,13 @@ mod template;
 
 pub(crate) use markdown::install_fonts;
 
-const CARD_W: f32 = 144.0;
-const CARD_H: f32 = 96.0;
+/// An imported file's card in the Media and Audio bins: a wide picture, as
+/// the files mostly are.
+const CARD_W: f32 = 120.0;
+const CARD_H: f32 = 80.0;
+/// Every other shelf's card (effects, transitions, stickers, text, filters
+/// and the rest): a square picture this wide.
+const SQUARE_CARD: f32 = 86.0;
 /// The name row under a card's picture.
 const CARD_PLUS_RADIUS: f32 = 11.0;
 const CARD_PLUS_INSET: f32 = 6.0;
@@ -3300,6 +3305,16 @@ fn pick_card(view: &mut ViewState, cards: &[BinCard], id: &str, modifiers: egui:
     view.library_anchor = Some(id.to_owned());
 }
 
+/// The size of a card's picture: wide for an imported file in a bin, square
+/// on every other shelf.
+fn card_face(bin: bool) -> Vec2 {
+    if bin {
+        Vec2::new(CARD_W, CARD_H)
+    } else {
+        Vec2::splat(SQUARE_CARD)
+    }
+}
+
 /// Lay out the cards. Returns the card whose plus was pressed.
 fn card_grid(
     shell: &mut Shell,
@@ -3309,22 +3324,23 @@ fn card_grid(
     bin: bool,
 ) -> Option<String> {
     let mut added = None;
-    let width = ui.available_width().max(CARD_W);
+    let face = card_face(bin);
+    let width = ui.available_width().max(face.x);
     ui.set_min_width(width);
-    let cols = ((width + CARD_GAP) / (CARD_W + CARD_GAP)).floor().max(1.0) as usize;
+    let cols = ((width + CARD_GAP) / (face.x + CARD_GAP)).floor().max(1.0) as usize;
     let cols = cols.max(1);
     let rows = cards.len().div_ceil(cols);
-    let pitch = CARD_H + CARD_LABEL + CARD_GAP;
+    let pitch = face.y + CARD_LABEL + CARD_GAP;
     let height = rows as f32 * pitch;
     let (area, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
     let mut hovered_effect = None;
     for (index, card) in cards.iter().enumerate() {
         let origin = area.min
             + Vec2::new(
-                (index % cols) as f32 * (CARD_W + CARD_GAP),
+                (index % cols) as f32 * (face.x + CARD_GAP),
                 (index / cols) as f32 * pitch,
             );
-        let rect = Rect::from_min_size(origin, Vec2::new(CARD_W, CARD_H + CARD_LABEL));
+        let rect = Rect::from_min_size(origin, Vec2::new(face.x, face.y + CARD_LABEL));
         let folder = card.look == CardLook::Folder;
         let pen = card.look == CardLook::Pen;
         let lit = view.library_picked.contains(&card.id) || (pen && shell.pen().is_some());
@@ -3339,8 +3355,8 @@ fn card_grid(
             crate::shell::ProxyState::Making(done) => Some(done),
             _ => None,
         };
-        paint_bin_card(ui, rect, card, lit, proxy);
-        if folder && folder_name_field(shell, ui, view, card, rect) {
+        paint_bin_card(ui, rect, face.y, card, lit, proxy);
+        if folder && folder_name_field(shell, ui, view, card, rect, face.y) {
             continue;
         }
         // A click picks the card. A drag only starts once the pointer moves.
@@ -3408,7 +3424,7 @@ fn card_grid(
         if folder {
             continue;
         }
-        if bin && ui.rect_contains_pointer(rect) && card_plus(ui, rect, &card.id) {
+        if bin && ui.rect_contains_pointer(rect) && card_plus(ui, rect, face.y, &card.id) {
             added = Some(card.id.clone());
         }
     }
@@ -3425,6 +3441,7 @@ fn folder_name_field(
     view: &mut ViewState,
     card: &BinCard,
     rect: Rect,
+    picture_height: f32,
 ) -> bool {
     let Some((id, typed)) = view.library_renaming.as_mut() else {
         return false;
@@ -3433,7 +3450,7 @@ fn folder_name_field(
         return false;
     }
     let label = Rect::from_min_size(
-        Pos2::new(rect.left(), rect.top() + CARD_H + 2.0),
+        Pos2::new(rect.left(), rect.top() + picture_height + 2.0),
         Vec2::new(rect.width(), CARD_LABEL - 2.0),
     );
     let field = ui::Field::new(&mut *typed)
@@ -3453,10 +3470,10 @@ fn folder_name_field(
 }
 
 /// The round plus at the bottom right of a hovered card's picture. True when pressed.
-fn card_plus(ui: &mut Ui, card: Rect, id: &str) -> bool {
+fn card_plus(ui: &mut Ui, card: Rect, picture_height: f32, id: &str) -> bool {
     let center = Pos2::new(
         card.right() - CARD_PLUS_INSET - CARD_PLUS_RADIUS,
-        card.top() + CARD_H - CARD_PLUS_INSET - CARD_PLUS_RADIUS,
+        card.top() + picture_height - CARD_PLUS_INSET - CARD_PLUS_RADIUS,
     );
     let rect = Rect::from_center_size(center, Vec2::splat(CARD_PLUS_RADIUS * 2.0));
     let response = ui
@@ -3521,11 +3538,12 @@ fn paint_proxy_badge(painter: &egui::Painter, at: Pos2) -> f32 {
 fn paint_bin_card(
     ui: &Ui,
     rect: Rect,
+    picture_height: f32,
     card: &BinCard,
     picked: bool,
     proxy: crate::shell::ProxyState,
 ) {
-    let picture = Rect::from_min_size(rect.min, Vec2::new(rect.width(), CARD_H));
+    let picture = Rect::from_min_size(rect.min, Vec2::new(rect.width(), picture_height));
     let painter = ui.painter().with_clip_rect(rect);
     paint_card_face(&painter, picture, card);
     if picked {
@@ -7667,7 +7685,21 @@ fn paint_library_ghost(shell: &mut Shell, ui: &Ui) {
         return;
     };
     fill_looks(shell, ui.ctx(), std::slice::from_mut(&mut card));
-    let rect = Rect::from_center_size(pos, Vec2::new(CARD_W, CARD_H));
+    // An imported file keeps its wide card; anything off a shelf is square.
+    let file = shell.draft().is_some_and(|draft| {
+        let id = payload.material_id.as_str();
+        draft
+            .materials
+            .videos
+            .iter()
+            .any(|item| item.id.as_str() == id)
+            || draft
+                .materials
+                .audios
+                .iter()
+                .any(|item| item.id.as_str() == id)
+    });
+    let rect = Rect::from_center_size(pos, card_face(file));
     let layer = egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with("library-ghost"));
     paint_card_face(&ui.ctx().layer_painter(layer), rect, &card);
 }
@@ -14957,6 +14989,51 @@ mod tests {
     }
 
     #[test]
+    fn shelf_cards_are_square_and_imported_files_stay_wide() {
+        assert_eq!(card_face(false), Vec2::splat(SQUARE_CARD));
+        let wide = card_face(true);
+        assert!(wide.x > wide.y, "{wide:?}");
+        assert!(SQUARE_CARD < 96.0 && wide.x < 144.0, "smaller than before");
+        let temp = std::env::temp_dir().join(format!("cutlass-square-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        cutlass_store::Folder::new(cutlass_model::Draft::empty("draft"))
+            .save(&temp)
+            .unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        let mut view = ViewState::new();
+        view.library_shelf = Shelf::Transitions;
+        let ctx = egui::Context::default();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0)));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: screen,
+                ..Default::default()
+            },
+            |ui| show(&mut shell, ui, &mut view, None),
+        );
+        output.textures_delta.clear();
+        // The first two transition cards sit one square and one gap apart,
+        // and the row under them one square, a name and a gap down.
+        let names: Vec<String> = crate::shell::transition_offers()
+            .iter()
+            .map(|offer| offer.name.to_owned())
+            .collect();
+        let at = |name: &str| text_pos(&output, name).unwrap_or_else(|| panic!("{name}"));
+        let (first, second) = (at(&names[0]), at(&names[1]));
+        assert!((second.x - first.x - (SQUARE_CARD + CARD_GAP)).abs() < 0.5);
+        assert!((second.y - first.y).abs() < 0.5);
+        let below = names
+            .iter()
+            .map(|name| at(name))
+            .find(|pos| pos.y > first.y + 1.0)
+            .expect("a second row");
+        assert!((below.y - first.y - (SQUARE_CARD + CARD_LABEL + CARD_GAP)).abs() < 0.5);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
     fn the_effects_shelf_switches_between_video_and_body_effects() {
         let temp = std::env::temp_dir().join(format!("cutlass-fx-groups-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&temp);
@@ -15283,8 +15360,9 @@ mod tests {
         let card = text_pos(&output, "Pen").expect("the pen card") - Vec2::new(0.0, 30.0);
         click(&mut shell, &mut view, card);
         assert!(shell.pen().is_some(), "the card picks up the pen");
-        // A click on the empty shelf puts it down, as it unpicks a card.
-        let empty = card + Vec2::new(200.0, 0.0);
+        // A click on the empty shelf puts it down, as it unpicks a card. The
+        // pen is the last card, so the row under it is empty.
+        let empty = card + Vec2::new(0.0, SQUARE_CARD + CARD_LABEL + CARD_GAP);
         click(&mut shell, &mut view, empty);
         assert!(shell.pen().is_none(), "an empty click puts the pen down");
         let rectangle = text_pos(&frame(&mut shell, &mut view, Vec::new()), "Rectangle").unwrap()

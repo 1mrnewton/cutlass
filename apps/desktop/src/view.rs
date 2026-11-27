@@ -2963,7 +2963,7 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
                 } else if id.starts_with(cutlass_editor::TEMPLATE_CARD_PREFIX) {
                     shell.add_template(&id)
                 } else {
-                    shell.add_medium(&id)
+                    shell.add_media(&carried(shell, &view.library_picked, &id))
                 };
                 if let Err(error) = added {
                     shell.notice_error(&error);
@@ -3488,6 +3488,7 @@ fn card_grid(
         } else {
             response.dnd_set_drag_payload(LibraryDrop {
                 material_id: card.id.clone(),
+                also: carried(shell, &view.library_picked, &card.id).split_off(1),
             });
         }
         if response.clicked() {
@@ -4040,6 +4041,34 @@ fn folder_cards(store: &cutlass_model::VirtualStore, folder: &str, query: &str) 
 #[derive(Clone, Debug)]
 struct LibraryDrop {
     material_id: String,
+    /// The other picked files carried with it, when it is one of several
+    /// picked: they land after it, in order.
+    also: Vec<String>,
+}
+
+impl LibraryDrop {
+    /// Every file carried, the one grabbed first.
+    fn all(&self) -> Vec<String> {
+        let mut all = vec![self.material_id.clone()];
+        all.extend(self.also.iter().cloned());
+        all
+    }
+}
+
+/// The files a drag or a "+" on media `grabbed` brings: every picked file
+/// when it is one of several picked, the one grabbed first, or else just
+/// it. Only imported files go together; a picked card off a shelf stays.
+fn carried(shell: &Shell, picked: &[String], grabbed: &str) -> Vec<String> {
+    let mut carried = vec![grabbed.to_owned()];
+    if shell.is_media(grabbed) && picked.iter().any(|id| id == grabbed) {
+        carried.extend(
+            picked
+                .iter()
+                .filter(|id| id.as_str() != grabbed && shell.is_media(id))
+                .cloned(),
+        );
+    }
+    carried
 }
 
 fn bin_cards(
@@ -7684,11 +7713,11 @@ fn release_library_drop(
 ) {
     // Off the lanes, or with nothing held, the card is carried as itself.
     ui.data_mut(|data| data.insert_temp(library_bar_id(), false));
-    let Some(material_id) =
-        egui::DragAndDrop::payload::<LibraryDrop>(ui.ctx()).map(|drop| drop.material_id.clone())
+    let Some(carried) = egui::DragAndDrop::payload::<LibraryDrop>(ui.ctx()).map(|drop| drop.all())
     else {
         return;
     };
+    let material_id = carried[0].clone();
     let Some(pos) = ui.input(|input| input.pointer.interact_pos()) else {
         return;
     };
@@ -7708,12 +7737,21 @@ fn release_library_drop(
     // Mark where the card really goes, which may be another lane or a new
     // one, and carry it as the clip it makes: a bar its length from the
     // pointer, in place of the card.
-    let landing = y.and_then(|y| shell.library_landing(&material_id, x, y, gap));
+    let landing = y.and_then(|y| {
+        if carried.len() > 1 {
+            shell.media_landing(&carried, x, y, gap)
+        } else {
+            shell.library_landing(&material_id, x, y, gap)
+        }
+    });
     if let Some(landing) = &landing {
         paint_library_landing(shell, ui, landing, boxes, lanes_left);
     }
     let bar = landing.as_ref().and_then(|landing| {
-        let name = ghost_card(shell, &material_id)?.name;
+        let mut name = ghost_card(shell, &material_id)?.name;
+        if carried.len() > 1 {
+            name = format!("{name} +{}", carried.len() - 1);
+        }
         drop_bar(shell, landing, pos, name)
     });
     ui.data_mut(|data| data.insert_temp(library_bar_id(), bar.is_some()));
@@ -7736,7 +7774,7 @@ fn release_library_drop(
         shell.notice_error(&"the drag missed the lanes");
         return;
     };
-    let landed = shell.drop_library(&material_id, x, y, gap);
+    let landed = shell.drop_media(&carried, x, y, gap);
     if let Err(error) = landed {
         shell.notice_error(&error);
     }
@@ -14567,6 +14605,49 @@ mod tests {
             frame(&mut shell, &mut view, events, plain);
         }
         assert_eq!(view.library_picked.len(), 1, "{:?}", view.library_picked);
+
+        // Dragging one of several picked cards onto the lanes brings them
+        // all, the one grabbed first, as one bar the length of both.
+        frame(&mut shell, &mut view, Vec::new(), shift);
+        frame(&mut shell, &mut view, click(png, shift), shift);
+        let output = frame(&mut shell, &mut view, Vec::new(), plain);
+        assert_eq!(view.library_picked.len(), 2, "{:?}", view.library_picked);
+        // The main lane runs right of its Cover cell.
+        let cover = text_pos(&output, "Cover").expect("the main lane's cover");
+        let lane = Pos2::new(cover.x + 300.0, cover.y + 6.0);
+        let steps = drag(png, lane, plain);
+        let (last, steps) = steps.split_last().unwrap();
+        for events in steps {
+            frame(&mut shell, &mut view, events.clone(), plain);
+        }
+        let output = frame(&mut shell, &mut view, Vec::new(), plain);
+        assert!(
+            text_pos(&output, "pattern.png +1").is_some(),
+            "the bar names the grabbed card and how many more"
+        );
+        frame(&mut shell, &mut view, last.clone(), plain);
+        frame(&mut shell, &mut view, Vec::new(), plain);
+        let draft = shell.draft().unwrap();
+        let names: Vec<_> = draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .map(|clip| {
+                draft
+                    .materials
+                    .videos
+                    .iter()
+                    .find(|item| item.id == clip.material_id)
+                    .map(|item| item.path.rsplit('/').next().unwrap_or_default().to_owned())
+                    .unwrap_or_default()
+            })
+            .collect();
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert!(
+            names[0].ends_with(".png") && names[1].ends_with(".jpg"),
+            "{names:?}"
+        );
+        assert_eq!(shell.selection().len(), 2);
         let _ = std::fs::remove_dir_all(&temp);
     }
 
@@ -20871,6 +20952,7 @@ mod tests {
                 &harness.ctx,
                 LibraryDrop {
                     material_id: material.to_owned(),
+                    also: Vec::new(),
                 },
             );
             // Over the library the card itself is carried.

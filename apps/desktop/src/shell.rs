@@ -3873,6 +3873,7 @@ impl Shell {
                 .iter()
                 .all(|track| track.segments.is_empty());
             self.place_medium(material_id, track_id, start, duration, None, first_clip)
+                .map(drop)
         }
     }
 
@@ -3956,6 +3957,7 @@ impl Shell {
             }
         };
         self.place_medium(material_id, track_id, start, duration, lane, first_clip)
+            .map(drop)
     }
 
     /// Add a library item at the end of its lane: main for a picture, else the
@@ -4005,24 +4007,275 @@ impl Shell {
         duration: Micros,
         lane: Option<TrackType>,
         first_clip: bool,
-    ) -> Result<(), ShellError> {
+    ) -> Result<SegmentId, ShellError> {
+        let segment_id = self.put_medium(
+            material_id,
+            (track_id, lane),
+            TimeRange::new(start.0, duration.0),
+            false,
+        )?;
+        self.reveal = Some(segment_id.clone());
+        self.select(Some(segment_id.clone()));
+        if first_clip {
+            let _ = self.zoom_fit();
+        }
+        Ok(segment_id)
+    }
+
+    /// Write one clip of `material_id` over `span` on the row, opening the
+    /// lane first when it names a kind; with `fold`, into the last undo
+    /// step instead of a new one.
+    fn put_medium(
+        &mut self,
+        material_id: &str,
+        (track_id, lane): (TrackId, Option<TrackType>),
+        span: TimeRange,
+        fold: bool,
+    ) -> Result<SegmentId, ShellError> {
         let place = MediaPlace {
             track_id,
             segment_id: SegmentId::new(self.fresh("seg")),
             material_id: material_id.to_owned(),
-            start,
-            duration,
+            start: span.start,
+            duration: span.duration,
             new_lane: lane,
         };
         let requests = media_requests(self.session_draft()?, &place, self.linkage_enabled());
-        let segment_id = place.segment_id;
-        self.apply_requests(&requests)?;
-        self.reveal = Some(segment_id.clone());
-        self.select(Some(segment_id));
+        if fold {
+            let session = self.session.as_mut().ok_or(ShellError::NoProject)?;
+            let revision = session.revision();
+            let next = session
+                .fold(revision, &requests)
+                .map_err(ShellError::Edit)?;
+            cutlass_logger::info!(
+                "edit {} folded: revision {revision} to {next}",
+                request_names(&requests)
+            );
+        } else {
+            self.apply_requests(&requests)?;
+        }
+        Ok(place.segment_id)
+    }
+
+    /// Whether library card `id` is an imported file, which can be carried
+    /// with others picked.
+    #[must_use]
+    pub fn is_media(&self, id: &str) -> bool {
+        self.draft()
+            .is_some_and(|draft| material_span(draft, id).is_some())
+    }
+
+    /// Where several library files dropped at `x`, `y` land, on the scale
+    /// and gap rules of [`Self::library_landing`]: the span the first
+    /// file's kind takes end to end. `None` when it would miss or a file is
+    /// not media.
+    #[must_use]
+    pub fn media_landing(
+        &self,
+        material_ids: &[String],
+        x: f64,
+        y: f64,
+        gap: Option<usize>,
+    ) -> Option<LibraryLanding> {
+        let (runs, _) = self.media_runs(material_ids).ok()?;
+        let (kind, files) = runs.first()?;
+        let duration = run_length(files);
+        let gesture = DropGesture {
+            kind: kind.clone(),
+            duration,
+            pointer: Pointer {
+                x: self.time_zero_x(x),
+                y,
+            },
+            scale: self.scale(),
+            playhead: self.playhead,
+            snap_threshold: self.snap_threshold(),
+        };
+        let outcome = drop_gesture(self.draft()?, &gesture).ok()?;
+        let start = match &outcome {
+            DropOutcome::Place { start, .. } | DropOutcome::NewLane { start, .. } => *start,
+            DropOutcome::Miss => return None,
+        };
+        if let Some(boundary) = gap
+            && self.gap_lane_index(kind, boundary).is_some()
+        {
+            return Some(LibraryLanding::NewLane {
+                row: boundary,
+                kind: kind.clone(),
+                start,
+                duration,
+            });
+        }
+        Some(match outcome {
+            DropOutcome::Place { track_id, .. } => LibraryLanding::Row {
+                track_id,
+                start,
+                duration,
+            },
+            _ => self.new_lane_landing(kind.clone(), start, duration),
+        })
+    }
+
+    /// Place several library files at once, as one undo step, dropped at
+    /// `x`, `y` as [`Self::drop_library`] takes one, the first file the one
+    /// the pointer carried. The first file's kind goes end to end where
+    /// [`Self::media_landing`] says; any other kind (sound under pictures)
+    /// end to end from the same time on a row of its kind with room, or a
+    /// new one. Each keeps its order, and the clips made are picked.
+    pub fn drop_media(
+        &mut self,
+        material_ids: &[String],
+        x: f64,
+        y: f64,
+        gap: Option<usize>,
+    ) -> Result<(), ShellError> {
+        if let [one] = material_ids {
+            return self.drop_library(one, x, y, gap);
+        }
+        let missed = || ShellError::Unavailable("the drag missed the lanes".to_owned());
+        let landing = self
+            .media_landing(material_ids, x, y, gap)
+            .ok_or_else(missed)?;
+        let (runs, first_clip) = self.media_runs(material_ids)?;
+        match landing {
+            LibraryLanding::Row {
+                track_id, start, ..
+            } => self.place_runs(runs, Some((track_id, None)), start, first_clip),
+            LibraryLanding::NewLane { kind, start, .. } => {
+                let track_id = TrackId::new(self.fresh("track"));
+                let opened = gap.and_then(|boundary| self.gap_lane_index(&kind, boundary));
+                let Some(index) = opened else {
+                    return self.place_runs(runs, Some((track_id, Some(kind))), start, first_clip);
+                };
+                // In a gap the lane opens there, in the same undo step.
+                self.gap_lane = Some(Request::InsertTrackAt {
+                    track_id: track_id.clone(),
+                    kind,
+                    index,
+                });
+                let placed = self.place_runs(runs, Some((track_id, None)), start, first_clip);
+                self.gap_lane = None;
+                placed
+            }
+        }
+    }
+
+    /// Add several library files at once, as one undo step: each kind end
+    /// to end where [`Self::add_medium`] puts one, after the last clip of
+    /// its row. The clips made are picked.
+    pub fn add_media(&mut self, material_ids: &[String]) -> Result<(), ShellError> {
+        if let [one] = material_ids {
+            return self.add_medium(one);
+        }
+        let (runs, first_clip) = self.media_runs(material_ids)?;
+        let mut made = Vec::new();
+        let mut fold = false;
+        let mut first_start = None;
+        for (kind, files) in runs {
+            let Append { lane, start } = append_placement(self.session_draft()?, kind);
+            let mut row = match lane {
+                AppendLane::Track(track_id) => (track_id, None),
+                AppendLane::New(kind) => (TrackId::new(self.fresh("track")), Some(kind)),
+            };
+            first_start.get_or_insert(start);
+            let mut at = start;
+            for (id, duration) in files {
+                made.push(self.put_medium(
+                    &id,
+                    row.clone(),
+                    TimeRange::new(at.0, duration.0),
+                    fold,
+                )?);
+                fold = true;
+                row.1 = None;
+                at = Micros(at.0.saturating_add(duration.0));
+            }
+        }
+        self.picked_made(made, first_clip);
+        if let Some(start) = first_start {
+            self.seek(start);
+        }
+        Ok(())
+    }
+
+    /// The files by kind, the first file's kind first, each with its
+    /// length, and whether the timeline was empty before.
+    #[allow(clippy::type_complexity)]
+    fn media_runs(
+        &self,
+        material_ids: &[String],
+    ) -> Result<(Vec<(TrackType, Vec<(String, Micros)>)>, bool), ShellError> {
+        let draft = self.session_draft()?;
+        let mut runs: Vec<(TrackType, Vec<(String, Micros)>)> = Vec::new();
+        for id in material_ids {
+            let (kind, duration) = material_span(draft, id).ok_or_else(|| {
+                ShellError::Unavailable("the media is not in the library".to_owned())
+            })?;
+            if duration.0 <= 0 {
+                continue;
+            }
+            match runs.iter_mut().find(|(run, _)| *run == kind) {
+                Some((_, files)) => files.push((id.clone(), duration)),
+                None => runs.push((kind, vec![(id.clone(), duration)])),
+            }
+        }
+        if runs.is_empty() {
+            return Err(ShellError::Unavailable(
+                "the media has no duration".to_owned(),
+            ));
+        }
+        let first_clip = draft.tracks.iter().all(|track| track.segments.is_empty());
+        Ok((runs, first_clip))
+    }
+
+    /// Lay each run end to end from `start`: the first on `lead` when it
+    /// is given, every other on a row of its kind with room from `start`,
+    /// or a new one.
+    fn place_runs(
+        &mut self,
+        runs: Vec<(TrackType, Vec<(String, Micros)>)>,
+        lead: Option<(TrackId, Option<TrackType>)>,
+        start: Micros,
+        first_clip: bool,
+    ) -> Result<(), ShellError> {
+        let mut made = Vec::new();
+        let mut fold = false;
+        let mut lead = lead;
+        for (kind, files) in runs {
+            let mut row = match lead.take() {
+                Some(row) => row,
+                None => {
+                    let length = run_length(&files);
+                    match free_row(self.session_draft()?, kind.clone(), start, length) {
+                        Some(track_id) => (track_id, None),
+                        None => (TrackId::new(self.fresh("track")), Some(kind)),
+                    }
+                }
+            };
+            let mut at = start;
+            for (id, duration) in files {
+                made.push(self.put_medium(
+                    &id,
+                    row.clone(),
+                    TimeRange::new(at.0, duration.0),
+                    fold,
+                )?);
+                fold = true;
+                row.1 = None;
+                at = Micros(at.0.saturating_add(duration.0));
+            }
+        }
+        self.picked_made(made, first_clip);
+        Ok(())
+    }
+
+    /// Pick the clips just made and bring the first into view.
+    fn picked_made(&mut self, made: Vec<SegmentId>, first_clip: bool) {
+        self.reveal = made.first().cloned();
+        self.select_box(made, false);
         if first_clip {
             let _ = self.zoom_fit();
         }
-        Ok(())
     }
 
     /// Add the text shelf's `card_id` at the playhead, on the first text row
@@ -9166,6 +9419,13 @@ fn draft_has_linkage(draft: &Draft) -> bool {
 }
 
 /// Twelve pixels, in microseconds. A bad pixel size snaps to nothing.
+/// How long a run of files lasts end to end.
+fn run_length(files: &[(String, Micros)]) -> Micros {
+    Micros(files.iter().fold(0_i64, |total, (_, duration)| {
+        total.saturating_add(duration.0)
+    }))
+}
+
 fn snap_window(pixel_size: f64) -> Micros {
     const PIXELS: f64 = 12.0;
     if !pixel_size.is_finite() || pixel_size <= 0.0 {
@@ -12420,6 +12680,89 @@ mod tests {
         assert!(desktop.lanes().iter().all(|lane| lane.clips.is_empty()));
         desktop.redo().unwrap();
         assert_eq!(desktop.lanes()[0].clips.len(), 1);
+    }
+
+    #[test]
+    fn several_files_drop_or_add_end_to_end_in_one_undo_step() {
+        let temp = Temp::new();
+        empty_project(&temp.path);
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let fixtures =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates/engine/fixtures");
+        desktop.import_file(&fixtures.join("pattern.png")).unwrap();
+        desktop.import_file(&fixtures.join("pattern.jpg")).unwrap();
+        let sound = temp.path.join("tone.wav");
+        write_wav(&sound);
+        desktop.import_file(&sound).unwrap();
+        let draft = desktop.draft().unwrap();
+        let png = draft.materials.videos[0].id.as_str().to_owned();
+        let jpg = draft.materials.videos[1].id.as_str().to_owned();
+        let tone = draft.materials.audios[0].id.as_str().to_owned();
+        let lengths = (
+            draft.materials.videos[0].duration,
+            draft.materials.videos[1].duration,
+        );
+        desktop.pixel_size = 0.001;
+        // The jpg was grabbed, so it leads; the sound goes under, from the
+        // same time.
+        let carried = [jpg.clone(), tone.clone(), png.clone()];
+        let y = crate::tokens::LANE_HEIGHT / 2.0;
+        let landing = desktop.media_landing(&carried, 0.0, y, None).unwrap();
+        assert!(
+            matches!(landing, crate::shell::LibraryLanding::Row { duration, .. } if duration.0 == lengths.1.0 + lengths.0.0),
+            "{landing:?}"
+        );
+        desktop.drop_media(&carried, 0.0, y, None).unwrap();
+        let draft = desktop.draft().unwrap();
+        let main = draft.tracks.iter().find(|track| track.is_main()).unwrap();
+        let on_main: Vec<_> = main
+            .segments
+            .iter()
+            .map(|clip| (clip.material_id.as_str().to_owned(), clip.target.start.0))
+            .collect();
+        assert_eq!(on_main, [(jpg.clone(), 0), (png.clone(), lengths.1.0)]);
+        let audio = draft
+            .tracks
+            .iter()
+            .find(|track| track.kind == TrackType::Audio)
+            .expect("a sound row");
+        assert_eq!(audio.segments.len(), 1);
+        assert_eq!(audio.segments[0].material_id.as_str(), tone);
+        assert_eq!(audio.segments[0].target.start, Micros(0));
+        assert_eq!(desktop.selection().len(), 3, "the clips made are picked");
+        desktop.undo().unwrap();
+        assert!(
+            desktop
+                .draft()
+                .unwrap()
+                .tracks
+                .iter()
+                .all(|track| track.segments.is_empty()),
+            "one undo takes them all"
+        );
+        // The plus puts them after what is there, each kind on its row.
+        desktop.drop_medium(&png, 0.0, y).unwrap();
+        desktop.add_media(&[jpg.clone(), png.clone()]).unwrap();
+        let draft = desktop.draft().unwrap();
+        let main = draft.tracks.iter().find(|track| track.is_main()).unwrap();
+        let starts: Vec<_> = main
+            .segments
+            .iter()
+            .map(|clip| clip.target.start.0)
+            .collect();
+        assert_eq!(starts, [0, lengths.0.0, lengths.0.0 + lengths.1.0]);
+        assert_eq!(desktop.selection().len(), 2);
+        desktop.undo().unwrap();
+        let draft = desktop.draft().unwrap();
+        assert_eq!(
+            draft
+                .tracks
+                .iter()
+                .map(|track| track.segments.len())
+                .sum::<usize>(),
+            1
+        );
     }
 
     #[test]

@@ -14363,6 +14363,82 @@ mod tests {
         let _ = std::fs::remove_dir_all(&temp);
     }
 
+    #[test]
+    fn command_and_shift_clicks_on_library_cards_pick_several() {
+        let temp = std::env::temp_dir().join(format!("cutlass-multipick-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        cutlass_store::Folder::new(cutlass_model::Draft::empty("draft"))
+            .save(&temp)
+            .unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        let mut view = ViewState::new();
+        let fixtures = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/engine/fixtures");
+        for name in ["pattern.png", "pattern.jpg"] {
+            view.dialogs
+                .finish_for_test(Picker::Import, Some(fixtures.join(name)));
+            land_import(&mut shell, &mut view);
+        }
+        let ctx = egui::Context::default();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0)));
+        let frame = |shell: &mut Shell,
+                     view: &mut ViewState,
+                     events: Vec<egui::Event>,
+                     modifiers: egui::Modifiers| {
+            let mut events = events;
+            events.insert(0, egui::Event::ModifiersChanged(modifiers));
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: screen,
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let output = frame(
+            &mut shell,
+            &mut view,
+            Vec::new(),
+            egui::Modifiers::default(),
+        );
+        let png = text_pos(&output, "pattern.png").expect("the png card");
+        let jpg = text_pos(&output, "pattern.jpg").expect("the jpg card");
+        let click = |pos: Pos2, modifiers: egui::Modifiers| {
+            let event = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers,
+            };
+            vec![egui::Event::PointerMoved(pos), event(true), event(false)]
+        };
+        let plain = egui::Modifiers::default();
+        frame(&mut shell, &mut view, click(png, plain), plain);
+        frame(&mut shell, &mut view, Vec::new(), plain);
+        assert_eq!(view.library_picked.len(), 1, "{:?}", view.library_picked);
+        // The modifier is held through the press and the frames around it,
+        // as a window reports it.
+        let command = egui::Modifiers::COMMAND;
+        frame(&mut shell, &mut view, Vec::new(), command);
+        frame(&mut shell, &mut view, click(jpg, command), command);
+        frame(&mut shell, &mut view, Vec::new(), command);
+        assert_eq!(view.library_picked.len(), 2, "{:?}", view.library_picked);
+        frame(&mut shell, &mut view, click(jpg, plain), plain);
+        frame(&mut shell, &mut view, Vec::new(), plain);
+        assert_eq!(view.library_picked.len(), 1);
+        let shift = egui::Modifiers::SHIFT;
+        frame(&mut shell, &mut view, Vec::new(), shift);
+        frame(&mut shell, &mut view, click(png, shift), shift);
+        frame(&mut shell, &mut view, Vec::new(), shift);
+        assert_eq!(view.library_picked.len(), 2, "{:?}", view.library_picked);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
     /// Every circle `output` paints: its middle and its radius.
     fn circles(output: &egui::FullOutput) -> Vec<(Pos2, f32)> {
         fn collect(shape: &egui::Shape, found: &mut Vec<(Pos2, f32)>) {

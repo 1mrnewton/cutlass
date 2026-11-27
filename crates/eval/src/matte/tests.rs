@@ -451,3 +451,86 @@ fn a_body_effect_leaves_its_clip_uncut_and_finds_the_subject_once_made() {
     assert_eq!(alpha_at(&left, 1, 8), 255);
     assert_eq!(left, draw(&plain, &temp.0, 2_500_000));
 }
+
+/// `layers`, one line a layer, nested ones indented.
+fn shape(layers: &[GpuLayer], depth: usize, out: &mut Vec<String>) {
+    for layer in layers {
+        let pad = "  ".repeat(depth);
+        match &layer.source {
+            GpuSource::BodyEffect { subject, .. } => {
+                out.push(format!("{pad}body"));
+                shape(&subject.layers, depth + 1, out);
+            }
+            GpuSource::Nested(child) => {
+                out.push(format!("{pad}nested"));
+                shape(&child.layers, depth + 1, out);
+            }
+            GpuSource::Effect(..) => out.push(format!("{pad}effect")),
+            GpuSource::Yuv { .. } => out.push(format!("{pad}yuv")),
+            GpuSource::Rgba(_) => out.push(format!("{pad}rgba")),
+            GpuSource::Select(_) => out.push(format!("{pad}select")),
+            _ => out.push(format!("{pad}other")),
+        }
+    }
+}
+
+/// `draft`'s GPU layers at `at`, as [`shape`] lists them.
+fn gpu_shape(draft: &Draft, root: &Path, at: i64) -> Vec<String> {
+    let layers = crate::layers_in(
+        &Snapshot::new(draft),
+        Micros(at),
+        &mut SoftwareDevice::new(),
+        &stills(),
+        &mut OpenClips::new(),
+        0,
+        Some(root),
+    )
+    .unwrap();
+    let mut out = Vec::new();
+    shape(&layers.layers, 0, &mut out);
+    out
+}
+
+/// `draft` with `effect` on a lane of its own over its clip's time.
+fn free(mut draft: Draft, effect: &str) -> Draft {
+    draft = bound(draft, effect);
+    let mark = &mut draft.tracks[1].segments[0];
+    mark.bind_to(None);
+    mark.render_index = TrackType::Effect.render_floor().unwrap_or(0);
+    draft
+}
+
+#[test]
+fn a_body_effect_on_its_own_lane_lights_the_clips_under_it() {
+    let (temp, plain) = project(None);
+    let draft = free(plain.clone(), "recipe/neon-outline");
+    // It wants the clip's subject though it is bound to nothing.
+    assert!(crate::effect::body_bound(&draft, &"v".into()));
+    // Until the matte is made it is a plain effect, which leaves the
+    // picture as it is.
+    assert_eq!(gpu_shape(&draft, &temp.0, 2_500_000), ["rgba", "effect"]);
+    let ask = subject_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
+    let file = matte_file(&temp.0, &ask.key(), &TimeRange::new(500_000, 2_500_000)).unwrap();
+    fs::write(&file, grey_png(8, 8, &[255; 64])).unwrap();
+    // Then it reads the clip's subject on a canvas of its own: the photo
+    // cut down to its matte, then its frame marked faintly.
+    assert_eq!(
+        gpu_shape(&draft, &temp.0, 2_500_000),
+        ["rgba", "body", "  nested", "    rgba", "    rgba"]
+    );
+    // Over another time it wants no subject.
+    let mut later = free(plain, "recipe/neon-outline");
+    later.tracks[1].segments[0].target = TimeRange::new(4_000_000, 1_000_000);
+    assert!(!crate::effect::body_bound(&later, &"v".into()));
+}
+
+#[test]
+fn a_body_effect_bound_to_a_photo_reads_its_subject() {
+    let (temp, plain) = project(None);
+    let draft = bound(plain, "recipe/neon-outline");
+    let ask = subject_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
+    let file = matte_file(&temp.0, &ask.key(), &TimeRange::new(500_000, 2_500_000)).unwrap();
+    fs::write(&file, grey_png(8, 8, &[255; 64])).unwrap();
+    let shape = gpu_shape(&draft, &temp.0, 2_500_000);
+    assert!(shape.contains(&"  body".to_owned()), "{shape:?}");
+}

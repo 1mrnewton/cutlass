@@ -253,10 +253,32 @@ fn gpu_layers(
         |mark: RecipeMark| GpuLayer::effect(mark.steps, mark.mask, extent.width, extent.height);
     let mut marks: Vec<((i32, usize, usize), GpuLayer)> = effects
         .into_iter()
-        .map(|mark| (mark.key, effect(mark)))
+        .map(|mark| {
+            let key = mark.key;
+            let layer = if cutlass_effects::steps_read_subject(&mark.steps) {
+                // Its subjects are filled in as the clips under it are drawn.
+                GpuLayer::body(
+                    mark.steps,
+                    FrameLayers {
+                        width: extent.width,
+                        height: extent.height,
+                        layers: Vec::new(),
+                    },
+                )
+            } else {
+                effect(mark)
+            };
+            (key, layer)
+        })
         .chain(colours)
         .collect();
     marks.sort_by_key(|(key, _)| crate::effect::drawn_at(*key));
+    // A body effect on a lane of its own lights the people in the video
+    // clips under it: their subjects, gathered as the clips are drawn.
+    let free_body = marks
+        .iter()
+        .any(|(_, mark)| matches!(mark.source, crate::gpu::GpuSource::BodyEffect { .. }));
+    let mut below: Vec<GpuLayer> = Vec::new();
     let mut effects = marks.into_iter().peekable();
     if let Some(pixel) = draft
         .canvas_config
@@ -271,7 +293,7 @@ fn gpu_layers(
         while let Some((_, mark)) = effects
             .next_if(|(key, _)| crate::effect::drawn_at(*key) < crate::effect::drawn_at(layer.key))
         {
-            out.push(mark);
+            out.push(with_subjects(mark, &below));
         }
         let gpu = match &layer.paint {
             Paint::Video(placed) => placed.gpu(time),
@@ -320,9 +342,11 @@ fn gpu_layers(
         // masks and selection, so a cut-down clip's subject is cut too;
         // then the clip's frame, marked faintly, so nothing past its edge
         // is lit.
-        let subject = bound_here
+        let bound_reads = bound_here
             .iter()
-            .any(|mark| cutlass_effects::steps_read_subject(&mark.steps))
+            .any(|mark| cutlass_effects::steps_read_subject(&mark.steps));
+        let free_reads = free_body && matches!(layer.paint, Paint::Video(_));
+        let subject = (bound_reads || free_reads)
             .then(|| match &layer.paint {
                 Paint::Video(placed) => placed.subject_gpu(time).zip(placed.frame_gpu(time)),
                 // A title or a colour has no frame edge to cut a subject:
@@ -339,6 +363,14 @@ fn gpu_layers(
                 subject.extend(frame);
                 subject
             });
+        if free_reads && let Some(subject) = &subject {
+            below.push(GpuLayer::nested(FrameLayers {
+                width: extent.width,
+                height: extent.height,
+                layers: subject.clone(),
+            }));
+        }
+        let subject = subject.filter(|_| bound_reads);
         own.extend(bound_here.into_iter().map(|mark| {
             match &subject {
                 Some(subject) if cutlass_effects::steps_read_subject(&mark.steps) => {
@@ -394,11 +426,39 @@ fn gpu_layers(
             }));
         }
     }
-    out.extend(effects.map(|(_, layer)| layer));
+    out.extend(effects.map(|(_, layer)| with_subjects(layer, &below)));
     FrameLayers {
         width: extent.width,
         height: extent.height,
         layers: out,
+    }
+}
+
+/// A body effect on a lane of its own with `below`, the subjects of the
+/// clips drawn under it, as what it reads; with none, a plain effect whose
+/// blocks leave the picture as it is. Any other layer as it is.
+fn with_subjects(layer: GpuLayer, below: &[GpuLayer]) -> GpuLayer {
+    let GpuLayer {
+        source: crate::gpu::GpuSource::BodyEffect { steps, subject },
+        placement,
+        backdrop,
+    } = layer
+    else {
+        return layer;
+    };
+    if below.is_empty() {
+        return GpuLayer::effect(steps, None, subject.width, subject.height);
+    }
+    GpuLayer {
+        source: crate::gpu::GpuSource::BodyEffect {
+            steps,
+            subject: Box::new(FrameLayers {
+                layers: below.to_vec(),
+                ..*subject
+            }),
+        },
+        placement,
+        backdrop,
     }
 }
 

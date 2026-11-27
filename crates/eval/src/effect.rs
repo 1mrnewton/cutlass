@@ -685,10 +685,32 @@ fn effect_segments<'a>(
         })
 }
 
-/// Whether a visible body effect is bound to clip `id`: a recipe whose
-/// steps read the subject of the clip they run over.
+/// Whether a visible body effect reads clip `id`'s subject: a recipe
+/// whose steps read the subject of what they run over, bound to the clip,
+/// or on a lane of its own at some of the same time when the clip is a
+/// video or photo, whose people it then lights.
 #[must_use]
 pub fn body_bound(draft: &Draft, id: &SegmentId) -> bool {
+    let picture = find_segment(draft, id).and_then(|(track, index)| {
+        let track = &draft.tracks[track];
+        (track.kind == cutlass_model::TrackType::Video
+            && !track.attribute.contains(TrackAttribute::HIDE))
+        .then(|| track.segments[index].target.clone())
+    });
+    let overlaps = |segment: &Segment| {
+        picture.as_ref().is_some_and(|clip| {
+            let (start, end) = (clip.start.0, clip.start.0.saturating_add(clip.duration.0));
+            let (from, to) = (
+                segment.target.start.0,
+                segment
+                    .target
+                    .start
+                    .0
+                    .saturating_add(segment.target.duration.0),
+            );
+            from < end && start < to
+        })
+    };
     draft
         .tracks
         .iter()
@@ -696,7 +718,10 @@ pub fn body_bound(draft: &Draft, id: &SegmentId) -> bool {
         .flat_map(|track| &track.segments)
         .any(|segment| {
             segment.visible
-                && segment.bound_clip().as_ref() == Some(id)
+                && match segment.bound_clip() {
+                    Some(clip) => &clip == id,
+                    None => overlaps(segment),
+                }
                 && is_effect_material(draft, segment)
                 && segment_package_id(draft, segment)
                     .and_then(bundled_recipe)

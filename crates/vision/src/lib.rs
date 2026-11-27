@@ -32,7 +32,8 @@
 //! The seventh is Remove BG: a [`Matter`] takes the background off a frame
 //! as a soft [`Matte`], and a [`Follower`] carries what the user picked
 //! through a clip: [`Portrait`] and [`Matting`] are the first, and
-//! [`FollowModel`] the second.
+//! [`FollowModel`] the second. [`HumanSeg`] is a [`Matter`] too, small
+//! enough to find the people in every frame as a clip plays.
 //!
 //! One model hears instead of sees. Auto beats: [`BeatModel`] finds where
 //! the beats of a piece of music fall, from its samples.
@@ -51,6 +52,7 @@ mod follow;
 mod frame;
 mod generated;
 mod gpu_check;
+mod humanseg;
 mod interpolate;
 mod job;
 mod mask;
@@ -85,6 +87,7 @@ pub use enhance_job::{CopyModels, EnhanceJobError, enhance_clip, enhanced_size, 
 pub use follow::{FOLLOW_MODEL, FOLLOW_SIDE, FOLLOW_WEIGHTS, FollowModel, convert_sam2};
 pub use frame::MAX_SIDE;
 pub use gpu_check::{GpuCheck, check_gpu};
+pub use humanseg::{HUMANSEG_MODEL, HUMANSEG_SIDE, HUMANSEG_WEIGHTS, HumanSeg, convert_humanseg};
 pub use interpolate::{
     INTERPOLATE_MAX_SIDE, INTERPOLATE_WEIGHTS, Interpolator, Prepared, convert_rife,
 };

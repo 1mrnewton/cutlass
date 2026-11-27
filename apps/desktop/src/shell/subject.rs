@@ -1,23 +1,23 @@
 //! The people a body effect lights, found as each frame is drawn by
 //! PP-HumanSeg v2 Lite, with no matte made ahead.
 //!
-//! [`install`] hands the preview and export a finder once, at start, when
-//! the model is on this machine. A clip with a body effect and no Remove BG
+//! [`install`] hands the preview and export a finder once, at start. The
+//! app's package carries the model; a copy in the `Models` folder is used
+//! first, and a debug build also finds the checkout's `local-files` one. A clip with a body effect and no Remove BG
 //! of its own then needs no "Finding the person" job: its subject is found
 //! from each picture as it is drawn, in about 8 ms on the GPU. The model
 //! loads on a thread of its own: until it is ready the preview draws a body
 //! effect plain and draws again, and export waits for it. Without the
 //! model, that job makes the subject's matte as before.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Instant;
 
-use cutlass_vision::{HUMANSEG_WEIGHTS, HumanSeg, Image, Matter};
+use cutlass_vision::{HumanSeg, Image, Matter};
 
 use super::Shell;
-use super::enhance::model_dir;
 
 /// The folder in `Models` holding the model.
 pub(super) const LIVE_FOLDER: &str = "humanseg";
@@ -35,10 +35,10 @@ pub(super) fn live() -> bool {
 /// machine, and start loading it on a thread of its own. Call it once, at
 /// start, after the GPU check has started.
 pub fn install() {
-    let dir = model_dir(LIVE_FOLDER, HUMANSEG_WEIGHTS);
-    if !dir.join(HUMANSEG_WEIGHTS).is_file() {
+    let Some(dir) = live_model_dir() else {
+        cutlass_logger::warn!("body effects find no one as frames draw: the model is not here");
         return;
-    }
+    };
     let finder = Arc::new(Finder {
         model: Mutex::new(Loaded::Loading),
         landed: Condvar::new(),
@@ -53,6 +53,25 @@ pub fn install() {
     }
     cutlass_eval::set_subject_finder(Some(finder));
     INSTALLED.store(true, Ordering::Relaxed);
+}
+
+/// The folder holding the model: the `Models` folder's, the package's, or
+/// in a debug build the checkout's `local-files` copy.
+fn live_model_dir() -> Option<PathBuf> {
+    let installed = Shell::home().models().join(LIVE_FOLDER);
+    let bundled = super::bundled::bundled_folder(LIVE_FOLDER);
+    #[cfg(debug_assertions)]
+    let checkout = Some(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../local-files/models")
+            .join(LIVE_FOLDER),
+    );
+    #[cfg(not(debug_assertions))]
+    let checkout = None;
+    [Some(installed), bundled, checkout]
+        .into_iter()
+        .flatten()
+        .find(|dir| HumanSeg::present(dir))
 }
 
 enum Loaded {
@@ -92,8 +111,9 @@ impl Finder {
         let loaded = match loaded {
             Ok(model) => {
                 cutlass_logger::info!(
-                    "body effects find people as frames draw ({compute:?}, ready in {:?})",
-                    started.elapsed()
+                    "body effects find people as frames draw ({compute:?}, ready in {:?}, from {})",
+                    started.elapsed(),
+                    dir.display()
                 );
                 Loaded::Ready(Box::new(model))
             }

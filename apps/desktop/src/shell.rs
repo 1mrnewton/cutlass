@@ -49,6 +49,7 @@ use cutlass_transcription::{
 
 mod assistant;
 mod beats;
+mod bundled;
 mod compound;
 mod cover;
 mod effect_preview;

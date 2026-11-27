@@ -70,6 +70,9 @@ pub enum GpuSource {
         mode: BlendMode,
         layers: Box<FrameLayers>,
     },
+    /// Every layer before it with what these layers cover taken away, as a
+    /// clip drawn over a person hides them from a body effect's subject.
+    Erase(Box<FrameLayers>),
     /// A Lottie frame as geometry, drawn on a canvas of the scene's size
     /// by the renderer's vector pass, then placed like a picture.
     Vector(Arc<cutlass_lottie::Scene>),
@@ -241,6 +244,16 @@ impl GpuLayer {
                 mode,
                 layers: Box::new(child),
             },
+            placement,
+            backdrop: None,
+        }
+    }
+
+    /// What is below with what `child` covers taken away.
+    pub(crate) fn erase(child: FrameLayers) -> Self {
+        let placement = Placement::canvas(child.width, child.height);
+        Self {
+            source: GpuSource::Erase(Box::new(child)),
             placement,
             backdrop: None,
         }

@@ -363,14 +363,15 @@ fn gpu_layers(
                 subject.extend(frame);
                 subject
             });
-        if free_reads && let Some(subject) = &subject {
-            below.push(GpuLayer::nested(FrameLayers {
+        let lit_below = (free_reads && subject.is_some()).then(|| {
+            GpuLayer::nested(FrameLayers {
                 width: extent.width,
                 height: extent.height,
-                layers: subject.clone(),
-            }));
-        }
+                layers: subject.clone().unwrap_or_default(),
+            })
+        });
         let subject = subject.filter(|_| bound_reads);
+        let drawn_from = out.len();
         own.extend(bound_here.into_iter().map(|mark| {
             match &subject {
                 Some(subject) if cutlass_effects::steps_read_subject(&mark.steps) => {
@@ -425,6 +426,16 @@ fn gpu_layers(
                 layers: drawn,
             }));
         }
+        // A clip drawn over the people below hides them from a free body
+        // effect over it all; then its own people join them.
+        if free_body && !below.is_empty() && out.len() > drawn_from {
+            below.push(GpuLayer::erase(FrameLayers {
+                width: extent.width,
+                height: extent.height,
+                layers: out[drawn_from..].to_vec(),
+            }));
+        }
+        below.extend(lit_below);
     }
     out.extend(effects.map(|(_, layer)| with_subjects(layer, &below)));
     FrameLayers {

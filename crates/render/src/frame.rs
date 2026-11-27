@@ -122,6 +122,15 @@ fn layers_of(frame: &FrameLayers) -> Result<Vec<Layer<'_>>, RenderError> {
                     layers: layers_of(layers)?,
                 }
             }
+            GpuSource::Erase(layers) => {
+                if (layers.width, layers.height) != (frame.width, frame.height) {
+                    return Err(RenderError::Size {
+                        width: layers.width,
+                        height: layers.height,
+                    });
+                }
+                Layer::Erase(layers_of(layers)?)
+            }
             GpuSource::Transition {
                 kind,
                 t,
@@ -181,6 +190,45 @@ mod tests {
             source: GpuSource::Rgba(CpuBytes::new(width, height, rgba).expect("bytes")),
             placement: Placement::canvas(width, height),
             backdrop: None,
+        }
+    }
+
+    #[test]
+    fn an_erase_takes_away_what_its_layers_cover() {
+        let Some(renderer) = renderer() else {
+            return;
+        };
+        // Clear on the left half, opaque on the right, half clear in the
+        // last column.
+        let mut cover = Vec::new();
+        for _ in 0..2 {
+            cover.extend([[0, 0, 0, 0], [0, 0, 0, 0], [9, 9, 9, 255], [4, 4, 4, 128]]);
+        }
+        let frame = FrameLayers {
+            width: 4,
+            height: 2,
+            layers: vec![
+                picture_layer(4, 2, pixels()),
+                GpuLayer {
+                    source: GpuSource::Erase(Box::new(FrameLayers {
+                        width: 4,
+                        height: 2,
+                        layers: vec![picture_layer(4, 2, cover.concat())],
+                    })),
+                    placement: Placement::canvas(4, 2),
+                    backdrop: None,
+                },
+            ],
+        };
+        let canvas = renderer.canvas(4, 2).expect("canvas");
+        renderer.draw_frame(&canvas, &frame).expect("draw");
+        let drawn = renderer.read(&canvas).expect("read");
+        let at = |x: usize, y: usize| &drawn[(y * 4 + x) * 4..(y * 4 + x) * 4 + 4];
+        let before = pixels();
+        for y in 0..2 {
+            assert_eq!(at(0, y), &before[y * 16..y * 16 + 4], "left stays");
+            assert_eq!(at(2, y), [0, 0, 0, 0], "covered is gone");
+            assert!(at(3, y)[3].abs_diff(127) <= 1, "half covered is half gone");
         }
     }
 

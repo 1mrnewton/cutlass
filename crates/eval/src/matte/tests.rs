@@ -469,6 +469,10 @@ fn shape(layers: &[GpuLayer], depth: usize, out: &mut Vec<String>) {
             GpuSource::Yuv { .. } => out.push(format!("{pad}yuv")),
             GpuSource::Rgba(_) => out.push(format!("{pad}rgba")),
             GpuSource::Select(_) => out.push(format!("{pad}select")),
+            GpuSource::Erase(child) => {
+                out.push(format!("{pad}erase"));
+                shape(&child.layers, depth + 1, out);
+            }
             _ => out.push(format!("{pad}other")),
         }
     }
@@ -526,6 +530,55 @@ fn a_body_effect_on_its_own_lane_lights_the_clips_under_it() {
     let mut under = draft.clone();
     under.tracks[1].segments[0].render_index = -1;
     assert!(!crate::effect::body_bound(&under, &"v".into()));
+}
+
+#[test]
+fn a_clip_over_the_people_hides_them_from_a_body_effect_on_its_own_lane() {
+    let (temp, plain) = project(None);
+    let mut draft = free(plain, "recipe/neon-outline");
+    let ask = subject_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
+    let file = matte_file(&temp.0, &ask.key(), &TimeRange::new(500_000, 2_500_000)).unwrap();
+    fs::write(&file, grey_png(8, 8, &[255; 64])).unwrap();
+    // A colour clip on the row above the photo, under the effect.
+    draft
+        .materials
+        .material_colors
+        .push(cutlass_model::MaterialColorConfig {
+            id: "grey".into(),
+            is_color_clip: true,
+            solid_color: "0xFF606060".to_owned(),
+            ..cutlass_model::MaterialColorConfig::default()
+        });
+    let mut row = cutlass_model::Track::main("over");
+    row.segments.push(Segment::new(
+        "cover",
+        "grey",
+        TimeRange::new(2_000_000, 1_000_000),
+    ));
+    draft.tracks.insert(0, row);
+    let shape = gpu_shape(&draft, &temp.0, 2_500_000);
+    // The photo's subject, then what the colour clip covers taken away.
+    let body = shape
+        .iter()
+        .position(|line| line == "body")
+        .expect("in the shape");
+    let erase = shape
+        .iter()
+        .position(|line| line == "  erase")
+        .expect("in the shape");
+    assert!(body < erase, "{shape:?}");
+    let nested = shape
+        .iter()
+        .position(|line| line == "  nested")
+        .expect("in the shape");
+    assert!(nested < erase, "{shape:?}");
+    // With no clip over it, nothing is taken away.
+    draft.tracks.remove(0);
+    assert!(
+        !gpu_shape(&draft, &temp.0, 2_500_000)
+            .iter()
+            .any(|line| line.contains("erase"))
+    );
 }
 
 #[test]

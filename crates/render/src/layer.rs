@@ -176,6 +176,10 @@ pub enum Layer<'a> {
         mode: cutlass_effects::BlendMode,
         layers: Vec<Layer<'a>>,
     },
+    /// `layers` drawn on a canvas the size of this one, then taken away
+    /// from everything drawn before it in the same list where they cover
+    /// it.
+    Erase(Vec<Layer<'a>>),
     /// Moment `t` of a built-in transition from `outgoing` to `incoming`,
     /// both the size of the canvas, drawn as a picture over the whole
     /// canvas.

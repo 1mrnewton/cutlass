@@ -357,10 +357,15 @@ impl Renderer {
                         fit(*placement),
                     ));
                 }
-                Layer::Blend {
-                    mode,
-                    layers: inner,
-                } => {
+                Layer::Blend { .. } | Layer::Erase(_) => {
+                    let (code, inner) = match layer {
+                        Layer::Blend {
+                            mode,
+                            layers: inner,
+                        } => (mode.code(), inner),
+                        Layer::Erase(inner) => (mix::ERASE, inner),
+                        _ => continue,
+                    };
                     // The clip alone, what is below it, then the two mixed;
                     // the mix is the bottom layer from here on.
                     let top = blur::scratch(&self.pool, device, size);
@@ -369,7 +374,7 @@ impl Renderer {
                     Self::paint(&self.layers, encoder, &below, &bound);
                     let mixed = blur::scratch(&self.pool, device, size);
                     self.mix
-                        .run(device, queue, encoder, &top, &below, &mixed, *mode);
+                        .run(device, queue, encoder, &top, &below, &mixed, code);
                     let uploaded = layer::Uploaded {
                         views: [mixed.clone(), mixed.clone(), mixed],
                         size,

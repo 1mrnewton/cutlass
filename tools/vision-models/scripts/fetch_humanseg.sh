@@ -13,8 +13,8 @@
 # names; the reference comes from the inference program, which is Paddle
 # running the model, not a conversion of it.
 #
-# Needs curl, unzip, cargo, and uv (Paddle runs in a throwaway
-# environment).
+# Needs curl, unzip, python3, cargo, and uv (Paddle runs in a throwaway
+# environment, for the reference only).
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -55,11 +55,12 @@ mkdir -p "$out/paddle"
 fetch "$checkpoint" 72419ab6ef1bab006d6ada80e365696c0fe690e254a316330ed73f2aca81535b
 fetch "$program" 9d86bc9c86c282cc2e92eaa089b96e18d30776c6ca745be18e6251a4e2a00110
 
+# The weights need nothing but Python; the reference runs Paddle itself.
+(cd "$here" && python3 -I scripts/humanseg_weights.py \
+    "$out/paddle/$checkpoint/model.pdparams" "$out/pphumanseg-lite.safetensors")
+(cd "$repo" && cargo run -q -p cutlass-vision --example convert_humanseg -- "$out/pphumanseg-lite.safetensors" "$out")
 paddle=(uv run --no-project --python 3.12 --with paddlepaddle==3.2.0 --with numpy
     --with safetensors --with setuptools python -I)
-(cd "$here" && "${paddle[@]}" scripts/humanseg_weights.py \
-    "$out/paddle/$checkpoint/model.pdparams" "$out/paddle/humanseg.safetensors")
-(cd "$repo" && cargo run -q -p cutlass-vision --example convert_humanseg -- "$out/paddle/humanseg.safetensors" "$out")
 (cd "$here" && "${paddle[@]}" scripts/humanseg_reference.py \
     "$out/paddle/$program" "$out/reference_frame.safetensors")
 

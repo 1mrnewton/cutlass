@@ -31,6 +31,12 @@ use crate::{Image, Matte, Matter, VisionError};
 /// The weights, in the folder passed to [`HumanSeg::load`].
 pub const HUMANSEG_WEIGHTS: &str = "pphumanseg-lite.bpk";
 
+/// The same weights as `tools/vision-models/scripts/humanseg_weights.py`
+/// writes them, which [`HumanSeg::load`] reads when the folder has no
+/// [`HUMANSEG_WEIGHTS`]: the app's packages carry this, made with nothing
+/// but Python as they are packaged.
+pub const HUMANSEG_PUBLISHED: &str = "pphumanseg-lite.safetensors";
+
 /// The short side the model reads a frame at, in pixels.
 pub const HUMANSEG_SIDE: u32 = 256;
 
@@ -360,12 +366,25 @@ pub struct HumanSeg {
 }
 
 impl HumanSeg {
-    /// Loads [`HUMANSEG_WEIGHTS`] from the folder `weights`.
+    /// Loads [`HUMANSEG_WEIGHTS`] from the folder `weights`, or when it is
+    /// not there, [`HUMANSEG_PUBLISHED`].
     pub fn load(weights: &Path, compute: Compute) -> Result<Self, VisionError> {
         let device = device::device(compute)?;
-        let mut model = Net::new(&device);
-        load_weights(&mut model, &weights.join(HUMANSEG_WEIGHTS))?;
+        let burnpack = weights.join(HUMANSEG_WEIGHTS);
+        let model = if burnpack.is_file() || !weights.join(HUMANSEG_PUBLISHED).is_file() {
+            let mut model = Net::new(&device);
+            load_weights(&mut model, &burnpack)?;
+            model
+        } else {
+            published(&weights.join(HUMANSEG_PUBLISHED), &device)?
+        };
         Ok(Self { device, model })
+    }
+
+    /// Whether the folder `weights` holds the model in either form.
+    #[must_use]
+    pub fn present(weights: &Path) -> bool {
+        weights.join(HUMANSEG_WEIGHTS).is_file() || weights.join(HUMANSEG_PUBLISHED).is_file()
     }
 
     /// The model with random weights: the same work as the real one, for
@@ -407,34 +426,40 @@ impl Matter for HumanSeg {
 /// makes from PaddleSeg's checkpoint, and writes it to `to` as `.bpk` for
 /// [`HumanSeg::load`]. Run once, offline.
 pub fn convert_humanseg(from: &Path, to: &Path) -> Result<(), VisionError> {
-    let refused = |path: &Path, message: String| VisionError::Weights {
-        path: path.to_path_buf(),
+    let model = published(from, &Device::flex())?;
+    let mut out = BurnpackStore::from_file(to).overwrite(true);
+    model
+        .save_into(&mut out)
+        .map_err(|error| VisionError::Weights {
+            path: to.to_path_buf(),
+            message: error.to_string(),
+        })
+}
+
+/// The model with the weights `humanseg_weights.py` wrote to `from`, every
+/// one of them used and none missing.
+fn published(from: &Path, device: &Device) -> Result<Net, VisionError> {
+    let refused = |message: String| VisionError::Weights {
+        path: from.to_path_buf(),
         message,
     };
     if !from.is_file() {
-        return Err(refused(from, "missing".into()));
+        return Err(refused("missing".into()));
     }
-    let device = Device::flex();
-    let mut model = Net::new(&device);
+    let mut model = Net::new(device);
     let mut store = SafetensorsStore::from_file(from)
         .with_from_adapter(PyTorchToBurnAdapter)
         .allow_partial(true);
     let applied = model
         .load_from(&mut store)
-        .map_err(|error| refused(from, error.to_string()))?;
+        .map_err(|error| refused(error.to_string()))?;
     if !applied.errors.is_empty() || !applied.missing.is_empty() || !applied.unused.is_empty() {
-        return Err(refused(
-            from,
-            format!(
-                "{:?} failed, {:?} are missing and {:?} unused",
-                applied.errors, applied.missing, applied.unused
-            ),
-        ));
+        return Err(refused(format!(
+            "{:?} failed, {:?} are missing and {:?} unused",
+            applied.errors, applied.missing, applied.unused
+        )));
     }
-    let mut out = BurnpackStore::from_file(to).overwrite(true);
-    model
-        .save_into(&mut out)
-        .map_err(|error| refused(to, error.to_string()))
+    Ok(model)
 }
 
 #[cfg(test)]

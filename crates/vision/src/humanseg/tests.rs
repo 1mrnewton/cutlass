@@ -200,3 +200,33 @@ fn humanseg_real_frames_on_the_gpu() {
 fn humanseg_real_frames_on_the_cpu() {
     time_real_frames(Compute::Cpu);
 }
+
+#[test]
+fn the_published_weights_load_as_the_converted_ones_do() {
+    let dir = local_models();
+    if !dir.join(HUMANSEG_PUBLISHED).is_file() || !dir.join(HUMANSEG_WEIGHTS).is_file() {
+        assert!(
+            std::env::var_os(REQUIRE).is_none(),
+            "{REQUIRE} is set and the humanseg weights are missing"
+        );
+        return;
+    }
+    let only = scratch("published");
+    std::fs::copy(dir.join(HUMANSEG_PUBLISHED), only.join(HUMANSEG_PUBLISHED)).unwrap();
+    assert!(HumanSeg::present(&only));
+    let rgb = frame(96, 160);
+    let mut published = HumanSeg::load(&only, Compute::Cpu).unwrap();
+    let mut converted = HumanSeg::load(&dir, Compute::Cpu).unwrap();
+    assert_eq!(
+        published.matte(&image(96, 160, &rgb)).unwrap(),
+        converted.matte(&image(96, 160, &rgb)).unwrap()
+    );
+    std::fs::write(only.join(HUMANSEG_PUBLISHED), b"not weights").unwrap();
+    assert!(matches!(
+        HumanSeg::load(&only, Compute::Cpu),
+        Err(VisionError::Weights { .. })
+    ));
+    std::fs::remove_file(only.join(HUMANSEG_PUBLISHED)).unwrap();
+    assert!(!HumanSeg::present(&only));
+    let _ = std::fs::remove_dir_all(&only);
+}

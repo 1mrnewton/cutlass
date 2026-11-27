@@ -87,7 +87,10 @@ pub use enhance_job::{CopyModels, EnhanceJobError, enhance_clip, enhanced_size, 
 pub use follow::{FOLLOW_MODEL, FOLLOW_SIDE, FOLLOW_WEIGHTS, FollowModel, convert_sam2};
 pub use frame::MAX_SIDE;
 pub use gpu_check::{GpuCheck, check_gpu};
-pub use humanseg::{HUMANSEG_MODEL, HUMANSEG_SIDE, HUMANSEG_WEIGHTS, HumanSeg, convert_humanseg};
+pub use humanseg::{
+    HUMANSEG_CREDIT, HUMANSEG_MODEL, HUMANSEG_SIDE, HUMANSEG_WEIGHTS, HumanSeg, ModelCredit,
+    convert_humanseg,
+};
 pub use interpolate::{
     INTERPOLATE_MAX_SIDE, INTERPOLATE_WEIGHTS, Interpolator, Prepared, convert_rife,
 };

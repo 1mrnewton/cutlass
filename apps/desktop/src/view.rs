@@ -1628,6 +1628,7 @@ fn licenses_window(ui: &mut Ui, view: &mut ViewState) {
                 ui.add_space(8.0);
                 font_credits(ui, &mut view.title_fonts_shown);
                 word_list_credits(ui);
+                model_credits(ui);
                 ui.add_space(8.0);
                 for krate in &notices.crates {
                     egui::CollapsingHeader::new(format!("{} {}", krate.name, krate.version))
@@ -1683,6 +1684,23 @@ fn word_list_credits(ui: &mut Ui) {
             ));
             ui.label(RichText::new(words.link).color(tokens::FAINT));
             ui.label(RichText::new(words.text).monospace().size(10.0));
+        });
+}
+
+/// The model the app finds people with for the body effects, on one row
+/// that opens: whose it is, its license and its home, and the notice and
+/// license text the package puts beside it.
+fn model_credits(ui: &mut Ui) {
+    let model = cutlass_vision::HUMANSEG_CREDIT;
+    egui::CollapsingHeader::new("Person finder for body effects")
+        .id_salt("person model license")
+        .show(ui, |ui| {
+            ui.label(format!(
+                "{} by {}, licensed under the {}.",
+                model.name, model.author, model.license
+            ));
+            ui.label(RichText::new(model.link).color(tokens::FAINT));
+            ui.label(RichText::new(model.text).monospace().size(10.0));
         });
 }
 
@@ -13989,6 +14007,15 @@ mod tests {
         let words = cutlass_text::LINE_BREAK_WORDS;
         assert!(words.text.contains("UNICODE LICENSE V3"));
         assert!(words.link.starts_with("https://"));
+        // So does the model the body effects find people with, the
+        // notice the packages put beside its weights under it.
+        assert!(
+            painted.contains("Person finder for body effects"),
+            "{painted}"
+        );
+        let model = cutlass_vision::HUMANSEG_CREDIT;
+        assert!(model.text.starts_with("pphumanseg-lite.safetensors holds"));
+        assert!(model.text.contains("Apache License"));
         // The title families are counted, and listed when asked for,
         // each with who made it and its license.
         assert!(

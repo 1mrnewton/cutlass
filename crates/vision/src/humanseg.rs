@@ -37,6 +37,29 @@ pub const HUMANSEG_WEIGHTS: &str = "pphumanseg-lite.bpk";
 /// but Python as they are packaged.
 pub const HUMANSEG_PUBLISHED: &str = "pphumanseg-lite.safetensors";
 
+/// Who made a model the app ships, for the licenses screen.
+#[derive(Clone, Copy, Debug)]
+pub struct ModelCredit {
+    pub name: &'static str,
+    pub author: &'static str,
+    /// The license's name.
+    pub license: &'static str,
+    /// Where the model is from.
+    pub link: &'static str,
+    /// The notice and the license, word for word, as the packages put it
+    /// beside the weights.
+    pub text: &'static str,
+}
+
+/// PP-HumanSeg v2 Lite, which the packages carry for the body effects.
+pub const HUMANSEG_CREDIT: ModelCredit = ModelCredit {
+    name: "PP-HumanSeg v2 Lite",
+    author: "the PaddlePaddle Authors",
+    license: "Apache License 2.0",
+    link: "https://github.com/PaddlePaddle/PaddleSeg",
+    text: include_str!("humanseg/LICENSE.txt"),
+};
+
 /// The short side the model reads a frame at, in pixels.
 pub const HUMANSEG_SIDE: u32 = 256;
 

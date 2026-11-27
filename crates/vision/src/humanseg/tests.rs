@@ -230,3 +230,14 @@ fn the_published_weights_load_as_the_converted_ones_do() {
     assert!(!HumanSeg::present(&only));
     let _ = std::fs::remove_dir_all(&only);
 }
+
+#[test]
+fn the_credit_carries_the_notice_and_the_whole_apache_license() {
+    let apache = include_str!("../../../../LICENSE-APACHE");
+    let text = HUMANSEG_CREDIT.text;
+    assert!(text.starts_with("pphumanseg-lite.safetensors holds the weights of PP-HumanSeg"));
+    assert!(
+        text.ends_with(apache),
+        "the license text drifted from LICENSE-APACHE"
+    );
+}

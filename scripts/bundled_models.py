@@ -38,11 +38,9 @@ HUMANSEG = {
     "human_pp_humansegv2_lite_192x192_pretrained.zip",
     "sha256": "72419ab6ef1bab006d6ada80e365696c0fe690e254a316330ed73f2aca81535b",
     "member": "human_pp_humansegv2_lite_192x192_pretrained/model.pdparams",
-    # What the package says beside the weights, over the Apache-2.0 text.
-    "notice": "pphumanseg-lite.safetensors holds the weights of PP-HumanSeg v2 Lite from\n"
-    "PaddleSeg (https://github.com/PaddlePaddle/PaddleSeg), Copyright (c) PaddlePaddle\n"
-    "Authors, licensed under the Apache License, Version 2.0, below. Cutlass changed\n"
-    "only the file format and the names of the weights.\n",
+    # The notice and the Apache-2.0 text put beside the weights, which the
+    # app's licenses screen shows too.
+    "license": "crates/vision/src/humanseg/LICENSE.txt",
 }
 
 
@@ -91,8 +89,7 @@ def make(folder: Path) -> list[Path]:
              str(Path(scratch) / model["member"]), str(out / model["file"])],
             check=True,
         )
-    apache = (ROOT / "LICENSE-APACHE").read_text()
-    (out / "LICENSE.txt").write_text(f"{model['notice']}\n{apache}")
+    shutil.copyfile(ROOT / model["license"], out / "LICENSE.txt")
     weights = out / model["file"]
     assert weights.stat().st_size > 10_000_000, f"{weights} is too small to be the model"
     return [weights]

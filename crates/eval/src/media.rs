@@ -1021,9 +1021,9 @@ impl Placed<'_> {
 
     /// The clip's subject as GPU layers: the clip cut down to the matte
     /// that finds it, with no backdrop, light or outline, so its alpha is
-    /// the subject's shape where the clip is placed. `None` until that
-    /// matte is made and decoded, or when the GPU path cannot draw the
-    /// clip: its body effects then leave it as it is.
+    /// the subject's shape where the clip is placed; drawn on the CPU when
+    /// the GPU path cannot draw the clip. `None` until that matte is made
+    /// and decoded: its body effects then leave it as it is.
     pub(crate) fn subject_gpu(&self, time: Micros) -> Option<Vec<GpuLayer>> {
         let (video, matting) = self.subject.as_ref()?;
         let cut = Placed {
@@ -1040,7 +1040,16 @@ impl Placed<'_> {
             subject: None,
         };
         cut.decoded_matte(time)?;
-        cut.gpu(time)
+        cut.gpu(time).or_else(|| cut.on_cpu(time))
+    }
+
+    /// This clip drawn on the CPU as one canvas picture, for a clip the
+    /// GPU path does not draw, such as a photo.
+    fn on_cpu(&self, time: Micros) -> Option<Vec<GpuLayer>> {
+        match self.sample(time) {
+            Sample::Ready(Picture::Cpu(picture)) => Some(vec![GpuLayer::canvas(picture)]),
+            Sample::Ready(Picture::Platform(_)) | Sample::Miss => None,
+        }
     }
 
     /// The clip whole and faint, laid over its subject to mark its frame:
@@ -1060,7 +1069,8 @@ impl Placed<'_> {
             subject: None,
         };
         let layers = whole
-            .gpu(time)?
+            .gpu(time)
+            .or_else(|| whole.on_cpu(time))?
             .into_iter()
             .map(|mut layer| {
                 layer.placement.opacity *= f64::from(cutlass_effects::SUBJECT_FRAME);

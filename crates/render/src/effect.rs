@@ -26,6 +26,7 @@
 //! then holds, and the chain goes on in a new texture. The picture as it
 //! entered the effect is always kept, as the canvas bytes it came in.
 
+use crate::body::BODY;
 use crate::drawn::{DRAWN, MATTES, NOISE};
 use crate::pool::{Bind, TextureKey};
 use cutlass_effects::{Block, MAX_SAVED, MAX_VALUES, Step};
@@ -112,7 +113,12 @@ pub(crate) const fn space(block: Block) -> Option<Space> {
         | Block::Tape
         | Block::Paper
         | Block::Crumple
-        | Block::BurnAway => Some(Space::Display),
+        | Block::BurnAway
+        | Block::SubjectOutline
+        | Block::SubjectAura
+        | Block::SubjectFlames
+        | Block::SubjectSparks
+        | Block::SubjectEcho => Some(Space::Display),
     }
 }
 
@@ -435,6 +441,10 @@ fn blend(uv: vec2<f32>) -> vec4<f32> {
             r = vec4<f32>(c.rgb * mix(vec3<f32>(1.0), top, o.a), c.a);
         }
         case 3u: { r = vec4<f32>(max(c.rgb, o.rgb), c.a); }
+        // The kept picture only where the subject is, or only where it is
+        // not. Body blocks' WGSL comes after this, in the same module.
+        case 5u: { r = mix(c, o, subject_share(uv, false)); }
+        case 6u: { r = mix(c, o, 1.0 - subject_share(uv, true)); }
         default: {}
     }
     return mix(c, r, fx.a.y);
@@ -1133,6 +1143,11 @@ fn kernel(uv: vec2<f32>) -> vec4<f32> {
         case 55u: { return paper(uv); }
         case 56u: { return crumple(uv); }
         case 57u: { return burn_away(uv); }
+        case 58u: { return subject_outline(uv); }
+        case 59u: { return subject_aura(uv); }
+        case 60u: { return subject_flames(uv); }
+        case 61u: { return subject_sparks(uv); }
+        case 62u: { return subject_echo(uv); }
         case 100u: { return gauss(uv); }
         case 101u: { return halve(uv); }
         case 102u: { return smooth_up(uv); }
@@ -1422,6 +1437,9 @@ pub(crate) struct Effects {
     draw_into_light: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    /// A clear picture one pixel wide, bound as the subject when a chain
+    /// has none.
+    no_subject: wgpu::TextureView,
     /// The whole picture between encoded values and light, into a half
     /// float picture: `into_light` from the canvas or from encoded values,
     /// `into_encoded` from light.
@@ -1494,7 +1512,7 @@ impl Effects {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cutlass-render effect"),
             source: wgpu::ShaderSource::Wgsl(
-                format!("{LIGHT}{SHADER}{NOISE}{MATTES}{DRAWN}").into(),
+                format!("{LIGHT}{SHADER}{NOISE}{MATTES}{DRAWN}{BODY}").into(),
             ),
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1518,6 +1536,7 @@ impl Effects {
                     count: None,
                 },
                 texture_entry(3, true),
+                texture_entry(4, true),
             ],
         });
         let pipeline = full_screen(
@@ -1599,9 +1618,27 @@ impl Effects {
             min_filter: wgpu::FilterMode::Linear,
             ..wgpu::SamplerDescriptor::default()
         });
+        // A new texture starts clear.
+        let no_subject = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("cutlass-render effect no subject"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
         Self {
             pool,
             pipeline,
+            no_subject,
             last_encoded,
             last_light,
             draw_into_encoded,
@@ -1628,6 +1665,24 @@ impl Effects {
         size: (u32, u32),
         steps: &[Step],
     ) -> wgpu::TextureView {
+        self.run_with(device, queue, encoder, input, size, steps, None)
+    }
+
+    /// [`Self::run`] with `subject`, a `size` picture whose alpha is the
+    /// subject of the clip the steps are bound to, for the blocks that
+    /// read it. With none they leave the picture as it is.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn run_with(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        input: &wgpu::TextureView,
+        size: (u32, u32),
+        steps: &[Step],
+        subject: Option<&wgpu::TextureView>,
+    ) -> wgpu::TextureView {
+        let subject = subject.unwrap_or(&self.no_subject);
         if steps.is_empty() {
             return input.clone();
         }
@@ -1725,6 +1780,7 @@ impl Effects {
                     pipeline,
                     read,
                     other,
+                    subject,
                     target,
                     target_size,
                     &draw,
@@ -1833,6 +1889,7 @@ impl Effects {
         pipeline: &wgpu::RenderPipeline,
         read: &wgpu::TextureView,
         other: &wgpu::TextureView,
+        subject: &wgpu::TextureView,
         to: &wgpu::TextureView,
         size: (u32, u32),
         draw: &Draw,
@@ -1862,6 +1919,7 @@ impl Effects {
                 (1, Bind::Sampler(&self.sampler)),
                 (2, Bind::Buffer(&buffer)),
                 (3, Bind::View(other)),
+                (4, Bind::View(subject)),
             ],
         );
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

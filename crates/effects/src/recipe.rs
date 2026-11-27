@@ -213,6 +213,20 @@ pub enum Block {
     /// front and holes opening ahead of it. The picture chars brown then
     /// black, a glowing rim eats it, and what is burnt is gone.
     BurnAway,
+    /// A line of light around the subject (the person or thing a bound
+    /// clip's matte keeps), with a soft glow off it. It can pulse and
+    /// crackle like electricity. Without a subject it draws nothing.
+    SubjectOutline,
+    /// A wide soft light behind the subject, breathing in and out, in one
+    /// colour or the rainbow round it.
+    SubjectAura,
+    /// Flames licking up off the subject's top edges.
+    SubjectFlames,
+    /// Sparks thrown off the subject's edge, rising and fading.
+    SubjectSparks,
+    /// Two coloured copies of the subject's shape behind it, swaying
+    /// apart and back.
+    SubjectEcho,
 }
 
 /// One parameter of a block: its name, its value when a recipe leaves it
@@ -513,9 +527,14 @@ const HALFTONE: &[Param] = &[
     param("rough", 0.0, 0.0, 2.0),
 ];
 /// `mode` 0 adds the kept picture's light, 1 screens it, 2 multiplies by
-/// it, 3 keeps the lighter of the two and 4 mixes toward it. `amount` 0
+/// it, 3 keeps the lighter of the two and 4 mixes toward it. 5 and 6 read
+/// the subject of the clip the effect is bound to: 5 mixes toward the kept
+/// picture only where the subject is, 6 only where it is not. `amount` 0
 /// leaves the picture so far and 1 is the mode's whole result.
-const BLEND: &[Param] = &[param("mode", 0.0, 0.0, 4.0), param("amount", 1.0, 0.0, 1.0)];
+const BLEND: &[Param] = &[param("mode", 0.0, 0.0, 6.0), param("amount", 1.0, 0.0, 1.0)];
+
+/// The highest [`Block::Blend`] mode that reads no subject.
+pub const BLEND_PLAIN_MODES: f32 = 4.0;
 
 /// `time` moves the light; `side` is the edge it comes from, in turns (0
 /// right, 0.25 bottom, 0.5 left, 0.75 top), or under 0 to let the seed
@@ -835,9 +854,77 @@ const BURN_AWAY: &[Param] = &[
     param("clear", 1.0, 0.0, 1.0),
 ];
 
+/// `width` is the line's, in shorter sides, and `gap` how far out from
+/// the edge it sits. `glow` is the soft light around it, `pulse` how much
+/// it breathes, and `crackle` how much it jumps about like electricity.
+const SUBJECT_OUTLINE: &[Param] = &[
+    param("amount", 1.0, 0.0, 2.0),
+    param("width", 0.008, 0.0, 0.05),
+    param("glow", 0.6, 0.0, 2.0),
+    param("time", 0.0, 0.0, 86_400.0),
+    param("pulse", 0.0, 0.0, 1.0),
+    param("crackle", 0.0, 0.0, 1.0),
+    param("red", 0.3, 0.0, 1.0),
+    param("green", 0.95, 0.0, 1.0),
+    param("blue", 1.0, 0.0, 1.0),
+    param("gap", 0.0, 0.0, 0.05),
+];
+
+/// `size` is how far the light reaches, in shorter sides. `rainbow` 1
+/// colours it round the subject instead of `red`, `green`, `blue`.
+const SUBJECT_AURA: &[Param] = &[
+    param("amount", 1.0, 0.0, 2.0),
+    param("size", 0.12, 0.0, 0.4),
+    param("time", 0.0, 0.0, 86_400.0),
+    param("breathe", 0.3, 0.0, 1.0),
+    param("red", 1.0, 0.0, 1.0),
+    param("green", 0.8, 0.0, 1.0),
+    param("blue", 0.35, 0.0, 1.0),
+    param("rainbow", 0.0, 0.0, 1.0),
+];
+
+/// `height` is how tall the flames grow, in shorter sides. `cool` 1 burns
+/// blue instead of orange.
+const SUBJECT_FLAMES: &[Param] = &[
+    param("amount", 1.0, 0.0, 2.0),
+    param("height", 0.12, 0.0, 0.4),
+    param("time", 0.0, 0.0, 86_400.0),
+    param("seed", 1.0, 0.0, 1000.0),
+    param("wild", 1.0, 0.0, 2.0),
+    param("cool", 0.0, 0.0, 1.0),
+];
+
+/// `spread` is how far from the edge sparks are born, in shorter sides.
+const SUBJECT_SPARKS: &[Param] = &[
+    param("amount", 1.0, 0.0, 2.0),
+    param("time", 0.0, 0.0, 86_400.0),
+    param("seed", 1.0, 0.0, 1000.0),
+    param("count", 1.0, 0.0, 2.0),
+    param("rise", 0.2, 0.0, 1.0),
+    param("spread", 0.06, 0.0, 0.3),
+    param("red", 1.0, 0.0, 1.0),
+    param("green", 0.62, 0.0, 1.0),
+    param("blue", 0.2, 0.0, 1.0),
+];
+
+/// `distance` is how far the copies sway apart, in shorter sides, and
+/// `speed` how many times a second they sway.
+const SUBJECT_ECHO: &[Param] = &[
+    param("amount", 0.8, 0.0, 2.0),
+    param("distance", 0.04, 0.0, 0.2),
+    param("time", 0.0, 0.0, 86_400.0),
+    param("speed", 0.5, 0.0, 4.0),
+    param("red", 0.1, 0.0, 1.0),
+    param("green", 0.9, 0.0, 1.0),
+    param("blue", 1.0, 0.0, 1.0),
+    param("red2", 1.0, 0.0, 1.0),
+    param("green2", 0.15, 0.0, 1.0),
+    param("blue2", 0.75, 0.0, 1.0),
+];
+
 impl Block {
     /// Every block, in the order of their codes.
-    pub const ALL: [Self; 58] = [
+    pub const ALL: [Self; 63] = [
         Self::Transform,
         Self::RgbSplit,
         Self::Slices,
@@ -896,6 +983,11 @@ impl Block {
         Self::Paper,
         Self::Crumple,
         Self::BurnAway,
+        Self::SubjectOutline,
+        Self::SubjectAura,
+        Self::SubjectFlames,
+        Self::SubjectSparks,
+        Self::SubjectEcho,
     ];
 
     /// The parameters in the order the shader reads them.
@@ -960,7 +1052,26 @@ impl Block {
             Self::Paper => PAPER,
             Self::Crumple => CRUMPLE,
             Self::BurnAway => BURN_AWAY,
+            Self::SubjectOutline => SUBJECT_OUTLINE,
+            Self::SubjectAura => SUBJECT_AURA,
+            Self::SubjectFlames => SUBJECT_FLAMES,
+            Self::SubjectSparks => SUBJECT_SPARKS,
+            Self::SubjectEcho => SUBJECT_ECHO,
         }
+    }
+
+    /// Whether this block reads the subject of the clip its effect is
+    /// bound to. Without one it leaves the picture as it is.
+    #[must_use]
+    pub const fn reads_subject(self) -> bool {
+        matches!(
+            self,
+            Self::SubjectOutline
+                | Self::SubjectAura
+                | Self::SubjectFlames
+                | Self::SubjectSparks
+                | Self::SubjectEcho
+        )
     }
 
     /// The number the shader switches on.
@@ -1025,6 +1136,11 @@ impl Block {
             Self::Paper => 55,
             Self::Crumple => 56,
             Self::BurnAway => 57,
+            Self::SubjectOutline => 58,
+            Self::SubjectAura => 59,
+            Self::SubjectFlames => 60,
+            Self::SubjectSparks => 61,
+            Self::SubjectEcho => 62,
         }
     }
 }
@@ -1373,9 +1489,14 @@ pub struct Recipe {
     pub passes: Vec<Pass>,
 }
 
+/// The category of the effects that follow a body: they read the subject
+/// of the clip they are bound to, so the shelf lists them on their own.
+pub const BODY_CATEGORY: &str = "Body";
+
 /// The effects shelf's categories, in the order the shelf lists them.
 pub const EFFECT_CATEGORIES: &[&str] = &[
     "Basic",
+    BODY_CATEGORY,
     "Motion",
     "Reveal",
     "Blur",
@@ -1385,6 +1506,13 @@ pub const EFFECT_CATEGORIES: &[&str] = &[
     "Atmosphere",
     "Distort",
 ];
+
+/// Whether `steps` read the subject of the clip they are bound to: a
+/// subject block, or a blend that lays its picture by the subject.
+#[must_use]
+pub fn steps_read_subject(steps: &[Step]) -> bool {
+    steps.iter().any(Step::reads_subject)
+}
 
 /// One block with every value worked out for one moment.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1401,6 +1529,15 @@ pub struct Step {
 }
 
 impl Step {
+    /// Whether this step reads the subject of the clip it is bound to.
+    #[must_use]
+    pub fn reads_subject(&self) -> bool {
+        match self.block {
+            Block::Blend => self.values[0] > BLEND_PLAIN_MODES + 0.5,
+            block => block.reads_subject(),
+        }
+    }
+
     /// A step of `block` with `values` that keeps and reads nothing.
     #[must_use]
     pub const fn new(block: Block, values: [f32; MAX_VALUES]) -> Self {

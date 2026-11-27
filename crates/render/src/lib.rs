@@ -20,6 +20,7 @@
 #![forbid(unsafe_code)]
 
 mod blur;
+mod body;
 mod colour;
 mod cross;
 mod cut;
@@ -567,6 +568,41 @@ impl Renderer {
                         device,
                         queue,
                         &canvas_picture(lit, size),
+                        Placement::canvas(size.0, size.1),
+                    ));
+                }
+                Layer::BodyEffect { steps, subject } => {
+                    if steps.is_empty() {
+                        continue;
+                    }
+                    let first = blur::scratch(&self.pool, device, size);
+                    Self::paint(&self.layers, encoder, &first, &bound);
+                    // The subject on a canvas of its own, placed as the
+                    // clip is on this one.
+                    let held = blur::scratch(&self.pool, device, size);
+                    self.draw_into(encoder, &held, size, subject, full)?;
+                    let result = self.effects.run_with(
+                        device,
+                        queue,
+                        encoder,
+                        &first,
+                        size,
+                        steps,
+                        Some(&held),
+                    );
+                    let uploaded = layer::Uploaded {
+                        views: [result.clone(), result.clone(), result],
+                        size,
+                        yuv: false,
+                        tone: cutlass_gpu::YuvTone::NONE,
+                        interleaved: false,
+                    };
+                    bound.clear();
+                    bound.push(self.layers.bind(
+                        &self.pool,
+                        device,
+                        queue,
+                        &uploaded,
                         Placement::canvas(size.0, size.1),
                     ));
                 }

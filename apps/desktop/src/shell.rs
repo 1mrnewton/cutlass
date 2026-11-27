@@ -18834,7 +18834,8 @@ mod tests {
         let mut effect = Segment::new("fx", "fx", TimeRange::new(0, 1_000_000));
         effect.render_index = 11_000;
         row.segments.push(effect);
-        draft.tracks.push(row);
+        // A new effect row opens at the top, over the clips it changes.
+        draft.tracks.insert(0, row);
         Folder::new(draft).save(&temp.path).unwrap();
         let mut desktop = shell();
         desktop.open_folder(&temp.path).unwrap();

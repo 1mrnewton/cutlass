@@ -565,7 +565,7 @@ impl Default for OpenClips {
 }
 
 pub(crate) struct VideoLayer<'a> {
-    pub(crate) render_index: i32,
+    pub(crate) paint_layer: i32,
     pub(crate) track_index: usize,
     pub(crate) segment_index: usize,
     pub(crate) placed: Placed<'a>,
@@ -754,6 +754,7 @@ pub(crate) fn video_layers<'a>(
     time: Micros,
     clips: &'a mut OpenClips,
 ) -> Vec<VideoLayer<'a>> {
+    let painted = cutlass_model::PaintLayers::of(draft);
     let mut chosen = Vec::new();
     for (track_index, track) in draft.tracks.iter().enumerate() {
         if track.attribute.contains(TrackAttribute::HIDE) {
@@ -795,7 +796,7 @@ pub(crate) fn video_layers<'a>(
             let matting = clips.matting(media, draft, segment);
             let subject = clips.subject(media, draft, segment);
             chosen.push((
-                segment.render_index,
+                painted.at(track_index, segment_index),
                 track_index,
                 segment_index,
                 segment.id.clone(),
@@ -807,7 +808,7 @@ pub(crate) fn video_layers<'a>(
     }
     let mut layers = Vec::with_capacity(chosen.len());
     for (
-        render_index,
+        paint_layer,
         track_index,
         segment_index,
         id,
@@ -823,7 +824,7 @@ pub(crate) fn video_layers<'a>(
         let matte = clips.matte(&id).map(MatteFrom::Made).zip(matting);
         let subject = clips.subject_matte(&id).zip(subject.map(Box::new));
         layers.push(VideoLayer {
-            render_index,
+            paint_layer,
             track_index,
             segment_index,
             placed: Placed {

@@ -496,10 +496,13 @@ fn gpu_shape(draft: &Draft, root: &Path, at: i64) -> Vec<String> {
     out
 }
 
-/// `draft` with `effect` on a lane of its own over its clip's time.
+/// `draft` with `effect` on a lane of its own over its clip's time, the
+/// top row.
 fn free(mut draft: Draft, effect: &str) -> Draft {
     draft = bound(draft, effect);
-    let mark = &mut draft.tracks[1].segments[0];
+    let row = draft.tracks.pop().expect("the effect row");
+    draft.tracks.insert(0, row);
+    let mark = &mut draft.tracks[0].segments[0];
     mark.bind_to(None);
     mark.render_index = TrackType::Effect.render_floor().unwrap_or(0);
     draft
@@ -525,11 +528,12 @@ fn a_body_effect_on_its_own_lane_lights_the_clips_under_it() {
     );
     // Over another time it wants no subject.
     let mut later = free(plain, "recipe/neon-outline");
-    later.tracks[1].segments[0].target = TimeRange::new(4_000_000, 1_000_000);
+    later.tracks[0].segments[0].target = TimeRange::new(4_000_000, 1_000_000);
     assert!(!crate::effect::body_bound(&later, &"v".into()));
     // Nor drawn under the clip, where it cannot light it.
     let mut under = draft.clone();
-    under.tracks[1].segments[0].render_index = -1;
+    let row = under.tracks.remove(0);
+    under.tracks.push(row);
     assert!(!crate::effect::body_bound(&under, &"v".into()));
 }
 
@@ -556,7 +560,7 @@ fn a_clip_over_the_people_hides_them_from_a_body_effect_on_its_own_lane() {
         "grey",
         TimeRange::new(2_000_000, 1_000_000),
     ));
-    draft.tracks.insert(0, row);
+    draft.tracks.insert(1, row);
     let shape = gpu_shape(&draft, &temp.0, 2_500_000);
     // The photo's subject, then what the colour clip covers taken away.
     let body = shape

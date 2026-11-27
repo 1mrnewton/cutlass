@@ -148,7 +148,8 @@ fn canvas_extent(draft: &Draft) -> Option<Extent> {
 /// The composited frame at `time`. The snapshot's draft is not changed.
 ///
 /// Solids, text, nested drafts, video, and effect packages share one paint
-/// order: `render_index`, then row with the top row on top, then segment.
+/// order, [`cutlass_model::PaintLayers`]: by row, the top row on top, then
+/// place on the row, with Free layer's own order for its pictures.
 /// A video the factory
 /// cannot open is skipped. A text segment whose face the snapshot does not
 /// supply is skipped. An effect whose package the snapshot does not supply
@@ -730,29 +731,25 @@ fn ordered<'a>(
     let mut layers = Vec::with_capacity(solids.len() + texts.len() + videos.len() + nests.len());
     for solid in solids {
         layers.push(Ordered {
-            key: (solid.render_index, solid.track_index, solid.segment_index),
+            key: (solid.paint_layer, solid.track_index, solid.segment_index),
             paint: Paint::Solid(solid.solid),
         });
     }
     for text in texts {
         layers.push(Ordered {
-            key: (text.render_index, text.track_index, text.segment_index),
+            key: (text.paint_layer, text.track_index, text.segment_index),
             paint: Paint::Text(text.placed),
         });
     }
     for video in videos {
         layers.push(Ordered {
-            key: (video.render_index, video.track_index, video.segment_index),
+            key: (video.paint_layer, video.track_index, video.segment_index),
             paint: Paint::Video(Box::new(video.placed)),
         });
     }
     for nested in nests {
         layers.push(Ordered {
-            key: (
-                nested.render_index,
-                nested.track_index,
-                nested.segment_index,
-            ),
+            key: (nested.paint_layer, nested.track_index, nested.segment_index),
             paint: Paint::Nest(nested.placed),
         });
     }
@@ -766,11 +763,7 @@ fn add_lotties(layers: &mut Vec<Ordered<'_>>, lotties: Vec<LottieLayer>) {
     }
     for lottie in lotties {
         layers.push(Ordered {
-            key: (
-                lottie.render_index,
-                lottie.track_index,
-                lottie.segment_index,
-            ),
+            key: (lottie.paint_layer, lottie.track_index, lottie.segment_index),
             paint: Paint::Lottie(lottie.placed),
         });
     }
@@ -1650,7 +1643,7 @@ mod tests {
     }
 
     #[test]
-    fn a_higher_render_index_is_drawn_on_top() {
+    fn with_free_layer_a_higher_render_index_is_drawn_on_top() {
         let mut draft = Draft::empty("draft");
         draft.canvas_config.width = 1;
         draft.canvas_config.height = 1;
@@ -1672,6 +1665,9 @@ mod tests {
         over.render_index = 2;
         draft.tracks[0].segments.push(over);
         draft.tracks[0].segments.push(under);
+        // Off, the row's own order decides: the later clip is on top.
+        assert_eq!(pixels(&draft, 0), vec![0, 0, 255, 255]);
+        draft.config.free_layer = true;
         let before = draft.clone();
         assert_eq!(pixels(&draft, 0), vec![255, 0, 0, 255]);
         assert_eq!(draft, before);
@@ -1704,7 +1700,7 @@ mod tests {
     }
 
     #[test]
-    fn on_one_layer_the_upper_row_is_drawn_over_the_row_below() {
+    fn the_upper_row_is_drawn_over_the_row_below() {
         const RED: [u8; 4] = [255, 0, 0, 255];
         const BLUE: [u8; 4] = [0, 0, 255, 255];
         // The overlay row above main, as the timeline and an insert put it.
@@ -1712,9 +1708,11 @@ mod tests {
         assert_eq!(pixels(&main_and_overlay(0, 14_000), 0), RED);
         // The same row moved under main is covered by it.
         assert_eq!(pixels(&main_and_overlay(1, 0), 0), BLUE);
-        // A higher layer still wins whatever its row.
+        // A higher layer wins whatever its row only with Free layer on.
         let mut draft = main_and_overlay(1, 0);
         draft.tracks[1].segments[0].render_index = 1;
+        assert_eq!(pixels(&draft, 0), BLUE);
+        draft.config.free_layer = true;
         assert_eq!(pixels(&draft, 0), RED);
     }
 
@@ -2180,7 +2178,8 @@ mod recipe_tests {
         let mut segment = Segment::new("fx", "fx", TimeRange::new(500_000, 1_000_000));
         segment.render_index = TrackType::Effect.render_floor().unwrap_or(0);
         row.segments.push(segment);
-        draft.tracks.push(row);
+        // A new effect row opens at the top, over what is already there.
+        draft.tracks.insert(0, row);
         draft
     }
 
@@ -2263,7 +2262,7 @@ mod recipe_tests {
                 kind: cutlass_effects::COLOR_MASK.to_owned(),
                 fields: shape.to_fields(),
             });
-        let row = draft.tracks.last_mut().expect("the effect row");
+        let row = draft.tracks.first_mut().expect("the effect row");
         row.segments[0].extra_material_refs.push("fx-mask".into());
         let frame = layers(&draft, 600_000);
         let Some(GpuSource::Effect(_, Some(mask))) = frame.layers.last().map(|layer| &layer.source)
@@ -2280,12 +2279,28 @@ mod recipe_tests {
     #[test]
     fn a_layer_with_a_higher_index_stays_above_the_effect() {
         let mut draft = with_effect("recipe/vignette");
-        let top = draft.tracks.len() - 1;
+        let top = 0;
         colour(&mut draft, "above", 20_000, top);
         let frame = layers(&draft, 600_000);
         let at = effects(&frame);
         assert_eq!(at.len(), 1);
         assert_eq!(at[0], frame.layers.len() - 2);
+    }
+
+    #[test]
+    fn a_video_on_a_row_above_the_effect_is_drawn_after_it_untouched() {
+        // The effect's layer number is far above a video's; the rows still
+        // decide, so the overlay covers what the effect changed.
+        let mut draft = with_effect("recipe/vignette");
+        draft.tracks.insert(0, Track::main("overlay"));
+        colour(&mut draft, "overlay", 0, 0);
+        let frame = layers(&draft, 600_000);
+        assert_eq!(effects(&frame), vec![frame.layers.len() - 2]);
+        // Under the effect's row it is changed with the rest.
+        let row = draft.tracks.remove(0);
+        draft.tracks.insert(2, row);
+        let frame = layers(&draft, 600_000);
+        assert_eq!(effects(&frame), vec![frame.layers.len() - 1]);
     }
 
     #[test]
@@ -2295,13 +2310,13 @@ mod recipe_tests {
         assert!(effects(&layers(&draft, 1_500_000)).is_empty());
 
         let mut hidden = draft.clone();
-        if let Some(row) = hidden.tracks.last_mut() {
+        if let Some(row) = hidden.tracks.first_mut() {
             row.attribute = TrackAttribute(TrackAttribute::HIDE);
         }
         assert!(effects(&layers(&hidden, 600_000)).is_empty());
 
         let mut invisible = draft;
-        if let Some(row) = invisible.tracks.last_mut() {
+        if let Some(row) = invisible.tracks.first_mut() {
             row.segments[0].visible = false;
         }
         assert!(effects(&layers(&invisible, 600_000)).is_empty());
@@ -2310,7 +2325,7 @@ mod recipe_tests {
     #[test]
     fn a_bound_recipe_runs_inside_its_clip_alone() {
         let mut draft = with_effect("recipe/vignette");
-        let top = draft.tracks.len() - 1;
+        let top = 0;
         colour(&mut draft, "above", 20_000, top);
         if let Some(effect) = draft.tracks[top]
             .segments
@@ -2341,7 +2356,7 @@ mod recipe_tests {
         );
 
         let mut gone = draft.clone();
-        gone.tracks[0].segments.clear();
+        gone.tracks[1].segments.clear();
         let frame = layers(&gone, 600_000);
         assert!(effects(&frame).is_empty());
         assert!(
@@ -2354,10 +2369,10 @@ mod recipe_tests {
 
     #[test]
     fn a_recipe_bound_to_a_clip_drawn_above_effects_runs_inside_that_clip() {
-        // A title or a sticker is drawn above every effect row. Bound to
-        // one, the effect still runs in it, and leaves the clips below.
+        // A clip drawn after the effect, here later on its row. Bound to
+        // it, the effect still runs in it, and leaves the clips below.
         let mut draft = with_effect("recipe/vignette");
-        let top = draft.tracks.len() - 1;
+        let top = 0;
         colour(&mut draft, "above", 14_000, top);
         if let Some(effect) = draft.tracks[top]
             .segments

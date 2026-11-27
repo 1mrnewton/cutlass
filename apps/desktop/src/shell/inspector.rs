@@ -1947,16 +1947,14 @@ pub(super) mod tests {
     /// The video clips in drawing order, bottom first.
     fn stack(desktop: &Shell) -> Vec<String> {
         let draft = desktop.draft().unwrap();
+        let painted = cutlass_model::PaintLayers::of(draft);
         let mut keys = Vec::new();
         for (track, row) in draft.tracks.iter().enumerate() {
             if !matches!(row.kind, TrackType::Video) {
                 continue;
             }
             for (at, segment) in row.segments.iter().enumerate() {
-                keys.push((
-                    cutlass_model::paint_order(segment.render_index, track, at),
-                    segment.id.to_string(),
-                ));
+                keys.push((painted.order(track, at), segment.id.to_string()));
             }
         }
         keys.sort();

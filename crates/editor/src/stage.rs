@@ -235,6 +235,7 @@ pub fn stage_pick(
     sizes: &dyn TextSizes,
 ) -> Option<SegmentId> {
     let mut found: Option<(cutlass_model::PaintOrder, SegmentId)> = None;
+    let painted = cutlass_model::PaintLayers::of(draft);
     for (track_index, track) in draft.tracks.iter().enumerate() {
         if track.attribute.contains(TrackAttribute::HIDE)
             || track.attribute.contains(TrackAttribute::LOCK)
@@ -254,7 +255,7 @@ pub fn stage_pick(
             if alpha <= 0.0 {
                 continue;
             }
-            let key = cutlass_model::paint_order(segment.render_index, track_index, segment_index);
+            let key = painted.order(track_index, segment_index);
             if found.as_ref().is_some_and(|(top, _)| *top > key) {
                 continue;
             }
@@ -885,11 +886,14 @@ mod tests {
         draft.tracks[0].attribute = TrackAttribute(TrackAttribute::LOCK);
         assert_eq!(at(&draft, 960.0, 540.0), Some(SegmentId::new("main")));
         // The pick follows the drawing: the overlay row moved under main
-        // is covered there, and a higher layer is on top from any row.
+        // is covered there, and with Free layer on a higher layer is on top
+        // from any row.
         let row = under.tracks.remove(0);
         under.tracks.push(row);
         assert_eq!(at(&under, 960.0, 540.0), Some(SegmentId::new("main")));
         under.tracks[1].segments[0].render_index = 1;
+        assert_eq!(at(&under, 960.0, 540.0), Some(SegmentId::new("main")));
+        under.config.free_layer = true;
         assert_eq!(at(&under, 960.0, 540.0), Some(SegmentId::new("over")));
     }
 

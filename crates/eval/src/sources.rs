@@ -2,7 +2,7 @@ use cutlass_generated::SolidColor;
 use cutlass_model::{Draft, MaterialRef, TrackAttribute};
 
 pub(crate) struct SolidLayer {
-    pub(crate) render_index: i32,
+    pub(crate) paint_layer: i32,
     pub(crate) track_index: usize,
     pub(crate) segment_index: usize,
     pub(crate) solid: SolidColor,
@@ -11,10 +11,11 @@ pub(crate) struct SolidLayer {
 /// Solid color clips that cover part of the timeline.
 ///
 /// A hidden track, an invisible segment, a gradient, and a color that is not
-/// a packed `0xAARRGGBB` value contribute nothing. The caller sorts by
-/// `render_index`, then row with the top row on top, then segment. The
-/// solid fills the canvas.
+/// a packed `0xAARRGGBB` value contribute nothing. The caller sorts them
+/// in the paint order ([`cutlass_model::PaintLayers`]). The solid fills
+/// the canvas.
 pub(crate) fn solid_layers(draft: &Draft, width: u32, height: u32) -> Vec<SolidLayer> {
+    let painted = cutlass_model::PaintLayers::of(draft);
     let mut layers = Vec::new();
     for (track_index, track) in draft.tracks.iter().enumerate() {
         if track.attribute.contains(TrackAttribute::HIDE) {
@@ -44,7 +45,7 @@ pub(crate) fn solid_layers(draft: &Draft, width: u32, height: u32) -> Vec<SolidL
                 continue;
             };
             layers.push(SolidLayer {
-                render_index: segment.render_index,
+                paint_layer: painted.at(track_index, segment_index),
                 track_index,
                 segment_index,
                 solid,

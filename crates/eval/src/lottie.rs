@@ -31,7 +31,7 @@ pub(crate) const MAX_RASTER_EDGE: f64 = 2_048.0;
 const MAX_GPU_COST: u64 = 1 << 31;
 
 pub(crate) struct LottieLayer {
-    pub(crate) render_index: i32,
+    pub(crate) paint_layer: i32,
     pub(crate) track_index: usize,
     pub(crate) segment_index: usize,
     pub(crate) placed: PlacedLottie,
@@ -118,6 +118,7 @@ pub(crate) fn shape_layers(
     time: Micros,
     kept: &mut HashMap<SegmentId, KeptShape>,
 ) -> Vec<LottieLayer> {
+    let painted = cutlass_model::PaintLayers::of(draft);
     let mut layers = Vec::new();
     for (track_index, track) in draft.tracks.iter().enumerate() {
         if track.attribute.contains(TrackAttribute::HIDE) {
@@ -190,7 +191,7 @@ pub(crate) fn shape_layers(
             };
             let (picture_w, picture_h) = (shape.raster.width(), shape.raster.height());
             layers.push(LottieLayer {
-                render_index: segment.render_index,
+                paint_layer: painted.at(track_index, segment_index),
                 track_index,
                 segment_index,
                 placed: PlacedLottie {
@@ -233,6 +234,7 @@ pub(crate) fn lottie_layers(
     time: Micros,
     clips: &mut OpenClips,
 ) -> Vec<LottieLayer> {
+    let painted = cutlass_model::PaintLayers::of(draft);
     let mut layers = Vec::new();
     for (track_index, track) in draft.tracks.iter().enumerate() {
         if track.attribute.contains(TrackAttribute::HIDE) {
@@ -280,7 +282,7 @@ pub(crate) fn lottie_layers(
                 continue;
             };
             layers.push(LottieLayer {
-                render_index: segment.render_index,
+                paint_layer: painted.at(track_index, segment_index),
                 track_index,
                 segment_index,
                 placed: PlacedLottie {

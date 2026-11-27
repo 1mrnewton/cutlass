@@ -26,7 +26,7 @@ use crate::gpu::{GpuLayer, GpuSource};
 use crate::media::{gpu_place, picture_transform, place_with};
 
 pub(crate) struct TextLayer {
-    pub(crate) render_index: i32,
+    pub(crate) paint_layer: i32,
     pub(crate) track_index: usize,
     pub(crate) segment_index: usize,
     pub(crate) placed: PlacedText,
@@ -114,6 +114,7 @@ pub(crate) fn text_layers(
     time: Micros,
     kept: KeptText<'_>,
 ) -> Vec<TextLayer> {
+    let painted = cutlass_model::PaintLayers::of(draft);
     let KeptText {
         titles: rasters,
         captions,
@@ -224,7 +225,7 @@ pub(crate) fn text_layers(
                 (bytes, transform.dense(drawn))
             };
             layers.push(TextLayer {
-                render_index: segment.render_index,
+                paint_layer: painted.at(track_index, segment_index),
                 track_index,
                 segment_index,
                 placed: PlacedText {
@@ -1201,7 +1202,7 @@ mod tests {
     }
 
     #[test]
-    fn a_text_layer_paints_above_a_lower_index() {
+    fn a_text_paints_over_the_rows_below_it_and_under_the_rows_above() {
         let mut draft = text_segment("A", false);
         draft
             .materials
@@ -1212,15 +1213,16 @@ mod tests {
                 solid_color: "0xFFFF0000".to_owned(),
                 ..cutlass_model::MaterialColorConfig::default()
             });
-        draft.tracks[0]
-            .segments
+        let mut row = cutlass_model::Track::main("solid");
+        row.segments
             .push(Segment::new("solid", "solid", TimeRange::new(0, 1_000_000)));
+        draft.tracks.push(row);
         let shown = pixels(&draft, 0);
         assert!(ink(&shown));
         assert!(shown.chunks(4).any(|pixel| pixel == [255, 0, 0, 255]));
 
-        draft.tracks[0].segments[0].render_index = 0;
-        draft.tracks[0].segments[1].render_index = 2;
+        let row = draft.tracks.pop().expect("the solid row");
+        draft.tracks.insert(0, row);
         let covered = pixels(&draft, 0);
         assert!(!ink(&covered));
         assert!(covered.chunks(4).all(|pixel| pixel == [255, 0, 0, 255]));

@@ -864,9 +864,11 @@ mod tests {
             text.words.start_time,
             [640, 1360, 1920, 2720, 2880, 3200, 3680]
         );
+        // A full stop given in the pause after its word ends nothing:
+        // "back." ends where "back" does, not 560 ms later in the pause.
         assert_eq!(
             text.words.end_time,
-            [800, 1440, 2560, 2880, 2960, 3280, 4080]
+            [800, 1440, 2000, 2880, 2960, 3280, 4000]
         );
         assert_eq!(text.current_words.text, text.words.text);
         assert_eq!(text.current_words.start_time, text.words.start_time);

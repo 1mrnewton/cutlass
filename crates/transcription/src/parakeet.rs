@@ -195,7 +195,11 @@ pub(crate) fn pieces_to_words(
         match open.as_mut() {
             Some(word) => {
                 word.text.push_str(body);
-                word.end = span.end;
+                // Punctuation is often given late, in the pause after the
+                // word: it joins the word's text, not its time.
+                if body.chars().any(char::is_alphanumeric) {
+                    word.end = span.end;
+                }
             }
             None => {
                 open = Some(OpenWord {
@@ -884,6 +888,18 @@ mod tests {
         assert_eq!((words[0].start_ms, words[0].end_ms), (0, 240));
         assert_eq!(words[1].text, "is");
         assert_eq!((words[1].start_ms, words[1].end_ms), (320, 400));
+    }
+
+    #[test]
+    fn late_punctuation_does_not_stretch_its_word_into_the_pause() {
+        let vocab = vec!["▁lane".to_owned(), ".".to_owned(), "▁on".to_owned()];
+        let piece = |token, start, end| Span { token, start, end };
+        // "lane" ends at frame 3; its full stop comes ten frames later.
+        let spans = [piece(0, 1, 3), piece(1, 13, 13), piece(2, 15, 15)];
+        let words = pieces_to_words(&spans, &vocab, 80, false).unwrap();
+        assert_eq!(words[0].text, "lane.");
+        assert_eq!((words[0].start_ms, words[0].end_ms), (80, 320));
+        assert_eq!(words[1].text, "on");
     }
 
     #[test]

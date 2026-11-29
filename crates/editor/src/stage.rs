@@ -590,6 +590,18 @@ fn fitted(
             let (width, height) = cropped(video.crop, width, height);
             (width, height, false)
         }
+        // A compound clip is its inside draft's canvas, cropped, placed as
+        // a video is; an inside with no canvas draws nothing.
+        MaterialRef::Draft(material) => {
+            segment.source_range.as_ref()?;
+            let config = &material.draft.as_deref()?.canvas_config;
+            if config.width <= 0 || config.height <= 0 {
+                return None;
+            }
+            let (width, height) = (f64::from(config.width), f64::from(config.height));
+            let (width, height) = cropped(material.crop, width, height);
+            (width, height, false)
+        }
         MaterialRef::Text(_) => {
             let (width, height) = sizes.text_size(segment, time)?;
             (width, height, true)
@@ -689,6 +701,50 @@ mod tests {
         assert!(near(pose.x, 0.5), "x {}", pose.x);
         // Off the clip there is nothing to key.
         assert_eq!(keyed_pose(&draft, &main, Micros(11)), None);
+    }
+
+    #[test]
+    fn a_compound_clip_is_boxed_as_its_inside_canvas() {
+        let mut draft = draft();
+        let mut inside = Draft::empty("inside");
+        inside.canvas_config.width = 1920;
+        inside.canvas_config.height = 1080;
+        draft.materials.drafts.push(cutlass_model::MaterialDraft {
+            id: "nest".into(),
+            combination_type: "compound".to_owned(),
+            draft: Some(Box::new(inside)),
+            ..cutlass_model::MaterialDraft::default()
+        });
+        let mut row = Track::main("nests");
+        row.flag = TrackFlag::SubVideo;
+        let mut nest = Segment::new("nest", "nest", TimeRange::new(0, 10));
+        nest.source_range = Some(TimeRange::new(0, 10));
+        row.segments.push(nest);
+        draft.tracks.insert(0, row);
+        let id = SegmentId::new("nest");
+        let stage = stage_box(&draft, &id, Micros(0), &NoText).unwrap();
+        assert!(near(stage.width, 1920.0) && near(stage.height, 1080.0));
+        assert!(near(stage.center_x, 960.0) && near(stage.center_y, 540.0));
+
+        // A crop to the left half is fitted to the canvas as a video is.
+        let material = &mut draft.materials.drafts[0];
+        material.crop = Crop {
+            upper_left_x: 0.0,
+            upper_left_y: 0.0,
+            upper_right_x: 0.5,
+            upper_right_y: 0.0,
+            lower_left_x: 0.0,
+            lower_left_y: 1.0,
+            lower_right_x: 0.5,
+            lower_right_y: 1.0,
+        };
+        let stage = stage_box(&draft, &id, Micros(0), &NoText).unwrap();
+        assert!(near(stage.width, 960.0) && near(stage.height, 1080.0));
+
+        // An inside with no canvas draws nothing, so it has no box.
+        let inside = draft.materials.drafts[0].draft.as_deref_mut().unwrap();
+        inside.canvas_config.width = 0;
+        assert_eq!(stage_box(&draft, &id, Micros(0), &NoText), None);
     }
 
     #[test]

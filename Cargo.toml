@@ -29,6 +29,7 @@ members = [
     "crates/codecs/vp8",
     "crates/codecs/vp9",
     "crates/codecs/webp",
+    "crates/audio-stream",
     "crates/color",
     "crates/compositor",
     "crates/container",

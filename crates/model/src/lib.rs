@@ -14,6 +14,7 @@
 pub mod animation;
 mod bin;
 mod clip;
+mod compound_file;
 mod draft;
 mod enums;
 pub mod graphs;
@@ -39,6 +40,7 @@ pub use animation::{
 };
 pub use bin::{BinFolder, BinLink, BinPath, VirtualStore};
 pub use clip::{Clip, Flip, Point, UniformScale};
+pub use compound_file::{compounds_from_file, compounds_to_file};
 pub use draft::{COVER_FILE, CanvasConfig, Cover, Draft, DraftConfig, THUMBNAIL_FILE};
 pub use enums::{
     AnimType, ApplyType, CanvasRatio, CropRatio, HdrDisplayMode, HdrType, KeyframeCurve,

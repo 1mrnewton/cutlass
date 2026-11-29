@@ -669,12 +669,16 @@ impl TextSource {
             if posed.width <= 0.0 || posed.height <= 0.0 {
                 continue;
             }
-            reach.hold(
-                posed.x,
-                posed.y,
-                posed.x + posed.width,
-                posed.y + posed.height,
+            let [left, top, right, bottom] = self.bend_at(at).map_or(
+                [
+                    posed.x,
+                    posed.y,
+                    posed.x + posed.width,
+                    posed.y + posed.height,
+                ],
+                |bend| bend.extent(&posed, 0.0),
             );
+            reach.hold(left, top, right, bottom);
             self.hold_pattern(&mut reach, at, &posed, record);
             if look.back[3] == 0 {
                 last = None;
@@ -759,6 +763,29 @@ impl TextSource {
             .then_some((moved, alpha))
     }
 
+    /// How the glyph at `at` is turned: its place on an arc and its pose's
+    /// own turn, added; none when it is drawn upright. A turn on an arc is
+    /// about the arc's point on the letter's baseline, else about the
+    /// letter's middle.
+    fn bend_at(&self, at: usize) -> Option<Bend> {
+        let arc = self.bends.get(at).copied().filter(|bend| bend.sin != 0.0);
+        let degrees = self.poses.get(at).map_or(0.0, |pose| pose.turn);
+        if degrees == 0.0 || !degrees.is_finite() {
+            return arc;
+        }
+        // A turned picture is drawn on its side and stood up after, so a
+        // turn in the picture is the same turn once stood up.
+        #[allow(clippy::cast_possible_truncation)]
+        let mut angle = degrees.to_radians() as f32;
+        let mut down = 0.5;
+        if let Some(arc) = arc {
+            angle += arc.sin.atan2(arc.cos);
+            down = arc.down;
+        }
+        let (sin, cos) = angle.sin_cos();
+        (sin.is_finite() && cos.is_finite()).then_some(Bend { sin, cos, down })
+    }
+
     /// Replace the ink color. The material id and the atlas stay as they are.
     pub fn set_fill(&mut self, fill: [u8; 4]) {
         self.fill = fill;
@@ -798,7 +825,7 @@ impl TextSource {
                 alpha,
                 shear: self.patterns.get(at).map_or(0.0, |pattern| pattern.shear),
                 baseline: self.baseline(at, &record, &self.mesh.glyphs[at]),
-                bend: self.bends.get(at).copied().filter(|bend| bend.sin != 0.0),
+                bend: self.bend_at(at),
             };
             let bold = self.patterns.get(at).map_or(0.0, |pattern| pattern.bold);
             let reach = look.outline.as_ref().map_or(0.0, |outline| outline.width) + bold;
@@ -2667,6 +2694,64 @@ mod tests {
             .collect();
         assert_eq!(drawn, [(4, 1), (3, 0)]);
         assert!(source.letters().iter().all(|letter| letter.count == 2));
+    }
+
+    #[test]
+    fn a_turned_pose_turns_its_letter_and_the_picture_holds_it() {
+        // The sample face draws each letter as a filled box.
+        let mut text = material("A");
+        text.background_color = String::new();
+        let mut source = TextSource::open(TTF, None, &text, &segment()).unwrap();
+        // How wide and tall the ink reaches.
+        let reach = |source: &TextSource| {
+            let (width, _) = source.size();
+            let rgba = cpu(source.sample(Micros(1_000)));
+            let (mut left, mut right, mut top, mut bottom) = (usize::MAX, 0, usize::MAX, 0);
+            for (y, line) in rgba.chunks(width as usize * 4).enumerate() {
+                for (x, pixel) in line.chunks(4).enumerate() {
+                    if pixel[3] > 128 {
+                        (left, right) = (left.min(x), right.max(x));
+                        (top, bottom) = (top.min(y), bottom.max(y));
+                    }
+                }
+            }
+            (right + 1 - left, bottom + 1 - top)
+        };
+        let (rest_w, rest_h) = reach(&source);
+        let turned = |degrees: f64| super::GlyphLook {
+            pose: LetterPose {
+                turn: degrees,
+                ..LetterPose::REST
+            },
+            ..super::GlyphLook::REST
+        };
+        assert!(rest_h > rest_w * 3 / 2, "a tall box: {rest_w} {rest_h}");
+        // A quarter turn lays the box on its side.
+        source.set_looks(&[turned(90.0)]);
+        let (side_w, side_h) = reach(&source);
+        assert!(side_w.abs_diff(rest_h) <= 1 && side_h.abs_diff(rest_w) <= 1);
+        // An eighth of a turn stands it on a corner, as wide as it is tall,
+        // and the picture grows to hold it whole.
+        let (width, height) = source.size();
+        source.set_looks(&[turned(45.0)]);
+        let (corner_w, corner_h) = reach(&source);
+        let diagonal = (rest_w + rest_h) * 7 / 10;
+        assert!(corner_w.abs_diff(diagonal) <= 3, "{corner_w} {diagonal}");
+        assert!(corner_h.abs_diff(corner_w) <= 1);
+        let (grown_w, grown_h) = source.size();
+        assert!(grown_w >= width && grown_h >= height);
+        let rgba = cpu(source.sample(Micros(1_000)));
+        let row = grown_w as usize * 4;
+        let edges = rgba[..row]
+            .chunks(4)
+            .chain(rgba[rgba.len() - row..].chunks(4));
+        assert!(edges.clone().all(|pixel| pixel[3] == 0), "no ink cut off");
+        // A whole turn, or none, draws it as at rest.
+        source.set_looks(&[turned(360.0)]);
+        let (whole_w, whole_h) = reach(&source);
+        assert!(whole_w.abs_diff(rest_w) <= 1 && whole_h.abs_diff(rest_h) <= 1);
+        source.set_looks(&[turned(0.0)]);
+        assert_eq!(reach(&source), (rest_w, rest_h));
     }
 
     #[test]

@@ -2441,6 +2441,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "cutlass-ml"
+version = "0.8.0"
+dependencies = [
+ "cutlass-simd",
+ "rayon",
+]
+
+[[package]]
 name = "cutlass-model"
 version = "0.8.0"
 dependencies = [
@@ -2467,6 +2475,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "cutlass-simd"
+version = "0.8.0"
+
+[[package]]
 name = "cutlass-storage"
 version = "0.8.0"
 dependencies = [
@@ -2483,8 +2495,10 @@ dependencies = [
  "candle-nn",
  "cutlass-container",
  "cutlass-decode",
+ "cutlass-ml",
  "cutlass-model",
  "cutlass-session",
+ "rayon",
  "rustfft",
  "safetensors 0.8.0",
  "serde_json",

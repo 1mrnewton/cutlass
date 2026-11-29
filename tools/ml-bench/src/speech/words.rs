@@ -9,7 +9,9 @@
 use std::time::Instant;
 
 use cutlass_model::{Micros, TimeRange};
-use cutlass_transcription::{FileSource, ParakeetUnified, PcmSource, fit};
+use cutlass_transcription::{
+    FileSource, ParakeetUnified, PcmSource, Precision, Recognizer, fit,
+};
 use serde_json::{Value, json};
 
 use super::{Args, load};
@@ -45,18 +47,35 @@ pub(super) fn words(args: &Args) -> Result<String, BenchError> {
     let mut rows: Vec<Value> = Vec::new();
     let mut reference: Option<Vec<String>> = None;
     for name in &args.engines {
-        let mut engine = load(name, args)?;
-        let started = Instant::now();
-        let mut failure = None;
-        let heard = recognizer.recognize_with_encoder(&pcm, &mut |mel, frames| {
-            engine
-                .encode(mel, frames)
-                .map_err(|error| failure = Some(error))
-                .ok()
-        });
-        if let Some(error) = failure {
-            return Err(error);
-        }
+        // `cutlass` and `cutlass8` are the app's own encoder, in floats and
+        // in bytes; any other name is one of the bench's engines put in
+        // its place.
+        let own = match name.as_str() {
+            "cutlass" => Some(Precision::Float),
+            "cutlass8" => Some(Precision::Bytes),
+            _ => None,
+        };
+        let started;
+        let heard = if let Some(precision) = own {
+            let own = ParakeetUnified::open(&args.nemo, precision)
+                .map_err(|error| BenchError::Io(format!("{}: {error:?}", args.nemo.display())))?;
+            started = Instant::now();
+            own.recognize(&pcm)
+        } else {
+            let mut engine = load(name, args)?;
+            started = Instant::now();
+            let mut failure = None;
+            let heard = recognizer.recognize_with_encoder(&pcm, &mut |mel, frames| {
+                engine
+                    .encode(mel, frames)
+                    .map_err(|error| failure = Some(error))
+                    .ok()
+            });
+            if let Some(error) = failure {
+                return Err(error);
+            }
+            heard
+        };
         let heard = heard.map_err(|error| BenchError::Shape(format!("{name}: {error:?}")))?;
         let text: Vec<String> = heard
             .iter()

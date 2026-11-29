@@ -254,6 +254,7 @@ fn parse(raw: impl IntoIterator<Item = String>) -> Result<(String, Args), BenchE
                     "all" => vec!["candle".into(), "ours".into(), "burn".into()],
                     "both" => vec!["candle".into(), "ours".into()],
                     "bytes" => vec!["candle".into(), "ours".into(), "ours8".into()],
+                    "product" => vec!["candle".into(), "cutlass".into(), "cutlass8".into()],
                     one @ ("ours" | "ours8" | "candle" | "burn") => vec![one.into()],
                     other => return Err(usage(&format!("unknown engine {other}"))),
                 };

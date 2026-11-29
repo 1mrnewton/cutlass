@@ -51,9 +51,9 @@ pub use relight::{RelightKey, find_relight, relight_file};
 pub use repair::{RepairNote, repair};
 pub use stable::{StableKey, load_camera_path, save_camera_path};
 pub use templates::{
-    ListedTemplate, TEMPLATE_FILE, TEMPLATE_FORMAT_VERSION, TemplateInfo, TemplateInside,
-    TemplateSave, TemplateSummary, delete_template, list_templates, listed_template,
-    save_as_template, save_as_template_with, template_inside, use_template,
+    ListedTemplate, TEMPLATE_FILE, TEMPLATE_FORMAT_VERSION, TEMPLATE_PREVIEW_DIR, TemplateInfo,
+    TemplateInside, TemplateSave, TemplateSummary, delete_template, list_templates,
+    listed_template, save_as_template, save_as_template_with, template_inside, use_template,
 };
 pub use upgrade::{BUILD, Protocol, upgrade};
 

@@ -60,6 +60,12 @@ impl Shell {
         (file.is_file().then_some(file), thumbnails.waiting > 0)
     }
 
+    /// The frames of the template at `template`'s moving preview, in order,
+    /// once its card picture has been drawn with them.
+    pub fn template_preview(template: &Path) -> Vec<PathBuf> {
+        template_preview(template)
+    }
+
     fn start_project_pictures(&self) -> Option<ProjectPictures> {
         let readers = self.readers.clone();
         let encoders = self.encoders.clone();
@@ -102,6 +108,8 @@ impl Shell {
 /// Draw the first frame of the project at `project` and write it as its
 /// card picture. A timeline with nothing at its start draws black there, as
 /// the compositor does; a timeline with nothing on it at all is black too.
+/// A template's card is drawn at the cover time its author picked, and its
+/// moving preview is drawn after it.
 fn draw_thumbnail(
     project: &Path,
     readers: &cutlass_eval::ReaderFactory,
@@ -118,21 +126,82 @@ fn draw_thumbnail(
             .ok_or_else(|| ShellError::Unavailable("the canvas has no size".to_owned()))?;
         return write_replaced(&file, &jpeg(&picture)?);
     }
-    let (width, height, rgba) = cutlass_export::still_picture(
-        &cutlass_export::MovieSources {
-            draft: &draft,
-            root: Some(project),
-            readers,
-            fonts,
-            renderer,
-            encoders,
-        },
-        Micros(0),
-    )
-    .map_err(export_failure)?;
-    let picture = on_black(width, height, rgba, THUMBNAIL_ROWS)
-        .ok_or_else(|| ShellError::Unavailable("the first frame is empty".to_owned()))?;
-    write_replaced(&file, &jpeg(&picture)?)
+    let template = cutlass_store::listed_template(project);
+    let sources = cutlass_export::MovieSources {
+        draft: &draft,
+        root: Some(project),
+        readers,
+        fonts,
+        renderer,
+        encoders,
+    };
+    let at = template
+        .as_ref()
+        .map_or(Micros(0), |template| template.cover);
+    let picture = frame(&sources, at, THUMBNAIL_ROWS)?;
+    write_replaced(&file, &jpeg(&picture)?)?;
+    if template.is_some() {
+        draw_preview(project, &sources, draft.duration)?;
+    }
+    Ok(())
+}
+
+/// How many frames a template's moving preview has, and how many rows each
+/// keeps.
+const PREVIEW_FRAMES: u32 = 8;
+const PREVIEW_ROWS: u32 = 180;
+
+/// Draw [`PREVIEW_FRAMES`] frames spread across a template, each in the
+/// middle of its share of the length, into its preview folder. The new
+/// frames are written beside the old ones and take their place at once.
+fn draw_preview(
+    template: &Path,
+    sources: &cutlass_export::MovieSources<'_>,
+    duration: Micros,
+) -> Result<(), ShellError> {
+    let folder = template.join(cutlass_store::TEMPLATE_PREVIEW_DIR);
+    let drawing = template.join(format!("{}.part", cutlass_store::TEMPLATE_PREVIEW_DIR));
+    let io = |error: std::io::Error| ShellError::Io(error.to_string());
+    if drawing.exists() {
+        std::fs::remove_dir_all(&drawing).map_err(io)?;
+    }
+    std::fs::create_dir_all(&drawing).map_err(io)?;
+    for index in 0..PREVIEW_FRAMES {
+        let at = Micros(duration.0 * (2 * i64::from(index) + 1) / (2 * i64::from(PREVIEW_FRAMES)));
+        let picture = frame(sources, at, PREVIEW_ROWS)?;
+        std::fs::write(drawing.join(preview_name(index)), jpeg(&picture)?).map_err(io)?;
+    }
+    if folder.exists() {
+        std::fs::remove_dir_all(&folder).map_err(io)?;
+    }
+    std::fs::rename(&drawing, &folder).map_err(io)
+}
+
+/// The file name of preview frame `index`.
+fn preview_name(index: u32) -> String {
+    format!("{index:02}.jpg")
+}
+
+/// The frame at `at`, on black, at most `rows` rows.
+fn frame(
+    sources: &cutlass_export::MovieSources<'_>,
+    at: Micros,
+    rows: u32,
+) -> Result<Thumb, ShellError> {
+    let (width, height, rgba) =
+        cutlass_export::still_picture(sources, at).map_err(export_failure)?;
+    on_black(width, height, rgba, rows)
+        .ok_or_else(|| ShellError::Unavailable("the frame is empty".to_owned()))
+}
+
+/// The frames of `template`'s moving preview, in order, when it has been
+/// drawn.
+fn template_preview(template: &Path) -> Vec<PathBuf> {
+    let folder = template.join(cutlass_store::TEMPLATE_PREVIEW_DIR);
+    (0..PREVIEW_FRAMES)
+        .map(|index| folder.join(preview_name(index)))
+        .take_while(|file| file.is_file())
+        .collect()
 }
 
 /// A black picture in the canvas's shape, at most [`THUMBNAIL_ROWS`] rows.

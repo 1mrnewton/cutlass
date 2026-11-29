@@ -40,10 +40,24 @@ pub struct TemplateInfo {
     /// What a person may change beyond the marks.
     #[serde(default, skip_serializing_if = "TemplateRules::is_default")]
     pub rules: TemplateRules,
+    /// The time its card picture is drawn at.
+    #[serde(default, skip_serializing_if = "is_start")]
+    pub cover: Micros,
     /// Keys this build does not name.
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
 }
+
+/// Whether `time` is the start, the cover a template gets unless its
+/// author picks another.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_start(time: &Micros) -> bool {
+    time.0 == 0
+}
+
+/// The folder in a template that holds its card's moving preview: a few
+/// frames across it, as `00.jpg`, `01.jpg` and on.
+pub const TEMPLATE_PREVIEW_DIR: &str = "preview";
 
 /// One template in the gallery.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,6 +72,8 @@ pub struct ListedTemplate {
     pub summary: TemplateSummary,
     pub width: i32,
     pub height: i32,
+    /// The time its card picture is drawn at.
+    pub cover: Micros,
     /// When the template was saved: its file's time.
     pub modified: SystemTime,
 }
@@ -121,6 +137,8 @@ pub struct TemplateSave {
     pub category: String,
     pub rules: TemplateRules,
     pub sound: Option<bool>,
+    /// The time its card picture is drawn at.
+    pub cover: Micros,
 }
 
 /// Save the project at `project` as a template under `root`, named `name`
@@ -183,6 +201,7 @@ pub fn save_as_template_with(
                 name: name.to_owned(),
                 category: category.trim().to_owned(),
                 rules: save.rules,
+                cover: save.cover,
                 rest: Map::new(),
             },
         )
@@ -212,6 +231,9 @@ pub fn listed_template(path: &Path) -> Option<ListedTemplate> {
         summary: TemplateSummary::of(&folder.draft),
         width: folder.draft.canvas_config.width,
         height: folder.draft.canvas_config.height,
+        cover: info
+            .cover
+            .clamp(Micros(0), folder.draft.duration.max(Micros(0))),
         modified,
     })
 }
@@ -717,10 +739,12 @@ mod tests {
                 category: String::new(),
                 rules,
                 sound: Some(false),
+                cover: Micros(500_000),
             },
         )
         .unwrap();
         let listed = listed_template(&template).unwrap();
+        assert_eq!(listed.cover, Micros(500_000).min(listed.duration));
         assert_eq!(listed.slots, 1);
         assert_eq!(listed.summary.videos, 1);
         assert_eq!(listed.summary.kinds(), ["video"]);

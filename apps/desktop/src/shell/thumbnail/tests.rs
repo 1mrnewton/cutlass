@@ -102,3 +102,63 @@ fn a_timeline_that_starts_with_a_gap_has_a_black_card_picture() {
     assert_eq!(size, (64, 32));
     assert!(near(middle, [0, 0, 0]), "{middle:?}");
 }
+
+#[test]
+fn a_templates_card_is_drawn_at_its_cover_and_plays_a_preview_across_it() {
+    let temp = Temp::new();
+    let project = temp.path.join("Projects").join("Two colours");
+    movie_project(&project);
+    // The second clip is red.
+    let mut folder = Folder::read(&project).unwrap();
+    let mut red = folder.draft.materials.material_colors[0].clone();
+    red.id = "red".into();
+    red.solid_color = "0xFFCC2211".to_owned();
+    folder.draft.materials.material_colors.push(red);
+    folder.draft.tracks[0].segments[1].material_id = "red".into();
+    // The first clip is a photo slot.
+    let pattern =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates/engine/fixtures/pattern.png");
+    let mut photo = cutlass_model::MaterialVideo::new("photo");
+    photo.kind = "photo".to_owned();
+    photo.path = pattern.display().to_string();
+    photo.width = 64;
+    photo.height = 32;
+    photo.duration = cutlass_model::Micros(10_800_000_000);
+    folder.draft.materials.videos.push(photo);
+    let first = &mut folder.draft.tracks[0].segments[0];
+    first.material_id = "photo".into();
+    first.source_range = Some(cutlass_model::TimeRange::new(0, 1_000_000));
+    first.template_mark = Some(cutlass_model::TemplateMark::slot(
+        cutlass_model::SlotTakes::Either,
+    ));
+    folder.save(&project).unwrap();
+    let mut desktop = shell();
+    desktop.open_folder(&project).unwrap();
+    let template = desktop
+        .save_as_template_with(
+            &temp.path.join("Templates"),
+            &cutlass_store::TemplateSave {
+                name: "Colours".to_owned(),
+                cover: cutlass_model::Micros(1_500_000),
+                ..cutlass_store::TemplateSave::default()
+            },
+        )
+        .unwrap();
+    assert!(Shell::template_preview(&template).is_empty());
+
+    let file = settled(&mut desktop, &template).expect("a card picture");
+    // The cover is at 1.5 s, in the red clip.
+    let (_, middle) = read(&file);
+    assert!(near(middle, [0xCC, 0x22, 0x11]), "{middle:?}");
+    // Eight frames across it: the first half the photo, the second red.
+    let frames = Shell::template_preview(&template);
+    assert_eq!(frames.len(), 8);
+    for (index, frame) in frames.iter().enumerate() {
+        let (size, middle) = read(frame);
+        assert_eq!(size, (64, 32));
+        let red = near(middle, [0xCC, 0x22, 0x11]);
+        assert_eq!(red, index >= 4, "frame {index}: {middle:?}");
+    }
+    // A project has no preview.
+    assert!(Shell::template_preview(&project).is_empty());
+}

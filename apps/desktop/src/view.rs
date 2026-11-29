@@ -904,7 +904,7 @@ fn project_card(ui: &mut Ui, shell: &mut Shell, project: &ListedProject) -> bool
     } else {
         modified_label(project.modified)
     };
-    card(ui, shell, &project.path, &project.name, &meta).clicked()
+    card(ui, shell, &project.path, &project.name, &meta, &[]).clicked()
 }
 
 /// A card at home: the folder's first frame over a name and a line under
@@ -915,6 +915,7 @@ fn card(
     path: &std::path::Path,
     name: &str,
     meta: &str,
+    moving: &[std::path::PathBuf],
 ) -> egui::Response {
     const WIDTH: f32 = 220.0;
     const PICTURE: f32 = 124.0;
@@ -932,7 +933,19 @@ fn card(
         sw: 0,
         se: 0,
     };
-    match cover::card_picture(shell, ui.ctx(), path) {
+    // While the pointer is on it, a card with a moving preview plays it.
+    let shown = if response.hovered() && !moving.is_empty() {
+        const FRAMES_A_SECOND: f64 = 4.0;
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(250));
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let index = (ui.input(|input| input.time) * FRAMES_A_SECOND) as usize % moving.len();
+        cover::file_picture(shell, ui.ctx(), &moving[index])
+            .or_else(|| cover::card_picture(shell, ui.ctx(), path))
+    } else {
+        cover::card_picture(shell, ui.ctx(), path)
+    };
+    match shown {
         Some(texture) => {
             let [w, h] = texture.size();
             ui.painter().add(

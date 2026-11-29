@@ -274,6 +274,10 @@ pub(super) struct SaveSheet {
     /// Whether every slot's new media plays its sound: `None` keeps each
     /// slot as it is marked.
     sound: Option<bool>,
+    /// The playhead when the sheet came up, and whether the card shows the
+    /// frame there instead of the first.
+    playhead: cutlass_model::Micros,
+    cover_here: bool,
 }
 
 impl TemplateView {
@@ -304,6 +308,8 @@ impl TemplateView {
             category: String::new(),
             rules: cutlass_model::TemplateRules::default(),
             sound: None,
+            playhead: shell.playhead(),
+            cover_here: shell.playhead().0 > 0,
         });
     }
 }
@@ -362,7 +368,8 @@ pub(super) fn templates_page(
         ui.spacing_mut().item_spacing = Vec2::new(16.0, 16.0);
         for template in &view.listed {
             let meta = template_meta(template);
-            let card = super::card(ui, shell, &template.path, &template.name, &meta);
+            let moving = Shell::template_preview(&template.path);
+            let card = super::card(ui, shell, &template.path, &template.name, &meta, &moving);
             if card.clicked() {
                 chosen = Some(template.path.clone());
             }
@@ -481,6 +488,17 @@ pub(super) fn save_sheet(shell: &mut Shell, ui: &mut Ui, view: &mut TemplateView
                 .size(tokens::TYPE_SIZE)
                 .color(tokens::MUTED),
         );
+        if sheet.playhead.0 > 0 {
+            ui.add_space(8.0);
+            ui::switch_row(
+                ui,
+                &format!(
+                    "Card shows the frame at the playhead ({})",
+                    length_label(sheet.playhead.0)
+                ),
+                &mut sheet.cover_here,
+            );
+        }
         widgets::form_section(ui, "People using it");
         let rules = &mut sheet.rules;
         ui::switch_row(ui, "Can add or remove clips", &mut rules.flexible);
@@ -509,6 +527,11 @@ pub(super) fn save_sheet(shell: &mut Shell, ui: &mut Ui, view: &mut TemplateView
                 category: sheet.category.clone(),
                 rules: sheet.rules,
                 sound: sheet.sound,
+                cover: if sheet.cover_here {
+                    sheet.playhead
+                } else {
+                    cutlass_model::Micros(0)
+                },
             };
             match shell.save_as_template_with(&templates_root(projects), &save) {
                 Ok(_) => {

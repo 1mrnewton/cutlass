@@ -1364,12 +1364,15 @@ mod tests {
             solid_color: "0xFFFF0000".to_owned(),
             ..MaterialColorConfig::default()
         });
-        let mut under = Segment::new("under", "blue", TimeRange::new(0, span));
-        under.render_index = 1;
-        let mut over = Segment::new("over", "red", TimeRange::new(0, span));
-        over.render_index = 2;
-        draft.tracks[0].segments.push(over);
-        draft.tracks[0].segments.push(under);
+        // Red on the top row covers blue on the row under it.
+        draft.tracks[0]
+            .segments
+            .push(Segment::new("over", "red", TimeRange::new(0, span)));
+        let mut lower = Track::main("lower");
+        lower
+            .segments
+            .push(Segment::new("under", "blue", TimeRange::new(0, span)));
+        draft.tracks.insert(1, lower);
         draft
     }
 
@@ -1559,7 +1562,8 @@ mod tests {
         let mut segment = Segment::new("fx", "fx", TimeRange::new(0, 1_000_000));
         segment.render_index = 11_000;
         row.segments.push(segment);
-        draft.tracks.push(row);
+        // The top row, so the flash lights the clips under it.
+        draft.tracks.insert(0, row);
         draft
     }
 

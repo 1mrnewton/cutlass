@@ -1193,12 +1193,15 @@ mod tests {
                 ..MaterialColorConfig::default()
             });
         }
-        let mut over = Segment::new("over", "red", TimeRange::new(0, 150_000));
-        over.render_index = 2;
-        let mut under = Segment::new("under", "blue", TimeRange::new(0, 1_000_000));
-        under.render_index = 1;
-        draft.tracks[0].segments.push(over);
-        draft.tracks[0].segments.push(under);
+        // Red on the top row covers blue on the row under it while it lasts.
+        draft.tracks[0]
+            .segments
+            .push(Segment::new("over", "red", TimeRange::new(0, 150_000)));
+        let mut lower = cutlass_model::Track::main("lower");
+        lower
+            .segments
+            .push(Segment::new("under", "blue", TimeRange::new(0, 1_000_000)));
+        draft.tracks.insert(1, lower);
         draft
     }
 
@@ -1900,7 +1903,7 @@ mod tests {
         // Three seconds, so that fragments reach the file before the end.
         let mut draft = two_colours();
         draft.duration = cutlass_model::Micros(3_000_000);
-        draft.tracks[0].segments[1].target = TimeRange::new(0, 3_000_000);
+        draft.tracks[1].segments[0].target = TimeRange::new(0, 3_000_000);
         let readers = ReaderFactory::new();
         let mut encoders = EncodeFactory::new();
         cutlass_mpeg4::register_engine_encoders(&mut encoders);

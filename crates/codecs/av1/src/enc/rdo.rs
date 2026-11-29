@@ -348,6 +348,81 @@ impl<P: Pixel, C: Coder> TileDec<'_, P, C> {
     /// from the source neighbors, and, in inter frames, with full-sample
     /// motion from LAST.
     fn est_block_rd(&mut self, x: usize, y: usize, w: usize, h: usize) -> f64 {
+        self.est_block_rd_at(x, y, w, h, None)
+    }
+
+    /// The estimate of an area wider or taller than 64, which one block
+    /// codes with one motion vector: that of a search over the whole area,
+    /// costed on each 64x64 of it (an intra prediction where that is
+    /// cheaper there).
+    fn est_block_large(&mut self, x: usize, y: usize, w: usize, h: usize) -> f64 {
+        let Some(src) = self.src else { return 0.0 };
+        let fw = self.fs.mi_cols * 4;
+        let fh = self.fs.mi_rows * 4;
+        if x >= fw || y >= fh {
+            return 0.0;
+        }
+        let (cw, ch) = (w.min(fw - x), h.min(fh - y));
+        let mut fixed = None;
+        let mut mv_cost = 0.0;
+        if self.mode.inter_frame
+            && let Some(rv) = self.refs[LAST_FRAME as usize].as_ref()
+        {
+            let rp = &rv.pic.planes[0];
+            let sp = &src.planes[0];
+            let lam = self.mode.lambda_satd;
+            let params = MeParams {
+                max_range: self.mode.me_range / 4,
+                subpel: 0,
+                ..MeParams::default()
+            };
+            let cost_fn = |r: i32, c: i32| -> u32 { (lam * (2.0 + bits(r) + bits(c))) as u32 };
+            let me = motion_search(
+                &mut self.me_scratch,
+                &sp.data,
+                sp.stride,
+                x,
+                y,
+                cw,
+                ch,
+                &rp.data,
+                rp.stride,
+                rp.w,
+                rp.h,
+                &[(0, 0), self.est_hint],
+                &params,
+                &cost_fn,
+                self.bd,
+            );
+            self.est_hint = me.mv;
+            fixed = Some(me.mv);
+            mv_cost = self.enc.lambda * (2.0 + bits(me.mv.0) + bits(me.mv.1));
+        }
+        let mut cost = mv_cost;
+        let mut y0 = 0;
+        while y0 < ch {
+            let mut x0 = 0;
+            while x0 < cw {
+                let (pw, ph) = ((cw - x0).min(64), (ch - y0).min(64));
+                cost += self.est_block_rd_at(x + x0, y + y0, pw, ph, Some(fixed));
+                x0 += 64;
+            }
+            y0 += 64;
+        }
+        cost
+    }
+
+    /// [`Self::est_block_rd`], or with `fixed` the same of a part of a
+    /// larger block: with that block's motion (none in an intra frame),
+    /// whose bits the caller counts once.
+    fn est_block_rd_at(
+        &mut self,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        fixed: Option<Option<(i32, i32)>>,
+    ) -> f64 {
         let Some(src) = self.src else { return 0.0 };
         let fw = self.fs.mi_cols * 4;
         let fh = self.fs.mi_rows * 4;
@@ -436,25 +511,31 @@ impl<P: Pixel, C: Coder> TileDec<'_, P, C> {
                     cands[3 + i] = e.2;
                 }
             }
-            let me = motion_search(
-                &mut self.me_scratch,
-                &sp.data,
-                sp.stride,
-                x,
-                y,
-                pw,
-                ph,
-                &rp.data,
-                rp.stride,
-                rp.w,
-                rp.h,
-                &cands,
-                &params,
-                &cost_fn,
-                bd,
-            );
-            let (dy, dx) = (me.mv.0 >> 3, me.mv.1 >> 3);
-            self.est_hint = me.mv;
+            let mv = match fixed {
+                Some(mv) => mv.unwrap_or((0, 0)),
+                None => {
+                    let me = motion_search(
+                        &mut self.me_scratch,
+                        &sp.data,
+                        sp.stride,
+                        x,
+                        y,
+                        pw,
+                        ph,
+                        &rp.data,
+                        rp.stride,
+                        rp.w,
+                        rp.h,
+                        &cands,
+                        &params,
+                        &cost_fn,
+                        bd,
+                    );
+                    self.est_hint = me.mv;
+                    me.mv
+                }
+            };
+            let (dy, dx) = (mv.0 >> 3, mv.1 >> 3);
             let x0 = x as i32 + dx;
             let inside = x0 >= 0 && x0 as usize + pw <= rp.w;
             est_mv = Some((dy, dx));
@@ -470,7 +551,11 @@ impl<P: Pixel, C: Coder> TileDec<'_, P, C> {
                     }
                 }
             }
-            let mvb = 2.0 + bits(me.mv.0) + bits(me.mv.1);
+            let mvb = if fixed.is_some() {
+                0.0
+            } else {
+                2.0 + bits(mv.0) + bits(mv.1)
+            };
             let d = f64::from(satd(
                 &sp.data[y * sp.stride + x..],
                 sp.stride,
@@ -588,7 +673,11 @@ impl<P: Pixel, C: Coder> TileDec<'_, P, C> {
 
     fn est_block_uncached(&mut self, x: usize, y: usize, w: usize, h: usize) -> f64 {
         if self.mode.rd_partition {
-            return self.est_block_rd(x, y, w, h);
+            return if w > 64 || h > 64 {
+                self.est_block_large(x, y, w, h)
+            } else {
+                self.est_block_rd(x, y, w, h)
+            };
         }
         let fw = self.fs.mi_cols * 4;
         let fh = self.fs.mi_rows * 4;

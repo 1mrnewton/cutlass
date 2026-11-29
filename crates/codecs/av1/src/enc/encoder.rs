@@ -367,6 +367,7 @@ impl Av1Enc {
             frame_height_bits: bits_for(cfg.height),
             max_frame_width: cfg.width as u32,
             max_frame_height: cfg.height as u32,
+            use_128x128_superblock: ev("AV1_SB128", 0.0) > 0.0,
             enable_filter_intra: true,
             enable_intra_edge_filter: true,
             enable_order_hint: true,

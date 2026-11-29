@@ -100,7 +100,7 @@ set_opacity: Set how solid a clip is drawn, 0 to 1; 1 is solid, 0 is clear.
 set_volume: Set a clip's gain, 0 or more; 1 is as recorded, 0 is silent, above 1 louder.
 {"op":"set_volume","segment_id":"a","volume":0.5}
 
-set_fade: Fade a clip's sound in and out over fade_in and fade_out microseconds (0 for none, negative refused); fade_id names the new fade material when the clip has none.
+set_fade: Fade a clip's sound in and out over fade_in and fade_out microseconds (0 for none, negative refused); fade_id (optional) names the new fade material when the clip has none, else it is <clip id>-fade.
 {"op":"set_fade","segment_id":"a","fade_id":"a-fade","fade_in":500000,"fade_out":1000000}
 
 set_crop: Crop a clip's picture to a quad; each corner (upper_left, upper_right, lower_left, lower_right) has _x and _y as fractions 0 to 1 of the picture as the file shows it upright, 0 0 the top left, y down; all zero is no crop.
@@ -260,7 +260,7 @@ set_lut: Put a LUT on a clip at strength 0 to 1; cube is the text of a 3D .cube 
 set_chroma: Key a color "#rrggbb" out of a clip on a video or sticker lane with strength and shadow 0 to 1, and optionally feather (softer edge) and clean_up (edge pulled in) 0 to 1; an empty color removes it.
 {"op":"set_chroma","segment_id":"a","material_id":"a-chroma","color":"#00ff00","strength":0.5,"shadow":0.2}
 
-set_mask: Set a clip's first mask on a video or sticker lane, or null to remove it; shape linear, mirror, circle, rectangle, heart or star; x and y -1 to 1 across the clip with y up (-2 to 2 allowed), width and height as parts of the clip's size (0 to 4; a shape's size is its outline), rotation -360 to 360 degrees counter-clockwise, feather and round 0 to 1 (feather softens the edge by a quarter of its value of the clip's size on each side, and a mask cannot draw past the clip, so keep the soft edge inside it), invert, and mode add, subtract or intersect (optional, add) for how it joins the masks before it.
+set_mask: Set a clip's first mask on a video or sticker lane, or null to remove it; material_id names a new mask record, and a clip that already has a mask keeps its record's id (its keys hang on it), so the new id is then unused; shape linear, mirror, circle, rectangle, heart or star; x and y -1 to 1 across the clip with y up (-2 to 2 allowed), width and height as parts of the clip's size (0 to 4; a shape's size is its outline), rotation -360 to 360 degrees counter-clockwise, feather and round 0 to 1 (feather softens the edge by a quarter of its value of the clip's size on each side, and a mask cannot draw past the clip, so keep the soft edge inside it), invert, and mode add, subtract or intersect (optional, add) for how it joins the masks before it.
 {"op":"set_mask","segment_id":"a","material_id":"a-mask","mask":{"shape":"circle","x":0.0,"y":0.0,"width":0.5,"height":0.5,"rotation":0.0,"feather":0.2,"round":0.0,"invert":false}}
 
 add_mask: Put a mask (fields as in set_mask) at the end of a clip's masks, up to eight; masks join in order, each adding to, taking from (subtract) or keeping only where it meets (intersect) what the ones before it keep; color true adds to the masks on the clip's color work instead. A pen or brush mask (box 1 by 1 for the whole clip) is drawn from art in its box, -1 to 1 each way, y up: {"kind":"pen","points":[{"at":[x,y],"handle_in":[0,0],"handle_out":[0,0],"round":0},...]} (three or more points, closed), or {"kind":"brush","strokes":[{"points":[[x,y],...],"size":0.1,"erase":false}]} (size a part of the box's width of 2). Text masks are made in the app.
@@ -314,7 +314,7 @@ unkey_values: Remove the keys on the named settings at offset microseconds from 
 remove_keyframe: Remove the pose keys at offset microseconds from the clip's start; refused when none is there.
 {"op":"remove_keyframe","segment_id":"a","offset":0}
 
-set_keyframe_graph: Ease the span ending at the key at offset (microseconds from the clip's start; there must be an earlier key) along graph, a curve name such as Ease In, Ease Out, Ease, Quad Ease, Cubic Ease, Bounce 1, or null for straight; properties (optional) limits it to those keys, else every pose key.
+set_keyframe_graph: Ease the span ending at the key at offset (microseconds from the clip's start; there must be an earlier key) along graph, one of the curve names Linear, Ease In, Quad In, Cubic In, Ease Out, Quad Out, Cubic Out, Ease (in and out), Quad Ease, Cubic Ease, Circular Ease, Rebound In, Rebound Out, Flow 1 to Flow 7 or Bounce 1 to Bounce 6, or null for straight; properties (optional) limits it to those keys, else every pose key.
 {"op":"set_keyframe_graph","segment_id":"a","offset":1000000,"graph":"Ease Out"}
 
 set_animation: Give a clip an in, out or loop animation (kind in, out, loop, or caption for a text clip) by resource id such as cutlass-anim-in-zoom-in, cutlass-anim-out-slide-down or cutlass-anim-loop-float, lasting duration microseconds (held to at least 100000 and what the clip has room for), or null to clear that side; catalog.search "animation" lists the ids as animation-in, animation-out or animation-loop, and kind must match the one listed; an id listed (text only), such as cutlass-anim-in-pop or cutlass-anim-in-typewriter, moves letters and is refused on a shape, sticker or video clip.
@@ -380,7 +380,7 @@ set_letterbox: Fill the canvas around a fitted video or compound clip with color
 set_letterbox_blur: Fill the canvas behind a video or compound clip with a blurred copy of it, blur 0 to 1 as a fraction of the short side, or null to remove the backdrop; canvas_id names the new canvas material when the clip has none.
 {"op":"set_letterbox_blur","segment_id":"a","blur":0.5,"canvas_id":"a-canvas"}
 
-set_frame_rate: Set the project frame rate, a whole number such as 24, 25, 30 or 60, or 23.976, 29.97 or 59.94; drop_frame is only the timecode label.
+set_frame_rate: Set the project frame rate, a whole number such as 24, 25, 30 or 60, or 23.976, 29.97 or 59.94; drop_frame (optional, false) is only the timecode label.
 {"op":"set_frame_rate","fps":29.97,"drop_frame":true}
 
 set_drop_frame: Turn the drop-frame timecode label on or off; the frame rate stays.

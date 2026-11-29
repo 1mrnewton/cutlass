@@ -263,6 +263,9 @@ pub enum Request {
     /// Store fade-in and fade-out durations. The segment volume stays.
     SetFade {
         segment_id: SegmentId,
+        /// The new fade record's id when the clip has none; left empty, one
+        /// is made from the clip's id.
+        #[serde(default)]
         fade_id: MaterialId,
         fade_in: Micros,
         fade_out: Micros,
@@ -968,7 +971,12 @@ pub enum Request {
         canvas_id: MaterialId,
     },
     /// Store the project frame rate. `drop_frame` is a timecode label.
-    SetFrameRate { fps: f64, drop_frame: bool },
+    SetFrameRate {
+        fps: f64,
+        /// The drop-frame timecode label; off when left out.
+        #[serde(default)]
+        drop_frame: bool,
+    },
     /// Store the drop-frame timecode label. The frame rate stays.
     SetDropFrame { on: bool },
     /// Store the project color space. The preview is not retinted.

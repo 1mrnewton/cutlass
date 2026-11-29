@@ -9,16 +9,17 @@
 //! network and the joint are small and stay in floats. Audio longer than 30
 //! seconds is recognized in chunks so the attention grid stays bounded.
 //!
-//! candle is still here for one thing: reading the tensors out of the
-//! checkpoint's pickle.
+//! The weights are read in place: the checkpoint is a zip stored whole
+//! inside the archive, and [`crate::checkpoint`] reads one tensor at a time
+//! from it, so nothing is copied out to disk first.
 
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
 
-use candle_core::DType;
 use cutlass_ml::{Linear, Precision, relu, sigmoid};
 
+use crate::checkpoint::Checkpoint;
 use crate::conformer::{Conformer, HIDDEN, NEMO, Tensors};
 use crate::features::{self, ENCODER_HOP_MS, N_FFT, WINDOW};
 use crate::parakeet;
@@ -71,22 +72,6 @@ struct LstmState {
     c1: Vec<f32>,
 }
 
-impl Tensors for candle_core::pickle::PthTensors {
-    fn get(&self, name: &str, shape: &[usize]) -> Result<Vec<f32>, ModelError> {
-        let tensor = self
-            .get(name)
-            .map_err(|_| ModelError::Weights)?
-            .ok_or(ModelError::Weights)?;
-        if tensor.dtype() != DType::F32 || tensor.dims() != shape {
-            return Err(ModelError::Shape);
-        }
-        tensor
-            .flatten_all()
-            .and_then(|tensor| tensor.to_vec1::<f32>())
-            .map_err(|_| ModelError::Weights)
-    }
-}
-
 fn ml<T>(result: Result<T, cutlass_ml::MlError>) -> Result<T, ModelError> {
     result.map_err(|_| ModelError::Shape)
 }
@@ -102,9 +87,9 @@ impl ParakeetUnified {
         let nemo = dir.join(ARCHIVE);
         let yaml = read_text(&nemo, &["./model_config.yaml", "model_config.yaml"])?;
         let vocab = vocabulary(&yaml)?;
-        let checkpoint = cached_checkpoint(&nemo)?;
-        let weights = candle_core::pickle::PthTensors::new(&checkpoint, None)
-            .map_err(|_| ModelError::Weights)?;
+        let (mut file, size) = find_member(&nemo, &["./model_weights.ckpt", "model_weights.ckpt"])?;
+        let base = file.stream_position().map_err(|_| ModelError::Weights)?;
+        let weights = Checkpoint::open(file, base, size)?;
         let weights: &dyn Tensors = &weights;
         Ok(Self {
             window: weights.get("preprocessor.featurizer.window", &[WINDOW])?,
@@ -380,18 +365,6 @@ fn unquote(item: &str) -> String {
         .unwrap_or_else(|| item.to_owned())
 }
 
-fn cached_checkpoint(nemo: &Path) -> Result<PathBuf, ModelError> {
-    let dest = std::env::temp_dir().join("cutlass-parakeet-unified-en-0.6b.ckpt");
-    let (mut source, size) = find_member(nemo, &["./model_weights.ckpt", "model_weights.ckpt"])?;
-    if dest.is_file() && std::fs::metadata(&dest).is_ok_and(|meta| meta.len() == size) {
-        return Ok(dest);
-    }
-    let partial = std::env::temp_dir().join("cutlass-parakeet-unified-en-0.6b.ckpt.partial");
-    write_member(&mut source, size, &partial)?;
-    std::fs::rename(&partial, &dest).map_err(|_| ModelError::Weights)?;
-    Ok(dest)
-}
-
 fn read_text(nemo: &Path, names: &[&str]) -> Result<String, ModelError> {
     let (mut source, size) = find_member(nemo, names)?;
     if size > 2 * 1024 * 1024 {
@@ -402,24 +375,6 @@ fn read_text(nemo: &Path, names: &[&str]) -> Result<String, ModelError> {
         .read_exact(&mut bytes)
         .map_err(|_| ModelError::Weights)?;
     String::from_utf8(bytes).map_err(|_| ModelError::Weights)
-}
-
-fn write_member(source: &mut File, size: u64, dest: &Path) -> Result<(), ModelError> {
-    let mut out = File::create(dest).map_err(|_| ModelError::Weights)?;
-    let mut left = size;
-    let mut buffer = vec![0; 1024 * 1024];
-    while left > 0 {
-        let take = buffer
-            .len()
-            .min(usize::try_from(left).map_err(|_| ModelError::Weights)?);
-        source
-            .read_exact(&mut buffer[..take])
-            .map_err(|_| ModelError::Weights)?;
-        out.write_all(&buffer[..take])
-            .map_err(|_| ModelError::Weights)?;
-        left -= u64::try_from(take).map_err(|_| ModelError::Weights)?;
-    }
-    Ok(())
 }
 
 fn find_member(archive: &Path, names: &[&str]) -> Result<(File, u64), ModelError> {

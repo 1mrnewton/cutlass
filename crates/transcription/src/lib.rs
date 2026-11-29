@@ -8,13 +8,16 @@
 //! FastConformer on `cutlass-ml`, then RNN-T. The transcript keeps
 //! punctuation and capitals. It runs on the CPU, with the encoder's
 //! weights as bytes unless a caller asks for floats ([`Precision`]).
-//! [`Parakeet`] is the CTC checkpoint, still on candle. [`LocalRecognizer`] is the small head the job
-//! tests use. A remote submit-and-query recognizer is another implementor
+//! [`Parakeet`] is the CTC checkpoint on the same encoder.
+//! [`LocalRecognizer`] is the small head the job tests use. The weights are
+//! read by this crate's own code: safetensors for those two, and the
+//! PyTorch checkpoint inside the `.nemo` archive for the unified model. A remote submit-and-query recognizer is another implementor
 //! of [`Recognizer`] and is not built while that switch is off.
 
 #![forbid(unsafe_code)]
 
 mod captions;
+mod checkpoint;
 mod conformer;
 mod features;
 mod file;

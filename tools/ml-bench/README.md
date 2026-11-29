@@ -243,6 +243,83 @@ What this shows:
 4. **burn's warm-up is about 28 s for the first encode and 13 to 29 s for the
    first click**, on every launch, without `cache`.
 
+## The speech spike: our own kernels against candle and burn
+
+Added 29 Nov 2026, to answer one question before Cutlass builds its own
+inference engine: can hand-written CPU kernels clearly beat the engines we
+already have? The test is one pass of the Parakeet encoder (24 FastConformer
+blocks, 0.6B parameters) over 30 seconds of audio, on the same weights and
+the same input, on three engines:
+
+- **ours**: `src/speech/kernels.rs` and `ours.rs`. A packed, blocked matrix
+  multiply with a NEON micro-kernel (8 by 12 tile, 24 fused multiply-adds a
+  step) and a scalar twin that agrees with it to the bit, a branch-free
+  `exp` for the activations, and rayon for threads. The one `unsafe` is the
+  call into the NEON kernel, as in `crates/simd`.
+- **candle**: the encoder code transcription runs today, copied from
+  `crates/transcription`.
+- **burn**: the same graph on burn's CPU backend (`flex`).
+
+```bash
+cargo run --release -- speech prepare --ckpt "$TMPDIR/cutlass-parakeet-unified-en-0.6b.ckpt"
+```
+
+```bash
+cargo run --release -- speech bench --engine all --runs 7
+```
+
+`prepare` writes the encoder's tensors (2.4 GB) to
+`models/parakeet-encoder.safetensors`. The checkpoint is the one
+transcription extracts from the `.nemo` archive into the temp folder the
+first time it runs. `bench` takes `--threads N`, `--layers N` and
+`--seconds N`. The input is made-up mel frames shaped like normalized
+log-mel, not real audio: the weights are real, the sound is not.
+
+### Findings on the Mac (Apple M5 Pro, 6 + 12 cores)
+
+Median of 3 to 7 passes, in milliseconds. All three give the same output:
+ours is within 0.000003 of candle and burn within 0.000005, on values up to
+2.9.
+
+| Threads | candle | burn (flex, with `rayon` and `simd`) | ours |
+| --- | --- | --- | --- |
+| 1 | 5,253 | 5,037 | 5,323 |
+| 6 | 1,389 | 1,255 | 1,228 |
+| 18 | 1,478 | 828 | 689 |
+
+What this shows:
+
+1. **On one thread the three are the same speed**, within 6%. A profile of
+   ours has 90% of the time inside the multiply's micro-kernel, which runs
+   at about 70% of what the core can do in 32-bit floats at all. candle and
+   burn both use the `gemm` crate, which is as good. There is no large win
+   left in 32-bit float kernels on the CPU.
+2. **With every core, ours is 1.2 times faster than burn and 2.1 times
+   faster than candle.** That comes from how the work is split across
+   threads (a linear layer over a few hundred frames is split by columns,
+   so each thread reads its own part of the weight), not from the kernel.
+3. **burn's CPU backend was running without threads and without SIMD.**
+   This bench, and `crates/vision`, enabled `burn` with
+   `["std", "flex", "fusion", "autotune"]`. burn-flex's `rayon` and `simd`
+   features are off in that list. With them off this pass took 5,046 ms on
+   18 threads; with them on, 828 ms. The MobileSAM CPU numbers above were
+   measured with them off, so "candle is faster than burn on the CPU" there
+   needs measuring again, and the phones' CPU numbers too.
+4. **Not measured: phones.** No phone was connected. The Note10+ and the
+   iPhone need the 2.4 GB weights pushed to them.
+5. For scale only, whisper.cpp (Homebrew build, Accelerate, `-ng`) takes
+   26.6 s on one thread and 4.0 s on 18 for the Whisper large-v3-turbo
+   encoder over the same 30 seconds. That is a different and heavier model
+   (1,500 frames of 1,280 values through 32 layers), so it does not rank
+   the engines; it says Whisper turbo costs about five times what Parakeet
+   does on a CPU.
+
+What it means for the engine plan: writing our own 32-bit float kernels
+does not by itself beat burn. A clear CPU win has to come from doing less
+work per value: 8-bit weights with the dot-product instructions (`sdot`
+compiles on stable Rust; the Snapdragon 855 and every recent iPhone have
+it), which also cuts the 2.4 GB of weights to about 0.6 GB.
+
 ## Licenses
 
 - MobileSAM's code and weights are Apache-2.0.

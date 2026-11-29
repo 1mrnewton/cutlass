@@ -122,37 +122,69 @@ fn micro_scalar(a: &[[f32; MR]], b: &[[f32; NR]]) -> Tile {
 
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 mod neon {
-    use core::arch::aarch64::{
-        float32x4_t, vcombine_u64, vcreate_u64, vdupq_n_f32, vfmaq_laneq_f32, vgetq_lane_f32,
-        vreinterpretq_f32_u64,
-    };
+    #[cfg(not(target_feature = "aes"))]
+    use core::arch::aarch64::vgetq_lane_f32;
+    use core::arch::aarch64::{float32x4_t, vdupq_n_f32, vfmaq_laneq_f32};
+    #[cfg(not(target_feature = "aes"))]
+    use core::arch::aarch64::{vcombine_u64, vcreate_u64, vreinterpretq_f32_u64};
+    #[cfg(target_feature = "aes")]
+    use core::arch::aarch64::{vreinterpretq_f32_p128, vreinterpretq_p128_f32};
 
     use super::{MR, NR, Tile};
 
-    /// Four values as four lanes. The compiler makes this a load.
+    /// Four values as four lanes. Where the build has the AES extension, as
+    /// every Apple target does, the vector is the array's bytes read as one
+    /// 128-bit integer, which compiles to a single load. Elsewhere it is
+    /// built from two 64-bit halves.
     #[inline]
-    #[target_feature(enable = "neon")]
+    #[cfg_attr(target_feature = "aes", target_feature(enable = "neon,aes"))]
+    #[cfg_attr(not(target_feature = "aes"), target_feature(enable = "neon"))]
     fn lanes(a: [f32; 4]) -> float32x4_t {
-        let lo = u64::from(a[0].to_bits()) | u64::from(a[1].to_bits()) << 32;
-        let hi = u64::from(a[2].to_bits()) | u64::from(a[3].to_bits()) << 32;
-        vreinterpretq_f32_u64(vcombine_u64(vcreate_u64(lo), vcreate_u64(hi)))
+        #[cfg(target_feature = "aes")]
+        {
+            let mut bytes = [0u8; 16];
+            for (out, value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(a) {
+                *out = value.to_le_bytes();
+            }
+            vreinterpretq_f32_p128(u128::from_le_bytes(bytes))
+        }
+        #[cfg(not(target_feature = "aes"))]
+        {
+            let lo = u64::from(a[0].to_bits()) | u64::from(a[1].to_bits()) << 32;
+            let hi = u64::from(a[2].to_bits()) | u64::from(a[3].to_bits()) << 32;
+            vreinterpretq_f32_u64(vcombine_u64(vcreate_u64(lo), vcreate_u64(hi)))
+        }
     }
 
     #[inline]
-    #[target_feature(enable = "neon")]
+    #[cfg_attr(target_feature = "aes", target_feature(enable = "neon,aes"))]
+    #[cfg_attr(not(target_feature = "aes"), target_feature(enable = "neon"))]
     fn values(v: float32x4_t) -> [f32; 4] {
-        [
-            vgetq_lane_f32::<0>(v),
-            vgetq_lane_f32::<1>(v),
-            vgetq_lane_f32::<2>(v),
-            vgetq_lane_f32::<3>(v),
-        ]
+        #[cfg(target_feature = "aes")]
+        {
+            let bytes = vreinterpretq_p128_f32(v).to_le_bytes();
+            let mut out = [0.0; 4];
+            for (out, bytes) in out.iter_mut().zip(bytes.as_chunks::<4>().0) {
+                *out = f32::from_le_bytes(*bytes);
+            }
+            out
+        }
+        #[cfg(not(target_feature = "aes"))]
+        {
+            [
+                vgetq_lane_f32::<0>(v),
+                vgetq_lane_f32::<1>(v),
+                vgetq_lane_f32::<2>(v),
+                vgetq_lane_f32::<3>(v),
+            ]
+        }
     }
 
     /// Twenty-four accumulators, three per row of the tile; each step loads
     /// two vectors of `a` and three of `b` and does twenty-four fused
     /// multiply-adds.
-    #[target_feature(enable = "neon")]
+    #[cfg_attr(target_feature = "aes", target_feature(enable = "neon,aes"))]
+    #[cfg_attr(not(target_feature = "aes"), target_feature(enable = "neon"))]
     pub(super) fn micro(a: &[[f32; MR]], b: &[[f32; NR]]) -> Tile {
         let zero = vdupq_n_f32(0.0);
         let mut acc = [[zero; 3]; MR];
@@ -191,8 +223,9 @@ mod neon {
 fn micro(a: &[[f32; MR]], b: &[[f32; NR]]) -> Tile {
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
-        // SAFETY: the `cfg` on this block says the whole build has NEON, so
-        // the CPU running this has the one feature the kernel names.
+        // SAFETY: the kernel names NEON, and AES only where the build has
+        // it. The `cfg` on this block says the whole build has NEON, so the
+        // CPU running this has every feature the kernel names.
         #[allow(unsafe_code)]
         unsafe {
             neon::micro(a, b)

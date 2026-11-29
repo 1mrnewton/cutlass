@@ -1,22 +1,27 @@
 //! Parakeet unified English. FastConformer encoder, RNN-T greedy search.
 //!
 //! `open` reads `parakeet-unified-en-0.6b.nemo` from `dir`. The archive holds
-//! the NeMo checkpoint and the sentence-piece vocabulary. Tensors are built
-//! on `device`. [`ParakeetUnified::cpu`] uses the CPU. Audio longer than 30
+//! the NeMo checkpoint and the sentence-piece vocabulary. The model runs on
+//! `cutlass-ml`, on the CPU. [`ParakeetUnified::cpu`] holds the encoder's
+//! weights as bytes, which is about three times faster than floats and
+//! changes about one word in two hundred on clear speech;
+//! [`ParakeetUnified::open`] takes the [`Precision`]. The prediction
+//! network and the joint are small and stay in floats. Audio longer than 30
 //! seconds is recognized in chunks so the attention grid stays bounded.
+//!
+//! candle is still here for one thing: reading the tensors out of the
+//! checkpoint's pickle.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use candle_core::{DType, Device, Tensor};
-use candle_nn::{Conv1d, Conv1dConfig, Conv2d, Conv2dConfig, Embedding, LayerNorm, Linear, Module};
+use candle_core::DType;
+use cutlass_ml::{Linear, Precision, relu, sigmoid};
 
+use crate::conformer::{Conformer, HIDDEN, MELS, Tensors};
 use crate::features::{self, ENCODER_HOP_MS, N_FFT, WINDOW};
-use crate::parakeet::{
-    self, Attention, Block, Convolution, FeedForward, HIDDEN, INTERMEDIATE, LAYERS, NORM_EPS,
-    SUB_CHANNELS, Subsampling,
-};
+use crate::parakeet;
 use crate::prepare::Pcm;
 use crate::search::Span;
 use crate::words::{RecognizedWord, Utterance};
@@ -26,7 +31,6 @@ const PRED: usize = 640;
 const VOCAB: usize = 1024;
 const CLASSES: usize = 1025;
 const BLANK: usize = 1024;
-const MELS: usize = 128;
 const BINS: usize = N_FFT / 2 + 1;
 const MAX_SYMBOLS: usize = 10;
 const CHUNK_SAMPLES: usize = 16_000 * 30;
@@ -38,13 +42,11 @@ type EncoderFn<'a> = dyn FnMut(&[f32], usize) -> Option<Vec<f32>> + 'a;
 
 /// FastConformer RNN-T.
 pub struct ParakeetUnified {
-    device: Device,
     window: Vec<f32>,
     filterbank: Vec<f32>,
-    subsampling: Subsampling,
-    inv_freq: Tensor,
-    blocks: Vec<Block>,
-    embed: Embedding,
+    encoder: Conformer,
+    /// One row of [`PRED`] per class.
+    embed: Vec<f32>,
     layer0: Gate,
     layer1: Gate,
     predict: Linear,
@@ -53,48 +55,66 @@ pub struct ParakeetUnified {
     vocab: Vec<String>,
 }
 
+/// One LSTM layer: the four gates' weights over the input and over the
+/// layer's own last output.
 struct Gate {
-    w_ih: Tensor,
-    w_hh: Tensor,
-    b_ih: Tensor,
-    b_hh: Tensor,
+    input: Linear,
+    hidden: Linear,
+}
+
+/// The prediction network's memory: each layer's output and cell.
+struct LstmState {
+    h0: Vec<f32>,
+    c0: Vec<f32>,
+    h1: Vec<f32>,
+    c1: Vec<f32>,
+}
+
+impl Tensors for candle_core::pickle::PthTensors {
+    fn get(&self, name: &str, shape: &[usize]) -> Result<Vec<f32>, ModelError> {
+        let tensor = self
+            .get(name)
+            .map_err(|_| ModelError::Weights)?
+            .ok_or(ModelError::Weights)?;
+        if tensor.dtype() != DType::F32 || tensor.dims() != shape {
+            return Err(ModelError::Shape);
+        }
+        tensor
+            .flatten_all()
+            .and_then(|tensor| tensor.to_vec1::<f32>())
+            .map_err(|_| ModelError::Weights)
+    }
+}
+
+fn ml<T>(result: Result<T, cutlass_ml::MlError>) -> Result<T, ModelError> {
+    result.map_err(|_| ModelError::Shape)
 }
 
 impl ParakeetUnified {
+    /// The model with its encoder's weights as bytes.
     pub fn cpu(dir: &Path) -> Result<Self, ModelError> {
-        Self::open(&Device::Cpu, dir)
+        Self::open(dir, Precision::Bytes)
     }
 
-    pub fn open(device: &Device, dir: &Path) -> Result<Self, ModelError> {
+    /// The model with its encoder's weights held at `precision`.
+    pub fn open(dir: &Path, precision: Precision) -> Result<Self, ModelError> {
         let nemo = dir.join(ARCHIVE);
         let yaml = read_text(&nemo, &["./model_config.yaml", "model_config.yaml"])?;
         let vocab = vocabulary(&yaml)?;
         let checkpoint = cached_checkpoint(&nemo)?;
         let weights = candle_core::pickle::PthTensors::new(&checkpoint, None)
             .map_err(|_| ModelError::Weights)?;
-        let window = vector(&weights, "preprocessor.featurizer.window", &[WINDOW])?;
-        let filterbank = vector(&weights, "preprocessor.featurizer.fb", &[1, MELS, BINS])?;
+        let weights: &dyn Tensors = &weights;
         Ok(Self {
-            device: device.clone(),
-            window,
-            filterbank,
-            subsampling: load_subsampling(&weights, device)?,
-            inv_freq: parakeet::inv_freq(device)?,
-            blocks: load_blocks(&weights, device)?,
-            embed: Embedding::new(
-                tensor(
-                    &weights,
-                    "decoder.prediction.embed.weight",
-                    &[CLASSES, PRED],
-                    device,
-                )?,
-                PRED,
-            ),
-            layer0: load_gate(&weights, 0, device)?,
-            layer1: load_gate(&weights, 1, device)?,
-            predict: linear(&weights, "joint.pred", PRED, PRED, true, device)?,
-            encode: linear(&weights, "joint.enc", PRED, HIDDEN, true, device)?,
-            joint: linear(&weights, "joint.joint_net.2", CLASSES, PRED, true, device)?,
+            window: weights.get("preprocessor.featurizer.window", &[WINDOW])?,
+            filterbank: weights.get("preprocessor.featurizer.fb", &[1, MELS, BINS])?,
+            encoder: Conformer::load(weights, precision)?,
+            embed: weights.get("decoder.prediction.embed.weight", &[CLASSES, PRED])?,
+            layer0: load_gate(weights, 0)?,
+            layer1: load_gate(weights, 1)?,
+            predict: linear(weights, "joint.pred", PRED, PRED)?,
+            encode: linear(weights, "joint.enc", PRED, HIDDEN)?,
+            joint: linear(weights, "joint.joint_net.2", CLASSES, PRED)?,
             vocab,
         })
     }
@@ -166,27 +186,25 @@ impl ParakeetUnified {
             return Ok(Vec::new());
         }
         let encoded = match encoder {
-            Some(encoder) => {
-                let encoded = encoder(&mel, frames).ok_or(RecognizeError::Model)?;
-                let time = encoded.len() / HIDDEN;
-                Tensor::from_vec(encoded, (time, HIDDEN), &self.device)
-                    .map_err(|_| RecognizeError::Model)?
-            }
+            Some(encoder) => encoder(&mel, frames).ok_or(RecognizeError::Model)?,
             None => {
-                let mel = Tensor::from_vec(mel, (1, frames, MELS), &self.device)
-                    .map_err(|_| RecognizeError::Model)?;
-                self.encode_audio(&mel).map_err(|_| RecognizeError::Model)?
+                self.encoder
+                    .encode(&mel, frames)
+                    .map_err(|_| RecognizeError::Model)?
+                    .0
             }
         };
-        let time = encoded.dim(0).map_err(|_| RecognizeError::Model)?;
+        let time = encoded.len() / HIDDEN;
+        // The joint's view of every frame, in one product.
+        let acoustic = self
+            .encode
+            .forward(&encoded, time)
+            .map_err(|_| RecognizeError::Model)?;
         let (mut hidden, mut state) = self.prime(BLANK).map_err(|_| RecognizeError::Model)?;
         let mut spans = Vec::new();
-        for frame in 0..time {
-            let acoustic = encoded
-                .narrow(0, frame, 1)
-                .map_err(|_| RecognizeError::Model)?;
+        for (frame, acoustic) in acoustic.chunks(PRED).enumerate() {
             for _ in 0..MAX_SYMBOLS {
-                let token = self.choose(&acoustic, &hidden)?;
+                let token = self.choose(acoustic, &hidden)?;
                 if token == BLANK {
                     break;
                 }
@@ -205,57 +223,40 @@ impl ParakeetUnified {
         Ok(words)
     }
 
-    fn encode_audio(&self, mel: &Tensor) -> Result<Tensor, ModelError> {
-        let mut hidden = parakeet::subsample(&self.subsampling, mel)?;
-        let time = hidden.dim(1).map_err(|_| ModelError::Shape)?;
-        if time == 0 {
-            return Err(ModelError::Shape);
-        }
-        let positions = parakeet::positions(&self.inv_freq, time)?;
-        for block in &self.blocks {
-            hidden = parakeet::block_forward(block, &hidden, &positions)?;
-        }
-        hidden.squeeze(0).map_err(|_| ModelError::Device)
-    }
-
-    fn prime(&self, token: usize) -> Result<(Tensor, LstmState), ModelError> {
+    fn prime(&self, token: usize) -> Result<(Vec<f32>, LstmState), ModelError> {
         let state = LstmState {
-            h0: zeros(&self.device)?,
-            c0: zeros(&self.device)?,
-            h1: zeros(&self.device)?,
-            c1: zeros(&self.device)?,
+            h0: vec![0.0; PRED],
+            c0: vec![0.0; PRED],
+            h1: vec![0.0; PRED],
+            c1: vec![0.0; PRED],
         };
         self.step(token, state)
     }
 
-    fn step(&self, token: usize, state: LstmState) -> Result<(Tensor, LstmState), ModelError> {
-        let token = u32::try_from(token).map_err(|_| ModelError::Shape)?;
-        let ids =
-            Tensor::from_vec(vec![token], (1,), &self.device).map_err(|_| ModelError::Device)?;
-        let embedded = self.embed.forward(&ids).map_err(|_| ModelError::Device)?;
-        let (h0, c0) = gate_step(&self.layer0, &embedded, &state.h0, &state.c0)?;
+    fn step(&self, token: usize, state: LstmState) -> Result<(Vec<f32>, LstmState), ModelError> {
+        let embedded = self
+            .embed
+            .get(token * PRED..(token + 1) * PRED)
+            .ok_or(ModelError::Shape)?;
+        let (h0, c0) = gate_step(&self.layer0, embedded, &state.h0, &state.c0)?;
         let (h1, c1) = gate_step(&self.layer1, &h0, &state.h1, &state.c1)?;
         Ok((h1.clone(), LstmState { h0, c0, h1, c1 }))
     }
 
-    fn choose(&self, acoustic: &Tensor, hidden: &Tensor) -> Result<usize, RecognizeError> {
-        let acoustic = self
-            .encode
-            .forward(acoustic)
-            .map_err(|_| RecognizeError::Model)?;
-        let hidden = self
+    /// The most likely class for one frame's `acoustic` row after the
+    /// tokens that led to `hidden`.
+    fn choose(&self, acoustic: &[f32], hidden: &[f32]) -> Result<usize, RecognizeError> {
+        let mut mixed = self
             .predict
-            .forward(hidden)
+            .forward(hidden, 1)
             .map_err(|_| RecognizeError::Model)?;
-        let mixed = acoustic
-            .broadcast_add(&hidden)
-            .and_then(|mixed| mixed.relu())
-            .map_err(|_| RecognizeError::Model)?;
+        for (mixed, acoustic) in mixed.iter_mut().zip(acoustic) {
+            *mixed += acoustic;
+        }
+        relu(&mut mixed);
         let logits = self
             .joint
-            .forward(&mixed)
-            .and_then(|logits| logits.reshape(CLASSES))
-            .and_then(|logits| logits.to_vec1::<f32>())
+            .forward(&mixed, 1)
             .map_err(|_| RecognizeError::Model)?;
         if logits.len() != CLASSES {
             return Err(RecognizeError::Model);
@@ -275,13 +276,6 @@ impl ParakeetUnified {
     }
 }
 
-struct LstmState {
-    h0: Tensor,
-    c0: Tensor,
-    h1: Tensor,
-    c1: Tensor,
-}
-
 impl Recognizer for ParakeetUnified {
     fn sample_rate(&self) -> u32 {
         features::SAMPLE_RATE
@@ -292,415 +286,72 @@ impl Recognizer for ParakeetUnified {
     }
 }
 
-fn zeros(device: &Device) -> Result<Tensor, ModelError> {
-    Tensor::zeros((1, PRED), DType::F32, device).map_err(|_| ModelError::Device)
-}
-
+/// One LSTM step: the new output and the new cell. The gates are stored
+/// in the order enter, forget, update, leave.
 fn gate_step(
     layer: &Gate,
-    input: &Tensor,
-    hidden: &Tensor,
-    cell: &Tensor,
-) -> Result<(Tensor, Tensor), ModelError> {
-    let input_part = input
-        .matmul(&layer.w_ih.t().map_err(|_| ModelError::Device)?)
-        .and_then(|value| value.broadcast_add(&layer.b_ih))
-        .map_err(|_| ModelError::Device)?;
-    let hidden_part = hidden
-        .matmul(&layer.w_hh.t().map_err(|_| ModelError::Device)?)
-        .and_then(|value| value.broadcast_add(&layer.b_hh))
-        .map_err(|_| ModelError::Device)?;
-    let chunks = input_part
-        .broadcast_add(&hidden_part)
-        .and_then(|sum| sum.chunk(4, 1))
-        .map_err(|_| ModelError::Device)?;
-    if chunks.len() != 4 {
+    input: &[f32],
+    hidden: &[f32],
+    cell: &[f32],
+) -> Result<(Vec<f32>, Vec<f32>), ModelError> {
+    let mut sums = ml(layer.input.forward(input, 1))?;
+    let from_hidden = ml(layer.hidden.forward(hidden, 1))?;
+    for (sum, value) in sums.iter_mut().zip(&from_hidden) {
+        *sum += value;
+    }
+    let ([enter, forget, update, leave], []) = sums.as_chunks::<PRED>() else {
+        return Err(ModelError::Shape);
+    };
+    if cell.len() != PRED {
         return Err(ModelError::Shape);
     }
-    let enter = candle_nn::ops::sigmoid(&chunks[0]).map_err(|_| ModelError::Device)?;
-    let forget = candle_nn::ops::sigmoid(&chunks[1]).map_err(|_| ModelError::Device)?;
-    let update = chunks[2].tanh().map_err(|_| ModelError::Device)?;
-    let leave = candle_nn::ops::sigmoid(&chunks[3]).map_err(|_| ModelError::Device)?;
-    let next_cell = forget
-        .broadcast_mul(cell)
-        .and_then(|kept| {
-            enter
-                .broadcast_mul(&update)
-                .and_then(|added| kept.broadcast_add(&added))
-        })
-        .map_err(|_| ModelError::Device)?;
-    let next_hidden = next_cell
-        .tanh()
-        .and_then(|activated| leave.broadcast_mul(&activated))
-        .map_err(|_| ModelError::Device)?;
+    let mut next_cell = vec![0.0; PRED];
+    let mut next_hidden = vec![0.0; PRED];
+    for index in 0..PRED {
+        let kept = sigmoid(forget[index]) * cell[index];
+        let added = sigmoid(enter[index]) * update[index].tanh();
+        next_cell[index] = kept + added;
+        next_hidden[index] = sigmoid(leave[index]) * next_cell[index].tanh();
+    }
     Ok((next_hidden, next_cell))
 }
 
-fn load_blocks(
-    weights: &candle_core::pickle::PthTensors,
-    device: &Device,
-) -> Result<Vec<Block>, ModelError> {
-    let mut blocks = Vec::with_capacity(LAYERS);
-    for index in 0..LAYERS {
-        blocks.push(load_block(weights, index, device)?);
-    }
-    Ok(blocks)
-}
-
-fn load_subsampling(
-    weights: &candle_core::pickle::PthTensors,
-    device: &Device,
-) -> Result<Subsampling, ModelError> {
-    let wide = conv2d_config(1, 2, 1);
-    let depth = conv2d_config(1, 2, SUB_CHANNELS);
-    let point = conv2d_config(0, 1, 1);
-    Ok(Subsampling {
-        conv: conv2d(
-            weights,
-            "encoder.pre_encode.conv.0",
-            SUB_CHANNELS,
-            1,
-            3,
-            wide,
-            device,
-        )?,
-        depthwise1: conv2d(
-            weights,
-            "encoder.pre_encode.conv.2",
-            SUB_CHANNELS,
-            1,
-            3,
-            depth,
-            device,
-        )?,
-        pointwise1: conv2d(
-            weights,
-            "encoder.pre_encode.conv.3",
-            SUB_CHANNELS,
-            SUB_CHANNELS,
-            1,
-            point,
-            device,
-        )?,
-        depthwise2: conv2d(
-            weights,
-            "encoder.pre_encode.conv.5",
-            SUB_CHANNELS,
-            1,
-            3,
-            depth,
-            device,
-        )?,
-        pointwise2: conv2d(
-            weights,
-            "encoder.pre_encode.conv.6",
-            SUB_CHANNELS,
-            SUB_CHANNELS,
-            1,
-            point,
-            device,
-        )?,
-        linear: linear(
-            weights,
-            "encoder.pre_encode.out",
-            HIDDEN,
-            SUB_CHANNELS * 16,
-            true,
-            device,
-        )?,
-    })
-}
-
-fn load_block(
-    weights: &candle_core::pickle::PthTensors,
-    index: usize,
-    device: &Device,
-) -> Result<Block, ModelError> {
-    let prefix = format!("encoder.layers.{index}");
-    Ok(Block {
-        feed_forward1: load_feed_forward(weights, &format!("{prefix}.feed_forward1"), device)?,
-        feed_forward2: load_feed_forward(weights, &format!("{prefix}.feed_forward2"), device)?,
-        attention: load_attention(weights, &format!("{prefix}.self_attn"), device)?,
-        convolution: load_convolution(weights, &format!("{prefix}.conv"), device)?,
-        norm_feed_forward1: layer_norm(weights, &format!("{prefix}.norm_feed_forward1"), device)?,
-        norm_attention: layer_norm(weights, &format!("{prefix}.norm_self_att"), device)?,
-        norm_convolution: layer_norm(weights, &format!("{prefix}.norm_conv"), device)?,
-        norm_feed_forward2: layer_norm(weights, &format!("{prefix}.norm_feed_forward2"), device)?,
-        norm_out: layer_norm(weights, &format!("{prefix}.norm_out"), device)?,
-    })
-}
-
-fn load_feed_forward(
-    weights: &candle_core::pickle::PthTensors,
-    prefix: &str,
-    device: &Device,
-) -> Result<FeedForward, ModelError> {
-    Ok(FeedForward {
-        up: linear(
-            weights,
-            &format!("{prefix}.linear1"),
-            INTERMEDIATE,
-            HIDDEN,
-            true,
-            device,
-        )?,
-        down: linear(
-            weights,
-            &format!("{prefix}.linear2"),
-            HIDDEN,
-            INTERMEDIATE,
-            true,
-            device,
-        )?,
-    })
-}
-
-fn load_attention(
-    weights: &candle_core::pickle::PthTensors,
-    prefix: &str,
-    device: &Device,
-) -> Result<Attention, ModelError> {
-    Ok(Attention {
-        query: linear(
-            weights,
-            &format!("{prefix}.linear_q"),
-            HIDDEN,
-            HIDDEN,
-            true,
-            device,
-        )?,
-        key: linear(
-            weights,
-            &format!("{prefix}.linear_k"),
-            HIDDEN,
-            HIDDEN,
-            true,
-            device,
-        )?,
-        value: linear(
-            weights,
-            &format!("{prefix}.linear_v"),
-            HIDDEN,
-            HIDDEN,
-            true,
-            device,
-        )?,
-        output: linear(
-            weights,
-            &format!("{prefix}.linear_out"),
-            HIDDEN,
-            HIDDEN,
-            true,
-            device,
-        )?,
-        relative: linear(
-            weights,
-            &format!("{prefix}.linear_pos"),
-            HIDDEN,
-            HIDDEN,
-            false,
-            device,
-        )?,
-        bias_u: tensor(weights, &format!("{prefix}.pos_bias_u"), &[8, 128], device)?,
-        bias_v: tensor(weights, &format!("{prefix}.pos_bias_v"), &[8, 128], device)?,
-    })
-}
-
-fn load_convolution(
-    weights: &candle_core::pickle::PthTensors,
-    prefix: &str,
-    device: &Device,
-) -> Result<Convolution, ModelError> {
-    Ok(Convolution {
-        expand: conv1d(
-            weights,
-            &format!("{prefix}.pointwise_conv1"),
-            HIDDEN * 2,
-            HIDDEN,
-            1,
-            conv1d_config(0, 1, 1),
-            device,
-        )?,
-        depthwise: conv1d(
-            weights,
-            &format!("{prefix}.depthwise_conv"),
-            HIDDEN,
-            1,
-            9,
-            conv1d_config(4, 1, HIDDEN),
-            device,
-        )?,
-        norm: batch_norm(weights, &format!("{prefix}.batch_norm"), device)?,
-        project: conv1d(
-            weights,
-            &format!("{prefix}.pointwise_conv2"),
-            HIDDEN,
-            HIDDEN,
-            1,
-            conv1d_config(0, 1, 1),
-            device,
-        )?,
-    })
-}
-
-fn load_gate(
-    weights: &candle_core::pickle::PthTensors,
-    layer: usize,
-    device: &Device,
-) -> Result<Gate, ModelError> {
+fn load_gate(weights: &dyn Tensors, layer: usize) -> Result<Gate, ModelError> {
     let prefix = "decoder.prediction.dec_rnn.lstm";
-    let gates = PRED * 4;
+    let gates = 4 * PRED;
+    let part = |side: &str| -> Result<Linear, ModelError> {
+        let weight = weights.get(&format!("{prefix}.weight_{side}_l{layer}"), &[gates, PRED])?;
+        let bias = weights.get(&format!("{prefix}.bias_{side}_l{layer}"), &[gates])?;
+        ml(Linear::new(
+            &weight,
+            Some(bias),
+            gates,
+            PRED,
+            Precision::Float,
+        ))
+    };
     Ok(Gate {
-        w_ih: tensor(
-            weights,
-            &format!("{prefix}.weight_ih_l{layer}"),
-            &[gates, PRED],
-            device,
-        )?,
-        w_hh: tensor(
-            weights,
-            &format!("{prefix}.weight_hh_l{layer}"),
-            &[gates, PRED],
-            device,
-        )?,
-        b_ih: tensor(
-            weights,
-            &format!("{prefix}.bias_ih_l{layer}"),
-            &[gates],
-            device,
-        )?,
-        b_hh: tensor(
-            weights,
-            &format!("{prefix}.bias_hh_l{layer}"),
-            &[gates],
-            device,
-        )?,
+        input: part("ih")?,
+        hidden: part("hh")?,
     })
 }
 
+/// A float layer with a bias, for the prediction network and the joint.
 fn linear(
-    weights: &candle_core::pickle::PthTensors,
+    weights: &dyn Tensors,
     name: &str,
-    rows: usize,
-    columns: usize,
-    bias: bool,
-    device: &Device,
+    outputs: usize,
+    inputs: usize,
 ) -> Result<Linear, ModelError> {
-    let weight = tensor(weights, &format!("{name}.weight"), &[rows, columns], device)?;
-    let bias = if bias {
-        Some(tensor(weights, &format!("{name}.bias"), &[rows], device)?)
-    } else {
-        None
-    };
-    Ok(Linear::new(weight, bias))
-}
-
-fn layer_norm(
-    weights: &candle_core::pickle::PthTensors,
-    name: &str,
-    device: &Device,
-) -> Result<LayerNorm, ModelError> {
-    let weight = tensor(weights, &format!("{name}.weight"), &[HIDDEN], device)?;
-    let bias = tensor(weights, &format!("{name}.bias"), &[HIDDEN], device)?;
-    Ok(LayerNorm::new(weight, bias, NORM_EPS))
-}
-
-fn batch_norm(
-    weights: &candle_core::pickle::PthTensors,
-    name: &str,
-    device: &Device,
-) -> Result<candle_nn::BatchNorm, ModelError> {
-    let mean = tensor(weights, &format!("{name}.running_mean"), &[HIDDEN], device)?;
-    let variance = tensor(weights, &format!("{name}.running_var"), &[HIDDEN], device)?;
-    let weight = tensor(weights, &format!("{name}.weight"), &[HIDDEN], device)?;
-    let bias = tensor(weights, &format!("{name}.bias"), &[HIDDEN], device)?;
-    candle_nn::BatchNorm::new(HIDDEN, mean, variance, weight, bias, NORM_EPS)
-        .map_err(|_| ModelError::Device)
-}
-
-fn conv1d(
-    weights: &candle_core::pickle::PthTensors,
-    name: &str,
-    out_channels: usize,
-    in_channels: usize,
-    kernel: usize,
-    config: Conv1dConfig,
-    device: &Device,
-) -> Result<Conv1d, ModelError> {
-    let weight = tensor(
-        weights,
-        &format!("{name}.weight"),
-        &[out_channels, in_channels, kernel],
-        device,
-    )?;
-    let bias = tensor(weights, &format!("{name}.bias"), &[out_channels], device)?;
-    Ok(Conv1d::new(weight, Some(bias), config))
-}
-
-fn conv2d(
-    weights: &candle_core::pickle::PthTensors,
-    name: &str,
-    out_channels: usize,
-    in_channels: usize,
-    kernel: usize,
-    config: Conv2dConfig,
-    device: &Device,
-) -> Result<Conv2d, ModelError> {
-    let weight = tensor(
-        weights,
-        &format!("{name}.weight"),
-        &[out_channels, in_channels, kernel, kernel],
-        device,
-    )?;
-    let bias = tensor(weights, &format!("{name}.bias"), &[out_channels], device)?;
-    Ok(Conv2d::new(weight, Some(bias), config))
-}
-
-fn conv1d_config(padding: usize, stride: usize, groups: usize) -> Conv1dConfig {
-    Conv1dConfig {
-        padding,
-        stride,
-        dilation: 1,
-        groups,
-        cudnn_fwd_algo: None,
-    }
-}
-
-fn conv2d_config(padding: usize, stride: usize, groups: usize) -> Conv2dConfig {
-    Conv2dConfig {
-        padding,
-        stride,
-        dilation: 1,
-        groups,
-        cudnn_fwd_algo: None,
-    }
-}
-
-fn tensor(
-    weights: &candle_core::pickle::PthTensors,
-    name: &str,
-    shape: &[usize],
-    device: &Device,
-) -> Result<Tensor, ModelError> {
-    let tensor = weights
-        .get(name)
-        .map_err(|_| ModelError::Weights)?
-        .ok_or(ModelError::Weights)?;
-    if tensor.dtype() != DType::F32 || tensor.dims() != shape {
-        return Err(ModelError::Shape);
-    }
-    tensor.to_device(device).map_err(|_| ModelError::Device)
-}
-
-fn vector(
-    weights: &candle_core::pickle::PthTensors,
-    name: &str,
-    shape: &[usize],
-) -> Result<Vec<f32>, ModelError> {
-    tensor(weights, name, shape, &Device::Cpu)?
-        .flatten_all()
-        .and_then(|tensor| tensor.to_vec1::<f32>())
-        .map_err(|_| ModelError::Weights)
+    let weight = weights.get(&format!("{name}.weight"), &[outputs, inputs])?;
+    let bias = weights.get(&format!("{name}.bias"), &[outputs])?;
+    ml(Linear::new(
+        &weight,
+        Some(bias),
+        outputs,
+        inputs,
+        Precision::Float,
+    ))
 }
 
 fn vocabulary(yaml: &str) -> Result<Vec<String>, ModelError> {
@@ -822,12 +473,154 @@ mod tests {
     use super::*;
     use crate::file::FileSource;
     use crate::job::Job;
+    use crate::prepare::PcmSource;
     use crate::search::Span;
 
     #[test]
     fn a_missing_checkpoint_is_refused() {
         let error = ParakeetUnified::cpu(Path::new("no-such-unified"));
         assert!(matches!(error, Err(ModelError::Weights)));
+    }
+
+    /// Tensors that are all `value`, for any name and shape.
+    struct Flat(f32);
+
+    impl Tensors for Flat {
+        fn get(&self, _: &str, shape: &[usize]) -> Result<Vec<f32>, ModelError> {
+            Ok(vec![self.0; shape.iter().product()])
+        }
+    }
+
+    /// The real model, or `None` (after the tagged-run check) when the
+    /// weights are not on this machine.
+    fn real(precision: Precision) -> Option<(ParakeetUnified, Pcm)> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../local-files");
+        let model = root.join("parakeet-unified-en-0.6b");
+        let wav = root.join("GOOGLE IS BACK! (Gemini 3.8 Flash).wav");
+        if !model.join(ARCHIVE).is_file() || !wav.is_file() {
+            crate::weights_missing("the unified weights or the Gemini sound");
+            eprintln!("skipped: the weights or the sound are missing");
+            return None;
+        }
+        let pcm = FileSource::new(&wav)
+            .read(&TimeRange::new(0, 12_000_000))
+            .unwrap();
+        let pcm = crate::prepare::fit(pcm, features::SAMPLE_RATE).unwrap();
+        Some((ParakeetUnified::open(&model, precision).unwrap(), pcm))
+    }
+
+    fn texts(heard: &[Utterance]) -> Vec<String> {
+        heard
+            .iter()
+            .flat_map(|utterance| utterance.words.iter().map(|word| word.text.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn an_lstm_step_follows_the_gate_equations() {
+        // Zero weights and biases leave every gate's sum at zero: each
+        // sigmoid is a half and the update is nothing.
+        let layer = load_gate(&Flat(0.0), 0).unwrap();
+        let (hidden, cell) = gate_step(
+            &layer,
+            &vec![3.0; PRED],
+            &vec![-2.0; PRED],
+            &vec![2.0; PRED],
+        )
+        .unwrap();
+        let want_cell: f32 = 0.5 * 2.0;
+        let want_hidden = 0.5 * want_cell.tanh();
+        assert_eq!((hidden.len(), cell.len()), (PRED, PRED));
+        assert!((cell[0] - want_cell).abs() < 1e-5);
+        assert!((cell[PRED - 1] - want_cell).abs() < 1e-5);
+        assert!((hidden[17] - want_hidden).abs() < 1e-5);
+    }
+
+    #[test]
+    fn an_lstm_step_refuses_a_state_of_the_wrong_size() {
+        let layer = load_gate(&Flat(0.0), 1).unwrap();
+        let full = vec![0.0; PRED];
+        assert!(matches!(
+            gate_step(&layer, &full[1..], &full, &full),
+            Err(ModelError::Shape)
+        ));
+        assert!(matches!(
+            gate_step(&layer, &full, &full, &full[1..]),
+            Err(ModelError::Shape)
+        ));
+    }
+
+    #[test]
+    fn floats_and_bytes_hear_the_same_opening() {
+        let Some((bytes, pcm)) = real(Precision::Bytes) else {
+            return;
+        };
+        let want = ["Google", "is", "back.", "They", "just", "dropped", "Gemini"];
+        let heard = texts(&bytes.recognize(&pcm).unwrap());
+        drop(bytes);
+        let (floats, pcm) = real(Precision::Float).unwrap();
+        // Twelve seconds, about thirty words. Bytes may move a capital or
+        // a full stop ("flash ... good. And" for "Flash ... good and"
+        // here); the words themselves are the same.
+        let plain = |words: &[String]| -> Vec<String> {
+            words
+                .iter()
+                .map(|word| {
+                    word.chars()
+                        .filter(|letter| letter.is_alphanumeric())
+                        .flat_map(char::to_lowercase)
+                        .collect()
+                })
+                .collect()
+        };
+        let exact = texts(&floats.recognize(&pcm).unwrap());
+        assert_eq!(plain(&exact), plain(&heard));
+        assert!(heard.len() > 20);
+        assert_eq!(exact[..want.len()], want);
+        assert_eq!(heard[..want.len()], want);
+    }
+
+    #[test]
+    fn a_replaced_encoder_is_asked_once_per_chunk_and_a_refusal_is_an_error() {
+        let Some((model, pcm)) = real(Precision::Bytes) else {
+            return;
+        };
+        let mut asked = 0;
+        let heard = model.recognize_with_encoder(&pcm, &mut |mel, frames| {
+            asked += 1;
+            model.encoder.encode(mel, frames).ok().map(|out| out.0)
+        });
+        assert_eq!(asked, 1);
+        assert_eq!(
+            texts(&heard.unwrap()),
+            texts(&model.recognize(&pcm).unwrap())
+        );
+        let refused = model.recognize_with_encoder(&pcm, &mut |_, _| None);
+        assert_eq!(refused, Err(RecognizeError::Model));
+        // Mel rows that are not whole are refused by the encoder itself.
+        assert!(matches!(
+            model.encoder.encode(&[0.0; MELS + 1], 1),
+            Err(ModelError::Shape)
+        ));
+        assert!(matches!(
+            model.encoder.encode(&[], 0),
+            Err(ModelError::Shape)
+        ));
+    }
+
+    #[test]
+    fn the_wrong_sample_rate_is_refused_before_the_model_runs() {
+        let Some((model, mut pcm)) = real(Precision::Bytes) else {
+            return;
+        };
+        pcm.sample_rate = 44_100;
+        assert_eq!(
+            model.recognize(&pcm),
+            Err(RecognizeError::SampleRate {
+                expected: 16_000,
+                actual: 44_100
+            })
+        );
     }
 
     #[test]

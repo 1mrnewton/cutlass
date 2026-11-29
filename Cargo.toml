@@ -216,3 +216,11 @@ opt-level = 3
 codegen-units = 1
 [profile.release.package.cutlass-h264-kernels]
 codegen-units = 1
+
+# Captions run the speech model in a debug build too. Unoptimised, the
+# matrix multiply and the encoder around it take minutes for half a minute
+# of speech; the engine and its kernels build optimised.
+[profile.dev.package.cutlass-ml]
+opt-level = 3
+[profile.dev.package.cutlass-simd]
+opt-level = 3

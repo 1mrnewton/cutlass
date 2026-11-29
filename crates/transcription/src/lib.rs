@@ -15,6 +15,7 @@
 #![forbid(unsafe_code)]
 
 mod captions;
+mod conformer;
 mod features;
 mod file;
 mod job;
@@ -49,6 +50,7 @@ pub use captions::{
     HeardClip, HeardMiss, caption_requests, caption_row, caption_source, heard_clip,
     rerun_requests, words_on_timeline,
 };
+pub use cutlass_ml::Precision;
 pub use file::FileSource;
 pub use job::{Job, JobError};
 pub use lines::{

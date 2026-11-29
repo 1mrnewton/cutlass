@@ -42,6 +42,7 @@ pub struct Field<'t> {
     focus_edge: bool,
     scrub: bool,
     secret: bool,
+    limit: Option<usize>,
     salt: Option<IdSalt>,
 }
 
@@ -78,6 +79,7 @@ impl<'t> Field<'t> {
             focus_edge: false,
             scrub: false,
             secret: false,
+            limit: None,
             salt: None,
         }
     }
@@ -169,6 +171,12 @@ impl<'t> Field<'t> {
     /// Show dots in place of the text, as for a key or a password.
     pub fn secret(mut self) -> Self {
         self.secret = true;
+        self
+    }
+
+    /// Take at most `chars` characters; typing past them does nothing.
+    pub fn char_limit(mut self, chars: usize) -> Self {
+        self.limit = Some(chars);
         self
     }
 
@@ -330,6 +338,9 @@ impl<'t> Field<'t> {
             .margin(egui::Margin::ZERO)
             .desired_width(content.available_width())
             .password(self.secret);
+        if let Some(limit) = self.limit {
+            edit = edit.char_limit(limit);
+        }
         if let Some(hint) = &self.hint {
             edit = edit.hint_text(RichText::new(hint).color(tokens::FAINT));
         }
@@ -617,6 +628,33 @@ mod tests {
         let (scrub, _) = frame(vec![press(unit + vec2(20.0, 4.0), false)]);
         assert_eq!(scrub, None);
         assert_eq!(text, "10");
+    }
+
+    #[test]
+    fn a_char_limit_stops_typing_past_it() {
+        let ctx = egui::Context::default();
+        let mut text = String::new();
+        let mut frame = |events: Vec<Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = Field::new(&mut text)
+                        .char_limit(3)
+                        .width(200.0)
+                        .focus()
+                        .show(ui);
+                },
+            );
+            output.textures_delta.clear();
+        };
+        frame(vec![]);
+        frame(vec![]);
+        frame(vec![Event::Text("abcd".to_owned())]);
+        assert_eq!(text, "abc");
     }
 
     #[test]

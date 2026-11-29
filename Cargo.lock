@@ -1311,21 +1311,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "candle-nn"
-version = "0.11.0"
-source = "git+https://github.com/huggingface/candle?rev=12bb5d1f6350f4ea9827d9086f213feec1f0af6a#12bb5d1f6350f4ea9827d9086f213feec1f0af6a"
-dependencies = [
- "candle-core",
- "half",
- "libc",
- "num-traits",
- "rayon",
- "safetensors 0.8.0",
- "serde",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "castaway"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3366,7 +3351,6 @@ name = "cutlass-transcription"
 version = "0.8.0"
 dependencies = [
  "candle-core",
- "candle-nn",
  "cutlass-container",
  "cutlass-decode",
  "cutlass-ml",

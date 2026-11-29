@@ -35,6 +35,8 @@ import uniffi.cutlass_ffi_bindings.Keyframes
 import uniffi.cutlass_ffi_bindings.Lane
 import uniffi.cutlass_ffi_bindings.LaneKind
 import uniffi.cutlass_ffi_bindings.MaskHandles
+import uniffi.cutlass_ffi_bindings.SpeechProgress
+import uniffi.cutlass_ffi_bindings.SpeechStage
 import uniffi.cutlass_ffi_bindings.Stage
 import uniffi.cutlass_ffi_bindings.TextInfo
 import uniffi.cutlass_ffi_bindings.TextPattern
@@ -49,6 +51,9 @@ import uniffi.cutlass_ffi_bindings.effectChoices
 import uniffi.cutlass_ffi_bindings.flingStart
 import uniffi.cutlass_ffi_bindings.flingStep
 import uniffi.cutlass_ffi_bindings.maskShapes
+import uniffi.cutlass_ffi_bindings.speechModelQuestion
+import uniffi.cutlass_ffi_bindings.speechModelReady
+import uniffi.cutlass_ffi_bindings.downloadSpeechModel as fetchSpeechModel
 import uniffi.cutlass_ffi_bindings.Font as FaceInfo
 
 /**
@@ -936,6 +941,124 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
             if (box.first == selectedClip) stage = box.second
             drawing = false
             if (waiting != null) draw()
+        }
+    }
+
+    // Captions
+
+    /** What hearing speech is doing now, for its banner; null when nothing is. */
+    var speech by mutableStateOf<SpeechWork?>(null)
+        private set
+
+    /** The speech model is not on the phone: ask before its download. */
+    var askSpeechModel by mutableStateOf(false)
+        private set
+
+    /** One step of hearing speech; `fraction` is how much has downloaded. */
+    data class SpeechWork(val stage: SpeechStage, val fraction: Float? = null)
+
+    /** The clip that waits for the model to download. */
+    private var speechClip: String? = null
+
+    @Volatile private var speechStop = false
+
+    @Volatile private var speechShown = 0f
+
+    /** Rust's question before the download, with its size. */
+    val speechQuestion: String get() = speechModelQuestion()
+
+    /** Hear the chosen clip's speech into captions, asking for the model first when it is not here. */
+    fun captions() {
+        if (speech != null) {
+            say("Captions are already on their way")
+            return
+        }
+        val clip = captionTarget
+        if (clip == null) {
+            say("Add a video or sound with speech first")
+            return
+        }
+        pause()
+        if (!speechModelReady(Places.root)) {
+            speechClip = clip.id
+            askSpeechModel = true
+            return
+        }
+        transcribe(clip.id)
+    }
+
+    /** The selected video or sound, else the main clip under the playhead, else the first main clip. */
+    private val captionTarget: Clip?
+        get() {
+            val heard = lanes.filter { it.kind == LaneKind.VIDEO || it.kind == LaneKind.AUDIO }
+            val chosen = selection?.takeIf { clip -> heard.any { lane -> lane.clips.any { it.id == clip.id } } }
+            return chosen ?: clipUnderPlayhead ?: lanes.firstOrNull { it.main }?.clips?.firstOrNull()
+        }
+
+    fun declineSpeechModel() {
+        askSpeechModel = false
+        speechClip = null
+    }
+
+    /** Download the model, then hear the clip that waited for it. */
+    fun acceptSpeechModel() {
+        askSpeechModel = false
+        val clip = speechClip ?: return
+        speechClip = null
+        speechStop = false
+        speechShown = 0f
+        speech = SpeechWork(SpeechStage.DOWNLOADING, 0f)
+        val root = Places.root
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { fetchSpeechModel(root, speechProgress) } }
+            result.onSuccess { transcribe(clip) }.onFailure {
+                speech = null
+                if (speechStop) say("Download stopped. It goes on from here next time.") else show(it)
+            }
+        }
+    }
+
+    /** Stop the download; what came in is kept. */
+    fun stopSpeech() {
+        speechStop = true
+    }
+
+    private fun transcribe(clip: String) {
+        val editor = editor ?: return
+        speech = SpeechWork(SpeechStage.LOADING)
+        scope.launch {
+            val result = withContext(Dispatchers.Default) {
+                runCatching {
+                    editor.transcribe(clip, speechProgress)
+                    editor.save()
+                }
+            }
+            speech = null
+            result.onSuccess {
+                reload()
+                say("Captions added")
+            }.onFailure { show(it) }
+        }
+    }
+
+    /** Rust calls these from its own threads; the state changes on the main thread. */
+    private val speechProgress = object : SpeechProgress {
+        override fun stage(stage: SpeechStage) {
+            scope.launch {
+                val now = speech
+                if (now != null && now.stage != stage) speech = SpeechWork(stage)
+            }
+        }
+
+        override fun fraction(done: Float): Boolean {
+            if (done - speechShown >= 0.002f || done >= 1f) {
+                speechShown = done
+                scope.launch {
+                    val now = speech
+                    if (now?.stage == SpeechStage.DOWNLOADING) speech = now.copy(fraction = done)
+                }
+            }
+            return !speechStop
         }
     }
 

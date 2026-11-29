@@ -41,9 +41,11 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -63,8 +65,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -76,6 +82,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.cutlass_ffi_bindings.ProjectSummary
+import uniffi.cutlass_ffi_bindings.SpeechStage
 import uniffi.cutlass_ffi_bindings.ToolBar
 import uniffi.cutlass_ffi_bindings.ToolItem
 import uniffi.cutlass_ffi_bindings.ToolKind
@@ -240,6 +247,10 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
             }
         }
         NoticeBanner(model, Modifier.align(Alignment.TopCenter))
+        SpeechBanner(model, Modifier.align(Alignment.TopCenter))
+    }
+    if (model.askSpeechModel) {
+        SpeechModelQuestion(model)
     }
     if (exporting) {
         ExportSheet(model = model, name = project.name, onDismiss = { exporting = false })
@@ -493,6 +504,7 @@ private fun useTool(
             model.selectedClip = null
             setPanel(Panel.Background)
         }
+        ToolKind.CAPTIONS -> model.captions()
         else -> model.say("${tool.label} is coming soon")
     }
 }
@@ -595,6 +607,95 @@ val ToolKind.icon: String
         ToolKind.VIDEO_EFFECTS -> "plugin"
         ToolKind.SHAPE_STYLE -> "shapes"
     }
+
+/** Rust's question before the speech model's download. */
+@Composable
+private fun SpeechModelQuestion(model: EditorModel) {
+    AlertDialog(
+        onDismissRequest = model::declineSpeechModel,
+        containerColor = Palette.panel,
+        titleContentColor = Palette.text,
+        textContentColor = Palette.muted,
+        title = { Text("Captions") },
+        text = { Text(model.speechQuestion) },
+        confirmButton = {
+            TextButton(onClick = model::acceptSpeechModel) { Text("Download", color = Palette.accent) }
+        },
+        dismissButton = {
+            TextButton(onClick = model::declineSpeechModel) { Text("Not now", color = Palette.text) }
+        },
+    )
+}
+
+/** What hearing speech is doing, with the download's share and a Stop while it downloads. The screen stays on meanwhile. */
+@Composable
+private fun SpeechBanner(model: EditorModel, modifier: Modifier) {
+    val work = model.speech ?: return
+    val view = LocalView.current
+    DisposableEffect(view) {
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
+    }
+    val downloading = work.stage == SpeechStage.DOWNLOADING
+    Column(
+        modifier
+            .padding(top = 8.dp, start = 16.dp, end = 16.dp)
+            .width(280.dp)
+            .background(Palette.panel, RoundedCornerShape(12.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                when (work.stage) {
+                    SpeechStage.DOWNLOADING -> "Downloading the speech model"
+                    SpeechStage.PREPARING -> "Preparing the speech model"
+                    SpeechStage.LOADING -> "Loading the speech model"
+                    SpeechStage.LISTENING -> "Listening for speech"
+                },
+                color = Palette.text,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f),
+            )
+            if (downloading) {
+                Text(
+                    "Stop",
+                    color = Palette.text,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clickable(onClick = model::stopSpeech)
+                        .semantics { role = Role.Button }
+                        .padding(start = 12.dp),
+                )
+            }
+        }
+        val share = work.fraction
+        if (downloading && share != null) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .background(Palette.raised, CircleShape),
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth(share.coerceIn(0f, 1f))
+                        .fillMaxHeight()
+                        .background(Palette.accent, CircleShape),
+                )
+            }
+            Text(
+                // Tenths, so a slow line still shows it moving.
+                "%.1f%%".format(share * 100),
+                color = Palette.muted,
+                fontSize = 12.sp,
+                style = TextStyle(fontFeatureSettings = "tnum"),
+            )
+        }
+    }
+}
 
 @Composable
 private fun NoticeBanner(model: EditorModel, modifier: Modifier) {

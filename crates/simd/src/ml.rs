@@ -6,16 +6,24 @@
 //! answer in registers. These are that step. The packing, the blocking and
 //! the threads are safe code in `cutlass-ml`.
 //!
-//! [`tile`] is the float one: per inner step, 24 fused multiply-adds. Its
-//! scalar twin does the same fused operations in the same order, so the
-//! two agree to the bit.
+//! [`tile`] is the float one: per inner step, one fused multiply-add for
+//! each of the 96 values of the tile. Its scalar twin does the same fused
+//! operations in the same order, so the two agree to the bit. On aarch64
+//! that is 24 instructions of four values. On x86-64 it is 12 of eight
+//! values, one per column of the tile, and needs AVX2 and FMA: the CPU is
+//! asked first, and one without them runs the twin.
 //!
 //! [`tile8`] is the byte one. Both sides are signed bytes in -127..=127
 //! and the sums are exact 32-bit integers, so there is one right answer
 //! and the kernel and its twin agree exactly. On aarch64 it uses the dot
 //! product instruction: 24 of them cover four inner steps. That extension
 //! is not part of the 64-bit ARM baseline, so [`crate::av1::cpu::dotprod`]
-//! is asked first, and a CPU without it runs the twin.
+//! is asked first, and a CPU without it runs the twin. On x86-64 it needs
+//! AVX2, asked through [`crate::av1::cpu::avx2`]. AVX2 has no signed dot
+//! product, so the kernel moves the sign of each byte of `A` onto the
+//! byte of `B` it meets and multiplies magnitudes by signed bytes. That
+//! is exact only while no byte is -128, which is why the range stops at
+//! -127.
 
 use crate::av1::cpu;
 
@@ -53,14 +61,33 @@ pub fn tile(a: &[[f32; MR]], b: &[[f32; NR]]) -> Tile {
     }
     #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
     {
+        #[cfg(target_arch = "x86_64")]
+        if avx2_fma() {
+            // SAFETY: `avx2_fma` asked the CPU at run time for AVX2 and
+            // FMA, the two features the kernel names.
+            #[allow(unsafe_code)]
+            return unsafe { avx2::tile(a, b) };
+        }
         tile_scalar(a, b)
     }
+}
+
+/// Whether the float kernel for x86-64 runs: [`cpu::avx2`], which honours
+/// [`cpu::force_scalar`], and FMA, which that check does not cover. The
+/// standard library asks the CPU once and keeps the answer.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn avx2_fma() -> bool {
+    cpu::avx2() && std::arch::is_x86_feature_detected!("fma")
 }
 
 /// The sum over the entries and their four steps of
 /// `a[entry][i * 4 + s] * b[entry][j * 4 + s]`, for every row `i` and
 /// column `j`. Exact while no sum leaves 32 bits: with bytes in
 /// -127..=127 that is more than 130,000 steps.
+///
+/// No byte may be -128. The AVX2 kernel relies on it: with a -128 on
+/// either side it can give a different answer from the twin.
 #[must_use]
 #[inline]
 pub fn tile8(a: &[[i8; A_BYTES]], b: &[[i8; B_BYTES]]) -> Tile8 {
@@ -72,13 +99,20 @@ pub fn tile8(a: &[[i8; A_BYTES]], b: &[[i8; B_BYTES]]) -> Tile8 {
         #[allow(unsafe_code)]
         return unsafe { neon::tile8(a, b) };
     }
+    #[cfg(target_arch = "x86_64")]
+    if cpu::avx2() {
+        // SAFETY: `cpu::avx2` asked the CPU at run time for AVX2, the one
+        // feature the kernel names.
+        #[allow(unsafe_code)]
+        return unsafe { avx2::tile8(a, b) };
+    }
     tile8_scalar(a, b)
 }
 
 /// Whether [`tile8`] runs on vector instructions on this CPU.
 #[must_use]
 pub fn tile8_accelerated() -> bool {
-    cpu::dotprod()
+    cpu::dotprod() || cpu::avx2()
 }
 
 /// The twin of the float kernel: the same fused multiply-adds in the same
@@ -317,6 +351,128 @@ mod neon {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+mod avx2 {
+    use core::arch::x86_64::{
+        __m256, __m256i, _mm256_abs_epi8, _mm256_add_epi32, _mm256_castps_si256,
+        _mm256_castsi256_ps, _mm256_fmadd_ps, _mm256_madd_epi16, _mm256_maddubs_epi16,
+        _mm256_set1_epi16, _mm256_set1_epi32, _mm256_set1_ps, _mm256_setzero_ps,
+        _mm256_setzero_si256, _mm256_sign_epi8,
+    };
+
+    use super::{A_BYTES, B_BYTES, GROUP, MR, NR, Tile, Tile8};
+    use crate::av1::cpu::x86::{ld256, st256};
+
+    /// Eight values as eight lanes: the array's bytes as one vector.
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    fn f32x8(a: &[f32; MR]) -> __m256 {
+        let mut bytes = [0u8; 32];
+        for (out, value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(a) {
+            *out = value.to_le_bytes();
+        }
+        _mm256_castsi256_ps(ld256(&bytes))
+    }
+
+    /// Thirty-two bytes as thirty-two lanes.
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    fn i8x32(a: &[i8; A_BYTES]) -> __m256i {
+        let mut bytes = [0u8; 32];
+        for (out, value) in bytes.iter_mut().zip(a) {
+            *out = value.cast_unsigned();
+        }
+        ld256(&bytes)
+    }
+
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    fn f32s(v: __m256) -> [f32; MR] {
+        let mut bytes = [0u8; 32];
+        st256(&mut bytes, _mm256_castps_si256(v));
+        let mut out = [0.0; MR];
+        for (out, bytes) in out.iter_mut().zip(bytes.as_chunks::<4>().0) {
+            *out = f32::from_le_bytes(*bytes);
+        }
+        out
+    }
+
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    fn i32s(v: __m256i) -> [i32; MR] {
+        let mut bytes = [0u8; 32];
+        st256(&mut bytes, v);
+        let mut out = [0; MR];
+        for (out, bytes) in out.iter_mut().zip(bytes.as_chunks::<4>().0) {
+            *out = i32::from_le_bytes(*bytes);
+        }
+        out
+    }
+
+    /// Twelve accumulators, one per column of the tile, each holding that
+    /// column's eight rows. Each step loads the eight values of `a` once
+    /// and, per column, spreads one value of `b` over a vector and does
+    /// one fused multiply-add: fourteen registers in all, so nothing
+    /// spills.
+    #[target_feature(enable = "avx2,fma")]
+    pub(super) fn tile(a: &[[f32; MR]], b: &[[f32; NR]]) -> Tile {
+        let mut acc = [_mm256_setzero_ps(); NR];
+        for (a, b) in a.iter().zip(b) {
+            let a = f32x8(a);
+            for (acc, b) in acc.iter_mut().zip(b) {
+                *acc = _mm256_fmadd_ps(_mm256_set1_ps(*b), a, *acc);
+            }
+        }
+        let mut tile = [[0.0f32; NR]; MR];
+        for (j, acc) in acc.into_iter().enumerate() {
+            for (row, value) in tile.iter_mut().zip(f32s(acc)) {
+                row[j] = value;
+            }
+        }
+        tile
+    }
+
+    /// Twelve accumulators, one per column of the tile, each holding that
+    /// column's eight rows. Each entry loads the 32 bytes of `a` once and
+    /// takes their magnitudes. Per column it spreads the column's four
+    /// bytes of `b` over a vector, gives each the sign of the byte of `a`
+    /// it meets, multiplies magnitudes by those signed bytes into sums of
+    /// two, and widens the pairs to one 32-bit sum of four per row.
+    ///
+    /// Exact for bytes in -127..=127: a sum of two is at most
+    /// 2 * 127 * 127 = 32,258, inside 16 bits, so the multiply never
+    /// saturates. A -128 in `b` would keep its sign when it should lose
+    /// it, and two in `a` can saturate.
+    #[target_feature(enable = "avx2")]
+    pub(super) fn tile8(a: &[[i8; A_BYTES]], b: &[[i8; B_BYTES]]) -> Tile8 {
+        let ones = _mm256_set1_epi16(1);
+        let mut acc = [_mm256_setzero_si256(); NR];
+        for (a, b) in a.iter().zip(b) {
+            let a = i8x32(a);
+            let size = _mm256_abs_epi8(a);
+            for (acc, b) in acc.iter_mut().zip(b.as_chunks::<GROUP>().0) {
+                let [b0, b1, b2, b3] = *b;
+                let b = i32::from_le_bytes([
+                    b0.cast_unsigned(),
+                    b1.cast_unsigned(),
+                    b2.cast_unsigned(),
+                    b3.cast_unsigned(),
+                ]);
+                let b = _mm256_set1_epi32(b);
+                let pairs = _mm256_maddubs_epi16(size, _mm256_sign_epi8(b, a));
+                *acc = _mm256_add_epi32(*acc, _mm256_madd_epi16(pairs, ones));
+            }
+        }
+        let mut tile = [[0i32; NR]; MR];
+        for (j, acc) in acc.into_iter().enumerate() {
+            for (row, sum) in tile.iter_mut().zip(i32s(acc)) {
+                row[j] = sum;
+            }
+        }
+        tile
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -401,6 +557,33 @@ mod tests {
             assert_eq!(row[1], 4096 * 127 * 127);
         }
         assert_eq!(got, tile8_scalar(&a, &b));
+    }
+
+    #[test]
+    fn the_byte_kernel_holds_both_ends_of_the_range_with_mixed_signs() {
+        // Each byte is -127, 0 or 127, mostly the two ends, so every pair
+        // of signs meets on both sides, inside one group of four as well.
+        let mut noise = Noise(3);
+        let mut end = || match noise.next() % 9 {
+            0 => 0i8,
+            n if n % 2 == 0 => 127,
+            _ => -127,
+        };
+        for steps in [1, 7, 1024] {
+            let a: Vec<[i8; A_BYTES]> =
+                (0..steps).map(|_| std::array::from_fn(|_| end())).collect();
+            let b: Vec<[i8; B_BYTES]> =
+                (0..steps).map(|_| std::array::from_fn(|_| end())).collect();
+            assert_eq!(tile8(&a, &b), tile8_scalar(&a, &b));
+        }
+        // The four pairs of signs, each filling a whole tile.
+        for (x, y) in [(127i8, 127i8), (127, -127), (-127, 127), (-127, -127)] {
+            let a = [[x; A_BYTES]; 5];
+            let b = [[y; B_BYTES]; 5];
+            let got = tile8(&a, &b);
+            assert_eq!(got, tile8_scalar(&a, &b));
+            assert_eq!(got[7][11], 20 * i32::from(x) * i32::from(y));
+        }
     }
 
     #[test]

@@ -3,7 +3,11 @@
 //! An effect layer applies to everything drawn below it. Each step reads
 //! the picture so far and writes a new one of the same size; two textures
 //! take turns. Colours stay premultiplied between steps; a step that works
-//! on colour divides by alpha first and multiplies again after. Sampling is
+//! on colour divides by alpha first and multiplies again after. Light a
+//! block adds is never weighed by the picture's coverage: past a clip's
+//! edge it is light of its own, which the conversions keep as bright as it
+//! is over black and which becomes coverage when it leaves the chain, so a
+//! glow bound to a shape or title shows its halo. Sampling is
 //! linear and mirrors at the edges, so a shaken or turned frame shows a
 //! reflection at its border instead of a hole. A blur runs as two steps,
 //! across and then down.
@@ -157,24 +161,50 @@ fn to_encoded(light: vec3<f32>) -> vec3<f32> {
     return select(1.099 * pow(l, vec3<f32>(0.45)) - 0.099, 4.5 * l, l < vec3<f32>(0.018));
 }
 
-// A premultiplied colour from one side to the other, alpha untouched.
-fn light_of(c: vec4<f32>) -> vec4<f32> {
-    if (c.a <= 0.0) {
-        return vec4<f32>(0.0);
-    }
-    return vec4<f32>(to_light(c.rgb / c.a) * c.a, c.a);
-}
-
-fn encoded_of(c: vec4<f32>) -> vec4<f32> {
-    if (c.a <= 0.0) {
-        return vec4<f32>(0.0);
-    }
-    return vec4<f32>(to_encoded(c.rgb / c.a) * c.a, c.a);
-}
-
-// What the canvas can hold: alpha from 0 to 1, no channel above it.
-fn held(c: vec4<f32>) -> vec4<f32> {
+// Light past a colour's coverage: what a block that adds light lays on
+// where the picture is thin or clear, as a glow's halo past a shape's edge.
+// The part over the clear share, 1 - alpha, is light of its own; the rest
+// stays with the surface, past white if it is brighter than white.
+fn spill(c: vec4<f32>) -> vec3<f32> {
     let a = clamp(c.a, 0.0, 1.0);
+    return max(c.rgb - vec3<f32>(a), vec3<f32>(0.0)) * (1.0 - a);
+}
+
+// A premultiplied colour from one side to the other. The surface is
+// converted through its straight colour; light of its own is converted as
+// it is, so a halo over a clear picture keeps the brightness it has over
+// black. Coverage is untouched.
+fn light_of(c: vec4<f32>) -> vec4<f32> {
+    let own = spill(c);
+    var surface = vec3<f32>(0.0);
+    if (c.a > 0.0) {
+        surface = to_light((c.rgb - own) / c.a) * c.a;
+    }
+    return vec4<f32>(surface + to_light(own), max(c.a, 0.0));
+}
+
+// Coverage, then, rises to the brightest channel of light of its own, so
+// light past the picture's edge shows wherever the picture lands.
+fn encoded_of(c: vec4<f32>) -> vec4<f32> {
+    let own = spill(c);
+    var surface = vec3<f32>(0.0);
+    if (c.a > 0.0) {
+        surface = to_encoded((c.rgb - own) / c.a) * c.a;
+    }
+    return covered(vec4<f32>(surface + to_encoded(own), max(c.a, 0.0)));
+}
+
+// Coverage at least the brightest channel, up to 1: light laid where the
+// picture is clear becomes picture there.
+fn covered(c: vec4<f32>) -> vec4<f32> {
+    let top = min(max(c.r, max(c.g, c.b)), 1.0);
+    return vec4<f32>(c.rgb, max(c.a, top));
+}
+
+// What the canvas can hold: alpha from 0 to 1, no channel above it. Light
+// past coverage is shown, not dropped: coverage rises to it first.
+fn held(c: vec4<f32>) -> vec4<f32> {
+    let a = clamp(covered(c).a, 0.0, 1.0);
     return vec4<f32>(clamp(c.rgb, vec3<f32>(0.0), vec3<f32>(a)), a);
 }
 ";
@@ -211,7 +241,7 @@ fn fs_encode(in: Out) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_encode_out(in: Out) -> @location(0) vec4<f32> {
-    return encoded_of(held(here(in)));
+    return held(encoded_of(here(in)));
 }
 
 @fragment
@@ -409,12 +439,13 @@ fn glow_up(uv: vec2<f32>) -> vec4<f32> {
 }
 
 // The glow laid over the picture: its levels, brought up to size, scaled
-// by `fx.a.x` and tinted by `fx.a.yzw`. Light is added; nothing is
-// clipped until the picture leaves the chain.
+// by `fx.a.x` and tinted by `fx.a.yzw`. Light is added, past the
+// picture's edge too; nothing is clipped until the picture leaves the
+// chain.
 fn glow_add(uv: vec2<f32>) -> vec4<f32> {
     let c = fetch(uv);
     let glow = bspline(other, uv).rgb * fx.a.x * fx.a.yzw;
-    return vec4<f32>(c.rgb + glow * c.a, c.a);
+    return vec4<f32>(c.rgb + glow, c.a);
 }
 
 // A kept picture, `other`, over the picture so far, both in light; code.y
@@ -782,8 +813,7 @@ fn rays(uv: vec2<f32>) -> vec4<f32> {
         let c = fetch(uv + toward * t);
         light = light + max(straight(c) - vec3<f32>(fx.b.x), vec3<f32>(0.0)) * c.a * (1.0 - t);
     }
-    let rgb = base.rgb + light / 10.0 * fx.a.x;
-    return vec4<f32>(min(rgb, vec3<f32>(base.a)), base.a);
+    return covered(vec4<f32>(base.rgb + light / 10.0 * fx.a.x, base.a));
 }
 
 fn focus(uv: vec2<f32>) -> vec4<f32> {
@@ -1068,7 +1098,7 @@ fn fs_last_encoded(in: Out) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_last_light(in: Out) -> @location(0) vec4<f32> {
-    return encoded_of(held(kernel(in.position.xy / fx.size)));
+    return held(encoded_of(kernel(in.position.xy / fx.size)));
 }
 
 // A step's last draw when the next step wants the other values.
@@ -2481,6 +2511,39 @@ mod tests {
         // Below the knee nothing glows; a higher threshold glows less.
         assert_eq!(beside(90, 0.6), 0.0);
         assert!(beside(255, 0.9) < white);
+    }
+
+    #[test]
+    fn light_past_a_clear_edge_shows_as_it_does_over_black() {
+        let Some(renderer) = renderer() else { return };
+        let size = (32u32, 32u32);
+        // A white patch in the middle, on black or on nothing.
+        let patch = |around: [u8; 4]| -> Vec<u8> {
+            (0..size.0 * size.1)
+                .flat_map(|index| {
+                    let (x, y) = (index % size.0, index / size.0);
+                    if (12..20).contains(&x) && (12..20).contains(&y) {
+                        [255, 255, 255, 255]
+                    } else {
+                        around
+                    }
+                })
+                .collect()
+        };
+        let glow = step(Block::Glow, &[(0, 3.0), (1, 0.2)]);
+        // A colour block after it reads the halo through the change of
+        // values, and leaves grey grey.
+        let grade = step(Block::Grade, &[(1, 1.0), (2, 1.0)]);
+        let at = ((16 * size.0 + 22) * 4) as usize;
+        for steps in [vec![glow], vec![glow, grade]] {
+            let on_black = draw(&renderer, &patch([0, 0, 0, 255]), size, &steps);
+            let on_clear = draw(&renderer, &patch([0, 0, 0, 0]), size, &steps);
+            let (black, clear) = (&on_black[at..at + 4], &on_clear[at..at + 4]);
+            assert!(black[0] > 10, "{black:?}");
+            // Premultiplied, so over black it is the same light.
+            close(&clear[..3], &black[..3]);
+            assert!(clear[3] >= clear[0] && clear[3] > 0, "{clear:?}");
+        }
     }
 
     #[test]

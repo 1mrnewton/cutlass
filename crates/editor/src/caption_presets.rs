@@ -1,7 +1,8 @@
 //! Caption presets every shell offers: a caption style, the caption
 //! animation that plays in the loop slot, a letter stagger, and the base
-//! look of the words: their face, ink, outline, shadow and glow. A keyword
-//! is drawn in the style's keyword look.
+//! look of the words: their face, ink, outline, shadow and glow, and
+//! sometimes their letter case. A keyword is drawn in the style's keyword
+//! look.
 //!
 //! A preset is the app's own; the reference editor's presets are
 //! downloaded packages. Picking one records it on the caption as its
@@ -10,7 +11,8 @@
 use cutlass_model::{ANIMATION_PRESETS, AnimType, Draft, MaterialId, Micros, SegmentId};
 use cutlass_session::Request;
 
-use crate::caption_list::{caption_rows, main_caption_lane};
+use crate::LetterCase;
+use crate::caption_list::{caption_case_requests, caption_rows, main_caption_lane};
 
 /// One caption preset.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,6 +41,9 @@ pub struct CaptionPreset {
     /// The groups the Presets page files it under, as
     /// [`PRESET_CATEGORIES`] names them.
     pub categories: &'static [&'static str],
+    /// The letter case the words are rewritten in, each keeping its time;
+    /// none leaves them as typed.
+    pub case: Option<LetterCase>,
 }
 
 const NO_SHADOW: (&str, f64, f64, f64) = ("", 0.0, 0.0, 0.0);
@@ -81,6 +86,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: NO_SHADOW,
         glow: NO_GLOW,
         categories: &["Trending", "Classic"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-karaoke",
@@ -94,6 +100,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: NO_SHADOW,
         glow: NO_GLOW,
         categories: &["Trending", "Highlight"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-marker",
@@ -107,6 +114,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: NO_SHADOW,
         glow: NO_GLOW,
         categories: &["Highlight"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-pop",
@@ -120,6 +128,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: NO_SHADOW,
         glow: NO_GLOW,
         categories: &["Trending", "Bold"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-reveal",
@@ -133,6 +142,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: NO_SHADOW,
         glow: NO_GLOW,
         categories: &["Word"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-neon",
@@ -146,6 +156,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: NO_SHADOW,
         glow: NO_GLOW,
         categories: &["Glow"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-punch",
@@ -159,6 +170,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: NO_SHADOW,
         glow: NO_GLOW,
         categories: &["Bold"],
+        case: Some(LetterCase::Upper),
     },
     CaptionPreset {
         id: "cutlass-caption-glide",
@@ -172,6 +184,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: NO_SHADOW,
         glow: NO_GLOW,
         categories: &["Soft"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-sunny",
@@ -185,6 +198,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: NO_SHADOW,
         glow: NO_GLOW,
         categories: &["Trending", "Classic"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-subtitle",
@@ -198,6 +212,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: NO_SHADOW,
         glow: NO_GLOW,
         categories: &["Classic", "Soft"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-headline",
@@ -211,6 +226,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: NO_SHADOW,
         glow: NO_GLOW,
         categories: &["Word", "Bold"],
+        case: Some(LetterCase::Upper),
     },
     CaptionPreset {
         id: "cutlass-caption-spotlight",
@@ -224,6 +240,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: NO_SHADOW,
         glow: NO_GLOW,
         categories: &["Trending", "Word"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-typewriter",
@@ -237,6 +254,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: NO_SHADOW,
         glow: NO_GLOW,
         categories: &["Word", "Soft"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-duet",
@@ -250,6 +268,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: NO_SHADOW,
         glow: NO_GLOW,
         categories: &["Highlight"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-chorus",
@@ -263,6 +282,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: NO_SHADOW,
         glow: NO_GLOW,
         categories: &["Highlight"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-ink-marker",
@@ -276,6 +296,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: NO_SHADOW,
         glow: NO_GLOW,
         categories: &["Highlight", "Classic"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-night-glow",
@@ -289,6 +310,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: NO_SHADOW,
         glow: NO_GLOW,
         categories: &["Trending", "Glow"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-flicker",
@@ -302,6 +324,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: NO_SHADOW,
         glow: NO_GLOW,
         categories: &["Glow"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-bounce",
@@ -315,6 +338,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: NO_SHADOW,
         glow: NO_GLOW,
         categories: &["Bold"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-block",
@@ -328,6 +352,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: NO_SHADOW,
         glow: NO_GLOW,
         categories: &["Bold", "Classic"],
+        case: Some(LetterCase::Upper),
     },
     CaptionPreset {
         id: "cutlass-caption-drift",
@@ -341,6 +366,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: NO_SHADOW,
         glow: NO_GLOW,
         categories: &["Soft"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-whisper",
@@ -354,6 +380,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: NO_SHADOW,
         glow: NO_GLOW,
         categories: &["Soft"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-lift",
@@ -367,6 +394,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: NO_SHADOW,
         glow: NO_GLOW,
         categories: &["Word"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-swing",
@@ -380,6 +408,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: NO_SHADOW,
         glow: NO_GLOW,
         categories: &["Trending", "Bold"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-tilt-pop",
@@ -393,6 +422,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: SOFT_SHADOW,
         glow: NO_GLOW,
         categories: &["Trending", "Bold"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-sweep",
@@ -406,6 +436,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: SOFT_SHADOW,
         glow: NO_GLOW,
         categories: &["Trending", "Highlight"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-pill",
@@ -419,6 +450,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: NO_SHADOW,
         glow: NO_GLOW,
         categories: &["Trending", "Highlight"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-night-pill",
@@ -432,6 +464,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: NO_SHADOW,
         glow: NO_GLOW,
         categories: &["Highlight", "Glow"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-wave",
@@ -445,6 +478,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: SOFT_SHADOW,
         glow: NO_GLOW,
         categories: &["Soft", "Trending"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-ocean",
@@ -458,6 +492,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: NO_SHADOW,
         glow: (CYAN, 0.6, 0.5),
         categories: &["Glow", "Soft"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-letters",
@@ -471,6 +506,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: SOFT_SHADOW,
         glow: NO_GLOW,
         categories: &["Word", "Soft"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-marker-type",
@@ -484,6 +520,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: NO_SHADOW,
         glow: NO_GLOW,
         categories: &["Word"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-keyword-punch",
@@ -497,6 +534,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: HARD_SHADOW,
         glow: NO_GLOW,
         categories: &["Trending", "Bold"],
+        case: Some(LetterCase::Upper),
     },
     CaptionPreset {
         id: "cutlass-caption-jelly",
@@ -510,6 +548,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: NO_SHADOW,
         glow: NO_GLOW,
         categories: &["Bold"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-bubblegum",
@@ -523,6 +562,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: NO_SHADOW,
         glow: (PINK, 0.7, 0.5),
         categories: &["Glow", "Bold"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-slam",
@@ -536,6 +576,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: HARD_SHADOW,
         glow: NO_GLOW,
         categories: &["Trending", "Word", "Bold"],
+        case: Some(LetterCase::Upper),
     },
     CaptionPreset {
         id: "cutlass-caption-impact",
@@ -549,6 +590,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: SOFT_SHADOW,
         glow: NO_GLOW,
         categories: &["Word", "Bold"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-drop",
@@ -562,6 +604,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: SOFT_SHADOW,
         glow: NO_GLOW,
         categories: &["Word", "Soft"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-focus",
@@ -575,6 +618,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: SOFT_SHADOW,
         glow: NO_GLOW,
         categories: &["Classic", "Soft"],
+        case: None,
     },
     CaptionPreset {
         id: "cutlass-caption-cinema",
@@ -588,6 +632,7 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         shadow: SOFT_SHADOW,
         glow: NO_GLOW,
         categories: &["Classic"],
+        case: None,
     },
 ];
 
@@ -687,10 +732,15 @@ pub fn caption_preset_requests(
     } else {
         vec![segment_id.clone()]
     };
-    clips
-        .iter()
-        .flat_map(|clip| styled(clip, preset, glow_id()))
-        .collect()
+    let mut requests = Vec::new();
+    for clip in &clips {
+        requests.extend(styled(clip, preset, glow_id()));
+        if let Some(case) = preset.case {
+            // A caption with no timed words has nothing to rewrite.
+            requests.extend(caption_case_requests(draft, clip, case, false).unwrap_or_default());
+        }
+    }
+    requests
 }
 
 /// The requests that take caption `segment_id`'s preset off: the plain
@@ -941,6 +991,50 @@ mod tests {
                     .is_empty()
             );
         }
+    }
+
+    #[test]
+    fn a_preset_with_a_case_rewrites_every_caption_and_keeps_the_times() {
+        let mut session = session();
+        let ids = clips(&session);
+        let words = |session: &Session| -> Vec<cutlass_model::WordColumns> {
+            ids.iter()
+                .map(|id| {
+                    let draft = session.draft();
+                    let segment = draft
+                        .tracks
+                        .iter()
+                        .flat_map(|t| &t.segments)
+                        .find(|s| &s.id == id)
+                        .unwrap();
+                    draft
+                        .materials
+                        .texts
+                        .iter()
+                        .find(|t| t.id == segment.material_id)
+                        .unwrap()
+                        .words
+                        .clone()
+                })
+                .collect()
+        };
+        let before = words(&session);
+        let slam = caption_preset("cutlass-caption-slam").unwrap();
+        assert_eq!(slam.case, Some(LetterCase::Upper));
+        let requests = caption_preset_requests(session.draft(), &ids[0], slam, true, &mut glows());
+        session.apply(1, &requests).unwrap();
+        let after = words(&session);
+        assert_eq!(after[0].text, ["ONE", "TWO"]);
+        assert_eq!(after[1].text, ["THREE"]);
+        for (was, now) in before.iter().zip(&after) {
+            assert_eq!(was.start_time, now.start_time);
+            assert_eq!(was.end_time, now.end_time);
+        }
+        // A preset with no case leaves the words as they are.
+        let pop = caption_preset("cutlass-caption-pop").unwrap();
+        let requests = caption_preset_requests(session.draft(), &ids[0], pop, true, &mut glows());
+        session.apply(session.revision(), &requests).unwrap();
+        assert_eq!(words(&session), after);
     }
 
     #[test]

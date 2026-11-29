@@ -2015,7 +2015,8 @@ fn place(canvas_w: u32, canvas_h: u32, picture: CpuBytes, transform: PictureTran
     let Some((draw_w, draw_h)) = transform.drawn_size((src_w, src_h), (canvas_w, canvas_h)) else {
         return Sample::Miss;
     };
-    let Some(pixels) = crate::sample::scale(src_w, src_h, picture.rgba(), draw_w, draw_h) else {
+    let Some(pixels) = crate::sample::scale_placed(src_w, src_h, picture.rgba(), draw_w, draw_h)
+    else {
         return Sample::Miss;
     };
     let Some(canvas) = stamp(canvas_w, canvas_h, draw_w, draw_h, &pixels) else {
@@ -2085,13 +2086,17 @@ fn sample_transformed(
         return Sample::Miss;
     };
     let src = picture.rgba();
+    // Picture pixels to one canvas pixel along the coarser axis: the
+    // picture is read smoother the larger it is drawn.
+    let step = (f64::from(src_w) / (draw.fitted_w * draw.transform.scale_x))
+        .max(f64::from(src_h) / (draw.fitted_h * draw.transform.scale_y));
     let mut wrote = false;
     for y in y0..y1 {
         for x in x0..x1 {
             let Some((u, v)) = source_point(x, y, &draw) else {
                 continue;
             };
-            let Some(pixel) = crate::sample::bilinear(src, src_w, src_h, u, v) else {
+            let Some(pixel) = crate::sample::smoothed(src, src_w, src_h, u, v, step) else {
                 continue;
             };
             let Some(dest) = canvas_slot(&mut canvas, canvas_w, x, y) else {

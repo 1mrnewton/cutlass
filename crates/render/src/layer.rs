@@ -424,7 +424,45 @@ fn fs(in: Out) -> @location(0) vec4<f32> {
         picture_pixel(far),
         weight.x,
     );
-    return mix(top, bottom, weight.y) * params.source.z;
+    var color = mix(top, bottom, weight.y);
+    // A picture drawn larger than its size is read more and more through
+    // a cubic B-spline over the sixteen nearest pixels, all of it from 1.25
+    // times its size, as the CPU path does: bilinear weights soften fine
+    // noise more between pixel centers than on them, which shows as a grid
+    // on an enlarged noisy picture. `step` is picture pixels to one canvas
+    // pixel along the coarser axis.
+    let step = max(length(params.picture_x.xy), length(params.picture_y.xy));
+    let t = clamp((1.0 - step) / 0.2, 0.0, 1.0);
+    let share = t * t * (3.0 - 2.0 * t);
+    if (share > 0.0) {
+        let wx = spline_weights(weight.x);
+        let wy = spline_weights(weight.y);
+        var spline = vec4<f32>(0.0);
+        for (var j = 0; j < 4; j = j + 1) {
+            let cy = clamp(base.y - 1.0 + f32(j), 0.0, last.y);
+            var line = vec4<f32>(0.0);
+            for (var i = 0; i < 4; i = i + 1) {
+                let cx = clamp(base.x - 1.0 + f32(i), 0.0, last.x);
+                line = line + picture_pixel(vec2<f32>(cx, cy)) * wx[i];
+            }
+            spline = spline + line * wy[j];
+        }
+        color = mix(color, spline, share);
+    }
+    return color * params.source.z;
+}
+
+// The cubic B-spline's weights for the four pixels around a point `f` past
+// the second one's center.
+fn spline_weights(f: f32) -> vec4<f32> {
+    let f2 = f * f;
+    let f3 = f2 * f;
+    return vec4<f32>(
+        (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0,
+        (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0,
+        (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0,
+        f3 / 6.0,
+    );
 }
 ";
 

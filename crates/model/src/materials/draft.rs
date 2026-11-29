@@ -4,6 +4,7 @@ use serde_json::{Map, Value};
 use super::Crop;
 use crate::draft::Draft;
 use crate::id::MaterialId;
+use crate::template_mark::TemplateRules;
 
 /// A compound clip. `draft` is the nested document, when the file inlines it.
 /// `combination_type` names AI-music roles. It does not define nesting.
@@ -38,6 +39,13 @@ pub struct MaterialDraft {
     /// own: the reference editor does not read it.
     #[serde(default, rename = "cutlass_template", skip_serializing_if = "is_false")]
     pub template: bool,
+    /// What the author of a template let a person change beyond its marks.
+    #[serde(
+        default,
+        rename = "cutlass_template_rules",
+        skip_serializing_if = "TemplateRules::is_default"
+    )]
+    pub template_rules: TemplateRules,
     /// The quad sampled from the child picture. Zero keeps the whole picture.
     #[serde(default, skip_serializing_if = "crop_is_clear")]
     pub crop: Crop,

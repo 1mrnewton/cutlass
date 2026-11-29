@@ -144,6 +144,39 @@ pub enum TemplateMark {
     Music,
 }
 
+/// What the author of a template lets a person change beyond its marks,
+/// and what follows new media in a slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TemplateRules {
+    /// The person may add a copy of a slot after it, or take a slot out;
+    /// the clips after it on its row move up or back.
+    pub flexible: bool,
+    /// A freeze frame made from a slot's sample is made again from the
+    /// media put in the slot.
+    pub freezes_follow: bool,
+    /// A sticker or text that tracked something in a slot's sample tracks
+    /// the same place in the media put there.
+    pub tracks_follow: bool,
+}
+
+impl Default for TemplateRules {
+    fn default() -> Self {
+        Self {
+            flexible: false,
+            freezes_follow: true,
+            tracks_follow: true,
+        }
+    }
+}
+
+impl TemplateRules {
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// One slot of a template, as the person filling it sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TemplateSlot {
@@ -283,13 +316,19 @@ pub fn template_length(draft: &Draft) -> Micros {
 /// project, so its ids could otherwise be ones this project already uses,
 /// and sound and pictures are looked up by clip id.
 #[must_use]
-pub fn template_material(id: MaterialId, name: &str, inside: Draft) -> MaterialDraft {
+pub fn template_material(
+    id: MaterialId,
+    name: &str,
+    inside: Draft,
+    rules: TemplateRules,
+) -> MaterialDraft {
     let mut inside = under(inside, id.as_str());
     inside.id = id.as_str().into();
     inside.config.maintrack_adsorb = false;
     inside.duration = template_length(&inside);
     MaterialDraft {
         template: true,
+        template_rules: rules,
         ..MaterialDraft::compound(id, name, inside)
     }
 }
@@ -656,7 +695,12 @@ mod tests {
         inside.tracks[0]
             .segments
             .extend([filled, slot("b", "v", 3_000_000)]);
-        let material = template_material("tpl".into(), "Trip", inside);
+        let material = template_material(
+            "tpl".into(),
+            "Trip",
+            inside,
+            super::TemplateRules::default(),
+        );
         assert!(material.template);
         let segment = template_segment("clip".into(), &material, crate::Micros(1_000_000)).unwrap();
         assert_eq!(segment.target, TimeRange::new(1_000_000, 5_000_000));
@@ -669,7 +713,12 @@ mod tests {
         assert_eq!(template_unfilled(inside), 1);
         // The project's own slots are not the template's.
         assert!(template_slots(&draft).is_empty());
-        let empty = template_material("none".into(), "Empty", Draft::empty("e"));
+        let empty = template_material(
+            "none".into(),
+            "Empty",
+            Draft::empty("e"),
+            super::TemplateRules::default(),
+        );
         assert!(template_segment("x".into(), &empty, crate::Micros(0)).is_none());
     }
 }

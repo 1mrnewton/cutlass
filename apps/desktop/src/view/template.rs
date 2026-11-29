@@ -257,6 +257,10 @@ pub(crate) struct TemplateView {
 pub(super) struct SaveSheet {
     name: String,
     category: String,
+    rules: cutlass_model::TemplateRules,
+    /// Whether every slot's new media plays its sound: `None` keeps each
+    /// slot as it is marked.
+    sound: Option<bool>,
 }
 
 impl TemplateView {
@@ -280,6 +284,8 @@ impl TemplateView {
                 .map(|draft| draft.name.clone())
                 .unwrap_or_default(),
             category: String::new(),
+            rules: cutlass_model::TemplateRules::default(),
+            sound: None,
         });
     }
 }
@@ -350,17 +356,30 @@ pub(super) fn templates_page(
     }
 }
 
-/// "9:16 · 15.0 s · 3 clips".
+/// "9:16 · 15.0 s · 3 clips · video, text".
 pub(super) fn template_meta(template: &ListedTemplate) -> String {
     let shape = shape_label(template.width, template.height);
-    let clips = if template.slots == 1 {
-        "1 clip".to_owned()
-    } else {
-        format!("{} clips", template.slots)
-    };
     #[allow(clippy::cast_precision_loss)]
     let seconds = template.duration.0 as f64 / 1_000_000.0;
-    format!("{shape} · {seconds:.1} s · {clips}")
+    format!(
+        "{shape} · {seconds:.1} s · {}",
+        asks_label(template.slots, &template.summary)
+    )
+}
+
+/// "3 clips · video, text".
+fn asks_label(places: usize, summary: &cutlass_store::TemplateSummary) -> String {
+    let clips = if places == 1 {
+        "1 clip".to_owned()
+    } else {
+        format!("{places} clips")
+    };
+    let kinds = summary.kinds();
+    if kinds.is_empty() {
+        clips
+    } else {
+        format!("{clips} · {}", kinds.join(", "))
+    }
 }
 
 fn shape_label(width: i32, height: i32) -> String {
@@ -387,6 +406,8 @@ pub(super) fn save_sheet(shell: &mut Shell, ui: &mut Ui, view: &mut TemplateView
         return;
     }
     let slots = shell.template_slots().len();
+    let summary = shell.template_summary();
+    let places = cutlass_model::template_places(&shell.template_slots()).len();
     let ((), end) = widgets::sheet(ui, "Save as template", 480.0, "Save", |ui| {
         widgets::form_section(ui, "Template");
         widgets::form_row(ui, "Name", |ui| {
@@ -398,21 +419,46 @@ pub(super) fn save_sheet(shell: &mut Shell, ui: &mut Ui, view: &mut TemplateView
         ui.add_space(8.0);
         let line = match slots {
             0 => "Mark at least one clip as a template slot in the inspector first.".to_owned(),
-            1 => "1 clip is a slot. The rest stays as you made it.".to_owned(),
-            n => format!("{n} clips are slots. The rest stays as you made it."),
+            _ => format!(
+                "Asks for {}. The rest stays as you made it.",
+                asks_label(places, &summary)
+            ),
         };
         ui.label(
             RichText::new(line)
                 .size(tokens::TYPE_SIZE)
                 .color(tokens::MUTED),
         );
+        widgets::form_section(ui, "People using it");
+        let rules = &mut sheet.rules;
+        ui::switch_row(ui, "Can add or remove clips", &mut rules.flexible);
+        let mut sound = sheet.sound.unwrap_or(true);
+        if ui::switch_row(ui, "New clips play their own sound", &mut sound).changed() {
+            sheet.sound = Some(sound);
+        }
+        ui::switch_row(
+            ui,
+            "Freeze frames follow new media",
+            &mut rules.freezes_follow,
+        );
+        ui::switch_row(
+            ui,
+            "Tracked stickers and text follow new media",
+            &mut rules.tracks_follow,
+        );
     });
     match end {
         SheetEnd::Open => {}
         SheetEnd::Cancel => view.save = None,
         SheetEnd::Confirm => {
-            let (name, category) = (sheet.name.clone(), sheet.category.clone());
-            match shell.save_as_template(&templates_root(projects), &name, &category) {
+            let name = sheet.name.clone();
+            let save = cutlass_store::TemplateSave {
+                name: name.clone(),
+                category: sheet.category.clone(),
+                rules: sheet.rules,
+                sound: sheet.sound,
+            };
+            match shell.save_as_template_with(&templates_root(projects), &save) {
                 Ok(_) => {
                     shell.set_notice(format!("Saved the template {}", name.trim()));
                     view.save = None;
@@ -999,7 +1045,10 @@ mod tests {
         view.projects_root = Some(projects.clone());
         let listed = view.template.listed(&projects).to_vec();
         assert_eq!(listed.len(), 1);
-        assert_eq!(super::template_meta(&listed[0]), "16:9 · 1.0 s · 1 clip");
+        assert_eq!(
+            super::template_meta(&listed[0]),
+            "16:9 · 1.0 s · 1 clip · photo"
+        );
         let card = crate::shell::template_card_id(&template);
         assert!(card.starts_with(cutlass_editor::TEMPLATE_CARD_PREFIX));
         shell.add_template(&card).unwrap();

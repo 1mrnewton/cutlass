@@ -187,9 +187,34 @@ impl Shell {
         name: &str,
         category: &str,
     ) -> Result<PathBuf, ShellError> {
+        self.save_as_template_with(
+            root,
+            &cutlass_store::TemplateSave {
+                name: name.to_owned(),
+                category: category.to_owned(),
+                ..cutlass_store::TemplateSave::default()
+            },
+        )
+    }
+
+    /// What the open project asks for as a template.
+    #[must_use]
+    pub fn template_summary(&self) -> cutlass_store::TemplateSummary {
+        self.draft()
+            .map(cutlass_store::TemplateSummary::of)
+            .unwrap_or_default()
+    }
+
+    /// Save the open project, then save it as a template in `root` as
+    /// `save` says, and return the template's folder.
+    pub fn save_as_template_with(
+        &mut self,
+        root: &Path,
+        save: &cutlass_store::TemplateSave,
+    ) -> Result<PathBuf, ShellError> {
         let project = self.path.clone().ok_or(ShellError::NoProject)?;
         self.save()?;
-        let template = cutlass_store::save_as_template(&project, root, name, category)
+        let template = cutlass_store::save_as_template_with(&project, root, save)
             .map_err(ShellError::Store)?;
         cutlass_logger::info!("saved a template at {}", template.display());
         Ok(template)
@@ -297,6 +322,7 @@ impl Shell {
                 self.session_draft()?,
                 &inside.name,
                 inside.draft,
+                inside.rules,
                 &place,
                 self.linkage_enabled(),
             );

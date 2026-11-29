@@ -89,9 +89,9 @@ pub use shape_keys::{
     shape_style_at,
 };
 pub use template_mark::{
-    Medium, SlotFit, SlotTakes, TemplateMark, TemplateSlot, template_clip, template_group_mates,
-    template_length, template_material, template_music, template_places, template_segment,
-    template_slots, template_texts, template_unfilled,
+    Medium, SlotFit, SlotTakes, TemplateMark, TemplateRules, TemplateSlot, template_clip,
+    template_group_mates, template_length, template_material, template_music, template_places,
+    template_segment, template_slots, template_texts, template_unfilled,
 };
 pub use text_keys::{
     GLOW_RANGE_KEYS, GLOW_STRENGTH_KEYS, TEXT_STYLE_KEYS, TextStyleKey, glow_at, glow_keyed,

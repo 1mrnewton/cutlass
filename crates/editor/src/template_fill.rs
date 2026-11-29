@@ -17,8 +17,8 @@ use std::fmt;
 
 use cutlass_model::{
     Crop, Draft, MaterialAudio, MaterialId, MaterialRef, MaterialVideo, Medium, Micros, Segment,
-    SegmentId, SlotFit, TemplateMark, template_clip, template_group_mates, template_length,
-    template_material, template_slots,
+    SegmentId, SlotFit, TemplateMark, TemplateRules, template_clip, template_group_mates,
+    template_length, template_material, template_slots,
 };
 use cutlass_session::{ImportedMedium, Request, Session};
 
@@ -39,10 +39,16 @@ pub fn template_clip_requests(
     draft: &Draft,
     name: &str,
     inside: Draft,
+    rules: TemplateRules,
     place: &MediaPlace,
     linkage: bool,
 ) -> Vec<Request> {
-    let material = template_material(MaterialId::new(place.material_id.as_str()), name, inside);
+    let material = template_material(
+        MaterialId::new(place.material_id.as_str()),
+        name,
+        inside,
+        rules,
+    );
     let Some(length) = material.draft.as_deref().map(template_length) else {
         return Vec::new();
     };
@@ -936,7 +942,14 @@ mod tests {
             duration: Micros(0),
             new_lane: None,
         };
-        let requests = template_clip_requests(session.draft(), "Trip", template(), &place, true);
+        let requests = template_clip_requests(
+            session.draft(),
+            "Trip",
+            template(),
+            cutlass_model::TemplateRules::default(),
+            &place,
+            true,
+        );
         session.apply(0, &requests).unwrap();
         (session, SegmentId::new("clip"))
     }
@@ -974,8 +987,15 @@ mod tests {
             new_lane: None,
         };
         assert!(
-            template_clip_requests(session.draft(), "Empty", Draft::empty("e"), &place, true)
-                .is_empty()
+            template_clip_requests(
+                session.draft(),
+                "Empty",
+                Draft::empty("e"),
+                cutlass_model::TemplateRules::default(),
+                &place,
+                true,
+            )
+            .is_empty()
         );
     }
 

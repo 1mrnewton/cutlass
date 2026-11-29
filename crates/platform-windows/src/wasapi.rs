@@ -1,8 +1,9 @@
 //! Shared-mode WASAPI output.
 //!
-//! One thread owns the COM client. It waits on the buffer event and copies
-//! the stored slice into the render buffer. Past the end of the slice it
-//! writes silence. `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM` lets the engine accept
+//! One thread owns the COM client. It waits on the buffer event and fills
+//! the render buffer from the held [`Stream`]: a scrub's slice, or the
+//! mixer's samples appended back to back, so playing sound is one unbroken
+//! stream. Past the end of what is held it writes silence. `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM` lets the engine accept
 //! 48 kHz stereo `f32` when the device mix format is different.
 
 #![allow(unsafe_code)]
@@ -13,9 +14,12 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
+
+use cutlass_audio_stream::Stream;
 
 use crate::format::{Guid, WaveFormatExtensible, float_stereo};
-use crate::slice::{QueueError, Slice, layout};
+use crate::preview::{QueueError, layout};
 
 const CLSCTX_ALL: u32 = 23;
 const SHARE_SHARED: u32 = 0;
@@ -23,6 +27,8 @@ const STREAM_FLAGS: u32 = 0x0004_0000 | 0x0800_0000 | 0x8000_0000;
 const BUFFER_SILENT: u32 = 0x2;
 const WAIT_SLICE: u32 = 200;
 const WAIT_TIMEOUT: u32 = 0x0000_0102;
+/// `REFERENCE_TIME` units, 100 ns, in a second.
+const TICKS_PER_SECOND: i64 = 10_000_000;
 
 const CLSID_MM_DEVICE_ENUMERATOR: Guid = Guid {
     data1: 0xBCDE_0395,
@@ -91,7 +97,41 @@ unsafe fn vslot(object: *mut c_void, index: usize) -> Slot {
 }
 
 struct Shared {
-    slice: Slice,
+    stream: Stream,
+}
+
+/// Appends to a queue's stream from another thread, such as the mixer.
+#[derive(Clone)]
+pub struct StreamSink {
+    shared: Arc<Shared>,
+}
+
+impl StreamSink {
+    /// Play `sample` after what is held. See [`OutputQueue::append`].
+    pub fn append(&self, sample: &[u8]) -> Result<(), QueueError> {
+        Ok(self.shared.stream.append(sample)?)
+    }
+
+    /// Frames held that the device has not taken.
+    #[must_use]
+    pub fn buffered_frames(&self) -> usize {
+        self.shared.stream.buffered_frames()
+    }
+
+    /// Drop every held frame.
+    pub fn clear(&self) {
+        self.shared.stream.clear();
+    }
+}
+
+/// How the opened client takes frames, in frames at the stream's rate.
+#[derive(Clone, Copy)]
+struct Timing {
+    /// Frames the engine asks for at each event: its period.
+    period: u64,
+    /// Frames between the render buffer and the speaker: the whole buffer,
+    /// which a fill tops up, and the engine's own latency.
+    latency: u64,
 }
 
 struct EventHandle(*mut c_void);
@@ -171,6 +211,22 @@ impl Client {
         Ok(client)
     }
 
+    /// The engine's period and latency, at `rate` hertz. A period the
+    /// engine does not report is taken as half the buffer.
+    fn timing(&self, rate: u32) -> Timing {
+        let buffer = u64::from(self.buffer_frames);
+        let period = device_period(self.audio)
+            .map(|ticks| ticks_to_frames(ticks, rate))
+            .filter(|frames| *frames > 0)
+            .unwrap_or(buffer / 2)
+            .min(buffer);
+        let engine = stream_latency(self.audio).map_or(0, |ticks| ticks_to_frames(ticks, rate));
+        Timing {
+            period,
+            latency: buffer.saturating_add(engine),
+        }
+    }
+
     fn bind(&mut self, event: *mut c_void, format: &WaveFormatExtensible) -> Result<(), ()> {
         self.enumerator = enumerator()?;
         self.device = default_render(self.enumerator)?;
@@ -217,7 +273,7 @@ impl Client {
         if render_get(self.render, available, &mut data) < 0 {
             return Err(());
         }
-        let stride = shared.slice.stride();
+        let stride = shared.stream.frame_bytes();
         let Ok(frames) = usize::try_from(available) else {
             let _ = render_release(self.render, available, BUFFER_SILENT);
             return Err(());
@@ -236,7 +292,7 @@ impl Client {
         // `bytes` is that buffer's length. The buffer is this thread's until
         // ReleaseBuffer below, and `out` is not used after it.
         let out = unsafe { std::slice::from_raw_parts_mut(data, bytes) };
-        shared.slice.pull(out);
+        shared.stream.pull(out);
         if render_release(self.render, available, 0) < 0 {
             Err(())
         } else {
@@ -272,12 +328,13 @@ impl Drop for Client {
     }
 }
 
-/// A shared-mode WASAPI output. The render thread walks the stored slice.
+/// A shared-mode WASAPI output. The render thread plays the held stream.
 pub struct OutputQueue {
     shared: Arc<Shared>,
     stop: Arc<AtomicBool>,
     event: Arc<EventHandle>,
     thread: Option<JoinHandle<()>>,
+    timing: Timing,
 }
 
 impl OutputQueue {
@@ -288,11 +345,9 @@ impl OutputQueue {
         if size_of_format(&format) != 40 {
             return Err(QueueError::Format);
         }
-        let slice = Slice::new(frame)?;
-        if slice.stride() != frame {
-            return Err(QueueError::Format);
-        }
-        let shared = Arc::new(Shared { slice });
+        let shared = Arc::new(Shared {
+            stream: Stream::new(frame)?,
+        });
         let stop = Arc::new(AtomicBool::new(false));
         let event = Arc::new(EventHandle::create()?);
         let (tx, rx) = mpsc::channel();
@@ -305,11 +360,11 @@ impl OutputQueue {
                 let handle = thread_event.0;
                 match Client::open(handle, &format) {
                     Ok(client) => {
-                        let _ = tx.send(true);
+                        let _ = tx.send(Some(client.timing(rate)));
                         client.pump(handle, &thread_shared, &thread_stop);
                     }
                     Err(()) => {
-                        let _ = tx.send(false);
+                        let _ = tx.send(None);
                     }
                 }
             });
@@ -317,11 +372,12 @@ impl OutputQueue {
             return Err(QueueError::NoDevice);
         };
         match rx.recv() {
-            Ok(true) => Ok(Self {
+            Ok(Some(timing)) => Ok(Self {
                 shared,
                 stop,
                 event,
                 thread: Some(thread),
+                timing,
             }),
             _ => {
                 stop.store(true, Ordering::Release);
@@ -332,9 +388,55 @@ impl OutputQueue {
         }
     }
 
-    /// Replace the slice the render thread walks. An empty slice is silence.
+    /// Replace what the render thread plays, for a scrub. An empty slice
+    /// is silence.
     pub fn set_sample(&self, sample: &[u8]) -> Result<(), QueueError> {
-        self.shared.slice.set_sample(sample)
+        Ok(self.shared.stream.set(sample)?)
+    }
+
+    /// Play `sample` after what is held, so a caller that keeps a little
+    /// ahead is heard as one unbroken stream.
+    pub fn append(&self, sample: &[u8]) -> Result<(), QueueError> {
+        Ok(self.shared.stream.append(sample)?)
+    }
+
+    /// Frames held that the device has not taken.
+    #[must_use]
+    pub fn buffered_frames(&self) -> usize {
+        self.shared.stream.buffered_frames()
+    }
+
+    /// Frames handed to WASAPI since the queue opened, and when that count
+    /// last moved: the clock a player follows.
+    #[must_use]
+    pub fn played_frames(&self) -> (u64, Option<Instant>) {
+        self.shared.stream.played_frames()
+    }
+
+    /// Frames the engine takes at each event: how far the count jumps.
+    #[must_use]
+    pub fn buffer_frames(&self) -> u64 {
+        self.timing.period
+    }
+
+    /// Frames handed to WASAPI that are not heard yet: its render buffer
+    /// and the engine's latency.
+    #[must_use]
+    pub fn latency_frames(&self) -> u64 {
+        self.timing.latency
+    }
+
+    /// Drop every held frame. The played count stays.
+    pub fn clear(&self) {
+        self.shared.stream.clear();
+    }
+
+    /// A handle another thread can append through while this queue plays.
+    #[must_use]
+    pub fn sink(&self) -> StreamSink {
+        StreamSink {
+            shared: Arc::clone(&self.shared),
+        }
     }
 }
 
@@ -450,6 +552,37 @@ fn buffer_frames(audio: *mut c_void) -> Result<u32, ()> {
     }
 }
 
+fn stream_latency(audio: *mut c_void) -> Option<i64> {
+    let mut ticks = 0_i64;
+    // SAFETY: `audio` is the live, initialized `IAudioClient`; slot 5 is
+    // GetStreamLatency, which writes the local `ticks`.
+    let hr = unsafe { com!(audio, 5, fn(*mut i64) -> i32, &mut ticks) };
+    (hr >= 0).then_some(ticks)
+}
+
+fn device_period(audio: *mut c_void) -> Option<i64> {
+    let mut default = 0_i64;
+    let mut minimum = 0_i64;
+    // SAFETY: `audio` is the live `IAudioClient`; slot 9 is
+    // GetDevicePeriod, which writes the two locals.
+    let hr = unsafe {
+        com!(
+            audio,
+            9,
+            fn(*mut i64, *mut i64) -> i32,
+            &mut default,
+            &mut minimum,
+        )
+    };
+    (hr >= 0).then_some(default)
+}
+
+/// `ticks` of 100 ns as whole frames at `rate` hertz. A negative time is none.
+fn ticks_to_frames(ticks: i64, rate: u32) -> u64 {
+    let frames = i128::from(ticks.max(0)) * i128::from(rate) / i128::from(TICKS_PER_SECOND);
+    u64::try_from(frames).unwrap_or(u64::MAX)
+}
+
 fn set_event(audio: *mut c_void, event: *mut c_void) -> Result<(), ()> {
     // SAFETY: `audio` is the live `IAudioClient`; slot 13 is SetEventHandle.
     // `event` stays open while the client lives, because the render thread
@@ -529,9 +662,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn engine_times_become_frames_at_the_preview_rate() {
+        assert_eq!(ticks_to_frames(100_000, 48_000), 480);
+        assert_eq!(ticks_to_frames(0, 48_000), 0);
+        assert_eq!(ticks_to_frames(-5, 48_000), 0);
+        assert_eq!(ticks_to_frames(i64::MAX, 48_000), 44_272_185_776_902_923);
+    }
+
+    #[test]
     #[ignore = "opens the default WASAPI output"]
     fn a_queue_opens_on_the_default_device() {
         let queue = OutputQueue::open(48_000, 2).expect("device");
         queue.set_sample(&[0_u8; 8]).expect("sample");
+        queue.append(&[0_u8; 8]).expect("append");
+        queue.sink().append(&[0_u8; 8]).expect("sink");
+        assert!(queue.buffer_frames() > 0);
+        assert!(queue.latency_frames() >= queue.buffer_frames());
     }
 }

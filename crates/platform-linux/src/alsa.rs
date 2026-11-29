@@ -1,9 +1,10 @@
 //! Default-device ALSA output.
 //!
-//! One thread owns the PCM. It pulls a period from the stored slice and
-//! writes it with `snd_pcm_writei`, which blocks while the device buffer is
-//! full, so the device sets the pace. Past the end of the slice it writes
-//! silence. An underrun is recovered and playing goes on; a device that
+//! One thread owns the PCM. It pulls a period from the held [`Stream`] (a
+//! scrub's slice, or the mixer's samples appended back to back, so playing
+//! sound is one unbroken stream) and writes it with `snd_pcm_writei`, which
+//! blocks while the device buffer is full, so the device sets the pace. Past
+//! the end of what is held it writes silence. An underrun is recovered and playing goes on; a device that
 //! cannot recover ends the thread, and the queue stays silent.
 //!
 //! `libasound.so.2` is opened with `dlopen`, so neither the build nor a
@@ -16,8 +17,11 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
-use crate::slice::{QueueError, Slice, layout};
+use cutlass_audio_stream::Stream;
+
+use crate::preview::{QueueError, layout};
 
 /// `RTLD_NOW`.
 const LOAD_NOW: c_int = 2;
@@ -46,6 +50,7 @@ type SetParams =
     unsafe extern "C" fn(*mut c_void, c_int, c_int, c_uint, c_uint, c_int, c_uint) -> c_int;
 type WriteI = unsafe extern "C" fn(*mut c_void, *const c_void, c_ulong) -> c_long;
 type Recover = unsafe extern "C" fn(*mut c_void, c_int, c_int) -> c_int;
+type GetParams = unsafe extern "C" fn(*mut c_void, *mut c_ulong, *mut c_ulong) -> c_int;
 type Handle = unsafe extern "C" fn(*mut c_void) -> c_int;
 
 /// The library and the few calls the queue makes.
@@ -55,6 +60,8 @@ struct Alsa {
     set_params: SetParams,
     writei: WriteI,
     recover: Recover,
+    /// `snd_pcm_get_params`, which an old ALSA may lack.
+    get_params: Option<GetParams>,
     drop: Handle,
     close: Handle,
 }
@@ -75,6 +82,7 @@ impl Alsa {
                 set_params: unsafe { symbol::<SetParams>(library, c"snd_pcm_set_params")? },
                 writei: unsafe { symbol::<WriteI>(library, c"snd_pcm_writei")? },
                 recover: unsafe { symbol::<Recover>(library, c"snd_pcm_recover")? },
+                get_params: unsafe { symbol::<GetParams>(library, c"snd_pcm_get_params") },
                 drop: unsafe { symbol::<Handle>(library, c"snd_pcm_drop")? },
                 close: unsafe { symbol::<Handle>(library, c"snd_pcm_close")? },
             })
@@ -142,6 +150,25 @@ impl Pcm {
         (set >= 0).then_some(pcm)
     }
 
+    /// Frames the device buffer holds, as ALSA set it up, or the latency
+    /// asked for when ALSA does not say.
+    fn buffer_frames(&self, rate: u32) -> u64 {
+        let asked = u64::from(LATENCY_US) * u64::from(rate) / 1_000_000;
+        let Some(get_params) = self.alsa.get_params else {
+            return asked;
+        };
+        let mut buffer: c_ulong = 0;
+        let mut period: c_ulong = 0;
+        // SAFETY: the handle is an open PCM whose parameters are set, and
+        // both out pointers are locals.
+        let got = unsafe { get_params(self.handle, &raw mut buffer, &raw mut period) };
+        if got < 0 || buffer == 0 {
+            return asked;
+        }
+        #[allow(clippy::useless_conversion, reason = "c_ulong is u32 on 32-bit Linux")]
+        u64::from(buffer)
+    }
+
     /// Write whole frames from `bytes`. Recovers an underrun once; false
     /// when the device is gone.
     fn write(&self, bytes: &[u8], frame: usize) -> bool {
@@ -179,34 +206,60 @@ impl Drop for Pcm {
     }
 }
 
-/// An ALSA output. The writer thread walks the stored slice.
+/// Appends to a queue's stream from another thread, such as the mixer.
+#[derive(Clone)]
+pub struct StreamSink {
+    stream: Arc<Stream>,
+}
+
+impl StreamSink {
+    /// Play `sample` after what is held. See [`OutputQueue::append`].
+    pub fn append(&self, sample: &[u8]) -> Result<(), QueueError> {
+        Ok(self.stream.append(sample)?)
+    }
+
+    /// Frames held that the device has not taken.
+    #[must_use]
+    pub fn buffered_frames(&self) -> usize {
+        self.stream.buffered_frames()
+    }
+
+    /// Drop every held frame.
+    pub fn clear(&self) {
+        self.stream.clear();
+    }
+}
+
+/// An ALSA output. The writer thread plays the held stream.
 pub struct OutputQueue {
-    slice: Arc<Slice>,
+    stream: Arc<Stream>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    /// Frames the device buffer holds.
+    device_frames: u64,
 }
 
 impl OutputQueue {
     /// Open the default ALSA output at `rate` hertz and `channels`.
     pub fn open(rate: u32, channels: u16) -> Result<Self, QueueError> {
         let frame = layout(rate, channels)?;
-        let slice = Arc::new(Slice::new(frame)?);
+        let stream = Arc::new(Stream::new(frame)?);
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
-        let thread_slice = Arc::clone(&slice);
+        let thread_stream = Arc::clone(&stream);
         let thread_stop = Arc::clone(&stop);
         let spawned = thread::Builder::new()
             .name("cutlass-alsa".to_owned())
             .spawn(move || {
                 // The PCM stays on this thread from open to close.
                 let Some(pcm) = Pcm::open(c"default", rate, channels) else {
-                    let _ = tx.send(false);
+                    let _ = tx.send(None);
                     return;
                 };
-                let _ = tx.send(true);
+                let _ = tx.send(Some(pcm.buffer_frames(rate)));
                 let mut period = vec![0_u8; PERIOD_FRAMES * frame];
                 while !thread_stop.load(Ordering::Acquire) {
-                    let filled = thread_slice.pull(&mut period);
+                    let filled = thread_stream.pull(&mut period);
                     if !pcm.write(&period[..filled], frame) {
                         break;
                     }
@@ -215,11 +268,12 @@ impl OutputQueue {
         let Ok(thread) = spawned else {
             return Err(QueueError::NoDevice);
         };
-        if rx.recv() == Ok(true) {
+        if let Ok(Some(device_frames)) = rx.recv() {
             Ok(Self {
-                slice,
+                stream,
                 stop,
                 thread: Some(thread),
+                device_frames,
             })
         } else {
             let _ = thread.join();
@@ -227,9 +281,55 @@ impl OutputQueue {
         }
     }
 
-    /// Replace the slice the writer thread walks. An empty slice is silence.
+    /// Replace what the writer thread plays, for a scrub. An empty slice is
+    /// silence.
     pub fn set_sample(&self, sample: &[u8]) -> Result<(), QueueError> {
-        self.slice.set_sample(sample)
+        Ok(self.stream.set(sample)?)
+    }
+
+    /// Play `sample` after what is held, so a caller that keeps a little
+    /// ahead is heard as one unbroken stream.
+    pub fn append(&self, sample: &[u8]) -> Result<(), QueueError> {
+        Ok(self.stream.append(sample)?)
+    }
+
+    /// Frames held that the device has not taken.
+    #[must_use]
+    pub fn buffered_frames(&self) -> usize {
+        self.stream.buffered_frames()
+    }
+
+    /// Frames handed to ALSA since the queue opened, and when that count
+    /// last moved: the clock a player follows.
+    #[must_use]
+    pub fn played_frames(&self) -> (u64, Option<Instant>) {
+        self.stream.played_frames()
+    }
+
+    /// Frames the writer takes at once: how far the count jumps.
+    #[must_use]
+    pub fn buffer_frames(&self) -> u64 {
+        PERIOD_FRAMES as u64
+    }
+
+    /// Frames taken that are not heard yet: the device buffer, which a
+    /// write tops up, and the period the writer holds while it waits.
+    #[must_use]
+    pub fn latency_frames(&self) -> u64 {
+        self.device_frames.saturating_add(self.buffer_frames())
+    }
+
+    /// Drop every held frame. The played count stays.
+    pub fn clear(&self) {
+        self.stream.clear();
+    }
+
+    /// A handle another thread can append through while this queue plays.
+    #[must_use]
+    pub fn sink(&self) -> StreamSink {
+        StreamSink {
+            stream: Arc::clone(&self.stream),
+        }
     }
 }
 
@@ -263,6 +363,7 @@ mod tests {
             return;
         }
         let pcm = Pcm::open(c"null", 48_000, 2).expect("null pcm");
+        assert!(pcm.buffer_frames(48_000) > 0);
         let period = vec![0_u8; PERIOD_FRAMES * 8];
         for _ in 0..5 {
             assert!(pcm.write(&period, 8));
@@ -291,6 +392,11 @@ mod tests {
             .collect();
         queue.set_sample(&tone).expect("tone");
         thread::sleep(std::time::Duration::from_millis(150));
+        queue.append(&tone).expect("append");
+        queue.sink().append(&tone).expect("sink");
+        thread::sleep(std::time::Duration::from_millis(250));
+        assert!(queue.played_frames().0 > 0);
+        assert!(queue.latency_frames() > queue.buffer_frames());
         drop(queue);
     }
 }

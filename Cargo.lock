@@ -3110,12 +3110,16 @@ dependencies = [
 [[package]]
 name = "cutlass-platform-linux"
 version = "0.8.0"
+dependencies = [
+ "cutlass-audio-stream",
+]
 
 [[package]]
 name = "cutlass-platform-windows"
 version = "0.8.0"
 dependencies = [
  "cutlass-aac",
+ "cutlass-audio-stream",
  "cutlass-color",
  "cutlass-decode",
  "cutlass-encode",

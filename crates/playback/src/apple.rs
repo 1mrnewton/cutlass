@@ -1,9 +1,11 @@
 //! Preview audio.
 //!
-//! The mix at the playhead is one interleaved stereo slice. The host callback
-//! walks that slice: Core Audio on Apple, WASAPI on Windows, AAudio on
-//! Android, and the default ALSA device on Linux (PipeWire or PulseAudio on
-//! most desktops). A host whose device does not open stays silent, and
+//! The device plays a held stream: Core Audio on Apple, WASAPI on Windows,
+//! AAudio on Android, and the default ALSA device on Linux (PipeWire or
+//! PulseAudio on most desktops), each through `cutlass-audio-stream`. A scrub
+//! replaces it with one interleaved stereo slice; while playing, the mixer
+//! thread appends to it through an [`AudioSink`], and the frames played are
+//! the [`StreamClock`]. A host whose device does not open stays silent, and
 //! pictures still play.
 //!
 //! [`copy_pipeline_sample`](crate::Player::copy_pipeline_sample) still copies
@@ -214,7 +216,12 @@ impl SampleBuffer {
     }
 
     fn sink(&self) -> Option<AudioSink> {
-        #[cfg(any(target_vendor = "apple", target_os = "android"))]
+        #[cfg(any(
+            target_vendor = "apple",
+            target_os = "android",
+            target_os = "windows",
+            target_os = "linux"
+        ))]
         if let Some(queue) = &self.live {
             return Some(AudioSink {
                 inner: queue.sink(),
@@ -225,7 +232,12 @@ impl SampleBuffer {
     }
 
     fn clock(&self) -> Option<StreamClock> {
-        #[cfg(any(target_vendor = "apple", target_os = "android"))]
+        #[cfg(any(
+            target_vendor = "apple",
+            target_os = "android",
+            target_os = "windows",
+            target_os = "linux"
+        ))]
         if let Some(queue) = &self.live {
             let (played, moved) = queue.played_frames();
             return Some(StreamClock {
@@ -266,7 +278,12 @@ impl SampleBuffer {
 
     fn clear_stream(&mut self) {
         self.queued.clear();
-        #[cfg(any(target_vendor = "apple", target_os = "android"))]
+        #[cfg(any(
+            target_vendor = "apple",
+            target_os = "android",
+            target_os = "windows",
+            target_os = "linux"
+        ))]
         if let Some(queue) = &self.live {
             queue.clear();
             return;
@@ -282,12 +299,21 @@ pub struct AudioSink {
     inner: cutlass_platform_apple::StreamSink,
     #[cfg(target_os = "android")]
     inner: cutlass_platform_android::StreamSink,
+    #[cfg(target_os = "windows")]
+    inner: cutlass_platform_windows::StreamSink,
+    #[cfg(target_os = "linux")]
+    inner: cutlass_platform_linux::StreamSink,
 }
 
 impl AudioSink {
     /// Play `sample` after what is already streamed.
     pub fn append(&self, sample: &[u8]) {
-        #[cfg(any(target_vendor = "apple", target_os = "android"))]
+        #[cfg(any(
+            target_vendor = "apple",
+            target_os = "android",
+            target_os = "windows",
+            target_os = "linux"
+        ))]
         {
             let _ = self.inner.append(sample);
         }
@@ -297,11 +323,21 @@ impl AudioSink {
     /// Frames streamed that the device has not taken.
     #[must_use]
     pub fn buffered(&self) -> usize {
-        #[cfg(any(target_vendor = "apple", target_os = "android"))]
+        #[cfg(any(
+            target_vendor = "apple",
+            target_os = "android",
+            target_os = "windows",
+            target_os = "linux"
+        ))]
         {
             self.inner.buffered_frames()
         }
-        #[cfg(not(any(target_vendor = "apple", target_os = "android")))]
+        #[cfg(not(any(
+            target_vendor = "apple",
+            target_os = "android",
+            target_os = "windows",
+            target_os = "linux"
+        )))]
         {
             let _ = self;
             0
@@ -310,7 +346,12 @@ impl AudioSink {
 
     /// Drop everything streamed and not yet played.
     pub fn clear(&self) {
-        #[cfg(any(target_vendor = "apple", target_os = "android"))]
+        #[cfg(any(
+            target_vendor = "apple",
+            target_os = "android",
+            target_os = "windows",
+            target_os = "linux"
+        ))]
         self.inner.clear();
         let _ = self;
     }
@@ -740,14 +781,13 @@ mod tests {
         // A device that never opened is opened again on the next play.
         let mut missing = AudioOutput::open(AudioHost::Unnamed);
         assert!(missing.wake(AudioHost::current()) || AudioHost::current() == AudioHost::Unnamed);
-        // A device that is open starts again in place.
-        #[cfg(target_vendor = "apple")]
-        {
-            let mut apple = AudioOutput::open(AudioHost::Apple);
-            if apple.gap().is_none() {
-                assert!(!apple.wake(AudioHost::Apple));
-                assert!(apple.clock().is_some());
-            }
+        // A device that is open starts again in place and streams.
+        let host = AudioHost::current();
+        let mut live = AudioOutput::open(host);
+        if host != AudioHost::Unnamed && live.gap().is_none() {
+            assert!(!live.wake(host));
+            assert!(live.clock().is_some());
+            assert!(live.sink().is_some());
         }
     }
 

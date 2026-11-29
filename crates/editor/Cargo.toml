@@ -13,5 +13,8 @@ cutlass-model = { path = "../model", version = "0.8.0" }
 cutlass-session = { path = "../session", version = "0.8.0" }
 serde_json = "1.0.154"
 
+[dev-dependencies]
+cutlass-fonts = { path = "../fonts", version = "0.8.0" }
+
 [lints]
 workspace = true

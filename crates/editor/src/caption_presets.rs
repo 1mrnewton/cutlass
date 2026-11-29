@@ -1,12 +1,13 @@
 //! Caption presets every shell offers: a caption style, the caption
 //! animation that plays in the loop slot, a letter stagger, and the base
-//! look of the words. A keyword is drawn in the style's spoken look.
+//! look of the words: their face, ink, outline, shadow and glow. A keyword
+//! is drawn in the style's keyword look.
 //!
 //! A preset is the app's own; the reference editor's presets are
 //! downloaded packages. Picking one records it on the caption as its
 //! `caption_template_info`.
 
-use cutlass_model::{ANIMATION_PRESETS, AnimType, Draft, Micros, SegmentId};
+use cutlass_model::{ANIMATION_PRESETS, AnimType, Draft, MaterialId, Micros, SegmentId};
 use cutlass_session::Request;
 
 use crate::caption_list::{caption_rows, main_caption_lane};
@@ -27,10 +28,21 @@ pub struct CaptionPreset {
     pub color: &'static str,
     /// The outline color and width in ems; an empty color has none.
     pub outline: (&'static str, f64),
+    /// The face file the words are set in; empty keeps the caption's.
+    pub font: &'static str,
+    /// The shadow's color, distance in hundredths of an em, angle in
+    /// degrees and blur from 0 to 1; an empty color has none.
+    pub shadow: (&'static str, f64, f64, f64),
+    /// The glow's color, strength and range from 0 to 1; an empty color
+    /// has none.
+    pub glow: (&'static str, f64, f64),
     /// The groups the Presets page files it under, as
     /// [`PRESET_CATEGORIES`] names them.
     pub categories: &'static [&'static str],
 }
+
+const NO_SHADOW: (&str, f64, f64, f64) = ("", 0.0, 0.0, 0.0);
+const NO_GLOW: (&str, f64, f64) = ("", 0.0, 0.0);
 
 const WHITE: &str = "#FFFFFF";
 const INK: &str = "#111111";
@@ -61,6 +73,9 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         stagger_ms: 0,
         color: WHITE,
         outline: (INK, 0.06),
+        font: "",
+        shadow: NO_SHADOW,
+        glow: NO_GLOW,
         categories: &["Trending", "Classic"],
     },
     CaptionPreset {
@@ -71,6 +86,9 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         stagger_ms: 0,
         color: WHITE,
         outline: (INK, 0.08),
+        font: "",
+        shadow: NO_SHADOW,
+        glow: NO_GLOW,
         categories: &["Trending", "Highlight"],
     },
     CaptionPreset {
@@ -81,6 +99,9 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         stagger_ms: 0,
         color: WHITE,
         outline: ("", 0.0),
+        font: "",
+        shadow: NO_SHADOW,
+        glow: NO_GLOW,
         categories: &["Highlight"],
     },
     CaptionPreset {
@@ -91,6 +112,9 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         stagger_ms: 30,
         color: WHITE,
         outline: (INK, 0.1),
+        font: "",
+        shadow: NO_SHADOW,
+        glow: NO_GLOW,
         categories: &["Trending", "Bold"],
     },
     CaptionPreset {
@@ -101,6 +125,9 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         stagger_ms: 40,
         color: WHITE,
         outline: (INK, 0.06),
+        font: "",
+        shadow: NO_SHADOW,
+        glow: NO_GLOW,
         categories: &["Word"],
     },
     CaptionPreset {
@@ -111,6 +138,9 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         stagger_ms: 0,
         color: WHITE,
         outline: ("", 0.0),
+        font: "",
+        shadow: NO_SHADOW,
+        glow: NO_GLOW,
         categories: &["Glow"],
     },
     CaptionPreset {
@@ -121,6 +151,9 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         stagger_ms: 0,
         color: WHITE,
         outline: (INK, 0.08),
+        font: "",
+        shadow: NO_SHADOW,
+        glow: NO_GLOW,
         categories: &["Bold"],
     },
     CaptionPreset {
@@ -131,6 +164,9 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         stagger_ms: 60,
         color: WHITE,
         outline: (INK, 0.06),
+        font: "",
+        shadow: NO_SHADOW,
+        glow: NO_GLOW,
         categories: &["Soft"],
     },
     CaptionPreset {
@@ -141,6 +177,9 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         stagger_ms: 0,
         color: YELLOW,
         outline: (INK, 0.08),
+        font: "",
+        shadow: NO_SHADOW,
+        glow: NO_GLOW,
         categories: &["Trending", "Classic"],
     },
     CaptionPreset {
@@ -151,6 +190,9 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         stagger_ms: 0,
         color: WHITE,
         outline: ("", 0.0),
+        font: "",
+        shadow: NO_SHADOW,
+        glow: NO_GLOW,
         categories: &["Classic", "Soft"],
     },
     CaptionPreset {
@@ -161,6 +203,9 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         stagger_ms: 0,
         color: WHITE,
         outline: (INK, 0.12),
+        font: "",
+        shadow: NO_SHADOW,
+        glow: NO_GLOW,
         categories: &["Word", "Bold"],
     },
     CaptionPreset {
@@ -171,6 +216,9 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         stagger_ms: 0,
         color: YELLOW,
         outline: (INK, 0.1),
+        font: "",
+        shadow: NO_SHADOW,
+        glow: NO_GLOW,
         categories: &["Trending", "Word"],
     },
     CaptionPreset {
@@ -181,6 +229,9 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         stagger_ms: 80,
         color: WHITE,
         outline: ("", 0.0),
+        font: "",
+        shadow: NO_SHADOW,
+        glow: NO_GLOW,
         categories: &["Word", "Soft"],
     },
     CaptionPreset {
@@ -191,6 +242,9 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         stagger_ms: 0,
         color: PINK,
         outline: (INK, 0.08),
+        font: "",
+        shadow: NO_SHADOW,
+        glow: NO_GLOW,
         categories: &["Highlight"],
     },
     CaptionPreset {
@@ -201,6 +255,9 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         stagger_ms: 0,
         color: LIME,
         outline: (INK, 0.08),
+        font: "",
+        shadow: NO_SHADOW,
+        glow: NO_GLOW,
         categories: &["Highlight"],
     },
     CaptionPreset {
@@ -211,6 +268,9 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         stagger_ms: 0,
         color: INK,
         outline: ("", 0.0),
+        font: "",
+        shadow: NO_SHADOW,
+        glow: NO_GLOW,
         categories: &["Highlight", "Classic"],
     },
     CaptionPreset {
@@ -221,6 +281,9 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         stagger_ms: 0,
         color: CYAN,
         outline: ("", 0.0),
+        font: "",
+        shadow: NO_SHADOW,
+        glow: NO_GLOW,
         categories: &["Trending", "Glow"],
     },
     CaptionPreset {
@@ -231,6 +294,9 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         stagger_ms: 0,
         color: PINK,
         outline: ("", 0.0),
+        font: "",
+        shadow: NO_SHADOW,
+        glow: NO_GLOW,
         categories: &["Glow"],
     },
     CaptionPreset {
@@ -241,6 +307,9 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         stagger_ms: 40,
         color: YELLOW,
         outline: (INK, 0.1),
+        font: "",
+        shadow: NO_SHADOW,
+        glow: NO_GLOW,
         categories: &["Bold"],
     },
     CaptionPreset {
@@ -251,6 +320,9 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         stagger_ms: 0,
         color: WHITE,
         outline: (INK, 0.06),
+        font: "",
+        shadow: NO_SHADOW,
+        glow: NO_GLOW,
         categories: &["Bold", "Classic"],
     },
     CaptionPreset {
@@ -261,6 +333,9 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         stagger_ms: 30,
         color: WHITE,
         outline: ("", 0.0),
+        font: "",
+        shadow: NO_SHADOW,
+        glow: NO_GLOW,
         categories: &["Soft"],
     },
     CaptionPreset {
@@ -271,6 +346,9 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         stagger_ms: 0,
         color: WHITE,
         outline: (INK, 0.04),
+        font: "",
+        shadow: NO_SHADOW,
+        glow: NO_GLOW,
         categories: &["Soft"],
     },
     CaptionPreset {
@@ -281,6 +359,9 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         stagger_ms: 40,
         color: YELLOW,
         outline: (INK, 0.08),
+        font: "",
+        shadow: NO_SHADOW,
+        glow: NO_GLOW,
         categories: &["Word"],
     },
     CaptionPreset {
@@ -291,6 +372,9 @@ pub const CAPTION_PRESETS: &[CaptionPreset] = &[
         stagger_ms: 20,
         color: ORANGE,
         outline: (INK, 0.1),
+        font: "",
+        shadow: NO_SHADOW,
+        glow: NO_GLOW,
         categories: &["Trending", "Bold"],
     },
 ];
@@ -301,8 +385,9 @@ pub fn caption_preset(id: &str) -> Option<&'static CaptionPreset> {
     CAPTION_PRESETS.iter().find(|preset| preset.id == id)
 }
 
-/// The requests that style one caption as `preset`.
-fn styled(segment_id: &SegmentId, preset: &CaptionPreset) -> Vec<Request> {
+/// The requests that style one caption as `preset`; a glow it lights is
+/// a bloom effect named `glow_id`.
+fn styled(segment_id: &SegmentId, preset: &CaptionPreset, glow_id: MaterialId) -> Vec<Request> {
     let duration = preset
         .animation
         .and_then(|id| {
@@ -311,7 +396,16 @@ fn styled(segment_id: &SegmentId, preset: &CaptionPreset) -> Vec<Request> {
                 .find(|preset| preset.resource_id == id && preset.kind == AnimType::Loop)
         })
         .map_or(Micros(0), |preset| preset.duration);
-    vec![
+    let (shadow, distance, angle, blur) = preset.shadow;
+    let (glow, strength, range) = preset.glow;
+    let mut requests = Vec::with_capacity(9);
+    if !preset.font.is_empty() {
+        requests.push(Request::SetTextFont {
+            segment_id: segment_id.clone(),
+            face: preset.font.to_owned(),
+        });
+    }
+    requests.extend([
         Request::SetCaptionStyle {
             segment_id: segment_id.clone(),
             style: preset.style.to_owned(),
@@ -330,6 +424,22 @@ fn styled(segment_id: &SegmentId, preset: &CaptionPreset) -> Vec<Request> {
             color: preset.outline.0.to_owned(),
             width: preset.outline.1,
         },
+        Request::SetTextShadow {
+            segment_id: segment_id.clone(),
+            color: shadow.to_owned(),
+            distance,
+            angle,
+            blur,
+        },
+        Request::SetTextGlow {
+            segment_id: segment_id.clone(),
+            glow_id,
+            color: glow.to_owned(),
+            strength,
+            range,
+            rays: None,
+            lean: None,
+        },
         Request::SetAnimation {
             segment_id: segment_id.clone(),
             kind: AnimType::Caption,
@@ -341,18 +451,21 @@ fn styled(segment_id: &SegmentId, preset: &CaptionPreset) -> Vec<Request> {
             resource_id: preset.id.to_owned(),
             name: preset.name.to_owned(),
         },
-    ]
+    ]);
+    requests
 }
 
 /// The requests that style caption `segment_id` as `preset`, as one undo
 /// step. With `all` and the caption on a subtitle lane, every caption on
-/// that lane takes it.
+/// that lane takes it. Each caption's glow is a bloom effect of its own,
+/// named by `glow_id`.
 #[must_use]
 pub fn caption_preset_requests(
     draft: &Draft,
     segment_id: &SegmentId,
     preset: &CaptionPreset,
     all: bool,
+    glow_id: &mut dyn FnMut() -> MaterialId,
 ) -> Vec<Request> {
     let clips: Vec<SegmentId> = if all && main_caption_lane(draft, segment_id).is_some() {
         caption_rows(draft, segment_id)
@@ -362,7 +475,10 @@ pub fn caption_preset_requests(
     } else {
         vec![segment_id.clone()]
     };
-    clips.iter().flat_map(|clip| styled(clip, preset)).collect()
+    clips
+        .iter()
+        .flat_map(|clip| styled(clip, preset, glow_id()))
+        .collect()
 }
 
 /// The requests that take caption `segment_id`'s preset off: the plain
@@ -453,6 +569,15 @@ mod tests {
         session
     }
 
+    /// Glow ids, a new one each call.
+    fn glows() -> impl FnMut() -> MaterialId {
+        let mut made = 0;
+        move || {
+            made += 1;
+            MaterialId::new(format!("glow-{made}"))
+        }
+    }
+
     fn clips(session: &Session) -> Vec<SegmentId> {
         session
             .draft()
@@ -464,6 +589,19 @@ mod tests {
             .iter()
             .map(|segment| segment.id.clone())
             .collect()
+    }
+
+    #[test]
+    fn every_preset_face_is_one_the_app_carries() {
+        let carried: HashSet<&str> = cutlass_fonts::files().map(|(name, _)| name).collect();
+        for preset in CAPTION_PRESETS
+            .iter()
+            .filter(|preset| !preset.font.is_empty())
+        {
+            // A weight of a variable face is named after an `@`.
+            let file = preset.font.split('@').next().unwrap_or_default();
+            assert!(carried.contains(file), "{}: {}", preset.id, preset.font);
+        }
     }
 
     #[test]
@@ -492,7 +630,7 @@ mod tests {
         let ids = clips(&session);
         let before = session.draft().clone();
         let pop = caption_preset("cutlass-caption-pop").unwrap();
-        let requests = caption_preset_requests(session.draft(), &ids[0], pop, true);
+        let requests = caption_preset_requests(session.draft(), &ids[0], pop, true, &mut glows());
         session.apply(1, &requests).unwrap();
         let draft = session.draft();
         for id in &ids {
@@ -521,10 +659,11 @@ mod tests {
 
         // One at a time, a preset reaches its own caption only; one with
         // no animation takes a caption animation off.
-        let requests = caption_preset_requests(session.draft(), &ids[0], pop, false);
+        let requests = caption_preset_requests(session.draft(), &ids[0], pop, false, &mut glows());
         session.apply(session.revision(), &requests).unwrap();
         let clean = caption_preset("cutlass-caption-clean").unwrap();
-        let requests = caption_preset_requests(session.draft(), &ids[0], clean, false);
+        let requests =
+            caption_preset_requests(session.draft(), &ids[0], clean, false, &mut glows());
         session.apply(session.revision(), &requests).unwrap();
         let draft = session.draft();
         assert_eq!(caption_preset_of(draft, &ids[0]).as_deref(), Some(clean.id));
@@ -533,12 +672,72 @@ mod tests {
     }
 
     #[test]
+    fn a_preset_sets_the_face_shadow_and_a_glow_of_each_captions_own() {
+        let mut session = session();
+        let ids = clips(&session);
+        let glowing = CaptionPreset {
+            font: "Anton-Regular.ttf",
+            shadow: ("#000000", 6.0, -45.0, 0.3),
+            glow: (CYAN, 0.6, 0.4),
+            ..*caption_preset("cutlass-caption-neon").unwrap()
+        };
+        let requests =
+            caption_preset_requests(session.draft(), &ids[0], &glowing, true, &mut glows());
+        session.apply(session.revision(), &requests).unwrap();
+        let text_of = |draft: &Draft, id: &SegmentId| {
+            let segment = draft
+                .tracks
+                .iter()
+                .flat_map(|track| &track.segments)
+                .find(|segment| &segment.id == id)
+                .unwrap()
+                .clone();
+            let text = draft
+                .materials
+                .texts
+                .iter()
+                .find(|text| text.id == segment.material_id)
+                .unwrap()
+                .clone();
+            (segment, text)
+        };
+        let mut glow_refs = HashSet::new();
+        for id in &ids {
+            let (segment, text) = text_of(session.draft(), id);
+            assert_eq!(text.font_path, "Anton-Regular.ttf");
+            assert!(text.has_shadow);
+            assert_eq!(text.shadow_color, "#000000");
+            let glow = crate::text_look(session.draft(), &segment)
+                .unwrap()
+                .glow_color;
+            assert_eq!(glow.to_uppercase(), CYAN);
+            glow_refs.insert(segment.extra_material_refs.clone());
+        }
+        assert_eq!(glow_refs.len(), ids.len(), "a glow of each caption's own");
+        // A preset with none takes the shadow and glow off, and keeps the face.
+        let clean = caption_preset("cutlass-caption-clean").unwrap();
+        let requests = caption_preset_requests(session.draft(), &ids[0], clean, true, &mut glows());
+        session.apply(session.revision(), &requests).unwrap();
+        for id in &ids {
+            let (segment, text) = text_of(session.draft(), id);
+            assert_eq!(text.font_path, "Anton-Regular.ttf");
+            assert!(!text.has_shadow);
+            assert!(
+                crate::text_look(session.draft(), &segment)
+                    .unwrap()
+                    .glow_color
+                    .is_empty()
+            );
+        }
+    }
+
+    #[test]
     fn none_takes_the_preset_off_and_keeps_the_letters() {
         let mut session = session();
         let ids = clips(&session);
         let pop = caption_preset("cutlass-caption-pop").unwrap();
         let revision = session.revision();
-        let requests = caption_preset_requests(session.draft(), &ids[0], pop, true);
+        let requests = caption_preset_requests(session.draft(), &ids[0], pop, true, &mut glows());
         session.apply(revision, &requests).unwrap();
         let revision = session.revision();
         let requests = plain_caption_requests(session.draft(), &ids[0], true);

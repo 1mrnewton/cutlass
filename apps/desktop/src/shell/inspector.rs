@@ -1641,12 +1641,23 @@ impl Shell {
         if cutlass_editor::caption_rows(draft, &segment_id).is_empty() {
             return Err(caption_miss(cutlass_editor::CaptionListMiss::NotCaption));
         }
-        let requests = cutlass_editor::caption_preset_requests(
-            draft,
-            &segment_id,
-            preset,
-            self.all_captions(),
-        );
+        let all = self.all_captions();
+        // Every caption the preset reaches takes a glow of its own.
+        let reached = if all {
+            cutlass_editor::caption_rows(draft, &segment_id).len()
+        } else {
+            1
+        };
+        let mut glows: Vec<MaterialId> = (0..reached)
+            .map(|_| MaterialId::new(self.fresh("glow")))
+            .collect();
+        let draft = self.session_draft()?;
+        let requests =
+            cutlass_editor::caption_preset_requests(draft, &segment_id, preset, all, &mut || {
+                glows
+                    .pop()
+                    .unwrap_or_else(|| MaterialId::new("caption-glow"))
+            });
         self.apply_requests(&requests)
     }
 

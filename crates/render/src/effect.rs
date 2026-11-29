@@ -837,11 +837,33 @@ fn focus(uv: vec2<f32>) -> vec4<f32> {
         }
         return sum / 33.0;
     }
-    let reach = fx.a.x * weight * min(fx.size.x, fx.size.y) / fx.size;
+    // The blur's radius here, in pixels. A wide one is taken from `other`,
+    // the picture made `shrink` times smaller, so its taps stay close
+    // enough to blend instead of showing as copies; a narrow one from the
+    // picture itself, and the two cross over between one and two texels
+    // of the smaller picture.
+    let wide = fx.a.x * weight * min(fx.size.x, fx.size.y);
+    let reach = wide / fx.size;
+    let shrink = max(fx.b.y, 1.0);
+    let coarse = select(0.0, smoothstep(shrink, 2.0 * shrink, wide), shrink > 1.0);
+    if (coarse < 1.0) {
+        sum = disc(source, uv, reach) * (1.0 - coarse);
+    }
+    if (coarse > 0.0) {
+        sum = sum + disc(other, uv, reach) * coarse;
+    }
+    return sum;
+}
+
+// The mean of `picture` over a disc `reach` wide each way around `uv`:
+// 48 taps on a sunflower spiral.
+fn disc(picture: texture_2d<f32>, uv: vec2<f32>, reach: vec2<f32>) -> vec4<f32> {
+    var sum = vec4<f32>(0.0);
     for (var k = 0; k < 48; k = k + 1) {
         let r = sqrt((f32(k) + 0.5) / 48.0);
         let turn = f32(k) * 2.3999632;
-        sum = sum + fetch(uv + vec2<f32>(cos(turn), sin(turn)) * r * reach);
+        let at = uv + vec2<f32>(cos(turn), sin(turn)) * r * reach;
+        sum = sum + textureSampleLevel(picture, linear_sampler, at, 0.0);
     }
     return sum / 48.0;
 }
@@ -1280,6 +1302,7 @@ pub(crate) fn plan(step: &Step, size: (u32, u32)) -> Plan {
             blur_plan(step.values[0] * short)
         }
         Block::Glow => glow_plan(&step.values, size),
+        Block::Focus => focus_plan(step, size),
         _ => Plan {
             work: Vec::new(),
             draws: vec![Draw {
@@ -1452,6 +1475,57 @@ fn blur_plan(reach: f32) -> Plan {
     draws.push(kernel(GAUSS, 0, read, across, &[at_level]));
     draws.push(kernel(GAUSS, 1, across, read, &[at_level]));
     draws.push(kernel(SMOOTH_UP, 0, read, Picture::Current, &[]));
+    Plan { work, draws }
+}
+
+/// The widest a focus blur's taps reach on the picture they read, in its
+/// texels: 48 taps over a disc this wide sit about a texel apart.
+const FOCUS_TEXELS: f32 = 4.0;
+
+/// A focus blur: a spin, or one too narrow to need it, in one draw; a
+/// wide one also reads the picture halved until its widest reach is a
+/// few texels of it, its `shrink` handed to the draw.
+fn focus_plan(step: &Step, size: (u32, u32)) -> Plan {
+    let one = Plan {
+        work: Vec::new(),
+        draws: vec![Draw {
+            kernel: step.block.code(),
+            arg: 0,
+            read: Picture::Current,
+            other: None,
+            write: Picture::Current,
+            values: step.values,
+        }],
+    };
+    let reach = step.values[0] * size.0.min(size.1) as f32;
+    if step.values[1].round() >= 2.0 || !reach.is_finite() || reach <= FOCUS_TEXELS {
+        return one;
+    }
+    let mut shrink = 1;
+    while shrink < MAX_SHRINK && reach / shrink as f32 > FOCUS_TEXELS {
+        shrink *= 2;
+    }
+    let mut work = Vec::new();
+    let mut draws = Vec::new();
+    let mut read = Picture::Current;
+    let mut level = 1;
+    while level < shrink {
+        level *= 2;
+        work.push(level);
+        let write = Picture::Work(work.len() - 1);
+        draws.push(kernel(HALVE, 0, read, write, &[]));
+        read = write;
+    }
+    let mut values = step.values;
+    values[5] = shrink as f32;
+    draws.push(Draw {
+        kernel: step.block.code(),
+        arg: 0,
+        read: Picture::Current,
+        other: Some(read),
+        write: Picture::Current,
+        values,
+    });
     Plan { work, draws }
 }
 
@@ -3302,6 +3376,45 @@ mod tests {
             )],
         );
         assert_ne!(spun, halves);
+    }
+
+    #[test]
+    fn a_wide_focus_blur_fades_a_line_smoothly_instead_of_in_copies() {
+        let Some(renderer) = renderer() else { return };
+        let size = (160u32, 160u32);
+        let line: Vec<u8> = (0..size.0 * size.1)
+            .flat_map(|index| {
+                let x = index % size.0;
+                if (79..81).contains(&x) {
+                    [255, 255, 255, 255]
+                } else {
+                    [0, 0, 0, 255]
+                }
+            })
+            .collect();
+        // A tilt-shift with no sharp band, 24 pixels wide each way: the
+        // bottom row is blurred all the way.
+        let blurred = draw(
+            &renderer,
+            &line,
+            size,
+            &[step(Block::Focus, &[(0, 0.15), (1, 0.0), (2, 0.0)])],
+        );
+        let row = size.1 - 4;
+        let at = |x: u32| i32::from(blurred[4 * (row * size.0 + x) as usize]);
+        // From the line outward it only grows darker, a pixel or two of
+        // rounding aside, and the line's light reaches out its full width.
+        for x in 81..110 {
+            assert!(
+                at(x + 1) <= at(x) + 2,
+                "brighter again at {}: {} then {}",
+                x + 1,
+                at(x),
+                at(x + 1)
+            );
+        }
+        assert!(at(96) > 0, "the blur reaches 16 pixels out");
+        assert!(at(110) < 8, "and fades out past its width");
     }
 
     #[test]

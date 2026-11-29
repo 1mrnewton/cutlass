@@ -1403,6 +1403,63 @@ pub fn start(root: String) -> Result<(), EditorError> {
     Ok(())
 }
 
+/// A step of getting or using the speech model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum SpeechStage {
+    Downloading,
+    /// The download is in; Cutlass writes its own smaller file from it.
+    Preparing,
+    Loading,
+    Listening,
+}
+
+/// Hears the speech model's download or a transcript. `fraction` is how
+/// much of the download is in, 0 to 1; returning false stops it, and the
+/// next download goes on from what came in.
+#[uniffi::export(with_foreign)]
+pub trait SpeechProgress: Send + Sync {
+    fn stage(&self, stage: SpeechStage);
+    fn fraction(&self, done: f32) -> bool;
+}
+
+/// The speech model is in the Cutlass folder at `root`.
+#[uniffi::export]
+#[must_use]
+pub fn speech_model_ready(root: String) -> bool {
+    Home::at(root).is_ok_and(|home| cutlass_ffi::speech_model_ready(&home))
+}
+
+/// What to ask before the speech model downloads.
+#[uniffi::export]
+#[must_use]
+pub fn speech_model_question() -> String {
+    cutlass_ffi::SPEECH_MODEL_QUESTION.to_owned()
+}
+
+/// Download the speech model into the Cutlass folder at `root` and prepare
+/// it. Slow: 2.5 GB, then packing it into the smaller bytes file; call it off
+/// the main thread. Stopped, it keeps what came in for the next try.
+#[uniffi::export]
+pub fn download_speech_model(
+    root: String,
+    progress: Arc<dyn SpeechProgress>,
+) -> Result<(), EditorError> {
+    let home = open_home(&root)?;
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    progress.stage(SpeechStage::Downloading);
+    cutlass_ffi::download_speech_model(
+        &home,
+        &|| stop.load(std::sync::atomic::Ordering::Relaxed),
+        &|done| {
+            if !progress.fraction(done) {
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        },
+        &|| progress.stage(SpeechStage::Preparing),
+    )?;
+    Ok(())
+}
+
 /// The projects in the Cutlass folder at `root`, newest first. A missing
 /// root lists nothing.
 #[uniffi::export]
@@ -1644,6 +1701,8 @@ pub struct Editor {
     /// `None` only while the editor is dropped.
     jobs: Option<Sender<Job>>,
     host: Option<JoinHandle<()>>,
+    /// The Cutlass folder the project is in, where the speech model is.
+    home: Home,
 }
 
 impl Drop for Editor {
@@ -1673,6 +1732,7 @@ impl Editor {
         let project = PathBuf::from(project);
         project_in(&home, &project)?;
         let cache = home.cache();
+        let speech_home = home.clone();
         let (jobs, inbox) = mpsc::channel::<Job>();
         let (opened, answer) = mpsc::sync_channel(1);
         let host = std::thread::Builder::new()
@@ -1708,7 +1768,32 @@ impl Editor {
         Ok(Arc::new(Self {
             jobs: Some(jobs),
             host: Some(host),
+            home: speech_home,
         }))
+    }
+
+    /// Hear clip `clip_id` with the speech model and place its words as
+    /// caption clips lined up with it: one undo step. Slow (about a third
+    /// of the clip's length on a mid-range phone): call it off the main
+    /// thread. The editor answers other calls meanwhile, and a clip
+    /// changed while it was heard is refused. `progress` hears each stage;
+    /// [`SpeechProgress::fraction`] is not called. The model is let go
+    /// afterwards, so its 0.7 GB is not held while the phone edits.
+    pub fn transcribe(
+        &self,
+        clip_id: String,
+        progress: Arc<dyn SpeechProgress>,
+    ) -> Result<(), EditorError> {
+        let segment = SegmentId::new(clip_id);
+        let hearing = self.run(move |host| host.hearing(&segment))??;
+        progress.stage(SpeechStage::Loading);
+        let model = cutlass_ffi::load_speech_model(&self.home)?;
+        progress.stage(SpeechStage::Listening);
+        let words = hearing.hear(&model);
+        drop(model);
+        let words = words?;
+        self.run(move |host| host.land_caption(&hearing, words))??;
+        Ok(())
     }
 
     /// Read a picked file, copy it into the project, and add it to the

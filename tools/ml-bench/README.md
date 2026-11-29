@@ -269,9 +269,10 @@ cargo run --release -- speech bench --engine all --runs 7
 ```
 
 `prepare` writes the encoder's tensors (2.4 GB) to
-`models/parakeet-encoder.safetensors`. The checkpoint is the one
-transcription extracts from the `.nemo` archive into the temp folder the
-first time it runs. `bench` takes `--threads N`, `--layers N` and
+`models/parakeet-encoder.safetensors`. The checkpoint is
+`model_weights.ckpt` from the `.nemo` archive, which is a plain tar:
+`tar -xf parakeet-unified-en-0.6b.nemo ./model_weights.ckpt`. (The app
+reads it in place and no longer copies it to the temp folder.) `bench` takes `--threads N`, `--layers N` and
 `--seconds N`. On Android, push the binary and the weights as for MobileSAM
 and run `./ml-bench speech bench`. On an iPhone, copy the weights into the
 app's `Documents/` with `xcrun devicectl device copy to` and launch it with

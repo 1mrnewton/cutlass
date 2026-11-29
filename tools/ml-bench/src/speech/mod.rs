@@ -9,8 +9,8 @@
 //! ```
 //!
 //! `prepare` reads the encoder's tensors out of the NeMo checkpoint (the
-//! `model_weights.ckpt` inside the `.nemo` archive, which transcription
-//! caches in the temp folder) and writes them to
+//! `model_weights.ckpt` inside the `.nemo` archive, which is a plain tar)
+//! and writes them to
 //! `<models>/parakeet-encoder.safetensors`.
 //!
 //! `bench` feeds every engine the same made-up mel frames, shaped like the

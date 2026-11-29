@@ -840,12 +840,12 @@ fn focus(uv: vec2<f32>) -> vec4<f32> {
     // The blur's radius here, in pixels. A wide one is taken from `other`,
     // the picture made `shrink` times smaller, so its taps stay close
     // enough to blend instead of showing as copies; a narrow one from the
-    // picture itself, and the two cross over between one and two texels
-    // of the smaller picture.
+    // picture itself, whose 48 taps are at most two pixels apart up to
+    // eight pixels out. The two cross over from four to eight pixels.
     let wide = fx.a.x * weight * min(fx.size.x, fx.size.y);
     let reach = wide / fx.size;
     let shrink = max(fx.b.y, 1.0);
-    let coarse = select(0.0, smoothstep(shrink, 2.0 * shrink, wide), shrink > 1.0);
+    let coarse = select(0.0, smoothstep(4.0, 8.0, wide), shrink > 1.0);
     if (coarse < 1.0) {
         sum = disc(source, uv, reach) * (1.0 - coarse);
     }
@@ -1479,8 +1479,9 @@ fn blur_plan(reach: f32) -> Plan {
 }
 
 /// The widest a focus blur's taps reach on the picture they read, in its
-/// texels: 48 taps over a disc this wide sit about a texel apart.
-const FOCUS_TEXELS: f32 = 4.0;
+/// texels: 48 taps over a disc this wide sit about a texel and a half
+/// apart.
+const FOCUS_TEXELS: f32 = 6.0;
 
 /// A focus blur: a spin, or one too narrow to need it, in one draw; a
 /// wide one also reads the picture halved until its widest reach is a
@@ -3415,6 +3416,27 @@ mod tests {
         }
         assert!(at(96) > 0, "the blur reaches 16 pixels out");
         assert!(at(110) < 8, "and fades out past its width");
+        // Where the band's edge eases the blur in, every width it passes
+        // through is as smooth: rows from the middle down blur from
+        // nothing up to 32 pixels each way.
+        let ramp = draw(
+            &renderer,
+            &line,
+            size,
+            &[step(Block::Focus, &[(0, 0.2), (1, 0.0), (2, 0.0)])],
+        );
+        for row in (82..size.1).step_by(2) {
+            let at = |x: u32| i32::from(ramp[4 * (row * size.0 + x) as usize]);
+            for x in 81..118 {
+                assert!(
+                    at(x + 1) <= at(x) + 2,
+                    "row {row}: brighter again at {}: {} then {}",
+                    x + 1,
+                    at(x),
+                    at(x + 1)
+                );
+            }
+        }
     }
 
     #[test]

@@ -473,6 +473,50 @@ mod tests {
     }
 
     #[test]
+    fn a_feathered_mask_on_a_shape_fades_out_inside_the_shape() {
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 100;
+        draft.canvas_config.height = 100;
+        let mut disc = cutlass_model::MaterialShape::preset(
+            "disc".into(),
+            cutlass_model::ShapeKind::Circle,
+            80.0,
+            80.0,
+        );
+        disc.color = "#ff0000".to_owned();
+        draft.materials.shapes.push(disc);
+        let mut row = Track::main("stickers");
+        row.kind = TrackType::Sticker;
+        row.segments
+            .push(Segment::new("shape", "disc", TimeRange::new(0, 1_000_000)));
+        draft.tracks.push(row);
+        let mut session = cutlass_session::Session::open(draft);
+        let mut mask = cutlass_effects::Mask::new(cutlass_effects::MaskShape::Circle);
+        mask.width = 0.3;
+        mask.height = 0.3;
+        mask.feather = 0.6;
+        session
+            .apply(
+                0,
+                &[cutlass_session::Request::SetMask {
+                    segment_id: SegmentId::new("shape"),
+                    material_id: "mask".into(),
+                    mask: Some(mask),
+                }],
+            )
+            .unwrap();
+        let picture = cpu(session.draft(), 0, &mut OpenClips::new(), 0);
+        let alpha = |x: usize| picture[(50 * 100 + x) * 4 + 3];
+        // The soft edge runs from the middle out to twice the mask's
+        // 12 pixel radius, and is gone well before the disc's edge at 40.
+        assert!(alpha(50) > 200);
+        assert!((1..255).contains(&alpha(62)));
+        assert!(alpha(68) < 40);
+        assert_eq!(alpha(76), 0);
+        assert_eq!(alpha(88), 0);
+    }
+
+    #[test]
     fn a_shape_is_drawn_once_and_again_only_when_it_changes() {
         let mut draft = Draft::empty("draft");
         draft.canvas_config.width = 100;

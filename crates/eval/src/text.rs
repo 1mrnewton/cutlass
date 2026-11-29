@@ -627,7 +627,13 @@ fn caption_key(
             continue;
         };
         source.hash(&mut hasher);
-        for value in [look.pose.alpha, look.pose.dx, look.pose.dy, look.pose.scale] {
+        for value in [
+            look.pose.alpha,
+            look.pose.dx,
+            look.pose.dy,
+            look.pose.scale,
+            look.pose.turn,
+        ] {
             value.to_bits().hash(&mut hasher);
         }
         (look.ink, look.back).hash(&mut hasher);
@@ -696,13 +702,24 @@ fn caption_looks(
                 .get(&sample.glyph.source)
                 .and_then(|word| spans.get(word))
                 .map_or(sample.glyph.x, |(left, right)| (left + right) / 2.0);
-            let dx = shift_x + (sample.glyph.x - middle) * (scale - 1.0);
+            // A word sizes and turns about its middle: each letter turns
+            // about its own, and is carried round the word's.
+            let turn = sample.style.rotation;
+            if !turn.is_finite() {
+                return None;
+            }
+            #[allow(clippy::cast_possible_truncation)]
+            let (sin, cos) = (turn.to_radians() as f32).sin_cos();
+            let along = sample.glyph.x - middle;
+            let dx = shift_x + along * (scale * cos - 1.0);
+            let dy = shift_y + along * scale * sin;
             Some(GlyphLook {
                 pose: LetterPose {
                     alpha: 1.0,
                     dx: f64::from(dx / font_size),
-                    dy: f64::from(shift_y / font_size),
+                    dy: f64::from(dy / font_size),
                     scale: f64::from(scale),
+                    turn,
                 },
                 ink: (fill != base).then_some(fill),
                 back,
@@ -1490,6 +1507,49 @@ mod tests {
         // An unknown style draws the words plain.
         draft.materials.texts[0].caption_style = "loud".to_owned();
         assert_eq!(pixels(&draft, 100_000), plain);
+    }
+
+    #[test]
+    fn a_turned_caption_word_turns_about_its_middle() {
+        use cutlass_captions::{CaptionQuery, Channel, Key, PageLimits, RangeStyles};
+        let mut text = MaterialText::new("caption");
+        text.font_size = 64.0;
+        text.words = words(&[("AAA", 0, 1_000), ("B", 1_000, 2_000)]);
+        let mut styles = RangeStyles::identity();
+        styles.reading.rotation = Channel {
+            keys: vec![Key {
+                millis: 0,
+                value: 90.0,
+            }],
+        };
+        let frame = cutlass_captions::sample_caption(&CaptionQuery {
+            material: &text,
+            font: FONT,
+            faces: cutlass_captions::Faces::NONE,
+            timeline: Micros(500_000),
+            placed_at: Micros(0),
+            limits: PageLimits {
+                words_per_line: 0,
+                lines_per_page: 0,
+            },
+            keywords: &[],
+            styles: &styles,
+            stagger_shift_ms: 0,
+            hold_gaps: false,
+        })
+        .unwrap();
+        let looks = super::caption_looks(&frame, [255, 255, 255, 255]).unwrap();
+        let pose = |source: usize| looks[&source].pose;
+        // The spoken word's three letters each turn a quarter, and its
+        // first and last swing round its middle letter onto one column.
+        assert!((0..3).all(|source| pose(source).turn == 90.0));
+        assert!(pose(1).dx.abs() < 1e-6 && pose(1).dy.abs() < 1e-6);
+        assert!(pose(0).dy < 0.0 && pose(2).dy > 0.0);
+        let across = |source: usize| f64::from(frame.letters.letters[source].glyph.x) / 64.0;
+        let x = |source: usize| across(source) + pose(source).dx;
+        assert!((x(0) - x(1)).abs() < 1e-3 && (x(2) - x(1)).abs() < 1e-3);
+        // The word not yet spoken stands upright.
+        assert_eq!(pose(4).turn, 0.0);
     }
 
     #[test]

@@ -17,6 +17,12 @@ pub struct WordLook {
     pub background: [f64; 4],
     pub scale: f64,
     pub lift: f64,
+    /// Degrees clockwise, about the word's middle.
+    pub turn: f64,
+    /// Where the word starts from as it begins, settling to this look
+    /// over [`GROW_MS`]; none grows a sized word from its own size and
+    /// holds the rest.
+    pub enter: Option<Enter>,
     /// A word that shakes: across or up and down by ems, or turning by
     /// degrees, flipping each half period.
     pub shake: Option<WordShake>,
@@ -34,11 +40,33 @@ pub struct WordShake {
     pub period_ms: i64,
 }
 
+/// The pose a word enters from: its size, turn in degrees, lift in ems,
+/// and a share of its opacity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Enter {
+    pub scale: f64,
+    pub turn: f64,
+    pub lift: f64,
+    pub alpha: f64,
+}
+
+impl Enter {
+    /// Entering from where it rests: no entrance.
+    pub const REST: Self = Self {
+        scale: 1.0,
+        turn: 0.0,
+        lift: 0.0,
+        alpha: 1.0,
+    };
+}
+
 const PLAIN: WordLook = WordLook {
     color: [1.0, 1.0, 1.0, 1.0],
     background: [0.0, 0.0, 0.0, 0.0],
     scale: 1.0,
     lift: 0.0,
+    turn: 0.0,
+    enter: None,
     shake: None,
     pulse: None,
 };
@@ -267,6 +295,22 @@ fn grow(scale: f64) -> Channel {
     }
 }
 
+/// From `from` to `to` over [`GROW_MS`], then held.
+fn settle(from: f64, to: f64) -> Channel {
+    Channel {
+        keys: vec![
+            Key {
+                millis: 0,
+                value: from,
+            },
+            Key {
+                millis: GROW_MS,
+                value: to,
+            },
+        ],
+    }
+}
+
 fn curves(look: WordLook, font_size: f64) -> StyleCurves {
     let mut curves = StyleCurves::identity();
     if look.color != PLAIN.color {
@@ -275,14 +319,30 @@ fn curves(look: WordLook, font_size: f64) -> StyleCurves {
     if look.background[3] > 0.0 {
         curves.background = look.background.map(held);
     }
-    if look.scale != 1.0 {
-        // A sized word grows to its size as it starts.
-        curves.scale_x = grow(look.scale);
-        curves.scale_y = grow(look.scale);
+    if let Some(enter) = look.enter {
+        // Every part of the pose settles from where it enters.
         curves.from_word_start = true;
-    }
-    if look.lift != 0.0 {
-        curves.position_y = held(-look.lift * font_size);
+        curves.scale_x = settle(enter.scale, look.scale);
+        curves.scale_y = settle(enter.scale, look.scale);
+        curves.rotation = settle(enter.turn, look.turn);
+        curves.position_y = settle(-enter.lift * font_size, -look.lift * font_size);
+        if enter.alpha != 1.0 {
+            curves.color = look.color.map(held);
+            curves.color[3] = settle(look.color[3] * enter.alpha, look.color[3]);
+        }
+    } else {
+        if look.scale != 1.0 {
+            // A sized word grows to its size as it starts.
+            curves.scale_x = grow(look.scale);
+            curves.scale_y = grow(look.scale);
+            curves.from_word_start = true;
+        }
+        if look.lift != 0.0 {
+            curves.position_y = held(-look.lift * font_size);
+        }
+        if look.turn != 0.0 {
+            curves.rotation = held(look.turn);
+        }
     }
     curves.shake = look.shake.map(|shake| Shake {
         axis: shake.axis,
@@ -360,6 +420,39 @@ mod tests {
         let plain = super::curves(PLAIN, 100.0);
         assert_eq!(plain.shake, None);
         assert_eq!(plain.pulse, None);
+    }
+
+    #[test]
+    fn a_word_enters_from_its_pose_and_settles_to_its_look() {
+        let tilt = WordLook {
+            turn: 0.0,
+            scale: 1.1,
+            enter: Some(Enter {
+                turn: -8.0,
+                lift: 0.5,
+                alpha: 0.0,
+                ..Enter::REST
+            }),
+            ..PLAIN
+        };
+        let curves = curves(tilt, 100.0);
+        assert!(curves.from_word_start);
+        let start = curves.sample(0).unwrap();
+        assert_eq!(start.rotation, -8.0);
+        assert_eq!(start.position_y, -50.0);
+        assert_eq!(start.color.alpha, 0.0);
+        assert_eq!(start.scale_x, 1.0);
+        let half = curves.sample(GROW_MS / 2).unwrap();
+        assert!(half.rotation > -8.0 && half.rotation < 0.0);
+        let settled = curves.sample(GROW_MS * 3).unwrap();
+        assert_eq!(settled.rotation, 0.0);
+        assert_eq!(settled.position_y, 0.0);
+        assert_eq!(settled.color.alpha, 1.0);
+        assert_eq!(settled.scale_x, 1.1);
+        // Without an entrance a turn is held from the start.
+        let held = super::curves(WordLook { turn: 6.0, ..PLAIN }, 100.0);
+        assert!(!held.from_word_start);
+        assert_eq!(held.sample(-500).unwrap().rotation, 6.0);
     }
 
     #[test]

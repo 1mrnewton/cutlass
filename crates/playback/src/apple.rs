@@ -214,7 +214,7 @@ impl SampleBuffer {
     }
 
     fn sink(&self) -> Option<AudioSink> {
-        #[cfg(target_vendor = "apple")]
+        #[cfg(any(target_vendor = "apple", target_os = "android"))]
         if let Some(queue) = &self.live {
             return Some(AudioSink {
                 inner: queue.sink(),
@@ -225,7 +225,7 @@ impl SampleBuffer {
     }
 
     fn clock(&self) -> Option<StreamClock> {
-        #[cfg(target_vendor = "apple")]
+        #[cfg(any(target_vendor = "apple", target_os = "android"))]
         if let Some(queue) = &self.live {
             let (played, moved) = queue.played_frames();
             return Some(StreamClock {
@@ -266,7 +266,7 @@ impl SampleBuffer {
 
     fn clear_stream(&mut self) {
         self.queued.clear();
-        #[cfg(target_vendor = "apple")]
+        #[cfg(any(target_vendor = "apple", target_os = "android"))]
         if let Some(queue) = &self.live {
             queue.clear();
             return;
@@ -280,12 +280,14 @@ impl SampleBuffer {
 pub struct AudioSink {
     #[cfg(target_vendor = "apple")]
     inner: cutlass_platform_apple::StreamSink,
+    #[cfg(target_os = "android")]
+    inner: cutlass_platform_android::StreamSink,
 }
 
 impl AudioSink {
     /// Play `sample` after what is already streamed.
     pub fn append(&self, sample: &[u8]) {
-        #[cfg(target_vendor = "apple")]
+        #[cfg(any(target_vendor = "apple", target_os = "android"))]
         {
             let _ = self.inner.append(sample);
         }
@@ -295,11 +297,11 @@ impl AudioSink {
     /// Frames streamed that the device has not taken.
     #[must_use]
     pub fn buffered(&self) -> usize {
-        #[cfg(target_vendor = "apple")]
+        #[cfg(any(target_vendor = "apple", target_os = "android"))]
         {
             self.inner.buffered_frames()
         }
-        #[cfg(not(target_vendor = "apple"))]
+        #[cfg(not(any(target_vendor = "apple", target_os = "android")))]
         {
             let _ = self;
             0
@@ -308,7 +310,7 @@ impl AudioSink {
 
     /// Drop everything streamed and not yet played.
     pub fn clear(&self) {
-        #[cfg(target_vendor = "apple")]
+        #[cfg(any(target_vendor = "apple", target_os = "android"))]
         self.inner.clear();
         let _ = self;
     }

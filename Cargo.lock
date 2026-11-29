@@ -2545,6 +2545,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "cutlass-audio-stream"
+version = "0.8.0"
+
+[[package]]
 name = "cutlass-av1"
 version = "0.8.0"
 dependencies = [
@@ -3080,6 +3084,7 @@ dependencies = [
 name = "cutlass-platform-android"
 version = "0.8.0"
 dependencies = [
+ "cutlass-audio-stream",
  "cutlass-av1",
  "cutlass-color",
  "cutlass-decode",

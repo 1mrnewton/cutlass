@@ -253,6 +253,9 @@ impl std::fmt::Display for ShellError {
             Self::Edit(EditError::EffectStrength) => {
                 formatter.write_str("the strength must be from zero to one")
             }
+            Self::Edit(EditError::RecipeStrength) => {
+                formatter.write_str("this effect's controls set how strong it is")
+            }
             Self::Edit(EditError::CanvasColor) => {
                 formatter.write_str("the canvas color is not a hex color")
             }

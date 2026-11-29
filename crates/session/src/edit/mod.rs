@@ -232,6 +232,9 @@ pub enum EditError {
     /// The effect has no control by that name, or the value is not a
     /// number in its range.
     EffectControl,
+    /// A recipe effect has no strength of its own: its controls, such as
+    /// intensity, set how strong it is.
+    RecipeStrength,
     /// The canvas color is not empty and not a color the preview paints.
     CanvasColor,
     /// A canvas side is outside 1 through 7680.
@@ -367,6 +370,9 @@ impl std::fmt::Display for EditError {
             Self::EffectStrength => "the strength is outside 0 to 1",
             Self::EffectControl => {
                 "the effect has no control by that name, or the value is out of its range"
+            }
+            Self::RecipeStrength => {
+                "a recipe effect has no strength; set its controls, such as intensity, with set_effect_control"
             }
             Self::CanvasColor => "the canvas color is not written #rrggbb",
             Self::CanvasSize => "a canvas side is outside 1 to 7680",

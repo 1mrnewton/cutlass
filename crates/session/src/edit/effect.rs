@@ -97,6 +97,10 @@ pub fn set_effect_strength(
         .material_id
         .clone();
     let video = match draft.materials.get(current.as_str()) {
+        // A recipe draws from its controls and never reads the strength.
+        Some(MaterialRef::VideoEffect(effect)) if bundled_recipe(&effect.effect_id).is_some() => {
+            return Err(EditError::RecipeStrength);
+        }
         Some(MaterialRef::VideoEffect(_)) => true,
         Some(MaterialRef::Effect(effect)) if effect.kind != MaterialEffect::BLOOM => false,
         _ => return Err(EditError::NotEffect),
@@ -504,6 +508,36 @@ mod tests {
         );
     }
 
+    /// A recipe draws from its controls, so a strength on it would be
+    /// stored and never seen: it is refused, and its intensity is set.
+    #[test]
+    fn a_recipe_effect_refuses_a_strength_and_takes_its_intensity() {
+        let mut session = open();
+        session
+            .apply(0, &[add("fx", "grain", 0, "recipe/real-grain")])
+            .unwrap();
+        let before = session.draft().clone();
+        let refused = session
+            .apply(1, &[strength("grain", "grain-2", 0.12)])
+            .unwrap_err();
+        assert!(
+            format!("{refused:?}").contains("RecipeStrength"),
+            "{refused:?}"
+        );
+        assert_eq!(session.draft(), &before);
+        session
+            .apply(
+                1,
+                &[Request::SetEffectControl {
+                    segment_id: SegmentId::new("grain"),
+                    material_id: MaterialId::new("grain-2"),
+                    control: "intensity".to_owned(),
+                    value: 0.12,
+                }],
+            )
+            .unwrap();
+    }
+
     fn strength(segment: &str, material: &str, value: f64) -> Request {
         Request::SetEffectStrength {
             segment_id: SegmentId::new(segment),
@@ -539,13 +573,30 @@ mod tests {
 
     #[test]
     fn a_strength_is_stored_on_the_clip_effect_in_one_undo_step() {
-        let mut session = open();
-        session
-            .apply(0, &[add("fx", "shake", 0, "recipe/shake")])
-            .unwrap();
+        // An effect from another editor's file, not a recipe, keeps a
+        // strength of its own.
+        let mut draft = Draft::empty("draft");
+        draft
+            .materials
+            .video_effects
+            .push(cutlass_model::MaterialVideoEffect {
+                id: MaterialId::new("m-shake"),
+                effect_id: "7012345".to_owned(),
+                value: 1.0,
+                ..cutlass_model::MaterialVideoEffect::default()
+            });
+        let mut row = cutlass_model::Track::main("fx");
+        row.kind = TrackType::Effect;
+        row.segments.push(cutlass_model::Segment::new(
+            "shake",
+            "m-shake",
+            TimeRange::new(0, 1_000_000),
+        ));
+        draft.tracks.push(row);
+        let mut session = Session::open(draft);
         let before = session.draft().clone();
         session
-            .apply(1, &[strength("shake", "unused", 0.25)])
+            .apply(0, &[strength("shake", "unused", 0.25)])
             .unwrap();
         let Some(MaterialRef::VideoEffect(effect)) = session.draft().materials.get("m-shake")
         else {

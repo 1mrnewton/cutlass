@@ -193,6 +193,9 @@ fn edit_cause(error: EditError) -> String {
         EditError::EffectControl => {
             "the effect has no such control, or the value is outside its range".to_owned()
         }
+        EditError::RecipeStrength => {
+            "this effect's strength is set by its own controls, such as intensity".to_owned()
+        }
         EditError::CanvasColor => "the canvas color is not a hex color".to_owned(),
         EditError::CanvasSize => "the canvas side must be from 1 to 7680".to_owned(),
         EditError::CanvasRatio => "the canvas ratio is not a project ratio".to_owned(),

@@ -222,6 +222,12 @@ impl Shell {
             return Some(f64::from(keyed));
         }
         match draft.materials.get(segment.material_id.as_str())? {
+            // A recipe's controls set how strong it is.
+            MaterialRef::VideoEffect(effect)
+                if cutlass_effects::bundled_recipe(&effect.effect_id).is_some() =>
+            {
+                None
+            }
             MaterialRef::VideoEffect(effect) => Some(effect.value),
             MaterialRef::Effect(effect) if effect.kind != MaterialEffect::BLOOM => {
                 Some(effect.value.unwrap_or(MaterialEffect::MAPPING_VALUE))
@@ -2509,15 +2515,20 @@ pub(super) mod tests {
     fn an_effect_or_filter_strength_is_one_step_and_a_title_has_none() {
         let temp = Temp::new();
         let mut desktop = every_kind(&temp);
+        // A recipe effect's controls set how strong it is.
         pick(&mut desktop, "fx");
-        assert_eq!(desktop.effect_strength(), Some(1.0));
+        assert_eq!(desktop.effect_strength(), None);
+        let before = desktop.draft().unwrap().clone();
+        assert!(desktop.set_effect_strength(0.4).is_err());
+        assert_eq!(desktop.draft().unwrap(), &before);
+
+        pick(&mut desktop, "look");
         let before = desktop.draft().unwrap().clone();
         desktop.set_effect_strength(0.4).unwrap();
         assert_eq!(desktop.effect_strength(), Some(0.4));
         desktop.undo().unwrap();
         assert_eq!(desktop.draft().unwrap(), &before);
 
-        pick(&mut desktop, "look");
         assert_eq!(desktop.effect_strength(), Some(0.5));
         desktop.set_effect_strength(0.9).unwrap();
         assert_eq!(desktop.effect_strength(), Some(0.9));

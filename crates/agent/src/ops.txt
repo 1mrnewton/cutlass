@@ -293,7 +293,7 @@ set_color_mask: Limit a clip's color work, or an adjustment layer or effect clip
 set_adjust: Set adjust slider key to value -1 to 1 (fade, sharpen and particle 0 to 1); keys exposure, brightness, contrast, saturation, light_sensation, highlight, shadow, white, black, temperature, tone, hue, fade, clear, sharpen, vignetting, particle; 0 removes it; material_id names a new slider material; refused on audio and effect lanes.
 {"op":"set_adjust","segment_id":"a","material_id":"a-temperature","key":"temperature","value":0.3}
 
-set_effect_strength: Set the strength 0 to 1 of the effect, filter or adjustment clip; material_id names a copy only if another clip shares the material.
+set_effect_strength: Set the strength 0 to 1 of the filter, adjustment or non-recipe effect clip; material_id names a copy only if another clip shares the material. A recipe effect ("recipe/<name>") is refused: set its controls, such as intensity, with set_effect_control.
 {"op":"set_effect_strength","segment_id":"filter-1","material_id":"filter-1-look-2","value":0.6}
 
 set_effect_control: Set a recipe effect clip's control (such as speed or intensity) to value inside that control's range; material_id names a copy only if another clip shares the material.

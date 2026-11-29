@@ -14,8 +14,9 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cutlass_model::{
-    Draft, MaterialId, Medium, Micros, SegmentId, TemplateMark, TemplateRules, template_material,
-    template_music, template_places, template_segment, template_slots, template_texts,
+    Draft, MaterialId, Medium, Micros, SegmentId, TemplateMark, TemplateRules, template_length,
+    template_material, template_music, template_places, template_segment, template_slots,
+    template_texts,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -222,18 +223,18 @@ pub fn listed_template(path: &Path) -> Option<ListedTemplate> {
     let modified = fs::metadata(path.join(TEMPLATE_FILE))
         .and_then(|metadata| metadata.modified())
         .unwrap_or(UNIX_EPOCH);
+    // What it plays, whether or not the file's length was kept up to date.
+    let duration = folder.draft.duration.max(template_length(&folder.draft));
     Some(ListedTemplate {
         path: path.to_path_buf(),
         name: info.name,
         category: info.category,
-        duration: folder.draft.duration,
+        duration,
         slots: template_places(&template_slots(&folder.draft)).len(),
         summary: TemplateSummary::of(&folder.draft),
         width: folder.draft.canvas_config.width,
         height: folder.draft.canvas_config.height,
-        cover: info
-            .cover
-            .clamp(Micros(0), folder.draft.duration.max(Micros(0))),
+        cover: info.cover.clamp(Micros(0), duration.max(Micros(0))),
         modified,
     })
 }

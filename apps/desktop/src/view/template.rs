@@ -470,10 +470,10 @@ pub(super) fn save_sheet(shell: &mut Shell, ui: &mut Ui, view: &mut TemplateView
     let ((), end) = widgets::sheet(ui, "Save as template", 480.0, "Save", |ui| {
         widgets::form_section(ui, "Template");
         widgets::form_row(ui, "Name", |ui| {
-            widgets::text_box(ui, &mut sheet.name);
+            widgets::text_box(ui, "Name", &mut sheet.name);
         });
         widgets::form_row(ui, "Category", |ui| {
-            widgets::text_box(ui, &mut sheet.category);
+            widgets::text_box(ui, "Category", &mut sheet.category);
         });
         ui.add_space(8.0);
         let line = match slots {
@@ -1182,6 +1182,144 @@ mod tests {
     /// clip, the strip of slots over it and the template's panel. Run by
     /// hand with `--ignored`; with `CUTLASS_RENDER_DIR` set the window
     /// pictures are kept there.
+    /// Draw `shell` and `view` with the real renderer, and keep the picture
+    /// as `name` under `CUTLASS_RENDER_DIR` when it is set.
+    fn drawn(
+        shell: Shell,
+        view: ViewState,
+        name: &str,
+    ) -> egui_kittest::Harness<'static, (Shell, ViewState)> {
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1600.0, 1000.0))
+            .wgpu()
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, view),
+            );
+        for _ in 0..30 {
+            harness.run_steps(4);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let image = loop {
+            match harness.render() {
+                Ok(image) => break image,
+                Err(error)
+                    if error.contains("timed out") && std::time::Instant::now() < deadline => {}
+                Err(error) => panic!("the renderer draws the window: {error:?}"),
+            }
+        };
+        if let Some(dir) = std::env::var_os("CUTLASS_RENDER_DIR").map(std::path::PathBuf::from) {
+            std::fs::create_dir_all(&dir).unwrap();
+            image.save(dir.join(name)).unwrap();
+        }
+        harness
+    }
+
+    #[test]
+    #[ignore = "draws the window with the real renderer"]
+    fn a_flexible_template_its_save_sheet_and_its_card_draw() {
+        use egui_kittest::kittest::Queryable;
+        let temp = Temp::new();
+        let projects = temp.path.join("Projects");
+        let project = projects.join("Trip");
+        let pattern = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/engine/fixtures/pattern.png");
+        std::fs::create_dir_all(project.join("Resources")).unwrap();
+        std::fs::copy(&pattern, project.join("Resources/pattern.png")).unwrap();
+        let mut draft = Draft::empty("trip");
+        draft.name = "Trip".to_owned();
+        let mut photo = MaterialVideo::new("p");
+        photo.kind = MetaType::Photo.as_str().to_owned();
+        photo.path = "Resources/pattern.png".to_owned();
+        photo.width = 64;
+        photo.height = 64;
+        draft.materials.videos.push(photo);
+        for (index, start) in [0, 1_500_000].into_iter().enumerate() {
+            let mut segment =
+                Segment::new(format!("s{index}"), "p", TimeRange::new(start, 1_500_000));
+            segment.source_range = Some(TimeRange::new(0, 1_500_000));
+            segment.template_mark = Some(TemplateMark::slot(SlotTakes::Either));
+            draft.tracks[0].segments.push(segment);
+        }
+        cutlass_store::Folder::new(draft).save(&project).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&project).unwrap();
+
+        // The Save sheet with its switches.
+        let mut view = ViewState::new();
+        view.projects_root = Some(projects.clone());
+        view.template.open_save(&shell);
+        let harness = drawn(shell, view, "template-save-sheet.png");
+        for label in [
+            "Can add or remove clips",
+            "New clips play their own sound",
+            "Freeze frames follow new media",
+            "Tracked stickers and text follow new media",
+        ] {
+            assert!(
+                harness.query_all_by_label(label).next().is_some(),
+                "{label}"
+            );
+        }
+        let (mut shell, _) = harness.into_state();
+
+        // A flexible template in use: each clip offers Add after and Remove,
+        // and the panel offers Pre-process.
+        let template = shell
+            .save_as_template_with(
+                &templates_root(&projects),
+                &cutlass_store::TemplateSave {
+                    name: "Two shots".to_owned(),
+                    rules: cutlass_model::TemplateRules {
+                        flexible: true,
+                        ..cutlass_model::TemplateRules::default()
+                    },
+                    ..cutlass_store::TemplateSave::default()
+                },
+            )
+            .unwrap();
+        shell.use_template(&template, &projects).unwrap();
+        let clip = shell.selected().cloned().unwrap();
+        let first = shell.template_clip(&clip).unwrap().slots[0]
+            .slot
+            .segment_id
+            .clone();
+        shell.add_template_place(&clip, &first).unwrap();
+        shell.start_thumbnails(|| {});
+        let mut view = ViewState::new();
+        view.projects_root = Some(projects.clone());
+        let harness = drawn(shell, view, "template-flexible.png");
+        assert!(harness.query_all_by_label("Pre-process").next().is_some());
+        // Unfolded, the Clips section lists each clip with its buttons.
+        let (shell, mut view) = harness.into_state();
+        view.inspector.open.insert("template-places".to_owned());
+        let harness = drawn(shell, view, "template-flexible-clips.png");
+        assert_eq!(harness.query_all_by_label("Add after").count(), 3);
+        assert_eq!(harness.query_all_by_label("Remove").count(), 3);
+
+        // The gallery: the card with what it asks for, and Add from file.
+        let (decoders, encoders) = crate::register_codecs();
+        let home = Shell::new(decoders, encoders, Settings::default());
+        let mut view = ViewState::new();
+        view.projects_root = Some(projects);
+        view.template.tab = HomeTab::Templates;
+        let harness = drawn(home, view, "template-gallery.png");
+        assert!(
+            harness
+                .query_all_by_label("Add from file…")
+                .next()
+                .is_some()
+        );
+        // The card's words are painted; what it says is the listing's.
+        let listed = Shell::list_templates(&templates_root(&temp.path.join("Projects")));
+        assert_eq!(
+            super::template_meta(&listed[0]),
+            "16:9 · 3.0 s · 2 clips · photo"
+        );
+    }
+
     #[test]
     #[ignore = "draws the window with the real renderer"]
     fn a_template_clip_draws_its_badge_strip_and_panel() {

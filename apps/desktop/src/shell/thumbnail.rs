@@ -121,12 +121,16 @@ fn draw_thumbnail(
     let draft = cutlass_store::Folder::read(project)
         .map_err(ShellError::Store)?
         .draft;
-    if draft.duration.0 <= 0 {
+    let template = cutlass_store::listed_template(project);
+    // A template plays all its clips, whatever length its file kept.
+    let length = template
+        .as_ref()
+        .map_or(draft.duration, |template| template.duration);
+    if length.0 <= 0 {
         let picture = black(&draft)
             .ok_or_else(|| ShellError::Unavailable("the canvas has no size".to_owned()))?;
         return write_replaced(&file, &jpeg(&picture)?);
     }
-    let template = cutlass_store::listed_template(project);
     let sources = cutlass_export::MovieSources {
         draft: &draft,
         root: Some(project),
@@ -141,7 +145,7 @@ fn draw_thumbnail(
     let picture = frame(&sources, at, THUMBNAIL_ROWS)?;
     write_replaced(&file, &jpeg(&picture)?)?;
     if template.is_some() {
-        draw_preview(project, &sources, draft.duration)?;
+        draw_preview(project, &sources, length)?;
     }
     Ok(())
 }

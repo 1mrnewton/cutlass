@@ -10701,7 +10701,7 @@ fn project_dialog(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
         }
         widgets::form_section(ui, "Details");
         widgets::form_row(ui, "Name", |ui| {
-            widgets::text_box(ui, &mut settings.name);
+            widgets::text_box(ui, "Name", &mut settings.name);
         });
         if let Some(folder) = &folder {
             widgets::form_row(ui, "Save to", |ui| {

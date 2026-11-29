@@ -413,8 +413,8 @@ pub fn form_hint(ui: &mut Ui, text: &str) {
 }
 
 /// A full-width filled text box.
-pub fn text_box(ui: &mut Ui, text: &mut String) -> egui::Response {
-    egui::Frame::new()
+pub fn text_box(ui: &mut Ui, name: &str, text: &mut String) -> egui::Response {
+    let response = egui::Frame::new()
         .fill(tokens::FIELD)
         .corner_radius(CornerRadius::same(tokens::EXPORT_RADIUS))
         .inner_margin(egui::Margin::symmetric(12, 9))
@@ -427,7 +427,15 @@ pub fn text_box(ui: &mut Ui, text: &mut String) -> egui::Response {
                     .desired_width(f32::INFINITY),
             )
         })
-        .inner
+        .inner;
+    // Named for screen readers by the row it sits in.
+    let value = text.clone();
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::text_edit(true, &value, &value, "");
+        info.label = Some(name.to_owned());
+        info
+    });
+    response
 }
 
 /// A full-width picker showing `current`, opening `options` below it.

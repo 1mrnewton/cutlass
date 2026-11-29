@@ -1571,6 +1571,25 @@ mod tests {
     }
 
     #[test]
+    fn every_caption_style_draws_its_words_and_settles_once_said() {
+        let mut draft = text_segment("", false);
+        draft.materials.texts[0].font_size = 32.0;
+        draft.materials.texts[0].words = words(&[("AB", 0, 400), ("BA", 400, 800)]);
+        draft.materials.texts[0].caption_keywords = vec![1];
+        for style in cutlass_captions::CAPTION_STYLES.iter() {
+            draft.materials.texts[0].caption_style = style.key.to_owned();
+            // Each style draws while a word is said and after.
+            for time in [50_000, 300_000, 900_000] {
+                let drawn = pixels(&draft, time)
+                    .chunks(4)
+                    .filter(|pixel| pixel[3] > 40)
+                    .count();
+                assert!(drawn > 50, "{} at {time}: {drawn}", style.key);
+            }
+        }
+    }
+
+    #[test]
     fn a_hidden_caption_word_leaves_no_outline() {
         let mut draft = text_segment("", false);
         draft.materials.texts[0].font_size = 32.0;

@@ -188,7 +188,7 @@ set_text_background_box: Lay out a text's background box, on or off: lines true 
 set_text_bubble: Shape a title's background as bubble pill, speech, thought, burst or banner, or empty for a plain box; a title with no background gets a white one and white letters turn black.
 {"op":"set_text_bubble","segment_id":"title-1","bubble":"speech"}
 
-set_caption_style: Draw a caption in style classic, karaoke, highlight, pop, word-by-word, one-word, neon, bold-box, fade or rise, or empty for plain.
+set_caption_style: Draw a caption in style classic, karaoke, highlight, pop, word-by-word, one-word, neon, bold-box, fade, rise, tilt, line-sweep, pill, wave, letters, keyword-punch, jelly, slam, drop or focus, or empty for plain.
 {"op":"set_caption_style","segment_id":"cap-1","style":"karaoke"}
 
 set_caption_template: Record which caption preset a caption uses, by resource_id (such as cutlass-caption-karaoke) and name, or empty resource_id to clear the record; it does not change the look by itself.

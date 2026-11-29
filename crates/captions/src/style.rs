@@ -127,8 +127,21 @@ const fn limits(words_per_line: usize, lines_per_page: usize) -> PageLimits {
 
 const YELLOW: [f64; 4] = color(0xFF, 0xE1, 0x4A, 1.0);
 
-/// The ten styles, in the order the panel shows them.
-pub const CAPTION_STYLES: [CaptionStyle; 10] = [
+/// The box a pill line draws behind its line.
+const PILL: [f64; 4] = color(0x14, 0x14, 0x18, 0.85);
+
+/// Letters rising and falling in a wave across the line.
+const WAVING: WordLook = WordLook {
+    wave: Some(WordWave {
+        lift: 0.08,
+        period_ms: 1_000,
+        spacing_ms: 70,
+    }),
+    ..PLAIN
+};
+
+/// The styles, in the order the panel shows them.
+pub static CAPTION_STYLES: [CaptionStyle; 20] = [
     CaptionStyle {
         key: "classic",
         name: "Classic",
@@ -257,6 +270,176 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
             ..PLAIN
         },
         read: PLAIN,
+        hold: true,
+        keyword: None,
+        line: None,
+    },
+    CaptionStyle {
+        key: "tilt",
+        name: "Tilt in",
+        limits: limits(4, 1),
+        unread: PLAIN,
+        reading: WordLook {
+            color: YELLOW,
+            enter: Some(Enter {
+                turn: -12.0,
+                scale: 1.2,
+                ..Enter::REST
+            }),
+            ..PLAIN
+        },
+        read: PLAIN,
+        hold: true,
+        keyword: None,
+        line: None,
+    },
+    CaptionStyle {
+        key: "line-sweep",
+        name: "Line sweep",
+        limits: limits(3, 2),
+        unread: ink(color(0xFF, 0xFF, 0xFF, 0.45)),
+        reading: ink(YELLOW),
+        read: ink(color(0xFF, 0xFF, 0xFF, 0.45)),
+        hold: true,
+        keyword: None,
+        line: Some(PLAIN),
+    },
+    CaptionStyle {
+        key: "pill",
+        name: "Pill line",
+        limits: limits(4, 1),
+        unread: PLAIN,
+        reading: WordLook {
+            color: YELLOW,
+            background: PILL,
+            ..PLAIN
+        },
+        read: PLAIN,
+        hold: true,
+        keyword: None,
+        line: Some(WordLook {
+            background: PILL,
+            ..PLAIN
+        }),
+    },
+    CaptionStyle {
+        key: "wave",
+        name: "Wave",
+        limits: limits(5, 1),
+        unread: WAVING,
+        reading: WordLook {
+            color: color(0x3D, 0xE0, 0xFF, 1.0),
+            ..WAVING
+        },
+        read: WAVING,
+        hold: true,
+        keyword: None,
+        line: None,
+    },
+    CaptionStyle {
+        key: "letters",
+        name: "Letter by letter",
+        limits: limits(6, 2),
+        unread: ink(color(0xFF, 0xFF, 0xFF, 0.0)),
+        reading: WordLook {
+            enter: Some(Enter {
+                alpha: 0.0,
+                lift: 0.15,
+                ..Enter::REST
+            }),
+            ..PLAIN
+        },
+        read: PLAIN,
+        hold: true,
+        keyword: None,
+        line: None,
+    },
+    CaptionStyle {
+        key: "keyword-punch",
+        name: "Keyword punch",
+        limits: limits(4, 2),
+        unread: PLAIN,
+        reading: ink(YELLOW),
+        read: PLAIN,
+        hold: true,
+        keyword: Some(WordLook {
+            color: color(0xFF, 0x3B, 0x3B, 1.0),
+            scale: 1.15,
+            shake: Some(WordShake {
+                axis: ShakeAxis::Rotation,
+                amount: 3.0,
+                period_ms: 140,
+            }),
+            ..PLAIN
+        }),
+        line: None,
+    },
+    CaptionStyle {
+        key: "jelly",
+        name: "Jelly",
+        limits: limits(3, 1),
+        unread: PLAIN,
+        reading: WordLook {
+            color: color(0xFF, 0x6F, 0xC8, 1.0),
+            enter: Some(Enter {
+                scale: 0.6,
+                ..Enter::REST
+            }),
+            pulse: Some(Pulse {
+                amplitude: 0.06,
+                period_ms: 360,
+            }),
+            ..PLAIN
+        },
+        read: PLAIN,
+        hold: true,
+        keyword: None,
+        line: None,
+    },
+    CaptionStyle {
+        key: "slam",
+        name: "Slam",
+        limits: limits(1, 1),
+        unread: PLAIN,
+        reading: WordLook {
+            enter: Some(Enter {
+                scale: 1.9,
+                alpha: 0.0,
+                ..Enter::REST
+            }),
+            ..PLAIN
+        },
+        read: PLAIN,
+        hold: true,
+        keyword: None,
+        line: None,
+    },
+    CaptionStyle {
+        key: "drop",
+        name: "Drop in",
+        limits: limits(4, 1),
+        unread: PLAIN,
+        reading: WordLook {
+            color: color(0xB6, 0xFF, 0x3B, 1.0),
+            enter: Some(Enter {
+                lift: 0.4,
+                alpha: 0.4,
+                ..Enter::REST
+            }),
+            ..PLAIN
+        },
+        read: PLAIN,
+        hold: true,
+        keyword: None,
+        line: None,
+    },
+    CaptionStyle {
+        key: "focus",
+        name: "Focus",
+        limits: limits(5, 2),
+        unread: ink(color(0xFF, 0xFF, 0xFF, 0.35)),
+        reading: PLAIN,
+        read: ink(color(0xFF, 0xFF, 0xFF, 0.35)),
         hold: true,
         keyword: None,
         line: None,
@@ -393,10 +576,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ten_styles_each_with_a_key_and_paging() {
-        let mut keys: Vec<_> = CAPTION_STYLES.iter().map(|style| style.key).collect();
-        keys.dedup();
-        assert_eq!(keys.len(), 10);
+    fn every_style_has_its_own_key_and_paging() {
+        let keys: std::collections::HashSet<_> =
+            CAPTION_STYLES.iter().map(|style| style.key).collect();
+        assert_eq!(keys.len(), CAPTION_STYLES.len());
         assert!(
             CAPTION_STYLES
                 .iter()

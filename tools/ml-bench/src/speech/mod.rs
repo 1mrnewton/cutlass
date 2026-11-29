@@ -1,0 +1,342 @@
+//! The speech spike: one pass of the Parakeet encoder on Cutlass's own
+//! kernels, timed against candle (what transcription runs today) and burn's
+//! CPU backend, on the same weights and the same input.
+//!
+//! ```text
+//! ml-bench speech prepare --ckpt PATH [--models DIR]
+//! ml-bench speech bench [--engine ours|candle|burn|all] [--runs N]
+//!     [--seconds N] [--layers N] [--threads N] [--models DIR] [--out DIR]
+//! ```
+//!
+//! `prepare` reads the encoder's tensors out of the NeMo checkpoint (the
+//! `model_weights.ckpt` inside the `.nemo` archive, which transcription
+//! caches in the temp folder) and writes them to
+//! `<models>/parakeet-encoder.safetensors`.
+//!
+//! `bench` feeds every engine the same made-up mel frames, shaped like the
+//! normalized ones the real front end makes: the model's weights are real,
+//! the audio is not. The first engine's output is the reference the others
+//! are compared with.
+
+mod burn_ref;
+mod candle_ref;
+mod kernels;
+mod ours;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use safetensors::SafeTensors;
+use serde_json::{Value, json};
+
+use crate::{BenchError, compare, stats};
+
+pub(crate) const HIDDEN: usize = 1024;
+pub(crate) const HEADS: usize = 8;
+pub(crate) const HEAD_DIM: usize = 128;
+pub(crate) const INTERMEDIATE: usize = 4096;
+pub(crate) const LAYERS: usize = 24;
+pub(crate) const SUB_CHANNELS: usize = 256;
+pub(crate) const MELS: usize = 128;
+pub(crate) const INPUT_SCALE: f32 = 32.0;
+pub(crate) const NORM_EPS: f32 = 1.0e-5;
+/// Mel frames in a second of audio.
+const FRAMES_PER_SECOND: usize = 100;
+const WEIGHTS: &str = "parakeet-encoder.safetensors";
+
+const USAGE: &str = "usage: ml-bench speech prepare --ckpt PATH [--models DIR]\n       \
+ml-bench speech bench [--engine ours|candle|burn|all] [--runs N] [--seconds N] \
+[--layers N] [--threads N] [--models DIR] [--out DIR]";
+
+/// One engine holding the encoder's weights.
+pub(crate) trait Encoder {
+    fn name(&self) -> &'static str;
+
+    /// Mel frames in, `frames / 8` rows of [`HIDDEN`] out.
+    fn encode(&mut self, mel: &[f32], frames: usize) -> Result<Vec<f32>, BenchError>;
+}
+
+/// The encoder's tensors, read from the prepared file.
+pub(crate) struct Weights {
+    bytes: Vec<u8>,
+}
+
+impl Weights {
+    fn open(path: &Path) -> Result<Self, BenchError> {
+        let bytes = std::fs::read(path).map_err(|error| {
+            BenchError::Io(format!(
+                "{}: {error} (run `ml-bench speech prepare` first)",
+                path.display()
+            ))
+        })?;
+        Ok(Self { bytes })
+    }
+
+    /// The values of `name`, which must have this shape.
+    pub(crate) fn get(&self, name: &str, shape: &[usize]) -> Result<Vec<f32>, BenchError> {
+        let file = SafeTensors::deserialize(&self.bytes)
+            .map_err(|error| BenchError::Shape(format!("the weights file: {error}")))?;
+        let view = file
+            .tensor(name)
+            .map_err(|error| BenchError::Shape(format!("{name}: {error}")))?;
+        if view.dtype() != safetensors::Dtype::F32 || view.shape() != shape {
+            return Err(BenchError::Shape(format!("{name} has the wrong shape")));
+        }
+        Ok(view
+            .data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|bytes| f32::from_le_bytes(*bytes))
+            .collect())
+    }
+}
+
+/// The relative positions for `time` frames: one row per distance from
+/// `time - 1` down to `1 - time`, each a sine and a cosine per frequency.
+pub(crate) fn positions(time: usize) -> Vec<f32> {
+    let mut out = Vec::with_capacity((2 * time - 1) * HIDDEN);
+    #[allow(clippy::cast_precision_loss)]
+    let inv_freq: Vec<f32> = (0..HIDDEN / 2)
+        .map(|index| 10_000f32.powf(-((2 * index) as f32 / HIDDEN as f32)))
+        .collect();
+    #[allow(clippy::cast_possible_wrap)]
+    let (first, last) = (time as i64 - 1, -(time as i64));
+    let mut id = first;
+    while id > last {
+        #[allow(clippy::cast_precision_loss)]
+        let id_value = id as f32;
+        for freq in &inv_freq {
+            let angle = id_value * freq;
+            out.push(angle.sin());
+            out.push(angle.cos());
+        }
+        id -= 1;
+    }
+    out
+}
+
+/// Made-up mel frames: each bin drifts slowly around zero with a spread
+/// near one, as normalized log-mel frames do. The same on every machine.
+fn made_up_mel(frames: usize) -> Vec<f32> {
+    let mut seed = 0x5EED_u64;
+    let mut noise = move || {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        #[allow(clippy::cast_precision_loss)]
+        let unit = (seed >> 40) as f32 / (1u64 << 24) as f32;
+        unit.mul_add(2.0, -1.0)
+    };
+    let mut state = [0.0f32; MELS];
+    let mut mel = Vec::with_capacity(frames * MELS);
+    for _ in 0..frames {
+        for value in &mut state {
+            *value = value.mul_add(0.9, noise() * 0.75);
+            mel.push(*value);
+        }
+    }
+    mel
+}
+
+struct Args {
+    engines: Vec<String>,
+    runs: usize,
+    seconds: usize,
+    layers: usize,
+    threads: Option<usize>,
+    models: PathBuf,
+    out: PathBuf,
+    ckpt: Option<PathBuf>,
+}
+
+fn parse(raw: impl IntoIterator<Item = String>) -> Result<(String, Args), BenchError> {
+    let usage = |what: &str| BenchError::Usage(format!("{what}\n{USAGE}"));
+    let mut it = raw.into_iter();
+    let command = it.next().ok_or_else(|| usage("speech needs a command"))?;
+    let mut args = Args {
+        engines: vec!["candle".into(), "ours".into()],
+        runs: 5,
+        seconds: 30,
+        layers: LAYERS,
+        threads: None,
+        models: PathBuf::from("models"),
+        out: PathBuf::from("out"),
+        ckpt: None,
+    };
+    let count = |text: String| {
+        text.parse::<usize>()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| usage(&format!("{text} is not a count above zero")))
+    };
+    while let Some(flag) = it.next() {
+        let mut value = || {
+            it.next()
+                .ok_or_else(|| usage(&format!("{flag} needs a value")))
+        };
+        match flag.as_str() {
+            "--engine" => {
+                args.engines = match value()?.as_str() {
+                    "all" => vec!["candle".into(), "ours".into(), "burn".into()],
+                    "both" => vec!["candle".into(), "ours".into()],
+                    one @ ("ours" | "candle" | "burn") => vec![one.into()],
+                    other => return Err(usage(&format!("unknown engine {other}"))),
+                };
+            }
+            "--runs" => args.runs = count(value()?)?,
+            "--seconds" => args.seconds = count(value()?)?,
+            "--layers" => args.layers = count(value()?)?.min(LAYERS),
+            "--threads" => args.threads = Some(count(value()?)?),
+            "--models" => args.models = PathBuf::from(value()?),
+            "--out" => args.out = PathBuf::from(value()?),
+            "--ckpt" => args.ckpt = Some(PathBuf::from(value()?)),
+            other => return Err(usage(&format!("unknown flag {other}"))),
+        }
+    }
+    Ok((command, args))
+}
+
+/// Runs `ml-bench speech ...` and returns the report.
+pub fn run(raw: impl IntoIterator<Item = String>) -> Result<String, BenchError> {
+    let (command, args) = parse(raw)?;
+    match command.as_str() {
+        "prepare" => prepare(&args),
+        "bench" => bench(&args),
+        other => Err(BenchError::Usage(format!(
+            "unknown speech command {other}\n{USAGE}"
+        ))),
+    }
+}
+
+fn prepare(args: &Args) -> Result<String, BenchError> {
+    let ckpt = args
+        .ckpt
+        .as_deref()
+        .ok_or_else(|| BenchError::Usage(format!("prepare needs --ckpt\n{USAGE}")))?;
+    let weights = candle_core::pickle::PthTensors::new(ckpt, None)?;
+    let mut kept = HashMap::new();
+    for name in weights.tensor_infos().keys() {
+        if !name.starts_with("encoder.") || name.ends_with("num_batches_tracked") {
+            continue;
+        }
+        if let Some(tensor) = weights.get(name)? {
+            kept.insert(name.clone(), tensor);
+        }
+    }
+    std::fs::create_dir_all(&args.models)
+        .map_err(|error| BenchError::Io(format!("{}: {error}", args.models.display())))?;
+    let path = args.models.join(WEIGHTS);
+    candle_core::safetensors::save(&kept, &path)?;
+    Ok(format!(
+        "wrote {} tensors to {}",
+        kept.len(),
+        path.display()
+    ))
+}
+
+struct Timed {
+    name: &'static str,
+    load: Duration,
+    first: Duration,
+    passes: Vec<Duration>,
+    output: Vec<f32>,
+}
+
+fn load(name: &str, args: &Args) -> Result<Box<dyn Encoder>, BenchError> {
+    let path = args.models.join(WEIGHTS);
+    Ok(match name {
+        "candle" => Box::new(candle_ref::CandleEncoder::load(&path, args.layers)?),
+        "burn" => Box::new(burn_ref::BurnEncoder::load(
+            &Weights::open(&path)?,
+            args.layers,
+        )?),
+        _ => Box::new(ours::Ours::load(&Weights::open(&path)?, args.layers)?),
+    })
+}
+
+fn time_engine(name: &str, args: &Args, mel: &[f32], frames: usize) -> Result<Timed, BenchError> {
+    let started = Instant::now();
+    let mut engine = load(name, args)?;
+    let load = started.elapsed();
+    let started = Instant::now();
+    let mut output = engine.encode(mel, frames)?;
+    let first = started.elapsed();
+    let mut passes = Vec::with_capacity(args.runs);
+    for _ in 0..args.runs {
+        let started = Instant::now();
+        output = engine.encode(mel, frames)?;
+        passes.push(started.elapsed());
+    }
+    Ok(Timed {
+        name: engine.name(),
+        load,
+        first,
+        passes,
+        output,
+    })
+}
+
+fn ms(d: Duration) -> f64 {
+    (d.as_secs_f64() * 1_000_000.0).round() / 1000.0
+}
+
+fn bench(args: &Args) -> Result<String, BenchError> {
+    if let Some(threads) = args.threads {
+        // Both this spike and candle take their threads from rayon's pool.
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build_global()
+            .map_err(|error| BenchError::Usage(format!("--threads: {error}")))?;
+    }
+    let frames = args.seconds * FRAMES_PER_SECOND;
+    let mel = made_up_mel(frames);
+    let mut timed = Vec::new();
+    for name in &args.engines {
+        timed.push(time_engine(name, args, &mel, frames)?);
+    }
+    let reference = timed.first().map(|run| (run.name, run.output.clone()));
+    let mut engines = Vec::new();
+    for run in &timed {
+        let summary = stats::summarize(&run.passes).map_or(
+            Value::Null,
+            |s| json!({ "runs": s.runs, "min_ms": s.min, "median_ms": s.median, "max_ms": s.max }),
+        );
+        let top = run.output.iter().fold(0.0f32, |top, v| top.max(v.abs()));
+        let mut entry = json!({
+            "engine": run.name,
+            "load_ms": ms(run.load),
+            "first_pass_ms": ms(run.first),
+            "pass": summary,
+            "output_values": run.output.len(),
+            "output_max_abs": top,
+        });
+        if let (Some((name, reference)), Some(obj)) = (&reference, entry.as_object_mut())
+            && *name != run.name
+        {
+            let drift = compare::drift(reference, &run.output);
+            obj.insert(
+                format!("vs_{name}"),
+                json!({ "max_abs": drift.map(|d| d.max), "mean_abs": drift.map(|d| d.mean) }),
+            );
+        }
+        engines.push(entry);
+    }
+    let report = json!({
+        "machine": { "os": std::env::consts::OS, "arch": std::env::consts::ARCH },
+        "threads": rayon::current_num_threads(),
+        "audio_seconds": args.seconds,
+        "mel_frames": frames,
+        "layers": args.layers,
+        "engines": engines,
+    });
+    let text = serde_json::to_string_pretty(&report)
+        .map_err(|error| BenchError::Io(format!("report: {error}")))?;
+    std::fs::create_dir_all(&args.out)
+        .map_err(|error| BenchError::Io(format!("{}: {error}", args.out.display())))?;
+    let path = args.out.join("speech_report.json");
+    std::fs::write(&path, &text)
+        .map_err(|error| BenchError::Io(format!("{}: {error}", path.display())))?;
+    Ok(text)
+}

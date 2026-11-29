@@ -23,6 +23,7 @@ mod engine;
 mod frame;
 #[cfg(target_os = "ios")]
 mod ios;
+mod speech;
 mod stats;
 
 use std::path::{Path, PathBuf};
@@ -298,6 +299,10 @@ fn write_mask(path: &Path, masks: &Masks, frame: &Frame) -> Result<(), BenchErro
 /// Runs the bench with command-line style arguments (without the program
 /// name), writes `<out>/report.json`, and returns the report.
 pub fn run(raw: impl IntoIterator<Item = String>) -> Result<String, BenchError> {
+    let mut raw = raw.into_iter().peekable();
+    if raw.peek().is_some_and(|first| first == "speech") {
+        return speech::run(raw.skip(1));
+    }
     let args = parse_args(raw)?;
     let reference = args.reference.as_deref().map(load_reference).transpose()?;
     let (frame, points) = match &reference {

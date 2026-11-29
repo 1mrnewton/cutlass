@@ -38,6 +38,8 @@ burn = { version = "=0.22.1", default-features = false, features = ["std", "flex
 burn-store = "=0.22.1"
 image = { version = "0.25.8", default-features = false, features = ["png", "jpeg"] }
 safetensors = "0.8.0"
+# The thread pool of the speech spike's own kernels; candle already brings it in.
+rayon = "1.12.0"
 serde_json = "1.0.154"
 
 [build-dependencies]

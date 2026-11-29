@@ -4283,6 +4283,7 @@ dependencies = [
  "candle-nn",
  "candle-transformers",
  "image",
+ "rayon",
  "safetensors 0.8.0",
  "serde_json",
 ]

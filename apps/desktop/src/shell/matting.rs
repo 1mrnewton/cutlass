@@ -19,7 +19,9 @@ use cutlass_store::find_matte;
 use cutlass_vision::{Compute, EnhanceJobError, Follower, Matter, follow_clip, matte_clip};
 
 use super::enhance::model_dir;
-use super::speech_model::{ModelFile, fetch_model};
+use cutlass_download::ModelFile;
+
+use super::speech_model::fetch_model;
 use super::{Landing, Shell, ShellError};
 
 /// The job's label, which the inspector looks for to show its progress.

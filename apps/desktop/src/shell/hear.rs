@@ -5,8 +5,8 @@
 use cutlass_model::TrackAttribute;
 use cutlass_transcription::HeardClip;
 
-use super::sound::MediaSource;
 use super::{Shell, ShellError, heard_words_or_silence, load_speech, speech_model};
+use cutlass_speech::MediaSource;
 
 /// One word a hearing answers with: where it starts and ends on the
 /// timeline, in microseconds, and the word.

@@ -43,8 +43,7 @@ use cutlass_settings::{SeekDuringPlayback, Settings};
 use cutlass_storage::Home;
 use cutlass_store::{Folder, Hold, StoreError};
 use cutlass_transcription::{
-    HeardClip, HeardMiss, ParakeetUnified, Pcm, PcmSource, PrepareError, RecognizeError,
-    Recognizer, caption_requests, columns, fit, words_on_timeline,
+    HeardClip, HeardMiss, ParakeetUnified, PcmSource, Recognizer, caption_requests,
 };
 
 mod assistant;
@@ -5813,7 +5812,7 @@ impl Shell {
                     progress.stage("Listening");
                     let words = heard_words(
                         &recognizer,
-                        &mut sound::MediaSource::new(&readers, &file),
+                        &mut cutlass_speech::MediaSource::new(&readers, &file),
                         &clip,
                     );
                     (Some(recognizer), words)
@@ -9475,18 +9474,7 @@ fn bit(attribute: TrackAttribute, flag: i32) -> bool {
 }
 
 fn heard_error(miss: HeardMiss) -> ShellError {
-    ShellError::Unavailable(
-        match miss {
-            HeardMiss::UnknownSegment => "the clip is not on the timeline",
-            HeardMiss::NotHeard => "a transcript belongs on a picture or a sound",
-            HeardMiss::NoSound => "the clip has no sound",
-            HeardMiss::NothingHeard => "nothing was heard",
-            HeardMiss::BadClock => "a word clock does not fit the clip",
-            HeardMiss::NoSource => "this caption was not heard from a clip on the timeline",
-            HeardMiss::NotCaption => "that clip is not a caption",
-        }
-        .to_owned(),
-    )
+    ShellError::Unavailable(cutlass_speech::miss_message(miss).to_owned())
 }
 
 fn clipboard_error(miss: ClipboardMiss) -> ShellError {
@@ -9649,66 +9637,26 @@ fn load_speech() -> Result<ParakeetUnified, ShellError> {
         .map_err(|_| ShellError::Unavailable("the speech model could not be loaded".to_owned()))
 }
 
+/// The words of `clip`, heard through the shared speech crate.
 fn heard_words(
     recognizer: &dyn Recognizer,
     source: &mut dyn PcmSource,
     clip: &HeardClip,
 ) -> Result<WordColumns, ShellError> {
-    heard_words_or_silence(recognizer, source, clip)?
-        .ok_or_else(|| prepare_message(PrepareError::NoAudio))
+    cutlass_speech::hear(recognizer, source, clip).map_err(hear_message)
 }
 
-/// [`heard_words`], with `None` for a clip whose file has no sound in it:
-/// that clip was heard, and says nothing. Any other miss is a clip that
-/// may have words and could not be heard.
+/// [`heard_words`], with `None` for a clip whose file has no sound in it.
 fn heard_words_or_silence(
     recognizer: &dyn Recognizer,
     source: &mut dyn PcmSource,
     clip: &HeardClip,
 ) -> Result<Option<WordColumns>, ShellError> {
-    let pcm = match source.read(&clip.range) {
-        Ok(pcm) => pcm,
-        Err(PrepareError::NoAudio) => return Ok(None),
-        Err(error) => return Err(prepare_message(error)),
-    };
-    let words = words_of(recognizer, pcm, clip)?;
-    Ok(Some(words))
+    cutlass_speech::hear_or_silence(recognizer, source, clip).map_err(hear_message)
 }
 
-/// The words in `pcm`, the sound of `clip`, on the timeline clock.
-fn words_of(
-    recognizer: &dyn Recognizer,
-    pcm: Pcm,
-    clip: &HeardClip,
-) -> Result<WordColumns, ShellError> {
-    let pcm = fit(pcm, recognizer.sample_rate()).map_err(prepare_message)?;
-    let utterances = recognizer.recognize(&pcm).map_err(recognize_message)?;
-    let words = columns(&utterances)
-        .map_err(|_| ShellError::Unavailable("a word clock does not fit the clip".to_owned()))?;
-    words_on_timeline(words, clip).map_err(heard_error)
-}
-
-fn prepare_message(error: PrepareError) -> ShellError {
-    let message = match error {
-        PrepareError::Open => "the clip has no sound to hear",
-        PrepareError::Decode => "the clip's sound could not be read",
-        PrepareError::Range
-        | PrepareError::SampleRate
-        | PrepareError::Samples
-        | PrepareError::TooLong
-        | PrepareError::NoAudio => "the clip has no sound",
-    };
-    ShellError::Unavailable(message.to_owned())
-}
-
-fn recognize_message(error: RecognizeError) -> ShellError {
-    let message = match error {
-        RecognizeError::Model | RecognizeError::Search => {
-            "the speech model could not hear the clip"
-        }
-        RecognizeError::SampleRate { .. } | RecognizeError::WordTime => "the clip has no sound",
-    };
-    ShellError::Unavailable(message.to_owned())
+fn hear_message(error: cutlass_speech::HearError) -> ShellError {
+    ShellError::Unavailable(error.to_string())
 }
 
 fn placed<'a>(draft: &'a Draft, id: &SegmentId) -> Option<(&'a Segment, &'a TrackType)> {

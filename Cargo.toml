@@ -82,6 +82,7 @@ members = [
     "crates/store",
     "crates/text",
     "crates/transcription",
+    "crates/speech",
     "crates/update",
     "crates/vision",
     "crates/motion",

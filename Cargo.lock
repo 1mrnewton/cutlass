@@ -2442,6 +2442,7 @@ dependencies = [
  "cutlass-riff",
  "cutlass-session",
  "cutlass-settings",
+ "cutlass-speech",
  "cutlass-stickers",
  "cutlass-still",
  "cutlass-storage",
@@ -2805,10 +2806,12 @@ dependencies = [
  "cutlass-renderer-software",
  "cutlass-riff",
  "cutlass-session",
+ "cutlass-speech",
  "cutlass-stickers",
  "cutlass-still",
  "cutlass-storage",
  "cutlass-store",
+ "cutlass-transcription",
  "cutlass-vorbis",
  "cutlass-vp8",
  "cutlass-vp9",
@@ -3245,6 +3248,16 @@ dependencies = [
 [[package]]
 name = "cutlass-simd"
 version = "0.8.0"
+
+[[package]]
+name = "cutlass-speech"
+version = "0.8.0"
+dependencies = [
+ "cutlass-download",
+ "cutlass-engine",
+ "cutlass-model",
+ "cutlass-transcription",
+]
 
 [[package]]
 name = "cutlass-stickers"

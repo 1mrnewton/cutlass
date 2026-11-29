@@ -3097,6 +3097,7 @@ dependencies = [
 name = "cutlass-platform-apple"
 version = "0.8.0"
 dependencies = [
+ "cutlass-audio-stream",
  "cutlass-decode",
  "cutlass-encode",
  "cutlass-mpeg4",

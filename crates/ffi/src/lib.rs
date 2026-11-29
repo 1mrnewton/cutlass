@@ -27,6 +27,7 @@ mod player;
 mod preview;
 mod project;
 mod shape;
+mod speech;
 mod stage;
 mod strip;
 mod text;
@@ -76,6 +77,10 @@ pub use player::PhonePlayer;
 pub use preview::{Picture, Preview};
 pub use project::Project;
 pub use shape::{PhoneShapeStyle, SHAPE_STYLE_RANGES, ShapeStyleChange, ShapeStyleRanges};
+pub use speech::{
+    PhoneHearing, SPEECH_MODEL_QUESTION, download_speech_model, load_speech_model,
+    speech_model_ready,
+};
 pub use stage::PhoneStage;
 pub use strip::{PhoneFilm, PhoneTick, PhoneTile, PhoneWave, Strip};
 pub use text::{
@@ -1127,18 +1132,7 @@ impl PhoneHost {
         let refused = |reason: String| FfiError::Refused { reason };
         let format = cutlass_editor::SubtitleFormat::of_file(file_name)
             .ok_or_else(|| refused(format!("{file_name} is not a subtitle file")))?;
-        let mut taken = media::ids(self.draft());
-        let mut next = std::collections::HashMap::<String, u64>::new();
-        let mut fresh = |prefix: &str| {
-            let n = next.entry(prefix.to_owned()).or_insert(1);
-            loop {
-                let id = format!("{prefix}-{n}");
-                *n += 1;
-                if taken.insert(id.clone()) {
-                    return id;
-                }
-            }
-        };
+        let mut fresh = media::fresh_ids(self.draft());
         // Captions are set in the first face, as a new title is.
         let face = self.faces.name().to_owned();
         let request = cutlass_editor::subtitle_request(text, format, &face, &mut fresh)
@@ -1634,7 +1628,7 @@ impl PhoneHost {
 
     /// The file a stored media path names: inside the project when it is
     /// relative, as it is when absolute.
-    fn media_file(&self, stored: &str) -> Result<PathBuf, FfiError> {
+    pub(crate) fn media_file(&self, stored: &str) -> Result<PathBuf, FfiError> {
         if stored.is_empty() {
             return Err(FfiError::Refused {
                 reason: "the clip has no file".to_owned(),
@@ -3031,7 +3025,7 @@ mod tests {
     }
 
     /// A mono 16-bit wave file: `seconds` of a loud tone.
-    fn tone(path: &Path, seconds: u32) {
+    pub(crate) fn tone(path: &Path, seconds: u32) {
         let frames = 48_000 * seconds;
         let mut bytes = Vec::new();
         let data = frames * 2;

@@ -134,7 +134,10 @@ pub fn panel_of(draft: &Draft, track: &Track, segment: &Segment) -> Panel {
     };
     match draft.materials.get(segment.material_id.as_str()) {
         Some(MaterialRef::Video(video)) => picture(video.kind == "photo"),
-        Some(MaterialRef::Draft(_)) => picture(false),
+        // A compound clip is a video wherever it sits: one an older build
+        // left on a sticker row still opens the video panel.
+        Some(MaterialRef::Draft(_)) if track.is_main() => Panel::Main { still: false },
+        Some(MaterialRef::Draft(_)) => Panel::Overlay { still: false },
         Some(MaterialRef::Color(_)) => picture(true),
         Some(MaterialRef::Audio(_)) => Panel::Audio,
         Some(MaterialRef::Text(text)) if is_caption(track, text) => Panel::Caption,
@@ -491,6 +494,35 @@ mod tests {
         let mut row = Track::main("stickers");
         row.kind = TrackType::Sticker;
         assert_eq!(panel_of(&draft, &row, &segment), Panel::Shape);
+    }
+
+    #[test]
+    fn a_compound_clip_opens_the_video_panel_on_any_row() {
+        let mut draft = Draft::empty("D");
+        draft.materials.drafts.push(cutlass_model::MaterialDraft {
+            id: "nest".into(),
+            combination_type: "compound".to_owned(),
+            draft: Some(Box::new(Draft::empty("inside"))),
+            ..cutlass_model::MaterialDraft::default()
+        });
+        let segment = Segment::new("a", "nest", cutlass_model::TimeRange::new(0, 1));
+        let mut row = Track::main("main");
+        assert_eq!(
+            panel_of(&draft, &row, &segment),
+            Panel::Main { still: false }
+        );
+        row.flag = TrackFlag::SubVideo;
+        assert_eq!(
+            panel_of(&draft, &row, &segment),
+            Panel::Overlay { still: false }
+        );
+        // An older build left compounds of shapes on their sticker row.
+        row.kind = TrackType::Sticker;
+        row.flag = TrackFlag::None;
+        assert_eq!(
+            panel_of(&draft, &row, &segment),
+            Panel::Overlay { still: false }
+        );
     }
 
     #[test]

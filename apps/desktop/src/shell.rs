@@ -4122,7 +4122,40 @@ impl Shell {
     /// [`Self::media_landing`] says; any other kind (sound under pictures)
     /// end to end from the same time on a row of its kind with room, or a
     /// new one. Each keeps its order, and the clips made are picked.
+    ///
+    /// The first drop on an empty timeline is placed by the empty ruler's
+    /// scale. Fitting the lanes to it then would move it from under the
+    /// pointer, so the lanes keep that scale unless what landed starts at
+    /// zero, where a fit leaves it in place.
     pub fn drop_media(
+        &mut self,
+        material_ids: &[String],
+        x: f64,
+        y: f64,
+        gap: Option<usize>,
+    ) -> Result<(), ShellError> {
+        let unfitted = !self.fitted && self.cut_duration().0 == 0;
+        let (pixel_size, view_origin) = (self.pixel_size, self.view_origin);
+        self.drop_media_here(material_ids, x, y, gap)?;
+        if unfitted && self.first_start().is_some_and(|start| start.0 > 0) {
+            self.pixel_size = pixel_size;
+            self.view_origin = view_origin;
+            self.fitted = true;
+        }
+        Ok(())
+    }
+
+    /// When the earliest clip of the cut starts.
+    fn first_start(&self) -> Option<Micros> {
+        self.draft()?
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .map(|segment| segment.target.start)
+            .min()
+    }
+
+    fn drop_media_here(
         &mut self,
         material_ids: &[String],
         x: f64,
@@ -19553,6 +19586,30 @@ mod tests {
             super::LibraryLanding::Row { ref track_id, duration, .. }
                 if *track_id == text_lane && duration == cutlass_editor::TITLE_LENGTH
         ));
+    }
+
+    #[test]
+    fn the_first_drop_on_an_empty_timeline_stays_under_the_pointer() {
+        let temp = Temp::new();
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 2;
+        draft.canvas_config.height = 1;
+        Folder::new(draft).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.prepare_lane(1200.0);
+        let empty = desktop.pixel_size();
+        let row = crate::tokens::LANE_HEIGHT / 2.0;
+        let shape = vec!["shape:Rectangle".to_owned()];
+        desktop.drop_media(&shape, 40.0, row, None).unwrap();
+        // The next frame lays the lanes out again; they keep their scale.
+        desktop.prepare_lane(1200.0);
+        assert_eq!(desktop.pixel_size(), empty);
+        let start = desktop.first_start().unwrap();
+        assert!(start.0 > 0);
+        let x = start.0 as f64 * desktop.pixel_size()
+            - desktop.view_origin().0 as f64 * desktop.pixel_size();
+        assert!((x - 40.0).abs() < 2.0, "landed at {x} px");
     }
 
     #[test]

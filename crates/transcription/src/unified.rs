@@ -9,6 +9,10 @@
 //! network and the joint are small and stay in floats. Audio longer than 30
 //! seconds is recognized in chunks so the attention grid stays bounded.
 //!
+//! [`ParakeetUnified::pack`] writes the weights as this crate wants them,
+//! the encoder's already in bytes, into a file a quarter of the archive's
+//! size; `cpu` loads from it when it is there.
+//!
 //! The weights are read in place: the checkpoint is a zip stored whole
 //! inside the archive, and [`crate::checkpoint`] reads one tensor at a time
 //! from it, so nothing is copied out to disk first.
@@ -22,6 +26,7 @@ use cutlass_ml::{Linear, Precision, relu, sigmoid};
 use crate::checkpoint::Checkpoint;
 use crate::conformer::{Conformer, HIDDEN, NEMO, Tensors};
 use crate::features::{self, ENCODER_HOP_MS, N_FFT, WINDOW};
+use crate::packed::{Packed, Packer};
 use crate::parakeet;
 use crate::prepare::Pcm;
 use crate::search::Span;
@@ -82,15 +87,76 @@ impl ParakeetUnified {
         Self::open(dir, Precision::Bytes)
     }
 
+    /// The file [`Self::pack`] writes into the model's folder.
+    pub const PACKED: &str = "parakeet-unified-en-0.6b.cutlass.safetensors";
+    /// The model's own file, as NVIDIA publishes it.
+    pub const ARCHIVE: &str = ARCHIVE;
+
     /// The model with its encoder's weights held at `precision`.
+    ///
+    /// Bytes come from the packed file when `dir` has a good one, and from
+    /// the model's own archive otherwise. Floats are only in the archive.
     pub fn open(dir: &Path, precision: Precision) -> Result<Self, ModelError> {
         let nemo = dir.join(ARCHIVE);
-        let yaml = read_text(&nemo, &["./model_config.yaml", "model_config.yaml"])?;
-        let vocab = vocabulary(&yaml)?;
-        let (mut file, size) = find_member(&nemo, &["./model_weights.ckpt", "model_weights.ckpt"])?;
-        let base = file.stream_position().map_err(|_| ModelError::Weights)?;
-        let weights = Checkpoint::open(file, base, size)?;
-        let weights: &dyn Tensors = &weights;
+        if precision == Precision::Bytes {
+            match Self::open_packed(&dir.join(Self::PACKED)) {
+                Ok(model) => return Ok(model),
+                // With no archive to fall back on, say why this failed.
+                Err(error) if !nemo.is_file() => return Err(error),
+                Err(_) => {}
+            }
+        }
+        let (weights, vocab) = archive(&nemo)?;
+        Self::build(&weights, precision, vocab)
+    }
+
+    /// Whether `dir` has the packed file. It may still be one this build
+    /// does not read; [`Self::open`] finds that out.
+    #[must_use]
+    pub fn packed(dir: &Path) -> bool {
+        dir.join(Self::PACKED).is_file()
+    }
+
+    /// Writes the packed file into `dir` from the model's archive there:
+    /// the encoder's weights already in bytes, a quarter of the archive's
+    /// size, and quicker to load. The model then loads from it with the
+    /// same result, and the archive is no longer needed for
+    /// [`Self::cpu`].
+    pub fn pack(dir: &Path) -> Result<(), ModelError> {
+        Self::pack_to(&dir.join(ARCHIVE), &dir.join(Self::PACKED))
+    }
+
+    fn pack_to(nemo: &Path, dest: &Path) -> Result<(), ModelError> {
+        let (weights, vocab) = archive(nemo)?;
+        let mut scratch = dest.as_os_str().to_owned();
+        scratch.push(".data");
+        let packer = Packer::new(&weights, Path::new(&scratch))?;
+        // Loading through the packer is what fills the file.
+        let loaded = Self::build(&packer, Precision::Bytes, vocab);
+        match loaded {
+            Ok(model) => packer.finish(&model.vocab, dest),
+            Err(error) => {
+                drop(packer);
+                let _ = std::fs::remove_file(&scratch);
+                Err(error)
+            }
+        }
+    }
+
+    fn open_packed(path: &Path) -> Result<Self, ModelError> {
+        let weights = Packed::open(path)?;
+        let vocab = weights.vocabulary().to_vec();
+        if vocab.len() != VOCAB {
+            return Err(ModelError::Shape);
+        }
+        Self::build(&weights, Precision::Bytes, vocab)
+    }
+
+    fn build(
+        weights: &dyn Tensors,
+        precision: Precision,
+        vocab: Vec<String>,
+    ) -> Result<Self, ModelError> {
         Ok(Self {
             window: weights.get("preprocessor.featurizer.window", &[WINDOW])?,
             filterbank: weights.get("preprocessor.featurizer.fb", &[1, MELS, BINS])?,
@@ -340,6 +406,15 @@ fn linear(
     ))
 }
 
+/// The archive's checkpoint, read in place, and its vocabulary.
+fn archive(nemo: &Path) -> Result<(Checkpoint, Vec<String>), ModelError> {
+    let yaml = read_text(nemo, &["./model_config.yaml", "model_config.yaml"])?;
+    let vocab = vocabulary(&yaml)?;
+    let (mut file, size) = find_member(nemo, &["./model_weights.ckpt", "model_weights.ckpt"])?;
+    let base = file.stream_position().map_err(|_| ModelError::Weights)?;
+    Ok((Checkpoint::open(file, base, size)?, vocab))
+}
+
 fn vocabulary(yaml: &str) -> Result<Vec<String>, ModelError> {
     let mut lines = yaml.lines();
     if lines.find(|line| *line == "  vocabulary:").is_none() {
@@ -504,6 +579,52 @@ mod tests {
             gate_step(&layer, &full, &full, &full[1..]),
             Err(ModelError::Shape)
         ));
+    }
+
+    #[test]
+    fn the_packed_file_hears_exactly_what_the_archive_in_bytes_does() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../local-files");
+        let nemo = root.join("parakeet-unified-en-0.6b").join(ARCHIVE);
+        let Some((_, pcm)) = real(Precision::Bytes) else {
+            return;
+        };
+        let dest = std::env::temp_dir().join(format!(
+            "cutlass-unified-{}.safetensors",
+            std::process::id()
+        ));
+        ParakeetUnified::pack_to(&nemo, &dest).unwrap();
+        let size = std::fs::metadata(&dest).unwrap().len();
+        let whole = std::fs::metadata(&nemo).unwrap().len();
+        assert!(size * 10 < whole * 3, "{size} of {whole}");
+        let packed = ParakeetUnified::open_packed(&dest).unwrap();
+        std::fs::remove_file(&dest).unwrap();
+        let (weights, vocab) = archive(&nemo).unwrap();
+        let direct = ParakeetUnified::build(&weights, Precision::Bytes, vocab).unwrap();
+        let spans = |model: &ParakeetUnified| -> Vec<(String, i64, i64)> {
+            model
+                .recognize(&pcm)
+                .unwrap()
+                .iter()
+                .flat_map(|utterance| utterance.words.iter())
+                .map(|word| (word.text.clone(), word.start_ms, word.end_ms))
+                .collect()
+        };
+        let heard = spans(&packed);
+        assert!(heard.len() > 20);
+        assert_eq!(heard, spans(&direct));
+    }
+
+    #[test]
+    fn a_folder_with_neither_file_or_a_bad_packed_file_is_refused() {
+        let dir = std::env::temp_dir().join(format!("cutlass-unified-dir-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!ParakeetUnified::packed(&dir));
+        assert!(ParakeetUnified::pack(&dir).is_err());
+        assert!(!ParakeetUnified::packed(&dir));
+        std::fs::write(dir.join(ParakeetUnified::PACKED), b"not weights").unwrap();
+        assert!(ParakeetUnified::packed(&dir));
+        assert!(ParakeetUnified::cpu(&dir).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

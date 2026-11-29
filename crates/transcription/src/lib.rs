@@ -25,6 +25,7 @@ mod job;
 mod lines;
 mod model;
 mod onset;
+mod packed;
 mod parakeet;
 mod prepare;
 mod search;

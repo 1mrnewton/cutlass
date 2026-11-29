@@ -14,7 +14,9 @@
 //! between two inputs inside attention, the depthwise convolutions and the
 //! first convolution are always 32-bit floats.
 
-use cutlass_ml::{Linear, Matrix, Precision, exp, layer_norm, product, relu, sigmoid, silu};
+use cutlass_ml::{
+    Linear, Matrix, Precision, Quantized, exp, layer_norm, product, relu, sigmoid, silu,
+};
 use rayon::prelude::*;
 
 use crate::ModelError;
@@ -81,6 +83,13 @@ pub(crate) const CTC: Layout = Layout {
 pub(crate) trait Tensors {
     /// The 32-bit float values of `name`, which must have this shape.
     fn get(&self, name: &str, shape: &[usize]) -> Result<Vec<f32>, ModelError>;
+
+    /// The weight `name` of this shape in bytes, its first side the
+    /// outputs, when the source keeps it that way; `None` when it holds
+    /// floats, which [`Tensors::get`] reads.
+    fn quantized(&self, _name: &str, _shape: &[usize]) -> Result<Option<Quantized>, ModelError> {
+        Ok(None)
+    }
 }
 
 fn shape<T>(result: Result<T, cutlass_ml::MlError>) -> Result<T, ModelError> {
@@ -97,13 +106,25 @@ fn linear(
     let (Some(outputs), Some(inputs)) = (dims.first(), dims.get(1)) else {
         return Err(ModelError::Shape);
     };
-    let weight = weights.get(&format!("{name}.weight"), dims)?;
+    let weight = format!("{name}.weight");
+    let stored = match precision {
+        Precision::Bytes => weights.quantized(&weight, dims)?,
+        Precision::Float => None,
+    };
+    let float = match stored {
+        Some(_) => None,
+        None => Some(weights.get(&weight, dims)?),
+    };
     let bias = if bias {
         Some(weights.get(&format!("{name}.bias"), &[*outputs])?)
     } else {
         None
     };
-    shape(Linear::new(&weight, bias, *outputs, *inputs, precision))
+    match (stored, float) {
+        (Some(stored), _) => shape(Linear::from_quantized(&stored, bias)),
+        (None, Some(float)) => shape(Linear::new(&float, bias, *outputs, *inputs, precision)),
+        (None, None) => Err(ModelError::Weights),
+    }
 }
 
 struct Norm {

@@ -448,7 +448,10 @@ pub fn set_inside(
             continue;
         }
         row.segments.sort_by_key(|segment| segment.target.start.0);
-        if ensure_apart(&row).is_ok() {
+        // A magnetic main row packs after the edit, so a clip that grew
+        // pushes the ones after it along instead of keeping its length.
+        let packs = row.is_main() && draft.config.maintrack_adsorb;
+        if packs || ensure_apart(&row).is_ok() {
             draft.tracks[track_index] = row;
         }
     }
@@ -704,6 +707,42 @@ mod tests {
                 .unwrap_err(),
             EditError::Compound
         );
+    }
+
+    #[test]
+    fn a_longer_inside_pushes_the_next_clip_along_a_magnetic_main_row_only() {
+        for magnet in [true, false] {
+            let mut session = session();
+            session
+                .apply(0, &[Request::SetMagnet { on: magnet }, create()])
+                .unwrap();
+            let Some(MaterialRef::Draft(material)) = session.draft().materials.get("inside") else {
+                panic!("no compound material");
+            };
+            let mut longer = material.draft.as_deref().unwrap().clone();
+            let last = longer.tracks[0].segments.last().unwrap().clone();
+            let mut more = last.clone();
+            more.id = "more".into();
+            more.target.start = last.target.end();
+            longer.tracks[0].segments.push(more);
+            session
+                .apply(
+                    session.revision(),
+                    &[Request::SetInside {
+                        material_id: "inside".into(),
+                        inside: Box::new(longer),
+                    }],
+                )
+                .unwrap();
+            let row = &session.draft().tracks[0];
+            if magnet {
+                assert_eq!(ids(row)[0], ("nest".to_owned(), 0, 8_000_000));
+                assert_eq!(ids(row)[1], ("c".to_owned(), 8_000_000, 1_000_000));
+            } else {
+                // The next clip is in the way: the clip keeps its length.
+                assert_eq!(ids(row)[0], ("nest".to_owned(), 0, 5_000_000));
+            }
+        }
     }
 
     #[test]

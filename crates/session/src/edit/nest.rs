@@ -56,7 +56,7 @@ fn ensure_apart(track: &Track) -> Result<(), EditError> {
 /// plays the draft material `material_id`, from the first one's start to
 /// the last one's end. A compound clip is a picture, so it sits on the top
 /// video row of the clips; when none of them is on a video row, it goes on
-/// a new video row just above the main one, as the reference editor does.
+/// a new video row in the place of their row nearest the main row.
 /// Clips that are all sound stay on their top sound row.
 pub fn create_compound(
     draft: &mut Draft,
@@ -77,6 +77,8 @@ pub fn create_compound(
         return Err(EditError::DuplicateMaterial);
     }
     let (mut picture, mut sound) = (None::<usize>, None::<usize>);
+    // The picked row nearest the main row that is not a sound row.
+    let mut lowest: Option<usize> = None;
     let mut all_sound = true;
     for id in segment_ids {
         let (track_index, _) = locate(draft, id)?;
@@ -90,6 +92,7 @@ pub fn create_compound(
             sound = top(sound);
         } else {
             all_sound = false;
+            lowest = Some(lowest.map_or(track_index, |row| row.max(track_index)));
         }
     }
     let host = picture.or(sound.filter(|_| all_sound));
@@ -177,12 +180,14 @@ pub fn create_compound(
     compound.source_range = Some(TimeRange::new(0, finish - start));
     compound.render_index = render_index;
     let host = host.unwrap_or_else(|| {
-        // Above the main row; with none, above the first sound row.
-        let at = draft
+        // In the place of the picked row nearest the main row, which the
+        // compound empties; never below the main row or a sound row.
+        let floor = draft
             .tracks
             .iter()
             .position(|track| track.is_main() || track.kind == TrackType::Audio)
             .unwrap_or(draft.tracks.len());
+        let at = lowest.map_or(floor, |lowest| lowest.min(floor));
         let mut row = Track::main(new_row);
         row.flag = TrackFlag::SubVideo;
         draft.tracks.insert(at, row);
@@ -702,7 +707,7 @@ mod tests {
     }
 
     #[test]
-    fn shapes_become_a_compound_clip_on_a_new_video_row_above_the_main_row() {
+    fn shapes_become_a_compound_clip_on_a_new_video_row_in_place_of_their_row() {
         let mut draft = Draft::empty("D");
         for (id, kind) in [
             ("rect", cutlass_model::ShapeKind::Rectangle),
@@ -778,6 +783,55 @@ mod tests {
                 .filter(|track| track.is_sub_video())
                 .all(|track| track.segments.is_empty())
         );
+    }
+
+    #[test]
+    fn the_new_video_row_takes_the_place_of_the_picked_row_nearest_main() {
+        let mut draft = Draft::empty("D");
+        for id in ["sa", "sb", "sx", "sy"] {
+            draft
+                .materials
+                .shapes
+                .push(cutlass_model::MaterialShape::preset(
+                    id.into(),
+                    cutlass_model::ShapeKind::Rectangle,
+                    100.0,
+                    100.0,
+                ));
+        }
+        // File order is the row order, top first: rows a, x, b, y, main.
+        for (row, clip) in [("a", "sa"), ("x", "sx"), ("b", "sb"), ("y", "sy")]
+            .into_iter()
+            .rev()
+        {
+            let mut track = Track::main(row);
+            track.kind = TrackType::Sticker;
+            track
+                .segments
+                .push(Segment::new(clip, clip, TimeRange::new(0, 1_000_000)));
+            draft.tracks.insert(0, track);
+        }
+        let mut session = Session::open(draft);
+        session
+            .apply(
+                0,
+                &[Request::CreateCompound {
+                    segment_ids: vec!["sa".into(), "sb".into()],
+                    segment_id: "nest".into(),
+                    material_id: "inside".into(),
+                }],
+            )
+            .unwrap();
+        // Rows a and b empty and go; the compound is where b was, under x
+        // and over y, not next to the main row.
+        let rows: Vec<&str> = session
+            .draft()
+            .tracks
+            .iter()
+            .map(|track| track.id.as_str())
+            .collect();
+        assert_eq!(rows, ["x", "nest-video", "y", "main"]);
+        assert!(session.draft().tracks[1].is_sub_video());
     }
 
     #[test]

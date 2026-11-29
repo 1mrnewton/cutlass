@@ -372,8 +372,17 @@ pub fn batches(
     ];
     for (kind, ranges, curves) in groups {
         for range in ranges {
-            if let Some(batch) = batch_for(letters, range, kind, curves, millis, stagger_shift_ms)?
+            if let Some(mut batch) =
+                batch_for(letters, range, kind, curves, millis, stagger_shift_ms)?
             {
+                // A keyword not yet said is as visible as the words not
+                // yet said, so a style that hides them hides it too.
+                if kind == RangeKind::Keyword && millis < range.start {
+                    let unread = styles.unread.sample(millis)?.color.alpha;
+                    for glyph in &mut batch.glyphs {
+                        glyph.style.color.alpha = finite_value(glyph.style.color.alpha * unread)?;
+                    }
+                }
                 out.push(batch);
             }
         }
@@ -912,6 +921,22 @@ mod tests {
                 .rotation
         };
         assert_eq!(turn_at(500), 0.0, "settled before it is said");
+        // Where the words not yet said are hidden, so is the keyword.
+        let mut hiding = styles.clone();
+        hiding.unread.color[3] = Channel {
+            keys: vec![Key {
+                millis: 0,
+                value: 0.0,
+            }],
+        };
+        let alpha_at = |millis: i64| {
+            batches(&letters, &selection, &hiding, millis, 0).unwrap()[0].glyphs[0]
+                .style
+                .color
+                .alpha
+        };
+        assert_eq!(alpha_at(500), 0.0);
+        assert_eq!(alpha_at(1_000), 1.0);
         assert_eq!(turn_at(1_000), -12.0, "entering as it is said");
         assert_eq!(turn_at(1_200), 0.0);
     }

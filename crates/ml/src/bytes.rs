@@ -1,0 +1,292 @@
+//! The byte multiply: the weight and the input as signed bytes, summed
+//! exactly, then scaled back to floats.
+
+use cutlass_simd::ml::{A_BYTES, B_BYTES, GROUP, MR, NR, tile8};
+use rayon::prelude::*;
+
+use crate::float::add_blocks;
+use crate::{PANELS, SMALL, SPLIT, STEPS};
+
+/// What one unit of a row's bytes is worth: its largest value over 127,
+/// or one for a row of zeros.
+fn scale_of(values: &[f32]) -> f32 {
+    let top = values
+        .iter()
+        .fold(0.0f32, |top, value| top.max(value.abs()));
+    if top > 0.0 && top.is_finite() {
+        top / 127.0
+    } else {
+        1.0
+    }
+}
+
+/// `value` in units of `1 / inverse`, rounded into -127..=127. A value
+/// that is not a number becomes zero.
+#[inline]
+fn to_byte(value: f32, inverse: f32) -> i8 {
+    // The cast saturates and sends NaN to zero; the clamp keeps -128 out,
+    // which the kernels rely on.
+    (value * inverse).round().clamp(-127.0, 127.0) as i8
+}
+
+/// A weight in bytes: `k` inputs by `n` outputs, packed in panels of
+/// [`NR`] columns, each column with its own scale.
+pub(crate) struct ByteMatrix {
+    k: usize,
+    n: usize,
+    /// For each panel, one entry per group of four inner steps; in each,
+    /// column `j`'s four bytes are at `j * 4`.
+    panels: Vec<[i8; B_BYTES]>,
+    /// What one unit of each column's bytes is worth.
+    scales: Vec<f32>,
+}
+
+impl ByteMatrix {
+    /// Packs the transpose of a weight stored as `n` rows of `k`.
+    pub(crate) fn from_weight(weight: &[f32], n: usize, k: usize) -> Self {
+        let groups = k.div_ceil(GROUP);
+        let scales: Vec<f32> = weight.chunks(k.max(1)).take(n).map(scale_of).collect();
+        let mut panels = vec![[0i8; B_BYTES]; n.div_ceil(NR) * groups];
+        panels
+            .par_chunks_mut(groups.max(1))
+            .enumerate()
+            .for_each(|(panel, entries)| {
+                for j in 0..NR.min(n.saturating_sub(panel * NR)) {
+                    let column = panel * NR + j;
+                    let (Some(row), Some(scale)) =
+                        (weight.get(column * k..(column + 1) * k), scales.get(column))
+                    else {
+                        continue;
+                    };
+                    let inverse = scale.recip();
+                    for (step, value) in row.iter().enumerate() {
+                        if let Some(entry) = entries.get_mut(step / GROUP) {
+                            entry[j * GROUP + step % GROUP] = to_byte(*value, inverse);
+                        }
+                    }
+                }
+            });
+        Self {
+            k,
+            n,
+            panels,
+            scales,
+        }
+    }
+
+    pub(crate) fn rows(&self) -> usize {
+        self.k
+    }
+
+    pub(crate) fn columns(&self) -> usize {
+        self.n
+    }
+
+    /// The bytes this holds.
+    pub(crate) fn held(&self) -> usize {
+        size_of_val(self.panels.as_slice()) + size_of_val(self.scales.as_slice())
+    }
+}
+
+/// An input in bytes, in strips of [`MR`] rows, each row with its own
+/// scale.
+struct ByteStrips {
+    m: usize,
+    groups: usize,
+    /// For each strip, one entry per group of four inner steps; in each,
+    /// row `i`'s four bytes are at `i * 4`.
+    strips: Vec<[i8; A_BYTES]>,
+    scales: Vec<f32>,
+}
+
+impl ByteStrips {
+    fn pack(a: &[f32], m: usize, k: usize) -> Self {
+        let groups = k.div_ceil(GROUP);
+        let scales: Vec<f32> = a.chunks(k.max(1)).take(m).map(scale_of).collect();
+        let mut strips = vec![[0i8; A_BYTES]; m.div_ceil(MR) * groups];
+        for (strip, entries) in strips.chunks_mut(groups.max(1)).enumerate() {
+            for i in 0..MR.min(m.saturating_sub(strip * MR)) {
+                let row = strip * MR + i;
+                let (Some(source), Some(scale)) = (a.get(row * k..(row + 1) * k), scales.get(row))
+                else {
+                    continue;
+                };
+                let inverse = scale.recip();
+                for (step, value) in source.iter().enumerate() {
+                    if let Some(entry) = entries.get_mut(step / GROUP) {
+                        entry[i * GROUP + step % GROUP] = to_byte(*value, inverse);
+                    }
+                }
+            }
+        }
+        Self {
+            m,
+            groups,
+            strips,
+            scales,
+        }
+    }
+}
+
+/// Adds `A ·` (panels `first..last` of `B`) to `c`, which is `a.m` rows of
+/// `width` columns: the columns those panels cover.
+fn add_panels(
+    a: &ByteStrips,
+    b: &ByteMatrix,
+    first: usize,
+    last: usize,
+    c: &mut [f32],
+    width: usize,
+) {
+    let groups = a.groups;
+    if groups == 0 || width == 0 {
+        return;
+    }
+    let strips = a.m.div_ceil(MR);
+    let mut block = first;
+    while block < last {
+        let block_end = (block + PANELS).min(last);
+        let mut step = 0;
+        while step < groups {
+            // A block of `STEPS` entries is 4 * STEPS inner steps: sums of
+            // at most 1,024 * 127 * 127, far inside 32 bits.
+            let steps = STEPS.min(groups - step);
+            for strip in 0..strips {
+                let at = strip * groups + step;
+                let Some(a_part) = a.strips.get(at..at + steps) else {
+                    continue;
+                };
+                for panel in block..block_end {
+                    let at = panel * groups + step;
+                    let Some(b_part) = b.panels.get(at..at + steps) else {
+                        continue;
+                    };
+                    let sums = tile8(a_part, b_part);
+                    let column = (panel - first) * NR;
+                    let take = NR.min(width.saturating_sub(column));
+                    let scales = b.scales.get(panel * NR..).unwrap_or_default();
+                    for (i, row) in sums.iter().enumerate() {
+                        let line = strip * MR + i;
+                        let at = line * width + column;
+                        let (Some(out), Some(row_scale)) =
+                            (c.get_mut(at..at + take), a.scales.get(line))
+                        else {
+                            continue;
+                        };
+                        for ((out, sum), scale) in out.iter_mut().zip(row).zip(scales) {
+                            *out = (*sum as f32 * row_scale).mul_add(*scale, *out);
+                        }
+                    }
+                }
+            }
+            step += steps;
+        }
+        block = block_end;
+    }
+}
+
+/// `c += a · b` across the thread pool, split the way the float product
+/// is; the sizes are the caller's to have checked.
+pub(crate) fn product_threads(a: &[f32], m: usize, b: &ByteMatrix, c: &mut [f32]) {
+    let (k, n) = (b.k, b.n);
+    if m == 0 || n == 0 || k == 0 {
+        return;
+    }
+    let threads = rayon::current_num_threads().max(1);
+    let panels = n.div_ceil(NR);
+    if threads == 1 || m.saturating_mul(k).saturating_mul(n) < SMALL {
+        add_panels(&ByteStrips::pack(a, m, k), b, 0, panels, c, n);
+        return;
+    }
+    if m >= 4 * n {
+        let rows = m.div_ceil(threads * SPLIT).next_multiple_of(MR);
+        c.par_chunks_mut(rows * n)
+            .zip(a.par_chunks(rows * k))
+            .for_each(|(c, a)| {
+                add_panels(&ByteStrips::pack(a, a.len() / k, k), b, 0, panels, c, n);
+            });
+        return;
+    }
+    let packed = ByteStrips::pack(a, m, k);
+    let share = panels.div_ceil(threads * SPLIT).max(1);
+    let blocks: Vec<(usize, usize, Vec<f32>)> = (0..panels.div_ceil(share))
+        .into_par_iter()
+        .map(|index| {
+            let first = index * share;
+            let last = (first + share).min(panels);
+            let width = (last * NR).min(n) - first * NR;
+            let mut block = vec![0.0; m * width];
+            add_panels(&packed, b, first, last, &mut block, width);
+            (first * NR, width, block)
+        })
+        .collect();
+    add_blocks(c, n, &blocks);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::tests::noise;
+
+    #[test]
+    fn a_byte_never_reaches_minus_128() {
+        for value in [-1.0e30, -128.4, -127.6, f32::NEG_INFINITY] {
+            assert_eq!(to_byte(value, 1.0), -127);
+        }
+        assert_eq!(to_byte(f32::INFINITY, 1.0), 127);
+        assert_eq!(to_byte(f32::NAN, 1.0), 0);
+        assert_eq!(to_byte(0.4, 1.0), 0);
+        assert_eq!(to_byte(0.6, 1.0), 1);
+    }
+
+    #[test]
+    fn a_row_of_zeros_or_of_no_numbers_has_a_scale_of_one() {
+        assert_eq!(scale_of(&[0.0, 0.0]), 1.0);
+        assert_eq!(scale_of(&[]), 1.0);
+        assert_eq!(scale_of(&[f32::INFINITY, 1.0]), 1.0);
+        assert_eq!(scale_of(&[-254.0, 1.0]), 2.0);
+    }
+
+    #[test]
+    fn the_byte_product_is_close_to_the_exact_one_at_every_edge() {
+        let mut seed = 5;
+        for (m, k, n) in [
+            (1, 1, 1),
+            (7, 3, 11),
+            (9, 13, 12),
+            (19, 300, 29),
+            (120, 17, 25),
+            (2_000, 40, 12),
+            (16, 300, 500),
+        ] {
+            let a: Vec<f32> = (0..m * k).map(|_| noise(&mut seed)).collect();
+            let weight: Vec<f32> = (0..n * k).map(|_| noise(&mut seed)).collect();
+            let b = ByteMatrix::from_weight(&weight, n, k);
+            let mut got = vec![0.25; m * n];
+            product_threads(&a, m, &b, &mut got);
+            for row in 0..m {
+                for col in 0..n {
+                    let mut want = 0.25f64;
+                    for step in 0..k {
+                        want += f64::from(a[row * k + step]) * f64::from(weight[col * k + step]);
+                    }
+                    // Each factor is off by at most half a unit of 1/127.
+                    let slack = 0.01 * (k as f64).sqrt() + 0.01;
+                    assert!((f64::from(got[row * n + col]) - want).abs() < slack);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_value_that_bytes_hold_exactly_comes_back_exactly() {
+        // Rows and columns whose largest value is 127 have a scale of one,
+        // so whole numbers go through unchanged.
+        let a = [127.0, -3.0, 0.0, 5.0, 1.0, 127.0, -127.0, 2.0];
+        let weight = [1.0, 2.0, -127.0, 4.0, 127.0, 0.0, 0.0, 1.0];
+        let b = ByteMatrix::from_weight(&weight, 2, 4);
+        let mut got = vec![0.0; 4];
+        product_threads(&a, 2, &b, &mut got);
+        assert_eq!(got, [141.0, 16_134.0, 16_392.0, 129.0]);
+    }
+}

@@ -3033,6 +3033,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "cutlass-ml"
+version = "0.8.0"
+dependencies = [
+ "cutlass-simd",
+ "rayon",
+]
+
+[[package]]
 name = "cutlass-model"
 version = "0.8.0"
 dependencies = [

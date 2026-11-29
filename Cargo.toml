@@ -62,6 +62,7 @@ members = [
     "crates/licenses",
     "crates/logger",
     "crates/lottie",
+    "crates/ml",
     "crates/model",
     "crates/picture",
     "crates/platform-android",

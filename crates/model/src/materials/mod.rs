@@ -27,7 +27,7 @@ pub use beat::{
 };
 pub use caption::{CaptionTemplateInfo, Kept, SubtitleKeywords, TextRange, keywords_in_ranges};
 pub use color::{MaterialCanvas, MaterialColorConfig};
-pub use draft::MaterialDraft;
+pub use draft::{COMBINATION_KIND, MaterialDraft};
 pub use effect::{
     BloomParams, MAX_GLOW_LEAN, MaterialAnimations, MaterialEffect, MaterialPluginEffect,
     MaterialVideoEffect, StickerAnimation, segment_bloom,

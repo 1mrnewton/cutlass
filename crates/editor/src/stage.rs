@@ -711,7 +711,6 @@ mod tests {
         inside.canvas_config.height = 1080;
         draft.materials.drafts.push(cutlass_model::MaterialDraft {
             id: "nest".into(),
-            combination_type: "compound".to_owned(),
             draft: Some(Box::new(inside)),
             ..cutlass_model::MaterialDraft::default()
         });

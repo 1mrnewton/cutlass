@@ -188,12 +188,8 @@ pub fn template_material(id: MaterialId, name: &str, inside: Draft) -> MaterialD
     inside.config.maintrack_adsorb = false;
     inside.duration = template_length(&inside);
     MaterialDraft {
-        id,
-        name: name.to_owned(),
-        combination_type: "compound".to_owned(),
-        draft: Some(Box::new(inside)),
         template: true,
-        ..MaterialDraft::default()
+        ..MaterialDraft::compound(id, name, inside)
     }
 }
 

@@ -192,13 +192,11 @@ pub fn create_compound(
     row.segments.push(compound);
     row.segments.sort_by_key(|segment| segment.target.start.0);
     ensure_apart(row)?;
-    draft.materials.drafts.push(MaterialDraft {
-        id: material_id.clone(),
-        name: COMPOUND_NAME.to_owned(),
-        combination_type: "compound".to_owned(),
-        draft: Some(Box::new(inside)),
-        ..MaterialDraft::default()
-    });
+    draft.materials.drafts.push(MaterialDraft::compound(
+        material_id.clone(),
+        COMPOUND_NAME,
+        inside,
+    ));
     Ok(())
 }
 

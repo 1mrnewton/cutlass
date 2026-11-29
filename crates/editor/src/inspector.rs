@@ -501,7 +501,6 @@ mod tests {
         let mut draft = Draft::empty("D");
         draft.materials.drafts.push(cutlass_model::MaterialDraft {
             id: "nest".into(),
-            combination_type: "compound".to_owned(),
             draft: Some(Box::new(Draft::empty("inside"))),
             ..cutlass_model::MaterialDraft::default()
         });

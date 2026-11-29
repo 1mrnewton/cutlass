@@ -553,17 +553,17 @@ impl PackageStore for Store {
     }
 }
 
-/// An effect segment running `package` over everything below it.
-fn global(draft: &mut Draft, id: &str, package: &str, render_index: i32) {
+/// An effect segment running `package` over everything below it, on a row
+/// of its own at `row` from the top: rows are drawn bottom first.
+fn global(draft: &mut Draft, id: &str, package: &str, row: usize) {
     let mut effect = MaterialEffect::new(id);
     effect.effect_id = package.to_owned();
     draft.materials.effects.push(effect);
-    let mut segment = Segment::new(id, id, TimeRange::new(0, 1_000_000));
-    segment.render_index = render_index;
+    let segment = Segment::new(id, id, TimeRange::new(0, 1_000_000));
     let mut track = Track::main(id);
     track.kind = TrackType::Effect;
     track.segments.push(segment);
-    draft.tracks.push(track);
+    draft.tracks.insert(row, track);
 }
 
 /// `package` on the orange clip itself.
@@ -610,7 +610,7 @@ fn effect_packages_over_the_clips_below_match() {
         (cutlass_effects::PIXELATE, &edged),
     ] {
         let mut draft = base.clone();
-        global(&mut draft, "fx", package, 11_000);
+        global(&mut draft, "fx", package, 0);
         let sources = packaged(&renderer, &store, package, &draft);
         assert!(
             matches!(sources.last(), Some(GpuSource::Package(_))),
@@ -619,9 +619,8 @@ fn effect_packages_over_the_clips_below_match() {
     }
     // Two, with a clip drawn between them.
     let mut draft = scene();
-    orange(&mut draft).render_index = 12_000;
-    global(&mut draft, "first", cutlass_effects::PIXELATE, 11_000);
-    global(&mut draft, "second", cutlass_effects::INVERT, 13_000);
+    global(&mut draft, "first", cutlass_effects::PIXELATE, 1);
+    global(&mut draft, "second", cutlass_effects::INVERT, 0);
     packaged(&renderer, &store, "pixelate under, invert over", &draft);
 }
 
@@ -677,7 +676,7 @@ fn a_package_the_store_does_not_have_leaves_the_picture() {
     let Some(renderer) = renderer() else { return };
     let store = Store::new("none");
     let mut draft = scene();
-    global(&mut draft, "fx", "not-published", 11_000);
+    global(&mut draft, "fx", "not-published", 0);
     on_clip(&mut draft, "mul", "not-published-either");
     let (gpu, cpu, sources) = both_with(&renderer, &draft, 300_000, &store);
     assert_eq!(cpu, both_with(&renderer, &scene(), 300_000, &store).1);

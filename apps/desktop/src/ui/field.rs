@@ -1,8 +1,9 @@
 //! Text fields: one line or several, with an optional hint and a leading
 //! icon or unit.
 //!
-//! A field keeps one size whatever its state. Hovering and typing change the
-//! color of its edge, never its width or height. Clicking anywhere in the
+//! A field keeps one size whatever its state. Hovering changes the color of
+//! its edge, never its width or height; typing leaves the edge as it is
+//! unless the field asks for a focus edge ([`Field::focus_edge`]). Clicking anywhere in the
 //! box, its padding included, puts the caret in it.
 
 use egui::{
@@ -38,6 +39,7 @@ pub struct Field<'t> {
     ink: Color32,
     fill: Color32,
     focus: bool,
+    focus_edge: bool,
     scrub: bool,
     secret: bool,
     salt: Option<IdSalt>,
@@ -73,6 +75,7 @@ impl<'t> Field<'t> {
             ink: tokens::TEXT,
             fill: tokens::FIELD_FILL,
             focus: false,
+            focus_edge: false,
             scrub: false,
             secret: false,
             salt: None,
@@ -148,6 +151,13 @@ impl<'t> Field<'t> {
         self
     }
 
+    /// Light the edge while the caret is in the field. Off by default: a
+    /// field being typed in looks as it does at rest.
+    pub fn focus_edge(mut self) -> Self {
+        self.focus_edge = true;
+        self
+    }
+
     /// Let the icon or unit be dragged sideways to change the value, as a
     /// number field's label is. The field reports the drag in
     /// [`FieldResponse::scrub`]; a field with no lead has nothing to drag.
@@ -214,7 +224,10 @@ impl<'t> Field<'t> {
                 rect,
                 CornerRadius::same(tokens::RADIUS_MD),
                 self.fill,
-                Stroke::new(tokens::HAIRLINE, edge(enabled, hovered, focused)),
+                Stroke::new(
+                    tokens::HAIRLINE,
+                    edge(enabled, hovered, focused && self.focus_edge),
+                ),
                 StrokeKind::Inside,
             );
         }
@@ -394,6 +407,7 @@ mod tests {
         ctx: egui::Context,
         text: String,
         rows: Option<usize>,
+        focus_edge: bool,
     }
 
     struct Frame {
@@ -409,6 +423,7 @@ mod tests {
                 ctx: egui::Context::default(),
                 text: text.to_owned(),
                 rows: None,
+                focus_edge: false,
             }
         }
 
@@ -417,6 +432,7 @@ mod tests {
             let mut cancelled = false;
             let mut focused = false;
             let rows = self.rows;
+            let focus_edge = self.focus_edge;
             let text = &mut self.text;
             let mut output = self.ctx.run_ui(
                 egui::RawInput {
@@ -425,10 +441,13 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    let field = match rows {
+                    let mut field = match rows {
                         None => Field::new(text),
                         Some(rows) => Field::multiline(text, rows),
                     };
+                    if focus_edge {
+                        field = field.focus_edge();
+                    }
                     let shown = field.hint("Name").width(200.0).show(ui);
                     committed |= shown.committed;
                     cancelled |= shown.cancelled;
@@ -493,8 +512,23 @@ mod tests {
     }
 
     #[test]
-    fn hover_and_focus_change_the_edge_color_not_the_size() {
+    fn typing_leaves_the_edge_as_it_is_by_default() {
         let mut run = Run::new("clip");
+        let rest = box_shape(&run.frame(vec![]).output);
+        let inside = rest.rect.center();
+        run.click(inside);
+        // Pointer moved off, so only the focus could light the edge.
+        let focused = run.frame(vec![Event::PointerMoved(pos2(390.0, 290.0))]);
+        assert!(focused.focused);
+        let focused = box_shape(&focused.output);
+        assert_eq!(focused.stroke.color, Color32::TRANSPARENT);
+        assert_eq!(focused.rect, rest.rect);
+    }
+
+    #[test]
+    fn hover_and_a_focus_edge_change_the_edge_color_not_the_size() {
+        let mut run = Run::new("clip");
+        run.focus_edge = true;
         let rest = box_shape(&run.frame(vec![]).output);
         assert_eq!(rest.stroke.color, Color32::TRANSPARENT);
 

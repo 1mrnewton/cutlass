@@ -20,6 +20,7 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use cutlass_ml::{Linear, Precision, relu, sigmoid};
 
@@ -46,6 +47,21 @@ const ARCHIVE: &str = "parakeet-unified-en-0.6b.nemo";
 /// An encoder standing in for this model's own: log-mel rows of 128 and their
 /// count in, output rows of 1024 out.
 type EncoderFn<'a> = dyn FnMut(&[f32], usize) -> Option<Vec<f32>> + 'a;
+
+/// Where a recognition spent its time, from
+/// [`ParakeetUnified::recognize_timed`].
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Stages {
+    /// The log-mel front end.
+    pub mel: Duration,
+    pub encoder: Duration,
+    /// The joint's view of the frames, the prediction network and the
+    /// greedy search.
+    pub decoder: Duration,
+    /// Moving each word's start back to where its sound begins.
+    pub onsets: Duration,
+}
 
 /// FastConformer RNN-T.
 pub struct ParakeetUnified {
@@ -187,13 +203,23 @@ impl ParakeetUnified {
         pcm: &Pcm,
         encoder: &mut EncoderFn<'_>,
     ) -> Result<Vec<Utterance>, RecognizeError> {
-        self.recognize_all(pcm, Some(encoder))
+        self.recognize_all(pcm, Some(encoder), &mut Stages::default())
+    }
+
+    /// Recognizes `pcm` and says where the time went. `tools/ml-bench` and
+    /// the `stages` example use it to time a phone.
+    #[doc(hidden)]
+    pub fn recognize_timed(&self, pcm: &Pcm) -> Result<(Vec<Utterance>, Stages), RecognizeError> {
+        let mut stages = Stages::default();
+        let heard = self.recognize_all(pcm, None, &mut stages)?;
+        Ok((heard, stages))
     }
 
     fn recognize_all(
         &self,
         pcm: &Pcm,
         mut encoder: Option<&mut EncoderFn<'_>>,
+        stages: &mut Stages,
     ) -> Result<Vec<Utterance>, RecognizeError> {
         if pcm.sample_rate != features::SAMPLE_RATE {
             return Err(RecognizeError::SampleRate {
@@ -209,7 +235,7 @@ impl ParakeetUnified {
                 Some(encoder) => Some(&mut **encoder),
                 None => None,
             };
-            let mut part = self.recognize_span(&pcm.samples[offset..end], encoder)?;
+            let mut part = self.recognize_span(&pcm.samples[offset..end], encoder, stages)?;
             let shift = i64::try_from(offset / (features::SAMPLE_RATE as usize / 1_000))
                 .map_err(|_| RecognizeError::WordTime)?;
             for word in &mut part {
@@ -236,13 +262,17 @@ impl ParakeetUnified {
         &self,
         samples: &[f32],
         encoder: Option<&mut EncoderFn<'_>>,
+        stages: &mut Stages,
     ) -> Result<Vec<RecognizedWord>, RecognizeError> {
+        let started = Instant::now();
         let mel = features::nemo_mel(samples, &self.window, &self.filterbank, MELS)
             .map_err(|_| RecognizeError::Model)?;
         let frames = mel.len() / MELS;
+        stages.mel += started.elapsed();
         if frames == 0 {
             return Ok(Vec::new());
         }
+        let started = Instant::now();
         let encoded = match encoder {
             Some(encoder) => encoder(&mel, frames).ok_or(RecognizeError::Model)?,
             None => {
@@ -252,6 +282,8 @@ impl ParakeetUnified {
                     .0
             }
         };
+        stages.encoder += started.elapsed();
+        let started = Instant::now();
         let time = encoded.len() / HIDDEN;
         // The joint's view of every frame, in one product.
         let acoustic = self
@@ -276,8 +308,11 @@ impl ParakeetUnified {
         }
         let mut words = parakeet::pieces_to_words(&spans, &self.vocab, ENCODER_HOP_MS, true)
             .map_err(|_| RecognizeError::Search)?;
+        stages.decoder += started.elapsed();
+        let started = Instant::now();
         // RNN-T gives a word near its end; its start is where the sound is.
         crate::onset::pull_starts(&mut words, samples, features::SAMPLE_RATE);
+        stages.onsets += started.elapsed();
         Ok(words)
     }
 
@@ -340,7 +375,7 @@ impl Recognizer for ParakeetUnified {
     }
 
     fn recognize(&self, pcm: &Pcm) -> Result<Vec<Utterance>, RecognizeError> {
-        self.recognize_all(pcm, None)
+        self.recognize_all(pcm, None, &mut Stages::default())
     }
 }
 

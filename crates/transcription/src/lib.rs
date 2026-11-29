@@ -63,7 +63,7 @@ pub use lines::{
 pub use model::{AcousticModel, AcousticWeights, LocalRecognizer, ModelError};
 pub use parakeet::Parakeet;
 pub use prepare::{Pcm, PcmSource, PrepareError, fit};
-pub use unified::ParakeetUnified;
+pub use unified::{ParakeetUnified, Stages};
 pub use words::{RecognizedWord, Utterance, WordError, columns};
 
 /// The speech setting. Remote recognition stays unwired.

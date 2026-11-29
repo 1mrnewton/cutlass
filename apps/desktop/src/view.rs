@@ -564,12 +564,13 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
         update_dialog(shell, ui);
     }
     restart_for_update(shell, ui, view);
-    dropped_files(shell, ui);
+    let templates = template::templates_root(&projects_root(view));
+    dropped_files(shell, ui, &templates);
 }
 
 /// Files dragged over the window are named on a scrim; dropped, a project
 /// folder opens and files import into the open project.
-fn dropped_files(shell: &mut Shell, ui: &Ui) {
+fn dropped_files(shell: &mut Shell, ui: &Ui, templates: &std::path::Path) {
     let (hovered, dropped) = ui.input(|input| {
         (
             input.raw.hovered_files.len(),
@@ -601,6 +602,16 @@ fn dropped_files(shell: &mut Shell, ui: &Ui) {
             FontId::proportional(18.0),
             tokens::TEXT,
         );
+    }
+    // Template packages install wherever they are dropped; the rest open
+    // or import as before.
+    let (bundles, dropped): (Vec<_>, Vec<_>) = dropped
+        .into_iter()
+        .partition(|path| path.is_file() && cutlass_store::is_bundle(path));
+    if !bundles.is_empty()
+        && let Err(error) = shell.install_templates(&bundles, templates)
+    {
+        shell.notice_error(&error);
     }
     if !dropped.is_empty()
         && let Err(error) = shell.drop_files(&dropped)
@@ -751,6 +762,7 @@ fn projects_home(
             template::home_tabs(ui, &mut view.template);
             if view.template.tab == template::HomeTab::Templates {
                 template::templates_page(shell, ui, &mut view.template, &root);
+                template::ask_template_files(&mut view.template, &mut view.dialogs, parent);
                 return;
             }
             if new_project_button(ui) {
@@ -892,12 +904,18 @@ fn project_card(ui: &mut Ui, shell: &mut Shell, project: &ListedProject) -> bool
     } else {
         modified_label(project.modified)
     };
-    card(ui, shell, &project.path, &project.name, &meta)
+    card(ui, shell, &project.path, &project.name, &meta).clicked()
 }
 
 /// A card at home: the folder's first frame over a name and a line under
 /// it. A template's card is drawn the same way as a project's.
-fn card(ui: &mut Ui, shell: &mut Shell, path: &std::path::Path, name: &str, meta: &str) -> bool {
+fn card(
+    ui: &mut Ui,
+    shell: &mut Shell,
+    path: &std::path::Path,
+    name: &str,
+    meta: &str,
+) -> egui::Response {
     const WIDTH: f32 = 220.0;
     const PICTURE: f32 = 124.0;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(WIDTH, PICTURE + 60.0), Sense::click());
@@ -943,7 +961,7 @@ fn card(ui: &mut Ui, shell: &mut Shell, path: &std::path::Path, name: &str, meta
         FontId::proportional(12.0),
         tokens::MUTED,
     );
-    response.clicked()
+    response
 }
 
 fn modified_label(time: std::time::SystemTime) -> String {
@@ -10867,6 +10885,17 @@ fn apply_dialog(shell: &mut Shell, view: &mut ViewState, finished: Finished) {
         Picker::TemplateMedia(_) => {
             template::picked(shell, &mut view.template, &path);
             Ok(())
+        }
+        Picker::ExportTemplate => match view.template.exporting.take() {
+            Some(template) => Shell::export_template(&template, &path).map(|()| {
+                shell.set_notice(format!("Exported the template to {}", path.display()));
+            }),
+            None => Ok(()),
+        },
+        Picker::InstallTemplate => {
+            let root = template::templates_root(&projects_root(view));
+            view.template.refresh();
+            shell.install_templates(&[path], &root)
         }
         Picker::SaveLog => Shell::export_log(&path).map(|()| {
             shell.set_notice(format!("Saved the log to {}", path.display()));

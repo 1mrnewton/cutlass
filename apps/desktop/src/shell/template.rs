@@ -242,6 +242,34 @@ impl Shell {
         cutlass_store::delete_template(template).map_err(ShellError::Store)
     }
 
+    /// Write the template at `template` to `file` as one package file that
+    /// another person can install.
+    pub fn export_template(template: &Path, file: &Path) -> Result<(), ShellError> {
+        cutlass_store::export_template(template, file).map_err(ShellError::Store)?;
+        cutlass_logger::info!("exported a template to {}", file.display());
+        Ok(())
+    }
+
+    /// Install each template package in `files` into `root`, and say how
+    /// many landed. The first that fails stops the rest.
+    pub fn install_templates(&mut self, files: &[PathBuf], root: &Path) -> Result<(), ShellError> {
+        let mut names = Vec::new();
+        for file in files {
+            let folder = cutlass_store::install_bundle(file, root).map_err(ShellError::Store)?;
+            cutlass_logger::info!("installed a template at {}", folder.display());
+            names.push(
+                cutlass_store::listed_template(&folder)
+                    .map_or_else(|| "template".to_owned(), |listed| listed.name),
+            );
+        }
+        match names.as_slice() {
+            [] => {}
+            [name] => self.set_notice(format!("Added the template {name}")),
+            many => self.set_notice(format!("Added {} templates", many.len())),
+        }
+        Ok(())
+    }
+
     /// Add the template a shelf card names at the end of the main row, as
     /// one clip, and pick it.
     pub fn add_template(&mut self, card_id: &str) -> Result<(), ShellError> {
@@ -819,6 +847,45 @@ mod tests {
         assert!(Shell::list_templates(&temp.path.join("Templates")).is_empty());
         // The project keeps playing its own copy.
         assert!(desktop.template_clip(&clip).is_some());
+    }
+
+    #[test]
+    fn an_exported_template_installs_on_another_machine_and_is_used() {
+        let temp = Temp::new();
+        let (mut desktop, _, template) = used(&temp);
+        let package = temp.path.join("Beach day.cutlassb");
+        Shell::export_template(&template, &package).unwrap();
+        assert!(cutlass_store::is_bundle(&package));
+        // Another person's templates folder.
+        let theirs = temp.path.join("Elsewhere").join("Templates");
+        desktop
+            .install_templates(std::slice::from_ref(&package), &theirs)
+            .unwrap();
+        assert_eq!(desktop.notice(), "Added the template Beach day");
+        let listed = Shell::list_templates(&theirs);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "Beach day");
+        assert_eq!(listed[0].slots, 2);
+        // Installing it again keeps both.
+        desktop
+            .install_templates(&[package.clone(), package], &theirs)
+            .unwrap();
+        assert_eq!(desktop.notice(), "Added 2 templates");
+        assert_eq!(Shell::list_templates(&theirs).len(), 3);
+        // It starts a project like any template.
+        desktop
+            .use_template(
+                &listed[0].path,
+                &temp.path.join("Elsewhere").join("Projects"),
+            )
+            .unwrap();
+        let clip = desktop.selected().cloned().unwrap();
+        assert_eq!(desktop.template_clip(&clip).unwrap().unfilled, 2);
+        // A file that is not a package is refused and adds nothing.
+        let junk = temp.path.join("junk.cutlassb");
+        std::fs::write(&junk, b"not a package").unwrap();
+        assert!(desktop.install_templates(&[junk], &theirs).is_err());
+        assert_eq!(Shell::list_templates(&theirs).len(), 3);
     }
 
     #[test]

@@ -451,7 +451,7 @@ fn carry_linked_media(folder: &mut Folder, target: &Path) -> Result<(), StoreErr
 
 /// The first free folder under `root` for `name`: the name made safe for
 /// a folder, then "… 2", "… 3", ….
-fn free_folder(root: &Path, name: &str) -> Result<PathBuf, StoreError> {
+pub(crate) fn free_folder(root: &Path, name: &str) -> Result<PathBuf, StoreError> {
     let stem: String = name
         .chars()
         .map(|c| {

@@ -10,6 +10,7 @@
 
 mod atomic;
 mod backup;
+mod bundle;
 mod enhance;
 mod folder;
 mod hold;
@@ -28,6 +29,9 @@ use std::fmt;
 use std::path::PathBuf;
 
 pub use backup::copy_backup;
+pub use bundle::{
+    BUNDLE_EXTENSION, BUNDLE_FORMAT_VERSION, BundleInfo, export_template, install_bundle, is_bundle,
+};
 pub use cutlass_model::Draft;
 pub use enhance::{EnhanceKey, enhanced_file, find_enhanced};
 pub use folder::{

@@ -252,6 +252,19 @@ pub(crate) struct TemplateView {
     pub(super) pending: Option<TemplateAsk>,
     listed: Vec<ListedTemplate>,
     listed_at: Option<Instant>,
+    /// The template whose package file the save picker is asking for.
+    pub(super) exporting: Option<PathBuf>,
+    /// A file picker the Templates tab asked for this frame.
+    asks: Option<FileAsk>,
+}
+
+/// A file picker the Templates tab wants opened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum FileAsk {
+    /// Where to write this template's package, named for it.
+    Export { template: PathBuf, name: String },
+    /// A package file to add.
+    Install,
 }
 
 pub(super) struct SaveSheet {
@@ -275,6 +288,11 @@ impl TemplateView {
             self.listed_at = Some(Instant::now());
         }
         &self.listed
+    }
+
+    /// Read the folder again on the next frame.
+    pub(super) fn refresh(&mut self) {
+        self.listed_at = None;
     }
 
     pub(super) fn open_save(&mut self, shell: &Shell) {
@@ -323,6 +341,10 @@ pub(super) fn templates_page(
     projects: &Path,
 ) -> bool {
     view.listed(projects);
+    if ui.add(ui::Button::new("Add from file…")).clicked() {
+        view.asks = Some(FileAsk::Install);
+    }
+    ui.add_space(16.0);
     if view.listed.is_empty() {
         ui.label(
             RichText::new(
@@ -335,15 +357,29 @@ pub(super) fn templates_page(
         return false;
     }
     let mut chosen = None;
+    let mut asks = None;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(16.0, 16.0);
         for template in &view.listed {
             let meta = template_meta(template);
-            if super::card(ui, shell, &template.path, &template.name, &meta) {
+            let card = super::card(ui, shell, &template.path, &template.name, &meta);
+            if card.clicked() {
                 chosen = Some(template.path.clone());
             }
+            card.context_menu(|ui| {
+                if ui.button("Export…").clicked() {
+                    asks = Some(FileAsk::Export {
+                        template: template.path.clone(),
+                        name: template.name.clone(),
+                    });
+                    ui.close();
+                }
+            });
         }
     });
+    if asks.is_some() {
+        view.asks = asks;
+    }
     let Some(template) = chosen else {
         return false;
     };
@@ -353,6 +389,22 @@ pub(super) fn templates_page(
             shell.notice_error(&error);
             false
         }
+    }
+}
+
+/// Open the picker the Templates tab asked for, if any.
+pub(super) fn ask_template_files(
+    view: &mut TemplateView,
+    dialogs: &mut crate::dialogs::Dialogs,
+    parent: Option<&eframe::Frame>,
+) {
+    match view.asks.take() {
+        Some(FileAsk::Export { template, name }) => {
+            view.exporting = Some(template);
+            dialogs.export_template(parent, &name);
+        }
+        Some(FileAsk::Install) => dialogs.install_template(parent),
+        None => {}
     }
 }
 

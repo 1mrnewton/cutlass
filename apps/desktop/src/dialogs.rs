@@ -25,6 +25,10 @@ pub(crate) enum Picker {
     Cover,
     /// A file for a template slot by its place, or for the music with `None`.
     TemplateMedia(Option<usize>),
+    /// Where to write a template's package file.
+    ExportTemplate,
+    /// A template package file to add.
+    InstallTemplate,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -119,6 +123,37 @@ impl Dialogs {
     pub(crate) fn template_media(&mut self, parent: Option<&eframe::Frame>, index: Option<usize>) {
         let dialog = dialog(parent);
         self.start(Picker::TemplateMedia(index), async move {
+            dialog
+                .pick_file()
+                .await
+                .map(|file| file.path().to_path_buf())
+        });
+    }
+
+    /// Ask where to write a template's package, offering `name`.
+    pub(crate) fn export_template(&mut self, parent: Option<&eframe::Frame>, name: &str) {
+        let stem = if name.trim().is_empty() {
+            "Template"
+        } else {
+            name.trim()
+        };
+        let extension = cutlass_store::BUNDLE_EXTENSION;
+        let dialog = dialog(parent)
+            .set_file_name(format!("{stem}.{extension}"))
+            .add_filter("Cutlass template", &[extension]);
+        self.start(Picker::ExportTemplate, async move {
+            dialog
+                .save_file()
+                .await
+                .map(|file| with_extension(file.path(), extension))
+        });
+    }
+
+    /// Ask for a template package to add.
+    pub(crate) fn install_template(&mut self, parent: Option<&eframe::Frame>) {
+        let dialog =
+            dialog(parent).add_filter("Cutlass template", &[cutlass_store::BUNDLE_EXTENSION]);
+        self.start(Picker::InstallTemplate, async move {
             dialog
                 .pick_file()
                 .await

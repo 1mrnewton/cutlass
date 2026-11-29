@@ -1,9 +1,11 @@
 //! The GPU the pictures are drawn on: one per process, opened on a thread
 //! of its own.
 //!
-//! Opening it builds every pipeline the renderer has, which is slow on a
-//! phone: 26 s on a Galaxy Note10+, five effect pipelines at about 5 s
-//! each. Opened inside a project's first frame, that held the host's thread
+//! Building every pipeline the renderer has is slow on a phone: 26 s on a
+//! Galaxy Note10+. The renderer builds each group on first use, and the
+//! rest are built here on a thread of their own once the GPU opens.
+//!
+//! Opened inside a project's first frame, the GPU held the host's thread
 //! and every call the interface made waited behind it. So a shell starts it
 //! at launch with [`warm_up_gpu`], every project the process opens draws
 //! on the same one, and a caller waits for it with [`wait_for_gpu`] on its
@@ -88,7 +90,35 @@ fn open() -> Result<Arc<Renderer>, String> {
         Ok(_) => cutlass_logger::info!("the GPU opened in {:.1?}", started.elapsed()),
         Err(error) => cutlass_logger::warn!("the GPU did not open: {error}"),
     }
-    renderer.map(Arc::new)
+    let renderer = renderer.map(Arc::new)?;
+    warm_rest(&renderer);
+    Ok(renderer)
+}
+
+/// Build the pipeline groups no picture has asked for yet, on a thread of
+/// their own, so the first picture builds only what it draws with and an
+/// effect used later is ready. Logs what each group took.
+fn warm_rest(renderer: &Arc<Renderer>) {
+    let renderer = Arc::clone(renderer);
+    let spawned = std::thread::Builder::new()
+        .name("cutlass-gpu-warm".to_owned())
+        .spawn(move || {
+            let started = Instant::now();
+            renderer.warm();
+            let times: Vec<String> = renderer
+                .pipeline_times()
+                .iter()
+                .map(|(name, took)| format!("{name} {took:.1?}"))
+                .collect();
+            cutlass_logger::info!(
+                "every pipeline built {:.1?} after the GPU opened: {}",
+                started.elapsed(),
+                times.join(", ")
+            );
+        });
+    if let Err(error) = spawned {
+        cutlass_logger::warn!("the pipelines were not warmed: {error}");
+    }
 }
 
 /// Start opening this process's GPU on a thread of its own, if it is not

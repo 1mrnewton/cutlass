@@ -16,7 +16,7 @@
 
 mod media;
 mod planes;
-mod slice;
+mod preview;
 
 #[cfg(target_os = "android")]
 mod aaudio;
@@ -28,7 +28,7 @@ pub use aaudio::{OutputQueue, StreamSink};
 #[cfg(not(target_os = "android"))]
 pub use off::{OutputQueue, StreamSink};
 
-pub use slice::QueueError;
+pub use preview::QueueError;
 
 pub use media::{
     register_decoders, register_decoders_with, register_encoders, register_encoders_with,

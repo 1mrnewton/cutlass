@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use cutlass_audio_stream::Stream;
 
-use crate::slice::{QueueError, layout};
+use crate::preview::{QueueError, layout};
 
 /// An AAudio output. This host cannot open one.
 pub struct OutputQueue {

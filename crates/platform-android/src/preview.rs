@@ -52,7 +52,10 @@ mod tests {
 
     #[test]
     fn a_stream_refusal_keeps_its_reason() {
-        assert_eq!(QueueError::from(StreamError::Truncated), QueueError::Truncated);
+        assert_eq!(
+            QueueError::from(StreamError::Truncated),
+            QueueError::Truncated
+        );
         assert_eq!(QueueError::from(StreamError::Hostile), QueueError::Hostile);
         assert_eq!(QueueError::from(StreamError::Format), QueueError::Format);
     }

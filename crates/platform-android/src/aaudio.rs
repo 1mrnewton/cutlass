@@ -21,7 +21,7 @@ use std::time::Instant;
 
 use cutlass_audio_stream::Stream;
 
-use crate::slice::{QueueError, layout};
+use crate::preview::{QueueError, layout};
 
 const OK: i32 = 0;
 const DIRECTION_OUTPUT: i32 = 0;

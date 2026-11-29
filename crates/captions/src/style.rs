@@ -52,6 +52,9 @@ pub struct CaptionStyle {
     /// on its page starts, so a box or size does not blink off between
     /// words.
     pub hold: bool,
+    /// How a marked word looks, over its time look; none draws it as the
+    /// spoken word.
+    pub keyword: Option<WordLook>,
 }
 
 const fn limits(words_per_line: usize, lines_per_page: usize) -> PageLimits {
@@ -73,6 +76,7 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
         reading: PLAIN,
         read: PLAIN,
         hold: true,
+        keyword: None,
     },
     CaptionStyle {
         key: "karaoke",
@@ -82,6 +86,7 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
         reading: ink(YELLOW),
         read: ink(YELLOW),
         hold: true,
+        keyword: None,
     },
     CaptionStyle {
         key: "highlight",
@@ -95,6 +100,7 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
         },
         read: PLAIN,
         hold: true,
+        keyword: None,
     },
     CaptionStyle {
         key: "pop",
@@ -108,6 +114,7 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
         },
         read: PLAIN,
         hold: true,
+        keyword: None,
     },
     CaptionStyle {
         key: "word-by-word",
@@ -120,6 +127,7 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
         },
         read: PLAIN,
         hold: true,
+        keyword: None,
     },
     CaptionStyle {
         key: "one-word",
@@ -132,6 +140,7 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
         },
         read: PLAIN,
         hold: true,
+        keyword: None,
     },
     CaptionStyle {
         key: "neon",
@@ -141,6 +150,7 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
         reading: ink(color(0x3D, 0xE0, 0xFF, 1.0)),
         read: ink(color(0xFF, 0xFF, 0xFF, 0.7)),
         hold: true,
+        keyword: None,
     },
     CaptionStyle {
         key: "bold-box",
@@ -154,6 +164,7 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
         },
         read: PLAIN,
         hold: true,
+        keyword: None,
     },
     CaptionStyle {
         key: "fade",
@@ -163,6 +174,7 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
         reading: PLAIN,
         read: ink(color(0xFF, 0xFF, 0xFF, 0.45)),
         hold: true,
+        keyword: None,
     },
     CaptionStyle {
         key: "rise",
@@ -176,6 +188,7 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
         },
         read: PLAIN,
         hold: true,
+        keyword: None,
     },
 ];
 
@@ -202,7 +215,7 @@ impl CaptionStyle {
     /// `font_size` pixels: one held value each.
     #[must_use]
     pub fn styles(&self, font_size: f64) -> RangeStyles {
-        let keyword = self.reading;
+        let keyword = self.keyword.unwrap_or(self.reading);
         RangeStyles {
             unread: curves(self.unread, font_size),
             reading: curves(self.reading, font_size),
@@ -278,6 +291,25 @@ mod tests {
             CAPTION_STYLES.map(|style| style.key),
             cutlass_model::CAPTION_STYLE_KEYS
         );
+    }
+
+    #[test]
+    fn a_keyword_takes_its_own_look_or_the_spoken_one() {
+        let karaoke = caption_style("karaoke").unwrap();
+        assert_eq!(karaoke.styles(64.0).keyword, karaoke.styles(64.0).reading);
+        let marked = CaptionStyle {
+            keyword: Some(WordLook {
+                color: color(0xFF, 0x00, 0x00, 1.0),
+                scale: 1.4,
+                ..PLAIN
+            }),
+            ..*karaoke
+        };
+        let keyword = marked.styles(64.0).keyword.sample(GROW_MS).unwrap();
+        assert_eq!(keyword.color.green, 0.0);
+        assert_eq!(keyword.scale_x, 1.4);
+        // The spoken look is left as it was.
+        assert_eq!(marked.styles(64.0).reading, karaoke.styles(64.0).reading);
     }
 
     #[test]

@@ -1392,10 +1392,26 @@ impl Shell {
     }
 
     /// Rewrite the selected title's words in `case`. A rich title keeps its
-    /// ranges. Words already in that case are not an undo step.
+    /// ranges. A caption rewrites its timed words, each keeping its time, on
+    /// every main caption while "Apply to all main captions" is on. Words
+    /// already in that case are not an undo step.
     pub fn set_text_case(&mut self, case: LetterCase) -> Result<(), ShellError> {
         let segment_id = self.text_segment()?;
         self.refuse_locked(&segment_id)?;
+        let draft = self.session_draft()?;
+        if !cutlass_editor::caption_rows(draft, &segment_id).is_empty() {
+            let requests = cutlass_editor::caption_case_requests(
+                draft,
+                &segment_id,
+                case,
+                self.all_captions(),
+            )
+            .map_err(caption_miss)?;
+            if requests.is_empty() {
+                return Ok(());
+            }
+            return self.apply_requests(&requests);
+        }
         let words = self.text_words().unwrap_or_default();
         let content = case.apply(&words);
         if content == words {
@@ -3141,6 +3157,25 @@ pub(super) mod tests {
             );
             assert!(seen.insert(picture.rgba), "{tile:?} draws its own");
         }
+    }
+
+    #[test]
+    fn a_caption_case_keeps_each_word_time_and_is_one_step() {
+        let temp = Temp::new();
+        let mut desktop = every_kind(&temp);
+        pick(&mut desktop, "subtitle");
+        let before = desktop.draft().unwrap().clone();
+        desktop.set_text_case(super::LetterCase::Upper).unwrap();
+        let inspection = desktop.inspection().unwrap();
+        assert_eq!(inspection.words.text, ["ONE", "TWO"]);
+        assert_eq!(inspection.words.start_time, [0, 500]);
+        assert_eq!(inspection.words.end_time, [400, 900]);
+        assert_eq!(inspection.text.as_deref(), Some("ONE TWO"));
+        let revision = desktop.revision();
+        desktop.set_text_case(super::LetterCase::Upper).unwrap();
+        assert_eq!(desktop.revision(), revision);
+        desktop.undo().unwrap();
+        assert_eq!(desktop.draft().unwrap(), &before);
     }
 
     #[test]

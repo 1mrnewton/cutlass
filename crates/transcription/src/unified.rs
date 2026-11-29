@@ -143,6 +143,12 @@ impl ParakeetUnified {
         }
     }
 
+    /// The model from the packed file in `dir` and nothing else: an error
+    /// when that file is missing or is not one this build reads.
+    pub fn from_packed(dir: &Path) -> Result<Self, ModelError> {
+        Self::open_packed(&dir.join(Self::PACKED))
+    }
+
     fn open_packed(path: &Path) -> Result<Self, ModelError> {
         let weights = Packed::open(path)?;
         let vocab = weights.vocabulary().to_vec();

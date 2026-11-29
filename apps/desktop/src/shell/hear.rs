@@ -270,11 +270,7 @@ mod tests {
     fn the_assistant_hears_a_stretch_with_the_real_model() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../local-files");
         let sound = root.join("Expo - You Don't Need a Mac to Build iOS Apps Anymore.m4a");
-        if !sound.is_file()
-            || !super::speech_model::speech_model_dir()
-                .join(super::speech_model::SPEECH.file)
-                .is_file()
-        {
+        if !sound.is_file() || !super::speech_model::speech_model_here() {
             cutlass_transcription::weights_missing("the sound or the speech model");
             eprintln!("skipped: the sound or the speech model is missing");
             return;

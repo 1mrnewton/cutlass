@@ -5,6 +5,11 @@
 //! revision, checked against the SHA-256 that page publishes. The user is
 //! asked first: it is 2.5 GB under the NVIDIA Open Model License. A stopped
 //! download keeps its pieces and the next one continues from them.
+//!
+//! The download is the model as NVIDIA publishes it, in 32-bit floats.
+//! Cutlass runs it in bytes, so it writes its own file from the download
+//! (0.65 GB) and loads from that. The download stays beside it for now:
+//! a build from before the packed file reads only the download.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -12,6 +17,8 @@ use std::time::Duration;
 use cutlass_download::{
     Checksum, DownloadError, Downloader, Fetcher, Http, Job, Priority, Progress as Fetched,
 };
+
+use cutlass_transcription::{ModelError, ParakeetUnified};
 
 use super::{Shell, ShellError};
 use crate::jobs::Progress;
@@ -41,11 +48,16 @@ pub const SPEECH_MODEL_QUESTION: &str = "Transcripts and the assistant's hearing
     speech model, NVIDIA Parakeet (2.5 GB, from Hugging Face, under the NVIDIA Open Model \
     License). Download it into Cutlass's Models folder?";
 
+/// Whether `dir` holds the speech model, as downloaded or as packed.
+fn has_model(dir: &Path) -> bool {
+    dir.join(SPEECH.file).is_file() || ParakeetUnified::packed(dir)
+}
+
 /// The folder holding the speech model: the one in `Models`, or in a debug
 /// build the checkout's `local-files` copy when `Models` has none.
 pub(super) fn speech_model_dir() -> PathBuf {
     let installed = Shell::home().models().join(SPEECH.folder);
-    if installed.join(SPEECH.file).is_file() {
+    if has_model(&installed) {
         return installed;
     }
     #[cfg(debug_assertions)]
@@ -53,7 +65,7 @@ pub(super) fn speech_model_dir() -> PathBuf {
         let checkout = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../../local-files")
             .join(SPEECH.folder);
-        if checkout.join(SPEECH.file).is_file() {
+        if has_model(&checkout) {
             return checkout;
         }
     }
@@ -62,7 +74,35 @@ pub(super) fn speech_model_dir() -> PathBuf {
 
 /// Whether the speech model is on this machine.
 pub(super) fn speech_model_here() -> bool {
-    speech_model_dir().join(SPEECH.file).is_file()
+    has_model(&speech_model_dir())
+}
+
+/// Load the speech model from wherever it is on this machine.
+pub(super) fn load_speech_model() -> Result<ParakeetUnified, ModelError> {
+    load_from(&speech_model_dir())
+}
+
+/// Load the speech model from `dir`, writing the packed file first when
+/// only the download is there.
+fn load_from(dir: &Path) -> Result<ParakeetUnified, ModelError> {
+    let download = dir.join(SPEECH.file);
+    if !ParakeetUnified::packed(dir) && download.is_file() {
+        // A packed file that cannot be written (a full disk) is not a
+        // model that cannot load: the download still does.
+        let _ = ParakeetUnified::pack(dir);
+    }
+    if ParakeetUnified::packed(dir) {
+        match ParakeetUnified::from_packed(dir) {
+            Ok(model) => return Ok(model),
+            // A packed file this build does not read, such as one from a
+            // version with another format. Without it the download makes a
+            // new one, or the model is offered for download again.
+            Err(_) => {
+                let _ = std::fs::remove_file(dir.join(ParakeetUnified::PACKED));
+            }
+        }
+    }
+    ParakeetUnified::cpu(dir)
 }
 
 /// Fetch `model` into `models/<folder>/<file>`: written beside it as
@@ -123,6 +163,12 @@ impl Shell {
         self.start_job("Download the speech model", move |progress| {
             progress.stage("Downloading the speech model");
             let result = fetch_model(&SPEECH, &models, progress);
+            if result.is_ok() {
+                // Written now so the first transcript does not wait for
+                // it. A failure here is tried again at the first load.
+                progress.stage("Preparing the speech model");
+                let _ = ParakeetUnified::pack(&models.join(SPEECH.folder));
+            }
             Box::new(move |shell: &mut Shell| match result {
                 Ok(_) => {
                     shell.set_notice("The speech model is ready");
@@ -209,6 +255,65 @@ mod tests {
             }
         });
         url
+    }
+
+    fn folder(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "cutlass-speech-model-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_packed_file_that_does_not_load_is_removed_so_the_model_is_offered_again() {
+        use cutlass_transcription::ParakeetUnified;
+
+        let dir = folder("bad");
+        assert!(!super::has_model(&dir));
+        assert!(super::load_from(&dir).is_err());
+        std::fs::write(dir.join(ParakeetUnified::PACKED), b"an older format").unwrap();
+        assert!(super::has_model(&dir));
+        assert!(super::load_from(&dir).is_err());
+        assert!(!super::has_model(&dir));
+        // A download that is not a model does not load either, and is
+        // left for the downloader's checksum to judge.
+        std::fs::write(dir.join(super::SPEECH.file), b"not an archive").unwrap();
+        assert!(super::load_from(&dir).is_err());
+        assert!(dir.join(super::SPEECH.file).is_file());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// With the real model: the first load writes the packed file, and
+    /// the packed file alone is then enough.
+    #[test]
+    fn the_first_load_packs_and_the_packed_file_alone_then_loads() {
+        use cutlass_transcription::ParakeetUnified;
+
+        let real = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../local-files")
+            .join(super::SPEECH.folder)
+            .join(super::SPEECH.file);
+        let dir = folder("real");
+        // A second name for the same file, so nothing is copied.
+        if !real.is_file() || std::fs::hard_link(&real, dir.join(super::SPEECH.file)).is_err() {
+            cutlass_transcription::weights_missing("the speech model");
+            eprintln!("skipped: the speech model is missing or on another volume");
+            std::fs::remove_dir_all(dir).unwrap();
+            return;
+        }
+        let download = dir.join(super::SPEECH.file);
+        drop(super::load_from(&dir).unwrap());
+        assert!(ParakeetUnified::packed(&dir));
+        assert!(download.is_file());
+        // Without the download (this removes only the second name).
+        std::fs::remove_file(&download).unwrap();
+        assert!(real.is_file());
+        assert!(super::has_model(&dir));
+        drop(super::load_from(&dir).unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

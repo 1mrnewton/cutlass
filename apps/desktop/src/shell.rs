@@ -9645,7 +9645,7 @@ pub(crate) type Landing = Box<dyn FnOnce(&mut Shell) -> Result<(), ShellError> +
 
 /// Load the speech model; slow, so a job does it.
 fn load_speech() -> Result<ParakeetUnified, ShellError> {
-    ParakeetUnified::cpu(&speech_model::speech_model_dir())
+    speech_model::load_speech_model()
         .map_err(|_| ShellError::Unavailable("the speech model could not be loaded".to_owned()))
 }
 
@@ -11489,11 +11489,7 @@ mod tests {
     fn transcribe_runs_as_a_job_and_the_caption_lands_when_it_finishes() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../local-files");
         let sound = root.join("Expo - You Don't Need a Mac to Build iOS Apps Anymore.m4a");
-        if !sound.is_file()
-            || !super::speech_model::speech_model_dir()
-                .join(super::speech_model::SPEECH.file)
-                .is_file()
-        {
+        if !sound.is_file() || !super::speech_model::speech_model_here() {
             cutlass_transcription::weights_missing("the sound or the speech model");
             eprintln!("skipped: the sound or the speech model is missing");
             return;

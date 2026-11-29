@@ -8,8 +8,12 @@
 //!
 //! The download is the model as NVIDIA publishes it, in 32-bit floats.
 //! Cutlass runs it in bytes, so it writes its own file from the download
-//! (0.65 GB) and loads from that. The download stays beside it for now:
-//! a build from before the packed file reads only the download.
+//! (0.65 GB) and loads from that. Once that file has loaded, the files
+//! only an older build reads are removed from `Models`: the download, a
+//! finished download's leftover pieces, and the checkpoint older builds
+//! copied into the temp folder. An older build then offers the download
+//! again instead of loading; nothing else is lost. A copy anywhere else,
+//! such as a checkout's `local-files`, is never touched.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -79,12 +83,34 @@ pub(super) fn speech_model_here() -> bool {
 
 /// Load the speech model from wherever it is on this machine.
 pub(super) fn load_speech_model() -> Result<ParakeetUnified, ModelError> {
-    load_from(&speech_model_dir())
+    let dir = speech_model_dir();
+    let owned = dir == Shell::home().models().join(SPEECH.folder);
+    let model = load_from(&dir, owned)?;
+    if owned {
+        // Written by builds before 29 Nov 2026, which copied the
+        // checkpoint out of the download to read it.
+        let _ = std::fs::remove_file(
+            std::env::temp_dir().join("cutlass-parakeet-unified-en-0.6b.ckpt"),
+        );
+    }
+    Ok(model)
+}
+
+/// The files in a speech model folder that only an older build reads,
+/// once the packed file is there.
+fn superseded(dir: &Path) -> [PathBuf; 3] {
+    [
+        dir.join(SPEECH.file),
+        dir.join(format!("{}.partial", SPEECH.file)),
+        dir.join(format!("{}.partial.pieces", SPEECH.file)),
+    ]
 }
 
 /// Load the speech model from `dir`, writing the packed file first when
-/// only the download is there.
-fn load_from(dir: &Path) -> Result<ParakeetUnified, ModelError> {
+/// only the download is there. `owned` says `dir` is Cutlass's own folder
+/// in `Models`: there the files [`superseded`] names are removed once the
+/// packed file has loaded.
+fn load_from(dir: &Path, owned: bool) -> Result<ParakeetUnified, ModelError> {
     let download = dir.join(SPEECH.file);
     if !ParakeetUnified::packed(dir) && download.is_file() {
         // A packed file that cannot be written (a full disk) is not a
@@ -93,7 +119,14 @@ fn load_from(dir: &Path) -> Result<ParakeetUnified, ModelError> {
     }
     if ParakeetUnified::packed(dir) {
         match ParakeetUnified::from_packed(dir) {
-            Ok(model) => return Ok(model),
+            Ok(model) => {
+                if owned {
+                    for file in superseded(dir) {
+                        let _ = std::fs::remove_file(file);
+                    }
+                }
+                return Ok(model);
+            }
             // A packed file this build does not read, such as one from a
             // version with another format. Without it the download makes a
             // new one, or the model is offered for download again.
@@ -273,23 +306,25 @@ mod tests {
 
         let dir = folder("bad");
         assert!(!super::has_model(&dir));
-        assert!(super::load_from(&dir).is_err());
+        assert!(super::load_from(&dir, true).is_err());
         std::fs::write(dir.join(ParakeetUnified::PACKED), b"an older format").unwrap();
         assert!(super::has_model(&dir));
-        assert!(super::load_from(&dir).is_err());
+        assert!(super::load_from(&dir, true).is_err());
         assert!(!super::has_model(&dir));
         // A download that is not a model does not load either, and is
         // left for the downloader's checksum to judge.
         std::fs::write(dir.join(super::SPEECH.file), b"not an archive").unwrap();
-        assert!(super::load_from(&dir).is_err());
+        assert!(super::load_from(&dir, true).is_err());
+        // A download that did not load is not removed.
         assert!(dir.join(super::SPEECH.file).is_file());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// With the real model: the first load writes the packed file, and
-    /// the packed file alone is then enough.
+    /// With the real model: the first load writes the packed file and, in
+    /// a folder Cutlass owns, removes what only older builds read; in any
+    /// other folder it removes nothing. The packed file alone then loads.
     #[test]
-    fn the_first_load_packs_and_the_packed_file_alone_then_loads() {
+    fn the_first_load_packs_and_an_owned_folder_then_drops_the_old_files() {
         use cutlass_transcription::ParakeetUnified;
 
         let real = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -304,15 +339,25 @@ mod tests {
             std::fs::remove_dir_all(dir).unwrap();
             return;
         }
-        let download = dir.join(super::SPEECH.file);
-        drop(super::load_from(&dir).unwrap());
+        let old = super::superseded(&dir);
+        for leftover in &old[1..] {
+            std::fs::write(leftover, b"pieces of an earlier download").unwrap();
+        }
+        // Not Cutlass's folder: everything stays.
+        drop(super::load_from(&dir, false).unwrap());
         assert!(ParakeetUnified::packed(&dir));
-        assert!(download.is_file());
-        // Without the download (this removes only the second name).
-        std::fs::remove_file(&download).unwrap();
+        assert!(old.iter().all(|file| file.is_file()));
+        // Cutlass's folder: the old files go. The download here is a
+        // second name, so only that name is removed.
+        drop(super::load_from(&dir, true).unwrap());
+        assert!(old.iter().all(|file| !file.exists()));
         assert!(real.is_file());
         assert!(super::has_model(&dir));
-        drop(super::load_from(&dir).unwrap());
+        drop(super::load_from(&dir, true).unwrap());
+        // Another file in the folder is not the model's to remove.
+        std::fs::write(dir.join("notes.txt"), b"mine").unwrap();
+        drop(super::load_from(&dir, true).unwrap());
+        assert!(dir.join("notes.txt").is_file());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -5,7 +5,7 @@ use cutlass_simd::ml::{A_BYTES, B_BYTES, GROUP, MR, NR, tile8};
 use rayon::prelude::*;
 
 use crate::float::add_blocks;
-use crate::{PANELS, SMALL, SPLIT, STEPS};
+use crate::{MlError, PANELS, SMALL, SPLIT, STEPS, check};
 
 /// What one unit of a row's bytes is worth: its largest value over 127,
 /// or one for a row of zeros.
@@ -29,6 +29,103 @@ fn to_byte(value: f32, inverse: f32) -> i8 {
     (value * inverse).round().clamp(-127.0, 127.0) as i8
 }
 
+/// A weight as bytes, the way a file keeps it: `outputs` rows of `inputs`
+/// signed bytes in -127..=127, and what one unit of each row's bytes is
+/// worth. [`Quantized::of`] makes one from floats; a model stores it and
+/// [`crate::Linear::from_quantized`] loads it back with no float weight in
+/// between.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Quantized {
+    bytes: Vec<i8>,
+    scales: Vec<f32>,
+    outputs: usize,
+    inputs: usize,
+}
+
+impl Quantized {
+    /// Turns a weight stored as `outputs` rows of `inputs` into bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`MlError::Shape`] when the weight is not that size.
+    pub fn of(weight: &[f32], outputs: usize, inputs: usize) -> Result<Self, MlError> {
+        check(weight, outputs, inputs)?;
+        let width = inputs.max(1);
+        let scales: Vec<f32> = weight.chunks(width).take(outputs).map(scale_of).collect();
+        let mut bytes = vec![0i8; weight.len()];
+        bytes
+            .par_chunks_mut(width)
+            .zip(weight.par_chunks(width))
+            .zip(&scales)
+            .for_each(|((bytes, row), scale)| {
+                let inverse = scale.recip();
+                for (byte, value) in bytes.iter_mut().zip(row) {
+                    *byte = to_byte(*value, inverse);
+                }
+            });
+        Ok(Self {
+            bytes,
+            scales,
+            outputs,
+            inputs,
+        })
+    }
+
+    /// Bytes and scales read from a file.
+    ///
+    /// # Errors
+    ///
+    /// [`MlError::Shape`] when the sizes do not agree, a byte is -128
+    /// (the kernels' sums rely on it never appearing), or a scale is not
+    /// a positive finite number.
+    pub fn new(
+        bytes: Vec<i8>,
+        scales: Vec<f32>,
+        outputs: usize,
+        inputs: usize,
+    ) -> Result<Self, MlError> {
+        if outputs.checked_mul(inputs) != Some(bytes.len())
+            || scales.len() != outputs
+            || bytes.contains(&i8::MIN)
+            || scales
+                .iter()
+                .any(|scale| !(scale.is_finite() && *scale > 0.0))
+        {
+            return Err(MlError::Shape);
+        }
+        Ok(Self {
+            bytes,
+            scales,
+            outputs,
+            inputs,
+        })
+    }
+
+    /// The bytes: `outputs` rows of `inputs`.
+    #[must_use]
+    pub fn bytes(&self) -> &[i8] {
+        &self.bytes
+    }
+
+    /// What one unit of each row's bytes is worth.
+    #[must_use]
+    pub fn scales(&self) -> &[f32] {
+        &self.scales
+    }
+
+    /// The rows of the weight.
+    #[must_use]
+    pub fn outputs(&self) -> usize {
+        self.outputs
+    }
+
+    /// The width of a row of the weight.
+    #[must_use]
+    pub fn inputs(&self) -> usize {
+        self.inputs
+    }
+}
+
 /// A weight in bytes: `k` inputs by `n` outputs, packed in panels of
 /// [`NR`] columns, each column with its own scale.
 pub(crate) struct ByteMatrix {
@@ -42,10 +139,10 @@ pub(crate) struct ByteMatrix {
 }
 
 impl ByteMatrix {
-    /// Packs the transpose of a weight stored as `n` rows of `k`.
-    pub(crate) fn from_weight(weight: &[f32], n: usize, k: usize) -> Self {
+    /// Packs the transpose of a weight held as bytes.
+    pub(crate) fn from_quantized(weight: &Quantized) -> Self {
+        let (n, k) = (weight.outputs, weight.inputs);
         let groups = k.div_ceil(GROUP);
-        let scales: Vec<f32> = weight.chunks(k.max(1)).take(n).map(scale_of).collect();
         let mut panels = vec![[0i8; B_BYTES]; n.div_ceil(NR) * groups];
         panels
             .par_chunks_mut(groups.max(1))
@@ -53,15 +150,12 @@ impl ByteMatrix {
             .for_each(|(panel, entries)| {
                 for j in 0..NR.min(n.saturating_sub(panel * NR)) {
                     let column = panel * NR + j;
-                    let (Some(row), Some(scale)) =
-                        (weight.get(column * k..(column + 1) * k), scales.get(column))
-                    else {
+                    let Some(row) = weight.bytes.get(column * k..(column + 1) * k) else {
                         continue;
                     };
-                    let inverse = scale.recip();
-                    for (step, value) in row.iter().enumerate() {
+                    for (step, byte) in row.iter().enumerate() {
                         if let Some(entry) = entries.get_mut(step / GROUP) {
-                            entry[j * GROUP + step % GROUP] = to_byte(*value, inverse);
+                            entry[j * GROUP + step % GROUP] = *byte;
                         }
                     }
                 }
@@ -70,7 +164,7 @@ impl ByteMatrix {
             k,
             n,
             panels,
-            scales,
+            scales: weight.scales.clone(),
         }
     }
 
@@ -261,7 +355,7 @@ mod tests {
         ] {
             let a: Vec<f32> = (0..m * k).map(|_| noise(&mut seed)).collect();
             let weight: Vec<f32> = (0..n * k).map(|_| noise(&mut seed)).collect();
-            let b = ByteMatrix::from_weight(&weight, n, k);
+            let b = ByteMatrix::from_quantized(&Quantized::of(&weight, n, k).unwrap());
             let mut got = vec![0.25; m * n];
             product_threads(&a, m, &b, &mut got);
             for row in 0..m {
@@ -284,9 +378,44 @@ mod tests {
         // so whole numbers go through unchanged.
         let a = [127.0, -3.0, 0.0, 5.0, 1.0, 127.0, -127.0, 2.0];
         let weight = [1.0, 2.0, -127.0, 4.0, 127.0, 0.0, 0.0, 1.0];
-        let b = ByteMatrix::from_weight(&weight, 2, 4);
+        let b = ByteMatrix::from_quantized(&Quantized::of(&weight, 2, 4).unwrap());
         let mut got = vec![0.0; 4];
         product_threads(&a, 2, &b, &mut got);
         assert_eq!(got, [141.0, 16_134.0, 16_392.0, 129.0]);
+    }
+
+    #[test]
+    fn bytes_from_a_file_multiply_exactly_as_the_ones_just_made() {
+        let mut seed = 21;
+        let (m, k, n) = (9, 37, 29);
+        let a: Vec<f32> = (0..m * k).map(|_| noise(&mut seed)).collect();
+        let weight: Vec<f32> = (0..n * k).map(|_| noise(&mut seed)).collect();
+        let made = Quantized::of(&weight, n, k).unwrap();
+        let read = Quantized::new(made.bytes().to_vec(), made.scales().to_vec(), n, k).unwrap();
+        assert_eq!(made, read);
+        assert_eq!((read.outputs(), read.inputs()), (n, k));
+        let mut first = vec![0.0; m * n];
+        let mut second = vec![0.0; m * n];
+        product_threads(&a, m, &ByteMatrix::from_quantized(&made), &mut first);
+        product_threads(&a, m, &ByteMatrix::from_quantized(&read), &mut second);
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn bytes_that_a_file_should_not_hold_are_refused() {
+        assert!(Quantized::of(&[0.0; 5], 2, 3).is_err());
+        let ok = |bytes: Vec<i8>, scales: Vec<f32>| Quantized::new(bytes, scales, 2, 2);
+        assert!(ok(vec![1, -127, 127, 0], vec![1.0, 0.5]).is_ok());
+        // The wrong count of bytes or of scales.
+        assert!(ok(vec![1, 2, 3], vec![1.0, 1.0]).is_err());
+        assert!(ok(vec![1, 2, 3, 4], vec![1.0]).is_err());
+        // -128, which the kernels' sums have no room for.
+        assert!(ok(vec![1, 2, -128, 4], vec![1.0, 1.0]).is_err());
+        // A scale that is zero, negative or not a number.
+        for scale in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert!(ok(vec![1, 2, 3, 4], vec![1.0, scale]).is_err(), "{scale}");
+        }
+        // Sizes whose product does not fit.
+        assert!(Quantized::new(Vec::new(), Vec::new(), usize::MAX, 2).is_err());
     }
 }

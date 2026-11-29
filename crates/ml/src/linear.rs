@@ -1,6 +1,6 @@
 //! A linear layer: a packed weight and an optional bias.
 
-use crate::bytes::{self, ByteMatrix};
+use crate::bytes::{self, ByteMatrix, Quantized};
 use crate::float::{self, Matrix};
 use crate::{MlError, check};
 
@@ -44,9 +44,29 @@ impl Linear {
         }
         let weight = match precision {
             Precision::Float => Packed::Float(Matrix::from_weight(weight, outputs, inputs)),
-            Precision::Bytes => Packed::Bytes(ByteMatrix::from_weight(weight, outputs, inputs)),
+            Precision::Bytes => Packed::Bytes(ByteMatrix::from_quantized(&Quantized::of(
+                weight, outputs, inputs,
+            )?)),
         };
         Ok(Self { weight, bias })
+    }
+
+    /// A layer from a weight already in bytes, as a file keeps it.
+    ///
+    /// # Errors
+    ///
+    /// [`MlError::Shape`] when the bias is not one value per output.
+    pub fn from_quantized(weight: &Quantized, bias: Option<Vec<f32>>) -> Result<Self, MlError> {
+        if bias
+            .as_ref()
+            .is_some_and(|bias| bias.len() != weight.outputs())
+        {
+            return Err(MlError::Shape);
+        }
+        Ok(Self {
+            weight: Packed::Bytes(ByteMatrix::from_quantized(weight)),
+            bias,
+        })
     }
 
     /// The width of a row going in.
@@ -145,5 +165,21 @@ mod tests {
             let out = layer.forward(&[f32::NAN, 1.0], 1).unwrap();
             assert_eq!(out.len(), 2);
         }
+    }
+
+    #[test]
+    fn a_layer_from_stored_bytes_answers_as_the_one_made_from_floats() {
+        let mut seed = 8;
+        let weight: Vec<f32> = (0..40 * 50).map(|_| noise(&mut seed)).collect();
+        let bias: Vec<f32> = (0..40).map(|_| noise(&mut seed)).collect();
+        let input: Vec<f32> = (0..3 * 50).map(|_| noise(&mut seed)).collect();
+        let made = Linear::new(&weight, Some(bias.clone()), 40, 50, Precision::Bytes).unwrap();
+        let stored = Quantized::of(&weight, 40, 50).unwrap();
+        let read = Linear::from_quantized(&stored, Some(bias)).unwrap();
+        assert_eq!(
+            read.forward(&input, 3).unwrap(),
+            made.forward(&input, 3).unwrap()
+        );
+        assert!(Linear::from_quantized(&stored, Some(vec![0.0; 39])).is_err());
     }
 }

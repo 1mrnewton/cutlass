@@ -18,6 +18,11 @@
 //!   each. It does a quarter of the memory traffic and, on a CPU with the
 //!   dot product instructions, about a third of the work.
 //!
+//! A byte weight can be kept in a file as it is: [`Quantized`] is the bytes
+//! and their scales in plain rows, and [`Linear::from_quantized`] loads
+//! one, so a model's file is a quarter the size and loading it never holds
+//! the float weights.
+//!
 //! [`Matrix`] and [`product`] are the float multiply for a right-hand side
 //! that is not a stored weight, such as attention's keys.
 //!
@@ -34,6 +39,7 @@ mod float;
 mod linear;
 mod ops;
 
+pub use bytes::Quantized;
 pub use float::{Matrix, product};
 pub use linear::{Linear, Precision};
 pub use ops::{exp, layer_norm, relu, sigmoid, silu, softmax_rows};

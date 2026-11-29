@@ -659,9 +659,10 @@ fileprivate struct FfiConverterData: FfiConverterRustBuffer {
  * One open project.
  *
  * Its host lives on a thread of its own. Dropping the editor ends that
- * thread and waits for it, so the host, its GPU device and its sound are
- * gone when the drop returns: a process that exits just after cannot tear
- * down the GPU driver while the host is still closing its device on it.
+ * thread and waits for it, so the host and its sound are gone when the
+ * drop returns. The GPU is the process's, opened once for every project,
+ * and is never closed: a process that exits cannot tear down the GPU
+ * driver while a host is still closing a device on it.
  */
 public protocol EditorProtocol: AnyObject, Sendable {
     
@@ -837,7 +838,8 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func fontsMatching(query: String) throws  -> [Font]
     
     /**
-     * The picture at `time_us`.
+     * The picture at `time_us`. The first one waits for the GPU to open,
+     * on the calling thread, so the editor answers other calls meanwhile.
      */
     func frame(timeUs: Int64) throws  -> Frame
     
@@ -1225,6 +1227,17 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func toggleReverse(clipId: String) throws 
     
     /**
+     * Hear clip `clip_id` with the speech model and place its words as
+     * caption clips lined up with it: one undo step. Slow (about a third
+     * of the clip's length on a mid-range phone): call it off the main
+     * thread. The editor answers other calls meanwhile, and a clip
+     * changed while it was heard is refused. `progress` hears each stage;
+     * [`SpeechProgress::fraction`] is not called. The model is let go
+     * afterwards, so its 0.7 GB is not held while the phone edits.
+     */
+    func transcribe(clipId: String, progress: SpeechProgress) throws 
+    
+    /**
      * Copy the transition after `outgoing_id` to every other cut of the
      * main row, each fitted to its clips. One undo step.
      */
@@ -1267,9 +1280,10 @@ public protocol EditorProtocol: AnyObject, Sendable {
  * One open project.
  *
  * Its host lives on a thread of its own. Dropping the editor ends that
- * thread and waits for it, so the host, its GPU device and its sound are
- * gone when the drop returns: a process that exits just after cannot tear
- * down the GPU driver while the host is still closing its device on it.
+ * thread and waits for it, so the host and its sound are gone when the
+ * drop returns. The GPU is the process's, opened once for every project,
+ * and is never closed: a process that exits cannot tear down the GPU
+ * driver while a host is still closing a device on it.
  */
 open class Editor: EditorProtocol, @unchecked Sendable {
     fileprivate let handle: UInt64
@@ -1769,7 +1783,8 @@ open func fontsMatching(query: String)throws  -> [Font]  {
 }
     
     /**
-     * The picture at `time_us`.
+     * The picture at `time_us`. The first one waits for the GPU to open,
+     * on the calling thread, so the editor answers other calls meanwhile.
      */
 open func frame(timeUs: Int64)throws  -> Frame  {
     return try  FfiConverterTypeFrame_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
@@ -2741,6 +2756,25 @@ open func toggleReverse(clipId: String)throws   {try rustCallWithError(FfiConver
 }
     
     /**
+     * Hear clip `clip_id` with the speech model and place its words as
+     * caption clips lined up with it: one undo step. Slow (about a third
+     * of the clip's length on a mid-range phone): call it off the main
+     * thread. The editor answers other calls meanwhile, and a clip
+     * changed while it was heard is refused. `progress` hears each stage;
+     * [`SpeechProgress::fraction`] is not called. The model is let go
+     * afterwards, so its 0.7 GB is not held while the phone edits.
+     */
+open func transcribe(clipId: String, progress: SpeechProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_transcribe(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterTypeSpeechProgress_lower(progress),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * Copy the transition after `outgoing_id` to every other cut of the
      * main row, each fitted to its clips. One undo step.
      */
@@ -3094,6 +3128,250 @@ public func FfiConverterTypeExportProgress_lift(_ handle: UInt64) throws -> Expo
 #endif
 public func FfiConverterTypeExportProgress_lower(_ value: ExportProgress) -> UInt64 {
     return FfiConverterTypeExportProgress.lower(value)
+}
+
+
+
+
+
+
+/**
+ * Hears the speech model's download or a transcript. `fraction` is how
+ * much of the download is in, 0 to 1; returning false stops it, and the
+ * next download goes on from what came in.
+ */
+public protocol SpeechProgress: AnyObject, Sendable {
+    
+    func stage(stage: SpeechStage) 
+    
+    func fraction(done: Float)  -> Bool
+    
+}
+/**
+ * Hears the speech model's download or a transcript. `fraction` is how
+ * much of the download is in, 0 to 1; returning false stops it, and the
+ * next download goes on from what came in.
+ */
+open class SpeechProgressImpl: SpeechProgress, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_cutlass_ffi_bindings_fn_clone_speechprogress(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_cutlass_ffi_bindings_fn_free_speechprogress(handle, $0) }
+    }
+
+    
+
+    
+open func stage(stage: SpeechStage)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_speechprogress_stage(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeSpeechStage_lower(stage),uniffiCallStatus
+    )
+}
+}
+    
+open func fraction(done: Float) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_speechprogress_fraction(
+            self.uniffiCloneHandle(),
+        FfiConverterFloat.lower(done),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceSpeechProgress {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceSpeechProgress = UniffiVTableCallbackInterfaceSpeechProgress(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterTypeSpeechProgress.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface SpeechProgress: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterTypeSpeechProgress.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface SpeechProgress: handle missing in uniffiClone")
+            }
+        },
+        stage: { (
+            uniffiHandle: UInt64,
+            stage: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeSpeechProgress.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.stage(
+                     stage: try FfiConverterTypeSpeechStage_lift(stage)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        fraction: { (
+            uniffiHandle: UInt64,
+            done: Float,
+            uniffiOutReturn: UnsafeMutablePointer<Int8>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> Bool in
+                guard let uniffiObj = try? FfiConverterTypeSpeechProgress.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.fraction(
+                     done: try FfiConverterFloat.lift(done)
+                )
+            }
+
+            
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterBool.lower($0) }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceSpeechProgress> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceSpeechProgress>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitSpeechProgress() {
+    uniffi_cutlass_ffi_bindings_fn_init_callback_vtable_speechprogress(UniffiCallbackInterfaceSpeechProgress.vtablePtr)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSpeechProgress: FfiConverter {
+    fileprivate static let handleMap = UniffiHandleMap<SpeechProgress>()
+
+    typealias FfiType = UInt64
+    typealias SwiftType = SpeechProgress
+
+    public static func lift(_ handle: UInt64) throws -> SpeechProgress {
+        if ((handle & 1) == 0) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return SpeechProgressImpl(unsafeFromHandle: handle)
+        } else {
+            // Swift-generated handle, get the object from the handle map
+            return try handleMap.remove(handle: handle)
+        }
+    }
+
+    public static func lower(_ value: SpeechProgress) -> UInt64 {
+         if let rustImpl = value as? SpeechProgressImpl {
+             // Rust-implemented object.  Clone the handle and return it
+            return rustImpl.uniffiCloneHandle()
+         } else {
+            // Swift object, generate a new vtable handle and return that.
+            return handleMap.insert(obj: value)
+         }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SpeechProgress {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: SpeechProgress, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSpeechProgress_lift(_ handle: UInt64) throws -> SpeechProgress {
+    return try FfiConverterTypeSpeechProgress.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSpeechProgress_lower(_ value: SpeechProgress) -> UInt64 {
+    return FfiConverterTypeSpeechProgress.lower(value)
 }
 
 
@@ -6797,6 +7075,92 @@ public func FfiConverterTypeShapeStyleChange_lower(_ value: ShapeStyleChange) ->
 
 
 /**
+ * A step of getting or using the speech model.
+ */
+
+public enum SpeechStage: Equatable, Hashable {
+    
+    case downloading
+    /**
+     * The download is in; Cutlass writes its own smaller file from it.
+     */
+    case preparing
+    case loading
+    case listening
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SpeechStage: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSpeechStage: FfiConverterRustBuffer {
+    typealias SwiftType = SpeechStage
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SpeechStage {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .downloading
+        
+        case 2: return .preparing
+        
+        case 3: return .loading
+        
+        case 4: return .listening
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SpeechStage, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .downloading:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .preparing:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .loading:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .listening:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSpeechStage_lift(_ buf: RustBuffer) throws -> SpeechStage {
+    return try FfiConverterTypeSpeechStage.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSpeechStage_lower(_ value: SpeechStage) -> RustBuffer {
+    return FfiConverterTypeSpeechStage.lower(value)
+}
+
+
+
+/**
  * One change to a title's look. See [`TextStyle`] for the units.
  */
 
@@ -8610,6 +8974,19 @@ public func deleteTemplate(root: String, template: String)throws   {try rustCall
 }
 }
 /**
+ * Download the speech model into the Cutlass folder at `root` and prepare
+ * it. Slow: 2.5 GB, then packing it into the smaller bytes file; call it off
+ * the main thread. Stopped, it keeps what came in for the next try.
+ */
+public func downloadSpeechModel(root: String, progress: SpeechProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_download_speech_model(
+        FfiConverterString.lower(root),
+        FfiConverterTypeSpeechProgress_lower(progress),uniffiCallStatus
+    )
+}
+}
+/**
  * Copy project `project` in the Cutlass folder at `root`, media and all,
  * as "… copy", and return the copy's folder.
  */
@@ -8816,6 +9193,27 @@ public func shapeStyleRanges() -> ShapeStyleRanges  {
 })
 }
 /**
+ * What to ask before the speech model downloads.
+ */
+public func speechModelQuestion() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_speech_model_question(uniffiCallStatus
+    )
+})
+}
+/**
+ * The speech model is in the Cutlass folder at `root`.
+ */
+public func speechModelReady(root: String) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_speech_model_ready(
+        FfiConverterString.lower(root),uniffiCallStatus
+    )
+})
+}
+/**
  * The speed at scale `position`, 0 to 1. The marks 0.1, 1, 2, 5, 10 and
  * 100 sit the same distance apart.
  */
@@ -8845,6 +9243,9 @@ public func speedPosition(speed: Double) -> Double  {
  * projects, the cache, the downloads, the proxies, the models, and the
  * logs. A phone passes a folder in its app container, once at launch.
  * Calling it again with the same root changes nothing.
+ *
+ * It also starts opening the GPU on a thread of its own, which takes
+ * seconds on a phone, so a project's first picture waits less for it.
  */
 public func start(root: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
@@ -9008,6 +9409,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_func_delete_template() != 30525) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_download_speech_model() != 59676) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_func_duplicate_project() != 36546) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -9062,13 +9466,19 @@ private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_func_shape_style_ranges() != 33721) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_speech_model_question() != 36529) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_speech_model_ready() != 17478) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_func_speed_at() != 24871) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_speed_position() != 63073) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_func_start() != 16636) {
+    if (uniffi_cutlass_ffi_bindings_checksum_func_start() != 48585) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_sticker_choices() != 17553) {
@@ -9188,7 +9598,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_fonts_matching() != 20572) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_frame() != 13353) {
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_frame() != 53530) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_freeze() != 19513) {
@@ -9398,6 +9808,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_toggle_reverse() != 56429) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_transcribe() != 63531) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_transition_everywhere() != 8533) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -9422,11 +9835,18 @@ private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_exportprogress_progress() != 11274) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_speechprogress_stage() != 4050) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_speechprogress_fraction() != 41652) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_constructor_editor_open() != 960) {
         return InitializationResult.apiChecksumMismatch
     }
 
     uniffiCallbackInitExportProgress()
+    uniffiCallbackInitSpeechProgress()
     return InitializationResult.ok
 }()
 

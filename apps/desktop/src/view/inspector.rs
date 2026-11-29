@@ -119,12 +119,23 @@ fn tab_labels(panel: Panel) -> &'static [&'static str] {
     }
 }
 
+/// A compound clip holding titles: a Text tab leads the video tabs.
+const COMPOUND_TEXT_TABS: &[&str] = &["Text", "Video", "Audio", "Speed", "Animation", "Adjust"];
+
+/// The selected clip is a compound clip with titles inside, so its tabs
+/// lead with Text.
+fn leads_with_text(shell: &Shell, panel: Panel) -> bool {
+    matches!(panel, Panel::Main { .. } | Panel::Overlay { .. })
+        && !shell.compound_texts().is_empty()
+}
+
 /// The picked clip's tabs, in the inspector's header, which stays put
 /// while the body scrolls. A newly picked clip starts its tabs, pages and
 /// sections afresh, and a tab a menu row asked for opens here; picking
 /// another tab starts it on its first page.
 pub(super) fn clip_tabs(shell: &Shell, ui: &mut Ui, view: &mut ViewState, inspection: &Inspection) {
     let panel = shell.panel().unwrap_or(Panel::Other);
+    let text_first = leads_with_text(shell, panel);
     let state = &mut view.inspector;
     let pending = state.pending.take();
     if state.clip != inspection.segment_id.as_str() {
@@ -153,7 +164,8 @@ pub(super) fn clip_tabs(shell: &Shell, ui: &mut Ui, view: &mut ViewState, inspec
     }
     if let Some(focus) = pending {
         // A caption's Captions tab comes before the text tabs a menu names.
-        state.tab = focus.tab + usize::from(panel == Panel::Caption);
+        // So does a compound clip's Text tab before the video tabs.
+        state.tab = focus.tab + usize::from(panel == Panel::Caption || text_first);
         state.page = focus.page;
         if let Some(section) = focus.section {
             state.open.insert(section.to_owned());
@@ -164,6 +176,8 @@ pub(super) fn clip_tabs(shell: &Shell, ui: &mut Ui, view: &mut ViewState, inspec
     let labels: &[&str] = if shell.selected_template().is_some() {
         state.tab = 0;
         &["Template"]
+    } else if text_first {
+        COMPOUND_TEXT_TABS
     } else {
         tab_labels(panel)
     };
@@ -193,9 +207,17 @@ pub(super) fn clip_panel(
         });
         return;
     }
+    let text_first = leads_with_text(shell, panel);
     ui.add_enabled_ui(!inspection.locked, |ui| match panel {
+        Panel::Main { .. } | Panel::Overlay { .. } if text_first && state.tab == 0 => {
+            compound_text_tab(shell, ui, state, inspection);
+        }
         Panel::Main { still } | Panel::Overlay { still } => {
+            // The video tabs count from after a compound clip's Text tab.
+            let shift = usize::from(text_first);
+            state.tab -= shift;
             video_panel(shell, ui, state, inspection, still);
+            state.tab += shift;
         }
         Panel::Text | Panel::Caption => {
             text_panel(shell, ui, state, inspection, panel == Panel::Caption);
@@ -329,6 +351,44 @@ fn video_panel(
         2 => super::speed::speed_tab(shell, ui, state, inspection),
         3 => animation_tab(shell, ui, state, &["In", "Out", "Combo"], VIDEO_MOTIONS),
         _ => adjust_tab(shell, ui, state, inspection),
+    }
+}
+
+/// A compound clip's Text tab: the words of each title inside it, in the
+/// order they play, each changed in place as one undo step.
+fn compound_text_tab(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    state: &mut InspectorState,
+    inspection: &Inspection,
+) {
+    for (index, text) in shell.compound_texts().into_iter().enumerate() {
+        let name = format!("Text {}", index + 1);
+        ui.label(
+            RichText::new(&name)
+                .size(tokens::TYPE_SIZE - 1.0)
+                .color(tokens::MUTED),
+        );
+        let key = format!("compound-text {}", text.segment_id.as_str());
+        let typed = state.fields.entry(key).or_default();
+        let response = ui::Field::multiline(typed, 2)
+            .id_salt(("compound-text", text.segment_id.as_str()))
+            .name(name)
+            .show(ui)
+            .response;
+        if super::commits(ui, &response) && *typed != text.words {
+            let (clip, id, words) = (
+                inspection.segment_id.clone(),
+                text.segment_id.clone(),
+                typed.clone(),
+            );
+            send(shell, move |shell| {
+                shell.set_compound_text(&clip, &id, &words)
+            });
+        } else if !response.has_focus() {
+            text.words.clone_into(typed);
+        }
+        ui.add_space(6.0);
     }
 }
 

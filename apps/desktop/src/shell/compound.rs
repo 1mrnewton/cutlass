@@ -49,6 +49,32 @@ impl Shell {
         self.selected_compound().is_some()
     }
 
+    /// The titles inside the selected compound clip, which its Text tab
+    /// shows; empty for any other clip.
+    #[must_use]
+    pub fn compound_texts(&self) -> Vec<cutlass_editor::CompoundText> {
+        match (self.draft(), self.selected()) {
+            (Some(draft), Some(id)) => cutlass_editor::compound_texts(draft, id),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Set the words of the title `text` inside the compound clip `clip`,
+    /// as one undo step. Unchanged words change nothing.
+    pub fn set_compound_text(
+        &mut self,
+        clip: &SegmentId,
+        text: &SegmentId,
+        words: &str,
+    ) -> Result<(), ShellError> {
+        self.refuse_locked(clip)?;
+        let draft = self.session_draft()?;
+        match cutlass_editor::compound_text_request(draft, clip, text, words) {
+            Some(request) => self.apply(request),
+            None => Ok(()),
+        }
+    }
+
     /// How many compound clips deep the window is: 0 on the project.
     #[must_use]
     pub fn compound_depth(&self) -> usize {
@@ -204,6 +230,48 @@ mod tests {
             .iter()
             .map(|segment| segment.id.as_str().to_owned())
             .collect()
+    }
+
+    #[test]
+    fn a_compound_of_titles_shows_and_changes_their_words() {
+        let temp = Temp::new();
+        let mut draft = Draft::empty("draft");
+        let mut row = cutlass_model::Track::main("words");
+        row.kind = cutlass_model::TrackType::Text;
+        for (id, words, start) in [("one", "Hello", 0), ("two", "World", 2_000_000)] {
+            let mut text = cutlass_model::MaterialText::new(format!("{id}-m"));
+            text.set_words(words);
+            draft.materials.texts.push(text);
+            row.segments.push(Segment::new(
+                id,
+                format!("{id}-m"),
+                TimeRange::new(start, 2_000_000),
+            ));
+        }
+        draft.tracks.insert(0, row);
+        Folder::new(draft).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        // A title alone has no compound texts.
+        desktop.select(Some(SegmentId::new("one")));
+        assert!(desktop.compound_texts().is_empty());
+        desktop.toggle_selected(SegmentId::new("two"));
+        desktop.create_compound().unwrap();
+        let compound = desktop.selected().cloned().unwrap();
+        let words = |desktop: &crate::shell::Shell| -> Vec<String> {
+            desktop
+                .compound_texts()
+                .into_iter()
+                .map(|text| text.words)
+                .collect()
+        };
+        assert_eq!(words(&desktop), ["Hello", "World"]);
+        desktop
+            .set_compound_text(&compound, &SegmentId::new("two"), "There")
+            .unwrap();
+        assert_eq!(words(&desktop), ["Hello", "There"]);
+        desktop.undo().unwrap();
+        assert_eq!(words(&desktop), ["Hello", "World"]);
     }
 
     #[test]

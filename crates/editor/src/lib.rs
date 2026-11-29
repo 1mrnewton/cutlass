@@ -15,6 +15,7 @@ mod caption_words;
 mod catalog;
 mod clip_rules;
 mod clipboard;
+mod compound_text;
 mod controls;
 mod drag_keys;
 mod effect_shelf;
@@ -71,6 +72,7 @@ pub use caption_words::{LINE_BREAK, breaks_before, join_words, retype_word, togg
 pub use catalog::{catalog_entries, catalog_search, is_bundled};
 pub use clip_rules::{can_turn, magnet_request};
 pub use clipboard::{ClipboardMiss, CopiedClip, copy_clips, paste_requests, rehome};
+pub use compound_text::{CompoundText, compound_text_request, compound_texts};
 pub use controls::{MAX_VOLUME, SPEED_MARKS, speed_at, speed_position, volume_at, volume_position};
 pub use drag_keys::DragKeys;
 pub use effect_shelf::{

@@ -1,7 +1,7 @@
 place: Insert a whole segment on a track; its material must already be in the library (see import) and suit the lane (a picture on a video lane, a sound on an audio lane). The segment needs id, material_id and target_timerange {start, duration} in microseconds on the timeline; source_timerange {start, duration} (optional, microseconds) is the part of the media used; speed and volume default to 1. On main with the magnet on, clips pack from 0 in start order with no gaps; another lane refuses an overlap.
 {"op":"place","track_id":"main","segment":{"id":"c","material_id":"m-c","target_timerange":{"start":8000000,"duration":3000000},"source_timerange":{"start":0,"duration":3000000}}}
 
-move: Move a clip to a timeline start (microseconds) on a lane of its kind, the same lane or another, keeping its length; on main with the magnet on the lane packs again, another lane refuses an overlap.
+move: Move a clip to a timeline start (microseconds) on a lane of its kind, the same lane or another, keeping its length; on main with the magnet on the lane packs again, another lane refuses an overlap. A lane other than main that the move leaves empty goes.
 {"op":"move","segment_id":"music-1","track_id":"music","start":1000000}
 
 trim: Move one edge (start or end) of a clip to a timeline time in microseconds; the other edge stays, and the media must reach that far.
@@ -58,7 +58,7 @@ split: Cut a clip in two at a timeline time in microseconds strictly inside it; 
 link: Link dependent to owner, so the dependent follows the owner when it moves, is cut or is removed (e.g. a caption or extracted sound to its clip); a dependent has one owner, and an owner cannot itself be a dependent.
 {"op":"link","owner":"b","dependent":"title-1"}
 
-remove: Take a clip off the timeline; its linked dependents go with it, and on main with the magnet on the clips after it close the gap.
+remove: Take a clip off the timeline; its linked dependents go with it, and on main with the magnet on the clips after it close the gap. A lane other than main that this leaves empty goes too, so add it again (insert_track) before placing on it.
 {"op":"remove","segment_id":"a"}
 
 set_reverse: Play a clip backwards (reverse true) or forwards; path is a reversed copy's file to play instead, empty to play the clip's own file backwards.
@@ -341,7 +341,7 @@ replace_media: Play material_id (already in the library) in clip segment_id in p
 link_media: Point a material at its file at path after the media moved; width and height in pixels, duration in microseconds, long enough for its clips; a reversed copy is forgotten.
 {"op":"link_media","material_id":"m-a","path":"/Users/me/Movies/beach.mp4","width":1920,"height":1080,"duration":8000000}
 
-insert_track: Add an empty lane with a new id; kind video, audio, text, sticker, effect, filter, adjust or mixed; video and mixed lanes go on top of the video lanes, audio just below the main track, the rest on the top row. Rows are drawn bottom first, so the top row shows on top and a new lane shows over the ones already there; an effect, filter or adjustment changes only the rows under its own.
+insert_track: Add an empty lane with a new id; kind video, audio, text, sticker, effect, filter, adjust or mixed; video and mixed lanes go on top of the video lanes, audio just below the main track, the rest on the top row. Rows are drawn bottom first, so the top row shows on top and a new lane shows over the ones already there; an effect, filter or adjustment changes only the rows under its own. An empty lane stays until the project is opened again, which drops every empty lane but main; an edit that empties a lane drops it at once.
 {"op":"insert_track","track_id":"overlay-1","kind":"video"}
 
 insert_track_at: Add an empty lane of kind at index in the track order (0 is the top row); audio must go under the main track, the rest above it; an index outside the kind's block is refused.

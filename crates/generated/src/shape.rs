@@ -52,19 +52,7 @@ pub fn shape_scene(material: &MaterialShape, density: f64) -> Option<(Scene, f64
         .flatten()
         .filter(|_| material.shadow_distance.is_finite() && material.shadow_angle.is_finite());
 
-    // Room round the shape: half the stroke (a miter can reach farther),
-    // the arrow head, the shadow's fall, and a pixel for smoothing.
-    let reach = width / 2.0 * MITER_LIMIT;
-    let reach = reach.max(head.map_or(0.0, |(_, half)| half));
-    let fall = if shadow.is_some() {
-        material.shadow_distance.max(0.0)
-    } else {
-        0.0
-    };
-    let margin = reach + fall + 1.0;
-    let (low, high) = extent(&points);
-    let half_w = low[0].abs().max(high[0].abs()) + margin;
-    let half_h = low[1].abs().max(high[1].abs()) + margin;
+    let (half_w, half_h) = picture_half(material, &points, width, head, shadow.is_some());
     let longest = 2.0 * half_w.max(half_h);
     if !(longest.is_finite() && longest > 0.0) {
         return None;
@@ -184,6 +172,54 @@ pub fn shape_scene(material: &MaterialShape, density: f64) -> Option<(Scene, f64
         },
         density,
     ))
+}
+
+/// Half the width and half the height, in canvas pixels, of the picture
+/// `material` is drawn into at scale 1: its outline with room for the
+/// stroke, the arrow head and the shadow. The shape sits at its middle.
+/// `None` for a shape with fewer than two points.
+#[must_use]
+pub fn shape_picture_half(material: &MaterialShape) -> Option<(f64, f64)> {
+    let points = material.points();
+    if points.len() < 2 {
+        return None;
+    }
+    let width = if material.border_width > 0.0 && material.border_width.is_finite() {
+        material.border_width
+    } else {
+        0.0
+    };
+    let head = (material.shape_type == SHAPE_ARROW).then(|| arrow_head(width));
+    let shadow = material.shadow_alpha > 0.0
+        && rgba(&material.shadow_color, 1.0).is_some()
+        && material.shadow_distance.is_finite()
+        && material.shadow_angle.is_finite();
+    Some(picture_half(material, &points, width, head, shadow))
+}
+
+/// Half the picture's width and height: the outline's reach from the
+/// middle, half the stroke (a miter can reach farther), the arrow head,
+/// the shadow's fall, and a pixel for smoothing.
+fn picture_half(
+    material: &MaterialShape,
+    points: &[cutlass_model::ShapePoint],
+    width: f64,
+    head: Option<(f64, f64)>,
+    shadow: bool,
+) -> (f64, f64) {
+    let reach = width / 2.0 * MITER_LIMIT;
+    let reach = reach.max(head.map_or(0.0, |(_, half)| half));
+    let fall = if shadow {
+        material.shadow_distance.max(0.0)
+    } else {
+        0.0
+    };
+    let margin = reach + fall + 1.0;
+    let (low, high) = extent(points);
+    (
+        low[0].abs().max(high[0].abs()) + margin,
+        low[1].abs().max(high[1].abs()) + margin,
+    )
 }
 
 /// The lowest and highest x and y of the points and their handles.

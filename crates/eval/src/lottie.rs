@@ -156,17 +156,7 @@ pub(crate) fn shape_layers(
             if transform.omitted() {
                 continue;
             }
-            let scale = if uniform.on {
-                uniform.value.abs()
-            } else {
-                clip.scale.x.abs().max(clip.scale.y.abs())
-            };
-            // Up in quarter steps, so a pinch does not redraw at every move.
-            let wanted = if scale.is_finite() && scale > 1.0 {
-                ((scale * 4.0).ceil() / 4.0).min(MAX_SHAPE_DENSITY)
-            } else {
-                1.0
-            };
+            let wanted = shape_density(&clip, &uniform);
             let known = kept
                 .get(&segment.id)
                 .filter(|known| known.wanted == wanted && known.shape == *shape)
@@ -212,6 +202,24 @@ pub(crate) fn shape_layers(
         }
     }
     layers
+}
+
+/// The density a shape clip is drawn at: its scale, up in quarter steps so
+/// a pinch does not redraw at every move, and at least 1.
+pub(crate) fn shape_density(
+    clip: &cutlass_model::Clip,
+    uniform: &cutlass_model::UniformScale,
+) -> f64 {
+    let scale = if uniform.on {
+        uniform.value.abs()
+    } else {
+        clip.scale.x.abs().max(clip.scale.y.abs())
+    };
+    if scale.is_finite() && scale > 1.0 {
+        ((scale * 4.0).ceil() / 4.0).min(MAX_SHAPE_DENSITY)
+    } else {
+        1.0
+    }
 }
 
 /// The most shape pictures kept at once.
@@ -412,6 +420,56 @@ mod tests {
                 .iter()
                 .all(|byte| *byte == 0)
         );
+    }
+
+    #[test]
+    fn a_mask_on_a_shape_is_measured_against_the_shape() {
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 100;
+        draft.canvas_config.height = 100;
+        let mut square = cutlass_model::MaterialShape::preset(
+            "sq".into(),
+            cutlass_model::ShapeKind::Rectangle,
+            40.0,
+            40.0,
+        );
+        square.color = "#ff0000".to_owned();
+        draft.materials.shapes.push(square);
+        let mut row = Track::main("stickers");
+        row.kind = TrackType::Sticker;
+        row.segments
+            .push(Segment::new("shape", "sq", TimeRange::new(0, 1_000_000)));
+        draft.tracks.push(row);
+        let mut session = cutlass_session::Session::open(draft);
+        let mut mask = cutlass_effects::Mask::new(cutlass_effects::MaskShape::Rectangle);
+        mask.width = 0.5;
+        mask.height = 0.5;
+        mask.feather = 0.0;
+        session
+            .apply(
+                0,
+                &[cutlass_session::Request::SetMask {
+                    segment_id: SegmentId::new("shape"),
+                    material_id: "mask".into(),
+                    mask: Some(mask),
+                }],
+            )
+            .unwrap();
+        let mut draft = session.draft().clone();
+        let mut clips = OpenClips::new();
+        // Half of the 40 pixel square: 20 pixels, not half the canvas.
+        let picture = cpu(&draft, 0, &mut clips, 0);
+        assert!(red_at(&picture, 50, 50));
+        assert!(red_at(&picture, 41, 58));
+        assert!(!red_at(&picture, 37, 50));
+        assert!(!red_at(&picture, 50, 63));
+        // Doubled by the clip's scale, the mask doubles with the square.
+        draft.tracks[1].segments[0].uniform_scale.value = 2.0;
+        let picture = cpu(&draft, 0, &mut clips, 1);
+        assert!(red_at(&picture, 31, 50));
+        assert!(red_at(&picture, 50, 68));
+        assert!(!red_at(&picture, 27, 50));
+        assert!(!red_at(&picture, 50, 73));
     }
 
     #[test]

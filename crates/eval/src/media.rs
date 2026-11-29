@@ -1557,7 +1557,8 @@ pub(crate) fn gpu_place(
 
 /// Canvas pixel centre to the clip's own frame at `time`: -1 to 1 across
 /// and up, so a mask follows the clip as it moves, turns and flips. The
-/// clip's media size gives its shape; without one it fills the canvas.
+/// clip's media size gives its shape; a shape's frame is its outline as it
+/// is drawn; without either it fills the canvas.
 pub(crate) fn clip_frame(
     draft: &Draft,
     segment: &Segment,
@@ -1566,7 +1567,15 @@ pub(crate) fn clip_frame(
 ) -> Option<Affine> {
     let (clip, uniform) = cutlass_model::animated_at(draft, segment, time)?;
     let transform = picture_transform(&clip, &uniform, canvas.0, canvas.1)?;
-    let picture = match draft.materials.get(segment.material_id.as_str()) {
+    let material = draft.materials.get(segment.material_id.as_str());
+    if let Some(MaterialRef::Shape(stored)) = material {
+        let keyed =
+            cutlass_model::shape_style_at(stored, segment, &draft.keyframe_graph_list, time);
+        let shape = keyed.as_ref().unwrap_or(stored);
+        let wanted = crate::lottie::shape_density(&clip, &uniform);
+        return shape_frame(shape, transform, wanted, canvas);
+    }
+    let picture = match material {
         Some(MaterialRef::Video(video)) => u32::try_from(video.width)
             .ok()
             .zip(u32::try_from(video.height).ok())
@@ -1583,6 +1592,46 @@ pub(crate) fn clip_frame(
         -d * ky,
         -e * ky,
         1.0 - f * ky,
+    ]))
+}
+
+/// A shape clip's frame: -1 to 1 across its outline, placed as the shape's
+/// picture is, which has room round the outline for the stroke and shadow
+/// and is drawn `wanted` pixels to each canvas pixel.
+fn shape_frame(
+    shape: &cutlass_model::MaterialShape,
+    transform: PictureTransform,
+    wanted: f64,
+    canvas: (u32, u32),
+) -> Option<Affine> {
+    let (half_w, half_h) = cutlass_generated::shape_picture_half(shape)?;
+    let longest = 2.0 * half_w.max(half_h);
+    if !(longest.is_finite() && longest > 0.0) {
+        return None;
+    }
+    // As `shape_scene` sizes the picture.
+    let density = wanted.min(cutlass_generated::MAX_SHAPE_EDGE / longest);
+    let edge = |half: f64| {
+        (2.0 * half * density)
+            .ceil()
+            .clamp(1.0, cutlass_generated::MAX_SHAPE_EDGE)
+    };
+    let (pw, ph) = (edge(half_w), edge(half_h));
+    let picture = (pw as u32, ph as u32);
+    let (width, height) = shape.size();
+    let (ow, oh) = (width.abs() * density, height.abs() * density);
+    if !(ow.is_finite() && oh.is_finite() && ow > 0.0 && oh > 0.0) {
+        return None;
+    }
+    let [a, b, c, d, e, f] = gpu_place(transform.native().dense(density), picture, canvas)?.0;
+    let (kx, ky) = (2.0 / ow, 2.0 / oh);
+    Some(Affine([
+        a * kx,
+        b * kx,
+        (c - pw / 2.0) * kx,
+        -d * ky,
+        -e * ky,
+        (ph / 2.0 - f) * ky,
     ]))
 }
 

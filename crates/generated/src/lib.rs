@@ -13,5 +13,5 @@ mod source;
 
 pub use color::{FillError, fill, parse_packed, rgba_from_packed};
 pub use cutlass_picture::PictureSource;
-pub use shape::{MAX_SHAPE_EDGE, shape_scene};
+pub use shape::{MAX_SHAPE_EDGE, shape_picture_half, shape_scene};
 pub use source::SolidColor;

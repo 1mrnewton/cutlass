@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Ui, Vec2};
 
-use cutlass_model::{SlotTakes, TemplateMark};
+use cutlass_model::{SlotFit, SlotTakes, TemplateMark};
 use cutlass_store::ListedTemplate;
 
 use crate::shell::{
@@ -23,14 +23,20 @@ use super::inspector::{InspectorState, body, label_row, note, section, send, sli
 pub(super) enum MarkKind {
     /// A photo or video: it can be a slot.
     Picture,
+    /// A sticker: it can be a slot for stickers.
+    Sticker,
     /// A title: its words can be editable.
     Text,
     /// A sound: it can be the music.
     Sound,
 }
 
+/// How many groups the Fill together menu offers.
+const GROUPS: u32 = 6;
+
 /// The Template section: whether the clip is part of the template, and
-/// for a slot, what it takes.
+/// for a slot, what it takes, which slots it is filled with, how new
+/// media sits in it, whether that media plays its sound, and its cover.
 pub(super) fn template_section(
     shell: &mut Shell,
     ui: &mut Ui,
@@ -44,6 +50,7 @@ pub(super) fn template_section(
     let mark = shell.template_mark();
     let (label, on_mark) = match kind {
         MarkKind::Picture => ("Template slot", TemplateMark::slot(SlotTakes::Either)),
+        MarkKind::Sticker => ("Template slot", TemplateMark::slot(SlotTakes::Sticker)),
         MarkKind::Text => ("Editable in template", TemplateMark::Text),
         MarkKind::Sound => ("Template music", TemplateMark::Music),
     };
@@ -57,30 +64,99 @@ pub(super) fn template_section(
         return;
     }
     body(ui, |ui| match (kind, mark) {
-        (MarkKind::Picture, Some(TemplateMark::Slot { takes, .. })) => {
-            let mut picked = None;
-            label_row(ui, "Takes", |ui| {
-                egui::ComboBox::from_id_salt("template-takes")
-                    .selected_text(takes_label(takes))
+        (
+            MarkKind::Picture | MarkKind::Sticker,
+            Some(
+                mark @ TemplateMark::Slot {
+                    takes,
+                    group,
+                    fit,
+                    muted,
+                    cover,
+                    ..
+                },
+            ),
+        ) => {
+            let mut next = None;
+            if kind == MarkKind::Picture {
+                label_row(ui, "Takes", |ui| {
+                    egui::ComboBox::from_id_salt("template-takes")
+                        .selected_text(takes_label(takes))
+                        .show_ui(ui, |ui| {
+                            for choice in [SlotTakes::Either, SlotTakes::Video, SlotTakes::Photo] {
+                                if ui
+                                    .add(
+                                        ui::Choice::new(choice == takes, takes_label(choice))
+                                            .wide(),
+                                    )
+                                    .clicked()
+                                {
+                                    next = Some(slot_with(mark, |slot| slot.takes = choice));
+                                }
+                            }
+                        });
+                });
+            }
+            label_row(ui, "Fill together", |ui| {
+                egui::ComboBox::from_id_salt("template-group")
+                    .selected_text(group_label(group))
                     .show_ui(ui, |ui| {
-                        for choice in [SlotTakes::Either, SlotTakes::Video, SlotTakes::Photo] {
+                        for choice in 0..=GROUPS {
                             if ui
-                                .add(ui::Choice::new(choice == takes, takes_label(choice)).wide())
+                                .add(ui::Choice::new(choice == group, group_label(choice)).wide())
                                 .clicked()
                             {
-                                picked = Some(choice);
+                                next = Some(slot_with(mark, |slot| slot.group = choice));
                             }
                         }
                     });
             });
-            if let Some(choice) = picked.filter(|choice| *choice != takes) {
-                send(shell, move |shell| {
-                    shell.set_template_mark(Some(TemplateMark::slot(choice)))
+            label_row(ui, "New media", |ui| {
+                ui::Segmented::show(ui, |ui| {
+                    for (choice, name) in [(SlotFit::Fill, "Fill"), (SlotFit::Fit, "Fit")] {
+                        if ui.add(ui::Choice::new(fit == choice, name)).clicked() && fit != choice {
+                            next = Some(slot_with(mark, |slot| slot.fit = choice));
+                        }
+                    }
                 });
+            });
+            if kind == MarkKind::Picture && takes != SlotTakes::Photo {
+                let response = super::inspector::switch_row(ui, "Plays its sound", !muted, true);
+                if response.clicked() {
+                    next = Some(slot_with(mark, |slot| slot.muted = !muted));
+                }
             }
-            note(ui, "Someone using the template puts their own media here.");
+            label_row(ui, "Cover", |ui| {
+                let at = cover.map_or_else(|| "First frame".to_owned(), |at| length_label(at.0));
+                ui.label(
+                    RichText::new(at)
+                        .size(tokens::TYPE_SIZE)
+                        .color(tokens::TEXT),
+                );
+                if ui
+                    .add(ui::Button::new("Use playhead").text_size(12.0))
+                    .on_hover_text("Show the frame under the playhead for this slot")
+                    .clicked()
+                {
+                    send(shell, Shell::set_slot_cover_here);
+                }
+                if cover.is_some() && ui.add(ui::Button::ghost("Reset").text_size(12.0)).clicked() {
+                    next = Some(slot_with(mark, |slot| slot.cover = None));
+                }
+            });
+            if let Some(next) = next.filter(|next| *next != mark) {
+                send(shell, move |shell| shell.set_template_mark(Some(next)));
+            }
+            note(
+                ui,
+                if kind == MarkKind::Sticker {
+                    "Someone using the template puts a sticker or a picture of theirs here."
+                } else {
+                    "Someone using the template puts their own media here."
+                },
+            );
         }
-        (MarkKind::Picture, _) => {
+        (MarkKind::Picture | MarkKind::Sticker, _) => {
             note(
                 ui,
                 "Mark this clip so a template can take other media here.",
@@ -98,11 +174,62 @@ pub(super) fn template_section(
     });
 }
 
+/// A slot mark's fields, to change one at a time.
+struct SlotFields {
+    takes: SlotTakes,
+    group: u32,
+    fit: SlotFit,
+    muted: bool,
+    cover: Option<cutlass_model::Micros>,
+}
+
+/// `mark` with `change` made to its slot fields; any other mark as it is.
+fn slot_with(mark: TemplateMark, change: impl FnOnce(&mut SlotFields)) -> TemplateMark {
+    let TemplateMark::Slot {
+        takes,
+        filled,
+        group,
+        fit,
+        muted,
+        cover,
+        shape,
+    } = mark
+    else {
+        return mark;
+    };
+    let mut fields = SlotFields {
+        takes,
+        group,
+        fit,
+        muted,
+        cover,
+    };
+    change(&mut fields);
+    TemplateMark::Slot {
+        takes: fields.takes,
+        filled,
+        group: fields.group,
+        fit: fields.fit,
+        muted: fields.muted,
+        cover: fields.cover,
+        shape,
+    }
+}
+
 const fn takes_label(takes: SlotTakes) -> &'static str {
     match takes {
         SlotTakes::Either => "Photo or video",
         SlotTakes::Video => "Video only",
         SlotTakes::Photo => "Photo only",
+        SlotTakes::Sticker => "Sticker or picture",
+    }
+}
+
+fn group_label(group: u32) -> String {
+    if group == 0 {
+        "On its own".to_owned()
+    } else {
+        format!("Group {group}")
     }
 }
 
@@ -404,7 +531,7 @@ fn slot_tile(shell: &mut Shell, ui: &mut Ui, index: usize, slot: &SlotView) -> b
     let poster = slot
         .file
         .as_deref()
-        .and_then(|file| shell.file_poster(file))
+        .and_then(|file| shell.file_frame(file, slot.poster_at))
         .and_then(|(key, thumb)| Some((key, thumb?)));
     if let Some((key, thumb)) = poster {
         let texture = super::with_film_textures(ui.ctx(), |textures| {
@@ -438,6 +565,16 @@ fn slot_tile(shell: &mut Shell, ui: &mut Ui, index: usize, slot: &SlotView) -> b
         FontId::proportional(10.0),
         Color32::WHITE,
     );
+    if slot.slots > 1 {
+        // A group: how many clips this one pick fills.
+        painter.text(
+            plate.right_center() - Vec2::new(4.0, 0.0),
+            Align2::RIGHT_CENTER,
+            format!("×{}", slot.slots),
+            FontId::proportional(10.0),
+            Color32::WHITE,
+        );
+    }
     if response.hovered() {
         painter.rect_stroke(
             rect,
@@ -447,21 +584,36 @@ fn slot_tile(shell: &mut Shell, ui: &mut Ui, index: usize, slot: &SlotView) -> b
         );
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let needs = match slot.slot.takes {
-        SlotTakes::Video => format!("a video of {} or more", length_label(slot.slot.needs.0)),
-        SlotTakes::Photo => "a photo".to_owned(),
-        SlotTakes::Either => format!(
-            "a photo, or a video of {} or more",
-            length_label(slot.slot.needs.0)
-        ),
+    let needs = needs_label(&slot.slot);
+    let together = if slot.slots > 1 {
+        format!(" (fills {} clips)", slot.slots)
+    } else {
+        String::new()
     };
     response
-        .on_hover_text(format!("Clip {}: replace with {needs}", index + 1))
+        .on_hover_text(format!(
+            "Clip {}: replace with {needs}{together}",
+            index + 1
+        ))
         .clicked()
 }
 
-/// The template clip's panel: its clips to replace, how loud it and its
-/// music play, and a box for each text the author left editable.
+/// What a slot takes, as its tip says it.
+fn needs_label(slot: &cutlass_model::TemplateSlot) -> String {
+    match slot.takes {
+        SlotTakes::Video => format!("a video of {} or more", length_label(slot.needs.0)),
+        SlotTakes::Photo => "a photo".to_owned(),
+        SlotTakes::Either => format!(
+            "a photo, or a video of {} or more",
+            length_label(slot.needs.0)
+        ),
+        SlotTakes::Sticker => "a sticker or a picture".to_owned(),
+    }
+}
+
+/// The template clip's panel: its clips to replace, each with its
+/// framing and sound once filled, how loud it and its music play, and a
+/// box for each text the author left editable.
 pub(super) fn template_panel(
     shell: &mut Shell,
     ui: &mut Ui,
@@ -492,6 +644,15 @@ pub(super) fn template_panel(
                     .clicked()
             {
                 shell.show_template_strip();
+            }
+        });
+    }
+    if !template.slots.is_empty()
+        && section(ui, state, "template-places", "Clips", None, false).open
+    {
+        body(ui, |ui| {
+            for (index, place) in template.slots.iter().enumerate() {
+                place_rows(shell, ui, state, template, index, place);
             }
         });
     }
@@ -578,6 +739,108 @@ pub(super) fn template_panel(
                 }
                 ui.add_space(6.0);
             }
+        });
+    }
+}
+
+/// One place's rows in the Clips section: its name and what it takes, a
+/// button to replace it (a sticker slot also offers the shelf), its sound
+/// switch, and sliders that move what its box shows.
+fn place_rows(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    state: &mut InspectorState,
+    template: &TemplateClip,
+    index: usize,
+    place: &SlotView,
+) {
+    let clip = template.segment_id.clone();
+    let slot = place.slot.segment_id.clone();
+    let mut title = format!("Clip {}", index + 1);
+    if place.slots > 1 {
+        title.push_str(&format!(" · fills {} clips", place.slots));
+    }
+    if !place.slot.filled {
+        title.push_str(" · sample");
+    }
+    ui.label(
+        RichText::new(title)
+            .size(tokens::TYPE_SIZE - 1.0)
+            .color(tokens::MUTED),
+    );
+    ui.horizontal(|ui| {
+        if ui
+            .add(ui::Button::new("Replace…").text_size(12.0))
+            .on_hover_text(format!("Replace with {}", needs_label(&place.slot)))
+            .clicked()
+        {
+            shell.ask_template_file(TemplateAsk {
+                clip: clip.clone(),
+                slot: Some(slot.clone()),
+            });
+        }
+        if place.slot.takes == SlotTakes::Sticker {
+            sticker_menu(shell, ui, &clip, &slot);
+        }
+    });
+    if let Some(on) = place.sound {
+        let response = super::inspector::switch_row(ui, "Sound", on, true);
+        if response.clicked() {
+            let (clip, slot) = (clip.clone(), slot.clone());
+            send(shell, move |shell| shell.set_slot_sound(&clip, &slot, !on));
+        }
+    }
+    if let Some(framing) = place.framing {
+        for (axis, name, room, value) in [
+            (0, "Across", framing.room.0, framing.at.0),
+            (1, "Down", framing.room.1, framing.at.1),
+        ] {
+            if !room {
+                continue;
+            }
+            let key = format!("template-frame {} {axis}", slot.as_str());
+            let shown = |value: f64| format!("{:.0}%", value * 100.0);
+            let moved = slider(ui, state, &key, name, value * 100.0, 0.0..=100.0, shown);
+            if let Some(value) = moved {
+                let at = if axis == 0 {
+                    (value / 100.0, framing.at.1)
+                } else {
+                    (framing.at.0, value / 100.0)
+                };
+                let (clip, slot) = (clip.clone(), slot.clone());
+                send(shell, move |shell| shell.set_slot_framing(&clip, &slot, at));
+            }
+        }
+    }
+    ui.add_space(6.0);
+}
+
+/// The shelf's stickers in a menu: a pick fills the sticker slot.
+fn sticker_menu(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    clip: &cutlass_model::SegmentId,
+    slot: &cutlass_model::SegmentId,
+) {
+    let mut picked = None;
+    ui.menu_button(RichText::new("Sticker…").size(12.0), |ui| {
+        ui.set_max_height(320.0);
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for sticker in cutlass_stickers::STICKERS {
+                if ui
+                    .add(ui::Choice::new(false, sticker.name).wide())
+                    .clicked()
+                {
+                    picked = Some(sticker.id);
+                    ui.close();
+                }
+            }
+        });
+    });
+    if let Some(id) = picked {
+        let (clip, slot) = (clip.clone(), slot.clone());
+        send(shell, move |shell| {
+            shell.fill_template_slot_sticker(&clip, &slot, id)
         });
     }
 }

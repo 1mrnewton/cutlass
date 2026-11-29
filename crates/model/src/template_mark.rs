@@ -1,10 +1,11 @@
 //! What a clip is in a project template.
 //!
 //! A project template is a finished edit with some clips marked. A slot is
-//! a clip the person using the template fills with their own photo or
-//! video; editable text is a text clip whose words they change; music is
-//! the one sound they may swap. Everything else stays as the author made
-//! it. The mark is the app's own: the reference editor does not read it.
+//! a clip the person using the template fills with their own photo, video
+//! or sticker; editable text is a text clip whose words they change; music
+//! is the one sound they may swap. Slots in one group take the same media
+//! together. Everything else stays as the author made it. The mark is the
+//! app's own: the reference editor does not read it.
 
 use std::collections::BTreeSet;
 
@@ -13,13 +14,40 @@ use serde_json::Value;
 
 use crate::draft::Draft;
 use crate::id::{MaterialId, SegmentId};
-use crate::materials::{MaterialDraft, MaterialRef};
+use crate::materials::{MaterialDraft, MaterialRef, MaterialVideo};
 use crate::segment::Segment;
 use crate::time::{Micros, TimeRange};
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
 const fn is_false(value: &bool) -> bool {
     !*value
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+/// What a picture clip's media is, as a slot sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Medium {
+    Photo,
+    Video,
+    Sticker,
+}
+
+impl Medium {
+    /// What `video` is: a sticker, a still, or a moving video.
+    #[must_use]
+    pub fn of(video: &MaterialVideo) -> Self {
+        if video.kind == crate::MetaType::Sticker.as_str() {
+            Self::Sticker
+        } else if video.is_still() {
+            Self::Photo
+        } else {
+            Self::Video
+        }
+    }
 }
 
 /// What a slot takes.
@@ -33,17 +61,49 @@ pub enum SlotTakes {
     Video,
     /// A photo only.
     Photo,
+    /// A sticker from the shelf, or a picture of the person's own.
+    Sticker,
 }
 
 impl SlotTakes {
-    /// Whether a medium takes this slot; `photo` is a still.
+    /// Whether `medium` takes this slot.
     #[must_use]
-    pub const fn accepts(self, photo: bool) -> bool {
-        match self {
-            Self::Either => true,
-            Self::Video => !photo,
-            Self::Photo => photo,
+    pub const fn accepts(self, medium: Medium) -> bool {
+        matches!(
+            (self, medium),
+            (Self::Either, Medium::Photo | Medium::Video)
+                | (Self::Video, Medium::Video)
+                | (Self::Photo | Self::Sticker, Medium::Photo)
+                | (Self::Sticker, Medium::Sticker)
+        )
+    }
+
+    /// What a slot on a clip of `medium` takes unless the author says
+    /// otherwise: a sticker clip takes stickers, the rest photo or video.
+    #[must_use]
+    pub const fn default_for(medium: Medium) -> Self {
+        match medium {
+            Medium::Sticker => Self::Sticker,
+            Medium::Photo | Medium::Video => Self::Either,
         }
+    }
+}
+
+/// How a slot's new media sits in the box its sample filled.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlotFit {
+    /// Crop the media to the box's shape and fill it.
+    #[default]
+    Fill,
+    /// Show all of the media inside the box; the rest of the box is clear.
+    Fit,
+}
+
+impl SlotFit {
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    fn is_fill(&self) -> bool {
+        *self == Self::Fill
     }
 }
 
@@ -59,6 +119,24 @@ pub enum TemplateMark {
         /// The person put their own media here; the sample is gone.
         #[serde(default, skip_serializing_if = "is_false")]
         filled: bool,
+        /// Slots that share a group above 0 take the same media together.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        group: u32,
+        /// How the new media sits in the sample's box.
+        #[serde(default, skip_serializing_if = "SlotFit::is_fill")]
+        fit: SlotFit,
+        /// The media put here plays without its own sound until the
+        /// person turns it on.
+        #[serde(default, skip_serializing_if = "is_false")]
+        muted: bool,
+        /// Where in the slot, from its start, the frame that stands for
+        /// it is; `None` is its first frame.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cover: Option<Micros>,
+        /// The shape of the box the sample filled, width by height, kept
+        /// from the first fill so later fills sit in the same box.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shape: Option<[u32; 2]>,
     },
     /// A text clip whose words the user may change.
     Text,
@@ -71,6 +149,15 @@ pub enum TemplateMark {
 pub struct TemplateSlot {
     pub segment_id: SegmentId,
     pub takes: SlotTakes,
+    /// Slots of one group above 0 are filled together.
+    pub group: u32,
+    pub fit: SlotFit,
+    /// The author left the media put here silent.
+    pub muted: bool,
+    /// Where in the slot its cover frame is, from its start.
+    pub cover: Micros,
+    /// The shape of the box the sample filled, once a fill has kept it.
+    pub shape: Option<[u32; 2]>,
     /// Where the slot starts on the timeline.
     pub start: Micros,
     /// How long it plays on the timeline.
@@ -78,8 +165,8 @@ pub struct TemplateSlot {
     /// How much of a video it plays: its length times its speed. A video
     /// shorter than this does not fill it; a photo always does.
     pub needs: Micros,
-    /// The sample in it is a photo.
-    pub sample_is_photo: bool,
+    /// What the sample in it is.
+    pub sample: Medium,
     /// The person already put their own media here.
     pub filled: bool,
 }
@@ -92,7 +179,16 @@ pub fn template_slots(draft: &Draft) -> Vec<TemplateSlot> {
     let mut slots: Vec<(usize, TemplateSlot)> = Vec::new();
     for (row, track) in draft.tracks.iter().enumerate() {
         for segment in &track.segments {
-            let Some(TemplateMark::Slot { takes, filled }) = segment.template_mark else {
+            let Some(TemplateMark::Slot {
+                takes,
+                filled,
+                group,
+                fit,
+                muted,
+                cover,
+                shape,
+            }) = segment.template_mark
+            else {
                 continue;
             };
             let Some(MaterialRef::Video(video)) = draft.materials.get(segment.material_id.as_str())
@@ -108,10 +204,15 @@ pub fn template_slots(draft: &Draft) -> Vec<TemplateSlot> {
                 TemplateSlot {
                     segment_id: segment.id.clone(),
                     takes,
+                    group,
+                    fit,
+                    muted,
+                    cover: cover.unwrap_or_default(),
+                    shape,
                     start: segment.target.start,
                     length: segment.target.duration,
                     needs,
-                    sample_is_photo: video.is_still(),
+                    sample: Medium::of(video),
                     filled,
                 },
             ));
@@ -267,13 +368,51 @@ pub fn template_segment(id: SegmentId, material: &MaterialDraft, start: Micros) 
     Some(segment)
 }
 
-/// How many slots of `draft` still hold their sample.
+/// How many places of `draft` still hold their sample: a group of slots
+/// counts once, as the person fills it once.
 #[must_use]
 pub fn template_unfilled(draft: &Draft) -> usize {
-    template_slots(draft)
+    template_places(&template_slots(draft))
         .iter()
-        .filter(|slot| !slot.filled)
+        .filter(|place| !place[0].filled)
         .count()
+}
+
+/// `slots` as the places a person fills: each slot on its own, and each
+/// group as one place at its first slot. In fill order.
+#[must_use]
+pub fn template_places(slots: &[TemplateSlot]) -> Vec<Vec<TemplateSlot>> {
+    let mut places: Vec<Vec<TemplateSlot>> = Vec::new();
+    for slot in slots {
+        if slot.group > 0
+            && let Some(place) = places.iter_mut().find(|place| place[0].group == slot.group)
+        {
+            place.push(slot.clone());
+            continue;
+        }
+        places.push(vec![slot.clone()]);
+    }
+    places
+}
+
+/// The other slots of `draft` filled with `segment_id`: those of its
+/// group, without it. Empty for a slot on its own.
+#[must_use]
+pub fn template_group_mates(draft: &Draft, segment_id: &SegmentId) -> Vec<SegmentId> {
+    let slots = template_slots(draft);
+    let Some(group) = slots
+        .iter()
+        .find(|slot| &slot.segment_id == segment_id)
+        .map(|slot| slot.group)
+        .filter(|group| *group > 0)
+    else {
+        return Vec::new();
+    };
+    slots
+        .into_iter()
+        .filter(|slot| slot.group == group && &slot.segment_id != segment_id)
+        .map(|slot| slot.segment_id)
+        .collect()
 }
 
 fn marked(draft: &Draft, mark: TemplateMark) -> Vec<SegmentId> {
@@ -296,6 +435,36 @@ impl TemplateMark {
         Self::Slot {
             takes,
             filled: false,
+            group: 0,
+            fit: SlotFit::Fill,
+            muted: false,
+            cover: None,
+            shape: None,
+        }
+    }
+
+    /// This mark with `filled` set, for a slot; any other mark as it is.
+    #[must_use]
+    pub const fn with_filled(self, filled: bool) -> Self {
+        match self {
+            Self::Slot {
+                takes,
+                group,
+                fit,
+                muted,
+                cover,
+                shape,
+                ..
+            } => Self::Slot {
+                takes,
+                filled,
+                group,
+                fit,
+                muted,
+                cover,
+                shape,
+            },
+            other => other,
         }
     }
 }
@@ -340,7 +509,7 @@ mod tests {
         let slots = template_slots(&draft);
         let ids: Vec<&str> = slots.iter().map(|slot| slot.segment_id.as_str()).collect();
         assert_eq!(ids, ["first", "same-start", "late"]);
-        assert!(slots[0].sample_is_photo);
+        assert_eq!(slots[0].sample, super::Medium::Photo);
         assert_eq!(slots[2].needs.0, 4_000_000);
         assert_eq!(slots[2].length.0, 2_000_000);
         assert_eq!(slots[0].needs.0, 2_000_000);
@@ -397,9 +566,82 @@ mod tests {
 
     #[test]
     fn what_each_slot_accepts() {
-        assert!(SlotTakes::Either.accepts(true) && SlotTakes::Either.accepts(false));
-        assert!(SlotTakes::Video.accepts(false) && !SlotTakes::Video.accepts(true));
-        assert!(SlotTakes::Photo.accepts(true) && !SlotTakes::Photo.accepts(false));
+        use super::Medium::{Photo, Sticker, Video};
+        assert!(SlotTakes::Either.accepts(Photo) && SlotTakes::Either.accepts(Video));
+        assert!(!SlotTakes::Either.accepts(Sticker));
+        assert!(SlotTakes::Video.accepts(Video) && !SlotTakes::Video.accepts(Photo));
+        assert!(SlotTakes::Photo.accepts(Photo) && !SlotTakes::Photo.accepts(Video));
+        assert!(SlotTakes::Sticker.accepts(Sticker) && SlotTakes::Sticker.accepts(Photo));
+        assert!(!SlotTakes::Sticker.accepts(Video));
+        assert_eq!(SlotTakes::default_for(Sticker), SlotTakes::Sticker);
+        assert_eq!(SlotTakes::default_for(Video), SlotTakes::Either);
+    }
+
+    #[test]
+    fn a_group_is_one_place_to_fill_and_its_mates_are_found() {
+        let mut draft = Draft::empty("D");
+        let mut video = MaterialVideo::new("v");
+        video.kind = MetaType::Video.as_str().to_owned();
+        draft.materials.videos.push(video);
+        let grouped = |id: &str, start: i64| {
+            let mut segment = slot(id, "v", start);
+            if let Some(TemplateMark::Slot { group, .. }) = segment.template_mark.as_mut() {
+                *group = 3;
+            }
+            segment
+        };
+        draft.tracks[0].segments.extend([
+            grouped("intro", 0),
+            slot("middle", "v", 2_000_000),
+            grouped("outro", 4_000_000),
+        ]);
+        let places = super::template_places(&template_slots(&draft));
+        let firsts: Vec<&str> = places
+            .iter()
+            .map(|place| place[0].segment_id.as_str())
+            .collect();
+        assert_eq!(firsts, ["intro", "middle"]);
+        assert_eq!(places[0].len(), 2);
+        assert_eq!(template_unfilled(&draft), 2);
+        let mates = super::template_group_mates(&draft, &"outro".into());
+        assert_eq!(mates, [crate::SegmentId::new("intro")]);
+        assert!(super::template_group_mates(&draft, &"middle".into()).is_empty());
+    }
+
+    #[test]
+    fn a_slot_keeps_its_group_fit_sound_and_cover() {
+        let mark = TemplateMark::Slot {
+            takes: SlotTakes::Sticker,
+            filled: false,
+            group: 2,
+            fit: super::SlotFit::Fit,
+            muted: true,
+            cover: Some(crate::Micros(500_000)),
+            shape: None,
+        };
+        let stored = serde_json::to_value(mark).unwrap();
+        assert_eq!(
+            stored,
+            json!({"role": "slot", "takes": "sticker", "group": 2, "fit": "fit",
+                   "muted": true, "cover": 500_000})
+        );
+        assert_eq!(
+            serde_json::from_value::<TemplateMark>(stored).unwrap(),
+            mark
+        );
+        assert_eq!(
+            mark.with_filled(true),
+            TemplateMark::Slot {
+                takes: SlotTakes::Sticker,
+                filled: true,
+                group: 2,
+                fit: super::SlotFit::Fit,
+                muted: true,
+                cover: Some(crate::Micros(500_000)),
+                shape: None,
+            }
+        );
+        assert_eq!(TemplateMark::Text.with_filled(true), TemplateMark::Text);
     }
 
     #[test]
@@ -410,10 +652,7 @@ mod tests {
         inside.materials.videos.push(video);
         // An id that reads like a mark's role leaves the role alone.
         let mut filled = slot("slot", "v", 0);
-        filled.template_mark = Some(TemplateMark::Slot {
-            takes: SlotTakes::Either,
-            filled: true,
-        });
+        filled.template_mark = Some(TemplateMark::slot(SlotTakes::Either).with_filled(true));
         inside.tracks[0]
             .segments
             .extend([filled, slot("b", "v", 3_000_000)]);

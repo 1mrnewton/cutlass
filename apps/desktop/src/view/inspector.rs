@@ -646,6 +646,7 @@ fn sticker_panel(
     }
     position_size(shell, ui, state, inspection, "Rotate");
     body(ui, |ui| opacity_slider(shell, ui, state, inspection));
+    super::template::template_section(shell, ui, state, super::template::MarkKind::Sticker);
 }
 
 fn effect_panel(

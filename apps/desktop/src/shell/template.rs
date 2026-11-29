@@ -8,14 +8,15 @@
 use std::path::{Path, PathBuf};
 
 use cutlass_editor::{
-    Append, AppendLane, DropGesture, DropOutcome, MediaPlace, Pointer, TEMPLATE_CARD_PREFIX,
-    TemplateFill, append_placement, drop_gesture, template_clip_fill_requests,
-    template_clip_requests, template_inside_requests,
+    Append, AppendLane, DropGesture, DropOutcome, MediaPlace, Pointer, SlotFraming,
+    TEMPLATE_CARD_PREFIX, TemplateFill, append_placement, drop_gesture, slot_framing,
+    slot_framing_request, slot_sound_requests, template_clip_fill_requests, template_clip_requests,
+    template_inside_requests,
 };
 use cutlass_model::{
-    Draft, MaterialAudio, MaterialRef, MaterialVideo, Micros, SegmentId, TemplateMark,
-    TemplateSlot, TrackId, TrackType, template_clip, template_music, template_slots,
-    template_texts, template_unfilled,
+    Draft, MaterialAudio, MaterialRef, MaterialVideo, Medium, Micros, SegmentId, TemplateMark,
+    TemplateSlot, TrackId, TrackType, template_clip, template_music, template_places,
+    template_slots, template_texts, template_unfilled,
 };
 use cutlass_session::{ImportedMedium, Request};
 use cutlass_store::ListedTemplate;
@@ -29,14 +30,24 @@ pub struct TemplateText {
     pub words: String,
 }
 
-/// One slot of a template clip, with the file it shows now.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One place of a template clip a person fills: a slot, or a group of
+/// slots filled together, shown as its first slot.
+#[derive(Clone, Debug, PartialEq)]
 pub struct SlotView {
     pub slot: TemplateSlot,
+    /// How many slots this place fills: 1, or its group's size.
+    pub slots: usize,
     /// The media in the slot: the sample, or what the person put there.
     pub file: Option<PathBuf>,
     /// The material in the slot, for its thumbnail.
     pub material_id: String,
+    /// The time in its file of the frame that stands for it: the cover
+    /// the author chose while it holds its sample, else its first frame.
+    pub poster_at: Micros,
+    /// Where its crop sits, for a filled slot that fills its box.
+    pub framing: Option<SlotFraming>,
+    /// Whether its video plays its sound; `None` for a still or sticker.
+    pub sound: Option<bool>,
 }
 
 /// A template clip on the timeline, as the window shows it.
@@ -113,6 +124,47 @@ impl Shell {
         };
         self.refuse_locked(&segment_id)?;
         self.apply(Request::SetTemplateMark { segment_id, mark })
+    }
+
+    /// Make the frame under the playhead the selected slot's cover. One
+    /// undo step.
+    pub fn set_slot_cover_here(&mut self) -> Result<(), ShellError> {
+        let segment = self
+            .selected_segment()
+            .ok_or_else(|| ShellError::Unavailable("nothing is selected".to_owned()))?;
+        let Some(mark @ TemplateMark::Slot { .. }) = segment.template_mark else {
+            return Err(ShellError::Unavailable(
+                "the clip is not a template slot".to_owned(),
+            ));
+        };
+        let (start, length) = (segment.target.start.0, segment.target.duration.0);
+        let at = self.playhead.0 - start;
+        if !(0..length).contains(&at) {
+            return Err(ShellError::Unavailable(
+                "move the playhead onto the clip".to_owned(),
+            ));
+        }
+        let TemplateMark::Slot {
+            takes,
+            filled,
+            group,
+            fit,
+            muted,
+            shape,
+            ..
+        } = mark
+        else {
+            return Ok(());
+        };
+        self.set_template_mark(Some(TemplateMark::Slot {
+            takes,
+            filled,
+            group,
+            fit,
+            muted,
+            cover: Some(Micros(at)),
+            shape,
+        }))
     }
 
     /// The open project's own slots: what saving it as a template offers.
@@ -274,21 +326,43 @@ impl Shell {
     pub fn template_clip(&self, segment_id: &SegmentId) -> Option<TemplateClip> {
         let draft = self.draft()?;
         let (material, inside) = template_clip(draft, segment_id)?;
-        let slots = template_slots(inside)
+        let slots = template_places(&template_slots(inside))
             .into_iter()
-            .map(|slot| {
-                let material_id = locate(inside, &slot.segment_id)
-                    .map(|(segment, _)| segment.material_id.as_str().to_owned())
-                    .unwrap_or_default();
-                let file = match inside.materials.get(&material_id) {
-                    Some(MaterialRef::Video(video)) => self.media_file(Some(video.path.as_str())),
+            .filter_map(|place| {
+                let count = place.len();
+                let slot = place.into_iter().next()?;
+                let (segment, _) = locate(inside, &slot.segment_id)?;
+                let material_id = segment.material_id.as_str().to_owned();
+                let video = match inside.materials.get(&material_id) {
+                    Some(MaterialRef::Video(video)) => Some(video),
                     _ => None,
                 };
-                SlotView {
+                let file = video.and_then(|video| self.media_file(Some(video.path.as_str())));
+                let source = segment
+                    .source_range
+                    .as_ref()
+                    .map_or(0, |range| range.start.0);
+                #[allow(clippy::cast_possible_truncation)]
+                let cover = (slot.cover.0 as f64 * segment.speed.max(0.0)) as i64;
+                let poster_at = if slot.filled
+                    || video.is_some_and(|video| Medium::of(video) != Medium::Video)
+                {
+                    Micros(0)
+                } else {
+                    Micros(source + cover)
+                };
+                let sound = video
+                    .filter(|video| Medium::of(video) == Medium::Video)
+                    .map(|_| segment.volume > 0.0);
+                Some(SlotView {
+                    framing: slot_framing(inside, &slot.segment_id),
                     slot,
+                    slots: count,
                     file,
                     material_id,
-                }
+                    poster_at,
+                    sound,
+                })
             })
             .collect();
         let texts = template_texts(inside)
@@ -387,6 +461,78 @@ impl Shell {
                 )),
             }
         })
+    }
+
+    /// Put the shelf sticker `sticker_id` in the slot `slot` of the
+    /// template clip `clip`: its file is written into the project first.
+    /// One undo step.
+    pub fn fill_template_slot_sticker(
+        &mut self,
+        clip: &SegmentId,
+        slot: &SegmentId,
+        sticker_id: &str,
+    ) -> Result<(), ShellError> {
+        let sticker = cutlass_stickers::sticker(sticker_id).ok_or_else(|| {
+            ShellError::Unavailable("that sticker is not on the shelf".to_owned())
+        })?;
+        self.fill_template(clip, |shell, project, copied| {
+            let file = project.join(format!("Resources/{}", sticker.file_name()));
+            let fresh = !file.is_file();
+            let stored = sticker
+                .write_into(project)
+                .map_err(ShellError::Unavailable)?;
+            if fresh {
+                copied.push(file);
+            }
+            let (width, height) = sticker.size().map_err(ShellError::Unavailable)?;
+            let mut material = MaterialVideo::new(shell.fresh("sticker"));
+            material.kind = cutlass_model::MetaType::Sticker.as_str().to_owned();
+            material.path = stored;
+            material.width = i32::try_from(width).unwrap_or(0);
+            material.height = i32::try_from(height).unwrap_or(0);
+            material.duration = cutlass_editor::sticker_length(sticker.seconds())
+                .max(MaterialVideo::MAPPING_DURATION);
+            Ok(TemplateFill {
+                media: vec![(slot.clone(), material)],
+                ..TemplateFill::default()
+            })
+        })
+    }
+
+    /// Move the part of the filled slot `slot`'s media its box shows, 0 to
+    /// 1 across and down the room it has. One undo step.
+    pub fn set_slot_framing(
+        &mut self,
+        clip: &SegmentId,
+        slot: &SegmentId,
+        at: (f64, f64),
+    ) -> Result<(), ShellError> {
+        self.refuse_locked(clip)?;
+        let (_, inside) = template_clip(self.session_draft()?, clip)
+            .ok_or_else(|| ShellError::Unavailable("that is not a template".to_owned()))?;
+        let request = slot_framing_request(inside, slot, at).ok_or_else(|| {
+            ShellError::Unavailable("that slot's media fits its box already".to_owned())
+        })?;
+        let requests = template_inside_requests(self.session_draft()?, clip, &[request])
+            .map_err(|error| ShellError::Unavailable(error.to_string()))?;
+        self.apply_requests(&requests)
+    }
+
+    /// Turn the sound of the slot `slot`, and the rest of its group, on
+    /// or off. One undo step.
+    pub fn set_slot_sound(
+        &mut self,
+        clip: &SegmentId,
+        slot: &SegmentId,
+        on: bool,
+    ) -> Result<(), ShellError> {
+        self.refuse_locked(clip)?;
+        let (_, inside) = template_clip(self.session_draft()?, clip)
+            .ok_or_else(|| ShellError::Unavailable("that is not a template".to_owned()))?;
+        let changes = slot_sound_requests(inside, slot, on);
+        let requests = template_inside_requests(self.session_draft()?, clip, &changes)
+            .map_err(|error| ShellError::Unavailable(error.to_string()))?;
+        self.apply_requests(&requests)
     }
 
     /// Play the sound at `path` in place of the music of the template
@@ -536,6 +682,11 @@ mod tests {
     /// A project at `path` with a photo slot `a`, a video-only slot `b`
     /// and an editable title `t`.
     fn template_project(path: &Path) {
+        template_project_with(path, |_| {});
+    }
+
+    /// [`template_project`] with `edit` made to its draft first.
+    fn template_project_with(path: &Path, edit: impl FnOnce(&mut Draft)) {
         let mut draft = Draft::empty("draft");
         draft.name = "Trip".to_owned();
         for (id, kind) in [("p", MetaType::Photo), ("v", MetaType::Video)] {
@@ -561,14 +712,20 @@ mod tests {
         row.flag = TrackFlag::None;
         row.segments.push(title);
         draft.tracks.push(row);
+        edit(&mut draft);
         Folder::new(draft).save(path).unwrap();
     }
 
     /// A shell on a new project made from the template of
     /// [`template_project`], and the template clip's id.
     fn used(temp: &Temp) -> (Shell, SegmentId, PathBuf) {
+        used_with(temp, |_| {})
+    }
+
+    /// [`used`] on [`template_project_with`] `edit`.
+    fn used_with(temp: &Temp, edit: impl FnOnce(&mut Draft)) -> (Shell, SegmentId, PathBuf) {
         let project = temp.path.join("Projects").join("Trip");
-        template_project(&project);
+        template_project_with(&project, edit);
         let mut desktop = shell();
         desktop.open_folder(&project).unwrap();
         let templates = temp.path.join("Templates");
@@ -743,5 +900,166 @@ mod tests {
         assert!(desktop.template_clip(&second).is_none());
         assert!(desktop.add_template("template:").is_err());
         assert!(desktop.add_template("template:/nowhere/at/all").is_err());
+    }
+
+    fn slot_mark<'a>(draft: &'a mut Draft, id: &str) -> &'a mut TemplateMark {
+        draft
+            .tracks
+            .iter_mut()
+            .flat_map(|track| &mut track.segments)
+            .find(|segment| segment.id.as_str() == id)
+            .and_then(|segment| segment.template_mark.as_mut())
+            .unwrap()
+    }
+
+    #[test]
+    fn a_sticker_slot_takes_a_shelf_sticker() {
+        let temp = Temp::new();
+        let (mut desktop, clip, _) = used_with(&temp, |draft| {
+            let mut star = MaterialVideo::new("s");
+            star.kind = MetaType::Sticker.as_str().to_owned();
+            star.width = 512;
+            star.height = 512;
+            draft.materials.videos.push(star);
+            let mut row = Track::main("stickers");
+            row.kind = TrackType::Sticker;
+            row.flag = TrackFlag::None;
+            let mut badge = Segment::new("badge", "s", TimeRange::new(0, 2_000_000));
+            badge.template_mark = Some(TemplateMark::slot(SlotTakes::Sticker));
+            row.segments.push(badge);
+            draft.tracks.push(row);
+        });
+        let project = desktop.path.clone().unwrap();
+        let shown = desktop.template_clip(&clip).unwrap();
+        let badge = shown
+            .slots
+            .iter()
+            .find(|place| place.slot.takes == SlotTakes::Sticker)
+            .unwrap()
+            .slot
+            .segment_id
+            .clone();
+        assert!(
+            desktop
+                .fill_template_slot_sticker(&clip, &badge, "no-such-sticker")
+                .is_err()
+        );
+        desktop
+            .fill_template_slot_sticker(&clip, &badge, "heart")
+            .unwrap();
+        assert!(project.join("Resources/sticker-heart.png").is_file());
+        let shown = desktop.template_clip(&clip).unwrap();
+        let place = shown
+            .slots
+            .iter()
+            .find(|place| place.slot.segment_id == badge)
+            .unwrap();
+        assert!(place.slot.filled);
+        assert_eq!(place.sound, None, "a sticker has no sound switch");
+        // A video does not go in a sticker slot.
+        desktop.undo().unwrap();
+        assert!(
+            !desktop
+                .template_clip(&clip)
+                .unwrap()
+                .slots
+                .iter()
+                .any(|p| p.slot.segment_id == badge && p.slot.filled)
+        );
+    }
+
+    #[test]
+    fn a_group_fills_together_and_shows_as_one_place() {
+        let temp = Temp::new();
+        let (mut desktop, clip, _) = used_with(&temp, |draft| {
+            let mut again = draft.tracks[0].segments[0].clone();
+            again.id = SegmentId::new("a2");
+            again.target = TimeRange::new(2_000_000, 1_000_000);
+            draft.tracks[0].segments.push(again);
+            for id in ["a", "a2"] {
+                if let TemplateMark::Slot { group, .. } = slot_mark(draft, id) {
+                    *group = 1;
+                }
+            }
+        });
+        let shown = desktop.template_clip(&clip).unwrap();
+        assert_eq!(shown.slots.len(), 2, "the group is one place");
+        assert_eq!(shown.slots[0].slots, 2);
+        assert_eq!(shown.unfilled, 2);
+        let first = shown.slots[0].slot.segment_id.clone();
+        desktop
+            .fill_template_slot(&clip, &first, &pattern())
+            .unwrap();
+        let shown = desktop.template_clip(&clip).unwrap();
+        assert_eq!(shown.unfilled, 1);
+        let (_, inside) = cutlass_model::template_clip(desktop.draft().unwrap(), &clip).unwrap();
+        let filled = cutlass_model::template_slots(inside)
+            .iter()
+            .filter(|slot| slot.filled)
+            .count();
+        assert_eq!(filled, 2, "both clips of the group are filled");
+    }
+
+    #[test]
+    fn a_filled_slot_moves_its_framing_and_turns_its_sound() {
+        let temp = Temp::new();
+        let (mut desktop, clip, _) = used_with(&temp, |draft| {
+            // A tall sample: a square photo is wider than its box.
+            draft.materials.videos[0].height = 32;
+        });
+        let photo = desktop.template_clip(&clip).unwrap().slots[0]
+            .slot
+            .segment_id
+            .clone();
+        assert!(desktop.set_slot_framing(&clip, &photo, (0.0, 0.5)).is_err());
+        desktop
+            .fill_template_slot(&clip, &photo, &pattern())
+            .unwrap();
+        let place = desktop.template_clip(&clip).unwrap().slots[0].clone();
+        let framing = place.framing.unwrap();
+        assert_eq!(framing.room, (true, false));
+        assert!((framing.at.0 - 0.5).abs() < 1e-9);
+        desktop.set_slot_framing(&clip, &photo, (0.0, 0.5)).unwrap();
+        let framing = desktop.template_clip(&clip).unwrap().slots[0]
+            .framing
+            .unwrap();
+        assert!(framing.at.0.abs() < 1e-9);
+        desktop.undo().unwrap();
+        let framing = desktop.template_clip(&clip).unwrap().slots[0]
+            .framing
+            .unwrap();
+        assert!((framing.at.0 - 0.5).abs() < 1e-9);
+        // The video slot's sample plays its sound until it is turned off.
+        let video = desktop.template_clip(&clip).unwrap().slots[1].clone();
+        assert_eq!(video.sound, Some(true));
+        desktop
+            .set_slot_sound(&clip, &video.slot.segment_id, false)
+            .unwrap();
+        assert_eq!(
+            desktop.template_clip(&clip).unwrap().slots[1].sound,
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn a_slot_cover_is_the_frame_under_the_playhead() {
+        let temp = Temp::new();
+        template_project(&temp.path);
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.select(Some(SegmentId::new("b")));
+        desktop.seek(Micros(1_400_000));
+        desktop.set_slot_cover_here().unwrap();
+        assert!(matches!(
+            desktop.template_mark(),
+            Some(TemplateMark::Slot {
+                cover: Some(Micros(400_000)),
+                ..
+            })
+        ));
+        desktop.seek(Micros(5_000_000));
+        assert!(desktop.set_slot_cover_here().is_err());
+        desktop.select(Some(SegmentId::new("t")));
+        assert!(desktop.set_slot_cover_here().is_err());
     }
 }

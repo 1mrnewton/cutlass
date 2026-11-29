@@ -1276,10 +1276,20 @@ impl Shell {
     /// frame, with the key it is stored under. Asked for when the frame
     /// ends while missing.
     pub fn file_poster(&mut self, path: &Path) -> Option<(ThumbKey, Option<Arc<Thumb>>)> {
+        self.file_frame(path, Micros(0))
+    }
+
+    /// The frame of the file at `path` at `time` in it, as
+    /// [`Self::file_poster`] gives the first.
+    pub fn file_frame(
+        &mut self,
+        path: &Path,
+        time: Micros,
+    ) -> Option<(ThumbKey, Option<Arc<Thumb>>)> {
         let thumbnails = self.thumbnails.as_ref()?;
         let key = ThumbKey {
             path: path.to_path_buf(),
-            time: Micros(0),
+            time,
         };
         let thumb = thumbnails.get(&key);
         if thumb.is_none() {

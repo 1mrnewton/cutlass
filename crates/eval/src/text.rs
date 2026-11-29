@@ -691,7 +691,19 @@ fn caption_looks(
         let look = (|| {
             let shift_x = shift_px(sample.style.position_x)?;
             let shift_y = shift_px(sample.style.position_y)?;
-            let fill = ink_color(base, sample.style.color)?;
+            // A look's opacity fades the whole letter, its outline and
+            // shadow with it, so a hidden word leaves no ghost.
+            let opacity = sample.style.color.alpha;
+            if !(0.0..=1.0).contains(&opacity) {
+                return None;
+            }
+            let fill = ink_color(
+                base,
+                Rgba {
+                    alpha: 1.0,
+                    ..sample.style.color
+                },
+            )?;
             let back = back_color(sample.style.background)?;
             #[allow(clippy::cast_possible_truncation)]
             let scale = sample.style.scale_x as f32;
@@ -715,7 +727,7 @@ fn caption_looks(
             let dy = shift_y + along * scale * sin;
             Some(GlyphLook {
                 pose: LetterPose {
-                    alpha: 1.0,
+                    alpha: opacity,
                     dx: f64::from(dx / font_size),
                     dy: f64::from(dy / font_size),
                     scale: f64::from(scale),
@@ -1556,6 +1568,31 @@ mod tests {
         assert!((x(0) - x(1)).abs() < 1e-3 && (x(2) - x(1)).abs() < 1e-3);
         // The word not yet spoken stands upright.
         assert_eq!(pose(4).turn, 0.0);
+    }
+
+    #[test]
+    fn a_hidden_caption_word_leaves_no_outline() {
+        let mut draft = text_segment("", false);
+        draft.materials.texts[0].font_size = 32.0;
+        draft.materials.texts[0].caption_style = "word-by-word".to_owned();
+        draft.materials.texts[0].border_color = "#FF0000".to_owned();
+        draft.materials.texts[0].border_alpha = 1.0;
+        draft.materials.texts[0].border_width = 0.08;
+        draft.materials.texts[0].words = words(&[
+            ("AB", 0, 200),
+            ("BA", 200, 400),
+            ("AA", 400, 600),
+            ("BB", 600, 800),
+        ]);
+        let red = |rgba: &[u8]| {
+            rgba.chunks(4)
+                .filter(|pixel| pixel[0] > 200 && pixel[1] < 60 && pixel[3] > 200)
+                .count()
+        };
+        // One word of four shown: about a quarter of the outline.
+        let first = red(&pixels(&draft, 100_000));
+        let all = red(&pixels(&draft, 700_000));
+        assert!(first > 0 && first * 2 < all, "{first} {all}");
     }
 
     #[test]

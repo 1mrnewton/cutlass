@@ -717,7 +717,12 @@ impl Shell {
                 return Ok(());
             }
             self.follow_freezes(clip, &mut requests, &mut copied)?;
-            self.apply_requests(&requests)
+            let changed = self.changed_slots(clip, &requests);
+            self.apply_requests(&requests)?;
+            if let Err(error) = self.follow_template_tracks(clip, &changed) {
+                cutlass_logger::warn!("template tracks did not follow: {error}");
+            }
+            Ok(())
         })();
         if filled.is_err() {
             for file in copied {
@@ -725,6 +730,33 @@ impl Shell {
             }
         }
         filled
+    }
+
+    /// The slots of the template clip `clip` whose media `requests`
+    /// change.
+    fn changed_slots(&self, clip: &SegmentId, requests: &[Request]) -> Vec<SegmentId> {
+        let Ok(draft) = self.session_draft() else {
+            return Vec::new();
+        };
+        let Some((_, old)) = template_clip(draft, clip) else {
+            return Vec::new();
+        };
+        let Some(Request::SetInside { inside, .. }) = requests
+            .iter()
+            .rev()
+            .find(|request| matches!(request, Request::SetInside { .. }))
+        else {
+            return Vec::new();
+        };
+        template_slots(old)
+            .into_iter()
+            .filter(|slot| {
+                let was = locate(old, &slot.segment_id).map(|(segment, _)| &segment.material_id);
+                let now = locate(inside, &slot.segment_id).map(|(segment, _)| &segment.material_id);
+                was != now
+            })
+            .map(|slot| slot.segment_id)
+            .collect()
     }
 
     /// When the template clip `clip` lets freeze frames follow new media,
@@ -1174,6 +1206,115 @@ mod tests {
             .fill_template_slot(&clip, &slot, &pattern())
             .unwrap();
         assert_eq!(freeze_still(&desktop, &clip), before);
+    }
+
+    /// A one-second 64 × 64 GIF of a white square on black whose middle
+    /// goes from `from` to `to` pixels across, at ten frames a second.
+    fn sliding_square(file: &Path, from: f64, to: f64) {
+        use cutlass_encode::{CodecId, CodecParams, CpuFrame, FrameInput, FrameTime, PixelFormat};
+        let mut encoder =
+            cutlass_gif::GifEncoder::open(&CodecParams::video(CodecId::Gif, 64, 64)).unwrap();
+        let mut packets = Vec::new();
+        for n in 0..10_i64 {
+            #[allow(clippy::cast_precision_loss)]
+            let middle = from + (to - from) * n as f64 / 9.0;
+            let mut bytes = Vec::with_capacity(64 * 64 * 4);
+            for y in 0..64_i32 {
+                for x in 0..64_i32 {
+                    let inside = (f64::from(x) - middle).abs() < 8.0 && (y - 32).abs() < 8;
+                    let value = if inside { 255 } else { 0 };
+                    bytes.extend([value, value, value, 255]);
+                }
+            }
+            let time = FrameTime::new(n, 1, 10).unwrap();
+            let frame = CpuFrame::new(64, 64, PixelFormat::Rgba8, bytes, time).unwrap();
+            packets.extend(
+                cutlass_encode::Encoder::push_frame(&mut encoder, &FrameInput::Cpu(frame)).unwrap(),
+            );
+        }
+        packets.extend(cutlass_encode::Encoder::drain(&mut encoder).unwrap());
+        let bytes: Vec<u8> = packets.into_iter().flat_map(|packet| packet.data).collect();
+        std::fs::write(file, bytes).unwrap();
+    }
+
+    #[test]
+    fn a_tracked_title_follows_the_video_its_slot_is_filled_with() {
+        let temp = Temp::new();
+        let old = temp.path.join("old.gif");
+        sliding_square(&old, 32.0, 32.0);
+        let project = temp.path.join("Projects").join("Trip");
+        template_project_with(&project, |draft| {
+            draft.canvas_config.width = 64;
+            draft.canvas_config.height = 64;
+            let video = &mut draft.materials.videos[1];
+            video.path = old.display().to_string();
+            video.kind = "gif".to_owned();
+            video.width = 64;
+            video.height = 64;
+            video.duration = Micros(1_000_000);
+        });
+        let mut desktop = shell();
+        desktop.open_folder(&project).unwrap();
+        // The title follows a box held still in the middle of slot b.
+        let held = cutlass_model::TrackPath {
+            mode: cutlass_model::TrackMode::Object,
+            samples: (0..10)
+                .map(|i| cutlass_model::TrackSample {
+                    time: Micros(1_000_000 + i * 100_000),
+                    corners: [(-0.4, 0.4), (0.4, 0.4), (0.4, -0.4), (-0.4, -0.4)],
+                })
+                .collect(),
+        };
+        desktop
+            .apply(cutlass_session::Request::Track {
+                target: SegmentId::new("b"),
+                followers: vec![SegmentId::new("t")],
+                tracking_id: cutlass_model::MaterialId::new("held"),
+                anchor: Micros(1_000_000),
+                path: held,
+                masks: Vec::new(),
+            })
+            .unwrap();
+        let template = desktop
+            .save_as_template(&temp.path.join("Templates"), "Tracked", "")
+            .unwrap();
+        desktop
+            .use_template(&template, &temp.path.join("Projects"))
+            .unwrap();
+        let clip = desktop.selected().cloned().unwrap();
+        let slot = desktop.template_clip(&clip).unwrap().slots[1]
+            .slot
+            .segment_id
+            .clone();
+        // The new video's square starts in the middle and slides right.
+        let new = temp.path.join("new.gif");
+        sliding_square(&new, 32.0, 50.0);
+        desktop.fill_template_slot(&clip, &slot, &new).unwrap();
+        assert!(desktop.job().is_some(), "the track runs again");
+        crate::shell::tests::land_job(&mut desktop);
+        let (_, inside) = template_clip(desktop.draft().unwrap(), &clip).unwrap();
+        let record = inside
+            .materials
+            .video_trackings
+            .iter()
+            .find(|record| record.id.as_str().contains(".follows-"))
+            .unwrap_or_else(|| panic!("no new track: {}", desktop.notice()));
+        let title = inside
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| segment.id.as_str().ends_with(".t"))
+            .unwrap();
+        assert!(title.extra_material_refs.contains(&record.id));
+        // The new path moves right with the square.
+        let path = record
+            .fields
+            .get("path")
+            .and_then(|v| v.as_array())
+            .unwrap();
+        let x = |row: &serde_json::Value| row.as_array().unwrap()[1].as_f64().unwrap();
+        let (first, last) = (x(path.first().unwrap()), x(path.last().unwrap()));
+        assert!(last - first > 0.3, "{first} to {last}");
     }
 
     #[test]

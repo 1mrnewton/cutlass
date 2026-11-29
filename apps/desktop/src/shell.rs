@@ -14074,6 +14074,40 @@ mod tests {
     }
 
     #[test]
+    fn an_animated_picture_sticker_plays_a_whole_round() {
+        let temp = Temp::new();
+        let mut desktop = sticker_project(&temp);
+        let sticker = cutlass_stickers::sticker("cutlass-anim-fire").unwrap();
+        let clear = digest(&desktop.preview_bytes().unwrap().rgba);
+        desktop.add_sticker("sticker:cutlass-anim-fire").unwrap();
+        let file = temp.path.join("Resources/sticker-cutlass-anim-fire.webp");
+        assert_eq!(std::fs::read(&file).unwrap(), sticker.bytes().unwrap());
+        let material = desktop.draft().unwrap().materials.videos[0].clone();
+        assert_eq!((material.width, material.height), (512, 512));
+        // One round is 22 frames of 100 ms; one whole round fits in three
+        // seconds.
+        let round = 2.2;
+        assert!((sticker.seconds().unwrap() - round).abs() < 1e-9);
+        let segment = picked_segment(&desktop);
+        let length = 2_200_000;
+        assert_eq!(segment.target, TimeRange::new(0, length));
+
+        let mut seen = |time: i64| {
+            desktop.seek(Micros(time));
+            desktop.preview_bytes().unwrap().rgba
+        };
+        let early = seen(50_000);
+        let later = seen(1_050_000);
+        assert_ne!(digest(&early), digest(&later), "the flame moves");
+        assert_ne!(digest(&early), clear);
+        // Its last frame shows to the end of the clip.
+        let last = seen(length - 50_000);
+        assert_ne!(digest(&last), clear);
+        // After the clip, nothing.
+        assert_eq!(digest(&seen(length + 10_000)), clear);
+    }
+
+    #[test]
     fn a_sticker_lasts_whole_rounds_of_its_animation() {
         use super::{STICKER_LENGTH, sticker_length};
         let fire = cutlass_stickers::sticker("noto-anim-1f525").unwrap();

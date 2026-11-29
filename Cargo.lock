@@ -3308,6 +3308,7 @@ dependencies = [
  "cutlass-encode",
  "cutlass-lottie",
  "cutlass-png",
+ "cutlass-webp",
  "serde_json",
 ]
 

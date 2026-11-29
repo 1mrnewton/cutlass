@@ -30,7 +30,7 @@ pub fn phone_stickers() -> Vec<PhoneSticker> {
         .map(|sticker| PhoneSticker {
             id: sticker.id.to_owned(),
             name: sticker.name.to_owned(),
-            animated: sticker.kind() == cutlass_stickers::Kind::Animation,
+            animated: sticker.animated(),
         })
         .collect()
 }

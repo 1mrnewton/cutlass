@@ -5887,11 +5887,7 @@ impl Shell {
     /// speed, so the words still line up with it.
     fn still_heard(&self, heard: &HeardClip) -> Result<(), ShellError> {
         let now = self.heard_clip(&heard.source_id)?;
-        if now.range != heard.range
-            || now.target.duration != heard.target.duration
-            || now.reverse != heard.reverse
-            || now.path != heard.path
-        {
+        if !cutlass_speech::same_sound(heard, &now) {
             return Err(ShellError::Unavailable(
                 "the clip changed while it was heard".to_owned(),
             ));

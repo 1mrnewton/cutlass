@@ -2755,6 +2755,46 @@ mod tests {
     }
 
     #[test]
+    fn words_boxed_in_one_color_on_a_line_share_one_box_across_the_space() {
+        let mut text = material("AB AB");
+        text.background_color = String::new();
+        let mut source = TextSource::open(TTF, None, &text, &segment()).unwrap();
+        let boxed = |back: [u8; 4]| super::GlyphLook {
+            back,
+            ..super::GlyphLook::REST
+        };
+        let blue = [0, 0, 255, 255];
+        // The longest run of blue across a row.
+        let run = |source: &mut TextSource| {
+            let (width, _) = source.size();
+            let rgba = cpu(source.sample(Micros(1_000)));
+            rgba.chunks(width as usize * 4)
+                .map(|row| {
+                    row.chunks(4)
+                        .fold((0, 0), |(best, now), pixel| {
+                            let now = if pixel == blue { now + 1 } else { 0 };
+                            (best.max(now), now)
+                        })
+                        .0
+                })
+                .max()
+                .unwrap_or(0)
+        };
+        let one: Vec<_> = source.letters().iter().map(|_| boxed(blue)).collect();
+        source.set_looks(&one);
+        let whole = run(&mut source);
+        // Only the second word boxed: the run is that word's alone.
+        let second: Vec<_> = source
+            .letters()
+            .iter()
+            .map(|letter| boxed(if letter.word == 1 { blue } else { [0; 4] }))
+            .collect();
+        source.set_looks(&second);
+        let half = run(&mut source);
+        assert!(half > 0 && whole > half * 2, "{whole} {half}");
+    }
+
+    #[test]
     fn a_look_colors_boxes_and_sizes_a_word_and_the_picture_grows_evenly() {
         let mut text = material("AB AB");
         text.background_color = String::new();

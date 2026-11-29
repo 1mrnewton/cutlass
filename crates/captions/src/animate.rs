@@ -89,6 +89,9 @@ pub struct RangeStyles {
     pub reading: StyleCurves,
     pub read: StyleCurves,
     pub keyword: StyleCurves,
+    /// The other words on the line being spoken; none leaves them unread
+    /// and read.
+    pub line: Option<StyleCurves>,
 }
 
 /// Axis that receives a shake offset.
@@ -211,6 +214,7 @@ impl RangeStyles {
             reading: StyleCurves::identity(),
             read: StyleCurves::identity(),
             keyword: StyleCurves::identity(),
+            line: None,
         }
     }
 }
@@ -311,7 +315,7 @@ pub fn stagger(
 
 /// Place the selected glyphs at `millis`.
 ///
-/// Ranges are walked unread, reading, read, then keyword. One batch is
+/// Ranges are walked unread, line, reading, read, then keyword. One batch is
 /// emitted for each range that contains at least one glyph. A word that is
 /// not on this page, or a character span that does not fit that word, is
 /// skipped. Glyph `i` in a batch is sampled at `millis - i * stagger_shift_ms`.
@@ -326,6 +330,11 @@ pub fn batches(
     let mut out = Vec::new();
     let groups = [
         (RangeKind::Unread, &selection.unread, &styles.unread),
+        (
+            RangeKind::Line,
+            &selection.line,
+            styles.line.as_ref().unwrap_or(&styles.unread),
+        ),
         (RangeKind::Reading, &selection.reading, &styles.reading),
         (RangeKind::Read, &selection.read, &styles.read),
         (RangeKind::Keyword, &selection.keyword, &styles.keyword),
@@ -1191,6 +1200,7 @@ mod tests {
         keyword: Vec<TextRange>,
     ) -> Selection {
         Selection {
+            line: Vec::new(),
             unread,
             reading,
             read,

@@ -100,6 +100,10 @@ pub struct CaptionStyle {
     /// How a marked word looks, over its time look; none draws it as the
     /// spoken word.
     pub keyword: Option<WordLook>,
+    /// How the other words on the line being spoken look; none leaves
+    /// them unread and read. A box here and on the spoken word in one
+    /// color draws one box behind the whole line.
+    pub line: Option<WordLook>,
 }
 
 const fn limits(words_per_line: usize, lines_per_page: usize) -> PageLimits {
@@ -122,6 +126,7 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
         read: PLAIN,
         hold: true,
         keyword: None,
+        line: None,
     },
     CaptionStyle {
         key: "karaoke",
@@ -132,6 +137,7 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
         read: ink(YELLOW),
         hold: true,
         keyword: None,
+        line: None,
     },
     CaptionStyle {
         key: "highlight",
@@ -146,6 +152,7 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
         read: PLAIN,
         hold: true,
         keyword: None,
+        line: None,
     },
     CaptionStyle {
         key: "pop",
@@ -160,6 +167,7 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
         read: PLAIN,
         hold: true,
         keyword: None,
+        line: None,
     },
     CaptionStyle {
         key: "word-by-word",
@@ -173,6 +181,7 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
         read: PLAIN,
         hold: true,
         keyword: None,
+        line: None,
     },
     CaptionStyle {
         key: "one-word",
@@ -186,6 +195,7 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
         read: PLAIN,
         hold: true,
         keyword: None,
+        line: None,
     },
     CaptionStyle {
         key: "neon",
@@ -196,6 +206,7 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
         read: ink(color(0xFF, 0xFF, 0xFF, 0.7)),
         hold: true,
         keyword: None,
+        line: None,
     },
     CaptionStyle {
         key: "bold-box",
@@ -210,6 +221,7 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
         read: PLAIN,
         hold: true,
         keyword: None,
+        line: None,
     },
     CaptionStyle {
         key: "fade",
@@ -220,6 +232,7 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
         read: ink(color(0xFF, 0xFF, 0xFF, 0.45)),
         hold: true,
         keyword: None,
+        line: None,
     },
     CaptionStyle {
         key: "rise",
@@ -234,6 +247,7 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
         read: PLAIN,
         hold: true,
         keyword: None,
+        line: None,
     },
 ];
 
@@ -266,6 +280,7 @@ impl CaptionStyle {
             reading: curves(self.reading, font_size),
             read: curves(self.read, font_size),
             keyword: curves(keyword, font_size),
+            line: self.line.map(|look| curves(look, font_size)),
         }
     }
 }

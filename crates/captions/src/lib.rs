@@ -29,8 +29,8 @@ pub use page::{
     map_letters, map_page, page_at, paginate,
 };
 pub use select::{
-    KeywordRange, REMATCH_LIMIT, RangeKind, Selection, SplitPiece, TextRange, rematch, select,
-    split_keyword,
+    KeywordRange, REMATCH_LIMIT, RangeKind, Selection, SplitPiece, TextRange, light_line, rematch,
+    select, split_keyword,
 };
 pub use style::{
     CAPTION_STYLES, CaptionStyle, Enter, PLAIN_LIMITS, WordLook, WordShake, caption_limits,
@@ -188,7 +188,10 @@ pub fn sample_caption(query: &CaptionQuery<'_>) -> Result<CaptionFrame, CaptionE
         .filter(|keyword| shown.iter().any(|word| word.index == keyword.word))
         .cloned()
         .collect();
-    let selection = select(&shown, clock.millis, &keywords, columns)?;
+    let mut selection = select(&shown, clock.millis, &keywords, columns)?;
+    if query.styles.line.is_some() {
+        light_line(&mut selection, &pages);
+    }
     let batches = batches(
         &letters,
         &selection,
@@ -459,6 +462,55 @@ mod tests {
         let frame = sample_caption(&held).unwrap();
         assert_eq!(frame.letters.text, "AB");
         assert!(frame.selection.reading.is_empty());
+    }
+
+    #[test]
+    fn a_lit_line_takes_its_words_off_unread_and_read() {
+        let mut text = material("");
+        put_words(
+            &mut text.words,
+            &[
+                ("AB", 0, 100),
+                ("BA", 100, 200),
+                ("AA", 200, 300),
+                ("BB", 300, 400),
+            ],
+        );
+        let mut styles = RangeStyles::identity();
+        styles.line = Some(crate::StyleCurves::identity());
+        let mut lit = query(&text, 150_000, &[], &styles);
+        lit.limits = PageLimits {
+            words_per_line: 2,
+            lines_per_page: 2,
+        };
+        // Spoken: BA. Its line also holds AB; the next line stays unread.
+        let frame = sample_caption(&lit).unwrap();
+        let words = |ranges: &[crate::TextRange]| -> Vec<usize> {
+            ranges.iter().map(|range| range.word).collect()
+        };
+        assert_eq!(words(&frame.selection.reading), [1]);
+        assert_eq!(words(&frame.selection.line), [0]);
+        assert!(frame.selection.read.is_empty());
+        assert_eq!(words(&frame.selection.unread), [2, 3]);
+        assert!(
+            frame
+                .batches
+                .iter()
+                .any(|batch| batch.kind == super::RangeKind::Line)
+        );
+        // On the second line, its other word is lit and the first line is read.
+        lit.timeline = Micros(250_000);
+        let second = sample_caption(&lit).unwrap();
+        assert_eq!(words(&second.selection.line), [3]);
+        assert_eq!(words(&second.selection.read), [0, 1]);
+        // Without a line look nothing is lit.
+        let plain_styles = RangeStyles::identity();
+        let mut plain = query(&text, 150_000, &[], &plain_styles);
+        plain.limits = lit.limits;
+        assert!(sample_caption(&plain).unwrap().selection.line.is_empty());
+        // In a pause no line is lit either.
+        lit.timeline = Micros(900_000);
+        assert!(sample_caption(&lit).unwrap().selection.line.is_empty());
     }
 
     fn reading_red_of(frame: &CaptionFrame) -> f64 {

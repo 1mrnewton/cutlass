@@ -2491,8 +2491,6 @@ dependencies = [
 name = "cutlass-transcription"
 version = "0.8.0"
 dependencies = [
- "candle-core",
- "candle-nn",
  "cutlass-container",
  "cutlass-decode",
  "cutlass-ml",

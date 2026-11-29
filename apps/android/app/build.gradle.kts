@@ -49,6 +49,11 @@ android {
     }
 
     buildTypes {
+        // A debug build installs beside the store build instead of replacing
+        // it, so testing on a phone never wipes its projects.
+        debug {
+            applicationIdSuffix = ".dev"
+        }
         release {
             signingConfig = signingConfigs.findByName("release")
             isMinifyEnabled = false

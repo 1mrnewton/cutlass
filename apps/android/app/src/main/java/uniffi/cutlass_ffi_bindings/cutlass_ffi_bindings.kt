@@ -1594,7 +1594,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_speed_position() and 0xFFFF) != 63073) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_start() and 0xFFFF) != 16636) {
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_start() and 0xFFFF) != 48585) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_sticker_choices() and 0xFFFF) != 17553) {
@@ -1714,7 +1714,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_fonts_matching() and 0xFFFF) != 20572) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_frame() and 0xFFFF) != 13353) {
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_frame() and 0xFFFF) != 53530) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_freeze() and 0xFFFF) != 19513) {
@@ -2485,9 +2485,10 @@ public object FfiConverterByteArray: FfiConverterRustBuffer<ByteArray> {
  * One open project.
  *
  * Its host lives on a thread of its own. Dropping the editor ends that
- * thread and waits for it, so the host, its GPU device and its sound are
- * gone when the drop returns: a process that exits just after cannot tear
- * down the GPU driver while the host is still closing its device on it.
+ * thread and waits for it, so the host and its sound are gone when the
+ * drop returns. The GPU is the process's, opened once for every project,
+ * and is never closed: a process that exits cannot tear down the GPU
+ * driver while a host is still closing a device on it.
  */
 public interface EditorInterface {
     
@@ -2663,7 +2664,8 @@ public interface EditorInterface {
     fun `fontsMatching`(`query`: kotlin.String): List<Font>
     
     /**
-     * The picture at `time_us`.
+     * The picture at `time_us`. The first one waits for the GPU to open,
+     * on the calling thread, so the editor answers other calls meanwhile.
      */
     fun `frame`(`timeUs`: kotlin.Long): Frame
     
@@ -3106,9 +3108,10 @@ public interface EditorInterface {
  * One open project.
  *
  * Its host lives on a thread of its own. Dropping the editor ends that
- * thread and waits for it, so the host, its GPU device and its sound are
- * gone when the drop returns: a process that exits just after cannot tear
- * down the GPU driver while the host is still closing its device on it.
+ * thread and waits for it, so the host and its sound are gone when the
+ * drop returns. The GPU is the process's, opened once for every project,
+ * and is never closed: a process that exits cannot tear down the GPU
+ * driver while a host is still closing a device on it.
  */
 open class Editor: Disposable, AutoCloseable, EditorInterface
 {
@@ -3786,7 +3789,8 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
 
     
     /**
-     * The picture at `time_us`.
+     * The picture at `time_us`. The first one waits for the GPU to open,
+     * on the calling thread, so the editor answers other calls meanwhile.
      */
     @Throws(EditorException::class)override fun `frame`(`timeUs`: kotlin.Long): Frame {
             return FfiConverterTypeFrame.lift(
@@ -11238,6 +11242,9 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
          * projects, the cache, the downloads, the proxies, the models, and the
          * logs. A phone passes a folder in its app container, once at launch.
          * Calling it again with the same root changes nothing.
+         *
+         * It also starts opening the GPU on a thread of its own, which takes
+         * seconds on a phone, so a project's first picture waits less for it.
          */
     @Throws(EditorException::class) fun `start`(`root`: kotlin.String)
         = 

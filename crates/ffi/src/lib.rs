@@ -17,6 +17,7 @@ mod codecs;
 mod effect;
 mod error;
 mod export;
+mod gpu;
 mod host;
 mod keys;
 mod layer;
@@ -66,6 +67,7 @@ pub use error::FfiError;
 pub use export::{
     PHONE_EXPORT_RATES, PHONE_EXPORT_SIDES, PhoneExport, PhoneExportOptions, PhoneQuality, encoders,
 };
+pub use gpu::{wait_for_gpu, warm_up_gpu};
 pub use host::Commands;
 pub use keys::{PhoneGraph, PhoneKeys, graphs};
 pub use layer::{PhoneShape, PhoneSticker, phone_shapes, phone_stickers, sticker_poster};

@@ -5,8 +5,11 @@
 //! frame over as layers; [`cutlass_render`] draws them on the phone's GPU
 //! (Metal on Apple) and the canvas is read back for the shell to show.
 //! There is no CPU fallback: a phone without a GPU device gets an error.
+//! Every preview in the process draws on the one renderer [`crate::gpu`]
+//! opens.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use cutlass_eval::{Fonts, ReaderFactory};
 use cutlass_playback::FrameCache;
@@ -36,8 +39,8 @@ struct Drawn {
 pub struct Preview {
     readers: ReaderFactory,
     cache: FrameCache,
-    /// Opened on the first frame.
-    renderer: Option<Renderer>,
+    /// The process's renderer, taken on the first frame.
+    renderer: Option<Arc<Renderer>>,
     canvas: Option<Canvas>,
     last: Option<(Drawn, Picture)>,
     /// The last picture showed a clip early. See [`Preview::pending`].
@@ -69,13 +72,14 @@ impl Preview {
         &self.readers
     }
 
-    /// The GPU the preview draws on, opened now if no frame has been drawn.
+    /// The GPU the preview draws on, waiting for it to open if no frame
+    /// has been drawn.
     pub(crate) fn renderer(&mut self) -> Result<&Renderer, FfiError> {
         if self.renderer.is_none() {
-            self.renderer = Some(Renderer::headless().map_err(drawing)?);
+            self.renderer = Some(crate::gpu::renderer()?);
         }
         self.renderer
-            .as_ref()
+            .as_deref()
             .ok_or_else(|| drawing(RenderError::NoDevice("not opened".to_owned())))
     }
 
@@ -149,9 +153,9 @@ impl Preview {
             })?;
         let stale = self.cache.take_stale();
         if self.renderer.is_none() {
-            self.renderer = Some(Renderer::headless().map_err(drawing)?);
+            self.renderer = Some(crate::gpu::renderer()?);
         }
-        let Some(renderer) = self.renderer.as_ref() else {
+        let Some(renderer) = self.renderer.as_deref() else {
             return Err(drawing(RenderError::NoDevice("not opened".to_owned())));
         };
         let size = (layers.width, layers.height);
@@ -189,5 +193,28 @@ fn drawing(error: RenderError) -> FfiError {
 impl Default for Preview {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Preview;
+
+    #[test]
+    fn every_preview_in_the_process_draws_on_one_renderer() {
+        let mut first = Preview::new();
+        let mut second = Preview::new();
+        let (Ok(a), Ok(b)) = (first.renderer(), second.renderer()) else {
+            // No GPU on this machine: both previews got the same error.
+            assert!(first.renderer().is_err() && second.renderer().is_err());
+            return;
+        };
+        let (a, b) = (std::ptr::from_ref(a), std::ptr::from_ref(b));
+        assert_eq!(a, b);
+        assert!(first.renderer.is_some() && second.renderer.is_some());
+        drop(first);
+        // A preview let go leaves the renderer open for the next one.
+        let mut third = Preview::new();
+        assert_eq!(std::ptr::from_ref(third.renderer().unwrap()), b);
     }
 }

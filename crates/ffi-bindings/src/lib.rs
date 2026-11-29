@@ -1394,12 +1394,16 @@ pub struct ProjectSummary {
 /// projects, the cache, the downloads, the proxies, the models, and the
 /// logs. A phone passes a folder in its app container, once at launch.
 /// Calling it again with the same root changes nothing.
+///
+/// It also starts opening the GPU on a thread of its own, which takes
+/// seconds on a phone, so a project's first picture waits less for it.
 #[uniffi::export]
 pub fn start(root: String) -> Result<(), EditorError> {
     let home = open_home(&root)?;
     cutlass_ffi::start_log(&home.logs()).map_err(|error| EditorError::Failed {
         message: error.to_string(),
     })?;
+    cutlass_ffi::warm_up_gpu();
     Ok(())
 }
 
@@ -1693,9 +1697,10 @@ fn inside(folder: &Path, path: &Path, what: &str) -> Result<(), EditorError> {
 /// One open project.
 ///
 /// Its host lives on a thread of its own. Dropping the editor ends that
-/// thread and waits for it, so the host, its GPU device and its sound are
-/// gone when the drop returns: a process that exits just after cannot tear
-/// down the GPU driver while the host is still closing its device on it.
+/// thread and waits for it, so the host and its sound are gone when the
+/// drop returns. The GPU is the process's, opened once for every project,
+/// and is never closed: a process that exits cannot tear down the GPU
+/// driver while a host is still closing a device on it.
 #[derive(uniffi::Object)]
 pub struct Editor {
     /// `None` only while the editor is dropped.
@@ -2380,8 +2385,10 @@ impl Editor {
         self.run(|host| host.is_playing())
     }
 
-    /// The picture at `time_us`.
+    /// The picture at `time_us`. The first one waits for the GPU to open,
+    /// on the calling thread, so the editor answers other calls meanwhile.
     pub fn frame(&self, time_us: i64) -> Result<Frame, EditorError> {
+        cutlass_ffi::wait_for_gpu();
         let picture = self
             .run(move |host| host.frame(Micros(time_us)))?
             .map_err(EditorError::from)?;
@@ -2873,6 +2880,7 @@ impl Editor {
         options: ExportOptions,
         progress: Arc<dyn ExportProgress>,
     ) -> Result<Exported, EditorError> {
+        cutlass_ffi::wait_for_gpu();
         let exported = self.run(move |host| {
             host.export_with(&PathBuf::from(path), options.into(), &mut |done, total| {
                 progress.progress(done, total)

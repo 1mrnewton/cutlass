@@ -377,6 +377,72 @@ come from doing less work per value: 8-bit weights with the dot-product
 instructions (`sdot` compiles on stable Rust, and the Note10+ reports
 `asimddp`), which would also cut the 2.4 GB of weights to about 0.6 GB.
 
+### 8-bit weights (29 Nov)
+
+`--engine ours8` runs the same encoder with every weight that goes through
+the matrix multiply held as signed bytes: the linear layers of the
+feed-forward and attention parts, the two 1 by 1 convolutions of each
+block, and the subsampling's pointwise convolutions and output layer. The
+attention products between two inputs, the depthwise convolutions and the
+first convolution stay in 32-bit floats. Each output column of a weight has
+its own scale, set when the weight is loaded. Each input row is turned to
+bytes on every call by its own largest value. The sums are exact 32-bit
+integers on the dot-product instruction (`sdot`): 24 per tile for four
+inner steps, where the float kernel takes 24 for one. The kernel is in
+`src/speech/kernels8.rs`, with a scalar twin that gives the same integers,
+and a run-time check for the instruction, which is not part of Android's
+64-bit ARM baseline. `--engine bytes` runs candle, ours and ours8.
+
+One pass over 30 s, all 24 layers, median in milliseconds:
+
+| Device | Threads | candle | ours (float) | ours8 | ours8 against candle |
+| --- | --- | --- | --- | --- | --- |
+| Mac M5 Pro | 1 | 5,301 | 5,323 | 1,813 | 2.9 times |
+| Mac M5 Pro | 6 | 1,352 | 1,158 | 487 | 2.8 times |
+| Mac M5 Pro | 18 | 1,513 | 708 | 408 | 3.7 times |
+| iPhone 16 Pro Max | 1 | 7,387 | 7,460 | 2,602 | 2.8 times |
+| iPhone 16 Pro Max | 2 | 5,081 | 4,872 | 1,633 | 3.1 times |
+| iPhone 16 Pro Max | 6 | 3,182 | 2,509 | 985 | 3.2 times |
+| Galaxy Note10+ | 7 | 25,359 | 12,499 | 8,148 to 8,349 | 3.1 times |
+
+The Note10+ ran at a battery temperature of 43 °C, so its numbers are those
+of a warm phone. On it the 8-bit pass is 1.5 times the float one, against
+2.4 to 2.9 times on the Apple chips. Why the gain is smaller there was not
+measured.
+
+**The output moves.** Against candle the mean difference is 0.002 and the
+largest 0.14, on values up to 2.9. The float engine's largest difference is
+0.000003.
+
+**The words barely move.** `speech words` (Mac only) puts real speech
+through the app's recognizer, with its own log-mel front end and RNN-T
+search, and swaps the encoder; `ParakeetUnified::recognize_with_encoder` is
+the hook. Three English recordings from YouTube, five to ten minutes each:
+
+| Recording | Words | ours (float) differs | ours8 differs |
+| --- | --- | --- | --- |
+| A Fireship video on open source tools, 5 min | 1,079 | 0 | 4 |
+| A Better Stack video on a database client, 5 min | 873 | 0 | 8 |
+| A video on a Gemini release, 10 min | 1,591 | 0 | 5 |
+
+That is 17 of 3,543 words, 0.5%. Eleven are only a comma, a full stop or a
+capital letter. Six are a different word: "core" to "horse", "and" to "in",
+"Sol" to "Seoul", "Suite" to "Sui", and "real world" to "real-world". There
+is no human transcript for these, so this counts changes, not errors: it
+does not say which of the two is right. A fourth clip that is not in
+English, which this English model can only guess at, changed in 13 of its
+72 words.
+
+Not done: the weights are still read as floats and turned to bytes at load
+(9 s on the Note10+), so the file is still 2.4 GB and memory use was not
+measured; the count above has no noisy, accented or quiet speech in it; and
+nothing was run on x86.
+
+What it means for the engine plan: 8-bit weights are the CPU win that the
+float kernel was not. The encoder for half a minute of speech takes 1 s on
+the iPhone and 8 s on the Note10+, about three times faster than candle on
+every device tried, for half a word in a hundred changed on clean speech.
+
 ## Licenses
 
 - MobileSAM's code and weights are Apache-2.0.

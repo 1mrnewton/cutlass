@@ -8,14 +8,21 @@
 use rayon::prelude::*;
 
 use super::kernels::{self, PackedB};
+use super::kernels8::{self, PackedB8};
 use super::{
     Encoder, HEAD_DIM, HEADS, HIDDEN, INPUT_SCALE, INTERMEDIATE, MELS, NORM_EPS, SUB_CHANNELS,
     Weights,
 };
 use crate::BenchError;
 
+/// A layer's weight, packed as 32-bit floats or as bytes.
+enum Packed {
+    Float(PackedB),
+    Byte(PackedB8),
+}
+
 struct Linear {
-    weight: PackedB,
+    weight: Packed,
     bias: Option<Vec<f32>>,
 }
 
@@ -34,21 +41,29 @@ impl Linear {
         } else {
             None
         };
-        Ok(Self {
-            weight: PackedB::from_weight(&weight, out, input),
-            bias,
-        })
+        let weight = if weights.bytes() {
+            Packed::Byte(PackedB8::from_weight(&weight, out, input))
+        } else {
+            Packed::Float(PackedB::from_weight(&weight, out, input))
+        };
+        Ok(Self { weight, bias })
     }
 
     /// The layer over `rows` rows of `input`.
     fn forward(&self, input: &[f32], rows: usize) -> Vec<f32> {
-        let width = self.weight.columns();
+        let width = match &self.weight {
+            Packed::Float(weight) => weight.columns(),
+            Packed::Byte(weight) => weight.columns(),
+        };
         let columns = input.len().checked_div(rows).unwrap_or_default();
         let mut out = match &self.bias {
             Some(bias) => bias.repeat(rows),
             None => vec![0.0; rows * width],
         };
-        kernels::multiply_par(input, rows, columns, &self.weight, &mut out);
+        match &self.weight {
+            Packed::Float(weight) => kernels::multiply_par(input, rows, columns, weight, &mut out),
+            Packed::Byte(weight) => kernels8::multiply_par(input, rows, columns, weight, &mut out),
+        }
         out
     }
 }
@@ -130,6 +145,7 @@ struct Subsampling {
 }
 
 pub struct Ours {
+    name: &'static str,
     subsampling: Subsampling,
     blocks: Vec<Block>,
 }
@@ -248,6 +264,7 @@ impl Ours {
             blocks.push(load_block(weights, &format!("encoder.layers.{index}"))?);
         }
         Ok(Self {
+            name: if weights.bytes() { "ours8" } else { "ours" },
             subsampling,
             blocks,
         })
@@ -291,7 +308,7 @@ impl Ours {
 
 impl Encoder for Ours {
     fn name(&self) -> &'static str {
-        "ours"
+        self.name
     }
 
     fn encode(&mut self, mel: &[f32], frames: usize) -> Result<Vec<f32>, BenchError> {

@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! ml-bench speech prepare --ckpt PATH [--models DIR]
-//! ml-bench speech bench [--engine ours|candle|burn|all] [--runs N]
+//! ml-bench speech bench [--engine ours|ours8|candle|burn|all|bytes] [--runs N]
 //!     [--seconds N] [--layers N] [--threads N] [--models DIR] [--out DIR]
 //! ```
 //!
@@ -21,7 +21,10 @@
 mod burn_ref;
 mod candle_ref;
 mod kernels;
+mod kernels8;
 mod ours;
+#[cfg(target_os = "macos")]
+mod words;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -45,8 +48,10 @@ const FRAMES_PER_SECOND: usize = 100;
 const WEIGHTS: &str = "parakeet-encoder.safetensors";
 
 const USAGE: &str = "usage: ml-bench speech prepare --ckpt PATH [--models DIR]\n       \
-ml-bench speech bench [--engine ours|candle|burn|all] [--runs N] [--seconds N] \
-[--layers N] [--threads N] [--models DIR] [--out DIR]";
+ml-bench speech bench [--engine ours|ours8|candle|burn|all|bytes] [--runs N] [--seconds N] \
+[--layers N] [--threads N] [--models DIR] [--out DIR]\n       \
+ml-bench speech words --audio FILE --nemo DIR [--start SECONDS] [--seconds N] [--engine ...] \
+(macOS only)";
 
 /// One engine holding the encoder's weights.
 pub(crate) trait Encoder {
@@ -65,6 +70,8 @@ pub(crate) struct Weights {
     data: u64,
     /// Each 32-bit float tensor's shape and its first and last byte.
     tensors: HashMap<String, (Vec<usize>, usize, usize)>,
+    /// Whether the engine reading these should keep its weights as bytes.
+    bytes: bool,
 }
 
 impl Weights {
@@ -111,7 +118,17 @@ impl Weights {
             path: path.to_owned(),
             data: 8 + header as u64,
             tensors,
+            bytes: false,
         })
+    }
+
+    fn in_bytes(mut self) -> Self {
+        self.bytes = true;
+        self
+    }
+
+    pub(crate) fn bytes(&self) -> bool {
+        self.bytes
     }
 
     /// The values of `name`, which must have this shape.
@@ -196,6 +213,11 @@ struct Args {
     models: PathBuf,
     out: PathBuf,
     ckpt: Option<PathBuf>,
+    /// For `words`: the recording, where to start in it, and the folder
+    /// holding the model archive.
+    audio: Option<PathBuf>,
+    start: usize,
+    nemo: PathBuf,
 }
 
 fn parse(raw: impl IntoIterator<Item = String>) -> Result<(String, Args), BenchError> {
@@ -211,6 +233,9 @@ fn parse(raw: impl IntoIterator<Item = String>) -> Result<(String, Args), BenchE
         models: PathBuf::from("models"),
         out: PathBuf::from("out"),
         ckpt: None,
+        audio: None,
+        start: 0,
+        nemo: PathBuf::from("models"),
     };
     let count = |text: String| {
         text.parse::<usize>()
@@ -228,7 +253,8 @@ fn parse(raw: impl IntoIterator<Item = String>) -> Result<(String, Args), BenchE
                 args.engines = match value()?.as_str() {
                     "all" => vec!["candle".into(), "ours".into(), "burn".into()],
                     "both" => vec!["candle".into(), "ours".into()],
-                    one @ ("ours" | "candle" | "burn") => vec![one.into()],
+                    "bytes" => vec!["candle".into(), "ours".into(), "ours8".into()],
+                    one @ ("ours" | "ours8" | "candle" | "burn") => vec![one.into()],
                     other => return Err(usage(&format!("unknown engine {other}"))),
                 };
             }
@@ -239,6 +265,14 @@ fn parse(raw: impl IntoIterator<Item = String>) -> Result<(String, Args), BenchE
             "--models" => args.models = PathBuf::from(value()?),
             "--out" => args.out = PathBuf::from(value()?),
             "--ckpt" => args.ckpt = Some(PathBuf::from(value()?)),
+            "--audio" => args.audio = Some(PathBuf::from(value()?)),
+            "--nemo" => args.nemo = PathBuf::from(value()?),
+            "--start" => {
+                let text = value()?;
+                args.start = text
+                    .parse()
+                    .map_err(|_| usage(&format!("{text} is not a count of seconds")))?;
+            }
             other => return Err(usage(&format!("unknown flag {other}"))),
         }
     }
@@ -251,6 +285,11 @@ pub fn run(raw: impl IntoIterator<Item = String>) -> Result<String, BenchError> 
     match command.as_str() {
         "prepare" => prepare(&args),
         "bench" => bench(&args),
+        #[cfg(target_os = "macos")]
+        "words" => {
+            threads(&args)?;
+            words::words(&args)
+        }
         other => Err(BenchError::Usage(format!(
             "unknown speech command {other}\n{USAGE}"
         ))),
@@ -283,6 +322,18 @@ fn prepare(args: &Args) -> Result<String, BenchError> {
     ))
 }
 
+/// Sets the size of rayon's pool, which this spike, candle and burn all
+/// take their threads from.
+fn threads(args: &Args) -> Result<(), BenchError> {
+    if let Some(threads) = args.threads {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build_global()
+            .map_err(|error| BenchError::Usage(format!("--threads: {error}")))?;
+    }
+    Ok(())
+}
+
 struct Timed {
     name: &'static str,
     load: Duration,
@@ -300,6 +351,10 @@ fn load(name: &str, args: &Args) -> Result<Box<dyn Encoder>, BenchError> {
         )?),
         "burn" => Box::new(burn_ref::BurnEncoder::load(
             &Weights::open(&path)?,
+            args.layers,
+        )?),
+        "ours8" => Box::new(ours::Ours::load(
+            &Weights::open(&path)?.in_bytes(),
             args.layers,
         )?),
         _ => Box::new(ours::Ours::load(&Weights::open(&path)?, args.layers)?),
@@ -333,13 +388,7 @@ fn ms(d: Duration) -> f64 {
 }
 
 fn bench(args: &Args) -> Result<String, BenchError> {
-    if let Some(threads) = args.threads {
-        // Both this spike and candle take their threads from rayon's pool.
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .build_global()
-            .map_err(|error| BenchError::Usage(format!("--threads: {error}")))?;
-    }
+    threads(args)?;
     let frames = args.seconds * FRAMES_PER_SECOND;
     let mel = made_up_mel(frames);
     let mut timed = Vec::new();
@@ -376,6 +425,8 @@ fn bench(args: &Args) -> Result<String, BenchError> {
     let report = json!({
         "machine": { "os": std::env::consts::OS, "arch": std::env::consts::ARCH },
         "threads": rayon::current_num_threads(),
+        // Whether the 8-bit multiply ran on the dot-product instructions.
+        "dot_product": kernels8::has_dot_product(),
         "audio_seconds": args.seconds,
         "mel_frames": frames,
         "layers": args.layers,

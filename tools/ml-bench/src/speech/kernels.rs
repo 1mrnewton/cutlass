@@ -26,15 +26,15 @@ const KC: usize = 256;
 
 /// The three sizes the blocking turns on, read once from the environment so
 /// a phone can be tuned without a rebuild: `ML_KC`, `ML_NC` and `ML_SPLIT`.
-struct Tuning {
-    steps: usize,
-    panels: usize,
+pub(super) struct Tuning {
+    pub(super) steps: usize,
+    pub(super) panels: usize,
     /// Blocks of work made per thread, so a fast core can take a slow
     /// core's share.
-    split: usize,
+    pub(super) split: usize,
 }
 
-fn tuning() -> &'static Tuning {
+pub(super) fn tuning() -> &'static Tuning {
     static TUNING: std::sync::OnceLock<Tuning> = std::sync::OnceLock::new();
     TUNING.get_or_init(|| {
         let read = |name: &str, default: usize| {

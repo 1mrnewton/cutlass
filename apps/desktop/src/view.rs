@@ -7260,6 +7260,7 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
         "flip" => shell.mirror_enabled(),
         "open-file" => shell.selected_has_file(),
         "open-compound" => shell.compound_selected(),
+        "preprocess-compound" => shell.precompile_enabled(),
         "link-media" => shell.link_media_enabled(),
         "group" => shell.group_enabled(),
         "ungroup" => shell.ungroup_enabled(),
@@ -7314,6 +7315,7 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
                 Ok(())
             }
             "open-compound" => shell.open_compound(),
+            "preprocess-compound" => shell.precompile_selected(),
             "sync" => shell.start_sync(),
             "auto-beats" => shell.auto_beats(),
             "edit-effects" => match effects.first() {

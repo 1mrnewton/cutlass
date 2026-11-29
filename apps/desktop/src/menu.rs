@@ -240,7 +240,7 @@ const VIDEO_COMPOUND: &[Entry<'static>] = video_menu!(
     compound: [
         done("open-compound", "Open compound clip", ""),
         todo("edit-more", "Edit more", ""),
-        todo("preprocess-compound", "Pre-process compound clip (subproject)", ""),
+        done("preprocess-compound", "Pre-process compound clip (subproject)", ""),
     ]
 );
 
@@ -250,7 +250,7 @@ const VIDEO_COMPOUND_SILENT: &[Entry<'static>] = video_menu!(
     compound: [
         done("open-compound", "Open compound clip", ""),
         todo("edit-more", "Edit more", ""),
-        todo("preprocess-compound", "Pre-process compound clip (subproject)", ""),
+        done("preprocess-compound", "Pre-process compound clip (subproject)", ""),
     ]
 );
 
@@ -1514,7 +1514,6 @@ mod tests {
             "Save preset",
             "Restore LUT",
             "Edit more",
-            "Pre-process compound clip (subproject)",
             // Greyed until now; nothing in this build does them yet.
             "Create multi-camera clip",
             "Trim clip",

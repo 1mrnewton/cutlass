@@ -74,6 +74,7 @@ mod transition;
 pub use template::{SlotView, TemplateAsk, TemplateClip, TemplateText, template_card_id};
 pub use transition::TransitionDrop;
 mod matting;
+mod precompile;
 mod reframe;
 mod relight;
 mod render;
@@ -806,6 +807,7 @@ pub struct Shell {
     mask_draw: Option<MaskDraw>,
     /// Stretches of the timeline drawn ahead, which the preview plays.
     renders: render::Renders,
+    precompiled: precompile::Precompiled,
     proxies: proxy::Proxies,
     /// The lanes as last built, with the revision they were built at.
     lanes_cache: RefCell<Option<(u64, Arc<[LaneView]>)>>,
@@ -1033,6 +1035,7 @@ impl Shell {
             mask_page_seen: false,
             mask_draw: None,
             renders: render::Renders::new(Self::home().renders()),
+            precompiled: precompile::Precompiled::default(),
             proxies: proxy::Proxies::new(proxy::home_folder()),
             lanes_cache: RefCell::new(None),
             bars_cache: RefCell::new(None),
@@ -2825,13 +2828,19 @@ impl Shell {
     pub fn preview_texture(&mut self) -> Result<Option<(egui::TextureId, [u32; 2])>, ShellError> {
         let time = self.sample_time().0;
         let main = self.session.as_ref().ok_or(ShellError::NoProject)?;
-        // A render standing for this stretch plays in its place.
+        // A render standing for this stretch plays in its place; else
+        // pre-processed clips play their files.
         let key = self.render_key_if_any();
-        let (session, preview_cache, revision) =
-            match key.and_then(|key| self.renders.at(key, Micros(time))) {
-                Some(render) => (&render.session, &self.renders.cache, None),
-                None => (main, &self.preview_cache, Some(main.revision())),
-            };
+        let render = key.and_then(|key| self.renders.at(key, Micros(time)));
+        let precompiled = render
+            .is_none()
+            .then(|| self.precompiled_session())
+            .flatten();
+        let (session, preview_cache, revision) = match (render, &precompiled) {
+            (Some(render), _) => (&render.session, &self.renders.cache, None),
+            (None, Some(copy)) => (&**copy, &self.precompiled.cache, Some(main.revision())),
+            (None, None) => (main, &self.preview_cache, Some(main.revision())),
+        };
         let readers = self.proxies.preview(&self.readers);
         let Some(gpu) = self.gpu.as_mut() else {
             return Ok(None);
@@ -2926,9 +2935,15 @@ impl Shell {
     pub fn preview_bytes(&self) -> Result<Picture, ShellError> {
         let main = self.session.as_ref().ok_or(ShellError::NoProject)?;
         let time = self.sample_time();
-        let (session, cache, revision) = match self.rendered_at(time) {
-            Some(render) => (&render.session, &self.renders.cache, None),
-            None => (main, &self.preview_cache, Some(main.revision())),
+        let render = self.rendered_at(time);
+        let precompiled = render
+            .is_none()
+            .then(|| self.precompiled_session())
+            .flatten();
+        let (session, cache, revision) = match (render, &precompiled) {
+            (Some(render), _) => (&render.session, &self.renders.cache, None),
+            (None, Some(copy)) => (&**copy, &self.precompiled.cache, Some(main.revision())),
+            (None, None) => (main, &self.preview_cache, Some(main.revision())),
         };
         let mut device = SoftwareDevice::new();
         let root = self.path.clone();

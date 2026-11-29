@@ -766,6 +766,16 @@ pub(super) fn template_panel(
             {
                 shell.show_template_strip();
             }
+            // Drawn ahead, the preview plays one file for the clip.
+            if shell.precompiled_selected() {
+                note(ui, "Pre-processed: the preview plays it from one file.");
+            } else if ui
+                .add(ui::Button::new("Pre-process").text_size(12.0))
+                .on_hover_text("Draw it ahead so the preview plays it smoothly")
+                .clicked()
+            {
+                send(shell, Shell::precompile_selected);
+            }
         });
     }
     if !template.slots.is_empty()

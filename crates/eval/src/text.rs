@@ -555,6 +555,7 @@ fn caption_picture(
         keywords: &caption_keywords(material),
         styles: &styles,
         stagger_shift_ms: material.caption_stagger_ms.max(0),
+        hold_gaps: style.is_some_and(|style| style.hold),
     });
     let frame = logged("caption", segment, frame)?;
     let looks = caption_looks(&frame, logged("caption", segment, text_fill(material))?)?;
@@ -1489,6 +1490,29 @@ mod tests {
         // An unknown style draws the words plain.
         draft.materials.texts[0].caption_style = "loud".to_owned();
         assert_eq!(pixels(&draft, 100_000), plain);
+    }
+
+    #[test]
+    fn a_styled_caption_holds_its_spoken_box_through_a_pause() {
+        let mut draft = text_segment("", false);
+        draft.materials.texts[0].font_size = 32.0;
+        draft.materials.texts[0].caption_style = "highlight".to_owned();
+        // A pause from 200 to 600 milliseconds between the words.
+        draft.materials.texts[0].words = words(&[("AB", 0, 200), ("BA", 600, 800)]);
+        let yellow = |rgba: &[u8]| {
+            rgba.chunks(4)
+                .filter(|pixel| {
+                    pixel[0] > 200 && pixel[1] > 180 && pixel[2] < 120 && pixel[3] == 255
+                })
+                .count()
+        };
+        let spoken = pixels(&draft, 100_000);
+        let paused = pixels(&draft, 400_000);
+        assert!(yellow(&spoken) > 0);
+        assert_eq!(paused, spoken, "the box stays on the first word");
+        // Plain captions keep the old way: nothing is lit in the pause.
+        draft.materials.texts[0].caption_style = String::new();
+        assert_eq!(yellow(&pixels(&draft, 400_000)), 0);
     }
 
     #[test]

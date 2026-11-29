@@ -48,6 +48,10 @@ pub struct CaptionStyle {
     pub unread: WordLook,
     pub reading: WordLook,
     pub read: WordLook,
+    /// The spoken word stays spoken through a pause, until the next word
+    /// on its page starts, so a box or size does not blink off between
+    /// words.
+    pub hold: bool,
 }
 
 const fn limits(words_per_line: usize, lines_per_page: usize) -> PageLimits {
@@ -68,6 +72,7 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
         unread: PLAIN,
         reading: PLAIN,
         read: PLAIN,
+        hold: true,
     },
     CaptionStyle {
         key: "karaoke",
@@ -76,6 +81,7 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
         unread: PLAIN,
         reading: ink(YELLOW),
         read: ink(YELLOW),
+        hold: true,
     },
     CaptionStyle {
         key: "highlight",
@@ -88,6 +94,7 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
             ..PLAIN
         },
         read: PLAIN,
+        hold: true,
     },
     CaptionStyle {
         key: "pop",
@@ -100,6 +107,7 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
             ..PLAIN
         },
         read: PLAIN,
+        hold: true,
     },
     CaptionStyle {
         key: "word-by-word",
@@ -111,6 +119,7 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
             ..PLAIN
         },
         read: PLAIN,
+        hold: true,
     },
     CaptionStyle {
         key: "one-word",
@@ -122,6 +131,7 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
             ..PLAIN
         },
         read: PLAIN,
+        hold: true,
     },
     CaptionStyle {
         key: "neon",
@@ -130,6 +140,7 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
         unread: ink(color(0xFF, 0xFF, 0xFF, 0.7)),
         reading: ink(color(0x3D, 0xE0, 0xFF, 1.0)),
         read: ink(color(0xFF, 0xFF, 0xFF, 0.7)),
+        hold: true,
     },
     CaptionStyle {
         key: "bold-box",
@@ -142,6 +153,7 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
             ..PLAIN
         },
         read: PLAIN,
+        hold: true,
     },
     CaptionStyle {
         key: "fade",
@@ -150,6 +162,7 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
         unread: PLAIN,
         reading: PLAIN,
         read: ink(color(0xFF, 0xFF, 0xFF, 0.45)),
+        hold: true,
     },
     CaptionStyle {
         key: "rise",
@@ -162,6 +175,7 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
             ..PLAIN
         },
         read: PLAIN,
+        hold: true,
     },
 ];
 

@@ -128,6 +128,9 @@ pub struct CaptionQuery<'a> {
     pub styles: &'a RangeStyles,
     /// Milliseconds subtracted once per glyph index. Zero samples every glyph together.
     pub stagger_shift_ms: i64,
+    /// A spoken word stays spoken through the pause after it, until the
+    /// next word on its page starts.
+    pub hold_gaps: bool,
 }
 
 /// Sample words, pages, selectors, and curves at one timeline time.
@@ -141,7 +144,7 @@ pub fn sample_caption(query: &CaptionQuery<'_>) -> Result<CaptionFrame, CaptionE
     let pages = paginate(&spans, query.limits);
     // With limits, only the page under way is laid out and drawn.
     let paged = query.limits.words_per_line > 0 || query.limits.lines_per_page > 0;
-    let (letters, shown) = match page_at(&pages, clock.millis).filter(|_| paged) {
+    let (letters, mut shown) = match page_at(&pages, clock.millis).filter(|_| paged) {
         Some(page) => {
             let letters = map_page(
                 query.font,
@@ -168,6 +171,16 @@ pub fn sample_caption(query: &CaptionQuery<'_>) -> Result<CaptionFrame, CaptionE
             spans.clone(),
         ),
     };
+    // Held, each shown word's end moves up to the next shown word's start.
+    if query.hold_gaps {
+        let ends = shown
+            .iter()
+            .map(|word| held_end(&shown, word.index))
+            .collect::<Result<Vec<_>, _>>()?;
+        for (word, end) in shown.iter_mut().zip(ends) {
+            word.end = end;
+        }
+    }
     let keywords: Vec<KeywordRange> = query
         .keywords
         .iter()
@@ -250,6 +263,7 @@ mod tests {
             keywords,
             styles,
             stagger_shift_ms: 0,
+            hold_gaps: false,
         }
     }
 
@@ -404,6 +418,46 @@ mod tests {
         assert_eq!(frame.selection.original.text, vec!["YES".to_owned()]);
         let _read_only = &draft;
         assert_eq!(_read_only, &before_draft);
+    }
+
+    #[test]
+    fn a_held_word_stays_spoken_through_the_pause_after_it() {
+        let mut text = material("");
+        put_words(&mut text.words, &[("AB", 0, 100), ("BA", 300, 400)]);
+        let styles = RangeStyles::identity();
+        // In the pause the first word is read, as it always was.
+        let open = sample_caption(&query(&text, 200_000, &[], &styles)).unwrap();
+        assert!(open.selection.reading.is_empty());
+        let mut held = query(&text, 200_000, &[], &styles);
+        held.hold_gaps = true;
+        let frame = sample_caption(&held).unwrap();
+        assert_eq!(frame.selection.reading.len(), 1);
+        assert_eq!(frame.selection.reading[0].word, 0);
+        assert_eq!(frame.selection.reading[0].end, 300);
+        assert_eq!(frame.selection.unread[0].word, 1);
+        // Once the next word starts it is the spoken one.
+        held.timeline = Micros(300_000);
+        let next = sample_caption(&held).unwrap();
+        assert_eq!(next.selection.reading[0].word, 1);
+        // The last word ends where it was said.
+        held.timeline = Micros(400_000);
+        assert!(sample_caption(&held).unwrap().selection.reading.is_empty());
+    }
+
+    #[test]
+    fn a_held_word_does_not_reach_into_the_next_page() {
+        let mut text = material("");
+        put_words(&mut text.words, &[("AB", 0, 100), ("BA", 500, 600)]);
+        let styles = RangeStyles::identity();
+        let mut held = query(&text, 300_000, &[], &styles);
+        held.hold_gaps = true;
+        held.limits = PageLimits {
+            words_per_line: 1,
+            lines_per_page: 1,
+        };
+        let frame = sample_caption(&held).unwrap();
+        assert_eq!(frame.letters.text, "AB");
+        assert!(frame.selection.reading.is_empty());
     }
 
     fn reading_red_of(frame: &CaptionFrame) -> f64 {

@@ -91,7 +91,7 @@ mod thumbnail;
 mod update;
 
 pub use assistant::AgentRun;
-pub(crate) use assistant::log_tool_call;
+pub(crate) use assistant::{log_tool_call, loudness_text};
 pub use speech_model::SPEECH_MODEL_QUESTION;
 pub use update::RUNNING_VERSION;
 
@@ -8138,6 +8138,30 @@ impl Shell {
             return Err(ShellError::Overwrite(taken));
         }
         self.run_export(plan)
+    }
+
+    /// The loudness and peaks of the whole cut's mix, as a movie or sound
+    /// export in the default format (48 kHz stereo) carries it, read before
+    /// the file clips it at full scale. Nothing is written.
+    pub fn measure_mix(&mut self) -> Result<cutlass_export::Levels, ShellError> {
+        let draft = self.session_draft()?.clone();
+        let range = self.export_range(&draft, ExportSpan::Whole)?;
+        let request = cutlass_export::ExportRequest {
+            range,
+            short_side: 0,
+            codec: CodecId::Aac,
+            bitrate: 0,
+            frame_rate: draft.frame_rate().unwrap_or(FrameRate::FPS_30),
+            container: cutlass_codec::ContainerId::Isobmff,
+            audio: Some(SoundFormat::default().export()),
+            sidecar: None,
+            late_by: 0,
+            constant_rate: false,
+            prores: ProresProfile::Standard,
+        };
+        let root = self.path.clone();
+        let audio = cutlass_export::file_audio(&self.readers, &draft, root.as_deref());
+        cutlass_export::measure_sound(&draft, &request, audio, None).map_err(export_failure)
     }
 
     fn export_png(&mut self, request: ExportRequest) -> Result<(), ShellError> {

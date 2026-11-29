@@ -277,6 +277,64 @@ where
     written.map_err(|error| stop(mux, error))
 }
 
+/// Measure the mix a sound export of `request` would carry, taken one
+/// frame window at a time as [`export_sound`] takes it: its loudness and
+/// peaks, before the file clips it at full scale. Nothing is encoded, and
+/// the codec and container are not read. `progress` hears the windows done
+/// and the windows in all, and stops the measuring by returning false.
+pub fn measure_sound<F>(
+    draft: &Draft,
+    request: &ExportRequest,
+    mut audio: F,
+    progress: Option<&mut dyn FnMut(u64, u64) -> bool>,
+) -> Result<cutlass_audio::Levels, ExportError>
+where
+    F: FnMut(&SegmentId, Micros, u32, u32) -> Result<ClipPcm, ExportError>,
+{
+    let settings = request.audio.as_ref().ok_or(ExportError::AudioLayout)?;
+    validate_rate(request.frame_rate)?;
+    let weights: Vec<f64> = layout(settings.channels)?
+        .channels()
+        .iter()
+        .map(|channel| cutlass_audio::channel_weight(*channel))
+        .collect();
+    let mut meter = cutlass_audio::Meter::new(settings.sample_rate, &weights)
+        .map_err(|_| ExportError::AudioLayout)?;
+    let indexes = frame_indexes(request.frame_rate, &request.range)?;
+    let total = u64::try_from(indexes.len()).map_err(|_| ExportError::Limit)?;
+    let mut progress = progress;
+    for (done, index) in indexes.iter().enumerate() {
+        let time = request
+            .frame_rate
+            .frame_start(*index)
+            .ok_or(ExportError::FrameRate)?;
+        let samples = mix_window(draft, settings, request, time, &mut audio)?;
+        let floats: Vec<f32>;
+        let samples = match samples.as_f32() {
+            Some(samples) => samples,
+            None => {
+                floats = samples
+                    .as_i16()
+                    .ok_or(ExportError::AudioLayout)?
+                    .iter()
+                    .map(|sample| f32::from(*sample) / 32_768.0)
+                    .collect();
+                &floats
+            }
+        };
+        meter.push(samples).map_err(|error| {
+            ExportError::File(format!("the mix could not be measured: {error}"))
+        })?;
+        if let Some(report) = progress.as_mut() {
+            let done = u64::try_from(done + 1).map_err(|_| ExportError::Limit)?;
+            if !report(done, total) {
+                return Err(ExportError::Cancelled);
+            }
+        }
+    }
+    Ok(meter.levels())
+}
+
 fn validate_rate(rate: FrameRate) -> Result<(), ExportError> {
     if rate.numerator == 0 || rate.denominator == 0 {
         Err(ExportError::FrameRate)
@@ -1163,7 +1221,10 @@ mod tests {
     use cutlass_renderer_software::SoftwareDevice;
     use cutlass_session::Session;
 
-    use super::{ExportRun, export, frame_indexes, same_software_pixels, scale_rgba, to_channels};
+    use super::{
+        ExportRun, export, frame_indexes, measure_sound, same_software_pixels, scale_rgba,
+        to_channels,
+    };
     use crate::config::{AudioExport, ExportError, ExportRequest, SidecarKind, SidecarRequest};
 
     struct Stamp {
@@ -1969,6 +2030,54 @@ mod tests {
             .expect("audio packet");
         assert_eq!(audio.timescale().ticks_per_second(), 4_000);
         samples_of(audio)
+    }
+
+    /// The levels of `draft`'s mix over its first second, each sound clip a
+    /// full-scale 997 Hz sine at 48 kHz.
+    fn measured(draft: &Draft) -> cutlass_audio::Levels {
+        let mut request = gif_request(TimeRange::new(0, 1_000_000));
+        request.audio = Some(AudioExport {
+            sample_rate: 48_000,
+            ..audio_settings()
+        });
+        measure_sound(
+            draft,
+            &request,
+            |_segment, when, frames, rate| {
+                let first = when.0 * i64::from(rate) / 1_000_000;
+                let samples = (0..i64::from(frames))
+                    .map(|index| {
+                        let time = (first + index) as f64 / f64::from(rate);
+                        (2.0 * std::f64::consts::PI * 997.0 * time).sin() as f32
+                    })
+                    .collect();
+                Ok(ClipPcm::Ready(
+                    Pcm::from_f32(rate, ChannelLayout::mono(), samples).expect("pcm"),
+                ))
+            },
+            None,
+        )
+        .expect("measured")
+    }
+
+    #[test]
+    fn the_measured_mix_reads_its_loudness_and_the_samples_past_full_scale() {
+        // One full-scale 997 Hz sine reads -3.01 LUFS (BS.1770-4, 2.1).
+        let mut one = color_draft(240, 135, 1_000_000);
+        push_sound(&mut one, "loud", 1.0, 0, false);
+        let levels = measured(&one);
+        let integrated = levels.integrated.expect("loudness");
+        assert!((integrated + 3.01).abs() < 0.05, "{integrated}");
+        assert!((levels.seconds - 1.0).abs() < 0.001);
+        assert_eq!(levels.over, 0);
+        // Two of them sum to twice the size, 6 dB louder, and the samples
+        // the file clips are counted, not hidden by the clipping.
+        push_sound(&mut one, "other", 1.0, 0, false);
+        let levels = measured(&one);
+        let integrated = levels.integrated.expect("loudness");
+        assert!((integrated - 3.01).abs() < 0.05, "{integrated}");
+        assert!(levels.sample_peak > 1.99);
+        assert!(levels.over > 20_000, "{}", levels.over);
     }
 
     #[test]

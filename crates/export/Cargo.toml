@@ -7,6 +7,7 @@ license.workspace = true
 description = "Encode a range and mux it."
 
 [dependencies]
+cutlass-audio = { path = "../audio", version = "0.8.0" }
 cutlass-eval = { path = "../eval", version = "0.8.0" }
 cutlass-encode = { path = "../encode", version = "0.8.0" }
 cutlass-container = { path = "../container", version = "0.8.0" }

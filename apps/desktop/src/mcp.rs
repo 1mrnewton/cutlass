@@ -851,6 +851,14 @@ impl Export for Headless {
             _ => Err(format!("no export {job_id}; export.start names its job")),
         }
     }
+
+    /// Measures the whole project's mix before it answers.
+    fn measure(&mut self) -> Result<String, String> {
+        let mut shell = self.0.borrow_mut();
+        settle(&mut shell);
+        let levels = shell.measure_mix().map_err(|error| error.to_string())?;
+        Ok(crate::shell::loudness_text(&levels))
+    }
 }
 
 /// Reads a file's header for its length, size and streams.

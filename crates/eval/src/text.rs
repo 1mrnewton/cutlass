@@ -754,8 +754,14 @@ fn shift_px(value: f64) -> Option<f32> {
 }
 
 fn ink_color(base: [u8; 4], color: Rgba) -> Option<[u8; 4]> {
-    if is_one(color.red) && is_one(color.green) && is_one(color.blue) && is_one(color.alpha) {
-        return Some(base);
+    // White keeps the caption's own color, at the share of its opacity
+    // the look asks for.
+    if is_one(color.red) && is_one(color.green) && is_one(color.blue) {
+        if is_one(color.alpha) {
+            return Some(base);
+        }
+        let alpha = unit_byte(color.alpha * f64::from(base[3]) / 255.0)?;
+        return Some([base[0], base[1], base[2], alpha]);
     }
     Some([
         unit_byte(color.red)?,
@@ -1550,6 +1556,25 @@ mod tests {
         assert!((x(0) - x(1)).abs() < 1e-3 && (x(2) - x(1)).abs() < 1e-3);
         // The word not yet spoken stands upright.
         assert_eq!(pose(4).turn, 0.0);
+    }
+
+    #[test]
+    fn a_dimmed_caption_word_keeps_the_caption_color() {
+        let mut draft = text_segment("", false);
+        draft.materials.texts[0].font_size = 32.0;
+        draft.materials.texts[0].text_color = "#FF0000".to_owned();
+        // Neon draws the words not being spoken at seven tenths.
+        draft.materials.texts[0].caption_style = "neon".to_owned();
+        draft.materials.texts[0].words = words(&[("AB", 0, 200), ("BA", 200, 400)]);
+        let rgba = pixels(&draft, 100_000);
+        let white = rgba
+            .chunks(4)
+            .any(|pixel| pixel[0] > 200 && pixel[1] > 200 && pixel[2] > 200);
+        assert!(!white, "no word is drawn white");
+        let dim_red = rgba
+            .chunks(4)
+            .any(|pixel| pixel[0] > 100 && pixel[1] < 30 && (150..220).contains(&pixel[3]));
+        assert!(dim_red, "the unread word is the caption's red, dimmed");
     }
 
     #[test]

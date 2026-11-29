@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use cutlass_model::{
     Draft, MaterialDraft, MaterialId, MaterialRef, Materials, Micros, Segment, SegmentId,
-    TimeRange, Track, TrackId,
+    TimeRange, Track, TrackFlag, TrackId, TrackType,
 };
 
 use super::linkage::drop_pairs_where;
@@ -37,6 +37,11 @@ fn end(range: &TimeRange) -> i64 {
     range.start.0.saturating_add(range.duration.0)
 }
 
+/// A row a picture clip can sit on: the main row or a video overlay.
+fn is_picture_row(track: &Track) -> bool {
+    matches!(track.kind, TrackType::Video | TrackType::Mixed)
+}
+
 /// Clips on one row may touch but not overlap.
 fn ensure_apart(track: &Track) -> Result<(), EditError> {
     for pair in track.segments.windows(2) {
@@ -48,8 +53,11 @@ fn ensure_apart(track: &Track) -> Result<(), EditError> {
 }
 
 /// Make the clips `segment_ids` one compound clip `segment_id`, which
-/// plays the draft material `material_id`. It sits on the lowest row of
-/// the clips, from the first one's start to the last one's end.
+/// plays the draft material `material_id`, from the first one's start to
+/// the last one's end. A compound clip is a picture, so it sits on the top
+/// video row of the clips; when none of them is on a video row, it goes on
+/// a new video row just above the main one, as the reference editor does.
+/// Clips that are all sound stay on their top sound row.
 pub fn create_compound(
     draft: &mut Draft,
     segment_ids: &[SegmentId],
@@ -68,13 +76,27 @@ pub fn create_compound(
     if draft.materials.get(material_id.as_str()).is_some() {
         return Err(EditError::DuplicateMaterial);
     }
-    let mut host = None;
+    let (mut picture, mut sound) = (None::<usize>, None::<usize>);
+    let mut all_sound = true;
     for id in segment_ids {
         let (track_index, _) = locate(draft, id)?;
-        ensure_unlocked(draft.tracks[track_index].attribute)?;
-        host = Some(host.map_or(track_index, |host: usize| host.min(track_index)));
+        let track = &draft.tracks[track_index];
+        ensure_unlocked(track.attribute)?;
+        let top = |row: Option<usize>| Some(row.map_or(track_index, |row| row.min(track_index)));
+        if is_picture_row(track) {
+            picture = top(picture);
+        }
+        if track.kind == TrackType::Audio {
+            sound = top(sound);
+        } else {
+            all_sound = false;
+        }
     }
-    let host = host.ok_or(EditError::MissingSegment)?;
+    let host = picture.or(sound.filter(|_| all_sound));
+    let new_row = TrackId::new(format!("{segment_id}-video"));
+    if host.is_none() && draft.tracks.iter().any(|track| track.id == new_row) {
+        return Err(EditError::TrackKind);
+    }
     let picked: Vec<&Segment> = draft
         .tracks
         .iter()
@@ -91,10 +113,15 @@ pub fn create_compound(
         .map(|segment| end(&segment.target))
         .max()
         .ok_or(EditError::MissingSegment)?;
-    let render_index = draft.tracks[host]
-        .segments
+    let render_index = host
+        .map_or(picked.clone(), |host| {
+            draft.tracks[host]
+                .segments
+                .iter()
+                .filter(|segment| segment_ids.contains(&segment.id))
+                .collect()
+        })
         .iter()
-        .filter(|segment| segment_ids.contains(&segment.id))
         .map(|segment| segment.render_index)
         .min()
         .unwrap_or_default();
@@ -123,11 +150,12 @@ pub fn create_compound(
         })
         .collect();
     // The host row goes first, so ungrouping puts it back on the host.
-    if let Some(at) = inside
-        .tracks
-        .iter()
-        .position(|track| track.id == draft.tracks[host].id)
-    {
+    if let Some(at) = host.and_then(|host| {
+        inside
+            .tracks
+            .iter()
+            .position(|track| track.id == draft.tracks[host].id)
+    }) {
         let row = inside.tracks.remove(at);
         inside.tracks.insert(0, row);
     }
@@ -148,6 +176,18 @@ pub fn create_compound(
     );
     compound.source_range = Some(TimeRange::new(0, finish - start));
     compound.render_index = render_index;
+    let host = host.unwrap_or_else(|| {
+        // Above the main row; with none, above the first sound row.
+        let at = draft
+            .tracks
+            .iter()
+            .position(|track| track.is_main() || track.kind == TrackType::Audio)
+            .unwrap_or(draft.tracks.len());
+        let mut row = Track::main(new_row);
+        row.flag = TrackFlag::SubVideo;
+        draft.tracks.insert(at, row);
+        at
+    });
     let row = &mut draft.tracks[host];
     row.segments.push(compound);
     row.segments.sort_by_key(|segment| segment.target.start.0);
@@ -660,6 +700,107 @@ mod tests {
                 )
                 .unwrap_err(),
             EditError::Compound
+        );
+    }
+
+    #[test]
+    fn shapes_become_a_compound_clip_on_a_new_video_row_above_the_main_row() {
+        let mut draft = Draft::empty("D");
+        for (id, kind) in [
+            ("rect", cutlass_model::ShapeKind::Rectangle),
+            ("round", cutlass_model::ShapeKind::Circle),
+        ] {
+            draft
+                .materials
+                .shapes
+                .push(cutlass_model::MaterialShape::preset(
+                    id.into(),
+                    kind,
+                    200.0,
+                    200.0,
+                ));
+        }
+        let mut shapes = Track::main("shapes");
+        shapes.kind = TrackType::Sticker;
+        shapes.segments = vec![
+            Segment::new("r", "rect", TimeRange::new(0, 2_000_000)),
+            Segment::new("o", "round", TimeRange::new(2_000_000, 2_000_000)),
+        ];
+        // File order is the row order, top first.
+        draft.tracks.insert(0, shapes);
+        let mut session = Session::open(draft);
+        let before = session.draft().clone();
+        session
+            .apply(
+                0,
+                &[Request::CreateCompound {
+                    segment_ids: vec!["r".into(), "o".into()],
+                    segment_id: "nest".into(),
+                    material_id: "inside".into(),
+                }],
+            )
+            .unwrap();
+        let draft = session.draft();
+        // The emptied sticker row goes; the compound sits on a video
+        // overlay right above the main row, which stays.
+        assert_eq!(draft.tracks.len(), 2);
+        let row = &draft.tracks[0];
+        assert_eq!(row.id.as_str(), "nest-video");
+        assert!(row.is_sub_video());
+        assert_eq!(ids(row), [("nest".into(), 0, 4_000_000)]);
+        assert!(draft.tracks[1].is_main());
+        let Some(MaterialRef::Draft(material)) = draft.materials.get("inside") else {
+            panic!("no compound material");
+        };
+        let inside = material.draft.as_deref().unwrap();
+        assert_eq!(inside.tracks.len(), 1);
+        assert_eq!(inside.tracks[0].kind, TrackType::Sticker);
+        assert_eq!(inside.materials.shapes.len(), 2);
+
+        session
+            .apply(
+                session.revision(),
+                &[Request::Ungroup {
+                    segment_id: "nest".into(),
+                }],
+            )
+            .unwrap();
+        // The shapes go back on a sticker row, never on the video row.
+        let draft = session.draft();
+        let sticker = draft
+            .tracks
+            .iter()
+            .find(|track| track.kind == TrackType::Sticker)
+            .unwrap();
+        assert_eq!(ids(sticker), ids(&before.tracks[0]));
+        assert!(
+            draft
+                .tracks
+                .iter()
+                .filter(|track| track.is_sub_video())
+                .all(|track| track.segments.is_empty())
+        );
+    }
+
+    #[test]
+    fn a_compound_of_sounds_stays_on_its_sound_row() {
+        let mut session = session();
+        session
+            .apply(
+                0,
+                &[Request::CreateCompound {
+                    segment_ids: vec!["s".into()],
+                    segment_id: "nest".into(),
+                    material_id: "inside".into(),
+                }],
+            )
+            .unwrap();
+        let draft = session.draft();
+        assert_eq!(draft.tracks.len(), 2);
+        assert_eq!(draft.tracks[1].kind, TrackType::Audio);
+        assert_eq!(
+            ids(&draft.tracks[1]),
+            [("nest".into(), 3_000_000, 1_000_000)]
         );
     }
 

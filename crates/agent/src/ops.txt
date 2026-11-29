@@ -224,6 +224,9 @@ set_shape_corners: Round a shape's corners by radius in canvas pixels, one value
 set_shape_shadow: Cast a shape shadow in color "#rrggbb" (empty keeps its color), distance 0 to 1024 canvas pixels away at angle degrees clockwise from the right (0 right, 90 down, 45 down and right), at opacity 0 to 1; opacity 0 removes it.
 {"op":"set_shape_shadow","segment_id":"shape-1","color":"#000000","distance":10.0,"angle":45.0,"opacity":0.5}
 
+set_shape_softness: Fade a shape's edge out over softness canvas pixels, 0 to 512, blurring its fill, stroke and shadow alike; 0 makes the edge hard again. A filled circle with a large softness is a soft glow: add blend-screen with set_blend for light.
+{"op":"set_shape_softness","segment_id":"shape-1","softness":120.0}
+
 add_effect: Place the bundled effect effect_id, "recipe/<name>" such as recipe/shake, recipe/vhs or recipe/zoom-pulse, from start for duration (microseconds) on effect lane track_id, made when missing, with new ids segment_id and material_id; it runs over every picture below it.
 {"op":"add_effect","track_id":"fx","segment_id":"fx-2","material_id":"fx-2-effect","start":2000000,"duration":2000000,"effect_id":"recipe/vhs"}
 

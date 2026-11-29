@@ -233,6 +233,20 @@ pub fn set_shape_shadow(
     Ok(())
 }
 
+/// Fade the edge out over `softness` canvas pixels; 0 makes it hard.
+pub fn set_shape_softness(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    softness: f64,
+) -> Result<(), EditError> {
+    let index = own_shape(draft, segment_id)?;
+    if !(0.0..=cutlass_model::MAX_SHAPE_SOFTNESS).contains(&softness) {
+        return Err(EditError::ShapeStyle);
+    }
+    draft.materials.shapes[index].softness = softness;
+    Ok(())
+}
+
 /// A `#rrggbb` or `#rrggbbaa` color, or nothing.
 fn shape_color(color: &str) -> Result<&str, EditError> {
     let color = color.trim();
@@ -342,6 +356,22 @@ mod tests {
             false,
         );
         assert_eq!(refused, Err(EditError::ShapeStyle));
+    }
+
+    #[test]
+    fn softness_is_stored_in_range_and_zero_makes_the_edge_hard() {
+        let mut draft = placed(ShapeKind::Circle);
+        let seg = SegmentId::new("seg");
+        set_shape_softness(&mut draft, &seg, 120.0).unwrap();
+        assert!((draft.materials.shapes[0].softness - 120.0).abs() < f64::EPSILON);
+        for wrong in [-1.0, 513.0, f64::NAN] {
+            assert_eq!(
+                set_shape_softness(&mut draft, &seg, wrong),
+                Err(EditError::ShapeStyle)
+            );
+        }
+        set_shape_softness(&mut draft, &seg, 0.0).unwrap();
+        assert!(draft.materials.shapes[0].softness.abs() < f64::EPSILON);
     }
 
     #[test]

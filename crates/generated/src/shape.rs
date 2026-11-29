@@ -174,6 +174,56 @@ pub fn shape_scene(material: &MaterialShape, density: f64) -> Option<(Scene, f64
     ))
 }
 
+/// `material` drawn `density` picture pixels per canvas pixel as
+/// premultiplied RGBA bytes: its width, height, bytes, and the density it
+/// was drawn at (see [`shape_scene`]). A soft shape's picture is blurred
+/// by its softness, in the room [`shape_picture_half`] leaves for it.
+#[must_use]
+pub fn shape_picture(material: &MaterialShape, density: f64) -> Option<(u32, u32, Vec<u8>, f64)> {
+    let (scene, drawn) = shape_scene(material, density)?;
+    let mut bytes = cutlass_lottie::rasterize(&scene);
+    let radius = softness(material) * drawn;
+    if radius >= 0.5 {
+        soften(
+            &mut bytes,
+            scene.width as usize,
+            scene.height as usize,
+            radius as f32,
+        );
+    }
+    Some((scene.width, scene.height, bytes, drawn))
+}
+
+/// The shape's softness in canvas pixels, 0 when it has none.
+fn softness(material: &MaterialShape) -> f64 {
+    if material.softness.is_finite() {
+        material
+            .softness
+            .clamp(0.0, cutlass_model::MAX_SHAPE_SOFTNESS)
+    } else {
+        0.0
+    }
+}
+
+/// Blur each premultiplied channel of `bytes` by `radius` picture pixels,
+/// as a title's glow and a mask's feather are blurred.
+fn soften(bytes: &mut [u8], width: usize, height: usize, radius: f32) {
+    for channel in 0..4 {
+        let plane: Vec<f32> = bytes
+            .iter()
+            .skip(channel)
+            .step_by(4)
+            .map(|&value| f32::from(value) / 255.0)
+            .collect();
+        let blurred = cutlass_picture::blur_mask(&plane, width, height, radius);
+        for (out, value) in bytes.iter_mut().skip(channel).step_by(4).zip(blurred) {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let byte = (value * 255.0).round().clamp(0.0, 255.0) as u8;
+            *out = byte;
+        }
+    }
+}
+
 /// Half the width and half the height, in canvas pixels, of the picture
 /// `material` is drawn into at scale 1: its outline with room for the
 /// stroke, the arrow head and the shadow. The shape sits at its middle.
@@ -199,7 +249,8 @@ pub fn shape_picture_half(material: &MaterialShape) -> Option<(f64, f64)> {
 
 /// Half the picture's width and height: the outline's reach from the
 /// middle, half the stroke (a miter can reach farther), the arrow head,
-/// the shadow's fall, and a pixel for smoothing.
+/// the shadow's fall, three spreads of the softness's blur, and a pixel
+/// for smoothing.
 fn picture_half(
     material: &MaterialShape,
     points: &[cutlass_model::ShapePoint],
@@ -214,7 +265,7 @@ fn picture_half(
     } else {
         0.0
     };
-    let margin = reach + fall + 1.0;
+    let margin = reach + fall + 1.5 * softness(material) + 1.0;
     let (low, high) = extent(points);
     (
         low[0].abs().max(high[0].abs()) + margin,
@@ -434,6 +485,47 @@ mod tests {
             picture.2[at + 2],
             picture.2[at + 3],
         ]
+    }
+
+    #[test]
+    fn a_soft_circle_fades_out_past_its_edge_with_room_left_for_it() {
+        let mut disc = MaterialShape::preset(
+            cutlass_model::MaterialId::new("disc"),
+            ShapeKind::Circle,
+            200.0,
+            200.0,
+        );
+        disc.color = "#ffffff".to_owned();
+        disc.global_alpha = 1.0;
+        let hard = drawn(&disc);
+        disc.softness = 60.0;
+        let (width, height, bytes, density) = shape_picture(&disc, 1.0).expect("a picture");
+        let soft = (width, height, bytes);
+        assert!((density - 1.0).abs() < f64::EPSILON);
+        // Room for three spreads of the blur round the 200 px circle.
+        assert!(soft.0 >= hard.0 + 170, "{} vs {}", soft.0, hard.0);
+        let middle = |picture: &(u32, u32, Vec<u8>), from_edge: i32| {
+            let x = u32::try_from(i32::try_from(picture.0 / 2).unwrap() + 100 + from_edge).unwrap();
+            pixel(picture, x, picture.1 / 2)[3]
+        };
+        // The hard edge is solid to its last pixels; the soft one is about
+        // half at the edge,
+        // still solid well inside and fading to nothing well outside.
+        assert!(middle(&hard, -2) > 250);
+        assert!(
+            (100..=160).contains(&middle(&soft, 0)),
+            "{}",
+            middle(&soft, 0)
+        );
+        assert!(middle(&soft, -80) > 240);
+        assert!(middle(&soft, 30) > 10);
+        assert!(middle(&soft, 85) < 4);
+        // Premultiplied: colour never runs ahead of cover.
+        assert!(soft.2.as_chunks::<4>().0.iter().all(|px| px[0] <= px[3]));
+        // No softness draws what the scene draws.
+        disc.softness = 0.0;
+        let (_, _, again, _) = shape_picture(&disc, 1.0).expect("a picture");
+        assert_eq!(again, hard.2);
     }
 
     #[test]

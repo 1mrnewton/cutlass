@@ -162,8 +162,9 @@ pub(crate) fn shape_layers(
                 .filter(|known| known.wanted == wanted && known.shape == *shape)
                 .cloned();
             let Some(shape) = known.or_else(|| {
-                let (scene, drawn) = cutlass_generated::shape_scene(shape, wanted)?;
-                let raster = CpuBytes::new(scene.width, scene.height, rasterize(&scene)).ok()?;
+                let (picture_w, picture_h, bytes, drawn) =
+                    cutlass_generated::shape_picture(shape, wanted)?;
+                let raster = CpuBytes::new(picture_w, picture_h, bytes).ok()?;
                 let drawn = KeptShape {
                     shape: shape.clone(),
                     wanted,

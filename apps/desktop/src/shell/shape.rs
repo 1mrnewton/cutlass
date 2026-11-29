@@ -207,6 +207,16 @@ impl Shell {
         self.apply_requests(&requests)
     }
 
+    /// Fade the selected shape's edge out over `softness` canvas pixels;
+    /// 0 makes it hard again.
+    pub fn set_shape_softness(&mut self, softness: f64) -> Result<(), ShellError> {
+        let segment_id = self.shape_segment()?;
+        self.apply_requests(&[Request::SetShapeSoftness {
+            segment_id,
+            softness,
+        }])
+    }
+
     /// Cast the selected shape's shadow. An opacity of 0 takes it off.
     pub fn set_shape_shadow(
         &mut self,

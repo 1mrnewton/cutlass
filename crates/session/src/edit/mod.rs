@@ -349,7 +349,9 @@ impl std::fmt::Display for EditError {
             Self::TextStyle => "an outline, shadow or background amount is out of its range",
             Self::TextEmpty => "the text is blank",
             Self::NotShape => "the clip is not a shape",
-            Self::ShapeStyle => "a shape size, stroke, corner or shadow amount is out of its range",
+            Self::ShapeStyle => {
+                "a shape size, stroke, corner, shadow or softness amount is out of its range"
+            }
             Self::UnknownEffect => "that effect, filter or transition id is not one Cutlass ships",
             Self::Lut => "the text is not a 3D .cube table, or the clip has no LUT to change",
             Self::Mask => "a mask number is out of its range",
@@ -803,6 +805,10 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             angle,
             opacity,
         } => shape::set_shape_shadow(draft, segment_id, color, [*distance, *angle, *opacity]),
+        Request::SetShapeSoftness {
+            segment_id,
+            softness,
+        } => shape::set_shape_softness(draft, segment_id, *softness),
         Request::AddEffect {
             track_id,
             segment_id,

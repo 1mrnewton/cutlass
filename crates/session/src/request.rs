@@ -574,6 +574,12 @@ pub enum Request {
         angle: f64,
         opacity: f64,
     },
+    /// Fade the shape's edge out over `softness` canvas pixels, 0 to 512;
+    /// a soft circle is a glow. 0 makes the edge hard again.
+    SetShapeSoftness {
+        segment_id: SegmentId,
+        softness: f64,
+    },
     /// Place the bundled effect `effect_id`, such as `recipe/shake`, from
     /// `start` for `duration`. `track_id` is created as an effect row when
     /// it is missing.

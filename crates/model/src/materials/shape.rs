@@ -149,8 +149,18 @@ pub struct MaterialShape {
     pub fill_render_style: Option<Value>,
     #[serde(default)]
     pub constant_material_id: String,
+    /// How far the shape's edge fades out, in canvas pixels: its whole
+    /// picture is blurred this much, so a soft circle is a glow. 0 is a
+    /// hard edge.
+    #[serde(default, rename = "cutlass_softness", skip_serializing_if = "is_hard")]
+    pub softness: f64,
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_hard(value: &f64) -> bool {
+    *value == 0.0
 }
 
 impl MaterialShape {

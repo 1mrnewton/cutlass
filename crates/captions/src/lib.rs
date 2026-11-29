@@ -21,7 +21,7 @@ use cutlass_text::TextError;
 
 pub use animate::{
     Channel, GlyphBatch, Key, PlacedSample, Pulse, RangeStyles, Rgba, SampledStyle, Shake,
-    ShakeAxis, StyleCurves, apply_pulse, apply_shake, batches, local_domain, stagger,
+    ShakeAxis, StyleCurves, Wave, apply_pulse, apply_shake, batches, local_domain, stagger,
 };
 pub use clock::{ClockPlace, WordClock, WordSpan, held_end, sample, word_millis, words};
 pub use page::{
@@ -33,8 +33,8 @@ pub use select::{
     select, split_keyword,
 };
 pub use style::{
-    CAPTION_STYLES, CaptionStyle, Enter, PLAIN_LIMITS, WordLook, WordShake, caption_limits,
-    caption_style,
+    CAPTION_STYLES, CaptionStyle, Enter, PLAIN_LIMITS, WordLook, WordShake, WordWave,
+    caption_limits, caption_style,
 };
 pub use subtitles::{Cue, LAST_LYRIC_MS, MAX_CUES, SubtitleError, parse_lrc, parse_srt};
 
@@ -511,6 +511,68 @@ mod tests {
         // In a pause no line is lit either.
         lit.timeline = Micros(900_000);
         assert!(sample_caption(&lit).unwrap().selection.line.is_empty());
+    }
+
+    #[test]
+    fn letters_enter_one_by_one_with_a_stagger_and_a_wave_crosses_the_page() {
+        use crate::{CaptionStyle, Enter, WordLook, WordWave};
+        let base = crate::caption_style("word-by-word").unwrap();
+        let reveal = CaptionStyle {
+            reading: WordLook {
+                enter: Some(Enter {
+                    alpha: 0.0,
+                    ..Enter::REST
+                }),
+                ..base.reading
+            },
+            ..*base
+        };
+        let mut text = material("");
+        put_words(&mut text.words, &[("ABAB", 0, 1_000)]);
+        let styles = reveal.styles(64.0);
+        let mut typed = query(&text, 60_000, &[], &styles);
+        typed.stagger_shift_ms = 40;
+        let frame = sample_caption(&typed).unwrap();
+        let alphas: Vec<f64> = frame.batches[0]
+            .glyphs
+            .iter()
+            .map(|glyph| glyph.style.color.alpha)
+            .collect();
+        // 60 ms in: the first letter half up, the second just begun, the
+        // last two not yet.
+        assert!(alphas[0] > alphas[1] && alphas[1] > 0.0, "{alphas:?}");
+        assert_eq!(&alphas[2..], [0.0, 0.0]);
+
+        let waving = CaptionStyle {
+            unread: WordLook {
+                wave: Some(WordWave {
+                    lift: 0.1,
+                    period_ms: 400,
+                    spacing_ms: 100,
+                }),
+                ..base.read
+            },
+            ..*base
+        };
+        let styles = waving.styles(100.0);
+        // While spoken the word takes the spoken look, which has no wave.
+        let early = sample_caption(&query(&text, 0, &[], &styles)).unwrap();
+        // Before the word starts each letter sits at its own place in the wave.
+        put_words(&mut text.current_words, &[("ABAB", 500, 1_000)]);
+        let frame = sample_caption(&query(&text, 100_000, &[], &styles)).unwrap();
+        let lifts: Vec<f64> = frame.batches[0]
+            .glyphs
+            .iter()
+            .map(|glyph| glyph.style.position_y)
+            .collect();
+        assert!((lifts[0] + 10.0).abs() < 1e-9, "{lifts:?}");
+        assert!(lifts[1].abs() < 1e-9 && (lifts[2] - 10.0).abs() < 1e-9);
+        assert!(
+            early.batches[0]
+                .glyphs
+                .iter()
+                .all(|glyph| glyph.style.position_y.abs() < 1e-9)
+        );
     }
 
     fn reading_red_of(frame: &CaptionFrame) -> f64 {

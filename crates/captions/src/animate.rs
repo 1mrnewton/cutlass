@@ -64,6 +64,36 @@ pub struct StyleCurves {
     pub shake: Option<Shake>,
     /// A scale pulse over the curves, if any.
     pub pulse: Option<Pulse>,
+    /// A lift that travels across the letters, if any.
+    pub wave: Option<Wave>,
+}
+
+/// A lift that travels across the page's letters: each rises and falls by
+/// `amplitude` pixels each `period_ms`, the next letter `spacing_ms` later.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wave {
+    pub amplitude: f64,
+    pub period_ms: i64,
+    pub spacing_ms: i64,
+}
+
+impl Wave {
+    /// How far up the letter `index` letters into the page is at `millis`,
+    /// in pixels: up is negative, as a move is.
+    pub fn lift_at(&self, index: usize, millis: i64) -> Result<f64, CaptionError> {
+        if self.period_ms < 2 {
+            return Err(CaptionError::Period);
+        }
+        if !self.amplitude.is_finite() {
+            return Err(CaptionError::Measure);
+        }
+        let at = millis_at_index(index, self.spacing_ms, millis)?;
+        let phase = unit_ratio(
+            i128::from(at.rem_euclid(self.period_ms)),
+            i128::from(self.period_ms),
+        )?;
+        finite_value(-self.amplitude * (phase * std::f64::consts::TAU).sin())
+    }
 }
 
 /// An alternating offset: [`apply_shake`] with these settings. Position
@@ -179,6 +209,7 @@ impl StyleCurves {
             from_word_start: false,
             shake: None,
             pulse: None,
+            wave: None,
         }
     }
 
@@ -577,14 +608,20 @@ fn place_glyphs(
     stagger_shift_ms: i64,
 ) -> Result<Vec<PlacedSample>, CaptionError> {
     let mut glyphs = Vec::new();
-    for letter in &letters.letters {
+    for (place, letter) in letters.letters.iter().enumerate() {
         if letter.source < start || letter.source >= end {
             continue;
         }
         let at = millis_at_index(glyphs.len(), stagger_shift_ms, millis)?;
+        let mut style = curves.sample(at)?;
+        // A wave runs by the letter's place on the page, so it travels
+        // across words and not only inside one.
+        if let Some(wave) = curves.wave {
+            style.position_y = finite_value(style.position_y + wave.lift_at(place, millis)?)?;
+        }
         glyphs.push(PlacedSample {
             glyph: letter.glyph.clone(),
-            style: curves.sample(at)?,
+            style,
         });
     }
     Ok(glyphs)
@@ -806,6 +843,33 @@ mod tests {
             period_ms: 1,
         });
         assert_eq!(curves.sample(0), Err(CaptionError::Period));
+    }
+
+    #[test]
+    fn a_wave_lifts_each_letter_a_spacing_after_the_one_before() {
+        let wave = super::Wave {
+            amplitude: 10.0,
+            period_ms: 400,
+            spacing_ms: 100,
+        };
+        // A quarter period in, the first letter is at the top of its rise.
+        assert!((wave.lift_at(0, 100).unwrap() + 10.0).abs() < 1e-9);
+        // The next letter is a quarter behind: just starting up.
+        assert!(wave.lift_at(1, 100).unwrap().abs() < 1e-9);
+        // Two behind, it is at the bottom.
+        assert!((wave.lift_at(2, 100).unwrap() - 10.0).abs() < 1e-9);
+        // It repeats each period.
+        assert!((wave.lift_at(0, 500).unwrap() - wave.lift_at(0, 100).unwrap()).abs() < 1e-9);
+        let short = super::Wave {
+            period_ms: 1,
+            ..wave
+        };
+        assert_eq!(short.lift_at(0, 0), Err(CaptionError::Period));
+        let wild = super::Wave {
+            amplitude: f64::NAN,
+            ..wave
+        };
+        assert_eq!(wild.lift_at(0, 0), Err(CaptionError::Measure));
     }
 
     #[test]

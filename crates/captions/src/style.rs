@@ -5,7 +5,7 @@
 //! keeps whatever color the caption has. A lift is a share of the font
 //! size, up; a box is drawn behind the word being spoken.
 
-use crate::{Channel, Key, PageLimits, Pulse, RangeStyles, Shake, ShakeAxis, StyleCurves};
+use crate::{Channel, Key, PageLimits, Pulse, RangeStyles, Shake, ShakeAxis, StyleCurves, Wave};
 
 /// How one kind of word looks: its color, the box behind it, its size,
 /// how far it is lifted, in ems, and how it moves.
@@ -29,6 +29,17 @@ pub struct WordLook {
     /// A word that throbs: its size grows by this share and back, each
     /// period.
     pub pulse: Option<Pulse>,
+    /// Its letters rise and fall in a wave that travels across the page.
+    pub wave: Option<WordWave>,
+}
+
+/// A wave across the letters: each rises `lift` ems and falls as far, once
+/// each `period_ms`, the next letter `spacing_ms` later.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WordWave {
+    pub lift: f64,
+    pub period_ms: i64,
+    pub spacing_ms: i64,
 }
 
 /// How a word shakes; [`WordShake::amount`] is ems for a move and degrees
@@ -69,6 +80,7 @@ const PLAIN: WordLook = WordLook {
     enter: None,
     shake: None,
     pulse: None,
+    wave: None,
 };
 
 const fn color(red: u8, green: u8, blue: u8, alpha: f64) -> [f64; 4] {
@@ -368,6 +380,11 @@ fn curves(look: WordLook, font_size: f64) -> StyleCurves {
         period_ms: shake.period_ms,
     });
     curves.pulse = look.pulse;
+    curves.wave = look.wave.map(|wave| Wave {
+        amplitude: wave.lift * font_size,
+        period_ms: wave.period_ms,
+        spacing_ms: wave.spacing_ms,
+    });
     curves
 }
 

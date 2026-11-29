@@ -23,6 +23,34 @@ pub const NR: usize = 12;
 /// Steps of the inner product taken per block, so a strip of `A` and a
 /// panel of `B` for one block both sit in the first-level cache.
 const KC: usize = 256;
+
+/// The three sizes the blocking turns on, read once from the environment so
+/// a phone can be tuned without a rebuild: `ML_KC`, `ML_NC` and `ML_SPLIT`.
+struct Tuning {
+    steps: usize,
+    panels: usize,
+    /// Blocks of work made per thread, so a fast core can take a slow
+    /// core's share.
+    split: usize,
+}
+
+fn tuning() -> &'static Tuning {
+    static TUNING: std::sync::OnceLock<Tuning> = std::sync::OnceLock::new();
+    TUNING.get_or_init(|| {
+        let read = |name: &str, default: usize| {
+            std::env::var(name)
+                .ok()
+                .and_then(|text| text.parse::<usize>().ok())
+                .filter(|value| *value > 0)
+                .unwrap_or(default)
+        };
+        Tuning {
+            steps: read("ML_KC", KC),
+            panels: read("ML_NC", NC_PANELS),
+            split: read("ML_SPLIT", 4),
+        }
+    })
+}
 /// Panels of `B` worked on together, so the block stays in the second-level
 /// cache while every strip of `A` passes over it.
 const NC_PANELS: usize = 20;
@@ -252,12 +280,13 @@ fn multiply_panels(
         return;
     }
     let strips = a.m.div_ceil(MR);
+    let tuning = tuning();
     let mut group = first;
     while group < last {
-        let group_end = (group + NC_PANELS).min(last);
+        let group_end = (group + tuning.panels).min(last);
         let mut step = 0;
         while step < k {
-            let steps = KC.min(k - step);
+            let steps = tuning.steps.min(k - step);
             for strip in 0..strips {
                 let Some(a_part) = a.strips.get(strip * k + step..strip * k + step + steps) else {
                     continue;
@@ -316,7 +345,7 @@ pub fn multiply_par(a: &[f32], m: usize, k: usize, b: &PackedB, c: &mut [f32]) {
     }
     let packed = PackedA::pack(a, m, k);
     let panels = b.panel_count();
-    let share = panels.div_ceil(threads).max(1);
+    let share = panels.div_ceil(threads * tuning().split).max(1);
     let blocks: Vec<(usize, usize, Vec<f32>)> = (0..panels.div_ceil(share))
         .into_par_iter()
         .map(|index| {

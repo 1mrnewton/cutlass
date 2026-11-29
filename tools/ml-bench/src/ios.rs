@@ -6,6 +6,11 @@
 //! `ML_BENCH_ONLY=<name>` in the launch environment runs one entry of the
 //! plan, and `ML_BENCH_ENGINE=candle|burn` runs one engine, so a crash in
 //! one does not hide the others.
+//!
+//! `ML_BENCH_SPEECH=<flags>` runs the speech spike instead, with those
+//! flags (for example `--layers 8 --runs 3`). It reads
+//! `parakeet-encoder.safetensors` from the app's `Documents/`, where
+//! `devicectl device copy to` puts it; 2.4 GB is too much for the bundle.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -41,6 +46,23 @@ fn run_plan() -> Result<(), BenchError> {
         .ok_or_else(|| BenchError::Io("the app has no bundle folder".into()))?;
     let home = std::env::var_os("HOME").ok_or_else(|| BenchError::Io("HOME is not set".into()))?;
     let documents = Path::new(&home).join("Documents");
+    if let Ok(flags) = std::env::var("ML_BENCH_SPEECH") {
+        let mut args = vec![
+            "speech".to_owned(),
+            "bench".to_owned(),
+            "--models".to_owned(),
+            documents.display().to_string(),
+            "--out".to_owned(),
+            documents.join("speech").display().to_string(),
+        ];
+        args.extend(flags.split_whitespace().map(str::to_owned));
+        let report = crate::run(args)?;
+        let _ = writeln!(
+            std::io::stdout().lock(),
+            "=== ml-bench speech\n{report}\n=== end speech"
+        );
+        return Ok(());
+    }
     let only = std::env::var("ML_BENCH_ONLY").ok();
     for (name, reference, gpu, runs, clicks) in PLAN {
         if only.as_deref().is_some_and(|only| only != name) {

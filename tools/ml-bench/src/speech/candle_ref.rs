@@ -3,15 +3,12 @@
 //! stays its own workspace. Only the weight loading differs: it reads the
 //! encoder's tensors from the safetensors file `speech prepare` writes.
 
-use std::collections::HashMap;
-use std::path::Path;
-
-use candle_core::{D, DType, Device, Tensor};
+use candle_core::{D, Device, Tensor};
 use candle_nn::{
     BatchNorm, Conv1d, Conv1dConfig, Conv2d, Conv2dConfig, LayerNorm, Linear, Module, ModuleT,
 };
 
-use super::{Encoder, HEAD_DIM, HEADS, HIDDEN, INTERMEDIATE, MELS, SUB_CHANNELS};
+use super::{Encoder, HEAD_DIM, HEADS, HIDDEN, INTERMEDIATE, MELS, SUB_CHANNELS, Weights};
 use crate::BenchError;
 
 const INPUT_SCALE: f64 = 32.0;
@@ -71,20 +68,15 @@ fn device_error(error: candle_core::Error) -> BenchError {
     BenchError::Candle(error)
 }
 
-struct Loader {
-    tensors: HashMap<String, Tensor>,
+struct Loader<'a> {
+    weights: &'a Weights,
+    device: Device,
 }
 
-impl Loader {
+impl Loader<'_> {
     fn tensor(&self, name: &str, shape: &[usize]) -> Result<Tensor, BenchError> {
-        let tensor = self
-            .tensors
-            .get(name)
-            .ok_or_else(|| BenchError::Shape(format!("the weights have no {name}")))?;
-        if tensor.dtype() != DType::F32 || tensor.dims() != shape {
-            return Err(BenchError::Shape(format!("{name} has the wrong shape")));
-        }
-        Ok(tensor.clone())
+        let values = self.weights.get(name, shape)?;
+        Tensor::from_vec(values, shape, &self.device).map_err(device_error)
     }
 
     fn linear(
@@ -222,10 +214,12 @@ impl Loader {
 }
 
 impl CandleEncoder {
-    pub fn load(path: &Path, layers: usize) -> Result<Self, BenchError> {
+    pub fn load(weights: &Weights, layers: usize) -> Result<Self, BenchError> {
         let device = Device::Cpu;
-        let tensors = candle_core::safetensors::load(path, &device).map_err(device_error)?;
-        let loader = Loader { tensors };
+        let loader = Loader {
+            weights,
+            device: device.clone(),
+        };
         let subsampling = Subsampling {
             conv: loader.conv2d("encoder.pre_encode.conv.0", 1, 3, 1, 2, 1)?,
             depthwise1: loader.conv2d("encoder.pre_encode.conv.2", 1, 3, 1, 2, SUB_CHANNELS)?,

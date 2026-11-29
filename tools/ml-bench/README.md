@@ -272,7 +272,10 @@ cargo run --release -- speech bench --engine all --runs 7
 `models/parakeet-encoder.safetensors`. The checkpoint is the one
 transcription extracts from the `.nemo` archive into the temp folder the
 first time it runs. `bench` takes `--threads N`, `--layers N` and
-`--seconds N`. The input is made-up mel frames shaped like normalized
+`--seconds N`. On Android, push the binary and the weights as for MobileSAM
+and run `./ml-bench speech bench`. On an iPhone, copy the weights into the
+app's `Documents/` with `xcrun devicectl device copy to` and launch it with
+`ML_BENCH_SPEECH` set to the flags. The input is made-up mel frames shaped like normalized
 log-mel, not real audio: the weights are real, the sound is not.
 
 ### Findings on the Mac (Apple M5 Pro, 6 + 12 cores)
@@ -304,21 +307,75 @@ What this shows:
    features are off in that list. With them off this pass took 5,046 ms on
    18 threads; with them on, 828 ms. The MobileSAM CPU numbers above were
    measured with them off, so "candle is faster than burn on the CPU" there
-   needs measuring again, and the phones' CPU numbers too.
-4. **Not measured: phones.** No phone was connected. The Note10+ and the
-   iPhone need the 2.4 GB weights pushed to them.
-5. For scale only, whisper.cpp (Homebrew build, Accelerate, `-ng`) takes
+   needs measuring again, and the phones' MobileSAM numbers too.
+4. For scale only, whisper.cpp (Homebrew build, Accelerate, `-ng`) takes
    26.6 s on one thread and 4.0 s on 18 for the Whisper large-v3-turbo
    encoder over the same 30 seconds. That is a different and heavier model
    (1,500 frames of 1,280 values through 32 layers), so it does not rank
    the engines; it says Whisper turbo costs about five times what Parakeet
    does on a CPU.
 
-What it means for the engine plan: writing our own 32-bit float kernels
-does not by itself beat burn. A clear CPU win has to come from doing less
-work per value: 8-bit weights with the dot-product instructions (`sdot`
-compiles on stable Rust; the Snapdragon 855 and every recent iPhone have
-it), which also cuts the 2.4 GB of weights to about 0.6 GB.
+### Findings on the phones
+
+The same pass, the same weights, all 24 layers. Median of 2 to 5 passes, in
+seconds. The outputs match candle's to 0.000008 on both phones.
+
+**Galaxy Note10+** (Snapdragon 855, Android 12; battery at 43 °C through
+the runs, so the phone was probably holding its clocks down):
+
+| Threads | candle | burn | ours |
+| --- | --- | --- | --- |
+| 8 (all cores) | 25.3 | 22.1 | 11.2 |
+
+Shorter runs over 4 of the 24 layers, to see how each engine scales:
+
+| Threads | candle | burn | ours |
+| --- | --- | --- | --- |
+| 1 | 11.4 | 6.3 | 7.1 |
+| 4 | 6.6 | 5.8 | 3.6 |
+| 7 | 5.9 | 4.7 | 2.6, then 2.2 with the finer split |
+
+**iPhone 16 Pro Max** (A18 Pro):
+
+| Threads | candle | burn | ours |
+| --- | --- | --- | --- |
+| 1 | 7.56 | 7.84 | 8.27 (best 7.61) |
+| 2 | 5.45 | 5.32 | 5.04 |
+| 6 (all cores) | 3.29 | 3.06 | 2.81 |
+
+What this shows:
+
+1. **On the Note10+ with every core, ours is twice as fast as burn** and
+   2.3 times as fast as candle. On one thread burn is 12% ahead of ours.
+   burn and candle gain little from more threads on this phone (burn: 6.3 s
+   to 4.7 s from one thread to seven) and ours gains a lot (7.1 s to 2.2 s).
+   Each of their threads reads the whole weight, and this phone's memory is
+   slow; ours gives each thread its own part of the weight.
+2. **Mixed fast and slow cores need small pieces of work.** Cutting each
+   thread's share into four, so a fast core can take what a slow core has
+   not started, took 9% off on the Note10+. It is now the default
+   (`ML_SPLIT`). Changing the cache block sizes (`ML_KC`, `ML_NC`) changed
+   nothing on one thread.
+3. **On the iPhone the three are close**, as on the Mac: ours is 1.09 times
+   faster than burn with all six cores, and level on one.
+4. **Half a minute of speech takes 11 s on the Note10+ and 2.8 s on the
+   iPhone**, for the encoder alone, in 32-bit floats. That is faster than
+   the speech itself but slow for a long video on the older phone.
+5. Loading had to change for the iPhone: reading the whole 2.4 GB file and
+   then building tensors from it got the app killed for memory. The bench
+   now reads one tensor at a time from the file.
+6. Not done: the Android build has no single-instruction vector load (its
+   target does not turn on the AES extension the trick needs), pinning to
+   the Note10+'s one prime core was refused, and nothing was run on a cool
+   phone.
+
+What it means for the engine plan: our own 32-bit float kernel is no faster
+than the `gemm` crate burn and candle use, so on Apple chips there is little
+to win. How the work is split across threads is where ours wins, and on the
+older Android phone that is worth a factor of two. A further CPU win has to
+come from doing less work per value: 8-bit weights with the dot-product
+instructions (`sdot` compiles on stable Rust, and the Note10+ reports
+`asimddp`), which would also cut the 2.4 GB of weights to about 0.6 GB.
 
 ## Licenses
 

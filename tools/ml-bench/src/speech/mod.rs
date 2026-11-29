@@ -27,7 +27,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use safetensors::SafeTensors;
 use serde_json::{Value, json};
 
 use crate::{BenchError, compare, stats};
@@ -57,34 +56,82 @@ pub(crate) trait Encoder {
     fn encode(&mut self, mel: &[f32], frames: usize) -> Result<Vec<f32>, BenchError>;
 }
 
-/// The encoder's tensors, read from the prepared file.
+/// The encoder's tensors in the prepared file. Each is read from the file
+/// when asked for, so only the layers in use are ever in memory: a phone
+/// cannot hold the whole 2.4 GB twice.
 pub(crate) struct Weights {
-    bytes: Vec<u8>,
+    path: PathBuf,
+    /// Where the tensors' bytes start in the file.
+    data: u64,
+    /// Each 32-bit float tensor's shape and its first and last byte.
+    tensors: HashMap<String, (Vec<usize>, usize, usize)>,
 }
 
 impl Weights {
     fn open(path: &Path) -> Result<Self, BenchError> {
-        let bytes = std::fs::read(path).map_err(|error| {
+        use std::io::Read;
+        let io = |error: std::io::Error| {
             BenchError::Io(format!(
                 "{}: {error} (run `ml-bench speech prepare` first)",
                 path.display()
             ))
-        })?;
-        Ok(Self { bytes })
+        };
+        let mut file = std::fs::File::open(path).map_err(io)?;
+        let mut length = [0u8; 8];
+        file.read_exact(&mut length).map_err(io)?;
+        let header = usize::try_from(u64::from_le_bytes(length))
+            .ok()
+            .filter(|header| *header < 64 * 1024 * 1024)
+            .ok_or_else(|| BenchError::Shape("the weights file has no header".into()))?;
+        let mut bytes = vec![0u8; header];
+        file.read_exact(&mut bytes).map_err(io)?;
+        // The header is JSON: a name to its type, shape and byte range. The
+        // crate's own reader wants the whole file in memory.
+        let json: Value = serde_json::from_slice(&bytes)
+            .map_err(|error| BenchError::Shape(format!("the weights file: {error}")))?;
+        let mut tensors = HashMap::new();
+        for (name, entry) in json.as_object().into_iter().flatten() {
+            if entry.get("dtype").and_then(Value::as_str) != Some("F32") {
+                continue;
+            }
+            let numbers = |key: &str| -> Vec<usize> {
+                entry
+                    .get(key)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|value| value.as_u64().and_then(|n| usize::try_from(n).ok()))
+                    .collect()
+            };
+            if let [start, end] = numbers("data_offsets")[..] {
+                tensors.insert(name.clone(), (numbers("shape"), start, end));
+            }
+        }
+        Ok(Self {
+            path: path.to_owned(),
+            data: 8 + header as u64,
+            tensors,
+        })
     }
 
     /// The values of `name`, which must have this shape.
     pub(crate) fn get(&self, name: &str, shape: &[usize]) -> Result<Vec<f32>, BenchError> {
-        let file = SafeTensors::deserialize(&self.bytes)
-            .map_err(|error| BenchError::Shape(format!("the weights file: {error}")))?;
-        let view = file
-            .tensor(name)
-            .map_err(|error| BenchError::Shape(format!("{name}: {error}")))?;
-        if view.dtype() != safetensors::Dtype::F32 || view.shape() != shape {
+        use std::io::{Read, Seek, SeekFrom};
+        let (found, start, end) = self
+            .tensors
+            .get(name)
+            .ok_or_else(|| BenchError::Shape(format!("the weights have no {name}")))?;
+        if found != shape {
             return Err(BenchError::Shape(format!("{name} has the wrong shape")));
         }
-        Ok(view
-            .data()
+        let (start, end) = (*start, *end);
+        let io = |error: std::io::Error| BenchError::Io(format!("{name}: {error}"));
+        let mut file = std::fs::File::open(&self.path).map_err(io)?;
+        file.seek(SeekFrom::Start(self.data + start as u64))
+            .map_err(io)?;
+        let mut bytes = vec![0u8; end.saturating_sub(start)];
+        file.read_exact(&mut bytes).map_err(io)?;
+        Ok(bytes
             .as_chunks::<4>()
             .0
             .iter()
@@ -247,7 +294,10 @@ struct Timed {
 fn load(name: &str, args: &Args) -> Result<Box<dyn Encoder>, BenchError> {
     let path = args.models.join(WEIGHTS);
     Ok(match name {
-        "candle" => Box::new(candle_ref::CandleEncoder::load(&path, args.layers)?),
+        "candle" => Box::new(candle_ref::CandleEncoder::load(
+            &Weights::open(&path)?,
+            args.layers,
+        )?),
         "burn" => Box::new(burn_ref::BurnEncoder::load(
             &Weights::open(&path)?,
             args.layers,

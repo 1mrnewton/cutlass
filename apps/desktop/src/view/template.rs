@@ -903,6 +903,27 @@ fn place_rows(
         if place.slot.takes == SlotTakes::Sticker {
             sticker_menu(shell, ui, &clip, &slot);
         }
+        if template.flexible {
+            if ui
+                .add(ui::Button::new("Add after").text_size(12.0))
+                .on_hover_text("Add one more clip after this one")
+                .clicked()
+            {
+                let (clip, slot) = (clip.clone(), slot.clone());
+                send(shell, move |shell| shell.add_template_place(&clip, &slot));
+            }
+            if template.slots.len() > 1
+                && ui
+                    .add(ui::Button::new("Remove").text_size(12.0))
+                    .on_hover_text("Take this clip out")
+                    .clicked()
+            {
+                let (clip, slot) = (clip.clone(), slot.clone());
+                send(shell, move |shell| {
+                    shell.remove_template_place(&clip, &slot)
+                });
+            }
+        }
     });
     if let Some(on) = place.sound {
         let response = super::inspector::switch_row(ui, "Sound", on, true);

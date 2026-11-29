@@ -10,8 +10,9 @@ use std::path::{Path, PathBuf};
 use cutlass_editor::{
     Append, AppendLane, DropGesture, DropOutcome, MediaPlace, Pointer, SlotFraming,
     TEMPLATE_CARD_PREFIX, TemplateFill, append_placement, drop_gesture, slot_framing,
-    slot_framing_request, slot_sound_requests, template_clip_fill_requests, template_clip_requests,
-    template_inside_requests,
+    slot_framing_request, slot_sound_requests, template_add_place_requests,
+    template_clip_fill_requests, template_clip_requests, template_inside_requests,
+    template_remove_place_requests,
 };
 use cutlass_model::{
     Draft, MaterialAudio, MaterialRef, MaterialVideo, Medium, Micros, SegmentId, TemplateMark,
@@ -61,6 +62,8 @@ pub struct TemplateClip {
     pub texts: Vec<TemplateText>,
     /// The music the person may swap, with its volume, if one is marked.
     pub music: Option<(SegmentId, f64)>,
+    /// Whether its author lets people add and remove its clips.
+    pub flexible: bool,
 }
 
 /// A file the window should ask the person for: media for the slot
@@ -437,6 +440,7 @@ impl Shell {
             unfilled: template_unfilled(inside),
             texts,
             music,
+            flexible: material.template_rules.flexible,
         })
     }
 
@@ -568,6 +572,46 @@ impl Shell {
             ShellError::Unavailable("that slot's media fits its box already".to_owned())
         })?;
         let requests = template_inside_requests(self.session_draft()?, clip, &[request])
+            .map_err(|error| ShellError::Unavailable(error.to_string()))?;
+        self.apply_requests(&requests)
+    }
+
+    /// Add one more clip after the slot `after` of the template clip
+    /// `clip`, waiting to be filled, when its author allows it. One undo
+    /// step.
+    pub fn add_template_place(
+        &mut self,
+        clip: &SegmentId,
+        after: &SegmentId,
+    ) -> Result<(), ShellError> {
+        self.refuse_locked(clip)?;
+        let (_, inside) = template_clip(self.session_draft()?, clip)
+            .ok_or_else(|| ShellError::Unavailable("that is not a template".to_owned()))?;
+        let taken = |id: &str| {
+            inside
+                .tracks
+                .iter()
+                .flat_map(|track| &track.segments)
+                .any(|segment| segment.id.as_str() == id)
+        };
+        let fresh = (1..)
+            .map(|n| format!("{}.added-{n}", after.as_str()))
+            .find(|id| !taken(id))
+            .unwrap_or_default();
+        let requests = template_add_place_requests(self.session_draft()?, clip, after, &fresh)
+            .map_err(|error| ShellError::Unavailable(error.to_string()))?;
+        self.apply_requests(&requests)
+    }
+
+    /// Take the place of the slot `slot` out of the template clip `clip`,
+    /// when its author allows it and another place is left. One undo step.
+    pub fn remove_template_place(
+        &mut self,
+        clip: &SegmentId,
+        slot: &SegmentId,
+    ) -> Result<(), ShellError> {
+        self.refuse_locked(clip)?;
+        let requests = template_remove_place_requests(self.session_draft()?, clip, slot)
             .map_err(|error| ShellError::Unavailable(error.to_string()))?;
         self.apply_requests(&requests)
     }
@@ -886,6 +930,71 @@ mod tests {
         std::fs::write(&junk, b"not a package").unwrap();
         assert!(desktop.install_templates(&[junk], &theirs).is_err());
         assert_eq!(Shell::list_templates(&theirs).len(), 3);
+    }
+
+    #[test]
+    fn a_flexible_template_takes_one_more_clip_and_gives_one_back() {
+        let temp = Temp::new();
+        let project = temp.path.join("Projects").join("Trip");
+        template_project(&project);
+        let mut desktop = shell();
+        desktop.open_folder(&project).unwrap();
+        let templates = temp.path.join("Templates");
+        let template = desktop
+            .save_as_template_with(
+                &templates,
+                &cutlass_store::TemplateSave {
+                    name: "Open".to_owned(),
+                    rules: cutlass_model::TemplateRules {
+                        flexible: true,
+                        ..cutlass_model::TemplateRules::default()
+                    },
+                    ..cutlass_store::TemplateSave::default()
+                },
+            )
+            .unwrap();
+        desktop
+            .use_template(&template, &temp.path.join("Projects"))
+            .unwrap();
+        let clip = desktop.selected().cloned().unwrap();
+        let shown = desktop.template_clip(&clip).unwrap();
+        assert!(shown.flexible);
+        let first = shown.slots[0].slot.segment_id.clone();
+        let length = |desktop: &Shell| {
+            desktop.draft().unwrap().tracks[0].segments[0]
+                .target
+                .duration
+        };
+        assert_eq!(length(&desktop), Micros(2_000_000));
+        desktop.add_template_place(&clip, &first).unwrap();
+        desktop.add_template_place(&clip, &first).unwrap();
+        let shown = desktop.template_clip(&clip).unwrap();
+        assert_eq!(shown.slots.len(), 4);
+        assert_eq!(shown.unfilled, 4);
+        assert_eq!(length(&desktop), Micros(4_000_000));
+        let added = shown.slots[1].slot.segment_id.clone();
+        assert!(added.as_str().contains(".added-"), "{added:?}");
+        // It fills like any slot.
+        desktop
+            .fill_template_slot(&clip, &added, &pattern())
+            .unwrap();
+        assert_eq!(desktop.template_clip(&clip).unwrap().unfilled, 3);
+        desktop.remove_template_place(&clip, &added).unwrap();
+        assert_eq!(desktop.template_clip(&clip).unwrap().slots.len(), 3);
+        assert_eq!(length(&desktop), Micros(3_000_000));
+        desktop.undo().unwrap();
+        assert_eq!(desktop.template_clip(&clip).unwrap().slots.len(), 4);
+    }
+
+    #[test]
+    fn a_template_that_keeps_its_clips_refuses_more() {
+        let temp = Temp::new();
+        let (mut desktop, clip, _) = used(&temp);
+        let shown = desktop.template_clip(&clip).unwrap();
+        assert!(!shown.flexible);
+        let first = shown.slots[0].slot.segment_id.clone();
+        assert!(desktop.add_template_place(&clip, &first).is_err());
+        assert!(desktop.remove_template_place(&clip, &first).is_err());
     }
 
     #[test]

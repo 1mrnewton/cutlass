@@ -5,10 +5,10 @@
 //! `decode` replace it when they can return PCM for a range.
 //!
 //! Speech stays local. [`ParakeetUnified`] is that path: log-mel frames, a
-//! FastConformer on a device handle, then RNN-T. The transcript keeps
-//! punctuation and capitals. [`Parakeet`] is the CTC checkpoint. This build
-//! passes the CPU device. A later Apple build can pass a Metal device
-//! through the same handle. [`LocalRecognizer`] is the small head the job
+//! FastConformer on `cutlass-ml`, then RNN-T. The transcript keeps
+//! punctuation and capitals. It runs on the CPU, with the encoder's
+//! weights as bytes unless a caller asks for floats ([`Precision`]).
+//! [`Parakeet`] is the CTC checkpoint, still on candle. [`LocalRecognizer`] is the small head the job
 //! tests use. A remote submit-and-query recognizer is another implementor
 //! of [`Recognizer`] and is not built while that switch is off.
 

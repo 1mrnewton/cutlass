@@ -30,6 +30,7 @@ mod frame;
 mod keep;
 mod layer;
 mod mix;
+mod on_use;
 mod package;
 mod pool;
 mod relight;
@@ -89,18 +90,18 @@ impl std::error::Error for RenderError {}
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    layers: layer::Pipelines,
-    blurs: blur::Blurs,
-    effects: effect::Effects,
-    colours: colour::Colours,
-    cuts: cut::Cuts,
-    relights: relight::Relights,
-    packages: package::Packages,
-    keep: keep::Keep,
-    cross: cross::Cross,
-    mix: mix::Mix,
-    transition: transition::Transition,
-    vector: vector::Vector,
+    layers: on_use::OnUse<layer::Pipelines>,
+    blurs: on_use::OnUse<blur::Blurs>,
+    effects: on_use::OnUse<effect::Effects>,
+    colours: on_use::OnUse<colour::Colours>,
+    cuts: on_use::OnUse<cut::Cuts>,
+    relights: on_use::OnUse<relight::Relights>,
+    packages: on_use::OnUse<package::Packages>,
+    keep: on_use::OnUse<keep::Keep>,
+    cross: on_use::OnUse<cross::Cross>,
+    mix: on_use::OnUse<mix::Mix>,
+    transition: on_use::OnUse<transition::Transition>,
+    vector: on_use::OnUse<vector::Vector>,
     import: Option<SurfaceImport>,
     pool: std::sync::Arc<pool::Pool>,
 }
@@ -114,22 +115,60 @@ pub type SurfaceImport =
     std::sync::Arc<dyn Fn(&wgpu::Device, &Surface) -> Option<[wgpu::Texture; 2]> + Send + Sync>;
 
 impl Renderer {
-    /// A renderer on a device someone else opened, such as eframe's.
+    /// A renderer on a device someone else opened, such as eframe's. Each
+    /// pipeline group is built the first time a frame needs it, so this
+    /// returns at once; [`Self::warm`] builds the rest ahead of use.
     #[must_use]
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
         let pool = std::sync::Arc::new(pool::Pool::new());
-        let layers = layer::Pipelines::new(&device);
-        let blurs = blur::Blurs::new(&device, std::sync::Arc::clone(&pool));
-        let effects = effect::Effects::new(&device, std::sync::Arc::clone(&pool));
-        let colours = colour::Colours::new(&device, std::sync::Arc::clone(&pool));
-        let cuts = cut::Cuts::new(&device, std::sync::Arc::clone(&pool));
-        let relights = relight::Relights::new(&device, std::sync::Arc::clone(&pool));
-        let packages = package::Packages::new(&device, std::sync::Arc::clone(&pool));
-        let keep = keep::Keep::new(&device, std::sync::Arc::clone(&pool));
-        let cross = cross::Cross::new(&device, std::sync::Arc::clone(&pool));
-        let mix = mix::Mix::new(&device, std::sync::Arc::clone(&pool));
-        let transition = transition::Transition::new(&device, std::sync::Arc::clone(&pool));
-        let vector = vector::Vector::new(&device, std::sync::Arc::clone(&pool));
+        let layers = {
+            let device = device.clone();
+            on_use::OnUse::new("layers", move || layer::Pipelines::new(&device))
+        };
+        let blurs = {
+            let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
+            on_use::OnUse::new("blurs", move || blur::Blurs::new(&device, std::sync::Arc::clone(&pool)))
+        };
+        let effects = {
+            let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
+            on_use::OnUse::new("effects", move || effect::Effects::new(&device, std::sync::Arc::clone(&pool)))
+        };
+        let colours = {
+            let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
+            on_use::OnUse::new("colours", move || colour::Colours::new(&device, std::sync::Arc::clone(&pool)))
+        };
+        let cuts = {
+            let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
+            on_use::OnUse::new("cuts", move || cut::Cuts::new(&device, std::sync::Arc::clone(&pool)))
+        };
+        let relights = {
+            let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
+            on_use::OnUse::new("relights", move || relight::Relights::new(&device, std::sync::Arc::clone(&pool)))
+        };
+        let packages = {
+            let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
+            on_use::OnUse::new("packages", move || package::Packages::new(&device, std::sync::Arc::clone(&pool)))
+        };
+        let keep = {
+            let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
+            on_use::OnUse::new("keep", move || keep::Keep::new(&device, std::sync::Arc::clone(&pool)))
+        };
+        let cross = {
+            let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
+            on_use::OnUse::new("cross", move || cross::Cross::new(&device, std::sync::Arc::clone(&pool)))
+        };
+        let mix = {
+            let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
+            on_use::OnUse::new("mix", move || mix::Mix::new(&device, std::sync::Arc::clone(&pool)))
+        };
+        let transition = {
+            let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
+            on_use::OnUse::new("transition", move || transition::Transition::new(&device, std::sync::Arc::clone(&pool)))
+        };
+        let vector = {
+            let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
+            on_use::OnUse::new("vector", move || vector::Vector::new(&device, std::sync::Arc::clone(&pool)))
+        };
         Self {
             device,
             queue,
@@ -148,6 +187,47 @@ impl Renderer {
             import: None,
             pool,
         }
+    }
+
+    /// Build every pipeline group not built yet, the ones a plain picture
+    /// needs first. Slow on some phones, so call it off the thread that
+    /// draws; a frame that needs a group while it builds waits for that
+    /// group only.
+    pub fn warm(&self) {
+        let _ = self.layers.get();
+        let _ = self.colours.get();
+        let _ = self.mix.get();
+        let _ = self.cross.get();
+        let _ = self.cuts.get();
+        let _ = self.keep.get();
+        let _ = self.blurs.get();
+        let _ = self.vector.get();
+        let _ = self.transition.get();
+        let _ = self.relights.get();
+        let _ = self.packages.get();
+        let _ = self.effects.get();
+    }
+
+    /// Each pipeline group built so far and how long its build took.
+    #[must_use]
+    pub fn pipeline_times(&self) -> Vec<(&'static str, std::time::Duration)> {
+        [
+            (self.layers.name(), self.layers.took()),
+            (self.blurs.name(), self.blurs.took()),
+            (self.effects.name(), self.effects.took()),
+            (self.colours.name(), self.colours.took()),
+            (self.cuts.name(), self.cuts.took()),
+            (self.relights.name(), self.relights.took()),
+            (self.packages.name(), self.packages.took()),
+            (self.keep.name(), self.keep.took()),
+            (self.cross.name(), self.cross.took()),
+            (self.mix.name(), self.mix.took()),
+            (self.transition.name(), self.transition.took()),
+            (self.vector.name(), self.vector.took()),
+        ]
+        .into_iter()
+        .filter_map(|(name, took)| took.map(|took| (name, took)))
+        .collect()
     }
 
     /// Sample platform surfaces in place through `import` from now on.

@@ -2,8 +2,8 @@
 //! image, Animation and Tracking.
 //!
 //! Vector image is the clip's Transform with the shape's own size first,
-//! then Fill, Stroke, Corner radius and Shadow, each switched on or off by
-//! its box. Each number row keys on its own; Tracking is the item's own, in
+//! then Fill, Stroke, Corner radius, Shadow and Soft edge, each switched on
+//! or off by its box. Each number row keys on its own; Tracking is the item's own, in
 //! `follow.rs`.
 
 use cutlass_model::{
@@ -22,12 +22,16 @@ use super::inspector::{
 const STROKE_STYLES: [&str; 3] = ["Solid", "Dashed", "Dotted"];
 
 /// Sections that start open, as in the reference.
-const SECTIONS: [&str; 4] = [
+const SECTIONS: [&str; 5] = [
     "shape-fill",
     "shape-stroke",
     "shape-corners",
     "shape-shadow",
+    "shape-soft",
 ];
+
+/// How soft an edge is when Soft edge is switched on, in canvas pixels.
+const SOFT_START: f64 = 40.0;
 
 pub(super) fn shape_panel(
     shell: &mut Shell,
@@ -86,6 +90,41 @@ pub(super) fn shape_panel(
         corners(shell, ui, state, &shape);
     }
     shadow(shell, ui, state, &shape);
+    soft_edge(shell, ui, state, &shape);
+}
+
+/// How far the edge fades out: a soft circle is a glow.
+fn soft_edge(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &MaterialShape) {
+    let softness = shape.softness;
+    let on = softness > 0.0;
+    let header = section(ui, state, "shape-soft", "Soft edge", Some((on, true)), true);
+    if header.toggled {
+        let softness = if on { 0.0 } else { SOFT_START };
+        send(shell, |shell| shell.set_shape_softness(softness));
+    }
+    if header.reset && on {
+        send(shell, |shell| shell.set_shape_softness(SOFT_START));
+    }
+    if !header.open {
+        return;
+    }
+    body(ui, |ui| {
+        ui.add_enabled_ui(on, |ui| {
+            let changed = slider(
+                ui,
+                state,
+                "shape-softness",
+                "Softness",
+                softness.round(),
+                1.0..=cutlass_model::MAX_SHAPE_SOFTNESS,
+                |v| format!("{v:.0}"),
+            );
+            if let Some(value) = changed {
+                send(shell, |shell| shell.set_shape_softness(value));
+            }
+        });
+        ui.add_space(ROW_GAP);
+    });
 }
 
 /// The shape's width and height in canvas pixels; a line has a length.

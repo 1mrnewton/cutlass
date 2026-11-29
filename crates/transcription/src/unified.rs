@@ -125,8 +125,11 @@ impl ParakeetUnified {
                 (hidden, state) = self.step(token, state).map_err(|_| RecognizeError::Model)?;
             }
         }
-        parakeet::pieces_to_words(&spans, &self.vocab, ENCODER_HOP_MS, true)
-            .map_err(|_| RecognizeError::Search)
+        let mut words = parakeet::pieces_to_words(&spans, &self.vocab, ENCODER_HOP_MS, true)
+            .map_err(|_| RecognizeError::Search)?;
+        // RNN-T gives a word near its end; its start is where the sound is.
+        crate::onset::pull_starts(&mut words, samples, features::SAMPLE_RATE);
+        Ok(words)
     }
 
     fn encode_audio(&self, mel: &Tensor) -> Result<Tensor, ModelError> {
@@ -860,13 +863,19 @@ mod tests {
                 "Google", "is", "back.", "They", "just", "dropped", "Gemini."
             ]
         );
+        // Starts are where each word is heard (from the loudness of the
+        // file), not the later frame RNN-T gave it in:
+        // [640, 1360, 1920, 2720, 2880, 3200, 3680]. "just" runs on from
+        // "They" with no quiet between, so it keeps its given frame.
         assert_eq!(
             text.words.start_time,
-            [640, 1360, 1920, 2720, 2880, 3200, 3680]
+            [120, 820, 1640, 2310, 2880, 3000, 3470]
         );
+        // A full stop given in the pause after its word ends nothing:
+        // "back." ends where "back" does, not 560 ms later in the pause.
         assert_eq!(
             text.words.end_time,
-            [800, 1440, 2560, 2880, 2960, 3280, 4080]
+            [800, 1440, 2000, 2880, 2960, 3280, 4000]
         );
         assert_eq!(text.current_words.text, text.words.text);
         assert_eq!(text.current_words.start_time, text.words.start_time);

@@ -37,8 +37,13 @@ mod template;
 
 pub(crate) use markdown::install_fonts;
 
-const CARD_W: f32 = 144.0;
-const CARD_H: f32 = 96.0;
+/// An imported file's card in the Media and Audio bins: a wide picture, as
+/// the files mostly are.
+const CARD_W: f32 = 120.0;
+const CARD_H: f32 = 80.0;
+/// Every other shelf's card (effects, transitions, stickers, text, filters
+/// and the rest): a square picture this wide.
+const SQUARE_CARD: f32 = 86.0;
 /// The name row under a card's picture.
 const CARD_PLUS_RADIUS: f32 = 11.0;
 const CARD_PLUS_INSET: f32 = 6.0;
@@ -170,6 +175,8 @@ pub struct ViewState {
     preview: Option<egui::TextureHandle>,
     /// The clip menu asked for a file to replace the clip's media with.
     wants_replace: bool,
+    /// The Media shelf's Import button asked for a file to import.
+    wants_import: bool,
     /// The clip menu asked where the clip's missing file is now.
     wants_link: bool,
     export_open: bool,
@@ -260,6 +267,8 @@ pub struct ViewState {
     /// range starts from.
     library_picked: Vec<String>,
     library_anchor: Option<String>,
+    /// A box dragged over the library cards from the space between them.
+    library_box: Option<LibraryBox>,
     library_menu: Option<LibraryMenu>,
     /// The library folder shown; empty is the top.
     library_folder: String,
@@ -322,6 +331,7 @@ impl Default for ViewState {
             system_menus: false,
             preview: None,
             wants_replace: false,
+            wants_import: false,
             wants_link: false,
             export_open: false,
             project_dialog: None,
@@ -370,6 +380,7 @@ impl Default for ViewState {
             library_shelf: Shelf::Media,
             library_picked: Vec::new(),
             library_anchor: None,
+            library_box: None,
             library_menu: None,
             library_folder: String::new(),
             library_sort: cutlass_editor::LibrarySort::Name,
@@ -410,6 +421,9 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
     if std::mem::take(&mut view.inspector.wants_lut) {
         view.dialogs.lut(parent);
     }
+    if std::mem::take(&mut view.wants_import) {
+        view.dialogs.import(parent);
+    }
     // Replace clip and Link to media are asked for from a menu, whose own
     // window is closing: the dialog waits until that window is gone.
     if view.wants_replace || view.wants_link {
@@ -426,6 +440,7 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
     }
     style(ui);
     shell.hold_edits(ui.input(|input| input.pointer.any_down()));
+    shell.set_drag_keys(drag_keys(ui));
     shell.chrome = crate::shell::Chrome::default();
     if shell.poll_job() {
         ui.ctx()
@@ -549,12 +564,13 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
         update_dialog(shell, ui);
     }
     restart_for_update(shell, ui, view);
-    dropped_files(shell, ui);
+    let templates = template::templates_root(&projects_root(view));
+    dropped_files(shell, ui, &templates);
 }
 
 /// Files dragged over the window are named on a scrim; dropped, a project
 /// folder opens and files import into the open project.
-fn dropped_files(shell: &mut Shell, ui: &Ui) {
+fn dropped_files(shell: &mut Shell, ui: &Ui, templates: &std::path::Path) {
     let (hovered, dropped) = ui.input(|input| {
         (
             input.raw.hovered_files.len(),
@@ -586,6 +602,16 @@ fn dropped_files(shell: &mut Shell, ui: &Ui) {
             FontId::proportional(18.0),
             tokens::TEXT,
         );
+    }
+    // Template packages install wherever they are dropped; the rest open
+    // or import as before.
+    let (bundles, dropped): (Vec<_>, Vec<_>) = dropped
+        .into_iter()
+        .partition(|path| path.is_file() && cutlass_store::is_bundle(path));
+    if !bundles.is_empty()
+        && let Err(error) = shell.install_templates(&bundles, templates)
+    {
+        shell.notice_error(&error);
     }
     if !dropped.is_empty()
         && let Err(error) = shell.drop_files(&dropped)
@@ -736,6 +762,7 @@ fn projects_home(
             template::home_tabs(ui, &mut view.template);
             if view.template.tab == template::HomeTab::Templates {
                 template::templates_page(shell, ui, &mut view.template, &root);
+                template::ask_template_files(&mut view.template, &mut view.dialogs, parent);
                 return;
             }
             if new_project_button(ui) {
@@ -877,12 +904,19 @@ fn project_card(ui: &mut Ui, shell: &mut Shell, project: &ListedProject) -> bool
     } else {
         modified_label(project.modified)
     };
-    card(ui, shell, &project.path, &project.name, &meta)
+    card(ui, shell, &project.path, &project.name, &meta, &[]).clicked()
 }
 
 /// A card at home: the folder's first frame over a name and a line under
 /// it. A template's card is drawn the same way as a project's.
-fn card(ui: &mut Ui, shell: &mut Shell, path: &std::path::Path, name: &str, meta: &str) -> bool {
+fn card(
+    ui: &mut Ui,
+    shell: &mut Shell,
+    path: &std::path::Path,
+    name: &str,
+    meta: &str,
+    moving: &[std::path::PathBuf],
+) -> egui::Response {
     const WIDTH: f32 = 220.0;
     const PICTURE: f32 = 124.0;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(WIDTH, PICTURE + 60.0), Sense::click());
@@ -899,7 +933,19 @@ fn card(ui: &mut Ui, shell: &mut Shell, path: &std::path::Path, name: &str, meta
         sw: 0,
         se: 0,
     };
-    match cover::card_picture(shell, ui.ctx(), path) {
+    // While the pointer is on it, a card with a moving preview plays it.
+    let shown = if response.hovered() && !moving.is_empty() {
+        const FRAMES_A_SECOND: f64 = 4.0;
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(250));
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let index = (ui.input(|input| input.time) * FRAMES_A_SECOND) as usize % moving.len();
+        cover::file_picture(shell, ui.ctx(), &moving[index])
+            .or_else(|| cover::card_picture(shell, ui.ctx(), path))
+    } else {
+        cover::card_picture(shell, ui.ctx(), path)
+    };
+    match shown {
         Some(texture) => {
             let [w, h] = texture.size();
             ui.painter().add(
@@ -928,7 +974,7 @@ fn card(ui: &mut Ui, shell: &mut Shell, path: &std::path::Path, name: &str, meta
         FontId::proportional(12.0),
         tokens::MUTED,
     );
-    response.clicked()
+    response
 }
 
 fn modified_label(time: std::time::SystemTime) -> String {
@@ -1617,6 +1663,7 @@ fn licenses_window(ui: &mut Ui, view: &mut ViewState) {
                 ui.add_space(8.0);
                 font_credits(ui, &mut view.title_fonts_shown);
                 word_list_credits(ui);
+                model_credits(ui);
                 ui.add_space(8.0);
                 for krate in &notices.crates {
                     egui::CollapsingHeader::new(format!("{} {}", krate.name, krate.version))
@@ -1672,6 +1719,23 @@ fn word_list_credits(ui: &mut Ui) {
             ));
             ui.label(RichText::new(words.link).color(tokens::FAINT));
             ui.label(RichText::new(words.text).monospace().size(10.0));
+        });
+}
+
+/// The model the app finds people with for the body effects, on one row
+/// that opens: whose it is, its license and its home, and the notice and
+/// license text the package puts beside it.
+fn model_credits(ui: &mut Ui) {
+    let model = cutlass_vision::HUMANSEG_CREDIT;
+    egui::CollapsingHeader::new("Person finder for body effects")
+        .id_salt("person model license")
+        .show(ui, |ui| {
+            ui.label(format!(
+                "{} by {}, licensed under the {}.",
+                model.name, model.author, model.license
+            ));
+            ui.label(RichText::new(model.link).color(tokens::FAINT));
+            ui.label(RichText::new(model.text).monospace().size(10.0));
         });
 }
 
@@ -2683,6 +2747,22 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
     if shelf == Shelf::Media {
         column.add_space(8.0);
         source_switch(&mut column, view);
+        if !stock {
+            column.add_space(8.0);
+            let import = column
+                .add_enabled(
+                    shell.draft().is_some(),
+                    ui::Button::new("Import")
+                        .with_icon("plus")
+                        .min_size(Vec2::new(0.0, 34.0))
+                        .full_width()
+                        .tip("Import a photo, video or sound into this project"),
+                )
+                .on_disabled_hover_text("Open a project first");
+            if import.clicked() {
+                view.wants_import = true;
+            }
+        }
     }
     if shelf == Shelf::Stickers {
         column.add_space(8.0);
@@ -2707,10 +2787,15 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
         }
         if view.effect_group == VIDEO_EFFECTS {
             column.add_space(8.0);
+            // Body effects have their own group.
+            let categories: Vec<&str> = cutlass_editor::effect_categories()
+                .into_iter()
+                .filter(|category| *category != cutlass_effects::BODY_CATEGORY)
+                .collect();
             category_chips(
                 &mut column,
                 "effect-categories",
-                &cutlass_editor::effect_categories(),
+                &categories,
                 &mut view.effect_category,
             );
         }
@@ -2786,18 +2871,6 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
                 );
                 return;
             }
-            if shelf == Shelf::Effects && view.effect_group == BODY_EFFECTS {
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("Effects that follow a body will show here.")
-                            .size(tokens::TYPE_SIZE)
-                            .color(tokens::MUTED),
-                    );
-                    inspector::later_badge(ui);
-                });
-                return;
-            }
             let group = view.sticker_group;
             if shelf == Shelf::Stickers && (group == YOURS || group == GIPHY) {
                 ui.add_space(8.0);
@@ -2850,12 +2923,21 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
             if shelf == Shelf::Stickers && group == SHAPES {
                 cards = shape_cards(&query);
             }
-            if shelf == Shelf::Effects && !view.effect_category.is_empty() {
+            if shelf == Shelf::Effects {
+                // Body effects in their group, the rest by the picked
+                // category in theirs.
+                let body = view.effect_group == BODY_EFFECTS;
                 let category = view.effect_category.as_str();
                 cards.retain(|card| {
-                    cutlass_editor::effect_of_card(&card.id)
+                    match cutlass_editor::effect_of_card(&card.id)
                         .and_then(|id| cutlass_effects::bundled_recipe(&id))
-                        .is_some_and(|recipe| recipe.category == category)
+                    {
+                        Some(recipe) => {
+                            (recipe.category == cutlass_effects::BODY_CATEGORY) == body
+                                && (body || category.is_empty() || recipe.category == category)
+                        }
+                        None => !body && category.is_empty(),
+                    }
                 });
             }
             if shelf == Shelf::Transitions && !view.transition_category.is_empty() {
@@ -2912,7 +2994,7 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
                 } else if id.starts_with(cutlass_editor::TEMPLATE_CARD_PREFIX) {
                     shell.add_template(&id)
                 } else {
-                    shell.add_medium(&id)
+                    shell.add_media(&carried(shell, &view.library_picked, &id))
                 };
                 if let Err(error) = added {
                     shell.notice_error(&error);
@@ -3300,6 +3382,26 @@ fn pick_card(view: &mut ViewState, cards: &[BinCard], id: &str, modifiers: egui:
     view.library_anchor = Some(id.to_owned());
 }
 
+/// The size of a card's picture: wide for an imported file in a bin, square
+/// on every other shelf.
+fn card_face(bin: bool) -> Vec2 {
+    if bin {
+        Vec2::new(CARD_W, CARD_H)
+    } else {
+        Vec2::splat(SQUARE_CARD)
+    }
+}
+
+/// A box being dragged over the library cards.
+#[derive(Clone, Debug, PartialEq)]
+struct LibraryBox {
+    /// Where the drag began, from the grid's top-left, so the box keeps to
+    /// the cards as they scroll.
+    from: Vec2,
+    /// The cards picked before it, which Shift or Command keeps.
+    kept: Vec<String>,
+}
+
 /// Lay out the cards. Returns the card whose plus was pressed.
 fn card_grid(
     shell: &mut Shell,
@@ -3309,22 +3411,69 @@ fn card_grid(
     bin: bool,
 ) -> Option<String> {
     let mut added = None;
-    let width = ui.available_width().max(CARD_W);
+    let face = card_face(bin);
+    let width = ui.available_width().max(face.x);
     ui.set_min_width(width);
-    let cols = ((width + CARD_GAP) / (CARD_W + CARD_GAP)).floor().max(1.0) as usize;
+    let cols = ((width + CARD_GAP) / (face.x + CARD_GAP)).floor().max(1.0) as usize;
     let cols = cols.max(1);
     let rows = cards.len().div_ceil(cols);
-    let pitch = CARD_H + CARD_LABEL + CARD_GAP;
+    let pitch = face.y + CARD_LABEL + CARD_GAP;
     let height = rows as f32 * pitch;
-    let (area, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    // The media shelves take a drag from the space around the cards as a
+    // box that picks the cards it touches; it reaches to the foot of the
+    // view so a box can start under the last row.
+    let room = (ui.clip_rect().bottom() - ui.cursor().top()).max(0.0);
+    let (area, space) = if bin {
+        ui.allocate_exact_size(Vec2::new(width, height.max(room)), Sense::click_and_drag())
+    } else {
+        ui.allocate_exact_size(Vec2::new(width, height), Sense::hover())
+    };
+    // It covers the space behind it, so it answers clicks as that does: a
+    // click lets the cards go and a right-click opens the space's menu.
+    if bin && space.clicked() {
+        view.library_picked.clear();
+        view.library_anchor = None;
+        shell.stop_pen();
+    }
+    if bin
+        && space.secondary_clicked()
+        && let Some(at) = space.interact_pointer_pos()
+    {
+        view.library_menu = Some(LibraryMenu {
+            at,
+            target: LibraryTarget::Empty,
+        });
+    }
+    if bin
+        && space.drag_started_by(egui::PointerButton::Primary)
+        && let Some(press) = ui.input(|input| input.pointer.press_origin())
+    {
+        let keep = ui.input(|input| input.modifiers.shift || input.modifiers.command);
+        view.library_box = Some(LibraryBox {
+            from: press - area.min,
+            kept: if keep {
+                view.library_picked.clone()
+            } else {
+                Vec::new()
+            },
+        });
+    }
+    let boxed = view.library_box.as_ref().and_then(|held| {
+        let pointer = ui.input(|input| input.pointer.interact_pos())?;
+        Some(Rect::from_two_pos(area.min + held.from, pointer))
+    });
+    let mut touched = Vec::new();
     let mut hovered_effect = None;
     for (index, card) in cards.iter().enumerate() {
         let origin = area.min
             + Vec2::new(
-                (index % cols) as f32 * (CARD_W + CARD_GAP),
+                (index % cols) as f32 * (face.x + CARD_GAP),
                 (index / cols) as f32 * pitch,
             );
-        let rect = Rect::from_min_size(origin, Vec2::new(CARD_W, CARD_H + CARD_LABEL));
+        let rect = Rect::from_min_size(origin, Vec2::new(face.x, face.y + CARD_LABEL));
+        if boxed.is_some_and(|boxed| boxed.intersects(rect)) {
+            touched.push(card.id.clone());
+        }
         let folder = card.look == CardLook::Folder;
         let pen = card.look == CardLook::Pen;
         let lit = view.library_picked.contains(&card.id) || (pen && shell.pen().is_some());
@@ -3339,8 +3488,8 @@ fn card_grid(
             crate::shell::ProxyState::Making(done) => Some(done),
             _ => None,
         };
-        paint_bin_card(ui, rect, card, lit, proxy);
-        if folder && folder_name_field(shell, ui, view, card, rect) {
+        paint_bin_card(ui, rect, face.y, card, lit, proxy);
+        if folder && folder_name_field(shell, ui, view, card, rect, face.y) {
             continue;
         }
         // A click picks the card. A drag only starts once the pointer moves.
@@ -3370,6 +3519,7 @@ fn card_grid(
         } else {
             response.dnd_set_drag_payload(LibraryDrop {
                 material_id: card.id.clone(),
+                also: carried(shell, &view.library_picked, &card.id).split_off(1),
             });
         }
         if response.clicked() {
@@ -3408,11 +3558,38 @@ fn card_grid(
         if folder {
             continue;
         }
-        if bin && ui.rect_contains_pointer(rect) && card_plus(ui, rect, &card.id) {
+        if bin && ui.rect_contains_pointer(rect) && card_plus(ui, rect, face.y, &card.id) {
             added = Some(card.id.clone());
         }
     }
     note_effect_hover(ui.ctx(), hovered_effect);
+    if let (Some(held), Some(boxed)) = (view.library_box.clone(), boxed) {
+        let mut picked = held.kept;
+        for id in &touched {
+            if !picked.contains(id) {
+                picked.push(id.clone());
+            }
+        }
+        view.library_picked = picked;
+        if let Some(last) = touched.last() {
+            view.library_anchor = Some(last.clone());
+        }
+        let painter = ui.painter().with_clip_rect(ui.clip_rect());
+        painter.rect_filled(
+            boxed,
+            CornerRadius::ZERO,
+            tokens::SELECTED.gamma_multiply(0.25),
+        );
+        painter.rect_stroke(
+            boxed,
+            CornerRadius::ZERO,
+            egui::Stroke::new(1.0, tokens::SELECTED),
+            egui::StrokeKind::Outside,
+        );
+    }
+    if !space.dragged() {
+        view.library_box = None;
+    }
     added
 }
 
@@ -3425,6 +3602,7 @@ fn folder_name_field(
     view: &mut ViewState,
     card: &BinCard,
     rect: Rect,
+    picture_height: f32,
 ) -> bool {
     let Some((id, typed)) = view.library_renaming.as_mut() else {
         return false;
@@ -3433,7 +3611,7 @@ fn folder_name_field(
         return false;
     }
     let label = Rect::from_min_size(
-        Pos2::new(rect.left(), rect.top() + CARD_H + 2.0),
+        Pos2::new(rect.left(), rect.top() + picture_height + 2.0),
         Vec2::new(rect.width(), CARD_LABEL - 2.0),
     );
     let field = ui::Field::new(&mut *typed)
@@ -3453,10 +3631,10 @@ fn folder_name_field(
 }
 
 /// The round plus at the bottom right of a hovered card's picture. True when pressed.
-fn card_plus(ui: &mut Ui, card: Rect, id: &str) -> bool {
+fn card_plus(ui: &mut Ui, card: Rect, picture_height: f32, id: &str) -> bool {
     let center = Pos2::new(
         card.right() - CARD_PLUS_INSET - CARD_PLUS_RADIUS,
-        card.top() + CARD_H - CARD_PLUS_INSET - CARD_PLUS_RADIUS,
+        card.top() + picture_height - CARD_PLUS_INSET - CARD_PLUS_RADIUS,
     );
     let rect = Rect::from_center_size(center, Vec2::splat(CARD_PLUS_RADIUS * 2.0));
     let response = ui
@@ -3521,11 +3699,12 @@ fn paint_proxy_badge(painter: &egui::Painter, at: Pos2) -> f32 {
 fn paint_bin_card(
     ui: &Ui,
     rect: Rect,
+    picture_height: f32,
     card: &BinCard,
     picked: bool,
     proxy: crate::shell::ProxyState,
 ) {
-    let picture = Rect::from_min_size(rect.min, Vec2::new(rect.width(), CARD_H));
+    let picture = Rect::from_min_size(rect.min, Vec2::new(rect.width(), picture_height));
     let painter = ui.painter().with_clip_rect(rect);
     paint_card_face(&painter, picture, card);
     if picked {
@@ -3893,6 +4072,34 @@ fn folder_cards(store: &cutlass_model::VirtualStore, folder: &str, query: &str) 
 #[derive(Clone, Debug)]
 struct LibraryDrop {
     material_id: String,
+    /// The other picked files carried with it, when it is one of several
+    /// picked: they land after it, in order.
+    also: Vec<String>,
+}
+
+impl LibraryDrop {
+    /// Every file carried, the one grabbed first.
+    fn all(&self) -> Vec<String> {
+        let mut all = vec![self.material_id.clone()];
+        all.extend(self.also.iter().cloned());
+        all
+    }
+}
+
+/// The files a drag or a "+" on media `grabbed` brings: every picked file
+/// when it is one of several picked, the one grabbed first, or else just
+/// it. Only imported files go together; a picked card off a shelf stays.
+fn carried(shell: &Shell, picked: &[String], grabbed: &str) -> Vec<String> {
+    let mut carried = vec![grabbed.to_owned()];
+    if shell.is_media(grabbed) && picked.iter().any(|id| id == grabbed) {
+        carried.extend(
+            picked
+                .iter()
+                .filter(|id| id.as_str() != grabbed && shell.is_media(id))
+                .cloned(),
+        );
+    }
+    carried
 }
 
 fn bin_cards(
@@ -6553,7 +6760,7 @@ fn ruler_and_lanes(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: R
             ui.painter().vline(
                 x,
                 ruler.top()..=tracks.bottom(),
-                egui::Stroke::new(1.0, tokens::SELECTED),
+                egui::Stroke::new(tokens::GUIDE_WIDTH, tokens::GUIDE),
             );
         }
     }
@@ -6936,10 +7143,10 @@ fn chain_scroll(layout: &LaneLayout, up: f32, down: f32, delta: f32) -> (f32, f3
 /// Rows sit this far apart: a hairline of the panel shows between them.
 const LANE_GAP: f32 = 1.0;
 
-/// The space kept past the top lane and the bottom one: a regular lane and
-/// the gap beside it.
+/// The space kept past the top lane and the bottom one, room enough to
+/// drop a clip into a new lane there.
 fn lane_room() -> f32 {
-    row_height(RowSize::Thin) + LANE_GAP
+    40.0 + LANE_GAP
 }
 
 /// This frame's wheel, whether the zoom modifier is held, and the pointer.
@@ -7053,6 +7260,7 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
         "flip" => shell.mirror_enabled(),
         "open-file" => shell.selected_has_file(),
         "open-compound" => shell.compound_selected(),
+        "preprocess-compound" => shell.precompile_enabled(),
         "link-media" => shell.link_media_enabled(),
         "group" => shell.group_enabled(),
         "ungroup" => shell.ungroup_enabled(),
@@ -7107,6 +7315,7 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
                 Ok(())
             }
             "open-compound" => shell.open_compound(),
+            "preprocess-compound" => shell.precompile_selected(),
             "sync" => shell.start_sync(),
             "auto-beats" => shell.auto_beats(),
             "edit-effects" => match effects.first() {
@@ -7535,11 +7744,13 @@ fn release_library_drop(
     lanes_left: f32,
     boxes: &[Rect],
 ) {
-    let Some(material_id) =
-        egui::DragAndDrop::payload::<LibraryDrop>(ui.ctx()).map(|drop| drop.material_id.clone())
+    // Off the lanes, or with nothing held, the card is carried as itself.
+    ui.data_mut(|data| data.insert_temp(library_bar_id(), false));
+    let Some(carried) = egui::DragAndDrop::payload::<LibraryDrop>(ui.ctx()).map(|drop| drop.all())
     else {
         return;
     };
+    let material_id = carried[0].clone();
     let Some(pos) = ui.input(|input| input.pointer.interact_pos()) else {
         return;
     };
@@ -7556,9 +7767,37 @@ fn release_library_drop(
         Some(LaneSpot::Between(row)) => Some(row),
         _ => None,
     };
-    // Mark where the card really goes, which may be another lane or a new one.
-    if let Some(landing) = y.and_then(|y| shell.library_landing(&material_id, x, y, gap)) {
-        paint_library_landing(shell, ui, &landing, boxes, lanes_left);
+    // Mark where the card really goes, which may be another lane or a new
+    // one, and carry it as the clip it makes: a bar its length from the
+    // pointer, in place of the card.
+    let landing = y.and_then(|y| {
+        if carried.len() > 1 {
+            shell.media_landing(&carried, x, y, gap)
+        } else {
+            shell.library_landing(&material_id, x, y, gap)
+        }
+    });
+    if let Some(landing) = &landing {
+        paint_library_landing(shell, ui, landing, boxes, lanes_left);
+    }
+    let bar = landing.as_ref().and_then(|landing| {
+        let mut name = ghost_card(shell, &material_id)?.name;
+        if carried.len() > 1 {
+            name = format!("{name} +{}", carried.len() - 1);
+        }
+        drop_bar(shell, landing, pos, name)
+    });
+    ui.data_mut(|data| data.insert_temp(library_bar_id(), bar.is_some()));
+    if let Some((rect, kind, name)) = bar {
+        let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("library-bar"));
+        let painter = ui
+            .ctx()
+            .layer_painter(layer)
+            .with_clip_rect(Rect::from_x_y_ranges(
+                lanes_left..=tracks.right(),
+                tracks.y_range(),
+            ));
+        paint_drop_bar(&painter, rect, &kind, &name);
     }
     if !ui.input(|input| input.pointer.any_released()) {
         return;
@@ -7568,7 +7807,7 @@ fn release_library_drop(
         shell.notice_error(&"the drag missed the lanes");
         return;
     };
-    let landed = shell.drop_library(&material_id, x, y, gap);
+    let landed = shell.drop_media(&carried, x, y, gap);
     if let Err(error) = landed {
         shell.notice_error(&error);
     }
@@ -7598,18 +7837,20 @@ fn paint_library_landing(
             else {
                 return;
             };
-            ui.painter().rect_stroke(
-                *row,
-                CornerRadius::same(4),
-                egui::Stroke::new(tokens::STROKE, tokens::EXPORT),
-                egui::StrokeKind::Inside,
-            );
             if duration.0 > 0 {
+                // A clip's span: a faint slot, as a moved clip's landing.
                 let spot = clip_bounds(shell, lane_size(lane), *start, *duration, *row, lanes_left);
-                ui.painter().with_clip_rect(*row).rect_stroke(
+                ui.painter().with_clip_rect(*row).rect_filled(
                     spot,
                     CornerRadius::same(7),
-                    egui::Stroke::new(2.0, tokens::SELECTED),
+                    tokens::LANDING,
+                );
+            } else {
+                // A transition: the main lane whose cut it takes.
+                ui.painter().rect_stroke(
+                    *row,
+                    CornerRadius::same(4),
+                    egui::Stroke::new(tokens::STROKE, tokens::EXPORT),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -7620,7 +7861,7 @@ fn paint_library_landing(
                 ui.painter().hline(
                     lanes_left..=right,
                     y,
-                    egui::Stroke::new(2.0, tokens::SELECTED),
+                    egui::Stroke::new(tokens::GUIDE_WIDTH, tokens::GUIDE),
                 );
             }
         }
@@ -7663,13 +7904,104 @@ fn paint_library_ghost(shell: &mut Shell, ui: &Ui) {
     let Some(pos) = ui.input(|input| input.pointer.interact_pos()) else {
         return;
     };
+    // Letting go adds a copy of the card to the project.
+    ui.ctx().set_cursor_icon(egui::CursorIcon::Copy);
+    // Over the lanes the card is carried as the bar of the clip it makes.
+    if ui.data(|data| data.get_temp::<bool>(library_bar_id()).unwrap_or(false)) {
+        return;
+    }
     let Some(mut card) = ghost_card(shell, &payload.material_id) else {
         return;
     };
     fill_looks(shell, ui.ctx(), std::slice::from_mut(&mut card));
-    let rect = Rect::from_center_size(pos, Vec2::new(CARD_W, CARD_H));
+    // An imported file keeps its wide card; anything off a shelf is square.
+    let file = shell.draft().is_some_and(|draft| {
+        let id = payload.material_id.as_str();
+        draft
+            .materials
+            .videos
+            .iter()
+            .any(|item| item.id.as_str() == id)
+            || draft
+                .materials
+                .audios
+                .iter()
+                .any(|item| item.id.as_str() == id)
+    });
+    let rect = Rect::from_center_size(pos, card_face(file));
     let layer = egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with("library-ghost"));
     paint_card_face(&ui.ctx().layer_painter(layer), rect, &card);
+}
+
+/// Whether this frame carries a library drag over the lanes as a clip bar.
+fn library_bar_id() -> egui::Id {
+    egui::Id::unique("library-bar-shown")
+}
+
+/// The bar a library card is carried as over the lanes: its left edge at
+/// the pointer, as long as the clip it lands as at this zoom, as tall as
+/// its kind's clips, the pointer a third of the way down. With it, the
+/// kind and the name. `None` for a transition, which lands on a cut.
+fn drop_bar(
+    shell: &Shell,
+    landing: &crate::shell::LibraryLanding,
+    pos: Pos2,
+    name: String,
+) -> Option<(Rect, cutlass_model::TrackType, String)> {
+    use crate::shell::LibraryLanding;
+    let (kind, duration) = match landing {
+        LibraryLanding::Row {
+            track_id, duration, ..
+        } => (
+            shell
+                .lanes()
+                .iter()
+                .find(|lane| &lane.track_id == track_id)?
+                .kind
+                .clone(),
+            *duration,
+        ),
+        LibraryLanding::NewLane { kind, duration, .. } => (kind.clone(), *duration),
+    };
+    if duration.0 <= 0 {
+        return None;
+    }
+    let height = clip_height(kind_size(&kind));
+    let width = (duration.0 as f32 * shell.pixel_size() as f32).max(8.0);
+    let rect = Rect::from_min_size(
+        Pos2::new(pos.x, pos.y - height / 3.0),
+        Vec2::new(width, height),
+    );
+    Some((rect, kind, name))
+}
+
+/// A row size by clip kind alone: pictures tall, sound for audio, the
+/// rest thin.
+fn kind_size(kind: &cutlass_model::TrackType) -> RowSize {
+    match kind {
+        cutlass_model::TrackType::Video | cutlass_model::TrackType::Mixed => RowSize::Picture,
+        cutlass_model::TrackType::Audio => RowSize::Audio,
+        _ => RowSize::Thin,
+    }
+}
+
+/// A library card carried over the lanes: a flat bar in its kind's color
+/// with its label, no pictures yet.
+fn paint_drop_bar(
+    painter: &egui::Painter,
+    rect: Rect,
+    kind: &cutlass_model::TrackType,
+    name: &str,
+) {
+    painter.rect_filled(rect, CornerRadius::same(7), lane_color(kind));
+    let bounds = painter.clip_rect();
+    if matches!(kind_size(kind), RowSize::Thin) {
+        paint_thin_label(painter, rect, bounds, kind, name);
+    } else {
+        // A picture or sound clip names itself in its header row.
+        let header = Rect::from_min_size(rect.min, Vec2::new(rect.width(), tokens::CLIP_HEADER));
+        paint_thin_label(painter, header, bounds, kind, name);
+    }
 }
 
 fn ghost_card(shell: &Shell, material_id: &str) -> Option<BinCard> {
@@ -8203,7 +8535,8 @@ fn clip_inset(size: RowSize) -> f32 {
     match size {
         RowSize::Main => tokens::MAIN_CLIP_INSET,
         RowSize::Picture => tokens::PICTURE_CLIP_INSET,
-        RowSize::Audio | RowSize::Thin => tokens::CLIP_INSET,
+        RowSize::Audio => tokens::CLIP_INSET,
+        RowSize::Thin => tokens::THIN_CLIP_INSET,
     }
 }
 
@@ -8731,15 +9064,11 @@ fn clip_parts(clip_rect: Rect, main: bool, audio: bool, sound: bool) -> ClipPart
 
 /// The header's chips, left to right from its left edge: the clip's name,
 /// then its length when given.
-fn paint_header(ui: &Ui, header: Rect, clip: Rect, chips: &[String], fill: Color32, faded: bool) {
+fn paint_header(ui: &Ui, header: Rect, clip: Rect, chips: &[String], fill: Color32) {
     let painter = ui
         .painter()
         .with_clip_rect(clip.shrink(1.0).intersect(header));
-    let text = if faded {
-        tokens::CLIP_TEXT.gamma_multiply(0.45)
-    } else {
-        tokens::CLIP_TEXT
-    };
+    let text = tokens::CLIP_TEXT;
     let mut left = header.left() + 4.0;
     for chip in chips {
         let galley = painter.layout_no_wrap(chip.clone(), FontId::proportional(11.0), text);
@@ -8756,6 +9085,43 @@ fn paint_header(ui: &Ui, header: Rect, clip: Rect, chips: &[String], fill: Color
         left = rect.right() + 4.0;
     }
 }
+
+/// A thin clip's label: its kind's icon and its name in one dark chip at
+/// its left, kept inside the clip and the part of `row` that shows.
+fn paint_thin_label(
+    painter: &egui::Painter,
+    clip: Rect,
+    row: Rect,
+    kind: &cutlass_model::TrackType,
+    name: &str,
+) {
+    let painter = painter.with_clip_rect(clip.shrink(1.0).intersect(row));
+    let galley = painter.layout_no_wrap(
+        name.to_owned(),
+        FontId::proportional(11.0),
+        tokens::CLIP_TEXT,
+    );
+    let height = (clip.height() - 6.0).clamp(10.0, 18.0);
+    let icon = height - 6.0;
+    let chip = Rect::from_min_size(
+        Pos2::new(clip.left() + 3.0, clip.center().y - height / 2.0),
+        Vec2::new(4.0 + icon + 4.0 + galley.size().x + 6.0, height),
+    );
+    painter.rect_filled(chip, CornerRadius::same(4), THIN_CHIP);
+    let mark = Rect::from_min_size(
+        Pos2::new(chip.left() + 4.0, chip.center().y - icon / 2.0),
+        Vec2::splat(icon),
+    );
+    let _ = icons::paint(&painter, mark, lane_icon(kind), tokens::CLIP_TEXT);
+    painter.galley(
+        Pos2::new(mark.right() + 4.0, chip.center().y - galley.size().y / 2.0),
+        galley,
+        tokens::CLIP_TEXT,
+    );
+}
+
+/// The chip under a thin clip's label: its own color, darker.
+const THIN_CHIP: Color32 = Color32::from_black_alpha(48);
 
 /// Where a curve clip runs fast and slow, drawn over its bar in timeline
 /// time: 1× is the faint middle line, 10× the top and 0.1× the bottom.
@@ -8836,14 +9202,17 @@ fn paint_clip(
         shell.open_clip_menu(pos.x, pos.y);
     }
     let selected = shell.is_selected(&clip.id);
+    // A clip being dragged leaves its place empty: it floats under the
+    // pointer, and a faint slot shows where it lands.
     let ghost = shell.moving(&clip.id);
     let painter = ui.painter().with_clip_rect(row);
-    let fill = if ghost {
-        lane_color(&lane.kind).gamma_multiply(0.35)
-    } else {
-        lane_color(&lane.kind)
-    };
-    painter.rect_filled(clip_rect, CornerRadius::same(CLIP_RADIUS), fill);
+    if !ghost {
+        painter.rect_filled(
+            clip_rect,
+            CornerRadius::same(CLIP_RADIUS),
+            lane_color(&lane.kind),
+        );
+    }
     let audio = is_audio(lane);
     let span =
         f64::from(visible.left() - clip_rect.left())..f64::from(visible.right() - clip_rect.left());
@@ -8866,7 +9235,7 @@ fn paint_clip(
             paint_wave(ui.painter(), wave, clip_rect.left(), band, visible, colors);
         }
     }
-    if !clip.active {
+    if !clip.active && !ghost {
         // A deactivated clip stays in its place, dimmed.
         painter.rect_filled(
             clip_rect,
@@ -8874,7 +9243,7 @@ fn paint_clip(
             Color32::from_black_alpha(150),
         );
     }
-    if selected {
+    if selected && !ghost {
         painter.rect_stroke(
             clip_rect,
             CornerRadius::same(CLIP_RADIUS),
@@ -8882,7 +9251,9 @@ fn paint_clip(
             egui::StrokeKind::Inside,
         );
     }
-    if let Some(header) = parts.header {
+    if ghost {
+        // No label: the floating copy carries it.
+    } else if let Some(header) = parts.header {
         let mut chips = vec![clip.name.clone()];
         if lane.main {
             chips.push(shell.timecode_at(duration));
@@ -8895,22 +9266,9 @@ fn paint_clip(
         } else {
             tokens::CLIP_VIDEO_CHIP
         };
-        paint_header(ui, header, clip_rect.intersect(row), &chips, chip, ghost);
+        paint_header(ui, header, clip_rect.intersect(row), &chips, chip);
     } else {
-        let painter = ui
-            .painter()
-            .with_clip_rect(clip_rect.shrink(6.0).intersect(row));
-        painter.text(
-            clip_rect.left_center() + Vec2::new(8.0, 0.0),
-            Align2::LEFT_CENTER,
-            &clip.name,
-            FontId::proportional(11.0),
-            if ghost {
-                Color32::WHITE.gamma_multiply(0.45)
-            } else {
-                Color32::WHITE
-            },
-        );
+        paint_thin_label(ui.painter(), clip_rect, row, &lane.kind, &clip.name);
     }
     if shell.speed_curves_shown()
         && let Some(curve) = &clip.speed_curve
@@ -9006,8 +9364,12 @@ fn paint_clip(
                 shell.select(Some(clip.id.clone()));
             }
         }
-        let pos = pointer_pos(ui, &response);
-        let moved = pos.is_some_and(|pos| shell.clip_drag_moved(pos.x, pos.y));
+        let pointer = pointer_pos(ui, &response);
+        let moved = pointer.is_some_and(|pos| shell.clip_drag_moved(pos.x, pos.y));
+        // With Shift held the clip keeps its row or its time.
+        let held = pointer.map(|pos| held_on_axis(shell, &clip.id, pos, (clip_rect, index)));
+        let pos = held.map(|(pos, _)| pos);
+        let kept_row = held.and_then(|(_, row)| row);
         if moved
             && response.dragged_by(egui::PointerButton::Primary)
             && shell.clip_edge(&clip.id).is_none()
@@ -9017,7 +9379,8 @@ fn paint_clip(
             // The clip keeps the spot it was taken by, so it does not jump to the pointer.
             let (grab_x, grab_y) = shell.clip_grab(&clip.id);
             let x = f64::from(pos.x - grab_x - lanes_left).max(0.0);
-            match lane_spot(boxes, pos).unwrap_or(LaneSpot::On(index)) {
+            let spot = kept_row.or_else(|| lane_spot(boxes, pos));
+            match spot.unwrap_or(LaneSpot::On(index)) {
                 LaneSpot::On(row) => shell.preview_move(clip.id.clone(), x, editor_lane_y(row)),
                 LaneSpot::Between(row) => shell.preview_move_between(clip.id.clone(), x, row),
             }
@@ -9035,10 +9398,18 @@ fn paint_clip(
             }
             shell.cancel_clip_drag();
         } else {
-            let spot = pos
-                .and_then(|pos| lane_spot(boxes, pos))
+            let spot = kept_row
+                .or_else(|| pos.and_then(|pos| lane_spot(boxes, pos)))
                 .unwrap_or(LaneSpot::On(index));
-            finish_clip_pointer(shell, ui, &response, &clip.id, lanes_left, spot, None);
+            finish_clip_pointer(
+                shell,
+                ui,
+                &response,
+                (&clip.id, pos),
+                lanes_left,
+                spot,
+                None,
+            );
         }
     }
     if !ghost {
@@ -9065,10 +9436,12 @@ fn paint_clip(
         lanes_left,
         index,
     );
-    paint_clip_markers(shell, ui, clip, lanes_left, row);
-    paint_clip_beats(shell, ui, clip, lanes_left, row);
-    if shell.is_selected(&clip.id) {
-        paint_clip_keys(shell, ui, clip, clip_rect, row);
+    if !ghost {
+        paint_clip_markers(shell, ui, clip, lanes_left, row);
+        paint_clip_beats(shell, ui, clip, lanes_left, row);
+        if shell.is_selected(&clip.id) {
+            paint_clip_keys(shell, ui, clip, clip_rect, row);
+        }
     }
     if !ghost
         && shell.template_strip_shown(&clip.id)
@@ -9309,11 +9682,12 @@ fn drag_clip_edge(
         let x = f64::from(pos.x - grab_x - lanes_left).max(0.0);
         shell.preview_edge(clip.id.clone(), edge, x);
     }
+    let pos = pointer_pos(ui, &response);
     finish_clip_pointer(
         shell,
         ui,
         &response,
-        &clip.id,
+        (&clip.id, pos),
         lanes_left,
         LaneSpot::On(index),
         Some(edge),
@@ -9498,7 +9872,7 @@ fn finish_clip_pointer(
     shell: &mut Shell,
     ui: &Ui,
     response: &egui::Response,
-    id: &SegmentId,
+    (id, pos): (&SegmentId, Option<Pos2>),
     lanes_left: f32,
     spot: LaneSpot,
     edge: Option<TrimEdge>,
@@ -9506,7 +9880,7 @@ fn finish_clip_pointer(
     if !response.drag_stopped_by(egui::PointerButton::Primary) {
         return;
     }
-    let Some(pos) = pointer_pos(ui, response) else {
+    let Some(pos) = pos else {
         shell.cancel_clip_drag();
         return;
     };
@@ -9525,6 +9899,50 @@ fn finish_clip_pointer(
     // The lanes above were painted from the draft before the drop, so this
     // frame would show the clip back where it was for a moment. Paint it again.
     ui.ctx().request_discard("a clip was dropped");
+}
+
+/// The keys held now, for the drag under way: Shift keeps it on one axis,
+/// and the primary key (Command on a Mac, Control elsewhere) lets go of
+/// snapping.
+fn drag_keys(ui: &Ui) -> cutlass_editor::DragKeys {
+    ui.input(|input| cutlass_editor::DragKeys {
+        lock_axis: input.modifiers.shift,
+        no_snap: input.modifiers.command,
+    })
+}
+
+/// The pointer of a body drag of clip `id`, drawn at `home` on row `row`,
+/// as the drag takes it. With Shift held it is kept on one axis: across,
+/// the clip stays on its row, which is given back to land on; up or down,
+/// it stays at its own time, with no snap to pull it off.
+fn held_on_axis(
+    shell: &mut Shell,
+    id: &SegmentId,
+    pos: Pos2,
+    (home, row): (Rect, usize),
+) -> (Pos2, Option<LaneSpot>) {
+    if !shell.drag_keys().lock_axis || shell.clip_edge(id).is_some() {
+        return (pos, None);
+    }
+    let Some((press_x, press_y)) = shell.clip_press(id) else {
+        return (pos, None);
+    };
+    let (grab_x, grab_y) = shell.clip_grab(id);
+    let across =
+        cutlass_editor::DragKeys::across(f64::from(pos.x - press_x), f64::from(pos.y - press_y));
+    if across {
+        (
+            Pos2::new(pos.x, home.top() + grab_y),
+            Some(LaneSpot::On(row)),
+        )
+    } else {
+        let keys = shell.drag_keys();
+        shell.set_drag_keys(cutlass_editor::DragKeys {
+            no_snap: true,
+            ..keys
+        });
+        (Pos2::new(home.left() + grab_x, pos.y), None)
+    }
 }
 
 /// Where a body drag is over: a row, or the gap above row `n` (the row count
@@ -9581,7 +9999,7 @@ fn paint_new_lane(shell: &Shell, ui: &Ui, boxes: &[Rect], lanes_left: f32) {
     ui.painter().hline(
         lanes_left..=right,
         y,
-        egui::Stroke::new(2.0, tokens::SELECTED),
+        egui::Stroke::new(tokens::GUIDE_WIDTH, tokens::GUIDE),
     );
 }
 
@@ -9623,15 +10041,20 @@ fn paint_floating_clip(
         egui::Stroke::new(1.5, stroke),
         egui::StrokeKind::Inside,
     );
-    painter
-        .with_clip_rect(rect.shrink(6.0).intersect(painter.clip_rect()))
-        .text(
-            rect.left_top() + Vec2::new(8.0, 6.0),
-            Align2::LEFT_TOP,
-            &clip.name,
-            FontId::proportional(11.0),
-            Color32::WHITE,
-        );
+    if tall_lane(lane) || is_audio(lane) {
+        painter
+            .with_clip_rect(rect.shrink(6.0).intersect(painter.clip_rect()))
+            .text(
+                rect.left_top() + Vec2::new(8.0, 6.0),
+                Align2::LEFT_TOP,
+                &clip.name,
+                FontId::proportional(11.0),
+                Color32::WHITE,
+            );
+    } else {
+        let bounds = painter.clip_rect();
+        paint_thin_label(&painter, rect, bounds, &lane.kind, &clip.name);
+    }
 }
 
 fn editor_lane_y(index: usize) -> f64 {
@@ -9659,22 +10082,13 @@ fn paint_move_follower(
         return;
     }
     let painter = ui.painter().with_clip_rect(row);
-    // The dragged clip floats under the pointer; its landing spot is an outline.
+    // The dragged clip floats under the pointer; where it lands is a faint
+    // slot.
     if shell
         .move_preview()
         .is_some_and(|lead| lead.id == preview.id)
     {
-        painter.rect_filled(
-            clip_rect,
-            CornerRadius::same(7),
-            lane_color(&lane.kind).gamma_multiply(0.25),
-        );
-        painter.rect_stroke(
-            clip_rect,
-            CornerRadius::same(7),
-            egui::Stroke::new(1.5, tokens::SELECTED),
-            egui::StrokeKind::Inside,
-        );
+        painter.rect_filled(clip_rect, CornerRadius::same(7), tokens::LANDING);
         return;
     }
     painter.rect_filled(clip_rect, CornerRadius::same(7), lane_color(&lane.kind));
@@ -9686,16 +10100,20 @@ fn paint_move_follower(
             egui::StrokeKind::Inside,
         );
     }
-    let painter = ui
-        .painter()
-        .with_clip_rect(clip_rect.shrink(6.0).intersect(row));
-    painter.text(
-        clip_rect.left_center() + Vec2::new(8.0, 0.0),
-        Align2::LEFT_CENTER,
-        &preview.name,
-        FontId::proportional(11.0),
-        Color32::WHITE,
-    );
+    if tall_lane(lane) || is_audio(lane) {
+        let painter = ui
+            .painter()
+            .with_clip_rect(clip_rect.shrink(6.0).intersect(row));
+        painter.text(
+            clip_rect.left_center() + Vec2::new(8.0, 0.0),
+            Align2::LEFT_CENTER,
+            &preview.name,
+            FontId::proportional(11.0),
+            Color32::WHITE,
+        );
+    } else {
+        paint_thin_label(ui.painter(), clip_rect, row, &lane.kind, &preview.name);
+    }
 }
 
 fn pointer_pos(ui: &Ui, response: &egui::Response) -> Option<Pos2> {
@@ -10283,7 +10701,7 @@ fn project_dialog(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
         }
         widgets::form_section(ui, "Details");
         widgets::form_row(ui, "Name", |ui| {
-            widgets::text_box(ui, &mut settings.name);
+            widgets::text_box(ui, "Name", &mut settings.name);
         });
         if let Some(folder) = &folder {
             widgets::form_row(ui, "Save to", |ui| {
@@ -10482,6 +10900,17 @@ fn apply_dialog(shell: &mut Shell, view: &mut ViewState, finished: Finished) {
         Picker::TemplateMedia(_) => {
             template::picked(shell, &mut view.template, &path);
             Ok(())
+        }
+        Picker::ExportTemplate => match view.template.exporting.take() {
+            Some(template) => Shell::export_template(&template, &path).map(|()| {
+                shell.set_notice(format!("Exported the template to {}", path.display()));
+            }),
+            None => Ok(()),
+        },
+        Picker::InstallTemplate => {
+            let root = template::templates_root(&projects_root(view));
+            view.template.refresh();
+            shell.install_templates(&[path], &root)
         }
         Picker::SaveLog => Shell::export_log(&path).map(|()| {
             shell.set_notice(format!("Saved the log to {}", path.display()));
@@ -13261,7 +13690,7 @@ mod tests {
             area,
         );
         let heights: Vec<f32> = rows.iter().map(Rect::height).collect();
-        assert_eq!(heights, [40.0, 76.0, 58.0]);
+        assert_eq!(heights, [26.0, 76.0, 58.0]);
         assert_eq!(rows[1].center().y, 200.0);
         assert_eq!(rows[2].top() - rows[1].bottom(), LANE_GAP);
     }
@@ -13278,7 +13707,7 @@ mod tests {
         let (decoders, encoders) = crate::register_codecs();
         let shell = Shell::new(decoders, encoders, Settings::default());
         let grown = clip_bounds(&shell, RowSize::Thin, Micros(0), Micros(1), tall, 0.0);
-        assert_eq!(grown.height(), 100.0 - 2.0 * tokens::CLIP_INSET);
+        assert_eq!(grown.height(), 100.0 - 2.0 * tokens::THIN_CLIP_INSET);
         let kept = clip_bounds(&shell, RowSize::Thin, Micros(0), Micros(1), usual, 0.0);
         assert_eq!(kept.height(), tokens::CLIP_HEIGHT);
     }
@@ -13933,6 +14362,15 @@ mod tests {
         let words = cutlass_text::LINE_BREAK_WORDS;
         assert!(words.text.contains("UNICODE LICENSE V3"));
         assert!(words.link.starts_with("https://"));
+        // So does the model the body effects find people with, the
+        // notice the packages put beside its weights under it.
+        assert!(
+            painted.contains("Person finder for body effects"),
+            "{painted}"
+        );
+        let model = cutlass_vision::HUMANSEG_CREDIT;
+        assert!(model.text.starts_with("pphumanseg-lite.safetensors holds"));
+        assert!(model.text.contains("Apache License"));
         // The title families are counted, and listed when asked for,
         // each with who made it and its license.
         assert!(
@@ -14090,6 +14528,170 @@ mod tests {
                 .is_empty()
         );
         assert!(shell.unsaved());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn clicks_with_keys_and_a_dragged_box_pick_several_library_cards() {
+        let temp = std::env::temp_dir().join(format!("cutlass-multipick-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        cutlass_store::Folder::new(cutlass_model::Draft::empty("draft"))
+            .save(&temp)
+            .unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        let mut view = ViewState::new();
+        let fixtures = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/engine/fixtures");
+        for name in ["pattern.png", "pattern.jpg"] {
+            view.dialogs
+                .finish_for_test(Picker::Import, Some(fixtures.join(name)));
+            land_import(&mut shell, &mut view);
+        }
+        let ctx = egui::Context::default();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0)));
+        let frame = |shell: &mut Shell,
+                     view: &mut ViewState,
+                     events: Vec<egui::Event>,
+                     modifiers: egui::Modifiers| {
+            let mut events = events;
+            events.insert(0, egui::Event::ModifiersChanged(modifiers));
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: screen,
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let output = frame(
+            &mut shell,
+            &mut view,
+            Vec::new(),
+            egui::Modifiers::default(),
+        );
+        // On the pictures, where a click lands, not on the names.
+        let up = Vec2::new(0.0, CARD_H / 2.0);
+        let png = text_pos(&output, "pattern.png").expect("the png card") - up;
+        let jpg = text_pos(&output, "pattern.jpg").expect("the jpg card") - up;
+        let click = |pos: Pos2, modifiers: egui::Modifiers| {
+            let event = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers,
+            };
+            vec![egui::Event::PointerMoved(pos), event(true), event(false)]
+        };
+        let plain = egui::Modifiers::default();
+        frame(&mut shell, &mut view, click(png, plain), plain);
+        frame(&mut shell, &mut view, Vec::new(), plain);
+        assert_eq!(view.library_picked.len(), 1, "{:?}", view.library_picked);
+        // The modifier is held through the press and the frames around it,
+        // as a window reports it.
+        let command = egui::Modifiers::COMMAND;
+        frame(&mut shell, &mut view, Vec::new(), command);
+        frame(&mut shell, &mut view, click(jpg, command), command);
+        frame(&mut shell, &mut view, Vec::new(), command);
+        assert_eq!(view.library_picked.len(), 2, "{:?}", view.library_picked);
+        frame(&mut shell, &mut view, click(jpg, plain), plain);
+        frame(&mut shell, &mut view, Vec::new(), plain);
+        assert_eq!(view.library_picked.len(), 1);
+        let shift = egui::Modifiers::SHIFT;
+        frame(&mut shell, &mut view, Vec::new(), shift);
+        frame(&mut shell, &mut view, click(png, shift), shift);
+        frame(&mut shell, &mut view, Vec::new(), shift);
+        assert_eq!(view.library_picked.len(), 2, "{:?}", view.library_picked);
+
+        // A plain click on the space around the cards lets them all go.
+        // Under the first row, where a second row has no cards.
+        let empty = jpg + Vec2::new(0.0, 70.0);
+        frame(&mut shell, &mut view, click(empty, plain), plain);
+        frame(&mut shell, &mut view, Vec::new(), plain);
+        assert!(view.library_picked.is_empty(), "{:?}", view.library_picked);
+
+        // A box dragged from that space over both cards picks them both.
+        let drag = |from: Pos2, to: Pos2, modifiers: egui::Modifiers| {
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers,
+            };
+            let mut steps = vec![vec![egui::Event::PointerMoved(from), button(from, true)]];
+            for step in 1..=6 {
+                #[allow(clippy::cast_precision_loss)]
+                let at = from + (to - from) * (step as f32 / 6.0);
+                steps.push(vec![egui::Event::PointerMoved(at)]);
+            }
+            steps.push(vec![button(to, false)]);
+            steps
+        };
+        let corner = png + Vec2::new(20.0, -40.0);
+        for events in drag(empty, corner, plain) {
+            frame(&mut shell, &mut view, events, plain);
+        }
+        frame(&mut shell, &mut view, Vec::new(), plain);
+        assert_eq!(view.library_picked.len(), 2, "{:?}", view.library_picked);
+        assert!(view.library_box.is_none());
+        // Shift keeps what was picked; a box over only the jpg adds nothing
+        // new, and without Shift it picks the jpg alone.
+        let near_jpg = jpg - Vec2::new(0.0, 10.0);
+        for events in drag(empty, near_jpg, shift) {
+            frame(&mut shell, &mut view, events, shift);
+        }
+        assert_eq!(view.library_picked.len(), 2, "{:?}", view.library_picked);
+        for events in drag(empty, near_jpg, plain) {
+            frame(&mut shell, &mut view, events, plain);
+        }
+        assert_eq!(view.library_picked.len(), 1, "{:?}", view.library_picked);
+
+        // Dragging one of several picked cards onto the lanes brings them
+        // all, the one grabbed first, as one bar the length of both.
+        frame(&mut shell, &mut view, Vec::new(), shift);
+        frame(&mut shell, &mut view, click(png, shift), shift);
+        let output = frame(&mut shell, &mut view, Vec::new(), plain);
+        assert_eq!(view.library_picked.len(), 2, "{:?}", view.library_picked);
+        // The main lane runs right of its Cover cell.
+        let cover = text_pos(&output, "Cover").expect("the main lane's cover");
+        let lane = Pos2::new(cover.x + 300.0, cover.y + 6.0);
+        let steps = drag(png, lane, plain);
+        let (last, steps) = steps.split_last().unwrap();
+        for events in steps {
+            frame(&mut shell, &mut view, events.clone(), plain);
+        }
+        let output = frame(&mut shell, &mut view, Vec::new(), plain);
+        assert!(
+            text_pos(&output, "pattern.png +1").is_some(),
+            "the bar names the grabbed card and how many more"
+        );
+        frame(&mut shell, &mut view, last.clone(), plain);
+        frame(&mut shell, &mut view, Vec::new(), plain);
+        let draft = shell.draft().unwrap();
+        let names: Vec<_> = draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .map(|clip| {
+                draft
+                    .materials
+                    .videos
+                    .iter()
+                    .find(|item| item.id == clip.material_id)
+                    .map(|item| item.path.rsplit('/').next().unwrap_or_default().to_owned())
+                    .unwrap_or_default()
+            })
+            .collect();
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert!(
+            names[0].ends_with(".png") && names[1].ends_with(".jpg"),
+            "{names:?}"
+        );
+        assert_eq!(shell.selection().len(), 2);
         let _ = std::fs::remove_dir_all(&temp);
     }
 
@@ -14957,6 +15559,101 @@ mod tests {
     }
 
     #[test]
+    fn shelf_cards_are_square_and_imported_files_stay_wide() {
+        assert_eq!(card_face(false), Vec2::splat(SQUARE_CARD));
+        let wide = card_face(true);
+        assert!(wide.x > wide.y, "{wide:?}");
+        assert!(SQUARE_CARD < 96.0 && wide.x < 144.0, "smaller than before");
+        let temp = std::env::temp_dir().join(format!("cutlass-square-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        cutlass_store::Folder::new(cutlass_model::Draft::empty("draft"))
+            .save(&temp)
+            .unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        let mut view = ViewState::new();
+        view.library_shelf = Shelf::Transitions;
+        let ctx = egui::Context::default();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0)));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: screen,
+                ..Default::default()
+            },
+            |ui| show(&mut shell, ui, &mut view, None),
+        );
+        output.textures_delta.clear();
+        // The first two transition cards sit one square and one gap apart,
+        // and the row under them one square, a name and a gap down.
+        let names: Vec<String> = crate::shell::transition_offers()
+            .iter()
+            .map(|offer| offer.name.to_owned())
+            .collect();
+        let at = |name: &str| text_pos(&output, name).unwrap_or_else(|| panic!("{name}"));
+        let (first, second) = (at(&names[0]), at(&names[1]));
+        assert!((second.x - first.x - (SQUARE_CARD + CARD_GAP)).abs() < 0.5);
+        assert!((second.y - first.y).abs() < 0.5);
+        let below = names
+            .iter()
+            .map(|name| at(name))
+            .find(|pos| pos.y > first.y + 1.0)
+            .expect("a second row");
+        assert!((below.y - first.y - (SQUARE_CARD + CARD_LABEL + CARD_GAP)).abs() < 0.5);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn the_media_shelf_import_button_asks_for_a_file() {
+        let temp = std::env::temp_dir().join(format!("cutlass-import-btn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        cutlass_store::Folder::new(cutlass_model::Draft::empty("draft"))
+            .save(&temp)
+            .unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        let mut view = ViewState::new();
+        view.library_shelf = Shelf::Media;
+        let ctx = egui::Context::default();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0)));
+        let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: screen,
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        shell.open_folder(&temp).unwrap();
+        let output = frame(&mut shell, &mut view, Vec::new());
+        let button = text_pos(&output, "Import").expect("the Import button") + Vec2::new(4.0, 6.0);
+        frame(
+            &mut shell,
+            &mut view,
+            vec![egui::Event::PointerMoved(button)],
+        );
+        // The press asks; the next frame opens the picker File > Import opens.
+        let press = |pressed| egui::Event::PointerButton {
+            pos: button,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        frame(&mut shell, &mut view, vec![press(true), press(false)]);
+        assert!(view.wants_import);
+        // Free stock has nothing to import into.
+        view.wants_import = false;
+        view.library_stock = true;
+        let output = frame(&mut shell, &mut view, Vec::new());
+        assert!(text_pos(&output, "Import").is_none());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
     fn the_effects_shelf_switches_between_video_and_body_effects() {
         let temp = std::env::temp_dir().join(format!("cutlass-fx-groups-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&temp);
@@ -15043,6 +15740,13 @@ mod tests {
         assert!(after.x < before.x, "{before:?} then {after:?}");
         assert_eq!(after.y, before.y);
         let output = frame(&mut shell, &mut view, Vec::new());
+        // Body effects stay out of the video effects and their chips.
+        let lines = galleys(&output);
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line == "Neon Outline" || line == "Body")
+        );
         let body = text_pos(&output, "Body effects").unwrap() + Vec2::new(4.0, 4.0);
         let press = |pressed| egui::Event::PointerButton {
             pos: body,
@@ -15055,12 +15759,10 @@ mod tests {
         assert_eq!(view.effect_group, BODY_EFFECTS);
         let output = frame(&mut shell, &mut view, Vec::new());
         let lines = galleys(&output);
-        assert!(
-            lines
-                .iter()
-                .any(|line| line == "Effects that follow a body will show here.")
-        );
-        assert!(lines.iter().any(|line| line == "Later"));
+        // The body effects, and none of the others.
+        assert!(lines.iter().any(|line| line == "Neon Outline"), "{lines:?}");
+        assert!(lines.iter().any(|line| line == "Golden Aura"), "{lines:?}");
+        assert!(!lines.iter().any(|line| line == "Later"));
         assert!(text_pos(&output, &first).is_none());
         let _ = std::fs::remove_dir_all(&temp);
     }
@@ -15283,8 +15985,9 @@ mod tests {
         let card = text_pos(&output, "Pen").expect("the pen card") - Vec2::new(0.0, 30.0);
         click(&mut shell, &mut view, card);
         assert!(shell.pen().is_some(), "the card picks up the pen");
-        // A click on the empty shelf puts it down, as it unpicks a card.
-        let empty = card + Vec2::new(200.0, 0.0);
+        // A click on the empty shelf puts it down, as it unpicks a card. The
+        // pen is the last card, so the row under it is empty.
+        let empty = card + Vec2::new(0.0, SQUARE_CARD + CARD_LABEL + CARD_GAP);
         click(&mut shell, &mut view, empty);
         assert!(shell.pen().is_none(), "an empty click puts the pen down");
         let rectangle = text_pos(&frame(&mut shell, &mut view, Vec::new()), "Rectangle").unwrap()
@@ -17441,6 +18144,104 @@ mod tests {
         frame(&mut shell, &mut view, Vec::new());
         assert!(shell.clip_menu().is_none(), "the menu closed");
         assert_eq!(shell.effect_name().as_deref(), Some(second));
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn shift_keeps_a_clip_drag_on_its_row_or_at_its_time() {
+        let temp = std::env::temp_dir().join(format!("cutlass-axislock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft.tracks[0].segments.push(cutlass_model::Segment::new(
+            "a",
+            "color",
+            cutlass_model::TimeRange::new(0, 4_000_000),
+        ));
+        cutlass_store::Folder::new(draft).save(&temp).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        let id = SegmentId::new("a");
+        // Taken 30 points into a clip drawn from (100, 200) on row 2.
+        let home = Rect::from_min_size(Pos2::new(100.0, 200.0), Vec2::new(300.0, 40.0));
+        shell.begin_clip_drag(id.clone(), None, (130.0, 210.0), (30.0, 10.0));
+        let free = held_on_axis(&mut shell, &id, Pos2::new(260.0, 250.0), (home, 2));
+        assert_eq!(free, (Pos2::new(260.0, 250.0), None), "nothing held");
+
+        shell.set_drag_keys(cutlass_editor::DragKeys {
+            lock_axis: true,
+            ..cutlass_editor::DragKeys::default()
+        });
+        // Further across than down: the clip stays on its row.
+        let across = held_on_axis(&mut shell, &id, Pos2::new(260.0, 250.0), (home, 2));
+        assert_eq!(across, (Pos2::new(260.0, 210.0), Some(LaneSpot::On(2))));
+        assert!(!shell.drag_keys().no_snap);
+        // Further down than across: it stays at its own time, unsnapped.
+        let down = held_on_axis(&mut shell, &id, Pos2::new(150.0, 330.0), (home, 2));
+        assert_eq!(down, (Pos2::new(130.0, 330.0), None));
+        assert!(shell.drag_keys().no_snap);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn a_dragged_clip_leaves_its_place_empty_and_lands_in_a_faint_slot() {
+        let temp = std::env::temp_dir().join(format!("cutlass-dragslot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft.canvas_config.width = 2;
+        draft.canvas_config.height = 1;
+        draft.tracks[0].segments.push(cutlass_model::Segment::new(
+            "a",
+            "color",
+            cutlass_model::TimeRange::new(0, 4_000_000),
+        ));
+        cutlass_store::Folder::new(draft).save(&temp).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        let card = &cutlass_editor::effect_cards()[0];
+        shell.add_effect(&card.id).unwrap();
+        // Unselected, so the inspector does not show the name too.
+        shell.select(None);
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let mut frame = |shell: &mut Shell| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, &mut view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        frame(&mut shell);
+        let (row, effect, name) = shell
+            .lanes()
+            .iter()
+            .enumerate()
+            .find(|(_, lane)| lane.kind == cutlass_model::TrackType::Effect)
+            .map(|(row, lane)| (row, lane.clips[0].id.clone(), lane.clips[0].name.clone()))
+            .expect("the effect's lane");
+        let name = name.as_str();
+        // At rest the clip shows its name in its chip.
+        assert!(text_pos(&frame(&mut shell), name).is_some());
+
+        // Held in a drag, its place is empty and the spot it lands on is
+        // an unlabelled slot; only the copy under the pointer is named.
+        shell.begin_clip_drag(effect.clone(), None, (0.0, 0.0), (0.0, 0.0));
+        shell.preview_move(
+            effect.clone(),
+            2_000_000.0 * shell.pixel_size(),
+            editor_lane_y(row),
+        );
+        assert!(shell.moving(&effect));
+        assert!(text_pos(&frame(&mut shell), name).is_none());
+
+        // Called off, it is back.
+        shell.cancel_clip_drag();
+        assert!(text_pos(&frame(&mut shell), name).is_some());
         let _ = std::fs::remove_dir_all(&temp);
     }
 
@@ -20083,6 +20884,137 @@ mod tests {
     /// The stickers shelf, the Licenses window and the project settings painted by the real
     /// renderer, as the window shows them. With `CUTLASS_RENDER_DIR` set
     /// the pictures are kept there to look at.
+    #[test]
+    fn a_clip_drag_paints_its_landing_slot_and_the_new_lane_line() {
+        let temp = std::env::temp_dir().join(format!("cutlass-render-drag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft.canvas_config.width = 2;
+        draft.canvas_config.height = 1;
+        draft.tracks[0].segments.push(cutlass_model::Segment::new(
+            "a",
+            "color",
+            cutlass_model::TimeRange::new(0, 6_000_000),
+        ));
+        cutlass_store::Folder::new(draft).save(&temp).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        let cards = cutlass_editor::effect_cards();
+        shell.add_effect(&cards[0].id).unwrap();
+        shell.add_effect(&cards[1].id).unwrap();
+        shell.select(None);
+        let names: Vec<String> = shell
+            .lanes()
+            .iter()
+            .filter(|lane| lane.kind == cutlass_model::TrackType::Effect)
+            .map(|lane| lane.clips[0].name.clone())
+            .collect();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1280.0, 800.0))
+            .wgpu()
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, ViewState::new()),
+            );
+        harness.run_steps(4);
+        let keep = std::env::var_os("CUTLASS_RENDER_DIR").map(std::path::PathBuf::from);
+        let picture = |harness: &mut egui_kittest::Harness<'_, (Shell, ViewState)>, name: &str| {
+            let image = window_image(harness);
+            if let Some(dir) = &keep {
+                std::fs::create_dir_all(dir).unwrap();
+                image.save(dir.join(format!("{name}.png"))).unwrap();
+            }
+        };
+        picture(&mut harness, "drag-rest");
+        let top = text_pos(harness.output(), &names[0]).expect("the top effect's label");
+        let held = top + Vec2::new(10.0, 0.0);
+        harness.drag_at(held);
+        harness.run_steps(2);
+        for step in 1..=6 {
+            harness.hover_at(held + Vec2::new(30.0 * step as f32, 0.0));
+            harness.run_steps(1);
+        }
+        assert!(harness.state().0.clip_dragging());
+        picture(&mut harness, "drag-along");
+        // Down past the lower effect row, into the gap over main: a new lane.
+        let lower = text_pos(harness.output(), &names[1]).expect("the lower effect's label");
+        harness.hover_at(Pos2::new(held.x + 180.0, lower.y + 14.0));
+        harness.run_steps(2);
+        picture(&mut harness, "drag-new-lane");
+        harness.drop_at(Pos2::new(held.x + 180.0, lower.y + 14.0));
+        harness.run_steps(2);
+        picture(&mut harness, "drag-dropped");
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn a_library_card_is_carried_over_the_lanes_as_the_clip_it_makes() {
+        let temp = std::env::temp_dir().join(format!("cutlass-render-lib-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft.canvas_config.width = 2;
+        draft.canvas_config.height = 1;
+        let mut video = cutlass_model::MaterialVideo::new("wide");
+        video.duration = Micros(8_000_000);
+        draft.materials.videos.push(video);
+        draft.tracks[0].segments.push(cutlass_model::Segment::new(
+            "a",
+            "wide",
+            cutlass_model::TimeRange::new(0, 6_000_000),
+        ));
+        cutlass_store::Folder::new(draft).save(&temp).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1280.0, 800.0))
+            .wgpu()
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, ViewState::new()),
+            );
+        harness.run_steps(4);
+        let keep = std::env::var_os("CUTLASS_RENDER_DIR").map(std::path::PathBuf::from);
+        let picture = |harness: &mut egui_kittest::Harness<'_, (Shell, ViewState)>, name: &str| {
+            let image = window_image(harness);
+            if let Some(dir) = &keep {
+                std::fs::create_dir_all(dir).unwrap();
+                image.save(dir.join(format!("{name}.png"))).unwrap();
+            }
+        };
+        let main = text_pos(harness.output(), "a").expect("the main clip's label");
+        let shown = |harness: &egui_kittest::Harness<'_, (Shell, ViewState)>| {
+            harness
+                .ctx
+                .data(|data| data.get_temp::<bool>(library_bar_id()))
+                .unwrap_or(false)
+        };
+        let effect = cutlass_editor::effect_cards()[0].clone();
+        for (material, name) in [("wide", "video"), (effect.id.as_str(), "effect")] {
+            egui::DragAndDrop::set_payload(
+                &harness.ctx,
+                LibraryDrop {
+                    material_id: material.to_owned(),
+                    also: Vec::new(),
+                },
+            );
+            // Over the library the card itself is carried.
+            harness.hover_at(Pos2::new(120.0, 200.0));
+            harness.run_steps(2);
+            assert!(!shown(&harness), "{name}: the card, off the lanes");
+            picture(&mut harness, &format!("library-{name}-panel"));
+            // Over the lanes, above main, it is the bar of its clip.
+            harness.hover_at(Pos2::new(main.x + 200.0, main.y - 40.0));
+            harness.run_steps(2);
+            assert!(shown(&harness), "{name}: the bar, over the lanes");
+            picture(&mut harness, &format!("library-{name}-lanes"));
+            egui::DragAndDrop::clear_payload(&harness.ctx);
+            harness.run_steps(2);
+        }
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
     #[test]
     fn the_stickers_shelf_licenses_and_project_settings_paint() {
         let temp = std::env::temp_dir().join(format!("cutlass-render-{}", std::process::id()));

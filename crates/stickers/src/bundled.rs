@@ -1,8 +1,8 @@
-//! Stickers from other sets, shipped as their own files: a PNG picture or
-//! a Lottie animation. This reads them for the shelf: their size, their
-//! length, and a small straight RGBA poster.
+//! Stickers shipped as their own files: a PNG picture, a Lottie animation
+//! or an animated WebP picture. This reads them for the shelf: their size,
+//! their length, and a small straight RGBA poster.
 
-use cutlass_decode::{BitDepth, CodecId, CodecParams, ColorType, Decoder, Packet};
+use cutlass_decode::{BitDepth, CodecId, CodecParams, ColorType, Decoder, Packet, StillImage};
 use cutlass_lottie::Animation;
 
 /// The picture's width and height, from its header.
@@ -25,13 +25,18 @@ pub(crate) fn png_rgba(png: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     let Some(picture) = pictures.into_iter().next() else {
         return Err("the PNG held no picture".to_owned());
     };
-    let image = picture.image;
+    straight_rgba(picture.image)
+}
+
+/// A decoded picture's samples as straight 8-bit RGBA. The bundled
+/// pictures are all 8-bit RGBA; any other layout is refused.
+fn straight_rgba(image: StillImage) -> Result<(u32, u32, Vec<u8>), String> {
     if image.color != ColorType::Rgba || image.depth != BitDepth::Eight {
         return Err("the sticker is not an 8-bit RGBA picture".to_owned());
     }
     let expected = image.width as usize * image.height as usize * 4;
     if image.samples.len() != expected {
-        return Err("the PNG's samples do not fill the picture".to_owned());
+        return Err("the picture's samples do not fill it".to_owned());
     }
     let rgba = image
         .samples
@@ -85,6 +90,75 @@ pub(crate) fn resample(rgba: &[u8], from: u32, side: u32) -> Vec<u8> {
         }
     }
     out
+}
+
+/// One RIFF chunk: its fourcc and payload.
+type Chunk<'a> = ([u8; 4], &'a [u8]);
+
+/// The chunks of a WebP file after its `RIFF`/`WEBP` header.
+fn webp_chunks(webp: &[u8]) -> Result<Vec<Chunk<'_>>, String> {
+    if webp.len() < 12 || &webp[..4] != b"RIFF" || &webp[8..12] != b"WEBP" {
+        return Err("the sticker is not a WebP".to_owned());
+    }
+    let mut chunks = Vec::new();
+    let mut at = 12;
+    while at + 8 <= webp.len() {
+        let fourcc = [webp[at], webp[at + 1], webp[at + 2], webp[at + 3]];
+        let size = u32::from_le_bytes([webp[at + 4], webp[at + 5], webp[at + 6], webp[at + 7]]);
+        let start = at + 8;
+        let end = start
+            .checked_add(size as usize)
+            .filter(|end| *end <= webp.len())
+            .ok_or_else(|| "a WebP chunk runs past the file".to_owned())?;
+        chunks.push((fourcc, &webp[start..end]));
+        // Chunks are padded to an even length.
+        at = end + (size as usize & 1);
+    }
+    Ok(chunks)
+}
+
+fn u24(bytes: &[u8]) -> u32 {
+    u32::from_le_bytes([bytes[0], bytes[1], bytes[2], 0])
+}
+
+/// The canvas of an animated WebP, from its `VP8X` chunk.
+pub(crate) fn webp_size(webp: &[u8]) -> Result<(u32, u32), String> {
+    let chunks = webp_chunks(webp)?;
+    let (_, header) = chunks
+        .iter()
+        .find(|(fourcc, payload)| fourcc == b"VP8X" && payload.len() >= 10)
+        .ok_or_else(|| "the WebP has no canvas header".to_owned())?;
+    Ok((u24(&header[4..7]) + 1, u24(&header[7..10]) + 1))
+}
+
+/// One play-through of an animated WebP: its frames' durations summed, a
+/// frame stored as 0 counting 100 ms as players and the decoder treat it.
+pub(crate) fn webp_seconds(webp: &[u8]) -> Result<f64, String> {
+    let milliseconds: u64 = webp_chunks(webp)?
+        .iter()
+        .filter(|(fourcc, payload)| fourcc == b"ANMF" && payload.len() >= 16)
+        .map(|(_, frame)| match u24(&frame[12..15]) {
+            0 => 100,
+            duration => u64::from(duration),
+        })
+        .sum();
+    if milliseconds == 0 {
+        return Err("the WebP is not an animation".to_owned());
+    }
+    Ok(milliseconds as f64 / 1000.0)
+}
+
+/// The first frame of an animated WebP as straight 8-bit RGBA.
+pub(crate) fn webp_first_rgba(webp: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    let mut decoder = cutlass_webp::WebpDecoder::open(&CodecParams::video(CodecId::Webp, 0, 0))
+        .map_err(|error| error.to_string())?;
+    let pictures = decoder
+        .decode_picture(&Packet::video(webp.to_vec(), 0, 0, 0, true))
+        .map_err(|error| error.to_string())?;
+    let Some(picture) = pictures.into_iter().next() else {
+        return Err("the WebP held no picture".to_owned());
+    };
+    straight_rgba(picture.image)
 }
 
 pub(crate) fn animation(json: &[u8]) -> Result<Animation, String> {
@@ -180,6 +254,24 @@ mod tests {
         // A mark past the end is not used.
         let late = square.replacen('{', r#"{"markers":[{"tm":99,"cm":"rest","dr":0}],"#, 1);
         assert_eq!(lottie_poster(late.as_bytes(), 16).unwrap(), first);
+    }
+
+    #[test]
+    fn a_webp_needs_its_header_and_frames() {
+        assert!(webp_size(b"not a picture").is_err());
+        assert!(webp_seconds(b"RIFF\x04\0\0\0WEBP").is_err());
+        // A chunk that claims more than the file holds.
+        assert!(webp_chunks(b"RIFF\x10\0\0\0WEBPVP8X\xff\0\0\0").is_err());
+        // A canvas of 512 by 256 and two frames, 40 ms and one stored as 0.
+        let mut file = b"RIFF\0\0\0\0WEBP".to_vec();
+        file.extend(b"VP8X\x0a\0\0\0\x12\0\0\0\xff\x01\0\xff\0\0");
+        for duration in [40_u8, 0] {
+            file.extend(b"ANMF\x10\0\0\0");
+            file.extend([0; 12]);
+            file.extend([duration, 0, 0, 0]);
+        }
+        assert_eq!(webp_size(&file), Ok((512, 256)));
+        assert_eq!(webp_seconds(&file), Ok(0.14));
     }
 
     #[test]

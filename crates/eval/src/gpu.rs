@@ -38,6 +38,14 @@ pub enum GpuSource {
     /// A recipe effect over every layer before it, with its values at this
     /// frame's time, shown only inside its mask when it has one.
     Effect(Vec<Step>, Option<CanvasMasks>),
+    /// A body effect over every layer before it, with its values at this
+    /// frame's time: its steps read `subject`, a canvas the size of this
+    /// one whose alpha is the subject of the clip the effect is bound to.
+    BodyEffect {
+        steps: Vec<Step>,
+        subject: Box<FrameLayers>,
+        mask: Option<CanvasMasks>,
+    },
     /// Colour work (a chroma key, grades, adjust sliders, a LUT) over every
     /// layer before it, its grain at `seed`, shown only inside its mask
     /// when it has one.
@@ -63,6 +71,9 @@ pub enum GpuSource {
         mode: BlendMode,
         layers: Box<FrameLayers>,
     },
+    /// Every layer before it with what these layers cover taken away, as a
+    /// clip drawn over a person hides them from a body effect's subject.
+    Erase(Box<FrameLayers>),
     /// A Lottie frame as geometry, drawn on a canvas of the scene's size
     /// by the renderer's vector pass, then placed like a picture.
     Vector(Arc<cutlass_lottie::Scene>),
@@ -142,6 +153,39 @@ impl GpuLayer {
         }
     }
 
+    /// A `width` by `height` canvas marked faintly all over as a clip's
+    /// frame, under the subject of a clip that fills its canvas, such as
+    /// a title or a colour: one pixel stretched over the canvas.
+    pub(crate) fn whole_frame(width: u32, height: u32) -> Option<Self> {
+        let pixel = CpuBytes::new(1, 1, vec![0, 0, 0, 255]).ok()?;
+        let (w, h) = (f64::from(width.max(1)), f64::from(height.max(1)));
+        Some(Self {
+            source: GpuSource::Rgba(pixel),
+            placement: Placement {
+                to_oriented: Affine([1.0 / w, 0.0, 0.0, 0.0, 1.0 / h, 0.0]),
+                oriented: (1, 1),
+                opacity: f64::from(cutlass_effects::SUBJECT_FRAME),
+                ..Placement::canvas(width, height)
+            },
+            backdrop: None,
+        })
+    }
+
+    /// A body effect over everything below it, reading `subject`, a
+    /// canvas of the same size, shown only inside `mask` when it has one.
+    pub(crate) fn body(steps: Vec<Step>, mask: Option<CanvasMasks>, subject: FrameLayers) -> Self {
+        let placement = Placement::canvas(subject.width, subject.height);
+        Self {
+            source: GpuSource::BodyEffect {
+                steps,
+                subject: Box::new(subject),
+                mask,
+            },
+            placement,
+            backdrop: None,
+        }
+    }
+
     /// Colour work over everything below it on a `width` by `height`
     /// canvas.
     pub(crate) fn colour(
@@ -202,6 +246,16 @@ impl GpuLayer {
                 mode,
                 layers: Box::new(child),
             },
+            placement,
+            backdrop: None,
+        }
+    }
+
+    /// What is below with what `child` covers taken away.
+    pub(crate) fn erase(child: FrameLayers) -> Self {
+        let placement = Placement::canvas(child.width, child.height);
+        Self {
+            source: GpuSource::Erase(Box::new(child)),
             placement,
             backdrop: None,
         }

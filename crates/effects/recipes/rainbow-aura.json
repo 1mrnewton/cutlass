@@ -1,0 +1,23 @@
+{
+  "version": 4,
+  "id": "rainbow-aura",
+  "name": "Rainbow Aura",
+  "category": "Body",
+  "preview": "dancer",
+  "poster": 1,
+  "controls": [
+    {"id": "size", "name": "Size", "default": 0.14, "min": 0.03, "max": 0.3, "unit": "percent", "set": [[0, "size"]]},
+    {"id": "strength", "name": "Strength", "default": 1.1, "min": 0, "max": 2, "unit": "percent", "set": [[0, "amount"]]},
+    {"id": "speed", "name": "Speed", "default": 1, "min": 0.25, "max": 3, "unit": "times", "speed": true}
+  ],
+  "passes": [
+    {
+      "block": "subject_aura",
+      "params": {
+        "time": {"clock": {"rate": 1}},
+        "breathe": 0.25,
+        "rainbow": 1
+      }
+    }
+  ]
+}

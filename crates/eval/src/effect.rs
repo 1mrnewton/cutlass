@@ -29,14 +29,15 @@ use crate::canvas::project_canvas;
 use crate::gpu::{GpuLayer, GpuSource, SelectionCut};
 use crate::media::clip_frame;
 
-/// Where a layer keyed `(render_index, track_index, segment_index)` is
-/// drawn: the order [`cutlass_model::paint_order`] gives, bottom first.
+/// Where a layer keyed `(layer, track_index, segment_index)` is drawn, its
+/// layer from [`cutlass_model::PaintLayers`]: the order
+/// [`cutlass_model::paint_order`] gives, bottom first.
 pub(crate) fn drawn_at(key: (i32, usize, usize)) -> cutlass_model::PaintOrder {
     cutlass_model::paint_order(key.0, key.1, key.2)
 }
 
 pub(crate) struct StackLayer<'a> {
-    pub(crate) render_index: i32,
+    pub(crate) paint_layer: i32,
     pub(crate) track_index: usize,
     pub(crate) segment_index: usize,
     source: &'a dyn PictureSource,
@@ -44,13 +45,13 @@ pub(crate) struct StackLayer<'a> {
 
 impl<'a> StackLayer<'a> {
     pub(crate) fn new(
-        render_index: i32,
+        paint_layer: i32,
         track_index: usize,
         segment_index: usize,
         source: &'a dyn PictureSource,
     ) -> Self {
         Self {
-            render_index,
+            paint_layer,
             track_index,
             segment_index,
             source,
@@ -59,7 +60,7 @@ impl<'a> StackLayer<'a> {
 }
 
 struct Mark<'a> {
-    render_index: i32,
+    paint_layer: i32,
     track_index: usize,
     segment_index: usize,
     segment: &'a Segment,
@@ -137,8 +138,8 @@ pub(crate) fn present<D: Device>(
             (Some(_), None) => true,
             (None, Some(_)) => false,
             (Some(layer), Some(mark)) => {
-                drawn_at((layer.render_index, layer.track_index, layer.segment_index))
-                    <= drawn_at((mark.render_index, mark.track_index, mark.segment_index))
+                drawn_at((layer.paint_layer, layer.track_index, layer.segment_index))
+                    <= drawn_at((mark.paint_layer, mark.track_index, mark.segment_index))
             }
         };
         if take_visual {
@@ -311,6 +312,7 @@ fn paint<D: Device>(
 }
 
 fn global_marks<'a>(draft: &'a Draft, time: Micros, stack: &[StackLayer<'_>]) -> Vec<Mark<'a>> {
+    let painted = cutlass_model::PaintLayers::of(draft);
     let mut marks: Vec<Mark<'a>> = effect_segments(draft, time, stack)
         .filter(|(_, _, _, id)| bundled_recipe(id).is_none())
         .filter(|(_, _, _, id)| {
@@ -323,7 +325,7 @@ fn global_marks<'a>(draft: &'a Draft, time: Micros, stack: &[StackLayer<'_>]) ->
                 return None;
             }
             Some(Mark {
-                render_index: segment.render_index,
+                paint_layer: painted.at(track_index, segment_index),
                 track_index,
                 segment_index,
                 segment,
@@ -332,7 +334,7 @@ fn global_marks<'a>(draft: &'a Draft, time: Micros, stack: &[StackLayer<'_>]) ->
         })
         .chain(adjustment_layers(draft, time, stack))
         .collect();
-    marks.sort_by_key(|mark| drawn_at((mark.render_index, mark.track_index, mark.segment_index)));
+    marks.sort_by_key(|mark| drawn_at((mark.paint_layer, mark.track_index, mark.segment_index)));
     marks
 }
 
@@ -342,6 +344,7 @@ fn adjustment_layers<'a>(
     time: Micros,
     stack: &[StackLayer<'_>],
 ) -> impl Iterator<Item = Mark<'a>> {
+    let painted = cutlass_model::PaintLayers::of(draft);
     let drawn_now: Vec<(usize, usize)> = stack
         .iter()
         .map(|layer| (layer.track_index, layer.segment_index))
@@ -370,7 +373,7 @@ fn adjustment_layers<'a>(
         .filter_map(move |(track_index, segment_index, segment)| {
             let adjust = cutlass_effects::segment_colour_at(draft, segment, time);
             (!adjust.is_identity()).then_some(Mark {
-                render_index: segment.render_index,
+                paint_layer: painted.at(track_index, segment_index),
                 track_index,
                 segment_index,
                 segment,
@@ -393,7 +396,7 @@ pub(crate) fn colour_marks(
     global_marks(draft, time, stack)
         .into_iter()
         .filter_map(|mark| {
-            let key = (mark.render_index, mark.track_index, mark.segment_index);
+            let key = (mark.paint_layer, mark.track_index, mark.segment_index);
             let Some(colour) = mark.adjust else {
                 let pass = cutlass_effects::segment_pass(store, draft, mark.segment, time)
                     .filter(|pass| pass.blend.is_none())?;
@@ -519,6 +522,7 @@ pub(crate) fn recipe_marks(
     extent: Extent,
     stack: &[StackLayer<'_>],
 ) -> Vec<RecipeMark> {
+    let painted = cutlass_model::PaintLayers::of(draft);
     let mut marks: Vec<RecipeMark> = effect_segments(draft, time, stack)
         .filter_map(|(track_index, segment_index, segment, id)| {
             let recipe = bundled_recipe(id)?;
@@ -539,7 +543,11 @@ pub(crate) fn recipe_marks(
                 time,
             );
             Some(RecipeMark {
-                key: (segment.render_index, track_index, segment_index),
+                key: (
+                    painted.at(track_index, segment_index),
+                    track_index,
+                    segment_index,
+                ),
                 steps: recipe.steps_with(offset, &controls),
                 bound,
                 mask: effect_mask(draft, segment, time, extent),
@@ -682,6 +690,73 @@ fn effect_segments<'a>(
         })
         .filter_map(move |(track_index, segment_index, segment)| {
             segment_package_id(draft, segment).map(|id| (track_index, segment_index, segment, id))
+        })
+}
+
+/// Whether a visible body effect reads clip `id`'s subject: a recipe
+/// whose steps read the subject of what they run over, bound to the clip,
+/// or on a lane of its own drawn over the clip at some of the same time
+/// when the clip is a video or photo, whose people it then lights.
+#[must_use]
+pub fn body_bound(draft: &Draft, id: &SegmentId) -> bool {
+    let painted = cutlass_model::PaintLayers::of(draft);
+    let picture = find_segment(draft, id).and_then(|(track_index, index)| {
+        let track = &draft.tracks[track_index];
+        let segment = &track.segments[index];
+        (track.kind == cutlass_model::TrackType::Video
+            && !track.attribute.contains(TrackAttribute::HIDE))
+        .then(|| {
+            (
+                segment.target.clone(),
+                drawn_at((painted.at(track_index, index), track_index, index)),
+            )
+        })
+    });
+    let over = |key: (i32, usize, usize), segment: &Segment| {
+        picture.as_ref().is_some_and(|(clip, drawn)| {
+            if drawn_at(key) <= *drawn {
+                return false;
+            }
+            let (start, end) = (clip.start.0, clip.start.0.saturating_add(clip.duration.0));
+            let (from, to) = (
+                segment.target.start.0,
+                segment
+                    .target
+                    .start
+                    .0
+                    .saturating_add(segment.target.duration.0),
+            );
+            from < end && start < to
+        })
+    };
+    draft
+        .tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, track)| !track.attribute.contains(TrackAttribute::HIDE))
+        .flat_map(|(track_index, track)| {
+            let painted = &painted;
+            track
+                .segments
+                .iter()
+                .enumerate()
+                .map(move |(index, segment)| {
+                    (
+                        (painted.at(track_index, index), track_index, index),
+                        segment,
+                    )
+                })
+        })
+        .any(|(key, segment)| {
+            segment.visible
+                && match segment.bound_clip() {
+                    Some(clip) => &clip == id,
+                    None => over(key, segment),
+                }
+                && is_effect_material(draft, segment)
+                && segment_package_id(draft, segment)
+                    .and_then(bundled_recipe)
+                    .is_some_and(cutlass_effects::Recipe::reads_subject)
         })
 }
 
@@ -1075,7 +1150,8 @@ mod tests {
         let mut track = Track::main(id);
         track.kind = TrackType::Effect;
         track.segments.push(segment);
-        draft.tracks.push(track);
+        // A new effect row opens at the top, over what is already there.
+        draft.tracks.insert(0, track);
     }
 
     fn publish_invert(temp: &Temp, store: &mut Store) {
@@ -1110,12 +1186,12 @@ mod tests {
 
         let mut hidden = red_draft();
         add_global(&mut hidden, "fx", INVERT, 11_000, 1_000_000);
-        hidden.tracks[1].attribute = TrackAttribute(TrackAttribute::HIDE);
+        hidden.tracks[0].attribute = TrackAttribute(TrackAttribute::HIDE);
         assert_eq!(draw(&hidden, &store, 0), RED);
 
         let mut invisible = red_draft();
         add_global(&mut invisible, "fx", INVERT, 11_000, 1_000_000);
-        invisible.tracks[1].segments[0].visible = false;
+        invisible.tracks[0].segments[0].visible = false;
         assert_eq!(draw(&invisible, &store, 0), RED);
 
         let mut missing = red_draft();
@@ -1142,19 +1218,30 @@ mod tests {
     }
 
     #[test]
-    fn paint_order_decides_whether_the_effect_sees_the_solid() {
+    fn the_rows_decide_whether_the_effect_sees_the_solid() {
         let temp = Temp::new("order");
         let mut store = Store::new();
         publish_invert(&temp, &mut store);
 
+        // On a row under the solid's, the effect has nothing under it to
+        // change, whatever its layer number, and the solid covers it.
         let mut below = red_draft();
-        below.tracks[0].segments[0].render_index = 10;
-        add_global(&mut below, "fx", INVERT, 0, 1_000_000);
+        add_global(&mut below, "fx", INVERT, 11_000, 1_000_000);
+        let effect = below.tracks.remove(0);
+        below.tracks.push(effect);
         assert_eq!(draw(&below, &store, 0), RED);
 
+        // Between two rows it changes the lower and the upper covers it.
         let mut between = red_draft();
-        add_color(&mut between, "blue", "0xFF0000FF", 20_000);
         add_global(&mut between, "fx", INVERT, 11_000, 1_000_000);
+        add_color(&mut between, "blue", "0xFF0000FF", 0);
+        let blue = between.tracks[0].segments.pop().expect("blue");
+        let mut row = Track::main("blue");
+        row.segments.push(blue);
+        between.tracks.insert(0, row);
+        assert_eq!(draw(&between, &store, 0), BLUE);
+        // Free layer leaves the effect on its row.
+        between.config.free_layer = true;
         assert_eq!(draw(&between, &store, 0), BLUE);
     }
 
@@ -1251,7 +1338,7 @@ mod tests {
         let mut track = Track::main("fx");
         track.kind = TrackType::Effect;
         track.segments.push(segment);
-        video.tracks.push(track);
+        video.tracks.insert(0, track);
         assert_eq!(draw(&video, &store, 0), CYAN);
 
         let mut plugin = red_draft();
@@ -1266,7 +1353,7 @@ mod tests {
         let mut track = Track::main("fx");
         track.kind = TrackType::PluginEffect;
         track.segments.push(segment);
-        plugin.tracks.push(track);
+        plugin.tracks.insert(0, track);
         assert_eq!(draw(&plugin, &store, 0), CYAN);
     }
 

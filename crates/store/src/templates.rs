@@ -14,7 +14,9 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cutlass_model::{
-    Draft, MaterialId, Micros, SegmentId, template_material, template_segment, template_slots,
+    Draft, MaterialId, Medium, Micros, SegmentId, TemplateMark, TemplateRules, template_length,
+    template_material, template_music, template_places, template_segment, template_slots,
+    template_texts,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -38,10 +40,27 @@ pub struct TemplateInfo {
     /// Where the gallery files it, such as "Travel"; empty when unfiled.
     #[serde(default)]
     pub category: String,
+    /// What a person may change beyond the marks.
+    #[serde(default, skip_serializing_if = "TemplateRules::is_default")]
+    pub rules: TemplateRules,
+    /// The time its card picture is drawn at.
+    #[serde(default, skip_serializing_if = "is_start")]
+    pub cover: Micros,
     /// Keys this build does not name.
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
 }
+
+/// Whether `time` is the start, the cover a template gets unless its
+/// author picks another.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_start(time: &Micros) -> bool {
+    time.0 == 0
+}
+
+/// The folder in a template that holds its card's moving preview: a few
+/// frames across it, as `00.jpg`, `01.jpg` and on.
+pub const TEMPLATE_PREVIEW_DIR: &str = "preview";
 
 /// One template in the gallery.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,27 +69,114 @@ pub struct ListedTemplate {
     pub name: String,
     pub category: String,
     pub duration: Micros,
-    /// How many photos or videos it takes.
+    /// How many places a person fills: a group of slots counts once.
     pub slots: usize,
+    /// What it asks for, as the card says it.
+    pub summary: TemplateSummary,
     pub width: i32,
     pub height: i32,
+    /// The time its card picture is drawn at.
+    pub cover: Micros,
     /// When the template was saved: its file's time.
     pub modified: SystemTime,
 }
 
+/// What a template asks a person for: its places by kind, its editable
+/// texts and whether its music may be swapped.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TemplateSummary {
+    pub videos: usize,
+    pub photos: usize,
+    pub stickers: usize,
+    pub texts: usize,
+    pub music: bool,
+}
+
+impl TemplateSummary {
+    /// What `draft`'s marks ask for. A place that takes a photo or a video
+    /// counts as a video unless its sample is a photo.
+    #[must_use]
+    pub fn of(draft: &Draft) -> Self {
+        let mut summary = Self {
+            texts: template_texts(draft).len(),
+            music: template_music(draft).is_some(),
+            ..Self::default()
+        };
+        for place in template_places(&template_slots(draft)) {
+            match (place[0].takes, place[0].sample) {
+                (cutlass_model::SlotTakes::Sticker, _) | (_, Medium::Sticker) => {
+                    summary.stickers += 1;
+                }
+                (cutlass_model::SlotTakes::Photo, _)
+                | (cutlass_model::SlotTakes::Either, Medium::Photo) => summary.photos += 1,
+                _ => summary.videos += 1,
+            }
+        }
+        summary
+    }
+
+    /// The kinds it asks for, as words: "video, photo, text, music".
+    #[must_use]
+    pub fn kinds(&self) -> Vec<&'static str> {
+        [
+            (self.videos > 0, "video"),
+            (self.photos > 0, "photo"),
+            (self.stickers > 0, "sticker"),
+            (self.texts > 0, "text"),
+            (self.music, "music"),
+        ]
+        .into_iter()
+        .filter_map(|(on, word)| on.then_some(word))
+        .collect()
+    }
+}
+
+/// How a project is saved as a template: its name and category, the
+/// rules a person using it keeps to, and whether every slot's new media
+/// plays its own sound (`None` leaves each slot as marked).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TemplateSave {
+    pub name: String,
+    pub category: String,
+    pub rules: TemplateRules,
+    pub sound: Option<bool>,
+    /// The time its card picture is drawn at.
+    pub cover: Micros,
+}
+
 /// Save the project at `project` as a template under `root`, named `name`
-/// and filed under `category`, and return the template's folder.
-///
-/// A project with no slots is refused: there would be nothing to fill. A
-/// linked file outside the project is copied into the template's
-/// `Resources`, so the template carries every file it plays. On any
-/// failure nothing is left under `root`.
+/// and filed under `category`, and return the template's folder. As
+/// [`save_as_template_with`] with the default rules.
 pub fn save_as_template(
     project: &Path,
     root: &Path,
     name: &str,
     category: &str,
 ) -> Result<PathBuf, StoreError> {
+    save_as_template_with(
+        project,
+        root,
+        &TemplateSave {
+            name: name.to_owned(),
+            category: category.to_owned(),
+            ..TemplateSave::default()
+        },
+    )
+}
+
+/// Save the project at `project` as a template under `root` as `save`
+/// says, and return the template's folder.
+///
+/// A project with no slots is refused: there would be nothing to fill. A
+/// linked file outside the project, at any depth of compound clips, is
+/// copied into the template's `Resources`, so the template carries every
+/// file it plays. On any failure nothing is left under `root`.
+pub fn save_as_template_with(
+    project: &Path,
+    root: &Path,
+    save: &TemplateSave,
+) -> Result<PathBuf, StoreError> {
+    let (name, category) = (save.name.as_str(), save.category.as_str());
     let name = name.trim();
     if name.is_empty() {
         return Err(StoreError::EmptyName);
@@ -85,6 +191,9 @@ pub fn save_as_template(
         copy_tree(project, &target)?;
         let mut copied = Folder::read(&target)?;
         carry_linked_media(&mut copied, &target)?;
+        if let Some(sound) = save.sound {
+            set_slot_sound(&mut copied.draft, sound);
+        }
         name.clone_into(&mut copied.draft.name);
         copied.draft.update_time = unix_millis();
         copied.save(&target)?;
@@ -94,6 +203,8 @@ pub fn save_as_template(
                 format_version: TEMPLATE_FORMAT_VERSION,
                 name: name.to_owned(),
                 category: category.trim().to_owned(),
+                rules: save.rules,
+                cover: save.cover,
                 rest: Map::new(),
             },
         )
@@ -114,14 +225,18 @@ pub fn listed_template(path: &Path) -> Option<ListedTemplate> {
     let modified = fs::metadata(path.join(TEMPLATE_FILE))
         .and_then(|metadata| metadata.modified())
         .unwrap_or(UNIX_EPOCH);
+    // What it plays, whether or not the file's length was kept up to date.
+    let duration = folder.draft.duration.max(template_length(&folder.draft));
     Some(ListedTemplate {
         path: path.to_path_buf(),
         name: info.name,
         category: info.category,
-        duration: folder.draft.duration,
-        slots: template_slots(&folder.draft).len(),
+        duration,
+        slots: template_places(&template_slots(&folder.draft)).len(),
+        summary: TemplateSummary::of(&folder.draft),
         width: folder.draft.canvas_config.width,
         height: folder.draft.canvas_config.height,
+        cover: info.cover.clamp(Micros(0), duration.max(Micros(0))),
         modified,
     })
 }
@@ -150,6 +265,7 @@ pub fn list_templates(root: &Path) -> Vec<ListedTemplate> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TemplateInside {
     pub name: String,
+    pub rules: TemplateRules,
     /// The template's draft, with every file it plays pointing into the
     /// project's `Resources`.
     pub draft: Draft,
@@ -169,19 +285,7 @@ pub fn template_inside(template: &Path, project: &Path) -> Result<TemplateInside
     let mut copied: Vec<PathBuf> = Vec::new();
     let carried = (|| {
         let mut carried: Vec<(String, String)> = Vec::new();
-        let paths = draft
-            .materials
-            .videos
-            .iter_mut()
-            .map(|video| &mut video.path)
-            .chain(
-                draft
-                    .materials
-                    .audios
-                    .iter_mut()
-                    .map(|audio| &mut audio.path),
-            );
-        for path in paths {
+        for path in media_paths(&mut draft) {
             if path.is_empty() || Path::new(path.as_str()).is_absolute() {
                 continue;
             }
@@ -217,6 +321,7 @@ pub fn template_inside(template: &Path, project: &Path) -> Result<TemplateInside
     }
     Ok(TemplateInside {
         name: info.name,
+        rules: info.rules,
         draft,
         copied,
     })
@@ -240,7 +345,12 @@ pub fn use_template(template: &Path, projects: &Path) -> Result<PathBuf, StoreEr
         draft.update_time = now;
         draft.fps = inside.draft.fps;
         draft.canvas_config = inside.draft.canvas_config.clone();
-        let material = template_material(MaterialId::new("template-1"), &info.name, inside.draft);
+        let material = template_material(
+            MaterialId::new("template-1"),
+            &info.name,
+            inside.draft,
+            inside.rules,
+        );
         let segment = template_segment(SegmentId::new("template-clip-1"), &material, Micros(0))
             .ok_or(StoreError::NoSlots)?;
         draft.duration = segment.target.duration;
@@ -263,6 +373,38 @@ pub fn use_template(template: &Path, projects: &Path) -> Result<PathBuf, StoreEr
 pub fn delete_template(path: &Path) -> Result<(), StoreError> {
     read_info(path)?;
     fs::remove_dir_all(path).map_err(|error| io(path, &error))
+}
+
+/// Mark every slot of `draft` that takes moving video to play the new
+/// media's own sound, or to leave it silent.
+fn set_slot_sound(draft: &mut Draft, sound: bool) {
+    for segment in draft
+        .tracks
+        .iter_mut()
+        .flat_map(|track| &mut track.segments)
+    {
+        if let Some(TemplateMark::Slot { muted, .. }) = segment.template_mark.as_mut() {
+            *muted = !sound;
+        }
+    }
+}
+
+/// Every video and sound file path `draft` plays, at any depth of
+/// compound clips.
+fn media_paths(draft: &mut Draft) -> Vec<&mut String> {
+    let materials = &mut draft.materials;
+    let mut paths: Vec<&mut String> = materials
+        .videos
+        .iter_mut()
+        .map(|video| &mut video.path)
+        .chain(materials.audios.iter_mut().map(|audio| &mut audio.path))
+        .collect();
+    for compound in &mut materials.drafts {
+        if let Some(inner) = compound.draft.as_deref_mut() {
+            paths.extend(media_paths(inner));
+        }
+    }
+    paths
 }
 
 fn read_info(path: &Path) -> Result<TemplateInfo, StoreError> {
@@ -293,21 +435,12 @@ fn write_info(path: &Path, info: &TemplateInfo) -> Result<(), StoreError> {
 /// its `Resources`, and point the material at the copy.
 fn carry_linked_media(folder: &mut Folder, target: &Path) -> Result<(), StoreError> {
     let resources = target.join(crate::folder::RESOURCES_DIR);
-    let paths = folder
-        .draft
-        .materials
-        .videos
-        .iter_mut()
-        .map(|video| &mut video.path)
-        .chain(
-            folder
-                .draft
-                .materials
-                .audios
-                .iter_mut()
-                .map(|audio| &mut audio.path),
-        );
-    for path in paths {
+    let mut carried: Vec<(String, String)> = Vec::new();
+    for path in media_paths(&mut folder.draft) {
+        if let Some((_, stored)) = carried.iter().find(|(from, _)| from == path) {
+            path.clone_from(stored);
+            continue;
+        }
         let source = PathBuf::from(path.as_str());
         if path.is_empty() || !source.is_absolute() {
             continue;
@@ -331,6 +464,7 @@ fn carry_linked_media(folder: &mut Folder, target: &Path) -> Result<(), StoreErr
                 )
             })
             .ok_or_else(|| StoreError::MissingMedia { path: copy.clone() })?;
+        carried.push((path.clone(), stored.clone()));
         *path = stored;
     }
     Ok(())
@@ -338,7 +472,7 @@ fn carry_linked_media(folder: &mut Folder, target: &Path) -> Result<(), StoreErr
 
 /// The first free folder under `root` for `name`: the name made safe for
 /// a folder, then "… 2", "… 3", ….
-fn free_folder(root: &Path, name: &str) -> Result<PathBuf, StoreError> {
+pub(crate) fn free_folder(root: &Path, name: &str) -> Result<PathBuf, StoreError> {
     let stem: String = name
         .chars()
         .map(|c| {
@@ -399,13 +533,13 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use cutlass_model::{
-        Draft, MaterialVideo, MetaType, Micros, Segment, SlotTakes, TemplateMark, TimeRange,
-        template_clip, template_slots,
+        Draft, MaterialVideo, MetaType, Micros, Segment, SlotTakes, TemplateMark, TemplateRules,
+        TimeRange, template_clip, template_slots,
     };
 
     use super::{
-        TEMPLATE_FILE, delete_template, list_templates, listed_template, save_as_template,
-        template_inside, use_template,
+        TEMPLATE_FILE, TemplateSave, delete_template, list_templates, listed_template,
+        save_as_template, save_as_template_with, template_inside, use_template,
     };
     use crate::{Folder, StoreError};
 
@@ -527,6 +661,102 @@ mod tests {
         let refused = save_as_template(&project, &root, "Broken", "");
         assert!(matches!(refused, Err(StoreError::MissingMedia { path }) if path == outside));
         assert!(!root.join("Broken").exists());
+    }
+
+    #[test]
+    fn files_inside_a_compound_clip_are_carried_both_ways() {
+        let temp = Temp::new();
+        let outside = temp.path.join("nested.mp4");
+        fs::write(&outside, b"nested").unwrap();
+        let path = project(&temp.path, true, None);
+        let mut folder = Folder::read(&path).unwrap();
+        let mut inner = Draft::empty("inner");
+        let mut video = MaterialVideo::new("n");
+        video.kind = MetaType::Video.as_str().to_owned();
+        video.path = outside.to_string_lossy().into_owned();
+        inner.materials.videos.push(video);
+        inner.tracks[0]
+            .segments
+            .push(Segment::new("n1", "n", TimeRange::new(0, 1_000_000)));
+        folder
+            .draft
+            .materials
+            .drafts
+            .push(cutlass_model::MaterialDraft::compound(
+                "compound".into(),
+                "Inner",
+                inner,
+            ));
+        folder.draft.tracks[0].segments.push(Segment::new(
+            "c",
+            "compound",
+            TimeRange::new(2_000_000, 1_000_000),
+        ));
+        folder.save(&path).unwrap();
+        let root = temp.path.join("Templates");
+        let template = save_as_template(&path, &root, "Nested", "").unwrap();
+        fs::remove_file(&outside).unwrap();
+        let nested_path = |draft: &Draft| {
+            draft.materials.drafts[0]
+                .draft
+                .as_ref()
+                .unwrap()
+                .materials
+                .videos[0]
+                .path
+                .clone()
+        };
+        let saved = Folder::read(&template).unwrap().draft;
+        assert_eq!(nested_path(&saved), "Resources/nested.mp4");
+        assert_eq!(
+            fs::read(template.join("Resources/nested.mp4")).unwrap(),
+            b"nested"
+        );
+        // Read for another project, the nested file is copied there too.
+        let other = temp.path.join("Other");
+        fs::create_dir_all(&other).unwrap();
+        let inside = template_inside(&template, &other).unwrap();
+        let stored = nested_path(&inside.draft);
+        assert_eq!(fs::read(other.join(&stored)).unwrap(), b"nested");
+    }
+
+    #[test]
+    fn the_rules_and_what_a_template_asks_for_are_kept() {
+        let temp = Temp::new();
+        let project = project(&temp.path, true, None);
+        let root = temp.path.join("Templates");
+        let rules = TemplateRules {
+            flexible: true,
+            freezes_follow: false,
+            tracks_follow: true,
+        };
+        let template = save_as_template_with(
+            &project,
+            &root,
+            &TemplateSave {
+                name: "Ruled".to_owned(),
+                category: String::new(),
+                rules,
+                sound: Some(false),
+                cover: Micros(500_000),
+            },
+        )
+        .unwrap();
+        let listed = listed_template(&template).unwrap();
+        assert_eq!(listed.cover, Micros(500_000).min(listed.duration));
+        assert_eq!(listed.slots, 1);
+        assert_eq!(listed.summary.videos, 1);
+        assert_eq!(listed.summary.kinds(), ["video"]);
+        let inside = template_inside(&template, &temp.path.join("Other")).unwrap();
+        assert_eq!(inside.rules, rules);
+        assert!(matches!(
+            inside.draft.tracks[0].segments[0].template_mark,
+            Some(TemplateMark::Slot { muted: true, .. })
+        ));
+        // A new project from it keeps the rules on its template clip.
+        let made = use_template(&template, &temp.path.join("Projects")).unwrap();
+        let draft = Folder::read(&made).unwrap().draft;
+        assert_eq!(draft.materials.drafts[0].template_rules, rules);
     }
 
     #[test]

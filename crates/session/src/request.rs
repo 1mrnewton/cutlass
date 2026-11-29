@@ -263,6 +263,9 @@ pub enum Request {
     /// Store fade-in and fade-out durations. The segment volume stays.
     SetFade {
         segment_id: SegmentId,
+        /// The new fade record's id when the clip has none; left empty, one
+        /// is made from the clip's id.
+        #[serde(default)]
         fade_id: MaterialId,
         fade_in: Micros,
         fade_out: Micros,
@@ -570,6 +573,12 @@ pub enum Request {
         distance: f64,
         angle: f64,
         opacity: f64,
+    },
+    /// Fade the shape's edge out over `softness` canvas pixels, 0 to 512;
+    /// a soft circle is a glow. 0 makes the edge hard again.
+    SetShapeSoftness {
+        segment_id: SegmentId,
+        softness: f64,
     },
     /// Place the bundled effect `effect_id`, such as `recipe/shake`, from
     /// `start` for `duration`. `track_id` is created as an effect row when
@@ -968,7 +977,12 @@ pub enum Request {
         canvas_id: MaterialId,
     },
     /// Store the project frame rate. `drop_frame` is a timecode label.
-    SetFrameRate { fps: f64, drop_frame: bool },
+    SetFrameRate {
+        fps: f64,
+        /// The drop-frame timecode label; off when left out.
+        #[serde(default)]
+        drop_frame: bool,
+    },
     /// Store the drop-frame timecode label. The frame rate stays.
     SetDropFrame { on: bool },
     /// Store the project color space. The preview is not retinted.

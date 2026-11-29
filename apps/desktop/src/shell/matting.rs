@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 
 use cutlass_effects::{Brush, Matting, MattingMode, Pick, PickClick, Stroke, segment_matting};
-use cutlass_eval::{MatteAsk, matte_ask, matte_ask_with};
+use cutlass_eval::{MatteAsk, matte_ask, matte_ask_with, subject_ask, subject_matting};
 use cutlass_model::{MaterialId, MaterialRef, Micros, SegmentId};
 use cutlass_session::Request;
 use cutlass_store::find_matte;
@@ -24,6 +24,10 @@ use super::{Landing, Shell, ShellError};
 
 /// The job's label, which the inspector looks for to show its progress.
 pub(crate) const MATTE_JOB: &str = "Remove BG";
+
+/// The label of the job that finds the person a body effect lights, for a
+/// clip that does not remove its own background.
+pub(crate) const SUBJECT_JOB: &str = "Finding the person";
 
 /// The model download's label.
 const MODEL_JOB: &str = "Download the Remove BG model";
@@ -112,14 +116,18 @@ fn load_follower(dir: &Path, compute: Compute) -> Result<Box<dyn Follower + Send
 /// `keep`. `false` when that cannot be told for some clip.
 fn used_mattes(draft: &cutlass_model::Draft, root: &Path, keep: &mut Vec<PathBuf>) -> bool {
     for segment in draft.tracks.iter().flat_map(|track| &track.segments) {
-        let Some(matting) = segment_matting(draft, segment) else {
-            continue;
+        // Remove BG's matte, else the one a body effect finds the subject
+        // with.
+        let asked = match segment_matting(draft, segment) {
+            Some(matting) if !matting.ready() => continue,
+            Some(_) => matte_ask(draft, Some(root), &segment.id),
+            None if subject_matting(draft, segment).is_some() => {
+                subject_ask(draft, Some(root), &segment.id)
+            }
+            None => continue,
         };
-        if !matting.ready() {
-            continue;
-        }
         // A file that is gone may not even name a matte: keep them all.
-        let Ok(ask) = matte_ask(draft, Some(root), &segment.id) else {
+        let Ok(ask) = asked else {
             return false;
         };
         if !ask.source.is_file() {
@@ -427,7 +435,7 @@ impl Shell {
         {
             return Ok(());
         }
-        self.start_matte(root, ask)
+        self.start_matte(root, ask, false)
     }
 
     /// Download Remove BG's model, Custom removal's follower when `custom`,
@@ -483,25 +491,28 @@ impl Shell {
             return;
         }
         self.matte_swept = Some(revision);
-        let Some(ask) = self.missing_matte(&root) else {
+        let Some((ask, body)) = self.missing_matte(&root) else {
             return;
         };
         let tried = failure_key(&ask);
-        if let Err(error) = self.start_matte(root, ask) {
+        if let Err(error) = self.start_matte(root, ask, body) {
             self.matte_failed.insert(tried);
-            cutlass_logger::warn!("{MATTE_JOB}: {error}");
+            cutlass_logger::warn!("{}: {error}", if body { SUBJECT_JOB } else { MATTE_JOB });
         }
     }
 
-    /// The first clip's matte the project lacks whose model is here.
-    fn missing_matte(&self, root: &Path) -> Option<MatteAsk> {
+    /// The first clip's matte the project lacks whose model is here, and
+    /// whether it is only for a body effect's subject.
+    fn missing_matte(&self, root: &Path) -> Option<(MatteAsk, bool)> {
         let draft = self.draft()?;
         draft
             .tracks
             .iter()
             .flat_map(|track| &track.segments)
             .filter_map(|segment| {
-                let matting = segment_matting(draft, segment)?;
+                // Remove BG's matte, else the subject a body effect reads.
+                let own = segment_matting(draft, segment);
+                let matting = own.clone().or_else(|| subject_matting(draft, segment))?;
                 let here = match matting.mode {
                     MattingMode::Auto => auto_model_here(),
                     MattingMode::Custom => follow_model_here(),
@@ -509,9 +520,20 @@ impl Shell {
                 if !here {
                     return None;
                 }
-                matte_ask(draft, Some(root), &segment.id).ok()
+                if own.is_some() {
+                    matte_ask(draft, Some(root), &segment.id)
+                        .ok()
+                        .map(|ask| (ask, false))
+                } else if super::subject::live() {
+                    // Found as each frame is drawn.
+                    None
+                } else {
+                    subject_ask(draft, Some(root), &segment.id)
+                        .ok()
+                        .map(|ask| (ask, true))
+                }
             })
-            .find(|ask| {
+            .find(|(ask, _)| {
                 find_matte(root, &ask.key(), &ask.range).is_none()
                     && !self.matte_failed.contains(&failure_key(ask))
             })
@@ -519,7 +541,10 @@ impl Shell {
 
     /// Make `ask`'s matte on a job, which redraws the preview when it
     /// lands. The GPU is used when this build has one; the CPU is slower.
-    fn start_matte(&mut self, root: PathBuf, ask: MatteAsk) -> Result<(), ShellError> {
+    /// A `body` matte is only the person a body effect lights, and its job
+    /// says so.
+    fn start_matte(&mut self, root: PathBuf, ask: MatteAsk, body: bool) -> Result<(), ShellError> {
+        let label = if body { SUBJECT_JOB } else { MATTE_JOB };
         let custom = ask.matting.mode == MattingMode::Custom;
         let (folder, weights) = if custom {
             (FOLLOW_FOLDER, FOLLOW_WEIGHTS)
@@ -536,7 +561,7 @@ impl Shell {
         let encoders = self.encoders.clone();
         let kernels = Shell::home().cache().join("kernels");
         let tried = failure_key(&ask);
-        self.start_job(MATTE_JOB, move |progress| {
+        self.start_job(label, move |progress| {
             progress.stage("Loading the model");
             let compute = crate::gpu_trust::compute();
             if let Err(error) = cutlass_vision::keep_kernels_in(&kernels) {
@@ -574,16 +599,18 @@ impl Shell {
             };
             let landing: Landing = Box::new(move |shell: &mut Shell| match made {
                 Ok(()) => {
-                    shell.preview_cache.borrow_mut().clear();
+                    shell.redraw_preview();
                     Ok(())
                 }
                 Err(None) => Ok(()),
                 Err(Some(reason)) => {
-                    cutlass_logger::error!("{MATTE_JOB}: {reason}");
+                    cutlass_logger::error!("{label}: {reason}");
                     shell.matte_failed.insert(tried);
-                    Err(ShellError::Unavailable(format!(
-                        "the background could not be removed: {reason}"
-                    )))
+                    Err(ShellError::Unavailable(if body {
+                        format!("the person could not be found: {reason}")
+                    } else {
+                        format!("the background could not be removed: {reason}")
+                    }))
                 }
             });
             landing

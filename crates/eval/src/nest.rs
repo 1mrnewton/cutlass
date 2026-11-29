@@ -31,7 +31,7 @@ use crate::media::{
 pub(crate) const MAX_COMPOUND_DEPTH: usize = 32;
 
 pub(crate) struct NestedLayer {
-    pub(crate) render_index: i32,
+    pub(crate) paint_layer: i32,
     pub(crate) track_index: usize,
     pub(crate) segment_index: usize,
     pub(crate) placed: NestedPicture,
@@ -145,6 +145,7 @@ pub(crate) fn nest_layers<D: Device>(
     draft: &Draft,
     pass: &mut NestPass<'_, D>,
 ) -> Result<Vec<NestedLayer>, EvalError<D::Error>> {
+    let painted = cutlass_model::PaintLayers::of(draft);
     let mut layers = Vec::new();
     for (track_index, track) in draft.tracks.iter().enumerate() {
         if track.attribute.contains(TrackAttribute::HIDE) {
@@ -165,7 +166,7 @@ pub(crate) fn nest_layers<D: Device>(
                 continue;
             };
             layers.push(NestedLayer {
-                render_index: segment.render_index,
+                paint_layer: painted.at(track_index, segment_index),
                 track_index,
                 segment_index,
                 placed,

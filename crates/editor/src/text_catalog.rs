@@ -309,6 +309,7 @@ pub fn tile_session(tile: CatalogTile<'_>, face: &str) -> (Session, Micros) {
                 &id,
                 preset,
                 false,
+                &mut || MaterialId::new("tile-glow"),
             );
             // A still tile has no loop to play.
             requests.retain(|request| {

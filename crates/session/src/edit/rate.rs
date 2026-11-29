@@ -30,6 +30,15 @@ mod tests {
     use crate::session::Session;
 
     #[test]
+    fn a_frame_rate_sent_without_drop_frame_is_not_drop_frame() {
+        let mut session = Session::open(Draft::empty("D"));
+        let request: Request = serde_json::from_str(r#"{"op":"set_frame_rate","fps":60}"#).unwrap();
+        session.apply(0, &[request]).unwrap();
+        assert_eq!(session.draft().frame_rate(), Some(FrameRate::FPS_60));
+        assert!(!session.draft().is_drop_frame_timecode);
+    }
+
+    #[test]
     fn a_frame_rate_steps_the_clock_and_drop_frame_is_a_label() {
         let mut session = Session::open(Draft::empty("D"));
         let width = session.draft().canvas_config.width;

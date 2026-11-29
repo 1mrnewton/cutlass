@@ -1,13 +1,41 @@
-//! Bilinear sampling of an RGBA picture, as the GPU compositor draws it.
+//! Sampling of an RGBA picture, as the GPU compositor draws it.
 //!
-//! Pixel `i` spans `i..i + 1`, so its center is `i + 0.5`. A point is the
-//! four nearest pixel centers, weighted by distance, with the edge pixel
-//! repeated past the edge. A point on a pixel center is that pixel exactly.
+//! Pixel `i` spans `i..i + 1`, so its center is `i + 0.5`. A picture drawn
+//! at its size or smaller is read bilinearly: a point is the four nearest
+//! pixel centers, weighted by distance, and a point on a pixel center is
+//! that pixel exactly. A picture drawn larger is read more and more through
+//! a cubic B-spline over the sixteen nearest, all of it from 1.25 times its
+//! size up: bilinear weights soften a picture's fine noise more between
+//! pixel centers than on them, so an enlarged noisy picture shows a grid
+//! as wide as its pixels, which the B-spline's even weights do not. The
+//! edge pixel is repeated past the edge either way.
 
 use cutlass_picture::rgba_len;
 
-/// The picture at the continuous point `(u, v)`.
+/// How much of the B-spline a picture read `step` of its pixels to each
+/// drawn pixel takes: none at its size or smaller, all from 1.25 times
+/// its size (a step of 0.8), eased between.
+pub(crate) fn spline_share(step: f64) -> f64 {
+    let t = ((1.0 - step) / 0.2).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The picture at the continuous point `(u, v)`, read at its own size.
+#[cfg(test)]
 pub(crate) fn bilinear(src: &[u8], width: u32, height: u32, u: f64, v: f64) -> Option<[u8; 4]> {
+    smoothed(src, width, height, u, v, 1.0)
+}
+
+/// The picture at the continuous point `(u, v)`, drawn `step` of its
+/// pixels to each drawn pixel along its coarser axis.
+pub(crate) fn smoothed(
+    src: &[u8],
+    width: u32,
+    height: u32,
+    u: f64,
+    v: f64,
+    step: f64,
+) -> Option<[u8; 4]> {
     if width == 0 || height == 0 || !u.is_finite() || !v.is_finite() {
         return None;
     }
@@ -18,28 +46,84 @@ pub(crate) fn bilinear(src: &[u8], width: u32, height: u32, u: f64, v: f64) -> O
     let last_y = f64::from(height - 1);
     let column = |at: f64| at.clamp(0.0, last_x) as usize;
     let row = |at: f64| at.clamp(0.0, last_y) as usize;
-    let (left, right) = (column(x0), column(x0 + 1.0));
-    let (top, bottom) = (row(y0), row(y0 + 1.0));
     let stride = usize::try_from(width).ok()?.checked_mul(4)?;
     let pixel = |cx: usize, cy: usize| {
         let at = cy.checked_mul(stride)?.checked_add(cx.checked_mul(4)?)?;
         src.get(at..at + 4)
     };
+    let (left, right) = (column(x0), column(x0 + 1.0));
+    let (top, bottom) = (row(y0), row(y0 + 1.0));
     let (a, b) = (pixel(left, top)?, pixel(right, top)?);
     let (c, d) = (pixel(left, bottom)?, pixel(right, bottom)?);
-    let mut out = [0_u8; 4];
-    for (channel, slot) in out.iter_mut().enumerate() {
+    let mut value = [0.0_f64; 4];
+    for (channel, slot) in value.iter_mut().enumerate() {
         let upper = f64::from(a[channel]) + (f64::from(b[channel]) - f64::from(a[channel])) * fx;
         let lower = f64::from(c[channel]) + (f64::from(d[channel]) - f64::from(c[channel])) * fx;
-        let value = upper + (lower - upper) * fy;
-        *slot = value.round().clamp(0.0, 255.0) as u8;
+        *slot = upper + (lower - upper) * fy;
+    }
+    let share = spline_share(step);
+    if share > 0.0 {
+        let (wx, wy) = (spline_weights(fx), spline_weights(fy));
+        let mut spline = [0.0_f64; 4];
+        for (j, weight_y) in wy.iter().enumerate() {
+            let cy = row(y0 - 1.0 + j as f64);
+            for (i, weight_x) in wx.iter().enumerate() {
+                let cx = column(x0 - 1.0 + i as f64);
+                let texel = pixel(cx, cy)?;
+                for (channel, slot) in spline.iter_mut().enumerate() {
+                    *slot += f64::from(texel[channel]) * weight_x * weight_y;
+                }
+            }
+        }
+        for (slot, smooth) in value.iter_mut().zip(spline) {
+            *slot += (smooth - *slot) * share;
+        }
+    }
+    let mut out = [0_u8; 4];
+    for (slot, channel) in out.iter_mut().zip(value) {
+        *slot = channel.round().clamp(0.0, 255.0) as u8;
     }
     Some(out)
 }
 
+/// The cubic B-spline's weights for the four pixels around a point `f`
+/// past the second one's center.
+fn spline_weights(f: f64) -> [f64; 4] {
+    let (f2, f3) = (f * f, f * f * f);
+    [
+        (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0,
+        (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0,
+        (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0,
+        f3 / 6.0,
+    ]
+}
+
 /// `src` scaled to `dst_w` by `dst_h`, each output pixel center mapped to
-/// the matching point of the source.
+/// the matching point of the source and read bilinearly, as a backdrop is.
 pub(crate) fn scale(src_w: u32, src_h: u32, src: &[u8], dst_w: u32, dst_h: u32) -> Option<Vec<u8>> {
+    scale_with(src_w, src_h, src, dst_w, dst_h, false)
+}
+
+/// As [`scale`], for a placed picture: read smoother the larger it is
+/// drawn, as [`smoothed`] says.
+pub(crate) fn scale_placed(
+    src_w: u32,
+    src_h: u32,
+    src: &[u8],
+    dst_w: u32,
+    dst_h: u32,
+) -> Option<Vec<u8>> {
+    scale_with(src_w, src_h, src, dst_w, dst_h, true)
+}
+
+fn scale_with(
+    src_w: u32,
+    src_h: u32,
+    src: &[u8],
+    dst_w: u32,
+    dst_h: u32,
+    placed: bool,
+) -> Option<Vec<u8>> {
     if src.len() != rgba_len(src_w, src_h)? || dst_w == 0 || dst_h == 0 {
         return None;
     }
@@ -53,7 +137,8 @@ pub(crate) fn scale(src_w: u32, src_h: u32, src: &[u8], dst_w: u32, dst_h: u32) 
         let v = (f64::from(y) + 0.5) * ky;
         for x in 0..dst_w {
             let u = (f64::from(x) + 0.5) * kx;
-            out.extend_from_slice(&bilinear(src, src_w, src_h, u, v)?);
+            let step = if placed { kx.max(ky) } else { 1.0 };
+            out.extend_from_slice(&smoothed(src, src_w, src_h, u, v, step)?);
         }
     }
     Some(out)
@@ -81,5 +166,50 @@ mod tests {
         let doubled = scale(2, 1, &src, 4, 1).unwrap();
         let reds: Vec<u8> = doubled.chunks(4).map(|pixel| pixel[0]).collect();
         assert_eq!(reds, [10, 15, 25, 30]);
+    }
+
+    #[test]
+    fn a_picture_at_its_size_or_smaller_is_read_bilinearly() {
+        let src = [10, 0, 0, 255, 30, 0, 0, 255];
+        for step in [1.0, 1.5, 4.0] {
+            assert_eq!(smoothed(&src, 2, 1, 1.0, 0.5, step), Some([20, 0, 0, 255]));
+        }
+        assert_eq!(spline_share(1.0), 0.0);
+        assert_eq!(spline_share(0.8), 1.0);
+        assert!((0.0..1.0).contains(&spline_share(0.9)));
+    }
+
+    /// A noisy picture drawn 1.25 times its size keeps its noise even
+    /// across the five-pixel repeat, as the GPU draws it.
+    #[test]
+    fn an_enlarged_noisy_picture_keeps_its_noise_even() {
+        let (side, drawn) = (64_u32, 80_u32);
+        let mut seed = 7_u32;
+        let src: Vec<u8> = (0..side * side)
+            .flat_map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let g = (64 + (seed >> 24) / 2) as u8;
+                [g, g, g, 255]
+            })
+            .collect();
+        let out = scale_placed(side, side, &src, drawn, drawn).unwrap();
+        let out = &out;
+        let mut spread = [0.0_f64; 5];
+        for (phase, slot) in spread.iter_mut().enumerate() {
+            let values: Vec<f64> = (4..drawn - 4)
+                .flat_map(|y| {
+                    (4..drawn - 4)
+                        .filter(move |x| *x as usize % 5 == phase)
+                        .map(move |x| f64::from(out[4 * (y * drawn + x) as usize]))
+                })
+                .collect();
+            let mean = values.iter().sum::<f64>() / values.len() as f64;
+            *slot = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / values.len() as f64;
+        }
+        let low = spread.iter().copied().fold(f64::MAX, f64::min);
+        let high = spread.iter().copied().fold(0.0, f64::max);
+        assert!(low / high > 0.8, "the noise swells and fades: {spread:?}");
+        // A backdrop is still read bilinearly.
+        assert_ne!(&scale(side, side, &src, drawn, drawn).unwrap(), out);
     }
 }

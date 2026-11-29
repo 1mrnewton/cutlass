@@ -9,6 +9,7 @@ use cutlass_model::WordColumns;
 
 use crate::CaptionError;
 use crate::clock::{WordSpan, words};
+use crate::page::Pages;
 
 /// Which selector produced a range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,6 +18,8 @@ pub enum RangeKind {
     Reading,
     Read,
     Keyword,
+    /// A word on the line being spoken, other than the spoken word.
+    Line,
 }
 
 /// A keyword covers `[char_start, char_end)` of one word.
@@ -56,6 +59,10 @@ pub struct Selection {
     pub reading: Vec<TextRange>,
     pub read: Vec<TextRange>,
     pub keyword: Vec<TextRange>,
+    /// Words on the line being spoken, other than the spoken word, when a
+    /// style lights that line; [`light_line`] moves them here from unread
+    /// and read.
+    pub line: Vec<TextRange>,
     /// Recognized columns. Rematch reads these. Nothing here writes a draft.
     pub original: WordColumns,
 }
@@ -117,6 +124,7 @@ pub fn select(
         reading: Vec::new(),
         read: Vec::new(),
         keyword: Vec::new(),
+        line: Vec::new(),
         original: original.clone(),
     };
     for word in words {
@@ -216,7 +224,27 @@ fn push_range(selection: &mut Selection, kind: RangeKind, range: TextRange) {
         RangeKind::Reading => selection.reading.push(range),
         RangeKind::Read => selection.read.push(range),
         RangeKind::Keyword => selection.keyword.push(range),
+        RangeKind::Line => selection.line.push(range),
     }
+}
+
+/// Move the unread and read words of the line holding the spoken word
+/// into [`Selection::line`]. With no word spoken, nothing moves.
+pub fn light_line(selection: &mut Selection, pages: &Pages) {
+    let Some(spoken) = selection.reading.first().map(|range| range.word) else {
+        return;
+    };
+    let Some(line) = pages.lines.iter().find(|line| line.words.contains(&spoken)) else {
+        return;
+    };
+    for list in [&mut selection.unread, &mut selection.read] {
+        let (on, off): (Vec<_>, Vec<_>) = list
+            .drain(..)
+            .partition(|range| line.words.contains(&range.word));
+        *list = off;
+        selection.line.extend(on);
+    }
+    selection.line.sort_by_key(|range| range.word);
 }
 
 fn find_word<'a>(words: &'a [WordSpan<'a>], word: usize) -> Result<&'a WordSpan<'a>, CaptionError> {

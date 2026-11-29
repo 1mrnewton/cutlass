@@ -10,6 +10,7 @@
 
 mod atomic;
 mod backup;
+mod bundle;
 mod enhance;
 mod folder;
 mod hold;
@@ -28,6 +29,9 @@ use std::fmt;
 use std::path::PathBuf;
 
 pub use backup::copy_backup;
+pub use bundle::{
+    BUNDLE_EXTENSION, BUNDLE_FORMAT_VERSION, BundleInfo, export_template, install_bundle, is_bundle,
+};
 pub use cutlass_model::Draft;
 pub use enhance::{EnhanceKey, enhanced_file, find_enhanced};
 pub use folder::{
@@ -47,9 +51,9 @@ pub use relight::{RelightKey, find_relight, relight_file};
 pub use repair::{RepairNote, repair};
 pub use stable::{StableKey, load_camera_path, save_camera_path};
 pub use templates::{
-    ListedTemplate, TEMPLATE_FILE, TEMPLATE_FORMAT_VERSION, TemplateInfo, TemplateInside,
-    delete_template, list_templates, listed_template, save_as_template, template_inside,
-    use_template,
+    ListedTemplate, TEMPLATE_FILE, TEMPLATE_FORMAT_VERSION, TEMPLATE_PREVIEW_DIR, TemplateInfo,
+    TemplateInside, TemplateSave, TemplateSummary, delete_template, list_templates,
+    listed_template, save_as_template, save_as_template_with, template_inside, use_template,
 };
 pub use upgrade::{BUILD, Protocol, upgrade};
 

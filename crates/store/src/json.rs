@@ -77,11 +77,13 @@ impl fmt::Display for JsonLimit {
 ///
 /// A caption that marks no words of its own takes the words its
 /// `subtitle_keywords` spans, so keywords marked in the reference editor show.
+/// Compound clips stored as the reference editor stores them are read back.
 pub fn parse_draft(bytes: &[u8], path: &Path) -> Result<Draft, StoreError> {
     let mut draft: Draft = parse_struct(bytes, path)?;
     for text in &mut draft.materials.texts {
         text.adopt_subtitle_keywords();
     }
+    cutlass_model::compounds_from_file(&mut draft);
     Ok(draft)
 }
 
@@ -205,12 +207,16 @@ impl<'de> de::Visitor<'de> for Walk<'_> {
     }
 }
 
-/// Write one draft. A missing animation duration stays missing.
+/// Write one draft. A missing animation duration stays missing. Compound
+/// clips are written as the reference editor stores them.
 pub fn write_draft(draft: &Draft) -> Result<Vec<u8>, StoreError> {
-    let mut bytes = serde_json::to_vec(draft).map_err(|error| StoreError::Json {
-        path: Path::new("draft_info.json").to_path_buf(),
-        message: error.to_string(),
-    })?;
+    let mut bytes =
+        serde_json::to_vec(&cutlass_model::compounds_to_file(draft)).map_err(|error| {
+            StoreError::Json {
+                path: Path::new("draft_info.json").to_path_buf(),
+                message: error.to_string(),
+            }
+        })?;
     bytes.push(b'\n');
     Ok(bytes)
 }

@@ -20,6 +20,7 @@ mod file;
 mod job;
 mod lines;
 mod model;
+mod onset;
 mod parakeet;
 mod prepare;
 mod search;

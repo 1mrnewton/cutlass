@@ -16,6 +16,8 @@
 use cutlass_model::{Crop, Draft, KeyframeGraph, MaterialRef, Segment, TrackAttribute, clip_at};
 use cutlass_session::{Micros, Request, SegmentId};
 
+use crate::DragKeys;
+
 /// A centre or an edge snaps within this share of the canvas's short side.
 pub const SNAP_REACH: f64 = 0.02;
 /// A turn snaps to a quarter within this many degrees.
@@ -235,6 +237,7 @@ pub fn stage_pick(
     sizes: &dyn TextSizes,
 ) -> Option<SegmentId> {
     let mut found: Option<(cutlass_model::PaintOrder, SegmentId)> = None;
+    let painted = cutlass_model::PaintLayers::of(draft);
     for (track_index, track) in draft.tracks.iter().enumerate() {
         if track.attribute.contains(TrackAttribute::HIDE)
             || track.attribute.contains(TrackAttribute::LOCK)
@@ -254,7 +257,7 @@ pub fn stage_pick(
             if alpha <= 0.0 {
                 continue;
             }
-            let key = cutlass_model::paint_order(segment.render_index, track_index, segment_index);
+            let key = painted.order(track_index, segment_index);
             if found.as_ref().is_some_and(|(top, _)| *top > key) {
                 continue;
             }
@@ -318,6 +321,23 @@ impl StageGesture {
     /// turn to quarters, and the scale to 1.
     #[must_use]
     pub fn step(&self, shift_x: f64, shift_y: f64, pinch: f64, turn: f64) -> StageStep {
+        self.step_held(shift_x, shift_y, pinch, turn, DragKeys::default())
+    }
+
+    /// [`Self::step`] with `keys` held: Shift keeps the move on the axis it
+    /// has gone further along, and the primary key snaps to nothing.
+    #[must_use]
+    pub fn step_held(
+        &self,
+        shift_x: f64,
+        shift_y: f64,
+        pinch: f64,
+        turn: f64,
+        keys: DragKeys,
+    ) -> StageStep {
+        let finite = |value: f64| if value.is_finite() { value } else { 0.0 };
+        let (shift_x, shift_y) = keys.locked(finite(shift_x), finite(shift_y));
+        let snaps = !keys.no_snap;
         let (width, height) = self.canvas;
         let reach = width.min(height) * SNAP_REACH;
         let pinch = if pinch.is_finite() && pinch > 0.0 {
@@ -326,26 +346,26 @@ impl StageGesture {
             1.0
         };
         let mut scale = (self.start.scale * pinch).clamp(MIN_SCALE, MAX_SCALE);
-        if (scale - 1.0).abs() <= SCALE_REACH {
+        if snaps && (scale - 1.0).abs() <= SCALE_REACH {
             scale = 1.0;
         }
         let turn = if turn.is_finite() { turn } else { 0.0 };
         let mut rotation = (self.start.rotation - turn).rem_euclid(360.0);
         let quarter = (rotation / 90.0).round() * 90.0;
-        let square = (rotation - quarter).abs() <= TURN_REACH;
+        let square = snaps && (rotation - quarter).abs() <= TURN_REACH;
         if square {
             rotation = quarter.rem_euclid(360.0);
         }
         let (start_x, start_y) = centre_of(self.canvas, self.start);
-        let finite = |value: f64| if value.is_finite() { value } else { 0.0 };
-        let mut center_x = start_x + finite(shift_x);
-        let mut center_y = start_y + finite(shift_y);
+        let mut center_x = start_x + shift_x;
+        let mut center_y = start_y + shift_y;
         // The drawn half sizes along the canvas axes when the turn is square.
         let (mut half_w, mut half_h) = (self.fitted.0 * scale / 2.0, self.fitted.1 * scale / 2.0);
         if square && (rotation == 90.0 || rotation == 270.0) {
             (half_w, half_h) = (half_h, half_w);
         }
         let mut guides = StageGuides::default();
+        let reach = if snaps { reach } else { -1.0 };
         if let Some(snapped) = snap_axis(center_x, width, half_w, square, reach) {
             guides.vertical = snapped == width / 2.0;
             center_x = snapped;
@@ -570,6 +590,18 @@ fn fitted(
             let (width, height) = cropped(video.crop, width, height);
             (width, height, false)
         }
+        // A compound clip is its inside draft's canvas, cropped, placed as
+        // a video is; an inside with no canvas draws nothing.
+        MaterialRef::Draft(material) => {
+            segment.source_range.as_ref()?;
+            let config = &material.draft.as_deref()?.canvas_config;
+            if config.width <= 0 || config.height <= 0 {
+                return None;
+            }
+            let (width, height) = (f64::from(config.width), f64::from(config.height));
+            let (width, height) = cropped(material.crop, width, height);
+            (width, height, false)
+        }
         MaterialRef::Text(_) => {
             let (width, height) = sizes.text_size(segment, time)?;
             (width, height, true)
@@ -669,6 +701,49 @@ mod tests {
         assert!(near(pose.x, 0.5), "x {}", pose.x);
         // Off the clip there is nothing to key.
         assert_eq!(keyed_pose(&draft, &main, Micros(11)), None);
+    }
+
+    #[test]
+    fn a_compound_clip_is_boxed_as_its_inside_canvas() {
+        let mut draft = draft();
+        let mut inside = Draft::empty("inside");
+        inside.canvas_config.width = 1920;
+        inside.canvas_config.height = 1080;
+        draft.materials.drafts.push(cutlass_model::MaterialDraft {
+            id: "nest".into(),
+            draft: Some(Box::new(inside)),
+            ..cutlass_model::MaterialDraft::default()
+        });
+        let mut row = Track::main("nests");
+        row.flag = TrackFlag::SubVideo;
+        let mut nest = Segment::new("nest", "nest", TimeRange::new(0, 10));
+        nest.source_range = Some(TimeRange::new(0, 10));
+        row.segments.push(nest);
+        draft.tracks.insert(0, row);
+        let id = SegmentId::new("nest");
+        let stage = stage_box(&draft, &id, Micros(0), &NoText).unwrap();
+        assert!(near(stage.width, 1920.0) && near(stage.height, 1080.0));
+        assert!(near(stage.center_x, 960.0) && near(stage.center_y, 540.0));
+
+        // A crop to the left half is fitted to the canvas as a video is.
+        let material = &mut draft.materials.drafts[0];
+        material.crop = Crop {
+            upper_left_x: 0.0,
+            upper_left_y: 0.0,
+            upper_right_x: 0.5,
+            upper_right_y: 0.0,
+            lower_left_x: 0.0,
+            lower_left_y: 1.0,
+            lower_right_x: 0.5,
+            lower_right_y: 1.0,
+        };
+        let stage = stage_box(&draft, &id, Micros(0), &NoText).unwrap();
+        assert!(near(stage.width, 960.0) && near(stage.height, 1080.0));
+
+        // An inside with no canvas draws nothing, so it has no box.
+        let inside = draft.materials.drafts[0].draft.as_deref_mut().unwrap();
+        inside.canvas_config.width = 0;
+        assert_eq!(stage_box(&draft, &id, Micros(0), &NoText), None);
     }
 
     #[test]
@@ -885,11 +960,14 @@ mod tests {
         draft.tracks[0].attribute = TrackAttribute(TrackAttribute::LOCK);
         assert_eq!(at(&draft, 960.0, 540.0), Some(SegmentId::new("main")));
         // The pick follows the drawing: the overlay row moved under main
-        // is covered there, and a higher layer is on top from any row.
+        // is covered there, and with Free layer on a higher layer is on top
+        // from any row.
         let row = under.tracks.remove(0);
         under.tracks.push(row);
         assert_eq!(at(&under, 960.0, 540.0), Some(SegmentId::new("main")));
         under.tracks[1].segments[0].render_index = 1;
+        assert_eq!(at(&under, 960.0, 540.0), Some(SegmentId::new("main")));
+        under.config.free_layer = true;
         assert_eq!(at(&under, 960.0, 540.0), Some(SegmentId::new("over")));
     }
 
@@ -905,6 +983,38 @@ mod tests {
         let step = gesture.step(5.0, 5.0, 1.0, 0.0);
         assert!(near(step.pose.x, 0.0) && near(step.pose.y, 0.0));
         assert!(step.guides.horizontal && step.guides.vertical);
+    }
+
+    #[test]
+    fn shift_keeps_a_move_on_one_axis_and_the_primary_key_lets_go_of_snaps() {
+        let draft = draft();
+        let gesture = stage_gesture(&draft, &SegmentId::new("main"), Micros(0), &NoText).unwrap();
+        let locked = DragKeys {
+            lock_axis: true,
+            ..DragKeys::default()
+        };
+        // Mostly across: the small move up or down is dropped.
+        let across = gesture.step_held(300.0, 40.0, 1.0, 0.0, locked);
+        assert!(near(across.pose.y, gesture.start().y));
+        assert!(!near(across.pose.x, gesture.start().x));
+        // Mostly down: the clip stays where it was across.
+        let down = gesture.step_held(25.0, -300.0, 1.0, 0.0, locked);
+        assert!(near(down.pose.x, gesture.start().x));
+        assert!(!near(down.pose.y, gesture.start().y));
+
+        // Close to the middle it snaps there, unless the primary key is held;
+        // so does a turn near a quarter and a scale near 1.
+        let snapped = gesture.step(5.0, 0.0, 1.02, 2.0);
+        assert!(snapped.guides.vertical);
+        let free = DragKeys {
+            no_snap: true,
+            ..DragKeys::default()
+        };
+        let held = gesture.step_held(5.0, 0.0, 1.02, 2.0, free);
+        assert!(!held.guides.vertical && !held.guides.horizontal);
+        assert!(!near(held.pose.x, snapped.pose.x));
+        assert!(!near(held.pose.scale, snapped.pose.scale));
+        assert!(!near(held.pose.rotation, snapped.pose.rotation));
     }
 
     #[test]

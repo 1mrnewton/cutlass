@@ -125,6 +125,7 @@ fn edit_cause(error: EditError) -> String {
         EditError::TransitionWindow => "the split falls inside a transition window".to_owned(),
         EditError::AlreadyLinked => "the segment is already linked".to_owned(),
         EditError::TrackKind => "the track could not be added".to_owned(),
+        EditError::LaneIndex => "that kind of lane cannot go at that place".to_owned(),
         EditError::MainTrack => "the main track cannot be removed".to_owned(),
         EditError::DuplicateMark => "a marker is already there".to_owned(),
         EditError::DuplicateBeat => "a beat is already there".to_owned(),
@@ -191,6 +192,9 @@ fn edit_cause(error: EditError) -> String {
         EditError::EffectStrength => "the strength must be from zero to one".to_owned(),
         EditError::EffectControl => {
             "the effect has no such control, or the value is outside its range".to_owned()
+        }
+        EditError::RecipeStrength => {
+            "this effect's strength is set by its own controls, such as intensity".to_owned()
         }
         EditError::CanvasColor => "the canvas color is not a hex color".to_owned(),
         EditError::CanvasSize => "the canvas side must be from 1 to 7680".to_owned(),

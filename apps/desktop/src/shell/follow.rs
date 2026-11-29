@@ -40,6 +40,15 @@ pub struct Tracking {
     pub found: Option<cutlass_vision::Part>,
 }
 
+/// A track inside a template run again on a slot's new media: the ask,
+/// and what follows the old track.
+struct Retrack {
+    ask: TrackAsk,
+    followers: Vec<SegmentId>,
+    masks: Vec<SegmentId>,
+    tracking_id: MaterialId,
+}
+
 /// A track a new box fixes: its anchor and its path in canvas units.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fixing {
@@ -518,6 +527,185 @@ impl Shell {
         })
     }
 
+    /// When the template clip `clip` lets tracked stickers and texts follow
+    /// new media, track each of the slots `filled` again that a track inside
+    /// it was made on: the box the old track had at its anchor is followed
+    /// through the new video as a job, and what followed the old track
+    /// follows the new one. It lands as one undo step after the fill. A
+    /// slot filled with a photo keeps its old track.
+    pub(super) fn follow_template_tracks(
+        &mut self,
+        clip: &SegmentId,
+        filled: &[SegmentId],
+    ) -> Result<(), ShellError> {
+        let draft = self.session_draft()?;
+        let Some((material, inside)) = cutlass_model::template_clip(draft, clip) else {
+            return Ok(());
+        };
+        if !material.template_rules.tracks_follow {
+            return Ok(());
+        }
+        let canvas = canvas_size(inside);
+        let mut taken: Vec<String> = Vec::new();
+        let mut retracks = Vec::new();
+        for record in &inside.materials.video_trackings {
+            let target = record.fields.get("segment_id").and_then(|v| v.as_str());
+            let Some(target) = target.map(SegmentId::new) else {
+                continue;
+            };
+            if record.kind != VIDEO_TRACKING || !filled.contains(&target) {
+                continue;
+            }
+            let Some((segment, kind)) = super::placed(inside, &target) else {
+                continue;
+            };
+            let video = matches!(
+                inside.materials.get(segment.material_id.as_str()),
+                Some(MaterialRef::Video(video)) if video.kind != "photo"
+            );
+            if *kind != TrackType::Video || !video {
+                continue;
+            }
+            let Some(path) = record_path(record) else {
+                continue;
+            };
+            let anchor = record
+                .fields
+                .get("anchor")
+                .and_then(|v| v.as_i64())
+                .map_or_else(
+                    || path.samples.first().map_or(Micros(0), |s| s.time),
+                    Micros,
+                );
+            let Some(drawn) = pixels(&path, canvas).at(anchor) else {
+                continue;
+            };
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let size = (canvas.0 as u32, canvas.1 as u32);
+            let mut corners = [(0.0, 0.0); 4];
+            let mut on_clip = true;
+            for (corner, (px, py)) in corners.iter_mut().zip(drawn) {
+                match cutlass_eval::clip_point(inside, segment, anchor, size, px, py) {
+                    Some(point) => *corner = point,
+                    None => on_clip = false,
+                }
+            }
+            if !on_clip {
+                continue;
+            }
+            let masks: Vec<SegmentId> = record
+                .fields
+                .get("masks")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str())
+                .map(SegmentId::new)
+                .collect();
+            let followers: Vec<SegmentId> = inside
+                .tracks
+                .iter()
+                .flat_map(|track| &track.segments)
+                .filter(|other| {
+                    other.extra_material_refs.contains(&record.id) && !masks.contains(&other.id)
+                })
+                .map(|other| other.id.clone())
+                .collect();
+            if followers.is_empty() && masks.is_empty() {
+                continue;
+            }
+            let fresh = (1..)
+                .map(|n| format!("{}.follows-{n}", record.id.as_str()))
+                .find(|id| inside.materials.get(id).is_none() && !taken.contains(id))
+                .unwrap_or_default();
+            taken.push(fresh.clone());
+            retracks.push(Retrack {
+                ask: TrackAsk {
+                    segment_id: target,
+                    at: anchor,
+                    corners,
+                    mode: path.mode,
+                    span: TrackSpan::Both,
+                },
+                followers,
+                masks,
+                tracking_id: MaterialId::new(fresh),
+            });
+        }
+        if retracks.is_empty() {
+            return Ok(());
+        }
+        let session = self.session.as_ref().ok_or(ShellError::NoProject)?;
+        let revision = session.revision();
+        let inside = inside.clone();
+        let readers = self.readers.clone();
+        let root = self.path.clone();
+        let clip = clip.clone();
+        self.start_job("Track", move |progress| {
+            progress.stage("Following the new media");
+            let count = retracks.len();
+            let mut paths = Vec::with_capacity(count);
+            for (index, retrack) in retracks.iter().enumerate() {
+                #[allow(clippy::cast_precision_loss)]
+                let share = |done: f32| (index as f32 + done) / count as f32;
+                let path = track_clip(
+                    &readers,
+                    &inside,
+                    root.as_deref(),
+                    &retrack.ask,
+                    &mut |done| {
+                        progress.fraction(share(done));
+                        !progress.cancelled()
+                    },
+                );
+                let stopped = matches!(path, Err(TrackError::Stopped));
+                paths.push(path);
+                if stopped {
+                    break;
+                }
+            }
+            let landing: Landing = Box::new(move |shell: &mut Shell| {
+                if shell.revision() != Some(revision) {
+                    return Err(ShellError::Unavailable(
+                        "the project changed while the new media was tracked".to_owned(),
+                    ));
+                }
+                let draft = shell.session_draft()?;
+                let Some((_, inside)) = cutlass_model::template_clip(draft, &clip) else {
+                    return Ok(());
+                };
+                let mut changes = Vec::new();
+                for (retrack, path) in retracks.into_iter().zip(paths) {
+                    let path = match path {
+                        Ok(path) => path,
+                        Err(TrackError::Stopped) => return Ok(()),
+                        Err(error) => {
+                            cutlass_logger::warn!("a template track did not follow: {error}");
+                            continue;
+                        }
+                    };
+                    let masks = retrack
+                        .masks
+                        .into_iter()
+                        .filter_map(|id| clip_path(inside, &id, &path).map(|own| (id, own).into()))
+                        .collect();
+                    changes.push(Request::Track {
+                        target: retrack.ask.segment_id,
+                        followers: retrack.followers,
+                        tracking_id: retrack.tracking_id,
+                        anchor: retrack.ask.at,
+                        path,
+                        masks,
+                    });
+                }
+                let requests = cutlass_editor::template_inside_requests(draft, &clip, &changes)
+                    .map_err(|error| ShellError::Unavailable(error.to_string()))?;
+                shell.apply_requests(&requests)
+            });
+            landing
+        })
+    }
+
     /// Start the assistant's tracking job `id` on `ask`: the box in canvas
     /// units is turned into the clip's own frame, and the path is kept for
     /// [`Self::agent_track`]. The draft is not written here; the
@@ -804,13 +992,11 @@ fn followed_record<'a>(draft: &'a Draft, id: &SegmentId) -> Option<&'a RawMateri
         .find(|raw| raw.kind == VIDEO_TRACKING && segment.extra_material_refs.contains(&raw.id))
 }
 
-/// The video clip drawn nearest below clip `id` at `time`: clips are drawn
-/// in order of render index, then row with the top row on top, then place
-/// on the row ([`cutlass_model::paint_order`]).
+/// The video clip drawn nearest below clip `id` at `time`, in the order
+/// clips are drawn ([`cutlass_model::PaintLayers`]).
 fn video_below(draft: &Draft, id: &SegmentId, time: Micros) -> Result<SegmentId, ShellError> {
-    let key = |t: usize, s: usize| {
-        cutlass_model::paint_order(draft.tracks[t].segments[s].render_index, t, s)
-    };
+    let painted = cutlass_model::PaintLayers::of(draft);
+    let key = |t: usize, s: usize| painted.order(t, s);
     let mut own = None;
     for (t, track) in draft.tracks.iter().enumerate() {
         if let Some(s) = track.segments.iter().position(|segment| &segment.id == id) {

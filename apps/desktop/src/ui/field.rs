@@ -1,9 +1,11 @@
 //! Text fields: one line or several, with an optional hint and a leading
 //! icon or unit.
 //!
-//! A field keeps one size whatever its state. Hovering and typing change the
-//! color of its edge, never its width or height. Clicking anywhere in the
-//! box, its padding included, puts the caret in it.
+//! A field keeps one size whatever its state. By default it shows no edge,
+//! hovered or typed in; a field that wants one asks for a hover edge
+//! ([`Field::hover_edge`]), a focus edge ([`Field::focus_edge`]), or both.
+//! An edge changes color, never the field's width or height. Clicking
+//! anywhere in the box, its padding included, puts the caret in it.
 
 use egui::{
     Align, Color32, CornerRadius, FontId, Id, IdSalt, Layout, Rect, Response, RichText, Sense,
@@ -38,8 +40,11 @@ pub struct Field<'t> {
     ink: Color32,
     fill: Color32,
     focus: bool,
+    focus_edge: bool,
+    hover_edge: bool,
     scrub: bool,
     secret: bool,
+    limit: Option<usize>,
     salt: Option<IdSalt>,
 }
 
@@ -73,8 +78,11 @@ impl<'t> Field<'t> {
             ink: tokens::TEXT,
             fill: tokens::FIELD_FILL,
             focus: false,
+            focus_edge: false,
+            hover_edge: false,
             scrub: false,
             secret: false,
+            limit: None,
             salt: None,
         }
     }
@@ -148,6 +156,20 @@ impl<'t> Field<'t> {
         self
     }
 
+    /// Light the edge while the caret is in the field. Off by default: a
+    /// field being typed in looks as it does at rest.
+    pub fn focus_edge(mut self) -> Self {
+        self.focus_edge = true;
+        self
+    }
+
+    /// Show a faint edge while the pointer is over the field. Off by
+    /// default: a hovered field looks as it does at rest.
+    pub fn hover_edge(mut self) -> Self {
+        self.hover_edge = true;
+        self
+    }
+
     /// Let the icon or unit be dragged sideways to change the value, as a
     /// number field's label is. The field reports the drag in
     /// [`FieldResponse::scrub`]; a field with no lead has nothing to drag.
@@ -159,6 +181,12 @@ impl<'t> Field<'t> {
     /// Show dots in place of the text, as for a key or a password.
     pub fn secret(mut self) -> Self {
         self.secret = true;
+        self
+    }
+
+    /// Take at most `chars` characters; typing past them does nothing.
+    pub fn char_limit(mut self, chars: usize) -> Self {
+        self.limit = Some(chars);
         self
     }
 
@@ -214,7 +242,14 @@ impl<'t> Field<'t> {
                 rect,
                 CornerRadius::same(tokens::RADIUS_MD),
                 self.fill,
-                Stroke::new(tokens::HAIRLINE, edge(enabled, hovered, focused)),
+                Stroke::new(
+                    tokens::HAIRLINE,
+                    edge(
+                        enabled,
+                        hovered && self.hover_edge,
+                        focused && self.focus_edge,
+                    ),
+                ),
                 StrokeKind::Inside,
             );
         }
@@ -317,6 +352,9 @@ impl<'t> Field<'t> {
             .margin(egui::Margin::ZERO)
             .desired_width(content.available_width())
             .password(self.secret);
+        if let Some(limit) = self.limit {
+            edit = edit.char_limit(limit);
+        }
         if let Some(hint) = &self.hint {
             edit = edit.hint_text(RichText::new(hint).color(tokens::FAINT));
         }
@@ -394,6 +432,8 @@ mod tests {
         ctx: egui::Context,
         text: String,
         rows: Option<usize>,
+        focus_edge: bool,
+        hover_edge: bool,
     }
 
     struct Frame {
@@ -409,6 +449,8 @@ mod tests {
                 ctx: egui::Context::default(),
                 text: text.to_owned(),
                 rows: None,
+                focus_edge: false,
+                hover_edge: false,
             }
         }
 
@@ -417,6 +459,8 @@ mod tests {
             let mut cancelled = false;
             let mut focused = false;
             let rows = self.rows;
+            let focus_edge = self.focus_edge;
+            let hover_edge = self.hover_edge;
             let text = &mut self.text;
             let mut output = self.ctx.run_ui(
                 egui::RawInput {
@@ -425,10 +469,16 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    let field = match rows {
+                    let mut field = match rows {
                         None => Field::new(text),
                         Some(rows) => Field::multiline(text, rows),
                     };
+                    if focus_edge {
+                        field = field.focus_edge();
+                    }
+                    if hover_edge {
+                        field = field.hover_edge();
+                    }
                     let shown = field.hint("Name").width(200.0).show(ui);
                     committed |= shown.committed;
                     cancelled |= shown.cancelled;
@@ -493,8 +543,26 @@ mod tests {
     }
 
     #[test]
-    fn hover_and_focus_change_the_edge_color_not_the_size() {
+    fn hovering_and_typing_show_no_edge_by_default() {
         let mut run = Run::new("clip");
+        let rest = box_shape(&run.frame(vec![]).output);
+        let inside = rest.rect.center();
+        let hovered = box_shape(&run.frame(vec![Event::PointerMoved(inside)]).output);
+        assert_eq!(hovered.stroke.color, Color32::TRANSPARENT);
+        run.click(inside);
+        // Pointer moved off, so only the focus could light the edge.
+        let focused = run.frame(vec![Event::PointerMoved(pos2(390.0, 290.0))]);
+        assert!(focused.focused);
+        let focused = box_shape(&focused.output);
+        assert_eq!(focused.stroke.color, Color32::TRANSPARENT);
+        assert_eq!(focused.rect, rest.rect);
+    }
+
+    #[test]
+    fn hover_and_focus_edges_change_the_edge_color_not_the_size() {
+        let mut run = Run::new("clip");
+        run.focus_edge = true;
+        run.hover_edge = true;
         let rest = box_shape(&run.frame(vec![]).output);
         assert_eq!(rest.stroke.color, Color32::TRANSPARENT);
 
@@ -583,6 +651,33 @@ mod tests {
         let (scrub, _) = frame(vec![press(unit + vec2(20.0, 4.0), false)]);
         assert_eq!(scrub, None);
         assert_eq!(text, "10");
+    }
+
+    #[test]
+    fn a_char_limit_stops_typing_past_it() {
+        let ctx = egui::Context::default();
+        let mut text = String::new();
+        let mut frame = |events: Vec<Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = Field::new(&mut text)
+                        .char_limit(3)
+                        .width(200.0)
+                        .focus()
+                        .show(ui);
+                },
+            );
+            output.textures_delta.clear();
+        };
+        frame(vec![]);
+        frame(vec![]);
+        frame(vec![Event::Text("abcd".to_owned())]);
+        assert_eq!(text, "abc");
     }
 
     #[test]

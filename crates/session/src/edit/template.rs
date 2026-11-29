@@ -1,15 +1,15 @@
 //! A clip's mark in a project template: a slot, editable text, or the
 //! music the user may swap.
 
-use cutlass_model::{Draft, MaterialRef, SegmentId, TemplateMark};
+use cutlass_model::{Draft, MaterialRef, Medium, SegmentId, TemplateMark};
 
 use super::{EditError, ensure_unlocked, locate};
 
 /// Mark `segment_id` with `mark`, or take its mark off with `None`.
 ///
-/// A slot is a photo or video clip, and one that takes only a video (or
-/// only a photo) must hold one now, so the template previews as it will
-/// play. Editable text is a text clip. Music is a sound clip, and a draft
+/// A slot is a photo, video or sticker clip, and must hold what it takes
+/// now, so the template previews as it will play: a sticker slot holds a
+/// sticker, a video-only slot a video. Editable text is a text clip. Music is a sound clip, and a draft
 /// has one: marking another moves it there.
 pub fn set_template_mark(
     draft: &mut Draft,
@@ -23,7 +23,7 @@ pub fn set_template_mark(
     let fits = match (mark, material) {
         (None, _) => true,
         (Some(TemplateMark::Slot { takes, .. }), Some(MaterialRef::Video(video))) => {
-            takes.accepts(video.is_still())
+            takes.accepts(Medium::of(video))
         }
         (Some(TemplateMark::Text), Some(MaterialRef::Text(_)))
         | (Some(TemplateMark::Music), Some(MaterialRef::Audio(_))) => true,
@@ -63,7 +63,9 @@ mod tests {
         video.kind = MetaType::Video.as_str().to_owned();
         let mut photo = MaterialVideo::new("p");
         photo.kind = MetaType::Photo.as_str().to_owned();
-        draft.materials.videos.extend([video, photo]);
+        let mut sticker = MaterialVideo::new("s");
+        sticker.kind = MetaType::Sticker.as_str().to_owned();
+        draft.materials.videos.extend([video, photo, sticker]);
         draft.materials.texts.push(MaterialText::new("t"));
         draft.materials.audios.push(MaterialAudio {
             id: "a".into(),
@@ -73,6 +75,15 @@ mod tests {
             Segment::new("video", "v", TimeRange::new(0, 1_000_000)),
             Segment::new("photo", "p", TimeRange::new(1_000_000, 1_000_000)),
         ]);
+        let mut stickers = Track {
+            kind: TrackType::Sticker,
+            flag: TrackFlag::None,
+            ..Track::main("stickers")
+        };
+        stickers
+            .segments
+            .push(Segment::new("sticker", "s", TimeRange::new(0, 1_000_000)));
+        draft.tracks.push(stickers);
         let mut text = Track {
             kind: TrackType::Text,
             flag: TrackFlag::None,
@@ -113,6 +124,7 @@ mod tests {
             ("photo", slot()),
             ("words", TemplateMark::Text),
             ("song", TemplateMark::Music),
+            ("sticker", TemplateMark::slot(SlotTakes::Sticker)),
         ] {
             set_template_mark(&mut draft, &SegmentId::new(id), Some(mark)).unwrap();
             assert_eq!(mark_of(&draft, id), Some(mark));
@@ -131,6 +143,8 @@ mod tests {
             ("words", TemplateMark::Music),
             ("photo", TemplateMark::slot(SlotTakes::Video)),
             ("video", TemplateMark::slot(SlotTakes::Photo)),
+            ("sticker", slot()),
+            ("video", TemplateMark::slot(SlotTakes::Sticker)),
         ];
         for (id, mark) in wrong {
             let mut draft = before.clone();

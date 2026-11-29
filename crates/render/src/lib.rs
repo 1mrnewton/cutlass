@@ -20,6 +20,7 @@
 #![forbid(unsafe_code)]
 
 mod blur;
+mod body;
 mod colour;
 mod cross;
 mod cut;
@@ -356,10 +357,15 @@ impl Renderer {
                         fit(*placement),
                     ));
                 }
-                Layer::Blend {
-                    mode,
-                    layers: inner,
-                } => {
+                Layer::Blend { .. } | Layer::Erase(_) => {
+                    let (code, inner) = match layer {
+                        Layer::Blend {
+                            mode,
+                            layers: inner,
+                        } => (mode.code(), inner),
+                        Layer::Erase(inner) => (mix::ERASE, inner),
+                        _ => continue,
+                    };
                     // The clip alone, what is below it, then the two mixed;
                     // the mix is the bottom layer from here on.
                     let top = blur::scratch(&self.pool, device, size);
@@ -368,7 +374,7 @@ impl Renderer {
                     Self::paint(&self.layers, encoder, &below, &bound);
                     let mixed = blur::scratch(&self.pool, device, size);
                     self.mix
-                        .run(device, queue, encoder, &top, &below, &mixed, *mode);
+                        .run(device, queue, encoder, &top, &below, &mixed, code);
                     let uploaded = layer::Uploaded {
                         views: [mixed.clone(), mixed.clone(), mixed],
                         size,
@@ -567,6 +573,54 @@ impl Renderer {
                         device,
                         queue,
                         &canvas_picture(lit, size),
+                        Placement::canvas(size.0, size.1),
+                    ));
+                }
+                Layer::BodyEffect {
+                    steps,
+                    subject,
+                    mask,
+                } => {
+                    if steps.is_empty() {
+                        continue;
+                    }
+                    let first = blur::scratch(&self.pool, device, size);
+                    Self::paint(&self.layers, encoder, &first, &bound);
+                    let before = mask.map(|_| first.clone());
+                    // The subject on a canvas of its own, placed as the
+                    // clip is on this one.
+                    let held = blur::scratch(&self.pool, device, size);
+                    self.draw_into(encoder, &held, size, subject, full)?;
+                    let mut result = self.effects.run_with(
+                        device,
+                        queue,
+                        encoder,
+                        &first,
+                        size,
+                        steps,
+                        Some(&held),
+                    );
+                    // A masked body effect shows only inside its shape.
+                    if let (Some(mask), Some(before)) = (mask, before) {
+                        let kept = blur::scratch(&self.pool, device, size);
+                        let mask = scaled_mask(mask, scale);
+                        self.keep
+                            .run(device, queue, encoder, &before, &result, &kept, &mask)?;
+                        result = kept;
+                    }
+                    let uploaded = layer::Uploaded {
+                        views: [result.clone(), result.clone(), result],
+                        size,
+                        yuv: false,
+                        tone: cutlass_gpu::YuvTone::NONE,
+                        interleaved: false,
+                    };
+                    bound.clear();
+                    bound.push(self.layers.bind(
+                        &self.pool,
+                        device,
+                        queue,
+                        &uploaded,
                         Placement::canvas(size.0, size.1),
                     ));
                 }
@@ -983,6 +1037,91 @@ mod tests {
         assert_eq!(renderer.texture_bytes(), effect, "a frame like the last");
         renderer.draw(&canvas, &plain).unwrap();
         assert_eq!(renderer.texture_bytes(), alone, "the effect's are let go");
+    }
+
+    /// A noisy picture drawn 1.25 times its size, as fog often is: its
+    /// noise must not swell and fade every five canvas pixels, as
+    /// bilinear weights make it, and each pixel is the cubic B-spline of
+    /// the sixteen around it.
+    #[test]
+    fn an_enlarged_noisy_picture_keeps_its_noise_even() {
+        let Some(renderer) = renderer() else { return };
+        let (side, canvas_side) = (64_u32, 80_u32);
+        let mut seed = 7_u32;
+        let grey: Vec<u8> = (0..side * side)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (64 + (seed >> 24) / 2) as u8
+            })
+            .collect();
+        let bytes: Vec<u8> = grey.iter().flat_map(|&g| [g, g, g, 255]).collect();
+        let canvas = renderer.canvas(canvas_side, canvas_side).unwrap();
+        let placement = Placement {
+            to_picture: Affine([0.8, 0.0, 0.0, 0.0, 0.8, 0.0]),
+            picture: (side, side),
+            to_oriented: Affine::IDENTITY,
+            oriented: (side, side),
+            to_texture: Affine::IDENTITY,
+            opacity: 1.0,
+        };
+        let layer = Rgba {
+            width: side,
+            height: side,
+            bytes: &bytes,
+        };
+        renderer
+            .draw(&canvas, &[Layer::Rgba(layer, placement)])
+            .unwrap();
+        let drawn = renderer.read(&canvas).unwrap();
+        let at = |x: u32, y: u32| f64::from(drawn[4 * (y * canvas_side + x) as usize]);
+        // The spread of the noise in each column of the five-pixel repeat.
+        let mut spread = [0.0_f64; 5];
+        for (phase, slot) in spread.iter_mut().enumerate() {
+            let values: Vec<f64> = (4..canvas_side - 4)
+                .flat_map(|y| {
+                    (4..canvas_side - 4)
+                        .filter(move |x| *x as usize % 5 == phase)
+                        .map(move |x| (x, y))
+                })
+                .map(|(x, y)| at(x, y))
+                .collect();
+            let mean = values.iter().sum::<f64>() / values.len() as f64;
+            *slot = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / values.len() as f64;
+        }
+        let (low, high) = spread.iter().fold((f64::MAX, 0.0_f64), |(low, high), v| {
+            (low.min(*v), high.max(*v))
+        });
+        assert!(low / high > 0.8, "the noise swells and fades: {spread:?}");
+        // A few pixels against the B-spline worked out here.
+        let weights = |f: f64| {
+            let (f2, f3) = (f * f, f * f * f);
+            [
+                (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0,
+                (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0,
+                (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0,
+                f3 / 6.0,
+            ]
+        };
+        for (x, y) in [(20_u32, 33_u32), (41, 17), (57, 58)] {
+            let (u, v) = (
+                (f64::from(x) + 0.5) * 0.8 - 0.5,
+                (f64::from(y) + 0.5) * 0.8 - 0.5,
+            );
+            let (bx, by) = (u.floor(), v.floor());
+            let (wx, wy) = (weights(u - bx), weights(v - by));
+            let mut expected = 0.0;
+            for (j, wj) in wy.iter().enumerate() {
+                for (i, wi) in wx.iter().enumerate() {
+                    let (sx, sy) = (bx as i64 - 1 + i as i64, by as i64 - 1 + j as i64);
+                    expected += f64::from(grey[(sy * i64::from(side) + sx) as usize]) * wi * wj;
+                }
+            }
+            assert!(
+                (at(x, y) - expected).abs() <= 1.0,
+                "({x}, {y}): {} vs {expected}",
+                at(x, y)
+            );
+        }
     }
 
     #[test]

@@ -240,9 +240,15 @@ impl Shell {
         self.renders.cache.borrow_mut().clear();
     }
 
+    /// The folder renders and pre-processed clips are kept in.
+    pub(crate) fn renders_folder(&self) -> PathBuf {
+        self.renders.folder.clone()
+    }
+
     #[cfg(test)]
     pub(crate) fn set_renders_folder(&mut self, folder: PathBuf) {
         self.renders = Renders::new(folder);
+        self.precompiled.forget();
     }
 }
 

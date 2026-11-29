@@ -1,8 +1,9 @@
 //! Which lanes take which clips, and where a clip may start.
 //!
 //! A still picture (a sticker, a GIF, a photo or an image) may also sit on a
-//! sticker lane. A compound clip may also sit on a lane of the kind it was
-//! made on, so one made of text keeps to text lanes.
+//! sticker lane. A compound clip is a video, whatever it holds, as in the
+//! reference editor; one an older build left on another lane may still move
+//! along that lane.
 
 use cutlass_model::{Draft, MaterialRef, Micros, Segment, Track, TrackType};
 
@@ -26,13 +27,9 @@ pub(super) fn check(
                 || (track.kind == TrackType::Sticker
                     && matches!(video.kind.as_str(), "sticker" | "gif" | "photo" | "image"))
         }
-        Some(MaterialRef::Draft(nest)) => {
+        Some(MaterialRef::Draft(_)) => {
             matches!(track.kind, TrackType::Video | TrackType::Composition)
-                || nest
-                    .draft
-                    .as_ref()
-                    .and_then(|inside| inside.tracks.first())
-                    .is_some_and(|host| host.kind == track.kind)
+                || track.segments.iter().any(|other| other.id == segment.id)
         }
         Some(MaterialRef::Audio(_)) => track.kind == TrackType::Audio,
         Some(MaterialRef::Text(_)) => matches!(
@@ -90,7 +87,7 @@ mod tests {
     }
 
     #[test]
-    fn a_compound_made_of_text_moves_on_text_lanes_and_into_a_new_one() {
+    fn a_compound_made_of_text_moves_along_its_old_text_lane_but_onto_no_other() {
         use cutlass_model::{MaterialDraft, MaterialText, TrackId};
 
         let mut draft = Draft::empty("D");
@@ -124,21 +121,35 @@ mod tests {
             )
             .unwrap();
         let index = crate::new_lane_index(&session.draft().tracks, &TrackType::Text);
+        assert_eq!(
+            session
+                .apply(
+                    session.revision(),
+                    &[
+                        Request::InsertTrackAt {
+                            track_id: TrackId::new("more"),
+                            kind: TrackType::Text,
+                            index,
+                        },
+                        Request::Move {
+                            segment_id: "nest".into(),
+                            track_id: "more".into(),
+                            start: Micros(0),
+                        },
+                    ],
+                )
+                .unwrap_err(),
+            EditError::LaneKind
+        );
+        // A video lane takes it, the main one included.
         session
             .apply(
                 session.revision(),
-                &[
-                    Request::InsertTrackAt {
-                        track_id: TrackId::new("more"),
-                        kind: TrackType::Text,
-                        index,
-                    },
-                    Request::Move {
-                        segment_id: "nest".into(),
-                        track_id: "more".into(),
-                        start: Micros(0),
-                    },
-                ],
+                &[Request::Move {
+                    segment_id: "nest".into(),
+                    track_id: "main".into(),
+                    start: Micros(0),
+                }],
             )
             .unwrap();
     }

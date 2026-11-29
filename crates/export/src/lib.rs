@@ -24,6 +24,7 @@ pub use config::{
     AudioExport, ExportError, ExportRequest, GIF_SHORT_SIDES, MAX_EDGE, MAX_FRAMES, ProresProfile,
     SidecarKind, SidecarRequest, VIDEO_SHORT_SIDES, coded_size, output_size, validate,
 };
+pub use cutlass_audio::Levels;
 pub use movie::{
     MOVIE_SOUND, MovieLayout, MovieSources, part_path, video_bitrate, write_animation, write_movie,
     write_movie_with, write_sound,
@@ -37,7 +38,7 @@ pub use proxy::{
     proxy_side, wants_proxy,
 };
 pub use run::{
-    ExportResult, ExportRun, ExportedFrame, export, export_sound, frame_indexes,
+    ExportResult, ExportRun, ExportedFrame, export, export_sound, frame_indexes, measure_sound,
     same_software_pixels,
 };
 pub use sidecars::{sidecar_text, write_sidecar};

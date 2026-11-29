@@ -209,6 +209,11 @@ pub trait Export {
     /// What became of job `job_id`: `None` while it is still writing, what
     /// it wrote once it has, or why it failed.
     fn poll(&mut self, job_id: &str) -> Result<Option<String>, String>;
+    /// The loudness and peaks of the project's mix, as an export would
+    /// carry it, in words. Nothing is written.
+    fn measure(&mut self) -> Result<String, String> {
+        Err("this host cannot measure the mix".to_owned())
+    }
 }
 
 /// One registry call, after arguments have been parsed or built by the host.
@@ -299,6 +304,8 @@ pub enum Invocation {
         /// Whether an existing file would be replaced.
         replace: bool,
     },
+    /// Measure the loudness and peaks of the project's mix.
+    ExportMeasure,
     /// Ask what became of an export.
     ExportPoll {
         /// The id returned by start.
@@ -682,6 +689,7 @@ where
                     _ => format!("job={id}"),
                 })
             }
+            Invocation::ExportMeasure => self.export.measure().map_err(ToolError::Host),
             Invocation::ExportPoll { job_id } => self
                 .export
                 .poll(&job_id)
@@ -1008,7 +1016,11 @@ fn description(name: &str) -> &'static str {
              writes the one frame at the player's time (move it with player.seek first); one \
              ending in .mp4 or .mov writes the whole project as H.264 video; no other ending \
              is written. It answers job=<id>, with \"finished\" when the file is already \
-             written; otherwise export.poll says when."
+             written; otherwise export.poll says when. input \"loudness\" writes nothing: it \
+             measures the whole project's mix as an export carries it and answers its \
+             integrated loudness (LUFS, EBU R128), loudness range, momentary and short-term \
+             maxima, true and sample peaks, and how many samples pass full scale, which the \
+             file clips. Online video plays near -14 LUFS; keep the true peak under -1 dBTP."
         }
         "export.poll" => {
             "What became of an export: pending while it is still writing (poll again), \
@@ -1847,6 +1859,9 @@ fn read_request(index: usize, value: serde_json::Value) -> Result<Request, Strin
 const EXPORT_ENDINGS: &[&str] = &["png", "mp4", "mov", "m4v"];
 
 fn parse_export(arguments: &str) -> Result<Invocation, ToolError> {
+    if unquoted(arguments.trim()).eq_ignore_ascii_case("loudness") {
+        return Ok(Invocation::ExportMeasure);
+    }
     for (keyword, replace) in [("replace", true), ("new", false)] {
         if let Some(path) = headed(arguments, keyword).map(unquoted)
             && !path.is_empty()
@@ -2982,6 +2997,12 @@ mod tests {
             }
         );
         assert!(registry.parse("export.start", "new \"\"").is_err());
+        for asked in ["loudness", " \"loudness\" ", "Loudness"] {
+            assert_eq!(
+                registry.parse("export.start", asked).unwrap(),
+                Invocation::ExportMeasure
+            );
+        }
         // A track id loses its quotes too, and `""` is the id-less main track.
         for (asked, id) in [
             ("track \"main\"", "main"),

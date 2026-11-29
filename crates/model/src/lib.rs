@@ -14,6 +14,7 @@
 pub mod animation;
 mod bin;
 mod clip;
+mod compound_file;
 mod draft;
 mod enums;
 pub mod graphs;
@@ -39,6 +40,7 @@ pub use animation::{
 };
 pub use bin::{BinFolder, BinLink, BinPath, VirtualStore};
 pub use clip::{Clip, Flip, Point, UniformScale};
+pub use compound_file::{compounds_from_file, compounds_to_file};
 pub use draft::{COVER_FILE, CanvasConfig, Cover, Draft, DraftConfig, THUMBNAIL_FILE};
 pub use enums::{
     AnimType, ApplyType, CanvasRatio, CropRatio, HdrDisplayMode, HdrType, KeyframeCurve,
@@ -60,34 +62,36 @@ pub use keyframe::{
 };
 pub use linkage::{KindSwitches, LinkageSettings, linkage_from_biz};
 pub use materials::{
-    Algorithm, BloomParams, Bubble, CAPTION_STYLE_KEYS, CaptionTemplateInfo, ConstantSpeedError,
-    Crop, CurveSpeed, FreezeInfo, Kept, MAX_CURVE, MAX_FONT_AXES, MAX_GLOW_LEAN,
-    MaterialAnimations, MaterialAudio, MaterialAudioFade, MaterialCanvas, MaterialColorConfig,
-    MaterialDraft, MaterialEffect, MaterialHsl, MaterialPictureAdjust, MaterialPluginEffect,
-    MaterialRef, MaterialShape, MaterialSpeed, MaterialText, MaterialTransition, MaterialVideo,
-    MaterialVideoEffect, Materials, MotionBlur, PatternChange, RawMaterial, Reframe, Relight,
-    RichFill, RichFont, RichPaint, RichPattern, RichShadow, RichSolid, RichStroke, RichStyle,
-    RichText, SHAPE_ARROW, SHAPE_CONTOUR, SHAPE_FILL, SHAPE_LINE, SHAPE_LINE_WIDTH, SHAPE_PEN,
-    SHAPE_SHADOW, SHAPE_SIZE, SHAPE_STROKE_WIDTH, ShapeKind, ShapePoint, SpeedPoint, SpeedPreset,
-    StickerAnimation, SubtitleKeywords, TEXT_BOLD_WIDTH, TEXT_ITALIC_DEGREE, TextRange,
-    TimeMarkItem, VideoAlgorithm, VideoStable, VisibleBeat, VisibleMark, WordColumns,
-    beat_timeline_time, blend_extents, blend_window, clip_mark_time, constant_target_duration,
-    curve_speed_at, curve_speed_factor, curve_target_duration, keywords_in_ranges, new_beats,
-    new_time_mark, read_font_axes, referenced_time_marks, segment_beats, segment_bloom,
-    segment_time_mark, set_time_mark_items, set_user_beats, source_time_at, split_curve,
-    time_mark_items, track_holds_beats, user_beats, visible_beats, visible_marks, write_font_axes,
+    Algorithm, BloomParams, Bubble, CAPTION_STYLE_KEYS, COMBINATION_KIND, CaptionTemplateInfo,
+    ConstantSpeedError, Crop, CurveSpeed, FreezeInfo, Kept, MAX_CURVE, MAX_FONT_AXES,
+    MAX_GLOW_LEAN, MaterialAnimations, MaterialAudio, MaterialAudioFade, MaterialCanvas,
+    MaterialColorConfig, MaterialDraft, MaterialEffect, MaterialHsl, MaterialPictureAdjust,
+    MaterialPluginEffect, MaterialRef, MaterialShape, MaterialSpeed, MaterialText,
+    MaterialTransition, MaterialVideo, MaterialVideoEffect, Materials, MotionBlur, PatternChange,
+    RawMaterial, Reframe, Relight, RichFill, RichFont, RichPaint, RichPattern, RichShadow,
+    RichSolid, RichStroke, RichStyle, RichText, SHAPE_ARROW, SHAPE_CONTOUR, SHAPE_FILL, SHAPE_LINE,
+    SHAPE_LINE_WIDTH, SHAPE_PEN, SHAPE_SHADOW, SHAPE_SIZE, SHAPE_STROKE_WIDTH, ShapeKind,
+    ShapePoint, SpeedPoint, SpeedPreset, StickerAnimation, SubtitleKeywords, TEXT_BOLD_WIDTH,
+    TEXT_ITALIC_DEGREE, TextRange, TimeMarkItem, VideoAlgorithm, VideoStable, VisibleBeat,
+    VisibleMark, WordColumns, beat_timeline_time, blend_extents, blend_window, clip_mark_time,
+    constant_target_duration, curve_speed_at, curve_speed_factor, curve_target_duration,
+    keywords_in_ranges, new_beats, new_time_mark, read_font_axes, referenced_time_marks,
+    segment_beats, segment_bloom, segment_time_mark, set_time_mark_items, set_user_beats,
+    source_time_at, split_curve, time_mark_items, track_holds_beats, user_beats, visible_beats,
+    visible_marks, write_font_axes,
 };
 pub use meta::MetaType;
-pub use paint::{PaintOrder, paint_order};
+pub use paint::{PaintLayers, PaintOrder, is_free_picture, paint_order};
 pub use relationship::{LinkPair, Relationship};
 pub use segment::{APPLY_ONE_CLIP, HdrSettings, ResponsiveLayout, Segment};
 pub use shape_keys::{
-    MAX_SHAPE_SHADOW_DISTANCE, MAX_SHAPE_SIZE, MAX_SHAPE_STROKE, SHAPE_STYLE_KEYS, ShapeStyleKey,
-    shape_style_at,
+    MAX_SHAPE_SHADOW_DISTANCE, MAX_SHAPE_SIZE, MAX_SHAPE_SOFTNESS, MAX_SHAPE_STROKE,
+    SHAPE_STYLE_KEYS, ShapeStyleKey, shape_style_at,
 };
 pub use template_mark::{
-    SlotTakes, TemplateMark, TemplateSlot, template_clip, template_length, template_material,
-    template_music, template_segment, template_slots, template_texts, template_unfilled,
+    Medium, SlotFit, SlotTakes, TemplateMark, TemplateRules, TemplateSlot, template_clip,
+    template_group_mates, template_length, template_material, template_music, template_places,
+    template_segment, template_slots, template_texts, template_unfilled,
 };
 pub use text_keys::{
     GLOW_RANGE_KEYS, GLOW_STRENGTH_KEYS, TEXT_STYLE_KEYS, TextStyleKey, glow_at, glow_keyed,

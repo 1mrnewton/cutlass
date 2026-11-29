@@ -49,6 +49,7 @@ use cutlass_transcription::{
 
 mod assistant;
 mod beats;
+mod bundled;
 mod compound;
 mod cover;
 mod effect_preview;
@@ -61,6 +62,7 @@ mod inspector;
 mod listen;
 mod masks;
 mod offscreen;
+
 #[cfg(test)]
 pub(crate) use offscreen::tests::{
     absent, movie_middle_and_corner, still_middle_and_corner, vignette_draft,
@@ -72,6 +74,7 @@ mod transition;
 pub use template::{SlotView, TemplateAsk, TemplateClip, TemplateText, template_card_id};
 pub use transition::TransitionDrop;
 mod matting;
+mod precompile;
 mod reframe;
 mod relight;
 mod render;
@@ -80,13 +83,15 @@ mod shape;
 mod sound;
 mod speech_model;
 mod stable;
+mod subject;
+pub use subject::install as find_subjects_live;
 mod sync;
 mod template;
 mod thumbnail;
 mod update;
 
 pub use assistant::AgentRun;
-pub(crate) use assistant::log_tool_call;
+pub(crate) use assistant::{log_tool_call, loudness_text};
 pub use speech_model::SPEECH_MODEL_QUESTION;
 pub use update::RUNNING_VERSION;
 
@@ -247,6 +252,9 @@ impl std::fmt::Display for ShellError {
             }
             Self::Edit(EditError::EffectStrength) => {
                 formatter.write_str("the strength must be from zero to one")
+            }
+            Self::Edit(EditError::RecipeStrength) => {
+                formatter.write_str("this effect's controls set how strong it is")
             }
             Self::Edit(EditError::CanvasColor) => {
                 formatter.write_str("the canvas color is not a hex color")
@@ -802,6 +810,7 @@ pub struct Shell {
     mask_draw: Option<MaskDraw>,
     /// Stretches of the timeline drawn ahead, which the preview plays.
     renders: render::Renders,
+    precompiled: precompile::Precompiled,
     proxies: proxy::Proxies,
     /// The lanes as last built, with the revision they were built at.
     lanes_cache: RefCell<Option<(u64, Arc<[LaneView]>)>>,
@@ -864,6 +873,9 @@ pub struct Shell {
     gap_menu: Option<GapMenu>,
     /// Auto snap. A new window starts on. The draft does not store it.
     snapping: bool,
+    /// The keys held during the drag under way: Shift keeps it on one axis
+    /// and the primary key lets go of snapping while held.
+    drag_keys: cutlass_editor::DragKeys,
     /// The split tool cuts a clip at the pointer instead of moving it.
     blade: bool,
     /// Clips on a speed curve draw it on their bar.
@@ -1026,6 +1038,7 @@ impl Shell {
             mask_page_seen: false,
             mask_draw: None,
             renders: render::Renders::new(Self::home().renders()),
+            precompiled: precompile::Precompiled::default(),
             proxies: proxy::Proxies::new(proxy::home_folder()),
             lanes_cache: RefCell::new(None),
             bars_cache: RefCell::new(None),
@@ -1063,6 +1076,7 @@ impl Shell {
             clip_menu: None,
             gap_menu: None,
             snapping: true,
+            drag_keys: cutlass_editor::DragKeys::default(),
             blade: false,
             speed_curves: false,
             selected_marker: None,
@@ -1268,10 +1282,20 @@ impl Shell {
     /// frame, with the key it is stored under. Asked for when the frame
     /// ends while missing.
     pub fn file_poster(&mut self, path: &Path) -> Option<(ThumbKey, Option<Arc<Thumb>>)> {
+        self.file_frame(path, Micros(0))
+    }
+
+    /// The frame of the file at `path` at `time` in it, as
+    /// [`Self::file_poster`] gives the first.
+    pub fn file_frame(
+        &mut self,
+        path: &Path,
+        time: Micros,
+    ) -> Option<(ThumbKey, Option<Arc<Thumb>>)> {
         let thumbnails = self.thumbnails.as_ref()?;
         let key = ThumbKey {
             path: path.to_path_buf(),
-            time: Micros(0),
+            time,
         };
         let thumb = thumbnails.get(&key);
         if thumb.is_none() {
@@ -2807,13 +2831,19 @@ impl Shell {
     pub fn preview_texture(&mut self) -> Result<Option<(egui::TextureId, [u32; 2])>, ShellError> {
         let time = self.sample_time().0;
         let main = self.session.as_ref().ok_or(ShellError::NoProject)?;
-        // A render standing for this stretch plays in its place.
+        // A render standing for this stretch plays in its place; else
+        // pre-processed clips play their files.
         let key = self.render_key_if_any();
-        let (session, preview_cache, revision) =
-            match key.and_then(|key| self.renders.at(key, Micros(time))) {
-                Some(render) => (&render.session, &self.renders.cache, None),
-                None => (main, &self.preview_cache, Some(main.revision())),
-            };
+        let render = key.and_then(|key| self.renders.at(key, Micros(time)));
+        let precompiled = render
+            .is_none()
+            .then(|| self.precompiled_session())
+            .flatten();
+        let (session, preview_cache, revision) = match (render, &precompiled) {
+            (Some(render), _) => (&render.session, &self.renders.cache, None),
+            (None, Some(copy)) => (&**copy, &self.precompiled.cache, Some(main.revision())),
+            (None, None) => (main, &self.preview_cache, Some(main.revision())),
+        };
         let readers = self.proxies.preview(&self.readers);
         let Some(gpu) = self.gpu.as_mut() else {
             return Ok(None);
@@ -2908,9 +2938,15 @@ impl Shell {
     pub fn preview_bytes(&self) -> Result<Picture, ShellError> {
         let main = self.session.as_ref().ok_or(ShellError::NoProject)?;
         let time = self.sample_time();
-        let (session, cache, revision) = match self.rendered_at(time) {
-            Some(render) => (&render.session, &self.renders.cache, None),
-            None => (main, &self.preview_cache, Some(main.revision())),
+        let render = self.rendered_at(time);
+        let precompiled = render
+            .is_none()
+            .then(|| self.precompiled_session())
+            .flatten();
+        let (session, cache, revision) = match (render, &precompiled) {
+            (Some(render), _) => (&render.session, &self.renders.cache, None),
+            (None, Some(copy)) => (&**copy, &self.precompiled.cache, Some(main.revision())),
+            (None, None) => (main, &self.preview_cache, Some(main.revision())),
         };
         let mut device = SoftwareDevice::new();
         let root = self.path.clone();
@@ -3236,6 +3272,15 @@ impl Shell {
             .as_ref()
             .filter(|drag| &drag.id == id)
             .map_or((0.0, 0.0), |drag| (drag.grab_x, drag.grab_y))
+    }
+
+    /// Where the pointer pressed for the drag of clip `id`, in points.
+    #[must_use]
+    pub fn clip_press(&self, id: &SegmentId) -> Option<(f32, f32)> {
+        self.clip_drag
+            .as_ref()
+            .filter(|drag| &drag.id == id)
+            .map(|drag| (drag.press_x, drag.press_y))
     }
 
     /// A body drag that stayed on the press is a click, not a move.
@@ -3856,6 +3901,7 @@ impl Shell {
                 .iter()
                 .all(|track| track.segments.is_empty());
             self.place_medium(material_id, track_id, start, duration, None, first_clip)
+                .map(drop)
         }
     }
 
@@ -3939,6 +3985,7 @@ impl Shell {
             }
         };
         self.place_medium(material_id, track_id, start, duration, lane, first_clip)
+            .map(drop)
     }
 
     /// Add a library item at the end of its lane: main for a picture, else the
@@ -3988,24 +4035,308 @@ impl Shell {
         duration: Micros,
         lane: Option<TrackType>,
         first_clip: bool,
-    ) -> Result<(), ShellError> {
+    ) -> Result<SegmentId, ShellError> {
+        let segment_id = self.put_medium(
+            material_id,
+            (track_id, lane),
+            TimeRange::new(start.0, duration.0),
+            false,
+        )?;
+        self.reveal = Some(segment_id.clone());
+        self.select(Some(segment_id.clone()));
+        if first_clip {
+            let _ = self.zoom_fit();
+        }
+        Ok(segment_id)
+    }
+
+    /// Write one clip of `material_id` over `span` on the row, opening the
+    /// lane first when it names a kind; with `fold`, into the last undo
+    /// step instead of a new one.
+    fn put_medium(
+        &mut self,
+        material_id: &str,
+        (track_id, lane): (TrackId, Option<TrackType>),
+        span: TimeRange,
+        fold: bool,
+    ) -> Result<SegmentId, ShellError> {
         let place = MediaPlace {
             track_id,
             segment_id: SegmentId::new(self.fresh("seg")),
             material_id: material_id.to_owned(),
-            start,
-            duration,
+            start: span.start,
+            duration: span.duration,
             new_lane: lane,
         };
         let requests = media_requests(self.session_draft()?, &place, self.linkage_enabled());
-        let segment_id = place.segment_id;
-        self.apply_requests(&requests)?;
-        self.reveal = Some(segment_id.clone());
-        self.select(Some(segment_id));
+        if fold {
+            let session = self.session.as_mut().ok_or(ShellError::NoProject)?;
+            let revision = session.revision();
+            let next = session
+                .fold(revision, &requests)
+                .map_err(ShellError::Edit)?;
+            cutlass_logger::info!(
+                "edit {} folded: revision {revision} to {next}",
+                request_names(&requests)
+            );
+        } else {
+            self.apply_requests(&requests)?;
+        }
+        Ok(place.segment_id)
+    }
+
+    /// Whether library card `id` is an imported file, which can be carried
+    /// with others picked.
+    #[must_use]
+    pub fn is_media(&self, id: &str) -> bool {
+        self.draft()
+            .is_some_and(|draft| material_span(draft, id).is_some())
+    }
+
+    /// Where several library files dropped at `x`, `y` land, on the scale
+    /// and gap rules of [`Self::library_landing`]: the span the first
+    /// file's kind takes end to end. `None` when it would miss or a file is
+    /// not media.
+    #[must_use]
+    pub fn media_landing(
+        &self,
+        material_ids: &[String],
+        x: f64,
+        y: f64,
+        gap: Option<usize>,
+    ) -> Option<LibraryLanding> {
+        let (runs, _) = self.media_runs(material_ids).ok()?;
+        let (kind, files) = runs.first()?;
+        let duration = run_length(files);
+        let gesture = DropGesture {
+            kind: kind.clone(),
+            duration,
+            pointer: Pointer {
+                x: self.time_zero_x(x),
+                y,
+            },
+            scale: self.scale(),
+            playhead: self.playhead,
+            snap_threshold: self.snap_threshold(),
+        };
+        let outcome = drop_gesture(self.draft()?, &gesture).ok()?;
+        let start = match &outcome {
+            DropOutcome::Place { start, .. } | DropOutcome::NewLane { start, .. } => *start,
+            DropOutcome::Miss => return None,
+        };
+        if let Some(boundary) = gap
+            && self.gap_lane_index(kind, boundary).is_some()
+        {
+            return Some(LibraryLanding::NewLane {
+                row: boundary,
+                kind: kind.clone(),
+                start,
+                duration,
+            });
+        }
+        Some(match outcome {
+            DropOutcome::Place { track_id, .. } => LibraryLanding::Row {
+                track_id,
+                start,
+                duration,
+            },
+            _ => self.new_lane_landing(kind.clone(), start, duration),
+        })
+    }
+
+    /// Place several library files at once, as one undo step, dropped at
+    /// `x`, `y` as [`Self::drop_library`] takes one, the first file the one
+    /// the pointer carried. The first file's kind goes end to end where
+    /// [`Self::media_landing`] says; any other kind (sound under pictures)
+    /// end to end from the same time on a row of its kind with room, or a
+    /// new one. Each keeps its order, and the clips made are picked.
+    ///
+    /// The first drop on an empty timeline is placed by the empty ruler's
+    /// scale. Fitting the lanes to it then would move it from under the
+    /// pointer, so the lanes keep that scale unless what landed starts at
+    /// zero, where a fit leaves it in place.
+    pub fn drop_media(
+        &mut self,
+        material_ids: &[String],
+        x: f64,
+        y: f64,
+        gap: Option<usize>,
+    ) -> Result<(), ShellError> {
+        let unfitted = !self.fitted && self.cut_duration().0 == 0;
+        let (pixel_size, view_origin) = (self.pixel_size, self.view_origin);
+        self.drop_media_here(material_ids, x, y, gap)?;
+        if unfitted && self.first_start().is_some_and(|start| start.0 > 0) {
+            self.pixel_size = pixel_size;
+            self.view_origin = view_origin;
+            self.fitted = true;
+        }
+        Ok(())
+    }
+
+    /// When the earliest clip of the cut starts.
+    fn first_start(&self) -> Option<Micros> {
+        self.draft()?
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .map(|segment| segment.target.start)
+            .min()
+    }
+
+    fn drop_media_here(
+        &mut self,
+        material_ids: &[String],
+        x: f64,
+        y: f64,
+        gap: Option<usize>,
+    ) -> Result<(), ShellError> {
+        if let [one] = material_ids {
+            return self.drop_library(one, x, y, gap);
+        }
+        let missed = || ShellError::Unavailable("the drag missed the lanes".to_owned());
+        let landing = self
+            .media_landing(material_ids, x, y, gap)
+            .ok_or_else(missed)?;
+        let (runs, first_clip) = self.media_runs(material_ids)?;
+        match landing {
+            LibraryLanding::Row {
+                track_id, start, ..
+            } => self.place_runs(runs, Some((track_id, None)), start, first_clip),
+            LibraryLanding::NewLane { kind, start, .. } => {
+                let track_id = TrackId::new(self.fresh("track"));
+                let opened = gap.and_then(|boundary| self.gap_lane_index(&kind, boundary));
+                let Some(index) = opened else {
+                    return self.place_runs(runs, Some((track_id, Some(kind))), start, first_clip);
+                };
+                // In a gap the lane opens there, in the same undo step.
+                self.gap_lane = Some(Request::InsertTrackAt {
+                    track_id: track_id.clone(),
+                    kind,
+                    index,
+                });
+                let placed = self.place_runs(runs, Some((track_id, None)), start, first_clip);
+                self.gap_lane = None;
+                placed
+            }
+        }
+    }
+
+    /// Add several library files at once, as one undo step: each kind end
+    /// to end where [`Self::add_medium`] puts one, after the last clip of
+    /// its row. The clips made are picked.
+    pub fn add_media(&mut self, material_ids: &[String]) -> Result<(), ShellError> {
+        if let [one] = material_ids {
+            return self.add_medium(one);
+        }
+        let (runs, first_clip) = self.media_runs(material_ids)?;
+        let mut made = Vec::new();
+        let mut fold = false;
+        let mut first_start = None;
+        for (kind, files) in runs {
+            let Append { lane, start } = append_placement(self.session_draft()?, kind);
+            let mut row = match lane {
+                AppendLane::Track(track_id) => (track_id, None),
+                AppendLane::New(kind) => (TrackId::new(self.fresh("track")), Some(kind)),
+            };
+            first_start.get_or_insert(start);
+            let mut at = start;
+            for (id, duration) in files {
+                made.push(self.put_medium(
+                    &id,
+                    row.clone(),
+                    TimeRange::new(at.0, duration.0),
+                    fold,
+                )?);
+                fold = true;
+                row.1 = None;
+                at = Micros(at.0.saturating_add(duration.0));
+            }
+        }
+        self.picked_made(made, first_clip);
+        if let Some(start) = first_start {
+            self.seek(start);
+        }
+        Ok(())
+    }
+
+    /// The files by kind, the first file's kind first, each with its
+    /// length, and whether the timeline was empty before.
+    #[allow(clippy::type_complexity)]
+    fn media_runs(
+        &self,
+        material_ids: &[String],
+    ) -> Result<(Vec<(TrackType, Vec<(String, Micros)>)>, bool), ShellError> {
+        let draft = self.session_draft()?;
+        let mut runs: Vec<(TrackType, Vec<(String, Micros)>)> = Vec::new();
+        for id in material_ids {
+            let (kind, duration) = material_span(draft, id).ok_or_else(|| {
+                ShellError::Unavailable("the media is not in the library".to_owned())
+            })?;
+            if duration.0 <= 0 {
+                continue;
+            }
+            match runs.iter_mut().find(|(run, _)| *run == kind) {
+                Some((_, files)) => files.push((id.clone(), duration)),
+                None => runs.push((kind, vec![(id.clone(), duration)])),
+            }
+        }
+        if runs.is_empty() {
+            return Err(ShellError::Unavailable(
+                "the media has no duration".to_owned(),
+            ));
+        }
+        let first_clip = draft.tracks.iter().all(|track| track.segments.is_empty());
+        Ok((runs, first_clip))
+    }
+
+    /// Lay each run end to end from `start`: the first on `lead` when it
+    /// is given, every other on a row of its kind with room from `start`,
+    /// or a new one.
+    fn place_runs(
+        &mut self,
+        runs: Vec<(TrackType, Vec<(String, Micros)>)>,
+        lead: Option<(TrackId, Option<TrackType>)>,
+        start: Micros,
+        first_clip: bool,
+    ) -> Result<(), ShellError> {
+        let mut made = Vec::new();
+        let mut fold = false;
+        let mut lead = lead;
+        for (kind, files) in runs {
+            let mut row = match lead.take() {
+                Some(row) => row,
+                None => {
+                    let length = run_length(&files);
+                    match free_row(self.session_draft()?, kind.clone(), start, length) {
+                        Some(track_id) => (track_id, None),
+                        None => (TrackId::new(self.fresh("track")), Some(kind)),
+                    }
+                }
+            };
+            let mut at = start;
+            for (id, duration) in files {
+                made.push(self.put_medium(
+                    &id,
+                    row.clone(),
+                    TimeRange::new(at.0, duration.0),
+                    fold,
+                )?);
+                fold = true;
+                row.1 = None;
+                at = Micros(at.0.saturating_add(duration.0));
+            }
+        }
+        self.picked_made(made, first_clip);
+        Ok(())
+    }
+
+    /// Pick the clips just made and bring the first into view.
+    fn picked_made(&mut self, made: Vec<SegmentId>, first_clip: bool) {
+        self.reveal = made.first().cloned();
+        self.select_box(made, false);
         if first_clip {
             let _ = self.zoom_fit();
         }
-        Ok(())
     }
 
     /// Add the text shelf's `card_id` at the playhead, on the first text row
@@ -4184,9 +4515,30 @@ impl Shell {
         Ok(())
     }
 
+    /// Draw the preview again from its files: a job that just landed, such
+    /// as a matte or a depth map, makes the same revision and time draw
+    /// differently, so neither the stored frames nor the shown canvas is
+    /// current.
+    pub(crate) fn redraw_preview(&mut self) {
+        self.preview_cache.borrow_mut().clear();
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.forget();
+        }
+    }
+
     /// Add the effects shelf's `card_id` at the playhead, on the first effect
     /// row with room, else on a new one. It runs over every picture below.
+    ///
+    /// A body effect reads a clip's subject, so it goes over one clip
+    /// alone: the selected picture clip, else the one under the playhead.
+    /// With neither, it goes on a row of its own like any effect, and
+    /// lights the people in the clips under it.
     pub fn add_effect(&mut self, card_id: &str) -> Result<(), ShellError> {
+        if is_body_card(card_id)
+            && let Some((clip, start, duration)) = self.body_target()?
+        {
+            return self.effect_onto(card_id, clip, start, duration);
+        }
         let start = self.playhead;
         let track_id = free_row(
             self.session_draft()?,
@@ -4238,6 +4590,40 @@ impl Shell {
             DropOutcome::NewLane { start, .. } => (TrackId::new(self.fresh("track")), start),
         };
         self.place_effect(card_id, track_id, start, EFFECT_LENGTH, None)
+    }
+
+    /// The picture clip a body effect goes over and its span: the last
+    /// selected one, else the one under the playhead, else none.
+    fn body_target(&self) -> Result<Option<(SegmentId, Micros, Micros)>, ShellError> {
+        let draft = self.session_draft()?;
+        let picked = self
+            .selection
+            .iter()
+            .rev()
+            .find(|id| effect_target(draft, id).is_some())
+            .cloned();
+        let time = self.playhead;
+        let under = || {
+            cutlass_editor::clip_under(draft, &[], time)
+                .filter(|id| effect_target(draft, id).is_some())
+                .or_else(|| {
+                    draft
+                        .tracks
+                        .iter()
+                        .flat_map(|track| &track.segments)
+                        .find(|segment| {
+                            let start = segment.target.start.0;
+                            let end = start.saturating_add(segment.target.duration.0);
+                            (start..end).contains(&time.0)
+                                && effect_target(draft, &segment.id).is_some()
+                        })
+                        .map(|segment| segment.id.clone())
+                })
+        };
+        Ok(picked.or_else(under).and_then(|clip| {
+            let (start, duration) = effect_target(draft, &clip)?;
+            Some((clip, start, duration))
+        }))
     }
 
     /// Place the effects shelf's `card_id` over the picture clip `clip`
@@ -4562,8 +4948,19 @@ impl Shell {
         self.snapping = !self.snapping;
     }
 
+    /// The keys held now, which the next drag step reads. The window sets
+    /// them every frame.
+    pub fn set_drag_keys(&mut self, keys: cutlass_editor::DragKeys) {
+        self.drag_keys = keys;
+    }
+
+    #[must_use]
+    pub fn drag_keys(&self) -> cutlass_editor::DragKeys {
+        self.drag_keys
+    }
+
     fn snap_threshold(&self) -> Micros {
-        if self.snapping {
+        if self.snapping && !self.drag_keys.no_snap {
             snap_window(self.pixel_size)
         } else {
             Micros(-1)
@@ -6165,7 +6562,9 @@ impl Shell {
             .stage
             .as_ref()
             .ok_or_else(|| ShellError::Unavailable("no preview gesture is open".to_owned()))?;
-        let step = live.gesture.step(shift_x, shift_y, pinch, turn);
+        let step = live
+            .gesture
+            .step_held(shift_x, shift_y, pinch, turn, self.drag_keys);
         if step.pose == live.last {
             if let Some(live) = self.stage.as_mut() {
                 live.guides = step.guides;
@@ -7741,6 +8140,30 @@ impl Shell {
         self.run_export(plan)
     }
 
+    /// The loudness and peaks of the whole cut's mix, as a movie or sound
+    /// export in the default format (48 kHz stereo) carries it, read before
+    /// the file clips it at full scale. Nothing is written.
+    pub fn measure_mix(&mut self) -> Result<cutlass_export::Levels, ShellError> {
+        let draft = self.session_draft()?.clone();
+        let range = self.export_range(&draft, ExportSpan::Whole)?;
+        let request = cutlass_export::ExportRequest {
+            range,
+            short_side: 0,
+            codec: CodecId::Aac,
+            bitrate: 0,
+            frame_rate: draft.frame_rate().unwrap_or(FrameRate::FPS_30),
+            container: cutlass_codec::ContainerId::Isobmff,
+            audio: Some(SoundFormat::default().export()),
+            sidecar: None,
+            late_by: 0,
+            constant_rate: false,
+            prores: ProresProfile::Standard,
+        };
+        let root = self.path.clone();
+        let audio = cutlass_export::file_audio(&self.readers, &draft, root.as_deref());
+        cutlass_export::measure_sound(&draft, &request, audio, None).map_err(export_failure)
+    }
+
     fn export_png(&mut self, request: ExportRequest) -> Result<(), ShellError> {
         if !SHORT_SIDES.contains(&request.short_side) {
             return Err(ShellError::Unavailable(
@@ -9081,6 +9504,13 @@ fn draft_has_linkage(draft: &Draft) -> bool {
 }
 
 /// Twelve pixels, in microseconds. A bad pixel size snaps to nothing.
+/// How long a run of files lasts end to end.
+fn run_length(files: &[(String, Micros)]) -> Micros {
+    Micros(files.iter().fold(0_i64, |total, (_, duration)| {
+        total.saturating_add(duration.0)
+    }))
+}
+
 fn snap_window(pixel_size: f64) -> Micros {
     const PIXELS: f64 = 12.0;
     if !pixel_size.is_finite() || pixel_size <= 0.0 {
@@ -9776,6 +10206,15 @@ fn notice_file(file: &str) -> String {
         Some(at) => file[at..].to_owned(),
         None => file,
     }
+}
+
+/// Whether the effects shelf's `card_id` is a body effect: one that reads
+/// the subject of the clip it goes over.
+#[must_use]
+pub(crate) fn is_body_card(card_id: &str) -> bool {
+    effect_of_card(card_id)
+        .and_then(|id| cutlass_effects::bundled_recipe(&id))
+        .is_some_and(|recipe| recipe.reads_subject())
 }
 
 #[cfg(test)]
@@ -12329,6 +12768,89 @@ mod tests {
     }
 
     #[test]
+    fn several_files_drop_or_add_end_to_end_in_one_undo_step() {
+        let temp = Temp::new();
+        empty_project(&temp.path);
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let fixtures =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates/engine/fixtures");
+        desktop.import_file(&fixtures.join("pattern.png")).unwrap();
+        desktop.import_file(&fixtures.join("pattern.jpg")).unwrap();
+        let sound = temp.path.join("tone.wav");
+        write_wav(&sound);
+        desktop.import_file(&sound).unwrap();
+        let draft = desktop.draft().unwrap();
+        let png = draft.materials.videos[0].id.as_str().to_owned();
+        let jpg = draft.materials.videos[1].id.as_str().to_owned();
+        let tone = draft.materials.audios[0].id.as_str().to_owned();
+        let lengths = (
+            draft.materials.videos[0].duration,
+            draft.materials.videos[1].duration,
+        );
+        desktop.pixel_size = 0.001;
+        // The jpg was grabbed, so it leads; the sound goes under, from the
+        // same time.
+        let carried = [jpg.clone(), tone.clone(), png.clone()];
+        let y = crate::tokens::LANE_HEIGHT / 2.0;
+        let landing = desktop.media_landing(&carried, 0.0, y, None).unwrap();
+        assert!(
+            matches!(landing, crate::shell::LibraryLanding::Row { duration, .. } if duration.0 == lengths.1.0 + lengths.0.0),
+            "{landing:?}"
+        );
+        desktop.drop_media(&carried, 0.0, y, None).unwrap();
+        let draft = desktop.draft().unwrap();
+        let main = draft.tracks.iter().find(|track| track.is_main()).unwrap();
+        let on_main: Vec<_> = main
+            .segments
+            .iter()
+            .map(|clip| (clip.material_id.as_str().to_owned(), clip.target.start.0))
+            .collect();
+        assert_eq!(on_main, [(jpg.clone(), 0), (png.clone(), lengths.1.0)]);
+        let audio = draft
+            .tracks
+            .iter()
+            .find(|track| track.kind == TrackType::Audio)
+            .expect("a sound row");
+        assert_eq!(audio.segments.len(), 1);
+        assert_eq!(audio.segments[0].material_id.as_str(), tone);
+        assert_eq!(audio.segments[0].target.start, Micros(0));
+        assert_eq!(desktop.selection().len(), 3, "the clips made are picked");
+        desktop.undo().unwrap();
+        assert!(
+            desktop
+                .draft()
+                .unwrap()
+                .tracks
+                .iter()
+                .all(|track| track.segments.is_empty()),
+            "one undo takes them all"
+        );
+        // The plus puts them after what is there, each kind on its row.
+        desktop.drop_medium(&png, 0.0, y).unwrap();
+        desktop.add_media(&[jpg.clone(), png.clone()]).unwrap();
+        let draft = desktop.draft().unwrap();
+        let main = draft.tracks.iter().find(|track| track.is_main()).unwrap();
+        let starts: Vec<_> = main
+            .segments
+            .iter()
+            .map(|clip| clip.target.start.0)
+            .collect();
+        assert_eq!(starts, [0, lengths.0.0, lengths.0.0 + lengths.1.0]);
+        assert_eq!(desktop.selection().len(), 2);
+        desktop.undo().unwrap();
+        let draft = desktop.draft().unwrap();
+        assert_eq!(
+            draft
+                .tracks
+                .iter()
+                .map(|track| track.segments.len())
+                .sum::<usize>(),
+            1
+        );
+    }
+
+    #[test]
     fn a_linked_import_points_at_the_file_and_copies_nothing() {
         let temp = Temp::new();
         empty_project(&temp.path);
@@ -13162,6 +13684,90 @@ mod tests {
     }
 
     #[test]
+    fn a_job_that_lands_draws_the_preview_again() {
+        let instance = eframe::wgpu::Instance::new(
+            eframe::wgpu::InstanceDescriptor::new_without_display_handle(),
+        );
+        let Ok(state) = pollster::block_on(eframe::egui_wgpu::RenderState::create(
+            &eframe::egui_wgpu::WgpuConfiguration::default(),
+            &instance,
+            None,
+            eframe::egui_wgpu::RendererOptions::default(),
+        )) else {
+            eprintln!("skipped: no GPU");
+            return;
+        };
+        let temp = Temp::new();
+        Folder::new(Draft::empty("draft")).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.attach_gpu(&state);
+        desktop.add_shape("shape:Rectangle").unwrap();
+        desktop.preview_texture().unwrap().expect("a frame");
+        assert!(desktop.gpu.as_ref().unwrap().holds_a_frame());
+        // A matte, depth map or the like landed: the same key is stale.
+        desktop.redraw_preview();
+        assert!(!desktop.gpu.as_ref().unwrap().holds_a_frame());
+        desktop.preview_texture().unwrap().expect("drawn again");
+        assert!(desktop.gpu.as_ref().unwrap().holds_a_frame());
+    }
+
+    #[test]
+    fn a_body_effect_follows_the_selected_clip_else_the_one_under_the_playhead_else_its_own_row() {
+        let temp = Temp::new();
+        touching_cut(&temp.path);
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.pixel_size = 0.001;
+        let card = format!("{}recipe/neon-outline", cutlass_editor::EFFECT_CARD_PREFIX);
+        assert!(crate::shell::is_body_card(&card));
+        assert!(!crate::shell::is_body_card(
+            &cutlass_editor::effect_cards()[0].id
+        ));
+        let bound_to = |desktop: &Shell| {
+            let draft = desktop.draft().unwrap();
+            let id = desktop.selected().unwrap();
+            let segment = draft
+                .tracks
+                .iter()
+                .filter(|track| track.kind == TrackType::Effect)
+                .flat_map(|track| &track.segments)
+                .find(|segment| &segment.id == id)
+                .unwrap();
+            (segment.bound_clip(), segment.target.clone())
+        };
+        desktop.select(None);
+        desktop.seek(Micros(1_500_000));
+        desktop.add_effect(&card).unwrap();
+        assert_eq!(
+            bound_to(&desktop),
+            (
+                Some(SegmentId::new("right")),
+                TimeRange::new(1_000_000, 1_000_000)
+            )
+        );
+        // A picked clip wins over the playhead.
+        desktop.select(Some(SegmentId::new("left")));
+        desktop.add_effect(&card).unwrap();
+        assert_eq!(bound_to(&desktop).0, Some(SegmentId::new("left")));
+        // Dropped off every clip, it goes where it landed, on a row of
+        // its own, and lights whoever is under it.
+        desktop.select(None);
+        let main_row = crate::tokens::LANE_HEIGHT / 2.0;
+        desktop
+            .drop_effect(&card, lane_time(&desktop, 3_000_000.0), main_row)
+            .unwrap();
+        assert_eq!(bound_to(&desktop).0, None);
+        // With nothing picked and nothing under the playhead, the same.
+        desktop.select(None);
+        desktop.seek(Micros(9_000_000));
+        let playhead = desktop.playhead;
+        desktop.add_effect(&card).unwrap();
+        let (bound, span) = bound_to(&desktop);
+        assert_eq!((bound, span.start), (None, playhead));
+    }
+
+    #[test]
     fn an_effect_dropped_on_a_clip_is_drawn_on_that_clip_and_not_on_a_row() {
         let temp = Temp::new();
         touching_cut(&temp.path);
@@ -13515,6 +14121,40 @@ mod tests {
             .max()
             .unwrap();
         assert!(off <= 2, "{off}");
+        // After the clip, nothing.
+        assert_eq!(digest(&seen(length + 10_000)), clear);
+    }
+
+    #[test]
+    fn an_animated_picture_sticker_plays_a_whole_round() {
+        let temp = Temp::new();
+        let mut desktop = sticker_project(&temp);
+        let sticker = cutlass_stickers::sticker("cutlass-anim-fire").unwrap();
+        let clear = digest(&desktop.preview_bytes().unwrap().rgba);
+        desktop.add_sticker("sticker:cutlass-anim-fire").unwrap();
+        let file = temp.path.join("Resources/sticker-cutlass-anim-fire.webp");
+        assert_eq!(std::fs::read(&file).unwrap(), sticker.bytes().unwrap());
+        let material = desktop.draft().unwrap().materials.videos[0].clone();
+        assert_eq!((material.width, material.height), (512, 512));
+        // One round is 22 frames of 100 ms; one whole round fits in three
+        // seconds.
+        let round = 2.2;
+        assert!((sticker.seconds().unwrap() - round).abs() < 1e-9);
+        let segment = picked_segment(&desktop);
+        let length = 2_200_000;
+        assert_eq!(segment.target, TimeRange::new(0, length));
+
+        let mut seen = |time: i64| {
+            desktop.seek(Micros(time));
+            desktop.preview_bytes().unwrap().rgba
+        };
+        let early = seen(50_000);
+        let later = seen(1_050_000);
+        assert_ne!(digest(&early), digest(&later), "the flame moves");
+        assert_ne!(digest(&early), clear);
+        // Its last frame shows to the end of the clip.
+        let last = seen(length - 50_000);
+        assert_ne!(digest(&last), clear);
         // After the clip, nothing.
         assert_eq!(digest(&seen(length + 10_000)), clear);
     }
@@ -18682,7 +19322,8 @@ mod tests {
         let mut effect = Segment::new("fx", "fx", TimeRange::new(0, 1_000_000));
         effect.render_index = 11_000;
         row.segments.push(effect);
-        draft.tracks.push(row);
+        // A new effect row opens at the top, over the clips it changes.
+        draft.tracks.insert(0, row);
         Folder::new(draft).save(&temp.path).unwrap();
         let mut desktop = shell();
         desktop.open_folder(&temp.path).unwrap();
@@ -19031,6 +19672,30 @@ mod tests {
             super::LibraryLanding::Row { ref track_id, duration, .. }
                 if *track_id == text_lane && duration == cutlass_editor::TITLE_LENGTH
         ));
+    }
+
+    #[test]
+    fn the_first_drop_on_an_empty_timeline_stays_under_the_pointer() {
+        let temp = Temp::new();
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 2;
+        draft.canvas_config.height = 1;
+        Folder::new(draft).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.prepare_lane(1200.0);
+        let empty = desktop.pixel_size();
+        let row = crate::tokens::LANE_HEIGHT / 2.0;
+        let shape = vec!["shape:Rectangle".to_owned()];
+        desktop.drop_media(&shape, 40.0, row, None).unwrap();
+        // The next frame lays the lanes out again; they keep their scale.
+        desktop.prepare_lane(1200.0);
+        assert_eq!(desktop.pixel_size(), empty);
+        let start = desktop.first_start().unwrap();
+        assert!(start.0 > 0);
+        let x = start.0 as f64 * desktop.pixel_size()
+            - desktop.view_origin().0 as f64 * desktop.pixel_size();
+        assert!((x - 40.0).abs() < 2.0, "landed at {x} px");
     }
 
     #[test]
@@ -21601,6 +22266,41 @@ mod tests {
     }
 
     #[test]
+    fn holding_the_primary_key_lets_go_of_snapping_for_that_drag_only() {
+        let temp = Temp::new();
+        trim_project(&temp.path);
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let id = desktop.draft().unwrap().tracks[0].segments[0].id.clone();
+        let y = crate::tokens::LANE_HEIGHT / 2.0;
+        desktop.seek(Micros(1_500_000));
+        let held = cutlass_editor::DragKeys {
+            no_snap: true,
+            ..cutlass_editor::DragKeys::default()
+        };
+        desktop.set_drag_keys(held);
+        desktop.preview_move(id.clone(), lane_time(&desktop, 1_501_000.0), y);
+        assert_eq!(
+            desktop.move_preview().expect("the drag is showing").start,
+            Micros(1_501_000)
+        );
+        assert!(desktop.snap_line().is_none());
+        desktop.preview_edge(id.clone(), TrimEdge::End, lane_time(&desktop, 1_501_000.0));
+        assert_eq!(
+            desktop.preview_span(&id).expect("the edge is showing").1,
+            Micros(1_501_000)
+        );
+        // Let go of the key and the switch, still on, snaps again.
+        desktop.set_drag_keys(cutlass_editor::DragKeys::default());
+        assert!(desktop.snap_enabled());
+        desktop.preview_move(id.clone(), lane_time(&desktop, 1_501_000.0), y);
+        assert_eq!(
+            desktop.move_preview().expect("the drag is showing").start,
+            Micros(1_500_000)
+        );
+    }
+
+    #[test]
     fn dragging_a_clip_follows_the_pointer_and_snaps_without_writing() {
         let temp = Temp::new();
         trim_project(&temp.path);
@@ -22338,6 +23038,28 @@ mod tests {
         let (_, y, _, rotation) = pose(&desktop, "over");
         assert_eq!((y, rotation), (0.0, 270.0));
         assert!(desktop.stage_guides().is_none());
+    }
+
+    #[test]
+    fn a_preview_drag_with_shift_keeps_one_axis_and_the_primary_key_no_snap() {
+        let temp = Temp::new();
+        let mut desktop = stage_project(&temp);
+        desktop.stage_begin(&SegmentId::new("over")).unwrap();
+        desktop.hold_edits(true);
+        desktop.set_drag_keys(cutlass_editor::DragKeys {
+            lock_axis: true,
+            no_snap: true,
+        });
+        // Mostly across, so the small move down is dropped; near the middle
+        // line it is not pulled onto it.
+        let step = desktop.stage_move(300.0, 40.0, 1.0, 87.0).unwrap();
+        assert!(!step.guides.horizontal && !step.guides.vertical);
+        desktop.hold_edits(false);
+        desktop.stage_end();
+        desktop.set_drag_keys(cutlass_editor::DragKeys::default());
+        let (_, y, _, rotation) = pose(&desktop, "over");
+        assert_eq!(y, 0.0, "it stayed on its line across");
+        assert!((rotation - 273.0).abs() < 1e-9, "{rotation}");
     }
 
     #[test]

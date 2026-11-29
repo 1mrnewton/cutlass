@@ -8,6 +8,8 @@
 
 use cutlass_model::WordColumns;
 
+use crate::inspector::LetterCase;
+
 /// The line break marker.
 pub const LINE_BREAK: &str = "\n";
 
@@ -121,6 +123,19 @@ pub fn breaks_before(words: &WordColumns, index: usize) -> bool {
             .is_some_and(|before| before == LINE_BREAK)
 }
 
+/// Every word in `case`, each keeping its time; a line break stays one.
+/// In title case each word starts with a capital.
+#[must_use]
+pub fn cased_words(words: &WordColumns, case: LetterCase) -> WordColumns {
+    let mut cased = words.clone();
+    for word in &mut cased.text {
+        if word != LINE_BREAK {
+            *word = case.apply(word);
+        }
+    }
+    cased
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,5 +181,25 @@ mod tests {
         assert_eq!(whole, words);
         assert!(toggle_line_break(&words, 0).is_none());
         assert!(join_words(&broken, 0).is_none());
+    }
+
+    #[test]
+    fn cased_words_keep_their_times_and_line_breaks() {
+        let mut words = WordColumns::default();
+        for (text, start, end) in [("hello", 0, 100), ("\n", 100, 100), ("big wORLD", 100, 300)] {
+            words.text.push(text.to_owned());
+            words.start_time.push(start);
+            words.end_time.push(end);
+        }
+        let upper = cased_words(&words, LetterCase::Upper);
+        assert_eq!(upper.text, ["HELLO", "\n", "BIG WORLD"]);
+        assert_eq!(upper.start_time, words.start_time);
+        assert_eq!(upper.end_time, words.end_time);
+        let title = cased_words(&words, LetterCase::Title);
+        assert_eq!(title.text, ["Hello", "\n", "Big World"]);
+        assert_eq!(
+            cased_words(&upper, LetterCase::Lower).text,
+            ["hello", "\n", "big world"]
+        );
     }
 }

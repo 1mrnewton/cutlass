@@ -342,7 +342,7 @@ pub const TEXT_BOLD_WIDTH: f64 = 0.04;
 /// How many degrees an italic letter leans when its face has no italic.
 pub const TEXT_ITALIC_DEGREE: i32 = 12;
 
-pub const CAPTION_STYLE_KEYS: [&str; 10] = [
+pub const CAPTION_STYLE_KEYS: [&str; 20] = [
     "classic",
     "karaoke",
     "highlight",
@@ -353,6 +353,16 @@ pub const CAPTION_STYLE_KEYS: [&str; 10] = [
     "bold-box",
     "fade",
     "rise",
+    "tilt",
+    "line-sweep",
+    "pill",
+    "wave",
+    "letters",
+    "keyword-punch",
+    "jelly",
+    "slam",
+    "drop",
+    "focus",
 ];
 
 /// A shape a title's background takes instead of a plain box.

@@ -155,6 +155,10 @@ pub struct OpenClips {
     /// Cut-out clips' matte videos for this revision; `None` is a clip
     /// whose matte is not made yet.
     mattes: HashMap<SegmentId, Option<VideoSource>>,
+    /// How the subject of clips a body effect is bound to is found, for
+    /// clips with no Remove BG of their own; `None` is a clip whose subject
+    /// cannot be found yet.
+    subjects: HashMap<SegmentId, Option<Subject>>,
     nests: HashMap<SegmentId, OpenClips>,
     images: HashMap<String, CpuBytes>,
     /// Title rasters by segment, with the density each was drawn at. A
@@ -175,6 +179,8 @@ pub struct OpenClips {
     steadies: HashMap<SegmentId, Arc<crate::steady::Steady>>,
     /// Reframed clips' planned windows, by segment.
     reframes: HashMap<SegmentId, Arc<crate::reframe::Reframed>>,
+    /// The finder these clips use in place of the process's, if any.
+    finder: Option<Arc<dyn crate::subject::SubjectFinder>>,
 }
 
 impl OpenClips {
@@ -190,6 +196,7 @@ impl OpenClips {
             kept_nests: HashMap::new(),
             relights: HashMap::new(),
             mattes: HashMap::new(),
+            subjects: HashMap::new(),
             nests: HashMap::new(),
             images: HashMap::new(),
             texts: HashMap::new(),
@@ -199,7 +206,14 @@ impl OpenClips {
             lotties: HashMap::new(),
             steadies: HashMap::new(),
             reframes: HashMap::new(),
+            finder: None,
         }
+    }
+
+    /// Finds body-effect subjects with `finder` in place of the one
+    /// [`crate::set_subject_finder`] set, from the next revision.
+    pub fn set_subject_finder(&mut self, finder: Option<Arc<dyn crate::subject::SubjectFinder>>) {
+        self.finder = finder;
     }
 
     /// Wait for every clip's picture, as export must, or show a clip's last
@@ -211,8 +225,14 @@ impl OpenClips {
             .values()
             .chain(self.relights.values().flatten())
             .chain(self.mattes.values().flatten())
+            .chain(self.subjects.values().flatten().filter_map(Subject::made))
         {
             source.set_patient(patient);
+        }
+        for subject in self.subjects.values().flatten() {
+            if let Subject::Live(live) = subject {
+                live.set_patient(patient);
+            }
         }
         for nest in self.nests.values_mut() {
             nest.set_patient(patient);
@@ -228,8 +248,14 @@ impl OpenClips {
             .values()
             .chain(self.relights.values().flatten())
             .chain(self.mattes.values().flatten())
+            .chain(self.subjects.values().flatten().filter_map(Subject::made))
         {
             stale |= source.take_stale();
+        }
+        for subject in self.subjects.values().flatten() {
+            if let Subject::Live(live) = subject {
+                stale |= live.take_waiting();
+            }
         }
         for nest in self.nests.values_mut() {
             stale |= nest.take_stale();
@@ -244,6 +270,7 @@ impl OpenClips {
         self.kept_nests.clear();
         self.relights.clear();
         self.mattes.clear();
+        self.subjects.clear();
         self.nests.clear();
         self.images.clear();
         self.texts.clear();
@@ -333,6 +360,65 @@ impl OpenClips {
     /// The matte video opened for clip `id`.
     fn matte(&self, id: &SegmentId) -> Option<&VideoSource> {
         self.mattes.get(id).and_then(Option::as_ref)
+    }
+
+    /// How the subject of `segment` is found for the body effects bound
+    /// to it, opening the matte video that finds it the first time it is
+    /// drawn this revision. A clip with Remove BG reads its own matte.
+    /// `None` when no body effect is bound to it.
+    fn subject(
+        &mut self,
+        media: &ReaderFactory,
+        draft: &Draft,
+        segment: &Segment,
+    ) -> Option<cutlass_effects::Matting> {
+        let matting = crate::matte::subject_matting(draft, segment)?;
+        if cutlass_effects::segment_matting(draft, segment).is_some() {
+            // Its own matte, opened for the cut.
+            self.matting(media, draft, segment);
+        } else if !self.subjects.contains_key(&segment.id) {
+            // Found as it is drawn when the app gave a finder, else read
+            // from the matte a job made.
+            let live = self
+                .finder
+                .clone()
+                .or_else(crate::subject::subject_finder)
+                .map(|finder| {
+                    Subject::Live(crate::subject::LiveSubject::new(finder, self.patient))
+                });
+            let found = live.or_else(|| {
+                crate::matte::subject_video(draft, self.root.as_deref(), &segment.id).and_then(
+                    |(path, from)| {
+                        let mut source = open_segment_from(
+                            media,
+                            draft,
+                            &segment.id,
+                            ClockKind::Export,
+                            1,
+                            path,
+                            from,
+                        )
+                        .ok()?;
+                        let _ = source.read_ahead(media, READ_AHEAD);
+                        source.set_patient(self.patient);
+                        Some(Subject::Made(Box::new(source)))
+                    },
+                )
+            });
+            self.subjects.insert(segment.id.clone(), found);
+        }
+        Some(matting)
+    }
+
+    /// What finds clip `id`'s subject: its own Remove BG's matte, or the
+    /// matte or finder opened for its body effects.
+    fn subject_matte(&self, id: &SegmentId) -> Option<MatteFrom<'_>> {
+        self.matte(id)
+            .map(MatteFrom::Made)
+            .or_else(|| match self.subjects.get(id)?.as_ref()? {
+                Subject::Made(video) => Some(MatteFrom::Made(video)),
+                Subject::Live(live) => Some(MatteFrom::Live(live)),
+            })
     }
 
     /// The depth video opened for clip `id`.
@@ -461,6 +547,7 @@ impl OpenClips {
         self.kept_nests = std::mem::take(&mut self.nests);
         self.relights.clear();
         self.mattes.clear();
+        self.subjects.clear();
         self.images.clear();
         self.texts.clear();
         self.captions.clear();
@@ -478,7 +565,7 @@ impl Default for OpenClips {
 }
 
 pub(crate) struct VideoLayer<'a> {
-    pub(crate) render_index: i32,
+    pub(crate) paint_layer: i32,
     pub(crate) track_index: usize,
     pub(crate) segment_index: usize,
     pub(crate) placed: Placed<'a>,
@@ -515,6 +602,30 @@ pub(crate) struct PictureTransform {
     density: f64,
 }
 
+/// How a clip's body-effect subject is found this revision.
+enum Subject {
+    /// From the matte video a job made.
+    Made(Box<VideoSource>),
+    /// By the app's finder as the clip is drawn.
+    Live(crate::subject::LiveSubject),
+}
+
+impl Subject {
+    fn made(&self) -> Option<&VideoSource> {
+        match self {
+            Self::Made(video) => Some(video),
+            Self::Live(_) => None,
+        }
+    }
+}
+
+/// Where a clip's matte comes from as it is drawn.
+#[derive(Clone, Copy)]
+pub(crate) enum MatteFrom<'a> {
+    Made(&'a VideoSource),
+    Live(&'a crate::subject::LiveSubject),
+}
+
 pub(crate) struct Placed<'a> {
     source: &'a VideoSource,
     width: u32,
@@ -528,7 +639,10 @@ pub(crate) struct Placed<'a> {
     /// The clip's depth video and the light over it at this frame.
     relight: Option<(&'a VideoSource, cutlass_effects::Lighting)>,
     /// The clip's matte video and its Remove BG settings.
-    matte: Option<(&'a VideoSource, cutlass_effects::Matting)>,
+    matte: Option<(MatteFrom<'a>, cutlass_effects::Matting)>,
+    /// What finds the clip's subject for the body effects bound to it, and
+    /// how it is cut.
+    subject: Option<(MatteFrom<'a>, Box<cutlass_effects::Matting>)>,
 }
 
 pub(crate) fn picture_transform(
@@ -640,6 +754,7 @@ pub(crate) fn video_layers<'a>(
     time: Micros,
     clips: &'a mut OpenClips,
 ) -> Vec<VideoLayer<'a>> {
+    let painted = cutlass_model::PaintLayers::of(draft);
     let mut chosen = Vec::new();
     for (track_index, track) in draft.tracks.iter().enumerate() {
         if track.attribute.contains(TrackAttribute::HIDE) {
@@ -679,25 +794,26 @@ pub(crate) fn video_layers<'a>(
             let steady = crate::steady::steady_at(clips, draft, segment, time);
             let light = clips.light(media, draft, segment, time);
             let matting = clips.matting(media, draft, segment);
+            let subject = clips.subject(media, draft, segment);
             chosen.push((
-                segment.render_index,
+                painted.at(track_index, segment_index),
                 track_index,
                 segment_index,
                 segment.id.clone(),
                 transform,
-                (crop, crop_scale, steady, light, matting),
+                (crop, crop_scale, steady, light, matting, subject),
                 backdrop,
             ));
         }
     }
     let mut layers = Vec::with_capacity(chosen.len());
     for (
-        render_index,
+        paint_layer,
         track_index,
         segment_index,
         id,
         transform,
-        (crop, crop_scale, steady, light, matting),
+        (crop, crop_scale, steady, light, matting, subject),
         backdrop,
     ) in chosen
     {
@@ -705,9 +821,10 @@ pub(crate) fn video_layers<'a>(
             continue;
         };
         let relight = clips.depth(&id).zip(light);
-        let matte = clips.matte(&id).zip(matting);
+        let matte = clips.matte(&id).map(MatteFrom::Made).zip(matting);
+        let subject = clips.subject_matte(&id).zip(subject.map(Box::new));
         layers.push(VideoLayer {
-            render_index,
+            paint_layer,
             track_index,
             segment_index,
             placed: Placed {
@@ -721,6 +838,7 @@ pub(crate) fn video_layers<'a>(
                 steady,
                 relight,
                 matte,
+                subject,
             },
         });
     }
@@ -763,7 +881,9 @@ pub(crate) fn video_picture(
     let matting = clips.matting(media, draft, segment);
     let source = clips.sources.get(&segment.id)?;
     let relight = clips.depth(&segment.id).zip(light);
-    let matte = clips.matte(&segment.id).zip(matting);
+    let matte = clips.matte(&segment.id).map(MatteFrom::Made).zip(matting);
+    // A picture drawn alone has no body effects run over it.
+    let subject = None;
     let placed = Placed {
         source,
         width,
@@ -775,6 +895,7 @@ pub(crate) fn video_picture(
         steady,
         relight,
         matte,
+        subject,
     };
     match placed.sample(time) {
         Sample::Ready(Picture::Cpu(bytes)) => Some(bytes),
@@ -951,11 +1072,77 @@ impl Placed<'_> {
     /// decoded.
     fn decoded_matte(&self, time: Micros) -> Option<CpuBytes> {
         let (matte, _) = self.matte.as_ref()?;
-        let Sample::Ready(Picture::Cpu(grey)) = matte.sample(time) else {
-            return None;
+        let grey = match matte {
+            MatteFrom::Made(video) => {
+                let Sample::Ready(Picture::Cpu(grey)) = video.sample(time) else {
+                    return None;
+                };
+                orient(grey, video.display())?
+            }
+            MatteFrom::Live(live) => orient(live.matte(self.source, time)?, self.source.display())?,
         };
-        let grey = orient(grey, matte.display())?;
         (grey.width() > 0 && grey.height() > 0).then_some(grey)
+    }
+
+    /// The clip's subject as GPU layers: the clip cut down to the matte
+    /// that finds it, with no backdrop, light or outline, so its alpha is
+    /// the subject's shape where the clip is placed; drawn on the CPU when
+    /// the GPU path cannot draw the clip. `None` until that matte is made
+    /// and decoded: its body effects then leave it as it is.
+    pub(crate) fn subject_gpu(&self, time: Micros) -> Option<Vec<GpuLayer>> {
+        let (video, matting) = self.subject.as_ref()?;
+        let cut = Placed {
+            source: self.source,
+            width: self.width,
+            height: self.height,
+            transform: self.transform,
+            crop: self.crop,
+            crop_scale: self.crop_scale,
+            backdrop: Backdrop::None,
+            steady: self.steady,
+            relight: None,
+            matte: Some((*video, matting.as_ref().clone())),
+            subject: None,
+        };
+        cut.decoded_matte(time)?;
+        cut.gpu(time).or_else(|| cut.on_cpu(time))
+    }
+
+    /// This clip drawn on the CPU as one canvas picture, for a clip the
+    /// GPU path does not draw, such as a photo.
+    fn on_cpu(&self, time: Micros) -> Option<Vec<GpuLayer>> {
+        match self.sample(time) {
+            Sample::Ready(Picture::Cpu(picture)) => Some(vec![GpuLayer::canvas(picture)]),
+            Sample::Ready(Picture::Platform(_)) | Sample::Miss => None,
+        }
+    }
+
+    /// The clip whole and faint, laid over its subject to mark its frame:
+    /// see [`cutlass_effects::SUBJECT_FRAME`].
+    pub(crate) fn frame_gpu(&self, time: Micros) -> Option<Vec<GpuLayer>> {
+        let whole = Placed {
+            source: self.source,
+            width: self.width,
+            height: self.height,
+            transform: self.transform,
+            crop: self.crop,
+            crop_scale: self.crop_scale,
+            backdrop: Backdrop::None,
+            steady: self.steady,
+            relight: None,
+            matte: None,
+            subject: None,
+        };
+        let layers = whole
+            .gpu(time)
+            .or_else(|| whole.on_cpu(time))?
+            .into_iter()
+            .map(|mut layer| {
+                layer.placement.opacity *= f64::from(cutlass_effects::SUBJECT_FRAME);
+                layer
+            })
+            .collect();
+        Some(layers)
     }
 
     /// This clip as GPU layers: a color backdrop, if any, then the decoded
@@ -1370,7 +1557,8 @@ pub(crate) fn gpu_place(
 
 /// Canvas pixel centre to the clip's own frame at `time`: -1 to 1 across
 /// and up, so a mask follows the clip as it moves, turns and flips. The
-/// clip's media size gives its shape; without one it fills the canvas.
+/// clip's media size gives its shape; a shape's frame is its outline as it
+/// is drawn; without either it fills the canvas.
 pub(crate) fn clip_frame(
     draft: &Draft,
     segment: &Segment,
@@ -1379,7 +1567,15 @@ pub(crate) fn clip_frame(
 ) -> Option<Affine> {
     let (clip, uniform) = cutlass_model::animated_at(draft, segment, time)?;
     let transform = picture_transform(&clip, &uniform, canvas.0, canvas.1)?;
-    let picture = match draft.materials.get(segment.material_id.as_str()) {
+    let material = draft.materials.get(segment.material_id.as_str());
+    if let Some(MaterialRef::Shape(stored)) = material {
+        let keyed =
+            cutlass_model::shape_style_at(stored, segment, &draft.keyframe_graph_list, time);
+        let shape = keyed.as_ref().unwrap_or(stored);
+        let wanted = crate::lottie::shape_density(&clip, &uniform);
+        return shape_frame(shape, transform, wanted, canvas);
+    }
+    let picture = match material {
         Some(MaterialRef::Video(video)) => u32::try_from(video.width)
             .ok()
             .zip(u32::try_from(video.height).ok())
@@ -1396,6 +1592,46 @@ pub(crate) fn clip_frame(
         -d * ky,
         -e * ky,
         1.0 - f * ky,
+    ]))
+}
+
+/// A shape clip's frame: -1 to 1 across its outline, placed as the shape's
+/// picture is, which has room round the outline for the stroke and shadow
+/// and is drawn `wanted` pixels to each canvas pixel.
+fn shape_frame(
+    shape: &cutlass_model::MaterialShape,
+    transform: PictureTransform,
+    wanted: f64,
+    canvas: (u32, u32),
+) -> Option<Affine> {
+    let (half_w, half_h) = cutlass_generated::shape_picture_half(shape)?;
+    let longest = 2.0 * half_w.max(half_h);
+    if !(longest.is_finite() && longest > 0.0) {
+        return None;
+    }
+    // As `shape_scene` sizes the picture.
+    let density = wanted.min(cutlass_generated::MAX_SHAPE_EDGE / longest);
+    let edge = |half: f64| {
+        (2.0 * half * density)
+            .ceil()
+            .clamp(1.0, cutlass_generated::MAX_SHAPE_EDGE)
+    };
+    let (pw, ph) = (edge(half_w), edge(half_h));
+    let picture = (pw as u32, ph as u32);
+    let (width, height) = shape.size();
+    let (ow, oh) = (width.abs() * density, height.abs() * density);
+    if !(ow.is_finite() && oh.is_finite() && ow > 0.0 && oh > 0.0) {
+        return None;
+    }
+    let [a, b, c, d, e, f] = gpu_place(transform.native().dense(density), picture, canvas)?.0;
+    let (kx, ky) = (2.0 / ow, 2.0 / oh);
+    Some(Affine([
+        a * kx,
+        b * kx,
+        (c - pw / 2.0) * kx,
+        -d * ky,
+        -e * ky,
+        (ph / 2.0 - f) * ky,
     ]))
 }
 
@@ -1779,7 +2015,8 @@ fn place(canvas_w: u32, canvas_h: u32, picture: CpuBytes, transform: PictureTran
     let Some((draw_w, draw_h)) = transform.drawn_size((src_w, src_h), (canvas_w, canvas_h)) else {
         return Sample::Miss;
     };
-    let Some(pixels) = crate::sample::scale(src_w, src_h, picture.rgba(), draw_w, draw_h) else {
+    let Some(pixels) = crate::sample::scale_placed(src_w, src_h, picture.rgba(), draw_w, draw_h)
+    else {
         return Sample::Miss;
     };
     let Some(canvas) = stamp(canvas_w, canvas_h, draw_w, draw_h, &pixels) else {
@@ -1849,13 +2086,17 @@ fn sample_transformed(
         return Sample::Miss;
     };
     let src = picture.rgba();
+    // Picture pixels to one canvas pixel along the coarser axis: the
+    // picture is read smoother the larger it is drawn.
+    let step = (f64::from(src_w) / (draw.fitted_w * draw.transform.scale_x))
+        .max(f64::from(src_h) / (draw.fitted_h * draw.transform.scale_y));
     let mut wrote = false;
     for y in y0..y1 {
         for x in x0..x1 {
             let Some((u, v)) = source_point(x, y, &draw) else {
                 continue;
             };
-            let Some(pixel) = crate::sample::bilinear(src, src_w, src_h, u, v) else {
+            let Some(pixel) = crate::sample::smoothed(src, src_w, src_h, u, v, step) else {
                 continue;
             };
             let Some(dest) = canvas_slot(&mut canvas, canvas_w, x, y) else {

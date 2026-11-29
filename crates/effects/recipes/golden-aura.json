@@ -1,0 +1,36 @@
+{
+  "version": 4,
+  "id": "golden-aura",
+  "name": "Golden Aura",
+  "category": "Body",
+  "preview": "portrait",
+  "poster": 1,
+  "controls": [
+    {"id": "size", "name": "Size", "default": 0.12, "min": 0.03, "max": 0.3, "unit": "percent", "set": [[0, "size"]]},
+    {"id": "strength", "name": "Strength", "default": 1, "min": 0, "max": 2, "unit": "percent", "set": [[0, "amount"]]},
+    {"id": "speed", "name": "Speed", "default": 1, "min": 0.25, "max": 3, "unit": "times", "speed": true}
+  ],
+  "passes": [
+    {
+      "block": "subject_aura",
+      "params": {
+        "time": {"clock": {"rate": 1}},
+        "breathe": 0.4,
+        "red": 1,
+        "green": 0.78,
+        "blue": 0.3
+      }
+    },
+    {
+      "block": "subject_outline",
+      "params": {
+        "amount": 0.6,
+        "width": 0.003,
+        "glow": 0.4,
+        "red": 1,
+        "green": 0.9,
+        "blue": 0.6
+      }
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "version": 4,
+  "id": "body-fire",
+  "name": "Body Fire",
+  "category": "Body",
+  "preview": "dancer",
+  "poster": 1.2,
+  "controls": [
+    {"id": "height", "name": "Height", "default": 0.12, "min": 0.03, "max": 0.3, "unit": "percent", "set": [[2, "height"]]},
+    {"id": "heat", "name": "Heat", "default": 1.2, "min": 0, "max": 2, "unit": "percent", "set": [[2, "amount"]]},
+    {"id": "speed", "name": "Speed", "default": 1, "min": 0.25, "max": 3, "unit": "times", "speed": true}
+  ],
+  "passes": [
+    { "block": "grade", "params": {"brightness": -0.35, "saturation": 0.8} },
+    { "block": "blend", "with": "original", "params": {"mode": 5, "amount": 1} },
+    {
+      "block": "subject_flames",
+      "params": {
+        "time": {"clock": {"rate": 1}}
+      }
+    },
+    {
+      "block": "subject_sparks",
+      "params": {
+        "amount": 1.2,
+        "time": {"clock": {"rate": 1}},
+        "count": 1.2,
+        "rise": 0.22,
+        "spread": 0.12
+      }
+    }
+  ]
+}

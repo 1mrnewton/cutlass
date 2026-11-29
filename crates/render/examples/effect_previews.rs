@@ -14,7 +14,7 @@ use std::io::Cursor;
 use std::path::PathBuf;
 
 use cutlass_decode::{CodecId, CodecParams};
-use cutlass_effects::{Recipe, bundled, preview_scene};
+use cutlass_effects::{Recipe, bundled, preview_scene, preview_subject};
 use cutlass_encode::{VideoEncoder, VideoInput, Yuv420p};
 use cutlass_h264::H264Encoder;
 use cutlass_isobmff::{
@@ -40,16 +40,29 @@ fn main() -> Result<(), Failure> {
     std::fs::create_dir_all(&out)?;
     let renderer = Renderer::headless()?;
     for recipe in bundled() {
-        let scene = preview_scene(recipe.preview_scene()).ok_or("a recipe names no scene")?;
+        let name = recipe.preview_scene();
+        let scene = preview_scene(name).ok_or("a recipe names no scene")?;
+        // A body effect lights the person in its scene.
+        let subject = match preview_subject(name) {
+            Some(subject) if recipe.reads_subject() => {
+                Some(middle_square(scene.width, scene.height, subject, SIDE)?)
+            }
+            _ => None,
+        };
         let scene = middle_square(scene.width, scene.height, &scene.rgba, SIDE)?;
-        let bytes = preview(&renderer, &scene, recipe)?;
+        let bytes = preview(&renderer, &scene, subject.as_deref(), recipe)?;
         std::fs::write(out.join(format!("{}.mp4", recipe.id)), bytes)?;
     }
     Ok(())
 }
 
 /// One recipe's MP4.
-fn preview(renderer: &Renderer, scene: &[u8], recipe: &Recipe) -> Result<Vec<u8>, Failure> {
+fn preview(
+    renderer: &Renderer,
+    scene: &[u8],
+    subject: Option<&[u8]>,
+    recipe: &Recipe,
+) -> Result<Vec<u8>, Failure> {
     let canvas = renderer.canvas(SIDE, SIDE)?;
     let mut params = CodecParams::video(CodecId::H264, SIDE, SIDE);
     params.bitrate = BITRATE;
@@ -63,13 +76,23 @@ fn preview(renderer: &Renderer, scene: &[u8], recipe: &Recipe) -> Result<Vec<u8>
             height: SIDE,
             bytes: scene,
         };
-        renderer.draw(
-            &canvas,
-            &[
-                Layer::Rgba(picture, Placement::canvas(SIDE, SIDE)),
-                Layer::Effect(&steps, None),
-            ],
-        )?;
+        let place = Placement::canvas(SIDE, SIDE);
+        let effect = match subject {
+            Some(bytes) => Layer::BodyEffect {
+                steps: &steps,
+                subject: vec![Layer::Rgba(
+                    Rgba {
+                        width: SIDE,
+                        height: SIDE,
+                        bytes,
+                    },
+                    place,
+                )],
+                mask: None,
+            },
+            None => Layer::Effect(&steps, None),
+        };
+        renderer.draw(&canvas, &[Layer::Rgba(picture, place), effect])?;
         let rgba = renderer.read(&canvas)?;
         packets.extend(encoder.push(&VideoInput {
             picture: yuv(SIDE, SIDE, &rgba)?,

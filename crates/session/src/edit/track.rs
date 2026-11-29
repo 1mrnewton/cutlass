@@ -67,7 +67,7 @@ pub fn insert_track_at(
 ) -> Result<(), EditError> {
     let track = new_lane(draft, track_id, kind)?;
     if !lane_fits(&draft.tracks, kind, index) {
-        return Err(EditError::TrackKind);
+        return Err(EditError::LaneIndex);
     }
     draft.tracks.insert(index, track);
     Ok(())
@@ -293,12 +293,14 @@ mod tests {
     #[test]
     fn a_lane_outside_its_block_or_past_the_end_is_refused() {
         let (mut session, _) = open();
-        for (kind, index) in [
-            (TrackType::Audio, 0),
-            (TrackType::Video, 1),
-            (TrackType::Text, 1),
-            (TrackType::Audio, 2),
-            (TrackType::None, 0),
+        // A place outside the kind's block says so; a kind that cannot be
+        // a lane says that instead.
+        for (kind, index, refused) in [
+            (TrackType::Audio, 0, EditError::LaneIndex),
+            (TrackType::Video, 1, EditError::LaneIndex),
+            (TrackType::Text, 1, EditError::LaneIndex),
+            (TrackType::Audio, 2, EditError::LaneIndex),
+            (TrackType::None, 0, EditError::TrackKind),
         ] {
             let error = session
                 .apply(
@@ -310,7 +312,7 @@ mod tests {
                     }],
                 )
                 .unwrap_err();
-            assert_eq!(error, EditError::TrackKind);
+            assert_eq!(error, refused);
         }
         assert_eq!(session.draft().tracks.len(), 1);
         assert_eq!(session.revision(), 0);

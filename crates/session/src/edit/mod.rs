@@ -140,6 +140,9 @@ pub enum EditError {
     ClosedTemplate,
     /// A track with this id is already on the draft, or this type cannot be a lane.
     TrackKind,
+    /// The index is outside the block a new lane of its kind opens in:
+    /// audio under the main track, every other kind above it.
+    LaneIndex,
     /// The main track cannot be removed.
     MainTrack,
     /// The rotation is not a finite number of degrees.
@@ -229,6 +232,9 @@ pub enum EditError {
     /// The effect has no control by that name, or the value is not a
     /// number in its range.
     EffectControl,
+    /// A recipe effect has no strength of its own: its controls, such as
+    /// intensity, set how strong it is.
+    RecipeStrength,
     /// The canvas color is not empty and not a color the preview paints.
     CanvasColor,
     /// A canvas side is outside 1 through 7680.
@@ -299,6 +305,9 @@ impl std::fmt::Display for EditError {
             Self::TemplateMark => "that template mark does not fit this kind of clip",
             Self::ClosedTemplate => "a template stays one clip and is not ungrouped",
             Self::TrackKind => "the track id is already used, or that kind cannot be a track",
+            Self::LaneIndex => {
+                "the index is outside where that kind of lane goes: audio lanes go under the main track, every other kind above it"
+            }
             Self::MainTrack => "the main track cannot be removed",
             Self::Angle => "the rotation is not a finite number of degrees",
             Self::Pivot => {
@@ -340,7 +349,9 @@ impl std::fmt::Display for EditError {
             Self::TextStyle => "an outline, shadow or background amount is out of its range",
             Self::TextEmpty => "the text is blank",
             Self::NotShape => "the clip is not a shape",
-            Self::ShapeStyle => "a shape size, stroke, corner or shadow amount is out of its range",
+            Self::ShapeStyle => {
+                "a shape size, stroke, corner, shadow or softness amount is out of its range"
+            }
             Self::UnknownEffect => "that effect, filter or transition id is not one Cutlass ships",
             Self::Lut => "the text is not a 3D .cube table, or the clip has no LUT to change",
             Self::Mask => "a mask number is out of its range",
@@ -361,6 +372,9 @@ impl std::fmt::Display for EditError {
             Self::EffectStrength => "the strength is outside 0 to 1",
             Self::EffectControl => {
                 "the effect has no control by that name, or the value is out of its range"
+            }
+            Self::RecipeStrength => {
+                "a recipe effect has no strength; set its controls, such as intensity, with set_effect_control"
             }
             Self::CanvasColor => "the canvas color is not written #rrggbb",
             Self::CanvasSize => "a canvas side is outside 1 to 7680",
@@ -791,6 +805,10 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             angle,
             opacity,
         } => shape::set_shape_shadow(draft, segment_id, color, [*distance, *angle, *opacity]),
+        Request::SetShapeSoftness {
+            segment_id,
+            softness,
+        } => shape::set_shape_softness(draft, segment_id, *softness),
         Request::AddEffect {
             track_id,
             segment_id,

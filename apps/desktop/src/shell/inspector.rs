@@ -222,6 +222,12 @@ impl Shell {
             return Some(f64::from(keyed));
         }
         match draft.materials.get(segment.material_id.as_str())? {
+            // A recipe's controls set how strong it is.
+            MaterialRef::VideoEffect(effect)
+                if cutlass_effects::bundled_recipe(&effect.effect_id).is_some() =>
+            {
+                None
+            }
             MaterialRef::VideoEffect(effect) => Some(effect.value),
             MaterialRef::Effect(effect) if effect.kind != MaterialEffect::BLOOM => {
                 Some(effect.value.unwrap_or(MaterialEffect::MAPPING_VALUE))
@@ -1386,10 +1392,26 @@ impl Shell {
     }
 
     /// Rewrite the selected title's words in `case`. A rich title keeps its
-    /// ranges. Words already in that case are not an undo step.
+    /// ranges. A caption rewrites its timed words, each keeping its time, on
+    /// every main caption while "Apply to all main captions" is on. Words
+    /// already in that case are not an undo step.
     pub fn set_text_case(&mut self, case: LetterCase) -> Result<(), ShellError> {
         let segment_id = self.text_segment()?;
         self.refuse_locked(&segment_id)?;
+        let draft = self.session_draft()?;
+        if !cutlass_editor::caption_rows(draft, &segment_id).is_empty() {
+            let requests = cutlass_editor::caption_case_requests(
+                draft,
+                &segment_id,
+                case,
+                self.all_captions(),
+            )
+            .map_err(caption_miss)?;
+            if requests.is_empty() {
+                return Ok(());
+            }
+            return self.apply_requests(&requests);
+        }
         let words = self.text_words().unwrap_or_default();
         let content = case.apply(&words);
         if content == words {
@@ -1635,12 +1657,23 @@ impl Shell {
         if cutlass_editor::caption_rows(draft, &segment_id).is_empty() {
             return Err(caption_miss(cutlass_editor::CaptionListMiss::NotCaption));
         }
-        let requests = cutlass_editor::caption_preset_requests(
-            draft,
-            &segment_id,
-            preset,
-            self.all_captions(),
-        );
+        let all = self.all_captions();
+        // Every caption the preset reaches takes a glow of its own.
+        let reached = if all {
+            cutlass_editor::caption_rows(draft, &segment_id).len()
+        } else {
+            1
+        };
+        let mut glows: Vec<MaterialId> = (0..reached)
+            .map(|_| MaterialId::new(self.fresh("glow")))
+            .collect();
+        let draft = self.session_draft()?;
+        let requests =
+            cutlass_editor::caption_preset_requests(draft, &segment_id, preset, all, &mut || {
+                glows
+                    .pop()
+                    .unwrap_or_else(|| MaterialId::new("caption-glow"))
+            });
         self.apply_requests(&requests)
     }
 
@@ -1947,16 +1980,14 @@ pub(super) mod tests {
     /// The video clips in drawing order, bottom first.
     fn stack(desktop: &Shell) -> Vec<String> {
         let draft = desktop.draft().unwrap();
+        let painted = cutlass_model::PaintLayers::of(draft);
         let mut keys = Vec::new();
         for (track, row) in draft.tracks.iter().enumerate() {
             if !matches!(row.kind, TrackType::Video) {
                 continue;
             }
             for (at, segment) in row.segments.iter().enumerate() {
-                keys.push((
-                    cutlass_model::paint_order(segment.render_index, track, at),
-                    segment.id.to_string(),
-                ));
+                keys.push((painted.order(track, at), segment.id.to_string()));
             }
         }
         keys.sort();
@@ -2511,15 +2542,20 @@ pub(super) mod tests {
     fn an_effect_or_filter_strength_is_one_step_and_a_title_has_none() {
         let temp = Temp::new();
         let mut desktop = every_kind(&temp);
+        // A recipe effect's controls set how strong it is.
         pick(&mut desktop, "fx");
-        assert_eq!(desktop.effect_strength(), Some(1.0));
+        assert_eq!(desktop.effect_strength(), None);
+        let before = desktop.draft().unwrap().clone();
+        assert!(desktop.set_effect_strength(0.4).is_err());
+        assert_eq!(desktop.draft().unwrap(), &before);
+
+        pick(&mut desktop, "look");
         let before = desktop.draft().unwrap().clone();
         desktop.set_effect_strength(0.4).unwrap();
         assert_eq!(desktop.effect_strength(), Some(0.4));
         desktop.undo().unwrap();
         assert_eq!(desktop.draft().unwrap(), &before);
 
-        pick(&mut desktop, "look");
         assert_eq!(desktop.effect_strength(), Some(0.5));
         desktop.set_effect_strength(0.9).unwrap();
         assert_eq!(desktop.effect_strength(), Some(0.9));
@@ -3121,6 +3157,25 @@ pub(super) mod tests {
             );
             assert!(seen.insert(picture.rgba), "{tile:?} draws its own");
         }
+    }
+
+    #[test]
+    fn a_caption_case_keeps_each_word_time_and_is_one_step() {
+        let temp = Temp::new();
+        let mut desktop = every_kind(&temp);
+        pick(&mut desktop, "subtitle");
+        let before = desktop.draft().unwrap().clone();
+        desktop.set_text_case(super::LetterCase::Upper).unwrap();
+        let inspection = desktop.inspection().unwrap();
+        assert_eq!(inspection.words.text, ["ONE", "TWO"]);
+        assert_eq!(inspection.words.start_time, [0, 500]);
+        assert_eq!(inspection.words.end_time, [400, 900]);
+        assert_eq!(inspection.text.as_deref(), Some("ONE TWO"));
+        let revision = desktop.revision();
+        desktop.set_text_case(super::LetterCase::Upper).unwrap();
+        assert_eq!(desktop.revision(), revision);
+        desktop.undo().unwrap();
+        assert_eq!(desktop.draft().unwrap(), &before);
     }
 
     #[test]

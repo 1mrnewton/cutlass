@@ -343,7 +343,7 @@ jobs:
             echo run=false >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          pattern='^(\.github/workflows/|installer/|apps/desktop/icons/|apps/desktop/Cargo\.toml$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|scripts/(pgo|pgo_profile|macos_bundle|windows_installer|appimage|smoke)\.py$|scripts/pgo_rustc\.rs$|tools/h264-pgo/|crates/codecs/h264(-kernels)?/)'
+          pattern='^(\.github/workflows/|installer/|apps/desktop/icons/|apps/desktop/Cargo\.toml$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|scripts/(pgo|pgo_profile|macos_bundle|windows_installer|appimage|smoke|bundled_models)\.py$|tools/vision-models/scripts/humanseg_weights\.py$|scripts/pgo_rustc\.rs$|tools/h264-pgo/|crates/codecs/h264(-kernels)?/)'
           matched=$(git diff --name-only HEAD^1 HEAD | grep -E "$pattern" || true)
           if [ -n "$matched" ]; then
             echo run=true >> "$GITHUB_OUTPUT"

@@ -1,0 +1,15 @@
+{
+  "version": 3,
+  "id": "dark-room",
+  "name": "Dark Room",
+  "category": "Body",
+  "preview": "skater",
+  "controls": [
+    {"id": "dark", "name": "Darkness", "default": -0.4, "min": -0.8, "max": 0, "unit": "percent", "set": [[0, "brightness"]]}
+  ],
+  "passes": [
+    { "block": "grade", "params": {"brightness": -0.4, "saturation": 0.6} },
+    { "block": "vignette", "params": {"amount": 0.7, "size": 0.5} },
+    { "block": "blend", "with": "original", "params": {"mode": 5, "amount": 1} }
+  ]
+}

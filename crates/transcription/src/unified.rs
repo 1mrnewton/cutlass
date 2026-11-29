@@ -32,6 +32,10 @@ const MAX_SYMBOLS: usize = 10;
 const CHUNK_SAMPLES: usize = 16_000 * 30;
 const ARCHIVE: &str = "parakeet-unified-en-0.6b.nemo";
 
+/// An encoder standing in for this model's own: log-mel rows of 128 and their
+/// count in, output rows of 1024 out.
+type EncoderFn<'a> = dyn FnMut(&[f32], usize) -> Option<Vec<f32>> + 'a;
+
 /// FastConformer RNN-T.
 pub struct ParakeetUnified {
     device: Device,
@@ -95,16 +99,85 @@ impl ParakeetUnified {
         })
     }
 
-    fn recognize_span(&self, samples: &[f32]) -> Result<Vec<RecognizedWord>, RecognizeError> {
+    /// Recognizes `pcm` with the encoder replaced by `encoder`, which takes
+    /// the log-mel frames (`frames` rows of 128) and returns the encoder's
+    /// output (rows of 1024). `tools/ml-bench` uses it to hear what another
+    /// engine's encoder does to the words.
+    #[doc(hidden)]
+    pub fn recognize_with_encoder(
+        &self,
+        pcm: &Pcm,
+        encoder: &mut EncoderFn<'_>,
+    ) -> Result<Vec<Utterance>, RecognizeError> {
+        self.recognize_all(pcm, Some(encoder))
+    }
+
+    fn recognize_all(
+        &self,
+        pcm: &Pcm,
+        mut encoder: Option<&mut EncoderFn<'_>>,
+    ) -> Result<Vec<Utterance>, RecognizeError> {
+        if pcm.sample_rate != features::SAMPLE_RATE {
+            return Err(RecognizeError::SampleRate {
+                expected: features::SAMPLE_RATE,
+                actual: pcm.sample_rate,
+            });
+        }
+        let mut words = Vec::new();
+        let mut offset = 0;
+        while offset < pcm.samples.len() {
+            let end = (offset + CHUNK_SAMPLES).min(pcm.samples.len());
+            let encoder: Option<&mut EncoderFn<'_>> = match &mut encoder {
+                Some(encoder) => Some(&mut **encoder),
+                None => None,
+            };
+            let mut part = self.recognize_span(&pcm.samples[offset..end], encoder)?;
+            let shift = i64::try_from(offset / (features::SAMPLE_RATE as usize / 1_000))
+                .map_err(|_| RecognizeError::WordTime)?;
+            for word in &mut part {
+                word.start_ms = word
+                    .start_ms
+                    .checked_add(shift)
+                    .ok_or(RecognizeError::WordTime)?;
+                word.end_ms = word
+                    .end_ms
+                    .checked_add(shift)
+                    .ok_or(RecognizeError::WordTime)?;
+            }
+            words.append(&mut part);
+            offset = end;
+        }
+        if words.is_empty() {
+            Ok(Vec::new())
+        } else {
+            Ok(vec![Utterance { words }])
+        }
+    }
+
+    fn recognize_span(
+        &self,
+        samples: &[f32],
+        encoder: Option<&mut EncoderFn<'_>>,
+    ) -> Result<Vec<RecognizedWord>, RecognizeError> {
         let mel = features::nemo_mel(samples, &self.window, &self.filterbank, MELS)
             .map_err(|_| RecognizeError::Model)?;
         let frames = mel.len() / MELS;
         if frames == 0 {
             return Ok(Vec::new());
         }
-        let mel = Tensor::from_vec(mel, (1, frames, MELS), &self.device)
-            .map_err(|_| RecognizeError::Model)?;
-        let encoded = self.encode_audio(&mel).map_err(|_| RecognizeError::Model)?;
+        let encoded = match encoder {
+            Some(encoder) => {
+                let encoded = encoder(&mel, frames).ok_or(RecognizeError::Model)?;
+                let time = encoded.len() / HIDDEN;
+                Tensor::from_vec(encoded, (time, HIDDEN), &self.device)
+                    .map_err(|_| RecognizeError::Model)?
+            }
+            None => {
+                let mel = Tensor::from_vec(mel, (1, frames, MELS), &self.device)
+                    .map_err(|_| RecognizeError::Model)?;
+                self.encode_audio(&mel).map_err(|_| RecognizeError::Model)?
+            }
+        };
         let time = encoded.dim(0).map_err(|_| RecognizeError::Model)?;
         let (mut hidden, mut state) = self.prime(BLANK).map_err(|_| RecognizeError::Model)?;
         let mut spans = Vec::new();
@@ -215,37 +288,7 @@ impl Recognizer for ParakeetUnified {
     }
 
     fn recognize(&self, pcm: &Pcm) -> Result<Vec<Utterance>, RecognizeError> {
-        if pcm.sample_rate != features::SAMPLE_RATE {
-            return Err(RecognizeError::SampleRate {
-                expected: features::SAMPLE_RATE,
-                actual: pcm.sample_rate,
-            });
-        }
-        let mut words = Vec::new();
-        let mut offset = 0;
-        while offset < pcm.samples.len() {
-            let end = (offset + CHUNK_SAMPLES).min(pcm.samples.len());
-            let mut part = self.recognize_span(&pcm.samples[offset..end])?;
-            let shift = i64::try_from(offset / (features::SAMPLE_RATE as usize / 1_000))
-                .map_err(|_| RecognizeError::WordTime)?;
-            for word in &mut part {
-                word.start_ms = word
-                    .start_ms
-                    .checked_add(shift)
-                    .ok_or(RecognizeError::WordTime)?;
-                word.end_ms = word
-                    .end_ms
-                    .checked_add(shift)
-                    .ok_or(RecognizeError::WordTime)?;
-            }
-            words.append(&mut part);
-            offset = end;
-        }
-        if words.is_empty() {
-            Ok(Vec::new())
-        } else {
-            Ok(vec![Utterance { words }])
-        }
+        self.recognize_all(pcm, None)
     }
 }
 

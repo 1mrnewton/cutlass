@@ -524,9 +524,16 @@ fn batch_for(
         return Ok(None);
     };
     let millis = if curves.from_word_start {
-        millis
+        let local = millis
             .checked_sub(range.start)
-            .ok_or(CaptionError::Overflow)?
+            .ok_or(CaptionError::Overflow)?;
+        // A keyword shows before it is said: it rests as it settles, and
+        // enters when it is said.
+        if kind == RangeKind::Keyword && local < 0 {
+            SETTLED_MS
+        } else {
+            local
+        }
     } else {
         millis
     };
@@ -537,6 +544,10 @@ fn batch_for(
         Ok(Some(GlyphBatch { kind, glyphs }))
     }
 }
+
+/// Past every entrance: where a look that counts from its word's start
+/// has settled.
+const SETTLED_MS: i64 = 1 << 32;
 
 fn word_on_page(words: &[WordBytes], index: usize) -> Option<&WordBytes> {
     words.iter().find(|word| word.index == index)
@@ -870,6 +881,39 @@ mod tests {
             ..wave
         };
         assert_eq!(wild.lift_at(0, 0), Err(CaptionError::Measure));
+    }
+
+    #[test]
+    fn a_keyword_not_yet_said_rests_settled_and_enters_when_said() {
+        let letters = two_words();
+        let mut curves = StyleCurves::identity();
+        curves.from_word_start = true;
+        curves.rotation = Channel {
+            keys: vec![
+                Key {
+                    millis: 0,
+                    value: -12.0,
+                },
+                Key {
+                    millis: 100,
+                    value: 0.0,
+                },
+            ],
+        };
+        let mut styles = RangeStyles::identity();
+        styles.keyword = curves;
+        let mut keyword = span(0, 0, 2);
+        keyword.start = 1_000;
+        keyword.end = 2_000;
+        let selection = picked(Vec::new(), Vec::new(), Vec::new(), vec![keyword]);
+        let turn_at = |millis: i64| {
+            batches(&letters, &selection, &styles, millis, 0).unwrap()[0].glyphs[0]
+                .style
+                .rotation
+        };
+        assert_eq!(turn_at(500), 0.0, "settled before it is said");
+        assert_eq!(turn_at(1_000), -12.0, "entering as it is said");
+        assert_eq!(turn_at(1_200), 0.0);
     }
 
     #[test]

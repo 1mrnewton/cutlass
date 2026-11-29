@@ -711,11 +711,12 @@ impl Shell {
         let mut copied: Vec<PathBuf> = Vec::new();
         let filled = (|| {
             let fill = build(self, &project, &mut copied)?;
-            let requests = template_clip_fill_requests(self.session_draft()?, clip, &fill)
+            let mut requests = template_clip_fill_requests(self.session_draft()?, clip, &fill)
                 .map_err(|error| ShellError::Unavailable(error.to_string()))?;
             if requests.is_empty() {
                 return Ok(());
             }
+            self.follow_freezes(clip, &mut requests, &mut copied)?;
             self.apply_requests(&requests)
         })();
         if filled.is_err() {
@@ -724,6 +725,83 @@ impl Shell {
             }
         }
         filled
+    }
+
+    /// When the template clip `clip` lets freeze frames follow new media,
+    /// draw each freeze frame inside it that was taken from a slot's old
+    /// media again from the slot's new media, at the same time, in the
+    /// draft `requests` store on the clip. A frame past the new media's end
+    /// is taken from its last moment; a photo gives itself.
+    fn follow_freezes(
+        &self,
+        clip: &SegmentId,
+        requests: &mut [Request],
+        copied: &mut Vec<PathBuf>,
+    ) -> Result<(), ShellError> {
+        let Some((material, old)) = template_clip(self.session_draft()?, clip) else {
+            return Ok(());
+        };
+        if !material.template_rules.freezes_follow {
+            return Ok(());
+        }
+        let Some(Request::SetInside { inside, .. }) = requests
+            .iter_mut()
+            .rev()
+            .find(|request| matches!(request, Request::SetInside { .. }))
+        else {
+            return Ok(());
+        };
+        // Each slot whose media changed: its old material and its new one.
+        let swapped: Vec<(String, MaterialVideo)> = template_slots(old)
+            .into_iter()
+            .filter_map(|slot| {
+                let (was, _) = locate(old, &slot.segment_id)?;
+                let (now, _) = locate(inside, &slot.segment_id)?;
+                if was.material_id == now.material_id {
+                    return None;
+                }
+                let Some(MaterialRef::Video(video)) =
+                    inside.materials.get(now.material_id.as_str())
+                else {
+                    return None;
+                };
+                Some((was.material_id.as_str().to_owned(), video.clone()))
+            })
+            .collect();
+        if swapped.is_empty() {
+            return Ok(());
+        }
+        for still in &mut inside.materials.videos {
+            let Some(freeze) = still.freeze.as_ref() else {
+                continue;
+            };
+            let Some((_, source)) = swapped
+                .iter()
+                .find(|(was, _)| *was == freeze.source_material_id)
+            else {
+                continue;
+            };
+            let timestamp = if Medium::of(source) == Medium::Video {
+                Micros(freeze.timestamp.0.clamp(0, (source.duration.0 - 1).max(0)))
+            } else {
+                Micros(0)
+            };
+            let follows = cutlass_model::FreezeInfo {
+                source_material_id: source.id.as_str().to_owned(),
+                source_material_path: source.path.clone(),
+                reverse_material_path: String::new(),
+                timestamp,
+                rest: freeze.rest.clone(),
+            };
+            let name = SegmentId::new(still.id.as_str());
+            let (image, file) = self.save_freeze_image(&name, &follows)?;
+            copied.push(file);
+            still.path = image.path;
+            still.width = image.width;
+            still.height = image.height;
+            still.freeze = Some(follows);
+        }
+        Ok(())
     }
 
     /// Read the file at `path`, place it in `project`, and build its
@@ -770,8 +848,9 @@ mod tests {
     use cutlass_store::Folder;
 
     use super::template_card_id;
-    use crate::shell::Shell;
     use crate::shell::tests::{Temp, shell};
+    use crate::shell::{Shell, locate};
+    use cutlass_model::template_clip;
 
     fn pattern() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates/engine/fixtures/pattern.png")
@@ -997,6 +1076,106 @@ mod tests {
         assert!(desktop.remove_template_place(&clip, &first).is_err());
     }
 
+    /// A template whose photo slot `a` has a freeze frame taken from it on
+    /// a row above, and the shell using it.
+    fn with_a_freeze(temp: &Temp, follow: bool) -> (Shell, SegmentId) {
+        let project = temp.path.join("Projects").join("Trip");
+        template_project_with(&project, |draft| {
+            draft.materials.videos[0].path = pattern().display().to_string();
+            let mut still = MaterialVideo::new("still");
+            still.kind = MetaType::Photo.as_str().to_owned();
+            still.path = pattern().display().to_string();
+            still.width = 16;
+            still.height = 16;
+            still.duration = Micros(10_800_000_000);
+            still.freeze = Some(cutlass_model::FreezeInfo {
+                source_material_id: "p".to_owned(),
+                source_material_path: pattern().display().to_string(),
+                timestamp: Micros(0),
+                ..cutlass_model::FreezeInfo::default()
+            });
+            draft.materials.videos.push(still);
+            let mut row = Track::main("above");
+            row.flag = TrackFlag::None;
+            let mut frozen = Segment::new("f", "still", TimeRange::new(1_000_000, 1_000_000));
+            frozen.source_range = Some(TimeRange::new(0, 1_000_000));
+            row.segments.push(frozen);
+            draft.tracks.push(row);
+        });
+        let mut desktop = shell();
+        desktop.open_folder(&project).unwrap();
+        let template = desktop
+            .save_as_template_with(
+                &temp.path.join("Templates"),
+                &cutlass_store::TemplateSave {
+                    name: "Frozen".to_owned(),
+                    rules: cutlass_model::TemplateRules {
+                        freezes_follow: follow,
+                        ..cutlass_model::TemplateRules::default()
+                    },
+                    ..cutlass_store::TemplateSave::default()
+                },
+            )
+            .unwrap();
+        desktop
+            .use_template(&template, &temp.path.join("Projects"))
+            .unwrap();
+        let clip = desktop.selected().cloned().unwrap();
+        (desktop, clip)
+    }
+
+    /// The freeze still inside the template clip `clip`.
+    fn freeze_still(desktop: &Shell, clip: &SegmentId) -> MaterialVideo {
+        let (_, inside) = template_clip(desktop.draft().unwrap(), clip).unwrap();
+        inside
+            .materials
+            .videos
+            .iter()
+            .find(|video| video.freeze.is_some())
+            .cloned()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_freeze_frame_follows_the_media_its_slot_is_filled_with() {
+        let temp = Temp::new();
+        let (mut desktop, clip) = with_a_freeze(&temp, true);
+        let before = freeze_still(&desktop, &clip);
+        let slot = desktop.template_clip(&clip).unwrap().slots[0]
+            .slot
+            .segment_id
+            .clone();
+        let other = temp.path.join("other.png");
+        std::fs::copy(pattern(), &other).unwrap();
+        desktop.fill_template_slot(&clip, &slot, &other).unwrap();
+        let after = freeze_still(&desktop, &clip);
+        let freeze = after.freeze.as_ref().unwrap();
+        let (_, inside) = template_clip(desktop.draft().unwrap(), &clip).unwrap();
+        let (filled, _) = locate(inside, &slot).unwrap();
+        assert_eq!(freeze.source_material_id, filled.material_id.as_str());
+        assert_ne!(after.path, before.path);
+        let project = desktop.path.clone().unwrap();
+        assert!(project.join(&after.path).is_file(), "{}", after.path);
+        // One undo step takes the fill and the new frame back together.
+        desktop.undo().unwrap();
+        assert_eq!(freeze_still(&desktop, &clip).path, before.path);
+    }
+
+    #[test]
+    fn a_freeze_frame_stays_when_the_author_keeps_it() {
+        let temp = Temp::new();
+        let (mut desktop, clip) = with_a_freeze(&temp, false);
+        let before = freeze_still(&desktop, &clip);
+        let slot = desktop.template_clip(&clip).unwrap().slots[0]
+            .slot
+            .segment_id
+            .clone();
+        desktop
+            .fill_template_slot(&clip, &slot, &pattern())
+            .unwrap();
+        assert_eq!(freeze_still(&desktop, &clip), before);
+    }
+
     #[test]
     fn a_picked_photo_fills_its_slot_inside_the_clip_in_one_undo_step() {
         let temp = Temp::new();
@@ -1194,7 +1373,7 @@ mod tests {
             .unwrap();
         let shown = desktop.template_clip(&clip).unwrap();
         assert_eq!(shown.unfilled, 1);
-        let (_, inside) = cutlass_model::template_clip(desktop.draft().unwrap(), &clip).unwrap();
+        let (_, inside) = template_clip(desktop.draft().unwrap(), &clip).unwrap();
         let filled = cutlass_model::template_slots(inside)
             .iter()
             .filter(|slot| slot.filled)

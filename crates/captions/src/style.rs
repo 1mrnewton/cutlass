@@ -5,10 +5,10 @@
 //! keeps whatever color the caption has. A lift is a share of the font
 //! size, up; a box is drawn behind the word being spoken.
 
-use crate::{Channel, Key, PageLimits, RangeStyles, StyleCurves};
+use crate::{Channel, Key, PageLimits, Pulse, RangeStyles, Shake, ShakeAxis, StyleCurves};
 
-/// How one kind of word looks: its color, the box behind it, its size and
-/// how far it is lifted, in ems.
+/// How one kind of word looks: its color, the box behind it, its size,
+/// how far it is lifted, in ems, and how it moves.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WordLook {
     /// Straight RGBA, 0 to 1; white keeps the caption's color.
@@ -17,6 +17,21 @@ pub struct WordLook {
     pub background: [f64; 4],
     pub scale: f64,
     pub lift: f64,
+    /// A word that shakes: across or up and down by ems, or turning by
+    /// degrees, flipping each half period.
+    pub shake: Option<WordShake>,
+    /// A word that throbs: its size grows by this share and back, each
+    /// period.
+    pub pulse: Option<Pulse>,
+}
+
+/// How a word shakes; [`WordShake::amount`] is ems for a move and degrees
+/// for a turn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WordShake {
+    pub axis: ShakeAxis,
+    pub amount: f64,
+    pub period_ms: i64,
 }
 
 const PLAIN: WordLook = WordLook {
@@ -24,6 +39,8 @@ const PLAIN: WordLook = WordLook {
     background: [0.0, 0.0, 0.0, 0.0],
     scale: 1.0,
     lift: 0.0,
+    shake: None,
+    pulse: None,
 };
 
 const fn color(red: u8, green: u8, blue: u8, alpha: f64) -> [f64; 4] {
@@ -267,6 +284,15 @@ fn curves(look: WordLook, font_size: f64) -> StyleCurves {
     if look.lift != 0.0 {
         curves.position_y = held(-look.lift * font_size);
     }
+    curves.shake = look.shake.map(|shake| Shake {
+        axis: shake.axis,
+        amplitude: match shake.axis {
+            ShakeAxis::PositionX | ShakeAxis::PositionY => shake.amount * font_size,
+            ShakeAxis::Rotation => shake.amount,
+        },
+        period_ms: shake.period_ms,
+    });
+    curves.pulse = look.pulse;
     curves
 }
 
@@ -310,6 +336,30 @@ mod tests {
         assert_eq!(keyword.scale_x, 1.4);
         // The spoken look is left as it was.
         assert_eq!(marked.styles(64.0).reading, karaoke.styles(64.0).reading);
+    }
+
+    #[test]
+    fn a_shaken_word_moves_by_ems_and_a_pulsed_one_throbs() {
+        let shaken = WordLook {
+            shake: Some(WordShake {
+                axis: ShakeAxis::PositionX,
+                amount: 0.05,
+                period_ms: 80,
+            }),
+            pulse: Some(Pulse {
+                amplitude: 0.1,
+                period_ms: 400,
+            }),
+            ..PLAIN
+        };
+        let curves = curves(shaken, 100.0);
+        assert!((curves.sample(10).unwrap().position_x - 5.0).abs() < 1e-9);
+        assert!((curves.sample(50).unwrap().position_x + 5.0).abs() < 1e-9);
+        assert!((curves.sample(200).unwrap().scale_x - 1.1).abs() < 1e-9);
+        // A plain look neither shakes nor pulses.
+        let plain = super::curves(PLAIN, 100.0);
+        assert_eq!(plain.shake, None);
+        assert_eq!(plain.pulse, None);
     }
 
     #[test]

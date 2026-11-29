@@ -60,6 +60,26 @@ pub struct StyleCurves {
     /// The keys count from the start of each word's range rather than
     /// from the caption's clock, so a look can grow in as a word starts.
     pub from_word_start: bool,
+    /// An alternating offset over the curves, if any.
+    pub shake: Option<Shake>,
+    /// A scale pulse over the curves, if any.
+    pub pulse: Option<Pulse>,
+}
+
+/// An alternating offset: [`apply_shake`] with these settings. Position
+/// amplitudes are pixels, a rotation's is degrees.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shake {
+    pub axis: ShakeAxis,
+    pub amplitude: f64,
+    pub period_ms: i64,
+}
+
+/// A scale pulse: [`apply_pulse`] with these settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pulse {
+    pub amplitude: f64,
+    pub period_ms: i64,
 }
 
 /// Curves for unread, reading, read, and keyword text.
@@ -154,15 +174,17 @@ impl StyleCurves {
             scale_x: empty_channel(),
             scale_y: empty_channel(),
             from_word_start: false,
+            shake: None,
+            pulse: None,
         }
     }
 
-    /// Sample every curve at `millis`.
+    /// Sample every curve at `millis`, then its shake and pulse.
     ///
     /// Color identity is white. Background identity is clear. Position and
     /// rotation identity are 0. Scale identity is 1.
     pub fn sample(&self, millis: i64) -> Result<SampledStyle, CaptionError> {
-        Ok(SampledStyle {
+        let mut style = SampledStyle {
             color: sample_color(&self.color, millis, OPAQUE_WHITE)?,
             background: sample_color(&self.background, millis, CLEAR)?,
             position_x: self.position_x.sample(millis, 0.0)?,
@@ -170,7 +192,14 @@ impl StyleCurves {
             rotation: self.rotation.sample(millis, 0.0)?,
             scale_x: self.scale_x.sample(millis, 1.0)?,
             scale_y: self.scale_y.sample(millis, 1.0)?,
-        })
+        };
+        if let Some(shake) = self.shake {
+            style = apply_shake(style, shake.axis, shake.amplitude, shake.period_ms, millis)?;
+        }
+        if let Some(pulse) = self.pulse {
+            style = apply_pulse(style, pulse.amplitude, pulse.period_ms, millis)?;
+        }
+        Ok(style)
     }
 }
 
@@ -743,6 +772,31 @@ mod tests {
         Channel {
             keys: vec![Key { millis: 0, value }],
         }
+    }
+
+    #[test]
+    fn curves_carry_their_shake_and_pulse_into_each_sample() {
+        let mut curves = StyleCurves::identity();
+        curves.shake = Some(super::Shake {
+            axis: ShakeAxis::Rotation,
+            amplitude: 4.0,
+            period_ms: 100,
+        });
+        assert_eq!(curves.sample(10).unwrap().rotation, 4.0);
+        assert_eq!(curves.sample(60).unwrap().rotation, -4.0);
+        curves.shake = None;
+        curves.pulse = Some(super::Pulse {
+            amplitude: 0.2,
+            period_ms: 100,
+        });
+        assert_eq!(curves.sample(0).unwrap().scale_x, 1.0);
+        assert!((curves.sample(50).unwrap().scale_y - 1.2).abs() < 1e-9);
+        // A bad period is refused, not drawn.
+        curves.pulse = Some(super::Pulse {
+            amplitude: 0.2,
+            period_ms: 1,
+        });
+        assert_eq!(curves.sample(0), Err(CaptionError::Period));
     }
 
     #[test]

@@ -20,8 +20,8 @@ use cutlass_model::{MaterialText, Micros, WordColumns};
 use cutlass_text::TextError;
 
 pub use animate::{
-    Channel, GlyphBatch, Key, PlacedSample, RangeStyles, Rgba, SampledStyle, ShakeAxis,
-    StyleCurves, apply_pulse, apply_shake, batches, local_domain, stagger,
+    Channel, GlyphBatch, Key, PlacedSample, Pulse, RangeStyles, Rgba, SampledStyle, Shake,
+    ShakeAxis, StyleCurves, apply_pulse, apply_shake, batches, local_domain, stagger,
 };
 pub use clock::{ClockPlace, WordClock, WordSpan, held_end, sample, word_millis, words};
 pub use page::{
@@ -33,7 +33,7 @@ pub use select::{
     split_keyword,
 };
 pub use style::{
-    CAPTION_STYLES, CaptionStyle, PLAIN_LIMITS, WordLook, caption_limits, caption_style,
+    CAPTION_STYLES, CaptionStyle, PLAIN_LIMITS, WordLook, WordShake, caption_limits, caption_style,
 };
 pub use subtitles::{Cue, LAST_LYRIC_MS, MAX_CUES, SubtitleError, parse_lrc, parse_srt};
 

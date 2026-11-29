@@ -255,7 +255,9 @@ fn parse(raw: impl IntoIterator<Item = String>) -> Result<(String, Args), BenchE
                     "both" => vec!["candle".into(), "ours".into()],
                     "bytes" => vec!["candle".into(), "ours".into(), "ours8".into()],
                     "product" => vec!["candle".into(), "cutlass".into(), "cutlass8".into()],
-                    one @ ("ours" | "ours8" | "candle" | "burn") => vec![one.into()],
+                    one @ ("ours" | "ours8" | "candle" | "burn" | "cutlass" | "cutlass8") => {
+                        vec![one.into()]
+                    }
                     other => return Err(usage(&format!("unknown engine {other}"))),
                 };
             }
@@ -286,6 +288,8 @@ pub fn run(raw: impl IntoIterator<Item = String>) -> Result<String, BenchError> 
     match command.as_str() {
         "prepare" => prepare(&args),
         "bench" => bench(&args),
+        #[cfg(target_os = "macos")]
+        "pack" | "load" => words::load_time(&args, command == "pack"),
         #[cfg(target_os = "macos")]
         "words" => {
             threads(&args)?;

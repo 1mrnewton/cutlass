@@ -9,9 +9,7 @@
 use std::time::Instant;
 
 use cutlass_model::{Micros, TimeRange};
-use cutlass_transcription::{
-    FileSource, ParakeetUnified, PcmSource, Precision, Recognizer, fit,
-};
+use cutlass_transcription::{FileSource, ParakeetUnified, PcmSource, Precision, Recognizer, fit};
 use serde_json::{Value, json};
 
 use super::{Args, load};
@@ -160,4 +158,40 @@ fn differences(a: &[String], b: &[String]) -> (usize, Vec<String>) {
     examples.reverse();
     examples.truncate(40);
     (total, examples)
+}
+
+/// `pack` writes the packed weights into the model's folder; `load` loads
+/// the model once at each `--engine` (`cutlass` floats, `cutlass8` bytes,
+/// which come from the packed file when the folder has one). Both print
+/// the seconds taken; run under `/usr/bin/time -l` for the peak memory.
+pub(super) fn load_time(args: &Args, pack: bool) -> Result<String, BenchError> {
+    let failed = |error| BenchError::Io(format!("{}: {error:?}", args.nemo.display()));
+    let mut rows: Vec<Value> = Vec::new();
+    if pack {
+        let started = Instant::now();
+        ParakeetUnified::pack(&args.nemo).map_err(failed)?;
+        let file = args.nemo.join(ParakeetUnified::PACKED);
+        rows.push(json!({
+            "packed_seconds": started.elapsed().as_secs_f64(),
+            "bytes": std::fs::metadata(&file).map(|file| file.len()).unwrap_or(0),
+        }));
+    } else {
+        for name in &args.engines {
+            let precision = match name.as_str() {
+                "cutlass" => Precision::Float,
+                "cutlass8" => Precision::Bytes,
+                _ => continue,
+            };
+            let started = Instant::now();
+            let model = ParakeetUnified::open(&args.nemo, precision).map_err(failed)?;
+            rows.push(json!({
+                "engine": name,
+                "from_packed": precision == Precision::Bytes
+                    && ParakeetUnified::packed(&args.nemo),
+                "load_seconds": started.elapsed().as_secs_f64(),
+            }));
+            drop(model);
+        }
+    }
+    serde_json::to_string_pretty(&rows).map_err(|error| BenchError::Io(error.to_string()))
 }

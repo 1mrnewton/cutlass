@@ -444,6 +444,27 @@ float kernel was not. The encoder for half a minute of speech takes 1 s on
 the iPhone and 8 s on the Note10+, about three times faster than candle on
 every device tried, for half a word in a hundred changed on clean speech.
 
+
+### Weights kept as bytes (29 Nov)
+
+The app now writes its own weights file from the `.nemo` once
+(`ParakeetUnified::pack`, a safetensors file with the encoder's weights as
+`I8` and a scale per output) and loads from it. `speech pack --nemo DIR`
+writes it; `speech load --nemo DIR --engine cutlass|cutlass8` times one load
+(`cutlass8` reads the packed file when the folder has one). Mac, M5 Pro,
+peak memory from `/usr/bin/time -l`, one process per row:
+
+| Load | File read | Seconds | Peak memory |
+| --- | --- | --- | --- |
+| floats from the `.nemo` | 2,474 MB | 0.53 | 2,956 MB |
+| bytes made from the `.nemo` | 2,474 MB | 0.47 | 978 MB |
+| bytes from the packed file | 650 MB | 0.17 | 744 MB |
+
+Packing takes 1.3 s. The words are the same either way: a test compares
+every word and time from the packed file with bytes made from the `.nemo`,
+and `speech words` still gives 0 of 1,073 changed in floats and 3 in bytes
+on the Fireship recording. Not measured on a phone.
+
 ## Licenses
 
 - MobileSAM's code and weights are Apache-2.0.

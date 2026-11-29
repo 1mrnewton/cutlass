@@ -133,6 +133,38 @@ fn add_panels(a: &Strips, b: &Matrix, first: usize, last: usize, c: &mut [f32], 
     }
 }
 
+/// Steps of a single-row product taken side by side. One running sum per
+/// column would wait on its own last addition; four sums per column keep
+/// the adder busy.
+const LANES: usize = 4;
+
+/// `c += a · b` for one row. A tile is eight rows; for one row seven of
+/// them would be zeros, so this walks each panel directly: every step
+/// adds `a[step]` times the panel's row to that panel's sums.
+fn add_row(a: &[f32], b: &Matrix, c: &mut [f32]) {
+    let k = b.k;
+    for (panel, out) in b.panels.chunks(k.max(1)).zip(c.chunks_mut(NR)) {
+        let mut sums = [[0.0f32; NR]; LANES];
+        let (a_lanes, a_rest) = a.as_chunks::<LANES>();
+        let (b_lanes, b_rest) = panel.as_chunks::<LANES>();
+        for (a, b) in a_lanes.iter().zip(b_lanes) {
+            for ((sums, a), b) in sums.iter_mut().zip(a).zip(b) {
+                for (sum, b) in sums.iter_mut().zip(b) {
+                    *sum += a * b;
+                }
+            }
+        }
+        for (a, b) in a_rest.iter().zip(b_rest) {
+            for (sum, b) in sums[0].iter_mut().zip(b) {
+                *sum += a * b;
+            }
+        }
+        for (j, out) in out.iter_mut().enumerate() {
+            *out += (sums[0][j] + sums[1][j]) + (sums[2][j] + sums[3][j]);
+        }
+    }
+}
+
 /// `c += a · b` on the calling thread. `a` is `m` rows of `b.rows()`; `c`
 /// is `m` rows of `b.columns()`.
 ///
@@ -142,6 +174,10 @@ fn add_panels(a: &Strips, b: &Matrix, first: usize, last: usize, c: &mut [f32], 
 pub fn product(a: &[f32], m: usize, b: &Matrix, c: &mut [f32]) -> Result<(), MlError> {
     check(a, m, b.k)?;
     check(c, m, b.n)?;
+    if m == 1 {
+        add_row(a, b, c);
+        return Ok(());
+    }
     add_panels(&Strips::pack(a, m, b.k), b, 0, b.panel_count(), c, b.n);
     Ok(())
 }
@@ -151,6 +187,10 @@ pub fn product(a: &[f32], m: usize, b: &Matrix, c: &mut [f32]) -> Result<(), MlE
 pub(crate) fn product_threads(a: &[f32], m: usize, b: &Matrix, c: &mut [f32]) {
     let (k, n) = (b.k, b.n);
     if m == 0 || n == 0 || k == 0 {
+        return;
+    }
+    if m == 1 {
+        add_row(a, b, c);
         return;
     }
     let threads = rayon::current_num_threads().max(1);
@@ -246,11 +286,33 @@ mod tests {
     }
 
     #[test]
+    fn one_row_matches_the_schoolbook_product_at_every_edge() {
+        let mut seed = 11;
+        for (k, n) in [(1, 1), (3, 11), (4, 12), (5, 13), (640, 1025), (7, 24)] {
+            let a: Vec<f32> = (0..k).map(|_| noise(&mut seed)).collect();
+            let b: Vec<f32> = (0..k * n).map(|_| noise(&mut seed)).collect();
+            let packed = Matrix::from_fn(k, n, |row, col| b[row * n + col]);
+            let mut got = vec![0.5; n];
+            product(&a, 1, &packed, &mut got).unwrap();
+            let mut threads = vec![0.5; n];
+            product_threads(&a, 1, &packed, &mut threads);
+            assert_eq!(got, threads);
+            for col in 0..n {
+                let mut want = 0.5f64;
+                for step in 0..k {
+                    want += f64::from(a[step]) * f64::from(b[step * n + col]);
+                }
+                assert!((f64::from(got[col]) - want).abs() < 1e-4);
+            }
+        }
+    }
+
+    #[test]
     fn both_ways_of_splitting_give_the_single_thread_answer() {
         let mut seed = 9;
         // Above the size that stays on one thread: once with many rows, once
         // with few rows against wide columns.
-        for (m, k, n) in [(2_000, 40, 12), (16, 300, 500)] {
+        for (m, k, n) in [(20_000, 40, 12), (16, 600, 500)] {
             let a: Vec<f32> = (0..m * k).map(|_| noise(&mut seed)).collect();
             let b: Vec<f32> = (0..k * n).map(|_| noise(&mut seed)).collect();
             let packed = Matrix::from_fn(k, n, |row, col| b[row * n + col]);

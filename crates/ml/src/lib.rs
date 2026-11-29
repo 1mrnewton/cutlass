@@ -50,7 +50,7 @@ const PANELS: usize = 20;
 pub const SPLIT: usize = 4;
 /// Below this many multiply-adds a product runs on the calling thread:
 /// handing it to the pool costs more than the work.
-const SMALL: usize = 1 << 18;
+const SMALL: usize = 1 << 22;
 
 /// Why a call did not run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

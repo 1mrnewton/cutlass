@@ -256,8 +256,8 @@ mod tests {
             (9, 13, 12),
             (19, 300, 29),
             (120, 17, 25),
-            (2_000, 40, 12),
-            (16, 300, 500),
+            (20_000, 40, 12),
+            (16, 600, 500),
         ] {
             let a: Vec<f32> = (0..m * k).map(|_| noise(&mut seed)).collect();
             let weight: Vec<f32> = (0..n * k).map(|_| noise(&mut seed)).collect();

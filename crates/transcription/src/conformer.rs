@@ -1,6 +1,8 @@
-//! The FastConformer encoder of Parakeet unified, on `cutlass-ml`.
+//! The FastConformer encoder of both Parakeet checkpoints, on `cutlass-ml`.
 //!
-//! Log-mel frames go in as rows of [`MELS`]; one row of [`HIDDEN`] comes
+//! The two files hold the same network under different tensor names and
+//! with a different count of mel bins; a [`Layout`] says which. Log-mel
+//! frames go in as rows of the layout's mel bins; one row of [`HIDDEN`] comes
 //! out for every eight frames. Values are channels-last throughout: a
 //! frame's channels sit together, so a 1 by 1 convolution is a linear
 //! layer over the rows.
@@ -17,7 +19,6 @@ use rayon::prelude::*;
 
 use crate::ModelError;
 
-pub(crate) const MELS: usize = 128;
 pub(crate) const HIDDEN: usize = 1024;
 const HEADS: usize = 8;
 const HEAD_DIM: usize = 128;
@@ -28,6 +29,53 @@ const INPUT_SCALE: f32 = 32.0;
 const NORM_EPS: f32 = 1.0e-5;
 /// Steps of a block's convolution along time.
 const TAPS: usize = 9;
+
+/// How one checkpoint lays the encoder out: its mel bins and its tensor
+/// names.
+pub(crate) struct Layout {
+    pub(crate) mels: usize,
+    /// The subsampling's layers, numbered 0, 2, 3, 5 and 6 under this name.
+    subsampling: &'static str,
+    subsampling_out: &'static str,
+    query: &'static str,
+    key: &'static str,
+    value: &'static str,
+    output: &'static str,
+    relative: &'static str,
+    bias_u: &'static str,
+    bias_v: &'static str,
+    batch_norm: &'static str,
+}
+
+/// NeMo's names, as in the unified checkpoint: 128 mel bins.
+pub(crate) const NEMO: Layout = Layout {
+    mels: 128,
+    subsampling: "encoder.pre_encode.conv",
+    subsampling_out: "encoder.pre_encode.out",
+    query: "linear_q",
+    key: "linear_k",
+    value: "linear_v",
+    output: "linear_out",
+    relative: "linear_pos",
+    bias_u: "pos_bias_u",
+    bias_v: "pos_bias_v",
+    batch_norm: "batch_norm",
+};
+
+/// The names of the CTC checkpoint's safetensors file: 80 mel bins.
+pub(crate) const CTC: Layout = Layout {
+    mels: 80,
+    subsampling: "encoder.subsampling.layers",
+    subsampling_out: "encoder.subsampling.linear",
+    query: "q_proj",
+    key: "k_proj",
+    value: "v_proj",
+    output: "o_proj",
+    relative: "relative_k_proj",
+    bias_u: "bias_u",
+    bias_v: "bias_v",
+    batch_norm: "norm",
+};
 
 /// Where the encoder's tensors come from.
 pub(crate) trait Tensors {
@@ -132,6 +180,7 @@ struct Subsampling {
 
 /// The encoder.
 pub(crate) struct Conformer {
+    mels: usize,
     subsampling: Subsampling,
     blocks: Vec<Block>,
 }
@@ -217,26 +266,31 @@ impl Depthwise2d {
 }
 
 impl Conformer {
-    pub(crate) fn load(weights: &dyn Tensors, precision: Precision) -> Result<Self, ModelError> {
-        let point = |name: &str| {
+    pub(crate) fn load(
+        weights: &dyn Tensors,
+        layout: &Layout,
+        precision: Precision,
+    ) -> Result<Self, ModelError> {
+        let layer = |index: usize| format!("{}.{index}", layout.subsampling);
+        let point = |index: usize| {
             linear(
                 weights,
-                name,
+                &layer(index),
                 &[SUB_CHANNELS, SUB_CHANNELS, 1, 1],
                 true,
                 precision,
             )
         };
-        let flat = SUB_CHANNELS * (MELS / 8);
+        let flat = SUB_CHANNELS * layout.mels.div_ceil(8);
         let subsampling = Subsampling {
-            first: Depthwise2d::load(weights, "encoder.pre_encode.conv.0")?,
-            depthwise1: Depthwise2d::load(weights, "encoder.pre_encode.conv.2")?,
-            pointwise1: point("encoder.pre_encode.conv.3")?,
-            depthwise2: Depthwise2d::load(weights, "encoder.pre_encode.conv.5")?,
-            pointwise2: point("encoder.pre_encode.conv.6")?,
+            first: Depthwise2d::load(weights, &layer(0))?,
+            depthwise1: Depthwise2d::load(weights, &layer(2))?,
+            pointwise1: point(3)?,
+            depthwise2: Depthwise2d::load(weights, &layer(5))?,
+            pointwise2: point(6)?,
             linear: linear(
                 weights,
-                "encoder.pre_encode.out",
+                layout.subsampling_out,
                 &[HIDDEN, flat],
                 true,
                 precision,
@@ -247,23 +301,25 @@ impl Conformer {
             blocks.push(load_block(
                 weights,
                 &format!("encoder.layers.{index}"),
+                layout,
                 precision,
             )?);
         }
         Ok(Self {
+            mels: layout.mels,
             subsampling,
             blocks,
         })
     }
 
-    /// `frames` rows of [`MELS`] in; the rows of [`HIDDEN`] out, and their
-    /// count.
+    /// `frames` rows of the layout's mel bins in; the rows of [`HIDDEN`]
+    /// out, and their count.
     pub(crate) fn encode(
         &self,
         mel: &[f32],
         frames: usize,
     ) -> Result<(Vec<f32>, usize), ModelError> {
-        if frames.checked_mul(MELS) != Some(mel.len()) {
+        if frames.checked_mul(self.mels) != Some(mel.len()) {
             return Err(ModelError::Shape);
         }
         let (mut hidden, time) = self.subsample(mel, frames)?;
@@ -279,7 +335,7 @@ impl Conformer {
 
     fn subsample(&self, mel: &[f32], frames: usize) -> Result<(Vec<f32>, usize), ModelError> {
         let layer = &self.subsampling;
-        let (hidden, height, width) = layer.first.forward(mel, frames, MELS, 1, true);
+        let (hidden, height, width) = layer.first.forward(mel, frames, self.mels, 1, true);
         let (hidden, height, width) =
             layer
                 .depthwise1
@@ -316,6 +372,7 @@ impl Conformer {
 fn load_block(
     weights: &dyn Tensors,
     prefix: &str,
+    layout: &Layout,
     precision: Precision,
 ) -> Result<Block, ModelError> {
     let square = |name: &str, bias: bool| {
@@ -350,7 +407,7 @@ fn load_block(
         &format!("{prefix}.conv.depthwise_conv.weight"),
         &[HIDDEN, 1, TAPS],
     )?;
-    let norm = format!("{prefix}.conv.batch_norm");
+    let norm = format!("{prefix}.conv.{}", layout.batch_norm);
     let mean = weights.get(&format!("{norm}.running_mean"), &[HIDDEN])?;
     let variance = weights.get(&format!("{norm}.running_var"), &[HIDDEN])?;
     let gain = weights.get(&format!("{norm}.weight"), &[HIDDEN])?;
@@ -370,17 +427,17 @@ fn load_block(
         feed_forward1: feed_forward("feed_forward1")?,
         attention: Attention {
             norm: Norm::load(weights, &format!("{prefix}.norm_self_att"))?,
-            query: square("self_attn.linear_q", true)?,
-            key: square("self_attn.linear_k", true)?,
-            value: square("self_attn.linear_v", true)?,
-            relative: square("self_attn.linear_pos", false)?,
-            output: square("self_attn.linear_out", true)?,
+            query: square(&format!("self_attn.{}", layout.query), true)?,
+            key: square(&format!("self_attn.{}", layout.key), true)?,
+            value: square(&format!("self_attn.{}", layout.value), true)?,
+            relative: square(&format!("self_attn.{}", layout.relative), false)?,
+            output: square(&format!("self_attn.{}", layout.output), true)?,
             bias_u: weights.get(
-                &format!("{prefix}.self_attn.pos_bias_u"),
+                &format!("{prefix}.self_attn.{}", layout.bias_u),
                 &[HEADS, HEAD_DIM],
             )?,
             bias_v: weights.get(
-                &format!("{prefix}.self_attn.pos_bias_v"),
+                &format!("{prefix}.self_attn.{}", layout.bias_v),
                 &[HEADS, HEAD_DIM],
             )?,
         },

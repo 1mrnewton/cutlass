@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use candle_core::DType;
 use cutlass_ml::{Linear, Precision, relu, sigmoid};
 
-use crate::conformer::{Conformer, HIDDEN, MELS, Tensors};
+use crate::conformer::{Conformer, HIDDEN, NEMO, Tensors};
 use crate::features::{self, ENCODER_HOP_MS, N_FFT, WINDOW};
 use crate::parakeet;
 use crate::prepare::Pcm;
@@ -31,6 +31,7 @@ const PRED: usize = 640;
 const VOCAB: usize = 1024;
 const CLASSES: usize = 1025;
 const BLANK: usize = 1024;
+const MELS: usize = NEMO.mels;
 const BINS: usize = N_FFT / 2 + 1;
 const MAX_SYMBOLS: usize = 10;
 const CHUNK_SAMPLES: usize = 16_000 * 30;
@@ -108,7 +109,7 @@ impl ParakeetUnified {
         Ok(Self {
             window: weights.get("preprocessor.featurizer.window", &[WINDOW])?,
             filterbank: weights.get("preprocessor.featurizer.fb", &[1, MELS, BINS])?,
-            encoder: Conformer::load(weights, precision)?,
+            encoder: Conformer::load(weights, &NEMO, precision)?,
             embed: weights.get("decoder.prediction.embed.weight", &[CLASSES, PRED])?,
             layer0: load_gate(weights, 0)?,
             layer1: load_gate(weights, 1)?,

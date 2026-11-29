@@ -571,7 +571,9 @@ const BURN: &[Param] = &[
 ];
 
 /// `fill` is how many cells hold a disc, `size` how big the discs are,
-/// `colours` how far each strays from the tint to a colour of its own.
+/// `colours` how far each strays from the tint to a colour of its own, and
+/// `scene` how far each takes the colour and brightness of the picture
+/// under it instead, as a lens blurs a scene's own lights.
 const BOKEH: &[Param] = &[
     param("amount", 0.0, 0.0, 2.0),
     param("time", 0.0, 0.0, 86_400.0),
@@ -582,6 +584,7 @@ const BOKEH: &[Param] = &[
     param("red", 1.0, 0.0, 1.0),
     param("green", 0.8, 0.0, 1.0),
     param("blue", 0.52, 0.0, 1.0),
+    param("scene", 0.0, 0.0, 1.0),
 ];
 
 /// The light travels from (`from_x`, `from_y`) to (`to_x`, `to_y`), as

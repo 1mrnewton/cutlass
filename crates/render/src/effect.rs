@@ -2212,6 +2212,61 @@ mod tests {
         }
     }
 
+    /// Discs that take the scene's light are its colour where it is lit
+    /// and nothing over black, where tinted discs light black too.
+    #[test]
+    fn scene_bokeh_takes_the_light_under_each_disc() {
+        let Some(renderer) = renderer() else { return };
+        let size = (128_u32, 72_u32);
+        let picture: Vec<u8> = (0..size.0 * size.1)
+            .flat_map(|at| {
+                if at % size.0 < size.0 / 2 {
+                    [0, 0, 0, 255]
+                } else {
+                    [255, 40, 40, 255]
+                }
+            })
+            .collect();
+        // Per channel, how much the left quarter and the right half rose.
+        let rise = |out: &[u8]| {
+            let mut left = [0.0_f64; 3];
+            let mut right = [0.0_f64; 3];
+            for (at, (pixel, before)) in out.chunks(4).zip(picture.chunks(4)).enumerate() {
+                let x = at as u32 % size.0;
+                for channel in 0..3 {
+                    let up = f64::from(pixel[channel]) - f64::from(before[channel]);
+                    if x < size.0 / 4 {
+                        left[channel] += up;
+                    } else if x >= size.0 / 2 {
+                        right[channel] += up;
+                    }
+                }
+            }
+            let (quarter, half) = (
+                f64::from(size.0 * size.1 / 4),
+                f64::from(size.0 * size.1 / 2),
+            );
+            (left.map(|sum| sum / quarter), right.map(|sum| sum / half))
+        };
+        let lit = |scene: f32| {
+            draw(
+                &renderer,
+                &picture,
+                size,
+                &[step(Block::Bokeh, &[(0, 1.0), (1, 1.3), (9, scene)])],
+            )
+        };
+        let (left, _) = rise(&lit(0.0));
+        assert!(left[0] > 1.0, "tinted discs light black: {left:?}");
+        let (left, right) = rise(&lit(1.0));
+        assert!(
+            left.iter().all(|up| *up < 0.05),
+            "black stays black: {left:?}"
+        );
+        assert!(right[1] > 0.3, "red discs on red: {right:?}");
+        assert!(right[2] < right[1] + 0.05, "{right:?}");
+    }
+
     #[test]
     fn drawn_light_is_as_bright_at_twice_the_size_and_on_a_tall_frame() {
         let Some(renderer) = renderer() else { return };

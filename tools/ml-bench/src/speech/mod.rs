@@ -1,10 +1,10 @@
 //! The speech spike: one pass of the Parakeet encoder on Cutlass's own
-//! kernels, timed against candle (what transcription runs today) and burn's
-//! CPU backend, on the same weights and the same input.
+//! kernels, in 32-bit floats (`ours`) and with 8-bit weights (`ours8`), on
+//! the same weights and the same input.
 //!
 //! ```text
 //! ml-bench speech prepare --ckpt PATH [--models DIR]
-//! ml-bench speech bench [--engine ours|ours8|candle|burn|all|bytes] [--runs N]
+//! ml-bench speech bench [--engine ours|ours8|ours,ours8] [--runs N]
 //!     [--seconds N] [--layers N] [--threads N] [--models DIR] [--out DIR]
 //! ```
 //!
@@ -16,10 +16,13 @@
 //! `bench` feeds every engine the same made-up mel frames, shaped like the
 //! normalized ones the real front end makes: the model's weights are real,
 //! the audio is not. The first engine's output is the reference the others
-//! are compared with.
+//! are compared with: by default the float engine, against which the 8-bit
+//! one is measured.
+//!
+//! The comparisons against candle and burn that the README reports were
+//! made with reference encoders on those engines, which were removed with
+//! the engines.
 
-mod burn_ref;
-mod candle_ref;
 #[cfg(target_vendor = "apple")]
 mod gpu;
 mod kernels;
@@ -52,12 +55,15 @@ const FRAMES_PER_SECOND: usize = 100;
 const WEIGHTS: &str = "parakeet-encoder.safetensors";
 
 const USAGE: &str = "usage: ml-bench speech prepare --ckpt PATH [--models DIR]\n       \
-ml-bench speech bench [--engine ours|ours8|candle|burn|all|bytes] [--runs N] [--seconds N] \
+ml-bench speech bench [--engine ours|ours8|ours,ours8] [--runs N] [--seconds N] \
 [--layers N] [--threads N] [--models DIR] [--out DIR]\n       \
-ml-bench speech words --audio FILE --nemo DIR [--start SECONDS] [--seconds N] [--engine ...] \
-(macOS only)\n       \
-ml-bench speech stages --audio FILE --nemo DIR [--seconds N] [--runs N] [--engine cutlass8|cutlassgpu|phone] \
-(Apple only)";
+ml-bench speech words --audio FILE --nemo DIR [--start SECONDS] [--seconds N] \
+[--engine NAME,NAME...] (macOS only; names are cutlass, cutlass8, ours, ours8)\n       \
+ml-bench speech pack|load --nemo DIR [--engine cutlass|cutlass8] (macOS only)\n       \
+ml-bench speech stages --audio FILE --nemo DIR [--seconds N] [--runs N] \
+[--engine cutlass8|cutlassgpu|phone] (Apple only)\n       \
+ml-bench speech gpu [--runs N] (Apple only)\n\
+--engine takes one name, several joined by commas, or `phone` for cutlass8,cutlassgpu.";
 
 /// One engine holding the encoder's weights.
 pub(crate) trait Encoder {
@@ -231,7 +237,7 @@ fn parse(raw: impl IntoIterator<Item = String>) -> Result<(String, Args), BenchE
     let mut it = raw.into_iter();
     let command = it.next().ok_or_else(|| usage("speech needs a command"))?;
     let mut args = Args {
-        engines: vec!["candle".into(), "ours".into()],
+        engines: vec!["ours".into(), "ours8".into()],
         runs: 5,
         seconds: 30,
         layers: LAYERS,
@@ -256,18 +262,19 @@ fn parse(raw: impl IntoIterator<Item = String>) -> Result<(String, Args), BenchE
         };
         match flag.as_str() {
             "--engine" => {
-                args.engines = match value()?.as_str() {
-                    "all" => vec!["candle".into(), "ours".into(), "burn".into()],
-                    "both" => vec!["candle".into(), "ours".into()],
-                    "bytes" => vec!["candle".into(), "ours".into(), "ours8".into()],
-                    "product" => vec!["candle".into(), "cutlass".into(), "cutlass8".into()],
-                    "phone" => vec!["cutlass8".into(), "cutlassgpu".into()],
-                    one @ ("ours" | "ours8" | "candle" | "burn" | "cutlass" | "cutlass8"
-                    | "cutlassgpu") => {
-                        vec![one.into()]
+                let text = value()?;
+                args.engines = Vec::new();
+                for name in text.split(',') {
+                    match name {
+                        "phone" => args
+                            .engines
+                            .extend(["cutlass8".into(), "cutlassgpu".into()]),
+                        "ours" | "ours8" | "cutlass" | "cutlass8" | "cutlassgpu" => {
+                            args.engines.push(name.into());
+                        }
+                        other => return Err(usage(&format!("unknown engine {other}"))),
                     }
-                    other => return Err(usage(&format!("unknown engine {other}"))),
-                };
+                }
             }
             "--runs" => args.runs = count(value()?)?,
             "--seconds" => args.seconds = count(value()?)?,
@@ -321,29 +328,61 @@ fn prepare(args: &Args) -> Result<String, BenchError> {
         .ckpt
         .as_deref()
         .ok_or_else(|| BenchError::Usage(format!("prepare needs --ckpt\n{USAGE}")))?;
-    let weights = candle_core::pickle::PthTensors::new(ckpt, None)?;
-    let mut kept = HashMap::new();
-    for name in weights.tensor_infos().keys() {
-        if !name.starts_with("encoder.") || name.ends_with("num_batches_tracked") {
-            continue;
-        }
-        if let Some(tensor) = weights.get(name)? {
-            kept.insert(name.clone(), tensor);
-        }
+    // Every float tensor, widened to 32 bits; integer ones such as a batch
+    // norm's `num_batches_tracked` are left out by the reader.
+    let weights = cutlass_ml::weights::Weights::read(ckpt)
+        .map_err(|error| BenchError::Io(format!("{}: {error}", ckpt.display())))?;
+    let mut kept = Vec::new();
+    for name in weights.names().filter(|name| name.starts_with("encoder.")) {
+        let shape = weights
+            .shape(name)
+            .ok_or_else(|| BenchError::Shape(format!("{name} has no shape")))?;
+        let values = weights
+            .get(name, shape)
+            .map_err(|error| BenchError::Shape(format!("{name}: {error}")))?;
+        kept.push((name, Floats { shape, values }));
     }
     std::fs::create_dir_all(&args.models)
         .map_err(|error| BenchError::Io(format!("{}: {error}", args.models.display())))?;
     let path = args.models.join(WEIGHTS);
-    candle_core::safetensors::save(&kept, &path)?;
-    Ok(format!(
-        "wrote {} tensors to {}",
-        kept.len(),
-        path.display()
-    ))
+    let count = kept.len();
+    safetensors::serialize_to_file(kept, None, &path)
+        .map_err(|error| BenchError::Io(format!("{}: {error}", path.display())))?;
+    Ok(format!("wrote {count} tensors to {}", path.display()))
 }
 
-/// Sets the size of rayon's pool, which this spike, candle and burn all
-/// take their threads from.
+/// One tensor of the checkpoint as the safetensors writer wants it. Its
+/// bytes are made one tensor at a time as the file is written, so the
+/// whole encoder is never in memory twice.
+struct Floats<'a> {
+    shape: &'a [usize],
+    values: &'a [f32],
+}
+
+impl safetensors::View for Floats<'_> {
+    fn dtype(&self) -> safetensors::Dtype {
+        safetensors::Dtype::F32
+    }
+
+    fn shape(&self) -> &[usize] {
+        self.shape
+    }
+
+    fn data(&self) -> std::borrow::Cow<'_, [u8]> {
+        self.values
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect::<Vec<u8>>()
+            .into()
+    }
+
+    fn data_len(&self) -> usize {
+        size_of_val(self.values)
+    }
+}
+
+/// Sets the size of rayon's pool, which this spike and the app's
+/// recognizer take their threads from.
 fn threads(args: &Args) -> Result<(), BenchError> {
     if let Some(threads) = args.threads {
         rayon::ThreadPoolBuilder::new()
@@ -365,19 +404,16 @@ struct Timed {
 fn load(name: &str, args: &Args) -> Result<Box<dyn Encoder>, BenchError> {
     let path = args.models.join(WEIGHTS);
     Ok(match name {
-        "candle" => Box::new(candle_ref::CandleEncoder::load(
-            &Weights::open(&path)?,
-            args.layers,
-        )?),
-        "burn" => Box::new(burn_ref::BurnEncoder::load(
-            &Weights::open(&path)?,
-            args.layers,
-        )?),
+        "ours" => Box::new(ours::Ours::load(&Weights::open(&path)?, args.layers)?),
         "ours8" => Box::new(ours::Ours::load(
             &Weights::open(&path)?.in_bytes(),
             args.layers,
         )?),
-        _ => Box::new(ours::Ours::load(&Weights::open(&path)?, args.layers)?),
+        other => {
+            return Err(BenchError::Usage(format!(
+                "this command runs ours or ours8, not {other}\n{USAGE}"
+            )));
+        }
     })
 }
 

@@ -49,10 +49,10 @@ pub(super) const FOLLOW_WEIGHTS: &str = cutlass_vision::FOLLOW_WEIGHTS;
 pub(super) const AUTO_SIDE: u32 = cutlass_vision::MATTING_SIDE;
 
 /// Auto removal's model as BiRefNet_lite's authors publish it (MIT),
-/// pinned to a revision and its SHA-256; converted on this machine.
+/// pinned to a revision and its SHA-256; loaded as it comes.
 pub(super) const AUTO_DOWNLOAD: ModelFile = ModelFile {
     folder: AUTO_FOLDER,
-    file: "birefnet_lite.safetensors",
+    file: AUTO_WEIGHTS,
     url: "https://huggingface.co/ZhengPeng7/BiRefNet_lite/resolve/\
           aa62cd87eafb9cc43056d08ef3615a14628b831d/model.safetensors",
     sha256: "4417d89795250e698c3cb0ae8df15743810065f646f48a694fdfa7ca052d0815",
@@ -83,15 +83,21 @@ pub fn matte_model_question(custom: bool) -> &'static str {
     }
 }
 
-/// Turn the downloaded `published` weights into the `.bpk` the model loads,
-/// in `folder`, and drop the download.
+/// Auto removal's weights as earlier versions converted them, dropped once
+/// the published file is in.
+const AUTO_CONVERTED: &str = "birefnet_lite.bpk";
+
+/// Make the downloaded `published` weights the ones the model loads, in
+/// `folder`. Auto removal's are loaded as they are published, so they stay
+/// where they landed and only the old converted file goes; the follower's
+/// are turned into the `.bpk` it loads and the download is dropped.
 fn install_weights(published: &Path, folder: &Path, custom: bool) -> Result<(), String> {
-    let converted = if custom {
-        cutlass_vision::convert_sam2(published, &folder.join(FOLLOW_WEIGHTS))
-    } else {
-        cutlass_vision::convert_birefnet(published, &folder.join(AUTO_WEIGHTS))
-    };
-    converted.map_err(|error| error.to_string())?;
+    if !custom {
+        let _ = std::fs::remove_file(folder.join(AUTO_CONVERTED));
+        return Ok(());
+    }
+    cutlass_vision::convert_sam2(published, &folder.join(FOLLOW_WEIGHTS))
+        .map_err(|error| error.to_string())?;
     let _ = std::fs::remove_file(published);
     Ok(())
 }
@@ -441,8 +447,8 @@ impl Shell {
     }
 
     /// Download Remove BG's model, Custom removal's follower when `custom`,
-    /// as a job: fetched, checked, and converted for this machine. Ask the
-    /// user first ([`matte_model_question`]).
+    /// as a job: fetched, checked, and the follower converted for this
+    /// machine. Ask the user first ([`matte_model_question`]).
     pub fn download_matte_model(&mut self, custom: bool) -> Result<(), ShellError> {
         let here = if custom {
             follow_model_here()

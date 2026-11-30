@@ -1,5 +1,7 @@
 // The values seen as six sides, put in a new order: `dims` are the
-// output's sides and `strides` where each reads src in the input.
+// output's sides and `strides` where each reads src in the input. Sides
+// of 1 are skipped. graph.rs builds a second pipeline from this one with
+// each value four floats, for when the last side is four at a time.
 
 struct Params {
     count: u32,
@@ -29,8 +31,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     var rest = i;
     var src = 0u;
     for (var side = 5; side >= 0; side--) {
-        src += rest % dims[side] * strides[side];
-        rest = rest / dims[side];
+        if (dims[side] > 1u) {
+            src += rest % dims[side] * strides[side];
+            rest = rest / dims[side];
+        }
     }
     out[i] = x[src];
 }

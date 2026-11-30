@@ -138,8 +138,7 @@ fn conv_cases() -> Vec<(ConvSpec, Shape)> {
         (ConvSpec::square(6, 1, 1, 1, 0), Shape::new(1, 99, 50, 6)),
         (ConvSpec::square(64, 32, 3, 1, 1), Shape::new(1, 40, 30, 64)),
         (ConvSpec::square(10, 20, 3, 1, 1), Shape::new(1, 40, 41, 10)),
-        // Few tiles and long sums, the sum in parts: four channels a load
-        // and one.
+        // Few tiles and long sums: four channels a load and one.
         (
             ConvSpec::square(160, 40, 5, 1, 2),
             Shape::new(1, 20, 30, 160),
@@ -148,6 +147,23 @@ fn conv_cases() -> Vec<(ConvSpec, Shape)> {
             ConvSpec::square(130, 70, 3, 1, 1),
             Shape::new(1, 16, 20, 130),
         ),
+        // Few rows with many steps, cut into runs: windows, plain rows,
+        // a run of steps that ends part way through a tap, two images.
+        (ConvSpec::square(256, 40, 3, 1, 1), Shape::new(1, 9, 7, 256)),
+        (
+            ConvSpec::square(1536, 64, 1, 1, 0),
+            Shape::new(1, 5, 6, 1536),
+        ),
+        (ConvSpec::square(200, 16, 3, 1, 1), Shape::new(1, 8, 8, 200)),
+        (ConvSpec::square(768, 70, 3, 2, 1), Shape::new(2, 7, 9, 768)),
+        // At most 4 outputs over many pixels, a value to an invocation.
+        (ConvSpec::square(3, 4, 3, 1, 1), Shape::new(1, 130, 128, 3)),
+        (ConvSpec::square(9, 1, 3, 1, 1), Shape::new(1, 128, 130, 9)),
+        (
+            ConvSpec::square(20, 2, 1, 1, 0),
+            Shape::new(1, 260, 130, 20),
+        ),
+        (ConvSpec::square(5, 3, 3, 2, 1), Shape::new(2, 260, 130, 5)),
     ]
 }
 
@@ -199,25 +215,55 @@ fn convolutions_match_the_cpu() {
 #[test]
 fn a_deformable_convolution_matches_the_cpu() {
     let Some(gpu) = gpu() else { return };
-    for (side, pad) in [(3, 1), (1, 0), (7, 3)] {
-        let spec = ConvSpec::square(12, 20, side, 1, pad);
-        let input = Shape::new(1, 10, 11, 12);
+    // Channels in fours are read as the multiply loads them (and in half
+    // precision too), six through a strip of laid-out windows. Two images,
+    // outputs past one tile of 64, and offsets that reach past the edge.
+    for (side, pad, channels, outputs, images) in [
+        (3, 1, 12, 20, 1),
+        (1, 0, 12, 20, 1),
+        (7, 3, 12, 20, 1),
+        (3, 1, 6, 20, 1),
+        (7, 3, 64, 130, 2),
+    ] {
+        let spec = ConvSpec::square(channels, outputs, side, 1, pad);
+        let input = Shape::new(images, 10, 11, channels);
         let taps = side * side;
         let weight = noise(spec.weights(), 1);
-        let bias = noise(20, 2);
+        let bias = noise(outputs, 2);
         let x = noise(input.len().unwrap(), 3);
-        let offsets: Vec<f32> = noise(10 * 11 * 2 * taps, 4)
+        let offsets: Vec<f32> = noise(images * 10 * 11 * 2 * taps, 4)
             .iter()
             .map(|v| v * 3.0)
             .collect();
-        let mask: Vec<f32> = noise(10 * 11 * taps, 5).iter().map(|v| v.abs()).collect();
-        both!(&gpu, format!("deform {side}"), 2e-5, |b| {
+        let mask: Vec<f32> = noise(images * 10 * 11 * taps, 5)
+            .iter()
+            .map(|v| v.abs())
+            .collect();
+        let post = Post {
+            scale: Some(noise(outputs, 6)),
+            ..Post::act(Act::Relu)
+        };
+        let what = format!("deform {side} of {channels} to {outputs}");
+        both!(&gpu, what.clone(), 2e-5, |b| {
             let conv = b
-                .conv_weights(spec, &weight, Some(&bias), Post::act(Act::Relu))
+                .conv_weights(spec, &weight, Some(&bias), post.clone())
                 .unwrap();
             let t = b.tensor(&x, input).unwrap();
-            let o = b.tensor(&offsets, Shape::new(1, 10, 11, 2 * taps)).unwrap();
-            let m = b.tensor(&mask, Shape::new(1, 10, 11, taps)).unwrap();
+            let o = b
+                .tensor(&offsets, Shape::new(images, 10, 11, 2 * taps))
+                .unwrap();
+            let m = b.tensor(&mask, Shape::new(images, 10, 11, taps)).unwrap();
+            b.deform(&conv, &t, &o, &m).unwrap()
+        });
+        both!(&gpu, GpuGraph::half, format!("half {what}"), 1e-2, |b| {
+            let conv = b
+                .conv_weights(spec, &weight, Some(&bias), post.clone())
+                .unwrap();
+            let t = b.tensor(&x, input).unwrap();
+            let o = b
+                .tensor(&offsets, Shape::new(images, 10, 11, 2 * taps))
+                .unwrap();
+            let m = b.tensor(&mask, Shape::new(images, 10, 11, taps)).unwrap();
             b.deform(&conv, &t, &o, &m).unwrap()
         });
     }
@@ -267,8 +313,9 @@ fn elementwise_operations_match_the_cpu() {
 #[test]
 fn norms_and_softmax_match_the_cpu() {
     let Some(gpu) = gpu() else { return };
-    for c in [1, 7, 64, 384, 1000] {
-        let shape = Shape::new(1, 3, 5, c);
+    // 198 rows: several groups of rows and part of one more for the narrow.
+    for c in [1, 7, 49, 64, 65, 96, 192, 256, 257, 384, 1000] {
+        let shape = Shape::new(2, 9, 11, c);
         let x: Vec<f32> = noise(shape.len().unwrap(), 9)
             .iter()
             .map(|v| v * 4.0 + 1.0)
@@ -393,6 +440,41 @@ fn moves_match_the_cpu() {
         )
         .unwrap()
     });
+    // Swin's windows and back, four floats at a time (heads of 8) and one
+    // at a time (heads of 6), and a patch merge whose last side is 1.
+    for head in [8, 6] {
+        let windows = Shape::new(1, 14, 21, 2 * head);
+        let w = noise(windows.len().unwrap(), 16);
+        both!(&gpu, format!("windows of {head}"), 0.0, |b| {
+            let t = b.tensor(&w, windows).unwrap();
+            b.permute(
+                &t,
+                [2, 7, 3, 7, 2, head],
+                [0, 2, 4, 1, 3, 5],
+                Shape::new(6, 2, 49, head),
+            )
+            .unwrap()
+        });
+        both!(&gpu, format!("windows of {head} back"), 0.0, |b| {
+            let t = b.tensor(&w, Shape::new(6, 2, 49, head)).unwrap();
+            b.permute(&t, [2, 3, 2, 7, 7, head], [0, 3, 1, 4, 2, 5], windows)
+                .unwrap()
+        });
+    }
+    for c in [4, 6] {
+        let merged = Shape::new(1, 6, 10, c);
+        let m = noise(merged.len().unwrap(), 17);
+        both!(&gpu, format!("merge of {c}"), 0.0, |b| {
+            let t = b.tensor(&m, merged).unwrap();
+            b.permute(
+                &t,
+                [3, 2, 5, 2, c, 1],
+                [0, 2, 3, 1, 4, 5],
+                Shape::new(1, 3, 5, 4 * c),
+            )
+            .unwrap()
+        });
+    }
     both!(&gpu, "concat", 0.0, |b| {
         let t = b.tensor(&x, shape).unwrap();
         let u = b.tensor(&y, Shape::new(2, 6, 8, 3)).unwrap();
@@ -505,4 +587,52 @@ fn time_a_720p_convolution() {
         each * 1e3,
         flops / each / 1e12
     );
+}
+
+/// Hundreds of operations each reading the one before, all recorded into
+/// one pass, make what the CPU makes: each waits for the last.
+#[test]
+fn a_long_chain_of_operations_in_one_pass_matches_the_cpu() {
+    let Some(gpu) = gpu() else { return };
+    let mut b = GpuGraph::new(Arc::clone(&gpu));
+    let shape = Shape::new(1, 6, 5, 4);
+    let values = noise(shape.len().unwrap(), 5);
+    fn chain<B: Backend>(b: &mut B, values: &[f32], shape: Shape) -> Vec<f32> {
+        let x = b.tensor(values, shape).unwrap();
+        let mut y = x.clone();
+        for step in 0..300 {
+            y = match step % 3 {
+                0 => b.binary(Binary::Add, &y, &x).unwrap(),
+                1 => b.unary(Act::Tanh, &y).unwrap(),
+                _ => {
+                    let s = b.shape(&y);
+                    let r = b.reshape(&y, Shape::new(1, s.h, s.w, s.c)).unwrap();
+                    b.roll(&r, 1, 2).unwrap()
+                }
+            };
+        }
+        b.read(&y).unwrap()
+    }
+    let got = chain(&mut b, &values, shape);
+    let want = chain(&mut Cpu, &values, shape);
+    assert!(worst(&got, &want) < 1e-5, "{}", worst(&got, &want));
+}
+
+/// How long a chain of tiny operations takes a step, recording and all.
+#[test]
+#[ignore = "a timing, not a check"]
+fn time_a_chain_of_tiny_operations() {
+    let Some(gpu) = gpu() else { return };
+    let mut b = GpuGraph::new(Arc::clone(&gpu));
+    let x = b.tensor(&[1.0; 4], Shape::new(1, 1, 1, 4)).unwrap();
+    let mut y = b.binary(Binary::Add, &x, &x).unwrap();
+    b.read(&y).unwrap();
+    let runs = 1000;
+    let start = std::time::Instant::now();
+    for _ in 0..runs {
+        y = b.binary(Binary::Add, &y, &x).unwrap();
+    }
+    b.read(&y).unwrap();
+    let each = start.elapsed().as_secs_f64() / f64::from(runs);
+    eprintln!("{}: {:.1} µs a step", gpu.name(), each * 1e6);
 }

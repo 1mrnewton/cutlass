@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -32,8 +33,112 @@ fn worst(a: &[u8], b: &[u8]) -> u8 {
     a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max().unwrap()
 }
 
-fn values(tensor: Tensor<4>) -> Vec<f32> {
-    tensor.into_data().try_to_vec::<f32>().unwrap()
+/// A frame and its features, warped together.
+const BOTH: usize = 3 + FEATURES;
+
+type Made = HashMap<String, (Vec<usize>, Vec<f32>)>;
+
+/// Weights as PyTorch starts them: uniform within one over the root of
+/// each convolution's inputs, and each learned residual weight 1.
+fn untrained() -> Made {
+    let mut seed = 3u64;
+    let mut uniform = |count: usize, bound: f32| -> Vec<f32> {
+        (0..count)
+            .map(|_| {
+                seed = seed
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                ((seed >> 40) as f32 / (1u64 << 24) as f32).mul_add(2.0, -1.0) * bound
+            })
+            .collect()
+    };
+    let mut weights = Made::new();
+    let mut add = |name: String, shape: Vec<usize>, fan_in: usize, bias: usize| {
+        let bound = 1.0 / (fan_in as f32).sqrt();
+        let count = shape.iter().product();
+        weights.insert(format!("{name}.weight"), (shape, uniform(count, bound)));
+        weights.insert(format!("{name}.bias"), (vec![bias], uniform(bias, bound)));
+    };
+    add("encode.cnn0".into(), vec![16, 3, 3, 3], 27, 16);
+    add("encode.cnn1".into(), vec![16, 16, 3, 3], 144, 16);
+    add("encode.cnn2".into(), vec![16, 16, 3, 3], 144, 16);
+    add(
+        "encode.cnn3".into(),
+        vec![16, FEATURES, 4, 4],
+        FEATURES * 16,
+        FEATURES,
+    );
+    for (i, (inputs, width)) in BLOCKS.into_iter().enumerate() {
+        let half = width / 2;
+        add(
+            format!("block{i}.conv0.0.0"),
+            vec![half, inputs, 3, 3],
+            inputs * 9,
+            half,
+        );
+        add(
+            format!("block{i}.conv0.1.0"),
+            vec![width, half, 3, 3],
+            half * 9,
+            width,
+        );
+        for j in 0..8 {
+            add(
+                format!("block{i}.convblock.{j}.conv"),
+                vec![width, width, 3, 3],
+                width * 9,
+                width,
+            );
+        }
+        add(
+            format!("block{i}.lastconv.0"),
+            vec![width, 4 * OUT, 4, 4],
+            4 * OUT * 16,
+            4 * OUT,
+        );
+    }
+    for (i, (_, width)) in BLOCKS.into_iter().enumerate() {
+        for j in 0..8 {
+            weights.insert(
+                format!("block{i}.convblock.{j}.beta"),
+                (vec![1, width, 1, 1], vec![1.0; width]),
+            );
+        }
+    }
+    weights
+}
+
+impl Interpolator {
+    /// The model with made-up weights: the same work as the real one, for
+    /// timing and for tests that only check shapes.
+    pub(crate) fn untrained(compute: Compute) -> Result<Self, VisionError> {
+        Self::from(&untrained(), compute)
+    }
+}
+
+fn gpu_or_skip() -> bool {
+    let has = Gpu::shared().is_ok();
+    if !has {
+        eprintln!("skipped: no GPU");
+    }
+    has
+}
+
+/// A made-up warp: `input` (channels last) moved by `flow` in pixels.
+fn warp<B: Backend>(
+    b: &mut B,
+    input: &[f32],
+    c: usize,
+    flow: &[f32],
+    w: usize,
+    h: usize,
+) -> Vec<f32> {
+    let grid = Grid::new(b, w, h).unwrap();
+    let x = b.tensor(input, Shape::image(h, w, c)).unwrap();
+    let flow = b.tensor(flow, Shape::image(h, w, 4)).unwrap();
+    let (g0, _) = grid.at(b, &flow).unwrap();
+    let out = b.grid_sample(&x, &g0, true, Outside::Border).unwrap();
+    b.read(&out).unwrap()
 }
 
 #[test]
@@ -44,8 +149,7 @@ fn a_frame_between_two_comes_out_at_their_size() {
     let a = model.prepare(&image(w, h, &a)).unwrap();
     let b = model.prepare(&image(w, h, &b)).unwrap();
     assert_eq!(a.size(), (70, 45));
-    assert_eq!(a.image.dims(), [1, 3, 64, 128]);
-    assert_eq!(a.features.dims(), [1, FEATURES, 64, 128]);
+    assert_eq!(a.padded, (128, 64));
     for at in [0.0, 0.25, 1.0] {
         assert_eq!(
             model.between(&a, &b, at).unwrap().len(),
@@ -56,27 +160,17 @@ fn a_frame_between_two_comes_out_at_their_size() {
 
 #[test]
 fn a_warp_reads_the_pixel_the_flow_points_to_and_holds_the_edge() {
-    let model = Interpolator::untrained(Compute::Cpu).unwrap();
     let (w, h) = (6, 4);
     let input: Vec<f32> = (0..w * h).map(|v| v as f32).collect();
-    let input = Tensor::<4>::from_data(TensorData::new(input.clone(), [1, 1, h, w]), &model.device);
-    let grid = model.grid(w, h);
-    let still = Tensor::<4>::zeros([1, 2, h, w], &model.device);
-    let same = values(model.warp(input.clone(), still, &grid));
+    let same = warp(&mut Cpu, &input, 1, &vec![0.0; 4 * w * h], w, h);
     for (i, v) in same.iter().enumerate() {
         assert!((v - i as f32).abs() < 1e-4, "{i}: {v}");
     }
     // One pixel right and half a pixel down: each pixel reads its right
     // neighbour, half way to the row below, and the last column and row
     // hold the edge.
-    let flow = Tensor::cat(
-        vec![
-            Tensor::<4>::ones([1, 1, h, w], &model.device),
-            Tensor::<4>::full([1, 1, h, w], 0.5, &model.device),
-        ],
-        1,
-    );
-    let moved = values(model.warp(input, flow, &grid));
+    let flow: Vec<f32> = (0..w * h).flat_map(|_| [1.0, 0.5, 0.0, 0.0]).collect();
+    let moved = warp(&mut Cpu, &input, 1, &flow, w, h);
     for y in 0..h {
         for x in 0..w {
             let sx = (x + 1).min(w - 1) as f32;
@@ -89,18 +183,19 @@ fn a_warp_reads_the_pixel_the_flow_points_to_and_holds_the_edge() {
 }
 
 #[test]
-fn a_resize_samples_at_pixel_centres_as_pytorch_does() {
-    let device = Device::flex();
-    let x = Tensor::<4>::from_data(
-        TensorData::new(
-            vec![0.0_f32, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0],
-            [1, 1, 2, 4],
-        ),
-        &device,
-    );
-    // Halved, each output pixel sits between two inputs: their mean.
-    assert_eq!(values(resize(x.clone(), [1, 2])), [5.0, 9.0]);
-    assert_eq!(values(resize(x.clone(), [2, 4])), values(x));
+fn the_input_maps_take_each_channel_from_where_rife_has_it() {
+    let first = first_inputs();
+    assert_eq!(first.len(), 15);
+    let later = later_inputs();
+    assert_eq!(later.len(), 2 * BOTH + 1 + OUT + 4);
+    // Every channel RIFE reads is read once.
+    for (map, count) in [(&first, 15), (&later, 28)] {
+        let mut read: Vec<usize> = map.iter().flatten().copied().collect();
+        read.sort_unstable();
+        assert_eq!(read, (0..count).collect::<Vec<_>>());
+    }
+    // Frame 1's features come after frame 0 and its features.
+    assert_eq!(first[BOTH..BOTH + 3], [Some(3), Some(4), Some(5)]);
 }
 
 #[test]
@@ -142,29 +237,26 @@ fn a_frame_the_model_cannot_take_is_refused_before_any_work() {
 }
 
 #[test]
-#[ignore = "needs a GPU"]
 fn a_warp_on_the_gpu_reads_what_it_reads_on_the_cpu() {
-    // Trusted as the editor trusts a GPU that passed the check.
-    crate::trust_gpu(crate::check_gpu().ok());
-    // burn's Metal grid sample once read a permuted grid as if it were in
-    // order, which moved every pixel.
-    let cpu = Interpolator::untrained(Compute::Cpu).unwrap();
-    let gpu = Interpolator::untrained(Compute::Gpu).unwrap();
+    if !gpu_or_skip() {
+        return;
+    }
     let (w, h) = (96, 64);
-    let input: Vec<f32> = (0..4 * w * h)
+    let input: Vec<f32> = (0..BOTH * w * h)
         .map(|i| ((i * 37 % 101) as f32) / 101.0)
         .collect();
-    let flow: Vec<f32> = (0..2 * w * h)
+    let flow: Vec<f32> = (0..4 * w * h)
         .map(|i| ((i * 13 % 29) as f32) - 14.0)
         .collect();
-    let run = |model: &Interpolator| {
-        let input =
-            Tensor::<4>::from_data(TensorData::new(input.clone(), [1, 4, h, w]), &model.device);
-        let flow =
-            Tensor::<4>::from_data(TensorData::new(flow.clone(), [1, 2, h, w]), &model.device);
-        values(model.warp(input, flow, &model.grid(w, h)))
-    };
-    let (a, b) = (run(&cpu), run(&gpu));
+    let a = warp(&mut Cpu, &input, BOTH, &flow, w, h);
+    let b = warp(
+        &mut GpuGraph::new(Gpu::shared().unwrap()),
+        &input,
+        BOTH,
+        &flow,
+        w,
+        h,
+    );
     let worst = a
         .iter()
         .zip(&b)
@@ -174,20 +266,24 @@ fn a_warp_on_the_gpu_reads_what_it_reads_on_the_cpu() {
 }
 
 #[test]
-fn saved_weights_load_back_into_the_same_model() {
-    let dir = scratch("round-trip");
-    let saved = Interpolator::untrained(Compute::Cpu).unwrap();
-    let mut store = BurnpackStore::from_file(dir.join(INTERPOLATE_WEIGHTS)).overwrite(true);
-    saved.model.save_into(&mut store).unwrap();
-    let loaded = Interpolator::load(&dir, Compute::Cpu).unwrap();
-    let (a, b) = (frame(9, 7, 0), frame(9, 7, 1));
+fn the_gpu_makes_the_frames_the_cpu_makes() {
+    if !gpu_or_skip() {
+        return;
+    }
+    let cpu = Interpolator::untrained(Compute::Cpu).unwrap();
+    let gpu = Interpolator::untrained(Compute::Gpu).unwrap();
+    let (w, h) = (100, 70);
+    let (a, b) = (frame(w, h, 0), frame(w, h, 3));
     let run = |model: &Interpolator| {
-        let a = model.prepare(&image(9, 7, &a)).unwrap();
-        let b = model.prepare(&image(9, 7, &b)).unwrap();
-        model.between(&a, &b, 0.5).unwrap()
+        let a = model.prepare(&image(w, h, &a)).unwrap();
+        let b = model.prepare(&image(w, h, &b)).unwrap();
+        model.between(&a, &b, 0.3).unwrap()
     };
-    assert_eq!(run(&saved), run(&loaded));
-    std::fs::remove_dir_all(&dir).unwrap();
+    let (want, got) = (run(&cpu), run(&gpu));
+    assert!(worst(&want, &got) <= 1, "{}", worst(&want, &got));
+    // Frames prepared on one processor are refused by the other.
+    let prepared = cpu.prepare(&image(w, h, &a)).unwrap();
+    assert!(gpu.between(&prepared, &prepared, 0.5).is_err());
 }
 
 #[test]
@@ -198,22 +294,14 @@ fn missing_or_damaged_weights_are_an_error_and_not_a_panic() {
     };
     assert_eq!(path, dir.join(INTERPOLATE_WEIGHTS));
     assert_eq!(message, "missing");
-    std::fs::write(dir.join(INTERPOLATE_WEIGHTS), b"not a burnpack").unwrap();
+    std::fs::write(dir.join(INTERPOLATE_WEIGHTS), b"not a pickle").unwrap();
     assert!(matches!(
         Interpolator::load(&dir, Compute::Cpu),
         Err(VisionError::Weights { .. })
     ));
-    let pkl = dir.join("flownet.pkl");
-    assert!(matches!(
-        convert_rife(&pkl, &dir.join("out.bpk")),
-        Err(VisionError::Weights { .. })
-    ));
-    std::fs::write(&pkl, b"not a pickle").unwrap();
-    assert!(matches!(
-        convert_rife(&pkl, &dir.join("out.bpk")),
-        Err(VisionError::Weights { .. })
-    ));
-    assert!(!dir.join("out.bpk").exists());
+    let mut short = untrained();
+    short.remove("block4.lastconv.0.bias");
+    assert!(Interpolator::from(&short, Compute::Cpu).is_err());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -332,10 +420,10 @@ fn the_real_weights_make_what_pytorch_makes() {
 }
 
 #[test]
-#[ignore = "needs a GPU"]
 fn the_real_weights_on_the_gpu_make_what_pytorch_makes() {
-    // Trusted as the editor trusts a GPU that passed the check.
-    crate::trust_gpu(crate::check_gpu().ok());
+    if !gpu_or_skip() {
+        return;
+    }
     if let Some(worst) = worst_against_pytorch(Compute::Gpu) {
         assert!(worst <= 1, "{worst} levels from PyTorch");
     }

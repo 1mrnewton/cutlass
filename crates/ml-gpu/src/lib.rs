@@ -366,17 +366,16 @@ impl Gpu {
     pub fn record(&self) -> Recorder<'_> {
         Recorder {
             gpu: self,
+            pass: None,
             encoder: self
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor::default()),
-            pass: None,
         }
     }
 
     /// Run what `recorder` holds. A [`Self::read`] after it waits for it.
     pub fn submit(&self, recorder: Recorder<'_>) {
-        let Recorder { encoder, pass, .. } = recorder;
-        // The pass is ended before its encoder finishes.
+        let Recorder { pass, encoder, .. } = recorder;
         drop(pass);
         self.queue.submit([encoder.finish()]);
     }
@@ -405,11 +404,10 @@ impl Gpu {
 /// Operations recorded for one submission.
 pub struct Recorder<'a> {
     gpu: &'a Gpu,
-    encoder: wgpu::CommandEncoder,
-    /// The compute pass every dispatch goes into, open until the
-    /// recording is submitted: a pass for each dispatch costs a Metal GPU
-    /// tens of microseconds, more than most of a small model's operations.
+    /// The compute pass every dispatch goes into, one after another; it
+    /// ends before the encoder does.
     pass: Option<Box<wgpu::ComputePass<'static>>>,
+    encoder: wgpu::CommandEncoder,
 }
 
 /// Whether a GPU with these capabilities runs the shaders.

@@ -1,5 +1,5 @@
-"""Run MobileSAM under onnxruntime on one frame and one click, and save what
-the bench checks candle and burn against.
+"""Run MobileSAM under onnxruntime on one frame and one click, and save the
+answer the vision crate's MobileSAM tests check against.
 
     python -I scripts/reference.py models frame.png X Y out/reference.safetensors
 

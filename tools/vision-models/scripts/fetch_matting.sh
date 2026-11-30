@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 # Downloads BiRefNet_lite (MIT) as its author published it, checks its
-# hash, converts it into the vision crate's .bpk, and writes the reference
-# its matting test checks burn against. Everything lands in
-# local-files/models/matting beside the repository, and the .bpk is also
-# copied into the desktop app's Models/matting folder, where a release
-# build looks for it. Set CUTLASS_MODELS to put it in another Models folder
-# (a home the user chose), or to an empty string to skip the copy.
+# hash, keeps it as birefnet_lite.safetensors (the vision crate reads the
+# published file as it is), and writes the reference its matting test
+# checks against. Everything lands in local-files/models/matting beside
+# the repository, and the weights are also copied into the desktop app's
+# Models/matting folder, where a release build looks for them. Set
+# CUTLASS_MODELS to put them in another Models folder (a home the user
+# chose), or to an empty string to skip the copy.
 #
 # The reference runs the model code published beside the weights, at the
 # same pinned revision, under PyTorch.
 #
-# Needs curl, cargo, and uv (PyTorch runs in a throwaway environment).
+# Needs curl and uv (PyTorch runs in a throwaway environment).
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -47,7 +48,8 @@ if [ "$got" != "$want" ]; then
 fi
 mv "$work/model.safetensors" "$work/config.json" "$work/BiRefNet_config.py" "$work/birefnet.py" "$out/hf/"
 
-(cd "$repo" && cargo run -q -p cutlass-vision --example convert_matting -- "$out/hf/model.safetensors" "$out")
+cp "$out/hf/model.safetensors" "$out/birefnet_lite.safetensors.part"
+mv "$out/birefnet_lite.safetensors.part" "$out/birefnet_lite.safetensors"
 (cd "$here" && uv run --no-project --with torch --with torchvision --with transformers --with timm \
     --with kornia --with einops --with numpy --with safetensors \
     python -I scripts/matting_reference.py "$out/hf" "$out/reference_frame.safetensors")
@@ -65,7 +67,8 @@ app_models() {
 models="$(app_models)"
 if [ -n "$models" ]; then
     mkdir -p "$models/matting"
-    cp "$out/birefnet_lite.bpk" "$models/matting/birefnet_lite.bpk.part"
-    mv "$models/matting/birefnet_lite.bpk.part" "$models/matting/birefnet_lite.bpk"
-    echo "installed $models/matting/birefnet_lite.bpk"
+    cp "$out/birefnet_lite.safetensors" "$models/matting/birefnet_lite.safetensors.part"
+    mv "$models/matting/birefnet_lite.safetensors.part" "$models/matting/birefnet_lite.safetensors"
+    rm -f "$models/matting/birefnet_lite.bpk"
+    echo "installed $models/matting/birefnet_lite.safetensors"
 fi

@@ -1,103 +1,52 @@
 # ml-bench
 
-Times one AI model on two Rust engines, candle and burn, so Cutlass can pick
-one. The model is MobileSAM: you click a point in a frame and it returns a
-mask of the object under the click. It runs in two steps:
+Times Cutlass's own inference kernels on the Parakeet speech encoder (the
+"speech spike" below), on the CPU in 32-bit floats and with 8-bit weights,
+and the app's recognizer by stage on the CPU and the GPU. It runs on a Mac
+from a shell and on an iPhone inside the small `ios/` app.
 
-- **encode**: reads the whole frame once. This is the slow part.
-- **decode**: turns one click into masks. This runs on every click.
+This crate is its own Cargo workspace, so a bench stays out of the editor's
+build, its lockfile, and `cargo test --workspace`.
 
-Both engines run the same MobileSAM weights. candle runs the model code that
-ships in `candle-transformers`. burn runs Rust code that `burn-onnx` writes
-from the ONNX files at build time. The bench checks that both give the same
-masks as onnxruntime, then times them.
-
-This crate is its own Cargo workspace. burn and its GPU stack stay out of the
-editor's build, its lockfile, and `cargo test --workspace`.
-
-## Get the models
-
-```bash
-./scripts/fetch.sh
-```
-
-This downloads about 85 MB into `models/` and checks each file's hash. It
-then removes the decoder's last step, which resizes masks to the frame's size,
-because candle's decoder does not do that step. Removing it needs Python with
-the `onnx` package, or `uv`.
+**History.** Until 30 Nov 2026 this bench also ran two other Rust engines,
+candle and burn: MobileSAM (click-to-select segmentation) on both, and
+reference speech encoders on both. Cutlass removed candle and burn, and
+their code here went with them; the commands that made those numbers are
+in git history before that date. Their findings are kept below as a record,
+because the rest of the repository cites them (the vision crate's GPU
+check, for one).
 
 ## Run it
 
+The speech commands are under `speech`:
+
 ```bash
-cargo run --release -- --image frame.png --click 1010,650
-cargo run --release --features metal -- --gpu --image frame.png --click 1010,650
+cargo run --release -- speech prepare --ckpt model_weights.ckpt
 ```
 
-| Flag | Meaning |
+```bash
+cargo run --release -- speech bench --runs 5
+```
+
+| Command | What it does |
 | --- | --- |
-| `--image PATH --click X,Y` | A PNG or JPEG, and the click in its own pixels |
-| `--reference PATH` | A frame, click and answer from `scripts/reference.py` (see below) |
-| `--engine candle\|burn\|both` | Default `both` |
-| `--gpu` | Use the GPU. Without it, both run on the CPU |
-| `--runs N` / `--clicks N` | How many encodes and decodes to time after the first. Default 10 and 30 |
-| `--models DIR` / `--out DIR` | Default `models` and `out` |
+| `speech prepare --ckpt PATH` | Writes the encoder's tensors from the `.nemo`'s checkpoint to `models/parakeet-encoder.safetensors` (2.4 GB) |
+| `speech bench` | One pass of the encoder over made-up mel frames on each `--engine`: `ours` (floats), `ours8` (8-bit weights), or both (the default, `ours,ours8`). The first engine is the reference the others are compared with |
+| `speech words --audio FILE --nemo DIR` | Mac only. Real speech through the app's recognizer with its encoder swapped; counts the words that change from the first engine. Engines: `cutlass`, `cutlass8` (the app's own), `ours`, `ours8` |
+| `speech pack --nemo DIR` / `speech load --nemo DIR` | Mac only. Writes the app's packed 8-bit weights, or times one load of `cutlass` or `cutlass8` |
+| `speech stages --audio FILE --nemo DIR` | Mac and iPhone. The app's recognizer timed by stage, on `cutlass8` (CPU, bytes) or `cutlassgpu` (GPU); `--engine phone` runs both |
+| `speech gpu` | Mac and iPhone. Each GPU encoder operation at the shapes of 30 s of speech, timed alone |
 
-The report is printed and also written to `out/report.json`. Each engine's
-best mask is saved to `out/<engine>_mask.png` so you can look at it.
+`--engine` takes one name or several joined by commas. Other flags:
+`--runs N`, `--seconds N` (default 30), `--layers N` (of 24),
+`--threads N`, `--start SECONDS` (for `words`), `--models DIR` and `--out DIR`
+(default `models` and `out`). Reports are printed; `bench` and `words` also write JSON under
+`--out`.
 
-Cargo features:
-
-| Feature | What it turns on |
-| --- | --- |
-| `metal` | candle on Metal, and burn on wgpu over Metal (Apple devices) |
-| `vulkan` | burn on wgpu over Vulkan (Android, Windows, Linux). It needs Vulkan 1.2 features. candle has no Vulkan backend, so it stays on the CPU |
-| `wgpu` | burn on wgpu's portable path (WGSL), for GPUs the `vulkan` path refuses. This build stores the model's shape numbers as 32-bit integers, because many phone GPUs can't run 64-bit ones |
-| `ios` | candle on Metal, and burn on wgpu's portable path with the Metal API pinned (iPhone, iPad) |
-| `cache` | burn saves its compiled GPU kernels to disk, so later launches skip most of the warm-up. **It builds C code**; see the findings |
-
-To check the masks against onnxruntime, make a reference file, then pass it
-with `--reference`:
-
-```bash
-python -I scripts/reference.py models frame.png 1010 650 out/ref.safetensors
-cargo run --release -- --reference out/ref.safetensors
-```
-
-### On an Android phone
-
-You need the Android NDK and `cargo-ndk`.
-
-```bash
-cargo ndk -t arm64-v8a --platform 26 build --release --features vulkan
-```
-
-```bash
-adb push target/aarch64-linux-android/release/ml-bench /data/local/tmp/
-```
-
-```bash
-adb push models/mobile_sam-tiny-vitt.safetensors /data/local/tmp/models/
-```
-
-```bash
-adb push frame.png /data/local/tmp/
-```
-
-On the CPU, both engines:
-
-```bash
-adb shell "cd /data/local/tmp && ./ml-bench --image frame.png --click 500,900 --runs 5 --clicks 20"
-```
-
-On the GPU (burn only). Build with `--features wgpu` instead if the
-phone's driver lacks Vulkan 1.2:
-
-```bash
-adb shell "cd /data/local/tmp && ./ml-bench --gpu --engine burn --image frame.png --click 500,900 --runs 5 --clicks 20"
-```
-
-burn's weights are built into the binary. candle reads its weights from
-`models/`.
+The checkpoint for `prepare` is `model_weights.ckpt` from the `.nemo`
+archive, which is a plain tar:
+`tar -xf parakeet-unified-en-0.6b.nemo ./model_weights.ckpt`. `prepare`
+reads it with `cutlass-ml`'s weight reader.
 
 ### On an iPhone
 
@@ -105,35 +54,53 @@ You need Xcode, `xcodegen`, and the Rust `aarch64-apple-ios` target. Build
 the library, then the app:
 
 ```bash
-cargo build --release --target aarch64-apple-ios --features ios --lib
+cargo build --release --target aarch64-apple-ios --lib
 ```
 
 ```bash
 cd ios && xcodegen && xcodebuild -project MLBench.xcodeproj -scheme MLBench -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build -allowProvisioningUpdates build
 ```
 
-The app copies the candle weights and the two reference files from `models/`
-into its bundle; make the references first with `scripts/reference.py`, named
-`reference_landscape.safetensors` and `reference_portrait.safetensors`. On
-launch it runs both engines on the GPU, then on the CPU, prints each report to
-the console, writes them to the app's `Documents/`, and shows "Done." Set
-`ML_BENCH_ONLY` (for example `gpu_landscape`) and `ML_BENCH_ENGINE` in the
-launch environment to run one part.
+The app bundles no models. Copy `parakeet-encoder.safetensors` (and, for
+`stages`, the model folder and a 16 kHz WAV) into the app's `Documents/`
+with `xcrun devicectl device copy to`, then launch it with `ML_BENCH_SPEECH`
+set to the flags, for example `--layers 8 --runs 3`, or
+`stages --engine phone --nemo parakeet --audio speech.wav`. Paths in the
+flags are read from `Documents/`. With `ML_BENCH_SPEECH` unset it runs
+`speech bench` with its defaults. Reports go to the console, and `bench` also writes one to
+`Documents/speech/`.
 
-### On Windows
+### On Android
 
-Install Rust with the MSVC toolchain, and run `scripts/fetch.sh` from Git
-Bash. Then:
+Build with the Android NDK and `cargo-ndk`
+(`cargo ndk -t arm64-v8a --platform 26 build --release`), push the binary
+and `models/parakeet-encoder.safetensors` with `adb push`, and run
+`./ml-bench speech bench` in `adb shell`. Only `prepare` and `bench` exist
+off Apple devices.
+
+## MobileSAM's files
+
+`scripts/fetch.sh` downloads MobileSAM's ONNX files into `models/`, checks
+their hashes, and cuts the decoder down to its low-res masks (it needs
+Python with the `onnx` package, or `uv`). `tools/vision-models` reads them.
+`scripts/reference.py` runs MobileSAM under onnxruntime on one frame and one
+click and saves the answer the vision crate's tests check against:
 
 ```bash
-cargo run --release -- --image frame.png --click 1010,650
+python -I scripts/reference.py models frame.png 1010 650 out/ref.safetensors
 ```
 
-```bash
-cargo run --release --features vulkan -- --gpu --engine burn --image frame.png --click 1010,650
-```
+## Historical: MobileSAM on candle and burn (engines removed)
 
-## Findings on an M5 Pro Mac (macOS, Rust 1.99.1)
+These were measured in November 2026 with code that no longer exists here.
+MobileSAM runs in two steps: **encode** reads the whole frame once (the slow
+part), and **decode** turns one click into masks. candle ran the model code
+in `candle-transformers`; burn ran Rust code that `burn-onnx` wrote from the
+ONNX files at build time. The bench checked both against onnxruntime, then
+timed them. The cargo features named below (`metal`, `vulkan`, `wgpu`,
+`ios`, `cache`) chose those engines' GPU backends and are gone too.
+
+### Findings on an M5 Pro Mac (macOS, Rust 1.99.1)
 
 Two 1080p frames from `../local-files`, one landscape and one portrait, one
 click each. Times are the median of 10 encodes and 30 clicks, after a first
@@ -176,7 +143,7 @@ What this shows:
    build compiles from a Mac without `cache`. With `cache`, its build script
    needs a Windows resource compiler.
 
-## Findings on a Galaxy Note10+ (Snapdragon 855, Adreno 640, Android 12)
+### Findings on a Galaxy Note10+ (Snapdragon 855, Adreno 640, Android 12)
 
 A 2019 flagship, about as fast as a mid-range phone today. The same two
 frames and clicks as on the Mac. Times are the median of 3 to 5 encodes and
@@ -215,7 +182,7 @@ What this shows:
 4. candle has no Android GPU backend at all, so on Android it is CPU only
    either way.
 
-## Findings on an iPhone 16 Pro Max (A18 Pro, iOS)
+### Findings on an iPhone 16 Pro Max (A18 Pro, iOS)
 
 The same landscape frame and click as on the Mac. Times are the median of 10
 encodes and 30 clicks.
@@ -245,6 +212,10 @@ What this shows:
 
 ## The speech spike: our own kernels against candle and burn
 
+The candle and burn columns below were measured with reference encoders on
+those engines (`src/speech/candle_ref.rs` and `burn_ref.rs`), which were
+removed with the engines on 30 Nov 2026. `ours` and `ours8` still run.
+
 Added 29 Nov 2026, to answer one question before Cutlass builds its own
 inference engine: can hand-written CPU kernels clearly beat the engines we
 already have? The test is one pass of the Parakeet encoder (24 FastConformer
@@ -260,24 +231,10 @@ the same input, on three engines:
   `crates/transcription`.
 - **burn**: the same graph on burn's CPU backend (`flex`).
 
-```bash
-cargo run --release -- speech prepare --ckpt "$TMPDIR/cutlass-parakeet-unified-en-0.6b.ckpt"
-```
-
-```bash
-cargo run --release -- speech bench --engine all --runs 7
-```
-
-`prepare` writes the encoder's tensors (2.4 GB) to
-`models/parakeet-encoder.safetensors`. The checkpoint is
-`model_weights.ckpt` from the `.nemo` archive, which is a plain tar:
-`tar -xf parakeet-unified-en-0.6b.nemo ./model_weights.ckpt`. (The app
-reads it in place and no longer copies it to the temp folder.) `bench` takes `--threads N`, `--layers N` and
-`--seconds N`. On Android, push the binary and the weights as for MobileSAM
-and run `./ml-bench speech bench`. On an iPhone, copy the weights into the
-app's `Documents/` with `xcrun devicectl device copy to` and launch it with
-`ML_BENCH_SPEECH` set to the flags. The input is made-up mel frames shaped like normalized
-log-mel, not real audio: the weights are real, the sound is not.
+The numbers were made with `speech bench` as described under "Run it",
+then with `--engine all` (candle, ours and burn). The input is made-up mel
+frames shaped like normalized log-mel, not real audio: the weights are
+real, the sound is not.
 
 ### Findings on the Mac (Apple M5 Pro, 6 + 12 cores)
 
@@ -392,7 +349,8 @@ integers on the dot-product instruction (`sdot`): 24 per tile for four
 inner steps, where the float kernel takes 24 for one. The kernel is in
 `src/speech/kernels8.rs`, with a scalar twin that gives the same integers,
 and a run-time check for the instruction, which is not part of Android's
-64-bit ARM baseline. `--engine bytes` runs candle, ours and ours8.
+64-bit ARM baseline. `--engine bytes` ran candle, ours and ours8; today
+the default `ours,ours8` measures the 8-bit engine against the float one.
 
 One pass over 30 s, all 24 layers, median in milliseconds:
 
@@ -469,5 +427,3 @@ on the Fireship recording. Not measured on a phone.
 
 - MobileSAM's code and weights are Apache-2.0.
 - The ONNX files from `Acly/MobileSAM` are MIT.
-- `lmz/candle-sam` converts the same MobileSAM weights to safetensors. It
-  states no license of its own.

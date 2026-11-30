@@ -60,6 +60,26 @@ pub(crate) fn read_size(
     (fit(width), fit(height))
 }
 
+/// `image` scaled to `size` with a triangle filter, RGB bytes.
+fn scaled<'a>(
+    image: &Image<'a>,
+    size: (u32, u32),
+) -> Result<std::borrow::Cow<'a, [u8]>, VisionError> {
+    let (width, height) = size;
+    if (width, height) == (image.width, image.height) {
+        return Ok(std::borrow::Cow::Borrowed(image.rgb));
+    }
+    let source: ImageBuffer<Rgb<u8>, &[u8]> =
+        ImageBuffer::from_raw(image.width, image.height, image.rgb).ok_or(VisionError::Image {
+            width: image.width,
+            height: image.height,
+            bytes: image.rgb.len(),
+        })?;
+    Ok(std::borrow::Cow::Owned(
+        imageops::resize(&source, width, height, FilterType::Triangle).into_raw(),
+    ))
+}
+
 /// `image` scaled to `size` and normalized channel by channel, as a
 /// `[1, 3, height, width]` tensor on `device`.
 pub(crate) fn input(
@@ -69,21 +89,8 @@ pub(crate) fn input(
     spread: [f32; 3],
     device: &Device,
 ) -> Result<Tensor<4>, VisionError> {
-    let refused = || VisionError::Image {
-        width: image.width,
-        height: image.height,
-        bytes: image.rgb.len(),
-    };
     let (width, height) = size;
-    let scaled;
-    let rgb = if (width, height) == (image.width, image.height) {
-        image.rgb
-    } else {
-        let source: ImageBuffer<Rgb<u8>, &[u8]> =
-            ImageBuffer::from_raw(image.width, image.height, image.rgb).ok_or_else(refused)?;
-        scaled = imageops::resize(&source, width, height, FilterType::Triangle).into_raw();
-        &scaled
-    };
+    let rgb = scaled(image, size)?;
     let plane = width as usize * height as usize;
     let mut chw = vec![0.0_f32; 3 * plane];
     for (index, pixel) in rgb.as_chunks::<3>().0.iter().enumerate() {
@@ -95,6 +102,23 @@ pub(crate) fn input(
         TensorData::new(chw, [1, 3, height as usize, width as usize]),
         device,
     ))
+}
+
+/// `image` scaled to `size` and normalized channel by channel, channels
+/// last: a model on cutlass-ml's input.
+pub(crate) fn pixels(
+    image: &Image<'_>,
+    size: (u32, u32),
+    mean: [f32; 3],
+    spread: [f32; 3],
+) -> Result<Vec<f32>, VisionError> {
+    let rgb = scaled(image, size)?;
+    Ok(rgb
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .flat_map(|pixel| [0, 1, 2].map(|c| (f32::from(pixel[c]) / 255.0 - mean[c]) / spread[c]))
+        .collect())
 }
 
 /// `x` resized bilinearly to `size` with half-pixel centres, as PyTorch's
@@ -135,6 +159,46 @@ pub(crate) fn to_matte(kept: Tensor<4>, width: u32, height: u32) -> Result<Matte
         .mul_scalar(255.0)
         .round();
     let alpha = values(kept)?.into_iter().map(|v| v as u8).collect();
+    Matte::new(width, height, alpha).ok_or_else(|| VisionError::Model {
+        message: "a matte of another size than the frame".into(),
+    })
+}
+
+/// A share kept, 0 to 1, `size` (height, width) values row by row, as a
+/// matte at `width` by `height`: resized with half-pixel centres on the
+/// CPU, as [`to_matte`] resizes.
+pub(crate) fn to_matte_from(
+    kept: &[f32],
+    size: (usize, usize),
+    width: u32,
+    height: u32,
+) -> Result<Matte, VisionError> {
+    use cutlass_ml::graph::{Backend, Cpu, Resize, Shape};
+    let failed = |error: cutlass_ml::MlError| VisionError::Model {
+        message: error.to_string(),
+    };
+    let (h, w) = size;
+    let mut cpu = Cpu;
+    let kept = cpu.tensor(kept, Shape::image(h, w, 1)).map_err(failed)?;
+    let (rows, cols) = (height as usize, width as usize);
+    let resized = if (rows, cols) == (h, w) {
+        kept
+    } else {
+        cpu.resize(
+            &kept,
+            rows,
+            cols,
+            Resize::Bilinear {
+                align_corners: false,
+            },
+        )
+        .map_err(failed)?
+    };
+    let alpha = resized
+        .values()
+        .iter()
+        .map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+        .collect();
     Matte::new(width, height, alpha).ok_or_else(|| VisionError::Model {
         message: "a matte of another size than the frame".into(),
     })
@@ -271,6 +335,43 @@ mod tests {
         assert_eq!(matte.alpha, [0, 64, 191, 255]);
         let flat = Tensor::<4>::from_data(TensorData::new(vec![0.2_f32], [1, 1, 1, 1]), &device);
         assert_eq!(to_matte(flat, 3, 2).unwrap().alpha, [51; 6]);
+    }
+
+    #[test]
+    fn channels_last_pixels_and_plain_values_match_the_tensor_path() {
+        let device = Device::flex();
+        let rgb: Vec<u8> = (0..5 * 3 * 3).map(|v| (v * 37 % 256) as u8).collect();
+        let image = Image {
+            width: 5,
+            height: 3,
+            rgb: &rgb,
+        };
+        for size in [(5, 3), (4, 2)] {
+            let (mean, spread) = ([0.4, 0.5, 0.6], [0.2, 0.3, 0.25]);
+            let chw = values(input(&image, size, mean, spread, &device).unwrap()).unwrap();
+            let hwc = pixels(&image, size, mean, spread).unwrap();
+            let plane = (size.0 * size.1) as usize;
+            assert_eq!(hwc.len(), 3 * plane);
+            for (at, value) in hwc.iter().enumerate() {
+                assert!((value - chw[(at % 3) * plane + at / 3]).abs() < 1e-6);
+            }
+        }
+        let kept = [0.0, 0.25, 1.0, 0.5, 0.75, 2.0];
+        let tensor = Tensor::<4>::from_data(TensorData::new(kept.to_vec(), [1, 1, 2, 3]), &device);
+        for (width, height) in [(3, 2), (7, 5), (2, 1)] {
+            // Within a level: a value on a half rounds either way.
+            let got = to_matte_from(&kept, (2, 3), width, height).unwrap();
+            let want = to_matte(tensor.clone(), width, height).unwrap();
+            assert_eq!((got.width, got.height), (want.width, want.height));
+            assert!(
+                got.alpha
+                    .iter()
+                    .zip(&want.alpha)
+                    .all(|(a, b)| a.abs_diff(*b) <= 1),
+                "{width}x{height}"
+            );
+        }
+        assert!(to_matte_from(&kept, (2, 2), 2, 2).is_err());
     }
 
     #[test]

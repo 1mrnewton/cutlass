@@ -79,7 +79,7 @@ use std::path::PathBuf;
 
 pub use beats::{
     BEATS_MAX_SAMPLES, BEATS_MIN_SAMPLES, BEATS_RATE, BEATS_WEIGHTS, BeatModel, Beats,
-    FRAMES_A_SECOND, convert_beat_this,
+    FRAMES_A_SECOND,
 };
 pub use deflicker::{DEFLICKER_REACH, Deflicker, mean_brightness};
 pub use denoise::{
@@ -98,17 +98,13 @@ pub use gpu_check::{GpuCheck, check_gpu};
 pub use humanseg::{
     HUMANSEG_CREDIT, HUMANSEG_MODEL, HUMANSEG_SIDE, HUMANSEG_WEIGHTS, HumanSeg, ModelCredit,
 };
-pub use interpolate::{
-    INTERPOLATE_MAX_SIDE, INTERPOLATE_WEIGHTS, Interpolator, Prepared, convert_rife,
-};
+pub use interpolate::{INTERPOLATE_MAX_SIDE, INTERPOLATE_WEIGHTS, Interpolator, Prepared};
 pub use job::{JobError, SelectJob};
 pub use mask::Mask;
 pub use matte::{Follower, Matte, Matter, Prompt};
 pub use matte_frame::MATTE_MAX_SIDE;
 pub use matte_job::{MATTE_SIDE, follow_clip, matte_clip, matte_size};
-pub use matting::{
-    MATTING_MODEL, MATTING_MULTIPLE, MATTING_SIDE, MATTING_WEIGHTS, Matting, convert_birefnet,
-};
+pub use matting::{MATTING_MODEL, MATTING_MULTIPLE, MATTING_SIDE, MATTING_WEIGHTS, Matting};
 pub use mobile_sam::{DECODER_WEIGHTS, ENCODER_WEIGHTS, MobileSam};
 pub use portrait::{PORTRAIT_MODEL, PORTRAIT_SIDE, PORTRAIT_WEIGHTS, Portrait};
 pub use reframe_job::{REFRAME_SIDE, find_subjects, subject_of};

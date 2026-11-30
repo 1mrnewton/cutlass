@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -15,6 +16,132 @@ fn scratch(name: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+type Made = HashMap<String, (Vec<usize>, Vec<f32>)>;
+
+/// Made-up weights, from a fixed seed.
+struct Maker {
+    seed: u64,
+    made: Made,
+}
+
+impl Maker {
+    fn uniform(&mut self, count: usize, low: f32, high: f32) -> Vec<f32> {
+        (0..count)
+            .map(|_| {
+                self.seed = self
+                    .seed
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                low + (high - low) * ((self.seed >> 40) as f32 / (1u64 << 24) as f32)
+            })
+            .collect()
+    }
+
+    fn put(&mut self, name: String, shape: Vec<usize>, values: Vec<f32>) {
+        self.made.insert(name, (shape, values));
+    }
+
+    /// A linear layer or convolution, uniform within one over the root of
+    /// its inputs, as PyTorch starts one.
+    fn layer(&mut self, name: &str, shape: Vec<usize>, bias: bool) {
+        let fan_in: usize = shape[1..].iter().product();
+        let bound = 1.0 / (fan_in as f32).sqrt();
+        if bias {
+            let values = self.uniform(shape[0], -bound, bound);
+            self.put(format!("{name}.bias"), vec![shape[0]], values);
+        }
+        let values = self.uniform(shape.iter().product(), -bound, bound);
+        self.put(format!("{name}.weight"), shape, values);
+    }
+
+    /// A batch norm that has seen some data.
+    fn norm(&mut self, name: &str, count: usize) {
+        for (what, low, high) in [
+            ("weight", 0.8, 1.2),
+            ("bias", -0.1, 0.1),
+            ("running_mean", -0.1, 0.1),
+            ("running_var", 0.5, 1.5),
+        ] {
+            let values = self.uniform(count, low, high);
+            self.put(format!("{name}.{what}"), vec![count], values);
+        }
+    }
+
+    fn gain(&mut self, name: String, dim: usize) {
+        let values = self.uniform(dim, 0.8, 1.2);
+        self.put(name, vec![dim], values);
+    }
+
+    fn attention(&mut self, name: &str, dim: usize) {
+        self.gain(format!("{name}.norm.gamma"), dim);
+        self.put(
+            format!("{name}.rotary_embed.freqs"),
+            vec![HEAD / 2],
+            rates(),
+        );
+        self.layer(&format!("{name}.to_qkv"), vec![3 * dim, dim], false);
+        self.layer(&format!("{name}.to_gates"), vec![dim / HEAD, dim], true);
+        self.layer(&format!("{name}.to_out.0"), vec![dim, dim], false);
+    }
+
+    fn feed(&mut self, name: &str, dim: usize) {
+        self.gain(format!("{name}.net.0.gamma"), dim);
+        self.layer(&format!("{name}.net.1"), vec![4 * dim, dim], true);
+        self.layer(&format!("{name}.net.4"), vec![dim, 4 * dim], true);
+    }
+}
+
+/// Every weight of the model, made up, named as the checkpoint names them.
+fn untrained() -> Made {
+    let mut m = Maker {
+        seed: 11,
+        made: Made::new(),
+    };
+    m.norm("frontend.stem.bn1d", BANDS);
+    m.layer("frontend.stem.conv2d", vec![STEM, 1, 4, 3], false);
+    m.norm("frontend.stem.bn2d", STEM);
+    for index in 0..BLOCKS {
+        let dim = STEM << index;
+        let name = format!("frontend.blocks.{index}");
+        m.attention(&format!("{name}.partial.attnF"), dim);
+        m.feed(&format!("{name}.partial.ffF"), dim);
+        m.attention(&format!("{name}.partial.attnT"), dim);
+        m.feed(&format!("{name}.partial.ffT"), dim);
+        m.layer(&format!("{name}.conv2d"), vec![2 * dim, dim, 2, 3], false);
+        m.norm(&format!("{name}.norm"), 2 * dim);
+    }
+    let bands = (BANDS / 4) >> BLOCKS;
+    m.layer(
+        "frontend.linear",
+        vec![WIDTH, (STEM << BLOCKS) * bands],
+        true,
+    );
+    for index in 0..LAYERS {
+        let at = format!("transformer_blocks.layers.{index}");
+        m.attention(&format!("{at}.0"), WIDTH);
+        m.feed(&format!("{at}.1"), WIDTH);
+    }
+    m.gain("transformer_blocks.norm.gamma".into(), WIDTH);
+    m.layer("task_heads.beat_downbeat_lin", vec![2, WIDTH], true);
+    m.made
+}
+
+impl BeatModel {
+    /// The model with made-up weights: the same work as the real one, for
+    /// timing and for tests that only check shapes.
+    pub(crate) fn untrained(compute: Compute) -> Result<Self, VisionError> {
+        Self::from(&untrained(), compute)
+    }
+}
+
+fn gpu_or_skip() -> bool {
+    let has = Gpu::shared().is_ok();
+    if !has {
+        eprintln!("skipped: no GPU");
+    }
+    has
 }
 
 /// A click every half second with a hum under it: something to hear.
@@ -143,37 +270,59 @@ fn the_cpu_matches_pytorch() {
 }
 
 #[test]
-#[ignore = "needs a GPU"]
 fn the_gpu_matches_pytorch() {
-    // Trusted as the editor trusts a GPU that passed the check.
-    crate::trust_gpu(crate::check_gpu().ok());
+    if !gpu_or_skip() {
+        return;
+    }
     if let Some((worst, mean)) = against_pytorch(Compute::Gpu) {
         assert!(worst < 2e-2 && mean < 2e-3, "worst {worst}, mean {mean}");
     }
 }
 
 #[test]
-fn the_published_weights_convert_into_the_ones_the_model_loads() {
-    let Some(reference) = reference() else {
-        return;
-    };
-    let published = local_models()
-        .join("hf")
-        .join("beat_this_small.safetensors");
-    if !published.is_file() {
+fn the_gpu_answers_as_the_cpu_does() {
+    if !gpu_or_skip() {
         return;
     }
-    let dir = scratch("convert");
-    convert_beat_this(&published, &dir.join(BEATS_WEIGHTS)).unwrap();
-    let converted = BeatModel::load(&dir, Compute::Cpu).unwrap();
-    let installed = BeatModel::load(&local_models(), Compute::Cpu).unwrap();
-    // One stretch is enough to tell the weights are the same.
-    let piece = &reference.signal[..BEATS_RATE as usize * 4];
-    assert_eq!(
-        converted.find(piece, &mut |_| true).unwrap(),
-        installed.find(piece, &mut |_| true).unwrap()
+    let weights = untrained();
+    let cpu = BeatModel::from(&weights, Compute::Cpu).unwrap();
+    let gpu = BeatModel::from(&weights, Compute::Gpu).unwrap();
+    // Two stretches, so the joins are compared too.
+    let spect = spectrogram(&clicks(35)).unwrap();
+    let (a, b) = (
+        cpu.answers(&spect, &mut |_| true).unwrap().unwrap(),
+        gpu.answers(&spect, &mut |_| true).unwrap().unwrap(),
     );
-    let _ = std::fs::remove_dir_all(&dir);
+    let (worst, _) = apart(&a.0, &b.0);
+    let (worst_down, _) = apart(&a.1, &b.1);
+    let largest = a.0.iter().map(|v| v.abs()).fold(0.0, f32::max);
+    assert!(
+        worst.max(worst_down) < 1e-3 * largest.max(1.0),
+        "{worst} {worst_down} of {largest}"
+    );
+}
+
+#[test]
+fn rows_attended_in_groups_make_what_all_at_once_make() {
+    let weights = untrained();
+    let b = &mut Cpu;
+    let attn = Attention::new(b, &weights, "frontend.blocks.0.partial.attnT", STEM).unwrap();
+    let (rows, places) = (5, 40);
+    let values: Vec<f32> = (0..rows * places * STEM)
+        .map(|i| ((i * 31 % 97) as f32 / 97.0) - 0.5)
+        .collect();
+    let x = b.tensor(&values, seq(rows, places, STEM)).unwrap();
+    let turns = Turns::new(b, places).unwrap();
+    let whole = attn.forward(b, &x, &turns).unwrap();
+    // As if the scores of two rows were all that fit at once.
+    let mut parts = Vec::new();
+    for from in (0..rows).step_by(2) {
+        let count = 2.min(rows - from);
+        let part = b.crop(&x, from, 0, count, places).unwrap();
+        let done = attn.forward(b, &part, &turns).unwrap();
+        parts.extend(b.read(&done).unwrap());
+    }
+    assert_eq!(b.read(&whole).unwrap(), parts);
 }
 
 #[test]
@@ -380,30 +529,25 @@ fn the_model_answers_for_every_frame_and_stops_when_told() {
 }
 
 #[test]
-fn saved_weights_load_back_and_damaged_or_missing_ones_are_refused() {
-    let dir = scratch("round-trip");
-    let saved = BeatModel::untrained(Compute::Cpu).unwrap();
-    let mut store = BurnpackStore::from_file(dir.join(BEATS_WEIGHTS)).overwrite(true);
-    saved.model.save_into(&mut store).unwrap();
-    let loaded = BeatModel::load(&dir, Compute::Cpu).unwrap();
-    let spect = spectrogram(&clicks(1)).unwrap();
-    assert_eq!(
-        saved.answers(&spect, &mut |_| true).unwrap(),
-        loaded.answers(&spect, &mut |_| true).unwrap()
-    );
+fn damaged_or_missing_weights_are_refused() {
+    let dir = scratch("bad");
+    assert!(matches!(
+        BeatModel::load(&dir, Compute::Cpu),
+        Err(VisionError::Weights { .. })
+    ));
     std::fs::write(dir.join(BEATS_WEIGHTS), b"not weights").unwrap();
     assert!(matches!(
         BeatModel::load(&dir, Compute::Cpu),
         Err(VisionError::Weights { .. })
     ));
-    std::fs::remove_file(dir.join(BEATS_WEIGHTS)).unwrap();
-    assert!(matches!(
-        BeatModel::load(&dir, Compute::Cpu),
-        Err(VisionError::Weights { .. })
-    ));
-    assert!(convert_beat_this(&dir.join("none.safetensors"), &dir.join("out.bpk")).is_err());
-    std::fs::write(dir.join("bad.safetensors"), b"nope").unwrap();
-    assert!(convert_beat_this(&dir.join("bad.safetensors"), &dir.join("out.bpk")).is_err());
+    let mut short = untrained();
+    short.remove("task_heads.beat_downbeat_lin.bias");
+    assert!(BeatModel::from(&short, Compute::Cpu).is_err());
+    // A checkpoint whose rotary rates are not the model's is another model.
+    let mut other = untrained();
+    let freqs = "transformer_blocks.layers.0.0.rotary_embed.freqs";
+    other.get_mut(freqs).unwrap().1[3] *= 2.0;
+    assert!(BeatModel::from(&other, Compute::Cpu).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -433,6 +577,5 @@ fn time_a_song_on_the_cpu() {
 #[test]
 #[ignore = "needs a GPU"]
 fn time_a_song_on_the_gpu() {
-    crate::trust_gpu(crate::check_gpu().ok());
     time_a_song(Compute::Gpu);
 }

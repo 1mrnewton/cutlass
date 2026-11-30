@@ -7,8 +7,14 @@
 // eleven levels from PyTorch. In f32 every step goes straight into the
 // sums (a line ending `// in half` is kept only in half, one ending
 // `// in f32` only in f32): a tile's sums kept apart as well held twice
-// the registers and ran a 720p layer 1.4 times as long. 128 rows by 64 columns per workgroup of 128, 8 by 8 per
-// invocation, 16 steps at a time.
+// the registers and ran a 720p layer 1.4 times as long. 128 rows by 64
+// columns per workgroup of 128, 8 by 8 per invocation, 16 steps at a
+// time.
+//
+// With `chunk` set (one group only), the workgroups' third side cuts the
+// steps into runs of `chunk`, and each run's sums are stored as they are
+// into its own `m` by `n` part of `out`, for split.wgsl to add up and
+// finish: few rows with many steps then still fill the GPU.
 
 struct Params {
     m: u32,
@@ -36,7 +42,7 @@ struct Params {
     act_a: f32,
     act_b: f32,
     a_stride: u32,
-    pad0: u32,
+    chunk: u32,
     pad1: u32,
     pad2: u32,
 }
@@ -64,13 +70,14 @@ fn main(
 ) {
     let row0 = group.y * 128u;
     let col0 = group.x * 64u;
-    // Split along the sum (`pad0` steps a part, a part a workgroup
-    // layer): each part's sums go to `out` as they are, part by part, for
-    // conv_sum.wgsl to add and finish.
-    let split = p.pad0 > 0u;
-    let g = select(group.z, 0u, split);
-    let k_begin = select(0u, group.z * p.pad0, split);
-    let k_end = select(p.k, min(p.k, k_begin + p.pad0), split);
+    var g = group.z;
+    var k_begin = 0u;
+    var k_end = p.k;
+    if (p.chunk > 0u) {
+        g = 0u;
+        k_begin = group.z * p.chunk;
+        k_end = min(p.k, k_begin + p.chunk);
+    }
     let chan = i32(g * p.cin_g);
     let w_base = g * p.k * p.n;
     let in_c = i32(p.in_c);
@@ -178,12 +185,14 @@ fn main(
                 let sum = acc[i * 2u + h];
                 for (var j = 0u; j < 4u; j++) {
                     let col = col0 + local.x * 8u + h * 4u + j;
-                    if (col < p.n && split) {
-                        out[(group.z * p.m + row) * p.n + col] = f32(sum[j]);
-                    } else if (col < p.n) {
-                        let channel = g * p.n + col;
-                        let at = (p.first + row) * p.out_c + channel;
-                        out[at] = finish(f32(sum[j]), channel, at);
+                    if (col < p.n) {
+                        if (p.chunk > 0u) {
+                            out[(group.z * p.m + row) * p.n + col] = f32(sum[j]);
+                        } else {
+                            let channel = g * p.n + col;
+                            let at = (p.first + row) * p.out_c + channel;
+                            out[at] = finish(f32(sum[j]), channel, at);
+                        }
                     }
                 }
             }

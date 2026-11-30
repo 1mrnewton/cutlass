@@ -1,7 +1,7 @@
 """Cut the stock SAM decoder down to the low-res masks and scores.
 
-The stock export also resizes the masks to the frame's own size. candle's
-decoder stops at the 256x256 masks, so the bench compares that much on both.
+The stock export also resizes the masks to the frame's own size. The
+vision crate stops at the 256x256 masks and resizes them itself.
 """
 import sys
 import onnx.utils

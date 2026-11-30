@@ -526,11 +526,12 @@ fn a_wider_trim_makes_the_matte_again_once() {
     let _ = std::fs::remove_dir_all(&temp);
 }
 
-/// A downloaded BiRefNet_lite file becomes the weights Auto removal loads,
-/// and the download is dropped. Uses the copy in `local-files`; run by hand.
+/// A downloaded BiRefNet_lite file is the weights Auto removal loads, kept
+/// where it landed, and an earlier version's converted file goes. Uses the
+/// copy in `local-files`; run by hand.
 #[test]
-#[ignore = "converts the real 178 MB weights"]
-fn downloaded_weights_are_converted_for_this_machine() {
+#[ignore = "copies and loads the real 178 MB weights"]
+fn downloaded_weights_are_loaded_as_published() {
     let published = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../../local-files/models/matting/hf/model.safetensors");
     if !published.is_file() {
@@ -541,8 +542,10 @@ fn downloaded_weights_are_converted_for_this_machine() {
     std::fs::create_dir_all(&folder).unwrap();
     let download = folder.join(AUTO_DOWNLOAD.file);
     std::fs::copy(&published, &download).unwrap();
+    std::fs::write(folder.join(AUTO_CONVERTED), b"old").unwrap();
     install_weights(&download, &folder, false).unwrap();
-    assert!(!download.exists(), "the download is dropped");
+    assert!(download.exists(), "the download is the weights");
+    assert!(!folder.join(AUTO_CONVERTED).exists(), "the old file goes");
     assert!(load_matter(&folder, Compute::Cpu).is_ok());
     let _ = std::fs::remove_dir_all(&folder);
 }

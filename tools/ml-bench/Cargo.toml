@@ -4,9 +4,9 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 license = "MIT OR Apache-2.0"
-description = "Times the same segmentation model on candle and on burn."
+description = "Times Cutlass's own inference kernels on the Parakeet speech encoder."
 
-# Its own workspace: burn and its GPU stack stay out of the editor build,
+# Its own workspace: a bench stays out of the editor build,
 # `cargo test --workspace`, and the editor's lockfile.
 [workspace]
 
@@ -14,38 +14,13 @@ description = "Times the same segmentation model on candle and on burn."
 # `staticlib` is the library the iPhone app links.
 crate-type = ["rlib", "staticlib"]
 
-[features]
-default = []
-# The GPU on Apple machines: candle's Metal backend and burn's wgpu on Metal.
-metal = ["candle-core/metal", "candle-nn/metal", "candle-transformers/metal", "burn/metal"]
-# The GPU on Android, Windows and Linux: burn's wgpu on Vulkan. candle has no Vulkan backend.
-vulkan = ["burn/vulkan"]
-# Any GPU through wgpu's portable path (WGSL). Older Android drivers lack the Vulkan
-# 1.2 features the `vulkan` path needs.
-wgpu = ["burn/wgpu"]
-# iPhone: candle on Metal, and burn on wgpu's portable compiler pinned to Metal.
-# burn's own Metal compiler only runs on macOS.
-ios = ["candle-core/metal", "candle-nn/metal", "candle-transformers/metal", "burn/wgpu"]
-# Keeps burn's kernel tuning results on disk, so only the first launch pays for them.
-cache = ["burn/persistence"]
-
 [dependencies]
-# The same candle revision as cutlass-transcription.
-candle-core = { version = "0.11.0", git = "https://github.com/huggingface/candle", rev = "12bb5d1f6350f4ea9827d9086f213feec1f0af6a" }
-candle-nn = { version = "0.11.0", git = "https://github.com/huggingface/candle", rev = "12bb5d1f6350f4ea9827d9086f213feec1f0af6a" }
-candle-transformers = { version = "0.11.0", git = "https://github.com/huggingface/candle", rev = "12bb5d1f6350f4ea9827d9086f213feec1f0af6a" }
-# `rayon` and `simd` are burn-flex's threads and vector code. Without them its CPU
-# backend runs on one thread: the speech spike measured a 6 times slower pass.
-burn = { version = "=0.22.1", default-features = false, features = ["std", "flex", "fusion", "autotune", "rayon", "simd"] }
-burn-store = "=0.22.1"
-image = { version = "0.25.8", default-features = false, features = ["png", "jpeg"] }
 safetensors = "0.8.0"
-# The thread pool of the speech spike's own kernels; candle already brings it in.
+# The thread pool of the speech spike's own kernels.
 rayon = "1.12.0"
 serde_json = "1.0.154"
-
-[build-dependencies]
-burn-onnx = "=0.22.0"
+# Reads the `.nemo` checkpoint for `speech prepare`.
+cutlass-ml = { path = "../../crates/ml" }
 
 [profile.release]
 debug = false
@@ -82,5 +57,4 @@ get_unwrap = "deny"
 [target.'cfg(target_vendor = "apple")'.dependencies]
 cutlass-transcription = { path = "../../crates/transcription" }
 cutlass-model = { path = "../../crates/model" }
-cutlass-ml = { path = "../../crates/ml" }
 cutlass-ml-gpu = { path = "../../crates/ml-gpu" }

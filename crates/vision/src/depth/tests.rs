@@ -290,3 +290,102 @@ fn depth_1080p_on_the_gpu() {
 fn depth_1080p_on_the_cpu() {
     time_1080p(Compute::Cpu, 364);
 }
+
+/// Where a 1080p frame's time goes on the GPU at `DEPTH_PROFILE_SIDE`
+/// (default 280), by kind of operation, each waited for; and the run
+/// unwaited, recorded against submitted and finished.
+#[test]
+#[ignore = "a profile on made-up weights; run with --release --ignored --nocapture"]
+fn depth_profile_on_the_gpu() {
+    use crate::engine::Place;
+    use crate::timed::Timed;
+    if !gpu_or_skip() {
+        return;
+    }
+    let side: u32 = std::env::var("DEPTH_PROFILE_SIDE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(280);
+    let gpu = cutlass_ml_gpu::Gpu::shared().unwrap();
+    let weights = made_up(5, |weights| Net::new(&mut Cpu, weights).map(|_| ()));
+    let (pw, ph) = DepthModel::grid_at(1920, 1080, side);
+    let (h, w) = (ph as usize * PATCH, pw as usize * PATCH);
+    let rgb = frame(1920, 1080);
+    let values = scaled(&image(1920, 1080, &rgb), h, w);
+    let shape = Shape::image(h, w, 3);
+    let mut plain = Place::graph(&gpu, false);
+    let net = Net::new(&mut plain, &weights).unwrap();
+    for _ in 0..4 {
+        let started = Instant::now();
+        let x = plain.tensor(&values, shape).unwrap();
+        let depth = net.forward(&mut plain, &x).unwrap();
+        let recorded = started.elapsed();
+        plain.flush();
+        let submitted = started.elapsed();
+        plain.read(&depth).unwrap();
+        eprintln!(
+            "{h}x{w}: recorded in {recorded:?}, submitted in {submitted:?}, ran in {:?}",
+            started.elapsed()
+        );
+    }
+    let mut graph = Place::graph(&gpu, false);
+    let sync = graph.tensor(&[0.0], Shape::image(1, 1, 1)).unwrap();
+    let mut b = Timed {
+        b: &mut graph,
+        sync,
+        spent: Default::default(),
+        double: None,
+    };
+    let net = Net::new(&mut b, &weights).unwrap();
+    if std::env::var_os("DOUBLED").is_some() {
+        let kinds = [
+            "nothing",
+            "crop",
+            "attention",
+            "layer norm",
+            "permute",
+            "conv 1x1 384->1536",
+            "conv 1x1 1536->384",
+            "conv 1x1 384->1152",
+            "conv 1x1 384->384",
+            "conv 3x3",
+            "unary",
+            "resize",
+            "binary",
+            "concat",
+        ];
+        let mut plain = std::time::Duration::ZERO;
+        for kind in kinds {
+            b.double = Some(kind);
+            let mut fastest = std::time::Duration::MAX;
+            for _ in 0..6 {
+                let started = Instant::now();
+                run_on(&mut b, &net, &values, shape).unwrap();
+                fastest = fastest.min(started.elapsed());
+            }
+            if kind == "nothing" {
+                plain = fastest;
+            }
+            eprintln!(
+                "{kind}: {:?} more than {plain:?}",
+                fastest.saturating_sub(plain)
+            );
+        }
+        return;
+    }
+    for run in 0..3 {
+        b.spent.clear();
+        let started = Instant::now();
+        run_on(&mut b, &net, &values, shape).unwrap();
+        let total = started.elapsed();
+        if run < 2 {
+            continue;
+        }
+        let mut rows: Vec<_> = b.spent.iter().collect();
+        rows.sort_by_key(|a| std::cmp::Reverse(a.1.1));
+        for (kind, (count, spent)) in rows.into_iter().take(30) {
+            eprintln!("{spent:>12.3?} {count:>4} {kind}");
+        }
+        eprintln!("total, each waited for: {total:?}");
+    }
+}

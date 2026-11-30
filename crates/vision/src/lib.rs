@@ -71,6 +71,8 @@ mod person;
 mod portrait;
 mod reframe_job;
 mod relight_job;
+#[cfg(test)]
+mod timed;
 mod yunet;
 
 use std::fmt;

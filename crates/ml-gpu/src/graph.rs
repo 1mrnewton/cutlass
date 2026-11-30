@@ -20,7 +20,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use cutlass_ml::MlError;
-use cutlass_ml::graph::{Act, Backend, Binary, ConvSpec, Fill, Outside, Post, Resize, Shape};
+use cutlass_ml::graph::{
+    Act, Backend, Binary, ConvSpec, Fill, Outside, Post, Resize, Shape, in_row_parts, rows_within,
+};
 
 use crate::ops::Product;
 use crate::{Gpu, GpuError, Recorder, Strided, Tensor, bytes_of};
@@ -279,10 +281,19 @@ pub(crate) struct Pipelines {
     rotary: wgpu::ComputePipeline,
     /// Attention with heads [`ATTENTION_WIDTHS`] wide.
     attention: [wgpu::ComputePipeline; 3],
+    /// Attention in tiles, one for each of [`TILED`].
+    attention_tiled: Vec<wgpu::ComputePipeline>,
+    /// Attention's scores' rows' largest and sums, the shares times the
+    /// values in runs of keys, and the runs added.
+    attention_stats: wgpu::ComputePipeline,
+    attention_values: wgpu::ComputePipeline,
+    attention_sum: wgpu::ComputePipeline,
 }
 
-/// The widths of a head [`Backend::attention`] runs in one pass; others
-/// run as a multiply, a softmax and a multiply. On the M5 Pro one pass
+/// The widths of a head [`Backend::attention`] runs in one pass, unless
+/// [`TILED`] has the width and there are no maps to add; others run in
+/// passes over [`PASSES_KEYS`] keys or more, or else as a multiply, a
+/// softmax and a multiply. On the M5 Pro one pass
 /// takes BiRefNet's windows (49 keys, heads of 32, a bias and a mask) in
 /// 1.2 ms where the steps take 3.0, and a head of 32 over 256 keys in
 /// half the time.
@@ -290,6 +301,98 @@ const ATTENTION_WIDTHS: [usize; 3] = [16, 32, 64];
 /// How many invocations share a query row's keys in attention: two was
 /// as quick as four or eight on short rows and quicker on long ones.
 const ATTENTION_SPLITS: usize = 2;
+
+/// How attention_tiled.wgsl cuts the work for one width of head: the
+/// invocations of a workgroup, the rows and keys it takes at a time, the
+/// scores' rows and keys each invocation works out, and the output's rows
+/// and fours of columns each holds.
+#[derive(Clone, Copy, Debug)]
+struct Tiled {
+    width: usize,
+    threads: usize,
+    rows: usize,
+    keys: usize,
+    score_rows: usize,
+    score_keys: usize,
+    out_rows: usize,
+    out_fours: usize,
+}
+
+impl Tiled {
+    /// attention_tiled.wgsl for this cut: its constants written in, and
+    /// the counts of its unrolled blocks.
+    fn source(self) -> String {
+        let d4 = self.width / 4;
+        let words = [
+            ("D4", d4),
+            ("THREADS", self.threads),
+            ("BR", self.rows),
+            ("BC", self.keys),
+            ("SR", self.score_rows),
+            ("SC", self.score_keys),
+            ("TR", self.out_rows),
+            ("TC4", self.out_fours),
+            ("TILE", self.rows * self.keys),
+            ("ACC", self.out_rows * self.out_fours),
+            ("SCORES", self.score_rows * self.score_keys),
+        ];
+        let mut out: String = words
+            .iter()
+            .map(|(name, value)| format!("const {name}: u32 = {value}u;\n"))
+            .collect();
+        for line in include_str!("../shaders/graph/attention_tiled.wgsl").lines() {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if let ["//", "unroll", name, count] = parts.as_slice()
+                && let Some((_, value)) = words.iter().find(|(word, _)| word == count)
+            {
+                out.push_str(&format!("// unroll {name} {value}\n"));
+            } else {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        out
+    }
+}
+
+/// The widths of a head attention_tiled.wgsl runs, and how: for heads of
+/// 96, a cut for windows of 16 queries or fewer too. On the M5 Pro, heads
+/// of 64 over 721 to 2442 keys (Depth Anything) took 27 to 37% less time
+/// than in steps or attention.wgsl, Hiera's global attention (4 heads of
+/// 96 over 4096) 7.1 ms where steps took 9.7, and its windows from 30 to
+/// 75% less.
+const TILED: [Tiled; 3] = [
+    Tiled {
+        width: 64,
+        threads: 128,
+        rows: 64,
+        keys: 32,
+        score_rows: 4,
+        score_keys: 4,
+        out_rows: 4,
+        out_fours: 2,
+    },
+    Tiled {
+        width: 96,
+        threads: 128,
+        rows: 64,
+        keys: 32,
+        score_rows: 4,
+        score_keys: 4,
+        out_rows: 4,
+        out_fours: 3,
+    },
+    Tiled {
+        width: 96,
+        threads: 128,
+        rows: 16,
+        keys: 16,
+        score_rows: 1,
+        score_keys: 2,
+        out_rows: 1,
+        out_fours: 3,
+    },
+];
 
 const PRELUDE: &str = include_str!("../shaders/graph/prelude.wgsl");
 const EPILOGUE: &str = include_str!("../shaders/graph/epilogue.wgsl");
@@ -533,6 +636,25 @@ impl Pipelines {
                     .replace("MINE", &(16 / ATTENTION_SPLITS).to_string());
                 build("graph attention", &source, false)
             }),
+            attention_tiled: TILED
+                .iter()
+                .map(|tiled| build("graph attention tiled", &tiled.source(), false))
+                .collect(),
+            attention_stats: build(
+                "graph attention stats",
+                include_str!("../shaders/graph/attention_stats.wgsl"),
+                false,
+            ),
+            attention_values: build(
+                "graph attention values",
+                include_str!("../shaders/graph/attention_values.wgsl"),
+                false,
+            ),
+            attention_sum: build(
+                "graph attention sum",
+                include_str!("../shaders/graph/attention_sum.wgsl"),
+                false,
+            ),
         }
     }
 }
@@ -1220,12 +1342,246 @@ fn attention_in_steps(
     v: &GpuTensor,
     extra: &[&GpuTensor],
 ) -> Result<GpuTensor, MlError> {
-    let mut scores = b.matmul(q, k, true)?;
-    for map in extra {
-        scores = b.binary(Binary::Add, &scores, map)?;
+    // The scores are taken a share of the queries at a time where they
+    // would pass what the GPU binds.
+    let most = usize::try_from(b.gpu.limits.max_storage_buffer_binding_size / 4)
+        .map_err(|_| MlError::Shape)?;
+    let rows = rows_within(q.shape, k.shape, most);
+    in_row_parts(b, q, extra, rows, |b, q, extra| {
+        let mut scores = b.matmul(q, k, true)?;
+        for map in extra {
+            scores = b.binary(Binary::Add, &scores, map)?;
+        }
+        let shares = b.softmax(&scores)?;
+        b.matmul(&shares, v, false)
+    })
+}
+
+/// [`Backend::attention`] as a multiply, the extra maps added, then each
+/// row's largest score and sum, and the shares worked out as they are
+/// multiplied by the values, in runs of keys added up after when the
+/// rows and values alone would leave the GPU idle. The shares are never
+/// written out. `None` where the sides do not suit: keys or a head's
+/// width not in fours, more than 65,535 heads, or `k` and `v` not alike.
+fn attention_in_passes(
+    b: &mut GpuGraph,
+    q: &GpuTensor,
+    k: &GpuTensor,
+    v: &GpuTensor,
+    extra: &[&GpuTensor],
+) -> Result<Option<GpuTensor>, MlError> {
+    let (sq, sk) = (q.shape, k.shape);
+    let fits = |s: Shape| (s.n == sq.n || s.n == 1) && (s.h == sq.h || s.h == 1);
+    let suits = sk.w.is_multiple_of(4) && sq.c.is_multiple_of(4) && sq.n * sq.h <= 65_535;
+    if !suits || v.shape != sk || !fits(sk) {
+        return Ok(None);
     }
-    let shares = b.softmax(&scores)?;
-    b.matmul(&shares, v, false)
+    let most = usize::try_from(b.gpu.limits.max_storage_buffer_binding_size / 4)
+        .map_err(|_| MlError::Shape)?;
+    let rows = rows_within(sq, sk, most);
+    in_row_parts(b, q, extra, rows, |b, q, extra| {
+        let mut scores = b.matmul(q, k, true)?;
+        for map in extra {
+            scores = b.binary(Binary::Add, &scores, map)?;
+        }
+        passes_after(b, &scores, v)
+    })
+    .map(Some)
+}
+
+/// The shares of `scores` times `v`, for [`attention_in_passes`].
+fn passes_after(b: &mut GpuGraph, scores: &GpuTensor, v: &GpuTensor) -> Result<GpuTensor, MlError> {
+    let (ss, sv) = (scores.shape, v.shape);
+    let (m, keys, d) = (ss.w, ss.c, sv.c);
+    let batches = ss.n * ss.h;
+    let out = b.output(Shape::new(ss.n, ss.h, m, d))?;
+    if m * batches * d == 0 {
+        return Ok(out);
+    }
+    let pipes = Arc::clone(&b.pipes);
+    let rows = batches * m;
+    let stats = b.output(Shape::rows(rows, 2))?;
+    b.run(
+        &pipes.attention_stats,
+        &[scores.buffer(), stats.buffer()],
+        &[word(rows)?, word(keys)?],
+        each(rows)?,
+    )?;
+    // Runs of keys enough to give the GPU a few workgroups each.
+    let tiles = m.div_ceil(128) * d.div_ceil(64) * batches;
+    let parts = (4 * BUSY)
+        .div_ceil(tiles)
+        .min(keys / 256)
+        .min(65_535 / batches.max(1))
+        .max(1);
+    let run = keys.div_ceil(parts).next_multiple_of(16);
+    let parts = keys.div_ceil(run);
+    let flags = u32::from(sv.n > 1) | u32::from(sv.h > 1) << 1;
+    let target = if parts > 1 {
+        b.output(Shape::new(1, 1, parts * batches * m, d))?
+    } else {
+        out.clone()
+    };
+    b.run(
+        &pipes.attention_values,
+        &[scores.buffer(), v.buffer(), stats.buffer(), target.buffer()],
+        &[
+            word(m)?,
+            word(d)?,
+            word(keys)?,
+            word(run)?,
+            word(parts)?,
+            word(ss.h)?,
+            flags,
+            word(sv.h)?,
+        ],
+        (
+            word(d.div_ceil(64))?,
+            word(m.div_ceil(128))?,
+            word(batches * parts)?,
+        ),
+    )?;
+    if parts > 1 {
+        let count = rows * d / 4;
+        b.run(
+            &pipes.attention_sum,
+            &[target.buffer(), out.buffer()],
+            &[word(count)?, word(m * d / 4)?, word(parts)?],
+            spread(count)?,
+        )?;
+    }
+    Ok(out)
+}
+
+/// The fewest keys [`attention_in_passes`] takes: on the M5 Pro, SAM 2's
+/// memory attention (4096 queries, one head of 256) over 28,736 keys took
+/// 29.5 ms in passes and 36.1 in steps, over 4096 keys 4.5 and 5.1, but
+/// heads of 64 over 676 keys 0.47 and 0.42.
+const PASSES_KEYS: usize = 1024;
+
+/// Which of [`TILED`] runs attention of `queries` with heads `width` wide
+/// and `extras` maps added, if one does: of those for the width, the one
+/// taking the fewest rows that are still at least `queries`, or else the
+/// one taking the most.
+fn tiled_for(width: usize, queries: usize, extras: usize) -> Option<usize> {
+    if extras > 0 {
+        return None;
+    }
+    let fits = || {
+        TILED
+            .iter()
+            .enumerate()
+            .filter(|(_, tiled)| tiled.width == width)
+    };
+    fits()
+        .filter(|(_, tiled)| tiled.rows >= queries)
+        .min_by_key(|(_, tiled)| tiled.rows)
+        .or_else(|| fits().max_by_key(|(_, tiled)| tiled.rows))
+        .map(|(at, _)| at)
+}
+
+/// [`Backend::attention`] by attention_tiled.wgsl, cut as `TILED[at]`.
+fn attention_tiled(
+    b: &mut GpuGraph,
+    at: usize,
+    q: &GpuTensor,
+    k: &GpuTensor,
+    v: &GpuTensor,
+) -> Result<GpuTensor, MlError> {
+    let tiled = TILED.get(at).ok_or(MlError::Shape)?;
+    let (sq, sk) = (q.shape, k.shape);
+    let fits = |s: Shape| (s.n == sq.n || s.n == 1) && (s.h == sq.h || s.h == 1);
+    if sq.c != tiled.width || sk.c != sq.c || v.shape != sk || !fits(sk) || sk.w == 0 {
+        return Err(MlError::Shape);
+    }
+    let out = b.output(sq)?;
+    let batches = sq.n * sq.h;
+    if sq.w * batches == 0 {
+        return Ok(out);
+    }
+    let flags = u32::from(sk.n > 1) | u32::from(sk.h > 1) << 1;
+    let pipes = Arc::clone(&b.pipes);
+    let pipeline = pipes.attention_tiled.get(at).ok_or(MlError::Shape)?;
+    b.run(
+        pipeline,
+        &[q.buffer(), k.buffer(), v.buffer(), out.buffer()],
+        &[
+            word(sq.w)?,
+            word(sk.w)?,
+            word(sq.h)?,
+            flags,
+            word(sk.h)?,
+            word(batches)?,
+        ],
+        (
+            word(sq.w.div_ceil(tiled.rows))?,
+            word(batches.min(65_535))?,
+            word(batches.div_ceil(65_535))?,
+        ),
+    )?;
+    Ok(out)
+}
+
+/// [`Backend::attention`] by attention.wgsl, for heads `ATTENTION_WIDTHS[width]`
+/// wide.
+fn attention_one_pass(
+    b: &mut GpuGraph,
+    width: usize,
+    q: &GpuTensor,
+    k: &GpuTensor,
+    v: &GpuTensor,
+    extra: &[&GpuTensor],
+) -> Result<GpuTensor, MlError> {
+    let (sq, sk) = (q.shape, k.shape);
+    let (m, d, n) = (sq.w, sq.c, sk.w);
+    let fits = |s: Shape| (s.n == sq.n || s.n == 1) && (s.h == sq.h || s.h == 1);
+    if ATTENTION_WIDTHS.get(width) != Some(&d) || v.shape != sk || extra.len() > 2 {
+        return Err(MlError::Shape);
+    }
+    if sk.c != d || !fits(sk) || n == 0 {
+        return Err(MlError::Shape);
+    }
+    for map in extra {
+        let s = map.shape;
+        if s.w != m || s.c != n || !fits(s) {
+            return Err(MlError::Shape);
+        }
+    }
+    let out = b.output(sq)?;
+    let batches = sq.n * sq.h;
+    if m * batches == 0 {
+        return Ok(out);
+    }
+    let has = |s: Shape| u32::from(s.n > 1) | u32::from(s.h > 1) << 1;
+    let mut flags = has(sk) | word(extra.len())? << 6;
+    let mut heads = [0; 2];
+    for (i, map) in extra.iter().enumerate() {
+        flags |= has(map.shape) << (2 + 2 * i);
+        heads[i] = word(map.shape.h)?;
+    }
+    let e1 = extra.first().map_or(q.buffer(), |map| map.buffer());
+    let e2 = extra.get(1).map_or(q.buffer(), |map| map.buffer());
+    let pipes = Arc::clone(&b.pipes);
+    b.run(
+        &pipes.attention[width],
+        &[q.buffer(), k.buffer(), v.buffer(), e1, e2, out.buffer()],
+        &[
+            word(m)?,
+            word(n)?,
+            word(sq.h)?,
+            flags,
+            word(sk.h)?,
+            heads[0],
+            heads[1],
+            word(batches)?,
+        ],
+        (
+            word(m.div_ceil(64 / ATTENTION_SPLITS))?,
+            word(batches.min(65_535))?,
+            word(batches.div_ceil(65_535))?,
+        ),
+    )?;
+    Ok(out)
 }
 
 impl Backend for GpuGraph {
@@ -1712,59 +2068,25 @@ impl Backend for GpuGraph {
     ) -> Result<GpuTensor, MlError> {
         let (sq, sk, sv) = (q.shape, k.shape, v.shape);
         let (m, d, n) = (sq.w, sq.c, sk.w);
+        if let Some(at) = tiled_for(d, m, extra.len())
+            && sk == sv
+        {
+            return attention_tiled(self, at, q, k, v);
+        }
         let width = ATTENTION_WIDTHS.iter().position(|&w| w == d);
-        let fits = |s: Shape| (s.n == sq.n || s.n == 1) && (s.h == sq.h || s.h == 1);
-        // Where one pass measured quicker on the M5 Pro: heads of 64 over
-        // more keys take about as long either way, and Depth Anything at
-        // 518 (1369 keys) 5% longer in one pass.
+        // Where one pass measured quicker on the M5 Pro than steps: heads
+        // of 64 over more keys took about as long either way, and Depth
+        // Anything at 518 (1369 keys) 5% longer in one pass.
         let quicker = d <= 32 || sk.w <= 256;
-        let (Some(width), true, true, true) = (width, sk == sv, extra.len() <= 2, quicker) else {
-            return attention_in_steps(self, q, k, v, extra);
-        };
-        if sk.c != d || !fits(sk) || n == 0 {
-            return Err(MlError::Shape);
+        match (width, sk == sv, extra.len() <= 2, quicker) {
+            (Some(width), true, true, true) => attention_one_pass(self, width, q, k, v, extra),
+            // Passes cost more than they save over fewer keys.
+            _ if n >= PASSES_KEYS => match attention_in_passes(self, q, k, v, extra)? {
+                Some(out) => Ok(out),
+                None => attention_in_steps(self, q, k, v, extra),
+            },
+            _ => attention_in_steps(self, q, k, v, extra),
         }
-        for map in extra {
-            let s = map.shape;
-            if s.w != m || s.c != n || !fits(s) {
-                return Err(MlError::Shape);
-            }
-        }
-        let out = self.output(sq)?;
-        let batches = sq.n * sq.h;
-        if m * batches == 0 {
-            return Ok(out);
-        }
-        let has = |s: Shape| u32::from(s.n > 1) | u32::from(s.h > 1) << 1;
-        let mut flags = has(sk) | word(extra.len())? << 6;
-        let mut heads = [0; 2];
-        for (i, map) in extra.iter().enumerate() {
-            flags |= has(map.shape) << (2 + 2 * i);
-            heads[i] = word(map.shape.h)?;
-        }
-        let e1 = extra.first().map_or(q.buffer(), |map| map.buffer());
-        let e2 = extra.get(1).map_or(q.buffer(), |map| map.buffer());
-        let pipes = Arc::clone(&self.pipes);
-        self.run(
-            &pipes.attention[width],
-            &[q.buffer(), k.buffer(), v.buffer(), e1, e2, out.buffer()],
-            &[
-                word(m)?,
-                word(n)?,
-                word(sq.h)?,
-                flags,
-                word(sk.h)?,
-                heads[0],
-                heads[1],
-                word(batches)?,
-            ],
-            (
-                word(m.div_ceil(64 / ATTENTION_SPLITS))?,
-                word(batches.min(65_535))?,
-                word(batches.div_ceil(65_535))?,
-            ),
-        )?;
-        Ok(out)
     }
 
     fn layer_norm(

@@ -387,3 +387,36 @@ fn a_batched_product_matches_one_value_at_a_time() {
         }
     }
 }
+
+/// Attention taken a share of the queries at a time, with maps for some
+/// heads or images only, is attention taken all at once.
+#[test]
+fn attention_in_row_parts_is_attention_at_once() {
+    let mut b = Cpu;
+    let (q_shape, kv_shape) = (Shape::new(2, 3, 23, 8), Shape::new(2, 1, 17, 8));
+    let q = b
+        .tensor(&noise(q_shape.len().unwrap(), 1), q_shape)
+        .unwrap();
+    let k = b
+        .tensor(&noise(kv_shape.len().unwrap(), 2), kv_shape)
+        .unwrap();
+    let v = b
+        .tensor(&noise(kv_shape.len().unwrap(), 3), kv_shape)
+        .unwrap();
+    let bias_shape = Shape::new(1, 3, 23, 17);
+    let bias = b
+        .tensor(&noise(bias_shape.len().unwrap(), 4), bias_shape)
+        .unwrap();
+    let want = b.attention(&q, &k, &v, &[&bias]).unwrap();
+    let want = b.read(&want).unwrap();
+    for rows in [1, 5, 22, 23] {
+        let got = in_row_parts(&mut b, &q, &[&bias], rows, |b, q, extra| {
+            b.attention(q, &k, &v, extra)
+        })
+        .unwrap();
+        assert_eq!(b.shape(&got), q_shape);
+        close(&b.read(&got).unwrap(), &want, 1e-6);
+    }
+    assert_eq!(rows_within(q_shape, kv_shape, 6 * 17 * 5), 5);
+    assert_eq!(rows_within(q_shape, kv_shape, 1), 1);
+}

@@ -89,10 +89,6 @@ const MASK_BIAS: f32 = -10.0;
 /// The decoder's attention heads, and its four masks.
 const DECODER_HEADS: usize = 8;
 const MASKS: usize = 4;
-/// The most attention scores one product holds at a time: the queries are
-/// taken a share at a time past it, so a map stays within what any GPU
-/// binds (128 MiB) however much is remembered.
-const SCORES: usize = 1 << 25;
 /// The layer norms' epsilon: Hiera's and the channel norms', and the
 /// transformers'.
 const NORM_EPS: f32 = 1e-6;
@@ -233,8 +229,7 @@ fn join<B: Backend>(b: &mut B, x: &B::Tensor) -> Result<B::Tensor, MlError> {
 
 /// Attention of `q` (`n x 1 x queries x c`, the scale already in it) to
 /// `k` and `v` (`n x 1 x keys x c`), `heads` heads side by side in the
-/// channels. A single group's queries are taken a share at a time when
-/// their scores would pass [`SCORES`].
+/// channels.
 fn attention<B: Backend>(
     b: &mut B,
     q: &B::Tensor,
@@ -242,37 +237,10 @@ fn attention<B: Backend>(
     v: &B::Tensor,
     heads: usize,
 ) -> Result<B::Tensor, MlError> {
-    let (sq, sk, sv) = (b.shape(q), b.shape(k), b.shape(v));
+    let q = split(b, q, heads)?;
     let k = split(b, k, heads)?;
     let v = split(b, v, heads)?;
-    let most = (SCORES / (heads * sk.w).max(1)).max(1);
-    if sq.n != 1 || most >= sq.w {
-        return attend(b, q, &k, &v, heads);
-    }
-    let mut parts = Vec::with_capacity(sq.w.div_ceil(most));
-    let mut start = 0;
-    while start < sq.w {
-        let take = most.min(sq.w - start);
-        let part = b.crop(q, 0, start, 1, take)?;
-        let out = attend(b, &part, &k, &v, heads)?;
-        parts.push(b.reshape(&out, Shape::new(1, 1, 1, take * sv.c))?);
-        start += take;
-    }
-    let parts: Vec<&B::Tensor> = parts.iter().collect();
-    let joined = b.concat(&parts)?;
-    b.reshape(&joined, Shape::new(1, 1, sq.w, sv.c))
-}
-
-/// [`attention`] of `q` to keys and values already split into heads.
-fn attend<B: Backend>(
-    b: &mut B,
-    q: &B::Tensor,
-    k: &B::Tensor,
-    v: &B::Tensor,
-    heads: usize,
-) -> Result<B::Tensor, MlError> {
-    let q = split(b, q, heads)?;
-    let out = b.attention(&q, k, v, &[])?;
+    let out = b.attention(&q, &k, &v, &[])?;
     join(b, &out)
 }
 

@@ -894,6 +894,99 @@ fn time_a_chain_of_tiny_operations() {
     eprintln!("{}: {:.1} µs a step", gpu.name(), each * 1e6);
 }
 
+/// Each cut of attention_tiled.wgsl gives every invocation of its
+/// workgroup a part of the scores and of the output, and fits the 16 KiB
+/// of shared memory any GPU it opens has.
+#[test]
+fn tiled_attention_cuts_fit() {
+    for tiled in super::TILED {
+        let what = format!("{tiled:?}");
+        let d4 = tiled.width / 4;
+        assert_eq!(tiled.width % 4, 0, "{what}");
+        assert_eq!(
+            (tiled.rows / tiled.score_rows) * (tiled.keys / tiled.score_keys),
+            tiled.threads,
+            "{what}"
+        );
+        assert_eq!(tiled.rows % tiled.score_rows, 0, "{what}");
+        assert_eq!(tiled.keys % tiled.score_keys, 0, "{what}");
+        assert_eq!(
+            (tiled.rows / tiled.out_rows) * (d4 / tiled.out_fours),
+            tiled.threads,
+            "{what}"
+        );
+        assert_eq!(tiled.rows % tiled.out_rows, 0, "{what}");
+        assert_eq!(d4 % tiled.out_fours, 0, "{what}");
+        assert_eq!(tiled.threads % tiled.rows, 0, "{what}");
+        let bytes = (tiled.rows * tiled.keys + tiled.threads + tiled.rows) * 4;
+        assert!(bytes <= 16 * 1024, "{what}: {bytes}");
+    }
+}
+
+/// Attention in passes, its shares worked out as the values are
+/// multiplied, held to the CPU's: keys and values shared or not, maps
+/// added, and long key lists cut into runs.
+#[test]
+fn attention_in_passes_matches_the_cpu() {
+    let Some(gpu) = gpu() else { return };
+    // (images, heads, queries, keys, width, keys and values shared, extras)
+    let cases = [
+        (1, 1, 300, 5000, 256, false, 0),
+        (2, 3, 70, 44, 24, false, 2),
+        (1, 4, 129, 2048, 96, true, 1),
+        (2, 2, 33, 1200, 64, false, 0),
+    ];
+    for (images, heads, m, n, d, shared, extras) in cases {
+        let q_shape = Shape::new(images, heads, m, d);
+        let kv_shape = if shared {
+            Shape::new(1, 1, n, d)
+        } else {
+            Shape::new(images, heads, n, d)
+        };
+        let q: Vec<f32> = noise(q_shape.len().unwrap(), 1)
+            .iter()
+            .map(|v| v * 0.5)
+            .collect();
+        let k = noise(kv_shape.len().unwrap(), 2);
+        let v = noise(kv_shape.len().unwrap(), 3);
+        let bias_shape = Shape::new(1, heads, m, n);
+        let mask_shape = Shape::new(images, 1, m, n);
+        let bias = noise(bias_shape.len().unwrap(), 4);
+        let mask: Vec<f32> = noise(mask_shape.len().unwrap(), 5)
+            .iter()
+            .map(|v| if *v > 0.6 { -100.0 } else { 0.0 })
+            .collect();
+        let tensors = |b: &mut dyn FnMut(&[f32], Shape)| {
+            b(&q, q_shape);
+            b(&k, kv_shape);
+            b(&v, kv_shape);
+            b(&bias, bias_shape);
+            b(&mask, mask_shape);
+        };
+        let mut cpu_in = Vec::new();
+        tensors(&mut |values, shape| cpu_in.push(Cpu.tensor(values, shape).unwrap()));
+        let maps = [&cpu_in[3], &cpu_in[4]];
+        let want = Cpu
+            .attention(&cpu_in[0], &cpu_in[1], &cpu_in[2], &maps[..extras])
+            .unwrap();
+        let want = Cpu.read(&want).unwrap();
+        let mut b = GpuGraph::new(Arc::clone(&gpu));
+        let mut gpu_in = Vec::new();
+        tensors(&mut |values, shape| gpu_in.push(b.tensor(values, shape).unwrap()));
+        let maps = [&gpu_in[3], &gpu_in[4]];
+        let got =
+            super::attention_in_passes(&mut b, &gpu_in[0], &gpu_in[1], &gpu_in[2], &maps[..extras])
+                .unwrap()
+                .unwrap();
+        let got = b.read(&got).unwrap();
+        let off = worst(&got, &want);
+        assert!(
+            off <= 1e-5,
+            "attention in passes {images}x{heads} {m} by {n}, width {d}: {off}"
+        );
+    }
+}
+
 #[test]
 fn attention_matches_the_cpu() {
     let Some(gpu) = gpu() else { return };
@@ -905,6 +998,10 @@ fn attention_matches_the_cpu() {
         (5, 4, 70, 23, 16, false, 1),
         (1, 8, 130, 1, 32, true, 0),
         (2, 2, 33, 40, 24, false, 1),
+        // In tiles: rows and keys past whole tiles, keys and values shared.
+        (1, 6, 130, 721, 64, false, 0),
+        (2, 4, 70, 300, 96, false, 0),
+        (2, 3, 33, 40, 96, true, 0),
     ];
     for (images, heads, m, n, d, shared, extras) in cases {
         let q_shape = Shape::new(images, heads, m, d);
@@ -942,58 +1039,118 @@ fn attention_matches_the_cpu() {
     }
 }
 
-/// How long attention takes in one pass and in steps, the two run in
-/// turn and each one's quickest kept: Depth Anything at 518, 364 and 280
-/// (6 heads of 64), MobileSAM-like shapes, and BiRefNet's first stage at
-/// 1024 (3 heads of 32 over 1369 windows of 49, a bias and a mask).
+/// How long attention takes as [`Backend::attention`] runs it, in steps,
+/// and in tiles where a tiled shader has the width, each run in turn and
+/// its quickest kept: Depth Anything at 518, 364 and 280 (6 heads of 64)
+/// and at its larger sides, MobileSAM-like shapes, BiRefNet's first stage
+/// at 1024 (3 heads of 32 over 1369 windows of 49, a bias and a mask),
+/// Hiera's global attention in SAM 2 (4 heads of 96 over 4096 tokens), and
+/// SAM 2's memory attention (one head of 256, 4096 queries, over itself
+/// and over seven frames' memories and sixteen pointers).
 #[test]
 #[ignore = "timing"]
 fn time_attention() {
     let Some(gpu) = gpu() else { return };
+    // (windows, heads, queries, keys, width, extras)
     let cases = [
-        (1, 6, 1369, 64, 0),
-        (1, 6, 676, 64, 0),
-        (1, 6, 400, 64, 0),
-        (16, 8, 64, 32, 0),
-        (1, 8, 256, 32, 0),
-        (1369, 3, 49, 32, 2),
+        (1, 6, 1369, 1369, 64, 0),
+        (1, 6, 676, 676, 64, 0),
+        (1, 6, 400, 400, 64, 0),
+        (1, 6, 721, 721, 64, 0),
+        (1, 6, 1196, 1196, 64, 0),
+        (1, 6, 2442, 2442, 64, 0),
+        (16, 8, 64, 64, 32, 0),
+        (16, 8, 64, 64, 64, 0),
+        (1, 8, 256, 256, 64, 0),
+        (1, 8, 256, 256, 32, 0),
+        (1369, 3, 49, 49, 32, 2),
+        (1, 4, 4096, 4096, 96, 0),
+        (1024, 1, 64, 64, 96, 0),
+        (1024, 2, 16, 64, 96, 0),
+        (1024, 2, 16, 16, 96, 0),
+        (25, 4, 196, 196, 96, 0),
+        (16, 8, 49, 49, 96, 0),
+        (1, 1, 4096, 4096, 256, 0),
+        (1, 1, 4096, 28_736, 256, 0),
+        (1, 1, 64, 4096, 128, 0),
+        (1, 1, 4, 16_400, 256, 0),
     ];
-    for (windows, heads, tokens, width, extras) in cases {
-        let shape = Shape::new(windows, heads, tokens, width);
-        let x = noise(shape.len().unwrap(), 1);
-        let bias = noise(heads * tokens * tokens, 2);
-        let mask = vec![0.0; windows * tokens * tokens];
+    let only = std::env::var("CUTLASS_ATTENTION_WIDTH").ok();
+    for (windows, heads, queries, keys, width, extras) in cases {
+        if only.as_ref().is_some_and(|w| *w != width.to_string()) {
+            continue;
+        }
+        let q_shape = Shape::new(windows, heads, queries, width);
+        let kv_shape = Shape::new(windows, heads, keys, width);
+        let q: Vec<f32> = noise(q_shape.len().unwrap(), 1)
+            .iter()
+            .map(|v| v * 0.25)
+            .collect();
+        let kv = noise(kv_shape.len().unwrap(), 2);
+        let bias = noise(heads * queries * keys, 3);
+        let mask = vec![0.0; windows * queries * keys];
         let mut b = GpuGraph::new(Arc::clone(&gpu));
-        let t = b.tensor(&x, shape).unwrap();
+        let q = b.tensor(&q, q_shape).unwrap();
+        let t = b.tensor(&kv, kv_shape).unwrap();
         let bias = b
-            .tensor(&bias, Shape::new(1, heads, tokens, tokens))
+            .tensor(&bias, Shape::new(1, heads, queries, keys))
             .unwrap();
         let mask = b
-            .tensor(&mask, Shape::new(windows, 1, tokens, tokens))
+            .tensor(&mask, Shape::new(windows, 1, queries, keys))
             .unwrap();
         let maps = [&bias, &mask];
-        let mut best = [std::time::Duration::MAX; 2];
+        let tiled = super::tiled_for(width, queries, extras);
+        let one = super::ATTENTION_WIDTHS.iter().position(|&w| w == width);
+        let repeats = if queries * keys * width > 1 << 28 {
+            3
+        } else {
+            10
+        };
+        let mut best = [std::time::Duration::MAX; 5];
         for round in 0..11 {
-            for steps in [false, true] {
+            for (way, best) in best.iter_mut().enumerate() {
+                if (way == 2 && tiled.is_none())
+                    || (way == 3 && one.is_none())
+                    || (way == 4 && !keys.is_multiple_of(4))
+                {
+                    continue;
+                }
                 let started = std::time::Instant::now();
-                let mut o = t.clone();
-                for _ in 0..10 {
-                    o = if steps {
-                        super::attention_in_steps(&mut b, &o, &t, &t, &maps[..extras]).unwrap()
-                    } else {
-                        b.attention(&o, &t, &t, &maps[..extras]).unwrap()
+                let mut o = q.clone();
+                for _ in 0..repeats {
+                    let maps = &maps[..extras];
+                    o = match (way, tiled, one) {
+                        (1, _, _) => super::attention_in_steps(&mut b, &o, &t, &t, maps).unwrap(),
+                        (2, Some(at), _) => super::attention_tiled(&mut b, at, &o, &t, &t).unwrap(),
+                        (3, _, Some(at)) => {
+                            super::attention_one_pass(&mut b, at, &o, &t, &t, maps).unwrap()
+                        }
+                        (4, _, _) => super::attention_in_passes(&mut b, &o, &t, &t, maps)
+                            .unwrap()
+                            .unwrap(),
+                        _ => b.attention(&o, &t, &t, maps).unwrap(),
                     };
                 }
                 b.read(&o).unwrap();
                 if round > 0 {
-                    let at = usize::from(steps);
-                    best[at] = best[at].min(started.elapsed() / 10);
+                    *best = (*best).min(started.elapsed() / repeats);
                 }
             }
         }
+        let shown = |at: usize| {
+            if best[at] == std::time::Duration::MAX {
+                "-".to_owned()
+            } else {
+                format!("{:?}", best[at])
+            }
+        };
         println!(
-            "{windows}x{heads} {tokens} width {width}: one pass {:?}, in steps {:?}",
-            best[0], best[1]
+            "{windows}x{heads} {queries} over {keys} width {width}: as run {}, in steps {}, in tiles {}, in one pass {}, in passes {}",
+            shown(0),
+            shown(1),
+            shown(2),
+            shown(3),
+            shown(4)
         );
     }
 }

@@ -422,7 +422,8 @@ pub trait Backend {
     /// maps may have first sides of 1, used for every one of `q`'s, as
     /// [`Backend::matmul`] and [`Backend::binary`] spread them. Any
     /// scale is the caller's, folded into `q`. A backend may run it
-    /// without writing the scores out.
+    /// without writing the scores out; this one writes them, at most
+    /// [`ATTENTION_SCORES`] at a time.
     fn attention(
         &mut self,
         q: &Self::Tensor,
@@ -430,12 +431,15 @@ pub trait Backend {
         v: &Self::Tensor,
         extra: &[&Self::Tensor],
     ) -> Result<Self::Tensor, MlError> {
-        let mut scores = self.matmul(q, k, true)?;
-        for map in extra {
-            scores = self.binary(Binary::Add, &scores, map)?;
-        }
-        let shares = self.softmax(&scores)?;
-        self.matmul(&shares, v, false)
+        let rows = rows_within(self.shape(q), self.shape(k), ATTENTION_SCORES);
+        in_row_parts(self, q, extra, rows, |b, q, extra| {
+            let mut scores = b.matmul(q, k, true)?;
+            for map in extra {
+                scores = b.binary(Binary::Add, &scores, map)?;
+            }
+            let shares = b.softmax(&scores)?;
+            b.matmul(&shares, v, false)
+        })
     }
 
     /// Layer norm along the channels, then times `weight` plus `bias`
@@ -580,4 +584,66 @@ pub trait Backend {
         cos: &Self::Tensor,
         sin: &Self::Tensor,
     ) -> Result<Self::Tensor, MlError>;
+}
+
+/// The most attention scores [`Backend::attention`] writes out at a time
+/// when it writes them: the queries are taken a share at a time past it.
+pub const ATTENTION_SCORES: usize = 1 << 25;
+
+/// How many of `q`'s rows attention to `k` can take at once and write at
+/// most `most` scores.
+#[must_use]
+pub fn rows_within(q: Shape, k: Shape, most: usize) -> usize {
+    (most / (q.n * q.h * k.w).max(1)).max(1)
+}
+
+/// Attention run by `run` on `q` (and each of `extra`, a score map for
+/// each of `q`'s rows) `rows` rows at a time, the answers put back in
+/// order: `run` takes a share of the queries and the same share of the
+/// maps.
+///
+/// # Errors
+///
+/// Whatever `run` returns, or [`MlError::Shape`] when the answers do not
+/// line up.
+pub fn in_row_parts<B, F>(
+    b: &mut B,
+    q: &B::Tensor,
+    extra: &[&B::Tensor],
+    rows: usize,
+    mut run: F,
+) -> Result<B::Tensor, MlError>
+where
+    B: Backend + ?Sized,
+    F: FnMut(&mut B, &B::Tensor, &[&B::Tensor]) -> Result<B::Tensor, MlError>,
+{
+    let sq = b.shape(q);
+    if rows >= sq.w {
+        return run(b, q, extra);
+    }
+    let mut parts = Vec::with_capacity(sq.w.div_ceil(rows));
+    let mut width = 0;
+    let mut start = 0;
+    while start < sq.w {
+        let take = rows.min(sq.w - start);
+        let part = b.crop(q, 0, start, sq.h, take)?;
+        let maps = extra
+            .iter()
+            .map(|map| {
+                let s = b.shape(map);
+                b.crop(map, 0, start, s.h, take)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let maps: Vec<&B::Tensor> = maps.iter().collect();
+        let out = run(b, &part, &maps)?;
+        let so = b.shape(&out);
+        width = so.c;
+        // Each image's and head's rows side by side, so the parts join
+        // along the channels in order.
+        parts.push(b.reshape(&out, Shape::new(so.n, so.h, 1, so.w * so.c))?);
+        start += take;
+    }
+    let parts: Vec<&B::Tensor> = parts.iter().collect();
+    let joined = b.concat(&parts)?;
+    b.reshape(&joined, Shape::new(sq.n, sq.h, sq.w, width))
 }

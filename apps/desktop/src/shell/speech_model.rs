@@ -84,7 +84,7 @@ impl Shell {
             .take()
             .filter(|speech| speech.model() == model);
         if loaded.is_none() && !speech_model_here(model) {
-            self.wants_speech_model = true;
+            self.wants_speech_model = Some(model);
             return Err(ShellError::Unavailable(format!(
                 "the speech model {} is not on this machine",
                 model.name
@@ -93,17 +93,24 @@ impl Shell {
         Ok(loaded)
     }
 
-    /// What the user is asked before the chosen speech model downloads.
-    #[must_use]
-    pub fn speech_model_question(&self) -> String {
-        self.speech_choice().0.question()
+    /// The speech model the download offer is for: the one found missing,
+    /// else the chosen one.
+    fn offered_speech_model(&self) -> &'static SpeechModel {
+        self.wants_speech_model
+            .unwrap_or_else(|| self.speech_choice().0)
     }
 
-    /// Download the chosen speech model as a job. Ask the user first
+    /// What the user is asked before the offered speech model downloads.
+    #[must_use]
+    pub fn speech_model_question(&self) -> String {
+        self.offered_speech_model().question()
+    }
+
+    /// Download the offered speech model as a job. Ask the user first
     /// ([`Self::speech_model_question`]).
     pub fn download_speech_model(&mut self) -> Result<(), ShellError> {
-        self.wants_speech_model = false;
-        let (model, _) = self.speech_choice();
+        let model = self.offered_speech_model();
+        self.wants_speech_model = None;
         if speech_model_here(model) {
             return Ok(());
         }
@@ -132,11 +139,11 @@ impl Shell {
     /// should offer the download.
     #[must_use]
     pub fn wants_speech_model(&self) -> bool {
-        self.wants_speech_model
+        self.wants_speech_model.is_some()
     }
 
     /// The user said not now.
     pub fn decline_speech_model(&mut self) {
-        self.wants_speech_model = false;
+        self.wants_speech_model = None;
     }
 }

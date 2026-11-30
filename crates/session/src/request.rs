@@ -31,6 +31,27 @@ pub struct SubtitleCue {
     pub words: WordColumns,
 }
 
+/// The speech model and the language a caption's words were heard with,
+/// recorded on the caption so hearing it again uses the same ones. An empty
+/// field records nothing.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HeardBy {
+    /// The model's id in the speech catalogue.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    /// The language code the words were heard in, such as `en`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub language: String,
+}
+
+impl HeardBy {
+    /// Serde's skip test: nothing recorded.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.model.is_empty() && self.language.is_empty()
+    }
+}
+
 /// Which edge of a segment a trim moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -105,6 +126,9 @@ pub enum Request {
         /// The font file the caption is set in, as `AddText`'s `face`.
         #[serde(default)]
         face: String,
+        /// The model and language that heard `words`. Boxed, as `span`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        heard: Option<Box<HeardBy>>,
     },
     /// Place subtitle cues as captions on a new text lane `track_id`.
     ///
@@ -135,6 +159,10 @@ pub enum Request {
         /// The font file a line takes when `like` has none.
         #[serde(default)]
         face: String,
+        /// The model and language that heard `lines`. Boxed, as
+        /// `AddCaption`'s `span`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        heard: Option<Box<HeardBy>>,
     },
     /// Place the picture's sound on an audio clip linked to `source_id`.
     ///

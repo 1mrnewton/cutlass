@@ -38,7 +38,7 @@ use cutlass_playback::{
     AudioHost, FilmCell, FrameCache, PLAY_FRAMES, Program, Transport, film_cells, media_file,
 };
 use cutlass_renderer_software::SoftwareDevice;
-use cutlass_session::{EditError, ImportedMedium, Request, Session, TrimEdge};
+use cutlass_session::{EditError, HeardBy, ImportedMedium, Request, Session, TrimEdge};
 use cutlass_settings::{SeekDuringPlayback, Settings};
 use cutlass_storage::Home;
 use cutlass_store::{Folder, Hold, StoreError};
@@ -990,8 +990,9 @@ pub struct Shell {
     /// What each speech job heard, by id, for the assistant's tools.
     heard: std::collections::HashMap<String, Result<String, String>>,
     hearings: u64,
-    /// A transcript or hearing found no speech model; the window offers it.
-    wants_speech_model: bool,
+    /// The speech model a transcript or hearing found missing; the window
+    /// offers its download.
+    wants_speech_model: Option<&'static cutlass_speech::model::SpeechModel>,
     /// The update check, the offer, and the restart after an install.
     updates: update::Updates,
     /// The MCP servers the assistant has started, kept for its next calls.
@@ -1160,7 +1161,7 @@ impl Shell {
             brush: shape::Brush::default(),
             heard: std::collections::HashMap::new(),
             hearings: 0,
-            wants_speech_model: false,
+            wants_speech_model: None,
             updates: update::Updates::default(),
             mcp_servers: crate::mcp_servers::McpServers::default(),
             agent_speech_jobs: std::collections::BTreeMap::new(),
@@ -6022,8 +6023,9 @@ impl Shell {
     /// changed meanwhile.
     pub fn transcribe(&mut self) -> Result<(), ShellError> {
         let clip = self.selected_speech()?;
-        self.hear_job("Transcribe", clip, |shell, clip, words| {
-            shell.write_caption(clip, words)
+        let choice = self.speech_choice();
+        self.hear_job("Transcribe", clip, choice, |shell, clip, words, heard| {
+            shell.write_caption(clip, words, &heard)
         })
     }
 
@@ -6036,28 +6038,63 @@ impl Shell {
 
     /// Hear the clip the selected caption was heard from again and give the
     /// caption the new words, keeping its look. One undo restores the old
-    /// words. The local speech model runs as a job.
+    /// words. The local speech model runs as a job: the model and language
+    /// the caption records, else the ones the settings choose.
     pub fn rerun_caption(&mut self) -> Result<(), ShellError> {
         let (caption, clip) = self.rerun_target()?;
-        self.hear_job("Re-run captions", clip, move |shell, clip, words| {
-            shell.write_rerun(&caption, clip, &words)
-        })
+        let choice = self.rerun_choice(&caption);
+        self.hear_job(
+            "Re-run captions",
+            clip,
+            choice,
+            move |shell, clip, words, heard| shell.write_rerun(&caption, clip, &words, &heard),
+        )
     }
 
-    /// Hear `clip` with the local speech model as a job, then `land` the
-    /// words, unless the clip changed meanwhile.
+    /// The speech model and language caption `caption` records hearing
+    /// its words with; the settings' choice for what it does not record, or
+    /// records with a model this build does not know.
+    fn rerun_choice(
+        &self,
+        caption: &SegmentId,
+    ) -> (&'static cutlass_speech::model::SpeechModel, Option<String>) {
+        let chosen = self.speech_choice();
+        let Some(text) = self.session_draft().ok().and_then(|draft| {
+            let (segment, _) = placed(draft, caption)?;
+            match draft.materials.get(segment.material_id.as_str()) {
+                Some(MaterialRef::Text(text)) => Some(text.clone()),
+                _ => None,
+            }
+        }) else {
+            return chosen;
+        };
+        let Some(model) = cutlass_speech::model::find(&text.speech_model) else {
+            return chosen;
+        };
+        let language = text
+            .language
+            .get()
+            .filter(|code| model.multilingual() && model.hears(code))
+            .cloned();
+        (model, language)
+    }
+
+    /// Hear `clip` as a job with `choice`, the speech model and the
+    /// language to tell it, then `land` the words and what heard them,
+    /// unless the clip changed meanwhile.
     fn hear_job(
         &mut self,
         label: &str,
         clip: HeardClip,
-        land: impl FnOnce(&mut Shell, &HeardClip, WordColumns) -> Result<(), ShellError>
+        choice: (&'static cutlass_speech::model::SpeechModel, Option<String>),
+        land: impl FnOnce(&mut Shell, &HeardClip, WordColumns, HeardBy) -> Result<(), ShellError>
         + Send
         + 'static,
     ) -> Result<(), ShellError> {
         // The draft keeps a copied file's path inside the project folder.
         let file = self.sound_file(&clip.path)?;
         self.refuse_busy()?;
-        let (model, language) = self.speech_choice();
+        let (model, language) = choice;
         let loaded = self.take_speech(model)?;
         let readers = self.readers.clone();
         self.start_job(label, move |progress| {
@@ -6069,7 +6106,8 @@ impl Shell {
                         &recognizer,
                         &mut cutlass_speech::MediaSource::new(&readers, &file),
                         &clip,
-                    );
+                    )
+                    .map(|words| (words, heard_by(&recognizer)));
                     (Some(recognizer), words)
                 }
                 Err(error) => (None, Err(error)),
@@ -6078,9 +6116,9 @@ impl Shell {
                 if recognizer.is_some() {
                     shell.speech.replace(recognizer);
                 }
-                let words = words?;
+                let (words, heard) = words?;
                 shell.still_heard(&clip)?;
-                land(shell, &clip, words)
+                land(shell, &clip, words, heard)
             })
         })
     }
@@ -6099,6 +6137,7 @@ impl Shell {
         caption: &SegmentId,
         clip: &HeardClip,
         words: &WordColumns,
+        heard: &HeardBy,
     ) -> Result<(), ShellError> {
         let face = self.face.name().to_owned();
         let mut ids = FreshIds::new(self.session_draft()?, self.next_id);
@@ -6109,6 +6148,7 @@ impl Shell {
             clip,
             words,
             &face,
+            heard,
             &mut fresh,
         )
         .map_err(heard_error);
@@ -6300,9 +6340,20 @@ impl Shell {
         recognizer: &dyn Recognizer,
         source: &mut dyn PcmSource,
     ) -> Result<(), ShellError> {
+        self.transcribe_heard_with(recognizer, source, &HeardBy::default())
+    }
+
+    /// [`Self::transcribe_with`], recording `heard` on the caption.
+    #[cfg(test)]
+    fn transcribe_heard_with(
+        &mut self,
+        recognizer: &dyn Recognizer,
+        source: &mut dyn PcmSource,
+        heard: &HeardBy,
+    ) -> Result<(), ShellError> {
         let clip = self.selected_speech()?;
         let words = heard_words(recognizer, source, &clip)?;
-        self.write_caption(&clip, words)
+        self.write_caption(&clip, words, heard)
     }
 
     /// Hear the selected caption's clip again with `recognizer`. Tests pass
@@ -6315,7 +6366,7 @@ impl Shell {
     ) -> Result<(), ShellError> {
         let (caption, clip) = self.rerun_target()?;
         let words = heard_words(recognizer, source, &clip)?;
-        self.write_rerun(&caption, &clip, &words)
+        self.write_rerun(&caption, &clip, &words, &HeardBy::default())
     }
 
     fn selected_speech(&self) -> Result<HeardClip, ShellError> {
@@ -6335,14 +6386,20 @@ impl Shell {
         cutlass_transcription::heard_clip(self.session_draft()?, segment_id).map_err(heard_error)
     }
 
-    fn write_caption(&mut self, clip: &HeardClip, words: WordColumns) -> Result<(), ShellError> {
+    fn write_caption(
+        &mut self,
+        clip: &HeardClip,
+        words: WordColumns,
+        heard: &HeardBy,
+    ) -> Result<(), ShellError> {
         let mut ids = FreshIds::new(self.session_draft()?, self.next_id);
         let mut fresh = |prefix: &str| ids.make(prefix);
         // One caption clip per line, back to back, as one undo step.
         // Captions are set in the shell's face, as a new title is.
         let face = self.face.name().to_owned();
-        let requests = caption_requests(self.session_draft()?, clip, words, &face, &mut fresh)
-            .map_err(heard_error);
+        let requests =
+            caption_requests(self.session_draft()?, clip, words, &face, heard, &mut fresh)
+                .map_err(heard_error);
         let next_id = ids.next;
         self.next_id = next_id;
         self.apply_requests(&requests?)
@@ -9974,6 +10031,15 @@ fn load_speech(
     };
     speech.set_language(language);
     Ok(speech)
+}
+
+/// The model `speech` is and the language it last heard in, for a caption
+/// to record.
+fn heard_by(speech: &cutlass_speech::model::Speech) -> HeardBy {
+    HeardBy {
+        model: speech.model().id.to_owned(),
+        language: speech.heard_language().unwrap_or_default(),
+    }
 }
 
 /// The words of `clip`, heard through the shared speech crate.
@@ -22049,7 +22115,14 @@ mod tests {
                 },
             ],
         };
-        desktop.transcribe_with(&heard, &mut tone).unwrap();
+        let whisper = &cutlass_speech::model::WHISPER;
+        let french = cutlass_session::HeardBy {
+            model: whisper.id.to_owned(),
+            language: "fr".to_owned(),
+        };
+        desktop
+            .transcribe_heard_with(&heard, &mut tone, &french)
+            .unwrap();
         let draft = desktop.draft().unwrap();
         let caption_track = draft
             .tracks
@@ -22071,6 +22144,9 @@ mod tests {
         assert_eq!(material.words.start_time, [0, 400]);
         assert_eq!(material.words.end_time, [400, 900]);
         assert_eq!(material.current_words.text, ["hi", "there"]);
+        // The caption records what heard it.
+        assert_eq!(material.speech_model, whisper.id);
+        assert_eq!(material.language.get().map(String::as_str), Some("fr"));
         let pair = draft
             .relationships
             .iter()
@@ -22082,8 +22158,14 @@ mod tests {
             .expect("pair");
         assert_eq!(pair.dependent, caption_track.segments[0].id);
 
-        // Re-run captions hears the clip again and keeps the caption's look.
+        // Re-run captions hears the clip again with what heard it, whatever
+        // the settings choose, and keeps the caption's look.
         let heard_caption = caption_track.segments[0].id.clone();
+        assert_eq!(desktop.speech_choice().0, &cutlass_speech::model::PARAKEET);
+        assert_eq!(
+            desktop.rerun_choice(&heard_caption),
+            (whisper, Some("fr".to_owned()))
+        );
         desktop.select(Some(heard_caption.clone()));
         assert!(desktop.rerun_caption_enabled());
         desktop.set_caption_style("pop").unwrap();
@@ -22095,6 +22177,9 @@ mod tests {
             }],
         };
         desktop.rerun_caption_with(&again, &mut tone).unwrap();
+        // A caption that records no model hears with the settings' choice.
+        let unrecorded = desktop.selected().cloned().unwrap();
+        assert_eq!(desktop.rerun_choice(&unrecorded), desktop.speech_choice());
         let rerun = |desktop: &Shell, content: &str| {
             desktop
                 .draft()

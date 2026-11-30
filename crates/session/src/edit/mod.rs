@@ -424,6 +424,7 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             words,
             span,
             face,
+            heard,
         } => words::add_caption(
             draft,
             &words::NewCaption {
@@ -433,6 +434,7 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
                 material_id,
                 span: span.as_deref(),
                 face,
+                heard: heard.as_deref(),
             },
             words.clone(),
         ),
@@ -447,7 +449,8 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             like,
             lines,
             face,
-        } => words::recaption_clip(draft, source_id, like, lines, face),
+            heard,
+        } => words::recaption_clip(draft, source_id, like, lines, face, heard.as_deref()),
         Request::ExtractAudio {
             source_id,
             track_id,

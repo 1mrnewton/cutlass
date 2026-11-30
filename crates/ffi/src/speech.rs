@@ -134,9 +134,25 @@ impl PhoneHost {
         let mut fresh = media::fresh_ids(self.draft());
         // Captions are set in the first face, as a new title is.
         let face = self.faces.name().to_owned();
-        let requests =
-            cutlass_transcription::caption_requests(self.draft(), &now, words, &face, &mut fresh)
-                .map_err(|miss| refused(cutlass_speech::miss_message(miss)))?;
+        // The phone hears with Parakeet, which hears English only.
+        let parakeet = &cutlass_speech::model::PARAKEET;
+        let heard = cutlass_session::HeardBy {
+            model: parakeet.id.to_owned(),
+            language: parakeet
+                .languages
+                .first()
+                .map(|(code, _)| (*code).to_owned())
+                .unwrap_or_default(),
+        };
+        let requests = cutlass_transcription::caption_requests(
+            self.draft(),
+            &now,
+            words,
+            &face,
+            &heard,
+            &mut fresh,
+        )
+        .map_err(|miss| refused(cutlass_speech::miss_message(miss)))?;
         self.apply(self.revision(), &requests)?;
         Ok(())
     }

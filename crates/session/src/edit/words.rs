@@ -1,10 +1,10 @@
 use cutlass_model::{
-    Draft, MaterialId, MaterialRef, MaterialText, Segment, SegmentId, TimeRange, TrackFlag,
+    Draft, Kept, MaterialId, MaterialRef, MaterialText, Segment, SegmentId, TimeRange, TrackFlag,
     TrackId, TrackType, WordColumns,
 };
 
 use super::EditError;
-use crate::request::SubtitleCue;
+use crate::request::{HeardBy, SubtitleCue};
 
 /// Join word text with single spaces. Empty pieces are skipped.
 fn caption_text(words: &[String]) -> String {
@@ -105,6 +105,19 @@ pub struct NewCaption<'a> {
     pub material_id: &'a MaterialId,
     pub span: Option<&'a TimeRange>,
     pub face: &'a str,
+    pub heard: Option<&'a HeardBy>,
+}
+
+/// Records on `text` the model and language that heard its words; what
+/// `heard` leaves out clears what `text` had, as its words are new.
+fn record_heard(text: &mut MaterialText, heard: Option<&HeardBy>) {
+    let heard = heard.cloned().unwrap_or_default();
+    text.speech_model = heard.model;
+    text.language = if heard.language.is_empty() {
+        Kept::Absent
+    } else {
+        Kept::Set(heard.language)
+    };
 }
 
 /// Place one caption on `track_id` for the source clip and store `words`.
@@ -126,6 +139,7 @@ pub fn add_caption(
         material_id,
         span,
         face,
+        heard,
     } = *caption;
     if words.text.is_empty() {
         return Err(EditError::WordShape);
@@ -176,6 +190,7 @@ pub fn add_caption(
     text.kind = CAPTION_KIND.to_owned();
     text.font_size = super::text::NEW_TEXT_SIZE;
     text.font_path = face;
+    record_heard(&mut text, heard);
     draft.materials.texts.push(text);
     let mut segment = Segment::new(segment_id.clone(), material_id.clone(), target);
     segment.render_index = TrackType::Text.render_floor().unwrap_or(0);
@@ -280,6 +295,7 @@ pub fn recaption_clip(
     like: &SegmentId,
     lines: &[SubtitleCue],
     face: &str,
+    heard: Option<&HeardBy>,
 ) -> Result<(), EditError> {
     if lines.is_empty() || lines.iter().any(|line| line.words.text.is_empty()) {
         return Err(EditError::WordShape);
@@ -322,6 +338,7 @@ pub fn recaption_clip(
         if text.font_path.is_empty() {
             text.font_path.clone_from(&face);
         }
+        record_heard(&mut text, heard);
         let mut segment = Segment::new(
             line.segment_id.clone(),
             line.material_id.clone(),
@@ -461,6 +478,10 @@ mod tests {
                     words: words.clone(),
                     span: None,
                     face: "sample.ttf".to_owned(),
+                    heard: Some(Box::new(HeardBy {
+                        model: "whisper-large-v3-turbo".to_owned(),
+                        language: "fr".to_owned(),
+                    })),
                 }],
             )
             .unwrap();
@@ -489,6 +510,8 @@ mod tests {
         assert_eq!(text.content, "hello there");
         assert_eq!(text.words, words);
         assert_eq!(text.current_words, words);
+        assert_eq!(text.speech_model, "whisper-large-v3-turbo");
+        assert_eq!(text.language.get().map(String::as_str), Some("fr"));
         let pair = &draft
             .relationships
             .iter()
@@ -530,6 +553,7 @@ mod tests {
                     words,
                     span: None,
                     face: "sample.ttf".to_owned(),
+                    heard: None,
                 }],
             )
             .unwrap_err();
@@ -559,6 +583,7 @@ mod tests {
                     words: WordColumns::default(),
                     span: None,
                     face: "sample.ttf".to_owned(),
+                    heard: None,
                 }],
             )
             .unwrap_err();
@@ -576,6 +601,7 @@ mod tests {
                 material_id: &MaterialId::new(id),
                 span: None,
                 face: "sample.ttf",
+                heard: None,
             },
             columns(0, 400, "hi"),
         )
@@ -876,6 +902,7 @@ mod tests {
             words: columns(0, 300, word),
             span: Some(Box::new(TimeRange::new(start, length))),
             face: "sample.ttf".to_owned(),
+            heard: None,
         }
     }
 
@@ -957,8 +984,12 @@ mod tests {
             .texts
             .iter_mut()
             .find(|text| text.id.as_str() == "two")
-            .unwrap()
-            .caption_style = "pop".to_owned();
+            .map(|text| {
+                text.caption_style = "pop".to_owned();
+                text.speech_model = "parakeet-unified-en-0.6b".to_owned();
+                text.language = Kept::Set("en".to_owned());
+            })
+            .unwrap();
         let mut session = Session::open(look);
         let cue = |id: &str, start: i64, length: i64| SubtitleCue {
             segment_id: id.into(),
@@ -978,10 +1009,20 @@ mod tests {
                         cue("c", 1_200_000, 800_000),
                     ],
                     face: "sample.ttf".to_owned(),
+                    heard: Some(Box::new(HeardBy {
+                        model: "whisper-large-v3-turbo".to_owned(),
+                        language: "de".to_owned(),
+                    })),
                 }],
             )
             .unwrap();
         let draft = session.draft();
+        // The new lines were heard by the model the re-run used, not the
+        // one `like` was.
+        assert!(draft.materials.texts.iter().all(|text| {
+            text.speech_model == "whisper-large-v3-turbo"
+                && text.language.get().map(String::as_str) == Some("de")
+        }));
         assert_eq!(
             lane(draft)
                 .into_iter()
@@ -1016,12 +1057,14 @@ mod tests {
                 like: "two".into(),
                 lines: Vec::new(),
                 face: String::new(),
+                heard: None,
             },
             Request::RecaptionClip {
                 source_id: "other".into(),
                 like: "two".into(),
                 lines: vec![cue("a", 0, 500_000)],
                 face: String::new(),
+                heard: None,
             },
         ];
         assert_eq!(
@@ -1086,6 +1129,7 @@ mod tests {
                     like: "one".into(),
                     lines: vec![cue("r1", 0)],
                     face: "Body.ttf".to_owned(),
+                    heard: None,
                 }],
             )
             .unwrap();

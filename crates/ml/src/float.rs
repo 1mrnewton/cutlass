@@ -142,8 +142,13 @@ const LANES: usize = 4;
 /// them would be zeros, so this walks each panel directly: every step
 /// adds `a[step]` times the panel's row to that panel's sums.
 fn add_row(a: &[f32], b: &Matrix, c: &mut [f32]) {
-    let k = b.k;
-    for (panel, out) in b.panels.chunks(k.max(1)).zip(c.chunks_mut(NR)) {
+    add_row_panels(a, &b.panels, b.k, c);
+}
+
+/// [`add_row`] over `panels`, each `k` rows of [`NR`], into `c`, the
+/// columns they cover.
+fn add_row_panels(a: &[f32], panels: &[[f32; NR]], k: usize, c: &mut [f32]) {
+    for (panel, out) in panels.chunks(k.max(1)).zip(c.chunks_mut(NR)) {
         let mut sums = [[0.0f32; NR]; LANES];
         let (a_lanes, a_rest) = a.as_chunks::<LANES>();
         let (b_lanes, b_rest) = panel.as_chunks::<LANES>();
@@ -189,11 +194,21 @@ pub(crate) fn product_threads(a: &[f32], m: usize, b: &Matrix, c: &mut [f32]) {
     if m == 0 || n == 0 || k == 0 {
         return;
     }
+    let threads = rayon::current_num_threads().max(1);
     if m == 1 {
-        add_row(a, b, c);
+        if threads == 1 || k.saturating_mul(n) < ROW_SMALL {
+            add_row(a, b, c);
+            return;
+        }
+        // One row against a large weight: each thread takes its own
+        // panels, and so its own columns of `c`. One share per thread:
+        // smaller shares (as many rows use) only add hand-offs here.
+        let share = b.panel_count().div_ceil(threads).max(1);
+        c.par_chunks_mut(share * NR)
+            .zip(b.panels.par_chunks(share * k))
+            .for_each(|(c, panels)| add_row_panels(a, panels, k, c));
         return;
     }
-    let threads = rayon::current_num_threads().max(1);
     if threads == 1 || m.saturating_mul(k).saturating_mul(n) < SMALL {
         add_panels(&Strips::pack(a, m, k), b, 0, b.panel_count(), c, n);
         return;
@@ -233,6 +248,10 @@ pub(crate) fn product_threads(a: &[f32], m: usize, b: &Matrix, c: &mut [f32]) {
     add_blocks(c, n, &blocks);
 }
 
+/// Below this many products a single row stays on one thread: handing
+/// out the work costs more than it saves.
+const ROW_SMALL: usize = 1 << 17;
+
 /// Adds each block of columns, computed on its own thread, into `c`.
 pub(crate) fn add_blocks(c: &mut [f32], n: usize, blocks: &[(usize, usize, Vec<f32>)]) {
     c.par_chunks_mut(n).enumerate().for_each(|(row, out)| {
@@ -254,6 +273,21 @@ pub(crate) fn add_blocks(c: &mut [f32], n: usize, blocks: &[(usize, usize, Vec<f
 mod tests {
     use super::*;
     use crate::ops::tests::noise;
+
+    #[test]
+    fn one_row_across_threads_is_the_one_thread_answer_exactly() {
+        let mut seed = 23;
+        // Past ROW_SMALL, with a short last panel.
+        let (k, n) = (700, 901);
+        let values: Vec<f32> = (0..k * n).map(|_| noise(&mut seed)).collect();
+        let b = Matrix::from_fn(k, n, |row, column| values[row * n + column]);
+        let a: Vec<f32> = (0..k).map(|_| noise(&mut seed)).collect();
+        let mut alone = vec![0.5; n];
+        product(&a, 1, &b, &mut alone).unwrap();
+        let mut shared = vec![0.5; n];
+        product_threads(&a, 1, &b, &mut shared);
+        assert_eq!(alone, shared);
+    }
 
     #[test]
     fn the_product_matches_the_schoolbook_one_at_every_edge() {

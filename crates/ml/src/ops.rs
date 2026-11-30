@@ -51,6 +51,31 @@ pub fn relu(values: &mut [f32]) {
     }
 }
 
+/// The error function, within 1.5e-7 of the true value: Abramowitz and
+/// Stegun's 7.1.26, with [`exp`].
+#[must_use]
+#[inline]
+pub fn erf(x: f32) -> f32 {
+    let t = 1.0 / 0.327_591_1f32.mul_add(x.abs(), 1.0);
+    let mut p = 1.061_405_4f32;
+    p = p.mul_add(t, -1.453_152);
+    p = p.mul_add(t, 1.421_413_7);
+    p = p.mul_add(t, -0.284_496_74);
+    p = p.mul_add(t, 0.254_829_6);
+    let value = (-p * t).mul_add(exp(-x * x), 1.0);
+    value.copysign(x)
+}
+
+/// GELU in its exact form, `x · (1 + erf(x / √2)) / 2`, over every value.
+pub fn gelu(values: &mut [f32]) {
+    values.par_chunks_mut(4096).for_each(|part| {
+        for value in part {
+            let half = *value * 0.5;
+            *value = half.mul_add(erf(*value * std::f32::consts::FRAC_1_SQRT_2), half);
+        }
+    });
+}
+
 /// Each row of `width` becomes weights that sum to one.
 ///
 /// # Errors
@@ -166,6 +191,34 @@ pub(crate) mod tests {
         assert!(values[0].abs() < 1e-7);
         assert!((values[1] - 0.731_058_6).abs() < 1e-6);
         assert!((values[2] + 0.268_941_4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn erf_and_gelu_match_their_true_values() {
+        // erf to 16 places, from the series.
+        for (x, want) in [
+            (0.0f32, 0.0f64),
+            (0.1, 0.112_462_916_018_284_9),
+            (0.5, 0.520_499_877_813_046_5),
+            (1.0, 0.842_700_792_949_714_9),
+            (2.0, 0.995_322_265_018_952_7),
+            (3.0, 0.999_977_909_503_001_4),
+            (-1.0, -0.842_700_792_949_714_9),
+        ] {
+            assert!((f64::from(erf(x)) - want).abs() < 3e-7, "erf({x})");
+        }
+        let mut values = vec![-3.0f32, -1.0, 0.0, 1.0, 3.0];
+        gelu(&mut values);
+        let want = [
+            -0.004_049_694f32,
+            -0.158_655_25,
+            0.0,
+            0.841_344_8,
+            2.995_950_3,
+        ];
+        for (got, want) in values.iter().zip(want) {
+            assert!((got - want).abs() < 1e-6, "{got} against {want}");
+        }
     }
 
     #[test]

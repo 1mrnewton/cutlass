@@ -42,7 +42,7 @@ mod ops;
 pub use bytes::Quantized;
 pub use float::{Matrix, product};
 pub use linear::{Linear, Precision};
-pub use ops::{exp, layer_norm, relu, sigmoid, silu, softmax_rows};
+pub use ops::{erf, exp, gelu, layer_norm, relu, sigmoid, silu, softmax_rows};
 
 /// Inner steps taken per block, so a strip of `A` and a panel of `B` for
 /// one block both sit in the first-level cache.

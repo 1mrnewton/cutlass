@@ -11,7 +11,7 @@ pub(crate) struct Pipelines {
     pub(crate) depthwise: wgpu::ComputePipeline,
 }
 
-fn pipeline(
+pub(crate) fn pipeline(
     device: &wgpu::Device,
     label: &str,
     source: &str,

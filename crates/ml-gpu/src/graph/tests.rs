@@ -1,0 +1,370 @@
+//! Each graph operation on the GPU held to the CPU backend's answer.
+
+use cutlass_ml::graph::{Act, Backend, Binary, ConvSpec, Cpu, Fill, Outside, Post, Resize, Shape};
+
+use super::GpuGraph;
+use crate::Gpu;
+
+fn noise(count: usize, seed: u64) -> Vec<f32> {
+    let mut state = seed.wrapping_mul(2_654_435_761).wrapping_add(1);
+    (0..count)
+        .map(|_| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((state >> 40) as f32 / (1u64 << 24) as f32).mul_add(2.0, -1.0)
+        })
+        .collect()
+}
+
+fn gpu() -> Option<Gpu> {
+    match Gpu::open() {
+        Ok(gpu) => Some(gpu),
+        Err(error) if std::env::var_os("CUTLASS_REQUIRE_GPU").is_some() => panic!("{error}"),
+        Err(error) => {
+            eprintln!("skipped: {error}");
+            None
+        }
+    }
+}
+
+/// The largest difference, against the largest value wanted.
+fn worst(got: &[f32], want: &[f32]) -> f32 {
+    assert_eq!(got.len(), want.len());
+    let top = want.iter().fold(0.0f32, |t, v| t.max(v.abs()));
+    got.iter()
+        .zip(want)
+        .fold(0.0f32, |w, (g, v)| w.max((g - v).abs()))
+        / top.max(1e-6)
+}
+
+/// Runs `f` on the CPU and the GPU and compares what it reads back.
+macro_rules! both {
+    ($gpu:expr, $what:expr, $within:expr, |$b:ident| $body:expr) => {{
+        let want = {
+            let mut cpu = Cpu;
+            let $b = &mut cpu;
+            let t = $body;
+            $b.read(&t).unwrap()
+        };
+        let got = {
+            let mut graph = GpuGraph::new($gpu);
+            let $b = &mut graph;
+            let t = $body;
+            $b.read(&t).unwrap()
+        };
+        let off = worst(&got, &want);
+        assert!(off <= $within, "{}: {off}", $what);
+    }};
+}
+
+fn conv_cases() -> Vec<(ConvSpec, Shape)> {
+    let mut grouped = ConvSpec::square(6, 9, 3, 1, 1).grouped(3);
+    grouped.pads = [1, 0, 2, 1];
+    let mut tall = ConvSpec::square(5, 7, 1, 1, 0);
+    tall.kernel = (4, 3);
+    tall.stride = (4, 1);
+    tall.pads = [0, 1, 0, 1];
+    let mut dilated = ConvSpec::square(8, 16, 3, 1, 2);
+    dilated.dilation = (2, 2);
+    vec![
+        (ConvSpec::square(3, 16, 3, 2, 1), Shape::new(2, 17, 15, 3)),
+        (ConvSpec::square(64, 64, 3, 1, 1), Shape::new(1, 33, 70, 64)),
+        (ConvSpec::square(48, 130, 1, 1, 0), Shape::new(1, 9, 31, 48)),
+        (ConvSpec::square(20, 24, 1, 2, 0), Shape::new(1, 9, 31, 20)),
+        (grouped, Shape::new(1, 11, 13, 6)),
+        (
+            ConvSpec::square(32, 32, 3, 1, 1).grouped(32),
+            Shape::new(2, 12, 9, 32),
+        ),
+        (
+            ConvSpec::square(16, 16, 5, 2, 2).grouped(16),
+            Shape::new(1, 13, 14, 16),
+        ),
+        (
+            ConvSpec::square(8, 8, 7, 1, 3).grouped(8),
+            Shape::new(1, 15, 16, 8),
+        ),
+        (tall, Shape::new(1, 16, 9, 5)),
+        (dilated, Shape::new(1, 14, 12, 8)),
+        (ConvSpec::square(3, 24, 14, 14, 0), Shape::new(1, 28, 42, 3)),
+        (
+            ConvSpec::transposed(16, 8, 2, 2, 0),
+            Shape::new(1, 7, 9, 16),
+        ),
+        (
+            ConvSpec::transposed(12, 6, 4, 4, 0),
+            Shape::new(1, 5, 6, 12),
+        ),
+        (
+            ConvSpec::transposed(10, 4, 4, 2, 1),
+            Shape::new(2, 6, 7, 10),
+        ),
+    ]
+}
+
+#[test]
+fn convolutions_match_the_cpu() {
+    let Some(gpu) = gpu() else { return };
+    let posts = [
+        Post::default(),
+        Post::act(Act::Relu),
+        Post::act(Act::Leaky(0.2)),
+        Post::act(Act::Gelu),
+        Post::act(Act::HardSwish),
+    ];
+    for (i, (spec, input)) in conv_cases().into_iter().enumerate() {
+        let weight = noise(spec.weights(), 10 + i as u64);
+        let bias = noise(spec.outputs, 20 + i as u64);
+        let x = noise(input.len().unwrap(), 30 + i as u64);
+        let mut post = posts[i % posts.len()].clone();
+        if i % 3 == 1 {
+            post.scale = Some(noise(spec.outputs, 40 + i as u64));
+        }
+        if i % 4 == 2 {
+            post.act = Act::Prelu;
+            post.slopes = Some(noise(spec.outputs, 50 + i as u64));
+        }
+        let (oh, ow) = spec.output(input.h, input.w).unwrap();
+        let out = Shape::new(input.n, oh, ow, spec.outputs);
+        let residual = (i % 2 == 0).then(|| noise(out.len().unwrap(), 60 + i as u64));
+        both!(&gpu, format!("conv {i} {spec:?}"), 2e-5, |b| {
+            let conv = b
+                .conv_weights(spec, &weight, Some(&bias), post.clone())
+                .unwrap();
+            let t = b.tensor(&x, input).unwrap();
+            let r = residual.as_ref().map(|r| b.tensor(r, out).unwrap());
+            b.conv(&conv, &t, r.as_ref()).unwrap()
+        });
+    }
+}
+
+#[test]
+fn a_deformable_convolution_matches_the_cpu() {
+    let Some(gpu) = gpu() else { return };
+    for (side, pad) in [(3, 1), (1, 0), (7, 3)] {
+        let spec = ConvSpec::square(12, 20, side, 1, pad);
+        let input = Shape::new(1, 10, 11, 12);
+        let taps = side * side;
+        let weight = noise(spec.weights(), 1);
+        let bias = noise(20, 2);
+        let x = noise(input.len().unwrap(), 3);
+        let offsets: Vec<f32> = noise(10 * 11 * 2 * taps, 4)
+            .iter()
+            .map(|v| v * 3.0)
+            .collect();
+        let mask: Vec<f32> = noise(10 * 11 * taps, 5).iter().map(|v| v.abs()).collect();
+        both!(&gpu, format!("deform {side}"), 2e-5, |b| {
+            let conv = b
+                .conv_weights(spec, &weight, Some(&bias), Post::act(Act::Relu))
+                .unwrap();
+            let t = b.tensor(&x, input).unwrap();
+            let o = b.tensor(&offsets, Shape::new(1, 10, 11, 2 * taps)).unwrap();
+            let m = b.tensor(&mask, Shape::new(1, 10, 11, taps)).unwrap();
+            b.deform(&conv, &t, &o, &m).unwrap()
+        });
+    }
+}
+
+#[test]
+fn elementwise_operations_match_the_cpu() {
+    let Some(gpu) = gpu() else { return };
+    let a_shape = Shape::new(2, 5, 7, 6);
+    let a = noise(a_shape.len().unwrap(), 1);
+    for (b_shape, op) in [
+        (a_shape, Binary::Add),
+        (Shape::new(1, 1, 1, 6), Binary::Mul),
+        (Shape::new(2, 5, 7, 1), Binary::Sub),
+        (Shape::new(1, 5, 1, 6), Binary::Div),
+    ] {
+        let b_values: Vec<f32> = noise(b_shape.len().unwrap(), 2)
+            .iter()
+            .map(|v| if op == Binary::Div { v.abs() + 0.5 } else { *v })
+            .collect();
+        both!(&gpu, format!("{op:?}"), 1e-6, |b| {
+            let x = b.tensor(&a, a_shape).unwrap();
+            let y = b.tensor(&b_values, b_shape).unwrap();
+            b.binary(op, &x, &y).unwrap()
+        });
+    }
+    let big: Vec<f32> = a.iter().map(|v| v * 6.0).collect();
+    for act in [
+        Act::Relu,
+        Act::Clip(0.0, 6.0),
+        Act::Leaky(0.1),
+        Act::Gelu,
+        Act::Sigmoid,
+        Act::Silu,
+        Act::Tanh,
+        Act::HardSwish,
+        Act::HardSigmoid(0.2, 0.5),
+        Act::Affine(2.0, -1.0),
+    ] {
+        both!(&gpu, format!("{act:?}"), 2e-6, |b| {
+            let x = b.tensor(&big, a_shape).unwrap();
+            b.unary(act, &x).unwrap()
+        });
+    }
+}
+
+#[test]
+fn norms_and_softmax_match_the_cpu() {
+    let Some(gpu) = gpu() else { return };
+    for c in [1, 7, 64, 384, 1000] {
+        let shape = Shape::new(1, 3, 5, c);
+        let x: Vec<f32> = noise(shape.len().unwrap(), 9)
+            .iter()
+            .map(|v| v * 4.0 + 1.0)
+            .collect();
+        let w = noise(c, 10);
+        let bias = noise(c, 11);
+        both!(&gpu, format!("softmax {c}"), 1e-5, |b| {
+            let t = b.tensor(&x, shape).unwrap();
+            b.softmax(&t).unwrap()
+        });
+        both!(&gpu, format!("layer norm {c}"), 1e-5, |b| {
+            let t = b.tensor(&x, shape).unwrap();
+            let w = b.tensor(&w, Shape::rows(1, c)).unwrap();
+            let bias = b.tensor(&bias, Shape::rows(1, c)).unwrap();
+            b.layer_norm(&t, &w, &bias, 1e-6).unwrap()
+        });
+        both!(&gpu, format!("l2 {c}"), 1e-6, |b| {
+            let t = b.tensor(&x, shape).unwrap();
+            b.l2_normalize(&t, 1e-12).unwrap()
+        });
+    }
+    let shape = Shape::new(2, 33, 17, 12);
+    let x: Vec<f32> = noise(shape.len().unwrap(), 12)
+        .iter()
+        .map(|v| v * 3.0 + 2.0)
+        .collect();
+    for groups in [1, 3, 12] {
+        both!(&gpu, format!("group norm {groups}"), 2e-5, |b| {
+            let t = b.tensor(&x, shape).unwrap();
+            b.group_norm(&t, groups, 1e-5).unwrap()
+        });
+    }
+}
+
+#[test]
+fn pools_and_resizes_match_the_cpu() {
+    let Some(gpu) = gpu() else { return };
+    let shape = Shape::new(2, 13, 10, 5);
+    let x = noise(shape.len().unwrap(), 13);
+    for (oh, ow) in [(1, 1), (2, 2), (4, 3), (13, 10)] {
+        both!(&gpu, format!("mean pool {oh}x{ow}"), 1e-6, |b| {
+            let t = b.tensor(&x, shape).unwrap();
+            b.mean_pool(&t, oh, ow).unwrap()
+        });
+    }
+    for (k, s, p) in [
+        ((3, 3), (2, 2), [1, 1, 1, 1]),
+        ((2, 2), (2, 2), [0; 4]),
+        ((5, 1), (1, 1), [2, 0, 2, 0]),
+    ] {
+        both!(&gpu, format!("max pool {k:?}"), 0.0, |b| {
+            let t = b.tensor(&x, shape).unwrap();
+            b.max_pool(&t, k, s, p).unwrap()
+        });
+    }
+    for (h, w) in [(26, 20), (7, 4), (39, 31), (1, 1)] {
+        for mode in [
+            Resize::Nearest,
+            Resize::Bilinear {
+                align_corners: true,
+            },
+            Resize::Bilinear {
+                align_corners: false,
+            },
+            Resize::Bicubic { a: -0.75 },
+        ] {
+            both!(&gpu, format!("resize {h}x{w} {mode:?}"), 1e-5, |b| {
+                let t = b.tensor(&x, shape).unwrap();
+                b.resize(&t, h, w, mode).unwrap()
+            });
+        }
+    }
+}
+
+#[test]
+fn moves_match_the_cpu() {
+    let Some(gpu) = gpu() else { return };
+    let shape = Shape::new(2, 6, 8, 4);
+    let x = noise(shape.len().unwrap(), 14);
+    let y = noise(2 * 6 * 8 * 3, 15);
+    // A pixel shuffle by 2: n, h, w, (c/4, 2, 2) to n, h, 2, w, 2, c/4.
+    both!(&gpu, "permute", 0.0, |b| {
+        let t = b.tensor(&x, shape).unwrap();
+        b.permute(
+            &t,
+            [12, 8, 1, 2, 2, 1],
+            [0, 3, 1, 4, 2, 5],
+            Shape::new(2, 12, 16, 1),
+        )
+        .unwrap()
+    });
+    both!(&gpu, "concat", 0.0, |b| {
+        let t = b.tensor(&x, shape).unwrap();
+        let u = b.tensor(&y, Shape::new(2, 6, 8, 3)).unwrap();
+        b.concat(&[&t, &u, &t]).unwrap()
+    });
+    both!(&gpu, "channels", 0.0, |b| {
+        let t = b.tensor(&x, shape).unwrap();
+        b.channels(&t, 1, 2).unwrap()
+    });
+    for fill in [Fill::Zeros, Fill::Reflect, Fill::Edge] {
+        both!(&gpu, format!("pad {fill:?}"), 0.0, |b| {
+            let t = b.tensor(&x, shape).unwrap();
+            b.pad(&t, [2, 1, 3, 5], fill).unwrap()
+        });
+    }
+    both!(&gpu, "crop", 0.0, |b| {
+        let t = b.tensor(&x, shape).unwrap();
+        b.crop(&t, 1, 2, 4, 5).unwrap()
+    });
+    for (down, across) in [(3, -2), (-7, 9), (0, 0)] {
+        both!(&gpu, format!("roll {down} {across}"), 0.0, |b| {
+            let t = b.tensor(&x, shape).unwrap();
+            b.roll(&t, down, across).unwrap()
+        });
+    }
+    let grid: Vec<f32> = noise(2 * 5 * 7 * 2, 16).iter().map(|v| v * 1.3).collect();
+    for corners in [true, false] {
+        for outside in [Outside::Zeros, Outside::Border] {
+            both!(&gpu, format!("grid {corners} {outside:?}"), 1e-5, |b| {
+                let t = b.tensor(&x, shape).unwrap();
+                let g = b.tensor(&grid, Shape::new(2, 5, 7, 2)).unwrap();
+                b.grid_sample(&t, &g, corners, outside).unwrap()
+            });
+        }
+    }
+    let cos = noise(6 * 2, 17);
+    let sin = noise(6 * 2, 18);
+    both!(&gpu, "rotary", 1e-6, |b| {
+        let t = b.tensor(&x, shape).unwrap();
+        let c = b.tensor(&cos, Shape::new(1, 6, 1, 2)).unwrap();
+        let s = b.tensor(&sin, Shape::new(1, 6, 1, 2)).unwrap();
+        b.rotary(&t, &c, &s).unwrap()
+    });
+}
+
+#[test]
+fn products_match_the_cpu() {
+    let Some(gpu) = gpu() else { return };
+    let a_shape = Shape::new(2, 3, 37, 19);
+    let a = noise(a_shape.len().unwrap(), 19);
+    for (b_shape, transposed) in [
+        (Shape::new(2, 3, 19, 23), false),
+        (Shape::new(2, 3, 23, 19), true),
+        (Shape::new(1, 1, 19, 70), false),
+        (Shape::new(1, 3, 70, 19), true),
+        (Shape::new(2, 1, 19, 5), false),
+    ] {
+        let bv = noise(b_shape.len().unwrap(), 20);
+        both!(&gpu, format!("matmul {b_shape:?}"), 1e-5, |b| {
+            let x = b.tensor(&a, a_shape).unwrap();
+            let y = b.tensor(&bv, b_shape).unwrap();
+            b.matmul(&x, &y, transposed).unwrap()
+        });
+    }
+}

@@ -73,6 +73,8 @@ pub enum MlError {
     /// A model file is not what it should be: cut short, or not the
     /// format, or without a weight the model needs.
     File,
+    /// The device running the model stopped, or refused the work.
+    Device,
 }
 
 impl std::fmt::Display for MlError {
@@ -80,6 +82,7 @@ impl std::fmt::Display for MlError {
         match self {
             Self::Shape => f.write_str("a slice does not have the size its shape says"),
             Self::File => f.write_str("a model file is not what it should be"),
+            Self::Device => f.write_str("the device running the model stopped"),
         }
     }
 }

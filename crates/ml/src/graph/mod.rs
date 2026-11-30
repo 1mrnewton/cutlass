@@ -16,7 +16,7 @@ mod cpu;
 #[cfg(test)]
 mod tests;
 
-pub use cpu::{Cpu, CpuConv, CpuTensor};
+pub use cpu::{Cpu, CpuConv, CpuTensor, spread};
 
 use crate::MlError;
 
@@ -268,12 +268,11 @@ impl ConvSpec {
     }
 
     /// Whether the groups, weight and channels agree.
-    pub(crate) fn check(
-        self,
-        weight: &[f32],
-        bias: Option<&[f32]>,
-        post: &Post,
-    ) -> Result<(), MlError> {
+    ///
+    /// # Errors
+    ///
+    /// [`MlError::Shape`] when they do not.
+    pub fn check(self, weight: &[f32], bias: Option<&[f32]>, post: &Post) -> Result<(), MlError> {
         let groups = self.groups;
         let fine = groups > 0
             && self.inputs.is_multiple_of(groups)

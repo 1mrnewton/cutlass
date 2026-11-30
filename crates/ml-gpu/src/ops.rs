@@ -66,7 +66,7 @@ fn spread(count: usize) -> Result<(u32, u32, u32), GpuError> {
 }
 
 impl Recorder<'_> {
-    fn dispatch(
+    pub(crate) fn dispatch(
         &mut self,
         pipeline: &wgpu::ComputePipeline,
         buffers: &[&wgpu::Buffer],

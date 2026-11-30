@@ -23,9 +23,11 @@
 #![forbid(unsafe_code)]
 
 mod check;
+mod graph;
 mod ops;
 mod shaders;
 
+pub use graph::{GpuConv, GpuGraph, GpuTensor};
 pub use ops::{Epilogue, Product, Strided};
 
 use std::sync::mpsc;
@@ -75,6 +77,10 @@ pub struct Gpu {
     name: String,
     /// One word, bound where a shader's input goes unread.
     nothing: wgpu::Buffer,
+    /// The graph operations' pipelines, built when first asked for.
+    graph: std::sync::OnceLock<graph::Pipelines>,
+    /// Buffers no tensor holds any more, kept to be used again.
+    pool: std::sync::Arc<graph::Pool>,
 }
 
 /// Floats on the GPU.
@@ -171,6 +177,8 @@ impl Gpu {
             limits,
             name: format!("{} ({:?})", info.name, info.backend),
             nothing,
+            graph: std::sync::OnceLock::new(),
+            pool: std::sync::Arc::default(),
         })
     }
 

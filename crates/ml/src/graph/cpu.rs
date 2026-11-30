@@ -291,8 +291,13 @@ fn windows(x: &[f32], place: Place, strip: &mut [f32]) {
         });
 }
 
-/// The sides of `a` and `b` spread over each other.
-pub(crate) fn spread(a: Shape, b: Shape) -> Result<Shape, MlError> {
+/// The sides of `a` and `b` spread over each other, as
+/// [`Backend::binary`] spreads them.
+///
+/// # Errors
+///
+/// [`MlError::Shape`] when a side is neither equal nor 1 in one of them.
+pub fn spread(a: Shape, b: Shape) -> Result<Shape, MlError> {
     let mut out = [0; 4];
     for (i, (x, y)) in a.dims().into_iter().zip(b.dims()).enumerate() {
         out[i] = if x == y || y == 1 {

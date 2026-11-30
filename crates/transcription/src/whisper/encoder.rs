@@ -1,0 +1,170 @@
+//! Whisper's encoder on `cutlass-ml`: two convolutions with GELU, which
+//! halve 3,000 mel frames to 1,500, learned positions, 32 pre-norm blocks
+//! of attention and feed-forward, and a last norm.
+
+use cutlass_ml::{Linear, Precision};
+
+use super::audio::{MELS, WINDOW};
+use super::layers::{FeedForward, HEADS, HeadMemory, Norm, WIDTH, add, attend_all, linear, shape};
+use crate::ModelError;
+use crate::conformer::Tensors;
+
+/// Frames out of the encoder: one every 20 ms.
+pub(crate) const FRAMES: usize = WINDOW / 2;
+/// Blocks in large-v3 and its turbo.
+const BLOCKS: usize = 32;
+/// A convolution's taps.
+const TAPS: usize = 3;
+
+struct Attention {
+    norm: Norm,
+    query: Linear,
+    key: Linear,
+    value: Linear,
+    out: Linear,
+}
+
+impl Attention {
+    pub(crate) fn load(
+        weights: &dyn Tensors,
+        name: &str,
+        precision: Precision,
+    ) -> Result<Self, ModelError> {
+        Ok(Self {
+            norm: Norm::load(weights, &format!("{name}_layer_norm"))?,
+            query: linear(weights, &format!("{name}.q_proj"), WIDTH, WIDTH, true, precision)?,
+            key: linear(weights, &format!("{name}.k_proj"), WIDTH, WIDTH, false, precision)?,
+            value: linear(weights, &format!("{name}.v_proj"), WIDTH, WIDTH, true, precision)?,
+            out: linear(weights, &format!("{name}.out_proj"), WIDTH, WIDTH, true, precision)?,
+        })
+    }
+
+    fn add(&self, hidden: &mut [f32], rows: usize) -> Result<(), ModelError> {
+        let normed = self.norm.forward(hidden)?;
+        let query = shape(self.query.forward(&normed, rows))?;
+        let key = shape(self.key.forward(&normed, rows))?;
+        let value = shape(self.value.forward(&normed, rows))?;
+        let memory: Vec<HeadMemory> = (0..HEADS)
+            .map(|head| HeadMemory::pack(&key, &value, rows, head))
+            .collect();
+        let (_, merged) = attend_all(&query, rows, &memory, None, false)?;
+        let delta = shape(self.out.forward(&merged, rows))?;
+        add(hidden, &delta);
+        Ok(())
+    }
+}
+
+struct Block {
+    attention: Attention,
+    feed_forward: FeedForward,
+}
+
+pub(crate) struct Encoder {
+    /// The first convolution as a layer over three frames of mels.
+    conv1: Linear,
+    /// The second over three frames of the first's output, every other
+    /// frame.
+    conv2: Linear,
+    positions: Vec<f32>,
+    blocks: Vec<Block>,
+    norm: Norm,
+}
+
+/// A convolution's weight `[outputs, inputs, TAPS]` as a layer over
+/// `TAPS` input rows side by side: `[outputs, TAPS * inputs]`.
+fn convolution(
+    weights: &dyn Tensors,
+    name: &str,
+    inputs: usize,
+    precision: Precision,
+) -> Result<Linear, ModelError> {
+    let stored = weights.get(&format!("{name}.weight"), &[WIDTH, inputs, TAPS])?;
+    let bias = weights.get(&format!("{name}.bias"), &[WIDTH])?;
+    let mut weight = vec![0.0; stored.len()];
+    for (out, row) in weight.chunks_mut(TAPS * inputs).zip(stored.chunks(inputs * TAPS)) {
+        for (channel, taps) in row.chunks(TAPS).enumerate() {
+            for (tap, value) in taps.iter().enumerate() {
+                if let Some(out) = out.get_mut(tap * inputs + channel) {
+                    *out = *value;
+                }
+            }
+        }
+    }
+    shape(Linear::new(
+        &weight,
+        Some(bias),
+        WIDTH,
+        TAPS * inputs,
+        precision,
+    ))
+}
+
+/// `rows` rows of `TAPS` input rows of `width` side by side: output row
+/// `t` holds input rows `stride * t - 1` to `stride * t + 1`, zeros past
+/// either end.
+fn taps(input: &[f32], width: usize, rows: usize, stride: usize) -> Vec<f32> {
+    let count = input.len() / width;
+    let mut out = vec![0.0; rows * TAPS * width];
+    for (row, out) in out.chunks_mut(TAPS * width).enumerate() {
+        for (tap, out) in out.chunks_mut(width).enumerate() {
+            let Some(source) = (row * stride + tap).checked_sub(1).filter(|at| *at < count) else {
+                continue;
+            };
+            if let Some(source) = input.get(source * width..(source + 1) * width) {
+                out.copy_from_slice(source);
+            }
+        }
+    }
+    out
+}
+
+impl Encoder {
+    pub(crate) fn load(weights: &dyn Tensors, precision: Precision) -> Result<Self, ModelError> {
+        let blocks = (0..BLOCKS)
+            .map(|at| {
+                let name = format!("model.encoder.layers.{at}");
+                Ok(Block {
+                    attention: Attention::load(weights, &format!("{name}.self_attn"), precision)?,
+                    feed_forward: FeedForward::load(weights, &name, precision)?,
+                })
+            })
+            .collect::<Result<_, ModelError>>()?;
+        Ok(Self {
+            conv1: convolution(weights, "model.encoder.conv1", MELS, precision)?,
+            conv2: convolution(weights, "model.encoder.conv2", WIDTH, precision)?,
+            positions: weights.get("model.encoder.embed_positions.weight", &[FRAMES, WIDTH])?,
+            blocks,
+            norm: Norm::load(weights, "model.encoder.layer_norm")?,
+        })
+    }
+
+    /// The encoding of a window of [`WINDOW`] mel frames: [`FRAMES`] rows
+    /// of [`WIDTH`].
+    pub(crate) fn encode(&self, mel: &[f32]) -> Result<Vec<f32>, ModelError> {
+        let mut first = shape(self.conv1.forward(&taps(mel, MELS, WINDOW, 1), WINDOW))?;
+        cutlass_ml::gelu(&mut first);
+        let mut hidden = shape(self.conv2.forward(&taps(&first, WIDTH, FRAMES, 2), FRAMES))?;
+        cutlass_ml::gelu(&mut hidden);
+        add(&mut hidden, &self.positions);
+        for block in &self.blocks {
+            block.attention.add(&mut hidden, FRAMES)?;
+            block.feed_forward.add(&mut hidden, FRAMES)?;
+        }
+        self.norm.forward(&hidden)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_taps_reach_one_row_either_side() {
+        let input: Vec<f32> = (1..=4).map(|v| v as f32).collect();
+        assert_eq!(
+            taps(&input, 1, 4, 1),
+            vec![0.0, 1.0, 2.0, 1.0, 2.0, 3.0, 2.0, 3.0, 4.0, 3.0, 4.0, 0.0]
+        );
+        assert_eq!(taps(&input, 1, 2, 2), vec![0.0, 1.0, 2.0, 2.0, 3.0, 4.0]);
+    }
+}

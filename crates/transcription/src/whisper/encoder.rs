@@ -1,10 +1,12 @@
-//! Whisper's encoder on `cutlass-ml`: two convolutions with GELU, which
-//! halve 3,000 mel frames to 1,500, learned positions, 32 pre-norm blocks
-//! of attention and feed-forward, and a last norm.
+//! Whisper's encoder: two convolutions with GELU, which halve 3,000 mel
+//! frames to 1,500, learned positions, 32 pre-norm blocks of attention and
+//! feed-forward, and a last norm. The convolutions run on `cutlass-ml`;
+//! the blocks there too, or on the GPU ([`GpuEncoder`]).
 
 use cutlass_ml::{Linear, Precision};
 
 use super::audio::{MELS, WINDOW};
+use super::encoder_gpu::GpuEncoder;
 use super::layers::{FeedForward, HEADS, HeadMemory, Norm, WIDTH, add, attend_all, linear, shape};
 use crate::ModelError;
 use crate::conformer::Tensors;
@@ -12,7 +14,7 @@ use crate::conformer::Tensors;
 /// Frames out of the encoder: one every 20 ms.
 pub(crate) const FRAMES: usize = WINDOW / 2;
 /// Blocks in large-v3 and its turbo.
-const BLOCKS: usize = 32;
+pub(crate) const BLOCKS: usize = 32;
 /// A convolution's taps.
 const TAPS: usize = 3;
 
@@ -59,15 +61,24 @@ struct Block {
     feed_forward: FeedForward,
 }
 
-pub(crate) struct Encoder {
+/// The convolutions and the positions.
+struct Front {
     /// The first convolution as a layer over three frames of mels.
     conv1: Linear,
     /// The second over three frames of the first's output, every other
     /// frame.
     conv2: Linear,
     positions: Vec<f32>,
-    blocks: Vec<Block>,
-    norm: Norm,
+}
+
+enum Blocks {
+    Cpu { blocks: Vec<Block>, norm: Norm },
+    Gpu(Box<GpuEncoder>),
+}
+
+pub(crate) struct Encoder {
+    front: Front,
+    blocks: Blocks,
 }
 
 /// A convolution's weight `[outputs, inputs, TAPS]` as a layer over
@@ -118,6 +129,25 @@ fn taps(input: &[f32], width: usize, rows: usize, stride: usize) -> Vec<f32> {
     out
 }
 
+impl Front {
+    fn load(weights: &dyn Tensors, precision: Precision) -> Result<Self, ModelError> {
+        Ok(Self {
+            conv1: convolution(weights, "model.encoder.conv1", MELS, precision)?,
+            conv2: convolution(weights, "model.encoder.conv2", WIDTH, precision)?,
+            positions: weights.get("model.encoder.embed_positions.weight", &[FRAMES, WIDTH])?,
+        })
+    }
+
+    fn forward(&self, mel: &[f32]) -> Result<Vec<f32>, ModelError> {
+        let mut first = shape(self.conv1.forward(&taps(mel, MELS, WINDOW, 1), WINDOW))?;
+        cutlass_ml::gelu(&mut first);
+        let mut hidden = shape(self.conv2.forward(&taps(&first, WIDTH, FRAMES, 2), FRAMES))?;
+        cutlass_ml::gelu(&mut hidden);
+        add(&mut hidden, &self.positions);
+        Ok(hidden)
+    }
+}
+
 impl Encoder {
     pub(crate) fn load(weights: &dyn Tensors, precision: Precision) -> Result<Self, ModelError> {
         let blocks = (0..BLOCKS)
@@ -130,27 +160,47 @@ impl Encoder {
             })
             .collect::<Result<_, ModelError>>()?;
         Ok(Self {
-            conv1: convolution(weights, "model.encoder.conv1", MELS, precision)?,
-            conv2: convolution(weights, "model.encoder.conv2", WIDTH, precision)?,
-            positions: weights.get("model.encoder.embed_positions.weight", &[FRAMES, WIDTH])?,
-            blocks,
-            norm: Norm::load(weights, "model.encoder.layer_norm")?,
+            front: Front::load(weights, precision)?,
+            blocks: Blocks::Cpu {
+                blocks,
+                norm: Norm::load(weights, "model.encoder.layer_norm")?,
+            },
         })
+    }
+
+    /// The convolutions on the CPU in bytes, the blocks on `device`.
+    pub(crate) fn on_gpu(
+        weights: &dyn Tensors,
+        device: cutlass_ml_gpu::Gpu,
+    ) -> Result<Self, ModelError> {
+        Ok(Self {
+            front: Front::load(weights, Precision::Bytes)?,
+            blocks: Blocks::Gpu(Box::new(GpuEncoder::load(device, weights)?)),
+        })
+    }
+
+    /// Where the blocks run: `cpu`, or the GPU's name.
+    pub(crate) fn engine(&self) -> &str {
+        match &self.blocks {
+            Blocks::Cpu { .. } => "cpu",
+            Blocks::Gpu(encoder) => encoder.device_name(),
+        }
     }
 
     /// The encoding of a window of [`WINDOW`] mel frames: [`FRAMES`] rows
     /// of [`WIDTH`].
     pub(crate) fn encode(&self, mel: &[f32]) -> Result<Vec<f32>, ModelError> {
-        let mut first = shape(self.conv1.forward(&taps(mel, MELS, WINDOW, 1), WINDOW))?;
-        cutlass_ml::gelu(&mut first);
-        let mut hidden = shape(self.conv2.forward(&taps(&first, WIDTH, FRAMES, 2), FRAMES))?;
-        cutlass_ml::gelu(&mut hidden);
-        add(&mut hidden, &self.positions);
-        for block in &self.blocks {
-            block.attention.add(&mut hidden, FRAMES)?;
-            block.feed_forward.add(&mut hidden, FRAMES)?;
+        let mut hidden = self.front.forward(mel)?;
+        match &self.blocks {
+            Blocks::Cpu { blocks, norm } => {
+                for block in blocks {
+                    block.attention.add(&mut hidden, FRAMES)?;
+                    block.feed_forward.add(&mut hidden, FRAMES)?;
+                }
+                norm.forward(&hidden)
+            }
+            Blocks::Gpu(encoder) => encoder.encode(&hidden),
         }
-        self.norm.forward(&hidden)
     }
 }
 

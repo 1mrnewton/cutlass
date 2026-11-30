@@ -11,7 +11,8 @@ use cutlass_ml::{Linear, Precision};
 
 use super::encoder::FRAMES;
 use super::layers::{
-    FeedForward, HEADS, HeadMemory, Norm, WIDTH, add, attend_all, linear, shape,
+    FEW_ROWS, FeedForward, HEADS, HeadMemory, Norm, WIDTH, add, attend_all, attend_few, linear,
+    shape,
 };
 use super::tokens::VOCABULARY;
 use crate::ModelError;
@@ -174,18 +175,22 @@ impl Decoder {
             keys.extend(shape(own.key.forward(&normed, rows))?);
             values.extend(shape(own.value.forward(&normed, rows))?);
             let seen = first + rows;
-            let memory: Vec<HeadMemory> = (0..HEADS)
-                .map(|head| HeadMemory::pack(keys, values, seen, head))
-                .collect();
-            let (_, merged) = attend_all(&query, rows, &memory, Some(first), false)?;
+            let merged = if rows <= FEW_ROWS {
+                attend_few(&query, rows, keys, values, seen, Some(first), false).1
+            } else {
+                let memory: Vec<HeadMemory> = (0..HEADS)
+                    .map(|head| HeadMemory::pack(keys, values, seen, head))
+                    .collect();
+                attend_all(&query, rows, &memory, Some(first), false)?.1
+            };
             add(&mut hidden, &shape(own.out.forward(&merged, rows))?);
 
             // The encoding.
             let heard_here = &block.heard;
             let normed = heard_here.norm.forward(&hidden)?;
             let query = shape(heard_here.query.forward(&normed, rows))?;
-            let memory = heard.blocks.get(index).ok_or(ModelError::Shape)?;
             let keep = scores.iter().any(|(at, _)| *at == index);
+            let memory = heard.blocks.get(index).ok_or(ModelError::Shape)?;
             let (raw, merged) = attend_all(&query, rows, memory, None, keep)?;
             for (out, (at, head)) in kept.iter_mut().zip(scores) {
                 if *at == index {

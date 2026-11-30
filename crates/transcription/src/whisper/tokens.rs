@@ -120,6 +120,15 @@ impl Tokens {
         String::from_utf8_lossy(&bytes).into_owned()
     }
 
+    /// Whether language token `id` is one written without spaces between
+    /// words, whose words OpenAI splits by character: Chinese, Japanese,
+    /// Thai, Lao, Burmese and Cantonese.
+    pub(crate) fn unspaced(&self, id: u32) -> bool {
+        ["zh", "ja", "th", "lo", "my", "yue"]
+            .iter()
+            .any(|code| self.language(code) == Some(id))
+    }
+
     /// The token of a language code such as `en`.
     pub(crate) fn language(&self, code: &str) -> Option<u32> {
         self.special

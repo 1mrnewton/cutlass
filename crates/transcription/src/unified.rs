@@ -96,7 +96,7 @@ enum Engine {
 }
 
 /// This machine's GPU, once its shaders give the CPU's answers.
-fn checked_gpu() -> Result<cutlass_ml_gpu::Gpu, ModelError> {
+pub(crate) fn checked_gpu() -> Result<cutlass_ml_gpu::Gpu, ModelError> {
     let gpu = cutlass_ml_gpu::Gpu::open().map_err(|_| ModelError::Gpu)?;
     gpu.check().map_err(|_| ModelError::Gpu)?;
     Ok(gpu)

@@ -198,3 +198,89 @@ pub(crate) fn attend_all(
     let (raw, mixed): (Vec<Vec<f32>>, Vec<Vec<f32>>) = heads.into_iter().unzip();
     Ok((raw, merge(&mixed, rows)))
 }
+
+/// A query step at most this many rows reads the keys and values in
+/// place; a longer one packs them for the products.
+pub(crate) const FEW_ROWS: usize = 16;
+
+/// Products past which the heads of a few-row step go to the threads.
+const THREADED: usize = 1 << 17;
+
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    let mut sums = [0.0f32; 8];
+    let (a_lanes, a_rest) = a.as_chunks::<8>();
+    let (b_lanes, b_rest) = b.as_chunks::<8>();
+    for (a, b) in a_lanes.iter().zip(b_lanes) {
+        for ((sum, a), b) in sums.iter_mut().zip(a).zip(b) {
+            *sum += a * b;
+        }
+    }
+    let rest: f32 = a_rest.iter().zip(b_rest).map(|(a, b)| a * b).sum();
+    ((sums[0] + sums[1]) + (sums[2] + sums[3])) + ((sums[4] + sums[5]) + (sums[6] + sums[7])) + rest
+}
+
+/// [`attend_all`] for a step of a few rows against its own few tokens,
+/// reading `seen` rows of keys and values ([`WIDTH`] wide, every head's
+/// side by side) where they are rather than packing them. With `keep`,
+/// each head's raw scores come back too (else empty).
+pub(crate) fn attend_few(
+    query: &[f32],
+    rows: usize,
+    keys: &[f32],
+    values: &[f32],
+    seen: usize,
+    causal: Option<usize>,
+    keep: bool,
+) -> (Vec<Vec<f32>>, Vec<f32>) {
+    let scale = (HEAD as f32).sqrt().recip();
+    let head = |head: usize| -> (Vec<f32>, Vec<f32>) {
+        let column = head * HEAD;
+        let mut mixed = vec![0.0f32; rows * HEAD];
+        let mut raw = Vec::new();
+        let mut scores = vec![0.0f32; seen];
+        for (row, out) in mixed.chunks_mut(HEAD).enumerate() {
+            let query = query
+                .get(row * WIDTH + column..row * WIDTH + column + HEAD)
+                .unwrap_or_default();
+            let visible = causal.map_or(seen, |first| (first + row + 1).min(seen));
+            for (at, score) in scores.iter_mut().enumerate() {
+                *score = if at < visible {
+                    let key = keys
+                        .get(at * WIDTH + column..at * WIDTH + column + HEAD)
+                        .unwrap_or_default();
+                    dot(query, key) * scale
+                } else {
+                    f32::NEG_INFINITY
+                };
+            }
+            if keep {
+                raw.extend_from_slice(&scores);
+            }
+            let top = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let mut total = 0.0f32;
+            for score in scores.iter_mut().take(visible) {
+                *score = cutlass_ml::exp(*score - top);
+                total += *score;
+            }
+            let inverse = total.recip();
+            for (at, weight) in scores.iter().take(visible).enumerate() {
+                let value = values
+                    .get(at * WIDTH + column..at * WIDTH + column + HEAD)
+                    .unwrap_or_default();
+                let weight = weight * inverse;
+                for (out, value) in out.iter_mut().zip(value) {
+                    *out = weight.mul_add(*value, *out);
+                }
+            }
+        }
+        (raw, mixed)
+    };
+    let heads: Vec<(Vec<f32>, Vec<f32>)> = if rows * seen * WIDTH >= THREADED {
+        (0..HEADS).into_par_iter().map(head).collect()
+    } else {
+        (0..HEADS).map(head).collect()
+    };
+    let (raw, mixed): (Vec<Vec<f32>>, Vec<Vec<f32>>) = heads.into_iter().unzip();
+    (raw, merge(&mixed, rows))
+}
+

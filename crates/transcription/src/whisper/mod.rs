@@ -13,12 +13,14 @@
 mod audio;
 mod decoder;
 mod encoder;
+mod encoder_gpu;
 mod layers;
 mod timing;
 mod tokens;
 mod weights;
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use cutlass_ml::Precision;
 use serde_json::Value;
@@ -54,6 +56,23 @@ const NO_SPEECH_CHANCE: f32 = 0.6;
 /// [`NO_SPEECH_CHANCE`].
 const LIKELY: f32 = -1.0;
 
+/// Where a recognition's time went, for the benches:
+/// [`Whisper::recognize_timed`].
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WhisperStages {
+    /// The log-mel front.
+    pub mel: Duration,
+    /// The encoder, every window.
+    pub encoder: Duration,
+    /// The encoding's keys and values, and the greedy search.
+    pub decoder: Duration,
+    /// The pass that times the words, and the warp.
+    pub words: Duration,
+    /// Windows encoded.
+    pub windows: usize,
+}
+
 pub struct Whisper {
     encoder: Encoder,
     decoder: Decoder,
@@ -82,6 +101,12 @@ struct Segment {
     end: f32,
     tokens: Vec<u32>,
     words: Vec<Timed>,
+}
+
+/// A clip's segments and whether its language puts spaces between words.
+struct Transcript {
+    segments: Vec<Segment>,
+    spaced: bool,
 }
 
 /// What `generation_config.json` gives: the tokens never sampled and the
@@ -137,6 +162,30 @@ impl Whisper {
     /// [`ModelError::Shape`] when a tensor is not the turbo model's shape.
     pub fn load(folder: &Path, precision: Precision) -> Result<Self, ModelError> {
         let weights = weights::SafeFile::open(&folder.join("model.safetensors"))?;
+        let encoder = Encoder::load(&weights, precision)?;
+        Self::with_encoder(folder, &weights, encoder, precision)
+    }
+
+    /// The model in `folder` with its encoder's blocks on this machine's
+    /// GPU, once the GPU passes its check, and the rest in bytes on the
+    /// CPU.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::Gpu`] when there is no GPU or it fails its check, for
+    /// the caller to fall back to [`Self::load`]; else as [`Self::load`].
+    pub fn on_gpu(folder: &Path) -> Result<Self, ModelError> {
+        let weights = weights::SafeFile::open(&folder.join("model.safetensors"))?;
+        let encoder = Encoder::on_gpu(&weights, crate::unified::checked_gpu()?)?;
+        Self::with_encoder(folder, &weights, encoder, Precision::Bytes)
+    }
+
+    fn with_encoder(
+        folder: &Path,
+        weights: &weights::SafeFile,
+        encoder: Encoder,
+        precision: Precision,
+    ) -> Result<Self, ModelError> {
         let tokens = Tokens::load(&folder.join("tokenizer.json"))?;
         let Config {
             mut suppress,
@@ -153,13 +202,19 @@ impl Whisper {
         suppress.sort_unstable();
         suppress.dedup();
         Ok(Self {
-            encoder: Encoder::load(&weights, precision)?,
-            decoder: Decoder::load(&weights, precision)?,
+            encoder,
+            decoder: Decoder::load(weights, precision)?,
             tokens,
             suppress,
             heads,
             language: None,
         })
+    }
+
+    /// Where the encoder's blocks run: `cpu`, or the GPU's name.
+    #[must_use]
+    pub fn engine(&self) -> &str {
+        self.encoder.engine()
     }
 
     /// The model told the spoken language, by its code such as `en`;
@@ -302,6 +357,7 @@ impl Whisper {
             .pass(&tokens, &mut Cache::default(), heard, &self.heads)?;
         Ok(timing::align(
             &self.tokens,
+            !self.tokens.unspaced(language),
             text,
             &pass.scores,
             FRAMES,
@@ -310,8 +366,14 @@ impl Whisper {
     }
 
     /// The words of 16 kHz `samples`, timed in seconds from their start.
-    fn transcribe(&self, samples: &[f32]) -> Result<Vec<Segment>, ModelError> {
+    fn transcribe(
+        &self,
+        samples: &[f32],
+        stages: &mut WhisperStages,
+    ) -> Result<Transcript, ModelError> {
+        let started = Instant::now();
         let mel = audio::log_mel(samples);
+        stages.mel += started.elapsed();
         let mut seek = 0;
         let mut language = self.language;
         let mut last_speech = 0.0f32;
@@ -319,7 +381,11 @@ impl Whisper {
         while seek < mel.content {
             let offset = seek as f32 / FRAMES_A_SECOND;
             let size = WINDOW.min(mel.content - seek);
+            let started = Instant::now();
             let encoded = self.encoder.encode(&mel.window(seek, size))?;
+            stages.encoder += started.elapsed();
+            stages.windows += 1;
+            let started = Instant::now();
             let heard = self.decoder.hear(&encoded)?;
             let spoken = match language {
                 Some(spoken) => spoken,
@@ -330,6 +396,7 @@ impl Whisper {
                 }
             };
             let decoded = self.decode(&heard, spoken)?;
+            stages.decoder += started.elapsed();
             let average = decoded.log_chance / (decoded.tokens.len() + 1) as f64;
             if decoded.no_speech > NO_SPEECH_CHANCE && average <= f64::from(LIKELY) {
                 seek += size;
@@ -361,7 +428,9 @@ impl Whisper {
                     words: Vec::new(),
                 });
             }
+            let started = Instant::now();
             self.time_words(&heard, spoken, &mut segments, offset, size, &mut last_speech)?;
+            stages.words += started.elapsed();
             if !ends_alone {
                 let end = segments
                     .iter()
@@ -387,7 +456,10 @@ impl Whisper {
                 all.push(segment);
             }
         }
-        Ok(all)
+        Ok(Transcript {
+            segments: all,
+            spaced: !language.is_some_and(|language| self.tokens.unspaced(language)),
+        })
     }
 
     /// Times the words of a window's segments, then trims words that run
@@ -542,24 +614,51 @@ impl Recognizer for Whisper {
     }
 
     fn recognize(&self, pcm: &Pcm) -> Result<Vec<Utterance>, RecognizeError> {
+        self.recognize_timed(pcm, &mut WhisperStages::default())
+    }
+}
+
+impl Whisper {
+    /// [`Recognizer::recognize`], adding each stage's time to `stages`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Recognizer::recognize`].
+    #[doc(hidden)]
+    pub fn recognize_timed(
+        &self,
+        pcm: &Pcm,
+        stages: &mut WhisperStages,
+    ) -> Result<Vec<Utterance>, RecognizeError> {
         if pcm.sample_rate != self.sample_rate() {
             return Err(RecognizeError::SampleRate {
                 expected: self.sample_rate(),
                 actual: pcm.sample_rate,
             });
         }
-        let segments = self
-            .transcribe(&pcm.samples)
+        let transcript = self
+            .transcribe(&pcm.samples, stages)
             .map_err(|_| RecognizeError::Model)?;
-        let mut words = Vec::new();
+        let mut words: Vec<RecognizedWord> = Vec::new();
         let mut last_start = 0;
-        for word in segments.iter().flat_map(|segment| &segment.words) {
+        for word in transcript.segments.iter().flat_map(|segment| &segment.words) {
             let text = word.text.trim();
             if text.is_empty() {
                 continue;
             }
             let start_ms = ((word.start * 1_000.0).round() as i64).max(last_start);
             let end_ms = ((word.end * 1_000.0).round() as i64).max(start_ms);
+            // OpenAI's words keep the space before them; one without it
+            // (".8" after " 3", "-up" after " wake") goes on the word
+            // before, as the text reads.
+            if let Some(before) = words
+                .last_mut()
+                .filter(|_| transcript.spaced && !word.text.starts_with(' '))
+            {
+                before.text.push_str(text);
+                before.end_ms = before.end_ms.max(end_ms);
+                continue;
+            }
             last_start = start_ms;
             words.push(RecognizedWord {
                 text: text.to_owned(),
@@ -571,6 +670,66 @@ impl Recognizer for Whisper {
             Ok(Vec::new())
         } else {
             Ok(vec![Utterance { words }])
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use cutlass_model::TimeRange;
+
+    use super::*;
+    use crate::{FileSource, PcmSource};
+
+    fn real() -> Option<(PathBuf, Pcm)> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../local-files");
+        let model = root.join("whisper-large-v3-turbo");
+        let wav = root.join("GOOGLE IS BACK! (Gemini 3.8 Flash).wav");
+        if !model.join("model.safetensors").is_file() || !wav.is_file() {
+            crate::weights_missing("the Whisper weights or the Gemini sound");
+            return None;
+        }
+        let pcm = FileSource::new(&wav)
+            .read(&TimeRange::new(0, 12_000_000))
+            .unwrap();
+        Some((model, crate::prepare::fit(pcm, RATE as u32).unwrap()))
+    }
+
+    fn texts(heard: &[Utterance]) -> Vec<String> {
+        heard
+            .iter()
+            .flat_map(|utterance| utterance.words.iter().map(|word| word.text.clone()))
+            .collect()
+    }
+
+    /// The first words, as whisper-cli greedy (`-bs 1 -mc 0 -nf`) hears
+    /// them on the first 30 s, the detected language, and the GPU's
+    /// encoder hearing what the CPU's does.
+    #[test]
+    fn whisper_hears_the_words_on_the_cpu_and_on_the_gpu() {
+        let Some((dir, pcm)) = real() else {
+            return;
+        };
+        let cpu = Whisper::load(&dir, Precision::Bytes).unwrap();
+        let heard = cpu.recognize(&pcm).unwrap();
+        let words = texts(&heard);
+        assert_eq!(
+            words[..8],
+            ["Google", "is", "back.", "They", "just", "dropped", "Gemini", "3.8"]
+        );
+        let times: Vec<(i64, i64)> = heard[0]
+            .words
+            .iter()
+            .map(|word| (word.start_ms, word.end_ms))
+            .collect();
+        assert!(times.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+        assert!(times.iter().all(|(start, end)| start <= end && *end <= 12_500));
+        match Whisper::on_gpu(&dir) {
+            Ok(gpu) => assert_eq!(texts(&gpu.recognize(&pcm).unwrap()), words),
+            Err(ModelError::Gpu) if std::env::var_os("CUTLASS_REQUIRE_GPU").is_none() => {}
+            Err(error) => panic!("{error:?}"),
         }
     }
 }

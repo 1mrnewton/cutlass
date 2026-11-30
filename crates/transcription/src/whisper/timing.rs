@@ -25,10 +25,14 @@ pub(crate) struct Timed {
     pub(crate) end: f32,
 }
 
-/// The tokens of `tokens` grouped into whole characters, then into words:
-/// a piece starting with a space, a special token or punctuation starts a
-/// new word.
-pub(crate) fn split_words(vocabulary: &Tokens, tokens: &[u32]) -> Vec<(String, Vec<u32>)> {
+/// The tokens of `tokens` grouped into whole characters, then (when the
+/// language is `spaced`) into words: a piece starting with a space, a
+/// special token or punctuation starts a new word.
+pub(crate) fn split_words(
+    vocabulary: &Tokens,
+    tokens: &[u32],
+    spaced: bool,
+) -> Vec<(String, Vec<u32>)> {
     let mut pieces: Vec<(String, Vec<u32>)> = Vec::new();
     let mut current = Vec::new();
     let mut bytes = Vec::new();
@@ -42,6 +46,9 @@ pub(crate) fn split_words(vocabulary: &Tokens, tokens: &[u32]) -> Vec<(String, V
     }
     if !current.is_empty() {
         pieces.push((String::from_utf8_lossy(&bytes).into_owned(), current));
+    }
+    if !spaced {
+        return pieces;
     }
     let mut words: Vec<(String, Vec<u32>)> = Vec::new();
     for (piece, tokens) in pieces {
@@ -142,6 +149,7 @@ fn warp(cost: &[f32], rows: usize, columns: usize) -> Vec<(usize, usize)> {
 /// `frames` is how many encoder frames hold speech.
 pub(crate) fn align(
     vocabulary: &Tokens,
+    spaced: bool,
     text: &[u32],
     scores: &[Vec<f32>],
     stride: usize,
@@ -204,7 +212,7 @@ pub(crate) fn align(
     }
     let mut with_end = text.to_vec();
     with_end.push(END);
-    let words = split_words(vocabulary, &with_end);
+    let words = split_words(vocabulary, &with_end, spaced);
     let mut timed = Vec::new();
     let mut boundary = 0;
     for (text, tokens) in words.iter().take(words.len().saturating_sub(1)) {

@@ -482,3 +482,47 @@ fn time_a_720p_convolution() {
         flops / each / 1e12
     );
 }
+
+/// How fast the linear layers of a vision transformer run: 1 by 1
+/// convolutions over a few thousand tokens, as TinyViT's.
+#[test]
+#[ignore = "a timing, not a check"]
+fn time_transformer_linears() {
+    let Some(gpu) = gpu() else { return };
+    let mut b = GpuGraph::new(Arc::clone(&gpu));
+    for (rows, inputs, outputs) in [
+        (17_689, 128, 512),
+        (17_689, 512, 128),
+        (4096, 320, 1280),
+        (4096, 1280, 320),
+        (4900, 320, 320),
+    ] {
+        let spec = ConvSpec::square(inputs, outputs, 1, 1, 0);
+        let conv = b
+            .conv_weights(
+                spec,
+                &noise(spec.weights(), 1),
+                Some(&noise(outputs, 2)),
+                Post::act(Act::Gelu),
+            )
+            .unwrap();
+        let x = b
+            .tensor(&noise(rows * inputs, 4), Shape::rows(rows, inputs))
+            .unwrap();
+        let mut y = b.conv(&conv, &x, None).unwrap();
+        b.read(&y).unwrap();
+        let runs = 16;
+        let start = std::time::Instant::now();
+        for _ in 0..runs {
+            y = b.conv(&conv, &x, None).unwrap();
+        }
+        b.read(&y).unwrap();
+        let each = start.elapsed().as_secs_f64() / f64::from(runs);
+        let flops = 2.0 * (rows * inputs * outputs) as f64;
+        eprintln!(
+            "{rows} x {inputs} to {outputs}: {:.3} ms, {:.2} TFLOP/s",
+            each * 1e3,
+            flops / each / 1e12
+        );
+    }
+}

@@ -179,8 +179,16 @@ fn unroll(lines: &[&str]) -> String {
 const CONV: &str = include_str!("../shaders/graph/conv.wgsl");
 const CONV4: &str = include_str!("../shaders/graph/conv4.wgsl");
 
-/// `body` with its `hf` in half precision, or in f32.
+/// `body` with its `hf` in half precision, or in f32, and only its
+/// lines for that precision: a line ending `// half` is kept in half
+/// alone, one ending `// full` in f32 alone.
 fn typed(body: &str, half: bool) -> String {
+    let drop = if half { "// full" } else { "// half" };
+    let body: String = body
+        .lines()
+        .filter(|line| !line.trim_end().ends_with(drop))
+        .map(|line| format!("{line}\n"))
+        .collect();
     if half {
         format!("enable f16;\nalias hf = f16;\n{body}")
     } else {

@@ -48,6 +48,7 @@ mod denoise;
 mod depth;
 mod detect;
 mod device;
+mod engine;
 mod enhance;
 mod enhance_job;
 mod follow;
@@ -80,14 +81,13 @@ pub use beats::{
 pub use deflicker::{DEFLICKER_REACH, Deflicker, mean_brightness};
 pub use denoise::{
     DENOISE_MAX_SIDE, DENOISE_WEIGHTS, DenoiseStream, Denoiser, MAX_NOISE, MIN_NOISE,
-    convert_fastdvdnet,
 };
 pub use depth::{
     DEPTH_MAX_SIDE, DEPTH_SIDE, DEPTH_WEIGHTS, DepthMap, DepthModel, convert_depth_anything,
 };
 pub use detect::{BODY_WEIGHTS, Detector, FACE_WEIGHTS, Found, HAND_WEIGHTS, Part};
 pub use device::{Compute, gpu_available, gpu_trusted, keep_kernels_in, trust_gpu};
-pub use enhance::{ENHANCE_MAX_SIDE, ENHANCE_WEIGHTS, Enhanced, Enhancer, SCALE, convert_pytorch};
+pub use enhance::{ENHANCE_MAX_SIDE, ENHANCE_WEIGHTS, Enhanced, Enhancer, SCALE};
 pub use enhance_job::{CopyModels, EnhanceJobError, enhance_clip, enhanced_size, noise_for_level};
 pub use follow::{FOLLOW_MODEL, FOLLOW_SIDE, FOLLOW_WEIGHTS, FollowModel, convert_sam2};
 pub use frame::MAX_SIDE;

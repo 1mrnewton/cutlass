@@ -1,12 +1,14 @@
-//! Enhance quality: Real-ESRGAN's compact model (SRVGG) on burn.
+//! Enhance quality: Real-ESRGAN's compact model (SRVGG) on cutlass-ml.
 //!
 //! The model makes a frame four times larger and repairs blur, noise and
 //! compression on the way. It is 34 plain 3 by 3 convolutions with a
-//! learned slope (PReLU) between them, then a pixel shuffle, added to the
-//! frame grown by nearest neighbour. About 1.2 million weights.
+//! learned slope (PReLU) after all but the last, then a pixel shuffle,
+//! added to the frame grown by nearest neighbour. About 1.2 million
+//! weights, read from the checkpoint as Real-ESRGAN publishes it.
 //!
-//! On the GPU the model runs in half precision, which Apple GPUs do at
-//! about twice the rate; a byte comes out the same or one apart.
+//! On the GPU the model runs in half precision, as burn ran it, which on
+//! an Apple GPU is about one and a half times as fast; a byte comes out
+//! the same or a level or two apart.
 //!
 //! A frame is read in tiles so memory stays flat at any size. Each tile
 //! carries [`REACH`] pixels of its neighbours, as far as one output pixel
@@ -14,18 +16,17 @@
 
 use std::path::Path;
 
-use burn::module::{Module, ModuleMapper, Param};
-use burn::nn::conv::{Conv2d, Conv2dConfig};
-use burn::nn::{PRelu, PReluConfig, PaddingConfig2d, PixelShuffle, PixelShuffleConfig};
-use burn::tensor::{Device, FloatDType, Tensor, TensorData};
-use burn_store::{BurnpackStore, ModuleSnapshot, PytorchStore};
+use cutlass_ml::MlError;
+use cutlass_ml::graph::{Act, Backend, Binary, ConvSpec, Cpu, Post, Resize, Shape};
+use cutlass_ml_gpu::GpuGraph;
 
-use crate::device::{self, Compute};
-use crate::mobile_sam::load_weights;
+use crate::device::Compute;
+use crate::engine::{Place, Source, model_error};
 use crate::{Image, VisionError};
 
-/// The weights, in the folder passed to [`Enhancer::load`].
-pub const ENHANCE_WEIGHTS: &str = "realesr_general_x4v3.bpk";
+/// The weights, in the folder passed to [`Enhancer::load`]: the
+/// checkpoint as Real-ESRGAN publishes it.
+pub const ENHANCE_WEIGHTS: &str = "realesr-general-x4v3.pth";
 
 /// How many times larger each side comes out.
 pub const SCALE: u32 = 4;
@@ -39,73 +40,67 @@ const BODY: usize = 32;
 /// How far an output pixel sees, in input pixels: one per convolution.
 pub(crate) const REACH: u32 = BODY as u32 + 2;
 /// The side of a tile's own part. Its neighbours' [`REACH`] comes on top.
-/// At 1024 a 720p frame is one tile; smaller tiles cost the GPU more.
+/// At 1024 a 720p frame is two tiles; smaller tiles cost the GPU more.
 pub(crate) const TILE: u32 = 1024;
 
-/// One layer of the chain, in the order the PyTorch file numbers them.
-#[derive(Module, Debug)]
-enum Step {
-    Conv(Conv2d),
-    Act(PRelu),
-}
-
 /// SRVGG compact, as Real-ESRGAN's `SRVGGNetCompact` with 64 features, 32
-/// body convolutions and PReLU. `body.N` matches the PyTorch names.
-#[derive(Module, Debug)]
-struct Srvgg {
-    body: Vec<Step>,
-    #[module(skip)]
-    shuffle: PixelShuffle,
+/// body convolutions and PReLU, its convolutions packed for one backend.
+struct Srvgg<B: Backend> {
+    convs: Vec<B::Conv>,
 }
 
-impl Srvgg {
-    fn new(device: &Device) -> Self {
-        let conv = |from: usize, to: usize| {
-            Step::Conv(
-                Conv2dConfig::new([from, to], [3, 3])
-                    .with_padding(PaddingConfig2d::Explicit(1, 1, 1, 1))
-                    .init(device),
-            )
-        };
-        let act = || {
-            Step::Act(
-                PReluConfig::new()
-                    .with_num_parameters(FEATURES)
-                    .init(device),
-            )
-        };
-        let mut body = vec![conv(3, FEATURES), act()];
-        for _ in 0..BODY {
-            body.push(conv(FEATURES, FEATURES));
-            body.push(act());
-        }
+impl<B: Backend> Srvgg<B> {
+    /// The model from `weights`, named as the checkpoint's `params` names
+    /// them: `body.N` with the convolutions at even N, the slopes at odd.
+    fn new(b: &mut B, weights: &dyn Source) -> Result<Self, MlError> {
         let grown = (SCALE * SCALE) as usize;
-        body.push(conv(FEATURES, 3 * grown));
-        Self {
-            body,
-            shuffle: PixelShuffleConfig::new(SCALE as usize).init(),
+        let mut convs = Vec::with_capacity(BODY + 2);
+        let shapes = std::iter::once((3, FEATURES))
+            .chain(std::iter::repeat_n((FEATURES, FEATURES), BODY))
+            .chain(std::iter::once((FEATURES, 3 * grown)));
+        for (i, (inputs, outputs)) in shapes.enumerate() {
+            let at = 2 * i;
+            let weight = weights.get(&format!("body.{at}.weight"), &[outputs, inputs, 3, 3])?;
+            let bias = weights.get(&format!("body.{at}.bias"), &[outputs])?;
+            let post = if i <= BODY {
+                Post {
+                    act: Act::Prelu,
+                    slopes: Some(
+                        weights
+                            .get(&format!("body.{}.weight", at + 1), &[outputs])?
+                            .to_vec(),
+                    ),
+                    scale: None,
+                }
+            } else {
+                Post::default()
+            };
+            let spec = ConvSpec::square(inputs, outputs, 3, 1, 1);
+            convs.push(b.conv_weights(spec, weight, Some(bias), post)?);
         }
+        Ok(Self { convs })
     }
 
-    /// `[1, 3, h, w]` RGB from 0 to 1, to `[1, 3, 4h, 4w]`.
-    fn forward(&self, x: Tensor<4>) -> Tensor<4> {
-        let [n, c, h, w] = x.dims();
+    /// RGB from 0 to 1, channels last, to the frame four times larger.
+    fn forward(&self, b: &mut B, x: &B::Tensor) -> Result<B::Tensor, MlError> {
+        let s = b.shape(x);
         let mut out = x.clone();
-        for step in &self.body {
-            out = match step {
-                Step::Conv(conv) => conv.forward(out),
-                Step::Act(act) => act.forward(out),
-            };
+        for conv in &self.convs {
+            out = b.conv(conv, &out, None)?;
         }
-        // Each colour sixteen times over, which the shuffle spreads into a
-        // 4 by 4 block: the frame grown by nearest neighbour.
-        let grown = (SCALE * SCALE) as usize;
-        let base = x
-            .reshape([n, c, 1, h, w])
-            .repeat_dim(2, grown)
-            .reshape([n, c * grown, h, w]);
-        self.shuffle.forward(out + base)
+        // Each colour's sixteen values spread into its 4 by 4 block.
+        let r = SCALE as usize;
+        let big = Shape::new(s.n, s.h * r, s.w * r, 3);
+        let shuffled = b.permute(&out, [s.n * s.h, s.w, 3, r, r, 1], [0, 3, 1, 4, 2, 5], big)?;
+        let grown = b.resize(x, s.h * r, s.w * r, Resize::Nearest)?;
+        b.binary(Binary::Add, &shuffled, &grown)
     }
+}
+
+/// The model built for one processor.
+enum Net {
+    Cpu(Srvgg<Cpu>),
+    Gpu { place: Place, net: Srvgg<GpuGraph> },
 }
 
 /// RGB pixels four times larger each way.
@@ -116,48 +111,44 @@ pub struct Enhanced {
     pub rgb: Vec<u8>,
 }
 
-/// The enhance model, loaded on one device.
+/// The enhance model, loaded on one processor.
 pub struct Enhancer {
-    device: Device,
-    model: Srvgg,
-    precision: FloatDType,
+    net: Net,
 }
 
 impl Enhancer {
     /// Loads [`ENHANCE_WEIGHTS`] from `weights`.
     pub fn load(weights: &Path, compute: Compute) -> Result<Self, VisionError> {
-        let device = device::device(compute)?;
-        let mut model = Srvgg::new(&device);
-        load_weights(&mut model, &weights.join(ENHANCE_WEIGHTS))?;
-        Ok(Self::on(device, model, compute))
-    }
-
-    /// The model with random weights: the same work as the real one, for
-    /// timing and for tests that only check shapes and tiles.
-    #[cfg(test)]
-    pub(crate) fn untrained(compute: Compute) -> Result<Self, VisionError> {
-        let device = device::device(compute)?;
-        let model = Srvgg::new(&device);
-        Ok(Self::on(device, model, compute))
-    }
-
-    /// Half precision on a GPU that has it, full elsewhere.
-    fn on(device: Device, model: Srvgg, compute: Compute) -> Self {
-        let precision = device::quick_float(&device, compute);
-        Self::at(device, model, precision)
-    }
-
-    fn at(device: Device, model: Srvgg, precision: FloatDType) -> Self {
-        let model = if precision == FloatDType::F32 {
-            model
-        } else {
-            model.map(&mut Precision(precision))
+        let path = weights.join(ENHANCE_WEIGHTS);
+        let refused = |message: String| VisionError::Weights {
+            path: path.clone(),
+            message,
         };
-        Self {
-            device,
-            model,
-            precision,
+        if !path.is_file() {
+            return Err(refused("missing".into()));
         }
+        let file = crate::engine::read_weights(&path, "params")
+            .map_err(|error| refused(error.to_string()))?;
+        Self::from(&file, compute).map_err(|error| match error {
+            VisionError::Model { message } => refused(message),
+            other => other,
+        })
+    }
+
+    /// The model from weights by name, built for `compute`.
+    pub(crate) fn from(weights: &dyn Source, compute: Compute) -> Result<Self, VisionError> {
+        let net = match Place::of(compute, true)? {
+            Place::Cpu => Net::Cpu(Srvgg::new(&mut Cpu, weights).map_err(model_error)?),
+            Place::Gpu { gpu, half } => {
+                let mut b = Place::graph(&gpu, half);
+                let net = Srvgg::new(&mut b, weights).map_err(model_error)?;
+                Net::Gpu {
+                    place: Place::Gpu { gpu, half },
+                    net,
+                }
+            }
+        };
+        Ok(Self { net })
     }
 
     /// `image` four times larger each way.
@@ -183,6 +174,19 @@ impl Enhancer {
         })
     }
 
+    /// The model run on `read`'s pixels, channels last, read back.
+    fn run(&self, values: &[f32], read: Rect) -> Result<Vec<f32>, MlError> {
+        let shape = Shape::image(read.height as usize, read.width as usize, 3);
+        match &self.net {
+            Net::Cpu(net) => run_on(&mut Cpu, net, values, shape),
+            Net::Gpu {
+                place: Place::Gpu { gpu, half },
+                net,
+            } => run_on(&mut Place::graph(gpu, *half), net, values, shape),
+            Net::Gpu { .. } => Err(MlError::Device),
+        }
+    }
+
     /// Runs the model on `own` and its neighbours' reach, and writes the
     /// output of `own` alone into `out`, a frame `out_w` wide.
     fn tile(
@@ -193,88 +197,39 @@ impl Enhancer {
         out_w: u32,
     ) -> Result<(), VisionError> {
         let read = own.grown(REACH, image.width, image.height);
-        let chw = planes(image, read);
-        let shape = [1, 3, read.height as usize, read.width as usize];
-        let input =
-            Tensor::<4>::from_data(TensorData::new(chw, shape), &self.device).cast(self.precision);
-        let output = self.model.forward(input).cast(FloatDType::F32);
-        let (read_w, read_h) = (read.width * SCALE, read.height * SCALE);
-        if output.dims() != [1, 3, read_h as usize, read_w as usize] {
-            return Err(VisionError::Model {
-                message: format!("the enhancer returned {:?}", output.dims()),
-            });
-        }
-        let values = crate::read_back(output)?
-            .try_to_vec::<f32>()
-            .map_err(|error| VisionError::Model {
-                message: format!("{error:?}"),
-            })?;
-        let plane = read_w as usize * read_h as usize;
+        let values = self.run(&pixels(image, read), read).map_err(model_error)?;
+        let read_w = (read.width * SCALE) as usize;
         let (skip_x, skip_y) = ((own.left - read.left) * SCALE, (own.top - read.top) * SCALE);
         for y in 0..own.height * SCALE {
-            let from_row = (skip_y + y) as usize * read_w as usize + skip_x as usize;
+            let from_row = ((skip_y + y) as usize * read_w + skip_x as usize) * 3;
             let to_row =
                 ((own.top * SCALE + y) as usize * out_w as usize + (own.left * SCALE) as usize) * 3;
-            for x in 0..(own.width * SCALE) as usize {
-                for channel in 0..3 {
-                    let value = values
-                        .get(channel * plane + from_row + x)
-                        .copied()
-                        .unwrap_or(0.0);
-                    if let Some(byte) = out.get_mut(to_row + x * 3 + channel) {
-                        *byte = to_byte(value);
-                    }
-                }
+            let count = (own.width * SCALE) as usize * 3;
+            let (Some(from), Some(to)) = (
+                values.get(from_row..from_row + count),
+                out.get_mut(to_row..to_row + count),
+            ) else {
+                return Err(VisionError::Model {
+                    message: "the enhancer returned too few pixels".into(),
+                });
+            };
+            for (byte, value) in to.iter_mut().zip(from) {
+                *byte = to_byte(*value);
             }
         }
         Ok(())
     }
 }
 
-/// Reads a PyTorch `.pth` of `SRVGGNetCompact` (its `params`) and writes
-/// the weights as `.bpk` for [`Enhancer::load`]. Run once, offline.
-pub fn convert_pytorch(from: &Path, to: &Path) -> Result<(), VisionError> {
-    let refused = |path: &Path, message: String| VisionError::Weights {
-        path: path.to_path_buf(),
-        message,
-    };
-    if !from.is_file() {
-        return Err(refused(from, "missing".into()));
-    }
-    let mut model = Srvgg::new(&Device::flex());
-    // PyTorch calls PReLU's slopes `weight`; burn calls them `alpha`. The
-    // slopes sit at the odd places of the chain.
-    let mut store = PytorchStore::from_file(from)
-        .with_top_level_key("params")
-        .with_key_remapping(r"^body\.(\d*[13579])\.weight$", "body.$1.alpha")
-        .map_indices_contiguous(false);
-    let applied = model
-        .load_from(&mut store)
-        .map_err(|error| refused(from, error.to_string()))?;
-    if !applied.errors.is_empty() || !applied.missing.is_empty() || !applied.unused.is_empty() {
-        return Err(refused(
-            from,
-            format!(
-                "{} tensors failed, {} are missing and {} are not the model's",
-                applied.errors.len(),
-                applied.missing.len(),
-                applied.unused.len()
-            ),
-        ));
-    }
-    let mut out = BurnpackStore::from_file(to).overwrite(true);
-    model
-        .save_into(&mut out)
-        .map_err(|error| refused(to, error.to_string()))
-}
-
-/// Casts every weight to one precision.
-pub(crate) struct Precision(pub(crate) FloatDType);
-
-impl ModuleMapper for Precision {
-    fn map_float<const D: usize>(&mut self, param: Param<Tensor<D>>) -> Param<Tensor<D>> {
-        param.map(|tensor| tensor.cast(self.0))
-    }
+fn run_on<B: Backend>(
+    b: &mut B,
+    net: &Srvgg<B>,
+    values: &[f32],
+    shape: Shape,
+) -> Result<Vec<f32>, MlError> {
+    let x = b.tensor(values, shape)?;
+    let y = net.forward(b, &x)?;
+    b.read(&y)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -322,22 +277,19 @@ fn check(image: &Image<'_>) -> Result<(u32, u32), VisionError> {
     Ok((width, height))
 }
 
-/// The pixels of `rect` as three planes from 0 to 1.
-fn planes(image: &Image<'_>, rect: Rect) -> Vec<f32> {
-    let plane = rect.width as usize * rect.height as usize;
-    let mut chw = vec![0.0_f32; plane * 3];
+/// The pixels of `rect` from 0 to 1, channels last.
+fn pixels(image: &Image<'_>, rect: Rect) -> Vec<f32> {
+    let mut values = Vec::with_capacity(rect.width as usize * rect.height as usize * 3);
     for y in 0..rect.height as usize {
-        let row = (rect.top as usize + y) * image.width as usize + rect.left as usize;
-        for x in 0..rect.width as usize {
-            for channel in 0..3 {
-                let byte = image.rgb.get((row + x) * 3 + channel).copied().unwrap_or(0);
-                if let Some(value) = chw.get_mut(channel * plane + y * rect.width as usize + x) {
-                    *value = f32::from(byte) / 255.0;
-                }
-            }
-        }
+        let row = ((rect.top as usize + y) * image.width as usize + rect.left as usize) * 3;
+        let bytes = image
+            .rgb
+            .get(row..row + rect.width as usize * 3)
+            .unwrap_or(&[]);
+        values.extend(bytes.iter().map(|byte| f32::from(*byte) / 255.0));
     }
-    chw
+    values.resize(rect.width as usize * rect.height as usize * 3, 0.0);
+    values
 }
 
 pub(crate) fn to_byte(value: f32) -> u8 {

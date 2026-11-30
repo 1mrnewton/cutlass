@@ -1,4 +1,4 @@
-//! Reduce image noise: FastDVDnet on burn.
+//! Reduce image noise: FastDVDnet on cutlass-ml.
 //!
 //! FastDVDnet denoises a frame from it and the two frames each side of it,
 //! so the noise it takes out does not flicker from frame to frame. It is
@@ -11,9 +11,9 @@
 //! by one, so a [`DenoiseStream`] keeps the last three and runs each stage
 //! once a frame, half the work of running the model fresh.
 //!
-//! The original model normalises after each convolution (batch norm). The
-//! converter folds those into the convolutions, which leaves plain
-//! convolutions that run in half precision on the GPU.
+//! The original model normalises after each convolution (batch norm).
+//! Loading folds those into the convolutions, which leaves plain
+//! convolutions that run in half precision on the GPU, as burn ran them.
 //!
 //! A frame is read in tiles so memory stays flat at any size. Each stage
 //! carries [`REACH`] pixels of its neighbours, so the tiled frame is the
@@ -22,21 +22,20 @@
 use std::collections::VecDeque;
 use std::path::Path;
 
-use burn::module::{Module, Param};
-use burn::nn::conv::{Conv2d, Conv2dConfig};
-use burn::nn::{PaddingConfig2d, PixelShuffle, PixelShuffleConfig};
-use burn::tensor::activation::relu;
-use burn::tensor::{Device, FloatDType, Tensor, TensorData};
-use burn_store::pytorch::PytorchReader;
-use burn_store::{BurnpackStore, ModuleSnapshot};
+use std::sync::Arc;
 
-use crate::device::{self, Compute};
-use crate::enhance::{Precision, Rect, to_byte};
-use crate::mobile_sam::load_weights;
+use cutlass_ml::MlError;
+use cutlass_ml::graph::{Act, Backend, Binary, ConvSpec, Cpu, Post, Shape};
+use cutlass_ml_gpu::{Gpu, GpuGraph};
+
+use crate::device::Compute;
+use crate::engine::{Place, Source, model_error};
+use crate::enhance::{Rect, to_byte};
 use crate::{Image, VisionError};
 
-/// The weights, in the folder passed to [`Denoiser::load`].
-pub const DENOISE_WEIGHTS: &str = "fastdvdnet_clipped.bpk";
+/// The weights, in the folder passed to [`Denoiser::load`]: the
+/// checkpoint as FastDVDnet publishes it.
+pub const DENOISE_WEIGHTS: &str = "model_clipped_noise.pth";
 
 /// The longest side a frame to denoise may have.
 pub const DENOISE_MAX_SIDE: u32 = 4096;
@@ -180,127 +179,174 @@ const LAYERS: [Layer; 16] = [
     layer("outc.convblock.3", 32, 3, 1, 1, None),
 ];
 
-impl Layer {
-    fn init(&self, device: &Device) -> Conv2d {
-        Conv2dConfig::new([self.from, self.to], [3, 3])
-            .with_stride([self.stride, self.stride])
-            .with_groups(self.groups)
-            .with_padding(PaddingConfig2d::Explicit(1, 1, 1, 1))
-            .init(device)
-    }
+/// One stage: FastDVDnet's `DenBlock`, its batch norms folded into the
+/// convolutions and its last subtraction into the last one.
+struct Stage<B: Backend> {
+    convs: Vec<B::Conv>,
 }
 
-/// One stage: FastDVDnet's `DenBlock` with its batch norms folded.
-#[derive(Module, Debug)]
-struct Stage {
-    convs: [Conv2d; 16],
-    #[module(skip)]
-    shuffle: PixelShuffle,
-}
-
-impl Stage {
-    fn new(device: &Device) -> Self {
-        Self {
-            convs: LAYERS.each_ref().map(|layer| layer.init(device)),
-            shuffle: PixelShuffleConfig::new(2).init(),
+impl<B: Backend> Stage<B> {
+    /// Stage `name` (`temp1` or `temp2`) from `weights`.
+    fn new(b: &mut B, weights: &dyn Source, name: &str) -> Result<Self, MlError> {
+        let mut convs = Vec::with_capacity(LAYERS.len());
+        for (i, layer) in LAYERS.iter().enumerate() {
+            let shape = [layer.to, layer.from / layer.groups, 3, 3];
+            let mut weight = get(weights, &format!("{name}.{}.weight", layer.path), &shape)?;
+            let mut bias = vec![0.0_f32; layer.to];
+            if let Some(norm) = layer.norm {
+                let part = |what: &str| get(weights, &format!("{name}.{norm}.{what}"), &[layer.to]);
+                let (gamma, beta) = (part("weight")?, part("bias")?);
+                let (mean, var) = (part("running_mean")?, part("running_var")?);
+                let each = weight.len() / layer.to;
+                for (out, (weights, bias)) in weight.chunks_mut(each).zip(&mut bias).enumerate() {
+                    let at = |values: &[f32], or: f32| values.get(out).copied().unwrap_or(or);
+                    // PyTorch's batch norm epsilon.
+                    let scale = at(&gamma, 1.0) / (at(&var, 1.0) + 1e-5).sqrt();
+                    weights.iter_mut().for_each(|w| *w *= scale);
+                    *bias = at(&beta, 0.0) - at(&mean, 0.0) * scale;
+                }
+            }
+            // The stage ends in `middle - x`: the last convolution makes
+            // `-x` and adds the middle frame as it stores.
+            if i + 1 == LAYERS.len() {
+                weight.iter_mut().for_each(|w| *w = -*w);
+                bias.iter_mut().for_each(|v| *v = -*v);
+            }
+            let act = if layer.norm.is_some() {
+                Act::Relu
+            } else {
+                Act::None
+            };
+            let spec =
+                ConvSpec::square(layer.from, layer.to, 3, layer.stride, 1).grouped(layer.groups);
+            convs.push(b.conv_weights(spec, &weight, Some(&bias), Post::act(act))?);
         }
+        Ok(Self { convs })
     }
 
-    /// Three `[1, 3, h, w]` frames and the `[1, 1, h, w]` noise level, to
-    /// the middle frame cleaned. `h` and `w` are multiples of [`GRID`].
-    fn forward(&self, frames: [Tensor<4>; 3], noise: Tensor<4>) -> Tensor<4> {
-        let [
-            c0,
-            c1,
-            c2,
-            c3,
-            c4,
-            c5,
-            c6,
-            c7,
-            c8,
-            c9,
-            c10,
-            c11,
-            c12,
-            c13,
-            c14,
-            c15,
-        ] = &self.convs;
-        let on = |conv: &Conv2d, x: Tensor<4>| relu(conv.forward(x));
-        let [a, b, c] = frames;
-        let middle = b.clone();
-        let x = Tensor::cat(vec![a, noise.clone(), b, noise.clone(), c, noise], 1);
-        let x0 = on(c1, on(c0, x));
-        let x1 = on(c4, on(c3, on(c2, x0.clone())));
-        let x2 = on(c7, on(c6, on(c5, x1.clone())));
-        let x2 = self.shuffle.forward(c10.forward(on(c9, on(c8, x2))));
-        let x1 = self.shuffle.forward(c13.forward(on(c12, on(c11, x1 + x2))));
-        let x = c15.forward(on(c14, x0 + x1));
-        middle - x
+    /// Three `h` by `w` RGB frames and the noise level as a one-channel
+    /// map, to the middle frame cleaned. `h` and `w` are multiples of
+    /// [`GRID`].
+    fn forward(
+        &self,
+        b: &mut B,
+        frames: [&B::Tensor; 3],
+        noise: &B::Tensor,
+    ) -> Result<B::Tensor, MlError> {
+        let [first, middle, last] = frames;
+        let c = |b: &mut B, i: usize, x: &B::Tensor, residual: Option<&B::Tensor>| {
+            let conv = self.convs.get(i).ok_or(MlError::Shape)?;
+            b.conv(conv, x, residual)
+        };
+        let x = b.concat(&[first, noise, middle, noise, last, noise])?;
+        let x = c(b, 0, &x, None)?;
+        let x0 = c(b, 1, &x, None)?;
+        let x = c(b, 2, &x0, None)?;
+        let x = c(b, 3, &x, None)?;
+        let x1 = c(b, 4, &x, None)?;
+        let x = c(b, 5, &x1, None)?;
+        let x = c(b, 6, &x, None)?;
+        let x = c(b, 7, &x, None)?;
+        let x = c(b, 8, &x, None)?;
+        let x = c(b, 9, &x, None)?;
+        let x = c(b, 10, &x, None)?;
+        let x2 = shuffle(b, &x)?;
+        let x = b.binary(Binary::Add, &x1, &x2)?;
+        let x = c(b, 11, &x, None)?;
+        let x = c(b, 12, &x, None)?;
+        let x = c(b, 13, &x, None)?;
+        let x1 = shuffle(b, &x)?;
+        let x = b.binary(Binary::Add, &x0, &x1)?;
+        let x = c(b, 14, &x, None)?;
+        c(b, 15, &x, Some(middle))
     }
+}
+
+/// PyTorch's pixel shuffle by two, channels last: channel `4c + 2i + j`
+/// of a pixel goes to channel `c` of the pixel `i` down and `j` across in
+/// its 2 by 2 block.
+fn shuffle<B: Backend>(b: &mut B, x: &B::Tensor) -> Result<B::Tensor, MlError> {
+    let s = b.shape(x);
+    let c = s.c / 4;
+    let big = Shape::new(s.n, s.h * 2, s.w * 2, c);
+    b.permute(x, [s.n * s.h, s.w, c, 2, 2, 1], [0, 3, 1, 4, 2, 5], big)
+}
+
+/// `name` as the checkpoint names it: saved from a multi-GPU run, names
+/// may start with `module.`.
+fn get(weights: &dyn Source, name: &str, shape: &[usize]) -> Result<Vec<f32>, MlError> {
+    weights
+        .get(&format!("module.{name}"), shape)
+        .or_else(|_| weights.get(name, shape))
+        .map(<[f32]>::to_vec)
 }
 
 /// FastDVDnet: `temp1` and `temp2`, as PyTorch names them.
-#[derive(Module, Debug)]
-struct FastDvd {
-    temp1: Stage,
-    temp2: Stage,
+struct FastDvd<B: Backend> {
+    temp1: Stage<B>,
+    temp2: Stage<B>,
 }
 
-impl FastDvd {
-    fn new(device: &Device) -> Self {
-        Self {
-            temp1: Stage::new(device),
-            temp2: Stage::new(device),
-        }
+impl<B: Backend> FastDvd<B> {
+    fn new(b: &mut B, weights: &dyn Source) -> Result<Self, MlError> {
+        Ok(Self {
+            temp1: Stage::new(b, weights, "temp1")?,
+            temp2: Stage::new(b, weights, "temp2")?,
+        })
     }
 }
 
-/// The denoise model, loaded on one device.
+/// The model built for one processor.
+enum Net {
+    Cpu(FastDvd<Cpu>),
+    Gpu {
+        gpu: Arc<Gpu>,
+        half: bool,
+        net: FastDvd<GpuGraph>,
+    },
+}
+
+/// The denoise model, loaded on one processor.
 pub struct Denoiser {
-    device: Device,
-    model: FastDvd,
-    precision: FloatDType,
+    net: Net,
     tile: u32,
 }
 
 impl Denoiser {
     /// Loads [`DENOISE_WEIGHTS`] from `weights`.
     pub fn load(weights: &Path, compute: Compute) -> Result<Self, VisionError> {
-        let device = device::device(compute)?;
-        let mut model = FastDvd::new(&device);
-        load_weights(&mut model, &weights.join(DENOISE_WEIGHTS))?;
-        Ok(Self::on(device, model, compute))
-    }
-
-    /// The model with random weights: the same work as the real one, for
-    /// timing and for tests that only check shapes and tiles.
-    #[cfg(test)]
-    pub(crate) fn untrained(compute: Compute) -> Result<Self, VisionError> {
-        let device = device::device(compute)?;
-        let model = FastDvd::new(&device);
-        Ok(Self::on(device, model, compute))
-    }
-
-    /// Half precision on a GPU that has it, full elsewhere.
-    fn on(device: Device, model: FastDvd, compute: Compute) -> Self {
-        let precision = device::quick_float(&device, compute);
-        Self::at(device, model, precision)
-    }
-
-    fn at(device: Device, model: FastDvd, precision: FloatDType) -> Self {
-        let model = if precision == FloatDType::F32 {
-            model
-        } else {
-            model.map(&mut Precision(precision))
+        let path = weights.join(DENOISE_WEIGHTS);
+        let refused = |message: String| VisionError::Weights {
+            path: path.clone(),
+            message,
         };
-        Self {
-            device,
-            model,
-            precision,
-            tile: TILE,
+        if !path.is_file() {
+            return Err(refused("missing".into()));
         }
+        let file =
+            crate::engine::read_weights(&path, "").map_err(|error| refused(error.to_string()))?;
+        Self::from(&file, compute).map_err(|error| match error {
+            VisionError::Model { message } => refused(message),
+            other => other,
+        })
+    }
+
+    /// The model from weights by name, built for `compute`: half
+    /// precision on a GPU trusted with it, as burn ran it.
+    pub(crate) fn from(weights: &dyn Source, compute: Compute) -> Result<Self, VisionError> {
+        Self::built(weights, Place::of(compute, true)?)
+    }
+
+    fn built(weights: &dyn Source, place: Place) -> Result<Self, VisionError> {
+        let net = match place {
+            Place::Cpu => Net::Cpu(FastDvd::new(&mut Cpu, weights).map_err(model_error)?),
+            Place::Gpu { gpu, half } => {
+                let mut b = Place::graph(&gpu, half);
+                let net = FastDvd::new(&mut b, weights).map_err(model_error)?;
+                Net::Gpu { gpu, half, net }
+            }
+        };
+        Ok(Self { net, tile: TILE })
     }
 
     /// Denoises a clip of `frames` frames, each `width` by `height`, at
@@ -344,35 +390,95 @@ impl Denoiser {
                 tiles.push(Tile::new(own, width, height));
             }
         }
+        let runner = match &self.net {
+            Net::Cpu(net) => Runner::Cpu(Run::new(Cpu, net, tiles.len())),
+            Net::Gpu { gpu, half, net } => {
+                Runner::Gpu(Run::new(Place::graph(gpu, *half), net, tiles.len()))
+            }
+        };
         Ok(DenoiseStream {
-            denoiser: self,
             frames,
             width,
             height,
             noise: noise / 255.0,
             next: 0,
             tiles,
+            runner,
             held: VecDeque::with_capacity(HELD + 1),
         })
     }
+}
 
-    fn input(&self, values: Vec<f32>, channels: usize, rect: (u32, u32)) -> Tensor<4> {
-        let shape = [1, channels, rect.1 as usize, rect.0 as usize];
-        Tensor::<4>::from_data(TensorData::new(values, shape), &self.device).cast(self.precision)
+/// The model on one backend and the first stage each tile keeps: of the
+/// last three runs of frames, the ones the next frame is made from.
+struct Run<'a, B: Backend> {
+    b: B,
+    net: &'a FastDvd<B>,
+    first: Vec<VecDeque<B::Tensor>>,
+}
+
+impl<'a, B: Backend> Run<'a, B> {
+    fn new(b: B, net: &'a FastDvd<B>, tiles: usize) -> Self {
+        Self {
+            b,
+            net,
+            first: (0..tiles).map(|_| VecDeque::with_capacity(4)).collect(),
+        }
     }
 
-    fn noise(&self, level: f32, size: (u32, u32)) -> Tensor<4> {
-        Tensor::<4>::full(
-            [1, 1, size.1 as usize, size.0 as usize],
-            level,
-            &self.device,
-        )
-        .cast(self.precision)
+    /// The first stage on `trio` in tile `at`, kept.
+    fn first_stage(
+        &mut self,
+        at: usize,
+        tile: &Tile,
+        trio: &[Image<'_>; 3],
+        noise: f32,
+    ) -> Result<(), MlError> {
+        let (w, h) = (tile.padded.0 as usize, tile.padded.1 as usize);
+        let shape = Shape::image(h, w, 3);
+        let b = &mut self.b;
+        let [x, y, z] = [&trio[0], &trio[1], &trio[2]]
+            .map(|image| b.tensor(&padded(image, tile.read, tile.padded), shape));
+        let level = b.tensor(&vec![noise; w * h], Shape::image(h, w, 1))?;
+        let cleaned = self.net.temp1.forward(b, [&x?, &y?, &z?], &level)?;
+        let kept = self.first.get_mut(at).ok_or(MlError::Shape)?;
+        kept.push_back(cleaned);
+        if kept.len() > 3 {
+            kept.pop_front();
+        }
+        Ok(())
+    }
+
+    /// The second stage on tile `at`'s last three first stages, read back
+    /// channels last over its `keep`.
+    fn second_stage(&mut self, at: usize, tile: &Tile, noise: f32) -> Result<Vec<f32>, MlError> {
+        let keep = tile.keep;
+        let (w, h) = (keep.width as usize, keep.height as usize);
+        let b = &mut self.b;
+        let kept = self.first.get(at).ok_or(MlError::Shape)?;
+        let mut runs = kept
+            .iter()
+            .map(|run| b.crop(run, keep.top as usize, keep.left as usize, h, w));
+        let (Some(x), Some(y), Some(z)) = (runs.next(), runs.next(), runs.next()) else {
+            return Err(MlError::Shape);
+        };
+        let (x, y, z) = (x?, y?, z?);
+        let level = b.tensor(&vec![noise; w * h], Shape::image(h, w, 1))?;
+        let out = self.net.temp2.forward(b, [&x, &y, &z], &level)?;
+        if b.shape(&out) != Shape::image(h, w, 3) {
+            return Err(MlError::Shape);
+        }
+        b.read(&out)
     }
 }
 
-/// Where one tile reads and keeps, and the first stage of its last three
-/// runs of frames.
+/// The stream's model, on the processor it was built for.
+enum Runner<'a> {
+    Cpu(Run<'a, Cpu>),
+    Gpu(Run<'a, GpuGraph>),
+}
+
+/// Where one tile reads and keeps.
 struct Tile {
     /// What it writes.
     own: Rect,
@@ -385,8 +491,6 @@ struct Tile {
     /// What the second stage reads, inside `padded`: `own` and the reach
     /// around it.
     keep: Rect,
-    /// The first stage of the runs of frames the next frame is made from.
-    first: VecDeque<Tensor<4>>,
 }
 
 impl Tile {
@@ -420,14 +524,12 @@ impl Tile {
                 width: kept_w,
                 height: kept_h,
             },
-            first: VecDeque::with_capacity(4),
         }
     }
 }
 
 /// A clip being denoised, frame by frame in order.
 pub struct DenoiseStream<'a> {
-    denoiser: &'a Denoiser,
     frames: usize,
     width: u32,
     height: u32,
@@ -435,6 +537,7 @@ pub struct DenoiseStream<'a> {
     noise: f32,
     next: usize,
     tiles: Vec<Tile>,
+    runner: Runner<'a>,
     /// Decoded frames by their place in the clip, RGB.
     held: VecDeque<(usize, Vec<u8>)>,
 }
@@ -470,9 +573,13 @@ impl DenoiseStream<'_> {
             self.first_stage(run, source)?;
         }
         let mut out = vec![0_u8; self.width as usize * self.height as usize * 3];
-        for tile in &self.tiles {
-            self.denoiser
-                .second_stage(tile, self.noise, &mut out, self.width)?;
+        for (at, tile) in self.tiles.iter().enumerate() {
+            let values = match &mut self.runner {
+                Runner::Cpu(run) => run.second_stage(at, tile, self.noise),
+                Runner::Gpu(run) => run.second_stage(at, tile, self.noise),
+            }
+            .map_err(model_error)?;
+            write_own(tile, &values, &mut out, self.width);
         }
         self.next += 1;
         Ok(Some(out))
@@ -534,92 +641,41 @@ impl DenoiseStream<'_> {
         };
         let [a, b, c] = wanted;
         let trio = [frame(a)?, frame(b)?, frame(c)?];
-        let denoiser = self.denoiser;
-        for tile in &mut self.tiles {
-            let frames = trio.map(|image| {
-                denoiser.input(planes(&image, tile.read, tile.padded), 3, tile.padded)
-            });
-            let cleaned = denoiser
-                .model
-                .temp1
-                .forward(frames, denoiser.noise(self.noise, tile.padded));
-            tile.first.push_back(cleaned);
-            if tile.first.len() > 3 {
-                tile.first.pop_front();
+        for (at, tile) in self.tiles.iter().enumerate() {
+            match &mut self.runner {
+                Runner::Cpu(run) => run.first_stage(at, tile, &trio, self.noise),
+                Runner::Gpu(run) => run.first_stage(at, tile, &trio, self.noise),
             }
+            .map_err(model_error)?;
         }
         Ok(())
     }
 }
 
-impl Denoiser {
-    /// Runs the second stage on a tile's last three first stages and
-    /// writes its `own` part into `out`, a frame `out_w` wide.
-    fn second_stage(
-        &self,
-        tile: &Tile,
-        noise: f32,
-        out: &mut [u8],
-        out_w: u32,
-    ) -> Result<(), VisionError> {
-        let keep = tile.keep;
-        let ranges = [
-            0..1,
-            0..3,
-            keep.top as usize..(keep.top + keep.height) as usize,
-            keep.left as usize..(keep.left + keep.width) as usize,
-        ];
-        let mut runs = tile
-            .first
-            .iter()
-            .map(|run| run.clone().slice(ranges.clone()));
-        let (Some(a), Some(b), Some(c)) = (runs.next(), runs.next(), runs.next()) else {
-            return Err(VisionError::Model {
-                message: "the second stage ran before three first stages".into(),
-            });
-        };
-        let output = self
-            .model
-            .temp2
-            .forward([a, b, c], self.noise(noise, (keep.width, keep.height)))
-            .cast(FloatDType::F32);
-        let expected = [1, 3, keep.height as usize, keep.width as usize];
-        if output.dims() != expected {
-            return Err(VisionError::Model {
-                message: format!("the denoiser returned {:?}", output.dims()),
-            });
-        }
-        let values = crate::read_back(output)?
-            .try_to_vec::<f32>()
-            .map_err(|error| VisionError::Model {
-                message: format!("{error:?}"),
-            })?;
-        let plane = keep.width as usize * keep.height as usize;
-        let skip_x = (tile.own.left - tile.read.left - keep.left) as usize;
-        let skip_y = (tile.own.top - tile.read.top - keep.top) as usize;
-        for y in 0..tile.own.height as usize {
-            let from_row = (skip_y + y) * keep.width as usize + skip_x;
-            let to_row =
-                ((tile.own.top as usize + y) * out_w as usize + tile.own.left as usize) * 3;
-            for x in 0..tile.own.width as usize {
-                for channel in 0..3 {
-                    let value = values
-                        .get(channel * plane + from_row + x)
-                        .copied()
-                        .unwrap_or(0.0);
-                    if let Some(byte) = out.get_mut(to_row + x * 3 + channel) {
-                        *byte = to_byte(value);
-                    }
-                }
+/// Writes the `own` part of a tile's second stage, `values` channels last
+/// over its `keep`, into `out`, a frame `out_w` wide.
+fn write_own(tile: &Tile, values: &[f32], out: &mut [u8], out_w: u32) {
+    let keep = tile.keep;
+    let skip_x = (tile.own.left - tile.read.left - keep.left) as usize;
+    let skip_y = (tile.own.top - tile.read.top - keep.top) as usize;
+    let count = tile.own.width as usize * 3;
+    for y in 0..tile.own.height as usize {
+        let from_row = ((skip_y + y) * keep.width as usize + skip_x) * 3;
+        let to_row = ((tile.own.top as usize + y) * out_w as usize + tile.own.left as usize) * 3;
+        if let (Some(from), Some(to)) = (
+            values.get(from_row..from_row + count),
+            out.get_mut(to_row..to_row + count),
+        ) {
+            for (byte, value) in to.iter_mut().zip(from) {
+                *byte = to_byte(*value);
             }
         }
-        Ok(())
     }
 }
 
-/// The pixels of `rect` as three planes from 0 to 1, grown to `padded` by
+/// The pixels of `rect` from 0 to 1, channels last, grown to `padded` by
 /// mirroring the frame's last rows and columns, as PyTorch's reflect pad.
-fn planes(image: &Image<'_>, rect: Rect, padded: (u32, u32)) -> Vec<f32> {
+fn padded(image: &Image<'_>, rect: Rect, padded: (u32, u32)) -> Vec<f32> {
     let (pw, ph) = (padded.0 as usize, padded.1 as usize);
     let (w, h) = (image.width as usize, image.height as usize);
     let mirror = |at: usize, len: usize| {
@@ -629,8 +685,7 @@ fn planes(image: &Image<'_>, rect: Rect, padded: (u32, u32)) -> Vec<f32> {
             (2 * (len - 1)).saturating_sub(at)
         }
     };
-    let plane = pw * ph;
-    let mut chw = vec![0.0_f32; plane * 3];
+    let mut values = Vec::with_capacity(pw * ph * 3);
     for y in 0..ph {
         let sy = mirror(rect.top as usize + y, h);
         for x in 0..pw {
@@ -641,90 +696,11 @@ fn planes(image: &Image<'_>, rect: Rect, padded: (u32, u32)) -> Vec<f32> {
                     .get((sy * w + sx) * 3 + channel)
                     .copied()
                     .unwrap_or(0);
-                if let Some(value) = chw.get_mut(channel * plane + y * pw + x) {
-                    *value = f32::from(byte) / 255.0;
-                }
+                values.push(f32::from(byte) / 255.0);
             }
         }
     }
-    chw
-}
-
-/// Reads FastDVDnet's PyTorch `.pth`, folds each batch norm into the
-/// convolution before it, and writes the weights as `.bpk` for
-/// [`Denoiser::load`]. Run once, offline.
-pub fn convert_fastdvdnet(from: &Path, to: &Path) -> Result<(), VisionError> {
-    let refused = |path: &Path, message: String| VisionError::Weights {
-        path: path.to_path_buf(),
-        message,
-    };
-    if !from.is_file() {
-        return Err(refused(from, "missing".into()));
-    }
-    let reader = PytorchReader::new(from).map_err(|error| refused(from, error.to_string()))?;
-    let read = |name: &str, shape: &[usize]| -> Result<Vec<f32>, VisionError> {
-        // Saved from a multi-GPU run, names may start with `module.`.
-        let tensor = reader
-            .get(&format!("module.{name}"))
-            .or_else(|| reader.get(name))
-            .ok_or_else(|| refused(from, format!("{name} is missing")))?;
-        if tensor.shape() != shape || tensor.dtype() != burn_store::pytorch_reader::DType::F32 {
-            return Err(refused(
-                from,
-                format!(
-                    "{name} is {:?} {:?}, not f32 {shape:?}",
-                    tensor.dtype(),
-                    tensor.shape()
-                ),
-            ));
-        }
-        let bytes = tensor
-            .read()
-            .map_err(|error| refused(from, error.to_string()))?;
-        Ok(bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|b| f32::from_le_bytes(*b))
-            .collect())
-    };
-    let device = Device::flex();
-    let mut model = FastDvd::new(&device);
-    for (name, stage) in [("temp1", &mut model.temp1), ("temp2", &mut model.temp2)] {
-        for (layer, conv) in LAYERS.iter().zip(stage.convs.iter_mut()) {
-            let shape = [layer.to, layer.from / layer.groups, 3, 3];
-            let mut weight = read(&format!("{name}.{}.weight", layer.path), &shape)?;
-            let mut bias = vec![0.0_f32; layer.to];
-            if let Some(norm) = layer.norm {
-                let part = |what: &str| read(&format!("{name}.{norm}.{what}"), &[layer.to]);
-                let (gamma, beta) = (part("weight")?, part("bias")?);
-                let (mean, var) = (part("running_mean")?, part("running_var")?);
-                let each = weight.len() / layer.to;
-                for (out, (weights, bias)) in weight.chunks_mut(each).zip(&mut bias).enumerate() {
-                    let (g, b, m, v) = (
-                        gamma.get(out).copied().unwrap_or(1.0),
-                        beta.get(out).copied().unwrap_or(0.0),
-                        mean.get(out).copied().unwrap_or(0.0),
-                        var.get(out).copied().unwrap_or(1.0),
-                    );
-                    // PyTorch's batch norm epsilon.
-                    let scale = g / (v + 1e-5).sqrt();
-                    weights.iter_mut().for_each(|w| *w *= scale);
-                    *bias = b - m * scale;
-                }
-            }
-            conv.weight =
-                Param::from_tensor(Tensor::from_data(TensorData::new(weight, shape), &device));
-            conv.bias = Some(Param::from_tensor(Tensor::from_data(
-                TensorData::new(bias, [layer.to]),
-                &device,
-            )));
-        }
-    }
-    let mut out = BurnpackStore::from_file(to).overwrite(true);
-    model
-        .save_into(&mut out)
-        .map_err(|error| refused(to, error.to_string()))
+    values
 }
 
 #[cfg(test)]

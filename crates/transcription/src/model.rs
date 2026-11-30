@@ -241,7 +241,8 @@ pub enum ModelError {
     Shape,
     /// The weights could not be read.
     Weights,
-    /// The GPU could not be opened for the model, or stopped while it ran.
+    /// The GPU could not be opened for the model, failed its check, or
+    /// stopped while it ran.
     Gpu,
 }
 

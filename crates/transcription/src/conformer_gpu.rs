@@ -22,9 +22,7 @@ use crate::conformer::{
 fn gpu<T>(result: Result<T, cutlass_ml_gpu::GpuError>) -> Result<T, ModelError> {
     result.map_err(|error| match error {
         cutlass_ml_gpu::GpuError::Shape => ModelError::Shape,
-        cutlass_ml_gpu::GpuError::NoDevice(_) | cutlass_ml_gpu::GpuError::Lost(_) => {
-            ModelError::Gpu
-        }
+        _ => ModelError::Gpu,
     })
 }
 

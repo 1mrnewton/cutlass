@@ -85,6 +85,13 @@ enum Engine {
     Gpu(Box<cutlass_ml_gpu::Gpu>),
 }
 
+/// This machine's GPU, once its shaders give the CPU's answers.
+fn checked_gpu() -> Result<cutlass_ml_gpu::Gpu, ModelError> {
+    let gpu = cutlass_ml_gpu::Gpu::open().map_err(|_| ModelError::Gpu)?;
+    gpu.check().map_err(|_| ModelError::Gpu)?;
+    Ok(gpu)
+}
+
 /// FastConformer RNN-T.
 pub struct ParakeetUnified {
     window: Vec<f32>,
@@ -205,23 +212,40 @@ impl ParakeetUnified {
     /// CPU. It reads the packed file when `dir` has a good one, and the
     /// model's own archive otherwise.
     ///
-    /// The GPU's answers are not checked here: a caller trusts this only
-    /// on a device where its own check said so.
+    /// The GPU is used only once [`cutlass_ml_gpu::Gpu::check`] has held
+    /// its shaders to the CPU's answers. A driver that aborts takes the
+    /// process with it: where that can happen, open this in a process
+    /// that may end.
     ///
     /// # Errors
     ///
-    /// [`ModelError::Gpu`] when there is no GPU that runs the shaders, and
-    /// the errors of [`Self::open`].
+    /// [`ModelError::Gpu`] when there is no GPU that runs the shaders or
+    /// it fails the check, and the errors of [`Self::open`].
     pub fn on_gpu(dir: &Path) -> Result<Self, ModelError> {
-        let open = || cutlass_ml_gpu::Gpu::open().map_err(|_| ModelError::Gpu);
         let nemo = dir.join(ARCHIVE);
-        match Self::open_packed_on(&dir.join(Self::PACKED), Engine::Gpu(Box::new(open()?))) {
+        match Self::from_packed_on_gpu(dir) {
             Ok(model) => return Ok(model),
-            Err(error) if !nemo.is_file() || error == ModelError::Gpu => return Err(error),
+            Err(error) if !nemo.is_file() || error == ModelError::Gpu => {
+                return Err(error);
+            }
             Err(_) => {}
         }
         let (weights, vocab) = archive(&nemo)?;
-        Self::build_on(&weights, Engine::Gpu(Box::new(open()?)), vocab)
+        Self::build_on(&weights, Engine::Gpu(Box::new(checked_gpu()?)), vocab)
+    }
+
+    /// [`Self::on_gpu`] from the packed file alone, as
+    /// [`Self::from_packed`] is for the CPU.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::Gpu`] as for [`Self::on_gpu`], and the errors of
+    /// [`Self::from_packed`].
+    pub fn from_packed_on_gpu(dir: &Path) -> Result<Self, ModelError> {
+        Self::open_packed_on(
+            &dir.join(Self::PACKED),
+            Engine::Gpu(Box::new(checked_gpu()?)),
+        )
     }
 
     /// Where the encoder runs: "CPU", or the GPU's name and the graphics

@@ -79,8 +79,18 @@ fn superseded(dir: &Path) -> [PathBuf; 3] {
     ]
 }
 
+/// Whether the encoder tries the GPU before the CPU. On Apple's devices
+/// it does, through Metal, once [`ParakeetUnified::from_packed_on_gpu`]'s
+/// check of the shaders passes; anywhere it fails the CPU loads instead.
+/// Elsewhere the GPU path is not yet measured on real devices, and a
+/// Vulkan or Direct3D driver that aborts would take the editor with it,
+/// so the CPU loads until a check in a process of its own trusts it.
+const GPU_FIRST: bool = cfg!(target_vendor = "apple");
+
 /// Load the speech model from `dir`, writing the packed file first when
-/// only the download is there. `owned` says `dir` is Cutlass's own folder
+/// only the download is there. The encoder runs on the GPU where
+/// [`GPU_FIRST`] says it may and it passes its check, and on the CPU
+/// otherwise; [`ParakeetUnified::engine`] says which. `owned` says `dir` is Cutlass's own folder
 /// in `Models`: there the files only older builds read are removed once
 /// the packed file has loaded, and the checkpoint older builds copied
 /// into the temp folder with them.
@@ -92,7 +102,12 @@ pub fn load(dir: &Path, owned: bool) -> Result<ParakeetUnified, ModelError> {
         let _ = ParakeetUnified::pack(dir);
     }
     if ParakeetUnified::packed(dir) {
-        match ParakeetUnified::from_packed(dir) {
+        let gpu = if GPU_FIRST {
+            ParakeetUnified::from_packed_on_gpu(dir).ok()
+        } else {
+            None
+        };
+        match gpu.map_or_else(|| ParakeetUnified::from_packed(dir), Ok) {
             Ok(model) => {
                 if owned {
                     for file in superseded(dir) {
@@ -188,5 +203,23 @@ mod tests {
         drop(super::load(&dir, true).unwrap());
         assert!(dir.join("notes.txt").is_file());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The model in the checkout's `local-files` loads on the Mac's GPU
+    /// through `load`, its packed file left alone. Skipped without it.
+    #[test]
+    fn on_a_mac_the_model_loads_on_metal() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../local-files")
+            .join(super::SPEECH.folder);
+        if !cutlass_transcription::ParakeetUnified::packed(&dir) {
+            return;
+        }
+        let model = super::load(&dir, false).unwrap();
+        if cfg!(target_os = "macos") {
+            assert!(model.engine().contains("Metal"), "{}", model.engine());
+        } else {
+            assert_eq!(model.engine(), "CPU");
+        }
     }
 }

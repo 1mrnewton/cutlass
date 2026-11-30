@@ -74,7 +74,7 @@ fn taps(from: usize, to: usize) -> Vec<(usize, Vec<f32>)> {
 /// `image` scaled to `width` by `height` with a triangle filter, every
 /// byte as `image::imageops::resize` with `FilterType::Triangle` makes it
 /// (rows, then columns, each sum in its order), spread over the threads.
-fn triangle(image: &Image<'_>, width: usize, height: usize) -> Vec<u8> {
+pub(crate) fn triangle(image: &Image<'_>, width: usize, height: usize) -> Vec<u8> {
     let (in_w, in_h) = (image.width as usize, image.height as usize);
     let rows = taps(in_h, height);
     let cols = taps(in_w, width);

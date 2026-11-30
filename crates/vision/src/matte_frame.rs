@@ -6,9 +6,6 @@
 //! as the model was trained, and the answer is scaled back to the frame's
 //! size with half-pixel centres and kept as bytes.
 
-use image::imageops::{self, FilterType};
-use image::{ImageBuffer, Rgb};
-
 use crate::{Image, Matte, VisionError};
 
 /// The longest side a frame given to a matter may have. The matte comes
@@ -66,15 +63,12 @@ fn scaled<'a>(
     if (width, height) == (image.width, image.height) {
         return Ok(std::borrow::Cow::Borrowed(image.rgb));
     }
-    let source: ImageBuffer<Rgb<u8>, &[u8]> =
-        ImageBuffer::from_raw(image.width, image.height, image.rgb).ok_or(VisionError::Image {
-            width: image.width,
-            height: image.height,
-            bytes: image.rgb.len(),
-        })?;
-    Ok(std::borrow::Cow::Owned(
-        imageops::resize(&source, width, height, FilterType::Triangle).into_raw(),
-    ))
+    check(image)?;
+    Ok(std::borrow::Cow::Owned(crate::matte_net::triangle(
+        image,
+        width as usize,
+        height as usize,
+    )))
 }
 
 /// `image` scaled to `size` and normalized channel by channel, channels

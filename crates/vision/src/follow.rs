@@ -34,8 +34,6 @@ use std::sync::Arc;
 use cutlass_ml::MlError;
 use cutlass_ml::graph::{Act, Backend, Binary, ConvSpec, Cpu, Fill, Post, Resize, Shape};
 use cutlass_ml_gpu::{Gpu, GpuGraph};
-use image::imageops::{self, FilterType};
-use image::{ImageBuffer, Rgb};
 
 use crate::device::Compute;
 use crate::engine::{Place, Source, model_error, read_weights};
@@ -2039,15 +2037,8 @@ fn pixels(image: &Image<'_>, side: u32) -> Result<Vec<f32>, VisionError> {
     let rgb = if (image.width, image.height) == (side, side) {
         image.rgb
     } else {
-        let source: ImageBuffer<Rgb<u8>, &[u8]> =
-            ImageBuffer::from_raw(image.width, image.height, image.rgb).ok_or(
-                VisionError::Image {
-                    width: image.width,
-                    height: image.height,
-                    bytes: image.rgb.len(),
-                },
-            )?;
-        scaled = imageops::resize(&source, side, side, FilterType::Triangle).into_raw();
+        matte_frame::check(image)?;
+        scaled = crate::matte_net::triangle(image, side as usize, side as usize);
         &scaled
     };
     let mut out = Vec::with_capacity(rgb.len() / 3 * 4);

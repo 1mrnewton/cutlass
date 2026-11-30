@@ -117,6 +117,7 @@ pub(crate) struct Pipelines {
     conv: [wgpu::ComputePipeline; 2],
     conv4: [wgpu::ComputePipeline; 2],
     depthwise: wgpu::ComputePipeline,
+    depthwise4: wgpu::ComputePipeline,
     gather: wgpu::ComputePipeline,
     columns: wgpu::ComputePipeline,
     binary: wgpu::ComputePipeline,
@@ -223,6 +224,11 @@ impl Pipelines {
             depthwise: build(
                 "graph depthwise",
                 include_str!("../shaders/graph/depthwise.wgsl"),
+                true,
+            ),
+            depthwise4: build(
+                "graph depthwise4",
+                include_str!("../shaders/graph/depthwise4.wgsl"),
                 true,
             ),
             gather: build(
@@ -885,7 +891,13 @@ impl Backend for GpuGraph {
             }
             ConvKind::Depthwise => {
                 let pipes = Arc::clone(&self.pipes);
-                let pipeline = &pipes.depthwise;
+                // Four channels an invocation when they come in fours.
+                let fours = spec.outputs.is_multiple_of(4);
+                let pipeline = if fours {
+                    &pipes.depthwise4
+                } else {
+                    &pipes.depthwise
+                };
                 self.windowed(
                     pipeline,
                     &[
@@ -897,7 +909,7 @@ impl Backend for GpuGraph {
                     ],
                     conv,
                     window,
-                    out_shape.len()?,
+                    out_shape.len()? / if fours { 4 } else { 1 },
                     res.is_some(),
                 )?;
             }

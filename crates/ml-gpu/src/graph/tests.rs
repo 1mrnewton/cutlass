@@ -90,6 +90,11 @@ fn conv_cases() -> Vec<(ConvSpec, Shape)> {
             ConvSpec::square(8, 8, 7, 1, 3).grouped(8),
             Shape::new(1, 15, 16, 8),
         ),
+        // Depthwise with channels not in fours, one at a time.
+        (
+            ConvSpec::square(6, 6, 3, 2, 1).grouped(6),
+            Shape::new(1, 9, 10, 6),
+        ),
         (tall, Shape::new(1, 16, 9, 5)),
         (dilated, Shape::new(1, 14, 12, 8)),
         (ConvSpec::square(3, 24, 14, 14, 0), Shape::new(1, 28, 42, 3)),

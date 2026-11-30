@@ -76,7 +76,7 @@ use std::path::PathBuf;
 
 pub use beats::{
     BEATS_MAX_SAMPLES, BEATS_MIN_SAMPLES, BEATS_RATE, BEATS_WEIGHTS, BeatModel, Beats,
-    FRAMES_A_SECOND, convert_beat_this,
+    FRAMES_A_SECOND,
 };
 pub use deflicker::{DEFLICKER_REACH, Deflicker, mean_brightness};
 pub use denoise::{

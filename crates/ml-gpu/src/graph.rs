@@ -661,14 +661,17 @@ impl GpuGraph {
         let rows = s.len()? / s.c;
         let nothing = self.gpu.nothing.clone();
         let (w, b) = weight.map_or((&nothing, &nothing), |(w, b)| (w.buffer(), b.buffer()));
-        let params = [word(rows)?, word(s.c)?, mode, eps.to_bits()];
+        // About four values an invocation: a narrow row shares its
+        // workgroup with others.
+        let lanes = s.c.div_ceil(4).next_power_of_two().min(64);
+        let params = [word(rows)?, word(s.c)?, mode, eps.to_bits(), word(lanes)?];
         let pipes = Arc::clone(&self.pipes);
         let pipeline = &pipes.rows;
         self.run(
             pipeline,
             &[x.buffer(), w, b, out.buffer()],
             &params,
-            each(rows)?,
+            each(rows.div_ceil(64 / lanes))?,
         )?;
         Ok(out)
     }

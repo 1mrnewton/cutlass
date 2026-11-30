@@ -224,8 +224,9 @@ fn elementwise_operations_match_the_cpu() {
 #[test]
 fn norms_and_softmax_match_the_cpu() {
     let Some(gpu) = gpu() else { return };
-    for c in [1, 7, 64, 384, 1000] {
-        let shape = Shape::new(1, 3, 5, c);
+    // Narrow rows share a workgroup, a last one partly filled.
+    for c in [1, 2, 7, 49, 64, 196, 384, 1000] {
+        let shape = Shape::new(2, 7, 9, c);
         let x: Vec<f32> = noise(shape.len().unwrap(), 9)
             .iter()
             .map(|v| v * 4.0 + 1.0)

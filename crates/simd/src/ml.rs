@@ -44,6 +44,8 @@ pub const B_BYTES: usize = NR * GROUP;
 pub type Tile = [[f32; NR]; MR];
 /// A tile of a byte product: exact sums.
 pub type Tile8 = [[i32; NR]; MR];
+/// One row of a byte product: exact sums.
+pub type Row8 = [i32; NR];
 
 /// The sum over the steps of `a[step][i] * b[step][j]`, for every row `i`
 /// and column `j`. The shorter of `a` and `b` ends the sum.
@@ -109,6 +111,45 @@ pub fn tile8(a: &[[i8; A_BYTES]], b: &[[i8; B_BYTES]]) -> Tile8 {
     tile8_scalar(a, b)
 }
 
+/// The sum over the entries and their four steps of
+/// `a[entry][s] * b[entry][j * 4 + s]`, for every column `j`: [`tile8`]
+/// for one row, with a quarter of the instructions per entry it gives
+/// each row. Exact on the same terms. On aarch64 it uses the dot product
+/// instruction, three per entry; elsewhere it is its twin, so a caller
+/// asks [`row8_accelerated`] whether it is worth using over [`tile8`].
+#[must_use]
+#[inline]
+pub fn row8(a: &[[i8; GROUP]], b: &[[i8; B_BYTES]]) -> Row8 {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if cpu::dotprod() {
+        // SAFETY: `cpu::dotprod` is the build's or the CPU's word that
+        // NEON and the dot product extension are there, and the kernel
+        // names AES only where the build has it too.
+        #[allow(unsafe_code)]
+        return unsafe { neon::row8(a, b) };
+    }
+    row8_scalar(a, b)
+}
+
+/// Whether [`row8`] runs on vector instructions on this CPU.
+#[must_use]
+pub fn row8_accelerated() -> bool {
+    cfg!(all(target_arch = "aarch64", target_feature = "neon")) && cpu::dotprod()
+}
+
+/// The twin of the one-row byte kernel, written from the definition.
+fn row8_scalar(a: &[[i8; GROUP]], b: &[[i8; B_BYTES]]) -> Row8 {
+    let mut row = [0i32; NR];
+    for (a, b) in a.iter().zip(b) {
+        for (sum, b) in row.iter_mut().zip(b.as_chunks::<GROUP>().0) {
+            for (a, b) in a.iter().zip(b) {
+                *sum = sum.wrapping_add(i32::from(*a) * i32::from(*b));
+            }
+        }
+    }
+    row
+}
+
 /// Whether [`tile8`] runs on vector instructions on this CPU.
 #[must_use]
 pub fn tile8_accelerated() -> bool {
@@ -151,8 +192,8 @@ fn tile8_scalar(a: &[[i8; A_BYTES]], b: &[[i8; B_BYTES]]) -> Tile8 {
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 mod neon {
     use core::arch::aarch64::{
-        float32x4_t, int8x16_t, int32x4_t, vdotq_laneq_s32, vdupq_n_f32, vdupq_n_s32,
-        vfmaq_laneq_f32,
+        float32x4_t, int8x16_t, int32x4_t, vaddq_s32, vdotq_laneq_s32, vdotq_s32, vdupq_n_f32,
+        vdupq_n_s32, vfmaq_laneq_f32, vreinterpretq_s8_s32,
     };
     #[cfg(not(target_feature = "aes"))]
     use core::arch::aarch64::{
@@ -165,7 +206,7 @@ mod neon {
         vreinterpretq_s8_p128,
     };
 
-    use super::{A_BYTES, B_BYTES, MR, NR, Tile, Tile8};
+    use super::{A_BYTES, B_BYTES, GROUP, MR, NR, Row8, Tile, Tile8};
 
     /// Four values as four lanes. Where the build has the AES extension, as
     /// every Apple target does, the vector is the array's bytes read as one
@@ -348,6 +389,48 @@ mod neon {
             }
         }
         tile
+    }
+
+    /// Three sums of four columns, twice over so that two entries are in
+    /// flight; each entry spreads its four bytes of `a` over a vector and
+    /// does three dot product instructions.
+    #[cfg_attr(target_feature = "aes", target_feature(enable = "neon,dotprod,aes"))]
+    #[cfg_attr(not(target_feature = "aes"), target_feature(enable = "neon,dotprod"))]
+    pub(super) fn row8(a: &[[i8; GROUP]], b: &[[i8; B_BYTES]]) -> Row8 {
+        let zero = vdupq_n_s32(0);
+        let mut even = [zero; 3];
+        let mut odd = [zero; 3];
+        let spread = |a: [i8; GROUP]| {
+            vreinterpretq_s8_s32(vdupq_n_s32(i32::from_le_bytes(a.map(i8::cast_unsigned))))
+        };
+        let parts = |b: &[i8; B_BYTES]| {
+            let ([b0, b1, b2], _) = b.as_chunks::<16>() else {
+                return [vreinterpretq_s8_s32(zero); 3];
+            };
+            [i8x16(*b0), i8x16(*b1), i8x16(*b2)]
+        };
+        let steps = a.len().min(b.len());
+        let (a_pairs, a_rest) = a.get(..steps).unwrap_or_default().as_chunks::<2>();
+        let (b_pairs, b_rest) = b.get(..steps).unwrap_or_default().as_chunks::<2>();
+        for ([a0, a1], [b0, b1]) in a_pairs.iter().zip(b_pairs) {
+            let (a0, a1) = (spread(*a0), spread(*a1));
+            let (b0, b1) = (parts(b0), parts(b1));
+            for part in 0..3 {
+                even[part] = vdotq_s32(even[part], b0[part], a0);
+                odd[part] = vdotq_s32(odd[part], b1[part], a1);
+            }
+        }
+        for (a, b) in a_rest.iter().zip(b_rest) {
+            let (a, b) = (spread(*a), parts(b));
+            for part in 0..3 {
+                even[part] = vdotq_s32(even[part], b[part], a);
+            }
+        }
+        let mut row = [0i32; NR];
+        for ((out, even), odd) in row.as_chunks_mut::<4>().0.iter_mut().zip(even).zip(odd) {
+            *out = i32s(vaddq_s32(even, odd));
+        }
+        row
     }
 }
 
@@ -584,6 +667,30 @@ mod tests {
             assert_eq!(got, tile8_scalar(&a, &b));
             assert_eq!(got[7][11], 20 * i32::from(x) * i32::from(y));
         }
+    }
+
+    #[test]
+    fn the_row_kernel_and_its_twin_agree_exactly() {
+        let mut noise = Noise(4);
+        // Even and odd counts, with one side shorter.
+        for (a_steps, b_steps) in [(0, 0), (1, 1), (5, 5), (6, 4), (1024, 1024), (7, 9)] {
+            let a: Vec<[i8; GROUP]> = (0..a_steps)
+                .map(|_| std::array::from_fn(|_| noise.byte()))
+                .collect();
+            let b: Vec<[i8; B_BYTES]> = (0..b_steps)
+                .map(|_| std::array::from_fn(|_| noise.byte()))
+                .collect();
+            assert_eq!(row8(&a, &b), row8_scalar(&a, &b));
+            // The tile kernel's first row with the same row in it.
+            let strip: Vec<[i8; A_BYTES]> = a
+                .iter()
+                .map(|a| std::array::from_fn(|at| a.get(at).copied().unwrap_or(0)))
+                .collect();
+            assert_eq!(row8(&a, &b), tile8(&strip, &b)[0]);
+        }
+        let ends = [[-127i8; GROUP]; 1024];
+        let top = [[127i8; B_BYTES]; 1024];
+        assert_eq!(row8(&ends, &top), [-4096 * 127 * 127; NR]);
     }
 
     #[test]

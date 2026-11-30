@@ -68,12 +68,18 @@ pub fn erf(x: f32) -> f32 {
 
 /// GELU in its exact form, `x · (1 + erf(x / √2)) / 2`, over every value.
 pub fn gelu(values: &mut [f32]) {
-    values.par_chunks_mut(4096).for_each(|part| {
+    let one = |part: &mut [f32]| {
         for value in part {
             let half = *value * 0.5;
             *value = half.mul_add(erf(*value * std::f32::consts::FRAC_1_SQRT_2), half);
         }
-    });
+    };
+    // A row or two costs less than handing it to the threads.
+    if values.len() <= 1 << 14 {
+        one(values);
+    } else {
+        values.par_chunks_mut(4096).for_each(one);
+    }
 }
 
 /// Each row of `width` becomes weights that sum to one.

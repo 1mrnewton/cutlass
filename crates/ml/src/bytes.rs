@@ -1,10 +1,13 @@
 //! The byte multiply: the weight and the input as signed bytes, summed
 //! exactly, then scaled back to floats.
 
-use cutlass_simd::ml::{A_BYTES, B_BYTES, GROUP, MR, NR, tile8};
+use cutlass_simd::ml::{A_BYTES, B_BYTES, GROUP, MR, NR, row8, row8_accelerated, tile8};
 use rayon::prelude::*;
 
 use crate::float::add_blocks;
+
+/// Products in one share of a one-row multiply.
+const ROW_GRAIN: usize = 1 << 23;
 use crate::{MlError, PANELS, SMALL, SPLIT, STEPS, check};
 
 /// What one unit of a row's bytes is worth: its largest value over 127,
@@ -279,6 +282,46 @@ fn add_panels(
     }
 }
 
+/// One row in bytes, a group of [`GROUP`] inner steps to an entry, as
+/// [`ByteStrips`] makes each of its rows, and the row's scale.
+fn row_bytes(a: &[f32], groups: usize) -> (Vec<[i8; GROUP]>, f32) {
+    let scale = scale_of(a);
+    let inverse = scale.recip();
+    let mut row = vec![[0i8; GROUP]; groups];
+    for (entry, values) in row.iter_mut().zip(a.chunks(GROUP)) {
+        for (byte, value) in entry.iter_mut().zip(values) {
+            *byte = to_byte(*value, inverse);
+        }
+    }
+    (row, scale)
+}
+
+/// Adds one row (in bytes, with its scale) times `panels`, each `groups`
+/// entries of [`NR`] columns, to `c`, the columns they cover. The sums
+/// are made in the same blocks of [`STEPS`] as [`add_panels`] makes them,
+/// so the answer is the same to the bit as the row's in a batch.
+fn add_row_panels(
+    row: &[[i8; GROUP]],
+    row_scale: f32,
+    panels: &[[i8; B_BYTES]],
+    groups: usize,
+    scales: &[f32],
+    c: &mut [f32],
+) {
+    for ((panel, out), scales) in panels
+        .chunks(groups.max(1))
+        .zip(c.chunks_mut(NR))
+        .zip(scales.chunks(NR))
+    {
+        for (a, b) in row.chunks(STEPS).zip(panel.chunks(STEPS)) {
+            let sums = row8(a, b);
+            for ((out, sum), scale) in out.iter_mut().zip(sums).zip(scales) {
+                *out = (sum as f32 * row_scale).mul_add(*scale, *out);
+            }
+        }
+    }
+}
+
 /// `c += a · b` across the thread pool, split the way the float product
 /// is; the sizes are the caller's to have checked.
 pub(crate) fn product_threads(a: &[f32], m: usize, b: &ByteMatrix, c: &mut [f32]) {
@@ -288,6 +331,26 @@ pub(crate) fn product_threads(a: &[f32], m: usize, b: &ByteMatrix, c: &mut [f32]
     }
     let threads = rayon::current_num_threads().max(1);
     let panels = n.div_ceil(NR);
+    if m == 1 && row8_accelerated() {
+        // One row: its own kernel, in shares of about `ROW_GRAIN`
+        // products, so a small weight stays on one thread and a large one
+        // is spread finely enough that the slower cores take fewer shares.
+        let groups = k.div_ceil(GROUP);
+        let (row, scale) = row_bytes(a, groups);
+        let shares = (k.saturating_mul(n) / ROW_GRAIN).clamp(1, threads * SPLIT);
+        if shares == 1 {
+            add_row_panels(&row, scale, &b.panels, groups, &b.scales, c);
+            return;
+        }
+        let share = panels.div_ceil(shares).max(1);
+        c.par_chunks_mut(share * NR)
+            .zip(b.panels.par_chunks(share * groups))
+            .zip(b.scales.par_chunks(share * NR))
+            .for_each(|((c, panels), scales)| {
+                add_row_panels(&row, scale, panels, groups, scales, c);
+            });
+        return;
+    }
     if threads == 1 || m.saturating_mul(k).saturating_mul(n) < SMALL {
         add_panels(&ByteStrips::pack(a, m, k), b, 0, panels, c, n);
         return;
@@ -368,6 +431,25 @@ mod tests {
                     let slack = 0.01 * (k as f64).sqrt() + 0.01;
                     assert!((f64::from(got[row * n + col]) - want).abs() < slack);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn one_row_is_the_same_to_the_bit_as_in_a_batch() {
+        let mut seed = 9;
+        // Small, past ROW_SMALL with a short last panel, and past one
+        // block of STEPS with a short last group.
+        for (k, n) in [(5, 7), (300, 500), (1_283, 131)] {
+            let a: Vec<f32> = (0..3 * k).map(|_| noise(&mut seed)).collect();
+            let weight: Vec<f32> = (0..n * k).map(|_| noise(&mut seed)).collect();
+            let b = ByteMatrix::from_quantized(&Quantized::of(&weight, n, k).unwrap());
+            let mut batch = vec![0.5; 3 * n];
+            add_panels(&ByteStrips::pack(&a, 3, k), &b, 0, n.div_ceil(NR), &mut batch, n);
+            for row in 0..3 {
+                let mut one = vec![0.5; n];
+                product_threads(&a[row * k..(row + 1) * k], 1, &b, &mut one);
+                assert_eq!(one, batch[row * n..(row + 1) * n], "{k} by {n}, row {row}");
             }
         }
     }

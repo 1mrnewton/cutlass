@@ -3218,6 +3218,7 @@ dependencies = [
  "cutlass-renderer-software",
  "cutlass-session",
  "cutlass-storage",
+ "naga",
  "pollster",
  "wgpu",
 ]

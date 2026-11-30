@@ -1531,15 +1531,15 @@ fn focus_plan(step: &Step, size: (u32, u32)) -> Plan {
 }
 
 pub(crate) struct Effects {
-    pipeline: wgpu::RenderPipeline,
-    /// The chain's last draw, into the canvas format: from encoded values
-    /// as they are, or from light.
-    last_encoded: wgpu::RenderPipeline,
-    last_light: wgpu::RenderPipeline,
-    /// A step's last draw, converting for the step after it: into encoded
-    /// values from light, and into light from encoded values.
-    draw_into_encoded: wgpu::RenderPipeline,
-    draw_into_light: wgpu::RenderPipeline,
+    device: wgpu::Device,
+    /// The effect shader, its kernels apart, to build each kernel's own.
+    kernels: Kernels,
+    /// Each kernel's pipeline for each stage, built on first use: a shader
+    /// with every kernel in it took about 5 s a pipeline to build on a
+    /// Galaxy Note10+, and one with only the kernel drawn takes about 10 ms.
+    built: std::sync::Mutex<
+        std::collections::HashMap<(u32, Stage), std::sync::Arc<wgpu::RenderPipeline>>,
+    >,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     /// A clear picture one pixel wide, bound as the subject when a chain
@@ -1555,6 +1555,127 @@ pub(crate) struct Effects {
     out_of_encoded: wgpu::RenderPipeline,
     convert_layout: wgpu::BindGroupLayout,
     pool: std::sync::Arc<crate::pool::Pool>,
+}
+
+/// Which draw of a chain a kernel's pipeline is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Stage {
+    /// Into a light picture for the next draw.
+    Plain,
+    /// The chain's last draw, into the canvas format, from encoded values
+    /// as they are.
+    LastEncoded,
+    /// The chain's last draw, into the canvas format, from light.
+    LastLight,
+    /// A step's last draw, into encoded values from light.
+    IntoEncoded,
+    /// A step's last draw, into light from encoded values.
+    IntoLight,
+}
+
+impl Stage {
+    #[cfg(test)]
+    const ALL: [Self; 5] = [
+        Self::Plain,
+        Self::LastEncoded,
+        Self::LastLight,
+        Self::IntoEncoded,
+        Self::IntoLight,
+    ];
+
+    fn entry(self) -> &'static str {
+        match self {
+            Self::Plain => "fs",
+            Self::LastEncoded => "fs_last_encoded",
+            Self::LastLight => "fs_last_light",
+            Self::IntoEncoded => "fs_into_encoded",
+            Self::IntoLight => "fs_into_light",
+        }
+    }
+
+    fn format(self) -> wgpu::TextureFormat {
+        match self {
+            Self::LastEncoded | Self::LastLight => CANVAS_FORMAT,
+            Self::Plain | Self::IntoEncoded | Self::IntoLight => LIGHT_FORMAT,
+        }
+    }
+}
+
+/// The opening of the shader's `kernel` function, which switches on the
+/// draw's kernel code with one `case N: { return ...; }` line each.
+const KERNEL_FN: &str = "fn kernel(uv: vec2<f32>) -> vec4<f32> {";
+
+/// The effect shader with its `kernel` switch taken apart, so a pipeline
+/// can be built from a shader whose `kernel` returns one case only.
+struct Kernels {
+    /// The shader before and after the `kernel` function.
+    head: String,
+    tail: String,
+    /// Each case's code and what it returns.
+    cases: std::collections::HashMap<u32, String>,
+    /// What a code with no case returns.
+    default: String,
+    /// The whole shader, for when the switch could not be taken apart.
+    whole: String,
+}
+
+impl Kernels {
+    fn new(whole: String) -> Self {
+        let split = whole.find(KERNEL_FN).and_then(|start| {
+            let length = whole[start..].find("\n}\n")? + 3;
+            Some((start, start + length))
+        });
+        let mut cases = std::collections::HashMap::new();
+        let mut default = None;
+        if let Some((start, end)) = split {
+            for line in whole[start..end].lines() {
+                let line = line.trim();
+                let Some(returned) = line
+                    .split_once("{ return ")
+                    .and_then(|(_, rest)| rest.strip_suffix("; }"))
+                else {
+                    continue;
+                };
+                if line.starts_with("default:") {
+                    default = Some(returned.to_owned());
+                } else if let Some(code) = line
+                    .strip_prefix("case ")
+                    .and_then(|rest| rest.split_once("u:"))
+                    .and_then(|(code, _)| code.parse::<u32>().ok())
+                {
+                    cases.insert(code, returned.to_owned());
+                }
+            }
+        }
+        match (split, default) {
+            (Some((start, end)), Some(default)) if !cases.is_empty() => Self {
+                head: whole[..start].to_owned(),
+                tail: whole[end..].to_owned(),
+                cases,
+                default,
+                whole,
+            },
+            _ => Self {
+                head: String::new(),
+                tail: String::new(),
+                cases,
+                default: String::new(),
+                whole,
+            },
+        }
+    }
+
+    /// The shader whose `kernel` runs `code` only.
+    fn source(&self, code: u32) -> String {
+        if self.default.is_empty() {
+            return self.whole.clone();
+        }
+        let returned = self.cases.get(&code).unwrap_or(&self.default);
+        format!(
+            "{}{KERNEL_FN}\n    return {returned};\n}}\n{}",
+            self.head, self.tail
+        )
+    }
 }
 
 /// A full-screen pipeline over `layout` drawing `entry` of `module` into
@@ -1599,6 +1720,34 @@ fn full_screen(
     })
 }
 
+/// The bind group layout every effect pipeline draws with.
+fn effect_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("cutlass-render effect"),
+        entries: &[
+            texture_entry(0, true),
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: wgpu::BufferSize::new(PARAMS),
+                },
+                count: None,
+            },
+            texture_entry(3, true),
+            texture_entry(4, true),
+        ],
+    })
+}
+
 fn texture_entry(binding: u32, filterable: bool) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
@@ -1613,77 +1762,36 @@ fn texture_entry(binding: u32, filterable: bool) -> wgpu::BindGroupLayoutEntry {
 }
 
 impl Effects {
-    pub(crate) fn new(device: &wgpu::Device, pool: std::sync::Arc<crate::pool::Pool>) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("cutlass-render effect"),
-            source: wgpu::ShaderSource::Wgsl(
-                format!("{LIGHT}{SHADER}{NOISE}{MATTES}{DRAWN}{BODY}").into(),
-            ),
-        });
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("cutlass-render effect"),
-            entries: &[
-                texture_entry(0, true),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: wgpu::BufferSize::new(PARAMS),
-                    },
-                    count: None,
-                },
-                texture_entry(3, true),
-                texture_entry(4, true),
-            ],
-        });
-        let pipeline = full_screen(
-            device,
+    /// `kernel`'s pipeline for `stage`, built now if no draw has used it.
+    fn pipeline(&self, kernel: u32, stage: Stage) -> std::sync::Arc<wgpu::RenderPipeline> {
+        let mut built = match self.built.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(pipeline) = built.get(&(kernel, stage)) {
+            return std::sync::Arc::clone(pipeline);
+        }
+        let module = self
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("cutlass-render effect"),
+                source: wgpu::ShaderSource::Wgsl(self.kernels.source(kernel).into()),
+            });
+        let pipeline = std::sync::Arc::new(full_screen(
+            &self.device,
             "cutlass-render effect",
             &module,
-            &layout,
-            "fs",
-            LIGHT_FORMAT,
-        );
-        let last_encoded = full_screen(
-            device,
-            "cutlass-render effect last",
-            &module,
-            &layout,
-            "fs_last_encoded",
-            CANVAS_FORMAT,
-        );
-        let last_light = full_screen(
-            device,
-            "cutlass-render effect last from light",
-            &module,
-            &layout,
-            "fs_last_light",
-            CANVAS_FORMAT,
-        );
-        let draw_into_encoded = full_screen(
-            device,
-            "cutlass-render effect into encoded",
-            &module,
-            &layout,
-            "fs_into_encoded",
-            LIGHT_FORMAT,
-        );
-        let draw_into_light = full_screen(
-            device,
-            "cutlass-render effect into light",
-            &module,
-            &layout,
-            "fs_into_light",
-            LIGHT_FORMAT,
-        );
+            &self.layout,
+            stage.entry(),
+            stage.format(),
+        ));
+        built.insert((kernel, stage), std::sync::Arc::clone(&pipeline));
+        pipeline
+    }
+
+    pub(crate) fn new(device: &wgpu::Device, pool: std::sync::Arc<crate::pool::Pool>) -> Self {
+        let kernels = Kernels::new(format!("{LIGHT}{SHADER}{NOISE}{MATTES}{DRAWN}{BODY}"));
+        let layout = effect_layout(device);
         let convert = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cutlass-render effect light"),
             source: wgpu::ShaderSource::Wgsl(format!("{LIGHT}{CONVERT}").into()),
@@ -1741,13 +1849,11 @@ impl Effects {
             })
             .create_view(&wgpu::TextureViewDescriptor::default());
         Self {
+            device: device.clone(),
+            kernels,
+            built: std::sync::Mutex::new(std::collections::HashMap::new()),
             pool,
-            pipeline,
             no_subject,
-            last_encoded,
-            last_light,
-            draw_into_encoded,
-            draw_into_light,
             layout,
             sampler,
             into_light,
@@ -1871,18 +1977,19 @@ impl Effects {
                     _ if last => (&output, size),
                     _ => (&to, size),
                 };
-                let pipeline = match (last, current, next) {
-                    (true, Space::Display, _) => &self.last_encoded,
-                    (true, Space::Light, _) => &self.last_light,
-                    (false, _, Some(Space::Display)) => &self.draw_into_encoded,
-                    (false, _, Some(Space::Light)) => &self.draw_into_light,
-                    (false, _, None) => &self.pipeline,
+                let stage = match (last, current, next) {
+                    (true, Space::Display, _) => Stage::LastEncoded,
+                    (true, Space::Light, _) => Stage::LastLight,
+                    (false, _, Some(Space::Display)) => Stage::IntoEncoded,
+                    (false, _, Some(Space::Light)) => Stage::IntoLight,
+                    (false, _, None) => Stage::Plain,
                 };
+                let pipeline = self.pipeline(draw.kernel, stage);
                 self.pass(
                     device,
                     queue,
                     encoder,
-                    pipeline,
+                    &pipeline,
                     read,
                     other,
                     subject,
@@ -2063,6 +2170,79 @@ mod tests {
             eprintln!("skipped: no GPU");
         }
         renderer
+    }
+
+    fn whole_shader() -> String {
+        format!(
+            "{}{}{}{}{}{}",
+            super::LIGHT,
+            super::SHADER,
+            crate::drawn::NOISE,
+            crate::drawn::MATTES,
+            crate::drawn::DRAWN,
+            crate::body::BODY
+        )
+    }
+
+    #[test]
+    fn each_kernel_gets_a_shader_that_runs_its_own_case_only() {
+        let kernels = super::Kernels::new(whole_shader());
+        assert!(kernels.cases.len() > 60, "{} cases", kernels.cases.len());
+        assert_eq!(kernels.default, "fetch(uv)");
+        let grade = kernels.source(4);
+        assert!(
+            grade.contains("fn kernel(uv: vec2<f32>) -> vec4<f32> {\n    return grade(uv);\n}")
+        );
+        assert!(!grade.contains("switch (fx.code.x)"));
+        assert!(kernels.source(9_999).contains("    return fetch(uv);\n}"));
+        // Every kernel's shader is still valid WGSL: the cut keeps whole
+        // functions.
+        let mut validator = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        );
+        for code in kernels.cases.keys().copied().chain([9_999]) {
+            let module = naga::front::wgsl::parse_str(&kernels.source(code));
+            let module = module.unwrap_or_else(|error| panic!("kernel {code}: {error}"));
+            if let Err(error) = validator.validate(&module) {
+                panic!("kernel {code}: {error:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_shader_whose_switch_cannot_be_read_is_used_whole() {
+        let kernels = super::Kernels::new("fn other() {}\n".to_owned());
+        assert_eq!(kernels.source(4), "fn other() {}\n");
+    }
+
+    /// How long one kernel's five pipelines take to build on this GPU,
+    /// against the shader with every kernel. Run by hand on a phone.
+    #[test]
+    #[ignore = "times shader builds on this GPU"]
+    fn effect_pipeline_build_times() {
+        let Some(renderer) = renderer() else { return };
+        let device = renderer.device();
+        let layout = super::effect_layout(device);
+        let kernels = super::Kernels::new(whole_shader());
+        for (label, source) in [("one", kernels.source(4)), ("all", whole_shader())] {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+            for stage in super::Stage::ALL {
+                let started = std::time::Instant::now();
+                let _ = super::full_screen(
+                    device,
+                    "time",
+                    &module,
+                    &layout,
+                    stage.entry(),
+                    stage.format(),
+                );
+                eprintln!("{label} {stage:?} {:?}", started.elapsed());
+            }
+        }
     }
 
     fn step(block: Block, set: &[(usize, f32)]) -> Step {

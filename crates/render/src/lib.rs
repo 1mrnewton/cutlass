@@ -127,47 +127,69 @@ impl Renderer {
         };
         let blurs = {
             let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
-            on_use::OnUse::new("blurs", move || blur::Blurs::new(&device, std::sync::Arc::clone(&pool)))
+            on_use::OnUse::new("blurs", move || {
+                blur::Blurs::new(&device, std::sync::Arc::clone(&pool))
+            })
         };
         let effects = {
             let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
-            on_use::OnUse::new("effects", move || effect::Effects::new(&device, std::sync::Arc::clone(&pool)))
+            on_use::OnUse::new("effects", move || {
+                effect::Effects::new(&device, std::sync::Arc::clone(&pool))
+            })
         };
         let colours = {
             let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
-            on_use::OnUse::new("colours", move || colour::Colours::new(&device, std::sync::Arc::clone(&pool)))
+            on_use::OnUse::new("colours", move || {
+                colour::Colours::new(&device, std::sync::Arc::clone(&pool))
+            })
         };
         let cuts = {
             let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
-            on_use::OnUse::new("cuts", move || cut::Cuts::new(&device, std::sync::Arc::clone(&pool)))
+            on_use::OnUse::new("cuts", move || {
+                cut::Cuts::new(&device, std::sync::Arc::clone(&pool))
+            })
         };
         let relights = {
             let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
-            on_use::OnUse::new("relights", move || relight::Relights::new(&device, std::sync::Arc::clone(&pool)))
+            on_use::OnUse::new("relights", move || {
+                relight::Relights::new(&device, std::sync::Arc::clone(&pool))
+            })
         };
         let packages = {
             let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
-            on_use::OnUse::new("packages", move || package::Packages::new(&device, std::sync::Arc::clone(&pool)))
+            on_use::OnUse::new("packages", move || {
+                package::Packages::new(&device, std::sync::Arc::clone(&pool))
+            })
         };
         let keep = {
             let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
-            on_use::OnUse::new("keep", move || keep::Keep::new(&device, std::sync::Arc::clone(&pool)))
+            on_use::OnUse::new("keep", move || {
+                keep::Keep::new(&device, std::sync::Arc::clone(&pool))
+            })
         };
         let cross = {
             let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
-            on_use::OnUse::new("cross", move || cross::Cross::new(&device, std::sync::Arc::clone(&pool)))
+            on_use::OnUse::new("cross", move || {
+                cross::Cross::new(&device, std::sync::Arc::clone(&pool))
+            })
         };
         let mix = {
             let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
-            on_use::OnUse::new("mix", move || mix::Mix::new(&device, std::sync::Arc::clone(&pool)))
+            on_use::OnUse::new("mix", move || {
+                mix::Mix::new(&device, std::sync::Arc::clone(&pool))
+            })
         };
         let transition = {
             let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
-            on_use::OnUse::new("transition", move || transition::Transition::new(&device, std::sync::Arc::clone(&pool)))
+            on_use::OnUse::new("transition", move || {
+                transition::Transition::new(&device, std::sync::Arc::clone(&pool))
+            })
         };
         let vector = {
             let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
-            on_use::OnUse::new("vector", move || vector::Vector::new(&device, std::sync::Arc::clone(&pool)))
+            on_use::OnUse::new("vector", move || {
+                vector::Vector::new(&device, std::sync::Arc::clone(&pool))
+            })
         };
         Self {
             device,

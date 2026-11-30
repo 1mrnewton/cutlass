@@ -294,6 +294,20 @@ impl Speech {
         }
     }
 
+    /// The code of the language the last clip was heard in: the only one
+    /// a one-language model hears, else the one it was told or detected.
+    /// `None` when a many-language model has heard no speech yet.
+    #[must_use]
+    pub fn heard_language(&self) -> Option<String> {
+        match self {
+            Self::Parakeet(_) => PARAKEET
+                .languages
+                .first()
+                .map(|(code, _)| (*code).to_owned()),
+            Self::Whisper(model) => model.heard_language(),
+        }
+    }
+
     /// Hear `language` by its code, or with `None` the model's own choice:
     /// the only language it hears, or the one it tells in the first 30 s.
     /// A code it does not hear changes nothing and answers `false`.

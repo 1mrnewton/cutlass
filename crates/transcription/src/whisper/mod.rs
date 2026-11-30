@@ -83,6 +83,8 @@ pub struct Whisper {
     heads: Vec<(usize, usize)>,
     /// The spoken language's token; `None` to detect it.
     language: Option<u32>,
+    /// The language token the last clip was heard in, told or detected.
+    heard: std::sync::Mutex<Option<u32>>,
 }
 
 /// One window's greedy decode.
@@ -208,6 +210,7 @@ impl Whisper {
             suppress,
             heads,
             language: None,
+            heard: std::sync::Mutex::new(None),
         })
     }
 
@@ -222,6 +225,15 @@ impl Whisper {
     #[must_use]
     pub fn with_language(mut self, code: &str) -> Option<Self> {
         self.set_language(Some(code)).then_some(self)
+    }
+
+    /// The code of the language the last clip was heard in, such as `fr`:
+    /// the one the model was told, or the one it detected. `None` before
+    /// any clip with speech in it was heard.
+    #[must_use]
+    pub fn heard_language(&self) -> Option<String> {
+        let token = self.heard.lock().ok().and_then(|heard| *heard)?;
+        self.tokens.code(token).map(str::to_owned)
     }
 
     /// Tells the model the spoken language by its code, or with `None` to
@@ -482,6 +494,9 @@ impl Whisper {
                 }
                 all.push(segment);
             }
+        }
+        if let Ok(mut heard) = self.heard.lock() {
+            *heard = language;
         }
         Ok(Transcript {
             segments: all,
@@ -751,12 +766,32 @@ mod tests {
     /// them on the first 30 s, the detected language, and the GPU's
     /// encoder hearing what the CPU's does.
     #[test]
+    fn a_language_token_gives_its_code_back() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../local-files/whisper-large-v3-turbo/tokenizer.json");
+        if !path.is_file() {
+            crate::weights_missing("the Whisper tokenizer");
+            return;
+        }
+        let vocabulary = Tokens::load(&path).unwrap();
+        for code in ["en", "fr", "zh", "yue", "haw"] {
+            let token = vocabulary.language(code).unwrap();
+            assert_eq!(vocabulary.code(token), Some(code));
+        }
+        assert_eq!(vocabulary.code(END), None);
+        assert_eq!(vocabulary.code(TRANSCRIBE), None);
+    }
+
+    #[test]
     fn whisper_hears_the_words_on_the_cpu_and_on_the_gpu() {
         let Some((dir, pcm)) = real() else {
             return;
         };
         let cpu = Whisper::load(&dir, Precision::Bytes).unwrap();
+        assert_eq!(cpu.heard_language(), None);
         let heard = cpu.recognize(&pcm).unwrap();
+        // Detected, as nothing told it.
+        assert_eq!(cpu.heard_language().as_deref(), Some("en"));
         let words = texts(&heard);
         assert_eq!(
             words[..8],

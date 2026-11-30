@@ -124,6 +124,17 @@ impl Tokens {
             .any(|code| self.language(code) == Some(id))
     }
 
+    /// The code of language token `id`, such as `en`.
+    pub(crate) fn code(&self, id: u32) -> Option<&str> {
+        if !(FIRST_LANGUAGE..TRANSLATE).contains(&id) {
+            return None;
+        }
+        self.special
+            .iter()
+            .find(|(_, token)| **token == id)
+            .and_then(|(text, _)| text.strip_prefix("<|")?.strip_suffix("|>"))
+    }
+
     /// The token of a language code such as `en`.
     pub(crate) fn language(&self, code: &str) -> Option<u32> {
         self.special

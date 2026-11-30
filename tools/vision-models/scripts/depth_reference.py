@@ -1,5 +1,5 @@
 """Run Depth Anything V2 Small under transformers on one frame, and save
-what the vision crate's depth test checks burn against.
+what the vision crate's depth test checks against.
 
     uv run --with torch --with transformers --with numpy --with safetensors \
         python -I scripts/depth_reference.py MODEL_DIR OUT.safetensors

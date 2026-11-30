@@ -1374,3 +1374,41 @@ fn forward_reading_survives_every_cut_and_flipped_byte() {
         }
     }
 }
+
+/// AudioToolbox hands its AAC configuration over as an MPEG-4 ES
+/// descriptor. The wave format keeps the bare AudioSpecificConfig, as it
+/// does for a bare one, whether the config comes with the stream or later.
+#[test]
+fn an_aac_config_in_an_es_descriptor_is_stored_bare() {
+    // AAC LC, 48 kHz, stereo: the bytes the Mac's encoder sends.
+    let es = vec![
+        0x03, 0x80, 0x80, 0x80, 0x22, 0x00, 0x00, 0x00, 0x04, 0x80, 0x80, 0x80, 0x14, 0x40, 0x14,
+        0x00, 0x18, 0x00, 0x00, 0x02, 0xee, 0x00, 0x00, 0x02, 0xee, 0x00, 0x05, 0x80, 0x80, 0x80,
+        0x02, 0x11, 0x90, 0x06, 0x80, 0x80, 0x80, 0x01, 0x02,
+    ];
+    for later in [false, true] {
+        let mut mux = AviMux::new(Cursor::new(Vec::new()));
+        mux.add_stream(video_stream(CodecId::H264, vec![1, 2, 3]))
+            .unwrap();
+        let extradata = if later { Vec::new() } else { es.clone() };
+        let audio = mux
+            .add_stream(audio_stream(CodecId::Aac, 48_000, extradata))
+            .unwrap();
+        if later {
+            mux.set_config(audio, &es).unwrap();
+        }
+        mux.write_packet(&packet(0, vec![0, 0, 0, 1, 0x65], 0, 3_600, 90_000, true))
+            .unwrap();
+        mux.write_packet(&packet(1, vec![5; 9], 0, 1024, 48_000, true))
+            .unwrap();
+        mux.finish(&[duration(0, 90_000, 3_600), duration(1, 48_000, 1024)])
+            .expect("finish");
+        let bytes = mux.into_writer().unwrap().into_inner();
+        let demux = open(&bytes).expect("open");
+        assert_eq!(
+            demux.streams()[1].params().extradata(),
+            &[0x11, 0x90],
+            "{later}"
+        );
+    }
+}

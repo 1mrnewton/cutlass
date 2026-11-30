@@ -48,6 +48,7 @@
 
 #![forbid(unsafe_code)]
 
+mod aac;
 mod av1;
 mod demux;
 mod error;
@@ -60,6 +61,7 @@ mod seek;
 mod stream;
 mod time;
 
+pub use aac::bare_aac_config;
 pub use av1::av1_sample;
 pub use demux::Demux;
 pub use error::{MuxError, OpenError, ReadError, SeekError, SourceError};

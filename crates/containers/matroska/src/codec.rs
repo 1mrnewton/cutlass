@@ -566,49 +566,10 @@ pub fn written(codec: CodecId, extradata: &[u8], webm: bool) -> Result<Written> 
 /// an MPEG-4 ES descriptor (ISO/IEC 14496-1, 7.2.6.5), as some encoders hand
 /// it over, is unwrapped to the DecoderSpecificInfo inside.
 pub fn aac_config(config: &[u8]) -> Result<Vec<u8>> {
-    if config.first() != Some(&0x03) {
-        return Ok(config.to_vec());
-    }
-    let short = || Error::malformed("short MPEG-4 ES descriptor");
-    let mut at = 0;
-    while at < config.len() {
-        let tag = config[at];
-        at += 1;
-        let mut length = 0_usize;
-        for _ in 0..4 {
-            let byte = *config.get(at).ok_or_else(short)?;
-            at += 1;
-            length = (length << 7) | usize::from(byte & 0x7F);
-            if byte & 0x80 == 0 {
-                break;
-            }
-        }
-        match tag {
-            // ES_Descriptor: ES_ID, then flags that say which fields follow.
-            0x03 => {
-                let flags = *config.get(at + 2).ok_or_else(short)?;
-                at += 3;
-                if flags & 0x80 != 0 {
-                    at += 2;
-                }
-                if flags & 0x40 != 0 {
-                    let url = usize::from(*config.get(at).ok_or_else(short)?);
-                    at += 1 + url;
-                }
-                if flags & 0x20 != 0 {
-                    at += 2;
-                }
-            }
-            // DecoderConfigDescriptor: 13 fixed bytes, then its children.
-            0x04 => at += 13,
-            0x05 => {
-                let end = at.checked_add(length).ok_or_else(short)?;
-                return config.get(at..end).map(<[u8]>::to_vec).ok_or_else(short);
-            }
-            _ => at = at.checked_add(length).ok_or_else(short)?,
-        }
-    }
-    Err(Error::malformed("ES descriptor has no DecoderSpecificInfo"))
+    cutlass_container::bare_aac_config(config).map_err(|error| match error {
+        cutlass_container::MuxError::Rejected { message } => Error::malformed(message),
+        other => Error::malformed(other.to_string()),
+    })
 }
 
 /// The `OpusHead` `A_OPUS` stores. An `OpusHead` stays as it is; a `dOps`

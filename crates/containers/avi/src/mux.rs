@@ -1287,6 +1287,10 @@ fn raw_video(params: &StreamParams) -> Result<Kind, MuxError> {
     })
 }
 
+fn id_is_aac(params: &StreamParams) -> bool {
+    params.codec() == &StreamCodec::Known(CodecId::Aac)
+}
+
 fn strf_bytes(track: &Track) -> Result<Vec<u8>, MuxError> {
     if track.params.codec() == &StreamCodec::Known(CodecId::RawVideo) {
         return Ok(track.config.clone());
@@ -1489,6 +1493,9 @@ impl<W: Write + Seek> Mux for AviMux<W> {
         let id = TrackId::new(count);
         let config = if matches!(kind, Kind::Pcm { .. }) {
             Vec::new()
+        } else if id_is_aac(&stream.params) {
+            cutlass_container::bare_aac_config(stream.params.extradata())
+                .map_err(|error| self.fail(error))?
         } else {
             stream.params.extradata().to_vec()
         };
@@ -1601,7 +1608,13 @@ impl<W: Write + Seek> Mux for AviMux<W> {
                 limit: self.limits.max_extradata_bytes,
             }));
         }
-        let previous = std::mem::replace(&mut self.tracks[index].config, config.to_vec());
+        // The wave format's extra bytes are the bare AudioSpecificConfig.
+        let config = if id_is_aac(&self.tracks[index].params) {
+            cutlass_container::bare_aac_config(config).map_err(|error| self.fail(error))?
+        } else {
+            config.to_vec()
+        };
+        let previous = std::mem::replace(&mut self.tracks[index].config, config);
         if !self.started {
             return Ok(());
         }

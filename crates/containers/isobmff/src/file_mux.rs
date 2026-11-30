@@ -422,62 +422,6 @@ fn pcm_entry(extradata: &[u8]) -> Result<(u16, SampleFormat), MuxError> {
     })
 }
 
-/// The AudioSpecificConfig inside an MPEG-4 ES descriptor, or `config` as
-/// it is when it is already bare. A bare config cannot start with the ES
-/// descriptor tag 3: that would be an audio object type of 0.
-fn bare_asc(config: &[u8]) -> Result<Vec<u8>, MuxError> {
-    if config.first() != Some(&0x03) {
-        return Ok(config.to_vec());
-    }
-    let mut at = 0;
-    while at < config.len() {
-        let tag = config[at];
-        at += 1;
-        let mut length = 0_usize;
-        for _ in 0..4 {
-            let byte = *config
-                .get(at)
-                .ok_or_else(|| rejected("short ES descriptor"))?;
-            at += 1;
-            length = (length << 7) | usize::from(byte & 0x7F);
-            if byte & 0x80 == 0 {
-                break;
-            }
-        }
-        match tag {
-            // ES descriptor: id and flags, then the descriptors inside.
-            0x03 => {
-                let flags = *config
-                    .get(at + 2)
-                    .ok_or_else(|| rejected("short ES descriptor"))?;
-                at += 3;
-                if flags & 0x80 != 0 {
-                    at += 2;
-                }
-                if flags & 0x40 != 0 {
-                    let url = *config
-                        .get(at)
-                        .ok_or_else(|| rejected("short ES descriptor"))?;
-                    at += 1 + usize::from(url);
-                }
-                if flags & 0x20 != 0 {
-                    at += 2;
-                }
-            }
-            // Decoder config: thirteen fixed bytes, then the specific info.
-            0x04 => at += 13,
-            0x05 => {
-                return config
-                    .get(at..at + length)
-                    .map(<[u8]>::to_vec)
-                    .ok_or_else(|| rejected("short ES descriptor"));
-            }
-            _ => at += length,
-        }
-    }
-    Err(rejected("the ES descriptor has no AudioSpecificConfig"))
-}
-
 impl<W: Write + Seek> Mux for Mp4Mux<W> {
     fn family(&self) -> ContainerId {
         ContainerId::Isobmff
@@ -612,7 +556,9 @@ impl<W: Write + Seek> Mux for Mp4Mux<W> {
         self.building()?;
         let index = self.track(track.get()).map_err(|error| self.fail(error))?;
         let stored = match self.tracks[index].codec {
-            CodecId::Aac => bare_asc(config).map_err(|error| self.fail(error))?,
+            CodecId::Aac => {
+                cutlass_container::bare_aac_config(config).map_err(|error| self.fail(error))?
+            }
             CodecId::Opus => crate::opus::dops(config)
                 .ok_or_else(|| self.fail(rejected("Opus configuration is not an OpusHead")))?,
             _ => config.to_vec(),
@@ -649,7 +595,7 @@ mod tests {
     };
     use cutlass_container::{Mux, NewStream, TrackDuration, Trim};
 
-    use super::{Mp4Mux, bare_asc};
+    use super::Mp4Mux;
     use crate::mux::FileBrand;
 
     fn packet(stream: u32, data: Vec<u8>, pts: i64, duration: i64, scale: u32) -> Packet {
@@ -1822,22 +1768,6 @@ mod tests {
         let stream = &cutlass_container::Demux::streams(&file)[0];
         assert_eq!(stream.params().codec(), &StreamCodec::Known(Id::Mpeg2));
         assert!(stream.params().extradata().is_empty());
-    }
-
-    #[test]
-    fn an_es_descriptor_gives_up_its_audio_specific_config() {
-        // AAC LC, 48 kHz, stereo.
-        let asc = [0x11, 0x90];
-        assert_eq!(bare_asc(&asc).unwrap(), asc);
-        let mut decoder = vec![0x40, 0x15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-        decoder.extend([0x05, 0x02, 0x11, 0x90]);
-        let mut es = vec![0x03, 0x80, 0x80, 0x80, 0x19, 0x00, 0x00, 0x00];
-        es.extend([0x04, u8::try_from(decoder.len()).unwrap()]);
-        es.extend(&decoder);
-        es.extend([0x06, 0x01, 0x02]);
-        assert_eq!(bare_asc(&es).unwrap(), asc);
-        assert!(bare_asc(&[0x03, 0x05]).is_err());
-        assert!(bare_asc(&[0x03, 0x02, 0x00, 0x00, 0x00]).is_err());
     }
 
     /// The payload of the first `kind` box among the boxes in `bytes`.

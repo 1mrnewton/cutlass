@@ -557,7 +557,9 @@ impl<W: Write> TsMux<W> {
             }
             Shape::Mpeg2 { sequence, .. } => *sequence = config.to_vec(),
             Shape::Aac { header } => {
-                *header = Some(parse_asc(config).ok_or_else(|| {
+                // Some encoders hand the config over in an ES descriptor.
+                let config = cutlass_container::bare_aac_config(config)?;
+                *header = Some(parse_asc(&config).ok_or_else(|| {
                     rejected("the AudioSpecificConfig cannot be written as ADTS".to_owned())
                 })?);
             }

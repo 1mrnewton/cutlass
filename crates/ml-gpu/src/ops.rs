@@ -218,12 +218,26 @@ impl Recorder<'_> {
             0,
             0,
         ];
+        // Four steps a load when every row of a (and, transposed, of b)
+        // starts on a whole four, in 128 rows a workgroup when there are
+        // more than 64.
+        let whole = |at: Strided| {
+            [at.offset, at.row, at.batch]
+                .iter()
+                .all(|v| v.is_multiple_of(4))
+        };
+        let fours =
+            size.m > 64 && size.k.is_multiple_of(4) && whole(a.1) && (!b_transposed || whole(b.1));
+        let (rows, pipeline) = if fours {
+            (128, &self.gpu.pipelines.matmul4[usize::from(b_transposed)])
+        } else {
+            (64, &self.gpu.pipelines.matmul)
+        };
         let groups = (
             self.gpu.groups(size.n.div_ceil(64))?,
-            self.gpu.groups(size.m.div_ceil(64))?,
+            self.gpu.groups(size.m.div_ceil(rows))?,
             self.gpu.groups(size.batch)?,
         );
-        let pipeline = &self.gpu.pipelines.matmul;
         self.dispatch(
             pipeline,
             &[&a.0.buffer, &b.0.buffer, &c.0.buffer],

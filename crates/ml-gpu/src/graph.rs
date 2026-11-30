@@ -152,7 +152,7 @@ const EPILOGUE: &str = include_str!("../shaders/graph/epilogue.wgsl");
 /// written out COUNT times, NAME standing for `0u`, `1u` and on. naga
 /// guards every loop against running forever, and that guard keeps the
 /// shader compiler from unrolling a hot loop itself.
-fn unroll(lines: &[&str]) -> String {
+pub(crate) fn unroll(lines: &[&str]) -> String {
     let mut out = String::new();
     let mut at = 0;
     while at < lines.len() {
@@ -1904,11 +1904,13 @@ impl GpuGraph {
 }
 
 /// How many runs to cut a product's `k` into, if any: when its output is
-/// so few 64 by 64 tiles that most of the GPU would wait while each
-/// tile's workgroup went down all of `k`. Each run is at least 128 long
-/// and they divide `k` evenly.
+/// so few tiles (of 64 columns by 64 rows, or by 128 when there are more
+/// than 64) that most of the GPU would wait while each tile's workgroup
+/// went down all of `k`. Each run is at least 128 long and they divide
+/// `k` evenly.
 fn slices_of(m: usize, n: usize, k: usize) -> Option<usize> {
-    let tiles = m.div_ceil(64) * n.div_ceil(64);
+    let rows = if m > 64 { 128 } else { 64 };
+    let tiles = m.div_ceil(rows) * n.div_ceil(64);
     if tiles >= 64 || k < 512 {
         return None;
     }

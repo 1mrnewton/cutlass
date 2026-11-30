@@ -490,6 +490,61 @@ fn products_match_the_cpu() {
     }
 }
 
+/// Products of more than 64 rows whose steps come in fours take
+/// matmul4.wgsl, `b` either way round: one head of several read in place,
+/// batches with `b` shared or not, ragged edges, a `k` of 4 and one in
+/// fours past its last 16, and a `k` that is not fours.
+#[test]
+fn products_four_steps_at_a_time_match_the_cpu() {
+    let Some(gpu) = gpu() else { return };
+    for (a_shape, b_shape, transposed) in [
+        (Shape::new(2, 3, 130, 20), Shape::new(2, 3, 20, 67), false),
+        (Shape::new(2, 3, 130, 20), Shape::new(2, 3, 67, 20), true),
+        (Shape::new(1, 2, 257, 36), Shape::new(1, 1, 36, 130), false),
+        (Shape::new(1, 2, 257, 36), Shape::new(1, 1, 130, 36), true),
+        (Shape::new(1, 1, 65, 4), Shape::new(1, 1, 3, 4), true),
+        (Shape::new(1, 1, 99, 19), Shape::new(1, 1, 70, 19), true),
+    ] {
+        let a = noise(a_shape.len().unwrap(), 31);
+        let bv = noise(b_shape.len().unwrap(), 32);
+        both!(
+            &gpu,
+            format!("matmul {a_shape:?} {b_shape:?} {transposed}"),
+            1e-5,
+            |b| {
+                let x = b.tensor(&a, a_shape).unwrap();
+                let y = b.tensor(&bv, b_shape).unwrap();
+                b.matmul(&x, &y, transposed).unwrap()
+            }
+        );
+    }
+    // A head's columns read in place: every fourth row of a wider map.
+    let wide = noise(160 * 48, 33);
+    let keys = noise(90 * 12, 34);
+    both!(&gpu, "a head in place", 1e-5, |b| {
+        let x = b.tensor(&wide, Shape::new(1, 1, 160, 48)).unwrap();
+        let x = b.channels(&x, 12, 12).unwrap();
+        let y = b.tensor(&keys, Shape::new(1, 1, 90, 12)).unwrap();
+        b.matmul(&x, &y, true).unwrap()
+    });
+    // Long enough to be cut into runs, each run four steps at a time.
+    let a = noise(200 * 2048, 35);
+    for transposed in [false, true] {
+        assert!(super::slices_of(200, 100, 2048).is_some());
+        let bv = noise(100 * 2048, 36);
+        let b_shape = if transposed {
+            Shape::rows(100, 2048)
+        } else {
+            Shape::rows(2048, 100)
+        };
+        both!(&gpu, format!("long product {transposed}"), 1e-4, |b| {
+            let x = b.tensor(&a, Shape::rows(200, 2048)).unwrap();
+            let y = b.tensor(&bv, b_shape).unwrap();
+            b.matmul(&x, &y, transposed).unwrap()
+        });
+    }
+}
+
 #[test]
 fn a_long_product_with_few_tiles_is_summed_in_runs_as_the_cpu_sums_it() {
     let Some(gpu) = gpu() else { return };
@@ -569,6 +624,63 @@ fn time_a_720p_convolution() {
         each * 1e3,
         flops / each / 1e12
     );
+}
+
+/// How fast attention's products and softmax run: SAM 2's memory
+/// attention (a share of 4096 queries over seven frames' memories and
+/// sixteen pointers) and Hiera's global attention (four heads of 96).
+#[test]
+#[ignore = "a timing, not a check"]
+fn time_attention_products() {
+    let Some(gpu) = gpu() else { return };
+    let mut b = GpuGraph::new(Arc::clone(&gpu));
+    for (batch, m, n, k) in [(1, 1167, 28_736, 256), (4, 2048, 4096, 96)] {
+        let q = b
+            .tensor(&noise(batch * m * k, 1), Shape::new(1, batch, m, k))
+            .unwrap();
+        let keys = b
+            .tensor(&noise(batch * n * k, 2), Shape::new(1, batch, n, k))
+            .unwrap();
+        let timed =
+            |name: &str,
+             b: &mut GpuGraph,
+             flops: f64,
+             run: &dyn Fn(&mut GpuGraph) -> <GpuGraph as Backend>::Tensor| {
+                let mut y = run(b);
+                b.read(&y).unwrap();
+                let runs = 8;
+                let start = std::time::Instant::now();
+                for _ in 0..runs {
+                    y = run(b);
+                }
+                b.read(&y).unwrap();
+                let each = start.elapsed().as_secs_f64() / f64::from(runs);
+                eprintln!(
+                    "{name} {batch} x {m} x {n} x {k}: {:.3} ms, {:.2} TFLOP/s",
+                    each * 1e3,
+                    flops / each / 1e12
+                );
+            };
+        let flops = 2.0 * (batch * m * n * k) as f64;
+        timed("q kT", &mut b, flops, &|b| {
+            b.matmul(&q, &keys, true).unwrap()
+        });
+        let scores = b.matmul(&q, &keys, true).unwrap();
+        timed("softmax", &mut b, 0.0, &|b| b.softmax(&scores).unwrap());
+        timed("attn v", &mut b, flops, &|b| {
+            b.matmul(&scores, &keys, false).unwrap()
+        });
+        // A peaked softmax, as trained attention makes: most weights
+        // tiny, many below f32's normal range.
+        let sharp = b.unary(Act::Affine(400.0, 0.0), &scores).unwrap();
+        let weights = b.softmax(&sharp).unwrap();
+        timed("peaked softmax", &mut b, 0.0, &|b| {
+            b.softmax(&sharp).unwrap()
+        });
+        timed("peaked attn v", &mut b, flops, &|b| {
+            b.matmul(&weights, &keys, false).unwrap()
+        });
+    }
 }
 
 /// How fast the linear layers of a vision transformer run: 1 by 1

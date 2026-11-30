@@ -116,6 +116,9 @@ pub(crate) struct Pipelines {
     /// The convolutions in f32, then in f16 when the GPU has it.
     conv: [wgpu::ComputePipeline; 2],
     conv4: [wgpu::ComputePipeline; 2],
+    /// Few rows and long sums: four rows a workgroup, the sum split four
+    /// ways.
+    conv_rows: wgpu::ComputePipeline,
     depthwise: wgpu::ComputePipeline,
     gather: wgpu::ComputePipeline,
     columns: wgpu::ComputePipeline,
@@ -125,6 +128,8 @@ pub(crate) struct Pipelines {
     group_stats: wgpu::ComputePipeline,
     group_apply: wgpu::ComputePipeline,
     pool: wgpu::ComputePipeline,
+    /// A mean over large regions, a workgroup each.
+    pool_mean: wgpu::ComputePipeline,
     resize: wgpu::ComputePipeline,
     permute: wgpu::ComputePipeline,
     copy: wgpu::ComputePipeline,
@@ -211,6 +216,11 @@ impl Pipelines {
                 build("graph conv4", &typed(CONV4, false), true),
                 build("graph conv4 half", &typed(CONV4, half), true),
             ],
+            conv_rows: build(
+                "graph conv rows",
+                include_str!("../shaders/graph/conv_rows.wgsl"),
+                true,
+            ),
             depthwise: build(
                 "graph depthwise",
                 include_str!("../shaders/graph/depthwise.wgsl"),
@@ -256,6 +266,11 @@ impl Pipelines {
                 include_str!("../shaders/graph/pool.wgsl"),
                 false,
             ),
+            pool_mean: build(
+                "graph pool mean",
+                include_str!("../shaders/graph/pool_mean.wgsl"),
+                false,
+            ),
             resize: build(
                 "graph resize",
                 include_str!("../shaders/graph/resize.wgsl"),
@@ -297,6 +312,10 @@ pub struct GpuGraph {
     pipes: Arc<Pipelines>,
     /// What has been recorded and not yet submitted.
     encoder: Option<wgpu::CommandEncoder>,
+    /// The compute pass open on it, as a [`Recorder`] keeps one.
+    pass: Option<Box<wgpu::ComputePass<'static>>>,
+    /// Dispatches recorded so far.
+    recorded: usize,
     /// Which of a pair of pipelines: 1 for half precision.
     precision: usize,
 }
@@ -431,6 +450,8 @@ impl GpuGraph {
             gpu,
             pipes,
             encoder: None,
+            pass: None,
+            recorded: 0,
             precision: 0,
         }
     }
@@ -463,6 +484,8 @@ impl GpuGraph {
 
     /// Run what has been recorded; [`Backend::read`] does this itself.
     pub fn flush(&mut self) {
+        // The pass is ended before its encoder finishes.
+        drop(self.pass.take());
         if let Some(encoder) = self.encoder.take() {
             self.gpu.queue.submit([encoder.finish()]);
         }
@@ -478,10 +501,12 @@ impl GpuGraph {
         let mut recorder = Recorder {
             gpu: &self.gpu,
             encoder,
+            pass: self.pass.take(),
         };
         let answer = record(&mut recorder);
-        let Recorder { encoder, .. } = recorder;
+        let Recorder { encoder, pass, .. } = recorder;
         self.encoder = Some(encoder);
+        self.pass = pass;
         answer
     }
 
@@ -502,6 +527,12 @@ impl GpuGraph {
         let mut words = params.to_vec();
         words.resize(params.len().div_ceil(4).max(1) * 4, 0);
         self.recording(|recorder| recorder.dispatch(pipeline, buffers, &words, groups));
+        // Submitted in batches, so the GPU starts on the first while the
+        // rest are recorded.
+        self.recorded += 1;
+        if self.recorded.is_multiple_of(SUBMIT_EVERY) {
+            self.flush();
+        }
         Ok(())
     }
 
@@ -573,6 +604,24 @@ impl GpuGraph {
             word(g.plain.unwrap_or(0))?,
         ];
         let nothing = self.gpu.nothing.clone();
+        let buffers = [
+            g.x,
+            g.weight,
+            g.extra,
+            g.residual.unwrap_or(&nothing),
+            g.out,
+        ];
+        let tiles = g.n.div_ceil(64) * g.m.div_ceil(128) * g.groups;
+        if tiles < ROWS_BELOW && g.k >= ROWS_FROM_K && g.m <= ROWS_UP_TO {
+            // Too few tiles to fill the GPU: four rows a workgroup instead.
+            let groups = (
+                word(g.n.div_ceil(64))?,
+                word(g.m.div_ceil(4))?,
+                word(g.groups)?,
+            );
+            let pipes = Arc::clone(&self.pipes);
+            return self.run(&pipes.conv_rows, &buffers, &params, groups);
+        }
         let groups = (
             word(g.n.div_ceil(64))?,
             word(g.m.div_ceil(128))?,
@@ -589,18 +638,7 @@ impl GpuGraph {
         } else {
             &pipes.conv[self.precision]
         };
-        self.run(
-            pipeline,
-            &[
-                g.x,
-                g.weight,
-                g.extra,
-                g.residual.unwrap_or(&nothing),
-                g.out,
-            ],
-            &params,
-            groups,
-        )
+        self.run(pipeline, &buffers, &params, groups)
     }
 
     /// A depthwise or gather dispatch: one value per invocation through a
@@ -701,6 +739,20 @@ impl GpuGraph {
         Ok(out)
     }
 }
+
+/// Below this many 128 by 64 tiles a convolution leaves most of a GPU
+/// idle, and runs four rows a workgroup instead, when its sums are long
+/// enough for the split to pay and its rows few: past 128 rows the tiles
+/// win again. On the M5 Pro this took PP-HumanSeg's pass from 7.4 ms to
+/// 6.5 ms.
+const ROWS_BELOW: usize = 16;
+const ROWS_FROM_K: usize = 64;
+const ROWS_UP_TO: usize = 128;
+/// Dispatches recorded between submissions: 6.5 ms to 5.9 ms for
+/// PP-HumanSeg's pass of about 150.
+const SUBMIT_EVERY: usize = 32;
+/// Regions of this many pixels or more are averaged a workgroup each.
+const WIDE_POOL: usize = 64;
 
 fn taps(spec: ConvSpec) -> usize {
     spec.kernel.0 * spec.kernel.1
@@ -1472,9 +1524,20 @@ impl GpuGraph {
             word(pads[1])?,
         ];
         let pipes = Arc::clone(&self.pipes);
-        let pipeline = &pipes.pool;
+        let region = s.h.div_ceil(shape.h.max(1)) * s.w.div_ceil(shape.w.max(1));
+        if mode == 0 && region >= WIDE_POOL && shape.pixels() <= 65_535 {
+            // A workgroup for each output pixel's sixteen channels.
+            let groups = (word(s.c.div_ceil(16))?, word(shape.pixels())?, 1);
+            self.run(
+                &pipes.pool_mean,
+                &[x.buffer(), out.buffer()],
+                &params,
+                groups,
+            )?;
+            return Ok(out);
+        }
         self.run(
-            pipeline,
+            &pipes.pool,
             &[x.buffer(), out.buffer()],
             &params,
             spread(count)?,

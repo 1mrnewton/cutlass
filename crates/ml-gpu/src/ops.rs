@@ -95,9 +95,14 @@ impl Recorder<'_> {
                 layout: &layout,
                 entries: &entries,
             });
-        let mut pass = self
-            .encoder
-            .begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+        let encoder = &mut self.encoder;
+        let pass = self.pass.get_or_insert_with(|| {
+            Box::new(
+                encoder
+                    .begin_compute_pass(&wgpu::ComputePassDescriptor::default())
+                    .forget_lifetime(),
+            )
+        });
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(groups.0, groups.1, groups.2);

@@ -105,6 +105,21 @@ fn conv_cases() -> Vec<(ConvSpec, Shape)> {
             ConvSpec::transposed(10, 4, 4, 2, 1),
             Shape::new(2, 6, 7, 10),
         ),
+        // Few rows and long sums, four rows a workgroup: a squeeze and
+        // excitation's 1x1 on one pixel, a deep 1x1 and 3x3s on a small map.
+        (
+            ConvSpec::square(960, 240, 1, 1, 0),
+            Shape::new(1, 1, 1, 960),
+        ),
+        (
+            ConvSpec::square(672, 130, 1, 1, 0),
+            Shape::new(1, 8, 14, 672),
+        ),
+        (ConvSpec::square(64, 48, 3, 1, 1), Shape::new(2, 5, 7, 64)),
+        (
+            ConvSpec::square(128, 96, 3, 2, 1).grouped(2),
+            Shape::new(1, 6, 5, 128),
+        ),
     ]
 }
 
@@ -268,6 +283,15 @@ fn pools_and_resizes_match_the_cpu() {
     for (oh, ow) in [(1, 1), (2, 2), (4, 3), (13, 10)] {
         both!(&gpu, format!("mean pool {oh}x{ow}"), 1e-6, |b| {
             let t = b.tensor(&x, shape).unwrap();
+            b.mean_pool(&t, oh, ow).unwrap()
+        });
+    }
+    // Regions large enough to be averaged a workgroup each.
+    let wide = Shape::new(2, 40, 33, 20);
+    let many = noise(wide.len().unwrap(), 14);
+    for (oh, ow) in [(1, 1), (2, 3), (3, 1)] {
+        both!(&gpu, format!("wide mean pool {oh}x{ow}"), 1e-6, |b| {
+            let t = b.tensor(&many, wide).unwrap();
             b.mean_pool(&t, oh, ow).unwrap()
         });
     }

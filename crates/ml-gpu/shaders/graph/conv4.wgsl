@@ -4,11 +4,12 @@
 // graph made to run in half (as burn runs these models on Apple GPUs).
 // In half, the 16 steps of one tile are summed in f16 and the tiles in
 // f32: summed in f16 throughout, a 64-channel layer of Real-ESRGAN ended
-// eleven levels from PyTorch. In f32 the steps go straight into the
-// sums: a second set of sums took registers enough to make the kernel
-// half again as slow. A line ending `// half` is kept in half alone, one
-// ending `// full` in f32 alone. 128 rows by 64 columns per workgroup of
-// 128, 8 by 8 per invocation, 16 steps at a time.
+// eleven levels from PyTorch. In f32 every step goes straight into the
+// sums (a line ending `// in half` is kept only in half, one ending
+// `// in f32` only in f32): a tile's sums kept apart as well held twice
+// the registers and ran a 720p layer 1.4 times as long. 128 rows by 64
+// columns per workgroup of 128, 8 by 8 per invocation, 16 steps at a
+// time.
 //
 // With `chunk` set (one group only), the workgroups' third side cuts the
 // steps into runs of `chunk`, and each run's sums are stored as they are
@@ -151,7 +152,7 @@ fn main(
         }
         // end unroll
         workgroupBarrier();
-        var part: array<vec4<hf>, 16>; // half
+        var part: array<vec4<hf>, 16>; // in half
         for (var kq = 0u; kq < 4u; kq++) {
             var a: array<vec4<hf>, 8>;
             // unroll r 8
@@ -162,16 +163,16 @@ fn main(
                 let b0 = tile_b[(kq * 4u + t) * 16u + local.x * 2u];
                 let b1 = tile_b[(kq * 4u + t) * 16u + local.x * 2u + 1u];
                 // unroll r 8
-                part[r * 2u] = fma(vec4<hf>(a[r][t]), b0, part[r * 2u]); // half
-                part[r * 2u + 1u] = fma(vec4<hf>(a[r][t]), b1, part[r * 2u + 1u]); // half
-                acc[r * 2u] = fma(vec4<f32>(a[r][t]), b0, acc[r * 2u]); // full
-                acc[r * 2u + 1u] = fma(vec4<f32>(a[r][t]), b1, acc[r * 2u + 1u]); // full
+                part[r * 2u] = fma(vec4<hf>(a[r][t]), b0, part[r * 2u]); // in half
+                part[r * 2u + 1u] = fma(vec4<hf>(a[r][t]), b1, part[r * 2u + 1u]); // in half
+                acc[r * 2u] = fma(vec4<f32>(a[r][t]), vec4<f32>(b0), acc[r * 2u]); // in f32
+                acc[r * 2u + 1u] = fma(vec4<f32>(a[r][t]), vec4<f32>(b1), acc[r * 2u + 1u]); // in f32
                 // end unroll
             }
             // end unroll
         }
         // unroll i 16
-        acc[i] += vec4<f32>(part[i]); // half
+        acc[i] += vec4<f32>(part[i]); // in half
         // end unroll
         workgroupBarrier();
     }

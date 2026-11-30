@@ -1,5 +1,5 @@
 //! Person segmentation fast enough to run on every frame: PaddleSeg's
-//! PP-HumanSeg v2 Lite on burn.
+//! PP-HumanSeg v2 Lite on cutlass-ml.
 //!
 //! A MobileNetV3 reads the frame. A context module pools its deepest layer
 //! at three grid sizes; four fusion steps carry that back up through the
@@ -10,32 +10,28 @@
 //! soft edge rather than hair-fine matting: it is for effects that follow
 //! a person as a clip plays, not for taking a background off.
 //!
+//! Every batch norm is folded into the convolution before it as the
+//! weights load, and the head's two classes into one margin, so each
+//! layer is one convolution with its activation, residual or gate.
+//!
 //! The frame is read with its short side [`HUMANSEG_SIDE`], each side a
 //! whole number of 32 pixels.
 
 use std::path::Path;
 
-use burn::module::Module;
-use burn::nn::conv::{Conv2d, Conv2dConfig};
-use burn::nn::{BatchNorm, BatchNormConfig, PaddingConfig2d};
-use burn::tensor::activation::{relu, sigmoid};
-use burn::tensor::module::adaptive_avg_pool2d;
-use burn::tensor::{Device, Tensor};
-use burn_store::{BurnpackStore, ModuleSnapshot, PyTorchToBurnAdapter, SafetensorsStore};
+use cutlass_ml::MlError;
+use cutlass_ml::graph::{Act, Backend, Binary, ConvSpec, Cpu, Post, Shape};
+use cutlass_ml_gpu::GpuGraph;
 
-use crate::device::load_weights;
-use crate::device::{self, Compute};
-use crate::matte_frame::{self, resize};
-use crate::{Image, Matte, Matter, VisionError};
+use crate::device::Compute;
+use crate::engine::{Place, Source, model_error};
+use crate::matte_net::{self, resize};
+use crate::{Image, Matte, Matter, VisionError, matte_frame};
 
-/// The weights, in the folder passed to [`HumanSeg::load`].
-pub const HUMANSEG_WEIGHTS: &str = "pphumanseg-lite.bpk";
-
-/// The same weights as `tools/vision-models/scripts/humanseg_weights.py`
-/// writes them, which [`HumanSeg::load`] reads when the folder has no
-/// [`HUMANSEG_WEIGHTS`]: the app's packages carry this, made with nothing
-/// but Python as they are packaged.
-pub const HUMANSEG_PUBLISHED: &str = "pphumanseg-lite.safetensors";
+/// The weights, in the folder passed to [`HumanSeg::load`]: PaddleSeg's
+/// training checkpoint as `tools/vision-models/scripts/humanseg_weights.py`
+/// lays it out, each array as Paddle saved it under PyTorch's names.
+pub const HUMANSEG_WEIGHTS: &str = "pphumanseg-lite.safetensors";
 
 /// Who made a model the app ships, for the licenses screen.
 #[derive(Clone, Copy, Debug)]
@@ -74,13 +70,8 @@ const LONGEST: u32 = 4 * HUMANSEG_SIDE;
 /// The frame is scaled from 0..1 to -1..1.
 const MEAN: [f32; 3] = [0.5; 3];
 const SPREAD: [f32; 3] = [0.5; 3];
-
-/// How a backbone block's convolutions are followed.
-#[derive(Clone, Copy)]
-enum Act {
-    Relu,
-    Hardswish,
-}
+/// Paddle's batch norm epsilon.
+const EPS: f32 = 1e-5;
 
 /// MobileNetV3 large's blocks: kernel, expanded channels, channels out,
 /// squeeze and excitation, activation, stride.
@@ -91,15 +82,15 @@ const BLOCKS: [(usize, usize, usize, bool, Act, usize); 15] = [
     (5, 72, 40, true, Act::Relu, 2),
     (5, 120, 40, true, Act::Relu, 1),
     (5, 120, 40, true, Act::Relu, 1),
-    (3, 240, 80, false, Act::Hardswish, 2),
-    (3, 200, 80, false, Act::Hardswish, 1),
-    (3, 184, 80, false, Act::Hardswish, 1),
-    (3, 184, 80, false, Act::Hardswish, 1),
-    (3, 480, 112, true, Act::Hardswish, 1),
-    (3, 672, 112, true, Act::Hardswish, 1),
-    (5, 672, 160, true, Act::Hardswish, 2),
-    (5, 960, 160, true, Act::Hardswish, 1),
-    (5, 960, 160, true, Act::Hardswish, 1),
+    (3, 240, 80, false, Act::HardSwish, 2),
+    (3, 200, 80, false, Act::HardSwish, 1),
+    (3, 184, 80, false, Act::HardSwish, 1),
+    (3, 184, 80, false, Act::HardSwish, 1),
+    (3, 480, 112, true, Act::HardSwish, 1),
+    (3, 672, 112, true, Act::HardSwish, 1),
+    (5, 672, 160, true, Act::HardSwish, 2),
+    (5, 960, 160, true, Act::HardSwish, 1),
+    (5, 960, 160, true, Act::HardSwish, 1),
 ];
 /// The blocks whose answers the head reads: strides 4, 8, 16 and 32.
 const TAPS: [usize; 4] = [2, 5, 11, 14];
@@ -111,312 +102,381 @@ const BINS: [usize; 3] = [1, 2, 4];
 const CONTEXT: usize = 128;
 /// The segmentation head's middle channels.
 const HEAD: usize = 16;
+/// The stem's channels.
+const STEM: usize = 16;
 
-/// A convolution and its batch norm.
-#[derive(Module, Debug)]
-struct ConvBn {
-    conv: Conv2d,
-    bn: BatchNorm,
+/// A convolution named `name` (`name.conv` with an optional bias, then
+/// the batch norm `name.bn`), the norm folded into its weights.
+fn conv_bn<B: Backend>(
+    b: &mut B,
+    weights: &dyn Source,
+    name: &str,
+    spec: ConvSpec,
+    bias: bool,
+    act: Act,
+) -> Result<B::Conv, MlError> {
+    let per_group = spec.inputs / spec.groups;
+    let (kh, kw) = spec.kernel;
+    let out = spec.outputs;
+    let weight = weights.get(&format!("{name}.conv.weight"), &[out, per_group, kh, kw])?;
+    let own_bias = if bias {
+        Some(weights.get(&format!("{name}.conv.bias"), &[out])?)
+    } else {
+        None
+    };
+    let norm = |part: &str| weights.get(&format!("{name}.bn.{part}"), &[out]);
+    let (gamma, beta) = (norm("weight")?, norm("bias")?);
+    let (mean, var) = (norm("running_mean")?, norm("running_var")?);
+    let scale: Vec<f32> = gamma
+        .iter()
+        .zip(var)
+        .map(|(g, v)| g / (v + EPS).sqrt())
+        .collect();
+    let taps = weight.len() / out;
+    let folded: Vec<f32> = weight
+        .iter()
+        .enumerate()
+        .map(|(at, w)| w * scale[at / taps])
+        .collect();
+    let shift: Vec<f32> = (0..out)
+        .map(|o| {
+            let before = own_bias.map_or(0.0, |bias| bias[o]);
+            (before - mean[o]).mul_add(scale[o], beta[o])
+        })
+        .collect();
+    b.conv_weights(spec, &folded, Some(&shift), Post::act(act))
 }
 
-/// Squeeze and excitation inside a backbone block.
-#[derive(Module, Debug)]
-struct Excite {
-    conv1: Conv2d,
-    conv2: Conv2d,
+/// A square convolution with half its side as padding.
+fn spec(inputs: usize, outputs: usize, side: usize, stride: usize) -> ConvSpec {
+    ConvSpec::square(inputs, outputs, side, stride, side / 2)
 }
 
-/// One MobileNetV3 block: expand, depthwise, excite, project.
-#[derive(Module, Debug)]
-struct Unit {
-    expand_conv: ConvBn,
-    bottleneck_conv: ConvBn,
-    mid_se: Option<Excite>,
-    linear_conv: ConvBn,
+/// One MobileNetV3 block: expand, depthwise, excite, project, and the
+/// input added back when the shape is kept.
+struct Unit<B: Backend> {
+    expand: B::Conv,
+    depthwise: B::Conv,
+    /// Squeeze and excitation: a 1x1 with ReLU, then one gated by Paddle's
+    /// hard sigmoid (slope 0.2, not PyTorch's 1/6).
+    excite: Option<(B::Conv, B::Conv)>,
+    project: B::Conv,
+    residual: bool,
 }
 
-#[derive(Module, Debug)]
-struct Backbone {
-    conv: ConvBn,
-    blocks: Vec<Unit>,
+/// A depthwise 3x3 with its batch norm, then a 1x1 with its batch norm and
+/// ReLU.
+struct Separable<B: Backend> {
+    depthwise: B::Conv,
+    pointwise: B::Conv,
 }
 
-/// A depthwise 3x3 convolution and batch norm, then a pointwise one with
-/// a batch norm and ReLU.
-#[derive(Module, Debug)]
-struct Separable {
-    depthwise: ConvBn,
-    pointwise: ConvBn,
-}
+impl<B: Backend> Separable<B> {
+    fn new(
+        b: &mut B,
+        weights: &dyn Source,
+        name: &str,
+        inputs: usize,
+        outputs: usize,
+    ) -> Result<Self, MlError> {
+        Ok(Self {
+            depthwise: conv_bn(
+                b,
+                weights,
+                &format!("{name}.depthwise"),
+                spec(inputs, inputs, 3, 1).grouped(inputs),
+                false,
+                Act::None,
+            )?,
+            pointwise: conv_bn(
+                b,
+                weights,
+                &format!("{name}.pointwise"),
+                spec(inputs, outputs, 1, 1),
+                true,
+                Act::Relu,
+            )?,
+        })
+    }
 
-#[derive(Module, Debug)]
-struct Context {
-    stages: Vec<ConvBn>,
-    conv_out: Separable,
+    fn forward(&self, b: &mut B, x: &B::Tensor) -> Result<B::Tensor, MlError> {
+        let y = b.conv(&self.depthwise, x, None)?;
+        b.conv(&self.pointwise, &y, None)
+    }
 }
 
 /// One fusion step: the shallower layer, convolved to the deeper step's
 /// channels, plus the deeper step scaled up to its size.
-#[derive(Module, Debug)]
-struct Fuse {
-    conv_x: Separable,
-    conv_out: Separable,
-}
-
-#[derive(Module, Debug)]
-struct Head {
-    cm: Context,
-    arm_list: Vec<Fuse>,
-    fuse_convs: Vec<Separable>,
-    last_conv: Separable,
-}
-
-#[derive(Module, Debug)]
-struct Out {
-    conv: Separable,
-    conv_out: Conv2d,
+struct Fuse<B: Backend> {
+    low: Separable<B>,
+    out: Separable<B>,
 }
 
 /// PP-HumanSeg v2 Lite, named as
 /// `tools/vision-models/scripts/humanseg_weights.py` names its weights.
-#[derive(Module, Debug)]
-struct Net {
-    backbone: Backbone,
-    head: Head,
-    out: Out,
+struct Net<B: Backend> {
+    stem: B::Conv,
+    units: Vec<Unit<B>>,
+    /// The context module: a 1x1 with ReLU for each of [`BINS`].
+    stages: Vec<B::Conv>,
+    context: Separable<B>,
+    arms: Vec<Fuse<B>>,
+    fuse: Vec<Separable<B>>,
+    last: Separable<B>,
+    out: Separable<B>,
+    /// The person class's logit less the background's, which is all a
+    /// two-way softmax's second share needs.
+    margin: B::Conv,
 }
 
-fn conv(
-    input: usize,
-    output: usize,
-    kernel: usize,
-    stride: usize,
-    groups: usize,
-    bias: bool,
-    device: &Device,
-) -> Conv2d {
-    let pad = kernel / 2;
-    Conv2dConfig::new([input, output], [kernel, kernel])
-        .with_stride([stride, stride])
-        .with_padding(PaddingConfig2d::Explicit(pad, pad, pad, pad))
-        .with_groups(groups)
-        .with_bias(bias)
-        .init(device)
-}
-
-fn conv_bn(
-    input: usize,
-    output: usize,
-    kernel: usize,
-    stride: usize,
-    groups: usize,
-    bias: bool,
-    device: &Device,
-) -> ConvBn {
-    ConvBn {
-        conv: conv(input, output, kernel, stride, groups, bias, device),
-        bn: BatchNormConfig::new(output).init(device),
-    }
-}
-
-fn separable(input: usize, output: usize, device: &Device) -> Separable {
-    Separable {
-        depthwise: conv_bn(input, input, 3, 1, input, false, device),
-        pointwise: conv_bn(input, output, 1, 1, 1, true, device),
-    }
-}
-
-impl Net {
-    fn new(device: &Device) -> Self {
-        let mut channels = 16;
-        let blocks = BLOCKS
-            .iter()
-            .map(|&(kernel, expanded, output, excite, _, stride)| {
-                let unit = Unit {
-                    expand_conv: conv_bn(channels, expanded, 1, 1, 1, false, device),
-                    bottleneck_conv: conv_bn(
-                        expanded, expanded, kernel, stride, expanded, false, device,
-                    ),
-                    mid_se: excite.then(|| Excite {
-                        conv1: conv(expanded, expanded / 4, 1, 1, 1, true, device),
-                        conv2: conv(expanded / 4, expanded, 1, 1, 1, true, device),
-                    }),
-                    linear_conv: conv_bn(expanded, output, 1, 1, 1, false, device),
+impl<B: Backend> Net<B> {
+    fn new(b: &mut B, weights: &dyn Source) -> Result<Self, MlError> {
+        let stem = conv_bn(
+            b,
+            weights,
+            "backbone.conv",
+            spec(3, STEM, 3, 2),
+            false,
+            Act::HardSwish,
+        )?;
+        let mut channels = STEM;
+        let mut units = Vec::with_capacity(BLOCKS.len());
+        for (i, &(kernel, expanded, output, excite, act, stride)) in BLOCKS.iter().enumerate() {
+            let name = format!("backbone.blocks.{i}");
+            let excite = if excite {
+                let squeezed = expanded / 4;
+                let gate = |b: &mut B, at: &str, inputs, outputs, act| {
+                    let weight = weights.get(
+                        &format!("{name}.mid_se.{at}.weight"),
+                        &[outputs, inputs, 1, 1],
+                    )?;
+                    let bias = weights.get(&format!("{name}.mid_se.{at}.bias"), &[outputs])?;
+                    b.conv_weights(
+                        spec(inputs, outputs, 1, 1),
+                        weight,
+                        Some(bias),
+                        Post::act(act),
+                    )
                 };
-                channels = output;
-                unit
-            })
-            .collect();
+                Some((
+                    gate(b, "conv1", expanded, squeezed, Act::Relu)?,
+                    gate(b, "conv2", squeezed, expanded, Act::HardSigmoid(0.2, 0.5))?,
+                ))
+            } else {
+                None
+            };
+            units.push(Unit {
+                expand: conv_bn(
+                    b,
+                    weights,
+                    &format!("{name}.expand_conv"),
+                    spec(channels, expanded, 1, 1),
+                    false,
+                    act,
+                )?,
+                depthwise: conv_bn(
+                    b,
+                    weights,
+                    &format!("{name}.bottleneck_conv"),
+                    spec(expanded, expanded, kernel, stride).grouped(expanded),
+                    false,
+                    act,
+                )?,
+                excite,
+                project: conv_bn(
+                    b,
+                    weights,
+                    &format!("{name}.linear_conv"),
+                    spec(expanded, output, 1, 1),
+                    false,
+                    Act::None,
+                )?,
+                residual: stride == 1 && channels == output,
+            });
+            channels = output;
+        }
         let tapped = TAPS.map(|tap| BLOCKS[tap].2);
-        let arm_list = (0..TAPS.len())
+        let stages = (0..BINS.len())
             .map(|i| {
-                let deeper = FUSED.get(i + 1).copied().unwrap_or(CONTEXT);
-                Fuse {
-                    conv_x: separable(tapped[i], deeper, device),
-                    conv_out: separable(deeper, FUSED[i], device),
-                }
+                conv_bn(
+                    b,
+                    weights,
+                    &format!("head.cm.stages.{i}"),
+                    spec(tapped[3], CONTEXT, 1, 1),
+                    true,
+                    Act::Relu,
+                )
             })
-            .collect();
-        Self {
-            backbone: Backbone {
-                conv: conv_bn(3, 16, 3, 2, 1, false, device),
-                blocks,
-            },
-            head: Head {
-                cm: Context {
-                    stages: BINS
-                        .iter()
-                        .map(|_| conv_bn(tapped[3], CONTEXT, 1, 1, 1, true, device))
-                        .collect(),
-                    conv_out: separable(CONTEXT, CONTEXT, device),
-                },
-                arm_list,
-                fuse_convs: FUSED[1..]
-                    .iter()
-                    .map(|&from| separable(from, FUSED[0], device))
-                    .collect(),
-                last_conv: separable(FUSED.len() * FUSED[0], FUSED[0], device),
-            },
-            out: Out {
-                conv: separable(FUSED[0], HEAD, device),
-                conv_out: conv(HEAD, 2, 1, 1, 1, false, device),
-            },
+            .collect::<Result<_, _>>()?;
+        let context = Separable::new(b, weights, "head.cm.conv_out", CONTEXT, CONTEXT)?;
+        let mut arms = Vec::with_capacity(TAPS.len());
+        for (i, (low, fused)) in tapped.iter().zip(FUSED).enumerate() {
+            let deeper = FUSED.get(i + 1).copied().unwrap_or(CONTEXT);
+            let name = format!("head.arm_list.{i}");
+            arms.push(Fuse {
+                low: Separable::new(b, weights, &format!("{name}.conv_x"), *low, deeper)?,
+                out: Separable::new(b, weights, &format!("{name}.conv_out"), deeper, fused)?,
+            });
         }
+        let fuse = FUSED[1..]
+            .iter()
+            .enumerate()
+            .map(|(i, from)| {
+                Separable::new(b, weights, &format!("head.fuse_convs.{i}"), *from, FUSED[0])
+            })
+            .collect::<Result<_, _>>()?;
+        let last = Separable::new(
+            b,
+            weights,
+            "head.last_conv",
+            FUSED.len() * FUSED[0],
+            FUSED[0],
+        )?;
+        let out = Separable::new(b, weights, "out.conv", FUSED[0], HEAD)?;
+        let classes = weights.get("out.conv_out.weight", &[2, HEAD, 1, 1])?;
+        let difference: Vec<f32> = (0..HEAD).map(|i| classes[HEAD + i] - classes[i]).collect();
+        let margin = b.conv_weights(spec(HEAD, 1, 1, 1), &difference, None, Post::default())?;
+        Ok(Self {
+            stem,
+            units,
+            stages,
+            context,
+            arms,
+            fuse,
+            last,
+            out,
+            margin,
+        })
     }
-}
 
-/// MobileNetV3's hard swish, `x * relu6(x + 3) / 6`.
-fn hardswish(x: Tensor<4>) -> Tensor<4> {
-    x.clone() * (x + 3.0).clamp(0.0, 6.0) / 6.0
-}
-
-impl ConvBn {
-    fn forward(&self, x: Tensor<4>) -> Tensor<4> {
-        self.bn.forward(self.conv.forward(x))
-    }
-}
-
-impl Separable {
-    fn forward(&self, x: Tensor<4>) -> Tensor<4> {
-        relu(self.pointwise.forward(self.depthwise.forward(x)))
-    }
-}
-
-impl Excite {
-    fn forward(&self, x: Tensor<4>) -> Tensor<4> {
-        let squeezed = x.clone().mean_dim(2).mean_dim(3);
-        let weights = self.conv2.forward(relu(self.conv1.forward(squeezed)));
-        // Paddle's hard sigmoid with its slope 0.2, not PyTorch's 1/6.
-        x * (weights * 0.2 + 0.5).clamp(0.0, 1.0)
-    }
-}
-
-impl Unit {
-    fn forward(&self, x: Tensor<4>, act: Act) -> Tensor<4> {
-        let act = |x| match act {
-            Act::Relu => relu(x),
-            Act::Hardswish => hardswish(x),
-        };
-        let mut y = act(self.expand_conv.forward(x.clone()));
-        y = act(self.bottleneck_conv.forward(y));
-        if let Some(excite) = &self.mid_se {
-            y = excite.forward(y);
-        }
-        let y = self.linear_conv.forward(y);
-        if x.dims() == y.dims() { x + y } else { y }
-    }
-}
-
-/// `x` at the height and width of `like`.
-fn up_to(x: Tensor<4>, like: &Tensor<4>) -> Tensor<4> {
-    let [_, _, h, w] = like.dims();
-    resize(x, [h, w])
-}
-
-impl Net {
-    /// The share of each pixel that is a person, `[1, 1, h, w]`, for a
-    /// normalized frame whose sides are whole multiples of 32.
-    fn forward(&self, img: Tensor<4>) -> Tensor<4> {
-        let [_, _, h, w] = img.dims();
-        let mut x = hardswish(self.backbone.conv.forward(img));
+    /// The share of each pixel that is a person, one channel at the frame's
+    /// size, for a normalized frame whose sides are whole multiples of 32.
+    fn forward(&self, b: &mut B, img: &B::Tensor) -> Result<B::Tensor, MlError> {
+        let size = b.shape(img);
+        let mut x = b.conv(&self.stem, img, None)?;
         let mut taps = Vec::with_capacity(TAPS.len());
-        for (index, (unit, block)) in self.backbone.blocks.iter().zip(BLOCKS).enumerate() {
-            x = unit.forward(x, block.4);
+        for (index, unit) in self.units.iter().enumerate() {
+            let mut y = b.conv(&unit.expand, &x, None)?;
+            y = b.conv(&unit.depthwise, &y, None)?;
+            if let Some((squeeze, gate)) = &unit.excite {
+                let pooled = b.mean_pool(&y, 1, 1)?;
+                let squeezed = b.conv(squeeze, &pooled, None)?;
+                let gated = b.conv(gate, &squeezed, None)?;
+                y = b.binary(Binary::Mul, &y, &gated)?;
+            }
+            x = b.conv(&unit.project, &y, unit.residual.then_some(&x))?;
             if TAPS.contains(&index) {
                 taps.push(x.clone());
             }
         }
 
-        let head = &self.head;
-        let deepest = &taps[TAPS.len() - 1];
-        let [batch, _, dh, dw] = deepest.dims();
-        let pooled = head.cm.stages.iter().zip(BINS).fold(
-            Tensor::zeros([batch, CONTEXT, dh, dw], &deepest.device()),
-            |sum, (stage, bin)| {
-                let pooled = adaptive_avg_pool2d(deepest.clone(), [bin, bin]);
-                sum + up_to(relu(stage.forward(pooled)), deepest)
-            },
-        );
-        let mut high = head.cm.conv_out.forward(pooled);
+        let deepest = taps.last().ok_or(MlError::Shape)?;
+        let d = b.shape(deepest);
+        // Each pooled grid back at the deepest layer's size, summed; the
+        // 1x1 grid is one value a channel, spread over the map as it adds.
+        let mut sum: Option<B::Tensor> = None;
+        let mut whole = None;
+        for (stage, bin) in self.stages.iter().zip(BINS) {
+            let pooled = b.mean_pool(deepest, bin, bin)?;
+            let pooled = b.conv(stage, &pooled, None)?;
+            if bin == 1 {
+                whole = Some(pooled);
+                continue;
+            }
+            let up = resize(b, &pooled, d.h, d.w)?;
+            sum = Some(match sum {
+                Some(sum) => b.binary(Binary::Add, &sum, &up)?,
+                None => up,
+            });
+        }
+        let pooled = match (sum, whole) {
+            (Some(sum), Some(whole)) => b.binary(Binary::Add, &sum, &whole)?,
+            (Some(only), None) => only,
+            _ => return Err(MlError::Shape),
+        };
+        let mut high = self.context.forward(b, &pooled)?;
         let mut fused = Vec::with_capacity(TAPS.len());
-        for (fuse, low) in head.arm_list.iter().zip(&taps).rev() {
-            let low = fuse.conv_x.forward(low.clone());
-            high = fuse.conv_out.forward(up_to(high, &low) + low);
+        for (fuse, low) in self.arms.iter().zip(&taps).rev() {
+            let low = fuse.low.forward(b, low)?;
+            let l = b.shape(&low);
+            let up = resize(b, &high, l.h, l.w)?;
+            let joined = b.binary(Binary::Add, &up, &low)?;
+            high = fuse.out.forward(b, &joined)?;
             fused.push(high.clone());
         }
         fused.reverse();
-        let finest = &fused[0];
+        let finest = fused.first().ok_or(MlError::Shape)?;
+        let f = b.shape(finest);
         let mut joined = vec![finest.clone()];
-        for (conv, deeper) in head.fuse_convs.iter().zip(&fused[1..]) {
-            joined.push(up_to(conv.forward(deeper.clone()), finest));
+        for (conv, deeper) in self.fuse.iter().zip(&fused[1..]) {
+            let made = conv.forward(b, deeper)?;
+            joined.push(resize(b, &made, f.h, f.w)?);
         }
-        let features = head.last_conv.forward(Tensor::cat(joined, 1));
-
-        let logits = self.out.conv_out.forward(self.out.conv.forward(features));
-        let [batch, _, fh, fw] = logits.dims();
-        // A two-way softmax's second share is the sigmoid of the margin,
-        // and scaling is linear, so the margin is scaled up alone.
-        let margin = logits.clone().slice([0..batch, 1..2, 0..fh, 0..fw])
-            - logits.slice([0..batch, 0..1, 0..fh, 0..fw]);
-        sigmoid(resize(margin, [h, w]))
+        let parts: Vec<&B::Tensor> = joined.iter().collect();
+        let features = b.concat(&parts)?;
+        let features = self.last.forward(b, &features)?;
+        let features = self.out.forward(b, &features)?;
+        let margin = b.conv(&self.margin, &features, None)?;
+        // Scaling is linear, so the margin is scaled up alone.
+        let margin = resize(b, &margin, size.h, size.w)?;
+        b.unary(Act::Sigmoid, &margin)
     }
 }
 
-/// PP-HumanSeg v2 Lite, loaded on one device.
+/// The model built for one processor.
+enum Built {
+    Cpu(Box<Net<Cpu>>),
+    Gpu {
+        place: Place,
+        net: Box<Net<GpuGraph>>,
+    },
+}
+
+/// PP-HumanSeg v2 Lite, loaded on one processor.
 pub struct HumanSeg {
-    device: Device,
-    model: Net,
+    net: Built,
 }
 
 impl HumanSeg {
-    /// Loads [`HUMANSEG_WEIGHTS`] from the folder `weights`, or when it is
-    /// not there, [`HUMANSEG_PUBLISHED`].
+    /// Loads [`HUMANSEG_WEIGHTS`] from the folder `weights`.
     pub fn load(weights: &Path, compute: Compute) -> Result<Self, VisionError> {
-        let device = device::device(compute)?;
-        let burnpack = weights.join(HUMANSEG_WEIGHTS);
-        let model = if burnpack.is_file() || !weights.join(HUMANSEG_PUBLISHED).is_file() {
-            let mut model = Net::new(&device);
-            load_weights(&mut model, &burnpack)?;
-            model
-        } else {
-            published(&weights.join(HUMANSEG_PUBLISHED), &device)?
+        let path = weights.join(HUMANSEG_WEIGHTS);
+        let refused = |message: String| VisionError::Weights {
+            path: path.clone(),
+            message,
         };
-        Ok(Self { device, model })
+        if !path.is_file() {
+            return Err(refused("missing".into()));
+        }
+        let file =
+            crate::engine::read_weights(&path, "").map_err(|error| refused(error.to_string()))?;
+        Self::from(&file, compute).map_err(|error| match error {
+            VisionError::Model { message } => refused(message),
+            other => other,
+        })
     }
 
-    /// Whether the folder `weights` holds the model in either form.
+    /// Whether the folder `weights` holds the model.
     #[must_use]
     pub fn present(weights: &Path) -> bool {
-        weights.join(HUMANSEG_WEIGHTS).is_file() || weights.join(HUMANSEG_PUBLISHED).is_file()
+        weights.join(HUMANSEG_WEIGHTS).is_file()
     }
 
-    /// The model with random weights: the same work as the real one, for
-    /// timing and for tests that only check shapes.
-    #[cfg(test)]
-    pub(crate) fn untrained(compute: Compute) -> Result<Self, VisionError> {
-        let device = device::device(compute)?;
-        let model = Net::new(&device);
-        Ok(Self { device, model })
+    /// The model from weights by name, built for `compute`, in full
+    /// precision.
+    pub(crate) fn from(weights: &dyn Source, compute: Compute) -> Result<Self, VisionError> {
+        let net = match Place::of(compute, false)? {
+            Place::Cpu => Built::Cpu(Box::new(Net::new(&mut Cpu, weights).map_err(model_error)?)),
+            Place::Gpu { gpu, half } => {
+                let mut b = Place::graph(&gpu, half);
+                let net = Box::new(Net::new(&mut b, weights).map_err(model_error)?);
+                Built::Gpu {
+                    place: Place::Gpu { gpu, half },
+                    net,
+                }
+            }
+        };
+        Ok(Self { net })
     }
 
     /// The size a `width` by `height` frame is read at.
@@ -425,13 +485,37 @@ impl HumanSeg {
         matte_frame::read_size(width, height, HUMANSEG_SIDE, MULTIPLE, LONGEST)
     }
 
-    /// The share of each pixel kept, `[1, 1, h, w]` at the size read.
-    fn kept(&self, image: &Image<'_>) -> Result<Tensor<4>, VisionError> {
+    /// The share of each pixel of `image` kept, scaled from the size read
+    /// to `out` (width, height).
+    fn kept(&self, image: &Image<'_>, out: Option<(u32, u32)>) -> Result<Vec<f32>, VisionError> {
         let (width, height) = matte_frame::check(image)?;
         let size = Self::read_size(width, height);
-        let frame = matte_frame::input(image, size, MEAN, SPREAD, &self.device)?;
-        Ok(self.model.forward(frame))
+        let values = matte_net::input(image, size, MEAN, SPREAD)?;
+        let shape = matte_net::frame_shape(size.0, size.1);
+        let out = out.unwrap_or(size);
+        match &self.net {
+            Built::Cpu(net) => run_on(&mut Cpu, net, &values, shape, out),
+            Built::Gpu {
+                place: Place::Gpu { gpu, half },
+                net,
+            } => run_on(&mut Place::graph(gpu, *half), net, &values, shape, out),
+            Built::Gpu { .. } => Err(MlError::Device),
+        }
+        .map_err(model_error)
     }
+}
+
+fn run_on<B: Backend>(
+    b: &mut B,
+    net: &Net<B>,
+    values: &[f32],
+    shape: Shape,
+    out: (u32, u32),
+) -> Result<Vec<f32>, MlError> {
+    let x = b.tensor(values, shape)?;
+    let kept = net.forward(b, &x)?;
+    let kept = resize(b, &kept, out.1 as usize, out.0 as usize)?;
+    b.read(&kept)
 }
 
 impl Matter for HumanSeg {
@@ -440,49 +524,9 @@ impl Matter for HumanSeg {
     }
 
     fn matte(&mut self, image: &Image<'_>) -> Result<Matte, VisionError> {
-        let kept = self.kept(image)?;
-        matte_frame::to_matte(kept, image.width, image.height)
+        let kept = self.kept(image, Some((image.width, image.height)))?;
+        matte_net::matte(&kept, image.width, image.height)
     }
-}
-
-/// Reads the safetensors `tools/vision-models/scripts/humanseg_weights.py`
-/// makes from PaddleSeg's checkpoint, and writes it to `to` as `.bpk` for
-/// [`HumanSeg::load`]. Run once, offline.
-pub fn convert_humanseg(from: &Path, to: &Path) -> Result<(), VisionError> {
-    let model = published(from, &Device::flex())?;
-    let mut out = BurnpackStore::from_file(to).overwrite(true);
-    model
-        .save_into(&mut out)
-        .map_err(|error| VisionError::Weights {
-            path: to.to_path_buf(),
-            message: error.to_string(),
-        })
-}
-
-/// The model with the weights `humanseg_weights.py` wrote to `from`, every
-/// one of them used and none missing.
-fn published(from: &Path, device: &Device) -> Result<Net, VisionError> {
-    let refused = |message: String| VisionError::Weights {
-        path: from.to_path_buf(),
-        message,
-    };
-    if !from.is_file() {
-        return Err(refused("missing".into()));
-    }
-    let mut model = Net::new(device);
-    let mut store = SafetensorsStore::from_file(from)
-        .with_from_adapter(PyTorchToBurnAdapter)
-        .allow_partial(true);
-    let applied = model
-        .load_from(&mut store)
-        .map_err(|error| refused(error.to_string()))?;
-    if !applied.errors.is_empty() || !applied.missing.is_empty() || !applied.unused.is_empty() {
-        return Err(refused(format!(
-            "{:?} failed, {:?} are missing and {:?} unused",
-            applied.errors, applied.missing, applied.unused
-        )));
-    }
-    Ok(model)
 }
 
 #[cfg(test)]

@@ -57,10 +57,13 @@ mod gpu_check;
 mod humanseg;
 mod interpolate;
 mod job;
+#[cfg(test)]
+mod made_up;
 mod mask;
 mod matte;
 mod matte_frame;
 mod matte_job;
+mod matte_net;
 mod matting;
 mod mobile_sam;
 mod palm;
@@ -81,9 +84,7 @@ pub use deflicker::{DEFLICKER_REACH, Deflicker, mean_brightness};
 pub use denoise::{
     DENOISE_MAX_SIDE, DENOISE_WEIGHTS, DenoiseStream, Denoiser, MAX_NOISE, MIN_NOISE,
 };
-pub use depth::{
-    DEPTH_MAX_SIDE, DEPTH_SIDE, DEPTH_WEIGHTS, DepthMap, DepthModel, convert_depth_anything,
-};
+pub use depth::{DEPTH_MAX_SIDE, DEPTH_SIDE, DEPTH_WEIGHTS, DepthMap, DepthModel};
 pub use detect::{BODY_WEIGHTS, Detector, FACE_WEIGHTS, Found, HAND_WEIGHTS, Part};
 pub use device::{Compute, gpu_available, gpu_trusted, keep_kernels_in, trust_gpu};
 pub use enhance::{ENHANCE_MAX_SIDE, ENHANCE_WEIGHTS, Enhanced, Enhancer, SCALE};
@@ -93,7 +94,6 @@ pub use frame::MAX_SIDE;
 pub use gpu_check::{GpuCheck, check_gpu};
 pub use humanseg::{
     HUMANSEG_CREDIT, HUMANSEG_MODEL, HUMANSEG_SIDE, HUMANSEG_WEIGHTS, HumanSeg, ModelCredit,
-    convert_humanseg,
 };
 pub use interpolate::{INTERPOLATE_MAX_SIDE, INTERPOLATE_WEIGHTS, Interpolator, Prepared};
 pub use job::{JobError, SelectJob};
@@ -103,7 +103,7 @@ pub use matte_frame::MATTE_MAX_SIDE;
 pub use matte_job::{MATTE_SIDE, follow_clip, matte_clip, matte_size};
 pub use matting::{MATTING_MODEL, MATTING_MULTIPLE, MATTING_SIDE, MATTING_WEIGHTS, Matting};
 pub use mobile_sam::{MOBILE_SAM_WEIGHTS, MobileSam};
-pub use portrait::{PORTRAIT_MODEL, PORTRAIT_SIDE, PORTRAIT_WEIGHTS, Portrait, convert_modnet};
+pub use portrait::{PORTRAIT_MODEL, PORTRAIT_SIDE, PORTRAIT_WEIGHTS, Portrait};
 pub use reframe_job::{REFRAME_SIDE, find_subjects, subject_of};
 pub use relight_job::{RELIGHT_SIDE, relight_clip};
 

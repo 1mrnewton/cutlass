@@ -721,6 +721,16 @@ impl<B: Backend> Backend for Timed<'_, B> {
         let s = self.b.shape(x);
         self.time(format!("softmax {s:?}"), |b| b.softmax(x))
     }
+    fn attention(
+        &mut self,
+        q: &Self::Tensor,
+        k: &Self::Tensor,
+        v: &Self::Tensor,
+        extra: &[&Self::Tensor],
+    ) -> Result<Self::Tensor, MlError> {
+        let s = self.b.shape(q);
+        self.time(format!("attention {s:?}"), |b| b.attention(q, k, v, extra))
+    }
     fn layer_norm(
         &mut self,
         x: &Self::Tensor,

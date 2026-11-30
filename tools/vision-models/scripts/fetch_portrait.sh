@@ -1,18 +1,17 @@
 #!/usr/bin/env bash
 # Downloads MODNet (Apache-2.0) as Xenova published it for transformers.js,
-# checks its hash, reads its weights out of the ONNX file, converts them
-# into the vision crate's .bpk, and writes the reference its portrait test
-# checks burn against. Everything lands in local-files/models/portrait
-# beside the repository, and the .bpk is also copied into the desktop app's
-# Models/portrait folder, where a release build looks for it. Set
-# CUTLASS_MODELS to put it in another Models folder (a home the user
-# chose), or to an empty string to skip the copy.
+# checks its hash, installs the ONNX file as modnet.onnx (the vision crate
+# reads its weights straight from it), and writes the reference its
+# portrait test checks against. Everything lands in local-files/models/
+# portrait beside the repository, and modnet.onnx is also copied into the
+# desktop app's Models/portrait folder, where a release build looks for
+# it. Set CUTLASS_MODELS to put it in another Models folder (a home the
+# user chose), or to an empty string to skip the copy.
 #
 # There is no PyTorch checkpoint of MODNet on Hugging Face; the ONNX file
 # is the full-precision export of the official one.
 #
-# Needs curl, cargo, and uv (onnx and onnxruntime run in a throwaway
-# environment).
+# Needs curl and uv (onnxruntime runs in a throwaway environment).
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -47,10 +46,8 @@ if [ "$got" != "$want" ]; then
     exit 1
 fi
 mv "$work/model.onnx" "$work/preprocessor_config.json" "$out/hf/"
+cp "$out/hf/model.onnx" "$out/modnet.onnx"
 
-(cd "$here" && uv run --no-project --with onnx --with numpy --with safetensors \
-    python -I scripts/portrait_weights.py "$out/hf/model.onnx" "$out/hf/modnet.safetensors")
-(cd "$repo" && cargo run -q -p cutlass-vision --example convert_portrait -- "$out/hf/modnet.safetensors" "$out")
 (cd "$here" && uv run --no-project --with onnxruntime --with numpy --with safetensors \
     python -I scripts/portrait_reference.py "$out/hf/model.onnx" "$out/reference_frame.safetensors")
 
@@ -67,7 +64,7 @@ app_models() {
 models="$(app_models)"
 if [ -n "$models" ]; then
     mkdir -p "$models/portrait"
-    cp "$out/modnet.bpk" "$models/portrait/modnet.bpk.part"
-    mv "$models/portrait/modnet.bpk.part" "$models/portrait/modnet.bpk"
-    echo "installed $models/portrait/modnet.bpk"
+    cp "$out/modnet.onnx" "$models/portrait/modnet.onnx.part"
+    mv "$models/portrait/modnet.onnx.part" "$models/portrait/modnet.onnx"
+    echo "installed $models/portrait/modnet.onnx"
 fi

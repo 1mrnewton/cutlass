@@ -416,6 +416,28 @@ pub trait Backend {
     /// Softmax along the channels.
     fn softmax(&mut self, x: &Self::Tensor) -> Result<Self::Tensor, MlError>;
 
+    /// Attention for each of the first two sides: `softmax(q · kᵀ + each
+    /// of `extra`) · v`, where `q` is `m` by `d` and `k` and `v` are `n`
+    /// by `d`, and each extra map is `m` by `n`. `k`, `v` and the extra
+    /// maps may have first sides of 1, used for every one of `q`'s, as
+    /// [`Backend::matmul`] and [`Backend::binary`] spread them. Any
+    /// scale is the caller's, folded into `q`. A backend may run it
+    /// without writing the scores out.
+    fn attention(
+        &mut self,
+        q: &Self::Tensor,
+        k: &Self::Tensor,
+        v: &Self::Tensor,
+        extra: &[&Self::Tensor],
+    ) -> Result<Self::Tensor, MlError> {
+        let mut scores = self.matmul(q, k, true)?;
+        for map in extra {
+            scores = self.binary(Binary::Add, &scores, map)?;
+        }
+        let shares = self.softmax(&scores)?;
+        self.matmul(&shares, v, false)
+    }
+
     /// Layer norm along the channels, then times `weight` plus `bias`
     /// (each one value per channel).
     fn layer_norm(

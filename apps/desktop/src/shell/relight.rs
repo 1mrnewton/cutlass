@@ -117,13 +117,9 @@ impl Shell {
         }
         let readers = self.readers.clone();
         let encoders = self.encoders.clone();
-        let kernels = Shell::home().cache().join("kernels");
         self.start_job(RELIGHT_JOB, move |progress| {
             progress.stage("Loading the model");
             let compute = crate::gpu_trust::compute();
-            if let Err(error) = cutlass_vision::keep_kernels_in(&kernels) {
-                cutlass_logger::warn!("kernel cache: {error}");
-            }
             let made = DepthModel::load(&dir, compute)
                 .map_err(|error| Some(error.to_string()))
                 .and_then(|model| {

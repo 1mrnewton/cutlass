@@ -3,6 +3,7 @@ use std::time::Instant;
 
 use super::*;
 use crate::MATTE_MAX_SIDE;
+use crate::made_up::{Made, gpu_or_skip, made_up};
 use crate::matte_frame::real;
 
 const REQUIRE: &str = "CUTLASS_REQUIRE_PORTRAIT_MODEL";
@@ -37,6 +38,11 @@ fn frame(width: u32, height: u32) -> Vec<u8> {
         }
     }
     rgb
+}
+
+/// Every weight the model reads, made up.
+fn untrained() -> Made {
+    made_up(11, |weights| Net::new(&mut Cpu, weights).map(|_| ()))
 }
 
 /// The frame and what onnxruntime made of it, from
@@ -74,7 +80,7 @@ fn against_onnxruntime(compute: Compute) -> Option<(f32, f32)> {
     let model = Portrait::load(&local_models(), compute).unwrap();
     let frame = image(512, 640, &rgb);
     assert_eq!(Portrait::read_size(512, 640), (512, 640));
-    let got = matte_frame::values(model.kept(&frame).unwrap()).unwrap();
+    let got = model.kept(&frame, None).unwrap();
     assert_eq!(got.len(), expected.len());
     let kept = expected.iter().filter(|v| **v > 0.5).count();
     assert!(
@@ -100,10 +106,10 @@ fn the_cpu_matches_onnxruntime() {
 }
 
 #[test]
-#[ignore = "needs a GPU"]
 fn the_gpu_matches_onnxruntime() {
-    // Trusted as the editor trusts a GPU that passed the check.
-    crate::trust_gpu(crate::check_gpu().ok());
+    if !gpu_or_skip() {
+        return;
+    }
     if let Some((worst, mean)) = against_onnxruntime(Compute::Gpu) {
         real::say(&format!("modnet gpu: worst {worst}, mean {mean}"));
         assert!(worst < 2e-3 && mean < 1e-5, "worst {worst}, mean {mean}");
@@ -111,8 +117,31 @@ fn the_gpu_matches_onnxruntime() {
 }
 
 #[test]
+fn the_gpu_makes_what_the_cpu_makes() {
+    if !gpu_or_skip() {
+        return;
+    }
+    let weights = untrained();
+    let cpu = Portrait::from(&weights, Compute::Cpu).unwrap();
+    let gpu = Portrait::from(&weights, Compute::Gpu).unwrap();
+    let rgb = frame(200, 120);
+    let a = cpu.kept(&image(200, 120, &rgb), None).unwrap();
+    let b = gpu.kept(&image(200, 120, &rgb), None).unwrap();
+    assert_eq!(a.len(), b.len());
+    let worst = a
+        .iter()
+        .zip(&b)
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0, f32::max);
+    assert!(worst < 1e-4, "{worst}");
+    // Not a flat answer, which any two backends would agree on.
+    let spread = a.iter().copied().fold(f32::MIN, f32::max) - a.iter().copied().fold(1.0, f32::min);
+    assert!(spread > 1e-3, "{spread}");
+}
+
+#[test]
 fn a_matte_comes_back_at_the_frame_size() {
-    let mut model = Portrait::untrained(Compute::Cpu).unwrap();
+    let mut model = Portrait::from(&untrained(), Compute::Cpu).unwrap();
     assert_eq!(model.id(), PORTRAIT_MODEL);
     let rgb = frame(70, 40);
     let matte = model.matte(&image(70, 40, &rgb)).unwrap();
@@ -124,7 +153,7 @@ fn a_matte_comes_back_at_the_frame_size() {
 
 #[test]
 fn an_empty_wrong_sized_or_huge_frame_is_refused() {
-    let mut model = Portrait::untrained(Compute::Cpu).unwrap();
+    let mut model = Portrait::from(&untrained(), Compute::Cpu).unwrap();
     for (w, h, bytes) in [
         (0, 4, 0),
         (4, 4, 47),
@@ -143,40 +172,58 @@ fn an_empty_wrong_sized_or_huge_frame_is_refused() {
 }
 
 #[test]
-fn saved_weights_load_back_and_damaged_or_missing_ones_are_refused() {
-    let dir = scratch("round-trip");
-    let mut saved = Portrait::untrained(Compute::Cpu).unwrap();
-    let mut store = BurnpackStore::from_file(dir.join(PORTRAIT_WEIGHTS)).overwrite(true);
-    saved.model.save_into(&mut store).unwrap();
-    let mut loaded = Portrait::load(&dir, Compute::Cpu).unwrap();
-    let rgb = frame(64, 64);
-    assert_eq!(
-        saved.matte(&image(64, 64, &rgb)).unwrap(),
-        loaded.matte(&image(64, 64, &rgb)).unwrap()
-    );
+fn missing_damaged_or_foreign_weights_are_refused() {
+    let dir = scratch("refused");
+    let Err(VisionError::Weights { path, message }) = Portrait::load(&dir, Compute::Cpu) else {
+        panic!("loaded without weights");
+    };
+    assert_eq!(path, dir.join(PORTRAIT_WEIGHTS));
+    assert_eq!(message, "missing");
     std::fs::write(dir.join(PORTRAIT_WEIGHTS), b"not weights").unwrap();
     assert!(matches!(
         Portrait::load(&dir, Compute::Cpu),
         Err(VisionError::Weights { .. })
     ));
-    std::fs::remove_file(dir.join(PORTRAIT_WEIGHTS)).unwrap();
-    assert!(matches!(
-        Portrait::load(&dir, Compute::Cpu),
-        Err(VisionError::Weights { .. })
-    ));
-    assert!(convert_modnet(&dir.join("none.safetensors"), &dir.join("out.bpk")).is_err());
-    std::fs::write(dir.join("bad.safetensors"), b"nope").unwrap();
-    assert!(convert_modnet(&dir.join("bad.safetensors"), &dir.join("out.bpk")).is_err());
+    let mut weights = untrained();
+    weights
+        .get_mut("hr_branch.conv_hr4x.0.layers.0.weight")
+        .unwrap()
+        .0 = vec![64, 98, 3, 3];
+    assert!(Portrait::from(&weights, Compute::Cpu).is_err());
+    weights.remove("hr_branch.conv_hr4x.0.layers.0.weight");
+    assert!(Portrait::from(&weights, Compute::Cpu).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The published file, cut short or read as another network, is refused.
+#[test]
+fn a_cut_or_foreign_onnx_file_is_refused() {
+    let file = local_models().join(PORTRAIT_WEIGHTS);
+    let Ok(bytes) = std::fs::read(&file) else {
+        return;
+    };
+    assert!(Published::read(&bytes[..bytes.len() / 2]).is_err());
+    let whole = Published::read(&bytes).unwrap();
+    assert_eq!(whole.renamed.len(), 2 * backbone().len());
+    let person = real::models("detect").join(crate::BODY_WEIGHTS);
+    if let Ok(other) = std::fs::read(person) {
+        assert!(Published::read(&other).is_err());
+    }
+}
+
 fn time_real_frames(compute: Compute) {
+    let loading = Instant::now();
     let Ok(mut model) = Portrait::load(&local_models(), compute) else {
         return;
     };
     for frame in real::frames() {
         let image = image(frame.width, frame.height, &frame.rgb);
         let matte = model.matte(&image).unwrap();
+        real::say(&format!(
+            "modnet {} load and first {:?}",
+            frame.name,
+            loading.elapsed()
+        ));
         let runs = 5;
         let started = Instant::now();
         for _ in 0..runs {

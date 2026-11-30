@@ -148,6 +148,12 @@ pub(crate) struct Pipelines {
     /// The convolutions in f32, then in f16 when the GPU has it.
     conv: [wgpu::ComputePipeline; 2],
     conv4: [wgpu::ComputePipeline; 2],
+    /// Few rows and long sums: four rows a workgroup, the sum split four
+    /// ways.
+    conv_rows: wgpu::ComputePipeline,
+    /// 32 outputs or fewer, in f32: by eight, sixteen or 32 columns
+    /// ([`NARROW`]), then by channels one or four a load.
+    conv_narrow: [[wgpu::ComputePipeline; 2]; 3],
     /// A deformable convolution read as it multiplies, likewise.
     deform4: [wgpu::ComputePipeline; 2],
     depthwise: wgpu::ComputePipeline,
@@ -159,7 +165,12 @@ pub(crate) struct Pipelines {
     rows: wgpu::ComputePipeline,
     group_stats: wgpu::ComputePipeline,
     group_apply: wgpu::ComputePipeline,
+    /// A large map's statistics in parts, then the parts joined.
+    group_parts: wgpu::ComputePipeline,
+    group_merge: wgpu::ComputePipeline,
     pool: wgpu::ComputePipeline,
+    /// A mean over large regions, a workgroup each.
+    pool_mean: wgpu::ComputePipeline,
     resize: wgpu::ComputePipeline,
     /// Rows of at most 256, several to a workgroup.
     narrow: wgpu::ComputePipeline,
@@ -174,7 +185,19 @@ pub(crate) struct Pipelines {
     place: wgpu::ComputePipeline,
     grid: wgpu::ComputePipeline,
     rotary: wgpu::ComputePipeline,
+    /// Attention with heads [`ATTENTION_WIDTHS`] wide.
+    attention: [wgpu::ComputePipeline; 3],
 }
+
+/// The widths of a head [`Backend::attention`] runs in one pass; others
+/// run as a multiply, a softmax and a multiply. On the M5 Pro one pass
+/// takes BiRefNet's windows (49 keys, heads of 32, a bias and a mask) in
+/// 1.2 ms where the steps take 3.0, and a head of 32 over 256 keys in
+/// half the time.
+const ATTENTION_WIDTHS: [usize; 3] = [16, 32, 64];
+/// How many invocations share a query row's keys in attention: two was
+/// as quick as four or eight on short rows and quicker on long ones.
+const ATTENTION_SPLITS: usize = 2;
 
 const PRELUDE: &str = include_str!("../shaders/graph/prelude.wgsl");
 const EPILOGUE: &str = include_str!("../shaders/graph/epilogue.wgsl");
@@ -220,18 +243,39 @@ pub(crate) fn unroll(lines: &[&str]) -> String {
 
 const CONV: &str = include_str!("../shaders/graph/conv.wgsl");
 const CONV4: &str = include_str!("../shaders/graph/conv4.wgsl");
+const CONV_NARROW: &str = include_str!("../shaders/graph/conv_narrow.wgsl");
 const DEFORM4: &str = include_str!("../shaders/graph/deform4.wgsl");
 const PERMUTE: &str = include_str!("../shaders/graph/permute.wgsl");
 
-/// `body` with its `hf` in half precision, or in f32, and only its
-/// lines for that precision: a line ending `// half` is kept in half
-/// alone, one ending `// full` in f32 alone.
+/// conv_narrow.wgsl for `rows` rows an invocation and `cols` columns,
+/// reading `x` four channels a load or one.
+fn narrow(rows: usize, cols: usize, fours: bool) -> String {
+    let x = if fours {
+        "@group(0) @binding(0) var<storage, read> x: array<vec4<f32>>;\n\
+         fn load4(at: i32) -> vec4<f32> { return x[at / 4]; }\n\
+         fn load1(at: i32) -> f32 { return x[at / 4][at % 4]; }"
+    } else {
+        "@group(0) @binding(0) var<storage, read> x: array<f32>;\n\
+         fn load4(at: i32) -> vec4<f32> { return vec4<f32>(x[at], x[at + 1], x[at + 2], x[at + 3]); }\n\
+         fn load1(at: i32) -> f32 { return x[at]; }"
+    };
+    let body = CONV_NARROW
+        .replace("COLS_COUNT", &(cols / 4).to_string())
+        .replace("ROWS_COUNT", &rows.to_string());
+    format!(
+        "const ROWS: u32 = {rows}u;\nconst COLS: u32 = {}u;\nconst FOURS: bool = {fours};\n{x}\n{body}",
+        cols / 4
+    )
+}
+
+/// `body` with its `hf` in half precision, or in f32. A line ending
+/// `// in half` is kept only in half, one ending `// in f32` only in f32.
 fn typed(body: &str, half: bool) -> String {
-    let drop = if half { "// full" } else { "// half" };
+    let drop = if half { "// in f32" } else { "// in half" };
     let body: String = body
         .lines()
         .filter(|line| !line.trim_end().ends_with(drop))
-        .map(|line| format!("{line}\n"))
+        .flat_map(|line| [line, "\n"])
         .collect();
     if half {
         format!("enable f16;\nalias hf = f16;\n{body}")
@@ -264,6 +308,15 @@ impl Pipelines {
                 build("graph conv4", &typed(CONV4, false), true),
                 build("graph conv4 half", &typed(CONV4, half), true),
             ],
+            conv_rows: build(
+                "graph conv rows",
+                include_str!("../shaders/graph/conv_rows.wgsl"),
+                true,
+            ),
+            conv_narrow: NARROW.map(|(cols, rows)| {
+                [false, true]
+                    .map(|fours| build("graph conv narrow", &narrow(rows, cols, fours), true))
+            }),
             deform4: [
                 build("graph deform4", &typed(DEFORM4, false), false),
                 build("graph deform4 half", &typed(DEFORM4, half), false),
@@ -313,9 +366,24 @@ impl Pipelines {
                 include_str!("../shaders/graph/group_apply.wgsl"),
                 false,
             ),
+            group_parts: build(
+                "graph group parts",
+                include_str!("../shaders/graph/group_parts.wgsl"),
+                false,
+            ),
+            group_merge: build(
+                "graph group merge",
+                include_str!("../shaders/graph/group_merge.wgsl"),
+                false,
+            ),
             pool: build(
                 "graph pool",
                 include_str!("../shaders/graph/pool.wgsl"),
+                false,
+            ),
+            pool_mean: build(
+                "graph pool mean",
+                include_str!("../shaders/graph/pool_mean.wgsl"),
                 false,
             ),
             resize: build(
@@ -364,6 +432,13 @@ impl Pipelines {
                 include_str!("../shaders/graph/rotary.wgsl"),
                 false,
             ),
+            attention: ATTENTION_WIDTHS.map(|width| {
+                let source = include_str!("../shaders/graph/attention.wgsl")
+                    .replace("D4", &(width / 4).to_string())
+                    .replace("SPLITS", &ATTENTION_SPLITS.to_string())
+                    .replace("MINE", &(16 / ATTENTION_SPLITS).to_string());
+                build("graph attention", &source, false)
+            }),
         }
     }
 }
@@ -377,6 +452,8 @@ pub struct GpuGraph {
     pass: Option<Box<wgpu::ComputePass<'static>>>,
     /// What has been recorded and not yet submitted.
     encoder: Option<wgpu::CommandEncoder>,
+    /// Dispatches recorded so far.
+    recorded: usize,
     /// Which of a pair of pipelines: 1 for half precision.
     precision: usize,
 }
@@ -537,6 +614,7 @@ impl GpuGraph {
             pipes,
             pass: None,
             encoder: None,
+            recorded: 0,
             precision: 0,
         }
     }
@@ -611,6 +689,12 @@ impl GpuGraph {
         let mut words = params.to_vec();
         words.resize(params.len().div_ceil(4).max(1) * 4, 0);
         self.recording(|recorder| recorder.dispatch(pipeline, buffers, &words, groups));
+        // Submitted in batches, so the GPU starts on the first while the
+        // rest are recorded.
+        self.recorded += 1;
+        if self.recorded.is_multiple_of(SUBMIT_EVERY) {
+            self.flush();
+        }
         Ok(())
     }
 
@@ -682,17 +766,40 @@ impl GpuGraph {
             word(g.plain.unwrap_or(0))?,
         ];
         let nothing = self.gpu.nothing.clone();
-        let groups = (
-            word(g.n.div_ceil(64))?,
-            word(g.m.div_ceil(128))?,
-            word(g.groups)?,
-        );
+        let buffers = [
+            g.x,
+            g.weight,
+            g.extra,
+            g.residual.unwrap_or(&nothing),
+            g.out,
+        ];
+        let tiles = g.n.div_ceil(64) * g.m.div_ceil(128) * g.groups;
+        if tiles < ROWS_BELOW && g.k >= ROWS_FROM_K && g.m <= ROWS_UP_TO {
+            // Too few tiles to fill the GPU: four rows a workgroup instead.
+            let groups = (
+                word(g.n.div_ceil(64))?,
+                word(g.m.div_ceil(4))?,
+                word(g.groups)?,
+            );
+            let pipes = Arc::clone(&self.pipes);
+            return self.run(&pipes.conv_rows, &buffers, &params, groups);
+        }
         // Four channels a load when no four straddle a group or a row.
         let fours = g.cin_g.is_multiple_of(4)
             && g.in_c.is_multiple_of(4)
             && g.plain.is_none_or(|stride| stride.is_multiple_of(4))
             && (g.plain.is_some() || g.cin_g > 0);
         let pipes = Arc::clone(&self.pipes);
+        let which = NARROW.iter().position(|(cols, _)| g.n <= *cols);
+        if let (Some(which), 0) = (which, self.precision) {
+            let rows = NARROW[which].1;
+            let narrow_groups = g.m.div_ceil(64 * rows);
+            if (NARROW_FROM..=65_535).contains(&narrow_groups) {
+                let pipeline = &pipes.conv_narrow[which][usize::from(fours)];
+                let groups = (word(narrow_groups)?, 1, word(g.groups)?);
+                return self.run(pipeline, &buffers, &params, groups);
+            }
+        }
         if fours
             && g.groups == 1
             && let Some(chunk) = split_chunk(g.m, g.n, g.k)
@@ -704,18 +811,12 @@ impl GpuGraph {
         } else {
             &pipes.conv[self.precision]
         };
-        self.run(
-            pipeline,
-            &[
-                g.x,
-                g.weight,
-                g.extra,
-                g.residual.unwrap_or(&nothing),
-                g.out,
-            ],
-            &params,
-            groups,
-        )
+        let groups = (
+            word(g.n.div_ceil(64))?,
+            word(g.m.div_ceil(128))?,
+            word(g.groups)?,
+        );
+        self.run(pipeline, &buffers, &params, groups)
     }
 
     /// [`Self::gemm`] with its steps cut into runs of `chunk`, each run's
@@ -875,8 +976,54 @@ impl GpuGraph {
     }
 }
 
+/// Below this many 128 by 64 tiles a convolution leaves most of a GPU
+/// idle, and runs four rows a workgroup instead, when its sums are long
+/// enough for the split to pay and its rows few: past 128 rows the tiles
+/// win again. On the M5 Pro this took PP-HumanSeg's pass from 7.4 ms to
+/// 6.5 ms.
+const ROWS_BELOW: usize = 16;
+const ROWS_FROM_K: usize = 64;
+const ROWS_UP_TO: usize = 128;
+/// A convolution with 32 outputs a group or fewer, in f32, runs a few rows
+/// an invocation and every column when it has this many workgroups of 64
+/// invocations: for at most eight columns two rows, sixteen two, 32 one.
+/// More rows an invocation, more sums for each to hold, ran slower on the
+/// M5 Pro: MODNet's 64 to 16 3x3 at 448x256 took 0.84 ms with two rows
+/// and 1.8 with four; its 64 to 32 at 448x256 took 1.65 ms with one row,
+/// 3.2 ms as 128 by 64 tiles.
+const NARROW: [(usize, usize); 3] = [(8, 2), (16, 2), (32, 1)];
+const NARROW_FROM: usize = 16;
+/// Group norm over a map whose groups each hold this many values or more
+/// (and with 256 channels or fewer) gathers its statistics in about
+/// `GROUP_PARTS` parts an image, of at least `GROUP_PART_VALUES` values.
+const GROUP_PARTS_FROM: usize = 8192;
+const GROUP_PARTS: usize = 128;
+const GROUP_PART_VALUES: usize = 4096;
+/// Dispatches recorded between submissions: 6.5 ms to 5.9 ms for
+/// PP-HumanSeg's pass of about 150.
+const SUBMIT_EVERY: usize = 32;
+/// Regions of this many pixels or more are averaged a workgroup each.
+const WIDE_POOL: usize = 64;
+
 fn taps(spec: ConvSpec) -> usize {
     spec.kernel.0 * spec.kernel.1
+}
+
+/// [`Backend::attention`] as a multiply, the extra maps added, a softmax
+/// and a multiply: for heads of other widths.
+fn attention_in_steps(
+    b: &mut GpuGraph,
+    q: &GpuTensor,
+    k: &GpuTensor,
+    v: &GpuTensor,
+    extra: &[&GpuTensor],
+) -> Result<GpuTensor, MlError> {
+    let mut scores = b.matmul(q, k, true)?;
+    for map in extra {
+        scores = b.binary(Binary::Add, &scores, map)?;
+    }
+    let shares = b.softmax(&scores)?;
+    b.matmul(&shares, v, false)
 }
 
 impl Backend for GpuGraph {
@@ -1354,6 +1501,70 @@ impl Backend for GpuGraph {
         self.rows(x, 0, None, 0.0)
     }
 
+    fn attention(
+        &mut self,
+        q: &GpuTensor,
+        k: &GpuTensor,
+        v: &GpuTensor,
+        extra: &[&GpuTensor],
+    ) -> Result<GpuTensor, MlError> {
+        let (sq, sk, sv) = (q.shape, k.shape, v.shape);
+        let (m, d, n) = (sq.w, sq.c, sk.w);
+        let width = ATTENTION_WIDTHS.iter().position(|&w| w == d);
+        let fits = |s: Shape| (s.n == sq.n || s.n == 1) && (s.h == sq.h || s.h == 1);
+        // Where one pass measured quicker on the M5 Pro: heads of 64 over
+        // more keys take about as long either way, and Depth Anything at
+        // 518 (1369 keys) 5% longer in one pass.
+        let quicker = d <= 32 || sk.w <= 256;
+        let (Some(width), true, true, true) = (width, sk == sv, extra.len() <= 2, quicker) else {
+            return attention_in_steps(self, q, k, v, extra);
+        };
+        if sk.c != d || !fits(sk) || n == 0 {
+            return Err(MlError::Shape);
+        }
+        for map in extra {
+            let s = map.shape;
+            if s.w != m || s.c != n || !fits(s) {
+                return Err(MlError::Shape);
+            }
+        }
+        let out = self.output(sq)?;
+        let batches = sq.n * sq.h;
+        if m * batches == 0 {
+            return Ok(out);
+        }
+        let has = |s: Shape| u32::from(s.n > 1) | u32::from(s.h > 1) << 1;
+        let mut flags = has(sk) | word(extra.len())? << 6;
+        let mut heads = [0; 2];
+        for (i, map) in extra.iter().enumerate() {
+            flags |= has(map.shape) << (2 + 2 * i);
+            heads[i] = word(map.shape.h)?;
+        }
+        let e1 = extra.first().map_or(q.buffer(), |map| map.buffer());
+        let e2 = extra.get(1).map_or(q.buffer(), |map| map.buffer());
+        let pipes = Arc::clone(&self.pipes);
+        self.run(
+            &pipes.attention[width],
+            &[q.buffer(), k.buffer(), v.buffer(), e1, e2, out.buffer()],
+            &[
+                word(m)?,
+                word(n)?,
+                word(sq.h)?,
+                flags,
+                word(sk.h)?,
+                heads[0],
+                heads[1],
+                word(batches)?,
+            ],
+            (
+                word(m.div_ceil(64 / ATTENTION_SPLITS))?,
+                word(batches.min(65_535))?,
+                word(batches.div_ceil(65_535))?,
+            ),
+        )?;
+        Ok(out)
+    }
+
     fn layer_norm(
         &mut self,
         x: &GpuTensor,
@@ -1385,20 +1596,48 @@ impl Backend for GpuGraph {
         let plane = s.h * s.w;
         let stats = self.alloc(2 * s.n * groups)?;
         let pipes = Arc::clone(&self.pipes);
-        let pipeline = &pipes.group_stats;
-        self.run(
-            pipeline,
-            &[x.buffer(), &stats],
-            &[
-                word(plane)?,
-                word(s.c)?,
-                word(groups)?,
-                word(per)?,
-                eps.to_bits(),
-            ],
-            (word(s.n * groups)?, 1, 1),
-        )?;
-        let pipes = Arc::clone(&self.pipes);
+        if s.c <= 256 && plane * per >= GROUP_PARTS_FROM {
+            // A workgroup a group would read the whole map alone: parts of
+            // the map a workgroup each, every channel, then joined.
+            let chunk = plane
+                .div_ceil(GROUP_PARTS)
+                .max(GROUP_PART_VALUES.div_ceil(s.c));
+            let chunks = plane.div_ceil(chunk);
+            let parts = self.alloc(3 * s.n * groups * chunks)?;
+            self.run(
+                &pipes.group_parts,
+                &[x.buffer(), &parts],
+                &[
+                    word(plane)?,
+                    word(s.c)?,
+                    word(groups)?,
+                    word(per)?,
+                    word(chunk)?,
+                    word(chunks)?,
+                ],
+                (word(chunks)?, word(s.n)?, 1),
+            )?;
+            self.run(
+                &pipes.group_merge,
+                &[&parts, &stats],
+                &[word(s.n * groups)?, word(chunks)?, eps.to_bits()],
+                (word((s.n * groups).div_ceil(64))?, 1, 1),
+            )?;
+            self.gpu.pool.give(parts);
+        } else {
+            self.run(
+                &pipes.group_stats,
+                &[x.buffer(), &stats],
+                &[
+                    word(plane)?,
+                    word(s.c)?,
+                    word(groups)?,
+                    word(per)?,
+                    eps.to_bits(),
+                ],
+                (word(s.n * groups)?, 1, 1),
+            )?;
+        }
         let pipeline = &pipes.group_apply;
         self.run(
             pipeline,
@@ -1802,9 +2041,20 @@ impl GpuGraph {
             word(pads[1])?,
         ];
         let pipes = Arc::clone(&self.pipes);
-        let pipeline = &pipes.pool;
+        let region = s.h.div_ceil(shape.h.max(1)) * s.w.div_ceil(shape.w.max(1));
+        if mode == 0 && region >= WIDE_POOL && shape.pixels() <= 65_535 {
+            // A workgroup for each output pixel's sixteen channels.
+            let groups = (word(s.c.div_ceil(16))?, word(shape.pixels())?, 1);
+            self.run(
+                &pipes.pool_mean,
+                &[x.buffer(), out.buffer()],
+                &params,
+                groups,
+            )?;
+            return Ok(out);
+        }
         self.run(
-            pipeline,
+            &pipes.pool,
             &[x.buffer(), out.buffer()],
             &params,
             spread(count)?,

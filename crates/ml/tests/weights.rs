@@ -202,7 +202,9 @@ fn the_published_checkpoints_read() {
         "interpolate/flownet_v4.26.pkl",
         "beats/hf/small0.ckpt",
         "beats/hf/beat_this_small.safetensors",
-        "portrait/hf/modnet.safetensors",
+        "humanseg/pphumanseg-lite.safetensors",
+        "matting/birefnet_lite.safetensors",
+        "relight/depth_anything_v2_small.safetensors",
     ] {
         let path = models.join(file);
         let started = std::time::Instant::now();

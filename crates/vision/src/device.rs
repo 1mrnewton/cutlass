@@ -4,7 +4,6 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use burn::tensor::Device;
-use burn_store::{BurnpackStore, ModuleSnapshot};
 
 use crate::VisionError;
 
@@ -133,33 +132,6 @@ fn gpu_cache_root(dir: &Path) {
     if !CubeClRuntimeConfig::try_set(config.override_from_env()) {
         cubecl_environment::environment::set_root(dir);
     }
-}
-
-/// Loads a `.bpk` file into `model`. Every tensor the model has must come
-/// from the file, at the shape the model expects.
-pub(crate) fn load_weights<M: ModuleSnapshot>(
-    model: &mut M,
-    path: &Path,
-) -> Result<(), VisionError> {
-    let refused = |message: String| VisionError::Weights {
-        path: path.to_path_buf(),
-        message,
-    };
-    if !path.is_file() {
-        return Err(refused("missing".into()));
-    }
-    let mut store = BurnpackStore::from_file(path);
-    let applied = model
-        .load_from(&mut store)
-        .map_err(|error| refused(error.to_string()))?;
-    if !applied.errors.is_empty() || !applied.missing.is_empty() {
-        return Err(refused(format!(
-            "{} tensors failed and {} are missing",
-            applied.errors.len(),
-            applied.missing.len()
-        )));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

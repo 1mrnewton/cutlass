@@ -110,6 +110,48 @@ fn conv_cases() -> Vec<(ConvSpec, Shape)> {
             ConvSpec::transposed(10, 4, 4, 2, 1),
             Shape::new(2, 6, 7, 10),
         ),
+        // Few rows and long sums, four rows a workgroup: a squeeze and
+        // excitation's 1x1 on one pixel, a deep 1x1 and 3x3s on a small map.
+        (
+            ConvSpec::square(960, 240, 1, 1, 0),
+            Shape::new(1, 1, 1, 960),
+        ),
+        (
+            ConvSpec::square(672, 130, 1, 1, 0),
+            Shape::new(1, 8, 14, 672),
+        ),
+        (ConvSpec::square(64, 48, 3, 1, 1), Shape::new(2, 5, 7, 64)),
+        (
+            ConvSpec::square(128, 96, 3, 2, 1).grouped(2),
+            Shape::new(1, 6, 5, 128),
+        ),
+        // 32 outputs or fewer over many rows, every column an invocation:
+        // channels one at a time and four, eight columns, sixteen and 32,
+        // a 1x1, a stride, groups, and rows not filling the last
+        // workgroup.
+        (ConvSpec::square(35, 8, 3, 1, 1), Shape::new(1, 61, 77, 35)),
+        (ConvSpec::square(64, 16, 3, 1, 1), Shape::new(2, 40, 51, 64)),
+        (
+            ConvSpec::square(32, 13, 5, 2, 2),
+            Shape::new(1, 130, 129, 32),
+        ),
+        (ConvSpec::square(24, 3, 1, 1, 0), Shape::new(1, 70, 61, 24)),
+        (
+            ConvSpec::square(24, 30, 3, 1, 1).grouped(2),
+            Shape::new(1, 66, 64, 24),
+        ),
+        (ConvSpec::square(6, 1, 1, 1, 0), Shape::new(1, 99, 50, 6)),
+        (ConvSpec::square(64, 32, 3, 1, 1), Shape::new(1, 40, 30, 64)),
+        (ConvSpec::square(10, 20, 3, 1, 1), Shape::new(1, 40, 41, 10)),
+        // Few tiles and long sums: four channels a load and one.
+        (
+            ConvSpec::square(160, 40, 5, 1, 2),
+            Shape::new(1, 20, 30, 160),
+        ),
+        (
+            ConvSpec::square(130, 70, 3, 1, 1),
+            Shape::new(1, 16, 20, 130),
+        ),
         // Few rows with many steps, cut into runs: windows, plain rows,
         // a run of steps that ends part way through a tap, two images.
         (ConvSpec::square(256, 40, 3, 1, 1), Shape::new(1, 9, 7, 256)),
@@ -312,6 +354,30 @@ fn norms_and_softmax_match_the_cpu() {
             b.group_norm(&t, groups, 1e-5).unwrap()
         });
     }
+    // Large maps, their statistics in parts: instance norms of 8, 16 and
+    // 48 channels (48 lanes not filling a workgroup), groups of several
+    // channels, two images, and values far from zero.
+    for (shape, groups) in [
+        (Shape::new(1, 150, 97, 8), 8),
+        (Shape::new(2, 70, 130, 16), 16),
+        (Shape::new(1, 112, 64, 48), 48),
+        (Shape::new(1, 120, 90, 32), 4),
+        (Shape::new(1, 50, 300, 256), 32),
+    ] {
+        let x: Vec<f32> = noise(shape.len().unwrap(), 13)
+            .iter()
+            .map(|v| v * 3.0 + 20.0)
+            .collect();
+        both!(
+            &gpu,
+            format!("group norm {groups} of {shape:?}"),
+            2e-5,
+            |b| {
+                let t = b.tensor(&x, shape).unwrap();
+                b.group_norm(&t, groups, 1e-5).unwrap()
+            }
+        );
+    }
 }
 
 #[test]
@@ -322,6 +388,15 @@ fn pools_and_resizes_match_the_cpu() {
     for (oh, ow) in [(1, 1), (2, 2), (4, 3), (13, 10)] {
         both!(&gpu, format!("mean pool {oh}x{ow}"), 1e-6, |b| {
             let t = b.tensor(&x, shape).unwrap();
+            b.mean_pool(&t, oh, ow).unwrap()
+        });
+    }
+    // Regions large enough to be averaged a workgroup each.
+    let wide = Shape::new(2, 40, 33, 20);
+    let many = noise(wide.len().unwrap(), 14);
+    for (oh, ow) in [(1, 1), (2, 3), (3, 1)] {
+        both!(&gpu, format!("wide mean pool {oh}x{ow}"), 1e-6, |b| {
+            let t = b.tensor(&many, wide).unwrap();
             b.mean_pool(&t, oh, ow).unwrap()
         });
     }
@@ -773,4 +848,108 @@ fn time_a_chain_of_tiny_operations() {
     b.read(&y).unwrap();
     let each = start.elapsed().as_secs_f64() / f64::from(runs);
     eprintln!("{}: {:.1} µs a step", gpu.name(), each * 1e6);
+}
+
+#[test]
+fn attention_matches_the_cpu() {
+    let Some(gpu) = gpu() else { return };
+    // (images, heads, queries, keys, width, keys and values shared, extras)
+    let cases = [
+        (1, 6, 676, 676, 64, false, 0),
+        (3, 2, 100, 200, 64, false, 2),
+        (2, 3, 49, 49, 32, false, 2),
+        (5, 4, 70, 23, 16, false, 1),
+        (1, 8, 130, 1, 32, true, 0),
+        (2, 2, 33, 40, 24, false, 1),
+    ];
+    for (images, heads, m, n, d, shared, extras) in cases {
+        let q_shape = Shape::new(images, heads, m, d);
+        let kv_shape = if shared {
+            Shape::new(1, 1, n, d)
+        } else {
+            Shape::new(images, heads, n, d)
+        };
+        // Scores up to about 8, as a scaled query gives.
+        let q: Vec<f32> = noise(q_shape.len().unwrap(), 1)
+            .iter()
+            .map(|v| v * 0.5)
+            .collect();
+        let k = noise(kv_shape.len().unwrap(), 2);
+        let v = noise(kv_shape.len().unwrap(), 3);
+        // A bias for every head, the same for each image; a mask for every
+        // image, the same for each head.
+        let bias_shape = Shape::new(1, heads, m, n);
+        let mask_shape = Shape::new(images, 1, m, n);
+        let bias = noise(bias_shape.len().unwrap(), 4);
+        let mask: Vec<f32> = noise(mask_shape.len().unwrap(), 5)
+            .iter()
+            .map(|v| if *v > 0.6 { -100.0 } else { 0.0 })
+            .collect();
+        let what = format!("attention {images}x{heads} {m} by {n}, width {d}, extras {extras}");
+        both!(&gpu, what, 1e-5, |b| {
+            let q = b.tensor(&q, q_shape).unwrap();
+            let k = b.tensor(&k, kv_shape).unwrap();
+            let v = b.tensor(&v, kv_shape).unwrap();
+            let bias = b.tensor(&bias, bias_shape).unwrap();
+            let mask = b.tensor(&mask, mask_shape).unwrap();
+            let maps = [&bias, &mask];
+            b.attention(&q, &k, &v, &maps[..extras]).unwrap()
+        });
+    }
+}
+
+/// How long attention takes in one pass and in steps, the two run in
+/// turn and each one's quickest kept: Depth Anything at 518, 364 and 280
+/// (6 heads of 64), MobileSAM-like shapes, and BiRefNet's first stage at
+/// 1024 (3 heads of 32 over 1369 windows of 49, a bias and a mask).
+#[test]
+#[ignore = "timing"]
+fn time_attention() {
+    let Some(gpu) = gpu() else { return };
+    let cases = [
+        (1, 6, 1369, 64, 0),
+        (1, 6, 676, 64, 0),
+        (1, 6, 400, 64, 0),
+        (16, 8, 64, 32, 0),
+        (1, 8, 256, 32, 0),
+        (1369, 3, 49, 32, 2),
+    ];
+    for (windows, heads, tokens, width, extras) in cases {
+        let shape = Shape::new(windows, heads, tokens, width);
+        let x = noise(shape.len().unwrap(), 1);
+        let bias = noise(heads * tokens * tokens, 2);
+        let mask = vec![0.0; windows * tokens * tokens];
+        let mut b = GpuGraph::new(Arc::clone(&gpu));
+        let t = b.tensor(&x, shape).unwrap();
+        let bias = b
+            .tensor(&bias, Shape::new(1, heads, tokens, tokens))
+            .unwrap();
+        let mask = b
+            .tensor(&mask, Shape::new(windows, 1, tokens, tokens))
+            .unwrap();
+        let maps = [&bias, &mask];
+        let mut best = [std::time::Duration::MAX; 2];
+        for round in 0..11 {
+            for steps in [false, true] {
+                let started = std::time::Instant::now();
+                let mut o = t.clone();
+                for _ in 0..10 {
+                    o = if steps {
+                        super::attention_in_steps(&mut b, &o, &t, &t, &maps[..extras]).unwrap()
+                    } else {
+                        b.attention(&o, &t, &t, &maps[..extras]).unwrap()
+                    };
+                }
+                b.read(&o).unwrap();
+                if round > 0 {
+                    let at = usize::from(steps);
+                    best[at] = best[at].min(started.elapsed() / 10);
+                }
+            }
+        }
+        println!(
+            "{windows}x{heads} {tokens} width {width}: one pass {:?}, in steps {:?}",
+            best[0], best[1]
+        );
+    }
 }

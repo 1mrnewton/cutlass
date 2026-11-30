@@ -3,6 +3,7 @@ use std::time::Instant;
 
 use super::*;
 use crate::MATTE_MAX_SIDE;
+use crate::made_up::{Made, gpu_or_skip, made_up};
 use crate::matte_frame::real;
 
 const REQUIRE: &str = "CUTLASS_REQUIRE_HUMANSEG_MODEL";
@@ -37,6 +38,11 @@ fn frame(width: u32, height: u32) -> Vec<u8> {
         }
     }
     rgb
+}
+
+/// Every weight the model reads, made up.
+fn untrained() -> Made {
+    made_up(7, |weights| Net::new(&mut Cpu, weights).map(|_| ()))
 }
 
 /// The frame and what paddle made of it, from
@@ -74,7 +80,7 @@ fn against_paddle(compute: Compute) -> Option<(f32, f32)> {
     let model = HumanSeg::load(&local_models(), compute).unwrap();
     let frame = image(256, 448, &rgb);
     assert_eq!(HumanSeg::read_size(256, 448), (256, 448));
-    let got = matte_frame::values(model.kept(&frame).unwrap()).unwrap();
+    let got = model.kept(&frame, None).unwrap();
     assert_eq!(got.len(), expected.len());
     let kept = expected.iter().filter(|v| **v > 0.5).count();
     assert!(kept > expected.len() / 10, "paddle kept too little: {kept}");
@@ -97,10 +103,10 @@ fn the_cpu_matches_paddle() {
 }
 
 #[test]
-#[ignore = "needs a GPU"]
 fn the_gpu_matches_paddle() {
-    // Trusted as the editor trusts a GPU that passed the check.
-    crate::trust_gpu(crate::check_gpu().ok());
+    if !gpu_or_skip() {
+        return;
+    }
     if let Some((worst, mean)) = against_paddle(Compute::Gpu) {
         real::say(&format!("humanseg gpu: worst {worst}, mean {mean}"));
         assert!(worst < 1e-4 && mean < 1e-6, "worst {worst}, mean {mean}");
@@ -108,8 +114,31 @@ fn the_gpu_matches_paddle() {
 }
 
 #[test]
+fn the_gpu_makes_what_the_cpu_makes() {
+    if !gpu_or_skip() {
+        return;
+    }
+    let weights = untrained();
+    let cpu = HumanSeg::from(&weights, Compute::Cpu).unwrap();
+    let gpu = HumanSeg::from(&weights, Compute::Gpu).unwrap();
+    let rgb = frame(200, 120);
+    let a = cpu.kept(&image(200, 120, &rgb), None).unwrap();
+    let b = gpu.kept(&image(200, 120, &rgb), None).unwrap();
+    assert_eq!(a.len(), b.len());
+    let worst = a
+        .iter()
+        .zip(&b)
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0, f32::max);
+    assert!(worst < 1e-4, "{worst}");
+    // Not a flat answer, which any two backends would agree on.
+    let spread = a.iter().copied().fold(f32::MIN, f32::max) - a.iter().copied().fold(1.0, f32::min);
+    assert!(spread > 1e-3, "{spread}");
+}
+
+#[test]
 fn a_matte_comes_back_at_the_frame_size() {
-    let mut model = HumanSeg::untrained(Compute::Cpu).unwrap();
+    let mut model = HumanSeg::from(&untrained(), Compute::Cpu).unwrap();
     assert_eq!(model.id(), HUMANSEG_MODEL);
     let rgb = frame(70, 40);
     let matte = model.matte(&image(70, 40, &rgb)).unwrap();
@@ -121,7 +150,7 @@ fn a_matte_comes_back_at_the_frame_size() {
 
 #[test]
 fn an_empty_wrong_sized_or_huge_frame_is_refused() {
-    let mut model = HumanSeg::untrained(Compute::Cpu).unwrap();
+    let mut model = HumanSeg::from(&untrained(), Compute::Cpu).unwrap();
     for (w, h, bytes) in [
         (0, 4, 0),
         (4, 4, 47),
@@ -140,40 +169,44 @@ fn an_empty_wrong_sized_or_huge_frame_is_refused() {
 }
 
 #[test]
-fn saved_weights_load_back_and_damaged_or_missing_ones_are_refused() {
-    let dir = scratch("round-trip");
-    let mut saved = HumanSeg::untrained(Compute::Cpu).unwrap();
-    let mut store = BurnpackStore::from_file(dir.join(HUMANSEG_WEIGHTS)).overwrite(true);
-    saved.model.save_into(&mut store).unwrap();
-    let mut loaded = HumanSeg::load(&dir, Compute::Cpu).unwrap();
-    let rgb = frame(64, 64);
-    assert_eq!(
-        saved.matte(&image(64, 64, &rgb)).unwrap(),
-        loaded.matte(&image(64, 64, &rgb)).unwrap()
-    );
+fn missing_damaged_or_foreign_weights_are_refused() {
+    let dir = scratch("refused");
+    assert!(!HumanSeg::present(&dir));
+    let Err(VisionError::Weights { path, message }) = HumanSeg::load(&dir, Compute::Cpu) else {
+        panic!("loaded without weights");
+    };
+    assert_eq!(path, dir.join(HUMANSEG_WEIGHTS));
+    assert_eq!(message, "missing");
     std::fs::write(dir.join(HUMANSEG_WEIGHTS), b"not weights").unwrap();
+    assert!(HumanSeg::present(&dir));
     assert!(matches!(
         HumanSeg::load(&dir, Compute::Cpu),
         Err(VisionError::Weights { .. })
     ));
-    std::fs::remove_file(dir.join(HUMANSEG_WEIGHTS)).unwrap();
-    assert!(matches!(
-        HumanSeg::load(&dir, Compute::Cpu),
-        Err(VisionError::Weights { .. })
-    ));
-    assert!(convert_humanseg(&dir.join("none.safetensors"), &dir.join("out.bpk")).is_err());
-    std::fs::write(dir.join("bad.safetensors"), b"nope").unwrap();
-    assert!(convert_humanseg(&dir.join("bad.safetensors"), &dir.join("out.bpk")).is_err());
+    let mut weights = untrained();
+    weights
+        .get_mut("backbone.blocks.3.mid_se.conv1.weight")
+        .unwrap()
+        .0 = vec![18, 72, 3, 1];
+    assert!(HumanSeg::from(&weights, Compute::Cpu).is_err());
+    weights.remove("backbone.blocks.3.mid_se.conv1.weight");
+    assert!(HumanSeg::from(&weights, Compute::Cpu).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn time_real_frames(compute: Compute) {
+    let loading = Instant::now();
     let Ok(mut model) = HumanSeg::load(&local_models(), compute) else {
         return;
     };
     for frame in real::frames() {
         let image = image(frame.width, frame.height, &frame.rgb);
         let matte = model.matte(&image).unwrap();
+        real::say(&format!(
+            "humanseg {} load and first {:?}",
+            frame.name,
+            loading.elapsed()
+        ));
         let runs = 5;
         let started = Instant::now();
         for _ in 0..runs {
@@ -199,36 +232,6 @@ fn humanseg_real_frames_on_the_gpu() {
 #[ignore = "timing on real frames; run with --release --ignored --nocapture"]
 fn humanseg_real_frames_on_the_cpu() {
     time_real_frames(Compute::Cpu);
-}
-
-#[test]
-fn the_published_weights_load_as_the_converted_ones_do() {
-    let dir = local_models();
-    if !dir.join(HUMANSEG_PUBLISHED).is_file() || !dir.join(HUMANSEG_WEIGHTS).is_file() {
-        assert!(
-            std::env::var_os(REQUIRE).is_none(),
-            "{REQUIRE} is set and the humanseg weights are missing"
-        );
-        return;
-    }
-    let only = scratch("published");
-    std::fs::copy(dir.join(HUMANSEG_PUBLISHED), only.join(HUMANSEG_PUBLISHED)).unwrap();
-    assert!(HumanSeg::present(&only));
-    let rgb = frame(96, 160);
-    let mut published = HumanSeg::load(&only, Compute::Cpu).unwrap();
-    let mut converted = HumanSeg::load(&dir, Compute::Cpu).unwrap();
-    assert_eq!(
-        published.matte(&image(96, 160, &rgb)).unwrap(),
-        converted.matte(&image(96, 160, &rgb)).unwrap()
-    );
-    std::fs::write(only.join(HUMANSEG_PUBLISHED), b"not weights").unwrap();
-    assert!(matches!(
-        HumanSeg::load(&only, Compute::Cpu),
-        Err(VisionError::Weights { .. })
-    ));
-    std::fs::remove_file(only.join(HUMANSEG_PUBLISHED)).unwrap();
-    assert!(!HumanSeg::present(&only));
-    let _ = std::fs::remove_dir_all(&only);
 }
 
 #[test]

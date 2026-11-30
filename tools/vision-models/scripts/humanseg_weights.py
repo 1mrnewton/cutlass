@@ -1,6 +1,6 @@
 """Read PP-HumanSeg v2 Lite's weights out of PaddleSeg's training
 checkpoint and save them as safetensors, named as the vision crate's
-humanseg module names them.
+humanseg module reads them.
 
     python3 -I scripts/humanseg_weights.py model.pdparams OUT.safetensors
 
@@ -14,7 +14,7 @@ archive's hash first.)
 The names are MobileSeg's own from PaddleSeg: a MobileNetV3 large
 backbone, then the PP-LiteSeg style head. They change in four ways:
 Paddle's batch-norm statistics `_mean` and `_variance` become PyTorch's
-`running_mean` and `running_var`, so the crate's converter reads them as
+`running_mean` and `running_var`, so the crate reads them as
 it reads every other model; the leading underscores of `_conv` and
 `_batch_norm` go; the misspelt `piontwise_conv` becomes `pointwise`; and
 the pooling step of each context stage, which has no weights, leaves its

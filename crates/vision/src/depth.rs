@@ -1,5 +1,5 @@
-//! Depth for Relight: Depth Anything V2 Small on burn, which guesses how
-//! near each pixel of a frame is.
+//! Depth for Relight: Depth Anything V2 Small on cutlass-ml, which guesses
+//! how near each pixel of a frame is.
 //!
 //! A DINOv2 vision transformer (ViT-S/14, twelve layers) reads the frame in
 //! 14 pixel patches. A DPT head joins four of its layers back into a
@@ -7,6 +7,10 @@
 //! larger is nearer, with no unit, so each frame is scaled by its own
 //! spread before it is kept. About 25 million weights. The small model is
 //! Apache-2.0; the larger ones are not, and are not used.
+//!
+//! The weights are read from the checkpoint as published for
+//! `transformers`, under its own names. Each layer's two scales are
+//! folded into the linear before them, and attention's into its query.
 //!
 //! The frame is scaled so its short side is [`DEPTH_SIDE`] and both sides
 //! are whole patches. The model runs in full precision: depth is turned
@@ -16,21 +20,18 @@
 use std::path::Path;
 use std::sync::Mutex;
 
-use burn::module::{Module, Param};
-use burn::nn::conv::{Conv2d, Conv2dConfig, ConvTranspose2d, ConvTranspose2dConfig};
-use burn::nn::{LayerNorm, LayerNormConfig, Linear, LinearConfig, PaddingConfig2d};
-use burn::tensor::activation::{gelu, relu, softmax};
-use burn::tensor::module::interpolate;
-use burn::tensor::ops::{InterpolateMode, InterpolateOptions};
-use burn::tensor::{Device, Tensor, TensorData};
-use burn_store::{BurnpackStore, ModuleSnapshot, PyTorchToBurnAdapter, SafetensorsStore};
+use cutlass_ml::MlError;
+use cutlass_ml::graph::{Act, Backend, Binary, ConvSpec, Cpu, Fill, Post, Resize, Shape};
+use cutlass_ml_gpu::GpuGraph;
 
-use crate::device::load_weights;
-use crate::device::{self, Compute};
+use crate::device::Compute;
+use crate::engine::{Place, Source, model_error};
 use crate::{Image, VisionError};
 
-/// The weights, in the folder passed to [`DepthModel::load`].
-pub const DEPTH_WEIGHTS: &str = "depth_anything_v2_small.bpk";
+/// The weights, in the folder passed to [`DepthModel::load`]: the
+/// `model.safetensors` Depth Anything V2 Small is published as for
+/// `transformers`, unchanged.
+pub const DEPTH_WEIGHTS: &str = "depth_anything_v2_small.safetensors";
 
 /// The short side the model reads a frame at, in pixels.
 pub const DEPTH_SIDE: u32 = 518;
@@ -52,307 +53,505 @@ const TAPPED: [usize; 4] = [3, 6, 9, 12];
 const NECK: [usize; 4] = [48, 96, 192, 384];
 /// The width the head joins the layers at.
 const FUSION: usize = 64;
+/// The head's middle channels.
+const HEAD: usize = 32;
+/// The transformer's layer norm epsilon.
+const EPS: f32 = 1e-6;
 /// ImageNet's mean and spread, which the model was trained on.
 const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
 const SPREAD: [f32; 3] = [0.229, 0.224, 0.225];
+/// Bilinear, corners on corners, as the head scales its maps.
+const CORNERS: Resize = Resize::Bilinear {
+    align_corners: true,
+};
 
-#[derive(Module, Debug)]
-struct PatchEmbeddings {
-    projection: Conv2d,
+/// A square convolution with half its side as padding.
+fn spec(inputs: usize, outputs: usize, side: usize, stride: usize) -> ConvSpec {
+    ConvSpec::square(inputs, outputs, side, stride, side / 2)
 }
 
-#[derive(Module, Debug)]
-struct Embeddings {
-    cls_token: Param<Tensor<3>>,
-    position_embeddings: Param<Tensor<3>>,
-    patch_embeddings: PatchEmbeddings,
+/// The convolution `name`, its bias if it has one.
+fn conv<B: Backend>(
+    b: &mut B,
+    weights: &dyn Source,
+    name: &str,
+    spec: ConvSpec,
+    bias: bool,
+    act: Act,
+) -> Result<B::Conv, MlError> {
+    let (kh, kw) = spec.kernel;
+    let shape = if spec.transposed {
+        [spec.inputs, spec.outputs / spec.groups, kh, kw]
+    } else {
+        [spec.outputs, spec.inputs / spec.groups, kh, kw]
+    };
+    let weight = weights.get(&format!("{name}.weight"), &shape)?;
+    let bias = if bias {
+        Some(weights.get(&format!("{name}.bias"), &[spec.outputs])?)
+    } else {
+        None
+    };
+    b.conv_weights(spec, weight, bias, Post::act(act))
 }
 
-#[derive(Module, Debug)]
-struct SelfAttention {
-    query: Linear,
-    key: Linear,
-    value: Linear,
-}
-
-#[derive(Module, Debug)]
-struct AttentionOutput {
-    dense: Linear,
-}
-
-#[derive(Module, Debug)]
-struct Attention {
-    attention: SelfAttention,
-    output: AttentionOutput,
-}
-
-#[derive(Module, Debug)]
-struct LayerScale {
-    lambda1: Param<Tensor<1>>,
-}
-
-#[derive(Module, Debug)]
-struct Mlp {
-    fc1: Linear,
-    fc2: Linear,
-}
-
-#[derive(Module, Debug)]
-struct Layer {
-    norm1: LayerNorm,
-    attention: Attention,
-    layer_scale1: LayerScale,
-    norm2: LayerNorm,
-    mlp: Mlp,
-    layer_scale2: LayerScale,
-}
-
-#[derive(Module, Debug)]
-struct Encoder {
-    layer: Vec<Layer>,
-}
-
-#[derive(Module, Debug)]
-struct Backbone {
-    embeddings: Embeddings,
-    encoder: Encoder,
-    layernorm: LayerNorm,
-}
-
-/// One tapped layer brought to its own size: 4 times the patches, 2
-/// times, as is, or half.
-#[derive(Module, Debug)]
-struct Reassemble {
-    projection: Conv2d,
-    up: Option<ConvTranspose2d>,
-    down: Option<Conv2d>,
-}
-
-#[derive(Module, Debug)]
-struct ReassembleStage {
-    layers: Vec<Reassemble>,
-}
-
-#[derive(Module, Debug)]
-struct Residual {
-    convolution1: Conv2d,
-    convolution2: Conv2d,
-}
-
-#[derive(Module, Debug)]
-struct Fusion {
-    projection: Conv2d,
-    residual_layer1: Residual,
-    residual_layer2: Residual,
-}
-
-#[derive(Module, Debug)]
-struct FusionStage {
-    layers: Vec<Fusion>,
-}
-
-#[derive(Module, Debug)]
-struct Neck {
-    reassemble_stage: ReassembleStage,
-    convs: Vec<Conv2d>,
-    fusion_stage: FusionStage,
-}
-
-#[derive(Module, Debug)]
-struct Head {
-    conv1: Conv2d,
-    conv2: Conv2d,
-    conv3: Conv2d,
-}
-
-/// Depth Anything V2, named as its published weights name it.
-#[derive(Module, Debug)]
-struct DepthAnything {
-    backbone: Backbone,
-    neck: Neck,
-    head: Head,
-}
-
-fn linear(input: usize, output: usize, device: &Device) -> Linear {
-    LinearConfig::new(input, output).init(device)
-}
-
-fn conv(input: usize, output: usize, kernel: usize, bias: bool, device: &Device) -> Conv2d {
-    Conv2dConfig::new([input, output], [kernel, kernel])
-        .with_padding(PaddingConfig2d::Explicit(
-            kernel / 2,
-            kernel / 2,
-            kernel / 2,
-            kernel / 2,
-        ))
-        .with_bias(bias)
-        .init(device)
-}
-
-fn norm(device: &Device) -> LayerNorm {
-    LayerNormConfig::new(WIDTH).with_epsilon(1e-6).init(device)
-}
-
-impl DepthAnything {
-    fn new(device: &Device) -> Self {
-        let layer = || Layer {
-            norm1: norm(device),
-            attention: Attention {
-                attention: SelfAttention {
-                    query: linear(WIDTH, WIDTH, device),
-                    key: linear(WIDTH, WIDTH, device),
-                    value: linear(WIDTH, WIDTH, device),
-                },
-                output: AttentionOutput {
-                    dense: linear(WIDTH, WIDTH, device),
-                },
-            },
-            layer_scale1: LayerScale {
-                lambda1: Param::from_tensor(Tensor::ones([WIDTH], device)),
-            },
-            norm2: norm(device),
-            mlp: Mlp {
-                fc1: linear(WIDTH, 4 * WIDTH, device),
-                fc2: linear(4 * WIDTH, WIDTH, device),
-            },
-            layer_scale2: LayerScale {
-                lambda1: Param::from_tensor(Tensor::ones([WIDTH], device)),
-            },
-        };
-        let reassemble = |index: usize, channels: usize| Reassemble {
-            projection: conv(WIDTH, channels, 1, true, device),
-            up: match index {
-                0 | 1 => {
-                    let factor = 4 >> index;
-                    Some(
-                        ConvTranspose2dConfig::new([channels, channels], [factor, factor])
-                            .with_stride([factor, factor])
-                            .init(device),
-                    )
-                }
-                _ => None,
-            },
-            down: (index == 3).then(|| {
-                Conv2dConfig::new([channels, channels], [3, 3])
-                    .with_stride([2, 2])
-                    .with_padding(PaddingConfig2d::Explicit(1, 1, 1, 1))
-                    .init(device)
-            }),
-        };
-        let residual = || Residual {
-            convolution1: conv(FUSION, FUSION, 3, true, device),
-            convolution2: conv(FUSION, FUSION, 3, true, device),
-        };
-        Self {
-            backbone: Backbone {
-                embeddings: Embeddings {
-                    cls_token: Param::from_tensor(Tensor::zeros([1, 1, WIDTH], device)),
-                    position_embeddings: Param::from_tensor(Tensor::zeros(
-                        [1, LEARNED * LEARNED + 1, WIDTH],
-                        device,
-                    )),
-                    patch_embeddings: PatchEmbeddings {
-                        projection: Conv2dConfig::new([3, WIDTH], [PATCH, PATCH])
-                            .with_stride([PATCH, PATCH])
-                            .init(device),
-                    },
-                },
-                encoder: Encoder {
-                    layer: (0..LAYERS).map(|_| layer()).collect(),
-                },
-                layernorm: norm(device),
-            },
-            neck: Neck {
-                reassemble_stage: ReassembleStage {
-                    layers: NECK
-                        .iter()
-                        .enumerate()
-                        .map(|(index, channels)| reassemble(index, *channels))
-                        .collect(),
-                },
-                convs: NECK
-                    .iter()
-                    .map(|channels| conv(*channels, FUSION, 3, false, device))
-                    .collect(),
-                fusion_stage: FusionStage {
-                    layers: (0..NECK.len())
-                        .map(|_| Fusion {
-                            projection: conv(FUSION, FUSION, 1, true, device),
-                            residual_layer1: residual(),
-                            residual_layer2: residual(),
-                        })
-                        .collect(),
-                },
-            },
-            head: Head {
-                conv1: conv(FUSION, FUSION / 2, 3, true, device),
-                conv2: conv(FUSION / 2, 32, 3, true, device),
-                conv3: conv(32, 1, 1, true, device),
-            },
-        }
-    }
-}
-
-impl Layer {
-    fn forward(&self, x: Tensor<3>) -> Tensor<3> {
-        let [batch, tokens, _] = x.dims();
-        let head = WIDTH / HEADS;
-        let normed = self.norm1.forward(x.clone());
-        let split = |t: Tensor<3>| t.reshape([batch, tokens, HEADS, head]).swap_dims(1, 2);
-        let own = &self.attention.attention;
-        let q = split(own.query.forward(normed.clone()));
-        let k = split(own.key.forward(normed.clone()));
-        let v = split(own.value.forward(normed));
-        let scores = q.matmul(k.swap_dims(2, 3)) / (head as f64).sqrt();
-        let mixed = softmax(scores, 3)
-            .matmul(v)
-            .swap_dims(1, 2)
-            .reshape([batch, tokens, WIDTH]);
-        let attended = self.attention.output.dense.forward(mixed);
-        let x = x + attended * self.layer_scale1.lambda1.val().reshape([1, 1, WIDTH]);
-        let normed = self.norm2.forward(x.clone());
-        let fed = self.mlp.fc2.forward(gelu(self.mlp.fc1.forward(normed)));
-        x + fed * self.layer_scale2.lambda1.val().reshape([1, 1, WIDTH])
-    }
-}
-
-impl Residual {
-    fn forward(&self, x: Tensor<4>) -> Tensor<4> {
-        let y = self.convolution1.forward(relu(x.clone()));
-        self.convolution2.forward(relu(y)) + x
-    }
-}
-
-/// `x` resized bilinearly to `size`, corners on corners.
-fn resize(x: Tensor<4>, size: [usize; 2]) -> Tensor<4> {
-    let [_, _, h, w] = x.dims();
-    if [h, w] == size {
-        return x;
-    }
-    interpolate(
-        x,
-        InterpolateOptions::new(InterpolateMode::Bilinear)
-            .with_align_corners(true)
-            .with_output_size(size),
+/// The linear `name` as a 1x1 convolution over rows of tokens, each
+/// output (weight row and bias) times `scale` when given.
+fn linear<B: Backend>(
+    b: &mut B,
+    weights: &dyn Source,
+    name: &str,
+    (inputs, outputs): (usize, usize),
+    scale: Option<&[f32]>,
+    act: Act,
+) -> Result<B::Conv, MlError> {
+    let weight = weights.get(&format!("{name}.weight"), &[outputs, inputs])?;
+    let bias = weights.get(&format!("{name}.bias"), &[outputs])?;
+    let times = |o: usize| scale.and_then(|s| s.get(o)).copied().unwrap_or(1.0);
+    let weight: Vec<f32> = weight
+        .iter()
+        .enumerate()
+        .map(|(at, w)| w * times(at / inputs))
+        .collect();
+    let bias: Vec<f32> = bias.iter().enumerate().map(|(o, v)| v * times(o)).collect();
+    b.conv_weights(
+        spec(inputs, outputs, 1, 1),
+        &weight,
+        Some(&bias),
+        Post::act(act),
     )
 }
 
-impl Fusion {
+/// A layer norm's weight and bias, one value a channel each.
+struct Norm<B: Backend> {
+    weight: B::Tensor,
+    bias: B::Tensor,
+}
+
+impl<B: Backend> Norm<B> {
+    fn new(b: &mut B, weights: &dyn Source, name: &str) -> Result<Self, MlError> {
+        let mut part = |part: &str| {
+            let values = weights.get(&format!("{name}.{part}"), &[WIDTH])?;
+            b.tensor(values, Shape::rows(1, WIDTH))
+        };
+        Ok(Self {
+            weight: part("weight")?,
+            bias: part("bias")?,
+        })
+    }
+
+    fn forward(&self, b: &mut B, x: &B::Tensor) -> Result<B::Tensor, MlError> {
+        b.layer_norm(x, &self.weight, &self.bias, EPS)
+    }
+}
+
+/// One transformer layer: attention, then the MLP, each added back
+/// scaled by its layer scale.
+struct Layer<B: Backend> {
+    norm1: Norm<B>,
+    /// Query (scaled by one over the root of a head's width), key and
+    /// value, one after another.
+    qkv: B::Conv,
+    /// Attention's output, times the first layer scale.
+    dense: B::Conv,
+    norm2: Norm<B>,
+    fc1: B::Conv,
+    /// The MLP's output, times the second layer scale.
+    fc2: B::Conv,
+}
+
+impl<B: Backend> Layer<B> {
+    fn new(b: &mut B, weights: &dyn Source, name: &str) -> Result<Self, MlError> {
+        let width = |part: &str| weights.get(&format!("{name}.{part}"), &[WIDTH]);
+        let attention = format!("{name}.attention.attention");
+        let mut qkv_weight = Vec::with_capacity(3 * WIDTH * WIDTH);
+        let mut qkv_bias = Vec::with_capacity(3 * WIDTH);
+        let root = ((WIDTH / HEADS) as f32).sqrt();
+        for (part, times) in [("query", 1.0 / root), ("key", 1.0), ("value", 1.0)] {
+            let weight = weights.get(&format!("{attention}.{part}.weight"), &[WIDTH, WIDTH])?;
+            let bias = weights.get(&format!("{attention}.{part}.bias"), &[WIDTH])?;
+            qkv_weight.extend(weight.iter().map(|w| w * times));
+            qkv_bias.extend(bias.iter().map(|v| v * times));
+        }
+        let qkv = b.conv_weights(
+            spec(WIDTH, 3 * WIDTH, 1, 1),
+            &qkv_weight,
+            Some(&qkv_bias),
+            Post::default(),
+        )?;
+        let dense = linear(
+            b,
+            weights,
+            &format!("{name}.attention.output.dense"),
+            (WIDTH, WIDTH),
+            Some(width("layer_scale1.lambda1")?),
+            Act::None,
+        )?;
+        let fc1 = linear(
+            b,
+            weights,
+            &format!("{name}.mlp.fc1"),
+            (WIDTH, 4 * WIDTH),
+            None,
+            Act::Gelu,
+        )?;
+        let fc2 = linear(
+            b,
+            weights,
+            &format!("{name}.mlp.fc2"),
+            (4 * WIDTH, WIDTH),
+            Some(width("layer_scale2.lambda1")?),
+            Act::None,
+        )?;
+        Ok(Self {
+            norm1: Norm::new(b, weights, &format!("{name}.norm1"))?,
+            qkv,
+            dense,
+            norm2: Norm::new(b, weights, &format!("{name}.norm2"))?,
+            fc1,
+            fc2,
+        })
+    }
+
+    /// `x`, rows of tokens, through the layer.
+    fn forward(&self, b: &mut B, x: &B::Tensor) -> Result<B::Tensor, MlError> {
+        let tokens = b.shape(x).w;
+        let head = WIDTH / HEADS;
+        let normed = self.norm1.forward(b, x)?;
+        let qkv = b.conv(&self.qkv, &normed, None)?;
+        // Each token's query, key and value of each head, to every head's
+        // query, key and value of each token.
+        let heads = b.permute(
+            &qkv,
+            [1, 1, tokens, 3, HEADS, head],
+            [0, 1, 3, 4, 2, 5],
+            Shape::new(1, 3 * HEADS, tokens, head),
+        )?;
+        let q = b.crop(&heads, 0, 0, HEADS, tokens)?;
+        let k = b.crop(&heads, HEADS, 0, HEADS, tokens)?;
+        let v = b.crop(&heads, 2 * HEADS, 0, HEADS, tokens)?;
+        let mixed = b.attention(&q, &k, &v, &[])?;
+        let mixed = b.permute(
+            &mixed,
+            [1, HEADS, tokens, head, 1, 1],
+            [0, 2, 1, 3, 4, 5],
+            Shape::rows(tokens, WIDTH),
+        )?;
+        let x = b.conv(&self.dense, &mixed, Some(x))?;
+        let normed = self.norm2.forward(b, &x)?;
+        let fed = b.conv(&self.fc1, &normed, None)?;
+        b.conv(&self.fc2, &fed, Some(&x))
+    }
+}
+
+/// One tapped layer brought to its own size: 4 times the patches, 2
+/// times, as is, or half; then to the head's width.
+struct Reassemble<B: Backend> {
+    projection: B::Conv,
+    resize: Option<B::Conv>,
+    conv: B::Conv,
+}
+
+/// Two 3x3 convolutions, each after a ReLU, added back to the input.
+struct Residual<B: Backend> {
+    convolution1: B::Conv,
+    convolution2: B::Conv,
+}
+
+impl<B: Backend> Residual<B> {
+    fn new(b: &mut B, weights: &dyn Source, name: &str) -> Result<Self, MlError> {
+        let layer = |b: &mut B, part: &str, act| {
+            conv(
+                b,
+                weights,
+                &format!("{name}.{part}"),
+                spec(FUSION, FUSION, 3, 1),
+                true,
+                act,
+            )
+        };
+        Ok(Self {
+            // The second's ReLU is the first's activation.
+            convolution1: layer(b, "convolution1", Act::Relu)?,
+            convolution2: layer(b, "convolution2", Act::None)?,
+        })
+    }
+
+    /// The block over `x`, with `also` added to its answer.
     fn forward(
         &self,
-        x: Tensor<4>,
-        skip: Option<Tensor<4>>,
-        size: Option<[usize; 2]>,
-    ) -> Tensor<4> {
-        let x = match skip {
-            Some(skip) => x + self.residual_layer1.forward(skip),
-            None => x,
+        b: &mut B,
+        x: &B::Tensor,
+        also: Option<&B::Tensor>,
+    ) -> Result<B::Tensor, MlError> {
+        let relu = b.unary(Act::Relu, x)?;
+        let y = b.conv(&self.convolution1, &relu, None)?;
+        let back = match also {
+            Some(also) => b.binary(Binary::Add, x, also)?,
+            None => x.clone(),
         };
-        let x = self.residual_layer2.forward(x);
-        let [_, _, h, w] = x.dims();
-        let x = resize(x, size.unwrap_or([2 * h, 2 * w]));
-        self.projection.forward(x)
+        b.conv(&self.convolution2, &y, Some(&back))
     }
+}
+
+/// One fusion step: the deeper step plus this layer, then scaled up.
+struct Fusion<B: Backend> {
+    projection: B::Conv,
+    residual_layer1: Residual<B>,
+    residual_layer2: Residual<B>,
+}
+
+/// Depth Anything V2, named as its published weights name it.
+struct Net<B: Backend> {
+    patch: B::Conv,
+    /// The class token, and the position embeddings as learned: the class
+    /// token's first, then the 37 by 37 grid's.
+    class: Vec<f32>,
+    positions: Vec<f32>,
+    layers: Vec<Layer<B>>,
+    layernorm: Norm<B>,
+    reassemble: Vec<Reassemble<B>>,
+    fusion: Vec<Fusion<B>>,
+    conv1: B::Conv,
+    conv2: B::Conv,
+    conv3: B::Conv,
+    /// The tokens added to the patches for the last grid read: the class
+    /// token's row, then the positions resampled for the grid.
+    added: Mutex<Option<Added<B::Tensor>>>,
+}
+
+/// A grid (patches down, across) with the class token's row and the
+/// positions resampled for it.
+type Added<T> = ((usize, usize), T, T);
+
+impl<B: Backend> Net<B> {
+    fn new(b: &mut B, weights: &dyn Source) -> Result<Self, MlError> {
+        let embeddings = "backbone.embeddings";
+        let patch = conv(
+            b,
+            weights,
+            &format!("{embeddings}.patch_embeddings.projection"),
+            ConvSpec::square(3, WIDTH, PATCH, PATCH, 0),
+            true,
+            Act::None,
+        )?;
+        let class = weights
+            .get(&format!("{embeddings}.cls_token"), &[1, 1, WIDTH])?
+            .to_vec();
+        let positions = weights
+            .get(
+                &format!("{embeddings}.position_embeddings"),
+                &[1, LEARNED * LEARNED + 1, WIDTH],
+            )?
+            .to_vec();
+        let layers = (0..LAYERS)
+            .map(|i| Layer::new(b, weights, &format!("backbone.encoder.layer.{i}")))
+            .collect::<Result<_, _>>()?;
+        let layernorm = Norm::new(b, weights, "backbone.layernorm")?;
+        let mut reassemble = Vec::with_capacity(NECK.len());
+        for (index, &channels) in NECK.iter().enumerate() {
+            let name = format!("neck.reassemble_stage.layers.{index}");
+            let projection = conv(
+                b,
+                weights,
+                &format!("{name}.projection"),
+                spec(WIDTH, channels, 1, 1),
+                true,
+                Act::None,
+            )?;
+            let resize = match index {
+                0 | 1 => {
+                    let factor = 4 >> index;
+                    let up = ConvSpec::transposed(channels, channels, factor, factor, 0);
+                    Some(conv(
+                        b,
+                        weights,
+                        &format!("{name}.resize"),
+                        up,
+                        true,
+                        Act::None,
+                    )?)
+                }
+                3 => {
+                    let down = spec(channels, channels, 3, 2);
+                    Some(conv(
+                        b,
+                        weights,
+                        &format!("{name}.resize"),
+                        down,
+                        true,
+                        Act::None,
+                    )?)
+                }
+                _ => None,
+            };
+            let to_fusion = conv(
+                b,
+                weights,
+                &format!("neck.convs.{index}"),
+                spec(channels, FUSION, 3, 1),
+                false,
+                Act::None,
+            )?;
+            reassemble.push(Reassemble {
+                projection,
+                resize,
+                conv: to_fusion,
+            });
+        }
+        let fusion = (0..NECK.len())
+            .map(|i| {
+                let name = format!("neck.fusion_stage.layers.{i}");
+                Ok(Fusion {
+                    projection: conv(
+                        b,
+                        weights,
+                        &format!("{name}.projection"),
+                        spec(FUSION, FUSION, 1, 1),
+                        true,
+                        Act::None,
+                    )?,
+                    residual_layer1: Residual::new(b, weights, &format!("{name}.residual_layer1"))?,
+                    residual_layer2: Residual::new(b, weights, &format!("{name}.residual_layer2"))?,
+                })
+            })
+            .collect::<Result<_, MlError>>()?;
+        let conv1 = conv(
+            b,
+            weights,
+            "head.conv1",
+            spec(FUSION, HEAD, 3, 1),
+            true,
+            Act::None,
+        )?;
+        let conv2 = conv(
+            b,
+            weights,
+            "head.conv2",
+            spec(HEAD, HEAD, 3, 1),
+            true,
+            Act::Relu,
+        )?;
+        let conv3 = conv(
+            b,
+            weights,
+            "head.conv3",
+            spec(HEAD, 1, 1, 1),
+            true,
+            Act::Relu,
+        )?;
+        Ok(Self {
+            patch,
+            class,
+            positions,
+            layers,
+            layernorm,
+            reassemble,
+            fusion,
+            conv1,
+            conv2,
+            conv3,
+            added: Mutex::new(None),
+        })
+    }
+
+    /// The class token's row (the class token plus its position, every
+    /// other row zero) and the patches' positions, for a `ph` by `pw`
+    /// grid.
+    fn added(&self, b: &mut B, ph: usize, pw: usize) -> Result<(B::Tensor, B::Tensor), MlError> {
+        let mut kept = self.added.lock().map_err(|_| MlError::Device)?;
+        if let Some((grid, row, grown)) = kept.as_ref()
+            && *grid == (ph, pw)
+        {
+            return Ok((row.clone(), grown.clone()));
+        }
+        let (first, learned) = self.positions.split_at(WIDTH);
+        let grown = if (ph, pw) == (LEARNED, LEARNED) {
+            learned.to_vec()
+        } else {
+            bicubic(learned, LEARNED, ph, pw)
+        };
+        let tokens = ph * pw + 1;
+        let mut row = vec![0.0; tokens * WIDTH];
+        for ((to, class), position) in row.iter_mut().zip(&self.class).zip(first) {
+            *to = class + position;
+        }
+        let row = b.tensor(&row, Shape::rows(tokens, WIDTH))?;
+        let grown = b.tensor(&grown, Shape::image(ph, pw, WIDTH))?;
+        *kept = Some(((ph, pw), row.clone(), grown.clone()));
+        Ok((row, grown))
+    }
+
+    /// Relative inverse depth, one channel at `frame`'s size, for a
+    /// normalized frame whose sides are whole patches.
+    fn forward(&self, b: &mut B, frame: &B::Tensor) -> Result<B::Tensor, MlError> {
+        let size = b.shape(frame);
+        let (ph, pw) = (size.h / PATCH, size.w / PATCH);
+        let (row, grown) = self.added(b, ph, pw)?;
+        // The patches with their positions, the class token's row before
+        // them.
+        let patches = b.conv(&self.patch, frame, Some(&grown))?;
+        let patches = b.reshape(&patches, Shape::rows(ph * pw, WIDTH))?;
+        let padded = b.pad(&patches, [0, 1, 0, 0], Fill::Zeros)?;
+        let mut x = b.binary(Binary::Add, &padded, &row)?;
+        let mut tapped = Vec::with_capacity(TAPPED.len());
+        for (index, layer) in self.layers.iter().enumerate() {
+            x = layer.forward(b, &x)?;
+            if TAPPED.contains(&(index + 1)) {
+                let normed = self.layernorm.forward(b, &x)?;
+                let grid = b.crop(&normed, 0, 1, 1, ph * pw)?;
+                tapped.push(b.reshape(&grid, Shape::image(ph, pw, WIDTH))?);
+            }
+        }
+        let mut features = Vec::with_capacity(tapped.len());
+        for (grid, reassemble) in tapped.iter().zip(&self.reassemble) {
+            let mut map = b.conv(&reassemble.projection, grid, None)?;
+            if let Some(resize) = &reassemble.resize {
+                map = b.conv(resize, &map, None)?;
+            }
+            features.push(b.conv(&reassemble.conv, &map, None)?);
+        }
+        // Deepest first, each step brought to the next one's size.
+        let mut fused: Option<B::Tensor> = None;
+        for (step, fusion) in self.fusion.iter().enumerate() {
+            let index = features.len() - 1 - step;
+            let feature = &features[index];
+            let x = match &fused {
+                None => feature.clone(),
+                Some(fused) => fusion.residual_layer1.forward(b, feature, Some(fused))?,
+            };
+            let x = fusion.residual_layer2.forward(b, &x, None)?;
+            let s = b.shape(&x);
+            let (h, w) = match index.checked_sub(1).and_then(|next| features.get(next)) {
+                Some(next) => {
+                    let n = b.shape(next);
+                    (n.h, n.w)
+                }
+                None => (2 * s.h, 2 * s.w),
+            };
+            let x = resize(b, &x, h, w, CORNERS)?;
+            fused = Some(b.conv(&fusion.projection, &x, None)?);
+        }
+        let fused = fused.ok_or(MlError::Shape)?;
+        let y = b.conv(&self.conv1, &fused, None)?;
+        let y = resize(b, &y, size.h, size.w, CORNERS)?;
+        let y = b.conv(&self.conv2, &y, None)?;
+        b.conv(&self.conv3, &y, None)
+    }
+}
+
+/// `x` at `h` by `w`, as it is when it is that size already.
+fn resize<B: Backend>(
+    b: &mut B,
+    x: &B::Tensor,
+    h: usize,
+    w: usize,
+    mode: Resize,
+) -> Result<B::Tensor, MlError> {
+    let s = b.shape(x);
+    if (s.h, s.w) == (h, w) {
+        return Ok(x.clone());
+    }
+    b.resize(x, h, w, mode)
 }
 
 /// Cubic convolution with A = -0.75, as PyTorch's bicubic weighs.
@@ -404,38 +603,62 @@ pub struct DepthMap {
     pub values: Vec<f32>,
 }
 
-/// The depth model, loaded on one device.
+/// The model built for one processor.
+enum Built {
+    Cpu(Box<Net<Cpu>>),
+    Gpu {
+        place: Place,
+        net: Box<Net<GpuGraph>>,
+    },
+}
+
+/// The depth model, loaded on one processor.
 pub struct DepthModel {
-    device: Device,
-    model: DepthAnything,
-    /// The position embeddings resampled for the last patch grid read.
-    positions: Mutex<Option<([usize; 2], Tensor<3>)>>,
+    net: Built,
 }
 
 impl DepthModel {
     /// Loads [`DEPTH_WEIGHTS`] from the folder `weights`.
     pub fn load(weights: &Path, compute: Compute) -> Result<Self, VisionError> {
-        let device = device::device(compute)?;
-        let mut model = DepthAnything::new(&device);
-        load_weights(&mut model, &weights.join(DEPTH_WEIGHTS))?;
-        Ok(Self::on(device, model))
+        let path = weights.join(DEPTH_WEIGHTS);
+        let refused = |message: String| VisionError::Weights {
+            path: path.clone(),
+            message,
+        };
+        if !path.is_file() {
+            return Err(refused("missing".into()));
+        }
+        let file =
+            crate::engine::read_weights(&path, "").map_err(|error| refused(error.to_string()))?;
+        Self::from(&file, compute).map_err(|error| match error {
+            VisionError::Model { message } => refused(message),
+            other => other,
+        })
     }
 
-    /// The model with random weights: the same work as the real one, for
+    /// The model from weights by name, built for `compute`, in full
+    /// precision.
+    pub(crate) fn from(weights: &dyn Source, compute: Compute) -> Result<Self, VisionError> {
+        let net = match Place::of(compute, false)? {
+            Place::Cpu => Built::Cpu(Box::new(Net::new(&mut Cpu, weights).map_err(model_error)?)),
+            Place::Gpu { gpu, half } => {
+                let mut b = Place::graph(&gpu, half);
+                let net = Box::new(Net::new(&mut b, weights).map_err(model_error)?);
+                Built::Gpu {
+                    place: Place::Gpu { gpu, half },
+                    net,
+                }
+            }
+        };
+        Ok(Self { net })
+    }
+
+    /// The model with made-up weights: the same work as the real one, for
     /// timing and for tests that only check shapes.
     #[cfg(test)]
     pub(crate) fn untrained(compute: Compute) -> Result<Self, VisionError> {
-        let device = device::device(compute)?;
-        let model = DepthAnything::new(&device);
-        Ok(Self::on(device, model))
-    }
-
-    fn on(device: Device, model: DepthAnything) -> Self {
-        Self {
-            device,
-            model,
-            positions: Mutex::new(None),
-        }
+        let weights = crate::made_up::made_up(5, |weights| Net::new(&mut Cpu, weights).map(|_| ()));
+        Self::from(&weights, compute)
     }
 
     /// The patch grid a `width` by `height` frame is read at: its short
@@ -465,135 +688,87 @@ impl DepthModel {
         let (width, height) = check(image)?;
         let (pw, ph) = Self::grid_at(width, height, side);
         let (pw, ph) = (pw as usize, ph as usize);
-        let plane = (width * height) as usize;
-        let mut chw = vec![0.0_f32; 3 * plane];
-        for (index, pixel) in image.rgb.as_chunks::<3>().0.iter().enumerate() {
-            for (c, byte) in pixel.iter().enumerate() {
-                chw[c * plane + index] = (f32::from(*byte) / 255.0 - MEAN[c]) / SPREAD[c];
-            }
+        let read = (ph * PATCH, pw * PATCH);
+        let values = scaled(image, read.0, read.1);
+        let shape = Shape::image(read.0, read.1, 3);
+        let values = match &self.net {
+            Built::Cpu(net) => run_on(&mut Cpu, net, &values, shape),
+            Built::Gpu {
+                place: Place::Gpu { gpu, half },
+                net,
+            } => run_on(&mut Place::graph(gpu, *half), net, &values, shape),
+            Built::Gpu { .. } => Err(MlError::Device),
         }
-        let frame = Tensor::<4>::from_data(
-            TensorData::new(chw, [1, 3, height as usize, width as usize]),
-            &self.device,
-        );
-        let frame = if [height as usize, width as usize] == [ph * PATCH, pw * PATCH] {
-            frame
-        } else {
-            // The frame's own corners stay its corners, as a picture
-            // scaled for the screen.
-            interpolate(
-                frame,
-                InterpolateOptions::new(InterpolateMode::Bilinear)
-                    .with_align_corners(false)
-                    .with_output_size([ph * PATCH, pw * PATCH]),
-            )
-        };
-        let depth = self.forward(frame, ph, pw)?;
-        let values = crate::read_back(depth)?
-            .convert::<f32>()
-            .try_into_vec::<f32>()
-            .map_err(|error| VisionError::Model {
-                message: format!("{error:?}"),
-            })?;
+        .map_err(model_error)?;
         Ok(DepthMap {
-            width: (pw * PATCH) as u32,
-            height: (ph * PATCH) as u32,
+            width: read.1 as u32,
+            height: read.0 as u32,
             values,
         })
     }
+}
 
-    /// The position embeddings for a `ph` by `pw` patch grid, the class
-    /// token's first.
-    fn positions(&self, ph: usize, pw: usize) -> Result<Tensor<3>, VisionError> {
-        let learned = self.model.backbone.embeddings.position_embeddings.val();
-        if [ph, pw] == [LEARNED, LEARNED] {
-            return Ok(learned);
-        }
-        let mut kept = self.positions.lock().map_err(|_| VisionError::Model {
-            message: "the position embeddings were left half made".into(),
-        })?;
-        if let Some((grid, tensor)) = kept.as_ref()
-            && *grid == [ph, pw]
-        {
-            return Ok(tensor.clone());
-        }
-        let class = learned.clone().slice([0..1, 0..1]);
-        let patches = crate::read_back(learned.slice([0..1, 1..LEARNED * LEARNED + 1]))?
-            .convert::<f32>()
-            .try_into_vec::<f32>()
-            .map_err(|error| VisionError::Model {
-                message: format!("{error:?}"),
-            })?;
-        let grown = bicubic(&patches, LEARNED, ph, pw);
-        let grown =
-            Tensor::<3>::from_data(TensorData::new(grown, [1, ph * pw, WIDTH]), &self.device);
-        let tensor = Tensor::cat(vec![class, grown], 1);
-        *kept = Some(([ph, pw], tensor.clone()));
-        Ok(tensor)
-    }
+/// The frame `values` (normalized, `shape`) through `net`.
+fn run_on<B: Backend>(
+    b: &mut B,
+    net: &Net<B>,
+    values: &[f32],
+    shape: Shape,
+) -> Result<Vec<f32>, MlError> {
+    let frame = b.tensor(values, shape)?;
+    let depth = net.forward(b, &frame)?;
+    b.read(&depth)
+}
 
-    fn forward(&self, frame: Tensor<4>, ph: usize, pw: usize) -> Result<Tensor<4>, VisionError> {
-        let model = &self.model;
-        let embeddings = &model.backbone.embeddings;
-        let patches = embeddings
-            .patch_embeddings
-            .projection
-            .forward(frame)
-            .reshape([1, WIDTH, ph * pw])
-            .swap_dims(1, 2);
-        let mut x =
-            Tensor::cat(vec![embeddings.cls_token.val(), patches], 1) + self.positions(ph, pw)?;
-        let mut tapped = Vec::with_capacity(TAPPED.len());
-        for (index, layer) in model.backbone.encoder.layer.iter().enumerate() {
-            x = layer.forward(x);
-            if TAPPED.contains(&(index + 1)) {
-                tapped.push(model.backbone.layernorm.forward(x.clone()));
-            }
-        }
-        let features: Vec<Tensor<4>> = tapped
-            .into_iter()
-            .zip(&model.neck.reassemble_stage.layers)
-            .zip(&model.neck.convs)
-            .map(|((tokens, reassemble), conv)| {
-                let grid = tokens
-                    .slice([0..1, 1..ph * pw + 1])
-                    .reshape([1, ph, pw, WIDTH])
-                    .permute([0, 3, 1, 2]);
-                let mut map = reassemble.projection.forward(grid);
-                if let Some(up) = &reassemble.up {
-                    map = up.forward(map);
-                }
-                if let Some(down) = &reassemble.down {
-                    map = down.forward(map);
-                }
-                conv.forward(map)
+/// `image` scaled to `h` by `w` bilinearly with half-pixel centres, as
+/// PyTorch scales a frame without antialiasing (its corners stay its
+/// corners), then normalized, spread over the threads. Scaling the bytes
+/// before normalizing gives the same values, as both are linear, and
+/// leaves a tenth as much to normalize and send to the device.
+fn scaled(image: &Image<'_>, h: usize, w: usize) -> Vec<f32> {
+    let (in_w, in_h) = (image.width as usize, image.height as usize);
+    // Each output's two inputs and the second's share.
+    let taps = |from: usize, to: usize| -> Vec<(usize, usize, f32)> {
+        let scale = from as f32 / to as f32;
+        (0..to)
+            .map(|out| {
+                let x = ((out as f32 + 0.5) * scale - 0.5).max(0.0);
+                // Not negative, and below `from` after the min.
+                let first = (x as usize).min(from - 1);
+                (first, (first + 1).min(from - 1), x - first as f32)
             })
-            .collect();
-        // Deepest first, each step brought to the next one's size.
-        let mut fused: Option<Tensor<4>> = None;
-        for (step, fusion) in model.neck.fusion_stage.layers.iter().enumerate() {
-            let index = features.len() - 1 - step;
-            let size = index
-                .checked_sub(1)
-                .and_then(|next| features.get(next))
-                .map(|next| {
-                    let [_, _, h, w] = next.dims();
-                    [h, w]
-                });
-            let feature = features[index].clone();
-            fused = Some(match fused {
-                None => fusion.forward(feature, None, size),
-                Some(fused) => fusion.forward(fused, Some(feature), size),
+            .collect()
+    };
+    let (rows, cols) = (taps(in_h, h), taps(in_w, w));
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .clamp(1, h.max(1));
+    let band = h.div_ceil(threads).max(1);
+    let mut out = vec![0.0_f32; h * w * 3];
+    let byte = |at: usize| f32::from(image.rgb.get(at).copied().unwrap_or(0));
+    std::thread::scope(|scope| {
+        for (index, part) in out.chunks_mut(band * w * 3).enumerate() {
+            let (rows, cols, byte) = (&rows, &cols, &byte);
+            scope.spawn(move || {
+                for (y, row) in part.chunks_mut(w * 3).enumerate() {
+                    let Some(&(top, bottom, down)) = rows.get(index * band + y) else {
+                        continue;
+                    };
+                    for (pixel, &(left, right, across)) in row.chunks_mut(3).zip(cols) {
+                        for (c, value) in pixel.iter_mut().enumerate() {
+                            let at = |y: usize, x: usize| byte((y * in_w + x) * 3 + c);
+                            let upper = at(top, left) + across * (at(top, right) - at(top, left));
+                            let lower =
+                                at(bottom, left) + across * (at(bottom, right) - at(bottom, left));
+                            let mixed = upper + down * (lower - upper);
+                            *value = (mixed / 255.0 - MEAN[c]) / SPREAD[c];
+                        }
+                    }
+                }
             });
         }
-        let fused = fused.ok_or_else(|| VisionError::Model {
-            message: "the head joined no layers".into(),
-        })?;
-        let head = &model.head;
-        let y = resize(head.conv1.forward(fused), [ph * PATCH, pw * PATCH]);
-        let y = relu(head.conv2.forward(y));
-        Ok(relu(head.conv3.forward(y)))
-    }
+    });
+    out
 }
 
 fn check(image: &Image<'_>) -> Result<(u32, u32), VisionError> {
@@ -614,42 +789,6 @@ fn check(image: &Image<'_>) -> Result<(u32, u32), VisionError> {
         });
     }
     Ok((width, height))
-}
-
-/// Reads Depth Anything V2 Small's `model.safetensors` as published for
-/// `transformers`, and writes it to `to` as `.bpk` for
-/// [`DepthModel::load`]. Run once, offline.
-pub fn convert_depth_anything(from: &Path, to: &Path) -> Result<(), VisionError> {
-    let refused = |path: &Path, message: String| VisionError::Weights {
-        path: path.to_path_buf(),
-        message,
-    };
-    if !from.is_file() {
-        return Err(refused(from, "missing".into()));
-    }
-    let device = Device::flex();
-    let mut model = DepthAnything::new(&device);
-    let mut store = SafetensorsStore::from_file(from)
-        .with_from_adapter(PyTorchToBurnAdapter)
-        .with_key_remapping(r"(reassemble_stage\.layers\.[01])\.resize\.", "$1.up.")
-        .with_key_remapping(r"(reassemble_stage\.layers\.3)\.resize\.", "$1.down.")
-        .allow_partial(true);
-    let applied = model
-        .load_from(&mut store)
-        .map_err(|error| refused(from, error.to_string()))?;
-    if !applied.errors.is_empty() || !applied.missing.is_empty() {
-        return Err(refused(
-            from,
-            format!(
-                "{:?} failed and {:?} are missing",
-                applied.errors, applied.missing
-            ),
-        ));
-    }
-    let mut out = BurnpackStore::from_file(to).overwrite(true);
-    model
-        .save_into(&mut out)
-        .map_err(|error| refused(to, error.to_string()))
 }
 
 #[cfg(test)]

@@ -12,6 +12,7 @@ cutlass-session = { path = "../session", version = "0.8.0" }
 cutlass-container = { path = "../container", version = "0.8.0" }
 cutlass-decode = { path = "../decode", version = "0.8.0" }
 cutlass-ml = { path = "../ml", version = "0.8.0" }
+cutlass-ml-gpu = { path = "../ml-gpu", version = "0.8.0" }
 rayon = "1.12.0"
 rustfft = "6.4.1"
 safetensors = "0.8.0"

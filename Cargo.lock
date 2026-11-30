@@ -3341,6 +3341,7 @@ dependencies = [
  "cutlass-container",
  "cutlass-decode",
  "cutlass-ml",
+ "cutlass-ml-gpu",
  "cutlass-model",
  "cutlass-session",
  "rayon",

@@ -22,15 +22,15 @@ use rayon::prelude::*;
 use crate::ModelError;
 
 pub(crate) const HIDDEN: usize = 1024;
-const HEADS: usize = 8;
-const HEAD_DIM: usize = 128;
-const INTERMEDIATE: usize = 4096;
-const LAYERS: usize = 24;
+pub(crate) const HEADS: usize = 8;
+pub(crate) const HEAD_DIM: usize = 128;
+pub(crate) const INTERMEDIATE: usize = 4096;
+pub(crate) const LAYERS: usize = 24;
 const SUB_CHANNELS: usize = 256;
 const INPUT_SCALE: f32 = 32.0;
-const NORM_EPS: f32 = 1.0e-5;
+pub(crate) const NORM_EPS: f32 = 1.0e-5;
 /// Steps of a block's convolution along time.
-const TAPS: usize = 9;
+pub(crate) const TAPS: usize = 9;
 
 /// How one checkpoint lays the encoder out: its mel bins and its tensor
 /// names.
@@ -39,13 +39,13 @@ pub(crate) struct Layout {
     /// The subsampling's layers, numbered 0, 2, 3, 5 and 6 under this name.
     subsampling: &'static str,
     subsampling_out: &'static str,
-    query: &'static str,
-    key: &'static str,
-    value: &'static str,
-    output: &'static str,
-    relative: &'static str,
-    bias_u: &'static str,
-    bias_v: &'static str,
+    pub(crate) query: &'static str,
+    pub(crate) key: &'static str,
+    pub(crate) value: &'static str,
+    pub(crate) output: &'static str,
+    pub(crate) relative: &'static str,
+    pub(crate) bias_u: &'static str,
+    pub(crate) bias_v: &'static str,
     batch_norm: &'static str,
 }
 
@@ -199,16 +199,23 @@ struct Subsampling {
     linear: Linear,
 }
 
-/// The encoder.
-pub(crate) struct Conformer {
+/// The encoder's front: the subsampling that turns eight mel frames into
+/// one row of [`HIDDEN`]. It is small, so it runs on the CPU for both
+/// engines.
+pub(crate) struct Front {
     mels: usize,
     subsampling: Subsampling,
+}
+
+/// The encoder.
+pub(crate) struct Conformer {
+    front: Front,
     blocks: Vec<Block>,
 }
 
 /// Rearranges a weight of `channels` filters, each `taps` long, into one
 /// row per tap.
-fn by_tap(weight: &[f32], channels: usize, taps: usize) -> Vec<Vec<f32>> {
+pub(crate) fn by_tap(weight: &[f32], channels: usize, taps: usize) -> Vec<Vec<f32>> {
     (0..taps)
         .map(|tap| {
             (0..channels)
@@ -286,7 +293,7 @@ impl Depthwise2d {
     }
 }
 
-impl Conformer {
+impl Front {
     pub(crate) fn load(
         weights: &dyn Tensors,
         layout: &Layout,
@@ -317,25 +324,15 @@ impl Conformer {
                 precision,
             )?,
         };
-        let mut blocks = Vec::with_capacity(LAYERS);
-        for index in 0..LAYERS {
-            blocks.push(load_block(
-                weights,
-                &format!("encoder.layers.{index}"),
-                layout,
-                precision,
-            )?);
-        }
         Ok(Self {
             mels: layout.mels,
             subsampling,
-            blocks,
         })
     }
 
-    /// `frames` rows of the layout's mel bins in; the rows of [`HIDDEN`]
-    /// out, and their count.
-    pub(crate) fn encode(
+    /// `frames` rows of the mel bins in; the rows of [`HIDDEN`] the blocks
+    /// take, and their count, which is never zero.
+    pub(crate) fn subsample(
         &self,
         mel: &[f32],
         frames: usize,
@@ -343,18 +340,14 @@ impl Conformer {
         if frames.checked_mul(self.mels) != Some(mel.len()) {
             return Err(ModelError::Shape);
         }
-        let (mut hidden, time) = self.subsample(mel, frames)?;
+        let (hidden, time) = self.subsample_rows(mel, frames)?;
         if time == 0 {
             return Err(ModelError::Shape);
-        }
-        let positions = positions(time);
-        for block in &self.blocks {
-            block.forward(&mut hidden, time, &positions)?;
         }
         Ok((hidden, time))
     }
 
-    fn subsample(&self, mel: &[f32], frames: usize) -> Result<(Vec<f32>, usize), ModelError> {
+    fn subsample_rows(&self, mel: &[f32], frames: usize) -> Result<(Vec<f32>, usize), ModelError> {
         let layer = &self.subsampling;
         let (hidden, height, width) = layer.first.forward(mel, frames, self.mels, 1, true);
         let (hidden, height, width) =
@@ -388,6 +381,66 @@ impl Conformer {
         }
         Ok((hidden, height))
     }
+}
+
+impl Conformer {
+    pub(crate) fn load(
+        weights: &dyn Tensors,
+        layout: &Layout,
+        precision: Precision,
+    ) -> Result<Self, ModelError> {
+        let front = Front::load(weights, layout, precision)?;
+        let mut blocks = Vec::with_capacity(LAYERS);
+        for index in 0..LAYERS {
+            blocks.push(load_block(
+                weights,
+                &format!("encoder.layers.{index}"),
+                layout,
+                precision,
+            )?);
+        }
+        Ok(Self { front, blocks })
+    }
+
+    /// `frames` rows of the layout's mel bins in; the rows of [`HIDDEN`]
+    /// out, and their count.
+    pub(crate) fn encode(
+        &self,
+        mel: &[f32],
+        frames: usize,
+    ) -> Result<(Vec<f32>, usize), ModelError> {
+        let (mut hidden, time) = self.front.subsample(mel, frames)?;
+        let positions = positions(time);
+        for block in &self.blocks {
+            block.forward(&mut hidden, time, &positions)?;
+        }
+        Ok((hidden, time))
+    }
+}
+
+/// A block's batch norm folded to a scale and a shift per channel.
+pub(crate) fn folded_norm(
+    weights: &dyn Tensors,
+    prefix: &str,
+    layout: &Layout,
+) -> Result<(Vec<f32>, Vec<f32>), ModelError> {
+    let norm = format!("{prefix}.conv.{}", layout.batch_norm);
+    let mean = weights.get(&format!("{norm}.running_mean"), &[HIDDEN])?;
+    let variance = weights.get(&format!("{norm}.running_var"), &[HIDDEN])?;
+    let gain = weights.get(&format!("{norm}.weight"), &[HIDDEN])?;
+    let offset = weights.get(&format!("{norm}.bias"), &[HIDDEN])?;
+    let scale: Vec<f32> = variance
+        .iter()
+        .zip(&gain)
+        .map(|(variance, gain)| gain / (variance + NORM_EPS).sqrt())
+        .collect();
+    let shift: Vec<f32> = mean
+        .iter()
+        .zip(&scale)
+        .zip(&offset)
+        .map(|((mean, scale), offset)| offset - mean * scale)
+        .collect();
+    Ok((scale, shift))
 }
 
 fn load_block(
@@ -428,22 +481,7 @@ fn load_block(
         &format!("{prefix}.conv.depthwise_conv.weight"),
         &[HIDDEN, 1, TAPS],
     )?;
-    let norm = format!("{prefix}.conv.{}", layout.batch_norm);
-    let mean = weights.get(&format!("{norm}.running_mean"), &[HIDDEN])?;
-    let variance = weights.get(&format!("{norm}.running_var"), &[HIDDEN])?;
-    let gain = weights.get(&format!("{norm}.weight"), &[HIDDEN])?;
-    let offset = weights.get(&format!("{norm}.bias"), &[HIDDEN])?;
-    let scale: Vec<f32> = variance
-        .iter()
-        .zip(&gain)
-        .map(|(variance, gain)| gain / (variance + NORM_EPS).sqrt())
-        .collect();
-    let shift: Vec<f32> = mean
-        .iter()
-        .zip(&scale)
-        .zip(&offset)
-        .map(|((mean, scale), offset)| offset - mean * scale)
-        .collect();
+    let (scale, shift) = folded_norm(weights, prefix, layout)?;
     Ok(Block {
         feed_forward1: feed_forward("feed_forward1")?,
         attention: Attention {
@@ -490,7 +528,7 @@ fn load_block(
 
 /// The relative positions for `time` frames: one row per distance from
 /// `time - 1` down to `1 - time`, each a sine and a cosine per frequency.
-fn positions(time: usize) -> Vec<f32> {
+pub(crate) fn positions(time: usize) -> Vec<f32> {
     let span = (2 * time).saturating_sub(1);
     let mut out = Vec::with_capacity(span * HIDDEN);
     let inv_freq: Vec<f32> = (0..HIDDEN / 2)

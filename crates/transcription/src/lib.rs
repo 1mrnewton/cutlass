@@ -19,6 +19,7 @@
 mod captions;
 mod checkpoint;
 mod conformer;
+mod conformer_gpu;
 mod features;
 mod file;
 mod job;

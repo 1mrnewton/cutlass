@@ -26,6 +26,7 @@ use cutlass_ml::{Linear, Precision, relu, sigmoid};
 
 use crate::checkpoint::Checkpoint;
 use crate::conformer::{Conformer, HIDDEN, NEMO, Tensors};
+use crate::conformer_gpu::GpuConformer;
 use crate::features::{self, ENCODER_HOP_MS, N_FFT, WINDOW};
 use crate::packed::{Packed, Packer};
 use crate::parakeet;
@@ -63,11 +64,32 @@ pub struct Stages {
     pub onsets: Duration,
 }
 
+/// Where the encoder runs.
+enum Encoder {
+    Cpu(Box<Conformer>),
+    Gpu(Box<GpuConformer>),
+}
+
+impl Encoder {
+    fn encode(&self, mel: &[f32], frames: usize) -> Result<(Vec<f32>, usize), ModelError> {
+        match self {
+            Self::Cpu(encoder) => encoder.encode(mel, frames),
+            Self::Gpu(encoder) => encoder.encode(mel, frames),
+        }
+    }
+}
+
+/// What a model is built to run on.
+enum Engine {
+    Cpu(Precision),
+    Gpu(Box<cutlass_ml_gpu::Gpu>),
+}
+
 /// FastConformer RNN-T.
 pub struct ParakeetUnified {
     window: Vec<f32>,
     filterbank: Vec<f32>,
-    encoder: Conformer,
+    encoder: Encoder,
     /// One row of [`PRED`] per class.
     embed: Vec<f32>,
     layer0: Gate,
@@ -166,12 +188,50 @@ impl ParakeetUnified {
     }
 
     fn open_packed(path: &Path) -> Result<Self, ModelError> {
+        Self::open_packed_on(path, Engine::Cpu(Precision::Bytes))
+    }
+
+    fn open_packed_on(path: &Path, engine: Engine) -> Result<Self, ModelError> {
         let weights = Packed::open(path)?;
         let vocab = weights.vocabulary().to_vec();
         if vocab.len() != VOCAB {
             return Err(ModelError::Shape);
         }
-        Self::build(&weights, Precision::Bytes, vocab)
+        Self::build_on(&weights, engine, vocab)
+    }
+
+    /// The model with its encoder's blocks on this machine's GPU, their
+    /// weights in bytes and their inputs in floats; the rest stays on the
+    /// CPU. It reads the packed file when `dir` has a good one, and the
+    /// model's own archive otherwise.
+    ///
+    /// The GPU's answers are not checked here: a caller trusts this only
+    /// on a device where its own check said so.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::Gpu`] when there is no GPU that runs the shaders, and
+    /// the errors of [`Self::open`].
+    pub fn on_gpu(dir: &Path) -> Result<Self, ModelError> {
+        let open = || cutlass_ml_gpu::Gpu::open().map_err(|_| ModelError::Gpu);
+        let nemo = dir.join(ARCHIVE);
+        match Self::open_packed_on(&dir.join(Self::PACKED), Engine::Gpu(Box::new(open()?))) {
+            Ok(model) => return Ok(model),
+            Err(error) if !nemo.is_file() || error == ModelError::Gpu => return Err(error),
+            Err(_) => {}
+        }
+        let (weights, vocab) = archive(&nemo)?;
+        Self::build_on(&weights, Engine::Gpu(Box::new(open()?)), vocab)
+    }
+
+    /// Where the encoder runs: "CPU", or the GPU's name and the graphics
+    /// interface wgpu reaches it through.
+    #[must_use]
+    pub fn engine(&self) -> &str {
+        match &self.encoder {
+            Encoder::Cpu(_) => "CPU",
+            Encoder::Gpu(encoder) => encoder.device_name(),
+        }
     }
 
     fn build(
@@ -179,10 +239,29 @@ impl ParakeetUnified {
         precision: Precision,
         vocab: Vec<String>,
     ) -> Result<Self, ModelError> {
+        Self::build_on(weights, Engine::Cpu(precision), vocab)
+    }
+
+    fn build_on(
+        weights: &dyn Tensors,
+        engine: Engine,
+        vocab: Vec<String>,
+    ) -> Result<Self, ModelError> {
+        let encoder = match engine {
+            Engine::Cpu(precision) => {
+                Encoder::Cpu(Box::new(Conformer::load(weights, &NEMO, precision)?))
+            }
+            Engine::Gpu(device) => Encoder::Gpu(Box::new(GpuConformer::load(
+                *device,
+                weights,
+                &NEMO,
+                Precision::Bytes,
+            )?)),
+        };
         Ok(Self {
             window: weights.get("preprocessor.featurizer.window", &[WINDOW])?,
             filterbank: weights.get("preprocessor.featurizer.fb", &[1, MELS, BINS])?,
-            encoder: Conformer::load(weights, &NEMO, precision)?,
+            encoder,
             embed: weights.get("decoder.prediction.embed.weight", &[CLASSES, PRED])?,
             layer0: load_gate(weights, 0)?,
             layer1: load_gate(weights, 1)?,
@@ -696,6 +775,49 @@ mod tests {
         assert!(heard.len() > 20);
         assert_eq!(exact[..want.len()], want);
         assert_eq!(heard[..want.len()], want);
+    }
+
+    #[test]
+    fn the_gpu_encoder_hears_what_the_cpu_one_hears() {
+        let Some((floats, pcm)) = real(Precision::Float) else {
+            return;
+        };
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../local-files/parakeet-unified-en-0.6b");
+        let model = match ParakeetUnified::on_gpu(&dir) {
+            Ok(model) => model,
+            Err(ModelError::Gpu) if std::env::var_os("CUTLASS_REQUIRE_GPU").is_none() => {
+                eprintln!("skipped: no GPU");
+                return;
+            }
+            Err(error) => panic!("{error:?}"),
+        };
+        eprintln!("encoder on {}", model.engine());
+        let mel = features::nemo_mel(&pcm.samples, &model.window, &model.filterbank, MELS).unwrap();
+        let frames = mel.len() / MELS;
+        let (want, time) = floats.encoder.encode(&mel, frames).unwrap();
+        let started = Instant::now();
+        let (got, got_time) = model.encoder.encode(&mel, frames).unwrap();
+        eprintln!("gpu encode {:?} for {time} rows", started.elapsed());
+        assert_eq!(got_time, time);
+        // Against the float encoder: only the weights are rounded.
+        let top = want.iter().fold(0.0f32, |top, value| top.max(value.abs()));
+        let worst = got
+            .iter()
+            .zip(&want)
+            .fold(0.0f32, |worst, (got, want)| worst.max((got - want).abs()));
+        let mean = got
+            .iter()
+            .zip(&want)
+            .map(|(got, want)| (got - want).abs())
+            .sum::<f32>()
+            / want.len() as f32;
+        eprintln!("largest difference {worst} of {top}, mean {mean}");
+        assert!(got.iter().all(|value| value.is_finite()));
+        assert_eq!(
+            texts(&model.recognize(&pcm).unwrap()),
+            texts(&floats.recognize(&pcm).unwrap())
+        );
     }
 
     #[test]

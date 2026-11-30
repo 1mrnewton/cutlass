@@ -78,6 +78,7 @@ pub fn run() -> eframe::Result {
             let mut shell = Shell::new(decoders, encoders, loaded.settings);
             shell.keep_settings_file(file, loaded.generation);
             shell.keep_presets_file(Shell::home().text_presets_file());
+            shell.keep_grades_file(Shell::home().colour_presets_file());
             shell.keep_notes_file(Shell::home().assistant_notes_file());
             // At most once a day, and never with the switch off.
             shell.check_updates_at_launch();

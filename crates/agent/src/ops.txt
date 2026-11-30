@@ -212,6 +212,12 @@ draw_shape: Place a pen-drawn shape through 2 to 1024 points from start for dura
 set_shape_size: Make a shape width by height canvas pixels, each 1 to 8192 (a line keeps no height); its points stretch, its scale stays.
 {"op":"set_shape_size","segment_id":"shape-1","width":400.0,"height":300.0}
 
+apply_grade: Give each clip of to the colour work of from in place of its own: its Adjust sliders, HSL, curves, wheels and LUT, each copy named from material_ids in turn (one fresh id per part per clip, so a clip with 3 parts onto 2 clips needs 6). The other clips' own colour keys come off; a colour mask stays with its clip. Clips on locked rows are passed over.
+{"op":"apply_grade","from":"a","to":["b","c"],"material_ids":["g1","g2"]}
+
+set_grade: Give each clip of to the colour work parts in place of its own, as a saved colour preset does: parts are materials, each {"Hsl":{...}}, {"Raw":{...}} (type color_curves or primary_color_wheels) or {"Effect":{...}} (an Adjust slider's type or lut), and material_ids names each copy, one per part per clip. Prefer apply_grade to copy a clip's colour; an empty parts list takes every clip's colour work off.
+{"op":"set_grade","to":["a"],"parts":[{"Effect":{"id":"x","type":"contrast","value":0.3}}],"material_ids":["g1"]}
+
 set_shape_fill: Fill a shape with color "#rrggbb" at opacity 0 to 1; an empty color removes the fill.
 {"op":"set_shape_fill","segment_id":"shape-1","color":"#ff3366","opacity":1.0}
 

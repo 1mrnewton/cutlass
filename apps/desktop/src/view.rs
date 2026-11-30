@@ -7474,6 +7474,7 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
         "ungroup" => shell.ungroup_enabled(),
         "copy-attributes" => shell.copy_attributes_enabled(),
         "paste-attributes" => shell.paste_attributes_enabled(),
+        "save-preset" => shell.can_save_preset(),
         // Only a video clip plays on a speed curve.
         "variable-speed" => kind == cutlass_model::TrackType::Video,
         _ => true,
@@ -7548,6 +7549,7 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
             "ungroup" => shell.ungroup_selected(),
             "copy-attributes" => shell.copy_attributes(),
             "paste-attributes" => shell.paste_attributes(),
+            "save-preset" => shell.save_preset(),
             "range-in" => shell.mark_clip_in(),
             "range-out" => shell.mark_clip_out(),
             "beat" => {
@@ -12348,6 +12350,98 @@ mod tests {
         assert!(shell.inspection().unwrap().change_pitch);
         shell.undo().unwrap();
         assert!(!shell.inspection().unwrap().change_pitch);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn the_adjust_tab_applies_a_clips_colour_to_all_and_saves_it_as_a_preset() {
+        use cutlass_effects::AdjustKey;
+        let temp = std::env::temp_dir().join(format!("cutlass-grade-all-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft
+            .materials
+            .videos
+            .push(cutlass_model::MaterialVideo::new("movie"));
+        for (id, start) in [("a", 0), ("b", 2_000_000)] {
+            draft.tracks[0].segments.push(cutlass_model::Segment::new(
+                id,
+                "movie",
+                cutlass_model::TimeRange::new(start, 2_000_000),
+            ));
+        }
+        cutlass_store::Folder::new(draft).save(&temp).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        shell.keep_grades_file(temp.join("Presets").join("colour.json"));
+        shell.select(Some(SegmentId::new("a")));
+        shell.set_adjust(AdjustKey::Contrast, 0.5).unwrap();
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 2400.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let click = |shell: &mut Shell, view: &mut ViewState, pos: Pos2| {
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+            let _ = frame(shell, view, vec![egui::Event::PointerMoved(pos)]);
+            let _ = frame(shell, view, vec![press(true)]);
+            let _ = frame(shell, view, vec![press(false)]);
+        };
+        view.inspector.focus(inspector::Focus {
+            tab: 4,
+            page: 0,
+            section: None,
+        });
+        let _ = frame(&mut shell, &mut view, Vec::new());
+        let output = frame(&mut shell, &mut view, Vec::new());
+        let all = text_pos(&output, "Apply to all").expect("Apply to all") + Vec2::new(4.0, 6.0);
+        click(&mut shell, &mut view, all);
+        assert_eq!(shell.notice(), "1 clip took this clip's colour");
+        let output = frame(&mut shell, &mut view, Vec::new());
+        let keep =
+            text_pos(&output, "Save as preset").expect("Save as preset") + Vec2::new(4.0, 6.0);
+        click(&mut shell, &mut view, keep);
+        assert_eq!(shell.saved_grades().len(), 1);
+        let lines = galleys(&frame(&mut shell, &mut view, Vec::new()));
+        for label in ["Your presets", "Preset 1"] {
+            assert!(lines.iter().any(|line| line == label), "{label}: {lines:?}");
+        }
+        // The preset gives a clip with no colour its colour.
+        shell.select(Some(SegmentId::new("b")));
+        shell.reset_adjust().unwrap();
+        let _ = frame(&mut shell, &mut view, Vec::new());
+        view.inspector.focus(inspector::Focus {
+            tab: 4,
+            page: 0,
+            section: None,
+        });
+        let _ = frame(&mut shell, &mut view, Vec::new());
+        let output = frame(&mut shell, &mut view, Vec::new());
+        let chip = text_pos(&output, "Preset 1").expect("the preset") + Vec2::new(4.0, 6.0);
+        click(&mut shell, &mut view, chip);
+        let draft = shell.draft().unwrap();
+        let b = draft.tracks[0]
+            .segments
+            .iter()
+            .find(|segment| segment.id.as_str() == "b")
+            .unwrap();
+        let contrast = cutlass_effects::segment_adjust(draft, b).get(AdjustKey::Contrast);
+        assert!((contrast - 0.5).abs() < 1e-6, "{contrast}");
         let _ = std::fs::remove_dir_all(&temp);
     }
 

@@ -114,7 +114,7 @@ const REPLACE_SOUND: Entry<'static> = done("replace", "Replace", "");
 const SYNC: Entry<'static> = done("sync", "Sync video and audio", "");
 const COMPOUND: Entry<'static> = done("compound", "Create compound clip (subproject)", "⌥G");
 const MULTICAM: Entry<'static> = todo("multicam", "Create multi-camera clip", "");
-const SAVE_PRESET: Entry<'static> = todo("save-preset", "Save preset", "");
+const SAVE_PRESET: Entry<'static> = done("save-preset", "Save preset", "");
 const GROUP: Entry<'static> = done("group", "Group", "⌘G");
 const LINK_MEDIA: Entry<'static> = done("link-media", "Link to media", "");
 const UNGROUP: Entry<'static> = done("ungroup", "Ungroup", "⇧⌘G");
@@ -1511,7 +1511,6 @@ mod tests {
         ];
         let later = [
             "Separate audio",
-            "Save preset",
             "Restore LUT",
             "Edit more",
             // Greyed until now; nothing in this build does them yet.
@@ -1682,7 +1681,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(later, ["separate-audio", "multicam", "save-preset"]);
+        assert_eq!(later, ["separate-audio", "multicam"]);
     }
 
     #[test]
@@ -1756,10 +1755,9 @@ mod tests {
         assert_eq!(built("render"), Some(true));
         assert_eq!(built("separate-audio"), Some(false));
         // Rows the reference editor has and this build does not do yet.
-        for later in ["save-preset", "restore-lut"] {
-            assert_eq!(built(later), Some(false), "{later}");
-        }
+        assert_eq!(built("restore-lut"), Some(false));
         for ready in [
+            "save-preset",
             "split-scenes",
             "transcript",
             "extract-audio",

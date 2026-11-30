@@ -1311,7 +1311,13 @@ fn canvas(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspection
             if let Some(color) = picked {
                 send(shell, |shell| shell.set_letterbox(&color));
             }
-            later_button(ui, "Apply to all");
+            ui.add_space(6.0);
+            let button = ui::Button::new("Apply to all")
+                .text_size(12.0)
+                .tip("Give every movie clip on this row this canvas colour");
+            if ui.add(button).clicked() {
+                send(shell, Shell::apply_letterbox_to_all);
+            }
         });
     }
 }
@@ -1816,7 +1822,68 @@ fn adjust_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspec
     );
     lut_section(shell, ui, state, inspection);
     adjust_sliders(shell, ui, state, inspection);
-    footer(ui, &["Apply to all", "Save as preset"]);
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        let button = ui::Button::new("Apply to all")
+            .text_size(12.0)
+            .tip("Give every clip on this row this clip's colour, in place of its own");
+        if ui.add(button).clicked() {
+            send(shell, Shell::apply_grade_to_all);
+        }
+        let keep = ui::Button::new("Save as preset")
+            .text_size(12.0)
+            .tip("Keep this clip's colour for every project");
+        if ui.add_enabled(shell.can_save_grade(), keep).clicked() {
+            send(shell, Shell::save_grade_preset);
+        }
+    });
+    grade_presets(shell, ui);
+}
+
+/// The colour presets kept with "Save as preset": a click gives the clip
+/// one, and a right click forgets it.
+fn grade_presets(shell: &mut Shell, ui: &mut Ui) {
+    if shell.saved_grades().is_empty() {
+        return;
+    }
+    ui.add_space(8.0);
+    ui.label(
+        RichText::new("Your presets")
+            .size(12.0)
+            .color(tokens::MUTED),
+    );
+    ui.add_space(4.0);
+    let names: Vec<String> = shell
+        .saved_grades()
+        .iter()
+        .map(|grade| grade.name.clone())
+        .collect();
+    let mut picked = None;
+    let mut forget = None;
+    ui.horizontal_wrapped(|ui| {
+        for (index, name) in names.iter().enumerate() {
+            let response = ui.add(
+                ui::Button::new(name)
+                    .text_size(12.0)
+                    .tip("Give this clip the preset's colour. Right-click to delete it"),
+            );
+            if response.clicked() {
+                picked = Some(index);
+            }
+            response.context_menu(|ui| {
+                if ui.button("Delete").clicked() {
+                    forget = Some(index);
+                    ui.close();
+                }
+            });
+        }
+    });
+    if let Some(index) = picked {
+        send(shell, |shell| shell.set_grade_preset(index));
+    }
+    if let Some(index) = forget {
+        send(shell, |shell| shell.delete_grade_preset(index));
+    }
 }
 
 /// Auto adjust: Apply evens out the clip's exposure, contrast and colour
@@ -3575,16 +3642,6 @@ pub(super) fn note(ui: &mut Ui, text: &str) {
 fn later_button(ui: &mut Ui, label: &str) {
     ui.add_space(6.0);
     ui.add_enabled(false, ui::Button::new(label).text_size(12.0).tip(LATER));
-}
-
-fn footer(ui: &mut Ui, labels: &[&str]) {
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        for label in labels {
-            ui.add_enabled(false, ui::Button::new(*label).text_size(12.0))
-                .on_disabled_hover_text(LATER);
-        }
-    });
 }
 
 /// "Apply to all main captions", on a caption of the main row.

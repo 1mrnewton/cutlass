@@ -2639,6 +2639,7 @@ dependencies = [
  "cutlass-fonts",
  "cutlass-model",
  "cutlass-session",
+ "serde",
  "serde_json",
 ]
 

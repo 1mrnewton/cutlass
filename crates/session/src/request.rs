@@ -671,6 +671,25 @@ pub enum Request {
         y: f64,
         luma: f64,
     },
+    /// Give each clip of `to` the colour work of `from` in place of its
+    /// own: the Adjust sliders, HSL, curves, wheels and LUT, each copy
+    /// named from `material_ids` in turn (one a part a clip). Their own
+    /// colour keys come off. A clip on a locked row, or one that takes no
+    /// colour, is passed over.
+    ApplyGrade {
+        from: SegmentId,
+        to: Vec<SegmentId>,
+        material_ids: Vec<MaterialId>,
+    },
+    /// Give each clip of `to` the colour work `parts` (a colour preset's)
+    /// in place of its own, each copy named from `material_ids` in turn
+    /// (one a part a clip). Their own colour keys come off. A clip on a
+    /// locked row, or one that takes no colour, is passed over.
+    SetGrade {
+        to: Vec<SegmentId>,
+        parts: Vec<crate::GradePart>,
+        material_ids: Vec<MaterialId>,
+    },
     /// Put a LUT on the clip: `cube` is a `.cube` file's text, kept on the
     /// clip under `name`. `None` keeps the clip's table and sets its
     /// `strength`, from 0 to 1; an empty text takes the LUT off.

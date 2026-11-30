@@ -54,6 +54,7 @@ use cutlass_model::{
 use crate::request::Request;
 
 pub use canvas::{CANVAS_SHAPES, CanvasShape, canvas_for, follow_first_picture, ratio_request};
+pub use grade::{GradePart, grade_parts};
 pub use group::ClipAttributes;
 pub use move_segment::move_segment;
 pub use place::place;
@@ -896,6 +897,16 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             y,
             luma,
         } => grade::set_wheel(draft, segment_id, material_id, wheel, [*x, *y, *luma]),
+        Request::ApplyGrade {
+            from,
+            to,
+            material_ids,
+        } => grade::apply_grade(draft, from, to, material_ids),
+        Request::SetGrade {
+            to,
+            parts,
+            material_ids,
+        } => grade::set_grade(draft, to, parts, material_ids),
         Request::SetLut {
             segment_id,
             material_id,

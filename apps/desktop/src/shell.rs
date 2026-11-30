@@ -821,6 +821,9 @@ pub struct Shell {
     settings_file: Option<(PathBuf, u64)>,
     /// Where the looks saved with "Save as preset" are kept, and the looks.
     presets_file: Option<PathBuf>,
+    /// Where the colour presets are kept, and the ones read from it.
+    grades_file: Option<PathBuf>,
+    saved_grades: Vec<cutlass_editor::SavedGrade>,
     /// The assistant's notes, when this shell has a file for them.
     notes_file: Option<PathBuf>,
     saved_looks: Vec<cutlass_editor::SavedLook>,
@@ -1048,6 +1051,8 @@ impl Shell {
             settings,
             settings_file: None,
             presets_file: None,
+            grades_file: None,
+            saved_grades: Vec::new(),
             notes_file: None,
             saved_looks: Vec::new(),
             waiting_imports: std::collections::VecDeque::new(),
@@ -1383,6 +1388,103 @@ impl Shell {
             .map(|bytes| cutlass_editor::read_looks(&bytes))
             .unwrap_or_default();
         self.presets_file = Some(path);
+    }
+
+    /// Read and save the colour presets at `path` from now on. A file that
+    /// is not there yet holds none.
+    pub fn keep_grades_file(&mut self, path: PathBuf) {
+        self.saved_grades = std::fs::read(&path)
+            .map(|bytes| cutlass_editor::read_grades(&bytes))
+            .unwrap_or_default();
+        self.grades_file = Some(path);
+    }
+
+    /// The colour presets, oldest first.
+    #[must_use]
+    pub fn saved_grades(&self) -> &[cutlass_editor::SavedGrade] {
+        &self.saved_grades
+    }
+
+    /// Whether the selected clip has colour work to keep as a preset.
+    #[must_use]
+    pub fn can_save_grade(&self) -> bool {
+        let (Ok(segment_id), Some(draft)) = (self.adjust_segment(), self.draft()) else {
+            return false;
+        };
+        !cutlass_session::grade_parts(draft, &segment_id).is_empty()
+    }
+
+    /// Keep the selected clip's colour work as a preset, named after how
+    /// many there are, for every project.
+    pub fn save_grade_preset(&mut self) -> Result<(), ShellError> {
+        let segment_id = self.adjust_segment()?;
+        let name = format!("Preset {}", self.saved_grades.len() + 1);
+        let grade = cutlass_editor::saved_grade(self.session_draft()?, &segment_id, &name)
+            .ok_or_else(|| {
+                ShellError::Unavailable("the clip has no colour work to keep".to_owned())
+            })?;
+        self.saved_grades.push(grade);
+        self.write_grades()?;
+        self.set_notice(format!("Saved {name}"));
+        Ok(())
+    }
+
+    /// Whether the clip menu's Save preset has something to keep: a
+    /// title's or caption's look, or a picture's colour work.
+    #[must_use]
+    pub fn can_save_preset(&self) -> bool {
+        self.text_segment().is_ok() || self.can_save_grade()
+    }
+
+    /// The clip menu's Save preset: a title's or caption's look goes with
+    /// the text presets, a picture's colour work with the colour ones.
+    pub fn save_preset(&mut self) -> Result<(), ShellError> {
+        if self.text_segment().is_ok() {
+            self.save_text_preset()?;
+            let name = self
+                .saved_looks
+                .last()
+                .map(|look| look.name.clone())
+                .unwrap_or_default();
+            self.set_notice(format!("Saved {name}"));
+            return Ok(());
+        }
+        self.save_grade_preset()
+    }
+
+    /// Forget colour preset `index`.
+    pub fn delete_grade_preset(&mut self, index: usize) -> Result<(), ShellError> {
+        if index >= self.saved_grades.len() {
+            return Err(ShellError::Unavailable("no such preset".to_owned()));
+        }
+        self.saved_grades.remove(index);
+        self.write_grades()
+    }
+
+    /// Give the selected clip colour preset `index`'s colour work in place
+    /// of its own, as one undo step.
+    pub fn set_grade_preset(&mut self, index: usize) -> Result<(), ShellError> {
+        let segment_id = self.adjust_segment()?;
+        self.refuse_locked(&segment_id)?;
+        let Some(grade) = self.saved_grades.get(index).cloned() else {
+            return Err(ShellError::Unavailable("no such preset".to_owned()));
+        };
+        let request =
+            cutlass_editor::grade_request(&grade, &[segment_id], &mut |prefix| self.fresh(prefix));
+        self.apply(request)
+    }
+
+    fn write_grades(&self) -> Result<(), ShellError> {
+        let Some(path) = &self.grades_file else {
+            return Ok(());
+        };
+        let failed = |error: std::io::Error| {
+            ShellError::Unavailable(format!("the presets were not saved: {error}"))
+        };
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(failed)?;
+        }
+        std::fs::write(path, cutlass_editor::write_grades(&self.saved_grades)).map_err(failed)
     }
 
     /// Keep the assistant's notes at `path` from now on.
@@ -5714,6 +5816,43 @@ impl Shell {
         self.apply_requests(&requests)
     }
 
+    /// Give every movie or compound clip on the selected clip's row the
+    /// selected clip's canvas colour, as one undo step. Clips on a locked
+    /// row stay as they are.
+    pub fn apply_letterbox_to_all(&mut self) -> Result<(), ShellError> {
+        let from = self.letterbox_segment()?;
+        let draft = self.session_draft()?;
+        let color = self
+            .inspection()
+            .map(|inspection| inspection.letterbox)
+            .unwrap_or_default();
+        let targets: Vec<SegmentId> = row_of(draft, &from)
+            .filter(|track| !bit(track.attribute, TrackAttribute::LOCK))
+            .into_iter()
+            .flat_map(|track| &track.segments)
+            .filter(|segment| {
+                matches!(
+                    draft.materials.get(segment.material_id.as_str()),
+                    Some(MaterialRef::Video(_) | MaterialRef::Draft(_))
+                )
+            })
+            .map(|segment| segment.id.clone())
+            .collect();
+        let mut requests = Vec::with_capacity(targets.len());
+        for segment_id in targets {
+            let canvas_id = MaterialId::new(self.fresh("canvas"));
+            requests.push(Request::SetLetterbox {
+                segment_id,
+                color: color.clone(),
+                canvas_id,
+            });
+        }
+        let count = requests.len();
+        self.apply_requests(&requests)?;
+        self.set_notice(clips_took(count, "the canvas colour"));
+        Ok(())
+    }
+
     fn letterbox_segment(&self) -> Result<SegmentId, ShellError> {
         let Some(segment_id) = self.selected().cloned() else {
             return Err(if self.session.is_none() {
@@ -7072,6 +7211,47 @@ impl Shell {
             }
         }
         self.apply_requests(&requests)
+    }
+
+    /// Give every clip on the selected picture's row its colour work in
+    /// place of their own: the Adjust sliders, HSL, curves, wheels and LUT,
+    /// as one undo step. Clips on a locked row stay.
+    pub fn apply_grade_to_all(&mut self) -> Result<(), ShellError> {
+        let from = self.adjust_segment()?;
+        let draft = self.session_draft()?;
+        let Some(track) = row_of(draft, &from) else {
+            return Err(ShellError::Unavailable(
+                "the clip is not on the timeline".to_owned(),
+            ));
+        };
+        if bit(track.attribute, TrackAttribute::LOCK) {
+            return Err(ShellError::Locked);
+        }
+        let to: Vec<SegmentId> = track
+            .segments
+            .iter()
+            .map(|segment| segment.id.clone())
+            .filter(|id| id != &from)
+            .collect();
+        if to.is_empty() {
+            return Err(ShellError::Unavailable(
+                "no other clip is on this row".to_owned(),
+            ));
+        }
+        // One name a part a clip; the clip lists no more parts than this.
+        let parts =
+            placed(draft, &from).map_or(0, |(segment, _)| segment.extra_material_refs.len());
+        let material_ids: Vec<MaterialId> = (0..parts * to.len())
+            .map(|_| MaterialId::new(self.fresh("grade")))
+            .collect();
+        let count = to.len();
+        self.apply(Request::ApplyGrade {
+            from,
+            to,
+            material_ids,
+        })?;
+        self.set_notice(clips_took(count, "this clip's colour"));
+        Ok(())
     }
 
     /// Put every adjust slider on the selected picture back to zero, as one
@@ -9803,6 +9983,20 @@ fn center_crop() -> Crop {
 fn clockwise_quarter(degrees: f64) -> f64 {
     let current = if degrees.is_finite() { degrees } else { 0.0 };
     (current - 90.0).rem_euclid(360.0)
+}
+
+/// "3 clips took this clip's colour", for an Apply to all.
+fn clips_took(count: usize, what: &str) -> String {
+    let clips = if count == 1 { "clip" } else { "clips" };
+    format!("{count} {clips} took {what}")
+}
+
+/// The row clip `id` is on.
+fn row_of<'a>(draft: &'a Draft, id: &SegmentId) -> Option<&'a cutlass_model::Track> {
+    draft
+        .tracks
+        .iter()
+        .find(|track| track.segments.iter().any(|segment| &segment.id == id))
 }
 
 fn locate<'a>(draft: &'a Draft, id: &SegmentId) -> Option<(&'a Segment, bool)> {
@@ -17397,6 +17591,114 @@ mod tests {
             .unwrap();
         desktop.cycle_frame_rate().unwrap();
         assert_eq!(desktop.frame_rate_label(), "59.94 fps");
+    }
+
+    /// Three stills on the main row and a fourth on a locked row, with the
+    /// first selected.
+    fn three_stills() -> (Shell, Temp) {
+        let temp = Temp::new();
+        let picture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/engine/fixtures/pattern.png");
+        let mut draft = Draft::empty("draft");
+        let mut video = MaterialVideo::new("still");
+        video.path = picture.display().to_string();
+        video.duration = Micros(1_000_000);
+        draft.materials.videos.push(video);
+        for (index, id) in ["a", "b", "c"].into_iter().enumerate() {
+            let start = i64::try_from(index).unwrap() * 1_000_000;
+            let mut segment = Segment::new(id, "still", TimeRange::new(start, 1_000_000));
+            segment.source_range = Some(TimeRange::new(0, 1_000_000));
+            draft.tracks[0].segments.push(segment);
+        }
+        let mut locked = Track::main("locked");
+        locked.kind = TrackType::Video;
+        locked.attribute = TrackAttribute(TrackAttribute::LOCK);
+        let mut held = Segment::new("l", "still", TimeRange::new(0, 1_000_000));
+        held.source_range = Some(TimeRange::new(0, 1_000_000));
+        locked.segments.push(held);
+        draft.tracks.push(locked);
+        Folder::new(draft).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.select(Some(SegmentId::new("a")));
+        (desktop, temp)
+    }
+
+    #[test]
+    fn apply_to_all_gives_the_row_one_clips_colour_in_one_undo_step() {
+        use cutlass_effects::{AdjustKey, segment_adjust};
+        let (mut desktop, _temp) = three_stills();
+        let contrast = |desktop: &Shell, id: &str| {
+            let draft = desktop.draft().unwrap();
+            let (segment, _) = super::placed(draft, &SegmentId::new(id)).unwrap();
+            segment_adjust(draft, segment).get(AdjustKey::Contrast)
+        };
+        desktop.set_adjust(AdjustKey::Contrast, 0.5).unwrap();
+        desktop.set_hsl(2, [0.25, 0.0, 0.0]).unwrap();
+        desktop.select(Some(SegmentId::new("b")));
+        desktop.set_adjust(AdjustKey::Saturation, 0.3).unwrap();
+        desktop.select(Some(SegmentId::new("a")));
+        desktop.apply_grade_to_all().unwrap();
+        assert_eq!(desktop.notice(), "2 clips took this clip's colour");
+        for id in ["b", "c"] {
+            assert!((contrast(&desktop, id) - 0.5).abs() < 1e-6, "{id}");
+        }
+        let draft = desktop.draft().unwrap();
+        let (b, _) = super::placed(draft, &SegmentId::new("b")).unwrap();
+        assert!(segment_adjust(draft, b).get(AdjustKey::Saturation).abs() < 1e-6);
+        assert!((cutlass_effects::segment_grade(draft, b).hsl[2][0] - 0.25).abs() < 1e-6);
+        assert!(contrast(&desktop, "l").abs() < 1e-6, "a locked row stays");
+        desktop.undo().unwrap();
+        assert!(contrast(&desktop, "c").abs() < 1e-6);
+        let draft = desktop.draft().unwrap();
+        let (b, _) = super::placed(draft, &SegmentId::new("b")).unwrap();
+        assert!((segment_adjust(draft, b).get(AdjustKey::Saturation) - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn apply_to_all_gives_the_row_one_clips_canvas_colour() {
+        let (mut desktop, _temp) = three_stills();
+        desktop.set_letterbox("#FF0000").unwrap();
+        desktop.apply_letterbox_to_all().unwrap();
+        for id in ["b", "c"] {
+            desktop.select(Some(SegmentId::new(id)));
+            assert_eq!(desktop.inspection().unwrap().letterbox, "#FF0000", "{id}");
+        }
+        desktop.undo().unwrap();
+        assert_eq!(desktop.inspection().unwrap().letterbox, "");
+    }
+
+    #[test]
+    fn a_colour_preset_is_kept_for_every_project_and_given_to_a_clip() {
+        use cutlass_effects::{AdjustKey, segment_adjust};
+        let (mut desktop, temp) = three_stills();
+        let file = temp.path.join("Presets").join("colour.json");
+        desktop.keep_grades_file(file.clone());
+        assert!(
+            !desktop.can_save_grade(),
+            "a clip with no colour has none to keep"
+        );
+        assert!(desktop.save_grade_preset().is_err());
+        desktop.set_adjust(AdjustKey::Contrast, 0.5).unwrap();
+        assert!(desktop.can_save_grade() && desktop.can_save_preset());
+        desktop.save_preset().unwrap();
+        assert_eq!(desktop.notice(), "Saved Preset 1");
+        assert!(file.exists());
+
+        // Another window reads it, and gives a clip its colour.
+        let (mut other, _other_temp) = three_stills();
+        other.keep_grades_file(file.clone());
+        assert_eq!(other.saved_grades().len(), 1);
+        other.select(Some(SegmentId::new("c")));
+        other.set_grade_preset(0).unwrap();
+        let draft = other.draft().unwrap();
+        let (c, _) = super::placed(draft, &SegmentId::new("c")).unwrap();
+        assert!((segment_adjust(draft, c).get(AdjustKey::Contrast) - 0.5).abs() < 1e-6);
+        assert!(other.set_grade_preset(3).is_err());
+        other.delete_grade_preset(0).unwrap();
+        let mut again = shell();
+        again.keep_grades_file(file);
+        assert!(again.saved_grades().is_empty());
     }
 
     #[test]

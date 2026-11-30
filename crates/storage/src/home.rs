@@ -24,6 +24,7 @@ const LOGS: &str = "Logs";
 const SETTINGS: &str = "settings.json";
 const PRESETS: &str = "Presets";
 const TEXT_PRESETS: &str = "text.json";
+const COLOUR_PRESETS: &str = "colour.json";
 const FONTS: &str = "Fonts";
 const ASSISTANT: &str = "Assistant";
 const NOTES: &str = "notes.md";
@@ -173,6 +174,13 @@ impl Home {
         self.root.join(PRESETS).join(TEXT_PRESETS)
     }
 
+    /// The colour work saved with the Adjust tab's "Save as preset". Its
+    /// folder is made when the first preset is saved.
+    #[must_use]
+    pub fn colour_presets_file(&self) -> PathBuf {
+        self.root.join(PRESETS).join(COLOUR_PRESETS)
+    }
+
     /// Font files the person adds for their titles, beside the system's.
     /// The folder is not made here; one that is missing holds no fonts.
     #[must_use]
@@ -305,6 +313,10 @@ mod tests {
         assert_eq!(
             home.text_presets_file(),
             root.join("Presets").join("text.json")
+        );
+        assert_eq!(
+            home.colour_presets_file(),
+            root.join("Presets").join("colour.json")
         );
         assert_eq!(home.fonts(), root.join("Fonts"));
         assert_eq!(home.templates(), root.join("Templates"));

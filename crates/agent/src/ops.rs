@@ -294,6 +294,7 @@ mod tests {
         ("edit_mask", &["set_mask", "add_mask"]),
         ("remove_mask", &["set_mask", "add_mask"]),
         ("move_mask", &["set_mask", "add_mask"]),
+        ("apply_grade", &["set_adjust"]),
     ];
 
     fn requests(json: &str) -> Vec<Request> {

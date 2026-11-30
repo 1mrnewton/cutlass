@@ -158,6 +158,7 @@ impl Gpu {
         able(adapter.get_downlevel_capabilities().flags, &limits)?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("cutlass-ml-gpu"),
+            required_features: adapter.features() & wgpu::Features::SHADER_F16,
             required_limits: limits.clone(),
             ..wgpu::DeviceDescriptor::default()
         }))

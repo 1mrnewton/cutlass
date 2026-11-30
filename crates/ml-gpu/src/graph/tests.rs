@@ -40,7 +40,10 @@ fn worst(got: &[f32], want: &[f32]) -> f32 {
 
 /// Runs `f` on the CPU and the GPU and compares what it reads back.
 macro_rules! both {
-    ($gpu:expr, $what:expr, $within:expr, |$b:ident| $body:expr) => {{
+    ($gpu:expr, $what:expr, $within:expr, |$b:ident| $body:expr) => {
+        both!($gpu, GpuGraph::new, $what, $within, |$b| $body)
+    };
+    ($gpu:expr, $make:path, $what:expr, $within:expr, |$b:ident| $body:expr) => {{
         let want = {
             let mut cpu = Cpu;
             let $b = &mut cpu;
@@ -48,7 +51,7 @@ macro_rules! both {
             $b.read(&t).unwrap()
         };
         let got = {
-            let mut graph = GpuGraph::new($gpu);
+            let mut graph = $make($gpu);
             let $b = &mut graph;
             let t = $body;
             $b.read(&t).unwrap()
@@ -129,6 +132,15 @@ fn convolutions_match_the_cpu() {
         let out = Shape::new(input.n, oh, ow, spec.outputs);
         let residual = (i % 2 == 0).then(|| noise(out.len().unwrap(), 60 + i as u64));
         both!(&gpu, format!("conv {i} {spec:?}"), 2e-5, |b| {
+            let conv = b
+                .conv_weights(spec, &weight, Some(&bias), post.clone())
+                .unwrap();
+            let t = b.tensor(&x, input).unwrap();
+            let r = residual.as_ref().map(|r| b.tensor(r, out).unwrap());
+            b.conv(&conv, &t, r.as_ref()).unwrap()
+        });
+        // Half precision: values near one, sums of up to 576 products.
+        both!(&gpu, GpuGraph::half, format!("half conv {i}"), 1e-2, |b| {
             let conv = b
                 .conv_weights(spec, &weight, Some(&bias), post.clone())
                 .unwrap();
@@ -367,4 +379,52 @@ fn products_match_the_cpu() {
             b.matmul(&x, &y, transposed).unwrap()
         });
     }
+}
+
+/// How fast a 64-channel 3x3 convolution runs on a 720p map, the shape of
+/// Real-ESRGAN's compact model.
+#[test]
+#[ignore = "a timing, not a check"]
+fn time_a_720p_convolution() {
+    let Some(gpu) = gpu() else { return };
+    let plain = std::env::var_os("PLAIN").is_some();
+    let spec = if plain {
+        ConvSpec::square(576, 64, 1, 1, 0)
+    } else {
+        ConvSpec::square(64, 64, 3, 1, 1)
+    };
+    let shape = Shape::new(1, 720, 1280, spec.inputs);
+    let mut b = if std::env::var_os("HALF").is_some() {
+        GpuGraph::half(&gpu)
+    } else {
+        GpuGraph::new(&gpu)
+    };
+    let post = Post {
+        act: Act::Prelu,
+        slopes: Some(noise(64, 3)),
+        scale: None,
+    };
+    let conv = b
+        .conv_weights(spec, &noise(spec.weights(), 1), Some(&noise(64, 2)), post)
+        .unwrap();
+    let x = b.tensor(&noise(shape.len().unwrap(), 4), shape).unwrap();
+    let mut y = x.clone();
+    for _ in 0..4 {
+        y = b.conv(&conv, &x, None).unwrap();
+    }
+    b.read(&y).unwrap();
+    let runs = 32;
+    let start = std::time::Instant::now();
+    for _ in 0..runs {
+        y = b.conv(&conv, &x, None).unwrap();
+    }
+    b.read(&y).unwrap();
+    let each = start.elapsed().as_secs_f64() / f64::from(runs);
+    let flops = 2.0 * 720.0 * 1280.0 * 64.0 * 576.0;
+    eprintln!(
+        "{}: {:.2} ms a convolution, {:.2} TFLOP/s",
+        gpu.name(),
+        each * 1e3,
+        flops / each / 1e12
+    );
 }

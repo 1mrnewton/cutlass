@@ -78,7 +78,7 @@ pub struct Gpu {
     /// One word, bound where a shader's input goes unread.
     nothing: wgpu::Buffer,
     /// The graph operations' pipelines, built when first asked for.
-    graph: std::sync::OnceLock<graph::Pipelines>,
+    graph: std::sync::OnceLock<std::sync::Arc<graph::Pipelines>>,
     /// Buffers no tensor holds any more, kept to be used again.
     pool: std::sync::Arc<graph::Pool>,
 }
@@ -181,6 +181,20 @@ impl Gpu {
             graph: std::sync::OnceLock::new(),
             pool: std::sync::Arc::default(),
         })
+    }
+
+    /// The machine's GPU opened once for the whole process, the same
+    /// handle to every model. Opening is tried once; its answer is kept.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError::NoDevice`] as [`Self::open`] gives it.
+    pub fn shared() -> Result<std::sync::Arc<Self>, GpuError> {
+        static SHARED: std::sync::OnceLock<Result<std::sync::Arc<Gpu>, GpuError>> =
+            std::sync::OnceLock::new();
+        SHARED
+            .get_or_init(|| Self::open().map(std::sync::Arc::new))
+            .clone()
     }
 
     /// The most floats one tensor can hold here.

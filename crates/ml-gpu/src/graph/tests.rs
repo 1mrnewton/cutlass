@@ -2,6 +2,8 @@
 
 use cutlass_ml::graph::{Act, Backend, Binary, ConvSpec, Cpu, Fill, Outside, Post, Resize, Shape};
 
+use std::sync::Arc;
+
 use super::GpuGraph;
 use crate::Gpu;
 
@@ -17,9 +19,9 @@ fn noise(count: usize, seed: u64) -> Vec<f32> {
         .collect()
 }
 
-fn gpu() -> Option<Gpu> {
+fn gpu() -> Option<Arc<Gpu>> {
     match Gpu::open() {
-        Ok(gpu) => Some(gpu),
+        Ok(gpu) => Some(Arc::new(gpu)),
         Err(error) if std::env::var_os("CUTLASS_REQUIRE_GPU").is_some() => panic!("{error}"),
         Err(error) => {
             eprintln!("skipped: {error}");
@@ -51,7 +53,7 @@ macro_rules! both {
             $b.read(&t).unwrap()
         };
         let got = {
-            let mut graph = $make($gpu);
+            let mut graph = $make(Arc::clone($gpu));
             let $b = &mut graph;
             let t = $body;
             $b.read(&t).unwrap()
@@ -395,9 +397,9 @@ fn time_a_720p_convolution() {
     };
     let shape = Shape::new(1, 720, 1280, spec.inputs);
     let mut b = if std::env::var_os("HALF").is_some() {
-        GpuGraph::half(&gpu)
+        GpuGraph::half(Arc::clone(&gpu))
     } else {
-        GpuGraph::new(&gpu)
+        GpuGraph::new(Arc::clone(&gpu))
     };
     let post = Post {
         act: Act::Prelu,

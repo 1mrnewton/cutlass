@@ -845,6 +845,95 @@ impl GpuGraph {
         self.gpu.storage(&bytes_of(values)).map_err(device)
     }
 
+    /// Values `first` on of `x` permuted (see [`Backend::permute`]), as
+    /// many as `shape` holds.
+    fn permuted(
+        &mut self,
+        x: &GpuTensor,
+        dims6: [usize; 6],
+        order: [usize; 6],
+        first: usize,
+        shape: Shape,
+    ) -> Result<GpuTensor, MlError> {
+        let len = x.len();
+        let mut seen = [false; 6];
+        for o in order {
+            if o >= 6 || seen[o] {
+                return Err(MlError::Shape);
+            }
+            seen[o] = true;
+        }
+        let wanted = shape.len()?;
+        if dims6.iter().try_fold(1usize, |a, d| a.checked_mul(*d)) != Some(len)
+            || first.checked_add(wanted).is_none_or(|end| end > len)
+        {
+            return Err(MlError::Shape);
+        }
+        let mut strides = [1usize; 6];
+        for i in (0..5).rev() {
+            strides[i] = strides[i + 1] * dims6[i + 1];
+        }
+        let out = self.output(shape)?;
+        // The output's sides with where each reads, those of 1 left out
+        // and each run of sides that stay together in the input made one.
+        let mut sides: Vec<(usize, usize)> = Vec::with_capacity(6);
+        for o in order {
+            let (dim, stride) = (dims6[o], strides[o]);
+            if dim == 1 {
+                continue;
+            }
+            match sides.last_mut() {
+                Some(last) if last.1 == stride * dim => *last = (last.0 * dim, stride),
+                _ => sides.push((dim, stride)),
+            }
+        }
+        // Four floats at a time when the last side is read in fours: then
+        // every other side's stride is a whole number of its length.
+        let four = first.is_multiple_of(4)
+            && wanted.is_multiple_of(4)
+            && sides.last().is_some_and(|&(dim, stride)| {
+                stride == 1
+                    && dim.is_multiple_of(4)
+                    && sides.iter().all(|s| s.1.is_multiple_of(4) || s.1 == 1)
+            });
+        let (count, first) = if four {
+            for side in &mut sides {
+                if side.1 == 1 {
+                    side.0 /= 4;
+                } else {
+                    side.1 /= 4;
+                }
+            }
+            (wanted / 4, first / 4)
+        } else {
+            (wanted, first)
+        };
+        let mut dims = [1u32; 6];
+        let mut reads = [0u32; 6];
+        for (at, &(dim, stride)) in (6 - sides.len()..6).zip(&sides) {
+            dims[at] = word(dim)?;
+            reads[at] = word(stride)?;
+        }
+        let mut params = vec![word(count)?, word(first)?, 0, 0];
+        params.extend(dims);
+        params.extend([0, 0]);
+        params.extend(reads);
+        params.extend([0, 0]);
+        let pipes = Arc::clone(&self.pipes);
+        let pipeline = if four {
+            &pipes.permute4
+        } else {
+            &pipes.permute
+        };
+        self.run(
+            pipeline,
+            &[x.buffer(), out.buffer()],
+            &params,
+            spread(count)?,
+        )?;
+        Ok(out)
+    }
+
     fn gemm(&mut self, g: &Gemm<'_>) -> Result<(), MlError> {
         let w = g.window.words()?;
         let params = [
@@ -1846,80 +1935,27 @@ impl Backend for GpuGraph {
         order: [usize; 6],
         shape: Shape,
     ) -> Result<GpuTensor, MlError> {
-        let len = x.len();
-        let mut seen = [false; 6];
-        for o in order {
-            if o >= 6 || seen[o] {
-                return Err(MlError::Shape);
-            }
-            seen[o] = true;
-        }
-        if dims6.iter().try_fold(1usize, |a, d| a.checked_mul(*d)) != Some(len)
-            || shape.len()? != len
-        {
+        if shape.len()? != x.len() {
             return Err(MlError::Shape);
         }
-        let mut strides = [1usize; 6];
-        for i in (0..5).rev() {
-            strides[i] = strides[i + 1] * dims6[i + 1];
+        self.permuted(x, dims6, order, 0, shape)
+    }
+
+    fn permute_parts(
+        &mut self,
+        x: &GpuTensor,
+        dims6: [usize; 6],
+        order: [usize; 6],
+        each: Shape,
+        parts: usize,
+    ) -> Result<Vec<GpuTensor>, MlError> {
+        let len = each.len()?;
+        if len.checked_mul(parts) != Some(x.len()) {
+            return Err(MlError::Shape);
         }
-        let out = self.output(shape)?;
-        // The output's sides with where each reads, those of 1 left out
-        // and each run of sides that stay together in the input made one.
-        let mut sides: Vec<(usize, usize)> = Vec::with_capacity(6);
-        for o in order {
-            let (dim, stride) = (dims6[o], strides[o]);
-            if dim == 1 {
-                continue;
-            }
-            match sides.last_mut() {
-                Some(last) if last.1 == stride * dim => *last = (last.0 * dim, stride),
-                _ => sides.push((dim, stride)),
-            }
-        }
-        // Four floats at a time when the last side is read in fours: then
-        // every other side's stride is a whole number of its length.
-        let four = sides.last().is_some_and(|&(dim, stride)| {
-            stride == 1
-                && dim.is_multiple_of(4)
-                && sides.iter().all(|s| s.1.is_multiple_of(4) || s.1 == 1)
-        });
-        let count = if four {
-            for side in &mut sides {
-                if side.1 == 1 {
-                    side.0 /= 4;
-                } else {
-                    side.1 /= 4;
-                }
-            }
-            len / 4
-        } else {
-            len
-        };
-        let mut dims = [1u32; 6];
-        let mut reads = [0u32; 6];
-        for (at, &(dim, stride)) in (6 - sides.len()..6).zip(&sides) {
-            dims[at] = word(dim)?;
-            reads[at] = word(stride)?;
-        }
-        let mut params = vec![word(count)?, 0, 0, 0];
-        params.extend(dims);
-        params.extend([0, 0]);
-        params.extend(reads);
-        params.extend([0, 0]);
-        let pipes = Arc::clone(&self.pipes);
-        let pipeline = if four {
-            &pipes.permute4
-        } else {
-            &pipes.permute
-        };
-        self.run(
-            pipeline,
-            &[x.buffer(), out.buffer()],
-            &params,
-            spread(count)?,
-        )?;
-        Ok(out)
+        (0..parts)
+            .map(|part| self.permuted(x, dims6, order, part * len, each))
+            .collect()
     }
 
     fn concat(&mut self, parts: &[&GpuTensor]) -> Result<GpuTensor, MlError> {

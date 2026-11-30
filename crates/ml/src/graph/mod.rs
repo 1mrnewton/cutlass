@@ -499,6 +499,29 @@ pub trait Backend {
         shape: Shape,
     ) -> Result<Self::Tensor, MlError>;
 
+    /// [`Backend::permute`]'s values cut into `parts` maps of shape
+    /// `each`, one after another: a joint query, key and value split into
+    /// heads, each read once. A backend may write each part straight from
+    /// `x`.
+    fn permute_parts(
+        &mut self,
+        x: &Self::Tensor,
+        dims: [usize; 6],
+        order: [usize; 6],
+        each: Shape,
+        parts: usize,
+    ) -> Result<Vec<Self::Tensor>, MlError> {
+        let rows = each.n.checked_mul(each.h).ok_or(MlError::Shape)?;
+        let all = rows.checked_mul(parts).ok_or(MlError::Shape)?;
+        let whole = self.permute(x, dims, order, Shape::new(1, all, each.w, each.c))?;
+        (0..parts)
+            .map(|part| {
+                let piece = self.crop(&whole, part * rows, 0, rows, each.w)?;
+                self.reshape(&piece, each)
+            })
+            .collect()
+    }
+
     /// Maps of the same batch, height and width side by side along the
     /// channels.
     fn concat(&mut self, parts: &[&Self::Tensor]) -> Result<Self::Tensor, MlError>;

@@ -174,6 +174,18 @@ impl<B: Backend> Backend for Timed<'_, B> {
     ) -> Result<Self::Tensor, MlError> {
         self.time("permute".into(), |b| b.permute(x, dims, order, shape))
     }
+    fn permute_parts(
+        &mut self,
+        x: &Self::Tensor,
+        dims: [usize; 6],
+        order: [usize; 6],
+        each: Shape,
+        parts: usize,
+    ) -> Result<Vec<Self::Tensor>, MlError> {
+        self.time("permute parts".into(), |b| {
+            b.permute_parts(x, dims, order, each, parts)
+        })
+    }
     fn concat(&mut self, parts: &[&Self::Tensor]) -> Result<Self::Tensor, MlError> {
         self.time("concat".into(), |b| b.concat(parts))
     }

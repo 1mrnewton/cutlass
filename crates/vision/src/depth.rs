@@ -220,16 +220,17 @@ impl<B: Backend> Layer<B> {
         let qkv = b.conv(&self.qkv, &normed, None)?;
         // Each token's query, key and value of each head, to every head's
         // query, key and value of each token.
-        let heads = b.permute(
+        let parts = b.permute_parts(
             &qkv,
             [1, 1, tokens, 3, HEADS, head],
             [0, 1, 3, 4, 2, 5],
-            Shape::new(1, 3 * HEADS, tokens, head),
+            Shape::new(1, HEADS, tokens, head),
+            3,
         )?;
-        let q = b.crop(&heads, 0, 0, HEADS, tokens)?;
-        let k = b.crop(&heads, HEADS, 0, HEADS, tokens)?;
-        let v = b.crop(&heads, 2 * HEADS, 0, HEADS, tokens)?;
-        let mixed = b.attention(&q, &k, &v, &[])?;
+        let [q, k, v] = parts.as_slice() else {
+            return Err(MlError::Shape);
+        };
+        let mixed = b.attention(q, k, v, &[])?;
         let mixed = b.permute(
             &mixed,
             [1, HEADS, tokens, head, 1, 1],

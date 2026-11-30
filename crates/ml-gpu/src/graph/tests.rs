@@ -499,6 +499,32 @@ fn moves_match_the_cpu() {
             .unwrap()
         });
     }
+    // A joint query, key and value split into heads, each part written
+    // straight from the tokens: heads of 8 four floats at a time, and
+    // parts of 15 values (not whole fours) one at a time.
+    for (tokens, heads, head) in [(7, 3, 8), (5, 1, 3)] {
+        let qkv = noise(tokens * 3 * heads * head, 18);
+        both!(
+            &gpu,
+            format!("parts of {heads} heads of {head}"),
+            0.0,
+            |b| {
+                let t = b
+                    .tensor(&qkv, Shape::rows(tokens, 3 * heads * head))
+                    .unwrap();
+                let parts = b
+                    .permute_parts(
+                        &t,
+                        [1, 1, tokens, 3, heads, head],
+                        [0, 1, 3, 4, 2, 5],
+                        Shape::new(1, heads, tokens, head),
+                        3,
+                    )
+                    .unwrap();
+                b.concat(&parts.iter().collect::<Vec<_>>()).unwrap()
+            }
+        );
+    }
     both!(&gpu, "concat", 0.0, |b| {
         let t = b.tensor(&x, shape).unwrap();
         let u = b.tensor(&y, Shape::new(2, 6, 8, 3)).unwrap();
@@ -771,6 +797,13 @@ fn time_transformer_linears() {
         (4096, 320, 1280),
         (4096, 1280, 320),
         (4900, 320, 320),
+        // Depth Anything's at 280 and at 518.
+        (721, 384, 1152),
+        (721, 384, 384),
+        (721, 384, 1536),
+        (721, 1536, 384),
+        (1370, 384, 1536),
+        (1370, 1536, 384),
     ] {
         let spec = ConvSpec::square(inputs, outputs, 1, 1, 0);
         let conv = b

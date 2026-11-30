@@ -12,7 +12,7 @@ autobins = false
 public-release = []
 
 [dependencies]
-# Other crates (wgpu, eframe, burn) report through the `log` facade.
+# Other crates (wgpu, eframe) report through the `log` facade.
 log = { version = "0.4.34", features = ["std"] }
 
 [[bin]]

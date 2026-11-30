@@ -6,7 +6,8 @@
 //! cargo run --release -p cutlass-vision --example preview_mattes -- MODEL_DIR OUT_DIR
 //! ```
 //!
-//! `MODEL_DIR` holds the converted weights (see `convert_matting`);
+//! `MODEL_DIR` holds `birefnet_lite.safetensors` as published (see
+//! `tools/vision-models/scripts/fetch_matting.sh`);
 //! `OUT_DIR` is `crates/effects/previews`.
 
 use std::path::Path;

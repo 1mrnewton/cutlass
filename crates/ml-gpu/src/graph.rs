@@ -6,10 +6,11 @@
 //! window is read in place, tap by tap, never laid out. A depthwise one
 //! is a loop over the window per output value. A transposed one
 //! multiplies each input pixel by the weight, then each output value
-//! gathers its taps from those products. A deformable one lays out a
-//! strip of windows read bilinearly at their moved places, then
-//! multiplies them. Bias, scale, residual and activation are applied as
-//! the sums are stored.
+//! gathers its taps from those products. A deformable one reads each
+//! window bilinearly at its moved places as the multiply loads it, or,
+//! when its channels do not come in fours, lays out a strip of windows
+//! first. Bias, scale, residual and activation are applied as the sums
+//! are stored.
 //!
 //! Buffers a map no longer holds go back to a pool and are given to the
 //! next map of the same size, so a model run frame after frame allocates
@@ -116,6 +117,8 @@ pub(crate) struct Pipelines {
     /// The convolutions in f32, then in f16 when the GPU has it.
     conv: [wgpu::ComputePipeline; 2],
     conv4: [wgpu::ComputePipeline; 2],
+    /// A deformable convolution read as it multiplies, likewise.
+    deform4: [wgpu::ComputePipeline; 2],
     depthwise: wgpu::ComputePipeline,
     depthwise4: wgpu::ComputePipeline,
     gather: wgpu::ComputePipeline,
@@ -127,7 +130,14 @@ pub(crate) struct Pipelines {
     group_apply: wgpu::ComputePipeline,
     pool: wgpu::ComputePipeline,
     resize: wgpu::ComputePipeline,
+    /// Rows of at most 256, several to a workgroup.
+    narrow: wgpu::ComputePipeline,
+    /// A split convolution's runs added up and finished.
+    split: wgpu::ComputePipeline,
+    /// A convolution with few outputs, a pixel to an invocation.
+    thin: wgpu::ComputePipeline,
     permute: wgpu::ComputePipeline,
+    /// The permute moving four floats at a time.
     permute4: wgpu::ComputePipeline,
     copy: wgpu::ComputePipeline,
     place: wgpu::ComputePipeline,
@@ -179,6 +189,8 @@ fn unroll(lines: &[&str]) -> String {
 
 const CONV: &str = include_str!("../shaders/graph/conv.wgsl");
 const CONV4: &str = include_str!("../shaders/graph/conv4.wgsl");
+const DEFORM4: &str = include_str!("../shaders/graph/deform4.wgsl");
+const PERMUTE: &str = include_str!("../shaders/graph/permute.wgsl");
 
 /// `body` with its `hf` in half precision, or in f32, and only its
 /// lines for that precision: a line ending `// half` is kept in half
@@ -220,6 +232,10 @@ impl Pipelines {
             conv4: [
                 build("graph conv4", &typed(CONV4, false), true),
                 build("graph conv4 half", &typed(CONV4, half), true),
+            ],
+            deform4: [
+                build("graph deform4", &typed(DEFORM4, false), false),
+                build("graph deform4 half", &typed(DEFORM4, half), false),
             ],
             depthwise: build(
                 "graph depthwise",
@@ -276,14 +292,25 @@ impl Pipelines {
                 include_str!("../shaders/graph/resize.wgsl"),
                 false,
             ),
-            permute: build(
-                "graph permute",
-                include_str!("../shaders/graph/permute.wgsl"),
+            narrow: build(
+                "graph narrow rows",
+                include_str!("../shaders/graph/narrow.wgsl"),
                 false,
             ),
+            split: build(
+                "graph split",
+                include_str!("../shaders/graph/split.wgsl"),
+                true,
+            ),
+            thin: build(
+                "graph thin",
+                include_str!("../shaders/graph/thin.wgsl"),
+                true,
+            ),
+            permute: build("graph permute", PERMUTE, false),
             permute4: build(
                 "graph permute4",
-                include_str!("../shaders/graph/permute4.wgsl"),
+                &PERMUTE.replace("array<f32>", "array<vec4<f32>>"),
                 false,
             ),
             copy: build(
@@ -315,8 +342,7 @@ impl Pipelines {
 pub struct GpuGraph {
     gpu: Arc<Gpu>,
     pipes: Arc<Pipelines>,
-    /// The pass being recorded into: ended, so dropped, before
-    /// `encoder`. Boxed, as it is large and a graph is moved about.
+    /// The pass being recorded into, ended before its encoder.
     pass: Option<Box<wgpu::ComputePass<'static>>>,
     /// What has been recorded and not yet submitted.
     encoder: Option<wgpu::CommandEncoder>,
@@ -338,6 +364,31 @@ fn word(value: usize) -> Result<u32, MlError> {
 fn signed(value: isize, side: usize) -> Result<u32, MlError> {
     let side = isize::try_from(side).map_err(|_| MlError::Shape)?;
     word(value.rem_euclid(side).unsigned_abs())
+}
+
+/// The workgroups a GPU wants busy at once, about: the M5 Pro has 20
+/// cores of up to a few workgroups of 128 each.
+const BUSY: usize = 160;
+
+/// Whether a convolution runs a value to an invocation rather than as a
+/// multiply: one group, at most 4 outputs from at most 128 values a
+/// window, over at least 16,384 pixels. On the M5 Pro a 3x3 from 9 maps
+/// to 1 at 1024 by 1024 takes 0.84 ms this way and 4.4 as a multiply;
+/// from 3 maps to 9 both take 2.9 ms.
+fn thin(spec: ConvSpec, pixels: usize) -> bool {
+    spec.groups == 1 && spec.outputs <= 4 && taps(spec) * spec.inputs <= 128 && pixels >= 16_384
+}
+
+/// How many steps each run takes when a convolution's `k` steps are cut
+/// into runs: when its `m` by `n` gives fewer than a quarter of [`BUSY`]
+/// tiles and it has steps enough for at least two runs of 256.
+fn split_chunk(m: usize, n: usize, k: usize) -> Option<usize> {
+    let tiles = m.div_ceil(128) * n.div_ceil(64);
+    if tiles * 4 > BUSY || k < 512 {
+        return None;
+    }
+    let parts = (BUSY / tiles).clamp(2, k / 256);
+    Some(k.div_ceil(parts).next_multiple_of(16))
 }
 
 /// Workgroups of 256 for `count` invocations, along two sides when one
@@ -487,7 +538,6 @@ impl GpuGraph {
 
     /// Run what has been recorded; [`Backend::read`] does this itself.
     pub fn flush(&mut self) {
-        // The pass ends before its encoder is finished.
         self.pass = None;
         if let Some(encoder) = self.encoder.take() {
             self.gpu.queue.submit([encoder.finish()]);
@@ -612,6 +662,12 @@ impl GpuGraph {
             && g.plain.is_none_or(|stride| stride.is_multiple_of(4))
             && (g.plain.is_some() || g.cin_g > 0);
         let pipes = Arc::clone(&self.pipes);
+        if fours
+            && g.groups == 1
+            && let Some(chunk) = split_chunk(g.m, g.n, g.k)
+        {
+            return self.gemm_split(g, params, chunk);
+        }
         let pipeline = if fours {
             &pipes.conv4[self.precision]
         } else {
@@ -628,6 +684,49 @@ impl GpuGraph {
             ],
             &params,
             groups,
+        )
+    }
+
+    /// [`Self::gemm`] with its steps cut into runs of `chunk`, each run's
+    /// sums kept apart, then added up and finished.
+    fn gemm_split(&mut self, g: &Gemm<'_>, params: [u32; 25], chunk: usize) -> Result<(), MlError> {
+        let parts = g.k.div_ceil(chunk);
+        let sums = self.output(Shape::rows(parts * g.m, g.n))?;
+        let mut words = params.to_vec();
+        words.push(word(chunk)?);
+        let pipes = Arc::clone(&self.pipes);
+        let nothing = self.gpu.nothing.clone();
+        self.run(
+            &pipes.conv4[self.precision],
+            &[g.x, g.weight, &nothing, &nothing, sums.buffer()],
+            &words,
+            (
+                word(g.n.div_ceil(64))?,
+                word(g.m.div_ceil(128))?,
+                word(parts)?,
+            ),
+        )?;
+        let finish = [
+            word(g.m)?,
+            word(g.n)?,
+            word(parts)?,
+            word(g.first)?,
+            word(g.out_c)?,
+            g.flags | if g.residual.is_some() { 8 } else { 0 },
+            g.act[0],
+            g.act[1],
+            g.act[2],
+        ];
+        self.run(
+            &pipes.split,
+            &[
+                sums.buffer(),
+                g.extra,
+                g.residual.unwrap_or(&nothing),
+                g.out,
+            ],
+            &finish,
+            spread(g.m * g.n)?,
         )
     }
 
@@ -681,18 +780,30 @@ impl GpuGraph {
         let rows = s.len()? / s.c;
         let nothing = self.gpu.nothing.clone();
         let (w, b) = weight.map_or((&nothing, &nothing), |(w, b)| (w.buffer(), b.buffer()));
-        // About four values an invocation: a narrow row shares its
-        // workgroup with others.
-        let lanes = s.c.div_ceil(4).next_power_of_two().min(64);
-        let params = [word(rows)?, word(s.c)?, mode, eps.to_bits(), word(lanes)?];
+        // Rows of up to 256 shared by a workgroup, at most four values to
+        // an invocation; longer ones a workgroup each.
+        let lanes: usize = match s.c {
+            0..=64 => 16,
+            65..=128 => 32,
+            129..=256 => 64,
+            _ => 0,
+        };
+        let params = [
+            word(rows)?,
+            word(s.c)?,
+            mode,
+            eps.to_bits(),
+            word(lanes)?,
+            0,
+            0,
+            0,
+        ];
         let pipes = Arc::clone(&self.pipes);
-        let pipeline = &pipes.rows;
-        self.run(
-            pipeline,
-            &[x.buffer(), w, b, out.buffer()],
-            &params,
-            each(rows.div_ceil(64 / lanes))?,
-        )?;
+        let (pipeline, groups) = match 256_usize.checked_div(lanes) {
+            Some(per_group) => (&pipes.narrow, each(rows.div_ceil(per_group))?),
+            None => (&pipes.rows, each(rows)?),
+        };
+        self.run(pipeline, &[x.buffer(), w, b, out.buffer()], &params, groups)?;
         Ok(out)
     }
 
@@ -865,6 +976,44 @@ impl Backend for GpuGraph {
         let nothing = self.gpu.nothing.clone();
         let res = residual.map(GpuTensor::buffer);
         match conv.kind {
+            ConvKind::Dense if thin(spec, out_shape.pixels()) => {
+                let w = window.words()?;
+                let params = [
+                    word(out_shape.len()?)?,
+                    w[0],
+                    w[1],
+                    word(spec.outputs)?,
+                    w[2],
+                    w[3],
+                    w[4],
+                    w[5],
+                    w[6],
+                    w[7],
+                    w[8],
+                    w[9],
+                    w[10],
+                    w[11],
+                    conv.flags | if res.is_some() { 8 } else { 0 },
+                    conv.act[0],
+                    conv.act[1],
+                    conv.act[2],
+                    word(s.c)?,
+                    0,
+                ];
+                let pipes = Arc::clone(&self.pipes);
+                self.run(
+                    &pipes.thin,
+                    &[
+                        x.buffer(),
+                        &conv.weight,
+                        &conv.extra,
+                        res.unwrap_or(&nothing),
+                        out.buffer(),
+                    ],
+                    &params,
+                    spread(out_shape.len()?)?,
+                )?;
+            }
             ConvKind::Dense => {
                 let groups = spec.groups;
                 let cin_g = spec.inputs / groups;
@@ -980,6 +1129,10 @@ impl Backend for GpuGraph {
             out_w: w,
             spec,
         };
+        if s.c.is_multiple_of(4) {
+            self.deform_fused(conv, window, [x, offsets, mask], &out)?;
+            return Ok(out);
+        }
         let row = taps * s.c;
         let pixels = out_shape.pixels();
         let strip = (STRIP_FLOATS / row.max(1)).clamp(1, pixels.max(1));
@@ -1332,29 +1485,51 @@ impl Backend for GpuGraph {
             strides[i] = strides[i + 1] * dims6[i + 1];
         }
         let out = self.output(shape)?;
-        let (dims, strides) = merged(order.map(|o| (dims6[o], strides[o])));
-        // Four values a load and a store when each run along the last
-        // side is whole fours.
-        let fours = dims[5] % 4 == 0 && strides[5] == 1 && strides[..5].iter().all(|s| s % 4 == 0);
-        let (count, last) = if fours {
-            (len / 4, dims[5] / 4)
+        // The output's sides with where each reads, those of 1 left out
+        // and each run of sides that stay together in the input made one.
+        let mut sides: Vec<(usize, usize)> = Vec::with_capacity(6);
+        for o in order {
+            let (dim, stride) = (dims6[o], strides[o]);
+            if dim == 1 {
+                continue;
+            }
+            match sides.last_mut() {
+                Some(last) if last.1 == stride * dim => *last = (last.0 * dim, stride),
+                _ => sides.push((dim, stride)),
+            }
+        }
+        // Four floats at a time when the last side is read in fours: then
+        // every other side's stride is a whole number of its length.
+        let four = sides.last().is_some_and(|&(dim, stride)| {
+            stride == 1
+                && dim.is_multiple_of(4)
+                && sides.iter().all(|s| s.1.is_multiple_of(4) || s.1 == 1)
+        });
+        let count = if four {
+            for side in &mut sides {
+                if side.1 == 1 {
+                    side.0 /= 4;
+                } else {
+                    side.1 /= 4;
+                }
+            }
+            len / 4
         } else {
-            (len, dims[5])
+            len
         };
-        let sides = dims.iter().rev().take_while(|d| **d > 1).count().max(1);
-        let mut params = vec![word(count)?, word(sides)?, 0, 0];
-        for d in &dims[..5] {
-            params.push(word(*d)?);
+        let mut dims = [1u32; 6];
+        let mut reads = [0u32; 6];
+        for (at, &(dim, stride)) in (6 - sides.len()..6).zip(&sides) {
+            dims[at] = word(dim)?;
+            reads[at] = word(stride)?;
         }
-        params.push(word(last)?);
+        let mut params = vec![word(count)?, 0, 0, 0];
+        params.extend(dims);
         params.extend([0, 0]);
-        for s in &strides[..5] {
-            params.push(word(if fours { s / 4 } else { *s })?);
-        }
-        params.push(if fours { 1 } else { word(strides[5])? });
+        params.extend(reads);
         params.extend([0, 0]);
         let pipes = Arc::clone(&self.pipes);
-        let pipeline = if fours {
+        let pipeline = if four {
             &pipes.permute4
         } else {
             &pipes.permute
@@ -1514,6 +1689,60 @@ impl Backend for GpuGraph {
 }
 
 impl GpuGraph {
+    /// A deformable convolution whose windows are read bilinearly as the
+    /// multiply loads them; `x` has a whole number of fours of channels.
+    fn deform_fused(
+        &mut self,
+        conv: &GpuConv,
+        window: Window,
+        [x, offsets, mask]: [&GpuTensor; 3],
+        out: &GpuTensor,
+    ) -> Result<(), MlError> {
+        let spec = conv.spec;
+        let m = out.shape.pixels();
+        let n = spec.outputs;
+        let w = window.words()?;
+        let params = [
+            word(m)?,
+            word(n)?,
+            word(taps(spec) * x.shape.c)?,
+            w[0],
+            w[1],
+            word(x.shape.c)?,
+            w[2],
+            w[3],
+            w[4],
+            w[5],
+            w[6],
+            w[7],
+            w[8],
+            w[9],
+            w[10],
+            w[11],
+            conv.flags,
+            conv.act[0],
+            conv.act[1],
+            conv.act[2],
+            word(spec.outputs)?,
+        ];
+        let groups = (word(n.div_ceil(64))?, word(m.div_ceil(128))?, 1);
+        let pipes = Arc::clone(&self.pipes);
+        let pipeline = &pipes.deform4[self.precision];
+        self.run(
+            pipeline,
+            &[
+                x.buffer(),
+                &conv.weight,
+                &conv.extra,
+                offsets.buffer(),
+                mask.buffer(),
+                out.buffer(),
+            ],
+            &params,
+            groups,
+        )
+    }
+
     fn pool(
         &mut self,
         x: &GpuTensor,
@@ -1672,31 +1901,6 @@ impl GpuGraph {
         })
         .map_err(device)
     }
-}
-
-/// The output's sides and where each reads in the input, with the sides
-/// of 1 dropped and each two sides that read on in one run joined, packed
-/// to the end of six with sides of 1.
-fn merged(sides: [(usize, usize); 6]) -> ([usize; 6], [usize; 6]) {
-    let mut kept: Vec<(usize, usize)> = Vec::with_capacity(6);
-    for (dim, stride) in sides {
-        if dim == 1 {
-            continue;
-        }
-        match kept.last_mut() {
-            Some(last) if last.1 == stride * dim => *last = (last.0 * dim, stride),
-            _ => kept.push((dim, stride)),
-        }
-    }
-    let (mut dims, mut strides) = ([1; 6], [0; 6]);
-    for (at, (dim, stride)) in (6 - kept.len()..6).zip(kept) {
-        dims[at] = dim;
-        strides[at] = stride;
-    }
-    if dims[5] == 1 {
-        strides[5] = 1;
-    }
-    (dims, strides)
 }
 
 /// How many runs to cut a product's `k` into, if any: when its output is

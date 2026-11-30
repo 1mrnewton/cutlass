@@ -65,18 +65,6 @@ pub(crate) fn half_trusted() -> bool {
     TRUSTED.load(Ordering::Relaxed) & HALF != 0
 }
 
-/// The floats a model that is quicker in half precision runs in on
-/// `device`: half on a GPU that has them and gave the check's answers in
-/// them, full everywhere else (a CPU's half is slower).
-pub(crate) fn quick_float(device: &Device, compute: Compute) -> burn::tensor::FloatDType {
-    use burn::tensor::{DType, FloatDType};
-    if compute == Compute::Gpu && half_trusted() && device.supports_dtype(DType::F16) {
-        FloatDType::F16
-    } else {
-        FloatDType::F32
-    }
-}
-
 /// Whether this build has a GPU path: Metal on the Mac, Vulkan on Windows
 /// and Linux. Phones run on the CPU: burn's GPU paths gave wrong masks on an
 /// iPhone and aborted on an Android phone (`tools/ml-bench/README.md`).

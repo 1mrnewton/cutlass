@@ -13,7 +13,7 @@ use cutlass_transcription::{FileSource, ParakeetUnified, PcmSource, Precision, R
 use serde_json::{Value, json};
 
 use super::{Args, load};
-use crate::engine::BenchError;
+use crate::BenchError;
 
 /// The recognizer's sample rate.
 const RATE: u32 = 16_000;

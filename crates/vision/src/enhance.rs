@@ -39,9 +39,10 @@ const FEATURES: usize = 64;
 const BODY: usize = 32;
 /// How far an output pixel sees, in input pixels: one per convolution.
 pub(crate) const REACH: u32 = BODY as u32 + 2;
-/// The side of a tile's own part. Its neighbours' [`REACH`] comes on top.
-/// At 1024 a 720p frame is two tiles; smaller tiles cost the GPU more.
-pub(crate) const TILE: u32 = 1024;
+/// The width and height of a tile's own part. Its neighbours' [`REACH`]
+/// comes on top. A 720p frame is one tile, which on the GPU is about a
+/// tenth quicker than two; a map of it in 64 channels is 236 MB.
+pub(crate) const TILE: (u32, u32) = (1280, 1024);
 
 /// SRVGG compact, as Real-ESRGAN's `SRVGGNetCompact` with 64 features, 32
 /// body convolutions and PReLU, its convolutions packed for one backend.
@@ -156,13 +157,13 @@ impl Enhancer {
         let (width, height) = check(image)?;
         let (out_w, out_h) = (width * SCALE, height * SCALE);
         let mut rgb = vec![0_u8; out_w as usize * out_h as usize * 3];
-        for top in (0..height).step_by(TILE as usize) {
-            for left in (0..width).step_by(TILE as usize) {
+        for top in (0..height).step_by(TILE.1 as usize) {
+            for left in (0..width).step_by(TILE.0 as usize) {
                 let own = Rect {
                     left,
                     top,
-                    width: TILE.min(width - left),
-                    height: TILE.min(height - top),
+                    width: TILE.0.min(width - left),
+                    height: TILE.1.min(height - top),
                 };
                 self.tile(image, own, &mut rgb, out_w)?;
             }

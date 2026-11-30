@@ -376,7 +376,6 @@ impl Gpu {
     /// Run what `recorder` holds. A [`Self::read`] after it waits for it.
     pub fn submit(&self, recorder: Recorder<'_>) {
         let Recorder { pass, encoder, .. } = recorder;
-        // The pass ends before its encoder is finished.
         drop(pass);
         self.queue.submit([encoder.finish()]);
     }
@@ -408,7 +407,8 @@ impl Gpu {
 /// a small dispatch's own work.
 pub struct Recorder<'a> {
     gpu: &'a Gpu,
-    /// The pass being recorded into, ended before `encoder` is finished.
+    /// The compute pass every dispatch goes into, one after another; it
+    /// ends before the encoder does.
     pass: Option<Box<wgpu::ComputePass<'static>>>,
     encoder: wgpu::CommandEncoder,
 }

@@ -20,6 +20,8 @@
 
 mod burn_ref;
 mod candle_ref;
+#[cfg(target_vendor = "apple")]
+mod gpu;
 mod kernels;
 mod kernels8;
 mod ours;
@@ -294,6 +296,8 @@ pub fn run(raw: impl IntoIterator<Item = String>) -> Result<String, BenchError> 
     match command.as_str() {
         "prepare" => prepare(&args),
         "bench" => bench(&args),
+        #[cfg(target_vendor = "apple")]
+        "gpu" => gpu::gpu(&args),
         #[cfg(target_vendor = "apple")]
         "stages" => {
             threads(&args)?;

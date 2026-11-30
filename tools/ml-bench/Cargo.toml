@@ -82,3 +82,5 @@ get_unwrap = "deny"
 [target.'cfg(target_vendor = "apple")'.dependencies]
 cutlass-transcription = { path = "../../crates/transcription" }
 cutlass-model = { path = "../../crates/model" }
+cutlass-ml = { path = "../../crates/ml" }
+cutlass-ml-gpu = { path = "../../crates/ml-gpu" }

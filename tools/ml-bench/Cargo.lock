@@ -4429,6 +4429,8 @@ dependencies = [
  "candle-core",
  "candle-nn",
  "candle-transformers",
+ "cutlass-ml",
+ "cutlass-ml-gpu",
  "cutlass-model",
  "cutlass-transcription",
  "image",

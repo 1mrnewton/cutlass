@@ -801,7 +801,12 @@ fn time_attention_products() {
 #[ignore = "a timing, not a check"]
 fn time_transformer_linears() {
     let Some(gpu) = gpu() else { return };
-    let mut b = GpuGraph::new(Arc::clone(&gpu));
+    // HALF=1 for convolutions summed in half, as BiRefNet runs.
+    let mut b = if std::env::var_os("HALF").is_some() {
+        GpuGraph::half(Arc::clone(&gpu))
+    } else {
+        GpuGraph::new(Arc::clone(&gpu))
+    };
     for (rows, inputs, outputs) in [
         (17_689, 128, 512),
         (17_689, 512, 128),
@@ -815,6 +820,13 @@ fn time_transformer_linears() {
         (721, 1536, 384),
         (1370, 384, 1536),
         (1370, 1536, 384),
+        // BiRefNet's at 768.
+        (9216, 96, 384),
+        (9216, 384, 96),
+        (2304, 192, 768),
+        (576, 384, 1536),
+        (37249, 96, 96),
+        (37249, 96, 288),
     ] {
         let spec = ConvSpec::square(inputs, outputs, 1, 1, 0);
         let conv = b

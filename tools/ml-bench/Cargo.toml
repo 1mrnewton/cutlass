@@ -77,7 +77,8 @@ mem_forget = "deny"
 get_unwrap = "deny"
 
 # `speech words` runs real speech through the app's recognizer with the encoder
-# swapped. Mac only: the phones time the encoder alone.
-[target.'cfg(target_os = "macos")'.dependencies]
+# swapped (Mac only), and `speech stages` times the app's recognizer with its
+# encoder on the CPU or the GPU (Mac and iPhone).
+[target.'cfg(target_vendor = "apple")'.dependencies]
 cutlass-transcription = { path = "../../crates/transcription" }
 cutlass-model = { path = "../../crates/model" }

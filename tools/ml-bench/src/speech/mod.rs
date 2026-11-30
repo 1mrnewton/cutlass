@@ -23,6 +23,8 @@ mod candle_ref;
 mod kernels;
 mod kernels8;
 mod ours;
+#[cfg(target_vendor = "apple")]
+mod stages;
 #[cfg(target_os = "macos")]
 mod words;
 
@@ -51,7 +53,9 @@ const USAGE: &str = "usage: ml-bench speech prepare --ckpt PATH [--models DIR]\n
 ml-bench speech bench [--engine ours|ours8|candle|burn|all|bytes] [--runs N] [--seconds N] \
 [--layers N] [--threads N] [--models DIR] [--out DIR]\n       \
 ml-bench speech words --audio FILE --nemo DIR [--start SECONDS] [--seconds N] [--engine ...] \
-(macOS only)";
+(macOS only)\n       \
+ml-bench speech stages --audio FILE --nemo DIR [--seconds N] [--runs N] [--engine cutlass8|cutlassgpu|phone] \
+(Apple only)";
 
 /// One engine holding the encoder's weights.
 pub(crate) trait Encoder {
@@ -255,7 +259,9 @@ fn parse(raw: impl IntoIterator<Item = String>) -> Result<(String, Args), BenchE
                     "both" => vec!["candle".into(), "ours".into()],
                     "bytes" => vec!["candle".into(), "ours".into(), "ours8".into()],
                     "product" => vec!["candle".into(), "cutlass".into(), "cutlass8".into()],
-                    one @ ("ours" | "ours8" | "candle" | "burn" | "cutlass" | "cutlass8") => {
+                    "phone" => vec!["cutlass8".into(), "cutlassgpu".into()],
+                    one @ ("ours" | "ours8" | "candle" | "burn" | "cutlass" | "cutlass8"
+                    | "cutlassgpu") => {
                         vec![one.into()]
                     }
                     other => return Err(usage(&format!("unknown engine {other}"))),
@@ -288,6 +294,11 @@ pub fn run(raw: impl IntoIterator<Item = String>) -> Result<String, BenchError> 
     match command.as_str() {
         "prepare" => prepare(&args),
         "bench" => bench(&args),
+        #[cfg(target_vendor = "apple")]
+        "stages" => {
+            threads(&args)?;
+            stages::stages(&args)
+        }
         #[cfg(target_os = "macos")]
         "pack" | "load" => words::load_time(&args, command == "pack"),
         #[cfg(target_os = "macos")]

@@ -2449,6 +2449,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cutlass-ml-gpu"
+version = "0.8.0"
+dependencies = [
+ "cutlass-ml",
+ "pollster",
+ "wgpu",
+]
+
+[[package]]
 name = "cutlass-model"
 version = "0.8.0"
 dependencies = [
@@ -2494,6 +2503,7 @@ dependencies = [
  "cutlass-container",
  "cutlass-decode",
  "cutlass-ml",
+ "cutlass-ml-gpu",
  "cutlass-model",
  "cutlass-session",
  "rayon",
@@ -5140,6 +5150,12 @@ dependencies = [
  "rustix 1.1.6",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "pollster"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e9b9cf600136f5b976fbc5727d58c26e1ecab8ee23088d44ef1c7af793550ab"
 
 [[package]]
 name = "polyval"

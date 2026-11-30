@@ -11,6 +11,9 @@
 //! flags (for example `--layers 8 --runs 3`). It reads
 //! `parakeet-encoder.safetensors` from the app's `Documents/`, where
 //! `devicectl device copy to` puts it; 2.4 GB is too much for the bundle.
+//! Flags that start with a command run that one instead of `bench`, with
+//! paths read from `Documents/`: `stages --engine phone --nemo parakeet
+//! --audio speech.wav` times the app's recognizer on the CPU and the GPU.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -47,15 +50,22 @@ fn run_plan() -> Result<(), BenchError> {
     let home = std::env::var_os("HOME").ok_or_else(|| BenchError::Io("HOME is not set".into()))?;
     let documents = Path::new(&home).join("Documents");
     if let Ok(flags) = std::env::var("ML_BENCH_SPEECH") {
+        // Paths in the flags are read from `Documents/`.
+        std::env::set_current_dir(&documents).map_err(io)?;
+        let mut flags = flags.split_whitespace().peekable();
+        let command = match flags.peek() {
+            Some(word) if !word.starts_with("--") => flags.next().unwrap_or("bench"),
+            _ => "bench",
+        };
         let mut args = vec![
             "speech".to_owned(),
-            "bench".to_owned(),
+            command.to_owned(),
             "--models".to_owned(),
             documents.display().to_string(),
             "--out".to_owned(),
             documents.join("speech").display().to_string(),
         ];
-        args.extend(flags.split_whitespace().map(str::to_owned));
+        args.extend(flags.map(str::to_owned));
         let report = crate::run(args)?;
         let _ = writeln!(
             std::io::stdout().lock(),

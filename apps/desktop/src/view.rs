@@ -219,6 +219,11 @@ pub struct ViewState {
     approval: Option<Approval>,
     /// The Linkage settings dialog is open, with the kinds as ticked so far.
     linkage_kinds: Option<cutlass_model::KindSwitches>,
+    /// The model and language picked beside Transcribe while its menu is
+    /// open, by id and code; `None` until it opens, when the settings' fill it.
+    transcribe_with: Option<(String, String)>,
+    /// What the language search in Transcribe's menu holds.
+    transcribe_search: String,
     /// The dialog's choices; its path is `export_path`.
     export: ExportRequest,
     /// The movie file the export writes.
@@ -362,6 +367,8 @@ impl Default for ViewState {
             local_models: None,
             approval: None,
             linkage_kinds: None,
+            transcribe_with: None,
+            transcribe_search: String::new(),
             export: ExportRequest::default(),
             export_format: cutlass_export::MovieFormat::Mp4,
             export_mbps: None,
@@ -6499,7 +6506,7 @@ fn tools_width(items: &[Option<(&str, &str)>]) -> f32 {
             None => widths.push(TOOL_SEPARATOR),
             Some((name, _)) => {
                 widths.push(TOOL_BUTTON);
-                if *name == "linkage" {
+                if matches!(*name, "linkage" | "transcribe") {
                     widths.push(LINKAGE_CHEVRON);
                 }
             }
@@ -6554,6 +6561,9 @@ fn paint_tools(
                 }
                 if *name == "linkage" {
                     linkage_menu(shell, ui, view);
+                }
+                if *name == "transcribe" {
+                    transcribe_menu(shell, ui, view, enabled);
                 }
             }
         }
@@ -6745,6 +6755,150 @@ fn paint_tool_picker(shell: &mut Shell, ui: &mut Ui) {
                 }
             }
         });
+}
+
+/// The arrow beside Transcribe: a menu that transcribes with a model and
+/// language picked for this caption, whatever the settings choose. It
+/// opens on the settings' choice.
+fn transcribe_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, enabled: bool) {
+    use cutlass_speech::model::{MODELS, chosen};
+
+    let id = egui::Id::unique("transcribe-menu");
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(LINKAGE_CHEVRON, 28.0),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Transcribe options")
+    });
+    let response = response.on_hover_text("Transcribe with a model and language");
+    let open = egui::Popup::is_id_open(ui.ctx(), id);
+    if enabled && (response.hovered() || open) {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(6), tokens::MENU_HOVER);
+    }
+    let c = rect.center();
+    let (tip, wing) = if open { (-2.0, 2.0) } else { (2.0, -2.0) };
+    let ink = if enabled {
+        tokens::MENU_CHEVRON
+    } else {
+        tokens::FAINT
+    };
+    ui.painter().add(egui::Shape::line(
+        vec![
+            c + Vec2::new(-3.5, wing),
+            c + Vec2::new(0.0, tip),
+            c + Vec2::new(3.5, wing),
+        ],
+        egui::Stroke::new(1.5, ink),
+    ));
+    if !open {
+        // The next opening starts again from the settings.
+        view.transcribe_with = None;
+        view.transcribe_search.clear();
+    }
+    let mut go = None;
+    egui::Popup::menu(&response)
+        .id(id)
+        .width(260.0)
+        .gap(4.0)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .frame(
+            egui::Frame::new()
+                .fill(tokens::MENU)
+                .corner_radius(CornerRadius::same(tokens::EXPORT_RADIUS))
+                .inner_margin(egui::Margin::same(8)),
+        )
+        .show(|ui| {
+            ui.set_width(244.0);
+            let (model_id, language) = view.transcribe_with.get_or_insert_with(|| {
+                let (model, language) = shell.speech_choice();
+                (model.id.to_owned(), language.unwrap_or_default())
+            });
+            let faint = |ui: &mut Ui, text: &str| {
+                ui.label(
+                    RichText::new(text)
+                        .size(tokens::TYPE_SIZE - 1.0)
+                        .color(tokens::FAINT),
+                );
+            };
+            faint(ui, "Model");
+            for model in MODELS {
+                let here = shell.speech_model_present(model);
+                let label = format!(
+                    "{} · {:.1} GB{}",
+                    model.short,
+                    model.bytes() as f64 / 1e9,
+                    if here { "" } else { " · downloads first" }
+                );
+                if ui
+                    .add(ui::Choice::new(model.id == model_id.as_str(), label).wide())
+                    .on_hover_text(model.name)
+                    .clicked()
+                    && model.id != model_id.as_str()
+                {
+                    model.id.clone_into(model_id);
+                    language.clear();
+                }
+            }
+            let model = chosen(model_id);
+            if model.multilingual() {
+                ui.add_space(6.0);
+                faint(ui, "Language");
+                ui::Field::new(&mut view.transcribe_search)
+                    .hint("Search languages")
+                    .name("Search languages")
+                    .icon("search")
+                    .show(ui);
+                let query = view.transcribe_search.to_lowercase();
+                egui::ScrollArea::vertical()
+                    .id_salt("transcribe-languages")
+                    .max_height(180.0)
+                    .show(ui, |ui| {
+                        if query.is_empty()
+                            && ui
+                                .add(
+                                    ui::Choice::new(language.is_empty(), "Tell from the speech")
+                                        .wide(),
+                                )
+                                .clicked()
+                        {
+                            language.clear();
+                        }
+                        for (code, name) in model.languages {
+                            if !query.is_empty() && !name.to_lowercase().contains(&query) {
+                                continue;
+                            }
+                            if ui
+                                .add(ui::Choice::new(language == code, *name).wide())
+                                .clicked()
+                            {
+                                (*code).clone_into(language);
+                            }
+                        }
+                    });
+            }
+            ui.add_space(8.0);
+            if ui
+                .add(ui::Button::primary("Transcribe").full_width())
+                .clicked()
+            {
+                go = Some((
+                    model,
+                    Some(language.clone()).filter(|code| !code.is_empty()),
+                ));
+                ui.close();
+            }
+        });
+    if let Some((model, language)) = go
+        && let Err(error) = shell.transcribe_as(model, language)
+    {
+        shell.notice_error(&error);
+    }
 }
 
 fn linkage_menu(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
@@ -21533,6 +21687,94 @@ mod tests {
         view.settings_open = true;
         let painted = painted_text(&run(&mut shell, &mut view, Vec::new()));
         assert!(painted.contains("Check for updates"), "{painted}");
+    }
+
+    /// The arrow beside Transcribe opens on the settings' model, and a
+    /// pick there is this caption's, not the settings'.
+    #[test]
+    fn transcribe_options_pick_a_model_for_one_caption() {
+        use cutlass_model::{MaterialAudio, Segment, TimeRange, Track, TrackType};
+        use cutlass_speech::model::{PARAKEET, WHISPER};
+        use egui_kittest::kittest::Queryable;
+
+        let temp =
+            std::env::temp_dir().join(format!("cutlass-transcribe-with-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft.materials.audios.push(MaterialAudio {
+            id: "song".into(),
+            path: temp.join("missing.wav").display().to_string(),
+            ..MaterialAudio::default()
+        });
+        let mut track = Track::main("a");
+        track.kind = TrackType::Audio;
+        track
+            .segments
+            .push(Segment::new("sound", "song", TimeRange::new(0, 1_000_000)));
+        draft.tracks.push(track);
+        cutlass_store::Folder::new(draft).save(&temp).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        shell.select(Some(SegmentId::new("sound")));
+        assert!(shell.transcribe_enabled());
+        // With `CUTLASS_RENDER_DIR` set the open menu is painted by the
+        // real renderer and kept there to look at.
+        let keep = std::env::var_os("CUTLASS_RENDER_DIR").map(std::path::PathBuf::from);
+        let builder = egui_kittest::Harness::builder().with_size(Vec2::new(1280.0, 800.0));
+        let builder = if keep.is_some() {
+            builder.wgpu()
+        } else {
+            builder
+        };
+        let mut harness = builder.build_ui_state(
+            |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+            (shell, {
+                // The empty media shelf's line has a glyph the test fonts lack.
+                let mut view = ViewState::new();
+                view.library_shelf = Shelf::Filters;
+                view
+            }),
+        );
+        harness.run_steps(2);
+        harness.get_by_label("Transcribe options").click();
+        harness.run_steps(2);
+        assert_eq!(
+            harness.state().1.transcribe_with,
+            Some((PARAKEET.id.to_owned(), String::new()))
+        );
+        // Parakeet hears English only, so no languages are offered yet.
+        assert!(harness.query_by_label("Search languages").is_none());
+        let whisper = harness
+            .query_all_by_label_contains(WHISPER.short)
+            .next()
+            .expect("the Whisper row");
+        whisper.click();
+        harness.run_steps(2);
+        assert_eq!(
+            harness.state().1.transcribe_with,
+            Some((WHISPER.id.to_owned(), String::new()))
+        );
+        harness.get_by_label("Search languages").click();
+        harness.run_steps(1);
+        harness.get_by_label("Search languages").type_text("fren");
+        harness.run_steps(2);
+        assert!(harness.query_by_label("German").is_none());
+        if let Some(dir) = &keep {
+            std::fs::create_dir_all(dir).unwrap();
+            let image = window_image(&mut harness);
+            image.save(dir.join("transcribe-options.png")).unwrap();
+        }
+        harness.get_by_label("French").click();
+        harness.run_steps(2);
+        assert_eq!(
+            harness.state().1.transcribe_with,
+            Some((WHISPER.id.to_owned(), "fr".to_owned()))
+        );
+        // The settings are left as they were.
+        assert_eq!(harness.state().0.speech_choice(), (&PARAKEET, None));
+        drop(harness);
+        let _ = std::fs::remove_dir_all(&temp);
     }
 
     /// The arrow beside Linkage opens its settings; Done keeps the ticked

@@ -6022,11 +6022,26 @@ impl Shell {
     /// runs as a job; the caption lands when it finishes, unless the clip
     /// changed meanwhile.
     pub fn transcribe(&mut self) -> Result<(), ShellError> {
-        let clip = self.selected_speech()?;
         let choice = self.speech_choice();
-        self.hear_job("Transcribe", clip, choice, |shell, clip, words, heard| {
-            shell.write_caption(clip, words, &heard)
-        })
+        self.transcribe_as(choice.0, choice.1)
+    }
+
+    /// [`Self::transcribe`] with speech model `model`, told `language`, or
+    /// with `None` left to tell it: one caption's choice, whatever the
+    /// settings say. A language the model does not hear is left out.
+    pub fn transcribe_as(
+        &mut self,
+        model: &'static cutlass_speech::model::SpeechModel,
+        language: Option<String>,
+    ) -> Result<(), ShellError> {
+        let clip = self.selected_speech()?;
+        let language = language.filter(|code| model.multilingual() && model.hears(code));
+        self.hear_job(
+            "Transcribe",
+            clip,
+            (model, language),
+            |shell, clip, words, heard| shell.write_caption(clip, words, &heard),
+        )
     }
 
     /// The selected caption was heard from a clip still on the timeline, so

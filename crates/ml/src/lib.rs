@@ -31,6 +31,10 @@
 //! rows against a large weight are split by columns, so the weight is read
 //! from memory once in all and not once per thread, and each thread's
 //! share is cut in [`SPLIT`] so a fast core can take a slow core's part.
+//!
+//! [`weights::Weights`] reads a model's weights from the file its authors
+//! published, a PyTorch checkpoint or a safetensors file, with no Python
+//! and nothing in the file run.
 
 #![forbid(unsafe_code)]
 
@@ -41,6 +45,7 @@ pub mod graph;
 mod linear;
 mod onnx;
 mod ops;
+pub mod weights;
 
 pub use bytes::Quantized;
 pub use conv::{

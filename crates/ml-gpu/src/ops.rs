@@ -141,7 +141,7 @@ impl Recorder<'_> {
             0,
         ];
         let groups = (
-            self.gpu.groups(layer.outputs.div_ceil(64))?,
+            self.gpu.groups(layer.outputs.div_ceil(128))?,
             self.gpu.groups(rows.div_ceil(64))?,
             1,
         );

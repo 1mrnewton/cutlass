@@ -258,7 +258,9 @@ pub(crate) fn merge_punctuation(words: &mut [Timed]) {
     for following in 1..words.len() {
         let joins = {
             let word = &words[following].text;
-            !words[previous].text.ends_with(' ') && !word.is_empty() && TRAILING.contains(word.as_str())
+            !words[previous].text.ends_with(' ')
+                && !word.is_empty()
+                && TRAILING.contains(word.as_str())
         };
         if joins {
             let (text, tokens) = (
@@ -305,7 +307,13 @@ mod tests {
             start: 0.0,
             end: 0.0,
         };
-        let mut words = vec![word(" \""), word("Hello"), word(","), word(" world"), word(".")];
+        let mut words = vec![
+            word(" \""),
+            word("Hello"),
+            word(","),
+            word(" world"),
+            word("."),
+        ];
         merge_punctuation(&mut words);
         let texts: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
         assert_eq!(texts, vec!["", " \"Hello,", "", " world.", ""]);

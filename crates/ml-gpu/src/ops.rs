@@ -366,7 +366,12 @@ impl Recorder<'_> {
         let params = [word(time)?, 0, scale.to_bits(), 0];
         let groups = (self.gpu.groups(time)?, self.gpu.groups(heads)?, 1);
         let pipeline = &self.gpu.pipelines.softmax;
-        self.dispatch(pipeline, &[&scores.buffer, &self.gpu.nothing], &params, groups);
+        self.dispatch(
+            pipeline,
+            &[&scores.buffer, &self.gpu.nothing],
+            &params,
+            groups,
+        );
         Ok(())
     }
 

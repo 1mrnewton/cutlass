@@ -236,13 +236,18 @@ mod tests {
         // The loudest value is 4 / 4 + log10 of the peak: 1000 Hz sits in
         // the filters around 1 kHz, and the silence is 8 below the peak.
         let row = &mel.values[50 * MELS..51 * MELS];
-        let loudest = row
-            .iter()
-            .enumerate()
-            .fold((0, f32::MIN), |best, (at, v)| if *v > best.1 { (at, *v) } else { best });
+        let loudest =
+            row.iter().enumerate().fold(
+                (0, f32::MIN),
+                |best, (at, v)| if *v > best.1 { (at, *v) } else { best },
+            );
         let centre = mel_to_hz(hz_to_mel(8_000.0) * (loudest.0 + 1) as f64 / (MELS + 1) as f64);
         assert!((centre - 1_000.0).abs() < 60.0, "peak at {centre} Hz");
         let quiet = mel.values[(frames - 1) * MELS];
-        assert!((loudest.1 - quiet - 2.0).abs() < 1e-5, "{} and {quiet}", loudest.1);
+        assert!(
+            (loudest.1 - quiet - 2.0).abs() < 1e-5,
+            "{} and {quiet}",
+            loudest.1
+        );
     }
 }

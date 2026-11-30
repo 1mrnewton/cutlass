@@ -445,7 +445,14 @@ mod tests {
             let weight: Vec<f32> = (0..n * k).map(|_| noise(&mut seed)).collect();
             let b = ByteMatrix::from_quantized(&Quantized::of(&weight, n, k).unwrap());
             let mut batch = vec![0.5; 3 * n];
-            add_panels(&ByteStrips::pack(&a, 3, k), &b, 0, n.div_ceil(NR), &mut batch, n);
+            add_panels(
+                &ByteStrips::pack(&a, 3, k),
+                &b,
+                0,
+                n.div_ceil(NR),
+                &mut batch,
+                n,
+            );
             for row in 0..3 {
                 let mut one = vec![0.5; n];
                 product_threads(&a[row * k..(row + 1) * k], 1, &b, &mut one);

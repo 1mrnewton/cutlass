@@ -44,9 +44,8 @@ pub(crate) struct Tokens {
 /// GPT-2's map from a byte to the character standing in for it: the
 /// printable bytes stand for themselves, the rest for 256 on.
 fn stand_ins() -> HashMap<char, u8> {
-    let printable = |byte: u8| {
-        (b'!'..=b'~').contains(&byte) || (0xa1..=0xac).contains(&byte) || byte >= 0xae
-    };
+    let printable =
+        |byte: u8| (b'!'..=b'~').contains(&byte) || (0xa1..=0xac).contains(&byte) || byte >= 0xae;
     let mut next = 256u32;
     (0..=255u8)
         .filter_map(|byte| {
@@ -112,11 +111,7 @@ impl Tokens {
 
     /// The text of `ids`, special tokens left out.
     pub(crate) fn text(&self, ids: &[u32]) -> String {
-        let bytes: Vec<u8> = ids
-            .iter()
-            .flat_map(|id| self.bytes(*id))
-            .copied()
-            .collect();
+        let bytes: Vec<u8> = ids.iter().flat_map(|id| self.bytes(*id)).copied().collect();
         String::from_utf8_lossy(&bytes).into_owned()
     }
 

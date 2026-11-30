@@ -246,7 +246,10 @@ impl Whisper {
         let logits = self.decoder.logits(&pass.hidden)?;
         let mut best = (FIRST_LANGUAGE, f32::NEG_INFINITY);
         for id in FIRST_LANGUAGE..TRANSLATE {
-            let value = logits.get(id as usize).copied().unwrap_or(f32::NEG_INFINITY);
+            let value = logits
+                .get(id as usize)
+                .copied()
+                .unwrap_or(f32::NEG_INFINITY);
             if value > best.1 {
                 best = (id, value);
             }
@@ -298,7 +301,10 @@ impl Whisper {
         let top = logits_top(times).max(logits_top(text));
         if top.is_finite() {
             let times_chance = times.iter().map(|v| f64::from(v - top).exp()).sum::<f64>();
-            let best_text = text.iter().map(|v| f64::from(v - top).exp()).fold(0.0, f64::max);
+            let best_text = text
+                .iter()
+                .map(|v| f64::from(v - top).exp())
+                .fold(0.0, f64::max);
             if times_chance > best_text {
                 for value in text.iter_mut() {
                     *value = f32::NEG_INFINITY;
@@ -329,12 +335,13 @@ impl Whisper {
                 .map(|v| f64::from(v - top).exp())
                 .sum::<f64>()
                 .ln();
-            let (choice, best) = logits
-                .iter()
-                .enumerate()
-                .fold((0, f32::NEG_INFINITY), |best, (at, v)| {
-                    if *v > best.1 { (at, *v) } else { best }
-                });
+            let (choice, best) =
+                logits
+                    .iter()
+                    .enumerate()
+                    .fold((0, f32::NEG_INFINITY), |best, (at, v)| {
+                        if *v > best.1 { (at, *v) } else { best }
+                    });
             log_chance += f64::from(best - top) - total;
             let choice = u32::try_from(choice).map_err(|_| ModelError::Shape)?;
             if choice == END || cache.len() >= decoder::CONTEXT {
@@ -442,7 +449,14 @@ impl Whisper {
                 });
             }
             let started = Instant::now();
-            self.time_words(&heard, spoken, &mut segments, offset, size, &mut last_speech)?;
+            self.time_words(
+                &heard,
+                spoken,
+                &mut segments,
+                offset,
+                size,
+                &mut last_speech,
+            )?;
             stages.words += started.elapsed();
             if !ends_alone {
                 let end = segments
@@ -489,7 +503,14 @@ impl Whisper {
     ) -> Result<(), ModelError> {
         let per_segment: Vec<Vec<u32>> = segments
             .iter()
-            .map(|segment| segment.tokens.iter().copied().filter(|t| *t < END).collect())
+            .map(|segment| {
+                segment
+                    .tokens
+                    .iter()
+                    .copied()
+                    .filter(|t| *t < END)
+                    .collect()
+            })
             .collect();
         let text: Vec<u32> = per_segment.iter().flatten().copied().collect();
         let mut alignment = self.align(heard, language, &text, frames)?;
@@ -584,7 +605,10 @@ fn logits_top(values: &[f32]) -> f32 {
 fn chance(logits: &[f32], id: u32) -> f32 {
     let top = logits_top(logits);
     let total: f64 = logits.iter().map(|v| f64::from(v - top).exp()).sum();
-    let value = logits.get(id as usize).copied().unwrap_or(f32::NEG_INFINITY);
+    let value = logits
+        .get(id as usize)
+        .copied()
+        .unwrap_or(f32::NEG_INFINITY);
     (f64::from(value - top).exp() / total) as f32
 }
 
@@ -608,7 +632,9 @@ fn cut(tokens: &[u32], offset: f32) -> (Vec<Segment>, bool) {
     for to in cuts {
         let part = tokens.get(from..to).unwrap_or_default();
         let at = |token: Option<&u32>| {
-            token.map_or(0.0, |token| token.saturating_sub(FIRST_TIME) as f32 * TIME_STEP)
+            token.map_or(0.0, |token| {
+                token.saturating_sub(FIRST_TIME) as f32 * TIME_STEP
+            })
         };
         segments.push(Segment {
             start: offset + at(part.first()),
@@ -654,7 +680,11 @@ impl Whisper {
             .map_err(|_| RecognizeError::Model)?;
         let mut words: Vec<RecognizedWord> = Vec::new();
         let mut last_start = 0;
-        for word in transcript.segments.iter().flat_map(|segment| &segment.words) {
+        for word in transcript
+            .segments
+            .iter()
+            .flat_map(|segment| &segment.words)
+        {
             let text = word.text.trim();
             if text.is_empty() {
                 continue;
@@ -730,7 +760,9 @@ mod tests {
         let words = texts(&heard);
         assert_eq!(
             words[..8],
-            ["Google", "is", "back.", "They", "just", "dropped", "Gemini", "3.8"]
+            [
+                "Google", "is", "back.", "They", "just", "dropped", "Gemini", "3.8"
+            ]
         );
         let times: Vec<(i64, i64)> = heard[0]
             .words
@@ -738,7 +770,11 @@ mod tests {
             .map(|word| (word.start_ms, word.end_ms))
             .collect();
         assert!(times.windows(2).all(|pair| pair[0].0 <= pair[1].0));
-        assert!(times.iter().all(|(start, end)| start <= end && *end <= 12_500));
+        assert!(
+            times
+                .iter()
+                .all(|(start, end)| start <= end && *end <= 12_500)
+        );
         match Whisper::on_gpu(&dir) {
             Ok(gpu) => assert_eq!(texts(&gpu.recognize(&pcm).unwrap()), words),
             Err(ModelError::Gpu) if std::env::var_os("CUTLASS_REQUIRE_GPU").is_none() => {}

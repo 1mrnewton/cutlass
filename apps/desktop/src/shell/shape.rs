@@ -225,6 +225,19 @@ impl Shell {
         self.apply_requests(&requests)
     }
 
+    /// Run the selected shape's fill from its colour to a second one, or
+    /// make it flat again with `None`. One undo step.
+    pub fn set_shape_gradient(
+        &mut self,
+        gradient: Option<cutlass_model::ShapeGradient>,
+    ) -> Result<(), ShellError> {
+        let segment_id = self.shape_segment()?;
+        self.apply_requests(&[Request::SetShapeGradient {
+            segment_id,
+            gradient,
+        }])
+    }
+
     /// Switch the fill on, grey and opaque, or off.
     pub fn toggle_shape_fill(&mut self) -> Result<(), ShellError> {
         let shape = self.shape().ok_or_else(not_shape)?;

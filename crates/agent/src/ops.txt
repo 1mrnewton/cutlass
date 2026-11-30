@@ -215,6 +215,9 @@ set_shape_size: Make a shape width by height canvas pixels, each 1 to 8192 (a li
 set_shape_fill: Fill a shape with color "#rrggbb" at opacity 0 to 1; an empty color removes the fill.
 {"op":"set_shape_fill","segment_id":"shape-1","color":"#ff3366","opacity":1.0}
 
+set_shape_gradient: Run a shape's fill from its fill color to gradient.end "#rrggbb": linear along angle degrees clockwise from left to right (0 left to right, 90 top to bottom), or radial (radial true) from the middle out; gradient null makes the fill flat again.
+{"op":"set_shape_gradient","segment_id":"shape-1","gradient":{"radial":false,"end":"#ffffff","angle":90.0}}
+
 set_shape_stroke: Outline a shape width canvas pixels wide (0 to 256) in color "#rrggbb" (empty keeps its color) at opacity 0 to 1; style 0 solid, 1 dashed, 2 dotted; width 0 removes it.
 {"op":"set_shape_stroke","segment_id":"shape-1","color":"#ffffff","width":6.0,"opacity":1.0,"style":0}
 

@@ -696,6 +696,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::DrawShape { .. } => "draw_shape",
         Request::SetShapeSize { .. } => "set_shape_size",
         Request::SetShapeFill { .. } => "set_shape_fill",
+        Request::SetShapeGradient { .. } => "set_shape_gradient",
         Request::SetShapeStroke { .. } => "set_shape_stroke",
         Request::SetShapeCorners { .. } => "set_shape_corners",
         Request::SetShapeShadow { .. } => "set_shape_shadow",

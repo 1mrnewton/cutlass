@@ -788,6 +788,10 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             color,
             opacity,
         } => shape::set_shape_fill(draft, segment_id, color, *opacity),
+        Request::SetShapeGradient {
+            segment_id,
+            gradient,
+        } => shape::set_shape_gradient(draft, segment_id, gradient.as_ref()),
         Request::SetShapeStroke {
             segment_id,
             color,

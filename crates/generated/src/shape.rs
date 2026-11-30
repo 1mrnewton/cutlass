@@ -12,8 +12,8 @@
 //! position is the shape's centre.
 
 use cutlass_lottie::{
-    Bounds, Edge, Fill, FillRule, Group, Item, LineCap, LineJoin, Outline, Paint, Pen, Scene,
-    fill_edges, stroke_edges,
+    Bounds, Edge, Fill, FillRule, Gradient, GradientKind, Group, Item, LineCap, LineJoin, Outline,
+    Paint, Pen, Scene, Stop, fill_edges, stroke_edges,
 };
 use cutlass_model::{MaterialShape, SHAPE_ARROW, SHAPE_LINE};
 
@@ -156,7 +156,25 @@ pub fn shape_scene(material: &MaterialShape, density: f64) -> Option<(Scene, f64
     }
     let (fill_part, stroke_part) = shape_edges([0.0, 0.0]);
     if let Some(color) = fill {
-        items.extend(solid(fill_part, color, pw, ph));
+        let gradient = material.fill_gradient.as_ref().and_then(|gradient| {
+            let end = rgba(&gradient.end, material.global_alpha)?;
+            let (low, high) = extent(&points);
+            let corner = |at: [f64; 2]| {
+                let [x, y] = to_picture(at, [0.0, 0.0]);
+                [x as f32, y as f32]
+            };
+            Some(fill_gradient(
+                gradient,
+                corner([low[0], high[1]]),
+                corner([high[0], low[1]]),
+                color,
+                end,
+            ))
+        });
+        match gradient {
+            Some(paint) => items.extend(painted(fill_part, paint, pw, ph)),
+            None => items.extend(solid(fill_part, color, pw, ph)),
+        }
     }
     if let Some(color) = stroke_paint {
         items.extend(solid(stroke_part, color, pw, ph));
@@ -409,13 +427,77 @@ fn polygon(corners: &[[f64; 2]]) -> Vec<Edge> {
 }
 
 fn solid(edges: Vec<Edge>, color: [f32; 4], width: u32, height: u32) -> Option<Item> {
+    painted(edges, Paint::Solid(color), width, height)
+}
+
+fn painted(edges: Vec<Edge>, paint: Paint, width: u32, height: u32) -> Option<Item> {
     let bounds = Bounds::of(&edges, width, height)?;
     Some(Item::Fill(Fill {
         edges,
         rule: FillRule::NonZero,
-        paint: Paint::Solid(color),
+        paint,
         bounds,
     }))
+}
+
+/// The fill's gradient over the outline's box, `top_left` to
+/// `bottom_right` in picture pixels: from `start` to `end`. A linear one
+/// crosses the box at its angle, clockwise from left to right, so each end
+/// colour just touches the box's farthest corner that way. A radial one
+/// grows from the box's middle out to its corners.
+fn fill_gradient(
+    gradient: &cutlass_model::ShapeGradient,
+    top_left: [f32; 2],
+    bottom_right: [f32; 2],
+    start: [f32; 4],
+    end: [f32; 4],
+) -> Paint {
+    let middle = [
+        (top_left[0] + bottom_right[0]) / 2.0,
+        (top_left[1] + bottom_right[1]) / 2.0,
+    ];
+    let half = [
+        ((bottom_right[0] - top_left[0]) / 2.0).abs(),
+        ((bottom_right[1] - top_left[1]) / 2.0).abs(),
+    ];
+    let stops = vec![
+        Stop {
+            offset: 0.0,
+            color: start,
+        },
+        Stop {
+            offset: 1.0,
+            color: end,
+        },
+    ];
+    let (kind, from, to, radius) = if gradient.radial {
+        let radius = half[0].hypot(half[1]).max(0.5);
+        (GradientKind::Radial, middle, middle, radius)
+    } else {
+        // Picture pixels run y down, so clockwise is a positive angle.
+        let radians = gradient.angle.to_radians() as f32;
+        let direction = [radians.cos(), radians.sin()];
+        let reach = (direction[0].abs() * half[0] + direction[1].abs() * half[1]).max(0.5);
+        let from = [
+            middle[0] - direction[0] * reach,
+            middle[1] - direction[1] * reach,
+        ];
+        let to = [
+            middle[0] + direction[0] * reach,
+            middle[1] + direction[1] * reach,
+        ];
+        (GradientKind::Linear, from, to, 0.0)
+    };
+    Paint::Gradient(Gradient {
+        kind,
+        to_gradient: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        start: from,
+        end: to,
+        focal: from,
+        radius,
+        stops,
+        opacity: 1.0,
+    })
 }
 
 /// `#rrggbb` or `#rrggbbaa` as a straight color, its alpha times `opacity`.
@@ -536,6 +618,44 @@ mod tests {
         assert_eq!((picture.0, picture.1), (42, 42));
         assert_eq!(pixel(&picture, 21, 21), [0xa6, 0xa6, 0xa6, 255]);
         assert_eq!(pixel(&picture, 0, 0)[3], 0);
+    }
+
+    #[test]
+    fn a_gradient_fill_runs_from_the_fill_colour_to_its_end() {
+        let mut square = MaterialShape::preset("s".into(), ShapeKind::Rectangle, 100.0, 40.0);
+        square.color = "#ff0000".to_owned();
+        square.global_alpha = 1.0;
+        square.fill_gradient = Some(cutlass_model::ShapeGradient {
+            radial: false,
+            end: "#0000ff".to_owned(),
+            angle: 0.0,
+        });
+        let picture = drawn(&square);
+        // 100 by 40 with a pixel of room: left red, right blue, purple between.
+        let (left, middle, right) = (
+            pixel(&picture, 2, 21),
+            pixel(&picture, 51, 21),
+            pixel(&picture, 99, 21),
+        );
+        assert!(left[0] > 240 && left[2] < 15, "{left:?}");
+        assert!(right[2] > 240 && right[0] < 15, "{right:?}");
+        assert!(middle[0].abs_diff(middle[2]) < 12 && middle[0] > 100, "{middle:?}");
+        // Turned a quarter clockwise it runs top to bottom.
+        square.fill_gradient.as_mut().unwrap().angle = 90.0;
+        let turned = drawn(&square);
+        assert!(pixel(&turned, 51, 2)[0] > 230, "{:?}", pixel(&turned, 51, 2));
+        assert!(pixel(&turned, 51, 39)[2] > 230, "{:?}", pixel(&turned, 51, 39));
+        // A radial one is the fill colour in the middle and the end colour
+        // out at the corners.
+        square.fill_gradient.as_mut().unwrap().radial = true;
+        let round = drawn(&square);
+        let centre = pixel(&round, 51, 21);
+        let corner = pixel(&round, 1, 1);
+        assert!(centre[0] > 240 && centre[2] < 15, "{centre:?}");
+        assert!(corner[2] > corner[0], "{corner:?}");
+        // Without a gradient the fill is flat.
+        square.fill_gradient = None;
+        assert_eq!(pixel(&drawn(&square), 2, 21), [255, 0, 0, 255]);
     }
 
     #[test]

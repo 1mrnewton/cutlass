@@ -70,7 +70,7 @@ pub use materials::{
     MaterialTransition, MaterialVideo, MaterialVideoEffect, Materials, MotionBlur, PatternChange,
     RawMaterial, Reframe, Relight, RichFill, RichFont, RichPaint, RichPattern, RichShadow,
     RichSolid, RichStroke, RichStyle, RichText, SHAPE_ARROW, SHAPE_CONTOUR, SHAPE_FILL, SHAPE_LINE,
-    SHAPE_LINE_WIDTH, SHAPE_PEN, SHAPE_SHADOW, SHAPE_SIZE, SHAPE_STROKE_WIDTH, ShapeKind,
+    SHAPE_LINE_WIDTH, SHAPE_PEN, SHAPE_SHADOW, SHAPE_SIZE, SHAPE_STROKE_WIDTH, ShapeGradient, ShapeKind,
     ShapePoint, SpeedPoint, SpeedPreset, StickerAnimation, SubtitleKeywords, TEXT_BOLD_WIDTH,
     TEXT_ITALIC_DEGREE, TextRange, TimeMarkItem, VideoAlgorithm, VideoStable, VisibleBeat,
     VisibleMark, WordColumns, beat_timeline_time, blend_extents, blend_window, clip_mark_time,

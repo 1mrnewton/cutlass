@@ -154,6 +154,32 @@ pub fn set_shape_fill(
     Ok(())
 }
 
+/// Run the fill from its colour to `gradient`'s end, or make it flat with
+/// `None`. The end must be a colour and the angle a number.
+pub fn set_shape_gradient(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    gradient: Option<&cutlass_model::ShapeGradient>,
+) -> Result<(), EditError> {
+    let index = own_shape(draft, segment_id)?;
+    let gradient = match gradient {
+        Some(gradient) => {
+            let end = shape_color(&gradient.end)?;
+            if end.is_empty() || !gradient.angle.is_finite() {
+                return Err(EditError::ShapeStyle);
+            }
+            Some(cutlass_model::ShapeGradient {
+                radial: gradient.radial,
+                end: end.to_owned(),
+                angle: gradient.angle.rem_euclid(360.0),
+            })
+        }
+        None => None,
+    };
+    draft.materials.shapes[index].fill_gradient = gradient;
+    Ok(())
+}
+
 /// Stroke the outline: `amount` is the width and the opacity. A width of 0
 /// takes the stroke off and keeps the color.
 pub fn set_shape_stroke(
@@ -356,6 +382,36 @@ mod tests {
             false,
         );
         assert_eq!(refused, Err(EditError::ShapeStyle));
+    }
+
+    #[test]
+    fn a_gradient_is_stored_with_its_angle_in_a_turn_and_none_makes_it_flat() {
+        let mut draft = placed(ShapeKind::Rectangle);
+        let seg = SegmentId::new("seg");
+        let gradient = cutlass_model::ShapeGradient {
+            radial: false,
+            end: "#FF0000".to_owned(),
+            angle: -90.0,
+        };
+        set_shape_gradient(&mut draft, &seg, Some(&gradient)).unwrap();
+        let stored = draft.materials.shapes[0].fill_gradient.clone().unwrap();
+        assert!((stored.angle - 270.0).abs() < f64::EPSILON);
+        assert!(!stored.end.is_empty());
+        for wrong in [
+            cutlass_model::ShapeGradient {
+                end: String::new(),
+                ..gradient.clone()
+            },
+            cutlass_model::ShapeGradient {
+                angle: f64::NAN,
+                ..gradient.clone()
+            },
+        ] {
+            assert!(set_shape_gradient(&mut draft, &seg, Some(&wrong)).is_err());
+        }
+        assert!(draft.materials.shapes[0].fill_gradient.is_some());
+        set_shape_gradient(&mut draft, &seg, None).unwrap();
+        assert_eq!(draft.materials.shapes[0].fill_gradient, None);
     }
 
     #[test]

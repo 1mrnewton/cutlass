@@ -154,8 +154,30 @@ pub struct MaterialShape {
     /// hard edge.
     #[serde(default, rename = "cutlass_softness", skip_serializing_if = "is_hard")]
     pub softness: f64,
+    /// A fill that runs from `color` to the gradient's own end colour.
+    /// None is a flat fill.
+    #[serde(
+        default,
+        rename = "cutlass_fill_gradient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub fill_gradient: Option<ShapeGradient>,
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
+}
+
+/// How a shape's fill changes across it: from the fill colour to `end`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ShapeGradient {
+    /// Out from the middle rather than across.
+    #[serde(default)]
+    pub radial: bool,
+    /// `#rrggbb` or `#rrggbbaa`, where the gradient ends.
+    pub end: String,
+    /// Which way a linear gradient runs, in degrees clockwise from left to
+    /// right, as a shadow's angle turns.
+    #[serde(default)]
+    pub angle: f64,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]

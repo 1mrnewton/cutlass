@@ -549,6 +549,12 @@ pub enum Request {
         color: String,
         opacity: f64,
     },
+    /// Fill the shape from its fill colour to `gradient`'s end colour, or
+    /// flat with `None`.
+    SetShapeGradient {
+        segment_id: SegmentId,
+        gradient: Option<cutlass_model::ShapeGradient>,
+    },
     /// Stroke the shape's outline `width` canvas pixels wide in `color` at
     /// `opacity`, solid (0), dashed (1) or dotted (2). A width of 0 takes
     /// the stroke off.

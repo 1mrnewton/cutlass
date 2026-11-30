@@ -15657,6 +15657,76 @@ mod tests {
     }
 
     #[test]
+    fn the_shape_inspector_picks_a_gradient_and_rounds_each_corner() {
+        let temp = std::env::temp_dir().join(format!("cutlass-shape-grad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        cutlass_store::Folder::new(cutlass_model::Draft::empty("draft"))
+            .save(&temp)
+            .unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        shell.add_shape("shape:Rectangle").unwrap();
+        let mut view = ViewState::new();
+        view.library_shelf = Shelf::Stickers;
+        let ctx = egui::Context::default();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 2000.0)));
+        let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: screen,
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let click = |shell: &mut Shell, view: &mut ViewState, pos: Pos2| {
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+            let _ = frame(shell, view, vec![egui::Event::PointerMoved(pos)]);
+            let _ = frame(shell, view, vec![press(true)]);
+            frame(shell, view, vec![press(false)])
+        };
+        let _ = frame(&mut shell, &mut view, Vec::new());
+        let output = frame(&mut shell, &mut view, Vec::new());
+        let lines = galleys(&output);
+        assert!(lines.iter().any(|line| line == "Type"), "{lines:?}");
+        assert!(!lines.iter().any(|line| line == "End color"));
+        // The Type list opens on its value and Linear runs the fill down
+        // into white, as one undo step.
+        let solid = text_pos(&output, "Solid").expect("the Type list") + Vec2::new(4.0, 6.0);
+        let _ = click(&mut shell, &mut view, solid);
+        let output = frame(&mut shell, &mut view, Vec::new());
+        let linear = text_pos(&output, "Linear").expect("the Linear choice") + Vec2::new(4.0, 6.0);
+        let _ = click(&mut shell, &mut view, linear);
+        let gradient = shell.shape().unwrap().fill_gradient.clone().expect("a gradient");
+        assert!(!gradient.radial);
+        assert_eq!(gradient.end, "#FFFFFF");
+        assert!((gradient.angle - 90.0).abs() < f64::EPSILON);
+        let lines = galleys(&frame(&mut shell, &mut view, Vec::new()));
+        assert!(lines.iter().any(|line| line == "End color"), "{lines:?}");
+        assert!(lines.iter().any(|line| line == "90°"), "{lines:?}");
+        shell.undo().unwrap();
+        assert_eq!(shell.shape().unwrap().fill_gradient, None);
+        // Corners that differ open Each corner with a slider each.
+        shell.set_shape_corners(vec![20.0, 0.0, 20.0, 0.0]).unwrap();
+        let _ = frame(&mut shell, &mut view, Vec::new());
+        let lines = galleys(&frame(&mut shell, &mut view, Vec::new()));
+        for label in ["Top left", "Top right", "Bottom right", "Bottom left"] {
+            assert!(lines.iter().any(|line| line == label), "{label}: {lines:?}");
+        }
+        assert_eq!(shell.shape().unwrap().roundness, vec![20.0, 0.0, 20.0, 0.0]);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
     fn the_filters_shelf_shows_one_category_at_a_time() {
         let temp = std::env::temp_dir().join(format!("cutlass-fl-cats-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&temp);

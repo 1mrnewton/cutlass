@@ -213,8 +213,15 @@ fn narrow(rows: usize, cols: usize, fours: bool) -> String {
     )
 }
 
-/// `body` with its `hf` in half precision, or in f32.
+/// `body` with its `hf` in half precision, or in f32. A line ending
+/// `// in half` is kept only in half, one ending `// in f32` only in f32.
 fn typed(body: &str, half: bool) -> String {
+    let drop = if half { "// in f32" } else { "// in half" };
+    let body: String = body
+        .lines()
+        .filter(|line| !line.trim_end().ends_with(drop))
+        .flat_map(|line| [line, "\n"])
+        .collect();
     if half {
         format!("enable f16;\nalias hf = f16;\n{body}")
     } else {

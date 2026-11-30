@@ -254,8 +254,9 @@ fn elementwise_operations_match_the_cpu() {
 #[test]
 fn norms_and_softmax_match_the_cpu() {
     let Some(gpu) = gpu() else { return };
-    for c in [1, 7, 64, 384, 1000] {
-        let shape = Shape::new(1, 3, 5, c);
+    // 198 rows: several groups of rows and part of one more for the narrow.
+    for c in [1, 7, 49, 64, 65, 96, 192, 256, 257, 384, 1000] {
+        let shape = Shape::new(2, 9, 11, c);
         let x: Vec<f32> = noise(shape.len().unwrap(), 9)
             .iter()
             .map(|v| v * 4.0 + 1.0)
@@ -347,6 +348,41 @@ fn moves_match_the_cpu() {
         )
         .unwrap()
     });
+    // Swin's windows and back, four floats at a time (heads of 8) and one
+    // at a time (heads of 6), and a patch merge whose last side is 1.
+    for head in [8, 6] {
+        let windows = Shape::new(1, 14, 21, 2 * head);
+        let w = noise(windows.len().unwrap(), 16);
+        both!(&gpu, format!("windows of {head}"), 0.0, |b| {
+            let t = b.tensor(&w, windows).unwrap();
+            b.permute(
+                &t,
+                [2, 7, 3, 7, 2, head],
+                [0, 2, 4, 1, 3, 5],
+                Shape::new(6, 2, 49, head),
+            )
+            .unwrap()
+        });
+        both!(&gpu, format!("windows of {head} back"), 0.0, |b| {
+            let t = b.tensor(&w, Shape::new(6, 2, 49, head)).unwrap();
+            b.permute(&t, [2, 3, 2, 7, 7, head], [0, 3, 1, 4, 2, 5], windows)
+                .unwrap()
+        });
+    }
+    for c in [4, 6] {
+        let merged = Shape::new(1, 6, 10, c);
+        let m = noise(merged.len().unwrap(), 17);
+        both!(&gpu, format!("merge of {c}"), 0.0, |b| {
+            let t = b.tensor(&m, merged).unwrap();
+            b.permute(
+                &t,
+                [3, 2, 5, 2, c, 1],
+                [0, 2, 3, 1, 4, 5],
+                Shape::new(1, 3, 5, 4 * c),
+            )
+            .unwrap()
+        });
+    }
     both!(&gpu, "concat", 0.0, |b| {
         let t = b.tensor(&x, shape).unwrap();
         let u = b.tensor(&y, Shape::new(2, 6, 8, 3)).unwrap();

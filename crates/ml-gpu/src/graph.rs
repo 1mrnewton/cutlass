@@ -129,7 +129,11 @@ pub(crate) struct Pipelines {
     group_apply: wgpu::ComputePipeline,
     pool: wgpu::ComputePipeline,
     resize: wgpu::ComputePipeline,
+    /// Rows of at most 256, several to a workgroup.
+    narrow: wgpu::ComputePipeline,
     permute: wgpu::ComputePipeline,
+    /// The permute moving four floats at a time.
+    permute4: wgpu::ComputePipeline,
     copy: wgpu::ComputePipeline,
     place: wgpu::ComputePipeline,
     grid: wgpu::ComputePipeline,
@@ -181,6 +185,7 @@ fn unroll(lines: &[&str]) -> String {
 const CONV: &str = include_str!("../shaders/graph/conv.wgsl");
 const CONV4: &str = include_str!("../shaders/graph/conv4.wgsl");
 const DEFORM4: &str = include_str!("../shaders/graph/deform4.wgsl");
+const PERMUTE: &str = include_str!("../shaders/graph/permute.wgsl");
 
 /// `body` with its `hf` in half precision, or in f32.
 fn typed(body: &str, half: bool) -> String {
@@ -269,9 +274,15 @@ impl Pipelines {
                 include_str!("../shaders/graph/resize.wgsl"),
                 false,
             ),
-            permute: build(
-                "graph permute",
-                include_str!("../shaders/graph/permute.wgsl"),
+            narrow: build(
+                "graph narrow rows",
+                include_str!("../shaders/graph/narrow.wgsl"),
+                false,
+            ),
+            permute: build("graph permute", PERMUTE, false),
+            permute4: build(
+                "graph permute4",
+                &PERMUTE.replace("array<f32>", "array<vec4<f32>>"),
                 false,
             ),
             copy: build(
@@ -667,15 +678,30 @@ impl GpuGraph {
         let rows = s.len()? / s.c;
         let nothing = self.gpu.nothing.clone();
         let (w, b) = weight.map_or((&nothing, &nothing), |(w, b)| (w.buffer(), b.buffer()));
-        let params = [word(rows)?, word(s.c)?, mode, eps.to_bits()];
+        // Rows of up to 256 shared by a workgroup, at most four values to
+        // an invocation; longer ones a workgroup each.
+        let lanes: usize = match s.c {
+            0..=64 => 16,
+            65..=128 => 32,
+            129..=256 => 64,
+            _ => 0,
+        };
+        let params = [
+            word(rows)?,
+            word(s.c)?,
+            mode,
+            eps.to_bits(),
+            word(lanes)?,
+            0,
+            0,
+            0,
+        ];
         let pipes = Arc::clone(&self.pipes);
-        let pipeline = &pipes.rows;
-        self.run(
-            pipeline,
-            &[x.buffer(), w, b, out.buffer()],
-            &params,
-            each(rows)?,
-        )?;
+        let (pipeline, groups) = match 256_usize.checked_div(lanes) {
+            Some(per_group) => (&pipes.narrow, each(rows.div_ceil(per_group))?),
+            None => (&pipes.rows, each(rows)?),
+        };
+        self.run(pipeline, &[x.buffer(), w, b, out.buffer()], &params, groups)?;
         Ok(out)
     }
 
@@ -1301,18 +1327,61 @@ impl Backend for GpuGraph {
             strides[i] = strides[i + 1] * dims6[i + 1];
         }
         let out = self.output(shape)?;
-        let mut params = vec![word(len)?, 0, 0, 0];
+        // The output's sides with where each reads, those of 1 left out
+        // and each run of sides that stay together in the input made one.
+        let mut sides: Vec<(usize, usize)> = Vec::with_capacity(6);
         for o in order {
-            params.push(word(dims6[o])?);
+            let (dim, stride) = (dims6[o], strides[o]);
+            if dim == 1 {
+                continue;
+            }
+            match sides.last_mut() {
+                Some(last) if last.1 == stride * dim => *last = (last.0 * dim, stride),
+                _ => sides.push((dim, stride)),
+            }
         }
+        // Four floats at a time when the last side is read in fours: then
+        // every other side's stride is a whole number of its length.
+        let four = sides.last().is_some_and(|&(dim, stride)| {
+            stride == 1
+                && dim.is_multiple_of(4)
+                && sides.iter().all(|s| s.1.is_multiple_of(4) || s.1 == 1)
+        });
+        let count = if four {
+            for side in &mut sides {
+                if side.1 == 1 {
+                    side.0 /= 4;
+                } else {
+                    side.1 /= 4;
+                }
+            }
+            len / 4
+        } else {
+            len
+        };
+        let mut dims = [1u32; 6];
+        let mut reads = [0u32; 6];
+        for (at, &(dim, stride)) in (6 - sides.len()..6).zip(&sides) {
+            dims[at] = word(dim)?;
+            reads[at] = word(stride)?;
+        }
+        let mut params = vec![word(count)?, 0, 0, 0];
+        params.extend(dims);
         params.extend([0, 0]);
-        for o in order {
-            params.push(word(strides[o])?);
-        }
+        params.extend(reads);
         params.extend([0, 0]);
         let pipes = Arc::clone(&self.pipes);
-        let pipeline = &pipes.permute;
-        self.run(pipeline, &[x.buffer(), out.buffer()], &params, spread(len)?)?;
+        let pipeline = if four {
+            &pipes.permute4
+        } else {
+            &pipes.permute
+        };
+        self.run(
+            pipeline,
+            &[x.buffer(), out.buffer()],
+            &params,
+            spread(count)?,
+        )?;
         Ok(out)
     }
 

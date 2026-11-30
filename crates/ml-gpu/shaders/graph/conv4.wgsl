@@ -1,8 +1,10 @@
 // The convolution of conv.wgsl when a group's channels come four at a
 // time: each load reads four channels of a pixel, which is most of the
-// work. `hf` is the precision the tiles are kept and summed in: f32, or
-// f16 for a graph made to run in half (as burn runs these models on Apple
-// GPUs). 128 rows by 64 columns per workgroup of 128, 8 by 8 per
+// work. `hf` is the precision the tiles are kept in: f32, or f16 for a
+// graph made to run in half (as burn runs these models on Apple GPUs).
+// In half, the 16 steps of one tile are summed in f16 and the tiles in
+// f32: summed in f16 throughout, a 64-channel layer of Real-ESRGAN ended
+// eleven levels from PyTorch. 128 rows by 64 columns per workgroup of 128, 8 by 8 per
 // invocation, 16 steps at a time.
 
 struct Params {
@@ -82,7 +84,7 @@ fn main(
     }
     workgroupBarrier();
 
-    var acc: array<vec4<hf>, 16>;
+    var acc: array<vec4<f32>, 16>;
     for (var k0 = 0u; k0 < p.k; k0 += 16u) {
         // unroll q 4
         {
@@ -134,6 +136,7 @@ fn main(
         }
         // end unroll
         workgroupBarrier();
+        var part: array<vec4<hf>, 16>;
         for (var kq = 0u; kq < 4u; kq++) {
             var a: array<vec4<hf>, 8>;
             // unroll r 8
@@ -144,12 +147,15 @@ fn main(
                 let b0 = tile_b[(kq * 4u + t) * 16u + local.x * 2u];
                 let b1 = tile_b[(kq * 4u + t) * 16u + local.x * 2u + 1u];
                 // unroll r 8
-                acc[r * 2u] = fma(vec4<hf>(a[r][t]), b0, acc[r * 2u]);
-                acc[r * 2u + 1u] = fma(vec4<hf>(a[r][t]), b1, acc[r * 2u + 1u]);
+                part[r * 2u] = fma(vec4<hf>(a[r][t]), b0, part[r * 2u]);
+                part[r * 2u + 1u] = fma(vec4<hf>(a[r][t]), b1, part[r * 2u + 1u]);
                 // end unroll
             }
             // end unroll
         }
+        // unroll i 16
+        acc[i] += vec4<f32>(part[i]);
+        // end unroll
         workgroupBarrier();
     }
     // unroll i 8

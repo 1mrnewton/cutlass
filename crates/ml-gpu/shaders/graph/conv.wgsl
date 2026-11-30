@@ -4,8 +4,8 @@
 // out: each step reads the pixel its tap lands on, zero past the edge.
 // With `mode` 1 the rows are read as they are, `a_stride` apart: a 1x1
 // convolution, or columns another shader laid out; output rows then
-// start at `first`. `hf` is the precision the tiles are kept and summed
-// in, as conv4.wgsl. The group is the workgroups' third side. 128 rows by
+// start at `first`. `hf` is the precision the tiles are kept in, as
+// conv4.wgsl; the sums are f32. The group is the workgroups' third side. 128 rows by
 // 64 columns per workgroup of 128, 8 by 8 per invocation, 16 steps at a
 // time.
 
@@ -88,7 +88,7 @@ fn main(
     // Loads: sixteen rows at one step, and two vectors of the weight.
     let lane = index % 16u;
     let block = index / 16u;
-    var acc: array<vec4<hf>, 16>;
+    var acc: array<vec4<f32>, 16>;
     for (var k0 = 0u; k0 < p.k; k0 += 16u) {
         let step = k0 + lane;
         var dy = 0;
@@ -147,22 +147,22 @@ fn main(
             let a1 = tile_a[s * 32u + local.y * 2u + 1u];
             let b0 = tile_b[s * 16u + local.x * 2u];
             let b1 = tile_b[s * 16u + local.x * 2u + 1u];
-            acc[0] = fma(vec4<hf>(a0.x), b0, acc[0]);
-            acc[1] = fma(vec4<hf>(a0.x), b1, acc[1]);
-            acc[2] = fma(vec4<hf>(a0.y), b0, acc[2]);
-            acc[3] = fma(vec4<hf>(a0.y), b1, acc[3]);
-            acc[4] = fma(vec4<hf>(a0.z), b0, acc[4]);
-            acc[5] = fma(vec4<hf>(a0.z), b1, acc[5]);
-            acc[6] = fma(vec4<hf>(a0.w), b0, acc[6]);
-            acc[7] = fma(vec4<hf>(a0.w), b1, acc[7]);
-            acc[8] = fma(vec4<hf>(a1.x), b0, acc[8]);
-            acc[9] = fma(vec4<hf>(a1.x), b1, acc[9]);
-            acc[10] = fma(vec4<hf>(a1.y), b0, acc[10]);
-            acc[11] = fma(vec4<hf>(a1.y), b1, acc[11]);
-            acc[12] = fma(vec4<hf>(a1.z), b0, acc[12]);
-            acc[13] = fma(vec4<hf>(a1.z), b1, acc[13]);
-            acc[14] = fma(vec4<hf>(a1.w), b0, acc[14]);
-            acc[15] = fma(vec4<hf>(a1.w), b1, acc[15]);
+            acc[0] = fma(vec4<f32>(f32(a0.x)), vec4<f32>(b0), acc[0]);
+            acc[1] = fma(vec4<f32>(f32(a0.x)), vec4<f32>(b1), acc[1]);
+            acc[2] = fma(vec4<f32>(f32(a0.y)), vec4<f32>(b0), acc[2]);
+            acc[3] = fma(vec4<f32>(f32(a0.y)), vec4<f32>(b1), acc[3]);
+            acc[4] = fma(vec4<f32>(f32(a0.z)), vec4<f32>(b0), acc[4]);
+            acc[5] = fma(vec4<f32>(f32(a0.z)), vec4<f32>(b1), acc[5]);
+            acc[6] = fma(vec4<f32>(f32(a0.w)), vec4<f32>(b0), acc[6]);
+            acc[7] = fma(vec4<f32>(f32(a0.w)), vec4<f32>(b1), acc[7]);
+            acc[8] = fma(vec4<f32>(f32(a1.x)), vec4<f32>(b0), acc[8]);
+            acc[9] = fma(vec4<f32>(f32(a1.x)), vec4<f32>(b1), acc[9]);
+            acc[10] = fma(vec4<f32>(f32(a1.y)), vec4<f32>(b0), acc[10]);
+            acc[11] = fma(vec4<f32>(f32(a1.y)), vec4<f32>(b1), acc[11]);
+            acc[12] = fma(vec4<f32>(f32(a1.z)), vec4<f32>(b0), acc[12]);
+            acc[13] = fma(vec4<f32>(f32(a1.z)), vec4<f32>(b1), acc[13]);
+            acc[14] = fma(vec4<f32>(f32(a1.w)), vec4<f32>(b0), acc[14]);
+            acc[15] = fma(vec4<f32>(f32(a1.w)), vec4<f32>(b1), acc[15]);
         }
         workgroupBarrier();
     }

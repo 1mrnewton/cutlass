@@ -25,8 +25,8 @@ use burn::tensor::ops::{InterpolateMode, InterpolateOptions};
 use burn::tensor::{Device, Tensor, TensorData};
 use burn_store::{BurnpackStore, ModuleSnapshot, PyTorchToBurnAdapter, SafetensorsStore};
 
+use crate::device::load_weights;
 use crate::device::{self, Compute};
-use crate::mobile_sam::load_weights;
 use crate::{Image, VisionError};
 
 /// The weights, in the folder passed to [`DepthModel::load`].

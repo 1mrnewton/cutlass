@@ -23,9 +23,9 @@ use burn::tensor::module::adaptive_avg_pool2d;
 use burn::tensor::{Device, Tensor};
 use burn_store::{BurnpackStore, ModuleSnapshot, PyTorchToBurnAdapter, SafetensorsStore};
 
+use crate::device::load_weights;
 use crate::device::{self, Compute};
 use crate::matte_frame::{self, resize};
-use crate::mobile_sam::load_weights;
 use crate::{Image, Matte, Matter, VisionError};
 
 /// The weights, in the folder passed to [`HumanSeg::load`].

@@ -31,9 +31,9 @@ use burn::tensor::{Device, Tensor, TensorData};
 use burn_store::pytorch::PytorchReader;
 use burn_store::{BurnpackStore, ModuleSnapshot};
 
+use crate::device::load_weights;
 use crate::device::{self, Compute};
 use crate::enhance::to_byte;
-use crate::mobile_sam::load_weights;
 use crate::{Image, VisionError};
 
 /// The weights, in the folder passed to [`Interpolator::load`].

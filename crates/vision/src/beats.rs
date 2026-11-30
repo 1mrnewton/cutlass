@@ -31,8 +31,8 @@ use rustfft::FftPlanner;
 use rustfft::num_complex::Complex;
 
 use crate::VisionError;
+use crate::device::load_weights;
 use crate::device::{self, Compute};
-use crate::mobile_sam::load_weights;
 
 /// The weights, in the folder passed to [`BeatModel::load`].
 pub const BEATS_WEIGHTS: &str = "beat_this_small.bpk";

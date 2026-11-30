@@ -25,9 +25,9 @@ use burn::tensor::ops::{InterpolateMode, InterpolateOptions, PadMode};
 use burn::tensor::{Device, FloatDType, Int, Tensor, TensorData};
 use burn_store::{BurnpackStore, ModuleSnapshot, PyTorchToBurnAdapter, SafetensorsStore};
 
+use crate::device::load_weights;
 use crate::device::{self, Compute};
 use crate::matte_frame;
-use crate::mobile_sam::load_weights;
 use crate::{Image, Matte, Matter, VisionError};
 
 /// The weights, in the folder passed to [`Matting::load`].

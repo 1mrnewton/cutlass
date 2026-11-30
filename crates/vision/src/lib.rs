@@ -53,7 +53,6 @@ mod enhance;
 mod enhance_job;
 mod follow;
 mod frame;
-mod generated;
 mod gpu_check;
 mod humanseg;
 mod interpolate;
@@ -107,7 +106,7 @@ pub use matte_job::{MATTE_SIDE, follow_clip, matte_clip, matte_size};
 pub use matting::{
     MATTING_MODEL, MATTING_MULTIPLE, MATTING_SIDE, MATTING_WEIGHTS, Matting, convert_birefnet,
 };
-pub use mobile_sam::{DECODER_WEIGHTS, ENCODER_WEIGHTS, MobileSam};
+pub use mobile_sam::{MOBILE_SAM_WEIGHTS, MobileSam};
 pub use portrait::{PORTRAIT_MODEL, PORTRAIT_SIDE, PORTRAIT_WEIGHTS, Portrait, convert_modnet};
 pub use reframe_job::{REFRAME_SIDE, find_subjects, subject_of};
 pub use relight_job::{RELIGHT_SIDE, relight_clip};

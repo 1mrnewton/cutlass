@@ -82,8 +82,7 @@ pub(super) fn vision_model_dir() -> PathBuf {
 }
 
 fn has_weights(dir: &std::path::Path) -> bool {
-    dir.join(cutlass_vision::ENCODER_WEIGHTS).is_file()
-        && dir.join(cutlass_vision::DECODER_WEIGHTS).is_file()
+    dir.join(cutlass_vision::MOBILE_SAM_WEIGHTS).is_file()
 }
 
 /// Whether the selection model is on this machine.

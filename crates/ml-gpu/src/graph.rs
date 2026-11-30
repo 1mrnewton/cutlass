@@ -1487,6 +1487,7 @@ fn attention_tiled(
     q: &GpuTensor,
     k: &GpuTensor,
     v: &GpuTensor,
+    merged: bool,
 ) -> Result<GpuTensor, MlError> {
     let tiled = TILED.get(at).ok_or(MlError::Shape)?;
     let (sq, sk) = (q.shape, k.shape);
@@ -1494,12 +1495,16 @@ fn attention_tiled(
     if sq.c != tiled.width || sk.c != sq.c || v.shape != sk || !fits(sk) || sk.w == 0 {
         return Err(MlError::Shape);
     }
-    let out = b.output(sq)?;
+    let out = if merged {
+        b.output(Shape::new(sq.n, 1, sq.w, sq.h * sq.c))?
+    } else {
+        b.output(sq)?
+    };
     let batches = sq.n * sq.h;
     if sq.w * batches == 0 {
         return Ok(out);
     }
-    let flags = u32::from(sk.n > 1) | u32::from(sk.h > 1) << 1;
+    let flags = u32::from(sk.n > 1) | u32::from(sk.h > 1) << 1 | u32::from(merged) << 2;
     let pipes = Arc::clone(&b.pipes);
     let pipeline = pipes.attention_tiled.get(at).ok_or(MlError::Shape)?;
     b.run(
@@ -2071,7 +2076,7 @@ impl Backend for GpuGraph {
         if let Some(at) = tiled_for(d, m, extra.len())
             && sk == sv
         {
-            return attention_tiled(self, at, q, k, v);
+            return attention_tiled(self, at, q, k, v, false);
         }
         let width = ATTENTION_WIDTHS.iter().position(|&w| w == d);
         // Where one pass measured quicker on the M5 Pro than steps: heads
@@ -2087,6 +2092,28 @@ impl Backend for GpuGraph {
             },
             _ => attention_in_steps(self, q, k, v, extra),
         }
+    }
+
+    fn attention_merged(
+        &mut self,
+        q: &GpuTensor,
+        k: &GpuTensor,
+        v: &GpuTensor,
+        extra: &[&GpuTensor],
+    ) -> Result<GpuTensor, MlError> {
+        let (sq, sk) = (q.shape, k.shape);
+        if let Some(at) = tiled_for(sq.c, sq.w, extra.len())
+            && sk == v.shape
+        {
+            return attention_tiled(self, at, q, k, v, true);
+        }
+        let mixed = self.attention(q, k, v, extra)?;
+        self.permute(
+            &mixed,
+            [sq.n, sq.h, sq.w, sq.c, 1, 1],
+            [0, 2, 1, 3, 4, 5],
+            Shape::new(sq.n, 1, sq.w, sq.h * sq.c),
+        )
     }
 
     fn layer_norm(

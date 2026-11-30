@@ -24,7 +24,8 @@ struct Params {
     m: u32,
     n: u32,
     heads: u32,
-    // Bits: k and v have the images, k and v have the heads.
+    // Bits: k and v have the images, k and v have the heads, the output
+    // has each image's rows with their heads side by side.
     flags: u32,
     kv_heads: u32,
     batches: u32,
@@ -190,7 +191,11 @@ fn main(
         }
         let inverse = 1.0 / sum;
         if (row0 + row < p.m) {
-            let at = (qb + row0 + row) * D4;
+            var at = (qb + row0 + row) * D4;
+            if ((p.flags & 4u) != 0u) {
+                let image_of = batch / p.heads;
+                at = ((image_of * p.m + row0 + row) * p.heads + batch % p.heads) * D4;
+            }
             // unroll t TC4
             out[at + cg + t * CG] = acc[r * TC4 + t] * inverse;
             // end unroll

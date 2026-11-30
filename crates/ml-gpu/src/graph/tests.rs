@@ -1036,6 +1036,24 @@ fn attention_matches_the_cpu() {
             let maps = [&bias, &mask];
             b.attention(&q, &k, &v, &maps[..extras]).unwrap()
         });
+        // The same with each image's heads side by side: written so by the
+        // tiles, permuted after the others.
+        both!(
+            &gpu,
+            format!("merged {images}x{heads} {m} by {n}, width {d}"),
+            1e-5,
+            |b| {
+                let q = b.tensor(&q, q_shape).unwrap();
+                let k = b.tensor(&k, kv_shape).unwrap();
+                let v = b.tensor(&v, kv_shape).unwrap();
+                let bias = b.tensor(&bias, bias_shape).unwrap();
+                let mask = b.tensor(&mask, mask_shape).unwrap();
+                let maps = [&bias, &mask];
+                let merged = b.attention_merged(&q, &k, &v, &maps[..extras]).unwrap();
+                assert_eq!(b.shape(&merged), Shape::new(images, 1, m, heads * d));
+                merged
+            }
+        );
     }
 }
 
@@ -1121,7 +1139,9 @@ fn time_attention() {
                     let maps = &maps[..extras];
                     o = match (way, tiled, one) {
                         (1, _, _) => super::attention_in_steps(&mut b, &o, &t, &t, maps).unwrap(),
-                        (2, Some(at), _) => super::attention_tiled(&mut b, at, &o, &t, &t).unwrap(),
+                        (2, Some(at), _) => {
+                            super::attention_tiled(&mut b, at, &o, &t, &t, false).unwrap()
+                        }
                         (3, _, Some(at)) => {
                             super::attention_one_pass(&mut b, at, &o, &t, &t, maps).unwrap()
                         }

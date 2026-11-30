@@ -230,13 +230,7 @@ impl<B: Backend> Layer<B> {
         let [q, k, v] = parts.as_slice() else {
             return Err(MlError::Shape);
         };
-        let mixed = b.attention(q, k, v, &[])?;
-        let mixed = b.permute(
-            &mixed,
-            [1, HEADS, tokens, head, 1, 1],
-            [0, 2, 1, 3, 4, 5],
-            Shape::rows(tokens, WIDTH),
-        )?;
+        let mixed = b.attention_merged(q, k, v, &[])?;
         let x = b.conv(&self.dense, &mixed, Some(x))?;
         let normed = self.norm2.forward(b, &x)?;
         let fed = b.conv(&self.fc1, &normed, None)?;

@@ -442,6 +442,28 @@ pub trait Backend {
         })
     }
 
+    /// [`Backend::attention`] with each image's heads side by side again:
+    /// for `q` of `n` images by `h` heads by `m` rows by `d`, `n` by 1 by
+    /// `m` rows by `h` times `d`, each row its heads in turn. A backend
+    /// may write them so without a permute.
+    fn attention_merged(
+        &mut self,
+        q: &Self::Tensor,
+        k: &Self::Tensor,
+        v: &Self::Tensor,
+        extra: &[&Self::Tensor],
+    ) -> Result<Self::Tensor, MlError> {
+        let s = self.shape(q);
+        let mixed = self.attention(q, k, v, extra)?;
+        let width = s.h.checked_mul(s.c).ok_or(MlError::Shape)?;
+        self.permute(
+            &mixed,
+            [s.n, s.h, s.w, s.c, 1, 1],
+            [0, 2, 1, 3, 4, 5],
+            Shape::new(s.n, 1, s.w, width),
+        )
+    }
+
     /// Layer norm along the channels, then times `weight` plus `bias`
     /// (each one value per channel).
     fn layer_norm(

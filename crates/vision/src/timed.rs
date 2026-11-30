@@ -174,6 +174,18 @@ impl<B: Backend> Backend for Timed<'_, B> {
     ) -> Result<Self::Tensor, MlError> {
         self.time("permute".into(), |b| b.permute(x, dims, order, shape))
     }
+    fn attention_merged(
+        &mut self,
+        q: &Self::Tensor,
+        k: &Self::Tensor,
+        v: &Self::Tensor,
+        extra: &[&Self::Tensor],
+    ) -> Result<Self::Tensor, MlError> {
+        let shape = self.b.shape(q);
+        self.time(format!("attention {shape:?}"), |b| {
+            b.attention_merged(q, k, v, extra)
+        })
+    }
     fn permute_parts(
         &mut self,
         x: &Self::Tensor,

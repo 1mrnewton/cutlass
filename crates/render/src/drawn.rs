@@ -24,6 +24,52 @@ pub(crate) const NOISE: &str = include_str!("../shaders/effects/noise.wgsl");
 /// [`NOISE`] and nothing else, so each shader passes in the frame's shape.
 pub(crate) const MATTES: &str = include_str!("../shaders/effects/mattes.wgsl");
 
-/// The kernels. They read `fx`, `fetch`, `straight` and `premultiplied`
-/// from the effect shader, and [`NOISE`].
-pub(crate) const DRAWN: &str = include_str!("../shaders/effects/drawn.wgsl");
+/// The drawn kernels, one file each under `shaders/effects/drawn/`. They
+/// read `fx`, `fetch`, `straight` and `premultiplied` from the effect
+/// shader, and [`NOISE`].
+pub(crate) const DRAWN: &str = concat!(
+    "\n",
+    include_str!("../shaders/effects/drawn/common.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/drawn/lighting/leak.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/drawn/lighting/burn.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/drawn/lighting/bokeh.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/drawn/lighting/flare.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/drawn/particles/specks.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/drawn/particles/motes.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/drawn/particles/embers.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/drawn/particles/snow.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/drawn/particles/rain.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/drawn/particles/sparks.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/drawn/air/fog.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/drawn/air/smoke.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/drawn/film/grain.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/drawn/film/damage.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/drawn/film/grime.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/drawn/film/flicker.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/drawn/tape/tape.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/drawn/tape/band_tear.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/drawn/paper/paper.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/drawn/paper/crumple.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/drawn/paper/burn_away.wgsl"),
+);

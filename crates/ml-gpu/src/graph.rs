@@ -25,7 +25,8 @@ use cutlass_ml::graph::{Act, Backend, Binary, ConvSpec, Fill, Outside, Post, Res
 use crate::ops::Product;
 use crate::{Gpu, GpuError, Recorder, Strided, Tensor, bytes_of};
 
-/// The most bytes the pool keeps; a buffer given back past it is freed.
+/// The most bytes the pool keeps; past it, the buffers given back longest
+/// ago are freed.
 const POOL_BYTES: u64 = 2 << 30;
 /// The most floats a deformable convolution lays out at once.
 const STRIP_FLOATS: usize = 1 << 25;
@@ -33,24 +34,54 @@ const STRIP_FLOATS: usize = 1 << 25;
 /// Buffers waiting to be used again, by size.
 #[derive(Default)]
 pub(crate) struct Pool {
-    free: Mutex<(HashMap<u64, Vec<wgpu::Buffer>>, u64)>,
+    free: Mutex<Free>,
+}
+
+/// The pool's buffers, each size's in the order they were given back
+/// (with the count of givings at that time), and their bytes.
+#[derive(Default)]
+struct Free {
+    sizes: HashMap<u64, Vec<(u64, wgpu::Buffer)>>,
+    bytes: u64,
+    given: u64,
 }
 
 impl Pool {
     fn take(&self, size: u64) -> Option<wgpu::Buffer> {
         let mut free = self.free.lock().ok()?;
-        let buffer = free.0.get_mut(&size)?.pop()?;
-        free.1 -= size;
+        let (_, buffer) = free.sizes.get_mut(&size)?.pop()?;
+        free.bytes -= size;
         Some(buffer)
     }
 
+    /// Keeps `buffer`, freeing the buffers given back longest ago while
+    /// the pool holds more than [`POOL_BYTES`]: a run whose sizes have
+    /// changed then keeps the new sizes, not the old.
     fn give(&self, buffer: wgpu::Buffer) {
+        let Ok(mut free) = self.free.lock() else {
+            return;
+        };
         let size = buffer.size();
-        if let Ok(mut free) = self.free.lock()
-            && free.1 + size <= POOL_BYTES
-        {
-            free.1 += size;
-            free.0.entry(size).or_default().push(buffer);
+        free.given += 1;
+        let given = free.given;
+        free.bytes += size;
+        free.sizes.entry(size).or_default().push((given, buffer));
+        while free.bytes > POOL_BYTES {
+            let oldest = free
+                .sizes
+                .iter()
+                .filter_map(|(size, buffers)| Some((buffers.first()?.0, *size)))
+                .min();
+            let Some((_, size)) = oldest else {
+                break;
+            };
+            if let Some(buffers) = free.sizes.get_mut(&size) {
+                buffers.remove(0);
+                if buffers.is_empty() {
+                    free.sizes.remove(&size);
+                }
+            }
+            free.bytes -= size;
         }
     }
 }

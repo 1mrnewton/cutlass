@@ -79,15 +79,15 @@ fn superseded(dir: &Path) -> [PathBuf; 3] {
     ]
 }
 
-/// Whether the encoder tries the GPU before the CPU. On the Mac it does,
-/// through Metal, once [`ParakeetUnified::from_packed_on_gpu`]'s check of
-/// the shaders passes; when that fails the CPU loads instead. On an
-/// iPhone 16 Pro Max the GPU passed and heard the same words but encoded
-/// 30 s in 0.87 s against the CPU's 0.80 s in bytes (30 Nov 2026), so
-/// phones keep the CPU until the shaders are tuned for them. Elsewhere the
-/// path is not yet measured on real devices, and a Vulkan or Direct3D
-/// driver that aborts would take the editor with it.
-const GPU_FIRST: bool = cfg!(target_os = "macos");
+/// Whether the encoder tries the GPU before the CPU. On Apple's devices it
+/// does, through Metal, once [`ParakeetUnified::from_packed_on_gpu`]'s
+/// check of the shaders passes; when that fails the CPU loads instead.
+/// Measured 30 Nov 2026 on 30 s of speech, the same words: the M5 Pro
+/// encodes in 0.20 s against the CPU's 0.40 s in bytes, the iPhone 16 Pro
+/// Max in 0.68 s against 0.83 to 0.92 s. Older iPhones are not measured.
+/// Elsewhere the path is not yet measured on real devices, and a Vulkan or
+/// Direct3D driver that aborts would take the editor with it.
+const GPU_FIRST: bool = cfg!(target_vendor = "apple");
 
 /// Load the speech model from `dir`, writing the packed file first when
 /// only the download is there. The encoder runs on the GPU where

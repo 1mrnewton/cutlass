@@ -366,6 +366,7 @@ impl Gpu {
     pub fn record(&self) -> Recorder<'_> {
         Recorder {
             gpu: self,
+            pass: None,
             encoder: self
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor::default()),
@@ -374,7 +375,9 @@ impl Gpu {
 
     /// Run what `recorder` holds. A [`Self::read`] after it waits for it.
     pub fn submit(&self, recorder: Recorder<'_>) {
-        self.queue.submit([recorder.encoder.finish()]);
+        let Recorder { pass, encoder, .. } = recorder;
+        drop(pass);
+        self.queue.submit([encoder.finish()]);
     }
 
     fn uniform(&self, words: &[u32]) -> wgpu::Buffer {
@@ -401,6 +404,9 @@ impl Gpu {
 /// Operations recorded for one submission.
 pub struct Recorder<'a> {
     gpu: &'a Gpu,
+    /// The compute pass every dispatch goes into, one after another; it
+    /// ends before the encoder does.
+    pass: Option<Box<wgpu::ComputePass<'static>>>,
     encoder: wgpu::CommandEncoder,
 }
 

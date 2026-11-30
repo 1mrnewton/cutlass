@@ -303,6 +303,8 @@ impl Pipelines {
 pub struct GpuGraph {
     gpu: Arc<Gpu>,
     pipes: Arc<Pipelines>,
+    /// The pass being recorded into, ended before its encoder.
+    pass: Option<Box<wgpu::ComputePass<'static>>>,
     /// What has been recorded and not yet submitted.
     encoder: Option<wgpu::CommandEncoder>,
     /// Which of a pair of pipelines: 1 for half precision.
@@ -438,6 +440,7 @@ impl GpuGraph {
         Self {
             gpu,
             pipes,
+            pass: None,
             encoder: None,
             precision: 0,
         }
@@ -471,6 +474,7 @@ impl GpuGraph {
 
     /// Run what has been recorded; [`Backend::read`] does this itself.
     pub fn flush(&mut self) {
+        self.pass = None;
         if let Some(encoder) = self.encoder.take() {
             self.gpu.queue.submit([encoder.finish()]);
         }
@@ -485,10 +489,12 @@ impl GpuGraph {
         });
         let mut recorder = Recorder {
             gpu: &self.gpu,
+            pass: self.pass.take(),
             encoder,
         };
         let answer = record(&mut recorder);
-        let Recorder { encoder, .. } = recorder;
+        let Recorder { pass, encoder, .. } = recorder;
+        self.pass = pass;
         self.encoder = Some(encoder);
         answer
     }

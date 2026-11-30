@@ -460,3 +460,51 @@ fn time_a_720p_convolution() {
         flops / each / 1e12
     );
 }
+
+/// Hundreds of operations each reading the one before, all recorded into
+/// one pass, make what the CPU makes: each waits for the last.
+#[test]
+fn a_long_chain_of_operations_in_one_pass_matches_the_cpu() {
+    let Some(gpu) = gpu() else { return };
+    let mut b = GpuGraph::new(Arc::clone(&gpu));
+    let shape = Shape::new(1, 6, 5, 4);
+    let values = noise(shape.len().unwrap(), 5);
+    fn chain<B: Backend>(b: &mut B, values: &[f32], shape: Shape) -> Vec<f32> {
+        let x = b.tensor(values, shape).unwrap();
+        let mut y = x.clone();
+        for step in 0..300 {
+            y = match step % 3 {
+                0 => b.binary(Binary::Add, &y, &x).unwrap(),
+                1 => b.unary(Act::Tanh, &y).unwrap(),
+                _ => {
+                    let s = b.shape(&y);
+                    let r = b.reshape(&y, Shape::new(1, s.h, s.w, s.c)).unwrap();
+                    b.roll(&r, 1, 2).unwrap()
+                }
+            };
+        }
+        b.read(&y).unwrap()
+    }
+    let got = chain(&mut b, &values, shape);
+    let want = chain(&mut Cpu, &values, shape);
+    assert!(worst(&got, &want) < 1e-5, "{}", worst(&got, &want));
+}
+
+/// How long a chain of tiny operations takes a step, recording and all.
+#[test]
+#[ignore = "a timing, not a check"]
+fn time_a_chain_of_tiny_operations() {
+    let Some(gpu) = gpu() else { return };
+    let mut b = GpuGraph::new(Arc::clone(&gpu));
+    let x = b.tensor(&[1.0; 4], Shape::new(1, 1, 1, 4)).unwrap();
+    let mut y = b.binary(Binary::Add, &x, &x).unwrap();
+    b.read(&y).unwrap();
+    let runs = 1000;
+    let start = std::time::Instant::now();
+    for _ in 0..runs {
+        y = b.binary(Binary::Add, &y, &x).unwrap();
+    }
+    b.read(&y).unwrap();
+    let each = start.elapsed().as_secs_f64() / f64::from(runs);
+    eprintln!("{}: {:.1} µs a step", gpu.name(), each * 1e6);
+}

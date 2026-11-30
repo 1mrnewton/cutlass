@@ -28,6 +28,8 @@ use crate::{Gpu, GpuError, Recorder, Strided, Tensor, bytes_of};
 /// The most bytes the pool keeps; past it, the buffers given back longest
 /// ago are freed.
 const POOL_BYTES: u64 = 2 << 30;
+/// Buffers larger than this are handed out in whole steps of it.
+const POOL_STEP: u64 = 1 << 20;
 /// The most floats a deformable convolution lays out at once.
 const STRIP_FLOATS: usize = 1 << 25;
 
@@ -83,6 +85,16 @@ impl Pool {
             }
             free.bytes -= size;
         }
+    }
+}
+
+/// The bytes the pool hands out for `size`: past [`POOL_STEP`], rounded up
+/// to a whole step, so maps a little different in size share buffers.
+fn pooled_size(size: u64) -> u64 {
+    if size > POOL_STEP {
+        size.div_ceil(POOL_STEP) * POOL_STEP
+    } else {
+        size
     }
 }
 
@@ -702,9 +714,11 @@ impl GpuGraph {
     fn alloc(&self, len: usize) -> Result<wgpu::Buffer, MlError> {
         let bytes = len.checked_mul(4).ok_or(MlError::Shape)?;
         let size = u64::try_from(bytes.max(4)).map_err(|_| MlError::Shape)?;
-        if size > self.gpu.limits.max_storage_buffer_binding_size {
+        let limit = self.gpu.limits.max_storage_buffer_binding_size;
+        if size > limit {
             return Err(MlError::Shape);
         }
+        let size = pooled_size(size).min(limit);
         if let Some(buffer) = self.gpu.pool.take(size) {
             return Ok(buffer);
         }

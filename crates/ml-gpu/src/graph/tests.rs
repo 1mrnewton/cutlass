@@ -953,3 +953,29 @@ fn time_attention() {
         );
     }
 }
+
+#[test]
+fn pooled_sizes_round_up_past_a_step() {
+    use super::{POOL_STEP, pooled_size};
+    assert_eq!(pooled_size(4), 4);
+    assert_eq!(pooled_size(POOL_STEP), POOL_STEP);
+    assert_eq!(pooled_size(POOL_STEP + 4), 2 * POOL_STEP);
+    assert_eq!(pooled_size(134_139_648), 128 * POOL_STEP);
+}
+
+/// Maps a little apart in size, past a pool step, share a buffer: each
+/// later one reads only its own values from a buffer left larger, and
+/// still dirty, by the one before.
+#[test]
+fn maps_sharing_a_rounded_buffer_match_the_cpu() {
+    let Some(gpu) = gpu() else { return };
+    for rows in [1031, 1030, 1029] {
+        let shape = Shape::new(1, 1, rows, 257);
+        let x = noise(shape.len().unwrap(), rows as u64);
+        both!(&gpu, format!("softmax of {rows} rows"), 1e-5, |b| {
+            let t = b.tensor(&x, shape).unwrap();
+            let t = b.unary(Act::Gelu, &t).unwrap();
+            b.softmax(&t).unwrap()
+        });
+    }
+}

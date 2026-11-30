@@ -94,6 +94,8 @@ sealed interface Panel {
     data object Volume : Panel
     data object Speed : Panel
     data object Effects : Panel
+    data object Filters : Panel
+    data object Adjust : Panel
     data object Ratio : Panel
     data object Background : Panel
     data object Graphs : Panel
@@ -163,6 +165,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
     }
     LaunchedEffect(model.selectedClip) {
         if (model.selectedClip == null && panel !is Panel.Text && panel != Panel.Effects &&
+            panel != Panel.Filters &&
             panel != Panel.Ratio && panel != Panel.Background
         ) {
             panel = null
@@ -428,6 +431,8 @@ private fun Bottom(
         }
         when {
             panel == Panel.Effects -> EffectsPanel(model, done)
+            panel == Panel.Filters -> FiltersPanel(model, done)
+            panel == Panel.Adjust && selection != null -> AdjustPanel(model, selection.id, done)
             panel == Panel.Ratio -> RatioPanel(model, done)
             panel == Panel.Background -> BackgroundPanel(model, done)
             panel == Panel.Animations -> AnimationsPanel(model, done)
@@ -505,6 +510,11 @@ private fun useTool(
             setPanel(Panel.Background)
         }
         ToolKind.CAPTIONS -> model.captions()
+        ToolKind.FILTERS -> setPanel(Panel.Filters)
+        ToolKind.ADJUST -> {
+            if (model.selectedClip == null) model.addAdjustment()
+            if (model.selectedClip != null) setPanel(Panel.Adjust)
+        }
         else -> model.say("${tool.label} is coming soon")
     }
 }

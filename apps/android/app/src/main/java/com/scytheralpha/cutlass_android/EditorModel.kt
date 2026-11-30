@@ -22,13 +22,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.cutlass_ffi_bindings.AnimationPreset
 import uniffi.cutlass_ffi_bindings.Background
+import uniffi.cutlass_ffi_bindings.AdjustSlider
 import uniffi.cutlass_ffi_bindings.CanvasRatio
 import uniffi.cutlass_ffi_bindings.Clip
 import uniffi.cutlass_ffi_bindings.ClipMask
 import uniffi.cutlass_ffi_bindings.ClipAnimations
+import uniffi.cutlass_ffi_bindings.ClipFilter
 import uniffi.cutlass_ffi_bindings.ClipState
 import uniffi.cutlass_ffi_bindings.EffectChoice
 import uniffi.cutlass_ffi_bindings.Editor
+import uniffi.cutlass_ffi_bindings.FilterChoice
 import uniffi.cutlass_ffi_bindings.FontAxis
 import uniffi.cutlass_ffi_bindings.Frame
 import uniffi.cutlass_ffi_bindings.Keyframes
@@ -48,12 +51,14 @@ import uniffi.cutlass_ffi_bindings.Wave
 import uniffi.cutlass_ffi_bindings.animationPresets
 import uniffi.cutlass_ffi_bindings.cropRatios
 import uniffi.cutlass_ffi_bindings.effectChoices
+import uniffi.cutlass_ffi_bindings.filterChoices
 import uniffi.cutlass_ffi_bindings.flingStart
 import uniffi.cutlass_ffi_bindings.flingStep
 import uniffi.cutlass_ffi_bindings.maskShapes
 import uniffi.cutlass_ffi_bindings.speechModelQuestion
 import uniffi.cutlass_ffi_bindings.speechModelReady
 import uniffi.cutlass_ffi_bindings.downloadSpeechModel as fetchSpeechModel
+import uniffi.cutlass_ffi_bindings.filterPoster as drawFilterPoster
 import uniffi.cutlass_ffi_bindings.Font as FaceInfo
 
 /**
@@ -418,6 +423,72 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         var added: String? = null
         edit { added = it.addEffect(effect, playheadUs) }
         added?.let { selectedClip = it }
+    }
+
+    // Filters and adjust
+
+    /** The filters that ship in the app, in picker order, each with its tab. */
+    val filters: List<FilterChoice> = filterChoices()
+
+    /** The filter `clip` keeps, or a filter layer's own; null for none. */
+    fun clipFilter(clip: String): ClipFilter? = runCatching { editor?.clipFilter(clip) }.getOrNull()
+
+    /** Every adjust slider of `clip`, or null for a clip that takes none. */
+    fun adjustSliders(clip: String): List<AdjustSlider>? =
+        runCatching { editor?.adjustSliders(clip) }.getOrNull()
+
+    /**
+     * Pick `filter` (empty for none): on the selected picture or filter
+     * layer it takes the place of the one there; with nothing selected a
+     * filter layer goes at the playhead and is selected.
+     */
+    fun pickFilter(filter: String) {
+        pause()
+        val clip = selectedClip
+        if (clip != null) {
+            var placed: String? = null
+            edit { placed = it.setClipFilter(clip, filter) }
+            // A filter layer swapped in place is a new clip: select it.
+            if (selectedClip == null) placed?.let { selectedClip = it }
+        } else if (filter.isNotEmpty()) {
+            var added: String? = null
+            edit { added = it.addFilter(filter, playheadUs) }
+            added?.let { selectedClip = it }
+        }
+    }
+
+    /** How strongly the filter kept by `clip` works, 0 to 1. */
+    fun setFilterStrength(clip: String, value: Double) {
+        val layer = clipFilter(clip)?.layerId ?: return
+        edit { it.setStrength(layer, value) }
+    }
+
+    /** Put an adjustment layer at the playhead and select it. */
+    fun addAdjustment() {
+        pause()
+        var added: String? = null
+        edit { added = it.addAdjustment(playheadUs) }
+        added?.let { selectedClip = it }
+    }
+
+    fun setAdjust(clip: String, key: String, value: Double) = edit { it.setAdjust(clip, key, value) }
+
+    /** Filter tiles, each drawn once off the main thread. */
+    val filterPosters = mutableStateMapOf<String, ImageBitmap>()
+    private val drawingPosters = mutableSetOf<String>()
+
+    /** The tile picture for `filter`, or null until it has been drawn. */
+    fun filterPoster(filter: String): ImageBitmap? {
+        filterPosters[filter]?.let { return it }
+        if (drawingPosters.add(filter)) {
+            scope.launch {
+                val image = withContext(Dispatchers.Default) {
+                    runCatching { drawFilterPoster(filter, 120u, 120u)?.bitmap() }.getOrNull()
+                }
+                if (image != null) filterPosters[filter] = image
+            }
+        }
+        return null
     }
 
     // Text

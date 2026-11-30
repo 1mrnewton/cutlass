@@ -6,9 +6,6 @@
 //! as the model was trained, and the answer is scaled back to the frame's
 //! size with half-pixel centres and kept as bytes.
 
-use burn::tensor::module::interpolate;
-use burn::tensor::ops::{InterpolateMode, InterpolateOptions};
-use burn::tensor::{Device, Tensor, TensorData};
 use image::imageops::{self, FilterType};
 use image::{ImageBuffer, Rgb};
 
@@ -80,30 +77,6 @@ fn scaled<'a>(
     ))
 }
 
-/// `image` scaled to `size` and normalized channel by channel, as a
-/// `[1, 3, height, width]` tensor on `device`.
-pub(crate) fn input(
-    image: &Image<'_>,
-    size: (u32, u32),
-    mean: [f32; 3],
-    spread: [f32; 3],
-    device: &Device,
-) -> Result<Tensor<4>, VisionError> {
-    let (width, height) = size;
-    let rgb = scaled(image, size)?;
-    let plane = width as usize * height as usize;
-    let mut chw = vec![0.0_f32; 3 * plane];
-    for (index, pixel) in rgb.as_chunks::<3>().0.iter().enumerate() {
-        for (c, byte) in pixel.iter().enumerate() {
-            chw[c * plane + index] = (f32::from(*byte) / 255.0 - mean[c]) / spread[c];
-        }
-    }
-    Ok(Tensor::<4>::from_data(
-        TensorData::new(chw, [1, 3, height as usize, width as usize]),
-        device,
-    ))
-}
-
 /// `image` scaled to `size` and normalized channel by channel, channels
 /// last: a model on cutlass-ml's input.
 pub(crate) fn pixels(
@@ -121,52 +94,9 @@ pub(crate) fn pixels(
         .collect())
 }
 
-/// `x` resized bilinearly to `size` with half-pixel centres, as PyTorch's
-/// `interpolate(..., align_corners=False)`.
-pub(crate) fn resize(x: Tensor<4>, size: [usize; 2]) -> Tensor<4> {
-    let [_, _, h, w] = x.dims();
-    if [h, w] == size {
-        return x;
-    }
-    interpolate(
-        x,
-        InterpolateOptions::new(InterpolateMode::Bilinear)
-            .with_align_corners(false)
-            .with_output_size(size),
-    )
-}
-
-/// Reads a tensor back as `f32`s.
-pub(crate) fn values<const D: usize>(x: Tensor<D>) -> Result<Vec<f32>, VisionError> {
-    crate::read_back(x)?
-        .convert::<f32>()
-        .try_into_vec::<f32>()
-        .map_err(|error| VisionError::Model {
-            message: format!("{error:?}"),
-        })
-}
-
-/// A `[1, 1, h, w]` share kept, 0 to 1, as a matte at `width` by `height`.
-pub(crate) fn to_matte(kept: Tensor<4>, width: u32, height: u32) -> Result<Matte, VisionError> {
-    let [batch, channels, _, _] = kept.dims();
-    if [batch, channels] != [1, 1] {
-        return Err(VisionError::Model {
-            message: format!("a matte of shape {:?}", kept.dims()),
-        });
-    }
-    let kept = resize(kept, [height as usize, width as usize])
-        .clamp(0.0, 1.0)
-        .mul_scalar(255.0)
-        .round();
-    let alpha = values(kept)?.into_iter().map(|v| v as u8).collect();
-    Matte::new(width, height, alpha).ok_or_else(|| VisionError::Model {
-        message: "a matte of another size than the frame".into(),
-    })
-}
-
 /// A share kept, 0 to 1, `size` (height, width) values row by row, as a
 /// matte at `width` by `height`: resized with half-pixel centres on the
-/// CPU, as [`to_matte`] resizes.
+/// CPU, as PyTorch's `interpolate(..., align_corners=False)`.
 pub(crate) fn to_matte_from(
     kept: &[f32],
     size: (usize, usize),
@@ -318,69 +248,45 @@ mod tests {
 
     #[test]
     fn a_frame_is_normalized_and_a_share_comes_back_as_bytes() {
-        let device = Device::flex();
         let rgb = [0, 255, 51, 255, 0, 51];
         let image = Image {
             width: 2,
             height: 1,
             rgb: &rgb,
         };
-        let x = input(&image, (2, 1), [0.5; 3], [0.5; 3], &device).unwrap();
-        assert_eq!(x.dims(), [1, 3, 1, 2]);
-        let got = values(x).unwrap();
-        let want = [-1.0, 1.0, 1.0, -1.0, -0.6, -0.6];
+        let got = pixels(&image, (2, 1), [0.5; 3], [0.5; 3]).unwrap();
+        let want = [-1.0, 1.0, -0.6, 1.0, -1.0, -0.6];
         assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6));
-        let kept = Tensor::<4>::from_data(TensorData::new(vec![0.0, 1.0], [1, 1, 1, 2]), &device);
-        let matte = to_matte(kept, 4, 1).unwrap();
+        let matte = to_matte_from(&[0.0, 1.0], (1, 2), 4, 1).unwrap();
         assert_eq!(matte.alpha, [0, 64, 191, 255]);
-        let flat = Tensor::<4>::from_data(TensorData::new(vec![0.2_f32], [1, 1, 1, 1]), &device);
-        assert_eq!(to_matte(flat, 3, 2).unwrap().alpha, [51; 6]);
+        assert_eq!(to_matte_from(&[0.2], (1, 1), 3, 2).unwrap().alpha, [51; 6]);
     }
 
     #[test]
-    fn channels_last_pixels_and_plain_values_match_the_tensor_path() {
-        let device = Device::flex();
+    fn a_frame_is_scaled_before_it_is_normalized() {
         let rgb: Vec<u8> = (0..5 * 3 * 3).map(|v| (v * 37 % 256) as u8).collect();
         let image = Image {
             width: 5,
             height: 3,
             rgb: &rgb,
         };
-        for size in [(5, 3), (4, 2)] {
-            let (mean, spread) = ([0.4, 0.5, 0.6], [0.2, 0.3, 0.25]);
-            let chw = values(input(&image, size, mean, spread, &device).unwrap()).unwrap();
-            let hwc = pixels(&image, size, mean, spread).unwrap();
-            let plane = (size.0 * size.1) as usize;
-            assert_eq!(hwc.len(), 3 * plane);
-            for (at, value) in hwc.iter().enumerate() {
-                assert!((value - chw[(at % 3) * plane + at / 3]).abs() < 1e-6);
-            }
+        let (mean, spread) = ([0.4, 0.5, 0.6], [0.2, 0.3, 0.25]);
+        let same = pixels(&image, (5, 3), mean, spread).unwrap();
+        for (at, value) in same.iter().enumerate() {
+            let c = at % 3;
+            let want = (f32::from(rgb[at]) / 255.0 - mean[c]) / spread[c];
+            assert!((value - want).abs() < 1e-6);
         }
-        let kept = [0.0, 0.25, 1.0, 0.5, 0.75, 2.0];
-        let tensor = Tensor::<4>::from_data(TensorData::new(kept.to_vec(), [1, 1, 2, 3]), &device);
-        for (width, height) in [(3, 2), (7, 5), (2, 1)] {
-            // Within a level: a value on a half rounds either way.
-            let got = to_matte_from(&kept, (2, 3), width, height).unwrap();
-            let want = to_matte(tensor.clone(), width, height).unwrap();
-            assert_eq!((got.width, got.height), (want.width, want.height));
-            assert!(
-                got.alpha
-                    .iter()
-                    .zip(&want.alpha)
-                    .all(|(a, b)| a.abs_diff(*b) <= 1),
-                "{width}x{height}"
-            );
-        }
-        assert!(to_matte_from(&kept, (2, 2), 2, 2).is_err());
+        assert_eq!(
+            pixels(&image, (4, 2), mean, spread).unwrap().len(),
+            4 * 2 * 3
+        );
     }
 
     #[test]
-    fn a_matte_of_two_channels_is_refused() {
-        let device = Device::flex();
-        let two = Tensor::<4>::zeros([1, 2, 2, 2], &device);
-        assert!(matches!(
-            to_matte(two, 2, 2),
-            Err(VisionError::Model { .. })
-        ));
+    fn a_share_of_another_size_than_it_says_is_refused() {
+        let kept = [0.0, 0.25, 1.0, 0.5, 0.75, 2.0];
+        assert!(to_matte_from(&kept, (2, 3), 7, 5).is_ok());
+        assert!(to_matte_from(&kept, (2, 2), 2, 2).is_err());
     }
 }

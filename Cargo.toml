@@ -196,21 +196,6 @@ opt-level = 3
 [profile.dev.package.cutlass-mpeg4]
 opt-level = 3
 
-# The vision tests run MobileSAM on the CPU. Unoptimised, one frame takes
-# minutes; burn's CPU backend and its matrix kernels build optimised.
-[profile.dev.package.burn-flex]
-opt-level = 3
-[profile.dev.package.burn-backend]
-opt-level = 3
-[profile.dev.package.burn-std]
-opt-level = 3
-[profile.dev.package.gemm]
-opt-level = 3
-[profile.dev.package.gemm-common]
-opt-level = 3
-[profile.dev.package.gemm-f32]
-opt-level = 3
-
 # The H.264 decoder's hot paths cross many small functions; built as one
 # unit, the compiler inlines across them. A 4K film at 24 frames a second
 # decodes in 2% fewer cycles and a 1080p one in 1%, for a longer build of

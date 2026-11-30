@@ -574,14 +574,10 @@ impl Shell {
         }
         let readers = self.readers.clone();
         let encoders = self.encoders.clone();
-        let kernels = Shell::home().cache().join("kernels");
         let tried = failure_key(&ask);
         self.start_job(label, move |progress| {
             progress.stage("Loading the model");
             let compute = crate::gpu_trust::compute();
-            if let Err(error) = cutlass_vision::keep_kernels_in(&kernels) {
-                cutlass_logger::warn!("kernel cache: {error}");
-            }
             let mut tell = |done: f32| {
                 progress.fraction(done);
                 !progress.cancelled()

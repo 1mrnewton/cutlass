@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "On-device image models on burn: click-to-select with MobileSAM, Enhance quality with Real-ESRGAN's compact model, Reduce image noise with FastDVDnet, and face, body and hand detectors for tracking."
+description = "On-device image and sound models on cutlass-ml, on the CPU or the GPU: click-to-select, Enhance quality, Reduce image noise, Optical flow, depth for Relight and Auto reframe, Remove BG, tracking detectors and Auto beats."
 
 [dependencies]
 cutlass-effects = { path = "../effects", version = "0.8.0" }
@@ -17,26 +17,10 @@ cutlass-motion = { path = "../motion", version = "0.8.0" }
 cutlass-store = { path = "../store", version = "0.8.0" }
 cutlass-model = { path = "../model", version = "0.8.0" }
 cutlass-session = { path = "../session", version = "0.8.0" }
-# The CPU backend everywhere. `fusion` and `autotune` only change GPU work.
-burn = { version = "=0.22.1", default-features = false, features = ["std", "flex", "fusion", "autotune"] }
-burn-store = "=0.22.1"
 # The spectrogram the beat model hears.
 rustfft = "6.4.1"
 # PNG: a photo's matte is one picture.
 image = { version = "0.25.10", default-features = false, features = ["png"] }
-
-# The GPU paths: Metal on the Mac, Vulkan (SPIR-V) on Windows and Linux. A
-# machine's GPU is used only once `check_gpu` passes on it. `persistence`
-# keeps compiled kernels on disk; it builds C through turso (see deny.toml).
-[target.'cfg(target_os = "macos")'.dependencies]
-burn = { version = "=0.22.1", default-features = false, features = ["metal", "persistence"] }
-cubecl-environment = { version = "=0.11.3", features = ["persistence"] }
-cubecl-runtime = "=0.11.3"
-
-[target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
-burn = { version = "=0.22.1", default-features = false, features = ["vulkan", "persistence"] }
-cubecl-environment = { version = "=0.11.3", features = ["persistence"] }
-cubecl-runtime = "=0.11.3"
 
 [dev-dependencies]
 safetensors = "0.8.0"

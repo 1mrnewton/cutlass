@@ -28,8 +28,7 @@ fn main() -> ExitCode {
         Command::GpuCheck => {
             // Started by the editor, which reads the answer: no log, no
             // window. A driver that aborts ends only this process.
-            let kernels = cutlass::shell::Shell::home().cache().join("kernels");
-            return match cutlass::gpu_trust::serve(&kernels) {
+            return match cutlass::gpu_trust::serve() {
                 Ok(said) => say(&format!("{said}\n")),
                 Err(error) => {
                     let _ = std::io::Write::write_all(
@@ -45,6 +44,7 @@ fn main() -> ExitCode {
     let _opened = cutlass::boot(None);
     if !matches!(command, Command::New(_)) {
         cutlass::gpu_trust::start_check();
+        cutlass::gpu_trust::forget_old_kernels();
         cutlass::shell::find_subjects_live();
     }
     let opened = match command {

@@ -86,7 +86,7 @@ pub use denoise::{
 };
 pub use depth::{DEPTH_MAX_SIDE, DEPTH_SIDE, DEPTH_WEIGHTS, DepthMap, DepthModel};
 pub use detect::{BODY_WEIGHTS, Detector, FACE_WEIGHTS, Found, HAND_WEIGHTS, Part};
-pub use device::{Compute, gpu_available, gpu_trusted, keep_kernels_in, trust_gpu};
+pub use device::{Compute, gpu_available, gpu_trusted, trust_gpu};
 pub use enhance::{ENHANCE_MAX_SIDE, ENHANCE_WEIGHTS, Enhanced, Enhancer, SCALE};
 pub use enhance_job::{CopyModels, EnhanceJobError, enhance_clip, enhanced_size, noise_for_level};
 pub use follow::{FOLLOW_MODEL, FOLLOW_SIDE, FOLLOW_WEIGHTS, FollowModel, check_follow_weights};
@@ -153,8 +153,6 @@ pub enum VisionError {
     Weights { path: PathBuf, message: String },
     /// This build has no GPU path for the model.
     NoGpu,
-    /// The kernel cache folder could not be made.
-    Cache { path: PathBuf, message: String },
     /// The model returned something other than the shapes it was built for.
     Model { message: String },
     /// A sound shorter than [`BEATS_MIN_SAMPLES`], longer than
@@ -177,9 +175,6 @@ impl fmt::Display for VisionError {
             Self::NoFrame => f.write_str("no frame has been encoded"),
             Self::Weights { path, message } => write!(f, "{}: {message}", path.display()),
             Self::NoGpu => f.write_str("this build has no GPU path for the vision models"),
-            Self::Cache { path, message } => {
-                write!(f, "kernel cache {}: {message}", path.display())
-            }
             Self::Model { message } => write!(f, "model: {message}"),
             Self::Sound { samples } => write!(
                 f,
@@ -190,17 +185,6 @@ impl fmt::Display for VisionError {
 }
 
 impl std::error::Error for VisionError {}
-
-/// `x`'s values read back from its device. A failure the device met while
-/// computing them (out of memory, a lost device) is an error here, where
-/// burn's own `into_data` panics.
-pub(crate) fn read_back<const D: usize>(
-    x: burn::tensor::Tensor<D>,
-) -> Result<burn::tensor::TensorData, VisionError> {
-    x.try_into_data().map_err(|error| VisionError::Model {
-        message: format!("the device could not finish: {error}"),
-    })
-}
 
 /// Refuses clicks the model cannot take, before they reach it.
 pub(crate) fn check_clicks(clicks: &[Click], width: u32, height: u32) -> Result<(), VisionError> {

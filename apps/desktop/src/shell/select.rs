@@ -13,7 +13,7 @@ use cutlass_engine::{DecodedFrame, DisplayQuarter, ReaderFactory};
 use cutlass_model::{MaterialId, MaterialRef, Micros, SegmentId, TimeRange};
 use cutlass_picture::Picture;
 use cutlass_session::Request;
-use cutlass_vision::{Click, Compute, Image, MobileSam, Part, SelectJob, Selector};
+use cutlass_vision::{Click, Image, MobileSam, Part, SelectJob, Selector};
 
 use super::{Landing, Shell, ShellError};
 
@@ -217,7 +217,6 @@ impl Shell {
         let job = SelectJob::start(session);
         let loaded = self.vision.take();
         let readers = self.readers.clone();
-        let kernels = Shell::home().cache().join("kernels");
         let material_id = MaterialId::new(self.fresh("selection"));
         let asked = picking.clone();
         self.picking = Some(picking);
@@ -226,7 +225,7 @@ impl Shell {
                 Some(model) => Ok(model),
                 None => {
                     progress.stage("Loading the selection model");
-                    load_vision(&kernels)
+                    load_vision()
                 }
             };
             let (model, selection) = match model {
@@ -309,13 +308,12 @@ impl Shell {
         });
         let loaded = self.vision.take();
         let readers = self.readers.clone();
-        let kernels = Shell::home().cache().join("kernels");
         self.start_job("Find the subject", move |progress| {
             let model = match loaded {
                 Some(model) => Ok(model),
                 None => {
                     progress.stage("Loading the selection model");
-                    load_vision(&kernels)
+                    load_vision()
                 }
             };
             let (model, found) = match model {
@@ -646,14 +644,8 @@ fn mask_bounds(mask: &cutlass_vision::Mask) -> Option<((f64, f64), (f64, f64))> 
 }
 
 /// Load the selection model; slow, so a job does it.
-fn load_vision(kernels: &std::path::Path) -> Result<VisionModel, ShellError> {
+fn load_vision() -> Result<VisionModel, ShellError> {
     let compute = crate::gpu_trust::compute();
-    if compute == Compute::Gpu {
-        // A missing cache folder only costs the warm-up on every launch.
-        if let Err(error) = cutlass_vision::keep_kernels_in(kernels) {
-            cutlass_logger::warn!("kernel cache: {error}");
-        }
-    }
     let sam = MobileSam::load(&vision_model_dir(), compute).map_err(|error| {
         cutlass_logger::error!("selection model: {error}");
         ShellError::Unavailable("the selection model could not be loaded".to_owned())

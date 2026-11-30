@@ -146,7 +146,6 @@ fn find_beats(
     readers: &ReaderFactory,
     file: &std::path::Path,
     dir: &std::path::Path,
-    kernels: &std::path::Path,
     clip: &HeardClip,
     progress: &Progress,
 ) -> Found {
@@ -163,9 +162,6 @@ fn find_beats(
     };
     progress.stage("Loading the model");
     let compute = crate::gpu_trust::compute();
-    if let Err(error) = cutlass_vision::keep_kernels_in(kernels) {
-        cutlass_logger::warn!("kernel cache: {error}");
-    }
     let model = BeatModel::load(dir, compute).map_err(|error| error.to_string())?;
     progress.stage("Finding the beats");
     let found = model
@@ -238,10 +234,9 @@ impl Shell {
                 "the {BEATS_JOB} model is not on this machine"
             )));
         }
-        let kernels = Shell::home().cache().join("kernels");
         let readers = self.readers.clone();
         self.start_job(BEATS_JOB, move |progress| {
-            let found = find_beats(&readers, &file, &dir, &kernels, &clip, progress);
+            let found = find_beats(&readers, &file, &dir, &clip, progress);
             Box::new(move |shell: &mut Shell| match found {
                 Ok(None) => Ok(()),
                 Ok(Some(beats)) => shell.land_beats(&clip, &beats),

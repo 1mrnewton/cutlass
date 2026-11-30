@@ -420,13 +420,9 @@ impl Shell {
         }
         let readers = self.readers.clone();
         let encoders = self.encoders.clone();
-        let kernels = Shell::home().cache().join("kernels");
         self.start_job(label, move |progress| {
             if models {
                 progress.stage("Loading the model");
-                if let Err(error) = cutlass_vision::keep_kernels_in(&kernels) {
-                    cutlass_logger::warn!("kernel cache: {error}");
-                }
             }
             let trusted = !models || crate::gpu_trust::compute() == Compute::Gpu;
             let loaded = (|| {

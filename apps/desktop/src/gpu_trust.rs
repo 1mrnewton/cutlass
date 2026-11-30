@@ -8,7 +8,6 @@
 //! [`compute`], which waits for a check still running.
 
 use std::io::Read;
-use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -23,8 +22,8 @@ pub const CHECK_ARGUMENT: &str = "gpu-check";
 const PASSED: &str = "gpu passed";
 const PASSED_HALF: &str = "gpu passed half";
 
-/// Longest the check may take: a first launch compiles its kernels, which
-/// is slow on a weak GPU.
+/// Longest the check may take: it compiles its shaders and fills a 256 MiB
+/// buffer, which is slow on a weak GPU.
 const LONGEST: Duration = Duration::from_secs(240);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,6 +97,27 @@ pub fn start_check() {
         cutlass_logger::warn!("vision models stay on the CPU: the GPU check could not start");
         settle();
     }
+}
+
+/// The folder where versions up to 0.8 kept burn's compiled GPU kernels.
+/// Nothing reads it now: the models' shaders are compiled as they load.
+fn old_kernels() -> std::path::PathBuf {
+    crate::shell::Shell::home().cache().join("kernels")
+}
+
+/// Remove [`old_kernels`] in the background, if an earlier version left it.
+pub fn forget_old_kernels() {
+    let dir = old_kernels();
+    if !dir.is_dir() {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("old-kernels".into())
+        .spawn(move || {
+            if let Err(error) = std::fs::remove_dir_all(&dir) {
+                cutlass_logger::warn!("old kernel cache {}: {error}", dir.display());
+            }
+        });
 }
 
 fn settle() {
@@ -204,13 +224,10 @@ fn answer(said: &str) -> Option<GpuCheck> {
     }
 }
 
-/// `cutlass gpu-check`: run the check on this process's GPU, keeping its
-/// compiled kernels in `kernels`, and say whether it passed. A driver that
-/// aborts ends this process, which the editor reads as a failure.
-pub fn serve(kernels: &Path) -> Result<String, String> {
-    if let Err(error) = cutlass_vision::keep_kernels_in(kernels) {
-        cutlass_logger::warn!("kernel cache: {error}");
-    }
+/// `cutlass gpu-check`: run the check on this process's GPU and say
+/// whether it passed. A driver that aborts ends this process, which the
+/// editor reads as a failure.
+pub fn serve() -> Result<String, String> {
     let check = cutlass_vision::check_gpu().map_err(|error| error.to_string())?;
     Ok(if check.half { PASSED_HALF } else { PASSED }.to_owned())
 }

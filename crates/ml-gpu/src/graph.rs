@@ -6,10 +6,11 @@
 //! window is read in place, tap by tap, never laid out. A depthwise one
 //! is a loop over the window per output value. A transposed one
 //! multiplies each input pixel by the weight, then each output value
-//! gathers its taps from those products. A deformable one lays out a
-//! strip of windows read bilinearly at their moved places, then
-//! multiplies them. Bias, scale, residual and activation are applied as
-//! the sums are stored.
+//! gathers its taps from those products. A deformable one reads each
+//! window bilinearly at its moved places as the multiply loads it, or,
+//! when its channels do not come in fours, lays out a strip of windows
+//! first. Bias, scale, residual and activation are applied as the sums
+//! are stored.
 //!
 //! Buffers a map no longer holds go back to a pool and are given to the
 //! next map of the same size, so a model run frame after frame allocates
@@ -116,6 +117,8 @@ pub(crate) struct Pipelines {
     /// The convolutions in f32, then in f16 when the GPU has it.
     conv: [wgpu::ComputePipeline; 2],
     conv4: [wgpu::ComputePipeline; 2],
+    /// A deformable convolution read as it multiplies, likewise.
+    deform4: [wgpu::ComputePipeline; 2],
     depthwise: wgpu::ComputePipeline,
     gather: wgpu::ComputePipeline,
     columns: wgpu::ComputePipeline,
@@ -177,6 +180,7 @@ fn unroll(lines: &[&str]) -> String {
 
 const CONV: &str = include_str!("../shaders/graph/conv.wgsl");
 const CONV4: &str = include_str!("../shaders/graph/conv4.wgsl");
+const DEFORM4: &str = include_str!("../shaders/graph/deform4.wgsl");
 
 /// `body` with its `hf` in half precision, or in f32.
 fn typed(body: &str, half: bool) -> String {
@@ -210,6 +214,10 @@ impl Pipelines {
             conv4: [
                 build("graph conv4", &typed(CONV4, false), true),
                 build("graph conv4 half", &typed(CONV4, half), true),
+            ],
+            deform4: [
+                build("graph deform4", &typed(DEFORM4, false), false),
+                build("graph deform4 half", &typed(DEFORM4, half), false),
             ],
             depthwise: build(
                 "graph depthwise",
@@ -943,6 +951,10 @@ impl Backend for GpuGraph {
             out_w: w,
             spec,
         };
+        if s.c.is_multiple_of(4) {
+            self.deform_fused(conv, window, [x, offsets, mask], &out)?;
+            return Ok(out);
+        }
         let row = taps * s.c;
         let pixels = out_shape.pixels();
         let strip = (STRIP_FLOATS / row.max(1)).clamp(1, pixels.max(1));
@@ -1444,6 +1456,60 @@ impl Backend for GpuGraph {
 }
 
 impl GpuGraph {
+    /// A deformable convolution whose windows are read bilinearly as the
+    /// multiply loads them; `x` has a whole number of fours of channels.
+    fn deform_fused(
+        &mut self,
+        conv: &GpuConv,
+        window: Window,
+        [x, offsets, mask]: [&GpuTensor; 3],
+        out: &GpuTensor,
+    ) -> Result<(), MlError> {
+        let spec = conv.spec;
+        let m = out.shape.pixels();
+        let n = spec.outputs;
+        let w = window.words()?;
+        let params = [
+            word(m)?,
+            word(n)?,
+            word(taps(spec) * x.shape.c)?,
+            w[0],
+            w[1],
+            word(x.shape.c)?,
+            w[2],
+            w[3],
+            w[4],
+            w[5],
+            w[6],
+            w[7],
+            w[8],
+            w[9],
+            w[10],
+            w[11],
+            conv.flags,
+            conv.act[0],
+            conv.act[1],
+            conv.act[2],
+            word(spec.outputs)?,
+        ];
+        let groups = (word(n.div_ceil(64))?, word(m.div_ceil(128))?, 1);
+        let pipes = Arc::clone(&self.pipes);
+        let pipeline = &pipes.deform4[self.precision];
+        self.run(
+            pipeline,
+            &[
+                x.buffer(),
+                &conv.weight,
+                &conv.extra,
+                offsets.buffer(),
+                mask.buffer(),
+                out.buffer(),
+            ],
+            &params,
+            groups,
+        )
+    }
+
     fn pool(
         &mut self,
         x: &GpuTensor,

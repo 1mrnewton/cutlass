@@ -156,25 +156,55 @@ fn convolutions_match_the_cpu() {
 #[test]
 fn a_deformable_convolution_matches_the_cpu() {
     let Some(gpu) = gpu() else { return };
-    for (side, pad) in [(3, 1), (1, 0), (7, 3)] {
-        let spec = ConvSpec::square(12, 20, side, 1, pad);
-        let input = Shape::new(1, 10, 11, 12);
+    // Channels in fours are read as the multiply loads them (and in half
+    // precision too), six through a strip of laid-out windows. Two images,
+    // outputs past one tile of 64, and offsets that reach past the edge.
+    for (side, pad, channels, outputs, images) in [
+        (3, 1, 12, 20, 1),
+        (1, 0, 12, 20, 1),
+        (7, 3, 12, 20, 1),
+        (3, 1, 6, 20, 1),
+        (7, 3, 64, 130, 2),
+    ] {
+        let spec = ConvSpec::square(channels, outputs, side, 1, pad);
+        let input = Shape::new(images, 10, 11, channels);
         let taps = side * side;
         let weight = noise(spec.weights(), 1);
-        let bias = noise(20, 2);
+        let bias = noise(outputs, 2);
         let x = noise(input.len().unwrap(), 3);
-        let offsets: Vec<f32> = noise(10 * 11 * 2 * taps, 4)
+        let offsets: Vec<f32> = noise(images * 10 * 11 * 2 * taps, 4)
             .iter()
             .map(|v| v * 3.0)
             .collect();
-        let mask: Vec<f32> = noise(10 * 11 * taps, 5).iter().map(|v| v.abs()).collect();
-        both!(&gpu, format!("deform {side}"), 2e-5, |b| {
+        let mask: Vec<f32> = noise(images * 10 * 11 * taps, 5)
+            .iter()
+            .map(|v| v.abs())
+            .collect();
+        let post = Post {
+            scale: Some(noise(outputs, 6)),
+            ..Post::act(Act::Relu)
+        };
+        let what = format!("deform {side} of {channels} to {outputs}");
+        both!(&gpu, what.clone(), 2e-5, |b| {
             let conv = b
-                .conv_weights(spec, &weight, Some(&bias), Post::act(Act::Relu))
+                .conv_weights(spec, &weight, Some(&bias), post.clone())
                 .unwrap();
             let t = b.tensor(&x, input).unwrap();
-            let o = b.tensor(&offsets, Shape::new(1, 10, 11, 2 * taps)).unwrap();
-            let m = b.tensor(&mask, Shape::new(1, 10, 11, taps)).unwrap();
+            let o = b
+                .tensor(&offsets, Shape::new(images, 10, 11, 2 * taps))
+                .unwrap();
+            let m = b.tensor(&mask, Shape::new(images, 10, 11, taps)).unwrap();
+            b.deform(&conv, &t, &o, &m).unwrap()
+        });
+        both!(&gpu, GpuGraph::half, format!("half {what}"), 1e-2, |b| {
+            let conv = b
+                .conv_weights(spec, &weight, Some(&bias), post.clone())
+                .unwrap();
+            let t = b.tensor(&x, input).unwrap();
+            let o = b
+                .tensor(&offsets, Shape::new(images, 10, 11, 2 * taps))
+                .unwrap();
+            let m = b.tensor(&mask, Shape::new(images, 10, 11, taps)).unwrap();
             b.deform(&conv, &t, &o, &m).unwrap()
         });
     }

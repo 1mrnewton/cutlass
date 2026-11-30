@@ -127,6 +127,7 @@ pub(crate) struct Pipelines {
     pool: wgpu::ComputePipeline,
     resize: wgpu::ComputePipeline,
     permute: wgpu::ComputePipeline,
+    permute4: wgpu::ComputePipeline,
     copy: wgpu::ComputePipeline,
     place: wgpu::ComputePipeline,
     grid: wgpu::ComputePipeline,
@@ -264,6 +265,11 @@ impl Pipelines {
             permute: build(
                 "graph permute",
                 include_str!("../shaders/graph/permute.wgsl"),
+                false,
+            ),
+            permute4: build(
+                "graph permute4",
+                include_str!("../shaders/graph/permute4.wgsl"),
                 false,
             ),
             copy: build(
@@ -1294,18 +1300,39 @@ impl Backend for GpuGraph {
             strides[i] = strides[i + 1] * dims6[i + 1];
         }
         let out = self.output(shape)?;
-        let mut params = vec![word(len)?, 0, 0, 0];
-        for o in order {
-            params.push(word(dims6[o])?);
+        let (dims, strides) = merged(order.map(|o| (dims6[o], strides[o])));
+        // Four values a load and a store when each run along the last
+        // side is whole fours.
+        let fours = dims[5] % 4 == 0 && strides[5] == 1 && strides[..5].iter().all(|s| s % 4 == 0);
+        let (count, last) = if fours {
+            (len / 4, dims[5] / 4)
+        } else {
+            (len, dims[5])
+        };
+        let sides = dims.iter().rev().take_while(|d| **d > 1).count().max(1);
+        let mut params = vec![word(count)?, word(sides)?, 0, 0];
+        for d in &dims[..5] {
+            params.push(word(*d)?);
         }
+        params.push(word(last)?);
         params.extend([0, 0]);
-        for o in order {
-            params.push(word(strides[o])?);
+        for s in &strides[..5] {
+            params.push(word(if fours { s / 4 } else { *s })?);
         }
+        params.push(if fours { 1 } else { word(strides[5])? });
         params.extend([0, 0]);
         let pipes = Arc::clone(&self.pipes);
-        let pipeline = &pipes.permute;
-        self.run(pipeline, &[x.buffer(), out.buffer()], &params, spread(len)?)?;
+        let pipeline = if fours {
+            &pipes.permute4
+        } else {
+            &pipes.permute
+        };
+        self.run(
+            pipeline,
+            &[x.buffer(), out.buffer()],
+            &params,
+            spread(count)?,
+        )?;
         Ok(out)
     }
 
@@ -1520,6 +1547,31 @@ impl GpuGraph {
             spread(total)?,
         )
     }
+}
+
+/// The output's sides and where each reads in the input, with the sides
+/// of 1 dropped and each two sides that read on in one run joined, packed
+/// to the end of six with sides of 1.
+fn merged(sides: [(usize, usize); 6]) -> ([usize; 6], [usize; 6]) {
+    let mut kept: Vec<(usize, usize)> = Vec::with_capacity(6);
+    for (dim, stride) in sides {
+        if dim == 1 {
+            continue;
+        }
+        match kept.last_mut() {
+            Some(last) if last.1 == stride * dim => *last = (last.0 * dim, stride),
+            _ => kept.push((dim, stride)),
+        }
+    }
+    let (mut dims, mut strides) = ([1; 6], [0; 6]);
+    for (at, (dim, stride)) in (6 - kept.len()..6).zip(kept) {
+        dims[at] = dim;
+        strides[at] = stride;
+    }
+    if dims[5] == 1 {
+        strides[5] = 1;
+    }
+    (dims, strides)
 }
 
 #[cfg(test)]

@@ -318,6 +318,24 @@ fn moves_match_the_cpu() {
         )
         .unwrap()
     });
+    // Windows, heads and transposes: runs of whole fours read four at a
+    // time, others one at a time, sides of 1 and sides that read on in
+    // one run joined.
+    let windows = noise(2 * 14 * 21 * 8, 23);
+    for (dims, order) in [
+        ([2, 7, 2, 7, 3, 8], [0, 2, 4, 1, 3, 5]),
+        ([2, 14, 3, 7, 8, 1], [0, 2, 1, 3, 4, 5]),
+        ([2, 14, 21, 2, 4, 1], [0, 3, 1, 2, 4, 5]),
+        ([2, 14, 21, 8, 1, 1], [0, 3, 1, 2, 4, 5]),
+        ([2, 14, 21, 8, 1, 1], [0, 1, 2, 3, 4, 5]),
+        ([4, 3, 49, 2, 2, 2], [1, 0, 2, 5, 3, 4]),
+    ] {
+        both!(&gpu, format!("permute {dims:?} {order:?}"), 0.0, |b| {
+            let t = b.tensor(&windows, Shape::new(2, 14, 21, 8)).unwrap();
+            b.permute(&t, dims, order, Shape::new(1, 1, 1, windows.len()))
+                .unwrap()
+        });
+    }
     both!(&gpu, "concat", 0.0, |b| {
         let t = b.tensor(&x, shape).unwrap();
         let u = b.tensor(&y, Shape::new(2, 6, 8, 3)).unwrap();

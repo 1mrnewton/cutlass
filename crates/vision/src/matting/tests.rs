@@ -614,15 +614,25 @@ fn matting_real_frames_on_the_cpu() {
 }
 
 /// A backend that waits for each operation and adds its time to its
-/// kind's, to find where a run goes.
+/// kind's, to find where a run goes; or, with `double`, runs one kind of
+/// operation twice without waiting, so a whole run's extra time is that
+/// kind's share (`DOUBLED=1`), free of the waits' own cost.
 struct Timed<'a, B: Backend> {
     b: &'a mut B,
     sync: B::Tensor,
     spent: std::collections::BTreeMap<String, (u32, std::time::Duration)>,
+    /// Unsynced, running each operation whose kind starts with this twice.
+    double: Option<&'static str>,
 }
 
 impl<B: Backend> Timed<'_, B> {
-    fn time<T>(&mut self, kind: String, op: impl FnOnce(&mut B) -> T) -> T {
+    fn time<T>(&mut self, kind: String, op: impl Fn(&mut B) -> T) -> T {
+        if let Some(double) = self.double {
+            if kind.starts_with(double) {
+                let _ = op(self.b);
+            }
+            return op(self.b);
+        }
         let started = Instant::now();
         let out = op(self.b);
         self.b.read(&self.sync).unwrap();
@@ -836,12 +846,52 @@ fn matting_profile_on_the_gpu() {
         b: &mut graph,
         sync,
         spent: Default::default(),
+        double: None,
     };
     let net = Net::new(&mut b, &weights).unwrap();
     let rgb = frame(side as u32, side as u32);
     let size = (side as u32, side as u32);
     let values = matte_frame::pixels(&image(size.0, size.1, &rgb), size, MEAN, SPREAD).unwrap();
     let mut masks = Masks::new();
+    if std::env::var_os("DOUBLED").is_some() {
+        let x = Shape::image(side, side, 3);
+        let kinds = [
+            "nothing",
+            "permute",
+            "layer norm",
+            "pad",
+            "roll",
+            "crop",
+            "resize",
+            "softmax",
+            "matmul",
+            "binary",
+            "mean pool",
+            "concat",
+            "conv 1x1",
+            "conv 3x3",
+            "conv 7x7",
+            "deform",
+        ];
+        let mut plain = std::time::Duration::ZERO;
+        for kind in kinds {
+            b.double = Some(kind);
+            let mut fastest = std::time::Duration::MAX;
+            for _ in 0..4 {
+                let started = Instant::now();
+                run_on(&mut b, &net, &mut masks, &values, x).unwrap();
+                fastest = fastest.min(started.elapsed());
+            }
+            if kind == "nothing" {
+                plain = fastest;
+            }
+            real::say(&format!(
+                "{kind}: {:?} more than {plain:?}",
+                fastest.saturating_sub(plain)
+            ));
+        }
+        return;
+    }
     // Unsynced: how long recording takes against the whole run.
     {
         let mut plain = Place::graph(&gpu, true);
@@ -852,9 +902,11 @@ fn matting_profile_on_the_gpu() {
             let x = plain.tensor(&values, Shape::image(side, side, 3)).unwrap();
             let kept = net.forward(&mut plain, &x, &mut masks).unwrap();
             let recorded = started.elapsed();
+            plain.flush();
+            let submitted = started.elapsed();
             plain.read(&kept).unwrap();
             real::say(&format!(
-                "recorded in {recorded:?}, ran in {:?}",
+                "recorded in {recorded:?}, submitted in {submitted:?}, ran in {:?}",
                 started.elapsed()
             ));
         }

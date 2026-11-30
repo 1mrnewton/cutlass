@@ -9,7 +9,7 @@
 //! left out.
 //!
 //! A PyTorch checkpoint is a pickle, a small program that rebuilds Python
-//! objects. Nothing in it runs here: [`pickle`] steps through its
+//! objects. Nothing in it runs here: the `pickle` module steps through its
 //! instructions and keeps only plain values, dictionaries, lists and the
 //! tensors, and any other object becomes an opaque value. Two layouts
 //! are read:

@@ -421,3 +421,17 @@ fn the_device_check_passes_on_this_gpu() {
     let worst = gpu.check().unwrap();
     assert!(worst < 1e-5, "{worst}");
 }
+
+/// A new tensor reads back as zeros, after another of the same size was
+/// written and dropped, so a buffer's memory is not handed on as it was.
+#[test]
+fn zeros_are_zeros() {
+    let Some(gpu) = gpu() else {
+        return;
+    };
+    let len = 1 << 20;
+    drop(gpu.upload(&vec![7.0; len]).unwrap());
+    let zeros = gpu.zeros(len).unwrap();
+    assert!(gpu.read(&zeros).unwrap().iter().all(|value| *value == 0.0));
+    assert_eq!(gpu.read(&gpu.zeros(0).unwrap()).unwrap(), Vec::<f32>::new());
+}

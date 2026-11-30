@@ -224,8 +224,21 @@ impl Gpu {
     /// [`GpuError::Shape`] when it is past one binding's limit.
     pub fn zeros(&self, len: usize) -> Result<Tensor, GpuError> {
         let bytes = len.checked_mul(4).ok_or(GpuError::Shape)?;
+        let size = u64::try_from(bytes.max(4)).map_err(|_| GpuError::Shape)?;
+        if size > self.limits.max_storage_buffer_binding_size {
+            return Err(GpuError::Shape);
+        }
+        // WebGPU starts every buffer at zero, so nothing is copied up: a
+        // copy went through a mapped staging buffer as large again.
         Ok(Tensor {
-            buffer: self.storage(&vec![0; bytes])?,
+            buffer: self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size,
+                usage: wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_SRC
+                    | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
             len,
         })
     }

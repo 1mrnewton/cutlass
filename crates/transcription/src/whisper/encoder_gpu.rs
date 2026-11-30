@@ -94,6 +94,10 @@ pub(crate) struct GpuEncoder {
     norm: Norm,
     /// Heads whose scores go through together.
     group: usize,
+    /// The tensors of the last window, kept for the next: every one is
+    /// written before it is read, and making them again for each window
+    /// took about as much memory again while the old ones were let go.
+    work: std::sync::Mutex<Option<Work>>,
 }
 
 impl GpuEncoder {
@@ -138,6 +142,7 @@ impl GpuEncoder {
             blocks,
             norm,
             group,
+            work: std::sync::Mutex::new(None),
         })
     }
 
@@ -149,25 +154,34 @@ impl GpuEncoder {
     /// The front's [`FRAMES`] rows of [`WIDTH`] through every block and
     /// the last norm.
     pub(crate) fn encode(&self, front: &[f32]) -> Result<Vec<f32>, ModelError> {
-        let zeros = |len: usize| gpu(self.device.zeros(len));
-        let rows = FRAMES * WIDTH;
-        let work = Work {
-            hidden: gpu(self.device.upload(front))?,
-            normed: zeros(rows)?,
-            query: zeros(rows)?,
-            key: zeros(rows)?,
-            value: zeros(rows)?,
-            scores: zeros(self.group * FRAMES * FRAMES)?,
-            mixed: zeros(rows)?,
-            wide: zeros(FRAMES * WIDE)?,
+        let mut kept = self.work.lock().map_err(|_| ModelError::Gpu)?;
+        let work = match kept.take() {
+            Some(work) => work,
+            None => {
+                let zeros = |len: usize| gpu(self.device.zeros(len));
+                let rows = FRAMES * WIDTH;
+                Work {
+                    hidden: zeros(rows)?,
+                    normed: zeros(rows)?,
+                    query: zeros(rows)?,
+                    key: zeros(rows)?,
+                    value: zeros(rows)?,
+                    scores: zeros(self.group * FRAMES * FRAMES)?,
+                    mixed: zeros(rows)?,
+                    wide: zeros(FRAMES * WIDE)?,
+                }
+            }
         };
+        gpu(self.device.write(&work.hidden, front))?;
         let mut pass = self.device.record();
         for block in &self.blocks {
             self.record(&mut pass, block, &work)?;
         }
         self.norm.record(&mut pass, &work.hidden, &work.normed)?;
         self.device.submit(pass);
-        gpu(self.device.read(&work.normed))
+        let encoded = gpu(self.device.read(&work.normed));
+        *kept = Some(work);
+        encoded
     }
 
     fn record(

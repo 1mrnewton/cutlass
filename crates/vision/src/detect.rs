@@ -13,19 +13,16 @@
 
 use std::path::Path;
 
-use burn::tensor::{Device, Tensor, TensorData};
-
-use crate::device::{self, Compute};
-use crate::generated::person_detection_mediapipe_2023mar as person;
-use crate::mobile_sam::load_weights;
 use crate::palm::{self, Palm};
+use crate::person::People;
 use crate::yunet::YuNet;
 use crate::{Image, VisionError, frame::MAX_SIDE};
 
 /// YuNet's ONNX file, as OpenCV Zoo publishes it; it runs on `cutlass-ml`.
 pub const FACE_WEIGHTS: &str = "face_detection_yunet_2023mar.onnx";
-/// MediaPipe's person detector's weights.
-pub const BODY_WEIGHTS: &str = "person_detection_mediapipe_2023mar.bpk";
+/// MediaPipe's person detector's ONNX file, as OpenCV Zoo publishes it;
+/// it runs on `cutlass-ml`.
+pub const BODY_WEIGHTS: &str = "person_detection_mediapipe_2023mar.onnx";
 /// MediaPipe's palm detector's ONNX file, as OpenCV Zoo publishes it; it
 /// runs on `cutlass-ml`.
 pub const HAND_WEIGHTS: &str = "palm_detection_mediapipe_2023feb.onnx";
@@ -35,7 +32,7 @@ const FACE_SIDE: usize = crate::yunet::SIDE;
 const FACE_STRIDES: [usize; 3] = [8, 16, 32];
 const FACE_SCORE: f32 = 0.6;
 /// The person detector reads a 224 square, the frame in its middle.
-const BODY_SIDE: usize = 224;
+const BODY_SIDE: usize = crate::person::SIDE;
 const BODY_SCORE: f32 = 0.5;
 /// The palm detector reads a 192 square, the frame in its middle.
 const HAND_SIDE: usize = palm::SIDE;
@@ -105,21 +102,18 @@ impl Found {
     }
 }
 
-/// One of the three networks.
+/// One of the three networks, each on `cutlass-ml` on the CPU. On an M5
+/// Pro a pass takes 11 to 14 ms, where burn's CPU path took 14 to 32 and
+/// its GPU path 0.8 to 10 s to load and run its first: a detector is
+/// loaded for a click and run once.
 enum Net {
-    /// On `cutlass-ml`, on the CPU whatever `Compute` says: one pass
-    /// takes about 11 ms on an M5 Pro, where burn's GPU path takes 0.8 to
-    /// 7.5 s to load and run its first.
     Face(Box<YuNet>),
-    Body(Box<person::Model>),
-    /// On `cutlass-ml` too: about 11 ms a pass, where burn's CPU path
-    /// takes 14 and its GPU path seconds to load.
+    Body(Box<People>),
     Hand(Box<Palm>),
 }
 
 /// A detector for one [`Part`], loaded once and run on many frames.
 pub struct Detector {
-    device: Device,
     net: Net,
 }
 
@@ -134,25 +128,14 @@ pub(crate) struct Person {
 
 impl Detector {
     /// Loads `part`'s weights from `dir`.
-    pub fn load(dir: &Path, part: Part, compute: Compute) -> Result<Self, VisionError> {
-        // The face and palm detectors do not run on burn; their device is
-        // never used.
-        let device = device::device(if part != Part::Body {
-            Compute::Cpu
-        } else {
-            compute
-        })?;
+    pub fn load(dir: &Path, part: Part) -> Result<Self, VisionError> {
         let path = dir.join(part.weights());
         let net = match part {
             Part::Face => Net::Face(Box::new(YuNet::load(&path)?)),
-            Part::Body => {
-                let mut model = person::Model::new(&device);
-                load_weights(&mut model, &path)?;
-                Net::Body(Box::new(model))
-            }
+            Part::Body => Net::Body(Box::new(People::load(&path)?)),
             Part::Hand => Net::Hand(Box::new(Palm::load(&path)?)),
         };
-        Ok(Self { device, net })
+        Ok(Self { net })
     }
 
     /// What it looks for.
@@ -172,12 +155,11 @@ impl Detector {
         let (w, h) = (image.width as f32, image.height as f32);
         let found = match &self.net {
             Net::Face(model) => Self::faces(model, image)?,
-            Net::Body(model) => self
-                .people(model, image)?
+            Net::Body(model) => Self::people(model, image)?
                 .into_iter()
                 .map(|person| body(&person))
                 .collect(),
-            Net::Hand(model) => self.hands(model, image)?,
+            Net::Hand(model) => Self::hands(model, image)?,
         };
         Ok(found.into_iter().map(|f| f.clamped(w, h)).collect())
     }
@@ -190,32 +172,17 @@ impl Detector {
         Ok(decode_faces(&heads, scale))
     }
 
-    pub(crate) fn people(
-        &self,
-        model: &person::Model,
-        image: &Image<'_>,
-    ) -> Result<Vec<Person>, VisionError> {
+    pub(crate) fn people(model: &People, image: &Image<'_>) -> Result<Vec<Person>, VisionError> {
         let fit = Letterbox::new(image, BODY_SIDE);
         let input = fit.pixels(image, |v| (v / 255.0 - 0.5) * 2.0);
-        let mut chw = vec![0.0; input.len()];
-        let plane = BODY_SIDE * BODY_SIDE;
-        for (i, rgb) in input.as_chunks::<3>().0.iter().enumerate() {
-            for (c, v) in rgb.iter().enumerate() {
-                chw[c * plane + i] = *v;
-            }
-        }
-        let input = Tensor::<4>::from_data(
-            TensorData::new(chw, [1, 3, BODY_SIDE, BODY_SIDE]),
-            &self.device,
-        );
-        let (scores, boxes) = model.forward(input);
-        let scores = values(crate::read_back(scores)?)?;
-        let boxes = values(crate::read_back(boxes)?)?;
+        let (scores, boxes) = model.forward(&input).map_err(|error| VisionError::Model {
+            message: error.to_string(),
+        })?;
         Ok(decode_people(&scores, &boxes, &fit))
     }
 
-    fn hands(&self, model: &Palm, image: &Image<'_>) -> Result<Vec<Found>, VisionError> {
-        let mut found = self.palms(model, image, 0, 0)?;
+    fn hands(model: &Palm, image: &Image<'_>) -> Result<Vec<Found>, VisionError> {
+        let mut found = Self::palms(model, image, 0, 0)?;
         let (w, h) = (image.width as usize, image.height as usize);
         let side = w.min(h) / 2;
         if side >= HAND_SIDE {
@@ -234,7 +201,7 @@ impl Detector {
                         height: side as u32,
                         rgb: &tile,
                     };
-                    found.extend(self.palms(model, &part, x, y)?);
+                    found.extend(Self::palms(model, &part, x, y)?);
                 }
             }
         }
@@ -246,7 +213,6 @@ impl Detector {
 
     /// Palms in `image`, moved by `x`, `y` into the frame it was cut from.
     fn palms(
-        &self,
         model: &Palm,
         image: &Image<'_>,
         x: usize,
@@ -292,13 +258,6 @@ fn check(image: &Image<'_>) -> Result<(), VisionError> {
         return Err(refused());
     }
     Ok(())
-}
-
-fn values(data: TensorData) -> Result<Vec<f32>, VisionError> {
-    data.try_to_vec::<f32>()
-        .map_err(|error| VisionError::Model {
-            message: format!("{error:?}"),
-        })
 }
 
 /// `image` resized to `width` by `height` as OpenCV's linear resize does it:

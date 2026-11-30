@@ -64,6 +64,7 @@ mod matte_job;
 mod matting;
 mod mobile_sam;
 mod palm;
+mod person;
 mod portrait;
 mod reframe_job;
 mod relight_job;

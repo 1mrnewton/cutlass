@@ -439,7 +439,6 @@ impl Shell {
             .position(|detector| detector.part() == part);
         let loaded = at.map(|at| self.detectors.swap_remove(at));
         let readers = self.readers.clone();
-        let kernels = Shell::home().cache().join("kernels");
         let key = FrameKey {
             path: picking.path.clone(),
             source: picking.source,
@@ -449,7 +448,7 @@ impl Shell {
                 Some(detector) => Ok(detector),
                 None => {
                     progress.stage(&format!("Loading the {name} detector"));
-                    load_detector(&kernels, part)
+                    load_detector(part)
                 }
             };
             let (detector, found) = match detector {
@@ -508,17 +507,8 @@ impl Shell {
 }
 
 /// Load `part`'s detector; a job does it.
-fn load_detector(
-    kernels: &std::path::Path,
-    part: Part,
-) -> Result<cutlass_vision::Detector, ShellError> {
-    let compute = crate::gpu_trust::compute();
-    if compute == Compute::Gpu
-        && let Err(error) = cutlass_vision::keep_kernels_in(kernels)
-    {
-        cutlass_logger::warn!("kernel cache: {error}");
-    }
-    cutlass_vision::Detector::load(&detect_model_dir(), part, compute).map_err(|error| {
+fn load_detector(part: Part) -> Result<cutlass_vision::Detector, ShellError> {
+    cutlass_vision::Detector::load(&detect_model_dir(), part).map_err(|error| {
         cutlass_logger::error!("{} detector: {error}", part_name(part));
         ShellError::Unavailable(format!(
             "the {} detector could not be loaded",

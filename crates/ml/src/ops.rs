@@ -44,6 +44,14 @@ pub fn silu(values: &mut [f32]) {
     });
 }
 
+/// Each value held between `low` and `high`, as ONNX's `Clip`: below
+/// `low` it is `low`, then above `high` it is `high`.
+pub fn clip(values: &mut [f32], low: f32, high: f32) {
+    for value in values {
+        *value = value.max(low).min(high);
+    }
+}
+
 /// Zero for every negative value.
 pub fn relu(values: &mut [f32]) {
     for value in values {

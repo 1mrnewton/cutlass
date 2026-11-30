@@ -476,6 +476,70 @@ pub fn resize_bilinear(
     Ok((values, out))
 }
 
+/// `input`, a map of `size`, with each pixel's channels spread over a
+/// `block` by `block` square of pixels, as ONNX's `DepthToSpace` in its
+/// `DCR` mode does: the output's channel `c` at row offset `i` and column
+/// offset `j` in a square is the input's channel
+/// `(i * block + j) * channels / block² + c`. Kept channels last, each
+/// input pixel's channels are the square's pixels in rows, side by side.
+///
+/// # Errors
+///
+/// [`MlError::Shape`] when `input` is not `size`, `block` is 0, or the
+/// channels do not divide by `block²`.
+pub fn depth_to_space(
+    input: &[f32],
+    size: Size,
+    block: usize,
+) -> Result<(Vec<f32>, Size), MlError> {
+    size.check(input)?;
+    let square = block.checked_mul(block).ok_or(MlError::Shape)?;
+    if block == 0 || size.channels == 0 || !size.channels.is_multiple_of(square) {
+        return Err(MlError::Shape);
+    }
+    let channels = size.channels / square;
+    let out = Size::new(size.height * block, size.width * block, channels);
+    let mut values = vec![0.0; out.values()?];
+    values
+        .par_chunks_mut(out.width * channels)
+        .enumerate()
+        .for_each(|(y, line)| {
+            let (row, i) = (y / block, y % block);
+            for (x, pixel) in line.chunks_mut(channels).enumerate() {
+                let (column, j) = (x / block, x % block);
+                let from = (row * size.width + column) * size.channels + (i * block + j) * channels;
+                pixel.copy_from_slice(&input[from..from + channels]);
+            }
+        });
+    Ok((values, out))
+}
+
+/// `input`, a map of `size`, with zero pixels added at the top, left,
+/// bottom and right, as ONNX's `Pad` in its `constant` mode does to the
+/// height and width.
+///
+/// # Errors
+///
+/// [`MlError::Shape`] when `input` is not `size`.
+pub fn pad(input: &[f32], size: Size, pads: [usize; 4]) -> Result<(Vec<f32>, Size), MlError> {
+    size.check(input)?;
+    let [top, left, bottom, right] = pads;
+    let out = Size::new(
+        size.height + top + bottom,
+        size.width + left + right,
+        size.channels,
+    );
+    let mut values = vec![0.0; out.values()?];
+    let line = size.width * size.channels;
+    if line > 0 {
+        for (y, source) in input.chunks(line).enumerate() {
+            let to = ((y + top) * out.width + left) * size.channels;
+            values[to..to + line].copy_from_slice(source);
+        }
+    }
+    Ok((values, out))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -660,6 +724,39 @@ mod tests {
         // second is three quarters of the first and a quarter of the next.
         let (got, _) = resize_bilinear(&[0.0, 4.0], Size::new(1, 2, 1), 1, 4).unwrap();
         assert_eq!(got, [0.0, 1.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn depth_to_space_spreads_channels_in_dcr_order() {
+        // Two by one pixels of eight channels: two output channels over a
+        // two by two square each.
+        let size = Size::new(1, 2, 8);
+        let input: Vec<f32> = (0..16).map(|i| i as f32).collect();
+        let (got, out) = depth_to_space(&input, size, 2).unwrap();
+        assert_eq!(out, Size::new(2, 4, 2));
+        // ONNX: reshape to [b, b, C/b², H, W], move to [C/b², H, b, W, b].
+        let mut want = vec![0.0; 16];
+        for y in 0..2 {
+            for x in 0..4 {
+                for c in 0..2 {
+                    let (i, j) = (y % 2, x % 2);
+                    let source = (x / 2) * 8 + (i * 2 + j) * 2 + c;
+                    want[(y * 4 + x) * 2 + c] = input[source];
+                }
+            }
+        }
+        assert_eq!(got, want);
+        assert!(depth_to_space(&input, size, 3).is_err());
+    }
+
+    #[test]
+    fn padding_puts_zeros_around_the_map() {
+        let (got, out) = pad(&[1.0, 2.0, 3.0, 4.0], Size::new(1, 2, 2), [1, 0, 0, 1]).unwrap();
+        assert_eq!(out, Size::new(2, 3, 2));
+        assert_eq!(
+            got,
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 0.0, 0.0]
+        );
     }
 
     #[test]

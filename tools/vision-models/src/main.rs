@@ -1,11 +1,9 @@
 //! Writes burn code for each ONNX model into `crates/vision/src/generated`,
 //! and its weights (`.bpk`) into the folder given as the second argument.
-//! Names after that pick the models; with none, the selection models.
+//! Names after that pick the models; with none, both.
 //!
 //! ```text
 //! cargo run --release -- ../ml-bench/models ../../../local-files/models/vision
-//! cargo run --release -- ONNX_DIR ../../../local-files/models/detect \
-//!     person_detection_mediapipe_2023mar
 //! ```
 
 #![forbid(unsafe_code)]
@@ -15,17 +13,10 @@ use std::process::ExitCode;
 
 use burn_onnx::{LoadStrategy, ModelGen};
 
-/// The ONNX files the vision crate runs, by the name its code uses.
-/// YuNet and the palm detector are not ones: the vision crate reads their
-/// ONNX files on `cutlass-ml`.
-const MODELS: [&str; 3] = [
-    "mobile_sam_image_encoder",
-    "sam_mask_decoder_lowres",
-    "person_detection_mediapipe_2023mar",
-];
-
-/// The models converted when no names are given.
-const SELECTION: [&str; 2] = ["mobile_sam_image_encoder", "sam_mask_decoder_lowres"];
+/// The ONNX files the vision crate runs on burn, by the name its code
+/// uses: the selection models. The subject detectors are not ones: the
+/// vision crate reads their ONNX files on `cutlass-ml`.
+const MODELS: [&str; 2] = ["mobile_sam_image_encoder", "sam_mask_decoder_lowres"];
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -33,7 +24,7 @@ fn main() -> ExitCode {
         return fail("usage: vision-models ONNX_DIR WEIGHTS_DIR [NAME...]");
     };
     let names: Vec<&str> = if names.is_empty() {
-        SELECTION.to_vec()
+        MODELS.to_vec()
     } else {
         names.iter().map(String::as_str).collect()
     };

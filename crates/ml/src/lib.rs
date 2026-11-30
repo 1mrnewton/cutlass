@@ -42,11 +42,13 @@ mod onnx;
 mod ops;
 
 pub use bytes::Quantized;
-pub use conv::{Conv2d, Size, Window, max_pool, prelu, resize_bilinear, upsample};
+pub use conv::{
+    Conv2d, Size, Window, depth_to_space, max_pool, pad, prelu, resize_bilinear, upsample,
+};
 pub use float::{Matrix, product};
 pub use linear::{Linear, Precision};
 pub use onnx::{Node, Onnx};
-pub use ops::{erf, exp, gelu, layer_norm, relu, sigmoid, silu, softmax_rows};
+pub use ops::{clip, erf, exp, gelu, layer_norm, relu, sigmoid, silu, softmax_rows};
 
 /// Inner steps taken per block, so a strip of `A` and a panel of `B` for
 /// one block both sit in the first-level cache.

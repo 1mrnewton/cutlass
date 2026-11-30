@@ -33,36 +33,114 @@ const POOL_STEP: u64 = 1 << 20;
 /// The most floats a deformable convolution lays out at once.
 const STRIP_FLOATS: usize = 1 << 25;
 
-/// Buffers waiting to be used again, by size.
+/// Buffers waiting to be used again, by size, shared by every graph on a
+/// GPU.
+///
+/// A buffer given back may still be read or written by work a graph has
+/// recorded and not yet submitted, and a graph on another thread could
+/// take it, write it and submit first. So a buffer given back waits until
+/// every graph that had work unsubmitted when it came back has submitted
+/// it: the queue runs submissions in order, and no graph can record new
+/// work on a buffer no map holds. A graph need not wait for its own work,
+/// which runs in the order it was recorded.
 #[derive(Default)]
 pub(crate) struct Pool {
     free: Mutex<Free>,
 }
 
 /// The pool's buffers, each size's in the order they were given back
-/// (with the count of givings at that time), and their bytes.
+/// (with the count of givings at that time), and their bytes; the buffers
+/// still waiting, each with the moment it came back; and the graphs with
+/// work unsubmitted, each with the moment it began.
 #[derive(Default)]
 struct Free {
     sizes: HashMap<u64, Vec<(u64, wgpu::Buffer)>>,
     bytes: u64,
     given: u64,
+    /// Counts givings back and graphs beginning work: the moments above.
+    moment: u64,
+    waiting: Vec<(u64, wgpu::Buffer)>,
+    open: HashMap<u64, u64>,
+    graphs: u64,
 }
 
 impl Pool {
-    fn take(&self, size: u64) -> Option<wgpu::Buffer> {
+    /// A buffer of `size` for graph `graph`: a kept one, or one still
+    /// waiting only on `graph`'s own work, which runs in the order it was
+    /// recorded.
+    fn take(&self, size: u64, graph: u64) -> Option<wgpu::Buffer> {
         let mut free = self.free.lock().ok()?;
-        let (_, buffer) = free.sizes.get_mut(&size)?.pop()?;
-        free.bytes -= size;
-        Some(buffer)
+        if let Some((_, buffer)) = free.sizes.get_mut(&size).and_then(Vec::pop) {
+            free.bytes -= size;
+            return Some(buffer);
+        }
+        let first = free
+            .open
+            .iter()
+            .filter(|(open, _)| **open != graph)
+            .map(|(_, moment)| *moment)
+            .min()
+            .unwrap_or(u64::MAX);
+        let at = free
+            .waiting
+            .iter()
+            .position(|(moment, buffer)| *moment < first && buffer.size() == size)?;
+        Some(free.waiting.remove(at).1)
+    }
+
+    /// A new graph's number.
+    fn graph(&self) -> u64 {
+        self.free.lock().map_or(0, |mut free| {
+            free.graphs += 1;
+            free.graphs
+        })
+    }
+
+    /// Graph `graph` began recording work it has not submitted.
+    fn opened(&self, graph: u64) {
+        if let Ok(mut free) = self.free.lock() {
+            free.moment += 1;
+            let moment = free.moment;
+            free.open.insert(graph, moment);
+        }
+    }
+
+    /// Graph `graph` submitted its work, or dropped it unsubmitted.
+    fn submitted(&self, graph: u64) {
+        if let Ok(mut free) = self.free.lock() {
+            free.open.remove(&graph);
+            Self::settle(&mut free);
+        }
+    }
+
+    /// Gives `buffer` back, to be used again once it is safe.
+    fn give(&self, buffer: wgpu::Buffer) {
+        if let Ok(mut free) = self.free.lock() {
+            free.moment += 1;
+            let moment = free.moment;
+            free.waiting.push((moment, buffer));
+            Self::settle(&mut free);
+        }
+    }
+
+    /// Keeps each waiting buffer given back before every open graph began.
+    fn settle(free: &mut Free) {
+        let first = free.open.values().copied().min().unwrap_or(u64::MAX);
+        let ready = free.waiting.partition_point(|(moment, _)| *moment < first);
+        let ready: Vec<wgpu::Buffer> = free
+            .waiting
+            .drain(..ready)
+            .map(|(_, buffer)| buffer)
+            .collect();
+        for buffer in ready {
+            Self::keep(free, buffer);
+        }
     }
 
     /// Keeps `buffer`, freeing the buffers given back longest ago while
     /// the pool holds more than [`POOL_BYTES`]: a run whose sizes have
     /// changed then keeps the new sizes, not the old.
-    fn give(&self, buffer: wgpu::Buffer) {
-        let Ok(mut free) = self.free.lock() else {
-            return;
-        };
+    fn keep(free: &mut Free, buffer: wgpu::Buffer) {
         let size = buffer.size();
         free.given += 1;
         let given = free.given;
@@ -460,6 +538,8 @@ impl Pipelines {
 pub struct GpuGraph {
     gpu: Arc<Gpu>,
     pipes: Arc<Pipelines>,
+    /// Its number in the GPU's pool.
+    id: u64,
     /// The pass being recorded into, ended before its encoder.
     pass: Option<Box<wgpu::ComputePass<'static>>>,
     /// What has been recorded and not yet submitted.
@@ -468,6 +548,17 @@ pub struct GpuGraph {
     recorded: usize,
     /// Which of a pair of pipelines: 1 for half precision.
     precision: usize,
+}
+
+impl Drop for GpuGraph {
+    /// Work recorded and not submitted never runs: the pool need not wait
+    /// for it.
+    fn drop(&mut self) {
+        self.pass = None;
+        if self.encoder.take().is_some() {
+            self.gpu.pool.submitted(self.id);
+        }
+    }
 }
 
 fn device(error: GpuError) -> MlError {
@@ -621,9 +712,11 @@ impl GpuGraph {
             gpu.graph
                 .get_or_init(|| Arc::new(Pipelines::new(&gpu.device, half))),
         );
+        let id = gpu.pool.graph();
         Self {
             gpu,
             pipes,
+            id,
             pass: None,
             encoder: None,
             recorded: 0,
@@ -662,12 +755,14 @@ impl GpuGraph {
         self.pass = None;
         if let Some(encoder) = self.encoder.take() {
             self.gpu.queue.submit([encoder.finish()]);
+            self.gpu.pool.submitted(self.id);
         }
     }
 
     /// `record` given the pass being recorded.
     fn recording<R>(&mut self, record: impl FnOnce(&mut Recorder<'_>) -> R) -> R {
         let encoder = self.encoder.take().unwrap_or_else(|| {
+            self.gpu.pool.opened(self.id);
             self.gpu
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor::default())
@@ -719,7 +814,7 @@ impl GpuGraph {
             return Err(MlError::Shape);
         }
         let size = pooled_size(size).min(limit);
-        if let Some(buffer) = self.gpu.pool.take(size) {
+        if let Some(buffer) = self.gpu.pool.take(size, self.id) {
             return Ok(buffer);
         }
         Ok(self.gpu.device.create_buffer(&wgpu::BufferDescriptor {

@@ -979,3 +979,60 @@ fn maps_sharing_a_rounded_buffer_match_the_cpu() {
         });
     }
 }
+
+#[test]
+fn a_buffer_given_back_waits_for_the_graphs_still_using_it() {
+    let Some(gpu) = gpu() else { return };
+    // Two MiB of floats, a whole number of the pool's steps, so the map
+    // graph B makes is the size of the one graph A gives back.
+    let shape = Shape::rows(1, 1 << 19);
+    let ones = vec![1.0; 1 << 19];
+    let threes = vec![3.0; 1 << 19];
+    let mut a = GpuGraph::new(Arc::clone(&gpu));
+    let mut b = GpuGraph::new(Arc::clone(&gpu));
+    // A records a read of x and lets x go, its work not yet submitted.
+    let x = a.tensor(&ones, shape).unwrap();
+    let doubled = a.unary(Act::Affine(2.0, 0.0), &x).unwrap();
+    drop(x);
+    // B makes a map as large and submits before A does.
+    let t = b.tensor(&threes, shape).unwrap();
+    let same = b.unary(Act::Affine(1.0, 0.0), &t).unwrap();
+    assert!(b.read(&same).unwrap().iter().all(|&v| v == 3.0));
+    // A's read of x still finds what x held.
+    let got = a.read(&doubled).unwrap();
+    assert!(got.iter().all(|&v| v == 2.0), "{:?}", &got[..4]);
+}
+
+#[test]
+fn a_graph_uses_again_at_once_what_only_its_own_work_holds() {
+    let Some(gpu) = gpu() else { return };
+    let pool = super::Pool::default();
+    let size = 1 << 20;
+    let buffer = || {
+        gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        })
+    };
+    let (one, two) = (pool.graph(), pool.graph());
+    // Only graph one has work open: it may take its buffer back at once,
+    // another graph may not.
+    pool.opened(one);
+    pool.give(buffer());
+    assert!(pool.take(size, two).is_none());
+    assert!(pool.take(size, one).is_some());
+    // With graph two's work open too, neither may until two submits.
+    pool.give(buffer());
+    pool.opened(two);
+    pool.give(buffer());
+    assert!(pool.take(size, one).is_some(), "given before two began");
+    assert!(pool.take(size, one).is_none());
+    pool.submitted(two);
+    assert!(pool.take(size, one).is_some());
+    // Once nothing is open, every buffer is kept for anyone.
+    pool.submitted(one);
+    pool.give(buffer());
+    assert!(pool.take(size, two).is_some());
+}

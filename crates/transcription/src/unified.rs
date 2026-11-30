@@ -20,6 +20,7 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use cutlass_ml::{Linear, Precision, relu, sigmoid};
@@ -42,6 +43,10 @@ const BLANK: usize = 1024;
 const MELS: usize = NEMO.mels;
 const BINS: usize = N_FFT / 2 + 1;
 const MAX_SYMBOLS: usize = 10;
+/// Pieces whose words are still being found while the next is encoded.
+const PENDING: usize = 2;
+/// Frames the joint looks at in one product during the search.
+const RUN: usize = 8;
 const CHUNK_SAMPLES: usize = 16_000 * 30;
 const ARCHIVE: &str = "parakeet-unified-en-0.6b.nemo";
 
@@ -63,6 +68,11 @@ pub struct Stages {
     /// Moving each word's start back to where its sound begins.
     pub onsets: Duration,
 }
+
+/// A piece's words, and the time its search and its onsets took.
+type Decoded = Result<(Vec<RecognizedWord>, Duration, Duration), RecognizeError>;
+/// A piece being decoded on its own thread.
+type Decoding<'a> = std::thread::ScopedJoinHandle<'a, Decoded>;
 
 /// Where the encoder runs.
 enum Encoder {
@@ -100,6 +110,10 @@ pub struct ParakeetUnified {
     /// One row of [`PRED`] per class.
     embed: Vec<f32>,
     layer0: Gate,
+    /// Each class's embedding through layer 0's input weights, made the
+    /// first time the class is heard: speech says the same pieces again
+    /// and again, and this is a quarter of a step's work.
+    entered: Vec<OnceLock<Vec<f32>>>,
     layer1: Gate,
     predict: Linear,
     encode: Linear,
@@ -288,6 +302,7 @@ impl ParakeetUnified {
             encoder,
             embed: weights.get("decoder.prediction.embed.weight", &[CLASSES, PRED])?,
             layer0: load_gate(weights, 0)?,
+            entered: (0..CLASSES).map(|_| OnceLock::new()).collect(),
             layer1: load_gate(weights, 1)?,
             predict: linear(weights, "joint.pred", PRED, PRED)?,
             encode: linear(weights, "joint.enc", PRED, HIDDEN)?,
@@ -330,30 +345,35 @@ impl ParakeetUnified {
                 actual: pcm.sample_rate,
             });
         }
+        // Each 30 s piece is decoded on a thread of its own while the
+        // next one is encoded: with the encoder on the GPU the CPU would
+        // otherwise wait, and a long clip then costs about the encoder's
+        // time alone. At most PENDING pieces wait to be decoded.
         let mut words = Vec::new();
-        let mut offset = 0;
-        while offset < pcm.samples.len() {
-            let end = (offset + CHUNK_SAMPLES).min(pcm.samples.len());
-            let encoder: Option<&mut EncoderFn<'_>> = match &mut encoder {
-                Some(encoder) => Some(&mut **encoder),
-                None => None,
-            };
-            let mut part = self.recognize_span(&pcm.samples[offset..end], encoder, stages)?;
-            let shift = i64::try_from(offset / (features::SAMPLE_RATE as usize / 1_000))
-                .map_err(|_| RecognizeError::WordTime)?;
-            for word in &mut part {
-                word.start_ms = word
-                    .start_ms
-                    .checked_add(shift)
-                    .ok_or(RecognizeError::WordTime)?;
-                word.end_ms = word
-                    .end_ms
-                    .checked_add(shift)
-                    .ok_or(RecognizeError::WordTime)?;
+        std::thread::scope(|scope| -> Result<(), RecognizeError> {
+            let mut pending = std::collections::VecDeque::new();
+            let mut offset = 0;
+            while offset < pcm.samples.len() {
+                let end = (offset + CHUNK_SAMPLES).min(pcm.samples.len());
+                let encoder: Option<&mut EncoderFn<'_>> = match &mut encoder {
+                    Some(encoder) => Some(&mut **encoder),
+                    None => None,
+                };
+                let samples = &pcm.samples[offset..end];
+                if let Some(encoded) = self.encode_span(samples, encoder, stages)? {
+                    if pending.len() == PENDING {
+                        self.take_decoded(&mut pending, &mut words, stages)?;
+                    }
+                    let decoding = scope.spawn(move || self.decode_span(samples, &encoded));
+                    pending.push_back((offset, decoding));
+                }
+                offset = end;
             }
-            words.append(&mut part);
-            offset = end;
-        }
+            while !pending.is_empty() {
+                self.take_decoded(&mut pending, &mut words, stages)?;
+            }
+            Ok(())
+        })?;
         if words.is_empty() {
             Ok(Vec::new())
         } else {
@@ -361,19 +381,51 @@ impl ParakeetUnified {
         }
     }
 
-    fn recognize_span(
+    /// Waits for the oldest piece's words and adds them, moved to where
+    /// the piece starts in the clip.
+    fn take_decoded(
+        &self,
+        pending: &mut std::collections::VecDeque<(usize, Decoding<'_>)>,
+        words: &mut Vec<RecognizedWord>,
+        stages: &mut Stages,
+    ) -> Result<(), RecognizeError> {
+        let Some((offset, decoding)) = pending.pop_front() else {
+            return Ok(());
+        };
+        let (mut part, decoder, onsets) = decoding.join().map_err(|_| RecognizeError::Model)??;
+        stages.decoder += decoder;
+        stages.onsets += onsets;
+        let shift = i64::try_from(offset / (features::SAMPLE_RATE as usize / 1_000))
+            .map_err(|_| RecognizeError::WordTime)?;
+        for word in &mut part {
+            word.start_ms = word
+                .start_ms
+                .checked_add(shift)
+                .ok_or(RecognizeError::WordTime)?;
+            word.end_ms = word
+                .end_ms
+                .checked_add(shift)
+                .ok_or(RecognizeError::WordTime)?;
+        }
+        words.append(&mut part);
+        Ok(())
+    }
+
+    /// One piece's encoder output, or `None` when it is too short for a
+    /// frame.
+    fn encode_span(
         &self,
         samples: &[f32],
         encoder: Option<&mut EncoderFn<'_>>,
         stages: &mut Stages,
-    ) -> Result<Vec<RecognizedWord>, RecognizeError> {
+    ) -> Result<Option<Vec<f32>>, RecognizeError> {
         let started = Instant::now();
         let mel = features::nemo_mel(samples, &self.window, &self.filterbank, MELS)
             .map_err(|_| RecognizeError::Model)?;
         let frames = mel.len() / MELS;
         stages.mel += started.elapsed();
         if frames == 0 {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         let started = Instant::now();
         let encoded = match encoder {
@@ -386,37 +438,68 @@ impl ParakeetUnified {
             }
         };
         stages.encoder += started.elapsed();
+        Ok(Some(encoded))
+    }
+
+    /// One piece's words from its encoder output, and the time its search
+    /// and its onsets took.
+    fn decode_span(&self, samples: &[f32], encoded: &[f32]) -> Decoded {
         let started = Instant::now();
         let time = encoded.len() / HIDDEN;
         // The joint's view of every frame, in one product.
         let acoustic = self
             .encode
-            .forward(&encoded, time)
+            .forward(encoded, time)
             .map_err(|_| RecognizeError::Model)?;
-        let (mut hidden, mut state) = self.prime(BLANK).map_err(|_| RecognizeError::Model)?;
+        let (mut predicted, mut state) = self.prime(BLANK).map_err(|_| RecognizeError::Model)?;
         let mut spans = Vec::new();
-        for (frame, acoustic) in acoustic.chunks(PRED).enumerate() {
-            for _ in 0..MAX_SYMBOLS {
-                let token = self.choose(acoustic, &hidden)?;
-                if token == BLANK {
-                    break;
-                }
-                spans.push(Span {
-                    token,
-                    start: frame,
-                    end: frame,
-                });
-                (hidden, state) = self.step(token, state).map_err(|_| RecognizeError::Model)?;
+        // Greedy search: at each frame, classes until a blank (at most
+        // MAX_SYMBOLS), the prediction moving on with each one heard. Most
+        // frames are blank, and a blank leaves the prediction as it was,
+        // so the joint looks at the next RUN frames in one product and the
+        // search takes them up to the first class heard; past that the
+        // prediction changes and those frames are looked at again.
+        let mut frame = 0;
+        let mut symbols = 0;
+        while frame < time {
+            let run = (time - frame).min(RUN);
+            let rows = acoustic
+                .get(frame * PRED..(frame + run) * PRED)
+                .ok_or(RecognizeError::Model)?;
+            let best = self.choose(rows, &predicted, run)?;
+            let Some((ahead, token)) = best
+                .iter()
+                .enumerate()
+                .find(|(_, token)| **token != BLANK)
+                .map(|(ahead, token)| (ahead, *token))
+            else {
+                frame += run;
+                symbols = 0;
+                continue;
+            };
+            if ahead > 0 {
+                frame += ahead;
+                symbols = 0;
+            }
+            spans.push(Span {
+                token,
+                start: frame,
+                end: frame,
+            });
+            (predicted, state) = self.step(token, state).map_err(|_| RecognizeError::Model)?;
+            symbols += 1;
+            if symbols == MAX_SYMBOLS {
+                frame += 1;
+                symbols = 0;
             }
         }
         let mut words = parakeet::pieces_to_words(&spans, &self.vocab, ENCODER_HOP_MS, true)
             .map_err(|_| RecognizeError::Search)?;
-        stages.decoder += started.elapsed();
+        let decoder = started.elapsed();
         let started = Instant::now();
         // RNN-T gives a word near its end; its start is where the sound is.
         crate::onset::pull_starts(&mut words, samples, features::SAMPLE_RATE);
-        stages.onsets += started.elapsed();
-        Ok(words)
+        Ok((words, decoder, started.elapsed()))
     }
 
     fn prime(&self, token: usize) -> Result<(Vec<f32>, LstmState), ModelError> {
@@ -429,46 +512,74 @@ impl ParakeetUnified {
         self.step(token, state)
     }
 
+    /// The prediction network after `token`: the joint's view of its
+    /// output, and its new memory. The view changes only when a token is
+    /// heard, so it is made here once rather than at every frame.
     fn step(&self, token: usize, state: LstmState) -> Result<(Vec<f32>, LstmState), ModelError> {
-        let embedded = self
-            .embed
-            .get(token * PRED..(token + 1) * PRED)
-            .ok_or(ModelError::Shape)?;
-        let (h0, c0) = gate_step(&self.layer0, embedded, &state.h0, &state.c0)?;
+        let entered = match self.entered.get(token) {
+            Some(cell) => match cell.get() {
+                Some(sums) => sums,
+                None => {
+                    let embedded = self
+                        .embed
+                        .get(token * PRED..(token + 1) * PRED)
+                        .ok_or(ModelError::Shape)?;
+                    let sums = ml(self.layer0.input.forward(embedded, 1))?;
+                    // Another thread may have made the same row first.
+                    let _ = cell.set(sums);
+                    cell.get().ok_or(ModelError::Shape)?
+                }
+            },
+            None => return Err(ModelError::Shape),
+        };
+        let (h0, c0) = gate_sums(&self.layer0.hidden, entered.clone(), &state.h0, &state.c0)?;
         let (h1, c1) = gate_step(&self.layer1, &h0, &state.h1, &state.c1)?;
-        Ok((h1.clone(), LstmState { h0, c0, h1, c1 }))
+        let predicted = ml(self.predict.forward(&h1, 1))?;
+        Ok((predicted, LstmState { h0, c0, h1, c1 }))
     }
 
-    /// The most likely class for one frame's `acoustic` row after the
-    /// tokens that led to `hidden`.
-    fn choose(&self, acoustic: &[f32], hidden: &[f32]) -> Result<usize, RecognizeError> {
-        let mut mixed = self
-            .predict
-            .forward(hidden, 1)
-            .map_err(|_| RecognizeError::Model)?;
-        for (mixed, acoustic) in mixed.iter_mut().zip(acoustic) {
-            *mixed += acoustic;
+    /// The most likely class for each of `rows` frames' `acoustic` rows
+    /// after the tokens whose prediction is `predicted`.
+    fn choose(
+        &self,
+        acoustic: &[f32],
+        predicted: &[f32],
+        rows: usize,
+    ) -> Result<Vec<usize>, RecognizeError> {
+        if acoustic.len() != rows * PRED || predicted.len() != PRED {
+            return Err(RecognizeError::Model);
+        }
+        let mut mixed = acoustic.to_vec();
+        for row in mixed.chunks_mut(PRED) {
+            for (mixed, predicted) in row.iter_mut().zip(predicted) {
+                *mixed += predicted;
+            }
         }
         relu(&mut mixed);
         let logits = self
             .joint
-            .forward(&mixed, 1)
+            .forward(&mixed, rows)
             .map_err(|_| RecognizeError::Model)?;
-        if logits.len() != CLASSES {
+        if logits.len() != rows * CLASSES {
             return Err(RecognizeError::Model);
         }
-        let mut best = 0;
-        let mut score = f32::NEG_INFINITY;
-        for (index, value) in logits.iter().enumerate() {
-            if !value.is_finite() {
-                return Err(RecognizeError::Search);
-            }
-            if *value > score {
-                score = *value;
-                best = index;
-            }
-        }
-        Ok(best)
+        logits
+            .chunks(CLASSES)
+            .map(|row| {
+                let mut best = 0;
+                let mut score = f32::NEG_INFINITY;
+                for (index, value) in row.iter().enumerate() {
+                    if !value.is_finite() {
+                        return Err(RecognizeError::Search);
+                    }
+                    if *value > score {
+                        score = *value;
+                        best = index;
+                    }
+                }
+                Ok(best)
+            })
+            .collect()
     }
 }
 
@@ -490,8 +601,25 @@ fn gate_step(
     hidden: &[f32],
     cell: &[f32],
 ) -> Result<(Vec<f32>, Vec<f32>), ModelError> {
-    let mut sums = ml(layer.input.forward(input, 1))?;
-    let from_hidden = ml(layer.hidden.forward(hidden, 1))?;
+    gate_sums(
+        &layer.hidden,
+        ml(layer.input.forward(input, 1))?,
+        hidden,
+        cell,
+    )
+}
+
+/// [`gate_step`] with the input's part of the gates' sums already made.
+fn gate_sums(
+    from_hidden: &Linear,
+    mut sums: Vec<f32>,
+    hidden: &[f32],
+    cell: &[f32],
+) -> Result<(Vec<f32>, Vec<f32>), ModelError> {
+    let from_hidden = ml(from_hidden.forward(hidden, 1))?;
+    if sums.len() != from_hidden.len() {
+        return Err(ModelError::Shape);
+    }
     for (sum, value) in sums.iter_mut().zip(&from_hidden) {
         *sum += value;
     }

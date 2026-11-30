@@ -1239,24 +1239,43 @@ impl Matting {
     }
 
     /// The share of each pixel kept, `side` by `side`, for `image`.
+    #[cfg(test)]
     fn kept(&mut self, image: &Image<'_>) -> Result<Vec<f32>, VisionError> {
+        self.kept_at(image, None)
+    }
+
+    /// What [`Self::kept`] gives, scaled to `size` (height, width) on the
+    /// model's processor before it is read, when there is a size.
+    fn kept_at(
+        &mut self,
+        image: &Image<'_>,
+        size: Option<(usize, usize)>,
+    ) -> Result<Vec<f32>, VisionError> {
         matte_frame::check(image)?;
         let side = self.side as usize;
         let values = matte_frame::pixels(image, (self.side, self.side), MEAN, SPREAD)?;
         let shape = Shape::image(side, side, 3);
         match &mut self.built {
-            Built::Cpu { net, masks } => run_on(&mut Cpu, net, masks, &values, shape),
+            Built::Cpu { net, masks } => run_at(&mut Cpu, net, masks, &values, shape, size),
             Built::Gpu {
                 gpu,
                 half,
                 net,
                 masks,
-            } => run_on(&mut Place::graph(gpu, *half), net, masks, &values, shape),
+            } => run_at(
+                &mut Place::graph(gpu, *half),
+                net,
+                masks,
+                &values,
+                shape,
+                size,
+            ),
         }
         .map_err(model_error)
     }
 }
 
+#[cfg(test)]
 fn run_on<B: Backend>(
     b: &mut B,
     net: &Net<B>,
@@ -1264,8 +1283,32 @@ fn run_on<B: Backend>(
     values: &[f32],
     shape: Shape,
 ) -> Result<Vec<f32>, MlError> {
+    run_at(b, net, masks, values, shape, None)
+}
+
+/// [`run_on`], the share kept scaled to `size` (height, width) bilinearly
+/// with half-pixel centres, as PyTorch's `interpolate(...,
+/// align_corners=False)`, before it is read: the frame's size, on the GPU
+/// in place of the CPU.
+fn run_at<B: Backend>(
+    b: &mut B,
+    net: &Net<B>,
+    masks: &mut Masks<B>,
+    values: &[f32],
+    shape: Shape,
+    size: Option<(usize, usize)>,
+) -> Result<Vec<f32>, MlError> {
     let x = b.tensor(values, shape)?;
-    let kept = net.forward(b, &x, masks)?;
+    let mut kept = net.forward(b, &x, masks)?;
+    let s = b.shape(&kept);
+    if let Some((h, w)) = size
+        && (s.h, s.w) != (h, w)
+    {
+        let bilinear = Resize::Bilinear {
+            align_corners: false,
+        };
+        kept = b.resize(&kept, h, w, bilinear)?;
+    }
     b.read(&kept)
 }
 
@@ -1286,9 +1329,9 @@ impl Matter for Matting {
     }
 
     fn matte(&mut self, image: &Image<'_>) -> Result<Matte, VisionError> {
-        let kept = self.kept(image)?;
-        let side = self.side as usize;
-        matte_frame::to_matte_from(&kept, (side, side), image.width, image.height)
+        let size = (image.height as usize, image.width as usize);
+        let kept = self.kept_at(image, Some(size))?;
+        crate::matte_net::matte(&kept, image.width, image.height)
     }
 }
 

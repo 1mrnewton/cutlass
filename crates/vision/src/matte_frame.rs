@@ -6,7 +6,7 @@
 //! as the model was trained, and the answer is scaled back to the frame's
 //! size with half-pixel centres and kept as bytes.
 
-use crate::{Image, Matte, VisionError};
+use crate::{Image, VisionError};
 
 /// The longest side a frame given to a matter may have. The matte comes
 /// back at the frame's size, so this bounds what one call holds.
@@ -86,46 +86,6 @@ pub(crate) fn pixels(
         .iter()
         .flat_map(|pixel| [0, 1, 2].map(|c| (f32::from(pixel[c]) / 255.0 - mean[c]) / spread[c]))
         .collect())
-}
-
-/// A share kept, 0 to 1, `size` (height, width) values row by row, as a
-/// matte at `width` by `height`: resized with half-pixel centres on the
-/// CPU, as PyTorch's `interpolate(..., align_corners=False)`.
-pub(crate) fn to_matte_from(
-    kept: &[f32],
-    size: (usize, usize),
-    width: u32,
-    height: u32,
-) -> Result<Matte, VisionError> {
-    use cutlass_ml::graph::{Backend, Cpu, Resize, Shape};
-    let failed = |error: cutlass_ml::MlError| VisionError::Model {
-        message: error.to_string(),
-    };
-    let (h, w) = size;
-    let mut cpu = Cpu;
-    let kept = cpu.tensor(kept, Shape::image(h, w, 1)).map_err(failed)?;
-    let (rows, cols) = (height as usize, width as usize);
-    let resized = if (rows, cols) == (h, w) {
-        kept
-    } else {
-        cpu.resize(
-            &kept,
-            rows,
-            cols,
-            Resize::Bilinear {
-                align_corners: false,
-            },
-        )
-        .map_err(failed)?
-    };
-    let alpha = resized
-        .values()
-        .iter()
-        .map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
-        .collect();
-    Matte::new(width, height, alpha).ok_or_else(|| VisionError::Model {
-        message: "a matte of another size than the frame".into(),
-    })
 }
 
 /// Real frames for timing and for looking at a matter's mattes, which no
@@ -241,7 +201,7 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_is_normalized_and_a_share_comes_back_as_bytes() {
+    fn a_frame_is_normalized() {
         let rgb = [0, 255, 51, 255, 0, 51];
         let image = Image {
             width: 2,
@@ -251,9 +211,6 @@ mod tests {
         let got = pixels(&image, (2, 1), [0.5; 3], [0.5; 3]).unwrap();
         let want = [-1.0, 1.0, -0.6, 1.0, -1.0, -0.6];
         assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6));
-        let matte = to_matte_from(&[0.0, 1.0], (1, 2), 4, 1).unwrap();
-        assert_eq!(matte.alpha, [0, 64, 191, 255]);
-        assert_eq!(to_matte_from(&[0.2], (1, 1), 3, 2).unwrap().alpha, [51; 6]);
     }
 
     #[test]
@@ -275,12 +232,5 @@ mod tests {
             pixels(&image, (4, 2), mean, spread).unwrap().len(),
             4 * 2 * 3
         );
-    }
-
-    #[test]
-    fn a_share_of_another_size_than_it_says_is_refused() {
-        let kept = [0.0, 0.25, 1.0, 0.5, 0.75, 2.0];
-        assert!(to_matte_from(&kept, (2, 3), 7, 5).is_ok());
-        assert!(to_matte_from(&kept, (2, 2), 2, 2).is_err());
     }
 }

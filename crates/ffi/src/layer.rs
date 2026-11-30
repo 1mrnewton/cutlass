@@ -3,8 +3,8 @@
 //! room, else on a new one.
 
 use cutlass_editor::{
-    FreshIds, STICKER_LENGTH, StickerFile, StickerPlace, free_row, freehand, shape_cards,
-    shape_of_card, sticker_length, sticker_requests,
+    FreshIds, STICKER_LENGTH, StickerFile, StickerPlace, free_row, shape_cards, shape_of_card,
+    sticker_length, sticker_requests,
 };
 use cutlass_model::{Draft, MaterialId, Micros, SegmentId, TrackId, TrackType};
 use cutlass_session::Request;
@@ -150,28 +150,19 @@ pub(crate) fn shape_at_request(
     Ok((requests, segment_id))
 }
 
-/// The request that places a freehand stroke through `trace`, canvas
-/// pixels from the top left, y down, at `at`, and its clip's id.
+/// The requests that place a freehand stroke through `trace`, canvas
+/// pixels from the top left, y down, at `at` in `color` and `width`, and
+/// its clip's id, as the desktop places one.
 pub(crate) fn stroke_request(
     draft: &Draft,
     trace: &[[f64; 2]],
     at: Micros,
+    color: &str,
+    width: f64,
 ) -> Result<(Vec<Request>, SegmentId), FfiError> {
-    let canvas = (draft.canvas_config.width, draft.canvas_config.height);
-    let points = freehand(trace, canvas).ok_or_else(|| refused("the stroke is too short"))?;
-    let start = Micros(at.0.max(0));
     let mut ids = FreshIds::new(draft, 0);
-    // A shape opens its sticker row itself when the row is new.
-    let (track_id, _) = sticker_row(draft, &mut ids, start, STICKER_LENGTH);
-    let segment_id = SegmentId::new(ids.make("seg"));
-    let requests = vec![Request::DrawShape {
-        track_id,
-        segment_id: segment_id.clone(),
-        material_id: MaterialId::new(ids.make("shape")),
-        start,
-        duration: STICKER_LENGTH,
-        points,
-        closed: false,
-    }];
-    Ok((requests, segment_id))
+    cutlass_editor::stroke_requests(draft, trace, at, color, width, &mut |prefix| {
+        ids.make(prefix)
+    })
+    .ok_or_else(|| refused("the stroke is too short"))
 }

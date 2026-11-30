@@ -943,6 +943,10 @@ pub struct Shell {
     tracking: Option<follow::Tracking>,
     /// A shape being drawn with the pen, while the preview takes presses.
     pen: Option<cutlass_editor::PenPath>,
+    /// Whether the brush is up: each drag on the preview draws a line.
+    drawing: bool,
+    /// The brush's colour and width, kept between uses.
+    brush: shape::Brush,
     /// What each speech job heard, by id, for the assistant's tools.
     heard: std::collections::HashMap<String, Result<String, String>>,
     hearings: u64,
@@ -1108,6 +1112,8 @@ impl Shell {
             matte_failed: std::collections::HashSet::new(),
             tracking: None,
             pen: None,
+            drawing: false,
+            brush: shape::Brush::default(),
             heard: std::collections::HashMap::new(),
             hearings: 0,
             wants_speech_model: false,

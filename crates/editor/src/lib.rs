@@ -119,7 +119,10 @@ pub use mask::{
     mask_edit_requests, mask_handles, mask_pick, pen_art, text_box,
 };
 pub use media_place::{MediaPlace, extract_request, media_requests, sound_row};
-pub use pen::{FREEHAND_TOLERANCE, PEN_DRAG_MIN, PenPath, PenPress, freehand};
+pub use pen::{
+    FREEHAND_TOLERANCE, PEN_DRAG_MIN, PenPath, PenPress, STROKE_COLORS, STROKE_WIDTHS, freehand,
+    stroke_requests,
+};
 pub use project_choices::{
     COLOR_SPACES, PROJECT_RATES, PROJECT_RATIOS, PROJECT_RESOLUTIONS, ProjectSettings,
     color_space_name, is_drop_rate, next_canvas, next_color_space, next_rate, project_canvas,
@@ -132,7 +135,7 @@ pub use saved_look::{
     SavedBox, SavedGlow, SavedLook, look_glow_request, look_requests, read_looks, saved_look,
     write_looks,
 };
-pub use shape_shelf::{PEN_CARD, SHAPE_CARD_PREFIX, shape_cards, shape_of_card};
+pub use shape_shelf::{DRAW_CARD, PEN_CARD, SHAPE_CARD_PREFIX, shape_cards, shape_of_card};
 pub use snap::{SnapKind, SnapTarget, snap, snap_span, transition_middle};
 pub use stage::{
     MAX_SCALE, MIN_SCALE, NoText, Pose, SCALE_REACH, SNAP_REACH, StageAlign, StageBox,

@@ -1029,8 +1029,7 @@ impl PhoneHost {
         color: &str,
         width: f64,
     ) -> Result<SegmentId, FfiError> {
-        let (mut requests, segment_id) = layer::stroke_request(self.draft(), trace, at)?;
-        requests.push(shape::pen_request(&segment_id, color, width));
+        let (requests, segment_id) = layer::stroke_request(self.draft(), trace, at, color, width)?;
         self.apply(self.revision(), &requests)?;
         Ok(segment_id)
     }

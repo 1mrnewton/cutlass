@@ -243,6 +243,8 @@ pub struct ViewState {
     mask_drag: Option<cutlass_editor::MaskGesture>,
     /// The canvas pixels a brush has gone through in this stroke.
     brush_trace: Vec<(f64, f64)>,
+    /// The canvas pixels a freehand line has gone through so far.
+    draw_trace: Vec<[f64; 2]>,
     /// The selected clips' boxes as each recent revision of the draft
     /// placed them, newest last, so the box drawn matches the picture on
     /// the canvas and never runs ahead of it.
@@ -369,6 +371,7 @@ impl Default for ViewState {
             stage_drag: None,
             mask_drag: None,
             brush_trace: Vec::new(),
+            draw_trace: Vec::new(),
             stage_seen: Vec::new(),
             preview_guides: false,
             preview_full: false,
@@ -2869,8 +2872,10 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
     if back.clicked() {
         view.library_picked.clear();
         view.library_anchor = None;
-        // The pen's card is lit while the pen is up, so it lets go too.
+        // The pen's and brush's cards are lit while they are up, so they
+        // let go too.
         shell.stop_pen();
+        shell.stop_drawing();
     }
     if bin
         && back.secondary_clicked()
@@ -3021,6 +3026,13 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
                     } else {
                         shell.start_pen()
                     }
+                } else if id == cutlass_editor::DRAW_CARD {
+                    if shell.drawing() {
+                        shell.stop_drawing();
+                        Ok(())
+                    } else {
+                        shell.start_drawing()
+                    }
                 } else if id.starts_with(cutlass_editor::SHAPE_CARD_PREFIX) {
                     shell.add_shape(&id)
                 } else if id.starts_with(cutlass_editor::TEMPLATE_CARD_PREFIX) {
@@ -3151,6 +3163,15 @@ fn shape_cards(query: &str) -> Vec<BinCard> {
             meta: String::new(),
             on_timeline: false,
             look: CardLook::Pen,
+        });
+    }
+    if query.is_empty() || "draw".contains(query) {
+        cards.push(BinCard {
+            id: cutlass_editor::DRAW_CARD.to_owned(),
+            name: "Draw".to_owned(),
+            meta: String::new(),
+            on_timeline: false,
+            look: CardLook::Brush,
         });
     }
     cards
@@ -3508,7 +3529,10 @@ fn card_grid(
         }
         let folder = card.look == CardLook::Folder;
         let pen = card.look == CardLook::Pen;
-        let lit = view.library_picked.contains(&card.id) || (pen && shell.pen().is_some());
+        let brush = card.look == CardLook::Brush;
+        let lit = view.library_picked.contains(&card.id)
+            || (pen && shell.pen().is_some())
+            || (brush && shell.drawing());
         // A file whose proxy is on the way shows a running clock by its
         // name, and one that plays its proxy a Proxy badge.
         let proxy = if bin {
@@ -3525,7 +3549,7 @@ fn card_grid(
             continue;
         }
         // A click picks the card. A drag only starts once the pointer moves.
-        let sense = if folder || pen {
+        let sense = if folder || pen || brush {
             Sense::click()
         } else {
             Sense::click_and_drag()
@@ -3534,16 +3558,20 @@ fn card_grid(
         if response.hovered() && plays_on_hover(&card.id) {
             hovered_effect = Some(card.id.as_str());
         }
-        if pen {
-            // The pen is a tool, not a clip: a click picks it up or puts
-            // it down.
+        if pen || brush {
+            // The pen and the brush are tools, not clips: a click picks one
+            // up or puts it down.
             if response.clicked() {
-                // Only the pen is lit while it is up.
+                // Only the tool is lit while it is up.
                 view.library_picked.clear();
                 view.library_anchor = None;
                 added = Some(card.id.clone());
             }
-            response.on_hover_text("Draw a shape on the preview");
+            response.on_hover_text(if pen {
+                "Draw a shape on the preview"
+            } else {
+                "Draw freehand lines on the preview"
+            });
             continue;
         }
         if folder {
@@ -3563,8 +3591,9 @@ fn card_grid(
                 view.library_anchor = Some(card.id.clone());
             } else {
                 pick_card(view, cards, &card.id, modifiers);
-                // Picking another card puts the pen down.
+                // Picking another card puts the pen and the brush down.
                 shell.stop_pen();
+                shell.stop_drawing();
             }
         }
         if response.secondary_clicked() {
@@ -3945,7 +3974,8 @@ fn fill_looks(shell: &mut Shell, ctx: &egui::Context, cards: &mut [BinCard]) {
                 | CardLook::Folder
                 | CardLook::Title(_)
                 | CardLook::Shape(_)
-                | CardLook::Pen => {}
+                | CardLook::Pen
+                | CardLook::Brush => {}
             }
         }
     });
@@ -3980,6 +4010,15 @@ fn paint_card_face(painter: &egui::Painter, rect: Rect, card: &BinCard) {
                 painter,
                 Rect::from_center_size(rect.center(), Vec2::splat(40.0)),
                 "draw",
+                tokens::TEXT,
+            );
+        }
+        CardLook::Brush => {
+            painter.rect_filled(rect, radius, tokens::ICON_BUTTON);
+            let _ = icons::paint(
+                painter,
+                Rect::from_center_size(rect.center(), Vec2::splat(40.0)),
+                "editText",
                 tokens::TEXT,
             );
         }
@@ -4078,6 +4117,8 @@ enum CardLook {
     Shape(cutlass_model::ShapeKind),
     /// The pen, which draws a shape on the preview.
     Pen,
+    /// The brush, which draws freehand lines on the preview.
+    Brush,
 }
 
 /// Where the library is looking: its folders, the one shown, and the order.
@@ -4385,6 +4426,7 @@ fn preview_panel(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
         && shell.painting().is_none()
         && shell.tracking().is_none()
         && shell.pen().is_none()
+        && !shell.drawing()
         && !masking;
     let hover = match (view.preview_canvas, canvas) {
         (Some(placed), Some(size)) if staging => stage_input(shell, ui, view, frame, placed, size),
@@ -4462,6 +4504,7 @@ fn preview_panel(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
         paint_layer(shell, ui, frame, placed, size);
         track_layer(shell, ui, view, frame, placed, size);
         pen_layer(shell, ui, frame, placed, size);
+        draw_layer(shell, ui, view, frame, placed, size);
     }
     if shell.take_mask_page()
         && let (Some(placed), Some(size)) = (view.preview_canvas, canvas)
@@ -4594,6 +4637,139 @@ fn pen_layer(shell: &mut Shell, ui: &mut Ui, frame: Rect, placed: Rect, size: Ve
             egui::Stroke::new(1.0, tokens::EXPORT),
             egui::StrokeKind::Middle,
         );
+    }
+}
+
+/// The brush on the preview: each drag draws a line in the brush's colour
+/// and width, placed at the playhead when the button lets go. A bar along
+/// the top picks the colour and the width.
+fn draw_layer(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    view: &mut ViewState,
+    frame: Rect,
+    placed: Rect,
+    size: Vec2,
+) {
+    if !shell.drawing() {
+        view.draw_trace.clear();
+        return;
+    }
+    let to_canvas = |pos: Pos2| {
+        let (x, y) = canvas_pixel(placed, size, pos);
+        [x, y]
+    };
+    // The bar first, so its swatches and slider take their own presses.
+    let swatch = 16.0;
+    let gap = 6.0;
+    let colors = cutlass_editor::STROKE_COLORS;
+    let slider_width = 120.0;
+    let bar_size = Vec2::new(
+        colors.len() as f32 * (swatch + gap) + slider_width + 24.0,
+        swatch + 14.0,
+    );
+    let bar = Rect::from_center_size(
+        Pos2::new(frame.center().x, frame.top() + 8.0 + bar_size.y / 2.0),
+        bar_size,
+    );
+    let painter = ui.painter().with_clip_rect(frame.intersect(ui.clip_rect()));
+    painter.rect_filled(bar, 8.0, Color32::from_black_alpha(170));
+    let chosen = shell.brush().color.clone();
+    for (index, color) in colors.iter().enumerate() {
+        let center = Pos2::new(
+            bar.left() + 12.0 + swatch / 2.0 + index as f32 * (swatch + gap),
+            bar.center().y,
+        );
+        let rect = Rect::from_center_size(center, Vec2::splat(swatch));
+        let response = ui
+            .interact(
+                rect,
+                ui.scope_id().with(("brush-color", index)),
+                Sense::click(),
+            )
+            .on_hover_text(*color);
+        painter.circle_filled(center, swatch / 2.0, swatch_color(color));
+        let on = color.eq_ignore_ascii_case(&chosen);
+        let ring = if on {
+            tokens::EXPORT
+        } else {
+            Color32::from_white_alpha(90)
+        };
+        painter.circle_stroke(
+            center,
+            swatch / 2.0 + 1.5,
+            egui::Stroke::new(if on { 2.0 } else { 1.0 }, ring),
+        );
+        if response.clicked() {
+            shell.set_brush_color(color);
+        }
+    }
+    let slider_rect = Rect::from_min_size(
+        Pos2::new(bar.right() - slider_width - 12.0, bar.top() + 4.0),
+        Vec2::new(slider_width, bar.height() - 8.0),
+    );
+    let (thinnest, thickest, _) = cutlass_editor::STROKE_WIDTHS;
+    let mut width = shell.brush().width;
+    let slid = ui
+        .put(
+            slider_rect,
+            egui::Slider::new(&mut width, thinnest..=thickest).show_value(false),
+        )
+        .on_hover_text("Width");
+    if slid.changed() {
+        shell.set_brush_width(width);
+    }
+    let area = placed.intersect(frame);
+    let response = ui
+        .interact(area, ui.scope_id().with("preview-draw"), Sense::drag())
+        .on_hover_cursor(egui::CursorIcon::Crosshair);
+    let over_bar = response
+        .interact_pointer_pos()
+        .is_some_and(|pos| bar.contains(pos));
+    if response.drag_started() && !over_bar {
+        view.draw_trace.clear();
+    }
+    if response.dragged()
+        && !over_bar
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        let at = to_canvas(pos);
+        if view.draw_trace.last() != Some(&at) {
+            view.draw_trace.push(at);
+        }
+    }
+    if response.drag_stopped() {
+        let trace = std::mem::take(&mut view.draw_trace);
+        if let Err(error) = shell.draw_stroke(&trace) {
+            shell.notice_error(&error);
+        }
+    }
+    let brush = shell.brush();
+    let line_width = (brush.width as f32 * placed.width() / size.x.max(1.0)).max(1.0);
+    if view.draw_trace.len() > 1 {
+        let points: Vec<Pos2> = view
+            .draw_trace
+            .iter()
+            .map(|p| screen_point(placed, size, (p[0], p[1])))
+            .collect();
+        painter.add(egui::Shape::line(
+            points,
+            egui::Stroke::new(line_width, swatch_color(&brush.color)),
+        ));
+    }
+    if view.draw_trace.is_empty() {
+        let hint = "Drag on the picture to draw. Esc puts the brush down";
+        let galley =
+            painter.layout_no_wrap(hint.to_owned(), FontId::proportional(12.0), Color32::WHITE);
+        let chip = Rect::from_center_size(
+            Pos2::new(
+                frame.center().x,
+                bar.bottom() + 8.0 + galley.size().y / 2.0 + 4.0,
+            ),
+            galley.size() + Vec2::new(16.0, 8.0),
+        );
+        painter.rect_filled(chip, 6.0, Color32::from_black_alpha(170));
+        painter.galley(chip.center() - galley.size() / 2.0, galley, Color32::WHITE);
     }
 }
 
@@ -10983,6 +11159,10 @@ fn shortcuts(shell: &mut Shell, ui: &Ui, view: &mut ViewState) {
     if shell.pen().is_some() && pen_keys(shell, ui) {
         return;
     }
+    if shell.drawing() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+        shell.stop_drawing();
+        return;
+    }
     if let Some(chord) = ui.input(pressed_chord)
         && let Err(error) = shell.run_shortcut(&chord)
         && !error.to_string().contains("not available")
@@ -16010,6 +16190,115 @@ mod tests {
             before,
             "painting does not move the clip"
         );
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn the_brush_draws_freehand_lines_on_the_preview() {
+        let temp = std::env::temp_dir().join(format!("cutlass-brush-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        cutlass_store::Folder::new(cutlass_model::Draft::empty("draft"))
+            .save(&temp)
+            .unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        let mut view = ViewState::new();
+        view.library_shelf = Shelf::Stickers;
+        view.sticker_group = SHAPES;
+        let ctx = egui::Context::default();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 1600.0)));
+        let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: screen,
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let press = |pos: Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        let click = |shell: &mut Shell, view: &mut ViewState, at: Pos2| {
+            frame(shell, view, vec![egui::Event::PointerMoved(at)]);
+            frame(shell, view, vec![press(at, true), press(at, false)]);
+        };
+        let output = frame(&mut shell, &mut view, Vec::new());
+        let card = text_pos(&output, "Draw").expect("the draw card") - Vec2::new(0.0, 30.0);
+        click(&mut shell, &mut view, card);
+        assert!(shell.drawing(), "the card picks up the brush");
+        let lines = galleys(&frame(&mut shell, &mut view, Vec::new()));
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("Drag on the picture to draw"))
+        );
+        // Picking up the pen puts the brush down, and back.
+        shell.start_pen().unwrap();
+        assert!(!shell.drawing());
+        shell.start_drawing().unwrap();
+        assert!(shell.pen().is_none());
+        shell.set_brush_color("#E5484D");
+        shell.set_brush_width(1_000.0);
+        assert_eq!(shell.brush().width, cutlass_editor::STROKE_WIDTHS.1);
+        shell.set_brush_width(12.0);
+
+        let canvas = view.preview_canvas.expect("the preview is drawn");
+        let at = |x: f32, y: f32| canvas.min + canvas.size() * Vec2::new(x, y);
+        let start = at(0.3, 0.6);
+        frame(
+            &mut shell,
+            &mut view,
+            vec![egui::Event::PointerMoved(start)],
+        );
+        frame(&mut shell, &mut view, vec![press(start, true)]);
+        for step in 1..=10 {
+            let x = 0.3 + 0.04 * step as f32;
+            let y = 0.6 + 0.02 * ((step % 3) as f32);
+            frame(
+                &mut shell,
+                &mut view,
+                vec![egui::Event::PointerMoved(at(x, y))],
+            );
+        }
+        assert!(
+            view.draw_trace.len() > 2,
+            "the line shows while it is drawn"
+        );
+        assert!(shell.draft().unwrap().materials.shapes.is_empty());
+        let end = at(0.7, 0.6);
+        frame(
+            &mut shell,
+            &mut view,
+            vec![egui::Event::PointerMoved(end), press(end, false)],
+        );
+        frame(&mut shell, &mut view, Vec::new());
+        let draft = shell.draft().unwrap();
+        assert_eq!(draft.materials.shapes.len(), 1);
+        let shape = &draft.materials.shapes[0];
+        assert!(shape.is_open());
+        assert_eq!(shape.border_color, "#E5484D");
+        assert!((shape.border_width - 12.0).abs() < 1e-9);
+        assert!(shell.drawing(), "the brush stays up for the next line");
+        // One undo takes the line off.
+        shell.undo().unwrap();
+        assert!(shell.draft().unwrap().materials.shapes.is_empty());
+        let key = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut shell, &mut view, vec![key]);
+        assert!(!shell.drawing(), "Escape puts the brush down");
         let _ = std::fs::remove_dir_all(&temp);
     }
 

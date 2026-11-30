@@ -118,6 +118,7 @@ impl Shell {
         }
         self.picking = Some(self.pick_target()?);
         self.pen = None;
+        self.drawing = false;
         Ok(())
     }
 

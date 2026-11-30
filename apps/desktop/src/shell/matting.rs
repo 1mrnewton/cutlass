@@ -791,6 +791,7 @@ impl Shell {
         };
         self.picking = None;
         self.pen = None;
+        self.drawing = false;
         self.painting = Some(Painting {
             segment_id,
             time,

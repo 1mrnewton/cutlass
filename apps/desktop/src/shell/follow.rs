@@ -127,6 +127,7 @@ impl Shell {
         let segment_id = self.track_target()?;
         self.picking = None;
         self.pen = None;
+        self.drawing = false;
         self.tracking = Some(Tracking {
             segment_id,
             time: self.playhead(),
@@ -901,6 +902,7 @@ impl Shell {
         self.refuse_locked(&follower)?;
         self.picking = None;
         self.pen = None;
+        self.drawing = false;
         self.tracking = Some(Tracking {
             segment_id: target,
             time: self.playhead(),
@@ -921,6 +923,7 @@ impl Shell {
         let target = self.track_target()?;
         self.picking = None;
         self.pen = None;
+        self.drawing = false;
         self.tracking = Some(Tracking {
             segment_id: target.clone(),
             time: self.playhead(),
@@ -960,6 +963,7 @@ impl Shell {
         let tracking = self.record_setup(target, &record)?;
         self.picking = None;
         self.pen = None;
+        self.drawing = false;
         self.tracking = Some(tracking);
         Ok(())
     }

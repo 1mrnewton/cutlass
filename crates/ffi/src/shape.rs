@@ -3,8 +3,8 @@
 //! color and weight for a freehand stroke.
 
 use cutlass_model::{
-    Draft, MaterialRef, MaterialShape, SHAPE_ARROW, SHAPE_FILL, SHAPE_LINE, SHAPE_LINE_WIDTH,
-    SHAPE_SHADOW, SHAPE_STROKE_WIDTH, SegmentId,
+    Draft, MaterialRef, MaterialShape, SHAPE_ARROW, SHAPE_FILL, SHAPE_LINE, SHAPE_SHADOW,
+    SHAPE_STROKE_WIDTH, SegmentId,
 };
 use cutlass_session::Request;
 
@@ -80,7 +80,7 @@ pub const SHAPE_STYLE_RANGES: ShapeStyleRanges = ShapeStyleRanges {
     stroke_start: SHAPE_STROKE_WIDTH,
     shadow_distance_max: 120.0,
     shadow_start: SHAPE_SHADOW,
-    pen: (2.0, 40.0, SHAPE_LINE_WIDTH),
+    pen: cutlass_editor::STROKE_WIDTHS,
 };
 
 /// The shape `segment_id` shows, or `None` when it is not a shape.
@@ -150,17 +150,5 @@ pub(crate) fn style_request(segment_id: &SegmentId, change: ShapeStyleChange) ->
             angle,
             opacity,
         },
-    }
-}
-
-/// The request that gives a fresh pen line `color` and `width`.
-pub(crate) fn pen_request(segment_id: &SegmentId, color: &str, width: f64) -> Request {
-    let (thinnest, thickest, _) = SHAPE_STYLE_RANGES.pen;
-    Request::SetShapeStroke {
-        segment_id: segment_id.clone(),
-        color: color.to_owned(),
-        width: width.clamp(thinnest, thickest),
-        opacity: 1.0,
-        style: 0,
     }
 }

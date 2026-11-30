@@ -410,7 +410,13 @@ fn pools_and_resizes_match_the_cpu() {
             b.max_pool(&t, k, s, p).unwrap()
         });
     }
-    for (h, w) in [(26, 20), (7, 4), (39, 31), (1, 1)] {
+    // Five channels one at a time, eight four at a time.
+    let fours = Shape::new(2, 13, 10, 8);
+    let x8 = noise(fours.len().unwrap(), 19);
+    for ((h, w), (shape, x)) in [(26, 20), (7, 4), (39, 31), (1, 1)]
+        .into_iter()
+        .flat_map(|size| [(size, (shape, &x)), (size, (fours, &x8))])
+    {
         for mode in [
             Resize::Nearest,
             Resize::Bilinear {
@@ -421,10 +427,15 @@ fn pools_and_resizes_match_the_cpu() {
             },
             Resize::Bicubic { a: -0.75 },
         ] {
-            both!(&gpu, format!("resize {h}x{w} {mode:?}"), 1e-5, |b| {
-                let t = b.tensor(&x, shape).unwrap();
-                b.resize(&t, h, w, mode).unwrap()
-            });
+            both!(
+                &gpu,
+                format!("resize {shape:?} to {h}x{w} {mode:?}"),
+                1e-5,
+                |b| {
+                    let t = b.tensor(x, shape).unwrap();
+                    b.resize(&t, h, w, mode).unwrap()
+                }
+            );
         }
     }
 }

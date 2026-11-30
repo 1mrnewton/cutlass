@@ -262,6 +262,8 @@ pub(crate) struct Pipelines {
     /// A mean over large regions, a workgroup each.
     pool_mean: wgpu::ComputePipeline,
     resize: wgpu::ComputePipeline,
+    /// Four channels an invocation.
+    resize4: wgpu::ComputePipeline,
     /// Rows of at most 256, several to a workgroup.
     narrow: wgpu::ComputePipeline,
     /// A split convolution's runs added up and finished.
@@ -335,6 +337,7 @@ const CONV: &str = include_str!("../shaders/graph/conv.wgsl");
 const CONV4: &str = include_str!("../shaders/graph/conv4.wgsl");
 const CONV_NARROW: &str = include_str!("../shaders/graph/conv_narrow.wgsl");
 const DEFORM4: &str = include_str!("../shaders/graph/deform4.wgsl");
+const RESIZE: &str = include_str!("../shaders/graph/resize.wgsl");
 const PERMUTE: &str = include_str!("../shaders/graph/permute.wgsl");
 
 /// conv_narrow.wgsl for `rows` rows an invocation and `cols` columns,
@@ -476,9 +479,10 @@ impl Pipelines {
                 include_str!("../shaders/graph/pool_mean.wgsl"),
                 false,
             ),
-            resize: build(
-                "graph resize",
-                include_str!("../shaders/graph/resize.wgsl"),
+            resize: build("graph resize", RESIZE, false),
+            resize4: build(
+                "graph resize4",
+                &RESIZE.replace("alias V = f32;", "alias V = vec4<f32>;"),
                 false,
             ),
             narrow: build(
@@ -1898,7 +1902,10 @@ impl Backend for GpuGraph {
         }
         let shape = Shape::new(s.n, h, w, s.c);
         let out = self.output(shape)?;
-        let count = shape.len()?;
+        // Four channels an invocation when they come in fours.
+        let four = s.c.is_multiple_of(4);
+        let lanes = if four { 4 } else { 1 };
+        let count = shape.len()? / lanes;
         let (kind, corners, a) = match mode {
             Resize::Nearest => (0, 0, 0.0),
             Resize::Bilinear { align_corners } => (1, u32::from(align_corners), 0.0),
@@ -1908,7 +1915,7 @@ impl Backend for GpuGraph {
             word(count)?,
             kind,
             corners,
-            word(s.c)?,
+            word(s.c / lanes)?,
             word(s.h)?,
             word(s.w)?,
             word(h)?,
@@ -1918,7 +1925,7 @@ impl Backend for GpuGraph {
             f32::to_bits(a),
         ];
         let pipes = Arc::clone(&self.pipes);
-        let pipeline = &pipes.resize;
+        let pipeline = if four { &pipes.resize4 } else { &pipes.resize };
         self.run(
             pipeline,
             &[x.buffer(), out.buffer()],

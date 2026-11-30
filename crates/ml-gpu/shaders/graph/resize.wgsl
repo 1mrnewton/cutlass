@@ -2,7 +2,11 @@
 // source `floor(out * scale)`), 1 bilinear (`corners` set: the corner
 // pixels' centres meet), 2 bicubic with `a`, half-pixel centres and edges
 // held. `scale_y` and `scale_x` are the input over the output side,
-// worked out as the CPU works them out.
+// worked out as the CPU works them out. `V` is one value: graph.rs
+// builds a second pipeline with four channels to a value, `c` then
+// counting fours.
+
+alias V = f32;
 
 struct Params {
     count: u32,
@@ -19,8 +23,8 @@ struct Params {
     pad0: u32,
 }
 
-@group(0) @binding(0) var<storage, read> x: array<f32>;
-@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+@group(0) @binding(0) var<storage, read> x: array<V>;
+@group(0) @binding(1) var<storage, read_write> out: array<V>;
 @group(0) @binding(2) var<uniform> p: Params;
 
 fn at(n: u32, y: u32, xx: u32, channel: u32) -> u32 {
@@ -89,10 +93,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let bx = floor(sx);
         let wy = cubic(sy - by);
         let wx = cubic(sx - bx);
-        var sum = 0.0;
+        var sum = V(0.0);
         for (var j = 0; j < 4; j++) {
             let yy = u32(clamp(i32(by) + j - 1, 0, i32(p.in_h) - 1));
-            var line = 0.0;
+            var line = V(0.0);
             for (var k = 0; k < 4; k++) {
                 let xx = u32(clamp(i32(bx) + k - 1, 0, i32(p.in_w) - 1));
                 line += wx[k] * x[at(n, yy, xx, channel)];

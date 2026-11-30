@@ -88,7 +88,7 @@ pub use detect::{BODY_WEIGHTS, Detector, FACE_WEIGHTS, Found, HAND_WEIGHTS, Part
 pub use device::{Compute, gpu_available, gpu_trusted, keep_kernels_in, trust_gpu};
 pub use enhance::{ENHANCE_MAX_SIDE, ENHANCE_WEIGHTS, Enhanced, Enhancer, SCALE};
 pub use enhance_job::{CopyModels, EnhanceJobError, enhance_clip, enhanced_size, noise_for_level};
-pub use follow::{FOLLOW_MODEL, FOLLOW_SIDE, FOLLOW_WEIGHTS, FollowModel, convert_sam2};
+pub use follow::{FOLLOW_MODEL, FOLLOW_SIDE, FOLLOW_WEIGHTS, FollowModel, check_follow_weights};
 pub use frame::MAX_SIDE;
 pub use gpu_check::{GpuCheck, check_gpu};
 pub use humanseg::{

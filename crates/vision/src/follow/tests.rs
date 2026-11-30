@@ -1,3 +1,4 @@
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -118,7 +119,7 @@ fn against_transformers(
             let step = model
                 .advance(&image(side, side, &rgb), (i == 0).then_some(prompt))
                 .unwrap();
-            let got = matte_frame::values(step.logits).unwrap();
+            let got = step.logits;
             let want = reference.floats(&format!("{run}_logits_{i}"));
             assert_eq!(got.len(), want.len());
             let kept = want.iter().filter(|v| **v > 0.0).count();
@@ -172,12 +173,9 @@ fn check_runs(compute: Compute, runs: &[&str]) {
     }
 }
 
-/// The CPU checks the clicked run alone, a prompted frame and two
-/// followed, which reads every part of the model: each frame takes a while
-/// on the CPU unoptimised.
 #[test]
 fn the_cpu_follows_as_transformers_does() {
-    check_runs(Compute::Cpu, &["a"]);
+    check_runs(Compute::Cpu, &["a", "b", "c"]);
 }
 
 #[test]
@@ -194,24 +192,21 @@ fn the_image_features_match_transformers() {
         return;
     };
     let model = FollowModel::load(&local_models(), Compute::Cpu).unwrap();
+    let Net::Cpu(sam) = &model.net else {
+        panic!("not on the CPU");
+    };
     let rgb = reference.bytes("rgb_0");
     let side = FOLLOW_SIDE;
-    let frame = matte_frame::input(
-        &image(side, side, &rgb),
-        (side, side),
-        MEAN,
-        SPREAD,
-        &model.device,
-    )
-    .unwrap();
-    let features = model.model.features(frame, &model.fixed).unwrap();
+    let pixels = pixels(&image(side, side, &rgb), side).unwrap();
+    let features = sam.features(&mut Cpu, &pixels).unwrap();
+    // The decoder's levels as they are read: the neck's after the
+    // decoder's narrowing convolutions.
     for (name, level) in [
-        ("s0", features.s0),
-        ("s1", features.s1),
-        ("top", features.top),
+        ("s0", &features.s0),
+        ("s1", &features.s1),
+        ("top", &features.top),
     ] {
-        let [_, c, h, w] = level.dims();
-        let got = matte_frame::values(level.reshape([c, h * w]).swap_dims(0, 1)).unwrap();
+        let got = Cpu.read(level).unwrap();
         let want = reference.floats(&format!("{name}_0"));
         assert_eq!(got.len(), want.len());
         let worst = got
@@ -268,14 +263,19 @@ fn the_blocks_fall_into_their_stages() {
 
 #[test]
 fn windows_come_apart_and_back_together() {
-    let device = Device::flex();
+    let b = &mut Cpu;
     let values: Vec<f32> = (0..2 * 5 * 3).map(|v| v as f32).collect();
-    let x = Tensor::<4>::from_data(TensorData::new(values.clone(), [1, 5, 3, 2]), &device);
-    let (windows, padded) = partition(x, 2);
-    assert_eq!(padded, (6, 4));
-    assert_eq!(windows.dims(), [6, 2, 2, 2]);
-    let back = unpartition(windows, 2, padded, (5, 3));
-    assert_eq!(matte_frame::values(back).unwrap(), values);
+    let x = b.tensor(&values, Shape::image(5, 3, 2)).unwrap();
+    let (cut, grid) = windows(b, &x, 2).unwrap();
+    assert_eq!(grid, (3, 2));
+    assert_eq!(b.shape(&cut), Shape::new(6, 2, 2, 2));
+    // The first window is the top left two by two.
+    assert_eq!(
+        &b.read(&cut).unwrap()[..8],
+        &[0.0, 1.0, 2.0, 3.0, 6.0, 7.0, 8.0, 9.0]
+    );
+    let back = unwindows(b, &cut, grid, (5, 3)).unwrap();
+    assert_eq!(b.read(&back).unwrap(), values);
 }
 
 #[test]
@@ -295,16 +295,18 @@ fn the_position_tables_have_their_shapes_and_first_values() {
     assert_eq!(pointers[HIDDEN / 2], 1.0);
     assert!((pointers[HIDDEN] - 1.0_f32.sin()).abs() < 1e-6);
     let (cos, sin) = rotary(64);
-    assert_eq!((cos.len(), sin.len()), (64 * 64 * HIDDEN, 64 * 64 * HIDDEN));
-    // The second token is one column along: its first channels turn by 1.
-    assert!((cos[HIDDEN] - 1.0_f32.cos()).abs() < 1e-6);
-    assert!((sin[HIDDEN + 1] - 1.0_f32.sin()).abs() < 1e-6);
-    assert_eq!(sin[HIDDEN + HIDDEN / 2], 0.0);
+    let pairs = HIDDEN / 2;
+    assert_eq!((cos.len(), sin.len()), (64 * 64 * pairs, 64 * 64 * pairs));
+    // The second token is one column along: its first pairs turn by 1,
+    // the pairs that turn with the row not at all.
+    assert!((cos[pairs] - 1.0_f32.cos()).abs() < 1e-6);
+    assert!((sin[pairs] - 1.0_f32.sin()).abs() < 1e-6);
+    assert_eq!(sin[pairs + pairs / 2], 0.0);
 }
 
 #[test]
 fn a_run_needs_a_prompt_first_and_again_after_a_reset() {
-    let mut model = FollowModel::untrained(Compute::Cpu, 256).unwrap();
+    let mut model = made_up(Compute::Cpu);
     assert_eq!(model.id(), FOLLOW_MODEL);
     let rgb = frame(48, 32);
     let frame = image(48, 32, &rgb);
@@ -329,7 +331,7 @@ fn a_run_needs_a_prompt_first_and_again_after_a_reset() {
 
 #[test]
 fn a_painted_mask_alone_or_under_clicks_starts_a_run() {
-    let mut model = FollowModel::untrained(Compute::Cpu, 256).unwrap();
+    let mut model = made_up(Compute::Cpu);
     let rgb = frame(40, 30);
     let frame = image(40, 30, &rgb);
     let alpha: Vec<u8> = (0..40 * 30)
@@ -356,7 +358,7 @@ fn a_painted_mask_alone_or_under_clicks_starts_a_run() {
 
 #[test]
 fn a_bad_frame_or_prompt_is_refused() {
-    let mut model = FollowModel::untrained(Compute::Cpu, 256).unwrap();
+    let mut model = made_up(Compute::Cpu);
     let prompt = clicked(vec![click(1.0, 1.0, true)]);
     for (w, h, bytes) in [
         (0, 4, 0),
@@ -395,35 +397,150 @@ fn a_bad_frame_or_prompt_is_refused() {
 }
 
 #[test]
-fn saved_weights_load_back_and_damaged_or_missing_ones_are_refused() {
-    let dir = scratch("round-trip");
-    let mut saved = FollowModel::untrained(Compute::Cpu, 256).unwrap();
-    let mut store = BurnpackStore::from_file(dir.join(FOLLOW_WEIGHTS)).overwrite(true);
-    saved.model.save_into(&mut store).unwrap();
-    let device = Device::flex();
-    let mut model = Sam2::new(&device);
-    load_weights(&mut model, &dir.join(FOLLOW_WEIGHTS)).unwrap();
-    let mut loaded = FollowModel::on(device, model, 256).unwrap();
-    let rgb = frame(32, 24);
-    let prompt = clicked(vec![click(16.0, 16.0, true)]);
+fn missing_or_damaged_weights_are_refused() {
+    let dir = scratch("refused");
+    let Err(VisionError::Weights { path, message }) = FollowModel::load(&dir, Compute::Cpu) else {
+        panic!("loaded without weights");
+    };
     assert_eq!(
-        saved.step(&image(32, 24, &rgb), Some(&prompt)).unwrap(),
-        loaded.step(&image(32, 24, &rgb), Some(&prompt)).unwrap()
+        (path, message.as_str()),
+        (dir.join(FOLLOW_WEIGHTS), "missing")
     );
     std::fs::write(dir.join(FOLLOW_WEIGHTS), b"not weights").unwrap();
     assert!(matches!(
         FollowModel::load(&dir, Compute::Cpu),
         Err(VisionError::Weights { .. })
     ));
-    std::fs::remove_file(dir.join(FOLLOW_WEIGHTS)).unwrap();
-    assert!(matches!(
-        FollowModel::load(&dir, Compute::Cpu),
-        Err(VisionError::Weights { .. })
-    ));
-    assert!(convert_sam2(&dir.join("none.safetensors"), &dir.join("out.bpk")).is_err());
-    std::fs::write(dir.join("bad.safetensors"), b"nope").unwrap();
-    assert!(convert_sam2(&dir.join("bad.safetensors"), &dir.join("out.bpk")).is_err());
+    assert!(check_follow_weights(&dir.join(FOLLOW_WEIGHTS)).is_err());
+    assert!(check_follow_weights(&dir.join("none.safetensors")).is_err());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_frame_side_off_the_grid_is_refused() {
+    for side in [0, 100] {
+        assert!(matches!(
+            FollowModel::from(&MadeUp::new(), Compute::Cpu, side),
+            Err(VisionError::Model { .. })
+        ));
+    }
+}
+
+/// Made-up weights: every name reads a run of a long made-up list, from
+/// a place its name picks, small values either way.
+struct MadeUp {
+    values: Vec<f32>,
+}
+
+impl MadeUp {
+    fn new() -> Self {
+        let mut seed = 5u64;
+        let values = (0..1 << 22)
+            .map(|_| {
+                seed = seed
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                ((seed >> 40) as f32 / (1u64 << 24) as f32 - 0.5) * 0.16
+            })
+            .collect();
+        Self { values }
+    }
+}
+
+impl Source for MadeUp {
+    fn get(&self, name: &str, shape: &[usize]) -> Result<&[f32], MlError> {
+        let len: usize = shape.iter().product();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        name.hash(&mut hasher);
+        let at = (hasher.finish() as usize) % (self.values.len() - len);
+        Ok(&self.values[at..at + len])
+    }
+}
+
+/// The model on made-up weights, reading frames at 256 a side.
+fn made_up(compute: Compute) -> FollowModel {
+    FollowModel::from(&MadeUp::new(), compute, 256).unwrap()
+}
+
+fn worst(a: &[f32], b: &[f32]) -> (f32, f32) {
+    assert_eq!(a.len(), b.len());
+    let off = a
+        .iter()
+        .zip(b)
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0_f32, f32::max);
+    let size = a.iter().map(|x| x.abs()).fold(0.0_f32, f32::max);
+    (off, size)
+}
+
+/// The GPU's answers, memories and pointers are the CPU's, on made-up
+/// weights: a clicked frame, frames followed until the memory holds
+/// several, then a painted mask and clicks over one.
+#[test]
+fn the_gpu_follows_as_the_cpu_does_on_made_up_weights() {
+    if Gpu::shared().is_err() {
+        eprintln!("skipped: no GPU");
+        return;
+    }
+    let mut cpu = made_up(Compute::Cpu);
+    let mut gpu = made_up(Compute::Gpu);
+    let (w, h) = (64, 48);
+    let rgb = frame(w, h);
+    let frame = image(w, h, &rgb);
+    let alpha: Vec<u8> = (0..w * h)
+        .map(|i| if i % w > 30 { 255 } else { 0 })
+        .collect();
+    let painted = Prompt {
+        clicks: Vec::new(),
+        mask: Matte::new(w, h, alpha.clone()),
+    };
+    let both = Prompt {
+        clicks: vec![click(40.0, 30.0, true), click(5.0, 5.0, false)],
+        mask: Matte::new(w, h, alpha),
+    };
+    let clicks = clicked(vec![click(40.0, 30.0, true)]);
+    let prompts = [
+        Some(&clicks),
+        None,
+        None,
+        None,
+        Some(&painted),
+        None,
+        Some(&both),
+        None,
+    ];
+    for (i, prompt) in prompts.into_iter().enumerate() {
+        let a = cpu.advance(&frame, prompt).unwrap();
+        let b = gpu.advance(&frame, prompt).unwrap();
+        let (off, size) = worst(&a.logits, &b.logits);
+        assert!(
+            off < 1e-3 * size.max(1.0),
+            "frame {i}: logits off by {off} of {size}"
+        );
+        assert!(
+            (a.object - b.object).abs() < 1e-3 * a.object.abs().max(1.0),
+            "frame {i}: object {} and {}",
+            a.object,
+            b.object
+        );
+        let (a, b) = match prompt {
+            Some(_) => (cpu.prompted.last(), gpu.prompted.last()),
+            None => (cpu.followed.back(), gpu.followed.back()),
+        };
+        let (a, b) = (a.unwrap(), b.unwrap());
+        let (off, size) = worst(&a.features, &b.features);
+        assert!(size > 0.01, "frame {i}: memory at most {size}");
+        // A bfloat16 step apart at most.
+        assert!(
+            off < 1e-2 * size.max(1.0),
+            "frame {i}: memory off by {off} of {size}"
+        );
+        let (off, size) = worst(&a.pointer, &b.pointer);
+        assert!(
+            off < 1e-3 * size.max(1.0),
+            "frame {i}: pointer off by {off} of {size}"
+        );
+    }
 }
 
 /// Where to click on each real frame: a share of its width and height.
@@ -438,9 +555,11 @@ fn real_click(name: &str) -> (f32, f32) {
 /// Times a prompted frame, then frames followed until the memory is full,
 /// each real frame standing in for a still clip.
 fn time_real_frames(compute: Compute) {
+    let loading = Instant::now();
     let Ok(mut model) = FollowModel::load(&local_models(), compute) else {
         return;
     };
+    let mut cold = true;
     for frame in real::frames() {
         let image = image(frame.width, frame.height, &frame.rgb);
         let (fx, fy) = real_click(&frame.name);
@@ -449,6 +568,14 @@ fn time_real_frames(compute: Compute) {
             fy * frame.height as f32,
             true,
         )]);
+        if cold {
+            cold = false;
+            model.step(&image, Some(&prompt)).unwrap();
+            real::say(&format!(
+                "sam2 on {compute:?}: load and first frame {:?}",
+                loading.elapsed()
+            ));
+        }
         // One run to warm up.
         model.reset();
         model.step(&image, Some(&prompt)).unwrap();
@@ -529,5 +656,109 @@ fn follow_a_real_clip_on_the_gpu() {
             started.elapsed()
         ));
         real::save(&frame.name, FOLLOW_MODEL, &matte);
+    }
+}
+
+/// One value of `t`, read: everything recorded before it is done.
+fn sync(b: &mut GpuGraph, t: &<GpuGraph as Backend>::Tensor) {
+    let len = b.shape(t).len().unwrap();
+    let flat = b.reshape(t, Shape::new(1, 1, 1, len)).unwrap();
+    let one = b.channels(&flat, 0, 1).unwrap();
+    b.read(&one).unwrap();
+}
+
+/// How long each part of a frame takes on the GPU with the real weights:
+/// the image encoder, the memory attention over a full memory, the
+/// decoder and the memory encoder.
+#[test]
+#[ignore = "a profile on the real weights; run with --release --ignored --nocapture"]
+fn follow_profile_on_the_gpu() {
+    let Ok(mut model) = FollowModel::load(&local_models(), Compute::Gpu) else {
+        return;
+    };
+    let side = FOLLOW_SIDE as usize;
+    let rgb = frame(FOLLOW_SIDE, FOLLOW_SIDE);
+    let still = image(FOLLOW_SIDE, FOLLOW_SIDE, &rgb);
+    let prompt = clicked(vec![click(600.0, 600.0, true)]);
+    model.step(&still, Some(&prompt)).unwrap();
+    for _ in 0..POINTERS {
+        model.step(&still, None).unwrap();
+    }
+    let remembered = model.gather(model.next);
+    let Net::Gpu { gpu, sam } = &mut model.net else {
+        return;
+    };
+    let pixels = pixels(&still, FOLLOW_SIDE).unwrap();
+    let mut b = Place::graph(gpu, false);
+    let tokens = (side / TOKEN) * (side / TOKEN);
+    let rows = MEMORIES * tokens + POINTERS * 4;
+    let gathered = Gathered {
+        keys: (0..rows * MEM)
+            .map(|i| ((i % 97) as f32 - 48.0) / 50.0)
+            .collect(),
+        values: (0..rows * MEM)
+            .map(|i| ((i % 89) as f32 - 44.0) / 50.0)
+            .collect(),
+        frames: MEMORIES,
+        pointers: POINTERS * 4,
+    };
+    for round in 0..3 {
+        // The encoder block by block.
+        let x = b.tensor(&pixels, Shape::image(side, side, 4)).unwrap();
+        let started = Instant::now();
+        let encoder = &sam.encoder;
+        let mut x = b.conv(&encoder.patch, &x, Some(&encoder.place)).unwrap();
+        sync(&mut b, &x);
+        let mut blocks = vec![format!("patch {:?}", started.elapsed())];
+        for block in &encoder.blocks {
+            let started = Instant::now();
+            x = block.forward(&mut b, &x).unwrap();
+            sync(&mut b, &x);
+            blocks.push(format!("{:.1}", started.elapsed().as_secs_f64() * 1e3));
+        }
+        real::say(&format!("sam2 blocks, round {round}: {}", blocks.join(" ")));
+        let started = Instant::now();
+        let features = sam.features(&mut b, &pixels).unwrap();
+        sync(&mut b, &features.top);
+        let encoder = started.elapsed();
+        let started = Instant::now();
+        let memory = sam.recalled(&mut b, &gathered).unwrap();
+        let image = sam
+            .memory_attention
+            .forward(&mut b, &features.top, &memory)
+            .unwrap();
+        sync(&mut b, &image);
+        let attention = started.elapsed();
+        let started = Instant::now();
+        let memory = sam.recalled(&mut b, &remembered).unwrap();
+        let image = sam
+            .memory_attention
+            .forward(&mut b, &features.top, &memory)
+            .unwrap();
+        sync(&mut b, &image);
+        real::say(&format!(
+            "sam2 memory attention over {} remembered rows: {:?}",
+            remembered.keys.len() / MEM,
+            started.elapsed()
+        ));
+        let started = Instant::now();
+        let decoded = sam
+            .decode(&mut b, &features, &image, &[], None, true)
+            .unwrap();
+        let decoder = started.elapsed();
+        let started = Instant::now();
+        let mask = b
+            .tensor(&vec![0.0; side * side], Shape::image(side, side, 1))
+            .unwrap();
+        let (memory, _) = sam
+            .remember(&mut b, &features.top, &mask, &decoded)
+            .unwrap();
+        let remember = started.elapsed();
+        b.flush();
+        real::say(&format!(
+            "sam2 parts, round {round}: encoder {encoder:?}, memory attention {attention:?}, \
+             decoder {decoder:?}, memory encoder {remember:?} ({} values)",
+            memory.len()
+        ));
     }
 }

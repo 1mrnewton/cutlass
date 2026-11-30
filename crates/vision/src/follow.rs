@@ -1,5 +1,5 @@
 //! Following what the user picked through a clip: SAM 2.1 hiera tiny on
-//! burn, Custom removal's [`Follower`].
+//! cutlass-ml, Custom removal's [`Follower`].
 //!
 //! A Hiera transformer reads each frame, squeezed to a square of
 //! [`FOLLOW_SIDE`], into features at three sizes. On a frame the user
@@ -18,27 +18,33 @@
 //!
 //! The matte is the model's own soft answer: the sigmoid of its mask
 //! logits, scaled from 256 a side to the frame's size.
+//!
+//! The weights are read from `model.safetensors` as transformers publishes
+//! it. Each attention's scale is folded into its query weights, the neck's
+//! two finest convolutions into the decoder's convolutions that read them,
+//! and the decoder's image positions into its projections as the model
+//! loads. Everything runs in 32-bit floats, on the CPU or the GPU; what is
+//! remembered of each frame is kept on the CPU, rounded to bfloat16 as the
+//! model keeps it.
 
 use std::collections::VecDeque;
 use std::path::Path;
+use std::sync::Arc;
 
-use burn::module::{Module, Param};
-use burn::nn::conv::{Conv2d, Conv2dConfig, ConvTranspose2d, ConvTranspose2dConfig};
-use burn::nn::{
-    Embedding, EmbeddingConfig, LayerNorm, LayerNormConfig, Linear, LinearConfig, PaddingConfig2d,
-};
-use burn::tensor::activation::{gelu, relu, sigmoid, softmax};
-use burn::tensor::ops::PadMode;
-use burn::tensor::{Device, Tensor, TensorData};
-use burn_store::{BurnpackStore, ModuleSnapshot, PyTorchToBurnAdapter, SafetensorsStore};
+use cutlass_ml::MlError;
+use cutlass_ml::graph::{Act, Backend, Binary, ConvSpec, Cpu, Fill, Post, Resize, Shape};
+use cutlass_ml_gpu::{Gpu, GpuGraph};
+use image::imageops::{self, FilterType};
+use image::{ImageBuffer, Rgb};
 
-use crate::device::load_weights;
-use crate::device::{self, Compute};
+use crate::device::Compute;
+use crate::engine::{Place, Source, model_error, read_weights};
 use crate::matte_frame;
 use crate::{Follower, Image, Matte, Prompt, VisionError};
 
-/// The weights, in the folder passed to [`FollowModel::load`].
-pub const FOLLOW_WEIGHTS: &str = "sam2.1_hiera_tiny.bpk";
+/// The weights, in the folder passed to [`FollowModel::load`]: the
+/// `model.safetensors` transformers publishes, under this name.
+pub const FOLLOW_WEIGHTS: &str = "sam2.1_hiera_tiny.safetensors";
 
 /// The side of the square the model reads every frame at.
 pub const FOLLOW_SIDE: u32 = 1024;
@@ -80,254 +86,196 @@ const STABILITY: f32 = 0.98;
 /// Mask logits for a mask the user gave, and the memory's view of a mask.
 const MASK_SCALE: f32 = 20.0;
 const MASK_BIAS: f32 = -10.0;
-/// The decoder's attention heads, and the most attention scores one step
-/// of the memory attention holds at a time.
+/// The decoder's attention heads, and its four masks.
 const DECODER_HEADS: usize = 8;
-const MOST_SCORES: usize = 1 << 26;
+const MASKS: usize = 4;
+/// The most attention scores one product holds at a time: the queries are
+/// taken a share at a time past it, so a map stays within what any GPU
+/// binds (128 MiB) however much is remembered.
+const SCORES: usize = 1 << 25;
+/// The layer norms' epsilon: Hiera's and the channel norms', and the
+/// transformers'.
+const NORM_EPS: f32 = 1e-6;
+const LN_EPS: f32 = 1e-5;
 
-#[derive(Module, Debug)]
-struct PatchEmbed {
-    projection: Conv2d,
-}
-
-/// Linear layers with an activation between each.
-#[derive(Module, Debug)]
-struct Mlp {
-    proj_in: Linear,
-    layers: Vec<Linear>,
-    proj_out: Linear,
-}
-
-#[derive(Clone, Copy)]
-enum Act {
-    Relu,
-    Gelu,
-}
-
-#[derive(Module, Debug)]
-struct HieraAttention {
-    qkv: Linear,
-    proj: Linear,
-}
-
-#[derive(Module, Debug)]
-struct HieraBlock {
-    layer_norm1: LayerNorm,
-    attn: HieraAttention,
-    layer_norm2: LayerNorm,
-    mlp: Mlp,
-    /// Widens the residual where a stage starts.
-    proj: Option<Linear>,
-}
-
-#[derive(Module, Debug)]
-struct Backbone {
-    patch_embed: PatchEmbed,
-    pos_embed: Param<Tensor<4>>,
-    pos_embed_window: Param<Tensor<4>>,
-    blocks: Vec<HieraBlock>,
-}
-
-#[derive(Module, Debug)]
-struct Neck {
-    convs: Vec<Conv2d>,
-}
-
-#[derive(Module, Debug)]
-struct VisionEncoder {
-    backbone: Backbone,
-    neck: Neck,
-}
-
-/// Random Fourier features of a point in the square.
-#[derive(Module, Debug)]
-struct Fourier {
-    positional_embedding: Param<Tensor<2>>,
-}
-
-#[derive(Module, Debug)]
-struct MaskEmbed {
-    conv1: Conv2d,
-    layer_norm1: LayerNorm,
-    conv2: Conv2d,
-    layer_norm2: LayerNorm,
-    conv3: Conv2d,
-}
-
-#[derive(Module, Debug)]
-struct PromptEncoder {
-    shared_embedding: Fourier,
-    mask_embed: MaskEmbed,
-    no_mask_embed: Embedding,
-    not_a_point_embed: Embedding,
-    point_embed: Embedding,
-}
-
-#[derive(Module, Debug)]
-struct Attention {
-    q_proj: Linear,
-    k_proj: Linear,
-    v_proj: Linear,
-    o_proj: Linear,
-}
-
-#[derive(Module, Debug)]
-struct TwoWayBlock {
-    self_attn: Attention,
-    layer_norm1: LayerNorm,
-    cross_attn_token_to_image: Attention,
-    layer_norm2: LayerNorm,
-    mlp: Mlp,
-    layer_norm3: LayerNorm,
-    layer_norm4: LayerNorm,
-    cross_attn_image_to_token: Attention,
-}
-
-#[derive(Module, Debug)]
-struct TwoWay {
-    layers: Vec<TwoWayBlock>,
-    final_attn_token_to_image: Attention,
-    layer_norm_final_attn: LayerNorm,
-}
-
-#[derive(Module, Debug)]
-struct MaskDecoder {
-    iou_token: Embedding,
-    mask_tokens: Embedding,
-    obj_score_token: Embedding,
-    transformer: TwoWay,
-    upscale_conv1: ConvTranspose2d,
-    upscale_conv2: ConvTranspose2d,
-    upscale_layer_norm: LayerNorm,
-    output_hypernetworks_mlps: Vec<Mlp>,
-    iou_prediction_head: Mlp,
-    pred_obj_score_head: Mlp,
-    conv_s0: Conv2d,
-    conv_s1: Conv2d,
-}
-
-#[derive(Module, Debug)]
-struct MemoryLayer {
-    self_attn: Attention,
-    cross_attn_image: Attention,
-    linear1: Linear,
-    linear2: Linear,
-    layer_norm1: LayerNorm,
-    layer_norm2: LayerNorm,
-    layer_norm3: LayerNorm,
-}
-
-#[derive(Module, Debug)]
-struct MemoryAttention {
-    layers: Vec<MemoryLayer>,
-    layer_norm: LayerNorm,
-}
-
-#[derive(Module, Debug)]
-struct DownLayer {
-    conv: Conv2d,
-    layer_norm: LayerNorm,
-}
-
-#[derive(Module, Debug)]
-struct MaskDownSampler {
-    layers: Vec<DownLayer>,
-    final_conv: Conv2d,
-}
-
-#[derive(Module, Debug)]
-struct CxBlock {
-    depthwise_conv: Conv2d,
-    layer_norm: LayerNorm,
-    pointwise_conv1: Linear,
-    pointwise_conv2: Linear,
-    scale: Param<Tensor<1>>,
-}
-
-#[derive(Module, Debug)]
-struct Fuser {
-    layers: Vec<CxBlock>,
-}
-
-#[derive(Module, Debug)]
-struct MemoryEncoder {
-    mask_downsampler: MaskDownSampler,
-    feature_projection: Conv2d,
-    memory_fuser: Fuser,
-    projection: Conv2d,
-}
-
-/// SAM 2.1, named as its published weights are.
-#[derive(Module, Debug)]
-struct Sam2 {
-    shared_image_embedding: Fourier,
-    vision_encoder: VisionEncoder,
-    prompt_encoder: PromptEncoder,
-    mask_decoder: MaskDecoder,
-    memory_attention: MemoryAttention,
-    memory_encoder: MemoryEncoder,
-    /// `[MEMORIES, 1, 1, MEM]`: how long ago a memory was made.
-    memory_temporal_positional_encoding: Param<Tensor<4>>,
-    /// `[1, 1, HIDDEN]`: added to a prompted frame's features.
-    no_memory_embedding: Param<Tensor<3>>,
-    /// `[1, HIDDEN]`: the pointer of a frame with no object.
-    no_object_pointer: Param<Tensor<2>>,
-    /// `[1, MEM]`: added to the memory of a frame with no object.
-    occlusion_spatial_embedding_parameter: Param<Tensor<2>>,
-    temporal_positional_encoding_projection_layer: Linear,
-    mask_downsample: Conv2d,
-    object_pointer_proj: Mlp,
-}
-
-fn conv(input: usize, output: usize, kernel: usize, stride: usize, device: &Device) -> Conv2d {
+/// A square window stepping by `stride`, padded as SAM 2's convolutions
+/// are: half the window, or nothing when the steps tile the input.
+fn square(inputs: usize, outputs: usize, kernel: usize, stride: usize) -> ConvSpec {
     let pad = if stride == kernel { 0 } else { kernel / 2 };
-    Conv2dConfig::new([input, output], [kernel, kernel])
-        .with_stride([stride, stride])
-        .with_padding(PaddingConfig2d::Explicit(pad, pad, pad, pad))
-        .init(device)
+    ConvSpec::square(inputs, outputs, kernel, stride, pad)
 }
 
-fn norm(channels: usize, epsilon: f64, device: &Device) -> LayerNorm {
-    LayerNormConfig::new(channels)
-        .with_epsilon(epsilon)
-        .init(device)
+/// A convolution as PyTorch stores it, with its bias.
+fn conv<B: Backend>(
+    b: &mut B,
+    w: &dyn Source,
+    name: &str,
+    spec: ConvSpec,
+    post: Post,
+) -> Result<B::Conv, MlError> {
+    let (k0, k1) = spec.kernel;
+    let shape = if spec.transposed {
+        [spec.inputs, spec.outputs / spec.groups, k0, k1]
+    } else {
+        [spec.outputs, spec.inputs / spec.groups, k0, k1]
+    };
+    let weight = w.get(&format!("{name}.weight"), &shape)?;
+    let bias = w.get(&format!("{name}.bias"), &[spec.outputs])?;
+    b.conv_weights(spec, weight, Some(bias), post)
 }
 
-fn linear(input: usize, output: usize, device: &Device) -> Linear {
-    LinearConfig::new(input, output).init(device)
+/// A linear layer as a 1 by 1 convolution.
+fn linear<B: Backend>(
+    b: &mut B,
+    w: &dyn Source,
+    name: &str,
+    (inputs, outputs): (usize, usize),
+    act: Act,
+) -> Result<B::Conv, MlError> {
+    let weight = w.get(&format!("{name}.weight"), &[outputs, inputs])?;
+    let bias = w.get(&format!("{name}.bias"), &[outputs])?;
+    let spec = ConvSpec::square(inputs, outputs, 1, 1, 0);
+    b.conv_weights(spec, weight, Some(bias), Post::act(act))
 }
 
-fn mlp(input: usize, hidden: usize, output: usize, layers: usize, device: &Device) -> Mlp {
-    Mlp {
-        proj_in: linear(input, hidden, device),
-        layers: (2..layers)
-            .map(|_| linear(hidden, hidden, device))
-            .collect(),
-        proj_out: linear(hidden, output, device),
+/// SAM 2's MLP of `layers` linear layers (`proj_in`, `layers.*`,
+/// `proj_out`), a ReLU between each, `last` after the last.
+fn mlp<B: Backend>(
+    b: &mut B,
+    w: &dyn Source,
+    name: &str,
+    (inputs, hidden, outputs): (usize, usize, usize),
+    layers: usize,
+    last: Act,
+) -> Result<Vec<B::Conv>, MlError> {
+    let mut convs = vec![linear(
+        b,
+        w,
+        &format!("{name}.proj_in"),
+        (inputs, hidden),
+        Act::Relu,
+    )?];
+    for layer in 0..layers.saturating_sub(2) {
+        let name = format!("{name}.layers.{layer}");
+        convs.push(linear(b, w, &name, (hidden, hidden), Act::Relu)?);
+    }
+    convs.push(linear(
+        b,
+        w,
+        &format!("{name}.proj_out"),
+        (hidden, outputs),
+        last,
+    )?);
+    Ok(convs)
+}
+
+/// `convs` one after another.
+fn chain<B: Backend>(b: &mut B, convs: &[B::Conv], x: &B::Tensor) -> Result<B::Tensor, MlError> {
+    let mut x = x.clone();
+    for conv in convs {
+        x = b.conv(conv, &x, None)?;
+    }
+    Ok(x)
+}
+
+/// A layer norm's weight and bias.
+struct Norm<B: Backend> {
+    weight: B::Tensor,
+    bias: B::Tensor,
+    eps: f32,
+}
+
+impl<B: Backend> Norm<B> {
+    fn new(b: &mut B, w: &dyn Source, name: &str, c: usize, eps: f32) -> Result<Self, MlError> {
+        let weight = w.get(&format!("{name}.weight"), &[c])?;
+        let bias = w.get(&format!("{name}.bias"), &[c])?;
+        Ok(Self {
+            weight: b.tensor(weight, Shape::new(1, 1, 1, c))?,
+            bias: b.tensor(bias, Shape::new(1, 1, 1, c))?,
+            eps,
+        })
+    }
+
+    fn forward(&self, b: &mut B, x: &B::Tensor) -> Result<B::Tensor, MlError> {
+        b.layer_norm(x, &self.weight, &self.bias, self.eps)
     }
 }
 
-fn embedding(count: usize, device: &Device) -> Embedding {
-    EmbeddingConfig::new(count, HIDDEN).init(device)
-}
-
-fn zeros<const D: usize>(shape: [usize; D], device: &Device) -> Param<Tensor<D>> {
-    Param::from_tensor(Tensor::zeros(shape, device))
-}
-
-fn attention(kv: usize, internal: usize, device: &Device) -> Attention {
-    Attention {
-        q_proj: linear(HIDDEN, internal, device),
-        k_proj: linear(kv, internal, device),
-        v_proj: linear(kv, internal, device),
-        o_proj: linear(internal, HIDDEN, device),
+/// `x`, `n` groups of `rows` tokens with `heads` heads side by side, as
+/// `n` groups of `heads` maps of `rows` tokens.
+fn split<B: Backend>(b: &mut B, x: &B::Tensor, heads: usize) -> Result<B::Tensor, MlError> {
+    if heads == 1 {
+        return Ok(x.clone());
     }
+    let s = b.shape(x);
+    let width = s.c / heads;
+    b.permute(
+        x,
+        [s.n, s.w, heads, width, 1, 1],
+        [0, 2, 1, 3, 4, 5],
+        Shape::new(s.n, heads, s.w, width),
+    )
 }
 
-fn fourier(device: &Device) -> Fourier {
-    Fourier {
-        positional_embedding: zeros([2, HIDDEN / 2], device),
+/// The inverse of [`split`].
+fn join<B: Backend>(b: &mut B, x: &B::Tensor) -> Result<B::Tensor, MlError> {
+    let s = b.shape(x);
+    if s.h == 1 {
+        return Ok(x.clone());
     }
+    b.permute(
+        x,
+        [s.n, s.h, s.w, s.c, 1, 1],
+        [0, 2, 1, 3, 4, 5],
+        Shape::new(s.n, 1, s.w, s.h * s.c),
+    )
+}
+
+/// Attention of `q` (`n x 1 x queries x c`, the scale already in it) to
+/// `k` and `v` (`n x 1 x keys x c`), `heads` heads side by side in the
+/// channels. A single group's queries are taken a share at a time when
+/// their scores would pass [`SCORES`].
+fn attention<B: Backend>(
+    b: &mut B,
+    q: &B::Tensor,
+    k: &B::Tensor,
+    v: &B::Tensor,
+    heads: usize,
+) -> Result<B::Tensor, MlError> {
+    let (sq, sk, sv) = (b.shape(q), b.shape(k), b.shape(v));
+    let k = split(b, k, heads)?;
+    let v = split(b, v, heads)?;
+    let most = (SCORES / (heads * sk.w).max(1)).max(1);
+    if sq.n != 1 || most >= sq.w {
+        return attend(b, q, &k, &v, heads);
+    }
+    let mut parts = Vec::with_capacity(sq.w.div_ceil(most));
+    let mut start = 0;
+    while start < sq.w {
+        let take = most.min(sq.w - start);
+        let part = b.crop(q, 0, start, 1, take)?;
+        let out = attend(b, &part, &k, &v, heads)?;
+        parts.push(b.reshape(&out, Shape::new(1, 1, 1, take * sv.c))?);
+        start += take;
+    }
+    let parts: Vec<&B::Tensor> = parts.iter().collect();
+    let joined = b.concat(&parts)?;
+    b.reshape(&joined, Shape::new(1, 1, sq.w, sv.c))
+}
+
+/// [`attention`] of `q` to keys and values already split into heads.
+fn attend<B: Backend>(
+    b: &mut B,
+    q: &B::Tensor,
+    k: &B::Tensor,
+    v: &B::Tensor,
+    heads: usize,
+) -> Result<B::Tensor, MlError> {
+    let q = split(b, q, heads)?;
+    let logits = b.matmul(&q, k, true)?;
+    let attn = b.softmax(&logits)?;
+    let out = b.matmul(&attn, v, false)?;
+    join(b, &out)
 }
 
 /// Which stage block `index` is in, and whether it starts the stage.
@@ -353,264 +301,78 @@ fn stage_ends() -> [usize; 4] {
     ends
 }
 
-impl Sam2 {
-    fn new(device: &Device) -> Self {
-        let blocks = (0..BLOCKS.iter().sum())
-            .map(|index| {
-                let (stage, first) = stage_of(index);
-                let out = DIMS[stage];
-                let input = if stage > 0 && first {
-                    DIMS[stage - 1]
-                } else {
-                    out
-                };
-                HieraBlock {
-                    layer_norm1: norm(input, 1e-6, device),
-                    attn: HieraAttention {
-                        qkv: linear(input, 3 * out, device),
-                        proj: linear(out, out, device),
-                    },
-                    layer_norm2: norm(out, 1e-6, device),
-                    mlp: mlp(out, 4 * out, out, 2, device),
-                    proj: (input != out).then(|| linear(input, out, device)),
-                }
-            })
-            .collect();
-        let backbone = Backbone {
-            patch_embed: PatchEmbed {
-                projection: Conv2dConfig::new([3, DIMS[0]], [7, 7])
-                    .with_stride([4, 4])
-                    .with_padding(PaddingConfig2d::Explicit(3, 3, 3, 3))
-                    .init(device),
-            },
-            pos_embed: zeros([1, DIMS[0], BACKGROUND, BACKGROUND], device),
-            pos_embed_window: zeros([1, DIMS[0], WINDOWS[0], WINDOWS[0]], device),
-            blocks,
-        };
-        let neck = Neck {
-            convs: DIMS
-                .iter()
-                .rev()
-                .map(|dim| conv(*dim, HIDDEN, 1, 1, device))
-                .collect(),
-        };
-        let prompt_encoder = PromptEncoder {
-            shared_embedding: fourier(device),
-            mask_embed: MaskEmbed {
-                conv1: conv(1, 4, 2, 2, device),
-                layer_norm1: norm(4, 1e-6, device),
-                conv2: conv(4, 16, 2, 2, device),
-                layer_norm2: norm(16, 1e-6, device),
-                conv3: conv(16, HIDDEN, 1, 1, device),
-            },
-            no_mask_embed: embedding(1, device),
-            not_a_point_embed: embedding(1, device),
-            point_embed: embedding(4, device),
-        };
-        let two_way = |_| TwoWayBlock {
-            self_attn: attention(HIDDEN, HIDDEN, device),
-            layer_norm1: norm(HIDDEN, 1e-5, device),
-            cross_attn_token_to_image: attention(HIDDEN, HIDDEN / 2, device),
-            layer_norm2: norm(HIDDEN, 1e-5, device),
-            mlp: mlp(HIDDEN, 2048, HIDDEN, 2, device),
-            layer_norm3: norm(HIDDEN, 1e-5, device),
-            layer_norm4: norm(HIDDEN, 1e-5, device),
-            cross_attn_image_to_token: attention(HIDDEN, HIDDEN / 2, device),
-        };
-        let mask_decoder = MaskDecoder {
-            iou_token: embedding(1, device),
-            mask_tokens: embedding(4, device),
-            obj_score_token: embedding(1, device),
-            transformer: TwoWay {
-                layers: (0..2).map(two_way).collect(),
-                final_attn_token_to_image: attention(HIDDEN, HIDDEN / 2, device),
-                layer_norm_final_attn: norm(HIDDEN, 1e-5, device),
-            },
-            upscale_conv1: ConvTranspose2dConfig::new([HIDDEN, HIDDEN / 4], [2, 2])
-                .with_stride([2, 2])
-                .init(device),
-            upscale_conv2: ConvTranspose2dConfig::new([HIDDEN / 4, HIDDEN / 8], [2, 2])
-                .with_stride([2, 2])
-                .init(device),
-            upscale_layer_norm: norm(HIDDEN / 4, 1e-6, device),
-            output_hypernetworks_mlps: (0..4)
-                .map(|_| mlp(HIDDEN, HIDDEN, HIDDEN / 8, 3, device))
-                .collect(),
-            iou_prediction_head: mlp(HIDDEN, HIDDEN, 4, 3, device),
-            pred_obj_score_head: mlp(HIDDEN, HIDDEN, 1, 3, device),
-            conv_s0: conv(HIDDEN, HIDDEN / 8, 1, 1, device),
-            conv_s1: conv(HIDDEN, HIDDEN / 4, 1, 1, device),
-        };
-        let memory_attention = MemoryAttention {
-            layers: (0..4)
-                .map(|_| MemoryLayer {
-                    self_attn: attention(HIDDEN, HIDDEN, device),
-                    cross_attn_image: attention(MEM, HIDDEN, device),
-                    linear1: linear(HIDDEN, 2048, device),
-                    linear2: linear(2048, HIDDEN, device),
-                    layer_norm1: norm(HIDDEN, 1e-5, device),
-                    layer_norm2: norm(HIDDEN, 1e-5, device),
-                    layer_norm3: norm(HIDDEN, 1e-5, device),
-                })
-                .collect(),
-            layer_norm: norm(HIDDEN, 1e-5, device),
-        };
-        let memory_encoder = MemoryEncoder {
-            mask_downsampler: MaskDownSampler {
-                layers: [(1, 4), (4, 16), (16, 64), (64, 256)]
-                    .into_iter()
-                    .map(|(input, output)| DownLayer {
-                        conv: conv(input, output, 3, 2, device),
-                        layer_norm: norm(output, 1e-6, device),
-                    })
-                    .collect(),
-                final_conv: conv(HIDDEN, HIDDEN, 1, 1, device),
-            },
-            feature_projection: conv(HIDDEN, HIDDEN, 1, 1, device),
-            memory_fuser: Fuser {
-                layers: (0..2)
-                    .map(|_| CxBlock {
-                        depthwise_conv: Conv2dConfig::new([HIDDEN, HIDDEN], [7, 7])
-                            .with_groups(HIDDEN)
-                            .with_padding(PaddingConfig2d::Explicit(3, 3, 3, 3))
-                            .init(device),
-                        layer_norm: norm(HIDDEN, 1e-6, device),
-                        pointwise_conv1: linear(HIDDEN, 1024, device),
-                        pointwise_conv2: linear(1024, HIDDEN, device),
-                        scale: Param::from_tensor(Tensor::full([HIDDEN], 1e-6, device)),
-                    })
-                    .collect(),
-            },
-            projection: conv(HIDDEN, MEM, 1, 1, device),
-        };
-        Self {
-            shared_image_embedding: fourier(device),
-            vision_encoder: VisionEncoder { backbone, neck },
-            prompt_encoder,
-            mask_decoder,
-            memory_attention,
-            memory_encoder,
-            memory_temporal_positional_encoding: zeros([MEMORIES, 1, 1, MEM], device),
-            no_memory_embedding: zeros([1, 1, HIDDEN], device),
-            no_object_pointer: zeros([1, HIDDEN], device),
-            occlusion_spatial_embedding_parameter: zeros([1, MEM], device),
-            temporal_positional_encoding_projection_layer: linear(HIDDEN, MEM, device),
-            mask_downsample: Conv2dConfig::new([1, 1], [4, 4])
-                .with_stride([4, 4])
-                .init(device),
-            object_pointer_proj: mlp(HIDDEN, HIDDEN, HIDDEN, 3, device),
-        }
-    }
-}
-
-impl Act {
-    fn apply<const D: usize>(self, x: Tensor<D>) -> Tensor<D> {
-        match self {
-            Self::Relu => relu(x),
-            Self::Gelu => gelu(x),
-        }
-    }
-}
-
-impl Mlp {
-    fn forward<const D: usize>(&self, x: Tensor<D>, act: Act) -> Tensor<D> {
-        let mut x = act.apply(self.proj_in.forward(x));
-        for layer in &self.layers {
-            x = act.apply(layer.forward(x));
-        }
-        self.proj_out.forward(x)
-    }
-}
-
-/// A layer norm over the channels of `[b, c, h, w]`.
-fn norm_channels(norm: &LayerNorm, x: Tensor<4>) -> Tensor<4> {
-    norm.forward(x.permute([0, 2, 3, 1])).permute([0, 3, 1, 2])
-}
-
-/// The largest of each two by two of `[b, h, w, c]`.
-fn pool(x: Tensor<4>) -> Tensor<4> {
-    let [b, h, w, c] = x.dims();
-    x.reshape([b, h / 2, 2, w / 2, 2, c])
-        .max_dim(2)
-        .max_dim(4)
-        .reshape([b, h / 2, w / 2, c])
-}
-
-/// `[b, h, w, c]` cut into windows of `size`, padded with zeros to a whole
-/// number of them, and the padded size.
-fn partition(x: Tensor<4>, size: usize) -> (Tensor<4>, (usize, usize)) {
-    let [b, h, w, c] = x.dims();
-    let (hp, wp) = (h.div_ceil(size) * size, w.div_ceil(size) * size);
-    let x = if (hp, wp) == (h, w) {
-        x
-    } else {
-        x.pad(
-            [(0, 0), (0, hp - h), (0, wp - w), (0, 0)],
-            PadMode::Constant(0.0),
-        )
-    };
-    let windows = x
-        .reshape([b, hp / size, size, wp / size, size, c])
-        .permute([0, 1, 3, 2, 4, 5])
-        .reshape([b * (hp / size) * (wp / size), size, size, c]);
-    (windows, (hp, wp))
-}
-
-/// Windows of `size` put back together as `[b, h, w, c]`.
-fn unpartition(
-    x: Tensor<4>,
+/// `x` (`1 x h x w x c`) padded with zeros at the bottom and right to
+/// whole windows of `size`, as `windows x size x size x c`, and how many
+/// windows down and across.
+fn windows<B: Backend>(
+    b: &mut B,
+    x: &B::Tensor,
     size: usize,
-    (hp, wp): (usize, usize),
-    (h, w): (usize, usize),
-) -> Tensor<4> {
-    let [count, _, _, c] = x.dims();
-    let (nh, nw) = (hp / size, wp / size);
-    let b = count / (nh * nw);
-    let x = x
-        .reshape([b, nh, nw, size, size, c])
-        .permute([0, 1, 3, 2, 4, 5])
-        .reshape([b, hp, wp, c]);
-    if (hp, wp) == (h, w) {
-        x
+) -> Result<(B::Tensor, (usize, usize)), MlError> {
+    let s = b.shape(x);
+    let (ph, pw) = (s.h.next_multiple_of(size), s.w.next_multiple_of(size));
+    let padded = if (ph, pw) == (s.h, s.w) {
+        x.clone()
     } else {
-        x.narrow(1, 0, h).narrow(2, 0, w)
+        b.pad(x, [0, 0, ph - s.h, pw - s.w], Fill::Zeros)?
+    };
+    let (nh, nw) = (ph / size, pw / size);
+    let windows = b.permute(
+        &padded,
+        [nh, size, nw, size, s.c, 1],
+        [0, 2, 1, 3, 4, 5],
+        Shape::new(nh * nw, size, size, s.c),
+    )?;
+    Ok((windows, (nh, nw)))
+}
+
+/// Windows (`count x size x size x c`, `nh` down and `nw` across) put
+/// back together, cut to `h` by `w`.
+fn unwindows<B: Backend>(
+    b: &mut B,
+    x: &B::Tensor,
+    (nh, nw): (usize, usize),
+    (h, w): (usize, usize),
+) -> Result<B::Tensor, MlError> {
+    let s = b.shape(x);
+    let image = b.permute(
+        x,
+        [nh, nw, s.h, s.w, s.c, 1],
+        [0, 2, 1, 3, 4, 5],
+        Shape::new(1, nh * s.h, nw * s.w, s.c),
+    )?;
+    if (nh * s.h, nw * s.w) == (h, w) {
+        Ok(image)
+    } else {
+        b.crop(&image, 0, 0, h, w)
     }
 }
 
-/// Scaled dot-product attention of `[b, heads, n, d]`.
-fn attend<const D: usize>(q: Tensor<D>, k: Tensor<D>, v: Tensor<D>) -> Tensor<D> {
-    let head = q.dims()[D - 1];
-    let scores = q.matmul(k.swap_dims(D - 2, D - 1)) * (head as f64).powf(-0.5);
-    softmax(scores, D - 1).matmul(v)
+/// One of Hiera's blocks: attention within windows (or over the whole
+/// map), its queries pooled by two where a stage starts, then an MLP.
+struct HieraBlock<B: Backend> {
+    dim: usize,
+    heads: usize,
+    /// The window's side, 0 for the whole map.
+    window: usize,
+    pooled: bool,
+    norm1: Norm<B>,
+    /// The queries (times the attention's scale), keys and values.
+    qkv: [B::Conv; 3],
+    proj: B::Conv,
+    /// Widens the residual where a stage starts.
+    widen: Option<B::Conv>,
+    norm2: Norm<B>,
+    fc1: B::Conv,
+    fc2: B::Conv,
 }
 
-impl HieraAttention {
-    /// `x` is `[b, h, w, in]`; the queries are pooled by two when `pooled`.
-    fn forward(&self, x: Tensor<4>, heads: usize, pooled: bool) -> Tensor<4> {
-        let [b, h, w, _] = x.dims();
-        let qkv = self.qkv.forward(x);
-        let out = qkv.dims()[3] / 3;
-        let head = out / heads;
-        let qkv = qkv.reshape([b, h * w, 3, heads, head]);
-        let part = |i: usize| qkv.clone().narrow(2, i, 1).reshape([b, h * w, heads, head]);
-        let (mut q, k, v) = (part(0), part(1), part(2));
-        let (mut qh, mut qw) = (h, w);
-        if pooled {
-            (qh, qw) = (h / 2, w / 2);
-            q = pool(q.reshape([b, h, w, out])).reshape([b, qh * qw, heads, head]);
-        }
-        let mixed = attend(q.swap_dims(1, 2), k.swap_dims(1, 2), v.swap_dims(1, 2))
-            .swap_dims(1, 2)
-            .reshape([b, qh, qw, out]);
-        self.proj.forward(mixed)
-    }
-}
-
-impl HieraBlock {
-    /// `x` is `[1, h, w, c]`.
-    fn forward(&self, x: Tensor<4>, index: usize) -> Tensor<4> {
+impl<B: Backend> HieraBlock<B> {
+    fn new(b: &mut B, w: &dyn Source, index: usize) -> Result<Self, MlError> {
         let (stage, first) = stage_of(index);
+        let dim = DIMS[stage];
         let pooled = stage > 0 && first;
+        let input = if pooled { DIMS[stage - 1] } else { dim };
         let window = if GLOBAL.contains(&index) {
             0
         } else if pooled {
@@ -618,313 +380,565 @@ impl HieraBlock {
         } else {
             WINDOWS[stage]
         };
-        let normed = self.layer_norm1.forward(x.clone());
-        let residual = match &self.proj {
-            Some(proj) => pool(proj.forward(normed.clone())),
-            None => x,
+        let heads = HEADS[stage];
+        let name = format!("vision_encoder.backbone.blocks.{index}");
+        // The rows are the queries, keys and values, each its heads in turn.
+        let weight = w.get(&format!("{name}.attn.qkv.weight"), &[3 * dim, input])?;
+        let bias = w.get(&format!("{name}.attn.qkv.bias"), &[3 * dim])?;
+        let scale = 1.0 / ((dim / heads) as f32).sqrt();
+        let spec = ConvSpec::square(input, dim, 1, 1, 0);
+        let mut part = |which: usize, factor: f32| {
+            let rows = which * dim..(which + 1) * dim;
+            let ws: Vec<f32> = weight[rows.start * input..rows.end * input]
+                .iter()
+                .map(|v| v * factor)
+                .collect();
+            let bs: Vec<f32> = bias[rows].iter().map(|v| v * factor).collect();
+            b.conv_weights(spec, &ws, Some(&bs), Post::default())
         };
-        let [_, h, w, _] = normed.dims();
-        let attended = if window == 0 {
-            self.attn.forward(normed, HEADS[stage], pooled)
+        let qkv = [part(0, scale)?, part(1, 1.0)?, part(2, 1.0)?];
+        let widen = if input == dim {
+            None
         } else {
-            let (windows, padded) = partition(normed, window);
-            let out = self.attn.forward(windows, HEADS[stage], pooled);
-            if pooled {
-                let size = window / 2;
-                let [_, rh, rw, _] = residual.dims();
-                let padded = (rh.div_ceil(size) * size, rw.div_ceil(size) * size);
-                unpartition(out, size, padded, (rh, rw))
-            } else {
-                unpartition(out, window, padded, (h, w))
-            }
+            Some(linear(
+                b,
+                w,
+                &format!("{name}.proj"),
+                (input, dim),
+                Act::None,
+            )?)
         };
-        let x = residual + attended;
-        x.clone() + self.mlp.forward(self.layer_norm2.forward(x), Act::Gelu)
+        Ok(Self {
+            dim,
+            heads,
+            window,
+            pooled,
+            norm1: Norm::new(b, w, &format!("{name}.layer_norm1"), input, NORM_EPS)?,
+            qkv,
+            proj: linear(b, w, &format!("{name}.attn.proj"), (dim, dim), Act::None)?,
+            widen,
+            norm2: Norm::new(b, w, &format!("{name}.layer_norm2"), dim, NORM_EPS)?,
+            fc1: linear(
+                b,
+                w,
+                &format!("{name}.mlp.proj_in"),
+                (dim, 4 * dim),
+                Act::Gelu,
+            )?,
+            fc2: linear(
+                b,
+                w,
+                &format!("{name}.mlp.proj_out"),
+                (4 * dim, dim),
+                Act::None,
+            )?,
+        })
+    }
+
+    /// The queries, keys and values of `x` (maps channels last), the
+    /// queries pooled by two where the stage starts, each as groups of
+    /// tokens.
+    fn project(&self, b: &mut B, x: &B::Tensor) -> Result<[B::Tensor; 3], MlError> {
+        let [q, k, v] = &self.qkv;
+        let mut q = b.conv(q, x, None)?;
+        if self.pooled {
+            q = b.max_pool(&q, (2, 2), (2, 2), [0; 4])?;
+        }
+        let k = b.conv(k, x, None)?;
+        let v = b.conv(v, x, None)?;
+        let tokens = |b: &mut B, t: &B::Tensor| {
+            let s = b.shape(t);
+            b.reshape(t, Shape::new(s.n, 1, s.h * s.w, s.c))
+        };
+        Ok([tokens(b, &q)?, tokens(b, &k)?, tokens(b, &v)?])
+    }
+
+    /// `x` is `1 x h x w x c`.
+    fn forward(&self, b: &mut B, x: &B::Tensor) -> Result<B::Tensor, MlError> {
+        let s = b.shape(x);
+        let normed = self.norm1.forward(b, x)?;
+        let residual = match &self.widen {
+            Some(widen) => {
+                let wide = b.conv(widen, &normed, None)?;
+                b.max_pool(&wide, (2, 2), (2, 2), [0; 4])?
+            }
+            None => x.clone(),
+        };
+        let (oh, ow) = if self.pooled {
+            (s.h / 2, s.w / 2)
+        } else {
+            (s.h, s.w)
+        };
+        let attended = if self.window == 0 {
+            let [q, k, v] = self.project(b, &normed)?;
+            let out = attention(b, &q, &k, &v, self.heads)?;
+            b.reshape(&out, Shape::image(oh, ow, self.dim))?
+        } else {
+            let (cut, grid) = windows(b, &normed, self.window)?;
+            let count = grid.0 * grid.1;
+            let [q, k, v] = self.project(b, &cut)?;
+            let out = attention(b, &q, &k, &v, self.heads)?;
+            let side = if self.pooled {
+                self.window / 2
+            } else {
+                self.window
+            };
+            let out = b.reshape(&out, Shape::new(count, side, side, self.dim))?;
+            unwindows(b, &out, grid, (oh, ow))?
+        };
+        // The projection reads each token alone, so it runs after the
+        // windows are put back, with the residual added.
+        let x = b.conv(&self.proj, &attended, Some(&residual))?;
+        let normed = self.norm2.forward(b, &x)?;
+        let hidden = b.conv(&self.fc1, &normed, None)?;
+        b.conv(&self.fc2, &hidden, Some(&x))
     }
 }
 
-/// What the image encoder makes of a frame, channels first: the decoder's
+/// What the image encoder makes of a frame, channels last: the decoder's
 /// two finer levels, already narrowed, and the deepest level as it is.
-struct Features {
-    s0: Tensor<4>,
-    s1: Tensor<4>,
-    top: Tensor<4>,
+struct Features<B: Backend> {
+    s0: B::Tensor,
+    s1: B::Tensor,
+    top: B::Tensor,
 }
 
-/// Everything that depends only on the weights, made once.
-struct Fixed {
-    /// The side of the square frames are read at.
-    side: usize,
-    /// `[1, side / 4, side / 4, 96]`: the backbone's position embedding.
-    hiera: Tensor<4>,
-    /// `[1, tokens, HIDDEN]`: the decoder's image position embedding.
-    image: Tensor<3>,
-    /// `[1, tokens, HIDDEN]`: the deepest features' sine position embedding.
-    vision: Tensor<3>,
-    /// `[1, tokens, MEM]`: a memory's sine position embedding.
-    memory: Tensor<3>,
-    /// `[1, tokens, HIDDEN]`: the rotary embedding's angles.
-    cos: Tensor<3>,
-    sin: Tensor<3>,
+/// Hiera-T and SAM 2's neck.
+struct Encoder<B: Backend> {
+    /// The patch embedding, reading a fourth channel of zeros so a GPU
+    /// reads a pixel's channels four at a time.
+    patch: B::Conv,
+    /// `1 x side / 4 x side / 4 x 96`: the position embedding.
+    place: B::Tensor,
+    blocks: Vec<HieraBlock<B>>,
+    /// The neck's convolutions of the two deepest stages.
+    deep: [B::Conv; 2],
+    /// The neck's convolutions of the two finest stages, each folded into
+    /// the decoder's convolution that narrows it.
+    s0: B::Conv,
+    s1: B::Conv,
 }
 
-impl Sam2 {
-    fn features(&self, frame: Tensor<4>, fixed: &Fixed) -> Result<Features, VisionError> {
-        let backbone = &self.vision_encoder.backbone;
-        let mut x = backbone
-            .patch_embed
-            .projection
-            .forward(frame)
-            .permute([0, 2, 3, 1])
-            + fixed.hiera.clone();
+impl<B: Backend> Encoder<B> {
+    fn new(b: &mut B, w: &dyn Source, side: usize) -> Result<Self, MlError> {
+        let e = "vision_encoder";
+        let weight = w.get(
+            &format!("{e}.backbone.patch_embed.projection.weight"),
+            &[DIMS[0], 3, 7, 7],
+        )?;
+        let bias = w.get(
+            &format!("{e}.backbone.patch_embed.projection.bias"),
+            &[DIMS[0]],
+        )?;
+        let mut padded = Vec::with_capacity(DIMS[0] * 4 * 49);
+        for out in weight.as_chunks::<{ 3 * 49 }>().0 {
+            padded.extend_from_slice(out);
+            padded.extend_from_slice(&[0.0; 49]);
+        }
+        let patch = b.conv_weights(
+            ConvSpec::square(4, DIMS[0], 7, 4, 3),
+            &padded,
+            Some(bias),
+            Post::default(),
+        )?;
+        let place = hiera_place(w, side / PIXEL)?;
+        let place = b.tensor(&place, Shape::image(side / PIXEL, side / PIXEL, DIMS[0]))?;
+        let blocks = (0..BLOCKS.iter().sum())
+            .map(|index| HieraBlock::new(b, w, index))
+            .collect::<Result<Vec<_>, _>>()?;
+        let neck = |level: usize| format!("{e}.neck.convs.{}", DIMS.len() - 1 - level);
+        let deep = [
+            conv(
+                b,
+                w,
+                &neck(3),
+                square(DIMS[3], HIDDEN, 1, 1),
+                Post::default(),
+            )?,
+            conv(
+                b,
+                w,
+                &neck(2),
+                square(DIMS[2], HIDDEN, 1, 1),
+                Post::default(),
+            )?,
+        ];
+        let s0 = narrowed(
+            b,
+            w,
+            (&neck(0), DIMS[0]),
+            ("mask_decoder.conv_s0", HIDDEN / 8),
+        )?;
+        let s1 = narrowed(
+            b,
+            w,
+            (&neck(1), DIMS[1]),
+            ("mask_decoder.conv_s1", HIDDEN / 4),
+        )?;
+        Ok(Self {
+            patch,
+            place,
+            blocks,
+            deep,
+            s0,
+            s1,
+        })
+    }
+
+    /// `frame` is `1 x side x side x 4`, normalized.
+    fn forward(&self, b: &mut B, frame: &B::Tensor) -> Result<Features<B>, MlError> {
+        let mut x = b.conv(&self.patch, frame, Some(&self.place))?;
         let ends = stage_ends();
         let mut stages = Vec::with_capacity(ends.len());
-        for (index, block) in backbone.blocks.iter().enumerate() {
-            x = block.forward(x, index);
+        for (index, block) in self.blocks.iter().enumerate() {
+            x = block.forward(b, &x)?;
             if ends.contains(&index) {
                 stages.push(x.clone());
             }
         }
-        let convs = &self.vision_encoder.neck.convs;
-        // The neck's convolutions run deepest first.
-        let lateral = |level: usize| -> Result<Tensor<4>, VisionError> {
-            let conv = convs.get(DIMS.len() - 1 - level);
-            let stage = stages.get(level);
-            match (conv, stage) {
-                (Some(conv), Some(stage)) => Ok(conv.forward(stage.clone().permute([0, 3, 1, 2]))),
-                _ => Err(VisionError::Model {
-                    message: format!("no stage {level} in the image encoder"),
-                }),
-            }
+        let [s0, s1, s2, s3] = stages.as_slice() else {
+            return Err(MlError::Shape);
         };
-        let deepest = lateral(3)?;
-        let [b, c, h, w] = deepest.dims();
-        let up = deepest
-            .reshape([b, c, h, 1, w, 1])
-            .expand([b, c, h, 2, w, 2])
-            .reshape([b, c, 2 * h, 2 * w]);
+        let deepest = b.conv(&self.deep[0], s3, None)?;
+        let s = b.shape(&deepest);
+        let up = b.resize(&deepest, 2 * s.h, 2 * s.w, Resize::Nearest)?;
         Ok(Features {
-            s0: self.mask_decoder.conv_s0.forward(lateral(0)?),
-            s1: self.mask_decoder.conv_s1.forward(lateral(1)?),
-            top: lateral(2)? + up,
+            s0: b.conv(&self.s0, s0, None)?,
+            s1: b.conv(&self.s1, s1, None)?,
+            top: b.conv(&self.deep[1], s2, Some(&up))?,
         })
     }
 }
 
-impl Fourier {
-    /// `[n, 2]` points in the unit square as `[n, HIDDEN]`.
-    fn forward(&self, points: Tensor<2>) -> Tensor<2> {
-        let angles = (points * 2.0 - 1.0).matmul(self.positional_embedding.val())
-            * (2.0 * std::f64::consts::PI);
-        Tensor::cat(vec![angles.clone().sin(), angles.cos()], 1)
+/// A neck convolution (`inputs` to 256) and the 1 by 1 convolution after
+/// it (256 to `outputs`) as one.
+fn narrowed<B: Backend>(
+    b: &mut B,
+    w: &dyn Source,
+    (neck, inputs): (&str, usize),
+    (head, outputs): (&str, usize),
+) -> Result<B::Conv, MlError> {
+    let wn = w.get(&format!("{neck}.weight"), &[HIDDEN, inputs, 1, 1])?;
+    let bn = w.get(&format!("{neck}.bias"), &[HIDDEN])?;
+    let wh = w.get(&format!("{head}.weight"), &[outputs, HIDDEN, 1, 1])?;
+    let bh = w.get(&format!("{head}.bias"), &[outputs])?;
+    let mut weight = vec![0.0; outputs * inputs];
+    let mut bias = vec![0.0; outputs];
+    for o in 0..outputs {
+        let row = &wh[o * HIDDEN..(o + 1) * HIDDEN];
+        for i in 0..inputs {
+            let sum: f64 = row
+                .iter()
+                .enumerate()
+                .map(|(h, a)| f64::from(*a) * f64::from(wn[h * inputs + i]))
+                .sum();
+            weight[o * inputs + i] = sum as f32;
+        }
+        let sum: f64 = row
+            .iter()
+            .zip(bn)
+            .map(|(a, c)| f64::from(*a) * f64::from(*c))
+            .sum();
+        bias[o] = (sum + f64::from(bh[o])) as f32;
     }
+    b.conv_weights(
+        ConvSpec::square(inputs, outputs, 1, 1, 0),
+        &weight,
+        Some(&bias),
+        Post::default(),
+    )
 }
 
-impl Attention {
-    fn project(&self, q: Tensor<3>, k: Tensor<3>, v: Tensor<3>) -> [Tensor<3>; 3] {
-        [
-            self.q_proj.forward(q),
-            self.k_proj.forward(k),
-            self.v_proj.forward(v),
-        ]
+/// Hiera's position embedding at `side` a side, channels last: the
+/// background resized bicubically, and the window's tiled over it.
+fn hiera_place(w: &dyn Source, side: usize) -> Result<Vec<f32>, MlError> {
+    let channels = DIMS[0];
+    let size = WINDOWS[0];
+    let background = w.get(
+        "vision_encoder.backbone.pos_embed",
+        &[1, channels, BACKGROUND, BACKGROUND],
+    )?;
+    let window = w.get(
+        "vision_encoder.backbone.pos_embed_window",
+        &[1, channels, size, size],
+    )?;
+    let mut place = bicubic(background, channels, BACKGROUND, side);
+    for (i, cell) in place.iter_mut().enumerate() {
+        let (c, x, y) = (i % channels, (i / channels) % side, i / channels / side);
+        *cell += window[(c * size + y % size) * size + x % size];
     }
+    Ok(place)
+}
 
-    /// `[1, n, c]` queries against `[1, m, c]` keys and values.
-    fn forward(&self, q: Tensor<3>, k: Tensor<3>, v: Tensor<3>, heads: usize) -> Tensor<3> {
-        let [q, k, v] = self.project(q, k, v);
-        let split = |x: Tensor<3>| {
-            let [b, n, c] = x.dims();
-            x.reshape([b, n, heads, c / heads]).swap_dims(1, 2)
+/// Random Fourier features of a point in the unit square, `HIDDEN` wide.
+fn fourier(gaussian: &[f32], x: f32, y: f32, out: &mut Vec<f32>) {
+    let (x, y) = (2.0 * x - 1.0, 2.0 * y - 1.0);
+    let half = HIDDEN / 2;
+    let angles: Vec<f32> = (0..half)
+        .map(|j| (x * gaussian[j] + y * gaussian[half + j]) * (2.0 * std::f32::consts::PI))
+        .collect();
+    out.extend(angles.iter().map(|a| a.sin()));
+    out.extend(angles.iter().map(|a| a.cos()));
+}
+
+/// Which side of a decoder attention is the few tokens.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Small {
+    Queries,
+    Keys,
+}
+
+/// The decoder's attention, its inner width `256 / rate` split over eight
+/// heads.
+///
+/// The heads are never split apart: the side that is a few tokens is
+/// repeated once for each head, each copy kept to its head's channels by
+/// a mask, so one product serves every head and no image-sized map is
+/// moved. With the queries few, each head's answer is read by the output
+/// projection from its own copy; with the keys few, each head's values
+/// land in its own channels.
+struct Attention<B: Backend> {
+    q: B::Conv,
+    k: B::Conv,
+    v: B::Conv,
+    out: B::Conv,
+    small: Small,
+    heads: usize,
+    inner: usize,
+    /// `1 x heads x 1 x inner`: 1 on each head's own channels.
+    mask: B::Tensor,
+    /// The image's positions through the image side's projection, added
+    /// to it there. None where neither side reads the positions.
+    pe: Option<B::Tensor>,
+}
+
+impl<B: Backend> Attention<B> {
+    fn new(
+        b: &mut B,
+        w: &dyn Source,
+        name: &str,
+        (rate, small): (usize, Small),
+        image_pe: Option<&B::Tensor>,
+    ) -> Result<Self, MlError> {
+        let heads = DECODER_HEADS;
+        let inner = HIDDEN / rate;
+        let width = inner / heads;
+        let spec = ConvSpec::square(HIDDEN, inner, 1, 1, 0);
+        let scale = 1.0 / (width as f32).sqrt();
+        let mut convs = Vec::with_capacity(3);
+        let mut pe = None;
+        for (what, factor) in [("q_proj", scale), ("k_proj", 1.0), ("v_proj", 1.0)] {
+            let weight: Vec<f32> = w
+                .get(&format!("{name}.{what}.weight"), &[inner, HIDDEN])?
+                .iter()
+                .map(|v| v * factor)
+                .collect();
+            let bias: Vec<f32> = w
+                .get(&format!("{name}.{what}.bias"), &[inner])?
+                .iter()
+                .map(|v| v * factor)
+                .collect();
+            let image_side = match small {
+                Small::Queries => what == "k_proj",
+                Small::Keys => what == "q_proj",
+            };
+            if let (true, Some(image_pe)) = (image_side, image_pe) {
+                let plain = b.conv_weights(spec, &weight, None, Post::default())?;
+                pe = Some(b.conv(&plain, image_pe, None)?);
+            }
+            convs.push(b.conv_weights(spec, &weight, Some(&bias), Post::default())?);
+        }
+        let (Some(v), Some(k), Some(q)) = (convs.pop(), convs.pop(), convs.pop()) else {
+            return Err(MlError::Shape);
         };
-        let [b, n, c] = q.dims();
-        let mixed = attend(split(q), split(k), split(v))
-            .swap_dims(1, 2)
-            .reshape([b, n, c]);
-        self.o_proj.forward(mixed)
-    }
-
-    /// One head with rotary positions: `[1, tokens, HIDDEN]` queries
-    /// against keys of whole frames' tokens, then `pointers` keys left
-    /// unturned. The queries are taken a share at a time so the scores
-    /// stay bounded however much is remembered.
-    fn forward_rotary(
-        &self,
-        q: Tensor<3>,
-        k: Tensor<3>,
-        v: Tensor<3>,
-        fixed: &Fixed,
-        pointers: usize,
-    ) -> Tensor<3> {
-        let [q, k, v] = self.project(q, k, v);
-        let q = rotate(q, &fixed.cos, &fixed.sin);
-        let [_, n, _] = q.dims();
-        let [_, keys, _] = k.dims();
-        let turned = keys - pointers;
-        let k = if turned == 0 {
-            k
-        } else {
-            let frames = turned / n.max(1);
-            let rotated = rotate(
-                k.clone().narrow(1, 0, turned),
-                &fixed.cos.clone().repeat_dim(1, frames),
-                &fixed.sin.clone().repeat_dim(1, frames),
-            );
-            if pointers == 0 {
-                rotated
-            } else {
-                Tensor::cat(vec![rotated, k.narrow(1, turned, pointers)], 1)
+        let weight = w.get(&format!("{name}.o_proj.weight"), &[HIDDEN, inner])?;
+        let bias = w.get(&format!("{name}.o_proj.bias"), &[HIDDEN])?;
+        let out = match small {
+            Small::Keys => b.conv_weights(
+                ConvSpec::square(inner, HIDDEN, 1, 1, 0),
+                weight,
+                Some(bias),
+                Post::default(),
+            )?,
+            Small::Queries => {
+                // Input `h * inner + c` is head h's answer on channel c,
+                // which counts only on head h's own channels.
+                let mut spread = vec![0.0; HIDDEN * heads * inner];
+                for o in 0..HIDDEN {
+                    for c in 0..inner {
+                        spread[(o * heads + c / width) * inner + c] = weight[o * inner + c];
+                    }
+                }
+                b.conv_weights(
+                    ConvSpec::square(heads * inner, HIDDEN, 1, 1, 0),
+                    &spread,
+                    Some(bias),
+                    Post::default(),
+                )?
             }
         };
-        let rows = (MOST_SCORES / keys.max(1) / 256 * 256)
-            .max(256)
-            .min(n.max(1));
-        let mut mixed = Vec::with_capacity(n.div_ceil(rows));
-        let mut start = 0;
-        while start < n {
-            let take = rows.min(n - start);
-            mixed.push(attend(
-                q.clone().narrow(1, start, take),
-                k.clone(),
-                v.clone(),
-            ));
-            start += take;
-        }
-        self.o_proj.forward(Tensor::cat(mixed, 1))
-    }
-}
-
-/// `x * cos + turned(x) * sin`, each pair of channels `(a, b)` turned to
-/// `(-b, a)`.
-fn rotate(x: Tensor<3>, cos: &Tensor<3>, sin: &Tensor<3>) -> Tensor<3> {
-    let [b, n, c] = x.dims();
-    let pairs = x.clone().reshape([b, n, c / 2, 2]);
-    let turned = Tensor::cat(
-        vec![pairs.clone().narrow(3, 1, 1).neg(), pairs.narrow(3, 0, 1)],
-        3,
-    )
-    .reshape([b, n, c]);
-    x * cos.clone() + turned * sin.clone()
-}
-
-impl TwoWayBlock {
-    fn forward(
-        &self,
-        queries: Tensor<3>,
-        keys: Tensor<3>,
-        query_pe: &Tensor<3>,
-        key_pe: &Tensor<3>,
-        first: bool,
-    ) -> (Tensor<3>, Tensor<3>) {
-        let heads = DECODER_HEADS;
-        let queries = if first {
-            self.self_attn
-                .forward(queries.clone(), queries.clone(), queries, heads)
-        } else {
-            let q = queries.clone() + query_pe.clone();
-            queries.clone() + self.self_attn.forward(q.clone(), q, queries, heads)
-        };
-        let queries = self.layer_norm1.forward(queries);
-        let attended = self.cross_attn_token_to_image.forward(
-            queries.clone() + query_pe.clone(),
-            keys.clone() + key_pe.clone(),
-            keys.clone(),
-            heads,
-        );
-        let queries = self.layer_norm2.forward(queries + attended);
-        let queries = self
-            .layer_norm3
-            .forward(queries.clone() + self.mlp.forward(queries, Act::Relu));
-        let attended = self.cross_attn_image_to_token.forward(
-            keys.clone() + key_pe.clone(),
-            queries.clone() + query_pe.clone(),
-            queries.clone(),
-            heads,
-        );
-        let keys = self.layer_norm4.forward(keys + attended);
-        (queries, keys)
-    }
-}
-
-/// The decoder's answer, before one mask is chosen.
-struct Answer {
-    /// `[1, 4, side / 4, side / 4]`.
-    masks: Tensor<4>,
-    /// The predicted overlap of each mask with the object.
-    scores: Vec<f32>,
-    /// `[1, 4, HIDDEN]`: the token behind each mask.
-    tokens: Tensor<3>,
-    /// Above 0 when the decoder sees the object.
-    object: f32,
-}
-
-impl MaskDecoder {
-    fn forward(
-        &self,
-        image: Tensor<4>,
-        image_pe: &Tensor<3>,
-        sparse: Tensor<3>,
-        dense: Tensor<4>,
-        features: &Features,
-    ) -> Result<Answer, VisionError> {
-        let output = Tensor::cat(
-            vec![
-                self.obj_score_token.weight.val(),
-                self.iou_token.weight.val(),
-                self.mask_tokens.weight.val(),
-            ],
-            0,
-        )
-        .unsqueeze::<3>();
-        let tokens = Tensor::cat(vec![output, sparse], 1);
-        let [b, c, h, w] = image.dims();
-        let src = (image + dense).reshape([b, c, h * w]).swap_dims(1, 2);
-        let two_way = &self.transformer;
-        let (mut queries, mut keys) = (tokens.clone(), src);
-        for (index, layer) in two_way.layers.iter().enumerate() {
-            (queries, keys) = layer.forward(queries, keys, &tokens, image_pe, index == 0);
-        }
-        let attended = two_way.final_attn_token_to_image.forward(
-            queries.clone() + tokens,
-            keys.clone() + image_pe.clone(),
-            keys.clone(),
-            DECODER_HEADS,
-        );
-        let queries = two_way.layer_norm_final_attn.forward(queries + attended);
-        let mask_tokens = queries.clone().narrow(1, 2, 4);
-        let image = keys.swap_dims(1, 2).reshape([b, c, h, w]);
-        let up = self.upscale_conv1.forward(image) + features.s1.clone();
-        let up = gelu(norm_channels(&self.upscale_layer_norm, up));
-        let up = gelu(self.upscale_conv2.forward(up) + features.s0.clone());
-        let [_, channels, uh, uw] = up.dims();
-        let hyper: Vec<Tensor<3>> = self
-            .output_hypernetworks_mlps
-            .iter()
-            .enumerate()
-            .map(|(i, mlp)| mlp.forward(mask_tokens.clone().narrow(1, i, 1), Act::Relu))
+        let mask: Vec<f32> = (0..heads * inner)
+            .map(|i| f32::from(u8::from(i % inner / width == i / inner)))
             .collect();
-        let masks = Tensor::cat(hyper, 1)
-            .matmul(up.reshape([b, channels, uh * uw]))
-            .reshape([b, 4, uh, uw]);
-        let scores = sigmoid(
-            self.iou_prediction_head
-                .forward(queries.clone().narrow(1, 1, 1), Act::Relu),
-        );
-        let object = self
-            .pred_obj_score_head
-            .forward(queries.narrow(1, 0, 1), Act::Relu);
-        Ok(Answer {
-            masks,
-            scores: matte_frame::values(scores)?,
-            tokens: mask_tokens,
-            object: first(matte_frame::values(object)?)?,
+        Ok(Self {
+            q,
+            k,
+            v,
+            out,
+            small,
+            heads,
+            inner,
+            mask: b.tensor(&mask, Shape::new(1, heads, 1, inner))?,
+            pe,
         })
     }
+
+    /// `x`'s rows repeated once for each head, each kept to its head's
+    /// channels.
+    fn spread(&self, b: &mut B, x: &B::Tensor) -> Result<B::Tensor, MlError> {
+        let rows = b.shape(x).w;
+        let spread = b.binary(Binary::Mul, x, &self.mask)?;
+        b.reshape(&spread, Shape::rows(self.heads * rows, self.inner))
+    }
+
+    /// `q` attending to `k`, reading `v`, plus `residual`; each a map of
+    /// tokens (`1 x 1 x rows x 256`).
+    fn forward(
+        &self,
+        b: &mut B,
+        (q, k, v): (&B::Tensor, &B::Tensor, &B::Tensor),
+        residual: Option<&B::Tensor>,
+    ) -> Result<B::Tensor, MlError> {
+        let (queries, keys) = (b.shape(q).w, b.shape(k).w);
+        let image_pe = self.pe.as_ref();
+        match self.small {
+            Small::Queries => {
+                let q = b.conv(&self.q, q, None)?;
+                let q = self.spread(b, &q)?;
+                let k = b.conv(&self.k, k, image_pe)?;
+                let v = b.conv(&self.v, v, None)?;
+                let logits = b.matmul(&q, &k, true)?;
+                let attn = b.softmax(&logits)?;
+                let out = b.matmul(&attn, &v, false)?;
+                // Each query's answers from every head side by side.
+                let out = b.permute(
+                    &out,
+                    [self.heads, queries, self.inner, 1, 1, 1],
+                    [1, 0, 2, 3, 4, 5],
+                    Shape::rows(queries, self.heads * self.inner),
+                )?;
+                b.conv(&self.out, &out, residual)
+            }
+            Small::Keys => {
+                let q = b.conv(&self.q, q, image_pe)?;
+                let k = b.conv(&self.k, k, None)?;
+                let k = self.spread(b, &k)?;
+                let v = b.conv(&self.v, v, None)?;
+                let v = self.spread(b, &v)?;
+                // Each query's logits, head by head, a softmax each.
+                let logits = b.matmul(&q, &k, true)?;
+                let logits = b.reshape(&logits, Shape::rows(queries * self.heads, keys))?;
+                let attn = b.softmax(&logits)?;
+                let attn = b.reshape(&attn, Shape::rows(queries, self.heads * keys))?;
+                let out = b.matmul(&attn, &v, false)?;
+                b.conv(&self.out, &out, residual)
+            }
+        }
+    }
 }
 
-fn first(values: Vec<f32>) -> Result<f32, VisionError> {
-    values.first().copied().ok_or_else(|| VisionError::Model {
-        message: "an empty answer".into(),
-    })
+/// One layer of the decoder's two-way transformer.
+struct TwoWay<B: Backend> {
+    self_attn: Attention<B>,
+    norm1: Norm<B>,
+    to_image: Attention<B>,
+    norm2: Norm<B>,
+    mlp: Vec<B::Conv>,
+    norm3: Norm<B>,
+    norm4: Norm<B>,
+    to_token: Attention<B>,
+    /// The first layer's self-attention reads no positions and adds
+    /// nothing back.
+    first: bool,
+}
+
+impl<B: Backend> TwoWay<B> {
+    fn new(
+        b: &mut B,
+        w: &dyn Source,
+        name: &str,
+        first: bool,
+        image_pe: &B::Tensor,
+    ) -> Result<Self, MlError> {
+        let norm =
+            |b: &mut B, k: usize| Norm::new(b, w, &format!("{name}.layer_norm{k}"), HIDDEN, LN_EPS);
+        Ok(Self {
+            self_attn: Attention::new(b, w, &format!("{name}.self_attn"), (1, Small::Keys), None)?,
+            norm1: norm(b, 1)?,
+            to_image: Attention::new(
+                b,
+                w,
+                &format!("{name}.cross_attn_token_to_image"),
+                (2, Small::Queries),
+                Some(image_pe),
+            )?,
+            norm2: norm(b, 2)?,
+            mlp: mlp(
+                b,
+                w,
+                &format!("{name}.mlp"),
+                (HIDDEN, 2048, HIDDEN),
+                2,
+                Act::None,
+            )?,
+            norm3: norm(b, 3)?,
+            norm4: norm(b, 4)?,
+            to_token: Attention::new(
+                b,
+                w,
+                &format!("{name}.cross_attn_image_to_token"),
+                (2, Small::Keys),
+                Some(image_pe),
+            )?,
+            first,
+        })
+    }
+
+    /// The tokens and the image after this layer. The image's positions
+    /// are added inside the attentions that read them.
+    fn forward(
+        &self,
+        b: &mut B,
+        (queries, keys): (B::Tensor, B::Tensor),
+        query_pe: &B::Tensor,
+    ) -> Result<(B::Tensor, B::Tensor), MlError> {
+        let queries = if self.first {
+            self.self_attn
+                .forward(b, (&queries, &queries, &queries), None)?
+        } else {
+            let q = b.binary(Binary::Add, &queries, query_pe)?;
+            self.self_attn
+                .forward(b, (&q, &q, &queries), Some(&queries))?
+        };
+        let queries = self.norm1.forward(b, &queries)?;
+        let q = b.binary(Binary::Add, &queries, query_pe)?;
+        let queries = self
+            .to_image
+            .forward(b, (&q, &keys, &keys), Some(&queries))?;
+        let queries = self.norm2.forward(b, &queries)?;
+        let [lin1, lin2] = self.mlp.as_slice() else {
+            return Err(MlError::Shape);
+        };
+        let hidden = b.conv(lin1, &queries, None)?;
+        let queries = b.conv(lin2, &hidden, Some(&queries))?;
+        let queries = self.norm3.forward(b, &queries)?;
+        let q = b.binary(Binary::Add, &queries, query_pe)?;
+        let keys = self
+            .to_token
+            .forward(b, (&keys, &q, &queries), Some(&keys))?;
+        let keys = self.norm4.forward(b, &keys)?;
+        Ok((queries, keys))
+    }
 }
 
 /// A point the decoder reads, in the model's square, with its label: 1
@@ -936,9 +950,37 @@ struct Point {
     label: i32,
 }
 
-impl PromptEncoder {
-    /// The tokens of `points`, after the point that ends every list.
-    fn sparse(&self, points: &[Point], side: usize, device: &Device) -> Tensor<3> {
+/// What turns clicks into tokens: the prompt encoder's points.
+struct Points {
+    /// Random Fourier features, 2 by 128.
+    gaussian: Vec<f32>,
+    /// The learned embedding of each label, and of no point.
+    embed: Vec<f32>,
+    not_a_point: Vec<f32>,
+}
+
+impl Points {
+    fn new(w: &dyn Source) -> Result<Self, MlError> {
+        let p = "prompt_encoder";
+        Ok(Self {
+            gaussian: w
+                .get(
+                    &format!("{p}.shared_embedding.positional_embedding"),
+                    &[2, HIDDEN / 2],
+                )?
+                .to_vec(),
+            embed: w
+                .get(&format!("{p}.point_embed.weight"), &[4, HIDDEN])?
+                .to_vec(),
+            not_a_point: w
+                .get(&format!("{p}.not_a_point_embed.weight"), &[1, HIDDEN])?
+                .to_vec(),
+        })
+    }
+
+    /// The tokens of `points` in a `side` square, after the point that
+    /// ends every list.
+    fn tokens(&self, points: &[Point], side: usize, out: &mut Vec<f32>) {
         let none = Point {
             x: 0.0,
             y: 0.0,
@@ -950,58 +992,889 @@ impl PromptEncoder {
         }
         all.push(none);
         let side = side as f32;
-        let coords: Vec<f32> = all
-            .iter()
-            .flat_map(|p| [(p.x + 0.5) / side, (p.y + 0.5) / side])
-            .collect();
-        let placed = self.shared_embedding.forward(Tensor::from_data(
-            TensorData::new(coords, [all.len(), 2]),
-            device,
-        ));
-        let rows = all
-            .iter()
-            .enumerate()
-            .map(|(i, point)| match usize::try_from(point.label) {
-                Ok(label) => {
-                    placed.clone().narrow(0, i, 1)
-                        + self.point_embed.weight.val().narrow(0, label, 1)
-                }
-                Err(_) => self.not_a_point_embed.weight.val(),
-            })
-            .collect();
-        Tensor::cat(rows, 0).unsqueeze::<3>()
-    }
-
-    /// `[1, HIDDEN, grid, grid]` from a `[1, 1, 4 * grid, 4 * grid]` mask,
-    /// or the embedding of no mask.
-    fn dense(&self, mask: Option<Tensor<4>>, grid: usize) -> Tensor<4> {
-        match mask {
-            Some(mask) => {
-                let m = &self.mask_embed;
-                let x = gelu(norm_channels(&m.layer_norm1, m.conv1.forward(mask)));
-                let x = gelu(norm_channels(&m.layer_norm2, m.conv2.forward(x)));
-                m.conv3.forward(x)
+        for point in all {
+            let Ok(label) = usize::try_from(point.label) else {
+                out.extend_from_slice(&self.not_a_point);
+                continue;
+            };
+            let start = out.len();
+            fourier(
+                &self.gaussian,
+                (point.x + 0.5) / side,
+                (point.y + 0.5) / side,
+                out,
+            );
+            let own = self
+                .embed
+                .as_chunks::<HIDDEN>()
+                .0
+                .get(label)
+                .map_or(&[][..], |own| &own[..]);
+            for (value, add) in out[start..].iter_mut().zip(own) {
+                *value += add;
             }
-            None => self
-                .no_mask_embed
-                .weight
-                .val()
-                .reshape([1, HIDDEN, 1, 1])
-                .expand([1, HIDDEN, grid, grid]),
         }
     }
 }
 
-/// One frame's answer.
-struct Decoded {
-    /// `[1, 1, side / 4, side / 4]` logits.
-    low: Tensor<4>,
-    /// `[1, 1, side, side]` logits, for the memory.
-    high: Tensor<4>,
-    /// `[1, HIDDEN]`.
-    pointer: Tensor<2>,
+/// SAM 2's mask decoder, with the prompt encoder's parts it reads.
+struct Decoder<B: Backend> {
+    points: Points,
+    /// The object score token, the iou token and the four mask tokens.
+    tokens: Vec<f32>,
+    /// What a frame with no mask prompt adds to every cell.
+    no_mask: B::Tensor,
+    /// A mask prompt's embedding: two strided convolutions, each with a
+    /// norm and a GELU, then a 1 by 1.
+    mask_embed: [(B::Conv, Option<Norm<B>>); 3],
+    layers: [TwoWay<B>; 2],
+    last: Attention<B>,
+    last_norm: Norm<B>,
+    up1: B::Conv,
+    up_norm: Norm<B>,
+    up2: B::Conv,
+    /// The four hypernetworks side by side, as grouped convolutions.
+    hyper: [B::Conv; 3],
+    iou: Vec<B::Conv>,
+    object: Vec<B::Conv>,
+}
+
+impl<B: Backend> Decoder<B> {
+    fn new(b: &mut B, w: &dyn Source, grid: usize) -> Result<Self, MlError> {
+        let d = "mask_decoder";
+        let mut tokens = w
+            .get(&format!("{d}.obj_score_token.weight"), &[1, HIDDEN])?
+            .to_vec();
+        tokens.extend_from_slice(w.get(&format!("{d}.iou_token.weight"), &[1, HIDDEN])?);
+        tokens.extend_from_slice(w.get(&format!("{d}.mask_tokens.weight"), &[MASKS, HIDDEN])?);
+        let no_mask = w.get("prompt_encoder.no_mask_embed.weight", &[1, HIDDEN])?;
+        let no_mask = b.tensor(no_mask, Shape::new(1, 1, 1, HIDDEN))?;
+        let m = "prompt_encoder.mask_embed";
+        let mask_embed = [
+            (
+                conv(
+                    b,
+                    w,
+                    &format!("{m}.conv1"),
+                    square(1, 4, 2, 2),
+                    Post::default(),
+                )?,
+                Some(Norm::new(b, w, &format!("{m}.layer_norm1"), 4, NORM_EPS)?),
+            ),
+            (
+                conv(
+                    b,
+                    w,
+                    &format!("{m}.conv2"),
+                    square(4, 16, 2, 2),
+                    Post::default(),
+                )?,
+                Some(Norm::new(b, w, &format!("{m}.layer_norm2"), 16, NORM_EPS)?),
+            ),
+            (
+                conv(
+                    b,
+                    w,
+                    &format!("{m}.conv3"),
+                    square(16, HIDDEN, 1, 1),
+                    Post::default(),
+                )?,
+                None,
+            ),
+        ];
+        // The grid's positions, read only through the projections.
+        let gaussian = w.get(
+            "shared_image_embedding.positional_embedding",
+            &[2, HIDDEN / 2],
+        )?;
+        let mut grid_pe = Vec::with_capacity(grid * grid * HIDDEN);
+        for y in 0..grid {
+            for x in 0..grid {
+                let at = |i: usize| (i as f32 + 0.5) / grid as f32;
+                fourier(gaussian, at(x), at(y), &mut grid_pe);
+            }
+        }
+        let image_pe = b.tensor(&grid_pe, Shape::rows(grid * grid, HIDDEN))?;
+        let t = format!("{d}.transformer");
+        let layers = [
+            TwoWay::new(b, w, &format!("{t}.layers.0"), true, &image_pe)?,
+            TwoWay::new(b, w, &format!("{t}.layers.1"), false, &image_pe)?,
+        ];
+        let last = Attention::new(
+            b,
+            w,
+            &format!("{t}.final_attn_token_to_image"),
+            (2, Small::Queries),
+            Some(&image_pe),
+        )?;
+        let up1 = conv(
+            b,
+            w,
+            &format!("{d}.upscale_conv1"),
+            ConvSpec::transposed(HIDDEN, HIDDEN / 4, 2, 2, 0),
+            Post::default(),
+        )?;
+        let up_norm = Norm::new(
+            b,
+            w,
+            &format!("{d}.upscale_layer_norm"),
+            HIDDEN / 4,
+            NORM_EPS,
+        )?;
+        let up2 = conv(
+            b,
+            w,
+            &format!("{d}.upscale_conv2"),
+            ConvSpec::transposed(HIDDEN / 4, HIDDEN / 8, 2, 2, 0),
+            Post::act(Act::Gelu),
+        )?;
+        let widths = [
+            ("proj_in", HIDDEN, Act::Relu),
+            ("layers.0", HIDDEN, Act::Relu),
+            ("proj_out", HIDDEN / 8, Act::None),
+        ];
+        let mut hyper = Vec::with_capacity(3);
+        for (layer, outputs, act) in widths {
+            let mut weight = Vec::with_capacity(MASKS * HIDDEN * outputs);
+            let mut bias = Vec::with_capacity(MASKS * outputs);
+            for token in 0..MASKS {
+                let name = format!("{d}.output_hypernetworks_mlps.{token}.{layer}");
+                weight.extend_from_slice(w.get(&format!("{name}.weight"), &[outputs, HIDDEN])?);
+                bias.extend_from_slice(w.get(&format!("{name}.bias"), &[outputs])?);
+            }
+            let spec = ConvSpec::square(MASKS * HIDDEN, MASKS * outputs, 1, 1, 0).grouped(MASKS);
+            hyper.push(b.conv_weights(spec, &weight, Some(&bias), Post::act(act))?);
+        }
+        let hyper = <[B::Conv; 3]>::try_from(hyper).map_err(|_| MlError::Shape)?;
+        Ok(Self {
+            points: Points::new(w)?,
+            tokens,
+            no_mask,
+            mask_embed,
+            layers,
+            last,
+            last_norm: Norm::new(b, w, &format!("{t}.layer_norm_final_attn"), HIDDEN, LN_EPS)?,
+            up1,
+            up_norm,
+            up2,
+            hyper,
+            iou: mlp(
+                b,
+                w,
+                &format!("{d}.iou_prediction_head"),
+                (HIDDEN, HIDDEN, MASKS),
+                3,
+                Act::Sigmoid,
+            )?,
+            object: mlp(
+                b,
+                w,
+                &format!("{d}.pred_obj_score_head"),
+                (HIDDEN, HIDDEN, 1),
+                3,
+                Act::None,
+            )?,
+        })
+    }
+
+    /// The embedding of a mask prompt, `1 x 4g x 4g x 1` logits, as
+    /// `1 x g x g x 256`.
+    fn embed_mask(&self, b: &mut B, mask: &B::Tensor) -> Result<B::Tensor, MlError> {
+        let mut x = mask.clone();
+        for (conv, norm) in &self.mask_embed {
+            x = b.conv(conv, &x, None)?;
+            if let Some(norm) = norm {
+                x = norm.forward(b, &x)?;
+                x = b.unary(Act::Gelu, &x)?;
+            }
+        }
+        Ok(x)
+    }
+
+    /// The four scores, the object score and the four masks of logits
+    /// side by side, and the tokens after the transformer: for `points`
+    /// on `image` (`1 x g x g x 256`), plus `dense`, a mask prompt's
+    /// embedding, or no mask's.
+    fn forward(
+        &self,
+        b: &mut B,
+        (image, dense): (&B::Tensor, Option<&B::Tensor>),
+        points: (&[Point], usize),
+        features: &Features<B>,
+    ) -> Result<(B::Tensor, B::Tensor), MlError> {
+        let mut tokens = self.tokens.clone();
+        self.points.tokens(points.0, points.1, &mut tokens);
+        let count = tokens.len() / HIDDEN;
+        let tokens = b.tensor(&tokens, Shape::rows(count, HIDDEN))?;
+        let s = b.shape(image);
+        let flat = b.reshape(image, Shape::rows(s.h * s.w, HIDDEN))?;
+        let image = match dense {
+            Some(dense) => {
+                let dense = b.reshape(dense, Shape::rows(s.h * s.w, HIDDEN))?;
+                b.binary(Binary::Add, &flat, &dense)?
+            }
+            None => b.binary(Binary::Add, &flat, &self.no_mask)?,
+        };
+        let (mut queries, mut keys) = (tokens.clone(), image);
+        for layer in &self.layers {
+            (queries, keys) = layer.forward(b, (queries, keys), &tokens)?;
+        }
+        let q = b.binary(Binary::Add, &queries, &tokens)?;
+        let queries = self.last.forward(b, (&q, &keys, &keys), Some(&queries))?;
+        let queries = self.last_norm.forward(b, &queries)?;
+
+        let image = b.reshape(&keys, Shape::image(s.h, s.w, HIDDEN))?;
+        let up = b.conv(&self.up1, &image, Some(&features.s1))?;
+        let up = self.up_norm.forward(b, &up)?;
+        let up = b.unary(Act::Gelu, &up)?;
+        let up = b.conv(&self.up2, &up, Some(&features.s0))?;
+        let su = b.shape(&up);
+        let side = su.h * su.w;
+        let up = b.reshape(&up, Shape::rows(side, HIDDEN / 8))?;
+
+        let masks = b.crop(&queries, 0, 2, 1, MASKS)?;
+        let hyper = b.reshape(&masks, Shape::new(1, 1, 1, MASKS * HIDDEN))?;
+        let hyper = chain(b, &self.hyper, &hyper)?;
+        let hyper = b.reshape(&hyper, Shape::rows(MASKS, HIDDEN / 8))?;
+        let masks = b.matmul(&hyper, &up, true)?;
+        let masks = b.reshape(&masks, Shape::new(1, 1, 1, MASKS * side))?;
+
+        let iou = b.crop(&queries, 0, 1, 1, 1)?;
+        let iou = chain(b, &self.iou, &iou)?;
+        let object = b.crop(&queries, 0, 0, 1, 1)?;
+        let object = chain(b, &self.object, &object)?;
+        Ok((b.concat(&[&iou, &object, &masks])?, queries))
+    }
+}
+
+/// One of the memory attention's layers: self-attention and attention to
+/// the memories, each a single head turned by rotary positions, then an
+/// MLP.
+struct MemoryLayer<B: Backend> {
+    norm1: Norm<B>,
+    /// Queries (times the scale), keys, values and the output, of each
+    /// attention.
+    own: [B::Conv; 4],
+    norm2: Norm<B>,
+    cross: [B::Conv; 4],
+    norm3: Norm<B>,
+    lin1: B::Conv,
+    lin2: B::Conv,
+}
+
+impl<B: Backend> MemoryLayer<B> {
+    fn new(b: &mut B, w: &dyn Source, name: &str) -> Result<Self, MlError> {
+        let attn = |b: &mut B, name: &str, kv: usize| -> Result<[B::Conv; 4], MlError> {
+            // One head of 256: the scale is a sixteenth, exact.
+            let scale = 1.0 / (HIDDEN as f32).sqrt();
+            let weight: Vec<f32> = w
+                .get(&format!("{name}.q_proj.weight"), &[HIDDEN, HIDDEN])?
+                .iter()
+                .map(|v| v * scale)
+                .collect();
+            let bias: Vec<f32> = w
+                .get(&format!("{name}.q_proj.bias"), &[HIDDEN])?
+                .iter()
+                .map(|v| v * scale)
+                .collect();
+            let q = b.conv_weights(
+                ConvSpec::square(HIDDEN, HIDDEN, 1, 1, 0),
+                &weight,
+                Some(&bias),
+                Post::default(),
+            )?;
+            Ok([
+                q,
+                linear(b, w, &format!("{name}.k_proj"), (kv, HIDDEN), Act::None)?,
+                linear(b, w, &format!("{name}.v_proj"), (kv, HIDDEN), Act::None)?,
+                linear(b, w, &format!("{name}.o_proj"), (HIDDEN, HIDDEN), Act::None)?,
+            ])
+        };
+        let norm =
+            |b: &mut B, k: usize| Norm::new(b, w, &format!("{name}.layer_norm{k}"), HIDDEN, LN_EPS);
+        Ok(Self {
+            norm1: norm(b, 1)?,
+            own: attn(b, &format!("{name}.self_attn"), HIDDEN)?,
+            norm2: norm(b, 2)?,
+            cross: attn(b, &format!("{name}.cross_attn_image"), MEM)?,
+            norm3: norm(b, 3)?,
+            lin1: linear(b, w, &format!("{name}.linear1"), (HIDDEN, 2048), Act::Relu)?,
+            lin2: linear(b, w, &format!("{name}.linear2"), (2048, HIDDEN), Act::None)?,
+        })
+    }
+}
+
+/// The memories as one attention reads them: keys and values, each
+/// `1 x 1 x rows x 64`, and the rotary angles of the keys' rows.
+struct Recalled<B: Backend> {
+    keys: B::Tensor,
+    values: B::Tensor,
+    cos: B::Tensor,
+    sin: B::Tensor,
+}
+
+/// The memory attention: four layers, then a norm.
+struct MemoryAttention<B: Backend> {
+    layers: Vec<MemoryLayer<B>>,
+    norm: Norm<B>,
+    /// `1 x 1 x tokens x 256`: the deepest features' sine positions, a
+    /// tenth of them, as they are added.
+    places: B::Tensor,
+    /// `1 x 1 x tokens x 128`: the rotary angles of each token.
+    cos: B::Tensor,
+    sin: B::Tensor,
+}
+
+impl<B: Backend> MemoryAttention<B> {
+    fn new(b: &mut B, w: &dyn Source, grid: usize, turns: &Turns) -> Result<Self, MlError> {
+        let layers = (0..4)
+            .map(|i| MemoryLayer::new(b, w, &format!("memory_attention.layers.{i}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        let tokens = grid * grid;
+        let places: Vec<f32> = sine_grid(HIDDEN / 2, grid)
+            .into_iter()
+            .map(|v| v * 0.1)
+            .collect();
+        Ok(Self {
+            layers,
+            norm: Norm::new(b, w, "memory_attention.layer_norm", HIDDEN, LN_EPS)?,
+            places: b.tensor(&places, Shape::rows(tokens, HIDDEN))?,
+            cos: b.tensor(&turns.cos, Shape::rows(tokens, HIDDEN / 2))?,
+            sin: b.tensor(&turns.sin, Shape::rows(tokens, HIDDEN / 2))?,
+        })
+    }
+
+    /// The deepest features (`1 x g x g x 256`) looking back at `memory`.
+    fn forward(
+        &self,
+        b: &mut B,
+        top: &B::Tensor,
+        memory: &Recalled<B>,
+    ) -> Result<B::Tensor, MlError> {
+        let s = b.shape(top);
+        let flat = b.reshape(top, Shape::rows(s.h * s.w, HIDDEN))?;
+        let mut x = b.binary(Binary::Add, &flat, &self.places)?;
+        for layer in &self.layers {
+            let normed = layer.norm1.forward(b, &x)?;
+            let [q, k, v, o] = &layer.own;
+            let qs = b.conv(q, &normed, None)?;
+            let qs = b.rotary(&qs, &self.cos, &self.sin)?;
+            let ks = b.conv(k, &normed, None)?;
+            let ks = b.rotary(&ks, &self.cos, &self.sin)?;
+            let vs = b.conv(v, &normed, None)?;
+            let out = attention(b, &qs, &ks, &vs, 1)?;
+            x = b.conv(o, &out, Some(&x))?;
+
+            let normed = layer.norm2.forward(b, &x)?;
+            let [q, k, v, o] = &layer.cross;
+            let qs = b.conv(q, &normed, None)?;
+            let qs = b.rotary(&qs, &self.cos, &self.sin)?;
+            let ks = b.conv(k, &memory.keys, None)?;
+            let ks = b.rotary(&ks, &memory.cos, &memory.sin)?;
+            let vs = b.conv(v, &memory.values, None)?;
+            let out = attention(b, &qs, &ks, &vs, 1)?;
+            x = b.conv(o, &out, Some(&x))?;
+
+            let normed = layer.norm3.forward(b, &x)?;
+            let hidden = b.conv(&layer.lin1, &normed, None)?;
+            x = b.conv(&layer.lin2, &hidden, Some(&x))?;
+        }
+        let x = self.norm.forward(b, &x)?;
+        b.reshape(&x, s)
+    }
+}
+
+/// A block of the memory fuser: a depthwise 7 by 7, a norm, and an MLP
+/// whose answer is scaled channel by channel and added back.
+struct Fuse<B: Backend> {
+    depthwise: B::Conv,
+    norm: Norm<B>,
+    pw1: B::Conv,
+    pw2: B::Conv,
+}
+
+/// The memory encoder: a frame's mask squeezed to the features' grid,
+/// added to them, fused, and narrowed to 64 channels.
+struct MemoryEncoder<B: Backend> {
+    down: Vec<(B::Conv, Norm<B>)>,
+    down_last: B::Conv,
+    features: B::Conv,
+    fuser: Vec<Fuse<B>>,
+    out: B::Conv,
+}
+
+impl<B: Backend> MemoryEncoder<B> {
+    fn new(b: &mut B, w: &dyn Source) -> Result<Self, MlError> {
+        let e = "memory_encoder";
+        let mut down = Vec::with_capacity(4);
+        for (i, (inputs, outputs)) in [(1, 4), (4, 16), (16, 64), (64, HIDDEN)]
+            .into_iter()
+            .enumerate()
+        {
+            let name = format!("{e}.mask_downsampler.layers.{i}");
+            down.push((
+                conv(
+                    b,
+                    w,
+                    &format!("{name}.conv"),
+                    square(inputs, outputs, 3, 2),
+                    Post::default(),
+                )?,
+                Norm::new(b, w, &format!("{name}.layer_norm"), outputs, NORM_EPS)?,
+            ));
+        }
+        let mut fuser = Vec::with_capacity(2);
+        for i in 0..2 {
+            let name = format!("{e}.memory_fuser.layers.{i}");
+            let scale = w.get(&format!("{name}.scale"), &[HIDDEN])?.to_vec();
+            let weight = w.get(&format!("{name}.pointwise_conv2.weight"), &[HIDDEN, 1024])?;
+            let bias = w.get(&format!("{name}.pointwise_conv2.bias"), &[HIDDEN])?;
+            fuser.push(Fuse {
+                depthwise: conv(
+                    b,
+                    w,
+                    &format!("{name}.depthwise_conv"),
+                    square(HIDDEN, HIDDEN, 7, 1).grouped(HIDDEN),
+                    Post::default(),
+                )?,
+                norm: Norm::new(b, w, &format!("{name}.layer_norm"), HIDDEN, NORM_EPS)?,
+                pw1: linear(
+                    b,
+                    w,
+                    &format!("{name}.pointwise_conv1"),
+                    (HIDDEN, 1024),
+                    Act::Gelu,
+                )?,
+                pw2: b.conv_weights(
+                    ConvSpec::square(1024, HIDDEN, 1, 1, 0),
+                    weight,
+                    Some(bias),
+                    Post {
+                        scale: Some(scale),
+                        ..Post::default()
+                    },
+                )?,
+            });
+        }
+        let one = |inputs, outputs| square(inputs, outputs, 1, 1);
+        Ok(Self {
+            down,
+            down_last: conv(
+                b,
+                w,
+                &format!("{e}.mask_downsampler.final_conv"),
+                one(HIDDEN, HIDDEN),
+                Post::default(),
+            )?,
+            features: conv(
+                b,
+                w,
+                &format!("{e}.feature_projection"),
+                one(HIDDEN, HIDDEN),
+                Post::default(),
+            )?,
+            fuser,
+            out: conv(
+                b,
+                w,
+                &format!("{e}.projection"),
+                one(HIDDEN, MEM),
+                Post::default(),
+            )?,
+        })
+    }
+
+    /// What is remembered of a frame (`1 x g x g x 64`), from its deepest
+    /// features and `mask` (`1 x side x side x 1`, as the memory reads a
+    /// mask).
+    fn forward(&self, b: &mut B, top: &B::Tensor, mask: &B::Tensor) -> Result<B::Tensor, MlError> {
+        let mut m = mask.clone();
+        for (conv, norm) in &self.down {
+            m = b.conv(conv, &m, None)?;
+            m = norm.forward(b, &m)?;
+            m = b.unary(Act::Gelu, &m)?;
+        }
+        let m = b.conv(&self.down_last, &m, None)?;
+        let mut x = b.conv(&self.features, top, Some(&m))?;
+        for fuse in &self.fuser {
+            let h = b.conv(&fuse.depthwise, &x, None)?;
+            let h = fuse.norm.forward(b, &h)?;
+            let h = b.conv(&fuse.pw1, &h, None)?;
+            x = b.conv(&fuse.pw2, &h, Some(&x))?;
+        }
+        b.conv(&self.out, &x, None)
+    }
+}
+
+/// The rotary angles of each token of the deepest level, one for each
+/// pair of channels.
+struct Turns {
+    cos: Vec<f32>,
+    sin: Vec<f32>,
+}
+
+/// What the memory reads on the CPU: the weights that place memories and
+/// pointers, and what stands in for an object the model does not see.
+struct Placing {
+    /// `MEMORIES x 64`: how long ago a memory was made.
+    temporal: Vec<f32>,
+    /// `tokens x 64`: a memory's sine positions.
+    sines: Vec<f32>,
+    /// Added to the memory of a frame with no object.
+    occlusion: Vec<f32>,
+    /// The pointer of a frame with no object.
+    no_object: Vec<f32>,
+    /// The projection of a pointer's age, `64 x 256`, and its bias.
+    age: (Vec<f32>, Vec<f32>),
+    turns: Turns,
+}
+
+/// The rotary angles of the memories' keys, cos and sin, for a count of
+/// frames and of pointer rows.
+type Turned<B> = (
+    (usize, usize),
+    <B as Backend>::Tensor,
+    <B as Backend>::Tensor,
+);
+
+/// One frame's decoded answer.
+struct Decoded<B: Backend> {
+    /// `(side / 4)²` logits.
+    low: Vec<f32>,
+    /// The object pointer, when the decoder saw the object.
+    pointer: Option<B::Tensor>,
     /// Above 0 when the object is in the frame.
     object: f32,
+}
+
+/// What one frame asks of the model.
+enum Ask {
+    /// Clicks in the model's square, over a painted mask's logits at a
+    /// quarter of it.
+    Clicks {
+        points: Vec<Point>,
+        painted: Option<Vec<f32>>,
+    },
+    /// A painted mask alone, 0 or 1 at the model's square.
+    Painted(Vec<f32>),
+    /// No prompt: the memories, as [`FollowModel::gather`] lays them out.
+    Follow(Gathered),
+}
+
+/// The memories one frame looks back at, laid out on the CPU: every
+/// remembered frame's tokens, then the pointers', each `rows x 64`.
+struct Gathered {
+    keys: Vec<f32>,
+    values: Vec<f32>,
+    frames: usize,
+    pointers: usize,
+}
+
+/// What a frame leaves: its answer, and what is remembered of it.
+struct Done {
+    low: Vec<f32>,
+    object: f32,
+    memory: Vec<f32>,
+    pointer: Vec<f32>,
+}
+
+/// SAM 2.1, its parts packed for one backend.
+struct Sam2<B: Backend> {
+    side: usize,
+    encoder: Encoder<B>,
+    decoder: Decoder<B>,
+    memory_attention: MemoryAttention<B>,
+    memory_encoder: MemoryEncoder<B>,
+    /// `1 x 1 x 1 x 256`: added to a prompted frame's features.
+    no_memory: B::Tensor,
+    pointer: Vec<B::Conv>,
+    mask_downsample: B::Conv,
+    placing: Placing,
+    /// The rotary angles of the memories' keys for the last count of
+    /// frames and pointer rows.
+    turned: Option<Turned<B>>,
+}
+
+impl<B: Backend> Sam2<B> {
+    fn new(b: &mut B, w: &dyn Source, side: usize) -> Result<Self, MlError> {
+        let grid = side / TOKEN;
+        let (cos, sin) = rotary(grid);
+        let turns = Turns { cos, sin };
+        let age = (
+            w.get(
+                "temporal_positional_encoding_projection_layer.weight",
+                &[MEM, HIDDEN],
+            )?
+            .to_vec(),
+            w.get("temporal_positional_encoding_projection_layer.bias", &[MEM])?
+                .to_vec(),
+        );
+        let memory_attention = MemoryAttention::new(b, w, grid, &turns)?;
+        let placing = Placing {
+            temporal: w
+                .get(
+                    "memory_temporal_positional_encoding",
+                    &[MEMORIES, 1, 1, MEM],
+                )?
+                .to_vec(),
+            sines: sine_grid(MEM / 2, grid),
+            occlusion: w
+                .get("occlusion_spatial_embedding_parameter", &[1, MEM])?
+                .to_vec(),
+            no_object: w.get("no_object_pointer", &[1, HIDDEN])?.to_vec(),
+            age,
+            turns,
+        };
+        let no_memory = w.get("no_memory_embedding", &[1, 1, HIDDEN])?;
+        Ok(Self {
+            side,
+            encoder: Encoder::new(b, w, side)?,
+            decoder: Decoder::new(b, w, grid)?,
+            memory_attention,
+            memory_encoder: MemoryEncoder::new(b, w)?,
+            no_memory: b.tensor(no_memory, Shape::new(1, 1, 1, HIDDEN))?,
+            pointer: mlp(
+                b,
+                w,
+                "object_pointer_proj",
+                (HIDDEN, HIDDEN, HIDDEN),
+                3,
+                Act::None,
+            )?,
+            mask_downsample: conv(b, w, "mask_downsample", square(1, 1, 4, 4), Post::default())?,
+            placing,
+            turned: None,
+        })
+    }
+
+    /// The side of the decoder's masks.
+    fn low_side(&self) -> usize {
+        self.side / PIXEL
+    }
+
+    /// The image features of `pixels`, `side x side x 4` normalized.
+    fn features(&self, b: &mut B, pixels: &[f32]) -> Result<Features<B>, MlError> {
+        let x = b.tensor(pixels, Shape::image(self.side, self.side, 4))?;
+        self.encoder.forward(b, &x)
+    }
+
+    /// One frame: its features, the answer to `ask`, and what is
+    /// remembered of it.
+    fn frame(&mut self, b: &mut B, pixels: &[f32], ask: &Ask) -> Result<Done, MlError> {
+        let features = self.features(b, pixels)?;
+        let (side, low_side) = (self.side, self.low_side());
+        let (decoded, mask) = match ask {
+            Ask::Painted(painted) => {
+                let mask = b.tensor(painted, Shape::image(side, side, 1))?;
+                let down = b.conv(&self.mask_downsample, &mask, None)?;
+                let decoded = self.decode(b, &features, &features.top, &[], Some(&down), true)?;
+                // The painted mask is the answer: the decoder only gives
+                // its pointer.
+                let seen = painted.iter().any(|m| *m > 0.0);
+                let logits: Vec<f32> = painted.iter().map(|m| m * MASK_SCALE + MASK_BIAS).collect();
+                let low = resample(&logits, (side, side), (low_side, low_side));
+                let mask = b.tensor(&logits, Shape::image(side, side, 1))?;
+                let decoded = Decoded {
+                    low,
+                    pointer: decoded.pointer.filter(|_| seen),
+                    object: if seen {
+                        MASK_SCALE + MASK_BIAS
+                    } else {
+                        MASK_BIAS
+                    },
+                };
+                (decoded, mask)
+            }
+            Ask::Clicks { points, painted } => {
+                let dense = match painted {
+                    Some(logits) => Some(b.tensor(logits, Shape::image(low_side, low_side, 1))?),
+                    None => None,
+                };
+                let image = b.binary(Binary::Add, &features.top, &self.no_memory)?;
+                let multimask = points.len() <= 1;
+                let decoded =
+                    self.decode(b, &features, &image, points, dense.as_ref(), multimask)?;
+                // A prompted frame is remembered by where its mask is kept.
+                let high = self.high(b, &decoded.low)?;
+                let high = b.read(&high)?;
+                let kept: Vec<f32> = high
+                    .iter()
+                    .map(|v| {
+                        if *v > 0.0 {
+                            MASK_SCALE + MASK_BIAS
+                        } else {
+                            MASK_BIAS
+                        }
+                    })
+                    .collect();
+                let mask = b.tensor(&kept, Shape::image(side, side, 1))?;
+                (decoded, mask)
+            }
+            Ask::Follow(gathered) => {
+                let memory = self.recalled(b, gathered)?;
+                let image = self.memory_attention.forward(b, &features.top, &memory)?;
+                let decoded = self.decode(b, &features, &image, &[], None, true)?;
+                // Any other frame by how sure the model is of its mask.
+                let high = self.high(b, &decoded.low)?;
+                let high = b.unary(Act::Sigmoid, &high)?;
+                let mask = b.unary(Act::Affine(MASK_SCALE, MASK_BIAS), &high)?;
+                (decoded, mask)
+            }
+        };
+        let (memory, pointer) = self.remember(b, &features.top, &mask, &decoded)?;
+        Ok(Done {
+            low: decoded.low,
+            object: decoded.object,
+            memory,
+            pointer,
+        })
+    }
+
+    /// `low` logits scaled to the model's square.
+    fn high(&self, b: &mut B, low: &[f32]) -> Result<B::Tensor, MlError> {
+        let side = self.low_side();
+        let low = b.tensor(low, Shape::image(side, side, 1))?;
+        b.resize(
+            &low,
+            self.side,
+            self.side,
+            Resize::Bilinear {
+                align_corners: false,
+            },
+        )
+    }
+
+    /// The decoder's answer for `points` and a mask prompt (`1 x 4g x 4g
+    /// x 1` logits) over `image`, the deepest features as the decoder
+    /// reads them: one mask chosen, and the pointer of its token.
+    fn decode(
+        &self,
+        b: &mut B,
+        features: &Features<B>,
+        image: &B::Tensor,
+        points: &[Point],
+        mask: Option<&B::Tensor>,
+        multimask: bool,
+    ) -> Result<Decoded<B>, MlError> {
+        let dense = match mask {
+            Some(mask) => Some(self.decoder.embed_mask(b, mask)?),
+            None => None,
+        };
+        let (out, queries) =
+            self.decoder
+                .forward(b, (image, dense.as_ref()), (points, self.side), features)?;
+        let values = b.read(&out)?;
+        let n = self.low_side() * self.low_side();
+        if values.len() != MASKS + 1 + MASKS * n {
+            return Err(MlError::Shape);
+        }
+        let (scores, rest) = values.split_at(MASKS);
+        let object = rest[0];
+        let masks = &rest[1..];
+        let pick = if multimask {
+            best(scores, 1)
+        } else {
+            let single = &masks[..n];
+            let inside = single.iter().filter(|v| **v > STABILITY_DELTA).count() as f32;
+            let around = single.iter().filter(|v| **v > -STABILITY_DELTA).count() as f32;
+            let stability = if around > 0.0 { inside / around } else { 1.0 };
+            if stability >= STABILITY {
+                0
+            } else {
+                best(scores, 1)
+            }
+        };
+        let token = if multimask { pick } else { 0 };
+        let seen = object > 0.0;
+        let low = if seen {
+            masks[pick * n..(pick + 1) * n].to_vec()
+        } else {
+            vec![NO_OBJECT; n]
+        };
+        let pointer = if seen {
+            let row = b.crop(&queries, 0, 2 + token, 1, 1)?;
+            Some(chain(b, &self.pointer, &row)?)
+        } else {
+            None
+        };
+        Ok(Decoded {
+            low,
+            pointer,
+            object,
+        })
+    }
+
+    /// The memories of `gathered` on the backend, with the rotary angles
+    /// of their keys: each frame's tokens turned as the frame's, the
+    /// pointers' not at all.
+    fn recalled(&mut self, b: &mut B, gathered: &Gathered) -> Result<Recalled<B>, MlError> {
+        let rows = gathered.keys.len() / MEM;
+        let key = (gathered.frames, gathered.pointers);
+        let (cos, sin) = match &self.turned {
+            Some((have, cos, sin)) if *have == key => (cos.clone(), sin.clone()),
+            _ => {
+                let turns = &self.placing.turns;
+                let half = HIDDEN / 2;
+                let mut cos = Vec::with_capacity(rows * half);
+                let mut sin = Vec::with_capacity(rows * half);
+                for _ in 0..gathered.frames {
+                    cos.extend_from_slice(&turns.cos);
+                    sin.extend_from_slice(&turns.sin);
+                }
+                cos.resize(rows * half, 1.0);
+                sin.resize(rows * half, 0.0);
+                let cos = b.tensor(&cos, Shape::rows(rows, half))?;
+                let sin = b.tensor(&sin, Shape::rows(rows, half))?;
+                self.turned = Some((key, cos.clone(), sin.clone()));
+                (cos, sin)
+            }
+        };
+        Ok(Recalled {
+            keys: b.tensor(&gathered.keys, Shape::rows(rows, MEM))?,
+            values: b.tensor(&gathered.values, Shape::rows(rows, MEM))?,
+            cos,
+            sin,
+        })
+    }
+
+    /// What is remembered of a frame: its memory, `tokens x 64` rounded
+    /// to bfloat16 as the model keeps it, and its pointer.
+    fn remember(
+        &self,
+        b: &mut B,
+        top: &B::Tensor,
+        mask: &B::Tensor,
+        decoded: &Decoded<B>,
+    ) -> Result<(Vec<f32>, Vec<f32>), MlError> {
+        let memory = self.memory_encoder.forward(b, top, mask)?;
+        let len = b.shape(&memory).len()?;
+        let flat = b.reshape(&memory, Shape::new(1, 1, 1, len))?;
+        let mut values = match &decoded.pointer {
+            Some(pointer) => {
+                let pointer = b.reshape(pointer, Shape::new(1, 1, 1, HIDDEN))?;
+                let both = b.concat(&[&flat, &pointer])?;
+                b.read(&both)?
+            }
+            None => b.read(&flat)?,
+        };
+        let pointer = if decoded.pointer.is_some() {
+            if values.len() != len + HIDDEN {
+                return Err(MlError::Shape);
+            }
+            values.split_off(len)
+        } else {
+            self.placing.no_object.clone()
+        };
+        if decoded.object <= 0.0 {
+            for token in values.as_chunks_mut::<MEM>().0 {
+                for (value, add) in token.iter_mut().zip(&self.placing.occlusion) {
+                    *value += add;
+                }
+            }
+        }
+        let memory = values.into_iter().map(bfloat16).collect();
+        Ok((memory, pointer))
+    }
 }
 
 /// The index of the largest of `scores` from `from` on, the first of equals.
@@ -1013,189 +1886,6 @@ fn best(scores: &[f32], from: usize) -> usize {
         }
     }
     best
-}
-
-impl Sam2 {
-    /// The mask for `points` and a `[1, 1, side / 4, side / 4]` mask over
-    /// `image`, the deepest features as the decoder reads them.
-    fn decode(
-        &self,
-        features: &Features,
-        image: Tensor<4>,
-        points: &[Point],
-        mask: Option<Tensor<4>>,
-        multimask: bool,
-        fixed: &Fixed,
-    ) -> Result<Decoded, VisionError> {
-        let device = image.device();
-        let sparse = self.prompt_encoder.sparse(points, fixed.side, &device);
-        let dense = self.prompt_encoder.dense(mask, fixed.side / TOKEN);
-        let answer = self
-            .mask_decoder
-            .forward(image, &fixed.image, sparse, dense, features)?;
-        let pick = if multimask {
-            best(&answer.scores, 1)
-        } else {
-            let single = answer.masks.clone().narrow(1, 0, 1);
-            let inside = single.clone().greater_elem(STABILITY_DELTA).float().sum();
-            let around = single.greater_elem(-STABILITY_DELTA).float().sum();
-            let inside = first(matte_frame::values(inside)?)?;
-            let around = first(matte_frame::values(around)?)?;
-            let stability = if around > 0.0 { inside / around } else { 1.0 };
-            if stability >= STABILITY {
-                0
-            } else {
-                best(&answer.scores, 1)
-            }
-        };
-        let token = if multimask { pick } else { 0 };
-        let seen = answer.object > 0.0;
-        let low = answer.masks.narrow(1, pick, 1);
-        let low = if seen {
-            low
-        } else {
-            Tensor::full(low.dims(), NO_OBJECT, &device)
-        };
-        let pointer = if seen {
-            let token = answer.tokens.narrow(1, token, 1).reshape([1, HIDDEN]);
-            self.object_pointer_proj.forward(token, Act::Relu)
-        } else {
-            self.no_object_pointer.val()
-        };
-        Ok(Decoded {
-            high: matte_frame::resize(low.clone(), [fixed.side, fixed.side]),
-            low,
-            pointer,
-            object: answer.object,
-        })
-    }
-
-    /// A painted mask taken as the answer, `mask` 0 or 1 at the model's
-    /// square: the decoder only gives its pointer.
-    fn as_answer(
-        &self,
-        features: &Features,
-        mask: &[f32],
-        fixed: &Fixed,
-    ) -> Result<Decoded, VisionError> {
-        let device = features.top.device();
-        let logits: Vec<f32> = mask.iter().map(|m| m * MASK_SCALE + MASK_BIAS).collect();
-        let (side, low) = (fixed.side, fixed.side / PIXEL);
-        let small = resample(&logits, (side, side), (low, low));
-        let square = |values: Vec<f32>, side: usize| {
-            Tensor::<4>::from_data(TensorData::new(values, [1, 1, side, side]), &device)
-        };
-        let down = self.mask_downsample.forward(square(mask.to_vec(), side));
-        let decoded = self.decode(features, features.top.clone(), &[], Some(down), true, fixed)?;
-        let seen = mask.iter().any(|m| *m > 0.0);
-        Ok(Decoded {
-            low: square(small, low),
-            high: square(logits, side),
-            pointer: if seen {
-                decoded.pointer
-            } else {
-                self.no_object_pointer.val()
-            },
-            object: if seen {
-                MASK_SCALE + MASK_BIAS
-            } else {
-                MASK_BIAS
-            },
-        })
-    }
-
-    /// The deepest features of a frame looking back at `memory`, its
-    /// position embedding `memory_pe`, the last `pointers` of its tokens
-    /// object pointers.
-    fn recall(
-        &self,
-        top: Tensor<4>,
-        memory: Tensor<3>,
-        memory_pe: Tensor<3>,
-        pointers: usize,
-        fixed: &Fixed,
-    ) -> Tensor<4> {
-        let [b, c, h, w] = top.dims();
-        let mut x = top.reshape([b, c, h * w]).swap_dims(1, 2) + fixed.vision.clone() * 0.1;
-        let keys = memory.clone() + memory_pe;
-        for layer in &self.memory_attention.layers {
-            let q = layer.layer_norm1.forward(x.clone());
-            x = x + layer
-                .self_attn
-                .forward_rotary(q.clone(), q.clone(), q, fixed, 0);
-            let q = layer.layer_norm2.forward(x.clone());
-            x = x + layer.cross_attn_image.forward_rotary(
-                q,
-                keys.clone(),
-                memory.clone(),
-                fixed,
-                pointers,
-            );
-            let q = layer.layer_norm3.forward(x.clone());
-            x = x.clone() + layer.linear2.forward(relu(layer.linear1.forward(q)));
-        }
-        self.memory_attention
-            .layer_norm
-            .forward(x)
-            .swap_dims(1, 2)
-            .reshape([b, c, h, w])
-    }
-
-    /// What is remembered of a frame: `[1, tokens, MEM]`, from its deepest
-    /// features and its `[1, 1, side, side]` mask logits, taken as they are
-    /// when they came from the user and softened otherwise.
-    fn remember(
-        &self,
-        top: Tensor<4>,
-        high: Tensor<4>,
-        prompted: bool,
-        object: f32,
-    ) -> Result<Tensor<3>, VisionError> {
-        let encoder = &self.memory_encoder;
-        let mask = if prompted {
-            high.greater_elem(0.0).float()
-        } else {
-            sigmoid(high)
-        };
-        let mut m = mask * MASK_SCALE + MASK_BIAS;
-        for layer in &encoder.mask_downsampler.layers {
-            m = gelu(norm_channels(&layer.layer_norm, layer.conv.forward(m)));
-        }
-        let m = encoder.mask_downsampler.final_conv.forward(m);
-        let mut x = encoder.feature_projection.forward(top) + m;
-        for block in &encoder.memory_fuser.layers {
-            let h = norm_channels(&block.layer_norm, block.depthwise_conv.forward(x.clone()))
-                .permute([0, 2, 3, 1]);
-            let h = block
-                .pointwise_conv2
-                .forward(gelu(block.pointwise_conv1.forward(h)))
-                * block.scale.val().reshape([1, 1, 1, HIDDEN]);
-            x = x + h.permute([0, 3, 1, 2]);
-        }
-        let [b, _, h, w] = x.dims();
-        let mut memory = encoder
-            .projection
-            .forward(x)
-            .reshape([b, MEM, h * w])
-            .swap_dims(1, 2);
-        if object <= 0.0 {
-            memory = memory
-                + self
-                    .occlusion_spatial_embedding_parameter
-                    .val()
-                    .unsqueeze::<3>();
-        }
-        // The model keeps its memories in bfloat16.
-        let device = memory.device();
-        let kept: Vec<f32> = matte_frame::values(memory)?
-            .into_iter()
-            .map(bfloat16)
-            .collect();
-        Ok(Tensor::from_data(
-            TensorData::new(kept, [b, h * w, MEM]),
-            &device,
-        ))
-    }
 }
 
 /// `value` rounded to the nearest bfloat16, ties to even.
@@ -1308,23 +1998,23 @@ fn pointer_sines(offsets: &[usize]) -> Vec<f32> {
     out
 }
 
-/// The rotary embedding's angles for each token of the deepest level: the
-/// first half of the channels turn with the column, the second with the
-/// row, each frequency for two channels.
+/// The rotary embedding's angles for each token of the deepest level, one
+/// for each pair of channels: the first half of the pairs turn with the
+/// column, the second with the row.
 fn rotary(grid: usize) -> (Vec<f32>, Vec<f32>) {
     let half = HIDDEN / 2;
     let inverse: Vec<f32> = (0..half / 2)
         .map(|i| 1.0 / 10000_f32.powf((2 * i) as f32 / half as f32))
         .collect();
-    let mut cos = Vec::with_capacity(grid * grid * HIDDEN);
-    let mut sin = Vec::with_capacity(grid * grid * HIDDEN);
+    let mut cos = Vec::with_capacity(grid * grid * half);
+    let mut sin = Vec::with_capacity(grid * grid * half);
     for row in 0..grid {
         for column in 0..grid {
             for along in [column, row] {
                 for frequency in &inverse {
                     let angle = along as f32 * frequency;
-                    cos.extend([angle.cos(); 2]);
-                    sin.extend([angle.sin(); 2]);
+                    cos.push(angle.cos());
+                    sin.push(angle.sin());
                 }
             }
         }
@@ -1378,69 +2068,73 @@ fn bicubic(values: &[f32], channels: usize, from: usize, to: usize) -> Vec<f32> 
     out
 }
 
-impl Fixed {
-    fn new(model: &Sam2, device: &Device, frame: usize) -> Result<Self, VisionError> {
-        let backbone = &model.vision_encoder.backbone;
-        let (side, grid) = (frame / PIXEL, frame / TOKEN);
-        let tokens = grid * grid;
-        let channels = DIMS[0];
-        let background = matte_frame::values(backbone.pos_embed.val())?;
-        let window = matte_frame::values(backbone.pos_embed_window.val())?;
-        let mut hiera = bicubic(&background, channels, BACKGROUND, side);
-        let size = WINDOWS[0];
-        for (i, cell) in hiera.iter_mut().enumerate() {
-            let (c, x, y) = (i % channels, (i / channels) % side, i / channels / side);
-            *cell += window
-                .get((c * size + y % size) * size + x % size)
-                .copied()
-                .unwrap_or(0.0);
+/// `image` scaled to a `side` square and normalized, channels last with
+/// a fourth channel of zeros.
+fn pixels(image: &Image<'_>, side: u32) -> Result<Vec<f32>, VisionError> {
+    let scaled;
+    let rgb = if (image.width, image.height) == (side, side) {
+        image.rgb
+    } else {
+        let source: ImageBuffer<Rgb<u8>, &[u8]> =
+            ImageBuffer::from_raw(image.width, image.height, image.rgb).ok_or(
+                VisionError::Image {
+                    width: image.width,
+                    height: image.height,
+                    bytes: image.rgb.len(),
+                },
+            )?;
+        scaled = imageops::resize(&source, side, side, FilterType::Triangle).into_raw();
+        &scaled
+    };
+    let mut out = Vec::with_capacity(rgb.len() / 3 * 4);
+    for pixel in rgb.as_chunks::<3>().0 {
+        for (c, byte) in pixel.iter().enumerate() {
+            out.push((f32::from(*byte) / 255.0 - MEAN[c]) / SPREAD[c]);
         }
-        let centres: Vec<f32> = (0..tokens)
-            .flat_map(|t| {
-                let (y, x) = (t / grid, t % grid);
-                [
-                    (x as f32 + 0.5) / grid as f32,
-                    (y as f32 + 0.5) / grid as f32,
-                ]
-            })
-            .collect();
-        let image = model
-            .shared_image_embedding
-            .forward(Tensor::from_data(
-                TensorData::new(centres, [tokens, 2]),
-                device,
-            ))
-            .unsqueeze::<3>();
-        let table = |values: Vec<f32>, width: usize| {
-            Tensor::<3>::from_data(TensorData::new(values, [1, tokens, width]), device)
-        };
-        let (cos, sin) = rotary(grid);
-        Ok(Self {
-            side: frame,
-            hiera: Tensor::from_data(TensorData::new(hiera, [1, side, side, channels]), device),
-            image,
-            vision: table(sine_grid(HIDDEN / 2, grid), HIDDEN),
-            memory: table(sine_grid(MEM / 2, grid), MEM),
-            cos: table(cos, HIDDEN),
-            sin: table(sin, HIDDEN),
-        })
+        out.push(0.0);
     }
+    Ok(out)
+}
+
+/// `low` logits (`side` a side) scaled to `width` by `height`, through
+/// the sigmoid: how much of each pixel is kept.
+fn kept<B: Backend>(
+    b: &mut B,
+    low: &[f32],
+    side: usize,
+    (width, height): (usize, usize),
+) -> Result<Vec<f32>, MlError> {
+    let low = b.tensor(low, Shape::image(side, side, 1))?;
+    let scaled = if (width, height) == (side, side) {
+        low
+    } else {
+        b.resize(
+            &low,
+            height,
+            width,
+            Resize::Bilinear {
+                align_corners: false,
+            },
+        )?
+    };
+    let kept = b.unary(Act::Sigmoid, &scaled)?;
+    b.read(&kept)
 }
 
 /// What the model keeps of one frame.
 struct Memory {
     /// The frame's place in the run.
     index: usize,
-    /// `[1, tokens, MEM]`.
-    features: Tensor<3>,
-    /// `[1, HIDDEN]`.
-    pointer: Tensor<2>,
+    /// `tokens x 64`, bfloat16 values.
+    features: Vec<f32>,
+    /// `HIDDEN`.
+    pointer: Vec<f32>,
 }
 
 /// One frame's answer, as logits.
 pub(crate) struct Step {
-    /// `[1, 1, side / 4, side / 4]`.
-    pub(crate) logits: Tensor<4>,
+    /// `(side / 4)²` logits.
+    pub(crate) logits: Vec<f32>,
     /// Above 0 when the object is in the frame.
     #[cfg_attr(
         not(test),
@@ -1449,11 +2143,21 @@ pub(crate) struct Step {
     pub(crate) object: f32,
 }
 
-/// SAM 2.1 hiera tiny, loaded on one device, with its memory of the run.
+/// The model built for one processor.
+enum Net {
+    Cpu(Box<Sam2<Cpu>>),
+    Gpu {
+        gpu: Arc<Gpu>,
+        sam: Box<Sam2<GpuGraph>>,
+    },
+}
+
+/// SAM 2.1 hiera tiny, loaded on one processor, with its memory of the
+/// run.
 pub struct FollowModel {
-    device: Device,
-    model: Sam2,
-    fixed: Fixed,
+    net: Net,
+    /// The side of the square frames are read at.
+    side: usize,
     /// The prompted frames, in order.
     prompted: Vec<Memory>,
     /// The latest frames followed without a prompt, oldest first.
@@ -1465,32 +2169,67 @@ pub struct FollowModel {
 impl FollowModel {
     /// Loads [`FOLLOW_WEIGHTS`] from the folder `weights`.
     pub fn load(weights: &Path, compute: Compute) -> Result<Self, VisionError> {
-        let device = device::device(compute)?;
-        let mut model = Sam2::new(&device);
-        load_weights(&mut model, &weights.join(FOLLOW_WEIGHTS))?;
-        Self::on(device, model, FOLLOW_SIDE as usize)
+        Self::load_file(&weights.join(FOLLOW_WEIGHTS), compute)
     }
 
-    /// The model with random weights, reading frames at `side`, a whole
-    /// number of 64 pixels: the same work as the real one at 1024, and
-    /// quick at a smaller side for tests that only check shapes.
-    #[cfg(test)]
-    pub(crate) fn untrained(compute: Compute, side: usize) -> Result<Self, VisionError> {
-        let device = device::device(compute)?;
-        let model = Sam2::new(&device);
-        Self::on(device, model, side)
+    /// The model from the weights file `path`.
+    fn load_file(path: &Path, compute: Compute) -> Result<Self, VisionError> {
+        let refused = |message: String| VisionError::Weights {
+            path: path.to_path_buf(),
+            message,
+        };
+        if !path.is_file() {
+            return Err(refused("missing".into()));
+        }
+        let file = read_weights(path, "").map_err(|error| refused(error.to_string()))?;
+        Self::from(&file, compute, FOLLOW_SIDE as usize).map_err(|error| match error {
+            VisionError::Model { message } => refused(message),
+            other => other,
+        })
     }
 
-    fn on(device: Device, model: Sam2, side: usize) -> Result<Self, VisionError> {
-        let fixed = Fixed::new(&model, &device, side)?;
+    /// The model from weights by name, built for `compute`, reading frames
+    /// at `side`, a whole number of 64 pixels: [`FOLLOW_SIDE`] as trained,
+    /// or smaller for quick tests.
+    pub(crate) fn from(
+        weights: &dyn Source,
+        compute: Compute,
+        side: usize,
+    ) -> Result<Self, VisionError> {
+        if side == 0 || !side.is_multiple_of(64) {
+            return Err(VisionError::Model {
+                message: format!("a side of {side}, not a whole number of 64"),
+            });
+        }
+        let net = match Place::of(compute, false)? {
+            Place::Cpu => Net::Cpu(Box::new(
+                Sam2::new(&mut Cpu, weights, side).map_err(model_error)?,
+            )),
+            Place::Gpu { gpu, .. } => {
+                let mut b = Place::graph(&gpu, false);
+                let sam = Sam2::new(&mut b, weights, side).map_err(model_error)?;
+                // The positions' projections are worked out as it loads.
+                b.flush();
+                Net::Gpu {
+                    gpu,
+                    sam: Box::new(sam),
+                }
+            }
+        };
         Ok(Self {
-            device,
-            model,
-            fixed,
+            net,
+            side,
             prompted: Vec::new(),
             followed: VecDeque::new(),
             next: 0,
         })
+    }
+
+    fn placing(&self) -> &Placing {
+        match &self.net {
+            Net::Cpu(sam) => &sam.placing,
+            Net::Gpu { sam, .. } => &sam.placing,
+        }
     }
 
     /// The next frame's logits, and what it leaves in the memory.
@@ -1509,21 +2248,26 @@ impl FollowModel {
             }
             None => {}
         }
-        let side = self.fixed.side as u32;
-        let frame = matte_frame::input(image, (side, side), MEAN, SPREAD, &self.device)?;
-        let features = self.model.features(frame, &self.fixed)?;
         let index = self.next;
-        let decoded = match prompt {
-            Some(prompt) => self.prompted_frame(&features, prompt, width, height)?,
-            None => self.followed_frame(&features, index)?,
+        let ask = match prompt {
+            Some(prompt) => self.prompted_ask(prompt, width, height)?,
+            None => Ask::Follow(self.gather(index)),
         };
-        let memory =
-            self.model
-                .remember(features.top, decoded.high, prompt.is_some(), decoded.object)?;
+        let pixels = pixels(image, self.side as u32)?;
+        let done = match &mut self.net {
+            Net::Cpu(sam) => sam.frame(&mut Cpu, &pixels, &ask),
+            Net::Gpu { gpu, sam } => {
+                let mut b = Place::graph(gpu, false);
+                let done = sam.frame(&mut b, &pixels, &ask);
+                b.flush();
+                done
+            }
+        }
+        .map_err(model_error)?;
         let memory = Memory {
             index,
-            features: memory,
-            pointer: decoded.pointer,
+            features: done.memory,
+            pointer: done.pointer,
         };
         if prompt.is_some() {
             self.prompted.push(memory);
@@ -1535,19 +2279,15 @@ impl FollowModel {
         }
         self.next += 1;
         Ok(Step {
-            logits: decoded.low,
-            object: decoded.object,
+            logits: done.low,
+            object: done.object,
         })
     }
 
-    fn prompted_frame(
-        &self,
-        features: &Features,
-        prompt: &Prompt,
-        width: u32,
-        height: u32,
-    ) -> Result<Decoded, VisionError> {
-        let side = self.fixed.side;
+    /// What a prompted frame asks: a painted mask taken as it is, or
+    /// clicks, over the painted mask when there is one.
+    fn prompted_ask(&self, prompt: &Prompt, width: u32, height: u32) -> Result<Ask, VisionError> {
+        let side = self.side;
         let painted = prompt.mask.as_ref().map(|mask| {
             let share: Vec<f32> = mask.alpha.iter().map(|a| f32::from(*a) / 255.0).collect();
             let share = if (mask.width as usize, mask.height as usize) == (side, side) {
@@ -1566,10 +2306,10 @@ impl FollowModel {
         });
         if prompt.clicks.is_empty() {
             let painted = painted.ok_or(VisionError::Clicks { reason: "none" })?;
-            return self.model.as_answer(features, &painted, &self.fixed);
+            return Ok(Ask::Painted(painted));
         }
         let (sx, sy) = (side as f32 / width as f32, side as f32 / height as f32);
-        let points: Vec<Point> = prompt
+        let points = prompt
             .clicks
             .iter()
             .map(|click| Point {
@@ -1580,94 +2320,102 @@ impl FollowModel {
             .collect();
         // Clicks over a painted mask: the mask goes in as the decoder's
         // mask input, as logits of the user's certainty.
-        let dense = painted.map(|painted| {
+        let low = side / PIXEL;
+        let painted = painted.map(|painted| {
             let logits: Vec<f32> = painted.iter().map(|m| m * MASK_SCALE + MASK_BIAS).collect();
-            Tensor::<4>::from_data(
-                TensorData::new(
-                    resample(&logits, (side, side), (side / PIXEL, side / PIXEL)),
-                    [1, 1, side / PIXEL, side / PIXEL],
-                ),
-                &self.device,
-            )
+            resample(&logits, (side, side), (low, low))
         });
-        let image = features.top.clone()
-            + self
-                .model
-                .no_memory_embedding
-                .val()
-                .reshape([1, HIDDEN, 1, 1]);
-        self.model.decode(
-            features,
-            image,
-            &points,
-            dense,
-            points.len() <= 1,
-            &self.fixed,
-        )
+        Ok(Ask::Clicks { points, painted })
     }
 
-    fn followed_frame(&self, features: &Features, index: usize) -> Result<Decoded, VisionError> {
-        let temporal = |offset: usize| {
-            self.model
-                .memory_temporal_positional_encoding
-                .val()
-                .narrow(0, offset, 1)
-                .reshape([1, 1, MEM])
+    /// The memories frame `index` looks back at: every prompted frame, as
+    /// if it were just now, then the frames just before this one, furthest
+    /// first; and the pointers of the prompted frames and of the frames up
+    /// to [`POINTERS`] back, each split into four tokens.
+    fn gather(&self, index: usize) -> Gathered {
+        let placing = self.placing();
+        let mut keys = Vec::new();
+        let mut values = Vec::new();
+        let mut frames = 0;
+        let mut add = |memory: &Memory, back: usize| {
+            let temporal = &placing.temporal[back * MEM..(back + 1) * MEM];
+            values.extend_from_slice(&memory.features);
+            for (token, sines) in memory
+                .features
+                .as_chunks::<MEM>()
+                .0
+                .iter()
+                .zip(placing.sines.as_chunks::<MEM>().0)
+            {
+                keys.extend(
+                    token
+                        .iter()
+                        .zip(sines)
+                        .zip(temporal)
+                        .map(|((v, s), t)| v + (s + t)),
+                );
+            }
+            frames += 1;
         };
-        let mut memories = Vec::new();
-        let mut places = Vec::new();
-        // Every prompted frame, as if it were just now; then the frames
-        // just before this one, furthest first.
         for memory in &self.prompted {
-            memories.push(memory.features.clone());
-            places.push(self.fixed.memory.clone() + temporal(MEMORIES - 1));
+            add(memory, MEMORIES - 1);
         }
         for back in (1..MEMORIES).rev() {
-            let found = self.followed.iter().find(|m| m.index + back == index);
-            if let Some(memory) = found {
-                memories.push(memory.features.clone());
-                places.push(self.fixed.memory.clone() + temporal(back - 1));
+            if let Some(memory) = self.followed.iter().find(|m| m.index + back == index) {
+                add(memory, back - 1);
             }
         }
         let mut offsets = Vec::new();
         let mut pointers = Vec::new();
         for memory in self.prompted.iter().filter(|m| m.index <= index) {
             offsets.push(index - memory.index);
-            pointers.push(memory.pointer.clone());
+            pointers.push(&memory.pointer);
         }
         for back in 1..POINTERS.min(index + 1) {
             if let Some(memory) = self.followed.iter().find(|m| m.index + back == index) {
                 offsets.push(back);
-                pointers.push(memory.pointer.clone());
+                pointers.push(&memory.pointer);
             }
         }
-        let count = pointers.len();
-        let splits = HIDDEN / MEM;
-        if count > 0 {
-            let tokens = Tensor::cat(pointers, 0).reshape([1, count * splits, MEM]);
-            let sines = Tensor::<2>::from_data(
-                TensorData::new(pointer_sines(&offsets), [count, HIDDEN]),
-                &self.device,
-            );
-            let place = self
-                .model
-                .temporal_positional_encoding_projection_layer
-                .forward(sines)
-                .reshape([count, 1, MEM])
-                .expand([count, splits, MEM])
-                .reshape([1, count * splits, MEM]);
-            memories.push(tokens);
-            places.push(place);
+        let sines = pointer_sines(&offsets);
+        let (weight, bias) = &placing.age;
+        for (pointer, sine) in pointers.iter().zip(sines.as_chunks::<HIDDEN>().0) {
+            let place: Vec<f32> = weight
+                .as_chunks::<HIDDEN>()
+                .0
+                .iter()
+                .zip(bias)
+                .map(|(row, b)| row.iter().zip(sine).map(|(w, s)| w * s).sum::<f32>() + b)
+                .collect();
+            values.extend_from_slice(pointer);
+            for token in pointer.as_chunks::<MEM>().0 {
+                keys.extend(token.iter().zip(&place).map(|(v, p)| v + p));
+            }
         }
-        let image = self.model.recall(
-            features.top.clone(),
-            Tensor::cat(memories, 1),
-            Tensor::cat(places, 1),
-            count * splits,
-            &self.fixed,
-        );
-        self.model
-            .decode(features, image, &[], None, true, &self.fixed)
+        Gathered {
+            keys,
+            values,
+            frames,
+            pointers: pointers.len() * (HIDDEN / MEM),
+        }
+    }
+
+    /// `logits` scaled to a `width` by `height` matte.
+    fn matte(&self, logits: &[f32], width: u32, height: u32) -> Result<Matte, VisionError> {
+        let side = self.side / PIXEL;
+        let size = (width as usize, height as usize);
+        let kept = match &self.net {
+            Net::Cpu(_) => kept(&mut Cpu, logits, side, size),
+            Net::Gpu { gpu, .. } => kept(&mut Place::graph(gpu, false), logits, side, size),
+        }
+        .map_err(model_error)?;
+        let alpha = kept
+            .into_iter()
+            .map(|v| (v.clamp(0.0, 1.0) * 255.0).round_ties_even() as u8)
+            .collect();
+        Matte::new(width, height, alpha).ok_or_else(|| VisionError::Model {
+            message: "a matte of another size than the frame".into(),
+        })
     }
 }
 
@@ -1684,44 +2432,14 @@ impl Follower for FollowModel {
 
     fn step(&mut self, image: &Image<'_>, prompt: Option<&Prompt>) -> Result<Matte, VisionError> {
         let step = self.advance(image, prompt)?;
-        let (width, height) = (image.width, image.height);
-        let logits = matte_frame::resize(step.logits, [height as usize, width as usize]);
-        matte_frame::to_matte(sigmoid(logits), width, height)
+        self.matte(&step.logits, image.width, image.height)
     }
 }
 
-/// Reads SAM 2.1 hiera tiny's `model.safetensors` as transformers publishes
-/// it, and writes it to `to` as `.bpk` for [`FollowModel::load`]. Run once,
-/// offline.
-pub fn convert_sam2(from: &Path, to: &Path) -> Result<(), VisionError> {
-    let refused = |path: &Path, message: String| VisionError::Weights {
-        path: path.to_path_buf(),
-        message,
-    };
-    if !from.is_file() {
-        return Err(refused(from, "missing".into()));
-    }
-    let device = Device::flex();
-    let mut model = Sam2::new(&device);
-    let mut store = SafetensorsStore::from_file(from)
-        .with_from_adapter(PyTorchToBurnAdapter)
-        .allow_partial(true);
-    let applied = model
-        .load_from(&mut store)
-        .map_err(|error| refused(from, error.to_string()))?;
-    if !applied.errors.is_empty() || !applied.missing.is_empty() {
-        return Err(refused(
-            from,
-            format!(
-                "{:?} failed and {:?} are missing",
-                applied.errors, applied.missing
-            ),
-        ));
-    }
-    let mut out = BurnpackStore::from_file(to).overwrite(true);
-    model
-        .save_into(&mut out)
-        .map_err(|error| refused(to, error.to_string()))
+/// Whether `path` holds SAM 2.1 hiera tiny's weights as transformers
+/// publishes them: every weight the model reads, each its shape.
+pub fn check_follow_weights(path: &Path) -> Result<(), VisionError> {
+    FollowModel::load_file(path, Compute::Cpu).map(drop)
 }
 
 #[cfg(test)]

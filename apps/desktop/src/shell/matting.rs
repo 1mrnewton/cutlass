@@ -60,10 +60,11 @@ pub(super) const AUTO_DOWNLOAD: ModelFile = ModelFile {
 };
 
 /// Custom removal's follower as Meta publishes it (Apache-2.0), pinned the
-/// same way.
+/// same way; it lands under its published name and is renamed to
+/// [`FOLLOW_WEIGHTS`] once the model has read it.
 pub(super) const FOLLOW_DOWNLOAD: ModelFile = ModelFile {
     folder: FOLLOW_FOLDER,
-    file: "sam2.1_hiera_tiny.safetensors",
+    file: "model.safetensors",
     url: "https://huggingface.co/facebook/sam2.1-hiera-tiny/resolve/\
           de431c4043854a71d8101e17995dfe596bf101a5/model.safetensors",
     sha256: "48c14467e5cf9e51870511feb72c89688e82dd74523142c0538b663e193ac2a7",
@@ -87,18 +88,24 @@ pub fn matte_model_question(custom: bool) -> &'static str {
 /// the published file is in.
 const AUTO_CONVERTED: &str = "birefnet_lite.bpk";
 
+/// The follower's weights as earlier versions converted them, dropped the
+/// same way.
+const FOLLOW_CONVERTED: &str = "sam2.1_hiera_tiny.bpk";
+
 /// Make the downloaded `published` weights the ones the model loads, in
-/// `folder`. Auto removal's are loaded as they are published, so they stay
-/// where they landed and only the old converted file goes; the follower's
-/// are turned into the `.bpk` it loads and the download is dropped.
+/// `folder`. Both models load their weights as they are published, so
+/// only the old converted file goes. Auto removal's stay where they
+/// landed; the follower's are read through once and then renamed to
+/// [`FOLLOW_WEIGHTS`], so a file that does not read is never taken for
+/// the model.
 fn install_weights(published: &Path, folder: &Path, custom: bool) -> Result<(), String> {
     if !custom {
         let _ = std::fs::remove_file(folder.join(AUTO_CONVERTED));
         return Ok(());
     }
-    cutlass_vision::convert_sam2(published, &folder.join(FOLLOW_WEIGHTS))
-        .map_err(|error| error.to_string())?;
-    let _ = std::fs::remove_file(published);
+    cutlass_vision::check_follow_weights(published).map_err(|error| error.to_string())?;
+    std::fs::rename(published, folder.join(FOLLOW_WEIGHTS)).map_err(|error| error.to_string())?;
+    let _ = std::fs::remove_file(folder.join(FOLLOW_CONVERTED));
     Ok(())
 }
 

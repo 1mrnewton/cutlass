@@ -37,6 +37,7 @@
 mod bytes;
 mod conv;
 mod float;
+pub mod graph;
 mod linear;
 mod onnx;
 mod ops;

@@ -6,7 +6,10 @@
 // 2k + 1 (across) of its pixel, its mask channel k. Bias, scale and the
 // activation are applied as the sums are stored; there is no residual.
 // 128 rows by 64 columns per workgroup of 128, 8 by 8 per invocation, 16
-// steps at a time, in `hf` with the tiles summed in f32.
+// steps at a time. In half each tile's 16 steps are summed in f16 and the
+// tiles in f32; in f32 every step goes straight into the sums, as in
+// conv4.wgsl (a line ending `// in half` or `// in f32` is kept only in
+// that precision).
 
 struct Params {
     m: u32,
@@ -152,7 +155,7 @@ fn main(
         }
         // end unroll
         workgroupBarrier();
-        var part: array<vec4<hf>, 16>;
+        var part: array<vec4<hf>, 16>; // in half
         for (var kq = 0u; kq < 4u; kq++) {
             var a: array<vec4<hf>, 8>;
             // unroll r 8
@@ -163,14 +166,16 @@ fn main(
                 let b0 = tile_b[(kq * 4u + t) * 16u + local.x * 2u];
                 let b1 = tile_b[(kq * 4u + t) * 16u + local.x * 2u + 1u];
                 // unroll r 8
-                part[r * 2u] = fma(vec4<hf>(a[r][t]), b0, part[r * 2u]);
-                part[r * 2u + 1u] = fma(vec4<hf>(a[r][t]), b1, part[r * 2u + 1u]);
+                part[r * 2u] = fma(vec4<hf>(a[r][t]), b0, part[r * 2u]); // in half
+                part[r * 2u + 1u] = fma(vec4<hf>(a[r][t]), b1, part[r * 2u + 1u]); // in half
+                acc[r * 2u] = fma(vec4<f32>(a[r][t]), vec4<f32>(b0), acc[r * 2u]); // in f32
+                acc[r * 2u + 1u] = fma(vec4<f32>(a[r][t]), vec4<f32>(b1), acc[r * 2u + 1u]); // in f32
                 // end unroll
             }
             // end unroll
         }
         // unroll i 16
-        acc[i] += vec4<f32>(part[i]);
+        acc[i] += vec4<f32>(part[i]); // in half
         // end unroll
         workgroupBarrier();
     }

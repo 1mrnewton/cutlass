@@ -974,7 +974,10 @@ fn description(name: &str) -> &'static str {
         "speech.start" => {
             "Start hearing the speech in a stretch of the timeline, \"<start_us> <duration_us>\"; \
              it answers job=<id> for speech.poll. Any edit before the words are read makes \
-             the job stale."
+             the job stale. The model and language are the settings' speech.model \
+             (parakeet-unified-en-0.6b, English, the default when empty; \
+             whisper-large-v3-turbo, about 100 languages) and speech.language (a code such \
+             as fr; empty for the model to tell), changed with settings.set."
         }
         "speech.poll" => {
             "Read a transcription job: pending while it listens (poll again; the answer takes \

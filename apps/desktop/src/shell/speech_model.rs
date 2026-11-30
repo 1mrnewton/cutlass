@@ -67,6 +67,54 @@ impl Shell {
         (model, language)
     }
 
+    /// The speech model and language asked for by id and code, for one
+    /// transcript or hearing: an empty `model` is the settings' model, and
+    /// an empty `language` the settings' language for that model, or the
+    /// model's own choice when another model is asked for.
+    ///
+    /// # Errors
+    ///
+    /// [`ShellError::Unavailable`] for a model id not in the catalogue, or
+    /// a language the model does not hear, naming what it takes.
+    pub fn speech_ask(
+        &self,
+        model: &str,
+        language: &str,
+    ) -> Result<(&'static SpeechModel, Option<String>), ShellError> {
+        let (chosen, chosen_language) = self.speech_choice();
+        let model = if model.is_empty() {
+            chosen
+        } else {
+            cutlass_speech::model::find(model).ok_or_else(|| {
+                let ids: Vec<&str> = cutlass_speech::model::MODELS
+                    .iter()
+                    .map(|model| model.id)
+                    .collect();
+                ShellError::Unavailable(format!(
+                    "there is no speech model {model}; the models are {}",
+                    ids.join(" and ")
+                ))
+            })?
+        };
+        if language.is_empty() {
+            return Ok((model, chosen_language.filter(|_| model == chosen)));
+        }
+        if !model.hears(language) {
+            return Err(ShellError::Unavailable(format!(
+                "{} does not hear the language {language}",
+                model.name
+            )));
+        }
+        Ok((model, model.multilingual().then(|| language.to_owned())))
+    }
+
+    /// Whether speech model `model` is on this machine, so it needs no
+    /// download before it hears.
+    #[must_use]
+    pub fn speech_model_present(&self, model: &SpeechModel) -> bool {
+        speech_model_here(model)
+    }
+
     /// The loaded speech model when it is `model`, taken for a job to use
     /// and give back; `None` when it must load first.
     ///

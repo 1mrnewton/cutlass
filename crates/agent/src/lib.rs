@@ -70,8 +70,8 @@ pub use settings_tool::{SettingsTool, SettingsToolError, SettingsView};
 pub use skill::{Skill, SkillError, SkillLibrary, SkillPlan, parse_skill_md};
 pub use subagent::{Subagent, SubagentError, SubagentResult, allowed_tools, parent_apply};
 pub use tools::{
-    Catalog, Export, Frame, Invocation, Media, MediaInfo, Packages, Player, RESULT_LIMIT, Registry,
-    Speech, SpeechJob, SpeechPoll, TOOL_NAMES, ToolError, TrackAsk, TrackJob, Tracking,
+    Catalog, Export, Frame, HearAsk, Invocation, Media, MediaInfo, Packages, Player, RESULT_LIMIT,
+    Registry, Speech, SpeechJob, SpeechPoll, TOOL_NAMES, ToolError, TrackAsk, TrackJob, Tracking,
     assistant_approvals, pending_approvals, tool_definitions,
 };
 pub use view::{ask_with_view, typed, view_note};
@@ -93,8 +93,8 @@ mod tests {
     use crate::sandbox::{Sandbox, SandboxError};
     use crate::settings_tool::SettingsTool;
     use crate::tools::{
-        Catalog, Export, Media, MediaInfo, Packages, Player, Registry, Speech, TrackAsk, Tracking,
-        tool_definitions,
+        Catalog, Export, HearAsk, Media, MediaInfo, Packages, Player, Registry, Speech, TrackAsk,
+        Tracking, tool_definitions,
     };
 
     struct Temp {
@@ -147,7 +147,7 @@ mod tests {
     }
 
     impl Speech for Host {
-        fn start(&mut self, _start_us: i64, _duration_us: i64) -> Result<String, String> {
+        fn start(&mut self, _ask: &HearAsk) -> Result<String, String> {
             Ok("job".to_owned())
         }
 

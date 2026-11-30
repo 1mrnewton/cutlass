@@ -449,7 +449,7 @@ pub(crate) fn input_hint(tool: &str) -> &'static str {
         "player.seek" => "<time_us>",
         "player.look" => "<time_us>, or nothing for the playhead",
         "media.probe" => "A file path.",
-        "speech.start" => "<start_us> <duration_us>",
+        "speech.start" => "<start_us> <duration_us> [model=<id>] [language=<code>]",
         "speech.poll" => "The job id speech_start returned.",
         "track.poll" => "The job id track_start returned.",
         "catalog.search" => "Words to search for.",

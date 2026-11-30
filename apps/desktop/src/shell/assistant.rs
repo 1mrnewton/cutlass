@@ -78,10 +78,10 @@ struct Hearing<'a> {
 }
 
 impl Speech for Hearing<'_> {
-    fn start(&mut self, start_us: i64, duration_us: i64) -> Result<String, String> {
+    fn start(&mut self, ask: &cutlass_agent::HearAsk) -> Result<String, String> {
         self.window
             .borrow_mut()
-            .start_hearing(start_us, duration_us)
+            .start_hearing(ask.start_us, ask.duration_us, &ask.model, &ask.language)
             .map_err(|error| error.to_string())
     }
 

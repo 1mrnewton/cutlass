@@ -62,7 +62,17 @@ impl Shell {
     /// Start hearing `[start_us, start_us + duration_us)`: every clip with
     /// sound that plays there, on a track that is not muted. Returns the
     /// job's id for [`Self::hearing`].
-    pub fn start_hearing(&mut self, start_us: i64, duration_us: i64) -> Result<String, ShellError> {
+    ///
+    /// `model` and `language` are as [`Self::speech_ask`] takes them: empty
+    /// for the settings' choice.
+    pub fn start_hearing(
+        &mut self,
+        start_us: i64,
+        duration_us: i64,
+        model: &str,
+        language: &str,
+    ) -> Result<String, ShellError> {
+        let (model, language) = self.speech_ask(model, language)?;
         if start_us < 0 || duration_us <= 0 {
             return Err(ShellError::Unavailable(
                 "the stretch to hear is empty".to_owned(),
@@ -100,7 +110,6 @@ impl Shell {
             ));
         }
         self.refuse_busy()?;
-        let (model, language) = self.speech_choice();
         let loaded = self.take_speech(model)?;
         self.hearings = self.hearings.saturating_add(1);
         let id = format!("speech-{}", self.hearings);
@@ -201,6 +210,46 @@ mod tests {
         assert_eq!(desktop.speech_choice(), (&PARAKEET, None));
     }
 
+    /// One hearing can ask for its own model and language; what it leaves
+    /// out is the settings', and what the catalogue lacks is refused.
+    #[test]
+    fn a_hearing_asks_for_its_own_model_and_language() {
+        use cutlass_speech::model::{PARAKEET, WHISPER};
+
+        let mut desktop = shell();
+        desktop.update_settings(|settings| {
+            settings.speech.model = WHISPER.id.to_owned();
+            settings.speech.language = "fr".to_owned();
+        });
+        let ask = |desktop: &crate::shell::Shell, model: &str, language: &str| {
+            desktop
+                .speech_ask(model, language)
+                .map_err(|error| error.to_string())
+        };
+        assert_eq!(ask(&desktop, "", ""), Ok((&WHISPER, Some("fr".to_owned()))));
+        assert_eq!(
+            ask(&desktop, "", "de"),
+            Ok((&WHISPER, Some("de".to_owned())))
+        );
+        assert_eq!(
+            ask(&desktop, WHISPER.id, ""),
+            Ok((&WHISPER, Some("fr".to_owned())))
+        );
+        // Another model leaves the language to it.
+        assert_eq!(ask(&desktop, PARAKEET.id, ""), Ok((&PARAKEET, None)));
+        assert_eq!(ask(&desktop, PARAKEET.id, "en"), Ok((&PARAKEET, None)));
+        let refused = ask(&desktop, PARAKEET.id, "fr").unwrap_err();
+        assert!(
+            refused.contains("does not hear the language fr"),
+            "{refused}"
+        );
+        let refused = ask(&desktop, "tiny", "").unwrap_err();
+        assert!(
+            refused.contains(WHISPER.id) && refused.contains(PARAKEET.id),
+            "{refused}"
+        );
+    }
+
     #[test]
     fn words_are_answered_only_when_every_clip_with_sound_was_heard() {
         use super::{Unheard, answer};
@@ -251,12 +300,17 @@ mod tests {
         Folder::new(draft).save(&temp.path).unwrap();
         let mut desktop = shell();
         desktop.open_folder(&temp.path).unwrap();
-        assert!(desktop.start_hearing(0, 0).is_err(), "an empty stretch");
-        let error = desktop.start_hearing(2_000_000, 500_000).unwrap_err();
+        assert!(
+            desktop.start_hearing(0, 0, "", "").is_err(),
+            "an empty stretch"
+        );
+        let error = desktop
+            .start_hearing(2_000_000, 500_000, "", "")
+            .unwrap_err();
         assert!(error.to_string().contains("nothing with sound"), "{error}");
         assert!(desktop.hearing("speech-9").is_err(), "an unknown job");
         // With sound there, it runs where the model is and says so where not.
-        match desktop.start_hearing(0, 500_000) {
+        match desktop.start_hearing(0, 500_000, "", "") {
             Ok(id) => {
                 assert_eq!(id, "speech-1");
                 crate::shell::tests::land_job(&mut desktop);

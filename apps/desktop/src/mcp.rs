@@ -756,10 +756,10 @@ fn settle(shell: &mut Shell) {
 const NO_SCREEN: &str = "cutlass mcp has no screen to play on; seek moves the playhead that a .png export draws, and the Cutlass window plays";
 
 impl Speech for Headless {
-    fn start(&mut self, start_us: i64, duration_us: i64) -> Result<String, String> {
+    fn start(&mut self, ask: &cutlass_agent::HearAsk) -> Result<String, String> {
         self.0
             .borrow_mut()
-            .start_hearing(start_us, duration_us)
+            .start_hearing(ask.start_us, ask.duration_us, &ask.model, &ask.language)
             .map_err(|error| error.to_string())
     }
 

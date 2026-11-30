@@ -140,9 +140,23 @@ pub enum SpeechPoll {
 }
 
 /// Starts and polls transcription. The registry stores the draft revision.
+/// A stretch of the timeline to hear, and with what.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct HearAsk {
+    /// Range start in microseconds.
+    pub start_us: i64,
+    /// Range length in microseconds.
+    pub duration_us: i64,
+    /// The speech model's id; empty for the settings' model.
+    pub model: String,
+    /// The spoken language's code; empty for the settings' language.
+    pub language: String,
+}
+
 pub trait Speech {
-    /// Starts a job for `[start_us, start_us + duration_us)` and returns its id.
-    fn start(&mut self, start_us: i64, duration_us: i64) -> Result<String, String>;
+    /// Starts a job hearing `[start_us, start_us + duration_us)` with the
+    /// model and language `ask` names, and returns its id.
+    fn start(&mut self, ask: &HearAsk) -> Result<String, String>;
     /// Returns the words for `job_id`, `None` while the host is still
     /// listening, or an error string from the host.
     fn poll(&mut self, job_id: &str) -> Result<Option<String>, String>;
@@ -262,12 +276,7 @@ pub enum Invocation {
         path: String,
     },
     /// Start a transcription job.
-    SpeechStart {
-        /// Range start in microseconds.
-        start_us: i64,
-        /// Range length in microseconds.
-        duration_us: i64,
-    },
+    SpeechStart(HearAsk),
     /// Poll a transcription job.
     SpeechPoll {
         /// The id returned by start.
@@ -615,16 +624,9 @@ where
                 .probe(&path)
                 .map(|info| format_probe(&info))
                 .map_err(ToolError::Host),
-            Invocation::SpeechStart {
-                start_us,
-                duration_us,
-            } => start_speech(
-                &self.draft,
-                &mut self.speech,
-                &mut self.speech_jobs,
-                start_us,
-                duration_us,
-            ),
+            Invocation::SpeechStart(ask) => {
+                start_speech(&self.draft, &mut self.speech, &mut self.speech_jobs, &ask)
+            }
             Invocation::SpeechPoll { job_id } => {
                 poll_speech(&self.draft, &mut self.speech, &self.speech_jobs, &job_id)
             }
@@ -768,13 +770,7 @@ where
                 full_path(&path, "media.probe")?;
                 Ok(Invocation::MediaProbe { path })
             }
-            "speech.start" => {
-                let (start_us, duration_us) = two_i64(arguments, "speech.start")?;
-                Ok(Invocation::SpeechStart {
-                    start_us,
-                    duration_us,
-                })
-            }
+            "speech.start" => parse_hear(arguments),
             "speech.poll" => {
                 text_arg(arguments, "speech.poll").map(|job_id| Invocation::SpeechPoll { job_id })
             }
@@ -972,12 +968,13 @@ fn description(name: &str) -> &'static str {
              by the host for one path."
         }
         "speech.start" => {
-            "Start hearing the speech in a stretch of the timeline, \"<start_us> <duration_us>\"; \
-             it answers job=<id> for speech.poll. Any edit before the words are read makes \
-             the job stale. The model and language are the settings' speech.model \
-             (parakeet-unified-en-0.6b, English, the default when empty; \
-             whisper-large-v3-turbo, about 100 languages) and speech.language (a code such \
-             as fr; empty for the model to tell), changed with settings.set."
+            "Start hearing the speech in a stretch of the timeline, \"<start_us> <duration_us> \
+             [model=<id>] [language=<code>]\"; it answers job=<id> for speech.poll. Any edit \
+             before the words are read makes the job stale. The models are \
+             parakeet-unified-en-0.6b (English) and whisper-large-v3-turbo (about 100 \
+             languages); the language is a code such as fr. Left out, they are this hearing's \
+             settings: speech.model (Parakeet when empty) and speech.language (empty for the \
+             model to tell), changed with settings.set for every hearing after."
         }
         "speech.poll" => {
             "Read a transcription job: pending while it listens (poll again; the answer takes \
@@ -1596,12 +1593,9 @@ fn start_speech(
     draft: &DraftTools,
     speech: &mut impl Speech,
     jobs: &mut BTreeMap<String, SpeechJob>,
-    start_us: i64,
-    duration_us: i64,
+    ask: &HearAsk,
 ) -> Result<String, ToolError> {
-    let id = speech
-        .start(start_us, duration_us)
-        .map_err(ToolError::Host)?;
+    let id = speech.start(ask).map_err(ToolError::Host)?;
     let job = SpeechJob {
         id,
         revision: draft.session().revision(),
@@ -2080,6 +2074,33 @@ fn one_i64(arguments: &str, name: &str) -> Result<i64, ToolError> {
     parse_i64(token, name)
 }
 
+/// `speech.start`'s `<start_us> <duration_us>`, then `model=<id>` and
+/// `language=<code>`, each at most once, in either order.
+fn parse_hear(arguments: &str) -> Result<Invocation, ToolError> {
+    const NAME: &str = "speech.start";
+    let mut parts = arguments.split_whitespace();
+    let (Some(start), Some(duration)) = (parts.next(), parts.next()) else {
+        return Err(bad(NAME));
+    };
+    let mut ask = HearAsk {
+        start_us: parse_i64(start, NAME)?,
+        duration_us: parse_i64(duration, NAME)?,
+        ..HearAsk::default()
+    };
+    for part in parts {
+        let (slot, value) = match part.split_once('=') {
+            Some(("model", value)) => (&mut ask.model, value),
+            Some(("language", value)) => (&mut ask.language, value),
+            _ => return Err(bad(NAME)),
+        };
+        if value.is_empty() || !slot.is_empty() {
+            return Err(bad(NAME));
+        }
+        value.clone_into(slot);
+    }
+    Ok(Invocation::SpeechStart(ask))
+}
+
 fn two_i64(arguments: &str, name: &str) -> Result<(i64, i64), ToolError> {
     let mut parts = arguments.split_whitespace();
     let Some(first) = parts.next() else {
@@ -2125,6 +2146,8 @@ fn unquoted(text: &str) -> &str {
 mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::HearAsk;
 
     use cutlass_model::{
         Draft, Micros, Segment, SegmentId, TimeRange, TrackId, TrackMode, TrackPath,
@@ -2243,6 +2266,8 @@ mod tests {
         polls: u32,
         start_us: i64,
         duration_us: i64,
+        model: String,
+        language: String,
         job_id: String,
         polled_id: String,
         words: String,
@@ -2255,6 +2280,8 @@ mod tests {
                 polls: 0,
                 start_us: 0,
                 duration_us: 0,
+                model: String::new(),
+                language: String::new(),
                 job_id: "job-1".to_owned(),
                 polled_id: String::new(),
                 words: "hello from speech".to_owned(),
@@ -2263,10 +2290,12 @@ mod tests {
     }
 
     impl Speech for Talk {
-        fn start(&mut self, start_us: i64, duration_us: i64) -> Result<String, String> {
+        fn start(&mut self, ask: &HearAsk) -> Result<String, String> {
             self.starts += 1;
-            self.start_us = start_us;
-            self.duration_us = duration_us;
+            self.start_us = ask.start_us;
+            self.duration_us = ask.duration_us;
+            self.model.clone_from(&ask.model);
+            self.language.clone_from(&ask.language);
             Ok(self.job_id.clone())
         }
 
@@ -2983,6 +3012,9 @@ mod tests {
         assert!(text("draft.query", "materials please").contains("project | full"));
         assert!(text("player.seek", "1.5").contains("<time_us>"));
         assert!(text("speech.start", "0").contains("<start_us> <duration_us>"));
+        assert!(text("speech.start", "0 10 fr").contains("model=<id>"));
+        assert!(text("speech.start", "0 10 language=fr language=de").contains("language=<code>"));
+        assert!(text("speech.start", "0 10 model=").contains("model=<id>"));
         assert!(text("export.start", "/tmp/a.mp4").contains("new <path> | replace <path>"));
         assert!(text("draft.undo", "now").contains("<revision>"));
         assert!(text("player.play", "now").contains("takes no input"));
@@ -3443,6 +3475,22 @@ mod tests {
         assert_eq!(registry.speech.starts, 1);
         assert_eq!(registry.speech.start_us, 10);
         assert_eq!(registry.speech.duration_us, 20);
+        assert!(registry.speech.model.is_empty() && registry.speech.language.is_empty());
+        let asked = registry
+            .parse(
+                "speech.start",
+                "10 20 language=fr model=whisper-large-v3-turbo",
+            )
+            .unwrap();
+        assert_eq!(
+            asked,
+            Invocation::SpeechStart(HearAsk {
+                start_us: 10,
+                duration_us: 20,
+                model: "whisper-large-v3-turbo".to_owned(),
+                language: "fr".to_owned(),
+            })
+        );
         let ready = registry
             .invoke(Invocation::SpeechPoll {
                 job_id: "job-1".to_owned(),

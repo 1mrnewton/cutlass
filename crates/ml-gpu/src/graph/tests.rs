@@ -636,3 +636,107 @@ fn time_a_chain_of_tiny_operations() {
     let each = start.elapsed().as_secs_f64() / f64::from(runs);
     eprintln!("{}: {:.1} µs a step", gpu.name(), each * 1e6);
 }
+
+#[test]
+fn attention_matches_the_cpu() {
+    let Some(gpu) = gpu() else { return };
+    // (images, heads, queries, keys, width, keys and values shared, extras)
+    let cases = [
+        (1, 6, 676, 676, 64, false, 0),
+        (3, 2, 100, 200, 64, false, 2),
+        (2, 3, 49, 49, 32, false, 2),
+        (5, 4, 70, 23, 16, false, 1),
+        (1, 8, 130, 1, 32, true, 0),
+        (2, 2, 33, 40, 24, false, 1),
+    ];
+    for (images, heads, m, n, d, shared, extras) in cases {
+        let q_shape = Shape::new(images, heads, m, d);
+        let kv_shape = if shared {
+            Shape::new(1, 1, n, d)
+        } else {
+            Shape::new(images, heads, n, d)
+        };
+        // Scores up to about 8, as a scaled query gives.
+        let q: Vec<f32> = noise(q_shape.len().unwrap(), 1)
+            .iter()
+            .map(|v| v * 0.5)
+            .collect();
+        let k = noise(kv_shape.len().unwrap(), 2);
+        let v = noise(kv_shape.len().unwrap(), 3);
+        // A bias for every head, the same for each image; a mask for every
+        // image, the same for each head.
+        let bias_shape = Shape::new(1, heads, m, n);
+        let mask_shape = Shape::new(images, 1, m, n);
+        let bias = noise(bias_shape.len().unwrap(), 4);
+        let mask: Vec<f32> = noise(mask_shape.len().unwrap(), 5)
+            .iter()
+            .map(|v| if *v > 0.6 { -100.0 } else { 0.0 })
+            .collect();
+        let what = format!("attention {images}x{heads} {m} by {n}, width {d}, extras {extras}");
+        both!(&gpu, what, 1e-5, |b| {
+            let q = b.tensor(&q, q_shape).unwrap();
+            let k = b.tensor(&k, kv_shape).unwrap();
+            let v = b.tensor(&v, kv_shape).unwrap();
+            let bias = b.tensor(&bias, bias_shape).unwrap();
+            let mask = b.tensor(&mask, mask_shape).unwrap();
+            let maps = [&bias, &mask];
+            b.attention(&q, &k, &v, &maps[..extras]).unwrap()
+        });
+    }
+}
+
+/// How long attention takes in one pass and in steps, the two run in
+/// turn and each one's quickest kept: Depth Anything at 518, 364 and 280
+/// (6 heads of 64), MobileSAM-like shapes, and BiRefNet's first stage at
+/// 1024 (3 heads of 32 over 1369 windows of 49, a bias and a mask).
+#[test]
+#[ignore = "timing"]
+fn time_attention() {
+    let Some(gpu) = gpu() else { return };
+    let cases = [
+        (1, 6, 1369, 64, 0),
+        (1, 6, 676, 64, 0),
+        (1, 6, 400, 64, 0),
+        (16, 8, 64, 32, 0),
+        (1, 8, 256, 32, 0),
+        (1369, 3, 49, 32, 2),
+    ];
+    for (windows, heads, tokens, width, extras) in cases {
+        let shape = Shape::new(windows, heads, tokens, width);
+        let x = noise(shape.len().unwrap(), 1);
+        let bias = noise(heads * tokens * tokens, 2);
+        let mask = vec![0.0; windows * tokens * tokens];
+        let mut b = GpuGraph::new(Arc::clone(&gpu));
+        let t = b.tensor(&x, shape).unwrap();
+        let bias = b
+            .tensor(&bias, Shape::new(1, heads, tokens, tokens))
+            .unwrap();
+        let mask = b
+            .tensor(&mask, Shape::new(windows, 1, tokens, tokens))
+            .unwrap();
+        let maps = [&bias, &mask];
+        let mut best = [std::time::Duration::MAX; 2];
+        for round in 0..11 {
+            for steps in [false, true] {
+                let started = std::time::Instant::now();
+                let mut o = t.clone();
+                for _ in 0..10 {
+                    o = if steps {
+                        super::attention_in_steps(&mut b, &o, &t, &t, &maps[..extras]).unwrap()
+                    } else {
+                        b.attention(&o, &t, &t, &maps[..extras]).unwrap()
+                    };
+                }
+                b.read(&o).unwrap();
+                if round > 0 {
+                    let at = usize::from(steps);
+                    best[at] = best[at].min(started.elapsed() / 10);
+                }
+            }
+        }
+        println!(
+            "{windows}x{heads} {tokens} width {width}: one pass {:?}, in steps {:?}",
+            best[0], best[1]
+        );
+    }
+}

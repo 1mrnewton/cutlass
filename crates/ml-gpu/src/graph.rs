@@ -153,7 +153,19 @@ pub(crate) struct Pipelines {
     place: wgpu::ComputePipeline,
     grid: wgpu::ComputePipeline,
     rotary: wgpu::ComputePipeline,
+    /// Attention with heads [`ATTENTION_WIDTHS`] wide.
+    attention: [wgpu::ComputePipeline; 3],
 }
+
+/// The widths of a head [`Backend::attention`] runs in one pass; others
+/// run as a multiply, a softmax and a multiply. On the M5 Pro one pass
+/// takes BiRefNet's windows (49 keys, heads of 32, a bias and a mask) in
+/// 1.2 ms where the steps take 3.0, and a head of 32 over 256 keys in
+/// half the time.
+const ATTENTION_WIDTHS: [usize; 3] = [16, 32, 64];
+/// How many invocations share a query row's keys in attention: two was
+/// as quick as four or eight on short rows and quicker on long ones.
+const ATTENTION_SPLITS: usize = 2;
 
 const PRELUDE: &str = include_str!("../shaders/graph/prelude.wgsl");
 const EPILOGUE: &str = include_str!("../shaders/graph/epilogue.wgsl");
@@ -383,6 +395,13 @@ impl Pipelines {
                 include_str!("../shaders/graph/rotary.wgsl"),
                 false,
             ),
+            attention: ATTENTION_WIDTHS.map(|width| {
+                let source = include_str!("../shaders/graph/attention.wgsl")
+                    .replace("D4", &(width / 4).to_string())
+                    .replace("SPLITS", &ATTENTION_SPLITS.to_string())
+                    .replace("MINE", &(16 / ATTENTION_SPLITS).to_string());
+                build("graph attention", &source, false)
+            }),
         }
     }
 }
@@ -953,6 +972,23 @@ fn taps(spec: ConvSpec) -> usize {
     spec.kernel.0 * spec.kernel.1
 }
 
+/// [`Backend::attention`] as a multiply, the extra maps added, a softmax
+/// and a multiply: for heads of other widths.
+fn attention_in_steps(
+    b: &mut GpuGraph,
+    q: &GpuTensor,
+    k: &GpuTensor,
+    v: &GpuTensor,
+    extra: &[&GpuTensor],
+) -> Result<GpuTensor, MlError> {
+    let mut scores = b.matmul(q, k, true)?;
+    for map in extra {
+        scores = b.binary(Binary::Add, &scores, map)?;
+    }
+    let shares = b.softmax(&scores)?;
+    b.matmul(&shares, v, false)
+}
+
 impl Backend for GpuGraph {
     type Tensor = GpuTensor;
     type Conv = GpuConv;
@@ -1408,6 +1444,70 @@ impl Backend for GpuGraph {
 
     fn softmax(&mut self, x: &GpuTensor) -> Result<GpuTensor, MlError> {
         self.rows(x, 0, None, 0.0)
+    }
+
+    fn attention(
+        &mut self,
+        q: &GpuTensor,
+        k: &GpuTensor,
+        v: &GpuTensor,
+        extra: &[&GpuTensor],
+    ) -> Result<GpuTensor, MlError> {
+        let (sq, sk, sv) = (q.shape, k.shape, v.shape);
+        let (m, d, n) = (sq.w, sq.c, sk.w);
+        let width = ATTENTION_WIDTHS.iter().position(|&w| w == d);
+        let fits = |s: Shape| (s.n == sq.n || s.n == 1) && (s.h == sq.h || s.h == 1);
+        // Where one pass measured quicker on the M5 Pro: heads of 64 over
+        // more keys take about as long either way, and Depth Anything at
+        // 518 (1369 keys) 5% longer in one pass.
+        let quicker = d <= 32 || sk.w <= 256;
+        let (Some(width), true, true, true) = (width, sk == sv, extra.len() <= 2, quicker) else {
+            return attention_in_steps(self, q, k, v, extra);
+        };
+        if sk.c != d || !fits(sk) || n == 0 {
+            return Err(MlError::Shape);
+        }
+        for map in extra {
+            let s = map.shape;
+            if s.w != m || s.c != n || !fits(s) {
+                return Err(MlError::Shape);
+            }
+        }
+        let out = self.output(sq)?;
+        let batches = sq.n * sq.h;
+        if m * batches == 0 {
+            return Ok(out);
+        }
+        let has = |s: Shape| u32::from(s.n > 1) | u32::from(s.h > 1) << 1;
+        let mut flags = has(sk) | word(extra.len())? << 6;
+        let mut heads = [0; 2];
+        for (i, map) in extra.iter().enumerate() {
+            flags |= has(map.shape) << (2 + 2 * i);
+            heads[i] = word(map.shape.h)?;
+        }
+        let e1 = extra.first().map_or(q.buffer(), |map| map.buffer());
+        let e2 = extra.get(1).map_or(q.buffer(), |map| map.buffer());
+        let pipes = Arc::clone(&self.pipes);
+        self.run(
+            &pipes.attention[width],
+            &[q.buffer(), k.buffer(), v.buffer(), e1, e2, out.buffer()],
+            &[
+                word(m)?,
+                word(n)?,
+                word(sq.h)?,
+                flags,
+                word(sk.h)?,
+                heads[0],
+                heads[1],
+                word(batches)?,
+            ],
+            (
+                word(m.div_ceil(64 / ATTENTION_SPLITS))?,
+                word(batches.min(65_535))?,
+                word(batches.div_ceil(65_535))?,
+            ),
+        )?;
+        Ok(out)
     }
 
     fn layer_norm(

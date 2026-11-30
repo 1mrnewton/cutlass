@@ -447,14 +447,12 @@ impl<B: Backend> Block<B> {
         let q = split(b, &self.q)?;
         let k = split(b, &self.k)?;
         let v = split(b, &self.v)?;
-        let mut scores = b.matmul(&q, &k, true)?;
-        scores = b.binary(Binary::Add, &scores, &self.bias)?;
-        if self.shifted {
+        let mixed = if self.shifted {
             let mask = masks.get(b, hp, wp)?;
-            scores = b.binary(Binary::Add, &scores, &mask)?;
-        }
-        let weights = b.softmax(&scores)?;
-        let mixed = b.matmul(&weights, &v, false)?;
+            b.attention(&q, &k, &v, &[&self.bias, &mask])?
+        } else {
+            b.attention(&q, &k, &v, &[&self.bias])?
+        };
         let mut o = b.permute(
             &mixed,
             [rows, cols, heads, WINDOW, WINDOW, head],

@@ -229,9 +229,7 @@ impl<B: Backend> Layer<B> {
         let q = b.crop(&heads, 0, 0, HEADS, tokens)?;
         let k = b.crop(&heads, HEADS, 0, HEADS, tokens)?;
         let v = b.crop(&heads, 2 * HEADS, 0, HEADS, tokens)?;
-        let scores = b.matmul(&q, &k, true)?;
-        let shares = b.softmax(&scores)?;
-        let mixed = b.matmul(&shares, &v, false)?;
+        let mixed = b.attention(&q, &k, &v, &[])?;
         let mixed = b.permute(
             &mixed,
             [1, HEADS, tokens, head, 1, 1],

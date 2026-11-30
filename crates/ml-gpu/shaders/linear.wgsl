@@ -16,7 +16,8 @@
 // multiple of 16; the caller pads it. On the M5 Pro it runs at 2.3 to 4
 // TFLOP/s, on the iPhone 16 Pro Max's A18 Pro at about 0.8 (of about 2.3).
 //
-// The end: `act` 0 keeps the value, 1 is SiLU, 2 is ReLU. With `add` set
+// The end: `act` 0 keeps the value, 1 is SiLU, 2 is ReLU, 3 is GELU with
+// erf (Abramowitz and Stegun's 7.1.26, within 1.5e-7). With `add` set
 // the value times `alpha` is added to what `out` holds, for a residual.
 
 struct Params {
@@ -49,12 +50,27 @@ fn bytes_of(word: u32) -> vec4<f32> {
     return vec4<f32>(bitcast<vec4<i32>>(shifted) >> vec4<u32>(24u));
 }
 
+fn erf(x: f32) -> f32 {
+    let t = 1.0 / fma(0.3275911, abs(x), 1.0);
+    var poly = 1.061405429;
+    poly = fma(poly, t, -1.453152027);
+    poly = fma(poly, t, 1.421413741);
+    poly = fma(poly, t, -0.284496736);
+    poly = fma(poly, t, 0.254829592);
+    let value = fma(-poly * t, exp(-x * x), 1.0);
+    return select(value, -value, x < 0.0);
+}
+
 fn finish(value: f32) -> f32 {
     if (p.act == 1u) {
         return value / (1.0 + exp(-value));
     }
     if (p.act == 2u) {
         return max(value, 0.0);
+    }
+    if (p.act == 3u) {
+        let half = value * 0.5;
+        return fma(half, erf(value * 0.70710678), half);
     }
     return value;
 }

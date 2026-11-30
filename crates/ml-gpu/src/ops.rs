@@ -11,6 +11,8 @@ pub enum Epilogue {
     Silu,
     /// ReLU, then stored.
     Relu,
+    /// GELU in its exact form (erf), then stored.
+    Gelu,
     /// Times the factor, added to what the output holds: a residual.
     Add(f32),
 }
@@ -128,6 +130,7 @@ impl Recorder<'_> {
             Epilogue::Store => (0, 1.0f32, 0),
             Epilogue::Silu => (1, 1.0, 0),
             Epilogue::Relu => (2, 1.0, 0),
+            Epilogue::Gelu => (3, 1.0, 0),
             Epilogue::Add(alpha) => (0, alpha, 1),
         };
         let params = [
@@ -337,6 +340,33 @@ impl Recorder<'_> {
         let groups = (self.gpu.groups(time)?, self.gpu.groups(heads)?, 1);
         let pipeline = &self.gpu.pipelines.softmax;
         self.dispatch(pipeline, &[&scores.buffer, &placed.buffer], &params, groups);
+        Ok(())
+    }
+
+    /// Scores into weights: `scores` holds `heads` squares of `time`;
+    /// each score is scaled and each row becomes a softmax.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError::Shape`] when the sizes do not agree.
+    pub fn softmax(
+        &mut self,
+        scores: &Tensor,
+        heads: usize,
+        time: usize,
+        scale: f32,
+    ) -> Result<(), GpuError> {
+        if heads.checked_mul(time * time) != Some(scores.len) {
+            return Err(GpuError::Shape);
+        }
+        if heads == 0 || time == 0 {
+            return Ok(());
+        }
+        // A span of zero: no distances are read.
+        let params = [word(time)?, 0, scale.to_bits(), 0];
+        let groups = (self.gpu.groups(time)?, self.gpu.groups(heads)?, 1);
+        let pipeline = &self.gpu.pipelines.softmax;
+        self.dispatch(pipeline, &[&scores.buffer, &self.gpu.nothing], &params, groups);
         Ok(())
     }
 

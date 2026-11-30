@@ -73,6 +73,8 @@ pub struct Gpu {
     pipelines: Pipelines,
     limits: wgpu::Limits,
     name: String,
+    /// One word, bound where a shader's input goes unread.
+    nothing: wgpu::Buffer,
 }
 
 /// Floats on the GPU.
@@ -156,13 +158,26 @@ impl Gpu {
         .map_err(|error| GpuError::NoDevice(error.to_string()))?;
         let pipelines = Pipelines::new(&device);
         let info = adapter.get_info();
+        let nothing = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cutlass-ml-gpu nothing"),
+            size: 4,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
         Ok(Self {
             device,
             queue,
             pipelines,
             limits,
             name: format!("{} ({:?})", info.name, info.backend),
+            nothing,
         })
+    }
+
+    /// The most floats one tensor can hold here.
+    #[must_use]
+    pub fn largest(&self) -> usize {
+        usize::try_from(self.limits.max_storage_buffer_binding_size / 4).unwrap_or(usize::MAX)
     }
 
     /// The GPU's name and the graphics interface wgpu reaches it through.

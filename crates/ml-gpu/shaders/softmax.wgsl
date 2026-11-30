@@ -1,8 +1,9 @@
-// Relative-position attention's scores: frame `i` of a head looking at
-// frame `j` scores the content product plus the position product at
-// distance `time - 1 - i + j`, both times `scale`, and a softmax makes each
-// row sum to one. One workgroup per row of one head: the workgroups' first
-// side is the frame, the second the head.
+// Attention's scores into weights: frame `i` of a head looking at frame
+// `j` scores the content product plus (for relative positions, when `span`
+// is not zero) the position product at distance `time - 1 - i + j`, both
+// times `scale`, and a softmax makes each row sum to one. One workgroup per
+// row of one head: the workgroups' first side is the frame, the second the
+// head.
 
 struct Params {
     time: u32,
@@ -28,7 +29,11 @@ fn main(
     let place = (head * p.time + i) * p.span + p.time - 1u - i;
     var top = -3.4e38;
     for (var j = index; j < p.time; j += 256u) {
-        let value = (scores[row + j] + placed[place + j]) * p.scale;
+        var value = scores[row + j];
+        if (p.span != 0u) {
+            value += placed[place + j];
+        }
+        value *= p.scale;
         scores[row + j] = value;
         top = max(top, value);
     }

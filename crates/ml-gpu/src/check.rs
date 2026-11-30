@@ -120,6 +120,7 @@ impl Run<'_> {
             }
         }
         let silu = |v: f32| v / (1.0 + (-v).exp());
+        let gelu = |v: f32| v * 0.5 * (1.0 + cutlass_ml::erf(v * std::f32::consts::FRAC_1_SQRT_2));
         for (name, epilogue, ended) in [
             ("the byte multiply", Epilogue::Store, want.clone()),
             (
@@ -131,6 +132,11 @@ impl Run<'_> {
                 "the byte multiply with SiLU",
                 Epilogue::Silu,
                 want.iter().map(|v| silu(*v)).collect(),
+            ),
+            (
+                "the byte multiply with GELU",
+                Epilogue::Gelu,
+                want.iter().map(|v| gelu(*v)).collect(),
             ),
         ] {
             let out = self.gpu.zeros(rows * outputs)?;
@@ -270,7 +276,20 @@ impl Run<'_> {
         let mut pass = self.gpu.record();
         pass.relative_softmax(&gs, &gp, heads, time, 0.25)?;
         self.gpu.submit(pass);
-        self.compare("the relative softmax", &gs, &want)
+        self.compare("the relative softmax", &gs, &want)?;
+
+        let (plain, gplain) = self.upload(heads * time * time)?;
+        let mut want = plain;
+        for row in want.chunks_mut(time) {
+            for score in row.iter_mut() {
+                *score *= 0.125;
+            }
+            cutlass_ml::softmax_rows(row, time).map_err(|_| GpuError::Shape)?;
+        }
+        let mut pass = self.gpu.record();
+        pass.softmax(&gplain, heads, time, 0.125)?;
+        self.gpu.submit(pass);
+        self.compare("the softmax", &gplain, &want)
     }
 
     /// The convolution's gate, then the depthwise convolution with its

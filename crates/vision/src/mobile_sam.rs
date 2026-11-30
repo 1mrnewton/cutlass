@@ -335,10 +335,7 @@ impl<B: Backend> Block<B> {
         let [q, k, v] = heads.as_slice() else {
             return Err(MlError::Shape);
         };
-        let logits = b.matmul(q, k, true)?;
-        let logits = b.binary(Binary::Add, &logits, &self.bias)?;
-        let attn = b.softmax(&logits)?;
-        let out = b.matmul(&attn, v, false)?;
+        let out = b.attention(q, k, v, &[&self.bias])?;
         let joined = join_heads(b, &out)?;
         // The residual added in the windows' order; the padding's is
         // dropped with the padding.
@@ -635,9 +632,7 @@ impl<B: Backend> Attention<B> {
                 let q = self.spread(b, &q)?;
                 let k = b.conv(&self.k, k, image_pe)?;
                 let v = b.conv(&self.v, v, None)?;
-                let logits = b.matmul(&q, &k, true)?;
-                let attn = b.softmax(&logits)?;
-                let out = b.matmul(&attn, &v, false)?;
+                let out = b.attention(&q, &k, &v, &[])?;
                 // Each query's answers from every head side by side.
                 let out = b.permute(
                     &out,

@@ -272,9 +272,7 @@ fn attend<B: Backend>(
     heads: usize,
 ) -> Result<B::Tensor, MlError> {
     let q = split(b, q, heads)?;
-    let logits = b.matmul(&q, k, true)?;
-    let attn = b.softmax(&logits)?;
-    let out = b.matmul(&attn, v, false)?;
+    let out = b.attention(&q, k, v, &[])?;
     join(b, &out)
 }
 
@@ -817,9 +815,7 @@ impl<B: Backend> Attention<B> {
                 let q = self.spread(b, &q)?;
                 let k = b.conv(&self.k, k, image_pe)?;
                 let v = b.conv(&self.v, v, None)?;
-                let logits = b.matmul(&q, &k, true)?;
-                let attn = b.softmax(&logits)?;
-                let out = b.matmul(&attn, &v, false)?;
+                let out = b.attention(&q, &k, &v, &[])?;
                 // Each query's answers from every head side by side.
                 let out = b.permute(
                     &out,

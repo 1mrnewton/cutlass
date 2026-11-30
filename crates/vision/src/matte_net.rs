@@ -27,19 +27,22 @@ pub(crate) fn input(
             bytes: image.rgb.len(),
         });
     }
-    let scaled;
-    let rgb = if (width, height) == (image.width, image.height) {
-        image.rgb
-    } else {
-        scaled = triangle(image, width as usize, height as usize);
-        &scaled
-    };
-    Ok(rgb
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .flat_map(|pixel| [0, 1, 2].map(|c| (f32::from(pixel[c]) / 255.0 - mean[c]) / spread[c]))
-        .collect())
+    let normal = |byte: u8, c: usize| (f32::from(byte) / 255.0 - mean[c]) / spread[c];
+    if (width, height) == (image.width, image.height) {
+        return Ok(image
+            .rgb
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|pixel| [0, 1, 2].map(|c| normal(pixel[c], c)))
+            .collect());
+    }
+    Ok(triangle_with(
+        image,
+        width as usize,
+        height as usize,
+        normal,
+    ))
 }
 
 /// Where each of `to` outputs reads from `from` inputs, and how much of
@@ -75,6 +78,17 @@ fn taps(from: usize, to: usize) -> Vec<(usize, Vec<f32>)> {
 /// byte as `image::imageops::resize` with `FilterType::Triangle` makes it
 /// (rows, then columns, each sum in its order), spread over the threads.
 pub(crate) fn triangle(image: &Image<'_>, width: usize, height: usize) -> Vec<u8> {
+    triangle_with(image, width, height, |byte, _| byte)
+}
+
+/// [`triangle`] with each byte made a value by `each` (given the byte and
+/// its channel) on the same threads.
+fn triangle_with<T: Copy + Default + Send>(
+    image: &Image<'_>,
+    width: usize,
+    height: usize,
+    each: impl Fn(u8, usize) -> T + Sync,
+) -> Vec<T> {
     let (in_w, in_h) = (image.width as usize, image.height as usize);
     let rows = taps(in_h, height);
     let cols = taps(in_w, width);
@@ -83,10 +97,10 @@ pub(crate) fn triangle(image: &Image<'_>, width: usize, height: usize) -> Vec<u8
         .min(height)
         .max(1);
     let band = height.div_ceil(threads);
-    let mut out = vec![0_u8; width * height * 3];
+    let mut out = vec![T::default(); width * height * 3];
     std::thread::scope(|scope| {
         for (index, part) in out.chunks_mut(band * width * 3).enumerate() {
-            let (rows, cols) = (&rows, &cols);
+            let (rows, cols, each) = (&rows, &cols, &each);
             scope.spawn(move || {
                 // One row of the frame scaled down its columns, then across.
                 let mut tall = vec![0.0_f32; in_w * 3];
@@ -113,9 +127,9 @@ pub(crate) fn triangle(image: &Image<'_>, width: usize, height: usize) -> Vec<u8
                                 *sum += tall.get(at + c).copied().unwrap_or(0.0) * weight;
                             }
                         }
-                        for (byte, sum) in pixel.iter_mut().zip(t) {
+                        for (c, (value, sum)) in pixel.iter_mut().zip(t).enumerate() {
                             // In range after the clamp, so the cast keeps it.
-                            *byte = sum.clamp(0.0, 255.0).round() as u8;
+                            *value = each(sum.clamp(0.0, 255.0).round() as u8, c);
                         }
                     }
                 }

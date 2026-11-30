@@ -54,23 +54,6 @@ pub(crate) fn read_size(
     (fit(width), fit(height))
 }
 
-/// `image` scaled to `size` with a triangle filter, RGB bytes.
-fn scaled<'a>(
-    image: &Image<'a>,
-    size: (u32, u32),
-) -> Result<std::borrow::Cow<'a, [u8]>, VisionError> {
-    let (width, height) = size;
-    if (width, height) == (image.width, image.height) {
-        return Ok(std::borrow::Cow::Borrowed(image.rgb));
-    }
-    check(image)?;
-    Ok(std::borrow::Cow::Owned(crate::matte_net::triangle(
-        image,
-        width as usize,
-        height as usize,
-    )))
-}
-
 /// `image` scaled to `size` and normalized channel by channel, channels
 /// last: a model on cutlass-ml's input.
 pub(crate) fn pixels(
@@ -79,13 +62,8 @@ pub(crate) fn pixels(
     mean: [f32; 3],
     spread: [f32; 3],
 ) -> Result<Vec<f32>, VisionError> {
-    let rgb = scaled(image, size)?;
-    Ok(rgb
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .flat_map(|pixel| [0, 1, 2].map(|c| (f32::from(pixel[c]) / 255.0 - mean[c]) / spread[c]))
-        .collect())
+    check(image)?;
+    crate::matte_net::input(image, size, mean, spread)
 }
 
 /// Real frames for timing and for looking at a matter's mattes, which no

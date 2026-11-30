@@ -5,6 +5,7 @@ mod blend;
 mod canvas;
 mod chroma;
 mod color;
+mod correction;
 mod crop;
 mod effect;
 mod enhance;
@@ -907,6 +908,23 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             parts,
             material_ids,
         } => grade::set_grade(draft, to, parts, material_ids),
+        Request::SetLutSkin {
+            segment_id,
+            material_id,
+            protect,
+        } => lut::set_lut_skin(draft, segment_id, material_id, *protect),
+        Request::SetColorCorrection {
+            segment_id,
+            material_id,
+            measured,
+            intensity,
+        } => correction::set_color_correction(
+            draft,
+            segment_id,
+            material_id,
+            measured.as_ref(),
+            *intensity,
+        ),
         Request::SetLut {
             segment_id,
             material_id,

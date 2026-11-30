@@ -1,7 +1,7 @@
 //! A clip's LUT: a `.cube` table kept on an effect material of type `lut`,
 //! with a strength (see `cutlass_effects::lut`).
 
-use cutlass_effects::{LUT, Lut};
+use cutlass_effects::{LUT, Lut, PROTECT_SKIN};
 use cutlass_model::{Draft, MaterialEffect, MaterialId, MaterialRef, SegmentId, TrackType};
 
 use super::{EditError, ensure_unlocked};
@@ -72,13 +72,20 @@ pub fn set_lut(
         return Err(EditError::DuplicateMaterial);
     }
     let effect = match (table, kept) {
-        (Some(table), _) => MaterialEffect {
-            kind: LUT.to_owned(),
-            name: name.to_owned(),
-            value: Some(strength),
-            adjust_params: Some(table.to_params()),
-            ..MaterialEffect::new(material_id.clone())
-        },
+        (Some(table), kept) => {
+            // A new table keeps Protect skin tone as the clip had it.
+            let mut params = table.to_params();
+            if kept.as_ref().is_some_and(protects_skin) {
+                params[PROTECT_SKIN] = serde_json::Value::Bool(true);
+            }
+            MaterialEffect {
+                kind: LUT.to_owned(),
+                name: name.to_owned(),
+                value: Some(strength),
+                adjust_params: Some(params),
+                ..MaterialEffect::new(material_id.clone())
+            }
+        }
         (None, Some(kept)) => MaterialEffect {
             id: material_id.clone(),
             value: Some(strength),
@@ -87,6 +94,70 @@ pub fn set_lut(
         (None, None) => return Err(EditError::Lut),
     };
     draft.materials.effects.push(effect);
+    draft.tracks[track_index].segments[segment_index]
+        .extra_material_refs
+        .push(material_id.clone());
+    Ok(())
+}
+
+fn protects_skin(effect: &MaterialEffect) -> bool {
+    effect
+        .adjust_params
+        .as_ref()
+        .and_then(|params| params.get(PROTECT_SKIN))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// Hold skin colours back from `segment_id`'s LUT, or stop. The clip's
+/// LUT is stored again as `material_id`, so one another clip shares is
+/// left to it. A clip with no LUT is refused.
+pub fn set_lut_skin(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    material_id: &MaterialId,
+    protect: bool,
+) -> Result<(), EditError> {
+    let (track_index, segment_index) = super::locate(draft, segment_id)?;
+    ensure_unlocked(draft.tracks[track_index].attribute)?;
+    let Some(kept) = draft.tracks[track_index].segments[segment_index]
+        .extra_material_refs
+        .iter()
+        .find_map(|id| match draft.materials.get(id.as_str()) {
+            Some(MaterialRef::Effect(effect)) if effect.kind == LUT => Some(effect.clone()),
+            _ => None,
+        })
+    else {
+        return Err(EditError::Lut);
+    };
+    if material_id.is_empty() || draft.materials.get(material_id.as_str()).is_some() {
+        return Err(EditError::DuplicateMaterial);
+    }
+    let id = kept.id.clone();
+    draft.tracks[track_index].segments[segment_index]
+        .extra_material_refs
+        .retain(|other| other != &id);
+    let listed = draft
+        .tracks
+        .iter()
+        .flat_map(|track| &track.segments)
+        .any(|segment| segment.extra_material_refs.contains(&id));
+    if !listed {
+        draft.materials.effects.retain(|effect| effect.id != id);
+    }
+    let mut params = kept.adjust_params.clone().unwrap_or_default();
+    if let Some(object) = params.as_object_mut() {
+        if protect {
+            object.insert(PROTECT_SKIN.to_owned(), serde_json::Value::Bool(true));
+        } else {
+            object.remove(PROTECT_SKIN);
+        }
+    }
+    draft.materials.effects.push(MaterialEffect {
+        id: material_id.clone(),
+        adjust_params: Some(params),
+        ..kept
+    });
     draft.tracks[track_index].segments[segment_index]
         .extra_material_refs
         .push(material_id.clone());
@@ -109,6 +180,46 @@ mod tests {
             .segments
             .push(Segment::new("a", "m", TimeRange::new(0, 1_000_000)));
         draft
+    }
+
+    #[test]
+    fn protect_skin_tone_is_kept_through_a_strength_and_a_new_table() {
+        let mut draft = draft();
+        let a = SegmentId::new("a");
+        let skin = |draft: &Draft| {
+            segment_lut(draft, &draft.tracks[0].segments[0]).map(|lut| lut.protect_skin)
+        };
+        assert_eq!(
+            super::set_lut_skin(&mut draft, &a, &MaterialId::new("s0"), true),
+            Err(EditError::Lut)
+        );
+        set_lut(
+            &mut draft,
+            &a,
+            &MaterialId::new("l"),
+            "Swap",
+            Some(SWAP),
+            1.0,
+        )
+        .unwrap();
+        assert_eq!(skin(&draft), Some(false));
+        super::set_lut_skin(&mut draft, &a, &MaterialId::new("s1"), true).unwrap();
+        assert_eq!(skin(&draft), Some(true));
+        assert_eq!(draft.materials.effects.len(), 1);
+        set_lut(&mut draft, &a, &MaterialId::new("l2"), "", None, 0.5).unwrap();
+        assert_eq!(skin(&draft), Some(true));
+        set_lut(
+            &mut draft,
+            &a,
+            &MaterialId::new("l3"),
+            "Other",
+            Some(SWAP),
+            1.0,
+        )
+        .unwrap();
+        assert_eq!(skin(&draft), Some(true));
+        super::set_lut_skin(&mut draft, &a, &MaterialId::new("s2"), false).unwrap();
+        assert_eq!(skin(&draft), Some(false));
     }
 
     #[test]

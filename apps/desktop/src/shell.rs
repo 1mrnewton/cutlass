@@ -427,6 +427,10 @@ pub struct Inspection {
     pub grade: cutlass_effects::Grade,
     /// The clip's LUT: its name and strength.
     pub lut: Option<(String, f32)>,
+    /// Whether the clip's LUT holds skin colours back.
+    pub lut_skin: bool,
+    /// The clip's colour correction's intensity, when it has one.
+    pub correction: Option<f32>,
     /// The clip's chroma key.
     pub chroma: Option<cutlass_effects::Chroma>,
     /// The clip's mask.
@@ -5361,6 +5365,10 @@ impl Shell {
                 self.playhead,
             ),
             // A keyed LUT intensity and chroma key show where the playhead is.
+            lut_skin: cutlass_effects::segment_lut(draft, segment)
+                .is_some_and(|lut| lut.protect_skin),
+            correction: cutlass_effects::segment_correction(draft, segment)
+                .map(|correction| correction.intensity),
             lut: cutlass_effects::segment_lut(draft, segment).map(|lut| {
                 let strength = cutlass_effects::keyed_unit(
                     segment,
@@ -7157,6 +7165,19 @@ impl Shell {
         })
     }
 
+    /// Hold skin colours back from the selected picture's LUT, so faces
+    /// stay natural, or stop. One undo step.
+    pub fn set_lut_skin(&mut self, protect: bool) -> Result<(), ShellError> {
+        let segment_id = self.adjust_segment()?;
+        self.refuse_locked(&segment_id)?;
+        let material_id = MaterialId::new(self.fresh("lut"));
+        self.apply(Request::SetLutSkin {
+            segment_id,
+            material_id,
+            protect,
+        })
+    }
+
     /// Take the LUT off the selected picture.
     pub fn remove_lut(&mut self) -> Result<(), ShellError> {
         let segment_id = self.adjust_segment()?;
@@ -7303,6 +7324,59 @@ impl Shell {
         let own = self.drawn_alone(&segment_id)?;
         let adjust = cutlass_effects::auto_adjust(&own);
         self.set_auto_keys(&segment_id, &adjust)
+    }
+
+    /// Switch Color correction on the selected picture: on, its picture at
+    /// the playhead, drawn alone without its colour work, is measured for
+    /// its colour cast and exposure, and the correction plays at 80%; off,
+    /// it comes away. The Adjust sliders stay. One undo step.
+    pub fn toggle_color_correction(&mut self) -> Result<(), ShellError> {
+        let segment_id = self.picture_segment("color correction looks at a picture")?;
+        self.refuse_locked(&segment_id)?;
+        let on = self
+            .inspection()
+            .is_some_and(|inspection| inspection.correction.is_some());
+        let material_id = MaterialId::new(self.fresh("correction"));
+        if on {
+            return self.apply(Request::SetColorCorrection {
+                segment_id,
+                material_id,
+                measured: None,
+                intensity: 0.0,
+            });
+        }
+        let own = self.drawn_alone(&segment_id)?;
+        let adjust = cutlass_effects::auto_adjust(&own);
+        let measured = cutlass_effects::AdjustKey::ALL
+            .into_iter()
+            .filter(|key| adjust.get(*key) != 0.0)
+            .map(|key| (key.kind().to_owned(), f64::from(adjust.get(key))))
+            .collect();
+        self.apply(Request::SetColorCorrection {
+            segment_id,
+            material_id,
+            measured: Some(measured),
+            intensity: cutlass_effects::CORRECTION_START,
+        })?;
+        if adjust.is_identity() {
+            self.set_notice("The picture needs no correction");
+        }
+        Ok(())
+    }
+
+    /// Play the selected picture's colour correction at `intensity`, from
+    /// 0 to 1, keeping what it measured.
+    pub fn set_correction_intensity(&mut self, intensity: f64) -> Result<(), ShellError> {
+        let segment_id = self.picture_segment("color correction looks at a picture")?;
+        self.refuse_locked(&segment_id)?;
+        let material_id = MaterialId::new(self.fresh("correction"));
+        // Zero would take it off; the switch does that.
+        self.apply(Request::SetColorCorrection {
+            segment_id,
+            material_id,
+            measured: None,
+            intensity: intensity.clamp(0.01, 1.0),
+        })
     }
 
     /// Bring the selected picture's look toward `reference`'s, each drawn
@@ -16547,6 +16621,94 @@ mod tests {
                 .abs()
                 < 1e-6
         );
+    }
+
+    #[test]
+    fn color_correction_corrects_the_picture_and_leaves_the_sliders() {
+        use cutlass_effects::AdjustKey;
+        let temp = Temp::new();
+        let png = temp.path.join("dark.png");
+        image::RgbaImage::from_fn(8, 4, |x, _| {
+            let lift = u8::try_from(x * 4).unwrap();
+            image::Rgba([0x20 + lift, 0x30 + lift, 0x60 + lift, 0xFF])
+        })
+        .save(&png)
+        .unwrap();
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 8;
+        draft.canvas_config.height = 4;
+        let mut photo = MaterialVideo::new("photo");
+        photo.kind = "photo".to_owned();
+        photo.path = png.display().to_string();
+        photo.width = 8;
+        photo.height = 4;
+        draft.materials.videos.push(photo);
+        let mut segment = Segment::new("color", "photo", TimeRange::new(0, 1_000_000));
+        segment.source_range = Some(TimeRange::new(0, 1_000_000));
+        draft.tracks[0].segments.push(segment);
+        Folder::new(draft).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.select(Some(SegmentId::new("color")));
+        let before = desktop.preview_bytes().unwrap();
+        desktop.toggle_color_correction().unwrap();
+        let inspection = desktop.inspection().unwrap();
+        assert_eq!(inspection.correction, Some(0.8));
+        assert!(inspection.adjust.is_identity(), "the sliders stay");
+        let corrected = desktop.preview_bytes().unwrap();
+        let light = |bytes: &[u8]| bytes.iter().map(|byte| u32::from(*byte)).sum::<u32>();
+        assert!(
+            light(&corrected.rgba) > light(&before.rgba),
+            "a dark picture is lifted"
+        );
+        desktop.set_correction_intensity(0.3).unwrap();
+        let softer = desktop.preview_bytes().unwrap();
+        assert!(light(&softer.rgba) < light(&corrected.rgba));
+        assert!((desktop.inspection().unwrap().correction.unwrap() - 0.3).abs() < 1e-6);
+        // Off takes it away, and one undo brings it back.
+        desktop.toggle_color_correction().unwrap();
+        assert_eq!(desktop.inspection().unwrap().correction, None);
+        assert_eq!(desktop.preview_bytes().unwrap().rgba, before.rgba);
+        desktop.undo().unwrap();
+        assert!(desktop.inspection().unwrap().correction.is_some());
+        desktop.set_adjust(AdjustKey::Exposure, 0.2).unwrap();
+        assert!(
+            (desktop
+                .inspection()
+                .unwrap()
+                .adjust
+                .get(AdjustKey::Exposure)
+                - 0.2)
+                .abs()
+                < 1e-6
+        );
+    }
+
+    #[test]
+    fn protect_skin_tone_is_switched_on_a_clips_lut() {
+        let (mut desktop, temp) = three_stills();
+        assert!(
+            desktop.set_lut_skin(true).is_err(),
+            "no LUT to protect from"
+        );
+        let cube = temp.path.join("swap.cube");
+        std::fs::write(
+            &cube,
+            "LUT_3D_SIZE 2\n0 0 0\n0 1 0\n1 0 0\n1 1 0\n0 0 1\n0 1 1\n1 0 1\n1 1 1\n",
+        )
+        .unwrap();
+        desktop.load_lut(&cube).unwrap();
+        assert!(!desktop.inspection().unwrap().lut_skin);
+        desktop.set_lut_skin(true).unwrap();
+        assert!(desktop.inspection().unwrap().lut_skin);
+        desktop.set_lut_strength(0.5).unwrap();
+        assert!(
+            desktop.inspection().unwrap().lut_skin,
+            "a strength keeps it"
+        );
+        desktop.undo().unwrap();
+        desktop.undo().unwrap();
+        assert!(!desktop.inspection().unwrap().lut_skin);
     }
 
     #[test]

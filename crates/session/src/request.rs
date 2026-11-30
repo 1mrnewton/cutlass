@@ -690,6 +690,23 @@ pub enum Request {
         parts: Vec<crate::GradePart>,
         material_ids: Vec<MaterialId>,
     },
+    /// Hold skin colours back from the clip's LUT, so faces stay natural,
+    /// or stop. The LUT is stored again as `material_id`.
+    SetLutSkin {
+        segment_id: SegmentId,
+        material_id: MaterialId,
+        protect: bool,
+    },
+    /// Correct the clip's colour cast and exposure: `measured` holds the
+    /// Adjust sliders by name at full intensity (`None` keeps what the
+    /// clip measured), played at `intensity` from 0 to 1; 0 takes it off.
+    /// The sliders themselves stay as they are.
+    SetColorCorrection {
+        segment_id: SegmentId,
+        material_id: MaterialId,
+        measured: Option<std::collections::BTreeMap<String, f64>>,
+        intensity: f64,
+    },
     /// Put a LUT on the clip: `cube` is a `.cube` file's text, kept on the
     /// clip under `name`. `None` keeps the clip's table and sets its
     /// `strength`, from 0 to 1; an empty text takes the LUT off.

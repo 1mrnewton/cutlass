@@ -237,16 +237,35 @@ fn a_lut_matches_the_cpu_at_any_strength() {
         }
     }
     let lut = Lut::parse_cube(&text).expect("cube");
-    for strength in [1.0, 0.4] {
+    // The scene's warm, middling colours read as skin, so the skin case
+    // tests the held-back mix and not only the plain one.
+    let skin = scene(42, 30)
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| pixel[3] == 255)
+        .filter(|pixel| {
+            let colour = [0, 1, 2].map(|index| f32::from(pixel[index]) / 255.0);
+            cutlass_effects::skin_weight(colour) > 0.5
+        })
+        .count();
+    assert!(skin > 4, "{skin} skin pixels");
+    for (strength, protect_skin) in [(1.0, false), (0.4, false), (1.0, true)] {
         let colour = Colour {
             lut: Some(ClipLut {
                 name: "swap".into(),
                 lut: lut.clone(),
                 strength,
+                protect_skin,
             }),
             ..Colour::default()
         };
-        check(&renderer, &format!("lut {strength}"), &colour, 2);
+        check(
+            &renderer,
+            &format!("lut {strength} skin {protect_skin}"),
+            &colour,
+            2,
+        );
     }
 }
 
@@ -265,6 +284,7 @@ fn all_of_it_at_once_matches_the_cpu() {
             name: "id".into(),
             lut: Lut::identity(9),
             strength: 0.7,
+            protect_skin: true,
         }),
         ..Colour::default()
     };

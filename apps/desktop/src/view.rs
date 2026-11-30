@@ -12354,6 +12354,80 @@ mod tests {
     }
 
     #[test]
+    fn the_color_correction_switch_corrects_the_picture() {
+        let temp = std::env::temp_dir().join(format!("cutlass-correct-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        std::fs::create_dir_all(&temp).unwrap();
+        let png = temp.join("dark.png");
+        image::RgbaImage::from_fn(8, 4, |x, _| {
+            let lift = u8::try_from(x * 4).unwrap();
+            image::Rgba([0x20 + lift, 0x30 + lift, 0x60 + lift, 0xFF])
+        })
+        .save(&png)
+        .unwrap();
+        let mut draft = cutlass_model::Draft::empty("draft");
+        let mut photo = cutlass_model::MaterialVideo::new("photo");
+        photo.kind = "photo".to_owned();
+        photo.path = png.display().to_string();
+        photo.width = 8;
+        photo.height = 4;
+        draft.materials.videos.push(photo);
+        let mut segment =
+            cutlass_model::Segment::new("a", "photo", cutlass_model::TimeRange::new(0, 1_000_000));
+        segment.source_range = Some(cutlass_model::TimeRange::new(0, 1_000_000));
+        draft.tracks[0].segments.push(segment);
+        let project = temp.join("project");
+        cutlass_store::Folder::new(draft).save(&project).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&project).unwrap();
+        shell.select(Some(SegmentId::new("a")));
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 2400.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        view.inspector.focus(inspector::Focus {
+            tab: 4,
+            page: 0,
+            section: Some("color-correction"),
+        });
+        let _ = frame(&mut shell, &mut view, Vec::new());
+        let output = frame(&mut shell, &mut view, Vec::new());
+        // The box left of the section's name switches it on.
+        let check =
+            text_pos(&output, "Color correction").expect("the section") + Vec2::new(-14.0, 8.0);
+        let press = |pressed| egui::Event::PointerButton {
+            pos: check,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        let _ = frame(
+            &mut shell,
+            &mut view,
+            vec![egui::Event::PointerMoved(check)],
+        );
+        let _ = frame(&mut shell, &mut view, vec![press(true)]);
+        let _ = frame(&mut shell, &mut view, vec![press(false)]);
+        assert_eq!(shell.inspection().unwrap().correction, Some(0.8));
+        let lines = galleys(&frame(&mut shell, &mut view, Vec::new()));
+        for label in ["Intensity", "80%"] {
+            assert!(lines.iter().any(|line| line == label), "{label}: {lines:?}");
+        }
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
     fn the_adjust_tab_applies_a_clips_colour_to_all_and_saves_it_as_a_preset() {
         use cutlass_effects::AdjustKey;
         let temp = std::env::temp_dir().join(format!("cutlass-grade-all-{}", std::process::id()));

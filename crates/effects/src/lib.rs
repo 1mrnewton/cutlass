@@ -20,6 +20,7 @@ pub mod blend;
 pub mod catalog;
 pub mod chroma;
 pub mod controls;
+pub mod correction;
 pub mod crossing;
 pub mod gpu;
 pub mod grade;
@@ -47,6 +48,10 @@ pub use catalog::{
 };
 pub use chroma::{CHROMA, Chroma, parse_hex, segment_chroma};
 pub use controls::{keyed_controls, store_control, stored_controls};
+pub use correction::{
+    COLOR_CORRECTION, CORRECTION_START, Correction, correction_params, read_correction,
+    segment_correction,
+};
 pub use crossing::{
     CROSS, CrossKind, Crossing, DEFAULT_CROSSING_SECONDS, PREVIEW_PAIRS, TRANSITION_CATEGORIES,
     TRANSITION_PREVIEW_LOOP, TransitionRecipe, bundled_transitions, transition_preview_t,
@@ -64,7 +69,9 @@ pub use look::{
     FILTER, FILTER_CATEGORIES, LOOK_PREFIX, Look, bundled_look, look_poster, looks, read_look,
     segment_look, segment_look_at,
 };
-pub use lut::{ClipLut, KEPT_SIZE, LUT, Lut, LutError, MAX_CUBE_SIZE, segment_lut};
+pub use lut::{
+    ClipLut, KEPT_SIZE, LUT, Lut, LutError, MAX_CUBE_SIZE, PROTECT_SKIN, segment_lut, skin_weight,
+};
 pub use mask::{
     ArtPicture, BrushStroke, COLOR_MASK, CanvasMask, CanvasMasks, DrawnMask, ListedMask, MASK,
     MASK_WGSL, MAX_ART_POINTS, MAX_MASK_TEXT, MAX_STACK, MAX_STROKES, Mask, MaskArt, MaskMode,

@@ -218,6 +218,12 @@ apply_grade: Give each clip of to the colour work of from in place of its own: i
 set_grade: Give each clip of to the colour work parts in place of its own, as a saved colour preset does: parts are materials, each {"Hsl":{...}}, {"Raw":{...}} (type color_curves or primary_color_wheels) or {"Effect":{...}} (an Adjust slider's type or lut), and material_ids names each copy, one per part per clip. Prefer apply_grade to copy a clip's colour; an empty parts list takes every clip's colour work off.
 {"op":"set_grade","to":["a"],"parts":[{"Effect":{"id":"x","type":"contrast","value":0.3}}],"material_ids":["g1"]}
 
+set_lut_skin: Hold skin colours back from a clip's LUT so faces stay natural (protect true), or stop (false); the clip must have a LUT (set_lut), and material_id is a fresh id the LUT is stored again under.
+{"op":"set_lut_skin","segment_id":"a","material_id":"a-lut-skin","protect":true}
+
+set_color_correction: Correct a clip's colour cast and exposure without moving its Adjust sliders: measured holds slider values by name (exposure, contrast, temperature, tint, saturation and the rest, each in its slider's range) at full strength, added to the sliders at intensity 0 to 1; measured null keeps the clip's measurement and changes the intensity; intensity 0 takes it off. The app measures it from the picture when the user switches it on.
+{"op":"set_color_correction","segment_id":"a","material_id":"a-correction","measured":{"exposure":0.2,"temperature":-0.3},"intensity":0.8}
+
 set_shape_fill: Fill a shape with color "#rrggbb" at opacity 0 to 1; an empty color removes the fill.
 {"op":"set_shape_fill","segment_id":"shape-1","color":"#ff3366","opacity":1.0}
 

@@ -1812,14 +1812,7 @@ fn adjust_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspec
     }
     auto_adjust(shell, ui, state);
     color_match(shell, ui, state);
-    super::audio::later_section(
-        ui,
-        state,
-        "color-correction",
-        "Color correction",
-        Some("Correct the colour cast and exposure for you."),
-        Some(&mut |ui: &mut Ui| super::audio::later_slider(ui, "Intensity", 80.0)),
-    );
+    color_correction(shell, ui, state, inspection);
     lut_section(shell, ui, state, inspection);
     adjust_sliders(shell, ui, state, inspection);
     ui.add_space(8.0);
@@ -1884,6 +1877,57 @@ fn grade_presets(shell: &mut Shell, ui: &mut Ui) {
     if let Some(index) = forget {
         send(shell, |shell| shell.delete_grade_preset(index));
     }
+}
+
+/// Color correction: the switch measures the picture's colour cast and
+/// exposure and corrects them, leaving the sliders; Intensity says how
+/// much of the correction plays.
+fn color_correction(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    state: &mut InspectorState,
+    inspection: &Inspection,
+) {
+    let on = inspection.correction.is_some();
+    let header = section(
+        ui,
+        state,
+        "color-correction",
+        "Color correction",
+        Some((on, true)),
+        false,
+    );
+    if header.toggled {
+        send(shell, Shell::toggle_color_correction);
+    }
+    if !header.open {
+        return;
+    }
+    body(ui, |ui| {
+        ui.label(
+            RichText::new("Correct the colour cast and exposure for you.")
+                .size(12.0)
+                .color(tokens::MUTED),
+        );
+        ui.add_space(ROW_GAP);
+        let shown = f64::from(inspection.correction.unwrap_or(0.8)) * 100.0;
+        let moved = ui
+            .add_enabled_ui(on, |ui| {
+                slider(
+                    ui,
+                    state,
+                    "correction-intensity",
+                    "Intensity",
+                    shown.round(),
+                    1.0..=100.0,
+                    |v| format!("{v:.0}%"),
+                )
+            })
+            .inner;
+        if let Some(value) = moved {
+            send(shell, |shell| shell.set_correction_intensity(value / 100.0));
+        }
+    });
 }
 
 /// Auto adjust: Apply evens out the clip's exposure, contrast and colour
@@ -2044,26 +2088,30 @@ fn lut_section(
                 send(shell, |shell| shell.set_lut_strength(value / 100.0));
             }
         }
-        ui.add_enabled_ui(false, |ui| {
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
+        let has_lut = inspection.lut.is_some();
+        let protect = inspection.lut_skin;
+        let clicked = ui
+            .add_enabled_ui(has_lut, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
                         ui.label(RichText::new("Protect skin tone").size(12.0));
-                        later_badge(ui);
+                        ui.label(
+                            RichText::new("Keep skin tones natural under the LUT.")
+                                .size(11.0)
+                                .color(tokens::MUTED),
+                        );
                     });
-                    ui.label(
-                        RichText::new("Keep skin tones natural under the LUT.")
-                            .size(11.0)
-                            .color(tokens::MUTED),
-                    );
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    check_box(ui, false, "Protect skin tone");
-                });
-            });
-        })
-        .response
-        .on_disabled_hover_text(LATER);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        check_box(ui, protect, "Protect skin tone").clicked()
+                    })
+                    .inner
+                })
+                .inner
+            })
+            .inner;
+        if clicked {
+            send(shell, |shell| shell.set_lut_skin(!protect));
+        }
     });
 }
 

@@ -131,7 +131,8 @@ impl Colour {
                 let mut pass = ColourPass::new(ColourStage::Lut);
                 #[allow(clippy::cast_precision_loss)]
                 let size = lut.lut.size() as f32;
-                pass.values[0] = [strength, size, 0.0, 0.0];
+                let protect = if lut.protect_skin { 1.0 } else { 0.0 };
+                pass.values[0] = [strength, size, protect, 0.0];
                 pass.lut = Some(&lut.lut);
                 passes.push(pass);
             }
@@ -250,6 +251,7 @@ mod tests {
             name: "none".into(),
             lut: Lut::identity(5),
             strength: 0.0,
+            protect_skin: false,
         });
         assert!(colour.passes().is_empty());
     }
@@ -268,6 +270,7 @@ mod tests {
                 name: "id".into(),
                 lut: Lut::identity(5),
                 strength: 0.5,
+                protect_skin: false,
             }),
             ..Colour::default()
         };

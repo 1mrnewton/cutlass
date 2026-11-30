@@ -289,7 +289,17 @@ fn adjust_toned(c: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(adjust_tone(colour_straight(c)), c.a);
 }
 
-// LUT. v[0]: strength, points a side.
+// How much a straight colour reads as skin, 0 to 1, as `skin_weight` in
+// lut.rs: Cb 77 to 120 and Cr 137 to 173 out of 255, fading over 6.
+fn colour_skin(rgb: vec3<f32>) -> f32 {
+    let cb = (0.5 - 0.168736 * rgb.r - 0.331264 * rgb.g + 0.5 * rgb.b) * 255.0;
+    let cr = (0.5 + 0.5 * rgb.r - 0.418688 * rgb.g - 0.081312 * rgb.b) * 255.0;
+    let b = clamp(min((cb - 71.0) / 6.0, (126.0 - cb) / 6.0), 0.0, 1.0);
+    let r = clamp(min((cr - 131.0) / 6.0, (179.0 - cr) / 6.0), 0.0, 1.0);
+    return b * r;
+}
+
+// LUT. v[0]: strength, points a side, 1 to hold skin back.
 fn lut_pixel(c: vec4<f32>) -> vec4<f32> {
     if (c.a <= 0.0) {
         return c;
@@ -309,5 +319,9 @@ fn lut_pixel(c: vec4<f32>) -> vec4<f32> {
             mapped = mapped + textureLoad(colour_lut, low + d, 0).rgb * weight;
         }
     }
-    return colour_out(colour + (mapped - colour) * strength, c.a);
+    var mix = strength;
+    if (colour_params.v[0].z > 0.5) {
+        mix = strength * (1.0 - colour_skin(colour));
+    }
+    return colour_out(colour + (mapped - colour) * mix, c.a);
 }

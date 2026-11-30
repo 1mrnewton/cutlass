@@ -701,6 +701,8 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetShapeCorners { .. } => "set_shape_corners",
         Request::ApplyGrade { .. } => "apply_grade",
         Request::SetGrade { .. } => "set_grade",
+        Request::SetLutSkin { .. } => "set_lut_skin",
+        Request::SetColorCorrection { .. } => "set_color_correction",
         Request::SetShapeShadow { .. } => "set_shape_shadow",
         Request::SetShapeSoftness { .. } => "set_shape_softness",
         Request::AddEffect { .. } => "add_effect",

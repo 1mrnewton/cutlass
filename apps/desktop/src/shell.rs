@@ -8386,75 +8386,6 @@ impl Shell {
                 "the short side is not one of the steps".to_owned(),
             ));
         }
-        let mov = is_mov(&request.path);
-        if request.codec == CodecId::Prores && !mov {
-            return Err(ShellError::Unavailable(
-                "ProRes is written in a MOV".to_owned(),
-            ));
-        }
-        if request.codec == CodecId::Mjpeg && !mov {
-            return Err(ShellError::Unavailable(
-                "Motion JPEG is written in a MOV".to_owned(),
-            ));
-        }
-        if request.codec == CodecId::Vp8 && mov {
-            return Err(ShellError::Unavailable(
-                "VP8 is written in an MP4".to_owned(),
-            ));
-        }
-        // A `.webm` name asks for WebM, which holds a subset of codecs.
-        let webm = is_webm(&request.path);
-        if request.codec == CodecId::Vp9 && !webm {
-            return Err(ShellError::Unavailable(
-                "VP9 is written in a WebM".to_owned(),
-            ));
-        }
-        if webm && !matches!(request.codec, CodecId::Vp8 | CodecId::Vp9 | CodecId::Av1) {
-            return Err(ShellError::Unavailable(
-                "a WebM holds VP8, VP9 or AV1 pictures".to_owned(),
-            ));
-        }
-        if webm && request.sound && !matches!(request.audio.codec, CodecId::Opus | CodecId::Vorbis)
-        {
-            return Err(ShellError::Unavailable(
-                "WebM sound is Opus or Vorbis".to_owned(),
-            ));
-        }
-        if request.codec == CodecId::Av1 && mov {
-            return Err(ShellError::Unavailable(
-                "AV1 is written in an MP4".to_owned(),
-            ));
-        }
-        if request.codec == CodecId::Mpeg2 && mov {
-            return Err(ShellError::Unavailable(
-                "MPEG-2 is written in an MP4".to_owned(),
-            ));
-        }
-        if request.sound && request.audio.codec == CodecId::Pcm && !mov {
-            return Err(ShellError::Unavailable(
-                "PCM sound is written in a MOV".to_owned(),
-            ));
-        }
-        if request.sound && request.audio.codec == CodecId::Flac {
-            return Err(ShellError::Unavailable(
-                "FLAC sound is written alone, in a FLAC file".to_owned(),
-            ));
-        }
-        if request.sound && request.audio.codec == CodecId::Mp3 {
-            return Err(ShellError::Unavailable(
-                "MP3 sound is written alone, without a picture".to_owned(),
-            ));
-        }
-        if request.sound && request.audio.codec == CodecId::Opus && !webm {
-            return Err(ShellError::Unavailable(
-                "Opus sound is written alone, in an Opus file".to_owned(),
-            ));
-        }
-        if request.sound && request.audio.codec == CodecId::Vorbis && !webm {
-            return Err(ShellError::Unavailable(
-                "Vorbis sound is written alone, in an Ogg file".to_owned(),
-            ));
-        }
         let bitrate = match request.bitrate {
             Some(0) => {
                 return Err(ShellError::Unavailable(
@@ -8497,16 +8428,24 @@ impl Shell {
         ) {
             return Err(ShellError::ExportUnavailable);
         }
+        // The destination's extension names the file; each holds its own
+        // codecs, by the table every shell shares.
+        let format = cutlass_export::MovieFormat::of_path(&request.path).ok_or_else(|| {
+            ShellError::Unavailable(
+                "a movie is written as MP4, MOV, MKV, WebM, AVI or TS".to_owned(),
+            )
+        })?;
+        if let Some(why) =
+            format.refusal(request.codec, request.sound.then_some(request.audio.codec))
+        {
+            return Err(ShellError::Unavailable(why));
+        }
         let movie = cutlass_export::ExportRequest {
             short_side,
             bitrate,
             audio: request.sound.then(|| request.audio.export()),
             sidecar: captions,
-            container: if webm {
-                cutlass_codec::ContainerId::Matroska
-            } else {
-                base.container
-            },
+            container: format.container(),
             ..base.clone()
         };
         cutlass_export::validate(&movie).map_err(export_failure)?;
@@ -9347,19 +9286,6 @@ impl ExportOutput {
             Self::Movie { path, .. } | Self::Sound { path, .. } | Self::Gif { path, .. } => path,
         }
     }
-}
-
-/// A `.mov` name writes a QuickTime movie.
-fn is_mov(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("mov"))
-}
-
-fn is_webm(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("webm"))
 }
 
 fn playhead_frame(rate: FrameRate, playhead: Micros) -> Result<TimeRange, ShellError> {
@@ -18277,7 +18203,7 @@ mod tests {
         });
         assert_eq!(
             mp4.unwrap_err().to_string(),
-            "Motion JPEG is written in a MOV"
+            "Motion JPEG is written in a MOV, an MKV or an AVI"
         );
 
         let destination = temp.path.join("mjpeg.mov");
@@ -18445,6 +18371,68 @@ mod tests {
     /// VP8 exports through the Rust encoder into an MP4 that the desktop's
     /// own readers open and decode back to the clip's colour; a MOV is
     /// refused.
+    /// H.264 with AAC goes in an MKV, an AVI or a TS too, by the name's
+    /// extension, and the desktop's own readers open each one and decode
+    /// the clip's colour. A name no movie file has is refused.
+    #[test]
+    fn an_export_lands_an_mkv_an_avi_and_a_ts_that_play_back() {
+        let temp = Temp::new();
+        movie_project(&temp.path);
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let odd = desktop.export(ExportRequest {
+            path: temp.path.join("cut.flv"),
+            short_side: 480,
+            ..ExportRequest::default()
+        });
+        assert_eq!(
+            odd.unwrap_err().to_string(),
+            "a movie is written as MP4, MOV, MKV, WebM, AVI or TS"
+        );
+        // Hardware off, so the Rust decoder hands back the picture's bytes.
+        let software = cutlass_settings::Hardware {
+            decode: false,
+            encode: false,
+            ..cutlass_settings::Hardware::default()
+        };
+        let readers = crate::readers::readers_with(crate::register_codecs_with(&software).0);
+        for name in ["cut.mkv", "cut.avi", "cut.ts"] {
+            let destination = temp.path.join(name);
+            desktop
+                .export(ExportRequest {
+                    path: destination.clone(),
+                    short_side: 480,
+                    codec: CodecId::H264,
+                    ..ExportRequest::default()
+                })
+                .unwrap();
+            land_job(&mut desktop);
+            assert_eq!(desktop.notice(), format!("Exported {name}"));
+            let mut media = readers.open(&destination).unwrap();
+            assert_eq!(
+                (media.info().width, media.info().height),
+                (Some(960), Some(480)),
+                "{name}"
+            );
+            let codecs: Vec<&str> = media
+                .info()
+                .streams
+                .iter()
+                .map(|stream| stream.codec.as_str())
+                .collect();
+            assert_eq!(codecs.len(), 2, "{name}: {codecs:?}");
+            let held = media
+                .decode_at(Micros(1_000_000), &TimeRange::new(0, 2_000_000))
+                .unwrap();
+            let cutlass_engine::DecodedFrame::Coded { width, bytes, .. } = held.frame else {
+                panic!("{name}: a coded picture");
+            };
+            assert_eq!(width, 960, "{name}");
+            let y = &bytes[..960 * 480];
+            assert!(y.iter().all(|&s| s.abs_diff(97) <= 6), "{name}");
+        }
+    }
+
     #[test]
     fn a_vp8_export_lands_an_mp4_that_plays_back() {
         let temp = Temp::new();
@@ -18458,7 +18446,10 @@ mod tests {
             codec: CodecId::Vp8,
             ..ExportRequest::default()
         });
-        assert_eq!(mov.unwrap_err().to_string(), "VP8 is written in an MP4");
+        assert_eq!(
+            mov.unwrap_err().to_string(),
+            "VP8 is written in an MP4, an MKV, a WebM or an AVI"
+        );
 
         let destination = temp.path.join("vp8.mp4");
         desktop
@@ -18549,7 +18540,7 @@ mod tests {
                     CodecId::Vp9,
                     super::SoundFormat::default()
                 ),
-                "VP9 is written in a WebM"
+                "VP9 is written in an MKV, a WebM or an AVI"
             );
         }
         assert_eq!(
@@ -18559,15 +18550,15 @@ mod tests {
                 CodecId::Vp9,
                 super::SoundFormat::default()
             ),
-            "WebM sound is Opus or Vorbis"
+            "a WebM holds Opus or Vorbis sound, not AAC"
         );
         assert_eq!(
             refused(&mut desktop, "h264.webm", CodecId::H264, opus),
-            "a WebM holds VP8, VP9 or AV1 pictures"
+            "H.264 is written in an MP4, a MOV, an MKV, an AVI or a TS"
         );
         assert_eq!(
             refused(&mut desktop, "vp8.mp4", CodecId::Vp8, opus),
-            "Opus sound is written alone, in an Opus file"
+            "an MP4 holds AAC, ALAC, AC-3 or E-AC-3 sound, not Opus"
         );
         assert!(desktop.job().is_none());
 
@@ -18669,7 +18660,10 @@ mod tests {
             codec: CodecId::Av1,
             ..ExportRequest::default()
         });
-        assert_eq!(mov.unwrap_err().to_string(), "AV1 is written in an MP4");
+        assert_eq!(
+            mov.unwrap_err().to_string(),
+            "AV1 is written in an MP4, an MKV, a WebM or an AVI"
+        );
 
         let destination = temp.path.join("av1.mp4");
         desktop
@@ -18811,7 +18805,10 @@ mod tests {
             codec: CodecId::Mpeg2,
             ..ExportRequest::default()
         });
-        assert_eq!(mov.unwrap_err().to_string(), "MPEG-2 is written in an MP4");
+        assert_eq!(
+            mov.unwrap_err().to_string(),
+            "MPEG-2 is written in an MP4, an MKV, an AVI or a TS"
+        );
 
         let destination = temp.path.join("mpeg2.mp4");
         desktop
@@ -18921,7 +18918,7 @@ mod tests {
         });
         assert_eq!(
             pcm_mp4.unwrap_err().to_string(),
-            "PCM sound is written in a MOV"
+            "an MP4 holds AAC, ALAC, AC-3 or E-AC-3 sound, not PCM"
         );
         let prores_mp4 = desktop.export(ExportRequest {
             path: temp.path.join("prores.mp4"),
@@ -18931,7 +18928,7 @@ mod tests {
         });
         assert_eq!(
             prores_mp4.unwrap_err().to_string(),
-            "ProRes is written in a MOV"
+            "ProRes is written in a MOV or an MKV"
         );
         if desktop.encodes(CodecId::Prores) {
             let prores = temp.path.join("prores.mov");
@@ -19015,7 +19012,7 @@ mod tests {
         });
         assert_eq!(
             flac_movie.unwrap_err().to_string(),
-            "FLAC sound is written alone, in a FLAC file"
+            "a MOV holds AAC, ALAC, AC-3, E-AC-3 or PCM sound, not FLAC"
         );
 
         // MP3 is sound alone: the same samples as the WAV once the LAME
@@ -19065,7 +19062,7 @@ mod tests {
         });
         assert_eq!(
             mp3_movie.unwrap_err().to_string(),
-            "MP3 sound is written alone, without a picture"
+            "an MP4 holds AAC, ALAC, AC-3 or E-AC-3 sound, not MP3"
         );
 
         // Opus alone is an Ogg file the readers open again, at 48 kHz
@@ -19104,7 +19101,7 @@ mod tests {
         });
         assert_eq!(
             opus_movie.unwrap_err().to_string(),
-            "Opus sound is written alone, in an Opus file"
+            "an MP4 holds AAC, ALAC, AC-3 or E-AC-3 sound, not Opus"
         );
         let vorbis_movie = desktop.export(ExportRequest {
             path: temp.path.join("vorbis.mp4"),
@@ -19117,7 +19114,7 @@ mod tests {
         });
         assert_eq!(
             vorbis_movie.unwrap_err().to_string(),
-            "Vorbis sound is written alone, in an Ogg file"
+            "an MP4 holds AAC, ALAC, AC-3 or E-AC-3 sound, not Vorbis"
         );
 
         // Vorbis alone is an Ogg file the probe reads and the shell imports

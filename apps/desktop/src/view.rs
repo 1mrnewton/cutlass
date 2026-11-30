@@ -217,8 +217,8 @@ pub struct ViewState {
     linkage_kinds: Option<cutlass_model::KindSwitches>,
     /// The dialog's choices; its path is `export_path`.
     export: ExportRequest,
-    /// Write a MOV rather than an MP4.
-    export_mov: bool,
+    /// The movie file the export writes.
+    export_format: cutlass_export::MovieFormat,
     /// A typed bitrate in Mbps, used instead of the quality step.
     export_mbps: Option<String>,
     replace_prompt: bool,
@@ -355,7 +355,7 @@ impl Default for ViewState {
             approval: None,
             linkage_kinds: None,
             export: ExportRequest::default(),
-            export_mov: false,
+            export_format: cutlass_export::MovieFormat::Mp4,
             export_mbps: None,
             replace_prompt: false,
             export_path: String::new(),
@@ -10339,22 +10339,18 @@ fn export_choices(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
     ui.add(ui::Check::new(&mut export.picture, "Video"));
     if export.picture {
         choices_row(ui, "Format", |ui| {
-            if ui.add(ui::Choice::new(!view.export_mov, "MP4")).clicked() {
-                view.export_mov = false;
-            }
-            if ui.add(ui::Choice::new(view.export_mov, "MOV")).clicked() {
-                view.export_mov = true;
+            for format in cutlass_export::MovieFormat::ALL {
+                let on = view.export_format == format;
+                if ui.add(ui::Choice::new(on, format.label())).clicked() {
+                    view.export_format = format;
+                }
             }
         });
-        // ProRes and Motion JPEG are written in a MOV, AV1, VP8 and MPEG-2
-        // in an MP4. MPEG-4 in either.
-        let fits = |codec: CodecId| match codec {
-            CodecId::Prores | CodecId::Mjpeg => view.export_mov,
-            CodecId::Av1 | CodecId::Vp8 | CodecId::Mpeg2 => !view.export_mov,
-            _ => true,
-        };
+        // Each file holds its own codecs; the shared table says which.
+        let format = view.export_format;
+        let fits = |codec: CodecId| format.holds_picture(codec);
         if !fits(export.codec) {
-            export.codec = CodecId::H264;
+            export.codec = format.first_picture();
         }
         choices_row(ui, "Codec", |ui| {
             for (codec, name) in [
@@ -10363,6 +10359,7 @@ fn export_choices(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
                 (CodecId::Av1, "AV1"),
                 (CodecId::Mpeg4, "MPEG-4"),
                 (CodecId::Vp8, "VP8"),
+                (CodecId::Vp9, "VP9"),
                 (CodecId::Mpeg2, "MPEG-2"),
                 (CodecId::Prores, "ProRes"),
                 (CodecId::Mjpeg, "Motion JPEG"),
@@ -10476,64 +10473,40 @@ fn export_choices(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
         }
     }
     ui.add(ui::Check::new(&mut export.sound, "Audio"));
-    // PCM goes in a MOV or a WAV, never an MP4. FLAC, MP3, Opus and Vorbis
-    // are sound alone, each in a file of its own (Opus and Vorbis in an Ogg file).
-    let pcm_fits = view.export_mov || !export.picture;
-    let alone_fits = !export.picture;
-    let alone = matches!(
-        export.audio.codec,
-        CodecId::Flac | CodecId::Mp3 | CodecId::Opus | CodecId::Vorbis
-    );
-    if (!pcm_fits && export.audio.codec == CodecId::Pcm) || (!alone_fits && alone) {
-        export.audio.codec = CodecId::Aac;
+    // With a picture, the movie file decides which sound it holds. Sound
+    // alone goes in a file of its own codec's kind (PCM in a WAV, Opus in
+    // an Ogg), so every codec fits.
+    let format = view.export_format;
+    let picture = export.picture;
+    let sound_fits = move |codec: CodecId| !picture || format.holds_sound(codec);
+    if !sound_fits(export.audio.codec) {
+        export.audio.codec = format.first_sound();
+        if export.audio.codec == CodecId::Opus {
+            export.audio.sample_rate = 48_000;
+        }
     }
     if export.sound {
         let audio = &mut export.audio;
         choices_row(ui, "Codec", |ui| {
-            if ui
-                .add(ui::Choice::new(audio.codec == CodecId::Aac, "AAC"))
-                .clicked()
-            {
-                audio.codec = CodecId::Aac;
-            }
-            let mp3 = ui::Choice::new(audio.codec == CodecId::Mp3, "MP3");
-            if ui.add_enabled(alone_fits, mp3).clicked() {
-                audio.codec = CodecId::Mp3;
-            }
-            if ui
-                .add(ui::Choice::new(audio.codec == CodecId::Alac, "ALAC"))
-                .clicked()
-            {
-                audio.codec = CodecId::Alac;
-            }
-            if ui
-                .add(ui::Choice::new(audio.codec == CodecId::Ac3, "AC-3"))
-                .clicked()
-            {
-                audio.codec = CodecId::Ac3;
-            }
-            if ui
-                .add(ui::Choice::new(audio.codec == CodecId::Eac3, "E-AC-3"))
-                .clicked()
-            {
-                audio.codec = CodecId::Eac3;
-            }
-            let pcm = ui::Choice::new(audio.codec == CodecId::Pcm, "PCM");
-            if ui.add_enabled(pcm_fits, pcm).clicked() {
-                audio.codec = CodecId::Pcm;
-            }
-            let flac = ui::Choice::new(audio.codec == CodecId::Flac, "FLAC");
-            if ui.add_enabled(alone_fits, flac).clicked() {
-                audio.codec = CodecId::Flac;
-            }
-            let opus = ui::Choice::new(audio.codec == CodecId::Opus, "Opus");
-            if ui.add_enabled(alone_fits, opus).clicked() {
-                audio.codec = CodecId::Opus;
-                audio.sample_rate = 48_000;
-            }
-            let vorbis = ui::Choice::new(audio.codec == CodecId::Vorbis, "Vorbis");
-            if ui.add_enabled(alone_fits, vorbis).clicked() {
-                audio.codec = CodecId::Vorbis;
+            for (codec, name) in [
+                (CodecId::Aac, "AAC"),
+                (CodecId::Mp3, "MP3"),
+                (CodecId::Alac, "ALAC"),
+                (CodecId::Ac3, "AC-3"),
+                (CodecId::Eac3, "E-AC-3"),
+                (CodecId::Pcm, "PCM"),
+                (CodecId::Flac, "FLAC"),
+                (CodecId::Opus, "Opus"),
+                (CodecId::Vorbis, "Vorbis"),
+            ] {
+                let choice = ui::Choice::new(audio.codec == codec, name);
+                if ui.add_enabled(sound_fits(codec), choice).clicked() {
+                    audio.codec = codec;
+                    // Opus is coded at 48 kHz only.
+                    if codec == CodecId::Opus {
+                        audio.sample_rate = 48_000;
+                    }
+                }
             }
         });
         choices_row(ui, "Sample rate", |ui| {
@@ -10643,7 +10616,7 @@ fn export_choices(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
 /// The extension of the export's main file.
 fn export_extension(view: &ViewState) -> &'static str {
     if view.export.picture {
-        if view.export_mov { "mov" } else { "mp4" }
+        view.export_format.extension()
     } else if view.export.sound {
         view.export.audio.extension()
     } else {
@@ -20079,8 +20052,12 @@ mod tests {
     fn the_export_dialog_names_its_file_by_what_it_writes_and_reads_a_typed_bitrate() {
         let mut view = ViewState::new();
         assert_eq!(export_extension(&view), "mp4");
-        view.export_mov = true;
+        view.export_format = cutlass_export::MovieFormat::Mov;
         assert_eq!(export_extension(&view), "mov");
+        for format in cutlass_export::MovieFormat::ALL {
+            view.export_format = format;
+            assert_eq!(export_extension(&view), format.extension());
+        }
         view.export.picture = false;
         assert_eq!(export_extension(&view), "m4a");
         view.export.audio.codec = cutlass_decode::CodecId::Alac;
@@ -20089,7 +20066,7 @@ mod tests {
         assert_eq!(export_extension(&view), "m4a");
         view.export.audio.codec = cutlass_decode::CodecId::Eac3;
         assert_eq!(export_extension(&view), "m4a");
-        view.export_mov = false;
+        view.export_format = cutlass_export::MovieFormat::Mp4;
         view.export.picture = true;
         assert_eq!(export_extension(&view), "mp4");
         view.export.picture = false;

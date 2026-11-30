@@ -1168,6 +1168,96 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Each format the dialog offers writes a movie whose own signature
+    /// opens it, and FFmpeg, where it is installed, reads both streams.
+    #[test]
+    fn every_movie_format_writes_a_movie_that_reads_back() {
+        use crate::MovieFormat;
+
+        let dir = std::env::temp_dir().join(format!("cutlass-formats-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let draft = two_colours();
+        let readers = ReaderFactory::new();
+        let mut encoders = EncodeFactory::new();
+        cutlass_mpeg4::register_engine_encoders(&mut encoders);
+        cutlass_vp8::register_engine_encoders(&mut encoders);
+        cutlass_aac::register_encoders(&mut encoders);
+        cutlass_opus::register_encoders(&mut encoders);
+        let ffprobe = oracle("ffprobe");
+        for format in MovieFormat::ALL {
+            let (picture, sound) = if format == MovieFormat::Webm {
+                (CodecId::Vp8, CodecId::Opus)
+            } else {
+                (CodecId::Mpeg4, CodecId::Aac)
+            };
+            assert!(format.holds_picture(picture) && format.holds_sound(sound));
+            let request = ExportRequest {
+                range: TimeRange::new(0, 200_000),
+                short_side: 480,
+                codec: picture,
+                bitrate: 400_000,
+                frame_rate: FrameRate::FPS_30,
+                container: format.container(),
+                audio: Some(AudioExport {
+                    codec: sound,
+                    bitrate: 128_000,
+                    sample_rate: 48_000,
+                    channels: 2,
+                    limiter: 0,
+                }),
+                sidecar: None,
+                late_by: 0,
+                constant_rate: false,
+                prores: crate::ProresProfile::Standard,
+            };
+            let sources = MovieSources {
+                draft: &draft,
+                root: Some(&dir),
+                readers: &readers,
+                fonts: &NoFonts,
+                renderer: None,
+                encoders: &encoders,
+            };
+            let path = dir.join(format!("cut.{}", format.extension()));
+            super::write_movie(&sources, &request, &path, &mut |_, _| true).unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            let signed = match format {
+                MovieFormat::Mp4 | MovieFormat::Mov => &bytes[4..8] == b"ftyp",
+                MovieFormat::Mkv | MovieFormat::Webm => {
+                    bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3])
+                }
+                MovieFormat::Avi => bytes.starts_with(b"RIFF") && &bytes[8..12] == b"AVI ",
+                MovieFormat::Ts => bytes[0] == 0x47 && bytes[188] == 0x47,
+            };
+            assert!(signed, "{format:?}");
+            let doc_type = |kind: &[u8]| bytes.windows(kind.len()).any(|w| w == kind);
+            if format == MovieFormat::Webm {
+                assert!(doc_type(b"webm"));
+            } else if format == MovieFormat::Mkv {
+                assert!(doc_type(b"matroska"));
+            }
+            if let Some(ffprobe) = &ffprobe {
+                let (video, audio) = if format == MovieFormat::Webm {
+                    ("vp8", "opus")
+                } else {
+                    ("mpeg4", "aac")
+                };
+                let kinds = probed_kinds(ffprobe, &path);
+                assert!(
+                    kinds
+                        .iter()
+                        .any(|kind| kind.starts_with(&format!("{video},video")))
+                        && kinds
+                            .iter()
+                            .any(|kind| kind.starts_with(&format!("{audio},audio"))),
+                    "{format:?}: {kinds:?}"
+                );
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn a_movie_is_written_to_a_hidden_part_beside_its_destination() {
         assert_eq!(

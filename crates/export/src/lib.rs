@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 mod config;
+mod format;
 mod movie;
 mod pictures;
 mod prerender;
@@ -25,6 +26,7 @@ pub use config::{
     SidecarKind, SidecarRequest, VIDEO_SHORT_SIDES, coded_size, output_size, validate,
 };
 pub use cutlass_audio::Levels;
+pub use format::MovieFormat;
 pub use movie::{
     MOVIE_SOUND, MovieLayout, MovieSources, part_path, video_bitrate, write_animation, write_movie,
     write_movie_with, write_sound,

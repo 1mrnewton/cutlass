@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Downloads RIFE v4.26's weights, checks their hash, converts them into
-# the vision crate's .bpk, and writes the PyTorch reference its
-# interpolate test checks burn against. Everything lands in
-# local-files/models/interpolate beside the repository, and the .bpk is also
-# copied into the desktop app's Models/interpolate folder, where a release
-# build looks for it. Set CUTLASS_MODELS to put it in another Models
-# folder (a home the user chose), or to an empty string to skip the copy.
+# Downloads RIFE v4.26's weights, checks their hash, keeps them as
+# published (the vision crate reads them directly), and writes the
+# PyTorch reference its interpolate test checks against. Everything lands
+# in local-files/models/interpolate beside the repository, and the
+# weights are also copied into the desktop app's Models/interpolate
+# folder, where a release build looks for them. Set CUTLASS_MODELS to put
+# them in another Models folder (a home the user chose), or to an empty
+# string to skip the copy.
 #
-# Needs curl, cargo, and uv (PyTorch runs in a throwaway environment).
+# Needs curl and uv (PyTorch runs in a throwaway environment).
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -35,7 +36,7 @@ if [ "$got" != "$want" ]; then
     exit 1
 fi
 
-(cd "$repo" && cargo run -q -p cutlass-vision --example convert_interpolate -- "$pth" "$out")
+cp "$pth" "$out/flownet_v4.26.pkl"
 (cd "$here" && uv run --no-project --with torch --with numpy --with safetensors \
     python -I scripts/interpolate_reference.py "$pth" "$out/reference_pair.safetensors")
 
@@ -52,7 +53,7 @@ app_models() {
 models="$(app_models)"
 if [ -n "$models" ]; then
     mkdir -p "$models/interpolate"
-    cp "$out/rife_v4_26.bpk" "$models/interpolate/rife_v4_26.bpk.part"
-    mv "$models/interpolate/rife_v4_26.bpk.part" "$models/interpolate/rife_v4_26.bpk"
-    echo "installed $models/interpolate/rife_v4_26.bpk"
+    cp "$out/flownet_v4.26.pkl" "$models/interpolate/flownet_v4.26.pkl.part"
+    mv "$models/interpolate/flownet_v4.26.pkl.part" "$models/interpolate/flownet_v4.26.pkl"
+    echo "installed $models/interpolate/flownet_v4.26.pkl"
 fi

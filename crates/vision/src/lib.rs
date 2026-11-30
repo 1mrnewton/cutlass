@@ -96,9 +96,7 @@ pub use humanseg::{
     HUMANSEG_CREDIT, HUMANSEG_MODEL, HUMANSEG_SIDE, HUMANSEG_WEIGHTS, HumanSeg, ModelCredit,
     convert_humanseg,
 };
-pub use interpolate::{
-    INTERPOLATE_MAX_SIDE, INTERPOLATE_WEIGHTS, Interpolator, Prepared, convert_rife,
-};
+pub use interpolate::{INTERPOLATE_MAX_SIDE, INTERPOLATE_WEIGHTS, Interpolator, Prepared};
 pub use job::{JobError, SelectJob};
 pub use mask::Mask;
 pub use matte::{Follower, Matte, Matter, Prompt};

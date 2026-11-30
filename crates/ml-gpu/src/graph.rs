@@ -1081,6 +1081,18 @@ impl Backend for GpuGraph {
             return Ok(out);
         }
         let (av, bv, cv) = (a.view(), b.view(), out.view());
+        if sa.n * sa.h == 1
+            && let Some(slices) = slices_of(m, n, k)
+        {
+            return self
+                .sliced(
+                    Product { m, n, k, batch: 1 },
+                    (&av, &bv, &cv),
+                    b_transposed,
+                    slices,
+                )
+                .map(|()| out);
+        }
         let b_matrix = sb.w * sb.c;
         // One dispatch when b's batches line up with a's; otherwise one
         // per image, b's heads spread or not.
@@ -1547,6 +1559,99 @@ impl GpuGraph {
             spread(total)?,
         )
     }
+
+    /// One product `a · b` (or `a · bᵀ`) into `c`, its `k` cut into
+    /// `slices` runs multiplied side by side, then the runs' products
+    /// summed by a product with a row of ones.
+    fn sliced(
+        &mut self,
+        size: Product,
+        (a, b, c): (&Tensor, &Tensor, &Tensor),
+        b_transposed: bool,
+        slices: usize,
+    ) -> Result<(), MlError> {
+        let Product { m, n, k, .. } = size;
+        let run = k / slices;
+        let parts = self.output(Shape::rows(slices, m * n))?;
+        let ones = self.wrap(self.upload(&vec![1.0; slices])?, Shape::rows(1, slices));
+        let (parts_view, ones_view) = (parts.view(), ones.view());
+        // Run s of b: its rows (or, transposed, its columns) from s * run.
+        let b_at = if b_transposed {
+            Strided {
+                offset: 0,
+                row: k,
+                batch: run,
+            }
+        } else {
+            Strided {
+                offset: 0,
+                row: n,
+                batch: run * n,
+            }
+        };
+        self.recording(|recorder| {
+            recorder.matmul(
+                Product {
+                    m,
+                    n,
+                    k: run,
+                    batch: slices,
+                },
+                (
+                    a,
+                    Strided {
+                        offset: 0,
+                        row: k,
+                        batch: run,
+                    },
+                ),
+                (b, b_at),
+                b_transposed,
+                (
+                    &parts_view,
+                    Strided {
+                        offset: 0,
+                        row: n,
+                        batch: m * n,
+                    },
+                ),
+            )?;
+            recorder.matmul(
+                Product {
+                    m: 1,
+                    n: m * n,
+                    k: slices,
+                    batch: 1,
+                },
+                (
+                    &ones_view,
+                    Strided {
+                        offset: 0,
+                        row: slices,
+                        batch: 0,
+                    },
+                ),
+                (
+                    &parts_view,
+                    Strided {
+                        offset: 0,
+                        row: m * n,
+                        batch: 0,
+                    },
+                ),
+                false,
+                (
+                    c,
+                    Strided {
+                        offset: 0,
+                        row: m * n,
+                        batch: 0,
+                    },
+                ),
+            )
+        })
+        .map_err(device)
+    }
 }
 
 /// The output's sides and where each reads in the input, with the sides
@@ -1572,6 +1677,22 @@ fn merged(sides: [(usize, usize); 6]) -> ([usize; 6], [usize; 6]) {
         strides[5] = 1;
     }
     (dims, strides)
+}
+
+/// How many runs to cut a product's `k` into, if any: when its output is
+/// so few 64 by 64 tiles that most of the GPU would wait while each
+/// tile's workgroup went down all of `k`. Each run is at least 128 long
+/// and they divide `k` evenly.
+fn slices_of(m: usize, n: usize, k: usize) -> Option<usize> {
+    let tiles = m.div_ceil(64) * n.div_ceil(64);
+    if tiles >= 64 || k < 512 {
+        return None;
+    }
+    let mut slices = 1;
+    while tiles * slices < 128 && k.is_multiple_of(slices * 2) && k / (slices * 2) >= 128 {
+        slices *= 2;
+    }
+    (slices > 1).then_some(slices)
 }
 
 #[cfg(test)]

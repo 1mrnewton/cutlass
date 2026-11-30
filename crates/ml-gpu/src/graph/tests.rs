@@ -402,6 +402,39 @@ fn products_match_the_cpu() {
     }
 }
 
+#[test]
+fn a_long_product_with_few_tiles_is_summed_in_runs_as_the_cpu_sums_it() {
+    let Some(gpu) = gpu() else { return };
+    // Attention's answer for a few tokens over a 64 by 64 image: k long
+    // enough to be cut into runs, and one k that cannot be.
+    for (m, n, k) in [(56, 128, 4096), (7, 40, 1536), (3, 5, 1001), (60, 70, 768)] {
+        assert_eq!(
+            super::slices_of(m, n, k).is_some(),
+            k != 1001,
+            "{m} {n} {k}"
+        );
+        let a = noise(m * k, 21);
+        for transposed in [false, true] {
+            let b_shape = if transposed {
+                Shape::rows(n, k)
+            } else {
+                Shape::rows(k, n)
+            };
+            let bv = noise(b_shape.len().unwrap(), 22);
+            both!(
+                &gpu,
+                format!("long product {m} {n} {k} {transposed}"),
+                1e-5,
+                |b| {
+                    let x = b.tensor(&a, Shape::rows(m, k)).unwrap();
+                    let y = b.tensor(&bv, b_shape).unwrap();
+                    b.matmul(&x, &y, transposed).unwrap()
+                }
+            );
+        }
+    }
+}
+
 /// How fast a 64-channel 3x3 convolution runs on a 720p map, the shape of
 /// Real-ESRGAN's compact model.
 #[test]

@@ -1,5 +1,5 @@
 """Run PP-HumanSeg v2 Lite under Paddle itself on one frame, and save what
-the vision crate's humanseg test checks burn against.
+the vision crate's humanseg test checks against.
 
     uv run --python 3.12 --with paddlepaddle==3.2.0 --with numpy \
         --with safetensors --with setuptools \

@@ -1,19 +1,23 @@
 #!/usr/bin/env bash
 # Downloads PP-HumanSeg v2 Lite (Apache-2.0) from PaddleSeg's own bucket,
-# checks both archives' hashes, reads the training checkpoint's weights,
-# converts them into the vision crate's .bpk, and runs PaddleSeg's exported
-# inference program under Paddle to write the reference the humanseg test
-# checks burn against. Everything lands in local-files/models/humanseg
-# beside the repository, and the .bpk is also copied into the desktop app's
-# Models/humanseg folder, where a release build looks for it. Set
-# CUTLASS_MODELS to put it in another Models folder (a home the user
+# checks both archives' hashes, lays the training checkpoint's weights out
+# as safetensors, and runs PaddleSeg's exported inference program under
+# Paddle to write the reference the humanseg test checks cutlass-ml
+# against. Everything lands in local-files/models/humanseg beside the
+# repository, and the weights are also copied into the desktop app's
+# Models/humanseg folder, where a release build looks for them. Set
+# CUTLASS_MODELS to put them in another Models folder (a home the user
 # chose), or to an empty string to skip the copy.
 #
-# The weights come from the checkpoint, whose arrays keep their layer
-# names; the reference comes from the inference program, which is Paddle
-# running the model, not a conversion of it.
+# PaddleSeg publishes the model only for Paddle: the checkpoint is a
+# pickle of numpy arrays. humanseg_weights.py reads it with nothing but
+# Python's standard library and writes each array's bytes unchanged under
+# PyTorch-style names, the file the vision crate (and the app's packages,
+# scripts/bundled_models.py) loads. The reference comes from the
+# inference program, which is Paddle running the model, not a conversion
+# of it.
 #
-# Needs curl, unzip, python3, cargo, and uv (Paddle runs in a throwaway
+# Needs curl, unzip, python3, and uv (Paddle runs in a throwaway
 # environment, for the reference only).
 set -euo pipefail
 
@@ -58,7 +62,6 @@ fetch "$program" 9d86bc9c86c282cc2e92eaa089b96e18d30776c6ca745be18e6251a4e2a0011
 # The weights need nothing but Python; the reference runs Paddle itself.
 (cd "$here" && python3 -I scripts/humanseg_weights.py \
     "$out/paddle/$checkpoint/model.pdparams" "$out/pphumanseg-lite.safetensors")
-(cd "$repo" && cargo run -q -p cutlass-vision --example convert_humanseg -- "$out/pphumanseg-lite.safetensors" "$out")
 paddle=(uv run --no-project --python 3.12 --with paddlepaddle==3.2.0 --with numpy
     --with safetensors --with setuptools python -I)
 (cd "$here" && "${paddle[@]}" scripts/humanseg_reference.py \
@@ -77,7 +80,7 @@ app_models() {
 models="$(app_models)"
 if [ -n "$models" ]; then
     mkdir -p "$models/humanseg"
-    cp "$out/pphumanseg-lite.bpk" "$models/humanseg/pphumanseg-lite.bpk.part"
-    mv "$models/humanseg/pphumanseg-lite.bpk.part" "$models/humanseg/pphumanseg-lite.bpk"
-    echo "installed $models/humanseg/pphumanseg-lite.bpk"
+    cp "$out/pphumanseg-lite.safetensors" "$models/humanseg/pphumanseg-lite.safetensors.part"
+    mv "$models/humanseg/pphumanseg-lite.safetensors.part" "$models/humanseg/pphumanseg-lite.safetensors"
+    echo "installed $models/humanseg/pphumanseg-lite.safetensors"
 fi

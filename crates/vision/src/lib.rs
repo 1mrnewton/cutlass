@@ -58,10 +58,13 @@ mod gpu_check;
 mod humanseg;
 mod interpolate;
 mod job;
+#[cfg(test)]
+mod made_up;
 mod mask;
 mod matte;
 mod matte_frame;
 mod matte_job;
+mod matte_net;
 mod matting;
 mod mobile_sam;
 mod palm;
@@ -94,7 +97,6 @@ pub use frame::MAX_SIDE;
 pub use gpu_check::{GpuCheck, check_gpu};
 pub use humanseg::{
     HUMANSEG_CREDIT, HUMANSEG_MODEL, HUMANSEG_SIDE, HUMANSEG_WEIGHTS, HumanSeg, ModelCredit,
-    convert_humanseg,
 };
 pub use interpolate::{
     INTERPOLATE_MAX_SIDE, INTERPOLATE_WEIGHTS, Interpolator, Prepared, convert_rife,

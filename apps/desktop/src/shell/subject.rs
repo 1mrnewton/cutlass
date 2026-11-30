@@ -89,14 +89,10 @@ struct Finder {
 
 impl Finder {
     /// Load the model from `dir`, on the GPU once the GPU check allows it,
-    /// and find the people in one frame so its kernels are built before a
-    /// clip is drawn.
+    /// and find the people in one frame so it is warm before a clip is
+    /// drawn.
     fn load(&self, dir: &Path) {
         let compute = crate::gpu_trust::compute();
-        let kernels = Shell::home().cache().join("kernels");
-        if let Err(error) = cutlass_vision::keep_kernels_in(&kernels) {
-            cutlass_logger::warn!("kernel cache: {error}");
-        }
         let started = Instant::now();
         let loaded = HumanSeg::load(dir, compute).and_then(|mut model| {
             let (width, height) = (WARM_SIZE.0, WARM_SIZE.1);

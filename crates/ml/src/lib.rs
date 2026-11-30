@@ -35,13 +35,17 @@
 #![forbid(unsafe_code)]
 
 mod bytes;
+mod conv;
 mod float;
 mod linear;
+mod onnx;
 mod ops;
 
 pub use bytes::Quantized;
+pub use conv::{Conv2d, Size, Window, max_pool, upsample};
 pub use float::{Matrix, product};
 pub use linear::{Linear, Precision};
+pub use onnx::{Node, Onnx};
 pub use ops::{erf, exp, gelu, layer_norm, relu, sigmoid, silu, softmax_rows};
 
 /// Inner steps taken per block, so a strip of `A` and a panel of `B` for
@@ -63,12 +67,16 @@ const SMALL: usize = 1 << 22;
 pub enum MlError {
     /// A slice does not have the size its shape says.
     Shape,
+    /// A model file is not what it should be: cut short, or not the
+    /// format, or without a weight the model needs.
+    File,
 }
 
 impl std::fmt::Display for MlError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Shape => f.write_str("a slice does not have the size its shape says"),
+            Self::File => f.write_str("a model file is not what it should be"),
         }
     }
 }

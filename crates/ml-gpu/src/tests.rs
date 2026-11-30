@@ -414,3 +414,10 @@ fn the_convolution_pieces_answer_as_the_cpu_ones() {
     }
     assert!(worst(&gpu.read(&out).unwrap(), &want) < 1e-5);
 }
+
+#[test]
+fn the_device_check_passes_on_this_gpu() {
+    let Some(gpu) = gpu() else { return };
+    let worst = gpu.check().unwrap();
+    assert!(worst < 1e-5, "{worst}");
+}

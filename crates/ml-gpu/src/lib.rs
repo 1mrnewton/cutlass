@@ -16,12 +16,13 @@
 //! stays in floats: only the weight is rounded, which keeps the answer
 //! closer to the float model's than the CPU's byte path, which rounds both.
 //!
-//! The GPU's answers are not trusted before a model checks them against
-//! the CPU on this device; the shaders' own tests hold each operation to
-//! the CPU's.
+//! The GPU's answers are not trusted before [`Gpu::check`] has held every
+//! operation to the CPU's on this device; the shaders' own tests do the
+//! same at more shapes.
 
 #![forbid(unsafe_code)]
 
+mod check;
 mod ops;
 mod shaders;
 
@@ -47,6 +48,9 @@ pub enum GpuError {
     Shape,
     /// The device was lost or a read back did not finish.
     Lost(String),
+    /// [`Gpu::check`] found an operation whose answers differ from the
+    /// CPU's; the reason names it.
+    Disagrees(String),
 }
 
 impl std::fmt::Display for GpuError {
@@ -55,6 +59,7 @@ impl std::fmt::Display for GpuError {
             Self::NoDevice(why) => write!(f, "no GPU for the models: {why}"),
             Self::Shape => f.write_str("a tensor does not have the size its shape says"),
             Self::Lost(why) => write!(f, "the GPU stopped: {why}"),
+            Self::Disagrees(why) => write!(f, "the GPU's answers are wrong: {why}"),
         }
     }
 }

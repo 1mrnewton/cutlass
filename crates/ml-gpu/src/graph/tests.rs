@@ -120,6 +120,34 @@ fn conv_cases() -> Vec<(ConvSpec, Shape)> {
             ConvSpec::square(128, 96, 3, 2, 1).grouped(2),
             Shape::new(1, 6, 5, 128),
         ),
+        // 32 outputs or fewer over many rows, every column an invocation:
+        // channels one at a time and four, eight columns, sixteen and 32,
+        // a 1x1, a stride, groups, and rows not filling the last
+        // workgroup.
+        (ConvSpec::square(35, 8, 3, 1, 1), Shape::new(1, 61, 77, 35)),
+        (ConvSpec::square(64, 16, 3, 1, 1), Shape::new(2, 40, 51, 64)),
+        (
+            ConvSpec::square(32, 13, 5, 2, 2),
+            Shape::new(1, 130, 129, 32),
+        ),
+        (ConvSpec::square(24, 3, 1, 1, 0), Shape::new(1, 70, 61, 24)),
+        (
+            ConvSpec::square(24, 30, 3, 1, 1).grouped(2),
+            Shape::new(1, 66, 64, 24),
+        ),
+        (ConvSpec::square(6, 1, 1, 1, 0), Shape::new(1, 99, 50, 6)),
+        (ConvSpec::square(64, 32, 3, 1, 1), Shape::new(1, 40, 30, 64)),
+        (ConvSpec::square(10, 20, 3, 1, 1), Shape::new(1, 40, 41, 10)),
+        // Few tiles and long sums, the sum in parts: four channels a load
+        // and one.
+        (
+            ConvSpec::square(160, 40, 5, 1, 2),
+            Shape::new(1, 20, 30, 160),
+        ),
+        (
+            ConvSpec::square(130, 70, 3, 1, 1),
+            Shape::new(1, 16, 20, 130),
+        ),
     ]
 }
 
@@ -272,6 +300,30 @@ fn norms_and_softmax_match_the_cpu() {
             let t = b.tensor(&x, shape).unwrap();
             b.group_norm(&t, groups, 1e-5).unwrap()
         });
+    }
+    // Large maps, their statistics in parts: instance norms of 8, 16 and
+    // 48 channels (48 lanes not filling a workgroup), groups of several
+    // channels, two images, and values far from zero.
+    for (shape, groups) in [
+        (Shape::new(1, 150, 97, 8), 8),
+        (Shape::new(2, 70, 130, 16), 16),
+        (Shape::new(1, 112, 64, 48), 48),
+        (Shape::new(1, 120, 90, 32), 4),
+        (Shape::new(1, 50, 300, 256), 32),
+    ] {
+        let x: Vec<f32> = noise(shape.len().unwrap(), 13)
+            .iter()
+            .map(|v| v * 3.0 + 20.0)
+            .collect();
+        both!(
+            &gpu,
+            format!("group norm {groups} of {shape:?}"),
+            2e-5,
+            |b| {
+                let t = b.tensor(&x, shape).unwrap();
+                b.group_norm(&t, groups, 1e-5).unwrap()
+            }
+        );
     }
 }
 

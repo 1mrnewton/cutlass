@@ -61,7 +61,13 @@ fn main(
 ) {
     let row0 = group.y * 128u;
     let col0 = group.x * 64u;
-    let g = group.z;
+    // Split along the sum (`pad0` steps a part, a part a workgroup
+    // layer): each part's sums go to `out` as they are, part by part, for
+    // conv_sum.wgsl to add and finish.
+    let split = p.pad0 > 0u;
+    let g = select(group.z, 0u, split);
+    let k_begin = select(0u, group.z * p.pad0, split);
+    let k_end = select(p.k, min(p.k, k_begin + p.pad0), split);
     let chan = i32(g * p.cin_g);
     let w_base = g * p.k * p.n;
     let in_c = i32(p.in_c);
@@ -85,7 +91,7 @@ fn main(
     workgroupBarrier();
 
     var acc: array<vec4<f32>, 16>;
-    for (var k0 = 0u; k0 < p.k; k0 += 16u) {
+    for (var k0 = k_begin; k0 < k_end; k0 += 16u) {
         // unroll q 4
         {
             let at = index + q * 128u;
@@ -93,7 +99,7 @@ fn main(
             let kq = at % 4u;
             let step = k0 + kq * 4u;
             let s = starts[row];
-            var ok = step < p.k && s.w == 1;
+            var ok = step < k_end && s.w == 1;
             var offset = chan + i32(step);
             if (p.mode == 0u) {
                 let tap = step / p.cin_g;
@@ -120,7 +126,7 @@ fn main(
             let along = k0 + at / 16u;
             let col = col0 + (at % 16u) * 4u;
             var b4 = vec4<f32>(0.0);
-            if (along < p.k) {
+            if (along < k_end) {
                 let from_w = w_base + along * p.n + col;
                 if (col + 3u < p.n) {
                     b4 = vec4<f32>(w[from_w], w[from_w + 1u], w[from_w + 2u], w[from_w + 3u]);
@@ -167,7 +173,9 @@ fn main(
                 let sum = acc[i * 2u + h];
                 for (var j = 0u; j < 4u; j++) {
                     let col = col0 + local.x * 8u + h * 4u + j;
-                    if (col < p.n) {
+                    if (col < p.n && split) {
+                        out[(group.z * p.m + row) * p.n + col] = f32(sum[j]);
+                    } else if (col < p.n) {
                         let channel = g * p.n + col;
                         let at = (p.first + row) * p.out_c + channel;
                         out[at] = finish(f32(sum[j]), channel, at);

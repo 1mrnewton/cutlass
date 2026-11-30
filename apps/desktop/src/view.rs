@@ -15706,7 +15706,12 @@ mod tests {
         let output = frame(&mut shell, &mut view, Vec::new());
         let linear = text_pos(&output, "Linear").expect("the Linear choice") + Vec2::new(4.0, 6.0);
         let _ = click(&mut shell, &mut view, linear);
-        let gradient = shell.shape().unwrap().fill_gradient.clone().expect("a gradient");
+        let gradient = shell
+            .shape()
+            .unwrap()
+            .fill_gradient
+            .clone()
+            .expect("a gradient");
         assert!(!gradient.radial);
         assert_eq!(gradient.end, "#FFFFFF");
         assert!((gradient.angle - 90.0).abs() < f64::EPSILON);

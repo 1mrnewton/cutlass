@@ -58,16 +58,21 @@ fn main(
     let base = row * p.width;
     let count = f32(p.width);
     if (p.mode == 0u) {
-        var top = -3.4e38;
-        for (var i = index; i < p.width; i += 64u) {
-            top = max(top, x[base + i]);
-        }
-        top = largest(index, top);
+        // The largest value and the sum of exponents past it, in one
+        // read: the sum is scaled down whenever a larger value comes.
+        var own = -3.4e38;
         var sum = 0.0;
         for (var i = index; i < p.width; i += 64u) {
-            sum += exp(x[base + i] - top);
+            let v = x[base + i];
+            if (v > own) {
+                sum = fma(sum, exp(own - v), 1.0);
+                own = v;
+            } else {
+                sum += exp(v - own);
+            }
         }
-        let scale = 1.0 / total(index, sum);
+        let top = largest(index, own);
+        let scale = 1.0 / total(index, sum * exp(own - top));
         for (var i = index; i < p.width; i += 64u) {
             out[base + i] = exp(x[base + i] - top) * scale;
         }

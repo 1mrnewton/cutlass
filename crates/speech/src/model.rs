@@ -91,6 +91,8 @@ pub struct SpeechModel {
     pub id: &'static str,
     /// Its name for the user.
     pub name: &'static str,
+    /// Its name where there is little room, such as a choice in a row.
+    pub short: &'static str,
     /// What it is good at, in a few words for the picker.
     pub note: &'static str,
     /// Its license, by name.
@@ -116,6 +118,7 @@ impl Eq for SpeechModel {}
 pub const PARAKEET: SpeechModel = SpeechModel {
     id: SPEECH.folder,
     name: "Parakeet (English)",
+    short: "Parakeet",
     note: "English only. The fastest.",
     license: "NVIDIA Open Model License",
     languages: &[("en", "English")],
@@ -127,6 +130,7 @@ pub const PARAKEET: SpeechModel = SpeechModel {
 pub const WHISPER: SpeechModel = SpeechModel {
     id: WHISPER_FOLDER,
     name: "Whisper large-v3-turbo",
+    short: "Whisper",
     note: "About a hundred languages.",
     license: "MIT License",
     languages: WHISPER_LANGUAGES,

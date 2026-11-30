@@ -1982,6 +1982,7 @@ fn settings_window(
                             settings.import.link = !copy;
                         }
                         settings_note(ui, "Off, the project points at each file where it is.");
+                        speech_settings(ui, &mut settings.speech);
                         settings_heading(ui, "Hardware codecs");
                         ui.add(ui::Check::new(
                             &mut settings.hardware.decode,
@@ -2253,7 +2254,7 @@ fn speech_model_dialog(shell: &mut Shell, ui: &mut Ui) {
             ui.add_space(16.0);
             ui.vertical(|ui| {
                 ui.set_max_width(372.0);
-                ui.label(crate::shell::SPEECH_MODEL_QUESTION);
+                ui.label(shell.speech_model_question());
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui.add(ui::Button::primary("Download")).clicked() {
@@ -2605,6 +2606,68 @@ fn settings_hint(ui: &mut Ui, text: &str) {
 }
 
 /// A line of words about the switch above it, wrapped in the page's width.
+/// The speech model captions and the assistant's hearing use, and, for a
+/// model that hears more than one, the language spoken.
+fn speech_settings(ui: &mut Ui, speech: &mut cutlass_settings::Speech) {
+    use cutlass_speech::model::{MODELS, chosen};
+
+    settings_heading(ui, "Speech");
+    let model = chosen(&speech.model);
+    choices_row(ui, "Model", |ui| {
+        for choice in MODELS {
+            if ui
+                .add(ui::Choice::new(choice == model, choice.short))
+                .on_hover_text(choice.name)
+                .clicked()
+                && choice != model
+            {
+                choice.id.clone_into(&mut speech.model);
+            }
+        }
+    });
+    let model = chosen(&speech.model);
+    if model.multilingual() {
+        let named = model
+            .languages
+            .iter()
+            .find(|(code, _)| *code == speech.language)
+            .map_or("Tell from the speech", |(_, name)| name);
+        choice_row(ui, "Language", |ui| {
+            egui::ComboBox::from_id_salt("speech-language")
+                .selected_text(named)
+                .height(320.0)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .add(
+                            ui::Choice::new(speech.language.is_empty(), "Tell from the speech")
+                                .wide(),
+                        )
+                        .clicked()
+                    {
+                        speech.language.clear();
+                    }
+                    for (code, name) in model.languages {
+                        if ui
+                            .add(ui::Choice::new(speech.language == *code, *name).wide())
+                            .clicked()
+                        {
+                            (*code).clone_into(&mut speech.language);
+                        }
+                    }
+                });
+        });
+    }
+    settings_note(
+        ui,
+        &format!(
+            "{} {:.1} GB, downloaded the first time it is needed, under the {}.",
+            model.note,
+            model.bytes() as f64 / 1e9,
+            model.license
+        ),
+    );
+}
+
 fn settings_note(ui: &mut Ui, text: &str) {
     ui.add(egui::Label::new(RichText::new(text).color(tokens::FAINT)).wrap());
 }

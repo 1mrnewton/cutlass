@@ -42,9 +42,7 @@ use cutlass_session::{EditError, ImportedMedium, Request, Session, TrimEdge};
 use cutlass_settings::{SeekDuringPlayback, Settings};
 use cutlass_storage::Home;
 use cutlass_store::{Folder, Hold, StoreError};
-use cutlass_transcription::{
-    HeardClip, HeardMiss, ParakeetUnified, PcmSource, Recognizer, caption_requests,
-};
+use cutlass_transcription::{HeardClip, HeardMiss, PcmSource, Recognizer, caption_requests};
 
 mod assistant;
 mod beats;
@@ -91,7 +89,6 @@ mod update;
 
 pub use assistant::AgentRun;
 pub(crate) use assistant::{log_tool_call, loudness_text};
-pub use speech_model::SPEECH_MODEL_QUESTION;
 pub use update::RUNNING_VERSION;
 
 pub use inspector::{KeyedSetting, LetterCase, Panel, SILENT_DB, TextLook, gain_of_db, volume_db};
@@ -965,7 +962,7 @@ pub struct Shell {
     all_captions: bool,
     next_id: u64,
     /// The local speech model, loaded on the first transcript that can hear a clip.
-    speech: RefCell<Option<ParakeetUnified>>,
+    speech: RefCell<Option<cutlass_speech::model::Speech>>,
     /// The selection model, loaded on the first click-to-select.
     vision: Option<select::VisionModel>,
     /// The face, body and hand detectors loaded so far.
@@ -6060,22 +6057,11 @@ impl Shell {
         // The draft keeps a copied file's path inside the project folder.
         let file = self.sound_file(&clip.path)?;
         self.refuse_busy()?;
-        let loaded = self.speech.borrow_mut().take();
-        if loaded.is_none() && !speech_model::speech_model_here() {
-            self.wants_speech_model = true;
-            return Err(ShellError::Unavailable(
-                "the speech model is not on this machine".to_owned(),
-            ));
-        }
+        let (model, language) = self.speech_choice();
+        let loaded = self.take_speech(model)?;
         let readers = self.readers.clone();
         self.start_job(label, move |progress| {
-            let recognizer = match loaded {
-                Some(recognizer) => Ok(recognizer),
-                None => {
-                    progress.stage("Loading the speech model");
-                    load_speech()
-                }
-            };
+            let recognizer = load_speech(loaded, model, language.as_deref(), progress);
             let (recognizer, words) = match recognizer {
                 Ok(recognizer) => {
                     progress.stage("Listening");
@@ -9970,10 +9956,24 @@ pub struct SelectionMix {
 /// What a finished job does on the window thread.
 pub(crate) type Landing = Box<dyn FnOnce(&mut Shell) -> Result<(), ShellError> + Send>;
 
-/// Load the speech model; slow, so a job does it.
-fn load_speech() -> Result<ParakeetUnified, ShellError> {
-    speech_model::load_speech_model()
-        .map_err(|_| ShellError::Unavailable("the speech model could not be loaded".to_owned()))
+/// Load `model` and tell it `language`; slow, so a job does it.
+fn load_speech(
+    loaded: Option<cutlass_speech::model::Speech>,
+    model: &'static cutlass_speech::model::SpeechModel,
+    language: Option<&str>,
+    progress: &crate::jobs::Progress,
+) -> Result<cutlass_speech::model::Speech, ShellError> {
+    let mut speech = match loaded {
+        Some(speech) => speech,
+        None => {
+            progress.stage("Loading the speech model");
+            speech_model::load_speech_model(model).map_err(|_| {
+                ShellError::Unavailable("the speech model could not be loaded".to_owned())
+            })?
+        }
+    };
+    speech.set_language(language);
+    Ok(speech)
 }
 
 /// The words of `clip`, heard through the shared speech crate.
@@ -11790,7 +11790,9 @@ mod tests {
     fn transcribe_runs_as_a_job_and_the_caption_lands_when_it_finishes() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../local-files");
         let sound = root.join("Expo - You Don't Need a Mac to Build iOS Apps Anymore.m4a");
-        if !sound.is_file() || !super::speech_model::speech_model_here() {
+        if !sound.is_file()
+            || !super::speech_model::speech_model_here(&cutlass_speech::model::PARAKEET)
+        {
             cutlass_transcription::weights_missing("the sound or the speech model");
             eprintln!("skipped: the sound or the speech model is missing");
             return;

@@ -6,45 +6,42 @@
 use std::path::{Path, PathBuf};
 
 use cutlass_download::ModelFile;
-use cutlass_speech::model::{SPEECH, has_model};
-use cutlass_transcription::{ModelError, ParakeetUnified};
+use cutlass_speech::model::{Speech, SpeechModel};
+use cutlass_transcription::ModelError;
 
 use super::{Shell, ShellError};
 use crate::jobs::Progress;
 
-/// What the user is asked before the download starts.
-pub const SPEECH_MODEL_QUESTION: &str = cutlass_speech::model::QUESTION;
-
-/// The folder holding the speech model: the one in `Models`, or in a debug
-/// build the checkout's `local-files` copy when `Models` has none.
-pub(super) fn speech_model_dir() -> PathBuf {
-    let installed = cutlass_speech::model::folder(&Shell::home().models());
-    if has_model(&installed) {
+/// The folder holding `model`: the one in `Models`, or in a debug build
+/// the checkout's `local-files` copy when `Models` has none.
+pub(super) fn speech_model_dir(model: &SpeechModel) -> PathBuf {
+    let installed = model.folder(&Shell::home().models());
+    if model.present(&installed) {
         return installed;
     }
     #[cfg(debug_assertions)]
     {
         let checkout = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../../local-files")
-            .join(SPEECH.folder);
-        if has_model(&checkout) {
+            .join(model.id);
+        if model.present(&checkout) {
             return checkout;
         }
     }
     installed
 }
 
-/// Whether the speech model is on this machine.
-pub(super) fn speech_model_here() -> bool {
-    has_model(&speech_model_dir())
+/// Whether `model` is on this machine.
+pub(super) fn speech_model_here(model: &SpeechModel) -> bool {
+    model.present(&speech_model_dir(model))
 }
 
-/// Load the speech model from wherever it is on this machine. Old files
-/// are cleared only from Cutlass's own folder, never from `local-files`.
-pub(super) fn load_speech_model() -> Result<ParakeetUnified, ModelError> {
-    let dir = speech_model_dir();
-    let owned = dir == cutlass_speech::model::folder(&Shell::home().models());
-    cutlass_speech::model::load(&dir, owned)
+/// Load `model` from wherever it is on this machine. Old files are
+/// cleared only from Cutlass's own folder, never from `local-files`.
+pub(super) fn load_speech_model(model: &SpeechModel) -> Result<Speech, ModelError> {
+    let dir = speech_model_dir(model);
+    let owned = dir == model.folder(&Shell::home().models());
+    model.load(&dir, owned)
 }
 
 /// Fetch `model` into `models/<folder>/<file>` as a job's work.
@@ -59,17 +56,61 @@ pub(crate) fn fetch_model(
 }
 
 impl Shell {
-    /// Download the speech model as a job. Ask the user first
-    /// ([`SPEECH_MODEL_QUESTION`]).
+    /// The speech model the settings choose, and the language it is to
+    /// hear: `None` for the model's own choice, and for a language the
+    /// model does not hear.
+    pub fn speech_choice(&self) -> (&'static SpeechModel, Option<String>) {
+        let speech = &self.settings.speech;
+        let model = cutlass_speech::model::chosen(&speech.model);
+        let language =
+            Some(speech.language.clone()).filter(|code| model.multilingual() && model.hears(code));
+        (model, language)
+    }
+
+    /// The loaded speech model when it is `model`, taken for a job to use
+    /// and give back; `None` when it must load first.
+    ///
+    /// # Errors
+    ///
+    /// [`ShellError::Unavailable`] when `model` is not on this machine,
+    /// with the download offered.
+    pub(super) fn take_speech(
+        &mut self,
+        model: &'static SpeechModel,
+    ) -> Result<Option<Speech>, ShellError> {
+        let loaded = self
+            .speech
+            .borrow_mut()
+            .take()
+            .filter(|speech| speech.model() == model);
+        if loaded.is_none() && !speech_model_here(model) {
+            self.wants_speech_model = true;
+            return Err(ShellError::Unavailable(format!(
+                "the speech model {} is not on this machine",
+                model.name
+            )));
+        }
+        Ok(loaded)
+    }
+
+    /// What the user is asked before the chosen speech model downloads.
+    #[must_use]
+    pub fn speech_model_question(&self) -> String {
+        self.speech_choice().0.question()
+    }
+
+    /// Download the chosen speech model as a job. Ask the user first
+    /// ([`Self::speech_model_question`]).
     pub fn download_speech_model(&mut self) -> Result<(), ShellError> {
         self.wants_speech_model = false;
-        if speech_model_here() {
+        let (model, _) = self.speech_choice();
+        if speech_model_here(model) {
             return Ok(());
         }
         let models = Shell::home().models();
         self.start_job("Download the speech model", move |progress| {
             progress.stage("Downloading the speech model");
-            let result = cutlass_speech::model::download(
+            let result = model.download(
                 &models,
                 &|| progress.cancelled(),
                 &|fraction| progress.fraction(fraction),

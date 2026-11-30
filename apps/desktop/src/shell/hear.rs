@@ -5,7 +5,7 @@
 use cutlass_model::TrackAttribute;
 use cutlass_transcription::HeardClip;
 
-use super::{Shell, ShellError, heard_words_or_silence, load_speech, speech_model};
+use super::{Shell, ShellError, heard_words_or_silence, load_speech};
 use cutlass_speech::MediaSource;
 
 /// One word a hearing answers with: where it starts and ends on the
@@ -100,25 +100,14 @@ impl Shell {
             ));
         }
         self.refuse_busy()?;
-        let loaded = self.speech.borrow_mut().take();
-        if loaded.is_none() && !speech_model::speech_model_here() {
-            self.wants_speech_model = true;
-            return Err(ShellError::Unavailable(
-                "the speech model is not on this machine".to_owned(),
-            ));
-        }
+        let (model, language) = self.speech_choice();
+        let loaded = self.take_speech(model)?;
         self.hearings = self.hearings.saturating_add(1);
         let id = format!("speech-{}", self.hearings);
         let landed = id.clone();
         let readers = self.readers.clone();
         self.start_job("Transcribe", move |progress| {
-            let recognizer = match loaded {
-                Some(recognizer) => Ok(recognizer),
-                None => {
-                    progress.stage("Loading the speech model");
-                    load_speech()
-                }
-            };
+            let recognizer = load_speech(loaded, model, language.as_deref(), progress);
             let mut words: Vec<Word> = Vec::new();
             let mut unheard = Vec::new();
             if let Ok(recognizer) = &recognizer {
@@ -191,6 +180,27 @@ mod tests {
 
     use crate::shell::tests::{Temp, shell};
 
+    /// The settings choose the model and its language; a language the
+    /// model does not hear, or a model this build does not know, falls
+    /// back to the defaults.
+    #[test]
+    fn the_settings_choose_the_speech_model_and_language() {
+        use cutlass_speech::model::{PARAKEET, WHISPER};
+
+        let mut desktop = shell();
+        assert_eq!(desktop.speech_choice(), (&PARAKEET, None));
+        desktop.update_settings(|settings| {
+            settings.speech.model = WHISPER.id.to_owned();
+            settings.speech.language = "fr".to_owned();
+        });
+        assert_eq!(desktop.speech_choice(), (&WHISPER, Some("fr".to_owned())));
+        assert!(desktop.speech_model_question().contains("MIT"));
+        desktop.update_settings(|settings| settings.speech.language = "xx".to_owned());
+        assert_eq!(desktop.speech_choice(), (&WHISPER, None));
+        desktop.update_settings(|settings| settings.speech.model = "newer".to_owned());
+        assert_eq!(desktop.speech_choice(), (&PARAKEET, None));
+    }
+
     #[test]
     fn words_are_answered_only_when_every_clip_with_sound_was_heard() {
         use super::{Unheard, answer};
@@ -261,7 +271,10 @@ mod tests {
                 assert!(!desktop.wants_speech_model());
             }
         }
-        assert!(!desktop.wants_speech_model() || !super::speech_model::speech_model_here());
+        assert!(
+            !desktop.wants_speech_model()
+                || !super::super::speech_model::speech_model_here(&cutlass_speech::model::PARAKEET)
+        );
     }
 
     /// The assistant hears four seconds of a talk placed one second into the
@@ -270,7 +283,9 @@ mod tests {
     fn the_assistant_hears_a_stretch_with_the_real_model() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../local-files");
         let sound = root.join("Expo - You Don't Need a Mac to Build iOS Apps Anymore.m4a");
-        if !sound.is_file() || !super::speech_model::speech_model_here() {
+        if !sound.is_file()
+            || !super::super::speech_model::speech_model_here(&cutlass_speech::model::PARAKEET)
+        {
             cutlass_transcription::weights_missing("the sound or the speech model");
             eprintln!("skipped: the sound or the speech model is missing");
             return;

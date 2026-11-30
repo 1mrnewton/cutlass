@@ -1,0 +1,371 @@
+//! The inference engine's GPU path: the operations a hand-written model
+//! needs, as wgpu compute shaders in WGSL.
+//!
+//! wgpu turns the one set of shaders into Metal on Apple devices, Vulkan
+//! on Android and Linux, and Direct3D 12 or Vulkan on Windows. Every
+//! shader keeps to what every GPU has: 32-bit integers and floats, no
+//! optional device features, workgroups of 256, and the device's own
+//! limits, which [`Gpu::open`] reads and checks.
+//!
+//! Values live on the GPU as [`Tensor`]s of 32-bit floats and stay there
+//! between operations: a model records its whole forward pass into a
+//! [`Recorder`], submits it once and reads back only its answer. A weight
+//! that meets the input through a matrix multiply is a [`Linear`], kept in
+//! bytes with a scale per output as [`cutlass_ml::Quantized`] holds it, so
+//! a model takes a quarter of the memory its floats would. The input
+//! stays in floats: only the weight is rounded, which keeps the answer
+//! closer to the float model's than the CPU's byte path, which rounds both.
+//!
+//! The GPU's answers are not trusted before a model checks them against
+//! the CPU on this device; the shaders' own tests hold each operation to
+//! the CPU's.
+
+#![forbid(unsafe_code)]
+
+mod ops;
+mod shaders;
+
+pub use ops::{Epilogue, Product, Strided};
+
+use std::sync::mpsc;
+
+use cutlass_ml::Quantized;
+
+use shaders::Pipelines;
+
+/// Invocations in every workgroup the shaders use.
+const WORKGROUP: u32 = 256;
+
+/// Why the GPU did not run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GpuError {
+    /// No GPU, or one that runs no compute shaders or lacks what these
+    /// shaders need; the reason says which.
+    NoDevice(String),
+    /// A tensor does not have the size an operation's shape says, or a
+    /// size is past what one dispatch can cover.
+    Shape,
+    /// The device was lost or a read back did not finish.
+    Lost(String),
+}
+
+impl std::fmt::Display for GpuError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoDevice(why) => write!(f, "no GPU for the models: {why}"),
+            Self::Shape => f.write_str("a tensor does not have the size its shape says"),
+            Self::Lost(why) => write!(f, "the GPU stopped: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for GpuError {}
+
+/// A GPU opened for the models, with its shaders built.
+pub struct Gpu {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    pipelines: Pipelines,
+    limits: wgpu::Limits,
+    name: String,
+}
+
+/// Floats on the GPU.
+pub struct Tensor {
+    buffer: wgpu::Buffer,
+    len: usize,
+}
+
+impl Tensor {
+    /// How many floats it holds.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Whether it holds none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+/// A linear layer on the GPU: its weight in bytes with a scale per
+/// output, and a bias (zeros when the layer has none).
+pub struct Linear {
+    weight: wgpu::Buffer,
+    scale: wgpu::Buffer,
+    bias: wgpu::Buffer,
+    outputs: usize,
+    inputs: usize,
+    /// The inputs padded to the multiply's step; a padded weight is zero
+    /// there, and the input is padded by the caller.
+    padded: usize,
+}
+
+impl Linear {
+    /// The width of a row going in.
+    #[must_use]
+    pub fn inputs(&self) -> usize {
+        self.inputs
+    }
+
+    /// The width of a row coming out.
+    #[must_use]
+    pub fn outputs(&self) -> usize {
+        self.outputs
+    }
+}
+
+/// The multiply's step along the inputs.
+const STEP: usize = 16;
+
+fn bytes_of(values: &[f32]) -> Vec<u8> {
+    values
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect()
+}
+
+impl Gpu {
+    /// The machine's high-performance GPU, with every shader built.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError::NoDevice`] when there is none, or it cannot run these
+    /// shaders.
+    pub fn open() -> Result<Self, GpuError> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            ..wgpu::RequestAdapterOptions::default()
+        }))
+        .map_err(|error| GpuError::NoDevice(error.to_string()))?;
+        let limits = adapter.limits();
+        able(adapter.get_downlevel_capabilities().flags, &limits)?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("cutlass-ml-gpu"),
+            required_limits: limits.clone(),
+            ..wgpu::DeviceDescriptor::default()
+        }))
+        .map_err(|error| GpuError::NoDevice(error.to_string()))?;
+        let pipelines = Pipelines::new(&device);
+        let info = adapter.get_info();
+        Ok(Self {
+            device,
+            queue,
+            pipelines,
+            limits,
+            name: format!("{} ({:?})", info.name, info.backend),
+        })
+    }
+
+    /// The GPU's name and the graphics interface wgpu reaches it through.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn storage(&self, bytes: &[u8]) -> Result<wgpu::Buffer, GpuError> {
+        use wgpu::util::DeviceExt;
+        let size = u64::try_from(bytes.len()).map_err(|_| GpuError::Shape)?;
+        if size > self.limits.max_storage_buffer_binding_size {
+            return Err(GpuError::Shape);
+        }
+        // An empty binding is not allowed; one word stands in.
+        let contents = if bytes.is_empty() { &[0; 4][..] } else { bytes };
+        Ok(self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents,
+                usage: wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_SRC
+                    | wgpu::BufferUsages::COPY_DST,
+            }))
+    }
+
+    /// `values` copied onto the GPU.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError::Shape`] when it is past one binding's limit.
+    pub fn upload(&self, values: &[f32]) -> Result<Tensor, GpuError> {
+        Ok(Tensor {
+            buffer: self.storage(&bytes_of(values))?,
+            len: values.len(),
+        })
+    }
+
+    /// `len` zeros on the GPU.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError::Shape`] when it is past one binding's limit.
+    pub fn zeros(&self, len: usize) -> Result<Tensor, GpuError> {
+        let bytes = len.checked_mul(4).ok_or(GpuError::Shape)?;
+        Ok(Tensor {
+            buffer: self.storage(&vec![0; bytes])?,
+            len,
+        })
+    }
+
+    /// Replace what `tensor` holds with `values`, which must be as long.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError::Shape`] when it is not.
+    pub fn write(&self, tensor: &Tensor, values: &[f32]) -> Result<(), GpuError> {
+        if values.len() != tensor.len {
+            return Err(GpuError::Shape);
+        }
+        if !values.is_empty() {
+            self.queue
+                .write_buffer(&tensor.buffer, 0, &bytes_of(values));
+        }
+        Ok(())
+    }
+
+    /// A linear layer from a weight in bytes and an optional bias of one
+    /// value per output.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError::Shape`] when the bias is not one value per output, or
+    /// the weight is past one binding's limit.
+    pub fn linear(&self, weight: &Quantized, bias: Option<&[f32]>) -> Result<Linear, GpuError> {
+        let (outputs, inputs) = (weight.outputs(), weight.inputs());
+        if bias.is_some_and(|bias| bias.len() != outputs) {
+            return Err(GpuError::Shape);
+        }
+        let padded = inputs.div_ceil(STEP) * STEP;
+        let mut words = vec![0u8; outputs * padded];
+        if inputs > 0 {
+            for (row, bytes) in words.chunks_mut(padded).zip(weight.bytes().chunks(inputs)) {
+                for (word, byte) in row.iter_mut().zip(bytes) {
+                    *word = byte.to_le_bytes()[0];
+                }
+            }
+        }
+        let zeros = vec![0.0; outputs];
+        Ok(Linear {
+            weight: self.storage(&words)?,
+            scale: self.storage(&bytes_of(weight.scales()))?,
+            bias: self.storage(&bytes_of(bias.unwrap_or(&zeros)))?,
+            outputs,
+            inputs,
+            padded,
+        })
+    }
+
+    /// What `tensor` holds, once every submitted pass has run.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError::Lost`] when the device stops before the copy is read.
+    pub fn read(&self, tensor: &Tensor) -> Result<Vec<f32>, GpuError> {
+        if tensor.len == 0 {
+            return Ok(Vec::new());
+        }
+        let size = u64::try_from(tensor.len * 4).map_err(|_| GpuError::Shape)?;
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encoder.copy_buffer_to_buffer(&tensor.buffer, 0, &staging, 0, size);
+        self.queue.submit([encoder.finish()]);
+        let slice = staging.slice(..);
+        let (sender, receiver) = mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|error| GpuError::Lost(error.to_string()))?;
+        receiver
+            .recv()
+            .map_err(|error| GpuError::Lost(error.to_string()))?
+            .map_err(|error| GpuError::Lost(error.to_string()))?;
+        let values = {
+            let view = slice
+                .get_mapped_range()
+                .map_err(|error| GpuError::Lost(error.to_string()))?;
+            view.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|word| f32::from_le_bytes(*word))
+                .collect()
+        };
+        staging.unmap();
+        Ok(values)
+    }
+
+    /// A new pass to record operations into.
+    #[must_use]
+    pub fn record(&self) -> Recorder<'_> {
+        Recorder {
+            gpu: self,
+            encoder: self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor::default()),
+        }
+    }
+
+    /// Run what `recorder` holds. A [`Self::read`] after it waits for it.
+    pub fn submit(&self, recorder: Recorder<'_>) {
+        self.queue.submit([recorder.encoder.finish()]);
+    }
+
+    fn uniform(&self, words: &[u32]) -> wgpu::Buffer {
+        use wgpu::util::DeviceExt;
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        self.device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: &bytes,
+                usage: wgpu::BufferUsages::UNIFORM,
+            })
+    }
+
+    /// Workgroups along one side, or [`GpuError::Shape`] past the limit.
+    fn groups(&self, count: usize) -> Result<u32, GpuError> {
+        let count = u32::try_from(count).map_err(|_| GpuError::Shape)?;
+        if count > self.limits.max_compute_workgroups_per_dimension {
+            return Err(GpuError::Shape);
+        }
+        Ok(count)
+    }
+}
+
+/// Operations recorded for one submission.
+pub struct Recorder<'a> {
+    gpu: &'a Gpu,
+    encoder: wgpu::CommandEncoder,
+}
+
+/// Whether a GPU with these capabilities runs the shaders.
+fn able(flags: wgpu::DownlevelFlags, limits: &wgpu::Limits) -> Result<(), GpuError> {
+    if !flags.contains(wgpu::DownlevelFlags::COMPUTE_SHADERS) {
+        return Err(GpuError::NoDevice(
+            "the GPU runs no compute shaders".to_owned(),
+        ));
+    }
+    if limits.max_compute_invocations_per_workgroup < WORKGROUP
+        || limits.max_compute_workgroup_size_x < WORKGROUP
+        || limits.max_compute_workgroup_storage_size < 8 * 1024
+        || limits.max_storage_buffers_per_shader_stage < 6
+    {
+        return Err(GpuError::NoDevice(
+            "the GPU's compute limits are below what the shaders use".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

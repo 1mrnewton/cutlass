@@ -64,6 +64,7 @@ members = [
     "crates/logger",
     "crates/lottie",
     "crates/ml",
+    "crates/ml-gpu",
     "crates/model",
     "crates/picture",
     "crates/platform-android",

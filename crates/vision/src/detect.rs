@@ -16,21 +16,21 @@ use std::path::Path;
 use burn::tensor::{Device, Tensor, TensorData};
 
 use crate::device::{self, Compute};
-use crate::generated::face_detection_yunet_2023mar as yunet;
 use crate::generated::palm_detection_mediapipe_2023feb as palm;
 use crate::generated::person_detection_mediapipe_2023mar as person;
 use crate::mobile_sam::load_weights;
+use crate::yunet::YuNet;
 use crate::{Image, VisionError, frame::MAX_SIDE};
 
-/// YuNet's weights, written by `tools/vision-models`.
-pub const FACE_WEIGHTS: &str = "face_detection_yunet_2023mar.bpk";
+/// YuNet's ONNX file, as OpenCV Zoo publishes it; it runs on `cutlass-ml`.
+pub const FACE_WEIGHTS: &str = "face_detection_yunet_2023mar.onnx";
 /// MediaPipe's person detector's weights.
 pub const BODY_WEIGHTS: &str = "person_detection_mediapipe_2023mar.bpk";
 /// MediaPipe's palm detector's weights.
 pub const HAND_WEIGHTS: &str = "palm_detection_mediapipe_2023feb.bpk";
 
 /// YuNet reads a 640 square; the frame sits in its top left.
-const FACE_SIDE: usize = 640;
+const FACE_SIDE: usize = crate::yunet::SIDE;
 const FACE_STRIDES: [usize; 3] = [8, 16, 32];
 const FACE_SCORE: f32 = 0.6;
 /// The person detector reads a 224 square, the frame in its middle.
@@ -106,7 +106,10 @@ impl Found {
 
 /// One of the three networks.
 enum Net {
-    Face(Box<yunet::Model>),
+    /// On `cutlass-ml`, on the CPU whatever `Compute` says: one pass
+    /// takes about 11 ms on an M5 Pro, where burn's GPU path takes 0.8 to
+    /// 7.5 s to load and run its first.
+    Face(Box<YuNet>),
     Body(Box<person::Model>),
     Hand(Box<palm::Model>),
 }
@@ -129,14 +132,15 @@ pub(crate) struct Person {
 impl Detector {
     /// Loads `part`'s weights from `dir`.
     pub fn load(dir: &Path, part: Part, compute: Compute) -> Result<Self, VisionError> {
-        let device = device::device(compute)?;
+        // The face detector does not run on burn; its device is never used.
+        let device = device::device(if part == Part::Face {
+            Compute::Cpu
+        } else {
+            compute
+        })?;
         let path = dir.join(part.weights());
         let net = match part {
-            Part::Face => {
-                let mut model = yunet::Model::new(&device);
-                load_weights(&mut model, &path)?;
-                Net::Face(Box::new(model))
-            }
+            Part::Face => Net::Face(Box::new(YuNet::load(&path)?)),
             Part::Body => {
                 let mut model = person::Model::new(&device);
                 load_weights(&mut model, &path)?;
@@ -167,7 +171,7 @@ impl Detector {
         #[allow(clippy::cast_precision_loss)]
         let (w, h) = (image.width as f32, image.height as f32);
         let found = match &self.net {
-            Net::Face(model) => self.faces(model, image)?,
+            Net::Face(model) => Self::faces(model, image)?,
             Net::Body(model) => self
                 .people(model, image)?
                 .into_iter()
@@ -178,27 +182,12 @@ impl Detector {
         Ok(found.into_iter().map(|f| f.clamped(w, h)).collect())
     }
 
-    fn faces(&self, model: &yunet::Model, image: &Image<'_>) -> Result<Vec<Found>, VisionError> {
+    fn faces(model: &YuNet, image: &Image<'_>) -> Result<Vec<Found>, VisionError> {
         let (input, scale) = face_input(image);
-        let input = Tensor::<4>::from_data(
-            TensorData::new(input, [1, 3, FACE_SIDE, FACE_SIDE]),
-            &self.device,
-        );
-        let out = model.forward(input);
-        let heads = [
-            (out.0, out.3, out.6),
-            (out.1, out.4, out.7),
-            (out.2, out.5, out.8),
-        ];
-        let mut read = Vec::with_capacity(3);
-        for (cls, obj, bbox) in heads {
-            read.push((
-                values(crate::read_back(cls)?)?,
-                values(crate::read_back(obj)?)?,
-                values(crate::read_back(bbox)?)?,
-            ));
-        }
-        Ok(decode_faces(&read, scale))
+        let heads = model.forward(&input).map_err(|error| VisionError::Model {
+            message: error.to_string(),
+        })?;
+        Ok(decode_faces(&heads, scale))
     }
 
     pub(crate) fn people(

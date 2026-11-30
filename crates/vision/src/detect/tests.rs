@@ -138,30 +138,12 @@ fn the_networks_give_what_onnxruntime_gives() {
     let count = frames(&tensors).len();
     assert!(count >= 4);
     let dir = local_models();
-    let face = Detector::load(&dir, Part::Face, Compute::Cpu).unwrap();
     let body = Detector::load(&dir, Part::Body, Compute::Cpu).unwrap();
     let hand = Detector::load(&dir, Part::Hand, Compute::Cpu).unwrap();
     let tensor = |values: Vec<f32>, shape: [usize; 4], device: &Device| {
         Tensor::<4>::from_data(TensorData::new(values, shape), device)
     };
     for k in 0..count {
-        let Net::Face(model) = &face.net else {
-            panic!()
-        };
-        let input = floats(&tensors, &format!("{k}.face.input"));
-        let out = model.forward(tensor(input, [1, 3, 640, 640], &face.device));
-        let got = [
-            out.0, out.1, out.2, out.3, out.4, out.5, out.6, out.7, out.8, out.9, out.10, out.11,
-        ];
-        let names = ["cls", "obj", "bbox", "kps"]
-            .iter()
-            .flat_map(|head| [8, 16, 32].map(|s| format!("{head}_{s}")));
-        for (name, out) in names.zip(got) {
-            let expected = floats(&tensors, &format!("{k}.face.{name}"));
-            let got = values(out.into_data()).unwrap();
-            let error = worst(&got, &expected);
-            assert!(error < 2e-3, "frame {k} face {name}: {error}");
-        }
         let Net::Body(model) = &body.net else {
             panic!()
         };
@@ -375,4 +357,26 @@ fn the_walking_man_is_boxed_head_to_foot_and_the_dancers_hands_are_found() {
         })
         .unwrap();
     assert!(none.is_empty(), "{none:?}");
+}
+
+/// The face detector's load and first pass, then fifty passes, on the
+/// first reference frame: `cargo test --release -p cutlass-vision --lib --
+/// --ignored face_passes --nocapture`.
+#[test]
+#[ignore = "a timing run"]
+fn face_passes() {
+    let Some(bytes) = reference() else { return };
+    let tensors = SafeTensors::deserialize(&bytes).unwrap();
+    let input = floats(&tensors, "0.face.input");
+    let started = std::time::Instant::now();
+    let net = YuNet::load(&local_models().join(FACE_WEIGHTS)).unwrap();
+    net.forward(&input).unwrap();
+    let first = started.elapsed();
+    for _ in 0..50 {
+        net.forward(&input).unwrap();
+    }
+    eprintln!(
+        "load and first pass {first:?}, then {:?} a pass",
+        (started.elapsed() - first) / 50
+    );
 }

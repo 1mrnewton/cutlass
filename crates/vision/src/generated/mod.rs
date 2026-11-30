@@ -49,21 +49,6 @@ pub(crate) mod sam_mask_decoder_lowres;
     trivial_numeric_casts
 )]
 #[rustfmt::skip]
-pub(crate) mod face_detection_yunet_2023mar;
-
-#[allow(
-    clippy::all,
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::get_unwrap,
-    rust_2018_idioms,
-    unused,
-    unused_qualifications,
-    trivial_casts,
-    trivial_numeric_casts
-)]
-#[rustfmt::skip]
 pub(crate) mod person_detection_mediapipe_2023mar;
 
 #[allow(

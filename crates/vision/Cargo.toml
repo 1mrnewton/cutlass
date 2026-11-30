@@ -10,6 +10,7 @@ description = "On-device image models on burn: click-to-select with MobileSAM, E
 cutlass-effects = { path = "../effects", version = "0.8.0" }
 cutlass-encode = { path = "../encode", version = "0.8.0" }
 cutlass-eval = { path = "../eval", version = "0.8.0" }
+cutlass-ml = { path = "../ml", version = "0.8.0" }
 cutlass-export = { path = "../export", version = "0.8.0" }
 cutlass-motion = { path = "../motion", version = "0.8.0" }
 cutlass-store = { path = "../store", version = "0.8.0" }

@@ -5,8 +5,7 @@
 //! ```text
 //! cargo run --release -- ../ml-bench/models ../../../local-files/models/vision
 //! cargo run --release -- ONNX_DIR ../../../local-files/models/detect \
-//!     face_detection_yunet_2023mar person_detection_mediapipe_2023mar \
-//!     palm_detection_mediapipe_2023feb
+//!     person_detection_mediapipe_2023mar palm_detection_mediapipe_2023feb
 //! ```
 
 #![forbid(unsafe_code)]
@@ -17,10 +16,10 @@ use std::process::ExitCode;
 use burn_onnx::{LoadStrategy, ModelGen};
 
 /// The ONNX files the vision crate runs, by the name its code uses.
-const MODELS: [&str; 5] = [
+/// YuNet is not one: the vision crate reads its ONNX file on `cutlass-ml`.
+const MODELS: [&str; 4] = [
     "mobile_sam_image_encoder",
     "sam_mask_decoder_lowres",
-    "face_detection_yunet_2023mar",
     "person_detection_mediapipe_2023mar",
     "palm_detection_mediapipe_2023feb",
 ];

@@ -27,7 +27,8 @@
 //! [`find_subjects`] finds what stands out nearest for Auto reframe.
 //!
 //! The sixth is finding a face, a body or a hand for tracking to start from:
-//! [`Detector`] runs YuNet or MediaPipe's person or palm detector.
+//! [`Detector`] runs YuNet (on `cutlass-ml`) or MediaPipe's person or palm
+//! detector.
 //!
 //! The seventh is Remove BG: a [`Matter`] takes the background off a frame
 //! as a soft [`Matte`], and a [`Follower`] carries what the user picked
@@ -64,6 +65,7 @@ mod mobile_sam;
 mod portrait;
 mod reframe_job;
 mod relight_job;
+mod yunet;
 
 use std::fmt;
 use std::path::PathBuf;

@@ -6,6 +6,11 @@
 // f32: summed in f16 throughout, a 64-channel layer of Real-ESRGAN ended
 // eleven levels from PyTorch. 128 rows by 64 columns per workgroup of 128, 8 by 8 per
 // invocation, 16 steps at a time.
+//
+// With `chunk` set (one group only), the workgroups' third side cuts the
+// steps into runs of `chunk`, and each run's sums are stored as they are
+// into its own `m` by `n` part of `out`, for split.wgsl to add up and
+// finish: few rows with many steps then still fill the GPU.
 
 struct Params {
     m: u32,
@@ -33,7 +38,7 @@ struct Params {
     act_a: f32,
     act_b: f32,
     a_stride: u32,
-    pad0: u32,
+    chunk: u32,
     pad1: u32,
     pad2: u32,
 }
@@ -61,7 +66,14 @@ fn main(
 ) {
     let row0 = group.y * 128u;
     let col0 = group.x * 64u;
-    let g = group.z;
+    var g = group.z;
+    var k_begin = 0u;
+    var k_end = p.k;
+    if (p.chunk > 0u) {
+        g = 0u;
+        k_begin = group.z * p.chunk;
+        k_end = min(p.k, k_begin + p.chunk);
+    }
     let chan = i32(g * p.cin_g);
     let w_base = g * p.k * p.n;
     let in_c = i32(p.in_c);
@@ -85,7 +97,7 @@ fn main(
     workgroupBarrier();
 
     var acc: array<vec4<f32>, 16>;
-    for (var k0 = 0u; k0 < p.k; k0 += 16u) {
+    for (var k0 = k_begin; k0 < k_end; k0 += 16u) {
         // unroll q 4
         {
             let at = index + q * 128u;
@@ -93,7 +105,7 @@ fn main(
             let kq = at % 4u;
             let step = k0 + kq * 4u;
             let s = starts[row];
-            var ok = step < p.k && s.w == 1;
+            var ok = step < k_end && s.w == 1;
             var offset = chan + i32(step);
             if (p.mode == 0u) {
                 let tap = step / p.cin_g;
@@ -120,7 +132,7 @@ fn main(
             let along = k0 + at / 16u;
             let col = col0 + (at % 16u) * 4u;
             var b4 = vec4<f32>(0.0);
-            if (along < p.k) {
+            if (along < k_end) {
                 let from_w = w_base + along * p.n + col;
                 if (col + 3u < p.n) {
                     b4 = vec4<f32>(w[from_w], w[from_w + 1u], w[from_w + 2u], w[from_w + 3u]);
@@ -168,9 +180,13 @@ fn main(
                 for (var j = 0u; j < 4u; j++) {
                     let col = col0 + local.x * 8u + h * 4u + j;
                     if (col < p.n) {
-                        let channel = g * p.n + col;
-                        let at = (p.first + row) * p.out_c + channel;
-                        out[at] = finish(f32(sum[j]), channel, at);
+                        if (p.chunk > 0u) {
+                            out[(group.z * p.m + row) * p.n + col] = f32(sum[j]);
+                        } else {
+                            let channel = g * p.n + col;
+                            let at = (p.first + row) * p.out_c + channel;
+                            out[at] = finish(f32(sum[j]), channel, at);
+                        }
                     }
                 }
             }

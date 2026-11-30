@@ -131,6 +131,10 @@ pub(crate) struct Pipelines {
     resize: wgpu::ComputePipeline,
     /// Rows of at most 256, several to a workgroup.
     narrow: wgpu::ComputePipeline,
+    /// A split convolution's runs added up and finished.
+    split: wgpu::ComputePipeline,
+    /// A convolution with few outputs, a pixel to an invocation.
+    thin: wgpu::ComputePipeline,
     permute: wgpu::ComputePipeline,
     /// The permute moving four floats at a time.
     permute4: wgpu::ComputePipeline,
@@ -279,6 +283,16 @@ impl Pipelines {
                 include_str!("../shaders/graph/narrow.wgsl"),
                 false,
             ),
+            split: build(
+                "graph split",
+                include_str!("../shaders/graph/split.wgsl"),
+                true,
+            ),
+            thin: build(
+                "graph thin",
+                include_str!("../shaders/graph/thin.wgsl"),
+                true,
+            ),
             permute: build("graph permute", PERMUTE, false),
             permute4: build(
                 "graph permute4",
@@ -336,6 +350,31 @@ fn word(value: usize) -> Result<u32, MlError> {
 fn signed(value: isize, side: usize) -> Result<u32, MlError> {
     let side = isize::try_from(side).map_err(|_| MlError::Shape)?;
     word(value.rem_euclid(side).unsigned_abs())
+}
+
+/// The workgroups a GPU wants busy at once, about: the M5 Pro has 20
+/// cores of up to a few workgroups of 128 each.
+const BUSY: usize = 160;
+
+/// Whether a convolution runs a value to an invocation rather than as a
+/// multiply: one group, at most 4 outputs from at most 128 values a
+/// window, over at least 16,384 pixels. On the M5 Pro a 3x3 from 9 maps
+/// to 1 at 1024 by 1024 takes 0.84 ms this way and 4.4 as a multiply;
+/// from 3 maps to 9 both take 2.9 ms.
+fn thin(spec: ConvSpec, pixels: usize) -> bool {
+    spec.groups == 1 && spec.outputs <= 4 && taps(spec) * spec.inputs <= 128 && pixels >= 16_384
+}
+
+/// How many steps each run takes when a convolution's `k` steps are cut
+/// into runs: when its `m` by `n` gives fewer than a quarter of [`BUSY`]
+/// tiles and it has steps enough for at least two runs of 256.
+fn split_chunk(m: usize, n: usize, k: usize) -> Option<usize> {
+    let tiles = m.div_ceil(128) * n.div_ceil(64);
+    if tiles * 4 > BUSY || k < 512 {
+        return None;
+    }
+    let parts = (BUSY / tiles).clamp(2, k / 256);
+    Some(k.div_ceil(parts).next_multiple_of(16))
 }
 
 /// Workgroups of 256 for `count` invocations, along two sides when one
@@ -609,6 +648,12 @@ impl GpuGraph {
             && g.plain.is_none_or(|stride| stride.is_multiple_of(4))
             && (g.plain.is_some() || g.cin_g > 0);
         let pipes = Arc::clone(&self.pipes);
+        if fours
+            && g.groups == 1
+            && let Some(chunk) = split_chunk(g.m, g.n, g.k)
+        {
+            return self.gemm_split(g, params, chunk);
+        }
         let pipeline = if fours {
             &pipes.conv4[self.precision]
         } else {
@@ -625,6 +670,49 @@ impl GpuGraph {
             ],
             &params,
             groups,
+        )
+    }
+
+    /// [`Self::gemm`] with its steps cut into runs of `chunk`, each run's
+    /// sums kept apart, then added up and finished.
+    fn gemm_split(&mut self, g: &Gemm<'_>, params: [u32; 25], chunk: usize) -> Result<(), MlError> {
+        let parts = g.k.div_ceil(chunk);
+        let sums = self.output(Shape::rows(parts * g.m, g.n))?;
+        let mut words = params.to_vec();
+        words.push(word(chunk)?);
+        let pipes = Arc::clone(&self.pipes);
+        let nothing = self.gpu.nothing.clone();
+        self.run(
+            &pipes.conv4[self.precision],
+            &[g.x, g.weight, &nothing, &nothing, sums.buffer()],
+            &words,
+            (
+                word(g.n.div_ceil(64))?,
+                word(g.m.div_ceil(128))?,
+                word(parts)?,
+            ),
+        )?;
+        let finish = [
+            word(g.m)?,
+            word(g.n)?,
+            word(parts)?,
+            word(g.first)?,
+            word(g.out_c)?,
+            g.flags | if g.residual.is_some() { 8 } else { 0 },
+            g.act[0],
+            g.act[1],
+            g.act[2],
+        ];
+        self.run(
+            &pipes.split,
+            &[
+                sums.buffer(),
+                g.extra,
+                g.residual.unwrap_or(&nothing),
+                g.out,
+            ],
+            &finish,
+            spread(g.m * g.n)?,
         )
     }
 
@@ -874,6 +962,44 @@ impl Backend for GpuGraph {
         let nothing = self.gpu.nothing.clone();
         let res = residual.map(GpuTensor::buffer);
         match conv.kind {
+            ConvKind::Dense if thin(spec, out_shape.pixels()) => {
+                let w = window.words()?;
+                let params = [
+                    word(out_shape.len()?)?,
+                    w[0],
+                    w[1],
+                    word(spec.outputs)?,
+                    w[2],
+                    w[3],
+                    w[4],
+                    w[5],
+                    w[6],
+                    w[7],
+                    w[8],
+                    w[9],
+                    w[10],
+                    w[11],
+                    conv.flags | if res.is_some() { 8 } else { 0 },
+                    conv.act[0],
+                    conv.act[1],
+                    conv.act[2],
+                    word(s.c)?,
+                    0,
+                ];
+                let pipes = Arc::clone(&self.pipes);
+                self.run(
+                    &pipes.thin,
+                    &[
+                        x.buffer(),
+                        &conv.weight,
+                        &conv.extra,
+                        res.unwrap_or(&nothing),
+                        out.buffer(),
+                    ],
+                    &params,
+                    spread(out_shape.len()?)?,
+                )?;
+            }
             ConvKind::Dense => {
                 let groups = spec.groups;
                 let cin_g = spec.inputs / groups;

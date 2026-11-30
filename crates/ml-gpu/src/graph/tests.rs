@@ -105,6 +105,23 @@ fn conv_cases() -> Vec<(ConvSpec, Shape)> {
             ConvSpec::transposed(10, 4, 4, 2, 1),
             Shape::new(2, 6, 7, 10),
         ),
+        // Few rows with many steps, cut into runs: windows, plain rows,
+        // a run of steps that ends part way through a tap, two images.
+        (ConvSpec::square(256, 40, 3, 1, 1), Shape::new(1, 9, 7, 256)),
+        (
+            ConvSpec::square(1536, 64, 1, 1, 0),
+            Shape::new(1, 5, 6, 1536),
+        ),
+        (ConvSpec::square(200, 16, 3, 1, 1), Shape::new(1, 8, 8, 200)),
+        (ConvSpec::square(768, 70, 3, 2, 1), Shape::new(2, 7, 9, 768)),
+        // At most 4 outputs over many pixels, a value to an invocation.
+        (ConvSpec::square(3, 4, 3, 1, 1), Shape::new(1, 130, 128, 3)),
+        (ConvSpec::square(9, 1, 3, 1, 1), Shape::new(1, 128, 130, 9)),
+        (
+            ConvSpec::square(20, 2, 1, 1, 0),
+            Shape::new(1, 260, 130, 20),
+        ),
+        (ConvSpec::square(5, 3, 3, 2, 1), Shape::new(2, 260, 130, 5)),
     ]
 }
 

@@ -362,7 +362,9 @@ fn able(flags: wgpu::DownlevelFlags, limits: &wgpu::Limits) -> Result<(), GpuErr
     }
     if limits.max_compute_invocations_per_workgroup < WORKGROUP
         || limits.max_compute_workgroup_size_x < WORKGROUP
-        || limits.max_compute_workgroup_storage_size < 8 * 1024
+        // The byte multiply's two tiles; WebGPU's own minimum, which
+        // Vulkan, Metal and Direct3D 12 devices all meet.
+        || limits.max_compute_workgroup_storage_size < 16 * 1024
         || limits.max_storage_buffers_per_shader_stage < 6
     {
         return Err(GpuError::NoDevice(

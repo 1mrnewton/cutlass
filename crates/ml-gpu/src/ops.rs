@@ -142,7 +142,7 @@ impl Recorder<'_> {
         ];
         let groups = (
             self.gpu.groups(layer.outputs.div_ceil(128))?,
-            self.gpu.groups(rows.div_ceil(64))?,
+            self.gpu.groups(rows.div_ceil(128))?,
             1,
         );
         let pipeline = &self.gpu.pipelines.linear;

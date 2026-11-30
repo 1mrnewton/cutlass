@@ -348,4 +348,69 @@ mod tests {
             assert!(from >= 1_000_000, "{line} is before the clip");
         }
     }
+
+    /// With Whisper and French chosen in the settings, the assistant hears
+    /// a French clip in French. Skipped without Whisper or the clip, a
+    /// macOS voice reading two sentences.
+    #[test]
+    fn the_assistant_hears_french_with_whisper() {
+        use cutlass_speech::model::WHISPER;
+
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../local-files");
+        let sound = root.join("speech-fr-say.wav");
+        if !sound.is_file() || !super::super::speech_model::speech_model_here(&WHISPER) {
+            cutlass_transcription::weights_missing("the French clip or Whisper");
+            eprintln!("skipped: the French clip or Whisper is missing");
+            return;
+        }
+        let temp = Temp::new();
+        let mut draft = Draft::empty("draft");
+        draft.materials.audios.push(MaterialAudio {
+            id: "talk".into(),
+            path: sound.display().to_string(),
+            duration: Micros(9_000_000),
+            ..MaterialAudio::default()
+        });
+        let mut track = cutlass_model::Track::main("sound");
+        track.kind = cutlass_model::TrackType::Audio;
+        let mut segment = Segment::new("talk", "talk", TimeRange::new(0, 9_000_000));
+        segment.source_range = Some(TimeRange::new(0, 9_000_000));
+        track.segments.push(segment);
+        draft.tracks.push(track);
+        Folder::new(draft).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.update_settings(|settings| {
+            settings.speech.model = WHISPER.id.to_owned();
+            settings.speech.language = "fr".to_owned();
+        });
+        desktop.open_folder(&temp.path).unwrap();
+        let call = |name: &str, arguments: &str| ToolCall {
+            id: "1".to_owned(),
+            name: name.to_owned(),
+            arguments: arguments.to_owned(),
+        };
+        let allowed: &[ApprovalAction] = &[];
+        let started = desktop.run_agent_tool(&call("speech.start", "0 9000000"), allowed);
+        assert!(!started.outcome.is_error, "{}", started.outcome.content);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(600);
+        let words = loop {
+            let polled = desktop.run_agent_tool(&call("speech.poll", "speech-1"), allowed);
+            assert!(!polled.outcome.is_error, "{}", polled.outcome.content);
+            if polled.outcome.content != "pending" {
+                break polled.outcome.content;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "the hearing took too long"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        let words = words.strip_prefix("words=").expect("words");
+        let text: Vec<&str> = words
+            .lines()
+            .filter_map(|line| line.splitn(3, ' ').nth(2))
+            .collect();
+        assert!(text.starts_with(&["Bonjour", "à", "tous."]), "{words}");
+        assert!(text.contains(&"ordinateur."), "{words}");
+    }
 }

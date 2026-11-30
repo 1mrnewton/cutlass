@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # Downloads the subject detectors tracking starts from, as OpenCV Zoo
-# publishes them, checks their hashes, keeps YuNet's ONNX file as it is
-# (the vision crate runs it on cutlass-ml), converts the other two into the
-# vision crate's burn code and .bpk weights, and writes the reference its
-# detector tests check against:
+# publishes them, checks their hashes, keeps the face and palm detectors'
+# ONNX files as they are (the vision crate runs them on cutlass-ml),
+# converts the person detector into the vision crate's burn code and .bpk
+# weights, and writes the reference its detector tests check against:
 #
 #   YuNet face detector, 2023mar (MIT)
 #   MediaPipe person detector, 2023mar (Apache-2.0)
 #   MediaPipe palm detector, 2023feb (Apache-2.0)
 #
 # Everything lands in local-files/models/detect beside the repository, and
-# YuNet's .onnx and the two .bpk files are also copied into the desktop
+# the two .onnx files and the .bpk file are also copied into the desktop
 # app's Models/detect folder, where a release build looks for them. Set
 # CUTLASS_MODELS to put them in another Models folder, or to an empty
 # string to skip the copy.
@@ -54,8 +54,8 @@ fetch palm_detection_mediapipe 233e619dcea1759bf6de707b9b904fe30881ea55 \
     palm_detection_mediapipe_2023feb.onnx 78ff51c38496b7fc8b8ebdb6cc8c1abb02fa6c38427c6848254cdaba57fcce7c
 
 cp "$work/face_detection_yunet_2023mar.onnx" "$out/face_detection_yunet_2023mar.onnx"
-(cd "$here" && cargo run --release -q -- "$work" "$out" \
-    person_detection_mediapipe_2023mar palm_detection_mediapipe_2023feb)
+cp "$work/palm_detection_mediapipe_2023feb.onnx" "$out/palm_detection_mediapipe_2023feb.onnx"
+(cd "$here" && cargo run --release -q -- "$work" "$out" person_detection_mediapipe_2023mar)
 
 # A face on green, a dancer whose hands hold her headphones, three
 # children, and a man walking away down a pier: frame, second, width,
@@ -92,8 +92,8 @@ app_models() {
 models="$(app_models)"
 if [ -n "$models" ]; then
     mkdir -p "$models/detect"
-    for file in face_detection_yunet_2023mar.onnx person_detection_mediapipe_2023mar.bpk \
-        palm_detection_mediapipe_2023feb.bpk; do
+    for file in face_detection_yunet_2023mar.onnx palm_detection_mediapipe_2023feb.onnx \
+        person_detection_mediapipe_2023mar.bpk; do
         cp "$out/$file" "$models/detect/$file.part"
         mv "$models/detect/$file.part" "$models/detect/$file"
     done

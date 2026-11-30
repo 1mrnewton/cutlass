@@ -16,9 +16,9 @@ use std::path::Path;
 use burn::tensor::{Device, Tensor, TensorData};
 
 use crate::device::{self, Compute};
-use crate::generated::palm_detection_mediapipe_2023feb as palm;
 use crate::generated::person_detection_mediapipe_2023mar as person;
 use crate::mobile_sam::load_weights;
+use crate::palm::{self, Palm};
 use crate::yunet::YuNet;
 use crate::{Image, VisionError, frame::MAX_SIDE};
 
@@ -26,8 +26,9 @@ use crate::{Image, VisionError, frame::MAX_SIDE};
 pub const FACE_WEIGHTS: &str = "face_detection_yunet_2023mar.onnx";
 /// MediaPipe's person detector's weights.
 pub const BODY_WEIGHTS: &str = "person_detection_mediapipe_2023mar.bpk";
-/// MediaPipe's palm detector's weights.
-pub const HAND_WEIGHTS: &str = "palm_detection_mediapipe_2023feb.bpk";
+/// MediaPipe's palm detector's ONNX file, as OpenCV Zoo publishes it; it
+/// runs on `cutlass-ml`.
+pub const HAND_WEIGHTS: &str = "palm_detection_mediapipe_2023feb.onnx";
 
 /// YuNet reads a 640 square; the frame sits in its top left.
 const FACE_SIDE: usize = crate::yunet::SIDE;
@@ -37,7 +38,7 @@ const FACE_SCORE: f32 = 0.6;
 const BODY_SIDE: usize = 224;
 const BODY_SCORE: f32 = 0.5;
 /// The palm detector reads a 192 square, the frame in its middle.
-const HAND_SIDE: usize = 192;
+const HAND_SIDE: usize = palm::SIDE;
 /// Above MediaPipe's 0.5: in squares cut from a frame, a chin or a cheek
 /// can pass for a palm at about 0.6, and a palm half turned away scores
 /// about 0.69.
@@ -111,7 +112,9 @@ enum Net {
     /// 7.5 s to load and run its first.
     Face(Box<YuNet>),
     Body(Box<person::Model>),
-    Hand(Box<palm::Model>),
+    /// On `cutlass-ml` too: about 11 ms a pass, where burn's CPU path
+    /// takes 14 and its GPU path seconds to load.
+    Hand(Box<Palm>),
 }
 
 /// A detector for one [`Part`], loaded once and run on many frames.
@@ -132,8 +135,9 @@ pub(crate) struct Person {
 impl Detector {
     /// Loads `part`'s weights from `dir`.
     pub fn load(dir: &Path, part: Part, compute: Compute) -> Result<Self, VisionError> {
-        // The face detector does not run on burn; its device is never used.
-        let device = device::device(if part == Part::Face {
+        // The face and palm detectors do not run on burn; their device is
+        // never used.
+        let device = device::device(if part != Part::Body {
             Compute::Cpu
         } else {
             compute
@@ -146,11 +150,7 @@ impl Detector {
                 load_weights(&mut model, &path)?;
                 Net::Body(Box::new(model))
             }
-            Part::Hand => {
-                let mut model = palm::Model::new(&device);
-                load_weights(&mut model, &path)?;
-                Net::Hand(Box::new(model))
-            }
+            Part::Hand => Net::Hand(Box::new(Palm::load(&path)?)),
         };
         Ok(Self { device, net })
     }
@@ -214,7 +214,7 @@ impl Detector {
         Ok(decode_people(&scores, &boxes, &fit))
     }
 
-    fn hands(&self, model: &palm::Model, image: &Image<'_>) -> Result<Vec<Found>, VisionError> {
+    fn hands(&self, model: &Palm, image: &Image<'_>) -> Result<Vec<Found>, VisionError> {
         let mut found = self.palms(model, image, 0, 0)?;
         let (w, h) = (image.width as usize, image.height as usize);
         let side = w.min(h) / 2;
@@ -247,26 +247,22 @@ impl Detector {
     /// Palms in `image`, moved by `x`, `y` into the frame it was cut from.
     fn palms(
         &self,
-        model: &palm::Model,
+        model: &Palm,
         image: &Image<'_>,
         x: usize,
         y: usize,
     ) -> Result<Vec<Found>, VisionError> {
         let fit = Letterbox::new(image, HAND_SIDE);
         let input = fit.pixels(image, |v| v / 255.0);
-        let input = Tensor::<4>::from_data(
-            TensorData::new(input, [1, HAND_SIDE, HAND_SIDE, 3]),
-            &self.device,
-        );
-        let (boxes, scores) = model.forward(input);
-        let scores = values(crate::read_back(scores)?)?;
-        let boxes = values(crate::read_back(boxes)?)?;
+        let (boxes, scores) = model.forward(&input).map_err(|error| VisionError::Model {
+            message: error.to_string(),
+        })?;
         #[allow(clippy::cast_precision_loss)]
         let (dx, dy) = (x as f32, y as f32);
         Ok(decode_ssd(
             &scores,
             &boxes,
-            18,
+            palm::BOX,
             &fit,
             &ssd_anchors(HAND_SIDE, &[(8, 2), (16, 6)]),
             HAND_SCORE,

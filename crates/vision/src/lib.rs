@@ -42,6 +42,7 @@
 #![forbid(unsafe_code)]
 
 mod beats;
+mod convs;
 mod deflicker;
 mod denoise;
 mod depth;
@@ -62,6 +63,7 @@ mod matte_frame;
 mod matte_job;
 mod matting;
 mod mobile_sam;
+mod palm;
 mod portrait;
 mod reframe_job;
 mod relight_job;

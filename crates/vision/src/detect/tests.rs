@@ -139,7 +139,6 @@ fn the_networks_give_what_onnxruntime_gives() {
     assert!(count >= 4);
     let dir = local_models();
     let body = Detector::load(&dir, Part::Body, Compute::Cpu).unwrap();
-    let hand = Detector::load(&dir, Part::Hand, Compute::Cpu).unwrap();
     let tensor = |values: Vec<f32>, shape: [usize; 4], device: &Device| {
         Tensor::<4>::from_data(TensorData::new(values, shape), device)
     };
@@ -162,23 +161,6 @@ fn the_networks_give_what_onnxruntime_gives() {
         assert!(
             e < 2e-2 && b < 2e-2,
             "frame {k} person: scores {e}, boxes {b}"
-        );
-        let Net::Hand(model) = &hand.net else {
-            panic!()
-        };
-        let input = floats(&tensors, &format!("{k}.palm.input"));
-        let (boxes, scores) = model.forward(tensor(input, [1, 192, 192, 3], &hand.device));
-        let e = worst(
-            &values(scores.into_data()).unwrap(),
-            &floats(&tensors, &format!("{k}.palm.scores_out")),
-        );
-        let b = worst(
-            &values(boxes.into_data()).unwrap(),
-            &floats(&tensors, &format!("{k}.palm.boxes_out")),
-        );
-        assert!(
-            e < 2e-2 && b < 2e-2,
-            "frame {k} palm: scores {e}, boxes {b}"
         );
     }
 }
@@ -370,6 +352,28 @@ fn face_passes() {
     let input = floats(&tensors, "0.face.input");
     let started = std::time::Instant::now();
     let net = YuNet::load(&local_models().join(FACE_WEIGHTS)).unwrap();
+    net.forward(&input).unwrap();
+    let first = started.elapsed();
+    for _ in 0..50 {
+        net.forward(&input).unwrap();
+    }
+    eprintln!(
+        "load and first pass {first:?}, then {:?} a pass",
+        (started.elapsed() - first) / 50
+    );
+}
+
+/// The palm detector's load and first pass, then fifty passes, on the
+/// first reference frame: `cargo test --release -p cutlass-vision --lib --
+/// --ignored palm_passes --nocapture`.
+#[test]
+#[ignore = "a timing run"]
+fn palm_passes() {
+    let Some(bytes) = reference() else { return };
+    let tensors = SafeTensors::deserialize(&bytes).unwrap();
+    let input = floats(&tensors, "0.palm.input");
+    let started = std::time::Instant::now();
+    let net = Palm::load(&local_models().join(HAND_WEIGHTS)).unwrap();
     net.forward(&input).unwrap();
     let first = started.elapsed();
     for _ in 0..50 {

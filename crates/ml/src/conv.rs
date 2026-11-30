@@ -389,6 +389,93 @@ pub fn upsample(input: &[f32], size: Size, factor: usize) -> Result<(Vec<f32>, S
     Ok((values, out))
 }
 
+/// `input`, a map of `size`, through a parametric ReLU: a value below zero
+/// is multiplied by its channel's `slopes` entry, as ONNX's `PRelu` with a
+/// slope per channel.
+///
+/// # Errors
+///
+/// [`MlError::Shape`] when `input` is not `size` or there is not one slope
+/// per channel.
+pub fn prelu(input: &mut [f32], size: Size, slopes: &[f32]) -> Result<(), MlError> {
+    size.check(input)?;
+    if slopes.len() != size.channels || size.channels == 0 {
+        return Err(MlError::Shape);
+    }
+    input
+        .par_chunks_mut(size.width.max(1) * size.channels)
+        .for_each(|line| {
+            for pixel in line.chunks_mut(size.channels) {
+                for (value, slope) in pixel.iter_mut().zip(slopes) {
+                    if *value < 0.0 {
+                        *value *= slope;
+                    }
+                }
+            }
+        });
+    Ok(())
+}
+
+/// Where each output index along one side reads: the two source indices
+/// and the second one's weight, for ONNX's `half_pixel` coordinates.
+fn bilinear_taps(input: usize, output: usize) -> Vec<(usize, usize, f32)> {
+    let scale = output as f32 / input as f32;
+    let last = input - 1;
+    (0..output)
+        .map(|d| {
+            let s = ((d as f32 + 0.5) / scale - 0.5).clamp(0.0, last as f32);
+            // Not negative and in range after the clamp.
+            let low = (s.floor() as usize).min(last);
+            let high = (low + 1).min(last);
+            (low, high, s - low as f32)
+        })
+        .collect()
+}
+
+/// `input`, a map of `size`, resized to `height` by `width` by blending
+/// its four nearest pixels, as ONNX's `Resize` in `linear` mode with
+/// `half_pixel` coordinates does: a source coordinate is
+/// `(out + 0.5) / scale - 0.5`, held inside the map.
+///
+/// # Errors
+///
+/// [`MlError::Shape`] when `input` is not `size` or either size is empty.
+pub fn resize_bilinear(
+    input: &[f32],
+    size: Size,
+    height: usize,
+    width: usize,
+) -> Result<(Vec<f32>, Size), MlError> {
+    size.check(input)?;
+    if size.height == 0 || size.width == 0 || height == 0 || width == 0 {
+        return Err(MlError::Shape);
+    }
+    let out = Size::new(height, width, size.channels);
+    let channels = size.channels;
+    let rows = bilinear_taps(size.height, height);
+    let columns = bilinear_taps(size.width, width);
+    let line = size.width * channels;
+    let mut values = vec![0.0; out.values()?];
+    values
+        .par_chunks_mut(width * channels.max(1))
+        .zip(&rows)
+        .for_each(|(target, &(top, bottom, down))| {
+            let (top, bottom) = (
+                &input[top * line..][..line],
+                &input[bottom * line..][..line],
+            );
+            for (pixel, &(left, right, across)) in target.chunks_mut(channels).zip(&columns) {
+                let (l, r) = (left * channels, right * channels);
+                for (c, value) in pixel.iter_mut().enumerate() {
+                    let upper = top[l + c] + (top[r + c] - top[l + c]) * across;
+                    let lower = bottom[l + c] + (bottom[r + c] - bottom[l + c]) * across;
+                    *value = upper + (lower - upper) * down;
+                }
+            }
+        });
+    Ok((values, out))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -523,6 +610,56 @@ mod tests {
             .is_err(),
             "groups of two are not a kind that runs"
         );
+    }
+
+    #[test]
+    fn prelu_scales_only_what_is_below_zero_by_its_channel() {
+        let size = Size::new(1, 2, 2);
+        let mut values = [-2.0, -2.0, 3.0, -4.0];
+        prelu(&mut values, size, &[0.5, 0.25]).unwrap();
+        assert_eq!(values, [-1.0, -0.5, 3.0, -1.0]);
+        assert!(prelu(&mut values, size, &[0.5]).is_err());
+    }
+
+    /// ONNX's linear `half_pixel` resize, one value at a time.
+    fn bilinear_reference(input: &[f32], size: Size, height: usize, width: usize) -> Vec<f32> {
+        let at = |y: usize, x: usize, c: usize| input[(y * size.width + x) * size.channels + c];
+        let source = |d: usize, from: usize, to: usize| {
+            let s = ((d as f32 + 0.5) * from as f32 / to as f32 - 0.5).max(0.0);
+            let low = (s.floor() as usize).min(from - 1);
+            (low, (low + 1).min(from - 1), (s - low as f32).min(1.0))
+        };
+        let mut out = Vec::new();
+        for y in 0..height {
+            let (y0, y1, dy) = source(y, size.height, height);
+            for x in 0..width {
+                let (x0, x1, dx) = source(x, size.width, width);
+                for c in 0..size.channels {
+                    let top = at(y0, x0, c) * (1.0 - dx) + at(y0, x1, c) * dx;
+                    let bottom = at(y1, x0, c) * (1.0 - dx) + at(y1, x1, c) * dx;
+                    out.push(top * (1.0 - dy) + bottom * dy);
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_bilinear_resize_matches_one_value_at_a_time() {
+        let size = Size::new(3, 4, 2);
+        let input = values(3 * 4 * 2, 0.3);
+        for (height, width) in [(6, 8), (5, 9), (3, 4)] {
+            let (got, out) = resize_bilinear(&input, size, height, width).unwrap();
+            assert_eq!(out, Size::new(height, width, 2));
+            let want = bilinear_reference(&input, size, height, width);
+            for (a, b) in got.iter().zip(&want) {
+                assert!((a - b).abs() < 1e-6, "{height}x{width}: {a} {b}");
+            }
+        }
+        // Doubling: the first output pixel is the first input pixel, the
+        // second is three quarters of the first and a quarter of the next.
+        let (got, _) = resize_bilinear(&[0.0, 4.0], Size::new(1, 2, 1), 1, 4).unwrap();
+        assert_eq!(got, [0.0, 1.0, 3.0, 4.0]);
     }
 
     #[test]

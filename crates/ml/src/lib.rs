@@ -42,7 +42,7 @@ mod onnx;
 mod ops;
 
 pub use bytes::Quantized;
-pub use conv::{Conv2d, Size, Window, max_pool, upsample};
+pub use conv::{Conv2d, Size, Window, max_pool, prelu, resize_bilinear, upsample};
 pub use float::{Matrix, product};
 pub use linear::{Linear, Precision};
 pub use onnx::{Node, Onnx};

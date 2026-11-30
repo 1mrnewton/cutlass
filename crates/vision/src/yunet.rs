@@ -13,9 +13,10 @@
 
 use std::path::Path;
 
-use cutlass_ml::{Conv2d, MlError, Node, Onnx, Precision, Size, Window, max_pool, relu, upsample};
+use cutlass_ml::{Conv2d, MlError, Node, Onnx, Size, Window, max_pool, relu, upsample};
 
 use crate::VisionError;
+use crate::convs::Convs;
 
 /// The side of the square it reads.
 pub(crate) const SIDE: usize = 640;
@@ -67,61 +68,7 @@ pub(crate) struct YuNet {
     boxes: [Head; 3],
 }
 
-/// The file's convolutions, taken in order.
-struct Convs<'a> {
-    onnx: &'a Onnx,
-    nodes: std::vec::IntoIter<&'a Node>,
-}
-
 impl Convs<'_> {
-    /// The next convolution, which must take `inputs` channels to
-    /// `outputs` through a `side` window.
-    fn next(&mut self, inputs: usize, outputs: usize, side: usize) -> Result<Conv2d, MlError> {
-        let node = self.nodes.next().ok_or(MlError::File)?;
-        let groups = usize::try_from(node.ints_or("group", &[1]).first().copied().unwrap_or(1))
-            .map_err(|_| MlError::File)?;
-        let whole = |values: Vec<i64>| -> Result<Vec<usize>, MlError> {
-            values
-                .into_iter()
-                .map(|v| usize::try_from(v).map_err(|_| MlError::File))
-                .collect()
-        };
-        let kernel = whole(node.ints_or("kernel_shape", &[]))?;
-        let strides = whole(node.ints_or("strides", &[1, 1]))?;
-        let pads = whole(node.ints_or("pads", &[0; 4]))?;
-        let dilations = whole(node.ints_or("dilations", &[1, 1]))?;
-        let (Some(stride), Ok(pads)) = (strides.first(), <[usize; 4]>::try_from(pads)) else {
-            return Err(MlError::File);
-        };
-        if kernel != [side, side] || strides.iter().any(|s| s != stride) || dilations != [1, 1] {
-            return Err(MlError::File);
-        }
-        let per_group = inputs / groups.max(1);
-        let (Some(weight), bias) = (node.inputs.get(1), node.inputs.get(2)) else {
-            return Err(MlError::File);
-        };
-        let weight = self
-            .onnx
-            .weight(weight, &[outputs, per_group, side, side])?;
-        let bias = bias
-            .map(|name| self.onnx.weight(name, &[outputs]).map(<[f32]>::to_vec))
-            .transpose()?;
-        Conv2d::new(
-            weight,
-            bias,
-            inputs,
-            outputs,
-            groups,
-            Window {
-                height: side,
-                width: side,
-                stride: *stride,
-                pads,
-            },
-            Precision::Float,
-        )
-    }
-
     fn block(&mut self, inputs: usize, outputs: usize) -> Result<Block, MlError> {
         Ok(Block {
             point: self.next(inputs, outputs, 1)?,
@@ -157,10 +104,7 @@ impl YuNet {
         if nodes.len() != 53 {
             return Err(MlError::File);
         }
-        let mut convs = Convs {
-            onnx,
-            nodes: nodes.into_iter(),
-        };
+        let mut convs = Convs::new(onnx, nodes);
         let stem = convs.next(3, 16, 3)?;
         let stages = [
             vec![convs.block(16, 16)?],

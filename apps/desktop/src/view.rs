@@ -177,6 +177,8 @@ pub struct ViewState {
     wants_replace: bool,
     /// The Media shelf's Import button asked for a file to import.
     wants_import: bool,
+    /// The Text shelf asked for a subtitle file to bring in as captions.
+    wants_captions: bool,
     /// The clip menu asked where the clip's missing file is now.
     wants_link: bool,
     export_open: bool,
@@ -332,6 +334,7 @@ impl Default for ViewState {
             preview: None,
             wants_replace: false,
             wants_import: false,
+            wants_captions: false,
             wants_link: false,
             export_open: false,
             project_dialog: None,
@@ -423,6 +426,9 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
     }
     if std::mem::take(&mut view.wants_import) {
         view.dialogs.import(parent);
+    }
+    if std::mem::take(&mut view.wants_captions) {
+        view.dialogs.captions(parent);
     }
     // Replace clip and Link to media are asked for from a menu, whose own
     // window is closing: the dialog waits until that window is gone.
@@ -1428,6 +1434,10 @@ fn file_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Optio
         ui.close();
         view.dialogs.import(parent);
     }
+    if ui.button("Import captions…").clicked() {
+        ui.close();
+        view.dialogs.captions(parent);
+    }
 }
 
 /// One row of the window's own menus: its label, then the keys bound to it
@@ -1573,8 +1583,8 @@ fn to_text_field(ctx: &egui::Context, id: &str) -> bool {
 /// Run the menu bar item `id`: a window command, or a shortcut action.
 pub fn run_menu(shell: &mut Shell, view: &mut ViewState, parent: Option<&eframe::Frame>, id: &str) {
     use crate::menubar::{
-        CHECK_UPDATES, EXPORT, EXPORT_LOG, IMPORT, LICENSES, OPEN, PROJECTS, SAVE, SAVE_TEMPLATE,
-        SETTINGS,
+        CHECK_UPDATES, EXPORT, EXPORT_LOG, IMPORT, IMPORT_CAPTIONS, LICENSES, OPEN, PROJECTS, SAVE,
+        SAVE_TEMPLATE, SETTINGS,
     };
 
     let open = shell.draft().is_some();
@@ -1599,7 +1609,9 @@ pub fn run_menu(shell: &mut Shell, view: &mut ViewState, parent: Option<&eframe:
             shell.check_for_updates();
             Ok(())
         }
-        SAVE | SAVE_TEMPLATE | IMPORT | EXPORT | PROJECTS if !open => Err(ShellError::NoProject),
+        SAVE | SAVE_TEMPLATE | IMPORT | IMPORT_CAPTIONS | EXPORT | PROJECTS if !open => {
+            Err(ShellError::NoProject)
+        }
         SAVE => shell.save(),
         SAVE_TEMPLATE => {
             view.template.open_save(shell);
@@ -1607,6 +1619,10 @@ pub fn run_menu(shell: &mut Shell, view: &mut ViewState, parent: Option<&eframe:
         }
         IMPORT => {
             view.dialogs.import(parent);
+            Ok(())
+        }
+        IMPORT_CAPTIONS => {
+            view.dialogs.captions(parent);
             Ok(())
         }
         EXPORT => {
@@ -2762,6 +2778,22 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
             if import.clicked() {
                 view.wants_import = true;
             }
+        }
+    }
+    if shelf == Shelf::Text {
+        column.add_space(8.0);
+        let import = column
+            .add_enabled(
+                shell.draft().is_some(),
+                ui::Button::new("Import captions")
+                    .with_icon("plus")
+                    .min_size(Vec2::new(0.0, 34.0))
+                    .full_width()
+                    .tip("Bring in an SRT or LRC file as captions on a new lane"),
+            )
+            .on_disabled_hover_text("Open a project first");
+        if import.clicked() {
+            view.wants_captions = true;
         }
     }
     if shelf == Shelf::Stickers {
@@ -10867,6 +10899,7 @@ fn apply_dialog(shell: &mut Shell, view: &mut ViewState, finished: Finished) {
     let result = match finished.picker {
         Picker::OpenProject => shell.open_folder(&path),
         Picker::Import => shell.start_import(&path),
+        Picker::Captions => shell.import_captions(&path),
         Picker::SaveExport => {
             view.export_path = path.display().to_string();
             write_export(shell, view)
@@ -13057,6 +13090,7 @@ mod tests {
             if [
                 crate::menubar::OPEN,
                 crate::menubar::IMPORT,
+                crate::menubar::IMPORT_CAPTIONS,
                 crate::menubar::EXPORT_LOG,
             ]
             .contains(&item.id)
@@ -15650,6 +15684,68 @@ mod tests {
         view.library_stock = true;
         let output = frame(&mut shell, &mut view, Vec::new());
         assert!(text_pos(&output, "Import").is_none());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn the_text_shelf_brings_in_a_subtitle_file_as_captions() {
+        let temp =
+            std::env::temp_dir().join(format!("cutlass-captions-btn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        cutlass_store::Folder::new(cutlass_model::Draft::empty("draft"))
+            .save(&temp)
+            .unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        let mut view = ViewState::new();
+        view.library_shelf = Shelf::Text;
+        let ctx = egui::Context::default();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0)));
+        let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: screen,
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        shell.open_folder(&temp).unwrap();
+        let output = frame(&mut shell, &mut view, Vec::new());
+        let button =
+            text_pos(&output, "Import captions").expect("the button") + Vec2::new(4.0, 6.0);
+        frame(
+            &mut shell,
+            &mut view,
+            vec![egui::Event::PointerMoved(button)],
+        );
+        let press = |pressed| egui::Event::PointerButton {
+            pos: button,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        frame(&mut shell, &mut view, vec![press(true), press(false)]);
+        assert!(view.wants_captions);
+        view.wants_captions = false;
+        // The file the picker hands back lands as captions.
+        let srt = temp.join("talk.srt");
+        std::fs::write(&srt, "1\n00:00:00,500 --> 00:00:01,500\nHi\n").unwrap();
+        view.dialogs.finish_for_test(Picker::Captions, Some(srt));
+        frame(&mut shell, &mut view, Vec::new());
+        frame(&mut shell, &mut view, Vec::new());
+        let texts: Vec<_> = shell
+            .draft()
+            .unwrap()
+            .materials
+            .texts
+            .iter()
+            .map(|text| text.content.clone())
+            .collect();
+        assert_eq!(texts, ["Hi"]);
         let _ = std::fs::remove_dir_all(&temp);
     }
 

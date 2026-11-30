@@ -15,6 +15,8 @@ use std::time::Duration;
 pub(crate) enum Picker {
     OpenProject,
     Import,
+    /// An SRT or LRC file to bring in as captions.
+    Captions,
     SaveExport,
     SaveStill,
     SaveLog,
@@ -164,6 +166,16 @@ impl Dialogs {
     pub(crate) fn import(&mut self, parent: Option<&eframe::Frame>) {
         let dialog = dialog(parent);
         self.start(Picker::Import, async move {
+            dialog
+                .pick_file()
+                .await
+                .map(|file| file.path().to_path_buf())
+        });
+    }
+
+    pub(crate) fn captions(&mut self, parent: Option<&eframe::Frame>) {
+        let dialog = dialog(parent).add_filter("Subtitles", &["srt", "lrc", "SRT", "LRC"]);
+        self.start(Picker::Captions, async move {
             dialog
                 .pick_file()
                 .await

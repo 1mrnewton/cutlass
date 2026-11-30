@@ -6832,6 +6832,47 @@ impl Shell {
         })
     }
 
+    /// Bring in the SRT or LRC file at `path`, by its extension, as
+    /// captions on a new subtitle lane: one undo step. The captions are set
+    /// in the face a new title gets. A file that does not read is refused
+    /// with why, and the draft is left as it was.
+    pub fn import_captions(&mut self, path: &Path) -> Result<(), ShellError> {
+        const LARGEST: u64 = 8 * 1024 * 1024;
+        let unreadable = |reason: String| {
+            ShellError::Unavailable(format!("the captions could not be read: {reason}"))
+        };
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let format = cutlass_editor::SubtitleFormat::of_file(&name)
+            .ok_or_else(|| unreadable(format!("{name} is not an SRT or LRC file")))?;
+        let size = std::fs::metadata(path)
+            .map_err(|error| unreadable(error.to_string()))?
+            .len();
+        if size > LARGEST {
+            return Err(unreadable("it is larger than 8 MB".to_owned()));
+        }
+        let bytes = std::fs::read(path).map_err(|error| unreadable(error.to_string()))?;
+        // Subtitle files are often saved with a byte order mark.
+        let text = String::from_utf8_lossy(&bytes);
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        let face = self.face.name().to_owned();
+        let request =
+            cutlass_editor::subtitle_request(text, format, &face, &mut |prefix| self.fresh(prefix))
+                .map_err(|miss| unreadable(miss.to_string()))?;
+        let count = match &request {
+            Request::AddSubtitles { cues, .. } => cues.len(),
+            _ => 0,
+        };
+        self.apply(request)?;
+        self.set_notice(format!(
+            "Added {count} caption{} from {name}",
+            if count == 1 { "" } else { "s" }
+        ));
+        Ok(())
+    }
+
     /// Soften the selected picture's key edge by `feather` and pull it in
     /// by `clean_up`, each 0 to 1. Refused with no key on.
     pub fn set_chroma_edge(&mut self, feather: f64, clean_up: f64) -> Result<(), ShellError> {
@@ -16662,6 +16703,75 @@ mod tests {
         assert!((grade.hsl[3][1] - 0.4).abs() < 1e-6);
         assert!((grade.hsl[3][0] - 0.5).abs() < 1e-6);
         assert!((grade.wheel(Wheel::Gain).luma - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_subtitle_file_becomes_captions_on_a_new_lane_in_one_undo_step() {
+        let temp = Temp::new();
+        Folder::new(Draft::empty("draft")).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let lanes = desktop.draft().unwrap().tracks.len();
+        // A byte order mark and Windows line ends, as many tools write.
+        let srt = temp.path.join("Talk.SRT");
+        std::fs::write(
+            &srt,
+            "\u{feff}1\r\n00:00:01,000 --> 00:00:02,000\r\nHello\r\n\r\n2\r\n00:00:03,000 --> 00:00:04,500\r\nBye now\r\n",
+        )
+        .unwrap();
+        desktop.import_captions(&srt).unwrap();
+        let draft = desktop.draft().unwrap();
+        assert_eq!(draft.tracks.len(), lanes + 1);
+        let lane = draft
+            .tracks
+            .iter()
+            .find(|track| track.flag == cutlass_model::TrackFlag::TextSubtitle)
+            .expect("subtitle lane");
+        let targets: Vec<_> = lane.segments.iter().map(|s| s.target.clone()).collect();
+        assert_eq!(
+            targets,
+            [
+                TimeRange::new(1_000_000, 1_000_000),
+                TimeRange::new(3_000_000, 1_500_000)
+            ]
+        );
+        let texts: Vec<_> = draft
+            .materials
+            .texts
+            .iter()
+            .map(|text| text.content.as_str())
+            .collect();
+        assert_eq!(texts, ["Hello", "Bye now"]);
+        assert_eq!(desktop.notice(), "Added 2 captions from Talk.SRT");
+        // Timed lyrics too, each line until the next.
+        let lrc = temp.path.join("song.lrc");
+        std::fs::write(&lrc, "[ti:Song]\n[00:00.50]la\n[00:02.00]di\n").unwrap();
+        desktop.import_captions(&lrc).unwrap();
+        assert_eq!(desktop.draft().unwrap().tracks.len(), lanes + 2);
+        desktop.undo().unwrap();
+        desktop.undo().unwrap();
+        assert_eq!(desktop.draft().unwrap().tracks.len(), lanes);
+        assert!(desktop.draft().unwrap().materials.texts.is_empty());
+    }
+
+    #[test]
+    fn a_subtitle_file_that_does_not_read_is_refused_and_changes_nothing() {
+        let temp = Temp::new();
+        Folder::new(Draft::empty("draft")).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let before = desktop.draft().unwrap().clone();
+        let text = temp.path.join("notes.txt");
+        std::fs::write(&text, "00:00:01,000 --> 00:00:02,000\nx\n").unwrap();
+        let refused = desktop.import_captions(&text).unwrap_err().to_string();
+        assert!(refused.contains("not an SRT or LRC file"), "{refused}");
+        let broken = temp.path.join("broken.srt");
+        std::fs::write(&broken, "1\nhello\n").unwrap();
+        let refused = desktop.import_captions(&broken).unwrap_err().to_string();
+        assert!(refused.contains("could not be read"), "{refused}");
+        let missing = temp.path.join("gone.srt");
+        assert!(desktop.import_captions(&missing).is_err());
+        assert_eq!(desktop.draft().unwrap(), &before);
     }
 
     #[test]

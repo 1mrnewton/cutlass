@@ -8,6 +8,7 @@ use cutlass_ml::{Linear, Precision};
 use super::audio::{MELS, WINDOW};
 use super::encoder_gpu::GpuEncoder;
 use super::layers::{FeedForward, HEADS, HeadMemory, Norm, WIDTH, add, attend_all, linear, shape};
+use super::weights::SafeFile;
 use crate::ModelError;
 use crate::conformer::Tensors;
 
@@ -28,16 +29,44 @@ struct Attention {
 
 impl Attention {
     pub(crate) fn load(
-        weights: &dyn Tensors,
+        weights: &SafeFile,
         name: &str,
         precision: Precision,
     ) -> Result<Self, ModelError> {
         Ok(Self {
             norm: Norm::load(weights, &format!("{name}_layer_norm"))?,
-            query: linear(weights, &format!("{name}.q_proj"), WIDTH, WIDTH, true, precision)?,
-            key: linear(weights, &format!("{name}.k_proj"), WIDTH, WIDTH, false, precision)?,
-            value: linear(weights, &format!("{name}.v_proj"), WIDTH, WIDTH, true, precision)?,
-            out: linear(weights, &format!("{name}.out_proj"), WIDTH, WIDTH, true, precision)?,
+            query: linear(
+                weights,
+                &format!("{name}.q_proj"),
+                WIDTH,
+                WIDTH,
+                true,
+                precision,
+            )?,
+            key: linear(
+                weights,
+                &format!("{name}.k_proj"),
+                WIDTH,
+                WIDTH,
+                false,
+                precision,
+            )?,
+            value: linear(
+                weights,
+                &format!("{name}.v_proj"),
+                WIDTH,
+                WIDTH,
+                true,
+                precision,
+            )?,
+            out: linear(
+                weights,
+                &format!("{name}.out_proj"),
+                WIDTH,
+                WIDTH,
+                true,
+                precision,
+            )?,
         })
     }
 
@@ -84,7 +113,7 @@ pub(crate) struct Encoder {
 /// A convolution's weight `[outputs, inputs, TAPS]` as a layer over
 /// `TAPS` input rows side by side: `[outputs, TAPS * inputs]`.
 fn convolution(
-    weights: &dyn Tensors,
+    weights: &SafeFile,
     name: &str,
     inputs: usize,
     precision: Precision,
@@ -92,7 +121,10 @@ fn convolution(
     let stored = weights.get(&format!("{name}.weight"), &[WIDTH, inputs, TAPS])?;
     let bias = weights.get(&format!("{name}.bias"), &[WIDTH])?;
     let mut weight = vec![0.0; stored.len()];
-    for (out, row) in weight.chunks_mut(TAPS * inputs).zip(stored.chunks(inputs * TAPS)) {
+    for (out, row) in weight
+        .chunks_mut(TAPS * inputs)
+        .zip(stored.chunks(inputs * TAPS))
+    {
         for (channel, taps) in row.chunks(TAPS).enumerate() {
             for (tap, value) in taps.iter().enumerate() {
                 if let Some(out) = out.get_mut(tap * inputs + channel) {
@@ -130,7 +162,7 @@ fn taps(input: &[f32], width: usize, rows: usize, stride: usize) -> Vec<f32> {
 }
 
 impl Front {
-    fn load(weights: &dyn Tensors, precision: Precision) -> Result<Self, ModelError> {
+    fn load(weights: &SafeFile, precision: Precision) -> Result<Self, ModelError> {
         Ok(Self {
             conv1: convolution(weights, "model.encoder.conv1", MELS, precision)?,
             conv2: convolution(weights, "model.encoder.conv2", WIDTH, precision)?,
@@ -149,7 +181,7 @@ impl Front {
 }
 
 impl Encoder {
-    pub(crate) fn load(weights: &dyn Tensors, precision: Precision) -> Result<Self, ModelError> {
+    pub(crate) fn load(weights: &SafeFile, precision: Precision) -> Result<Self, ModelError> {
         let blocks = (0..BLOCKS)
             .map(|at| {
                 let name = format!("model.encoder.layers.{at}");
@@ -170,7 +202,7 @@ impl Encoder {
 
     /// The convolutions on the CPU in bytes, the blocks on `device`.
     pub(crate) fn on_gpu(
-        weights: &dyn Tensors,
+        weights: &SafeFile,
         device: cutlass_ml_gpu::Gpu,
     ) -> Result<Self, ModelError> {
         Ok(Self {

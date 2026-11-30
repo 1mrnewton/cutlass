@@ -15,6 +15,7 @@ use super::layers::{
     shape,
 };
 use super::tokens::VOCABULARY;
+use super::weights::{SafeFile, half};
 use crate::ModelError;
 use crate::conformer::Tensors;
 
@@ -32,13 +33,41 @@ struct Projections {
 }
 
 impl Projections {
-    fn load(weights: &dyn Tensors, name: &str, precision: Precision) -> Result<Self, ModelError> {
+    fn load(weights: &SafeFile, name: &str, precision: Precision) -> Result<Self, ModelError> {
         Ok(Self {
             norm: Norm::load(weights, &format!("{name}_layer_norm"))?,
-            query: linear(weights, &format!("{name}.q_proj"), WIDTH, WIDTH, true, precision)?,
-            key: linear(weights, &format!("{name}.k_proj"), WIDTH, WIDTH, false, precision)?,
-            value: linear(weights, &format!("{name}.v_proj"), WIDTH, WIDTH, true, precision)?,
-            out: linear(weights, &format!("{name}.out_proj"), WIDTH, WIDTH, true, precision)?,
+            query: linear(
+                weights,
+                &format!("{name}.q_proj"),
+                WIDTH,
+                WIDTH,
+                true,
+                precision,
+            )?,
+            key: linear(
+                weights,
+                &format!("{name}.k_proj"),
+                WIDTH,
+                WIDTH,
+                false,
+                precision,
+            )?,
+            value: linear(
+                weights,
+                &format!("{name}.v_proj"),
+                WIDTH,
+                WIDTH,
+                true,
+                precision,
+            )?,
+            out: linear(
+                weights,
+                &format!("{name}.out_proj"),
+                WIDTH,
+                WIDTH,
+                true,
+                precision,
+            )?,
         })
     }
 }
@@ -50,8 +79,9 @@ struct Block {
 }
 
 pub(crate) struct Decoder {
-    /// `VOCABULARY` rows of [`WIDTH`].
-    embeddings: Vec<f32>,
+    /// `VOCABULARY` rows of [`WIDTH`], in 16 bits as the file keeps them:
+    /// half the memory of floats, and the same values.
+    embeddings: Vec<u16>,
     positions: Vec<f32>,
     blocks: Vec<Block>,
     norm: Norm,
@@ -89,15 +119,19 @@ pub(crate) struct Pass {
 }
 
 impl Decoder {
-    pub(crate) fn load(weights: &dyn Tensors, precision: Precision) -> Result<Self, ModelError> {
-        let embeddings = weights.get("model.decoder.embed_tokens.weight", &[VOCABULARY, WIDTH])?;
-        let logits = shape(Linear::new(
-            &embeddings,
-            None,
-            VOCABULARY,
-            WIDTH,
-            precision,
-        ))?;
+    pub(crate) fn load(weights: &SafeFile, precision: Precision) -> Result<Self, ModelError> {
+        let name = "model.decoder.embed_tokens.weight";
+        let embeddings = weights.halves(name, &[VOCABULARY, WIDTH])?;
+        let logits = match precision {
+            Precision::Bytes => shape(Linear::from_quantized(
+                &weights.bytes(name, VOCABULARY, WIDTH)?,
+                None,
+            ))?,
+            Precision::Float => {
+                let floats: Vec<f32> = embeddings.iter().map(|bits| half(*bits)).collect();
+                shape(Linear::new(&floats, None, VOCABULARY, WIDTH, precision))?
+            }
+        };
         let blocks = (0..BLOCKS)
             .map(|at| {
                 let name = format!("model.decoder.layers.{at}");
@@ -157,7 +191,7 @@ impl Decoder {
                 .positions
                 .get((first + at) * WIDTH..(first + at + 1) * WIDTH)
                 .ok_or(ModelError::Shape)?;
-            hidden.extend(embedding.iter().zip(position).map(|(e, p)| e + p));
+            hidden.extend(embedding.iter().zip(position).map(|(e, p)| half(*e) + p));
         }
         cache.keys.resize_with(BLOCKS, Vec::new);
         cache.values.resize_with(BLOCKS, Vec::new);

@@ -10,6 +10,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
+use cutlass_ml::Quantized;
 use serde_json::Value;
 
 use crate::ModelError;
@@ -144,33 +145,101 @@ pub(crate) fn half(bits: u16) -> f32 {
     f32::from_bits(sign | magnitude)
 }
 
-impl Tensors for SafeFile {
-    fn get(&self, name: &str, shape: &[usize]) -> Result<Vec<f32>, ModelError> {
+/// About how many floats a block of rows read into bytes holds: small,
+/// so no float copy of a whole weight is ever made. Copies the size of a
+/// weight, freed after each one, stayed with the allocator: about 450 MB
+/// of a load in bytes on the Mac.
+const BLOCK: usize = 1 << 20;
+
+impl SafeFile {
+    fn entry(&self, name: &str, shape: &[usize]) -> Result<&Entry, ModelError> {
         let entry = self.entries.get(name).ok_or(ModelError::Weights)?;
         if entry.shape != shape {
             return Err(ModelError::Shape);
         }
+        Ok(entry)
+    }
+
+    /// The weight `name`, `outputs` rows of `inputs`, in bytes with a
+    /// scale per row, as [`Quantized::of`] makes them from the floats,
+    /// read a block of rows at a time.
+    pub(crate) fn bytes(
+        &self,
+        name: &str,
+        outputs: usize,
+        inputs: usize,
+    ) -> Result<Quantized, ModelError> {
+        let entry = self.entry(name, &[outputs, inputs])?;
+        let size = entry.kind.size() as usize;
+        let block = (BLOCK / inputs.max(1)).clamp(1, outputs.max(1));
+        let mut raw = vec![0u8; block * inputs * size];
+        let mut floats = Vec::with_capacity(block * inputs);
+        let mut bytes = Vec::with_capacity(outputs * inputs);
+        let mut scales = Vec::with_capacity(outputs);
+        let mut file = &self.file;
+        io(file.seek(SeekFrom::Start(self.data + entry.start)))?;
+        let mut done = 0;
+        while done < outputs {
+            let rows = block.min(outputs - done);
+            let raw = raw
+                .get_mut(..rows * inputs * size)
+                .ok_or(ModelError::Shape)?;
+            io(file.read_exact(raw))?;
+            floats.clear();
+            decode(entry.kind, raw, &mut floats);
+            let quantized = Quantized::of(&floats, rows, inputs).map_err(|_| ModelError::Shape)?;
+            bytes.extend_from_slice(quantized.bytes());
+            scales.extend_from_slice(quantized.scales());
+            done += rows;
+        }
+        Quantized::new(bytes, scales, outputs, inputs).map_err(|_| ModelError::Shape)
+    }
+
+    /// The 16-bit floats of `name` as stored, for [`half`] to read one at
+    /// a time.
+    pub(crate) fn halves(&self, name: &str, shape: &[usize]) -> Result<Vec<u16>, ModelError> {
+        let entry = self.entry(name, shape)?;
+        if entry.kind != Kind::Half {
+            return Err(ModelError::Weights);
+        }
+        let mut bytes =
+            vec![0; usize::try_from(entry.end - entry.start).map_err(|_| ModelError::Weights)?];
+        let mut file = &self.file;
+        io(file.seek(SeekFrom::Start(self.data + entry.start)))?;
+        io(file.read_exact(&mut bytes))?;
+        let (values, _) = bytes.as_chunks::<2>();
+        Ok(values
+            .iter()
+            .map(|bytes| u16::from_le_bytes(*bytes))
+            .collect())
+    }
+}
+
+/// `raw`, values of `kind`, as floats onto `out`.
+fn decode(kind: Kind, raw: &[u8], out: &mut Vec<f32>) {
+    match kind {
+        Kind::Half => {
+            let (values, _) = raw.as_chunks::<2>();
+            out.extend(values.iter().map(|bytes| half(u16::from_le_bytes(*bytes))));
+        }
+        Kind::Float => {
+            let (values, _) = raw.as_chunks::<4>();
+            out.extend(values.iter().map(|bytes| f32::from_le_bytes(*bytes)));
+        }
+    }
+}
+
+impl Tensors for SafeFile {
+    fn get(&self, name: &str, shape: &[usize]) -> Result<Vec<f32>, ModelError> {
+        let entry = self.entry(name, shape)?;
         let length = usize::try_from(entry.end - entry.start).map_err(|_| ModelError::Weights)?;
         let mut bytes = vec![0; length];
         let mut file = &self.file;
         io(file.seek(SeekFrom::Start(self.data + entry.start)))?;
         io(file.read_exact(&mut bytes))?;
-        Ok(match entry.kind {
-            Kind::Half => {
-                let (values, _) = bytes.as_chunks::<2>();
-                values
-                    .iter()
-                    .map(|bytes| half(u16::from_le_bytes(*bytes)))
-                    .collect()
-            }
-            Kind::Float => {
-                let (values, _) = bytes.as_chunks::<4>();
-                values
-                    .iter()
-                    .map(|bytes| f32::from_le_bytes(*bytes))
-                    .collect()
-            }
-        })
+        let mut out = Vec::with_capacity(length / entry.kind.size() as usize);
+        decode(entry.kind, &bytes, &mut out);
+        Ok(out)
     }
 }
 
@@ -191,5 +260,37 @@ mod tests {
         assert!(half(0x8000).is_sign_negative());
         assert_eq!(half(0x7c00), f32::INFINITY);
         assert!(half(0x7e00).is_nan());
+    }
+
+    /// A weight read into bytes a block at a time is the same to the bit
+    /// as the whole of it in floats made into bytes, and the 16-bit values
+    /// widen to the floats `get` reads. Skipped without the model.
+    #[test]
+    fn bytes_read_in_blocks_are_the_bytes_of_the_whole() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../local-files/whisper-large-v3-turbo/model.safetensors");
+        if !path.is_file() {
+            crate::weights_missing("whisper-large-v3-turbo");
+            return;
+        }
+        let file = SafeFile::open(&path).unwrap();
+        // Rows wider than a block, and a block that ends part way.
+        for (name, outputs, inputs) in [
+            ("model.decoder.layers.0.fc2.weight", 1280, 5120),
+            ("model.decoder.embed_tokens.weight", 51_866, 1280),
+        ] {
+            let floats = file.get(name, &[outputs, inputs]).unwrap();
+            let whole = Quantized::of(&floats, outputs, inputs).unwrap();
+            let blocks = file.bytes(name, outputs, inputs).unwrap();
+            assert_eq!(blocks.bytes(), whole.bytes(), "{name}");
+            assert_eq!(blocks.scales(), whole.scales(), "{name}");
+            let halves = file.halves(name, &[outputs, inputs]).unwrap();
+            assert!(
+                halves
+                    .iter()
+                    .zip(&floats)
+                    .all(|(bits, value)| half(*bits) == *value)
+            );
+        }
     }
 }

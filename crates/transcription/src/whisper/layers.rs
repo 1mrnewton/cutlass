@@ -4,6 +4,7 @@
 use cutlass_ml::{Linear, Matrix, Precision, layer_norm, product, softmax_rows};
 use rayon::prelude::*;
 
+use super::weights::SafeFile;
 use crate::ModelError;
 use crate::conformer::Tensors;
 
@@ -26,7 +27,7 @@ pub(crate) struct Norm {
 }
 
 impl Norm {
-    pub(crate) fn load(weights: &dyn Tensors, name: &str) -> Result<Self, ModelError> {
+    pub(crate) fn load(weights: &SafeFile, name: &str) -> Result<Self, ModelError> {
         Ok(Self {
             weight: weights.get(&format!("{name}.weight"), &[WIDTH])?,
             bias: weights.get(&format!("{name}.bias"), &[WIDTH])?,
@@ -40,20 +41,32 @@ impl Norm {
 
 /// The layer `name` with a weight of `outputs` rows of `inputs`.
 pub(crate) fn linear(
-    weights: &dyn Tensors,
+    weights: &SafeFile,
     name: &str,
     outputs: usize,
     inputs: usize,
     bias: bool,
     precision: Precision,
 ) -> Result<Linear, ModelError> {
-    let weight = weights.get(&format!("{name}.weight"), &[outputs, inputs])?;
     let bias = if bias {
         Some(weights.get(&format!("{name}.bias"), &[outputs])?)
     } else {
         None
     };
-    shape(Linear::new(&weight, bias, outputs, inputs, precision))
+    let weight = format!("{name}.weight");
+    match precision {
+        Precision::Bytes => shape(Linear::from_quantized(
+            &weights.bytes(&weight, outputs, inputs)?,
+            bias,
+        )),
+        Precision::Float => shape(Linear::new(
+            &weights.get(&weight, &[outputs, inputs])?,
+            bias,
+            outputs,
+            inputs,
+            precision,
+        )),
+    }
 }
 
 /// The feed-forward after its norm: up, GELU, down.
@@ -65,14 +78,28 @@ pub(crate) struct FeedForward {
 
 impl FeedForward {
     pub(crate) fn load(
-        weights: &dyn Tensors,
+        weights: &SafeFile,
         name: &str,
         precision: Precision,
     ) -> Result<Self, ModelError> {
         Ok(Self {
             norm: Norm::load(weights, &format!("{name}.final_layer_norm"))?,
-            up: linear(weights, &format!("{name}.fc1"), WIDE, WIDTH, true, precision)?,
-            down: linear(weights, &format!("{name}.fc2"), WIDTH, WIDE, true, precision)?,
+            up: linear(
+                weights,
+                &format!("{name}.fc1"),
+                WIDE,
+                WIDTH,
+                true,
+                precision,
+            )?,
+            down: linear(
+                weights,
+                &format!("{name}.fc2"),
+                WIDTH,
+                WIDE,
+                true,
+                precision,
+            )?,
         })
     }
 
@@ -283,4 +310,3 @@ pub(crate) fn attend_few(
     let (raw, mixed): (Vec<Vec<f32>>, Vec<Vec<f32>>) = heads.into_iter().unzip();
     (raw, merge(&mixed, rows))
 }
-

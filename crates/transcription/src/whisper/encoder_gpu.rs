@@ -9,11 +9,11 @@
 //! The attention scores of all 20 heads take 180 MB; where one tensor
 //! cannot hold that, the heads go through in groups that fit.
 
-use cutlass_ml::Quantized;
 use cutlass_ml_gpu::{Epilogue, Gpu, Linear, Product, Recorder, Strided, Tensor};
 
 use super::encoder::{BLOCKS, FRAMES};
 use super::layers::{HEAD, HEADS, WIDE, WIDTH};
+use super::weights::SafeFile;
 use crate::ModelError;
 use crate::conformer::Tensors;
 
@@ -26,14 +26,13 @@ fn gpu<T>(result: Result<T, cutlass_ml_gpu::GpuError>) -> Result<T, ModelError> 
 
 fn linear(
     device: &Gpu,
-    weights: &dyn Tensors,
+    weights: &SafeFile,
     name: &str,
     outputs: usize,
     inputs: usize,
     bias: bool,
 ) -> Result<Linear, ModelError> {
-    let floats = weights.get(&format!("{name}.weight"), &[outputs, inputs])?;
-    let stored = Quantized::of(&floats, outputs, inputs).map_err(|_| ModelError::Shape)?;
+    let stored = weights.bytes(&format!("{name}.weight"), outputs, inputs)?;
     let bias = if bias {
         Some(weights.get(&format!("{name}.bias"), &[outputs])?)
     } else {
@@ -48,14 +47,19 @@ struct Norm {
 }
 
 impl Norm {
-    fn load(device: &Gpu, weights: &dyn Tensors, name: &str) -> Result<Self, ModelError> {
+    fn load(device: &Gpu, weights: &SafeFile, name: &str) -> Result<Self, ModelError> {
         Ok(Self {
             weight: gpu(device.upload(&weights.get(&format!("{name}.weight"), &[WIDTH])?))?,
             bias: gpu(device.upload(&weights.get(&format!("{name}.bias"), &[WIDTH])?))?,
         })
     }
 
-    fn record(&self, pass: &mut Recorder<'_>, input: &Tensor, out: &Tensor) -> Result<(), ModelError> {
+    fn record(
+        &self,
+        pass: &mut Recorder<'_>,
+        input: &Tensor,
+        out: &Tensor,
+    ) -> Result<(), ModelError> {
         gpu(pass.layer_norm(input, &self.weight, &self.bias, out, WIDTH, 1e-5))
     }
 }
@@ -93,7 +97,7 @@ pub(crate) struct GpuEncoder {
 }
 
 impl GpuEncoder {
-    pub(crate) fn load(device: Gpu, weights: &dyn Tensors) -> Result<Self, ModelError> {
+    pub(crate) fn load(device: Gpu, weights: &SafeFile) -> Result<Self, ModelError> {
         let blocks = (0..BLOCKS)
             .map(|at| {
                 let name = format!("model.encoder.layers.{at}");
@@ -166,7 +170,12 @@ impl GpuEncoder {
         gpu(self.device.read(&work.normed))
     }
 
-    fn record(&self, pass: &mut Recorder<'_>, block: &Block, work: &Work) -> Result<(), ModelError> {
+    fn record(
+        &self,
+        pass: &mut Recorder<'_>,
+        block: &Block,
+        work: &Work,
+    ) -> Result<(), ModelError> {
         block
             .attention_norm
             .record(pass, &work.hidden, &work.normed)?;

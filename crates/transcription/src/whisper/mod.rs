@@ -221,8 +221,21 @@ impl Whisper {
     /// `None` when the code is not one it knows.
     #[must_use]
     pub fn with_language(mut self, code: &str) -> Option<Self> {
-        self.language = Some(self.tokens.language(code)?);
-        Some(self)
+        self.set_language(Some(code)).then_some(self)
+    }
+
+    /// Tells the model the spoken language by its code, or with `None` to
+    /// detect it in the first window. A code it does not know changes
+    /// nothing and answers `false`.
+    pub fn set_language(&mut self, code: Option<&str>) -> bool {
+        match code {
+            None => self.language = None,
+            Some(code) => match self.tokens.language(code) {
+                Some(token) => self.language = Some(token),
+                None => return false,
+            },
+        }
+        true
     }
 
     /// The language token most likely spoken in a window.

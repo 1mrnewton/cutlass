@@ -3275,10 +3275,13 @@ dependencies = [
 name = "cutlass-stickers"
 version = "0.8.0"
 dependencies = [
+ "cutlass-container",
  "cutlass-decode",
  "cutlass-encode",
+ "cutlass-gif",
  "cutlass-lottie",
  "cutlass-png",
+ "cutlass-still",
  "cutlass-webp",
  "serde_json",
 ]

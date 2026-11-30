@@ -491,6 +491,9 @@ pub const LIBRARY_FOLDER: &[Entry<'static>] = &[
     done("export", "Export selected clips", ""),
 ];
 
+/// The menu over your own sticker on the sticker shelf.
+pub const OWN_STICKER: &[Entry<'static>] = &[done("delete", "Delete", "")];
+
 /// The card menu's rows the prototype greys.
 pub const LIBRARY_CARD_OFF: &[&str] = &["link-media"];
 

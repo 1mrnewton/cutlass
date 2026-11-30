@@ -783,14 +783,47 @@ const PREROLL: Micros = Micros(1_000_000);
 /// Card ids on the sticker shelf: this prefix, then the sticker's id.
 pub const STICKER_CARD_PREFIX: &str = "sticker:";
 
-/// The sticker shelf's `card_id`.
-fn shelf_sticker(card_id: &str) -> Result<&'static cutlass_stickers::Sticker, ShellError> {
-    card_id
-        .strip_prefix(STICKER_CARD_PREFIX)
-        .and_then(cutlass_stickers::sticker)
-        .ok_or_else(|| {
-            ShellError::Unavailable("the sticker is not on the sticker shelf".to_owned())
-        })
+/// Card ids for your own stickers, in the shelf's Yours group: this
+/// prefix, then the file's name in the Cutlass folder's stickers.
+pub const OWN_STICKER_CARD_PREFIX: &str = "own-sticker:";
+
+/// Whether `card_id` is a sticker card, from the catalog or your own.
+pub fn is_sticker_card(card_id: &str) -> bool {
+    card_id.starts_with(STICKER_CARD_PREFIX) || card_id.starts_with(OWN_STICKER_CARD_PREFIX)
+}
+
+/// The card id of your own sticker `sticker`.
+pub fn own_sticker_card(sticker: &cutlass_stickers::OwnSticker) -> String {
+    format!("{OWN_STICKER_CARD_PREFIX}{}", sticker.file_name())
+}
+
+/// A sticker a card places: one from the catalog, or one of your own.
+enum ShelfSticker {
+    Catalog(&'static cutlass_stickers::Sticker),
+    Own(cutlass_stickers::OwnSticker),
+}
+
+impl ShelfSticker {
+    fn length(&self) -> Micros {
+        match self {
+            Self::Catalog(sticker) => sticker_length(sticker),
+            Self::Own(sticker) => cutlass_editor::sticker_length(sticker.seconds()),
+        }
+    }
+
+    fn write_into(&self, project: &Path) -> Result<String, String> {
+        match self {
+            Self::Catalog(sticker) => sticker.write_into(project),
+            Self::Own(sticker) => sticker.write_into(project),
+        }
+    }
+
+    fn size(&self) -> Result<(u32, u32), String> {
+        match self {
+            Self::Catalog(sticker) => sticker.size(),
+            Self::Own(sticker) => sticker.size(),
+        }
+    }
 }
 
 /// How long `sticker` lasts when it is placed, as
@@ -828,6 +861,9 @@ pub struct Shell {
     /// Where the colour presets are kept, and the ones read from it.
     grades_file: Option<PathBuf>,
     saved_grades: Vec<cutlass_editor::SavedGrade>,
+    /// Where your own stickers are kept, and the ones found there.
+    stickers_folder: Option<PathBuf>,
+    own_stickers: Vec<cutlass_stickers::OwnSticker>,
     /// The assistant's notes, when this shell has a file for them.
     notes_file: Option<PathBuf>,
     saved_looks: Vec<cutlass_editor::SavedLook>,
@@ -1057,6 +1093,8 @@ impl Shell {
             presets_file: None,
             grades_file: None,
             saved_grades: Vec::new(),
+            stickers_folder: None,
+            own_stickers: Vec::new(),
             notes_file: None,
             saved_looks: Vec::new(),
             waiting_imports: std::collections::VecDeque::new(),
@@ -3891,9 +3929,9 @@ impl Shell {
                 (TrackType::Adjust, EFFECT_LENGTH)
             } else if material_id.starts_with(cutlass_editor::FILTER_CARD_PREFIX) {
                 (TrackType::Filter, EFFECT_LENGTH)
-            } else if material_id.starts_with(STICKER_CARD_PREFIX) {
-                let sticker = shelf_sticker(material_id).ok()?;
-                (TrackType::Sticker, sticker_length(sticker))
+            } else if is_sticker_card(material_id) {
+                let sticker = self.shelf_sticker(material_id).ok()?;
+                (TrackType::Sticker, sticker.length())
             } else if cutlass_editor::shape_of_card(material_id).is_some() {
                 (TrackType::Sticker, STICKER_LENGTH)
             } else {
@@ -3970,7 +4008,7 @@ impl Shell {
             self.drop_adjustment(x, y)
         } else if material_id.starts_with(cutlass_editor::FILTER_CARD_PREFIX) {
             self.drop_filter(material_id, x, y)
-        } else if material_id.starts_with(STICKER_CARD_PREFIX) {
+        } else if is_sticker_card(material_id) {
             self.drop_sticker(material_id, x, y)
         } else if material_id.starts_with(cutlass_editor::SHAPE_CARD_PREFIX) {
             self.drop_shape(material_id, x, y)
@@ -3997,9 +4035,9 @@ impl Shell {
             self.place_adjustment(track_id, start)
         } else if material_id.starts_with(cutlass_editor::FILTER_CARD_PREFIX) {
             self.place_filter(material_id, track_id, start)
-        } else if material_id.starts_with(STICKER_CARD_PREFIX) {
-            let sticker = shelf_sticker(material_id)?;
-            self.place_sticker(sticker, duration, Some(track_id), start)
+        } else if is_sticker_card(material_id) {
+            let sticker = self.shelf_sticker(material_id)?;
+            self.place_sticker(&sticker, duration, Some(track_id), start)
         } else if material_id.starts_with(cutlass_editor::SHAPE_CARD_PREFIX) {
             self.place_shape(material_id, track_id, start)
         } else if let Some(folder) = material_id.strip_prefix(cutlass_editor::TEMPLATE_CARD_PREFIX)
@@ -4510,17 +4548,17 @@ impl Shell {
     /// Add the sticker shelf's `card_id` at the playhead, on the first
     /// sticker row with room, else on a new one. The new sticker is picked.
     pub fn add_sticker(&mut self, card_id: &str) -> Result<(), ShellError> {
-        let sticker = shelf_sticker(card_id)?;
-        let length = sticker_length(sticker);
+        let sticker = self.shelf_sticker(card_id)?;
+        let length = sticker.length();
         let start = self.playhead;
         let track_id = free_row(self.session_draft()?, TrackType::Sticker, start, length);
-        self.place_sticker(sticker, length, track_id, start)
+        self.place_sticker(&sticker, length, track_id, start)
     }
 
     /// Place the sticker shelf's `card_id` where it was dropped on the lanes.
     pub fn drop_sticker(&mut self, card_id: &str, x: f64, y: f64) -> Result<(), ShellError> {
-        let sticker = shelf_sticker(card_id)?;
-        let length = sticker_length(sticker);
+        let sticker = self.shelf_sticker(card_id)?;
+        let length = sticker.length();
         let x = self.time_zero_x(x);
         let outcome = {
             let gesture = DropGesture {
@@ -4539,9 +4577,9 @@ impl Shell {
                 "the drag missed the lanes".to_owned(),
             )),
             DropOutcome::Place { track_id, start } => {
-                self.place_sticker(sticker, length, Some(track_id), start)
+                self.place_sticker(&sticker, length, Some(track_id), start)
             }
-            DropOutcome::NewLane { start, .. } => self.place_sticker(sticker, length, None, start),
+            DropOutcome::NewLane { start, .. } => self.place_sticker(&sticker, length, None, start),
         }
     }
 
@@ -4551,7 +4589,7 @@ impl Shell {
     /// adding it, the row, the clip and its size are one undo step.
     fn place_sticker(
         &mut self,
-        sticker: &cutlass_stickers::Sticker,
+        sticker: &ShelfSticker,
         length: Micros,
         track_id: Option<TrackId>,
         start: Micros,
@@ -4581,6 +4619,84 @@ impl Shell {
         self.apply_requests(&requests)?;
         self.select(Some(place.segment_id));
         Ok(())
+    }
+
+    /// The sticker card `card_id` places.
+    fn shelf_sticker(&self, card_id: &str) -> Result<ShelfSticker, ShellError> {
+        if let Some(sticker) = card_id
+            .strip_prefix(STICKER_CARD_PREFIX)
+            .and_then(cutlass_stickers::sticker)
+        {
+            return Ok(ShelfSticker::Catalog(sticker));
+        }
+        card_id
+            .strip_prefix(OWN_STICKER_CARD_PREFIX)
+            .and_then(|file_name| {
+                cutlass_stickers::own_sticker(self.stickers_folder.as_deref()?, file_name)
+            })
+            .map(ShelfSticker::Own)
+            .ok_or_else(|| {
+                ShellError::Unavailable("the sticker is not on the sticker shelf".to_owned())
+            })
+    }
+
+    /// Keep your own stickers in `folder` from now on. A folder that is
+    /// not there yet holds none.
+    pub fn keep_stickers_folder(&mut self, folder: PathBuf) {
+        self.own_stickers = cutlass_stickers::own_stickers(&folder);
+        self.stickers_folder = Some(folder);
+    }
+
+    /// Your own stickers, by name.
+    #[must_use]
+    pub fn own_stickers(&self) -> &[cutlass_stickers::OwnSticker] {
+        &self.own_stickers
+    }
+
+    /// Import the files at `paths` as your own stickers, for every
+    /// project. A file that does not read is passed over and the notice
+    /// says why.
+    pub fn import_own_stickers(&mut self, paths: &[PathBuf]) -> Result<(), ShellError> {
+        let folder = self
+            .stickers_folder
+            .clone()
+            .ok_or_else(|| ShellError::Unavailable("there is no stickers folder".to_owned()))?;
+        let mut added = 0_usize;
+        let mut refused = None;
+        for path in paths {
+            match cutlass_stickers::import_own(&folder, path) {
+                Ok(_) => added += 1,
+                Err(why) => {
+                    let name = path
+                        .file_name()
+                        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+                    refused.get_or_insert(format!("{name} was not added: {why}"));
+                }
+            }
+        }
+        self.own_stickers = cutlass_stickers::own_stickers(&folder);
+        match (added, refused) {
+            (0, Some(why)) => return Err(ShellError::Unavailable(why)),
+            (_, Some(why)) => self.set_notice(why),
+            (1, None) => self.set_notice("Added 1 sticker to Yours".to_owned()),
+            (count, None) => self.set_notice(format!("Added {count} stickers to Yours")),
+        }
+        Ok(())
+    }
+
+    /// Delete your own sticker `card_id` from the stickers folder. The
+    /// projects it is placed in keep their copy.
+    pub fn delete_own_sticker(&mut self, card_id: &str) -> Result<(), ShellError> {
+        let folder = self
+            .stickers_folder
+            .clone()
+            .ok_or_else(|| ShellError::Unavailable("there is no stickers folder".to_owned()))?;
+        let file_name = card_id
+            .strip_prefix(OWN_STICKER_CARD_PREFIX)
+            .ok_or_else(|| ShellError::Unavailable("the card is not your sticker".to_owned()))?;
+        let removed = cutlass_stickers::remove_own(&folder, file_name);
+        self.own_stickers = cutlass_stickers::own_stickers(&folder);
+        removed.map_err(ShellError::Unavailable)
     }
 
     /// Add the shape shelf's `card_id` at the playhead, on the first sticker
@@ -14116,6 +14232,112 @@ mod tests {
         assert_eq!(desktop.marks().mark_out, Some(Micros(2_000_000)));
         desktop.select(None);
         assert!(desktop.toggle_active().is_err());
+    }
+
+    /// An 8 by 8 GIF of a red frame then a blue one, a tenth of a second
+    /// each.
+    fn red_blue_gif() -> Vec<u8> {
+        use cutlass_encode::{
+            CodecId, CodecParams, CpuFrame, Encoder, FrameInput, FrameTime, PixelFormat,
+        };
+        let frame = |color: [u8; 3], pts: i64| {
+            let bytes: Vec<u8> = (0..64)
+                .flat_map(|_| [color[0], color[1], color[2], 255])
+                .collect();
+            let time = FrameTime::new(pts, 1, 10).unwrap();
+            FrameInput::Cpu(CpuFrame::new(8, 8, PixelFormat::Rgba8, bytes, time).unwrap())
+        };
+        let mut encoder =
+            cutlass_gif::GifEncoder::open(&CodecParams::video(CodecId::Gif, 8, 8)).unwrap();
+        let mut packets = encoder.push_frame(&frame([220, 20, 20], 0)).unwrap();
+        packets.extend(encoder.push_frame(&frame([20, 20, 220], 1)).unwrap());
+        packets.extend(encoder.drain().unwrap());
+        packets
+            .iter()
+            .flat_map(|packet| packet.data.clone())
+            .collect()
+    }
+
+    #[test]
+    fn your_own_sticker_is_imported_once_for_every_project_and_plays() {
+        let temp = Temp::new();
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 64;
+        draft.canvas_config.height = 64;
+        let project = temp.path.join("Project");
+        Folder::new(draft).save(&project).unwrap();
+        let folder = temp.path.join("Stickers");
+        let gif = temp.path.join("Wave.gif");
+        std::fs::write(&gif, red_blue_gif()).unwrap();
+        let broken = temp.path.join("broken.png");
+        std::fs::write(&broken, b"no picture").unwrap();
+
+        let mut desktop = shell();
+        desktop.keep_stickers_folder(folder.clone());
+        assert!(desktop.own_stickers().is_empty());
+        // A file that does not read is passed over and named.
+        desktop
+            .import_own_stickers(&[gif.clone(), broken.clone()])
+            .unwrap();
+        assert_eq!(
+            desktop.notice(),
+            "broken.png was not added: the sticker is not a PNG"
+        );
+        assert!(desktop.import_own_stickers(&[broken]).is_err());
+        let names: Vec<&str> = desktop
+            .own_stickers()
+            .iter()
+            .map(|sticker| sticker.name.as_str())
+            .collect();
+        assert_eq!(names, ["Wave"]);
+        assert!(folder.join("Wave.gif").is_file());
+        let card = super::own_sticker_card(&desktop.own_stickers()[0]);
+        assert_eq!(card, "own-sticker:Wave.gif");
+
+        // Another shell, another day: the sticker is still there.
+        let mut desktop = shell();
+        desktop.keep_stickers_folder(folder.clone());
+        assert_eq!(desktop.own_stickers().len(), 1);
+        desktop.open_folder(&project).unwrap();
+        desktop.pixel_size = 0.001;
+        desktop.add_sticker(&card).unwrap();
+        let draft = desktop.draft().unwrap();
+        assert_eq!(draft.materials.videos.len(), 1);
+        assert_eq!(draft.materials.videos[0].kind, "sticker");
+        let stored = draft.materials.videos[0].path.clone();
+        assert!(stored.contains("own-sticker-"), "{stored}");
+        let picked = desktop.selected().cloned().unwrap();
+        let segment = draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| segment.id == picked)
+            .unwrap();
+        // A fifth of a second, played round fifteen times.
+        assert_eq!(segment.target, TimeRange::new(0, 3_000_000));
+
+        let middle = |desktop: &Shell| {
+            let picture = desktop.preview_bytes().unwrap();
+            let at = ((picture.height / 2) * picture.width + picture.width / 2) as usize * 4;
+            [picture.rgba[at], picture.rgba[at + 1], picture.rgba[at + 2]]
+        };
+        let red = middle(&desktop);
+        assert!(red[0] > 150 && red[2] < 100, "{red:?}");
+        desktop.seek(Micros(150_000));
+        let blue = middle(&desktop);
+        assert!(blue[2] > 150 && blue[0] < 100, "{blue:?}");
+        desktop.seek(Micros(250_000));
+        let again = middle(&desktop);
+        assert!(
+            again[0] > 150 && again[2] < 100,
+            "it plays round: {again:?}"
+        );
+
+        // Deleted from Yours, the project keeps its copy.
+        desktop.delete_own_sticker(&card).unwrap();
+        assert!(desktop.own_stickers().is_empty());
+        assert!(project.join(&stored).is_file());
+        assert!(desktop.add_sticker(&card).is_err());
     }
 
     #[test]

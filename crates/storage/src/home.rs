@@ -26,6 +26,7 @@ const PRESETS: &str = "Presets";
 const TEXT_PRESETS: &str = "text.json";
 const COLOUR_PRESETS: &str = "colour.json";
 const FONTS: &str = "Fonts";
+const STICKERS: &str = "Stickers";
 const ASSISTANT: &str = "Assistant";
 const NOTES: &str = "notes.md";
 
@@ -188,6 +189,13 @@ impl Home {
         self.root.join(FONTS)
     }
 
+    /// The stickers the person imports for every project, one file each.
+    /// The folder is made when the first is imported.
+    #[must_use]
+    pub fn stickers(&self) -> PathBuf {
+        self.root.join(STICKERS)
+    }
+
     fn folders(&self) -> [PathBuf; 6] {
         [
             self.projects(),
@@ -319,6 +327,7 @@ mod tests {
             root.join("Presets").join("colour.json")
         );
         assert_eq!(home.fonts(), root.join("Fonts"));
+        assert_eq!(home.stickers(), root.join("Stickers"));
         assert_eq!(home.templates(), root.join("Templates"));
     }
 

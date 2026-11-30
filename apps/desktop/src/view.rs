@@ -179,6 +179,10 @@ pub struct ViewState {
     wants_import: bool,
     /// The Text shelf asked for a subtitle file to bring in as captions.
     wants_captions: bool,
+    /// The Yours group's Import was pressed: the picker opens next frame.
+    wants_sticker: bool,
+    /// Your own sticker whose menu is open, and where.
+    own_sticker_menu: Option<(Pos2, String)>,
     /// The clip menu asked where the clip's missing file is now.
     wants_link: bool,
     export_open: bool,
@@ -337,6 +341,8 @@ impl Default for ViewState {
             wants_replace: false,
             wants_import: false,
             wants_captions: false,
+            wants_sticker: false,
+            own_sticker_menu: None,
             wants_link: false,
             export_open: false,
             project_dialog: None,
@@ -432,6 +438,9 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
     }
     if std::mem::take(&mut view.wants_captions) {
         view.dialogs.captions(parent);
+    }
+    if std::mem::take(&mut view.wants_sticker) {
+        view.dialogs.sticker(parent);
     }
     // Replace clip and Link to media are asked for from a menu, whose own
     // window is closing: the dialog waits until that window is gone.
@@ -2909,20 +2918,20 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
                 return;
             }
             let group = view.sticker_group;
-            if shelf == Shelf::Stickers && (group == YOURS || group == GIPHY) {
+            if shelf == Shelf::Stickers && group == GIPHY {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(if group == YOURS {
-                            "Stickers you make or import will show here."
-                        } else {
-                            "GIPHY search will show here."
-                        })
-                        .size(tokens::TYPE_SIZE)
-                        .color(tokens::MUTED),
+                        RichText::new("GIPHY search will show here.")
+                            .size(tokens::TYPE_SIZE)
+                            .color(tokens::MUTED),
                     );
                     inspector::later_badge(ui);
                 });
+                return;
+            }
+            if shelf == Shelf::Stickers && group == YOURS {
+                yours(shell, ui, view, &query);
                 return;
             }
             let mut cards = if bin {
@@ -3017,7 +3026,7 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
                     shell.add_adjustment()
                 } else if id.starts_with(cutlass_editor::FILTER_CARD_PREFIX) {
                     shell.add_filter(&id)
-                } else if id.starts_with(crate::shell::STICKER_CARD_PREFIX) {
+                } else if crate::shell::is_sticker_card(&id) {
                     shell.add_sticker(&id)
                 } else if id == cutlass_editor::PEN_CARD {
                     if shell.pen().is_some() {
@@ -3055,6 +3064,86 @@ fn source_switch(ui: &mut Ui, view: &mut ViewState) {
         view.library_stock = picked == 1;
         view.library_picked.clear();
         view.library_anchor = None;
+    }
+}
+
+/// The sticker shelf's Yours group: an Import button, then your own
+/// stickers, kept in the Cutlass folder for every project. A drag places
+/// one, as the catalog's stickers are placed, and a right click deletes it.
+fn yours(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, query: &str) {
+    ui.add_space(4.0);
+    let import = ui.add(
+        ui::Button::new("Import stickers")
+            .with_icon("plus")
+            .min_size(Vec2::new(0.0, 34.0))
+            .full_width()
+            .tip("Keep a PNG, GIF, WebP or Lottie file here for every project"),
+    );
+    if import.clicked() {
+        view.wants_sticker = true;
+    }
+    ui.add_space(8.0);
+    let wanted = query.trim().to_lowercase();
+    let mut cards: Vec<BinCard> = shell
+        .own_stickers()
+        .iter()
+        .filter(|sticker| wanted.is_empty() || sticker.name.to_lowercase().contains(&wanted))
+        .map(|sticker| BinCard {
+            id: crate::shell::own_sticker_card(sticker),
+            name: sticker.name.clone(),
+            meta: card_meta(cutlass_editor::sticker_length(sticker.seconds()).0),
+            on_timeline: false,
+            look: CardLook::Picture(None),
+        })
+        .collect();
+    if cards.is_empty() {
+        let message = if shell.own_stickers().is_empty() {
+            "Import a picture or animation to keep it here for every project."
+        } else {
+            "No matches."
+        };
+        ui.label(
+            RichText::new(message)
+                .size(tokens::TYPE_SIZE)
+                .color(tokens::MUTED),
+        );
+        return;
+    }
+    fill_looks(shell, ui.ctx(), &mut cards);
+    if let Some(id) = card_grid(shell, ui, view, &cards, false)
+        && let Err(error) = shell.add_sticker(&id)
+    {
+        shell.notice_error(&error);
+    }
+    own_sticker_menu(shell, ui, view);
+}
+
+/// The menu over your own sticker: Delete.
+fn own_sticker_menu(shell: &mut Shell, ui: &Ui, view: &mut ViewState) {
+    let Some((at, id)) = view.own_sticker_menu.clone() else {
+        return;
+    };
+    if let Some(pos) = secondary_click(ui)
+        && pos != at
+    {
+        view.own_sticker_menu = None;
+        return;
+    }
+    let shown = crate::menu::show(
+        ui.ctx(),
+        ui.scope_id().with("own-sticker-menu"),
+        at,
+        crate::menu::OWN_STICKER,
+        &|_| true,
+    );
+    if shown.picked.is_some_and(|item| item.id == "delete") {
+        view.own_sticker_menu = None;
+        view.library_picked.retain(|picked| *picked != id);
+        if let Err(error) = shell.delete_own_sticker(&id) {
+            shell.notice_error(&error);
+        }
+    } else if shown.picked.is_some() || shown.dismissed {
+        view.own_sticker_menu = None;
     }
 }
 
@@ -3601,6 +3690,12 @@ fn card_grid(
                 view.library_picked = vec![card.id.clone()];
                 view.library_anchor = Some(card.id.clone());
             }
+            if !bin
+                && card.id.starts_with(crate::shell::OWN_STICKER_CARD_PREFIX)
+                && let Some(at) = response.interact_pointer_pos()
+            {
+                view.own_sticker_menu = Some((at, card.id.clone()));
+            }
             if bin && let Some(at) = response.interact_pointer_pos() {
                 let target = if folder {
                     LibraryTarget::Folder(card.id.clone())
@@ -3947,7 +4042,52 @@ fn fill_looks(shell: &mut Shell, ctx: &egui::Context, cards: &mut [BinCard]) {
                         entry.1 = textures.frame;
                         entry.0.id()
                     } else {
-                        let Ok(rgba) = sticker_poster(sticker, width, height) else {
+                        let Ok(rgba) = sticker_poster(|side| sticker.rgba(side), width, height)
+                        else {
+                            continue;
+                        };
+                        let thumb = cutlass_engine::Thumb {
+                            width,
+                            height,
+                            rgba,
+                        };
+                        film_texture(ctx, textures, key, &thumb)
+                    };
+                    card.look = CardLook::Picture(Some((texture, [width, height])));
+                }
+                CardLook::Picture(_)
+                    if card.id.starts_with(crate::shell::OWN_STICKER_CARD_PREFIX) =>
+                {
+                    let Some(sticker) = shell
+                        .own_stickers()
+                        .iter()
+                        .find(|sticker| crate::shell::own_sticker_card(sticker) == card.id)
+                        .cloned()
+                    else {
+                        continue;
+                    };
+                    if !sticker.is_lottie() {
+                        // A picture's poster is its first frame, as any
+                        // picture file's is.
+                        if let Some((key, Some(thumb))) = shell.file_poster(&sticker.path) {
+                            let texture = film_texture(ctx, textures, key, &thumb);
+                            card.look =
+                                CardLook::Picture(Some((texture, [thumb.width, thumb.height])));
+                        }
+                        continue;
+                    }
+                    let key = cutlass_engine::ThumbKey {
+                        path: sticker.path.clone(),
+                        time: Micros(0),
+                    };
+                    let (width, height) = (96, 64);
+                    let texture = if let Some(entry) = textures.shown.get_mut(&key) {
+                        entry.1 = textures.frame;
+                        entry.0.id()
+                    } else {
+                        let Ok(rgba) =
+                            sticker_poster(|side| sticker.lottie_rgba(side), width, height)
+                        else {
                             continue;
                         };
                         let thumb = cutlass_engine::Thumb {
@@ -4319,12 +4459,12 @@ const EFFECT_STILLS_A_FRAME: usize = 12;
 /// A sticker on a clear card `width` by `height`, as tall as the card and
 /// in the middle, so the card's cover crop keeps all of it.
 fn sticker_poster(
-    sticker: &cutlass_stickers::Sticker,
+    draw: impl FnOnce(u32) -> Result<Vec<u8>, String>,
     width: u32,
     height: u32,
 ) -> Result<Vec<u8>, String> {
     let side = height.min(width);
-    let drawn = sticker.rgba(side)?;
+    let drawn = draw(side)?;
     let mut rgba = vec![0_u8; (width * height * 4) as usize];
     let left = (width - side) / 2;
     let top = (height - side) / 2;
@@ -11051,6 +11191,7 @@ fn apply_dialog(shell: &mut Shell, view: &mut ViewState, finished: Finished) {
         Picker::OpenProject => shell.open_folder(&path),
         Picker::Import => shell.start_import(&path),
         Picker::Captions => shell.import_captions(&path),
+        Picker::Sticker => shell.import_own_stickers(&[path]),
         Picker::SaveExport => {
             view.export_path = path.display().to_string();
             write_export(shell, view)
@@ -16432,6 +16573,103 @@ mod tests {
             shell.draft().unwrap().tracks[0].segments[0].clip,
             before,
             "painting does not move the clip"
+        );
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn the_yours_group_imports_a_sticker_adds_it_and_deletes_it() {
+        let temp = std::env::temp_dir().join(format!("cutlass-yours-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let project = temp.join("Project");
+        cutlass_store::Folder::new(cutlass_model::Draft::empty("draft"))
+            .save(&project)
+            .unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.keep_stickers_folder(temp.join("Stickers"));
+        shell.open_folder(&project).unwrap();
+        let mut view = ViewState::new();
+        view.library_shelf = Shelf::Stickers;
+        view.sticker_group = YOURS;
+        let ctx = egui::Context::default();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 1600.0)));
+        let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: screen,
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let press =
+            |pos: Pos2, button: egui::PointerButton, pressed: bool| egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+        let click = |shell: &mut Shell, view: &mut ViewState, at: Pos2, button| {
+            frame(shell, view, vec![egui::Event::PointerMoved(at)]);
+            frame(
+                shell,
+                view,
+                vec![press(at, button, true), press(at, button, false)],
+            );
+        };
+        let output = frame(&mut shell, &mut view, Vec::new());
+        assert!(
+            text_pos(
+                &output,
+                "Import a picture or animation to keep it here for every project."
+            )
+            .is_some()
+        );
+        let button =
+            text_pos(&output, "Import stickers").expect("the button") + Vec2::new(4.0, 6.0);
+        click(&mut shell, &mut view, button, egui::PointerButton::Primary);
+        assert!(view.wants_sticker);
+        view.wants_sticker = false;
+
+        // The file the picker hands back is kept and shows as a card.
+        let heart = temp.join("Big heart.png");
+        std::fs::write(
+            &heart,
+            cutlass_stickers::sticker("heart").unwrap().bytes().unwrap(),
+        )
+        .unwrap();
+        view.dialogs.finish_for_test(Picker::Sticker, Some(heart));
+        frame(&mut shell, &mut view, Vec::new());
+        let output = frame(&mut shell, &mut view, Vec::new());
+        assert_eq!(shell.notice(), "Added 1 sticker to Yours");
+        assert_eq!(shell.own_stickers().len(), 1);
+        let card = text_pos(&output, "Big heart").expect("the card") - Vec2::new(0.0, 30.0);
+
+        // A click picks it, as the catalog's cards are picked; its id
+        // places it.
+        click(&mut shell, &mut view, card, egui::PointerButton::Primary);
+        assert_eq!(view.library_picked, ["own-sticker:Big heart.png"]);
+        shell.add_sticker(&view.library_picked[0]).unwrap();
+        let draft = shell.draft().unwrap();
+        assert_eq!(draft.materials.videos.len(), 1);
+        assert!(draft.materials.videos[0].path.contains("own-sticker-"));
+
+        // A right click opens its menu, and Delete takes it out of Yours.
+        click(&mut shell, &mut view, card, egui::PointerButton::Secondary);
+        assert!(view.own_sticker_menu.is_some());
+        let output = frame(&mut shell, &mut view, Vec::new());
+        let delete = text_pos(&output, "Delete").expect("the menu") + Vec2::new(4.0, 6.0);
+        click(&mut shell, &mut view, delete, egui::PointerButton::Primary);
+        assert!(shell.own_stickers().is_empty());
+        assert!(view.own_sticker_menu.is_none());
+        assert_eq!(
+            shell.draft().unwrap().materials.videos.len(),
+            1,
+            "the clip stays"
         );
         let _ = std::fs::remove_dir_all(&temp);
     }

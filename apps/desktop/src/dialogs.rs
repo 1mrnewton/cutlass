@@ -17,6 +17,8 @@ pub(crate) enum Picker {
     Import,
     /// An SRT or LRC file to bring in as captions.
     Captions,
+    /// A picture or Lottie file to keep as your own sticker.
+    Sticker,
     SaveExport,
     SaveStill,
     SaveLog,
@@ -176,6 +178,21 @@ impl Dialogs {
     pub(crate) fn captions(&mut self, parent: Option<&eframe::Frame>) {
         let dialog = dialog(parent).add_filter("Subtitles", &["srt", "lrc", "SRT", "LRC"]);
         self.start(Picker::Captions, async move {
+            dialog
+                .pick_file()
+                .await
+                .map(|file| file.path().to_path_buf())
+        });
+    }
+
+    pub(crate) fn sticker(&mut self, parent: Option<&eframe::Frame>) {
+        let mut kinds: Vec<String> = cutlass_stickers::OWN_EXTENSIONS
+            .iter()
+            .map(|kind| (*kind).to_owned())
+            .collect();
+        kinds.extend(kinds.clone().iter().map(|kind| kind.to_uppercase()));
+        let dialog = dialog(parent).add_filter("Stickers", &kinds);
+        self.start(Picker::Sticker, async move {
             dialog
                 .pick_file()
                 .await

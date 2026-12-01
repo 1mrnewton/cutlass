@@ -607,6 +607,29 @@ pub trait Backend {
         cos: &Self::Tensor,
         sin: &Self::Tensor,
     ) -> Result<Self::Tensor, MlError>;
+
+    /// Whether the maps written from here on are kept in full precision
+    /// (`full`) or as the backend keeps them, which may be in f16; it
+    /// answers what was asked before, to put back. A backend that keeps
+    /// every map in f32, as the CPU does, does nothing.
+    fn set_full_precision(&mut self, full: bool) -> bool {
+        let _ = full;
+        true
+    }
+
+    /// `run` with the maps it writes kept in full precision (see
+    /// [`Backend::set_full_precision`]): the operations a model's
+    /// accuracy rests on, on a backend that otherwise keeps its maps in
+    /// f16. Maps of either precision go into any operation.
+    fn in_full_precision<R>(&mut self, run: impl FnOnce(&mut Self) -> R) -> R
+    where
+        Self: Sized,
+    {
+        let was = self.set_full_precision(true);
+        let answer = run(self);
+        self.set_full_precision(was);
+        answer
+    }
 }
 
 /// The most attention scores [`Backend::attention`] writes out at a time

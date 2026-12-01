@@ -1370,10 +1370,59 @@ fn a_graph_storing_half_holds_f16() {
     assert_eq!(got, want);
     let doubled = b.binary(Binary::Add, &t, &t).unwrap();
     assert_eq!(b.read(&doubled).unwrap()[..2], [0.199_951_17, -6.0]);
+    // A map in f32 goes into an operation of a graph storing f16, and
+    // the other way, turned as it is read.
     let mut full = GpuGraph::new(Arc::clone(&gpu));
     let other = full.tensor(&values, Shape::rows(1, 5)).unwrap();
-    assert!(b.binary(Binary::Add, &t, &other).is_err());
-    assert!(full.unary(Act::Relu, &t).is_err());
+    let sum = b.binary(Binary::Add, &t, &other).unwrap();
+    assert_eq!(b.read(&sum).unwrap()[..2], [0.199_951_17, -6.0]);
+    let relu = full.unary(Act::Relu, &t).unwrap();
+    assert_eq!(
+        full.read(&relu).unwrap()[..3],
+        [0.099_975_586, 0.0, 65504.0]
+    );
+}
+
+/// What a graph storing f16 writes in full precision keeps what f16
+/// would round or lose, and goes into the operations after it.
+#[test]
+fn a_graph_storing_half_writes_f32_where_asked() {
+    let Some(gpu) = gpu() else { return };
+    let mut b = GpuGraph::new(Arc::clone(&gpu)).storing_half();
+    if !b.half_storage() {
+        eprintln!("skipped: no f16 on {}", gpu.name());
+        return;
+    }
+    let values = [0.1, -3.0, 65504.0, 1e-8, 70000.0];
+    let shape = Shape::rows(1, 5);
+    let (precise, doubled) = b.in_full_precision(|b| {
+        let t = b.tensor(&values, shape).unwrap();
+        let doubled = b.binary(Binary::Add, &t, &t).unwrap();
+        (t, doubled)
+    });
+    assert!(b.half_storage(), "back to f16 after");
+    assert_eq!(b.read(&precise).unwrap(), values);
+    assert_eq!(
+        b.read(&doubled).unwrap(),
+        [0.2, -6.0, 131_008.0, 2e-8, 140_000.0]
+    );
+    // Back in f16, the f32 map is rounded as it is read.
+    let rounded = b.unary(Act::Relu, &precise).unwrap();
+    assert_eq!(
+        b.read(&rounded).unwrap(),
+        [0.099_975_586, 0.0, 65504.0, 0.0, f32::INFINITY]
+    );
+    // Nested, the outer setting comes back.
+    b.in_full_precision(|b| {
+        assert!(!b.half_storage());
+        b.in_full_precision(|b| assert!(!b.half_storage()));
+        assert!(!b.half_storage());
+    });
+    assert!(b.half_storage());
+    // A graph storing f32 stays in f32.
+    let mut full = GpuGraph::new(Arc::clone(&gpu));
+    assert!(full.set_full_precision(false));
+    assert!(!full.half_storage());
 }
 
 #[test]

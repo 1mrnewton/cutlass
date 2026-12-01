@@ -47,6 +47,11 @@ fn hole(x0: usize, x1: usize) -> Vec<u8> {
         .collect()
 }
 
+/// Where the follower is sure of the object: all of `hole`.
+fn sure(hole: &[u8]) -> Vec<bool> {
+    hole.iter().map(|v| *v == 255).collect()
+}
+
 /// `rgb` with its hole painted magenta: the object to take out.
 fn covered(rgb: &[u8], hole: &[u8]) -> Vec<u8> {
     let mut out = rgb.to_vec();
@@ -100,7 +105,7 @@ fn a_still_shot_borrows_the_background_from_the_frames_around() {
     let mut asked = 0;
     let filled = fill_frame(
         &frame,
-        &here,
+        (&here, &sure(&here)),
         (W, H),
         &near,
         &mut same,
@@ -149,7 +154,7 @@ fn what_walked_through_in_one_frame_is_outvoted() {
     let mut asked = 0;
     let filled = fill_frame(
         &frame,
-        &here,
+        (&here, &sure(&here)),
         (W, H),
         &near,
         &mut same,
@@ -159,6 +164,70 @@ fn what_walked_through_in_one_frame_is_outvoted() {
     .unwrap();
     assert_eq!(asked, 0);
     assert_eq!(filled.rgb, back);
+}
+
+#[test]
+fn what_lenders_show_of_the_object_itself_is_invented() {
+    let back = pattern(0);
+    let here = hole(10, 18);
+    let frame = covered(&back, &here);
+    // Each frame around shows most of the object where their follower
+    // missed it, as a hand it took for another's: lent, it would put the
+    // object back.
+    let away = hole(30, 38);
+    let mut missed = covered(&back, &away);
+    for y in 8..20 {
+        for x in 10..16 {
+            missed[(y * W + x) * 3..(y * W + x) * 3 + 3].copy_from_slice(&[250, 6, 248]);
+        }
+    }
+    let near = [
+        Near {
+            offset: -1,
+            rgb: &missed,
+            hole: &away,
+        },
+        Near {
+            offset: 1,
+            rgb: &missed,
+            hole: &away,
+        },
+    ];
+    let mut asked = 0;
+    let filled = fill_frame(
+        &frame,
+        (&here, &sure(&here)),
+        (W, H),
+        &near,
+        &mut same,
+        None,
+        &mut green(&mut asked),
+    )
+    .unwrap();
+    assert!(asked > 0);
+    for y in 8..20 {
+        for x in 10..16 {
+            let at = (y * W + x) * 3;
+            assert_eq!(&filled.rgb[at..at + 3], &[0, 255, 0], "({x}, {y})");
+        }
+    }
+    // Where the follower was unsure, the lent colour is taken as it is.
+    let mut asked = 0;
+    let filled = fill_frame(
+        &frame,
+        (&here, &[false; W * H]),
+        (W, H),
+        &near,
+        &mut same,
+        None,
+        &mut green(&mut asked),
+    )
+    .unwrap();
+    assert_eq!(asked, 0);
+    assert_eq!(
+        &filled.rgb[(8 * W + 10) * 3..(8 * W + 10) * 3 + 3],
+        &[250, 6, 248]
+    );
 }
 
 #[test]
@@ -188,7 +257,7 @@ fn frames_that_disagree_lend_nothing() {
     let mut asked = 0;
     fill_frame(
         &frame,
-        &here,
+        (&here, &sure(&here)),
         (W, H),
         &near,
         &mut same,
@@ -214,7 +283,7 @@ fn what_no_frame_shows_is_invented_and_evened_with_the_frame_before() {
     let mut asked = 0;
     let filled = fill_frame(
         &frame,
-        &here,
+        (&here, &sure(&here)),
         (W, H),
         &near,
         &mut same,
@@ -238,7 +307,7 @@ fn what_no_frame_shows_is_invented_and_evened_with_the_frame_before() {
     let mut asked = 0;
     let next = fill_frame(
         &frame,
-        &here,
+        (&here, &sure(&here)),
         (W, H),
         &near,
         &mut same,
@@ -270,7 +339,7 @@ fn a_moving_camera_lends_once_lined_up() {
     let mut asked = 0;
     let filled = fill_frame(
         &frame,
-        &here,
+        (&here, &sure(&here)),
         (W, H),
         &near,
         &mut slid,
@@ -316,7 +385,7 @@ fn the_move_is_searched_only_when_the_guess_does_not_hold() {
     let mut asked = 0;
     let filled = fill_frame(
         &frame,
-        &here,
+        (&here, &sure(&here)),
         (W, H),
         &near,
         &mut guessed,
@@ -343,7 +412,7 @@ fn a_frame_that_does_not_line_up_lends_nothing() {
     let mut asked = 0;
     let filled = fill_frame(
         &frame,
-        &here,
+        (&here, &sure(&here)),
         (W, H),
         &near,
         &mut same,
@@ -362,7 +431,7 @@ fn a_frame_with_no_hole_is_left_as_it_is() {
     let mut asked = 0;
     let filled = fill_frame(
         &frame,
-        &none,
+        (&none, &sure(&none)),
         (W, H),
         &[],
         &mut same,
@@ -755,6 +824,11 @@ fn trace_a_project_clip() {
         &encoders(),
         &mut follower,
         &mut |image, hole| {
+            if to > 0 && k > to {
+                return Err(VisionError::Model {
+                    message: "traced far enough".to_owned(),
+                });
+            }
             let timer = std::time::Instant::now();
             let made = inpainter.fill(image, hole)?;
             filling += timer.elapsed();
@@ -783,9 +857,13 @@ fn trace_a_project_clip() {
             }
             true
         },
-    )
-    .unwrap();
-    fs::copy(&file, out.join("traced.mp4")).unwrap();
+    );
+    // Stopped past CUTLASS_TRACE_TO: no video, only the frames.
+    if let Ok(file) = file {
+        fs::copy(&file, out.join("traced.mp4")).unwrap();
+    } else if to == 0 {
+        file.unwrap();
+    }
     eprintln!(
         "{k} frames invented in {:.2?}: following {:.2?}, the fill model {filling:.2?}",
         started.elapsed(),

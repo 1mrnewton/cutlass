@@ -89,6 +89,19 @@ const HOLE_LEVEL: u8 = 24;
 /// otherwise be copied in.
 const LEND_MARGIN: f64 = 0.015;
 
+/// The follower's level from which it is sure a pixel is the object.
+const CORE_LEVEL: u8 = 128;
+
+/// A colour lent within this many 8-bit levels, on average, of the
+/// object's own where the follower is sure of it is the object again: a
+/// part of it (a hand, say) the lender's follower missed. It is left for
+/// the model instead.
+const OWN: u16 = 20;
+
+/// Such refused pixels in specks narrower than twice this are lent after
+/// all: background that happens to match the object's colour.
+const SPECK: usize = 2;
+
 /// How far what is left to invent grows before the fill model sees it, as
 /// a share of the short side. What the follower left of the object at its
 /// edge (a rim of hair or sleeve, or the object as a frame that also
@@ -165,7 +178,8 @@ pub(crate) struct Borrowed {
     still_before: bool,
 }
 
-/// Fill `rgb`'s `hole` (both `width` by `height`) from `near`, each lined
+/// Fill `rgb`'s `hole` (both `width` by `height`, with where the follower
+/// is sure of the object) from `near`, each lined
 /// up by `warp` (from its offset, and whether to search rather than take
 /// the guess; `None` when it cannot be), then with `invent` for what none
 /// of them shows. `before` is the frame before as filled, which evens out
@@ -173,14 +187,14 @@ pub(crate) struct Borrowed {
 #[cfg(test)]
 pub(crate) fn fill_frame(
     rgb: &[u8],
-    hole: &[u8],
+    (hole, core): (&[u8], &[bool]),
     size: (usize, usize),
     near: &[Near<'_>],
     warp: &mut dyn FnMut(isize, bool) -> Option<Warp>,
     before: Option<&Filled>,
     invent: &mut Invent<'_>,
 ) -> Result<Filled, VisionError> {
-    let borrowed = borrow_frame(rgb, hole, size, near, warp);
+    let borrowed = borrow_frame(rgb, hole, core, size, near, warp);
     finish_frame(borrowed, size, before, invent)
 }
 
@@ -190,6 +204,7 @@ pub(crate) fn fill_frame(
 pub(crate) fn borrow_frame(
     rgb: &[u8],
     hole: &[u8],
+    core: &[bool],
     (width, height): (usize, usize),
     near: &[Near<'_>],
     warp: &mut dyn FnMut(isize, bool) -> Option<Warp>,
@@ -244,9 +259,28 @@ pub(crate) fn borrow_frame(
             }
         }
     }
-    for (spot, at) in spots.iter().enumerate() {
-        if let Some(agreed) = agreed(&seen[spot]) {
-            out[at * 3..at * 3 + 3].copy_from_slice(&agreed);
+    let agreed: Vec<Option<[u8; 3]>> = seen.iter().map(|seen| agreed(seen)).collect();
+    // Where the lenders agree on the object's own colour, in more than
+    // specks.
+    let mut own = vec![0_u8; pixels];
+    for (at, colour) in spots.iter().zip(&agreed) {
+        if let Some(colour) = colour
+            && core.get(*at) == Some(&true)
+            && (0..3)
+                .map(|c| u16::from(colour[c].abs_diff(rgb[at * 3 + c])))
+                .sum::<u16>()
+                <= OWN * 3
+        {
+            own[*at] = 255;
+        }
+    }
+    shrink_hole(&mut own, width, height, SPECK);
+    grow_hole(&mut own, width, height, SPECK);
+    for (at, colour) in spots.iter().zip(agreed) {
+        if let Some(colour) = colour
+            && own[*at] == 0
+        {
+            out[at * 3..at * 3 + 3].copy_from_slice(&colour);
             left[*at] = 0;
         }
     }
@@ -303,6 +337,20 @@ pub(crate) fn finish_frame(
     Ok(Filled { rgb: out, invented })
 }
 
+/// `hole` with every pixel within `r` of its outside taken out of it.
+fn shrink_hole(hole: &mut [u8], width: usize, height: usize, r: usize) {
+    for value in hole.iter_mut() {
+        *value = 255 - *value;
+    }
+    grow_hole(hole, width, height, r);
+    for value in hole.iter_mut() {
+        *value = 255 - *value;
+    }
+}
+
+/// A frame's hole, where it may not lend, and where the follower is sure.
+type Holes = (Vec<u8>, Vec<u8>, Vec<bool>);
+
 /// A frame read for filling.
 struct Held {
     at: usize,
@@ -310,6 +358,8 @@ struct Held {
     hole: Vec<u8>,
     /// Where it may not lend: its hole and a margin past it.
     lend: Vec<u8>,
+    /// Where the follower is sure of the object.
+    core: Vec<bool>,
     backdrop: Backdrop,
     /// How its background lies against the first frame's, from the moves
     /// between neighbouring frames: a guess for lining it up with another.
@@ -504,20 +554,21 @@ pub(crate) fn remove_with(
     let margin = (LEND_MARGIN * f64::from(width.min(height))).round() as usize;
     let (w, h) = (width as usize, height as usize);
     // Each frame's hole, and where it may not lend.
-    let hole_of = |k: usize| -> Result<(Vec<u8>, Vec<u8>), EnhanceJobError> {
+    let hole_of = |k: usize| -> Result<Holes, EnhanceJobError> {
         let (packed, fw, fh) = followed.get(k).ok_or_else(|| lost(k))?;
         if (*fw, *fh) != (width, height) {
             return Err(lost(k));
         }
-        let mut hole: Vec<u8> = packed
-            .unpack()
+        let soft = packed.unpack();
+        let core: Vec<bool> = soft.iter().map(|v| *v >= CORE_LEVEL).collect();
+        let mut hole: Vec<u8> = soft
             .iter()
             .map(|v| if *v >= HOLE_LEVEL { 255 } else { 0 })
             .collect();
         grow_hole(&mut hole, w, h, grow);
         let mut lend = hole.clone();
         grow_hole(&mut lend, w, h, margin);
-        Ok((hole, lend))
+        Ok((hole, lend, core))
     };
 
     let (start, times) = matte_times(&stretch, &ask.range)?;
@@ -564,7 +615,7 @@ pub(crate) fn remove_with(
             if (fw, fh) != (width, height) {
                 return Err(lost(next));
             }
-            let (hole, lend) = hole_of(next)?;
+            let (hole, lend, core) = hole_of(next)?;
             let gray = Gray::from_rgb(width, height, &rgb).map_err(|error| {
                 EnhanceJobError::Clip(cutlass_eval::EnhanceError::Frame {
                     reason: error.to_string(),
@@ -585,6 +636,7 @@ pub(crate) fn remove_with(
                 rgb,
                 hole,
                 lend,
+                core,
                 backdrop,
                 world,
             });
@@ -699,7 +751,9 @@ fn borrow_at(
             shrink: f64::from(factor),
         })
     };
-    Some(borrow_frame(&here.rgb, &here.hole, size, &near, &mut warp))
+    Some(borrow_frame(
+        &here.rgb, &here.hole, &here.core, size, &near, &mut warp,
+    ))
 }
 
 /// How far from the frame filled a frame may lend, as far as
@@ -707,7 +761,7 @@ fn borrow_at(
 /// hole and margin, and its grey copy's pyramid.
 fn reach_for(w: usize, h: usize) -> usize {
     let factor = shrink(w as u32, h as u32) as usize;
-    let each = w * h * 5 + (w / factor) * (h / factor) * 17;
+    let each = w * h * 6 + (w / factor) * (h / factor) * 17;
     let far = FAR.last().copied().unwrap_or(NEAR);
     (WINDOW_BYTES / each.max(1) / 2).clamp(NEAR, far)
 }

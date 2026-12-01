@@ -137,7 +137,10 @@ fn the_gpu_makes_what_the_cpu_makes() {
         .zip(&b.values)
         .map(|(x, y)| (x - y).abs())
         .fold(0.0, f32::max);
-    assert!(worst < 1e-4 * largest.max(1.0), "{worst} of {largest}");
+    // The GPU keeps its maps in f16, each value rounded by up to 2⁻¹¹
+    // (4.9e-4) of itself each time it is stored: 3.5e-4 here, where
+    // keeping them in f32 came within 1e-4.
+    assert!(worst < 1e-3 * largest.max(1.0), "{worst} of {largest}");
     // Not a flat answer, which any two backends would agree on.
     let least = a.values.iter().copied().fold(f32::MAX, f32::min);
     assert!(largest - least > 1e-3, "{least} to {largest}");
@@ -297,7 +300,7 @@ fn depth_1080p_on_the_cpu() {
 #[test]
 #[ignore = "a profile on made-up weights; run with --release --ignored --nocapture"]
 fn depth_profile_on_the_gpu() {
-    use crate::engine::Place;
+    use crate::engine::{Half, Place};
     use crate::timed::Timed;
     if !gpu_or_skip() {
         return;
@@ -313,7 +316,7 @@ fn depth_profile_on_the_gpu() {
     let rgb = frame(1920, 1080);
     let values = scaled(&image(1920, 1080, &rgb), h, w);
     let shape = Shape::image(h, w, 3);
-    let mut plain = Place::graph(&gpu, false);
+    let mut plain = Place::graph(&gpu, Half::NONE);
     let net = Net::new(&mut plain, &weights).unwrap();
     for _ in 0..4 {
         let started = Instant::now();
@@ -328,7 +331,7 @@ fn depth_profile_on_the_gpu() {
             started.elapsed()
         );
     }
-    let mut graph = Place::graph(&gpu, false);
+    let mut graph = Place::graph(&gpu, Half::NONE);
     let sync = graph.tensor(&[0.0], Shape::image(1, 1, 1)).unwrap();
     let mut b = Timed {
         b: &mut graph,

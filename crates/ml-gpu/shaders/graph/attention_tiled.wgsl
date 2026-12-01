@@ -46,10 +46,10 @@ struct Params {
     pad1: u32,
 }
 
-@group(0) @binding(0) var<storage, read> q: array<vec4<f32>>;
-@group(0) @binding(1) var<storage, read> k: array<vec4<f32>>;
-@group(0) @binding(2) var<storage, read> v: array<vec4<f32>>;
-@group(0) @binding(3) var<storage, read_write> out: array<vec4<f32>>;
+@group(0) @binding(0) var<storage, read> q: array<vec4<sf>>;
+@group(0) @binding(1) var<storage, read> k: array<vec4<sf>>;
+@group(0) @binding(2) var<storage, read> v: array<vec4<sf>>;
+@group(0) @binding(3) var<storage, read_write> out: array<vec4<sf>>;
 @group(0) @binding(4) var<uniform> p: Params;
 
 // Rows and keys of the score tile by invocations.
@@ -177,11 +177,11 @@ fn main(
         for (var dq = 0u; dq < D4; dq++) {
             var qs: array<vec4<f32>, SR>;
             // unroll i SR
-            qs[i] = q[qa[i] + dq];
+            qs[i] = vec4<f32>(q[qa[i] + dq]);
             // end unroll
             // unroll j SC
             {
-                let kk = k[ka[j] + dq];
+                let kk = vec4<f32>(k[ka[j] + dq]);
                 // unroll i SR
                 s[i * SC + j] += dot(qs[i], kk);
                 // end unroll
@@ -276,7 +276,7 @@ fn main(
             // end unroll
             // unroll t TC4
             {
-                let vv = v[va + cg + t * CG];
+                let vv = vec4<f32>(v[va + cg + t * CG]);
                 // unroll r TR
                 acc[r * TC4 + t] = fma(vec4<f32>(ps[r]), vv, acc[r * TC4 + t]);
                 // end unroll
@@ -319,7 +319,7 @@ fn main(
                 at = ((image_of * p.m + row0 + row) * p.heads + batch % p.heads) * D4;
             }
             // unroll t TC4
-            out[at + cg + t * CG] = acc[r * TC4 + t] * inverse;
+            out[at + cg + t * CG] = vec4<sf>(acc[r * TC4 + t] * inverse);
             // end unroll
         }
     }

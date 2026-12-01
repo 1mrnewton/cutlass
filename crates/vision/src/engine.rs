@@ -1,5 +1,5 @@
 //! Where a model on cutlass-ml runs: the CPU, or the shared GPU in 32-bit
-//! floats or in half precision. A model is written once against
+//! floats or partly in half precision. A model is written once against
 //! [`Backend`] and built for whichever this picks.
 
 use std::collections::HashMap;
@@ -16,31 +16,72 @@ use crate::device::{self, Compute};
 #[derive(Clone)]
 pub(crate) enum Place {
     Cpu,
-    Gpu { gpu: Arc<Gpu>, half: bool },
+    Gpu { gpu: Arc<Gpu>, half: Half },
+}
+
+/// What a model on the GPU does in 16-bit floats: its convolutions'
+/// multiplies ([`GpuGraph::half`]), and the maps it keeps between
+/// operations ([`GpuGraph::storing_half`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Half {
+    pub(crate) multiply: bool,
+    pub(crate) store: bool,
+}
+
+impl Half {
+    /// Everything in 32-bit floats.
+    pub(crate) const NONE: Self = Self {
+        multiply: false,
+        store: false,
+    };
+    /// The convolutions multiplied in half precision.
+    pub(crate) const MULTIPLY: Self = Self {
+        multiply: true,
+        store: false,
+    };
+    /// The maps kept in half precision, worked on in 32-bit floats.
+    pub(crate) const STORE: Self = Self {
+        multiply: false,
+        store: true,
+    };
+    /// Both.
+    pub(crate) const ALL: Self = Self {
+        multiply: true,
+        store: true,
+    };
 }
 
 impl Place {
-    /// `compute`'s processor. `quick_half` asks for half precision, which
-    /// a model gets on a GPU trusted with it.
-    pub(crate) fn of(compute: Compute, quick_half: bool) -> Result<Self, VisionError> {
+    /// `compute`'s processor. `quick_half` asks for what may run in half
+    /// precision, which a model gets on a GPU trusted with it.
+    pub(crate) fn of(compute: Compute, quick_half: Half) -> Result<Self, VisionError> {
         match compute {
             Compute::Cpu => Ok(Self::Cpu),
             Compute::Gpu => {
                 let gpu = Gpu::shared().map_err(|_| VisionError::NoGpu)?;
                 Ok(Self::Gpu {
                     gpu,
-                    half: quick_half && device::half_trusted(),
+                    half: if device::half_trusted() {
+                        quick_half
+                    } else {
+                        Half::NONE
+                    },
                 })
             }
         }
     }
 
     /// A graph to record one run on.
-    pub(crate) fn graph(gpu: &Arc<Gpu>, half: bool) -> GpuGraph {
-        if half {
+    pub(crate) fn graph(gpu: &Arc<Gpu>, half: Half) -> GpuGraph {
+        let graph = if half.multiply {
             GpuGraph::half(Arc::clone(gpu))
         } else {
             GpuGraph::new(Arc::clone(gpu))
+        };
+        if half.store {
+            graph.storing_half()
+        } else {
+            graph
         }
     }
 }

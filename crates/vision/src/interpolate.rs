@@ -32,7 +32,7 @@ use cutlass_ml::graph::{Act, Backend, Binary, ConvSpec, Cpu, Outside, Post, Resi
 use cutlass_ml_gpu::{Gpu, GpuGraph};
 
 use crate::device::Compute;
-use crate::engine::{Place, Source, model_error};
+use crate::engine::{Half, Place, Source, model_error};
 use crate::enhance::to_byte;
 use crate::{Image, VisionError};
 
@@ -472,7 +472,7 @@ impl Interpolator {
     /// The model from weights by name, built for `compute`, in full
     /// precision.
     pub(crate) fn from(weights: &dyn Source, compute: Compute) -> Result<Self, VisionError> {
-        let net = match Place::of(compute, false)? {
+        let net = match Place::of(compute, Half::NONE)? {
             Place::Cpu => Net::Cpu(
                 Rife::new(&mut Cpu, weights).map_err(model_error)?,
                 Mutex::new(None),

@@ -26,9 +26,9 @@ struct Params {
     pad2: u32,
 }
 
-@group(0) @binding(0) var<storage, read> a: array<f32>;
-@group(0) @binding(1) var<storage, read> b: array<f32>;
-@group(0) @binding(2) var<storage, read_write> c: array<f32>;
+@group(0) @binding(0) var<storage, read> a: array<sf>;
+@group(0) @binding(1) var<storage, read> b: array<sf>;
+@group(0) @binding(2) var<storage, read_write> c: array<sf>;
 @group(0) @binding(3) var<uniform> p: Params;
 
 // Step `s` of the 16, then the tile's 64 rows (or columns) four to a
@@ -40,14 +40,14 @@ var<workgroup> tile_b: array<vec4<f32>, 256>;
 // `matrix[base + row * stride + step]`, or 0 past an edge.
 fn a_at(base: u32, row: u32, step: u32) -> f32 {
     if (row < p.m && step < p.k) {
-        return a[base + row * p.a_row + step];
+        return f32(a[base + row * p.a_row + step]);
     }
     return 0.0;
 }
 
 fn b_at(base: u32, row: u32, step: u32) -> f32 {
     if (row < p.n && step < p.k) {
-        return b[base + row * p.b_row + step];
+        return f32(b[base + row * p.b_row + step]);
     }
     return 0.0;
 }
@@ -94,7 +94,7 @@ fn main(
                 let at = b_base + along * p.b_row + col;
                 for (var j = 0u; j < 4u; j++) {
                     if (col + j < p.n) {
-                        four[j] = b[at + j];
+                        four[j] = f32(b[at + j]);
                     }
                 }
             }
@@ -119,7 +119,7 @@ fn main(
         for (var j = 0u; j < 4u; j++) {
             let col = col0 + local.x * 4u + j;
             if (col < p.n) {
-                c[c_base + row * p.c_row + col] = acc[i][j];
+                c[c_base + row * p.c_row + col] = sf(acc[i][j]);
             }
         }
     }

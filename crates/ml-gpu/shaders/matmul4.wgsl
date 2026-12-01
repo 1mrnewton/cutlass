@@ -32,10 +32,10 @@ struct Params {
     pad2: u32,
 }
 
-@group(0) @binding(0) var<storage, read> a: array<vec4<f32>>;
-@group(0) @binding(1) var<storage, read> b: array<f32>; // across
-@group(0) @binding(1) var<storage, read> b: array<vec4<f32>>; // down
-@group(0) @binding(2) var<storage, read_write> c: array<f32>;
+@group(0) @binding(0) var<storage, read> a: array<vec4<sf>>;
+@group(0) @binding(1) var<storage, read> b: array<sf>; // across
+@group(0) @binding(1) var<storage, read> b: array<vec4<sf>>; // down
+@group(0) @binding(2) var<storage, read_write> c: array<sf>;
 @group(0) @binding(3) var<uniform> p: Params;
 
 // Each of the tile's 128 rows by its four steps of four; each of the 16
@@ -66,7 +66,7 @@ fn main(
             let r = row0 + row;
             var four = vec4<f32>(0.0);
             if (r < p.m && step < p.k) {
-                four = a[(a_base + r * p.a_row + step) / 4u];
+                four = vec4<f32>(a[(a_base + r * p.a_row + step) / 4u]);
             }
             tile_a[row * 4u + kq] = four;
         }
@@ -80,11 +80,11 @@ fn main(
             if (along < p.k) { // across
                 let start = b_base + along * p.b_row + col; // across
                 if (col + 3u < p.n) { // across
-                    four = vec4<f32>(b[start], b[start + 1u], b[start + 2u], b[start + 3u]); // across
+                    four = vec4<f32>(f32(b[start]), f32(b[start + 1u]), f32(b[start + 2u]), f32(b[start + 3u])); // across
                 } else { // across
                     for (var j = 0u; j < 4u; j++) { // across
                         if (col + j < p.n) { // across
-                            four[j] = b[start + j]; // across
+                            four[j] = f32(b[start + j]); // across
                         } // across
                     } // across
                 } // across
@@ -103,7 +103,7 @@ fn main(
                 let col = col0 + cg * 4u + j; // down
                 fours[j] = vec4<f32>(0.0); // down
                 if (col < p.n && step < p.k) { // down
-                    fours[j] = b[(b_base + col * p.b_row + step) / 4u]; // down
+                    fours[j] = vec4<f32>(b[(b_base + col * p.b_row + step) / 4u]); // down
                 } // down
             } // down
             for (var j = 0u; j < 4u; j++) { // down
@@ -140,7 +140,7 @@ fn main(
                 let at = c_base + row * p.c_row + col;
                 for (var j = 0u; j < 4u; j++) {
                     if (col + j < p.n) {
-                        c[at + j] = sum[j];
+                        c[at + j] = sf(sum[j]);
                     }
                 }
             }

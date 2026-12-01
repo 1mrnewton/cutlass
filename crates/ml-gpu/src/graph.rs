@@ -191,11 +191,13 @@ impl Drop for Slot {
     }
 }
 
-/// A map on the GPU.
+/// A map on the GPU, its values in f32, or in f16 when the graph that
+/// made it stores half precision.
 #[derive(Clone)]
 pub struct GpuTensor {
     slot: Arc<Slot>,
     shape: Shape,
+    half: bool,
 }
 
 impl GpuTensor {
@@ -288,6 +290,8 @@ pub(crate) struct Pipelines {
     attention_stats: wgpu::ComputePipeline,
     attention_values: wgpu::ComputePipeline,
     attention_sum: wgpu::ComputePipeline,
+    /// The products for maps stored in f16; the GPU's own for f32.
+    products: Option<crate::shaders::Products>,
 }
 
 /// The widths of a head [`Backend::attention`] runs in one pass, unless
@@ -447,13 +451,13 @@ const PERMUTE: &str = include_str!("../shaders/graph/permute.wgsl");
 /// reading `x` four channels a load or one.
 fn narrow(rows: usize, cols: usize, fours: bool) -> String {
     let x = if fours {
-        "@group(0) @binding(0) var<storage, read> x: array<vec4<f32>>;\n\
-         fn load4(at: i32) -> vec4<f32> { return x[at / 4]; }\n\
-         fn load1(at: i32) -> f32 { return x[at / 4][at % 4]; }"
+        "@group(0) @binding(0) var<storage, read> x: array<vec4<sf>>;\n\
+         fn load4(at: i32) -> vec4<f32> { return vec4<f32>(x[at / 4]); }\n\
+         fn load1(at: i32) -> f32 { return f32(x[at / 4][at % 4]); }"
     } else {
-        "@group(0) @binding(0) var<storage, read> x: array<f32>;\n\
-         fn load4(at: i32) -> vec4<f32> { return vec4<f32>(x[at], x[at + 1], x[at + 2], x[at + 3]); }\n\
-         fn load1(at: i32) -> f32 { return x[at]; }"
+        "@group(0) @binding(0) var<storage, read> x: array<sf>;\n\
+         fn load4(at: i32) -> vec4<f32> { return vec4<f32>(f32(x[at]), f32(x[at + 1]), f32(x[at + 2]), f32(x[at + 3])); }\n\
+         fn load1(at: i32) -> f32 { return f32(x[at]); }"
     };
     let body = CONV_NARROW
         .replace("COLS_COUNT", &(cols / 4).to_string())
@@ -502,15 +506,29 @@ fn chosen(body: &str, subgroups: bool) -> String {
     out
 }
 
+/// `body` with its maps' values `sf`: stored in f16 when `half`, else in
+/// f32. A shader reads them into f32 and works in f32, and turns what it
+/// stores back into `sf`, so in f32 the turns cost nothing.
+pub(crate) fn stored(body: &str, half: bool) -> String {
+    if half {
+        format!("enable f16;\nalias sf = f16;\n{body}")
+    } else {
+        format!("alias sf = f32;\n{body}")
+    }
+}
+
 impl Pipelines {
-    /// Every pipeline, in half precision too where `half`, and reducing
-    /// through subgroups where `subgroups`.
-    fn new(device: &wgpu::Device, half: bool, subgroups: bool) -> Self {
+    /// Every graph pipeline, its tiles in f16 where `half` asks (the
+    /// second of each pair), its maps stored in f16 when `store_half`,
+    /// and reducing through subgroups where `subgroups`.
+    fn new(device: &wgpu::Device, half: bool, store_half: bool, subgroups: bool) -> Self {
         let build = |label: &str, body: &str, finish: bool| {
-            let body = chosen(body, subgroups);
-            // Directives such as `enable f16;` come before everything.
-            let (directives, rest): (Vec<&str>, Vec<&str>) =
+            let body = stored(&chosen(body, subgroups), store_half);
+            // Directives such as `enable f16;` come before everything,
+            // each once.
+            let (mut directives, rest): (Vec<&str>, Vec<&str>) =
                 body.lines().partition(|line| line.starts_with("enable "));
+            directives.dedup();
             let (directives, rest) = (directives.join("\n"), unroll(&rest));
             let source = if finish {
                 format!("{directives}\n{PRELUDE}\n{EPILOGUE}\n{rest}")
@@ -609,7 +627,9 @@ impl Pipelines {
             resize: build("graph resize", RESIZE, false),
             resize4: build(
                 "graph resize4",
-                &RESIZE.replace("alias V = f32;", "alias V = vec4<f32>;"),
+                &RESIZE
+                    .replace("alias V = f32;", "alias V = vec4<f32>;")
+                    .replace("alias SV = sf;", "alias SV = vec4<sf>;"),
                 false,
             ),
             narrow: build(
@@ -630,7 +650,7 @@ impl Pipelines {
             permute: build("graph permute", PERMUTE, false),
             permute4: build(
                 "graph permute4",
-                &PERMUTE.replace("array<f32>", "array<vec4<f32>>"),
+                &PERMUTE.replace("array<sf>", "array<vec4<sf>>"),
                 false,
             ),
             copy: build(
@@ -679,6 +699,7 @@ impl Pipelines {
                 include_str!("../shaders/graph/attention_sum.wgsl"),
                 false,
             ),
+            products: store_half.then(|| crate::shaders::Products::new(device, true)),
         }
     }
 }
@@ -687,7 +708,6 @@ impl Pipelines {
 /// a value is read.
 pub struct GpuGraph {
     gpu: Arc<Gpu>,
-    pipes: Arc<Pipelines>,
     /// Its number in the GPU's pool.
     id: u64,
     /// The pass being recorded into, ended before its encoder.
@@ -703,6 +723,12 @@ pub struct GpuGraph {
     /// subgroups fall back to where they are too small or not all full;
     /// the tests set it to hold that way to the CPU.
     shared: bool,
+    /// Whether its shaders are built without subgroups, as on a GPU
+    /// without them, for the tests.
+    #[cfg(test)]
+    plain: bool,
+    /// Whether its maps hold f16 rather than f32.
+    half_store: bool,
 }
 
 impl Drop for GpuGraph {
@@ -858,27 +884,22 @@ struct Gemm<'a> {
 }
 
 impl GpuGraph {
-    /// The graph operations on `gpu` in f32; the first graph builds the
-    /// shaders.
+    /// The graph operations on `gpu` in f32; the first graph to record
+    /// an operation builds the shaders.
     #[must_use]
     pub fn new(gpu: Arc<Gpu>) -> Self {
-        let features = gpu.device.features();
-        let half = features.contains(wgpu::Features::SHADER_F16);
-        let subgroups = features.contains(wgpu::Features::SUBGROUP);
-        let pipes = Arc::clone(
-            gpu.graph
-                .get_or_init(|| Arc::new(Pipelines::new(&gpu.device, half, subgroups))),
-        );
         let id = gpu.pool.graph();
         Self {
             gpu,
-            pipes,
             id,
             pass: None,
             encoder: None,
             recorded: 0,
             precision: 0,
             shared: false,
+            #[cfg(test)]
+            plain: false,
+            half_store: false,
         }
     }
 
@@ -896,12 +917,8 @@ impl GpuGraph {
     /// without subgroups, for the tests to hold that way to the CPU too.
     #[cfg(test)]
     pub(crate) fn without_subgroups(gpu: Arc<Gpu>) -> Self {
-        let mut graph = Self::new(Arc::clone(&gpu));
-        let half = gpu.device.features().contains(wgpu::Features::SHADER_F16);
-        graph.pipes = Arc::clone(
-            gpu.plain
-                .get_or_init(|| Arc::new(Pipelines::new(&gpu.device, half, false))),
-        );
+        let mut graph = Self::new(gpu);
+        graph.plain = true;
         graph
     }
 
@@ -929,6 +946,77 @@ impl GpuGraph {
     #[must_use]
     pub fn half_precision(&self) -> bool {
         self.precision == 1
+    }
+
+    /// This graph with its maps stored in f16 where the GPU has it, so
+    /// each operation reads and writes half the bytes; every operation still
+    /// works in f32 (or, with [`Self::half`], multiplies as that says),
+    /// and [`Backend::tensor`] and [`Backend::read`] turn the values at
+    /// the edges. Its maps go only to graphs that store as it does: a
+    /// model built on one runs on another made the same way. These
+    /// shaders are a set of their own, built when first used.
+    #[must_use]
+    pub fn storing_half(mut self) -> Self {
+        if !self
+            .gpu
+            .device
+            .features()
+            .contains(wgpu::Features::SHADER_F16)
+        {
+            return self;
+        }
+        self.half_store = true;
+        self
+    }
+
+    /// The pipelines for maps stored as this graph stores them, built by
+    /// the first graph that asks: a process running only models that
+    /// store f16 builds only those.
+    fn pipes(&self) -> Arc<Pipelines> {
+        let gpu = &self.gpu;
+        let features = gpu.device.features();
+        let half = features.contains(wgpu::Features::SHADER_F16);
+        #[cfg(test)]
+        if self.plain {
+            let plain = &gpu.plain[usize::from(self.half_store)];
+            return Arc::clone(plain.get_or_init(|| {
+                Arc::new(Pipelines::new(&gpu.device, half, self.half_store, false))
+            }));
+        }
+        let subgroups = features.contains(wgpu::Features::SUBGROUP);
+        let pipes = if self.half_store {
+            &gpu.graph_half
+        } else {
+            &gpu.graph
+        };
+        Arc::clone(pipes.get_or_init(|| {
+            Arc::new(Pipelines::new(
+                &gpu.device,
+                half,
+                self.half_store,
+                subgroups,
+            ))
+        }))
+    }
+
+    /// Whether its maps hold f16.
+    #[must_use]
+    pub fn half_storage(&self) -> bool {
+        self.half_store
+    }
+
+    /// The bytes a value of a map takes.
+    fn value_bytes(&self) -> usize {
+        if self.half_store { 2 } else { 4 }
+    }
+
+    /// [`MlError::Shape`] unless every map in `maps` is stored as this
+    /// graph stores its own.
+    fn ours(&self, maps: &[&GpuTensor]) -> Result<(), MlError> {
+        if maps.iter().any(|map| map.half != self.half_store) {
+            return Err(MlError::Shape);
+        }
+        Ok(())
     }
 
     /// Run what has been recorded; [`Backend::read`] does this itself.
@@ -986,10 +1074,21 @@ impl GpuGraph {
         Ok(())
     }
 
-    /// A buffer for `len` floats, from the pool when one is free.
+    /// A buffer for `len` values of a map, from the pool when one is free.
     fn alloc(&self, len: usize) -> Result<wgpu::Buffer, MlError> {
-        let bytes = len.checked_mul(4).ok_or(MlError::Shape)?;
-        let size = u64::try_from(bytes.max(4)).map_err(|_| MlError::Shape)?;
+        self.alloc_bytes(len, self.value_bytes())
+    }
+
+    /// A buffer for `len` f32s: statistics, which stay in f32 whatever
+    /// the maps hold.
+    fn alloc_f32(&self, len: usize) -> Result<wgpu::Buffer, MlError> {
+        self.alloc_bytes(len, 4)
+    }
+
+    /// A buffer for `len` values of `each` bytes, in whole words.
+    fn alloc_bytes(&self, len: usize, each: usize) -> Result<wgpu::Buffer, MlError> {
+        let bytes = len.checked_mul(each).ok_or(MlError::Shape)?;
+        let size = u64::try_from(bytes.next_multiple_of(4).max(4)).map_err(|_| MlError::Shape)?;
         let limit = self.gpu.limits.max_storage_buffer_binding_size;
         if size > limit {
             return Err(MlError::Shape);
@@ -1015,6 +1114,7 @@ impl GpuGraph {
                 pool: Arc::clone(&self.gpu.pool),
             }),
             shape,
+            half: self.half_store,
         }
     }
 
@@ -1022,8 +1122,24 @@ impl GpuGraph {
         Ok(self.wrap(self.alloc(shape.len()?)?, shape))
     }
 
+    /// `values` in f32: weights, which stay in f32 whatever the maps
+    /// hold.
     fn upload(&self, values: &[f32]) -> Result<wgpu::Buffer, MlError> {
         self.gpu.storage(&bytes_of(values)).map_err(device)
+    }
+
+    /// `values` as this graph's maps hold them: in f16 rounded to the
+    /// nearest, whole words.
+    fn upload_map(&self, values: &[f32]) -> Result<wgpu::Buffer, MlError> {
+        if !self.half_store {
+            return self.upload(values);
+        }
+        let mut bytes: Vec<u8> = values
+            .iter()
+            .flat_map(|value| half::f16::from_f32(*value).to_le_bytes())
+            .collect();
+        bytes.resize(bytes.len().next_multiple_of(4), 0);
+        self.gpu.storage(&bytes).map_err(device)
     }
 
     /// Values `first` on of `x` permuted (see [`Backend::permute`]), as
@@ -1036,6 +1152,7 @@ impl GpuGraph {
         first: usize,
         shape: Shape,
     ) -> Result<GpuTensor, MlError> {
+        self.ours(&[x])?;
         let len = x.len();
         let mut seen = [false; 6];
         for o in order {
@@ -1100,7 +1217,7 @@ impl GpuGraph {
         params.extend([0, 0]);
         params.extend(reads);
         params.extend([0, 0]);
-        let pipes = Arc::clone(&self.pipes);
+        let pipes = self.pipes();
         let pipeline = if four {
             &pipes.permute4
         } else {
@@ -1160,7 +1277,7 @@ impl GpuGraph {
                 word(g.m.div_ceil(4))?,
                 word(g.groups)?,
             );
-            let pipes = Arc::clone(&self.pipes);
+            let pipes = self.pipes();
             return self.run(&pipes.conv_rows, &buffers, &params, groups);
         }
         // Four channels a load when no four straddle a group or a row.
@@ -1168,7 +1285,7 @@ impl GpuGraph {
             && g.in_c.is_multiple_of(4)
             && g.plain.is_none_or(|stride| stride.is_multiple_of(4))
             && (g.plain.is_some() || g.cin_g > 0);
-        let pipes = Arc::clone(&self.pipes);
+        let pipes = self.pipes();
         let which = NARROW.iter().position(|(cols, _)| g.n <= *cols);
         if let (Some(which), 0) = (which, self.precision) {
             let rows = NARROW[which].1;
@@ -1205,7 +1322,7 @@ impl GpuGraph {
         let sums = self.output(Shape::rows(parts * g.m, g.n))?;
         let mut words = params.to_vec();
         words.push(word(chunk)?);
-        let pipes = Arc::clone(&self.pipes);
+        let pipes = self.pipes();
         let nothing = self.gpu.nothing.clone();
         self.run(
             &pipes.conv4[self.precision],
@@ -1283,6 +1400,8 @@ impl GpuGraph {
         weight: Option<(&GpuTensor, &GpuTensor)>,
         eps: f32,
     ) -> Result<GpuTensor, MlError> {
+        self.ours(&[x])?;
+        self.ours(&weight.map_or(Vec::new(), |(w, b)| vec![w, b]))?;
         let s = x.shape;
         let out = self.output(s)?;
         if s.c == 0 {
@@ -1309,7 +1428,7 @@ impl GpuGraph {
             0,
             0,
         ];
-        let pipes = Arc::clone(&self.pipes);
+        let pipes = self.pipes();
         let (pipeline, groups) = match 256_usize.checked_div(lanes) {
             Some(per_group) => (&pipes.narrow, each(rows.div_ceil(per_group))?),
             None => (&pipes.rows, each(rows)?),
@@ -1326,6 +1445,7 @@ impl GpuGraph {
         fill: u32,
         at: [usize; 4],
     ) -> Result<GpuTensor, MlError> {
+        self.ours(&[x])?;
         let s = x.shape;
         let out = self.output(out_shape)?;
         let count = out_shape.len()?;
@@ -1343,7 +1463,7 @@ impl GpuGraph {
             word(at[2])?,
             word(at[3])?,
         ];
-        let pipes = Arc::clone(&self.pipes);
+        let pipes = self.pipes();
         let pipeline = &pipes.place;
         self.run(
             pipeline,
@@ -1399,8 +1519,9 @@ fn attention_in_steps(
 ) -> Result<GpuTensor, MlError> {
     // The scores are taken a share of the queries at a time where they
     // would pass what the GPU binds.
-    let most = usize::try_from(b.gpu.limits.max_storage_buffer_binding_size / 4)
-        .map_err(|_| MlError::Shape)?;
+    let most = usize::try_from(b.gpu.limits.max_storage_buffer_binding_size)
+        .map_err(|_| MlError::Shape)?
+        / b.value_bytes();
     let rows = rows_within(q.shape, k.shape, most);
     let k = laid_out(b, k)?;
     in_row_parts(b, q, extra, rows, |b, q, extra| {
@@ -1452,8 +1573,9 @@ fn attention_in_passes(
     if !suits || (sv.n, sv.h, sv.w) != (sk.n, sk.h, sk.w) || !fits(sk) {
         return Ok(None);
     }
-    let most = usize::try_from(b.gpu.limits.max_storage_buffer_binding_size / 4)
-        .map_err(|_| MlError::Shape)?;
+    let most = usize::try_from(b.gpu.limits.max_storage_buffer_binding_size)
+        .map_err(|_| MlError::Shape)?
+        / b.value_bytes();
     let rows = rows_within(sq, sk, most);
     let k = laid_out(b, k)?;
     in_row_parts(b, q, extra, rows, |b, q, extra| {
@@ -1475,12 +1597,12 @@ fn passes_after(b: &mut GpuGraph, scores: &GpuTensor, v: &GpuTensor) -> Result<G
     if m * batches * d == 0 {
         return Ok(out);
     }
-    let pipes = Arc::clone(&b.pipes);
+    let pipes = b.pipes();
     let rows = batches * m;
-    let stats = b.output(Shape::rows(rows, 2))?;
+    let stats = b.alloc_f32(rows * 2)?;
     b.run(
         &pipes.attention_stats,
-        &[scores.buffer(), stats.buffer()],
+        &[scores.buffer(), &stats],
         &[word(rows)?, word(keys)?],
         each(rows)?,
     )?;
@@ -1501,7 +1623,7 @@ fn passes_after(b: &mut GpuGraph, scores: &GpuTensor, v: &GpuTensor) -> Result<G
     };
     b.run(
         &pipes.attention_values,
-        &[scores.buffer(), v.buffer(), stats.buffer(), target.buffer()],
+        &[scores.buffer(), v.buffer(), &stats, target.buffer()],
         &[
             word(m)?,
             word(d)?,
@@ -1527,6 +1649,7 @@ fn passes_after(b: &mut GpuGraph, scores: &GpuTensor, v: &GpuTensor) -> Result<G
             spread(count)?,
         )?;
     }
+    b.gpu.pool.give(stats);
     Ok(out)
 }
 
@@ -1585,7 +1708,7 @@ fn attention_tiled(
         | u32::from(sk.h > 1) << 1
         | u32::from(merged) << 2
         | u32::from(b.shared) << 3;
-    let pipes = Arc::clone(&b.pipes);
+    let pipes = b.pipes();
     let pipeline = pipes.attention_tiled.get(at).ok_or(MlError::Shape)?;
     b.run(
         pipeline,
@@ -1646,7 +1769,7 @@ fn attention_one_pass(
     }
     let e1 = extra.first().map_or(q.buffer(), |map| map.buffer());
     let e2 = extra.get(1).map_or(q.buffer(), |map| map.buffer());
-    let pipes = Arc::clone(&b.pipes);
+    let pipes = b.pipes();
     b.run(
         &pipes.attention[width],
         &[q.buffer(), k.buffer(), v.buffer(), e1, e2, out.buffer()],
@@ -1681,13 +1804,27 @@ impl Backend for GpuGraph {
         if shape.len()? != values.len() {
             return Err(MlError::Shape);
         }
-        let buffer = self.upload(values)?;
+        let buffer = self.upload_map(values)?;
         Ok(self.wrap(buffer, shape))
     }
 
     fn read(&mut self, t: &GpuTensor) -> Result<Vec<f32>, MlError> {
         self.flush();
-        self.gpu.read(&t.view()).map_err(device)
+        if !t.half {
+            return self.gpu.read(&t.view()).map_err(device);
+        }
+        let len = t.len();
+        let bytes = self
+            .gpu
+            .read_bytes(t.buffer(), len.checked_mul(2).ok_or(MlError::Shape)?)
+            .map_err(device)?;
+        Ok(bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .take(len)
+            .map(|pair| half::f16::from_le_bytes(*pair).to_f32())
+            .collect())
     }
 
     fn reshape(&mut self, t: &GpuTensor, shape: Shape) -> Result<GpuTensor, MlError> {
@@ -1697,6 +1834,7 @@ impl Backend for GpuGraph {
         Ok(GpuTensor {
             slot: Arc::clone(&t.slot),
             shape,
+            half: t.half,
         })
     }
 
@@ -1776,6 +1914,8 @@ impl Backend for GpuGraph {
         x: &GpuTensor,
         residual: Option<&GpuTensor>,
     ) -> Result<GpuTensor, MlError> {
+        self.ours(&[x])?;
+        self.ours(&residual.into_iter().collect::<Vec<_>>())?;
         let spec = conv.spec;
         let s = x.shape;
         if s.c != spec.inputs {
@@ -1821,7 +1961,7 @@ impl Backend for GpuGraph {
                     word(s.c)?,
                     0,
                 ];
-                let pipes = Arc::clone(&self.pipes);
+                let pipes = self.pipes();
                 self.run(
                     &pipes.thin,
                     &[
@@ -1860,7 +2000,7 @@ impl Backend for GpuGraph {
                 })?;
             }
             ConvKind::Depthwise => {
-                let pipes = Arc::clone(&self.pipes);
+                let pipes = self.pipes();
                 // Four channels an invocation when they come in fours.
                 let fours = spec.outputs.is_multiple_of(4);
                 let pipeline = if fours {
@@ -1905,7 +2045,7 @@ impl Backend for GpuGraph {
                     residual: None,
                     out: &cols,
                 })?;
-                let pipes = Arc::clone(&self.pipes);
+                let pipes = self.pipes();
                 let pipeline = &pipes.gather;
                 self.windowed(
                     pipeline,
@@ -1928,6 +2068,7 @@ impl Backend for GpuGraph {
         offsets: &GpuTensor,
         mask: &GpuTensor,
     ) -> Result<GpuTensor, MlError> {
+        self.ours(&[x, offsets, mask])?;
         let spec = conv.spec;
         if !matches!(conv.kind, ConvKind::Dense) || spec.groups != 1 {
             return Err(MlError::Shape);
@@ -1978,7 +2119,7 @@ impl Backend for GpuGraph {
                 wv[10],
                 wv[11],
             ];
-            let pipes = Arc::clone(&self.pipes);
+            let pipes = self.pipes();
             let pipeline = &pipes.columns;
             self.run(
                 pipeline,
@@ -2011,6 +2152,7 @@ impl Backend for GpuGraph {
     }
 
     fn binary(&mut self, op: Binary, a: &GpuTensor, b: &GpuTensor) -> Result<GpuTensor, MlError> {
+        self.ours(&[a, b])?;
         let shape = cutlass_ml::graph::spread(a.shape, b.shape)?;
         let out = self.output(shape)?;
         let count = shape.len()?;
@@ -2024,7 +2166,7 @@ impl Backend for GpuGraph {
         params.extend(dims(shape)?);
         params.extend(dims(a.shape)?);
         params.extend(dims(b.shape)?);
-        let pipes = Arc::clone(&self.pipes);
+        let pipes = self.pipes();
         let pipeline = &pipes.binary;
         self.run(
             pipeline,
@@ -2036,13 +2178,14 @@ impl Backend for GpuGraph {
     }
 
     fn unary(&mut self, act: Act, x: &GpuTensor) -> Result<GpuTensor, MlError> {
+        self.ours(&[x])?;
         if act == Act::Prelu {
             return Err(MlError::Shape);
         }
         let out = self.output(x.shape)?;
         let count = x.len();
         let [kind, a, b] = act_words(act);
-        let pipes = Arc::clone(&self.pipes);
+        let pipes = self.pipes();
         let pipeline = &pipes.unary;
         self.run(
             pipeline,
@@ -2059,6 +2202,7 @@ impl Backend for GpuGraph {
         b: &GpuTensor,
         b_transposed: bool,
     ) -> Result<GpuTensor, MlError> {
+        self.ours(&[a, b])?;
         let (sa, sb) = (a.shape, b.shape);
         let (m, k) = (sa.w, sa.c);
         let (kb, n) = if b_transposed {
@@ -2103,10 +2247,12 @@ impl Backend for GpuGraph {
                 })
                 .collect()
         };
+        let pipes = self.pipes();
         self.recording(|recorder| {
             for (i, b_offset, batch, b_stride) in passes {
                 recorder
-                    .matmul(
+                    .product(
+                        pipes.products.as_ref(),
                         Product { m, n, k, batch },
                         (
                             &av,
@@ -2151,6 +2297,8 @@ impl Backend for GpuGraph {
         v: &GpuTensor,
         extra: &[&GpuTensor],
     ) -> Result<GpuTensor, MlError> {
+        self.ours(&[q, k, v])?;
+        self.ours(extra)?;
         let (sq, sk, sv) = (q.shape, k.shape, v.shape);
         let (m, d, n) = (sq.w, sq.c, sk.w);
         if let Some(at) = tiled_for(d, m, extra.len())
@@ -2181,6 +2329,8 @@ impl Backend for GpuGraph {
         v: &GpuTensor,
         extra: &[&GpuTensor],
     ) -> Result<GpuTensor, MlError> {
+        self.ours(&[q, k, v])?;
+        self.ours(extra)?;
         let (sq, sk) = (q.shape, k.shape);
         if let Some(at) = tiled_for(sq.c, sq.w, extra.len())
             && sk == v.shape
@@ -2214,6 +2364,7 @@ impl Backend for GpuGraph {
     }
 
     fn group_norm(&mut self, x: &GpuTensor, groups: usize, eps: f32) -> Result<GpuTensor, MlError> {
+        self.ours(&[x])?;
         let s = x.shape;
         if groups == 0 || !s.c.is_multiple_of(groups) {
             return Err(MlError::Shape);
@@ -2225,8 +2376,8 @@ impl Backend for GpuGraph {
         }
         let per = s.c / groups;
         let plane = s.h * s.w;
-        let stats = self.alloc(2 * s.n * groups)?;
-        let pipes = Arc::clone(&self.pipes);
+        let stats = self.alloc_f32(2 * s.n * groups)?;
+        let pipes = self.pipes();
         if s.c <= 256 && plane * per >= GROUP_PARTS_FROM {
             // A workgroup a group would read the whole map alone: parts of
             // the map a workgroup each, every channel, then joined.
@@ -2234,7 +2385,7 @@ impl Backend for GpuGraph {
                 .div_ceil(GROUP_PARTS)
                 .max(GROUP_PART_VALUES.div_ceil(s.c));
             let chunks = plane.div_ceil(chunk);
-            let parts = self.alloc(3 * s.n * groups * chunks)?;
+            let parts = self.alloc_f32(3 * s.n * groups * chunks)?;
             self.run(
                 &pipes.group_parts,
                 &[x.buffer(), &parts],
@@ -2325,6 +2476,7 @@ impl Backend for GpuGraph {
         w: usize,
         mode: Resize,
     ) -> Result<GpuTensor, MlError> {
+        self.ours(&[x])?;
         let s = x.shape;
         if h == 0 || w == 0 || s.h == 0 || s.w == 0 {
             return Err(MlError::Shape);
@@ -2353,7 +2505,7 @@ impl Backend for GpuGraph {
             (s.w as f32 / w as f32).to_bits(),
             f32::to_bits(a),
         ];
-        let pipes = Arc::clone(&self.pipes);
+        let pipes = self.pipes();
         let pipeline = if four { &pipes.resize4 } else { &pipes.resize };
         self.run(
             pipeline,
@@ -2405,6 +2557,7 @@ impl Backend for GpuGraph {
         {
             return Err(MlError::Shape);
         }
+        self.ours(parts)?;
         let c: usize = parts.iter().map(|p| p.shape.c).sum();
         let out = self.output(Shape::new(s.n, s.h, s.w, c))?;
         let mut at = 0;
@@ -2421,6 +2574,7 @@ impl Backend for GpuGraph {
         first: usize,
         count: usize,
     ) -> Result<GpuTensor, MlError> {
+        self.ours(&[x])?;
         let s = x.shape;
         if first + count > s.c {
             return Err(MlError::Shape);
@@ -2479,6 +2633,7 @@ impl Backend for GpuGraph {
         align_corners: bool,
         outside: Outside,
     ) -> Result<GpuTensor, MlError> {
+        self.ours(&[x, grid])?;
         let s = x.shape;
         let g = grid.shape;
         if g.c != 2 || g.n != s.n || s.h == 0 || s.w == 0 {
@@ -2497,7 +2652,7 @@ impl Backend for GpuGraph {
             u32::from(align_corners),
             u32::from(outside == Outside::Border),
         ];
-        let pipes = Arc::clone(&self.pipes);
+        let pipes = self.pipes();
         let pipeline = &pipes.grid;
         self.run(
             pipeline,
@@ -2514,6 +2669,7 @@ impl Backend for GpuGraph {
         cos: &GpuTensor,
         sin: &GpuTensor,
     ) -> Result<GpuTensor, MlError> {
+        self.ours(&[x, cos, sin])?;
         let s = x.shape;
         if !s.c.is_multiple_of(2) || cos.shape != sin.shape {
             return Err(MlError::Shape);
@@ -2527,7 +2683,7 @@ impl Backend for GpuGraph {
         let mut params = vec![word(count)?, 0, 0, 0];
         params.extend(dims(half)?);
         params.extend(dims(cos.shape)?);
-        let pipes = Arc::clone(&self.pipes);
+        let pipes = self.pipes();
         let pipeline = &pipes.rotary;
         self.run(
             pipeline,
@@ -2577,7 +2733,7 @@ impl GpuGraph {
             word(spec.outputs)?,
         ];
         let groups = (word(n.div_ceil(64))?, word(m.div_ceil(128))?, 1);
-        let pipes = Arc::clone(&self.pipes);
+        let pipes = self.pipes();
         let pipeline = &pipes.deform4[self.precision];
         self.run(
             pipeline,
@@ -2603,6 +2759,7 @@ impl GpuGraph {
         stride: (usize, usize),
         pads: [usize; 4],
     ) -> Result<GpuTensor, MlError> {
+        self.ours(&[x])?;
         let s = x.shape;
         let out = self.output(shape)?;
         let count = shape.len()?;
@@ -2621,7 +2778,7 @@ impl GpuGraph {
             word(pads[0])?,
             word(pads[1])?,
         ];
-        let pipes = Arc::clone(&self.pipes);
+        let pipes = self.pipes();
         let region = s.h.div_ceil(shape.h.max(1)) * s.w.div_ceil(shape.w.max(1));
         if mode == 0 && region >= WIDE_POOL && shape.pixels() <= 65_535 {
             // A workgroup for each output pixel's sixteen channels.
@@ -2661,7 +2818,7 @@ impl GpuGraph {
             word(out.shape.c)?,
             word(at)?,
         ];
-        let pipes = Arc::clone(&self.pipes);
+        let pipes = self.pipes();
         let pipeline = &pipes.copy;
         self.run(
             pipeline,
@@ -2684,7 +2841,7 @@ impl GpuGraph {
         let Product { m, n, k, .. } = size;
         let run = k / slices;
         let parts = self.output(Shape::rows(slices, m * n))?;
-        let ones = self.wrap(self.upload(&vec![1.0; slices])?, Shape::rows(1, slices));
+        let ones = self.wrap(self.upload_map(&vec![1.0; slices])?, Shape::rows(1, slices));
         let (parts_view, ones_view) = (parts.view(), ones.view());
         // Run s of b: its rows (or, transposed, its columns) from s * run.
         let b_at = if b_transposed {
@@ -2700,8 +2857,11 @@ impl GpuGraph {
                 batch: run * n,
             }
         };
+        let pipes = self.pipes();
+        let products = pipes.products.as_ref();
         self.recording(|recorder| {
-            recorder.matmul(
+            recorder.product(
+                products,
                 Product {
                     m,
                     n,
@@ -2727,7 +2887,8 @@ impl GpuGraph {
                     },
                 ),
             )?;
-            recorder.matmul(
+            recorder.product(
+                products,
                 Product {
                     m: 1,
                     n: m * n,

@@ -11,9 +11,9 @@ struct Params {
     b: vec4<u32>,
 }
 
-@group(0) @binding(0) var<storage, read> a: array<f32>;
-@group(0) @binding(1) var<storage, read> b: array<f32>;
-@group(0) @binding(2) var<storage, read_write> out: array<f32>;
+@group(0) @binding(0) var<storage, read> a: array<sf>;
+@group(0) @binding(1) var<storage, read> b: array<sf>;
+@group(0) @binding(2) var<storage, read_write> out: array<sf>;
 @group(0) @binding(3) var<uniform> p: Params;
 
 fn place(c: u32, x: u32, y: u32, n: u32, src: vec4<u32>) -> u32 {
@@ -34,8 +34,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let x = at / p.out.w % p.out.z;
     let y = at / (p.out.w * p.out.z) % p.out.y;
     let n = at / (p.out.w * p.out.z * p.out.y);
-    let u = a[place(c, x, y, n, p.a)];
-    let v = b[place(c, x, y, n, p.b)];
+    let u = f32(a[place(c, x, y, n, p.a)]);
+    let v = f32(b[place(c, x, y, n, p.b)]);
     var r: f32;
     switch p.op {
         case 1u: { r = u - v; }
@@ -43,5 +43,5 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         case 3u: { r = u / v; }
         default: { r = u + v; }
     }
-    out[at] = r;
+    out[at] = sf(r);
 }

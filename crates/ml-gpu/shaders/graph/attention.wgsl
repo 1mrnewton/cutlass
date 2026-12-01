@@ -25,12 +25,12 @@ struct Params {
     batches: u32,
 }
 
-@group(0) @binding(0) var<storage, read> q: array<vec4<f32>>;
-@group(0) @binding(1) var<storage, read> k: array<vec4<f32>>;
-@group(0) @binding(2) var<storage, read> v: array<vec4<f32>>;
-@group(0) @binding(3) var<storage, read> e1: array<f32>;
-@group(0) @binding(4) var<storage, read> e2: array<f32>;
-@group(0) @binding(5) var<storage, read_write> out: array<vec4<f32>>;
+@group(0) @binding(0) var<storage, read> q: array<vec4<sf>>;
+@group(0) @binding(1) var<storage, read> k: array<vec4<sf>>;
+@group(0) @binding(2) var<storage, read> v: array<vec4<sf>>;
+@group(0) @binding(3) var<storage, read> e1: array<sf>;
+@group(0) @binding(4) var<storage, read> e2: array<sf>;
+@group(0) @binding(5) var<storage, read_write> out: array<vec4<sf>>;
 @group(0) @binding(6) var<uniform> p: Params;
 
 const KEYS: u32 = 16u;
@@ -75,7 +75,7 @@ fn main(
     var acc: array<vec4<f32>, D4>;
     let q_at = (batch * p.m + kept) * D4;
     // unroll i D4
-    qr[i] = q[q_at + i];
+    qr[i] = vec4<f32>(q[q_at + i]);
     acc[i] = vec4<f32>(0.0);
     // end unroll
     var top = -3.0e38;
@@ -88,8 +88,8 @@ fn main(
             var kk = vec4<f32>(0.0);
             var vv = vec4<f32>(0.0);
             if (key < p.n) {
-                kk = k[(kv + key) * D4 + t % D4];
-                vv = v[(kv + key) * D4 + t % D4];
+                kk = vec4<f32>(k[(kv + key) * D4 + t % D4]);
+                vv = vec4<f32>(v[(kv + key) * D4 + t % D4]);
             }
             tile[t] = kk;
             tile[KEYS * D4 + t] = vv;
@@ -108,10 +108,10 @@ fn main(
             let key = key0 + at;
             if (key < p.n) {
                 if (extras >= 1u) {
-                    score += e1[x1 + key];
+                    score += f32(e1[x1 + key]);
                 }
                 if (extras >= 2u) {
-                    score += e2[x2 + key];
+                    score += f32(e2[x2 + key]);
                 }
             } else {
                 score = -3.0e38;
@@ -181,7 +181,7 @@ fn main(
         let at = (batch * p.m + row) * D4;
         let inverse = 1.0 / sum;
         // unroll i D4
-        out[at + i] = acc[i] * inverse;
+        out[at + i] = vec4<sf>(acc[i] * inverse);
         // end unroll
     }
 }

@@ -18,8 +18,8 @@ struct Params {
     across: u32,
 }
 
-@group(0) @binding(0) var<storage, read> x: array<f32>;
-@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+@group(0) @binding(0) var<storage, read> x: array<sf>;
+@group(0) @binding(1) var<storage, read_write> out: array<sf>;
 @group(0) @binding(2) var<uniform> p: Params;
 
 // The source of `i` along a side of `side` with `before` added, or -1.
@@ -68,7 +68,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         sy = i32((oy + p.in_h - p.down) % p.in_h);
         sx = i32((ox + p.in_w - p.across) % p.in_w);
     }
-    var v = 0.0;
+    var v = sf(0.0);
     if (sy >= 0 && sx >= 0) {
         v = x[((n * p.in_h + u32(sy)) * p.in_w + u32(sx)) * p.c + channel];
     }

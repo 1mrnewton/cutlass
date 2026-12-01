@@ -25,10 +25,10 @@ struct Params {
     pad2: u32,
 }
 
-@group(0) @binding(0) var<storage, read> x: array<f32>;
-@group(0) @binding(1) var<storage, read> weight: array<f32>;
-@group(0) @binding(2) var<storage, read> bias: array<f32>;
-@group(0) @binding(3) var<storage, read_write> out: array<f32>;
+@group(0) @binding(0) var<storage, read> x: array<sf>;
+@group(0) @binding(1) var<storage, read> weight: array<sf>;
+@group(0) @binding(2) var<storage, read> bias: array<sf>;
+@group(0) @binding(3) var<storage, read_write> out: array<sf>;
 @group(0) @binding(4) var<uniform> p: Params;
 
 var<workgroup> part: array<f32, 256>;
@@ -138,7 +138,7 @@ fn main(
         let i = lane + j * p.lanes;
         has[j] = live && i < p.width;
         if (has[j]) {
-            v[j] = x[base + i];
+            v[j] = f32(x[base + i]);
         }
     }
     let width = f32(p.width);
@@ -178,7 +178,7 @@ fn main(
         for (var j = 0u; j < 4u; j++) {
             if (has[j]) {
                 let i = lane + j * p.lanes;
-                v[j] = fma((v[j] - mean) * scale, weight[i], bias[i]);
+                v[j] = fma((v[j] - mean) * scale, f32(weight[i]), f32(bias[i]));
             }
         }
     } else {
@@ -193,7 +193,7 @@ fn main(
     }
     for (var j = 0u; j < 4u; j++) {
         if (has[j]) {
-            out[base + lane + j * p.lanes] = v[j];
+            out[base + lane + j * p.lanes] = sf(v[j]);
         }
     }
 }

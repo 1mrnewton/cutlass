@@ -12,8 +12,8 @@ struct Params {
     pad1: u32,
 }
 
-@group(0) @binding(0) var<storage, read> x: array<f32>;
-@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+@group(0) @binding(0) var<storage, read> x: array<sf>;
+@group(0) @binding(1) var<storage, read_write> out: array<sf>;
 @group(0) @binding(2) var<uniform> p: Params;
 
 @compute @workgroup_size(256)

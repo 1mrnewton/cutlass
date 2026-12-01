@@ -20,7 +20,7 @@ use cutlass_ml::graph::{Act, Backend, Binary, ConvSpec, Cpu, Fill, Post, Shape};
 use cutlass_ml_gpu::{Gpu, GpuGraph};
 
 use crate::device::Compute;
-use crate::engine::{Place, Source, model_error};
+use crate::engine::{Half, Place, Source, model_error};
 use crate::frame::{self, MODEL_SIDE, Resized};
 use crate::mask::{self, LOW_RES, Mask};
 use crate::{Click, Image, Selector, VisionError, check_clicks};
@@ -1076,10 +1076,10 @@ impl MobileSam {
 
     /// The model from weights by name, built for `compute`.
     pub(crate) fn from(weights: &dyn Source, compute: Compute) -> Result<Self, VisionError> {
-        let net = match Place::of(compute, false)? {
+        let net = match Place::of(compute, Half::NONE)? {
             Place::Cpu => Net::Cpu(Box::new(Sam::new(&mut Cpu, weights).map_err(model_error)?)),
             Place::Gpu { gpu, .. } => {
-                let mut b = Place::graph(&gpu, false);
+                let mut b = Place::graph(&gpu, Half::NONE);
                 let sam = Sam::new(&mut b, weights).map_err(model_error)?;
                 // The positions' projections are worked out as it loads.
                 b.flush();
@@ -1097,7 +1097,7 @@ impl MobileSam {
         match &mut self.net {
             Net::Cpu(sam) => sam.encode(&mut Cpu, resized, source),
             Net::Gpu { gpu, sam } => {
-                let mut b = Place::graph(gpu, false);
+                let mut b = Place::graph(gpu, Half::NONE);
                 let done = sam.encode(&mut b, resized, source);
                 b.flush();
                 done
@@ -1117,7 +1117,7 @@ impl MobileSam {
     fn low_res(&self, points: &[[f32; 3]]) -> Result<(Vec<f32>, Vec<f32>), VisionError> {
         match &self.net {
             Net::Cpu(sam) => sam.low_res(&mut Cpu, points),
-            Net::Gpu { gpu, sam } => sam.low_res(&mut Place::graph(gpu, false), points),
+            Net::Gpu { gpu, sam } => sam.low_res(&mut Place::graph(gpu, Half::NONE), points),
         }
         .map_err(model_error)
     }

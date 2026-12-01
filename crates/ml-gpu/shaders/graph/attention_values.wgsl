@@ -22,10 +22,10 @@ struct Params {
     kv_heads: u32,
 }
 
-@group(0) @binding(0) var<storage, read> s: array<vec4<f32>>;
-@group(0) @binding(1) var<storage, read> v: array<vec4<f32>>;
+@group(0) @binding(0) var<storage, read> s: array<vec4<sf>>;
+@group(0) @binding(1) var<storage, read> v: array<vec4<sf>>;
 @group(0) @binding(2) var<storage, read> stats: array<vec2<f32>>;
-@group(0) @binding(3) var<storage, read_write> out: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read_write> out: array<vec4<sf>>;
 @group(0) @binding(4) var<uniform> p: Params;
 
 // Each of the tile's 128 rows by its four steps of four; each of the 16
@@ -63,7 +63,7 @@ fn main(
             var four = vec4<f32>(0.0);
             if (r < p.m && step < last) {
                 let stat = stats[rows + r];
-                four = exp(s[((rows + r) * p.keys + step) / 4u] - vec4<f32>(stat.x)) * stat.y;
+                four = exp(vec4<f32>(s[((rows + r) * p.keys + step) / 4u]) - vec4<f32>(stat.x)) * stat.y;
             }
             tile_a[row * 4u + kq] = four;
         }
@@ -75,7 +75,7 @@ fn main(
             let col = col0 / 4u + at % 16u;
             var four = vec4<f32>(0.0);
             if (along < last && col < n4) {
-                four = v[(kv + along) * n4 + col];
+                four = vec4<f32>(v[(kv + along) * n4 + col]);
             }
             tile_b[at] = four;
         }
@@ -108,7 +108,7 @@ fn main(
             {
                 let col = col0 / 4u + local.x * 2u + h;
                 if (col < n4) {
-                    out[base + row * n4 + col] = acc[i * 2u + h];
+                    out[base + row * n4 + col] = vec4<sf>(acc[i * 2u + h]);
                 }
             }
             // end unroll

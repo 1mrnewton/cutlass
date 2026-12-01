@@ -1150,6 +1150,7 @@ name = "cutlass-ml-gpu"
 version = "0.8.0"
 dependencies = [
  "cutlass-ml",
+ "half",
  "pollster",
  "wgpu",
 ]

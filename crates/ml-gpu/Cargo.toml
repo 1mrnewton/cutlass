@@ -9,6 +9,7 @@ description = "The inference engine's GPU path: its operations as wgpu compute s
 [dependencies]
 cutlass-ml = { path = "../ml", version = "0.8.0" }
 wgpu = "30.0.1"
+half = "2.7.1"
 pollster = "1.0"
 
 [lints]

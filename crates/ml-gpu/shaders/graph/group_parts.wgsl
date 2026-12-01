@@ -14,7 +14,7 @@ struct Params {
     pad1: u32,
 }
 
-@group(0) @binding(0) var<storage, read> x: array<f32>;
+@group(0) @binding(0) var<storage, read> x: array<sf>;
 @group(0) @binding(1) var<storage, read_write> parts: array<f32>;
 @group(0) @binding(2) var<uniform> p: Params;
 
@@ -47,7 +47,7 @@ fn main(
     var sum = 0.0;
     if (index < used) {
         for (var px = first + index / p.channels; px < last; px += across) {
-            sum += x[base + px * p.channels + channel];
+            sum += f32(x[base + px * p.channels + channel]);
         }
     }
     sums[index] = sum;
@@ -61,7 +61,7 @@ fn main(
     if (index < used) {
         let mean = means[channel / p.per];
         for (var px = first + index / p.channels; px < last; px += across) {
-            let d = x[base + px * p.channels + channel] - mean;
+            let d = f32(x[base + px * p.channels + channel]) - mean;
             spread = fma(d, d, spread);
         }
     }

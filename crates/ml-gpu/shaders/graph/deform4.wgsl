@@ -47,12 +47,12 @@ struct Params {
     pad2: u32,
 }
 
-@group(0) @binding(0) var<storage, read> x: array<vec4<f32>>;
+@group(0) @binding(0) var<storage, read> x: array<vec4<sf>>;
 @group(0) @binding(1) var<storage, read> w: array<f32>;
 @group(0) @binding(2) var<storage, read> extra: array<f32>;
-@group(0) @binding(3) var<storage, read> offsets: array<f32>;
-@group(0) @binding(4) var<storage, read> mask: array<f32>;
-@group(0) @binding(5) var<storage, read_write> out: array<f32>;
+@group(0) @binding(3) var<storage, read> offsets: array<sf>;
+@group(0) @binding(4) var<storage, read> mask: array<sf>;
+@group(0) @binding(5) var<storage, read_write> out: array<sf>;
 @group(0) @binding(6) var<uniform> p: Params;
 
 var<workgroup> tile_a: array<vec4<hf>, 512>;
@@ -71,7 +71,7 @@ fn corner(image: i32, y: f32, x0: f32, c4: i32) -> vec4<f32> {
         return vec4<f32>(0.0);
     }
     let c = i32(p.in_c) / 4;
-    return x[((image * i32(p.in_h) + i32(y)) * i32(p.in_w) + i32(x0)) * c + c4];
+    return vec4<f32>(x[((image * i32(p.in_h) + i32(y)) * i32(p.in_w) + i32(x0)) * c + c4]);
 }
 
 // Where row `row` reads tap `tap`'s four corners, and how much of each.
@@ -84,9 +84,9 @@ fn sample(row: u32, tap: u32) {
         let pixel = u32(s.x);
         let ky = tap / p.kw;
         let kx = tap - ky * p.kw;
-        let dy = offsets[(pixel * taps + tap) * 2u];
-        let dx = offsets[(pixel * taps + tap) * 2u + 1u];
-        let m = mask[pixel * taps + tap];
+        let dy = f32(offsets[(pixel * taps + tap) * 2u]);
+        let dx = f32(offsets[(pixel * taps + tap) * 2u + 1u]);
+        let m = f32(mask[pixel * taps + tap]);
         let sy = f32(s.y + i32(ky * p.dh)) + dy;
         let sx = f32(s.z + i32(kx * p.dw)) + dx;
         if (sy > -1.0 && sx > -1.0 && sy < f32(p.in_h) && sx < f32(p.in_w)) {
@@ -169,7 +169,8 @@ fn main(
                 let kq = at % 4u;
                 let i = corners[row] + vec4<i32>(c4 + i32(kq));
                 let v = weights[row];
-                let four = v.x * x[i.x] + v.y * x[i.y] + v.z * x[i.z] + v.w * x[i.w];
+                let four = v.x * vec4<f32>(x[i.x]) + v.y * vec4<f32>(x[i.y]) + v.z * vec4<f32>(x[i.z])
+                    + v.w * vec4<f32>(x[i.w]);
                 tile_a[row * 4u + kq] = vec4<hf>(four);
             }
             // end unroll
@@ -188,9 +189,9 @@ fn main(
                 let ci = step - tap * p.in_c;
                 let ky = tap / p.kw;
                 let kx = tap - ky * p.kw;
-                let dy = offsets[(pixel * taps + tap) * 2u];
-                let dx = offsets[(pixel * taps + tap) * 2u + 1u];
-                let m = mask[pixel * taps + tap];
+                let dy = f32(offsets[(pixel * taps + tap) * 2u]);
+                let dx = f32(offsets[(pixel * taps + tap) * 2u + 1u]);
+                let m = f32(mask[pixel * taps + tap]);
                 let sy = f32(s.y + i32(ky * p.dh)) + dy;
                 let sx = f32(s.z + i32(kx * p.dw)) + dx;
                 if (sy > -1.0 && sx > -1.0 && sy < f32(p.in_h) && sx < f32(p.in_w)) {
@@ -266,7 +267,7 @@ fn main(
                 for (var j = 0u; j < 4u; j++) {
                     let col = col0 + h * 32u + local.x * 4u + j;
                     if (col < p.n) {
-                        out[row * p.out_c + col] = finish(f32(sum[j]), col);
+                        out[row * p.out_c + col] = sf(finish(f32(sum[j]), col));
                     }
                 }
             }

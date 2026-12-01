@@ -36,7 +36,7 @@ use cutlass_ml::graph::{Act, Backend, Binary, ConvSpec, Cpu, Fill, Post, Resize,
 use cutlass_ml_gpu::{Gpu, GpuGraph};
 
 use crate::device::Compute;
-use crate::engine::{Place, Source, model_error, read_weights};
+use crate::engine::{Half, Place, Source, model_error, read_weights};
 use crate::matte_frame;
 use crate::{Follower, Image, Matte, Prompt, VisionError};
 
@@ -2197,12 +2197,12 @@ impl FollowModel {
                 message: format!("a side of {side}, not a whole number of 64"),
             });
         }
-        let net = match Place::of(compute, false)? {
+        let net = match Place::of(compute, Half::NONE)? {
             Place::Cpu => Net::Cpu(Box::new(
                 Sam2::new(&mut Cpu, weights, side).map_err(model_error)?,
             )),
             Place::Gpu { gpu, .. } => {
-                let mut b = Place::graph(&gpu, false);
+                let mut b = Place::graph(&gpu, Half::NONE);
                 let sam = Sam2::new(&mut b, weights, side).map_err(model_error)?;
                 // The positions' projections are worked out as it loads.
                 b.flush();
@@ -2253,7 +2253,7 @@ impl FollowModel {
         let done = match &mut self.net {
             Net::Cpu(sam) => sam.frame(&mut Cpu, &pixels, &ask),
             Net::Gpu { gpu, sam } => {
-                let mut b = Place::graph(gpu, false);
+                let mut b = Place::graph(gpu, Half::NONE);
                 let done = sam.frame(&mut b, &pixels, &ask);
                 b.flush();
                 done
@@ -2402,7 +2402,7 @@ impl FollowModel {
         let size = (width as usize, height as usize);
         let kept = match &self.net {
             Net::Cpu(_) => kept(&mut Cpu, logits, side, size),
-            Net::Gpu { gpu, .. } => kept(&mut Place::graph(gpu, false), logits, side, size),
+            Net::Gpu { gpu, .. } => kept(&mut Place::graph(gpu, Half::NONE), logits, side, size),
         }
         .map_err(model_error)?;
         let alpha = kept

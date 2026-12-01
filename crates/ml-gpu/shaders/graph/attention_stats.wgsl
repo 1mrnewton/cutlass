@@ -8,7 +8,7 @@ struct Params {
     width: u32,
 }
 
-@group(0) @binding(0) var<storage, read> x: array<vec4<f32>>;
+@group(0) @binding(0) var<storage, read> x: array<vec4<sf>>;
 @group(0) @binding(1) var<storage, read_write> stats: array<vec2<f32>>;
 @group(0) @binding(2) var<uniform> p: Params;
 
@@ -32,7 +32,7 @@ fn main(
     var own = -3.4e38;
     var sum = 0.0;
     for (var i = index; i < fours; i += 256u) {
-        let v = x[base + i];
+        let v = vec4<f32>(x[base + i]);
         let most = max(max(v.x, v.y), max(v.z, v.w));
         if (most > own) {
             sum *= exp(own - most);

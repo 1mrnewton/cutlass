@@ -8,8 +8,8 @@ struct Params {
     parts: u32,
 }
 
-@group(0) @binding(0) var<storage, read> x: array<vec4<f32>>;
-@group(0) @binding(1) var<storage, read_write> out: array<vec4<f32>>;
+@group(0) @binding(0) var<storage, read> x: array<vec4<sf>>;
+@group(0) @binding(1) var<storage, read_write> out: array<vec4<sf>>;
 @group(0) @binding(2) var<uniform> p: Params;
 
 @compute @workgroup_size(256)
@@ -20,9 +20,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let batch = i / p.size;
     let at = batch * p.parts * p.size + i % p.size;
-    var sum = x[at];
+    var sum = vec4<f32>(x[at]);
     for (var part = 1u; part < p.parts; part++) {
-        sum += x[at + part * p.size];
+        sum += vec4<f32>(x[at + part * p.size]);
     }
-    out[i] = sum;
+    out[i] = vec4<sf>(sum);
 }

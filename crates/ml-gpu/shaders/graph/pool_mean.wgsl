@@ -24,8 +24,8 @@ struct Params {
     pad2: u32,
 }
 
-@group(0) @binding(0) var<storage, read> x: array<f32>;
-@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+@group(0) @binding(0) var<storage, read> x: array<sf>;
+@group(0) @binding(1) var<storage, read_write> out: array<sf>;
 @group(0) @binding(2) var<uniform> p: Params;
 
 var<workgroup> sums: array<f32, 256>;
@@ -52,7 +52,7 @@ fn main(
         for (var at = local.y; at < area; at += 16u) {
             let y = y0 + at / across;
             let xi = x0 + at % across;
-            sum += x[((n * p.in_h + y) * p.in_w + xi) * p.c + channel];
+            sum += f32(x[((n * p.in_h + y) * p.in_w + xi) * p.c + channel]);
         }
     }
     sums[local.y * 16u + local.x] = sum;
@@ -62,6 +62,6 @@ fn main(
         for (var s = 0u; s < 16u; s++) {
             total += sums[s * 16u + local.x];
         }
-        out[pixel * p.c + channel] = total / f32(area);
+        out[pixel * p.c + channel] = sf(total / f32(area));
     }
 }

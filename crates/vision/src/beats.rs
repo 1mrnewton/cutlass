@@ -31,7 +31,7 @@ use rustfft::num_complex::Complex;
 
 use crate::VisionError;
 use crate::device::Compute;
-use crate::engine::{Place, Source, model_error};
+use crate::engine::{Half, Place, Source, model_error};
 
 /// The weights, in the folder passed to [`BeatModel::load`]: the small
 /// model's Lightning checkpoint as Beat This! publishes it.
@@ -578,7 +578,7 @@ impl BeatModel {
     /// precision.
     pub(crate) fn from(weights: &dyn Source, compute: Compute) -> Result<Self, VisionError> {
         let bands = norm(weights, "frontend.stem.bn1d", BANDS).map_err(model_error)?;
-        let net = match Place::of(compute, false)? {
+        let net = match Place::of(compute, Half::NONE)? {
             Place::Cpu => Net::Cpu(BeatThis::new(&mut Cpu, weights).map_err(model_error)?),
             Place::Gpu { gpu, .. } => {
                 let mut b = GpuGraph::new(Arc::clone(&gpu));

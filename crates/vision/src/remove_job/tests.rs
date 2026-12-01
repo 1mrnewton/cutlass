@@ -530,3 +530,172 @@ fn the_real_models_take_a_dancer_out() {
         started.elapsed()
     );
 }
+
+/// Each step of the fill on a project's own clip, for the frames from
+/// `CUTLASS_TRACE_FROM` to `CUTLASS_TRACE_TO` (counted among the frames
+/// the model fills): what is left to invent over what was borrowed, the
+/// model's raw fill, and that fill settled, into `CUTLASS_REMOVE_OUT`. The
+/// project (`CUTLASS_TRACE_PROJECT`) is copied, not changed; the filled
+/// video lands there as `traced.mp4`. Run by hand with `--ignored`.
+#[test]
+#[ignore = "reads a project and runs the real models"]
+fn trace_a_project_clip() {
+    let (Some(project), Some(out)) = (
+        std::env::var_os("CUTLASS_TRACE_PROJECT").map(PathBuf::from),
+        std::env::var_os("CUTLASS_REMOVE_OUT").map(PathBuf::from),
+    ) else {
+        return;
+    };
+    let number = |name: &str, or: usize| {
+        std::env::var(name)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(or)
+    };
+    let (from, to) = (
+        number("CUTLASS_TRACE_FROM", 0),
+        number("CUTLASS_TRACE_TO", 0),
+    );
+    let (follow, fill) = (
+        crate::matte_frame::real::models("follow"),
+        crate::matte_frame::real::models("inpaint"),
+    );
+    let compute = if crate::gpu_available() {
+        crate::Compute::Gpu
+    } else {
+        crate::Compute::Cpu
+    };
+    let mut follower = crate::FollowModel::load(&follow, compute).unwrap();
+    let inpainter = Inpainter::load(&fill, compute).unwrap();
+    let draft: Draft =
+        serde_json::from_slice(&fs::read(project.join("draft_info.json")).unwrap()).unwrap();
+    let temp = Temp::new();
+    let video = draft.materials.videos.first().unwrap();
+    let to_copy = temp.0.join(&video.path);
+    fs::create_dir_all(to_copy.parent().unwrap()).unwrap();
+    fs::copy(project.join(&video.path), &to_copy).unwrap();
+    let segment = draft
+        .tracks
+        .iter()
+        .flat_map(|t| &t.segments)
+        .find(|s| !s.extra_material_refs.is_empty())
+        .unwrap()
+        .id
+        .clone();
+    let ask = cutlass_eval::removal_ask(&draft, Some(&temp.0), &segment).unwrap();
+    fs::create_dir_all(&out).unwrap();
+    let save = |rgb: &[u8], w: u32, h: u32, name: String| {
+        image::RgbImage::from_raw(w, h, rgb.to_vec())
+            .unwrap()
+            .save(out.join(name))
+            .unwrap();
+    };
+    let mut k = 0;
+    let started = std::time::Instant::now();
+    let file = remove_with(
+        &readers(),
+        &encoders(),
+        &mut follower,
+        &mut |image, hole| {
+            let made = inpainter.fill(image, hole)?;
+            if (from..=to).contains(&k) {
+                let (w, h) = (image.width, image.height);
+                let mut shown = image.rgb.to_vec();
+                for (at, v) in hole.iter().enumerate() {
+                    if *v >= 128 {
+                        shown[at * 3..at * 3 + 3].copy_from_slice(&[255, 0, 255]);
+                    }
+                }
+                save(&shown, w, h, format!("{k:04}-a-left.png"));
+                save(&made, w, h, format!("{k:04}-b-model.png"));
+                let invented: Vec<bool> = hole.iter().map(|v| *v >= 128).collect();
+                let settled = settled(image.rgb, made.clone(), &invented, (w as usize, h as usize));
+                save(&settled, w, h, format!("{k:04}-c-settled.png"));
+            }
+            k += 1;
+            Ok(made)
+        },
+        &ask,
+        &temp.0,
+        &mut |_| true,
+    )
+    .unwrap();
+    fs::copy(&file, out.join("traced.mp4")).unwrap();
+    eprintln!("{k} frames invented in {:.2?}", started.elapsed());
+}
+
+/// One traced frame filled with its hole in other shapes: as it is, grown
+/// further, and its box. `CUTLASS_TRY_DIR` holds `left.png` (the frame with
+/// its hole in magenta) and `src/` (the clip's frames as `f*.png`); the one
+/// matching outside the hole is the frame filled. Run by hand.
+#[test]
+#[ignore = "reads traced frames and runs the real model"]
+fn try_hole_shapes() {
+    let Some(dir) = std::env::var_os("CUTLASS_TRY_DIR").map(PathBuf::from) else {
+        return;
+    };
+    let fill = crate::matte_frame::real::models("inpaint");
+    let compute = if crate::gpu_available() {
+        crate::Compute::Gpu
+    } else {
+        crate::Compute::Cpu
+    };
+    let inpainter = Inpainter::load(&fill, compute).unwrap();
+    let left = image::open(dir.join("left.png")).unwrap().to_rgb8();
+    let (w, h) = (left.width() as usize, left.height() as usize);
+    let hole: Vec<u8> = left
+        .as_raw()
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|p| if *p == [255, 0, 255] { 255 } else { 0 })
+        .collect();
+    let mut best: Option<(u64, Vec<u8>)> = None;
+    for entry in fs::read_dir(dir.join("src")).unwrap() {
+        let frame = image::open(entry.unwrap().path())
+            .unwrap()
+            .to_rgb8()
+            .into_raw();
+        let off: u64 = (0..w * h)
+            .filter(|at| hole[*at] == 0)
+            .map(|at| {
+                (0..3)
+                    .map(|c| u64::from(frame[at * 3 + c].abs_diff(left.as_raw()[at * 3 + c])))
+                    .sum::<u64>()
+            })
+            .sum();
+        if best.as_ref().is_none_or(|(b, _)| off < *b) {
+            best = Some((off, frame));
+        }
+    }
+    let frame = best.unwrap().1;
+    let mut grown = hole.clone();
+    grow_hole(&mut grown, w, h, 24);
+    let (x0, y0, x1, y1) = bounds(&hole, w, h).unwrap();
+    let boxed: Vec<u8> = (0..w * h)
+        .map(|at| {
+            let (x, y) = (at % w, at / w);
+            if (x0..=x1).contains(&x) && (y0..=y1).contains(&y) {
+                255
+            } else {
+                0
+            }
+        })
+        .collect();
+    for (name, shape) in [("asis", &hole), ("grown", &grown), ("box", &boxed)] {
+        let image = Image {
+            width: w as u32,
+            height: h as u32,
+            rgb: &frame,
+        };
+        let made = inpainter.fill(&image, shape).unwrap();
+        let invented: Vec<bool> = shape.iter().map(|v| *v >= 128).collect();
+        let settled = settled(&frame, made.clone(), &invented, (w, h));
+        for (step, rgb) in [("model", made), ("settled", settled)] {
+            image::RgbImage::from_raw(w as u32, h as u32, rgb)
+                .unwrap()
+                .save(dir.join(format!("try-{name}-{step}.png")))
+                .unwrap();
+        }
+    }
+}

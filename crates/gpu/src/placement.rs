@@ -63,6 +63,14 @@ impl Projective {
     /// differs from point to point. Nothing behind the camera.
     #[must_use]
     pub fn step(self, x: f64, y: f64) -> Option<f64> {
+        let ((ux, vx), (uy, vy)) = self.slopes(x, y)?;
+        Some(ux.hypot(uy).max(vx.hypot(vy)))
+    }
+
+    /// How far the picture point moves at canvas point `(x, y)` for one
+    /// canvas pixel right, then for one down. Nothing behind the camera.
+    #[must_use]
+    pub fn slopes(self, x: f64, y: f64) -> Option<((f64, f64), (f64, f64))> {
         let [a, b, c, d, e, f, g, h, i] = self.0;
         let w = g * x + h * y + i;
         if !(w.is_finite() && w > 0.0) {
@@ -71,9 +79,40 @@ impl Projective {
         let u = (a * x + b * y + c) / w;
         let v = (d * x + e * y + f) / w;
         // d(u)/d(x) = (a - u g) / w, and so on.
-        let du = ((a - u * g) / w).hypot((b - u * h) / w);
-        let dv = ((d - v * g) / w).hypot((e - v * h) / w);
-        Some(du.max(dv))
+        Some((
+            ((a - u * g) / w, (d - v * g) / w),
+            ((b - u * h) / w, (e - v * h) / w),
+        ))
+    }
+
+    /// The map back, from where this one lands to where it starts, or
+    /// nothing when it folds the plane onto a line. Where this map's
+    /// divisor is positive the inverse's is too: a point in front of the
+    /// camera maps back to one in front.
+    #[must_use]
+    pub fn inverse(self) -> Option<Self> {
+        let [a, b, c, d, e, f, g, h, i] = self.0;
+        let (ca, cb, cc) = (e * i - f * h, f * g - d * i, d * h - e * g);
+        let det = a * ca + b * cb + c * cc;
+        if !(det.is_finite() && det.abs() > f64::MIN_POSITIVE) {
+            return None;
+        }
+        let inverse = Self([
+            ca / det,
+            (c * h - b * i) / det,
+            (b * f - c * e) / det,
+            cb / det,
+            (a * i - c * g) / det,
+            (c * d - a * f) / det,
+            cc / det,
+            (b * g - a * h) / det,
+            (a * e - b * d) / det,
+        ]);
+        inverse
+            .0
+            .iter()
+            .all(|value| value.is_finite())
+            .then_some(inverse)
     }
 
     /// The affine map this is, when it does not divide.
@@ -202,6 +241,45 @@ mod tests {
         assert!(map.apply(edge - 1.0, 0.0).is_some());
         let broken = Projective([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, f64::NAN]);
         assert_eq!(broken.apply(1.0, 1.0), None);
+    }
+
+    #[test]
+    fn the_inverse_maps_back_and_keeps_front_and_behind() {
+        let map = tilted();
+        let back = map.inverse().expect("inverse");
+        for (x, y) in [(20.0, 10.0), (80.0, -40.0), (50.0, 0.0)] {
+            let (u, v) = map.apply(x, y).expect("in front");
+            let (bx, by) = back.apply(u, v).expect("in front, back");
+            assert!((bx - x).abs() < 1e-9 && (by - y).abs() < 1e-9, "{bx} {by}");
+        }
+        // Twice is the map again.
+        let again = back.inverse().expect("again");
+        for (got, want) in again.0.iter().zip(map.0) {
+            assert!(
+                (got - want).abs() < 1e-9 * want.abs().max(1.0),
+                "{got} {want}"
+            );
+        }
+        // A map that folds the plane has none.
+        assert_eq!(
+            Projective([1.0, 2.0, 0.0, 2.0, 4.0, 0.0, 0.0, 0.0, 1.0]).inverse(),
+            None
+        );
+        assert_eq!(Projective([f64::NAN; 9]).inverse(), None);
+    }
+
+    #[test]
+    fn the_slopes_are_how_the_picture_point_moves() {
+        let map = tilted();
+        let k = 1e-6;
+        let (x, y) = (70.0, 25.0);
+        let (u0, v0) = map.apply(x, y).expect("here");
+        let (ux, vx) = map.apply(x + k, y).expect("right");
+        let (uy, vy) = map.apply(x, y + k).expect("down");
+        let ((au, av), (du, dv)) = map.slopes(x, y).expect("slopes");
+        for (got, want) in [(au, ux - u0), (av, vx - v0), (du, uy - u0), (dv, vy - v0)] {
+            assert!((got - want / k).abs() < 1e-3, "{got} {}", want / k);
+        }
     }
 
     #[test]

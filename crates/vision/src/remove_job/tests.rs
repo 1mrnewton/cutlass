@@ -96,8 +96,9 @@ fn a_still_shot_borrows_the_background_from_the_frames_around() {
 }
 
 #[test]
-fn what_no_frame_shows_is_invented_and_evened_with_the_frame_before() {
-    let back = pattern(0);
+fn what_no_frame_shows_is_invented_in_the_tone_around_it_and_evened_with_the_frame_before() {
+    // A flat grey wall: the model's green is moved to grey.
+    let back: Vec<u8> = (0..W * H).flat_map(|_| [100, 100, 100]).collect();
     let here = hole(10, 18);
     let frame = covered(&back, &here);
     // The frame before hides the same place: nothing to borrow.
@@ -111,14 +112,14 @@ fn what_no_frame_shows_is_invented_and_evened_with_the_frame_before() {
     assert_eq!(asked, 8 * 12);
     assert_eq!(filled.invented.iter().filter(|v| **v).count(), 8 * 12);
     let at = (12 * W + 12) * 3;
-    assert_eq!(&filled.rgb[at..at + 3], &[0, 255, 0]);
+    assert_eq!(&filled.rgb[at..at + 3], &[100, 100, 100]);
 
     // Invented again on the next frame, the camera still: halfway to the
     // frame before's.
     let mut blue = filled;
     for (at, made) in blue.invented.iter().enumerate() {
         if *made {
-            blue.rgb[at * 3..at * 3 + 3].copy_from_slice(&[0, 0, 255]);
+            blue.rgb[at * 3..at * 3 + 3].copy_from_slice(&[0, 0, 200]);
         }
     }
     let mut asked = 0;
@@ -131,7 +132,68 @@ fn what_no_frame_shows_is_invented_and_evened_with_the_frame_before() {
         &mut green(&mut asked),
     )
     .unwrap();
-    assert_eq!(&next.rgb[at..at + 3], &[0, 128, 128]);
+    assert_eq!(&next.rgb[at..at + 3], &[50, 50, 150]);
+}
+
+#[test]
+fn a_hole_is_filled_smoothly_from_around_it() {
+    // A ramp from 0 at the left to 200 at the right, its middle unknown.
+    let (w, h) = (40, 8);
+    let rgb: Vec<f32> = (0..w * h)
+        .flat_map(|at| {
+            let v = (at % w) as f32 * 200.0 / (w - 1) as f32;
+            [v, v, v]
+        })
+        .collect();
+    let hole: Vec<bool> = (0..w * h).map(|at| (12..28).contains(&(at % w))).collect();
+    let mut blank = rgb.clone();
+    for (at, on) in hole.iter().enumerate() {
+        if *on {
+            blank[at * 3..at * 3 + 3].fill(0.0);
+        }
+    }
+    let filled = push_pull(&blank, &hole, w, h);
+    for y in 0..h {
+        let row: Vec<f32> = (0..w).map(|x| filled[(y * w + x) * 3]).collect();
+        // Known pixels stay; the hole climbs from one side to the other.
+        assert!((row[5] - rgb[(y * w + 5) * 3]).abs() < 1e-3);
+        assert!(row[11] < row[20] && row[20] < row[28], "{row:?}");
+        assert!((row[20] - 100.0).abs() < 25.0, "{row:?}");
+    }
+}
+
+#[test]
+fn invented_detail_is_no_bolder_than_the_detail_around_it() {
+    // A flat wall with faint noise around the hole; the model draws a dark
+    // stripe down the middle of it.
+    let (w, h) = (64, 64);
+    let noise = |at: usize| (((at * 2_654_435_761) >> 7) % 5) as u8;
+    let known: Vec<u8> = (0..w * h)
+        .flat_map(|at| {
+            let v = 120 + noise(at);
+            [v, v, v]
+        })
+        .collect();
+    let invented: Vec<bool> = (0..w * h)
+        .map(|at| (16..48).contains(&(at % w)) && (16..48).contains(&(at / w)))
+        .collect();
+    let mut made = known.clone();
+    for (at, on) in invented.iter().enumerate() {
+        if *on {
+            let v = if (30..34).contains(&(at % w)) {
+                20
+            } else {
+                122
+            };
+            made[at * 3..at * 3 + 3].fill(v);
+        }
+    }
+    let out = settled(&known, made, &invented, (w, h));
+    for (at, on) in invented.iter().enumerate() {
+        if *on {
+            assert!(out[at * 3].abs_diff(122) <= 8, "{} at {at}", out[at * 3]);
+        }
+    }
 }
 
 #[test]
@@ -340,15 +402,16 @@ fn the_job_writes_a_filled_video_its_clip_finds() {
         panic!("not in memory");
     };
     assert_eq!((picture.width(), picture.height()), (W as u32, H as u32));
+    // The green the stand-in invents is moved to the grey around it.
     let rgba = picture.rgba();
     let middle = (16 * W + 24) * 4;
-    assert!(
-        rgba[middle + 1] > 200 && rgba[middle] < 60,
-        "{:?}",
-        &rgba[middle..middle + 4]
-    );
     let corner = (2 * W + 2) * 4;
-    assert!(rgba[corner].abs_diff(rgba[corner + 1]) < 12);
+    assert!(
+        (0..3).all(|c| rgba[middle + c].abs_diff(rgba[corner + c]) < 12),
+        "{:?} {:?}",
+        &rgba[middle..middle + 4],
+        &rgba[corner..corner + 4]
+    );
 }
 
 #[test]
@@ -367,4 +430,103 @@ fn a_stopped_job_leaves_nothing() {
     );
     assert_eq!(stopped, Err(EnhanceJobError::Stopped));
     assert!(find_removed(&temp.0, &ask.key(), &ask.range).is_none());
+}
+
+/// AI remove on a second of a real clip, a dancer against a green wall,
+/// with the real follower and fill model. Set `CUTLASS_REMOVE_OUT` to a
+/// folder to keep, for some frames, the frame after borrowing and what was
+/// left for the model to invent. Slow, so run by hand with `--ignored`.
+#[test]
+#[ignore = "reads a real clip and runs the real models"]
+fn the_real_models_take_a_dancer_out() {
+    let local = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../local-files");
+    let clip = local.join("6905095-hd_1920_1080_25fps.mp4");
+    let (follow, fill) = (
+        crate::matte_frame::real::models("follow"),
+        crate::matte_frame::real::models("inpaint"),
+    );
+    if !clip.is_file() || !fill.join(crate::INPAINT_WEIGHTS).is_file() {
+        return;
+    }
+    let compute = if crate::gpu_available() {
+        crate::Compute::Gpu
+    } else {
+        crate::Compute::Cpu
+    };
+    let mut follower = crate::FollowModel::load(&follow, compute).unwrap();
+    let inpainter = Inpainter::load(&fill, compute).unwrap();
+    let temp = Temp::new();
+    fs::copy(&clip, temp.0.join("dancer.mp4")).unwrap();
+    let removal = Removal {
+        picks: vec![Pick {
+            frame: Micros(2_000_000),
+            clicks: [(0.444, 0.333), (0.417, 0.556), (0.417, 0.796)]
+                .iter()
+                .map(|&(x, y)| PickClick { x, y, keep: true })
+                .collect(),
+            brushes: Vec::new(),
+        }],
+        ..Removal::default()
+    };
+    let mut draft = Draft::empty("D");
+    draft.fps = 25.0;
+    draft.materials.videos.push(MaterialVideo {
+        id: "m".into(),
+        kind: "video".into(),
+        path: "dancer.mp4".into(),
+        width: 1920,
+        height: 1080,
+        duration: Micros(76_926_667),
+        ..MaterialVideo::default()
+    });
+    draft.materials.common_mask.push(RawMaterial {
+        id: "r".into(),
+        kind: REMOVAL.into(),
+        fields: removal.to_fields(),
+    });
+    let mut segment = Segment::new("v", "m", TimeRange::new(0, 1_000_000));
+    segment.source_range = Some(TimeRange::new(2_000_000, 1_000_000));
+    segment.extra_material_refs.push("r".into());
+    draft.tracks[0].segments.push(segment);
+    let ask = cutlass_eval::removal_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
+    let out = std::env::var_os("CUTLASS_REMOVE_OUT").map(PathBuf::from);
+    let mut k = 0;
+    let mut invented = 0;
+    let started = std::time::Instant::now();
+    remove_with(
+        &readers(),
+        &encoders(),
+        &mut follower,
+        &mut |image, hole| {
+            let made = inpainter.fill(image, hole)?;
+            invented += hole.iter().filter(|v| **v >= 128).count();
+            if let Some(out) = out.as_ref().filter(|_| k % 5 == 0) {
+                let (w, h) = (image.width, image.height);
+                let mut shown = image.rgb.to_vec();
+                for (at, v) in hole.iter().enumerate() {
+                    if *v >= 128 {
+                        shown[at * 3..at * 3 + 3].copy_from_slice(&[255, 0, 255]);
+                    }
+                }
+                image::RgbImage::from_raw(w, h, shown)
+                    .unwrap()
+                    .save(out.join(format!("borrowed-{k:02}.png")))
+                    .unwrap();
+                image::RgbImage::from_raw(w, h, made.clone())
+                    .unwrap()
+                    .save(out.join(format!("filled-{k:02}.png")))
+                    .unwrap();
+            }
+            k += 1;
+            Ok(made)
+        },
+        &ask,
+        &temp.0,
+        &mut |_| true,
+    )
+    .unwrap();
+    eprintln!(
+        "{k} frames invented, {invented} pixels in all, in {:.2?}",
+        started.elapsed()
+    );
 }

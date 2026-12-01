@@ -22,7 +22,7 @@ use cutlass_ml::weights::Weights;
 use cutlass_ml_gpu::{Gpu, GpuGraph};
 
 use crate::device::Compute;
-use crate::engine::{Place, Source, model_error};
+use crate::engine::{Half, Place, Source, model_error};
 use crate::lama::{LAMA_MULTIPLE, Lama};
 use crate::{Image, VisionError};
 
@@ -52,7 +52,7 @@ enum Net {
     Gpu {
         gpu: Arc<Gpu>,
         /// Whether its convolutions sum in half precision.
-        half: bool,
+        half: Half,
         net: Box<Lama<GpuGraph>>,
     },
 }
@@ -85,7 +85,7 @@ impl Inpainter {
     /// convolutions sum in half precision where the GPU is trusted with it,
     /// about a third of a colour step off on big-lama's test picture.
     pub(crate) fn from(weights: &dyn Source, compute: Compute) -> Result<Self, VisionError> {
-        let net = match Place::of(compute, true)? {
+        let net = match Place::of(compute, Half::MULTIPLY)? {
             Place::Cpu => Net::Cpu(Box::new(Lama::new(&mut Cpu, weights).map_err(model_error)?)),
             Place::Gpu { gpu, half } => {
                 let mut b = Place::graph(&gpu, half);

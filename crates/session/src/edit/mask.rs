@@ -1,6 +1,6 @@
 //! A clip's mask (see `cutlass_effects::mask`).
 
-use cutlass_effects::{MATTING, Mask, Matting, SELECTION, Selection};
+use cutlass_effects::{MATTING, Mask, Matting, REMOVAL, Removal, SELECTION, Selection};
 use cutlass_model::{Draft, MaterialId, MaterialRef, RawMaterial, SegmentId, TrackType};
 use serde_json::{Map, Value};
 
@@ -90,6 +90,27 @@ pub fn set_matting(
         material_id,
         matting.map(Matting::to_fields),
         MATTING,
+        &[TrackType::Video],
+    )
+}
+
+/// Set `segment_id`'s AI remove settings to `removal`, or take them off
+/// with `None`. They sit beside any matting, mask and selection.
+pub fn set_removal(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    material_id: &MaterialId,
+    removal: Option<&Removal>,
+) -> Result<(), EditError> {
+    if removal.is_some_and(|removal| !removal.is_valid()) {
+        return Err(EditError::Mask);
+    }
+    set_listed(
+        draft,
+        segment_id,
+        material_id,
+        removal.map(Removal::to_fields),
+        REMOVAL,
         &[TrackType::Video],
     )
 }

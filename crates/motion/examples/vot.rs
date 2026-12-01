@@ -9,15 +9,23 @@
 //! cargo run -p cutlass-motion --release --example vot -- DIR --mode plane --only bolt1,ball2
 //! cargo run -p cutlass-motion --release --example vot -- DIR --save today.tsv
 //! cargo run -p cutlass-motion --release --example vot -- DIR --against today.tsv
+//! cargo run -p cutlass-motion --release --example vot -- DIR --only book --trace
+//! cargo run -p cutlass-motion --release --example vot -- DIR --still
 //! ```
 //!
 //! Each sequence is tracked once, forward from its first frame, started on
 //! the first frame's annotated polygon and never restarted: a target lost is
 //! lost for the rest of the sequence, as it is for someone tracking a clip.
 //! Each frame scores the overlap (area of intersection over area of union)
-//! of the tracked corners and the annotated polygon, in the frame's pixels;
-//! a hidden or lost frame scores 0. Frames without an annotation are left
-//! out.
+//! of the upright box around the tracked corners and the upright box around
+//! the annotated polygon, in the frame's pixels, as one-pass benchmarks
+//! (OTB, GOT-10k, LaSOT) score; a hidden or lost frame scores 0. VOT 2016–19
+//! polygons are boxes fitted at a turn that jitters from frame to frame (the
+//! sheep's turns 45° then 10° while it stands still), so overlapping them
+//! as drawn caps a perfect track near 0.66; `--turned` scores them that way
+//! anyway. Frames without an annotation are left out. `--still` scores a
+//! box that never moves from the first frame, the floor any tracker should
+//! beat.
 //!
 //! Per sequence: the mean overlap, the share of frames over half overlap,
 //! the first frame the overlap reaches 0 (the target was dropped), and the
@@ -60,6 +68,9 @@ struct Options {
     only: Vec<String>,
     save: Option<PathBuf>,
     against: Option<PathBuf>,
+    trace: bool,
+    turned: bool,
+    still: bool,
 }
 
 /// One sequence's frames and annotation.
@@ -83,6 +94,8 @@ struct Scored {
     lost: usize,
     tracking: Duration,
     tags: BTreeMap<&'static str, Vec<bool>>,
+    /// Each frame's step, overlap and middles, for `--trace`.
+    trace: String,
 }
 
 impl Scored {
@@ -123,7 +136,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     let index = next.fetch_add(1, Ordering::Relaxed);
                     let Some(name) = names.get(index) else { break };
                     let scored = load(&options.root, name)
-                        .and_then(|sequence| score(&sequence, options.mode))
+                        .and_then(|sequence| score(&sequence, &options))
                         .map_err(|error| error.to_string());
                     if let Ok(mut results) = results.lock() {
                         results.push((index, name.clone(), scored));
@@ -143,6 +156,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some(path) => read_saved(path)?,
         None => BTreeMap::new(),
     };
+    if options.trace {
+        for s in &scored {
+            println!("{}\n{}", s.name, s.trace);
+        }
+    }
     print!("{}", report(&scored, &before, options.mode));
     if let Some(path) = &options.save {
         std::fs::write(path, saved(&scored))?;
@@ -157,6 +175,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, Box<dyn Erro
     let mut only = Vec::new();
     let mut save = None;
     let mut against = None;
+    let mut trace = false;
+    let mut turned = false;
+    let mut still = false;
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
         match arg.as_str() {
@@ -170,6 +191,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, Box<dyn Erro
             "--only" => only = value()?.split(',').map(str::to_owned).collect(),
             "--save" => save = Some(PathBuf::from(value()?)),
             "--against" => against = Some(PathBuf::from(value()?)),
+            "--trace" => trace = true,
+            "--turned" => turned = true,
+            "--still" => still = true,
             _ if root.is_none() && !arg.starts_with("--") => root = Some(PathBuf::from(arg)),
             _ => return Err(format!("unknown argument {arg}").into()),
         }
@@ -180,6 +204,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, Box<dyn Erro
         only,
         save,
         against,
+        trace,
+        turned,
+        still,
     })
 }
 
@@ -276,7 +303,8 @@ fn gray(path: &Path) -> Result<(Gray, u32, u32), Box<dyn Error>> {
     ))
 }
 
-fn score(sequence: &Sequence, mode: Mode) -> Result<Scored, Box<dyn Error>> {
+fn score(sequence: &Sequence, options: &Options) -> Result<Scored, Box<dyn Error>> {
+    let (mode, turned) = (options.mode, options.turned);
     let mut scored = Scored {
         name: sequence.name.clone(),
         overlaps: Vec::new(),
@@ -286,6 +314,7 @@ fn score(sequence: &Sequence, mode: Mode) -> Result<Scored, Box<dyn Error>> {
         lost: 0,
         tracking: Duration::ZERO,
         tags: sequence.tags.clone(),
+        trace: String::new(),
     };
     let Some(Some(start)) = sequence.truth.first() else {
         scored.refused = Some("the first frame has no annotation".into());
@@ -319,7 +348,14 @@ fn score(sequence: &Sequence, mode: Mode) -> Result<Scored, Box<dyn Error>> {
     {
         let (frame, ..) = gray(path)?;
         let clock = Instant::now();
-        let step = tracker.step(&frame)?;
+        let step = if options.still {
+            Step::Tracked {
+                quad: target,
+                confidence: 1.0,
+            }
+        } else {
+            tracker.step(&frame)?
+        };
         scored.tracking += clock.elapsed();
         let tracked = match step {
             Step::Tracked { quad, .. } => Some(quad.0.map(|(x, y)| (x * w, y * h)).to_vec()),
@@ -333,13 +369,48 @@ fn score(sequence: &Sequence, mode: Mode) -> Result<Scored, Box<dyn Error>> {
             }
         };
         let Some(truth) = truth else { continue };
-        let overlap = tracked.map_or(0.0, |quad| overlap(&quad, truth));
+        let overlap = tracked.as_deref().map_or(0.0, |quad| {
+            if turned {
+                overlap(quad, truth)
+            } else {
+                overlap(&upright(quad), &upright(truth))
+            }
+        });
         if overlap <= 0.0 && scored.first_drop.is_none() {
             scored.first_drop = Some(k);
         }
+        let _ = writeln!(
+            scored.trace,
+            "{k:>5} {:<8} {overlap:.3}  tracked {}  truth {}",
+            match step {
+                Step::Tracked { confidence, .. } => format!("{confidence:.2}"),
+                Step::Hidden => "hidden".into(),
+                Step::Lost => "lost".into(),
+            },
+            tracked.as_deref().map_or("-".into(), middle),
+            middle(truth)
+        );
         scored.overlaps.push((k, overlap));
     }
     Ok(scored)
+}
+
+/// The upright box around a shape.
+fn upright(shape: &[(f64, f64)]) -> Polygon {
+    let (l, t, r, b) = bounds(shape);
+    vec![(l, t), (r, t), (r, b), (l, b)]
+}
+
+fn bounds(shape: &[(f64, f64)]) -> (f64, f64, f64, f64) {
+    shape.iter().fold(
+        (
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ),
+        |(l, t, r, b), &(x, y)| (l.min(x), t.min(y), r.max(x), b.max(y)),
+    )
 }
 
 /// Four corners for the tracker: the polygon itself when it has four,
@@ -348,16 +419,16 @@ fn four_corners(shape: &[(f64, f64)]) -> [(f64, f64); 4] {
     if let &[a, b, c, d] = shape {
         return [a, b, c, d];
     }
-    let (l, t, r, b) = shape.iter().fold(
-        (
-            f64::INFINITY,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::NEG_INFINITY,
-        ),
-        |(l, t, r, b), &(x, y)| (l.min(x), t.min(y), r.max(x), b.max(y)),
-    );
+    let (l, t, r, b) = bounds(shape);
     [(l, t), (r, t), (r, b), (l, b)]
+}
+
+fn middle(shape: &[(f64, f64)]) -> String {
+    let n = shape.len() as f64;
+    let (x, y) = shape
+        .iter()
+        .fold((0.0, 0.0), |(x, y), p| (x + p.0, y + p.1));
+    format!("({:.0}, {:.0})", x / n, y / n)
 }
 
 fn signed_area(shape: &[(f64, f64)]) -> f64 {

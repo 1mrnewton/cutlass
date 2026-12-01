@@ -22565,6 +22565,47 @@ mod tests {
             (fine_rise - rise / 5.0).abs() < rise / 5.0 * 0.3,
             "{rise} then {fine_rise}"
         );
+        // The camera's own keys: depth keyed at 1 s and 3 s, the playhead
+        // between them, and the panel offers the curves.
+        let camera = harness
+            .state()
+            .0
+            .draft()
+            .unwrap()
+            .tracks
+            .iter()
+            .find(|track| track.kind == cutlass_model::TrackType::Camera)
+            .map(|track| track.segments[0].id.clone());
+        harness.state_mut().0.select(camera);
+        harness.state_mut().0.seek(Micros(1_000_000));
+        harness
+            .state_mut()
+            .0
+            .toggle_setting_key(crate::shell::KeyedSetting::Depth)
+            .unwrap();
+        harness.state_mut().0.seek(Micros(3_000_000));
+        harness.state_mut().0.set_camera_depth(0.5).unwrap();
+        harness.state_mut().0.seek(Micros(2_000_000));
+        // The Graphs row sits at the foot of the panel.
+        harness.hover_at(Pos2::new(1400.0, 400.0));
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, -2000.0),
+            modifiers: egui::Modifiers::default(),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        });
+        picture(&mut harness, "graphs");
+        let ease_in = cutlass_editor::key_graphs()
+            .into_iter()
+            .find(|graph| graph.name == "Ease In")
+            .unwrap();
+        harness
+            .state_mut()
+            .0
+            .ease_setting_keys(crate::shell::KeyedSetting::Depth, Some(ease_in.name))
+            .unwrap();
+        picture(&mut harness, "graphs-eased");
         drop(harness);
         let _ = std::fs::remove_dir_all(&temp);
     }

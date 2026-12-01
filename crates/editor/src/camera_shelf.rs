@@ -6,8 +6,9 @@
 //! (see the session's `add_camera`), so dropping one already looks good.
 
 use cutlass_model::{
-    CAMERA_PRESETS, CAMERA_REACH, CameraAt, CameraMotion, CameraPreset, Draft, MaterialId, Micros,
-    SCALE_KEYS, SegmentId, Space, TrackAttribute, TrackId, TrackType, camera_preset, has_keys,
+    CAMERA_PRESETS, CAMERA_REACH, CameraAt, CameraMotion, CameraPreset, Draft, MaterialCamera,
+    MaterialId, Micros, SCALE_KEYS, Segment, SegmentId, Space, TrackAttribute, TrackId, TrackType,
+    camera_preset, has_keys,
 };
 
 use crate::stage::{TextSizes, cover_growth};
@@ -171,23 +172,49 @@ pub fn cover_requests(draft: &Draft, camera_id: &SegmentId, sizes: &dyn TextSize
     requests
 }
 
-/// [`cover_requests`] for each camera `requests` added or gave a new move,
-/// read on `draft` as it is after them: what a host adds to a combo so a
-/// camera from any source keeps its scene filling the frame.
+/// A draft's camera clips and their cameras, taken before an edit so what
+/// it changed about them can be told after.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CameraShots(Vec<(Segment, Option<MaterialCamera>)>);
+
+/// The camera clips of `draft` as they are now.
 #[must_use]
-pub fn camera_covers(draft: &Draft, requests: &[Request], sizes: &dyn TextSizes) -> Vec<Request> {
-    let mut cameras: Vec<&SegmentId> = Vec::new();
-    for request in requests {
-        if let Request::AddCamera { segment_id, .. } | Request::SetCameraPreset { segment_id, .. } =
-            request
-            && !cameras.contains(&segment_id)
-        {
-            cameras.push(segment_id);
-        }
-    }
+pub fn camera_shots(draft: &Draft) -> CameraShots {
+    CameraShots(
+        draft
+            .tracks
+            .iter()
+            .filter(|track| track.kind == TrackType::Camera)
+            .flat_map(|track| &track.segments)
+            .map(|segment| {
+                let camera = draft
+                    .materials
+                    .cameras
+                    .iter()
+                    .find(|camera| camera.id == segment.material_id)
+                    .cloned();
+                (segment.clone(), camera)
+            })
+            .collect(),
+    )
+}
+
+/// [`cover_requests`] for each camera clip an edit added or changed, its
+/// keys, lens, move or span, `before` being [`camera_shots`] from before
+/// the edit and `after` the draft it left: what a host adds to an edit so
+/// a camera changed in any way keeps its scene filling the frame.
+#[must_use]
+pub fn camera_covers(before: &CameraShots, after: &Draft, sizes: &dyn TextSizes) -> Vec<Request> {
+    let now = camera_shots(after);
+    let cameras: Vec<&SegmentId> = now
+        .0
+        .iter()
+        .filter(|shot| !before.0.contains(shot))
+        .map(|(segment, _)| &segment.id)
+        .collect();
     let mut covers: Vec<Request> = Vec::new();
     for camera in cameras {
-        for cover in cover_requests(draft, camera, sizes) {
+        for cover in cover_requests(after, camera, sizes) {
             // A picture two cameras grow takes the larger size.
             let Request::SetScale { segment_id, scale } = &cover else {
                 continue;
@@ -313,11 +340,7 @@ mod tests {
         (video.width, video.height) = (1920, 1080);
         draft.materials.videos.push(video);
         let clip = |id: &str| {
-            let mut segment = cutlass_model::Segment::new(
-                id,
-                "wide",
-                cutlass_model::TimeRange::new(0, 4_000_000),
-            );
+            let mut segment = Segment::new(id, "wide", cutlass_model::TimeRange::new(0, 4_000_000));
             segment.source_range = Some(cutlass_model::TimeRange::new(0, 4_000_000));
             segment
         };
@@ -363,6 +386,7 @@ mod tests {
         let spread = scale_of(session.draft(), "back");
         assert!(spread > 1.0, "spread in depth: {spread}");
         // Orbiting does: the scene was spread for Push In.
+        let shots = camera_shots(session.draft());
         let revision = session.revision();
         session
             .apply(
@@ -374,19 +398,11 @@ mod tests {
             )
             .unwrap();
         let covers = cover_requests(session.draft(), &camera, &sizes);
-        // A host reads the same from the combo that changed the move.
-        let changed = [Request::SetCameraPreset {
-            segment_id: camera.clone(),
-            preset: Some("cutlass-camera-orbit-right".to_owned()),
-        }];
-        assert_eq!(camera_covers(session.draft(), &changed, &sizes), covers);
-        let both = [changed[0].clone(), changed[0].clone()];
-        assert_eq!(camera_covers(session.draft(), &both, &sizes), covers);
-        let other = [Request::SetOpacity {
-            segment_id: SegmentId::new("back"),
-            opacity: 0.5,
-        }];
-        assert!(camera_covers(session.draft(), &other, &sizes).is_empty());
+        // A host reads the same from the camera as it was before the edit,
+        // and nothing when no camera changed.
+        assert_eq!(camera_covers(&shots, session.draft(), &sizes), covers);
+        let now = camera_shots(session.draft());
+        assert!(camera_covers(&now, session.draft(), &sizes).is_empty());
         let [Request::SetScale { segment_id, scale }] = covers.as_slice() else {
             panic!("{covers:?}");
         };
@@ -398,6 +414,26 @@ mod tests {
         session.apply(revision, &covers).unwrap();
         // Now it fills through the whole orbit, and asks for no more.
         assert!(cover_requests(session.draft(), &camera, &sizes).is_empty());
+        // The camera's own pose changed too: standing off to the side, it
+        // asks for more again.
+        let shots = camera_shots(session.draft());
+        let revision = session.revision();
+        session
+            .apply(
+                revision,
+                &[Request::SetPosition {
+                    segment_id: camera.clone(),
+                    x: 0.3,
+                    y: 0.0,
+                }],
+            )
+            .unwrap();
+        let more = camera_covers(&shots, session.draft(), &sizes);
+        assert!(
+            matches!(more.as_slice(), [Request::SetScale { segment_id, .. }] if segment_id.as_str() == "back"),
+            "{more:?}"
+        );
+        session.undo().unwrap();
         // Just enough: a hundredth less shows an edge somewhere.
         let times: Vec<Micros> = (0..=24).map(|step| Micros(step * 3_999_999 / 24)).collect();
         let mut short = session.draft().clone();

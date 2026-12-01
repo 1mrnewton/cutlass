@@ -55,10 +55,9 @@ impl Shell {
     pub fn set_camera_move(&mut self, preset: Option<&str>) -> Result<(), ShellError> {
         let segment_id = self.camera_segment()?;
         self.apply(Request::SetCameraPreset {
-            segment_id: segment_id.clone(),
+            segment_id,
             preset: preset.map(str::to_owned),
-        })?;
-        self.cover_for_camera(&segment_id)
+        })
     }
 
     /// The camera's lens, in mm on a 36 mm frame.

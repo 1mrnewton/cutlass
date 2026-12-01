@@ -500,17 +500,17 @@ struct Committed {
 const REMEMBERED_LIMIT: usize = 1024;
 
 /// What the app adds to a committed combo, in the same undo step: given
-/// the draft after the combo and the combo's requests, the requests that
-/// follow them (a camera's backdrop grown to fill its move, say). The rules
+/// the draft before the combo and after it, the requests that follow (a
+/// camera's backdrop grown to fill its move, say). The rules
 /// that work these out live above this crate, so the app hands them in.
 pub struct FollowUp(Box<FollowUpFn>);
 
 /// The rule a [`FollowUp`] runs.
-type FollowUpFn = dyn Fn(&Draft, &[Request]) -> Vec<Request>;
+type FollowUpFn = dyn Fn(&Draft, &Draft) -> Vec<Request>;
 
 impl FollowUp {
     #[must_use]
-    pub fn new(follow: impl Fn(&Draft, &[Request]) -> Vec<Request> + 'static) -> Self {
+    pub fn new(follow: impl Fn(&Draft, &Draft) -> Vec<Request> + 'static) -> Self {
         Self(Box::new(follow))
     }
 }
@@ -642,12 +642,17 @@ impl DraftTools {
     }
 
     fn commit(&mut self, expected: u64, requests: &[Request]) -> Result<ApplyResult, DraftError> {
+        // Only a follow-up needs the draft as it was.
+        let before = self
+            .follow_up
+            .as_ref()
+            .map(|_| self.session.draft().clone());
         let outcome = self.session.apply(expected, requests);
         match outcome {
             Ok(mut revision) => {
-                let more = match &self.follow_up {
-                    Some(follow) if !requests.is_empty() => {
-                        (follow.0)(self.session.draft(), requests)
+                let more = match (&self.follow_up, &before) {
+                    (Some(follow), Some(before)) if !requests.is_empty() => {
+                        (follow.0)(before, self.session.draft())
                     }
                     _ => Vec::new(),
                 };
@@ -1242,7 +1247,7 @@ fn preview(
         let mut clone = session.clone();
         clone.apply(expected, requests).map(|revision| {
             let more = match follow_up {
-                Some(follow) if !requests.is_empty() => (follow.0)(clone.draft(), requests),
+                Some(follow) if !requests.is_empty() => (follow.0)(session.draft(), clone.draft()),
                 _ => Vec::new(),
             };
             if more.is_empty() {
@@ -1666,16 +1671,23 @@ mod tests {
     #[test]
     fn a_follow_up_rides_in_the_combos_undo_step_and_its_dry_run() {
         let (tools, track) = open_tools();
-        // A placed clip is made half clear after it.
-        let mut tools = tools.with_follow_up(super::FollowUp::new(|_, requests| {
-            requests
+        // A clip the combo placed is made half clear after it.
+        let mut tools = tools.with_follow_up(super::FollowUp::new(|before, after| {
+            let had = |id: &SegmentId| {
+                before
+                    .tracks
+                    .iter()
+                    .flat_map(|track| &track.segments)
+                    .any(|segment| segment.id == *id)
+            };
+            after
+                .tracks
                 .iter()
-                .filter_map(|request| match request {
-                    Request::Place { segment, .. } => Some(Request::SetOpacity {
-                        segment_id: segment.id.clone(),
-                        opacity: 0.5,
-                    }),
-                    _ => None,
+                .flat_map(|track| &track.segments)
+                .filter(|segment| !had(&segment.id))
+                .map(|segment| Request::SetOpacity {
+                    segment_id: segment.id.clone(),
+                    opacity: 0.5,
                 })
                 .collect()
         }));

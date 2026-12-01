@@ -1043,6 +1043,9 @@ pub struct Shell {
     /// A clip with Optical flow on whose speed changed while the pointer
     /// was held: its copy for the new speed starts once it is let go.
     refill: Option<SegmentId>,
+    /// The cameras as they were when the held edit began, looked at again
+    /// once it is let go.
+    cover_from: Option<cutlass_editor::CameraShots>,
     /// A move, scale or turn on the preview in flight.
     stage: Option<StageLive>,
     /// Timeline thumbnails, once the window starts them.
@@ -1194,6 +1197,7 @@ impl Shell {
             holding: false,
             held_edit: None,
             refill: None,
+            cover_from: None,
             stage: None,
             thumbnails: None,
             film_asks: Vec::new(),
@@ -4959,33 +4963,35 @@ impl Shell {
         )
         .ok_or(ShellError::Edit(EditError::CameraPreset))?;
         self.apply(request)?;
-        self.cover_for_camera(&segment_id)?;
         self.select(Some(segment_id));
         Ok(())
     }
 
-    /// Grow each picture filling the frame under camera `segment_id` just
-    /// enough that its move never shows the picture's edges, in the undo
-    /// step that added the camera or changed its move.
-    pub(crate) fn cover_for_camera(&mut self, segment_id: &SegmentId) -> Result<(), ShellError> {
-        let draft = self.session_draft()?;
+    /// Grow each picture filling the frame just enough that no camera
+    /// changed since `before` shows its edges, in the undo step that changed
+    /// the camera. A refused growth leaves the edit as it was made.
+    fn cover_cameras(&mut self, before: &cutlass_editor::CameraShots) {
+        let Some(draft) = self.draft() else {
+            return;
+        };
         let sizes = FaceSizes {
             draft,
             fonts: &*self.face,
         };
-        let covers = cutlass_editor::cover_requests(draft, segment_id, &sizes);
+        let covers = cutlass_editor::camera_covers(before, draft, &sizes);
         if covers.is_empty() {
-            return Ok(());
+            return;
         }
-        let session = self.session.as_mut().ok_or(ShellError::NoProject)?;
-        let next = session
-            .fold(session.revision(), &covers)
-            .map_err(ShellError::Edit)?;
-        cutlass_logger::info!(
-            "camera {segment_id}: {} picture(s) grown to fill its move, revision {next}",
-            covers.len()
-        );
-        Ok(())
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        match session.fold(session.revision(), &covers) {
+            Ok(next) => cutlass_logger::info!(
+                "{} picture(s) grown to fill the camera's view, revision {next}",
+                covers.len()
+            ),
+            Err(error) => cutlass_logger::warn!("growing pictures for a camera refused: {error}"),
+        }
     }
 
     /// Place the filters shelf's `card_id` where it was dropped on the lanes.
@@ -9460,6 +9466,12 @@ impl Shell {
         let kind = requests
             .first()
             .map(|request| (std::mem::discriminant(request), self.selected().cloned()));
+        // The cameras as they were, to see what the edit changed of them. A
+        // held edit is looked at once it is let go, from where it began.
+        let cameras = match (self.holding, &self.cover_from) {
+            (true, Some(_)) => None,
+            _ => self.draft().map(cutlass_editor::camera_shots),
+        };
         let session = self.session.as_mut().ok_or(ShellError::NoProject)?;
         let revision = session.revision();
         let joins = self.holding
@@ -9501,6 +9513,11 @@ impl Shell {
         } else {
             None
         };
+        match cameras {
+            Some(cameras) if self.holding => self.cover_from = Some(cameras),
+            Some(cameras) => self.cover_cameras(&cameras),
+            None => {}
+        }
         Ok(())
     }
 
@@ -9511,6 +9528,9 @@ impl Shell {
         self.holding = holding;
         if !holding {
             self.held_edit = None;
+            if let Some(cameras) = self.cover_from.take() {
+                self.cover_cameras(&cameras);
+            }
             if let Some(segment_id) = self.refill.take() {
                 self.refill_copy(&segment_id);
             }
@@ -10478,15 +10498,15 @@ impl cutlass_editor::TextSizes for FaceSizes<'_> {
 }
 
 /// What the assistant's and the MCP server's draft tools add to a combo:
-/// each camera it adds or gives a new move keeps the pictures filling the
-/// frame filling it, as the desktop's own camera edits do.
+/// each camera it adds or changes keeps the pictures filling the frame
+/// filling it, as the desktop's own edits do.
 pub(crate) fn camera_follow_up(face: Arc<FaceTable>) -> cutlass_agent::FollowUp {
-    cutlass_agent::FollowUp::new(move |draft, requests| {
+    cutlass_agent::FollowUp::new(move |before, after| {
         let sizes = FaceSizes {
-            draft,
+            draft: after,
             fonts: &*face,
         };
-        cutlass_editor::camera_covers(draft, requests, &sizes)
+        cutlass_editor::camera_covers(&cutlass_editor::camera_shots(before), after, &sizes)
     })
 }
 
@@ -17423,9 +17443,9 @@ mod tests {
         desktop
     }
 
-    #[test]
-    fn a_wider_move_grows_the_backdrop_in_the_same_undo_step() {
-        let temp = Temp::new();
+    /// A backdrop filling the frame under a card, opened with no camera,
+    /// and how large the backdrop is drawn.
+    fn cover_desktop(temp: &Temp) -> Shell {
         let mut draft = Draft::empty("draft");
         draft.canvas_config.width = 1920;
         draft.canvas_config.height = 1080;
@@ -17450,18 +17470,27 @@ mod tests {
         Folder::new(draft).save(&temp.path).unwrap();
         let mut desktop = shell();
         desktop.open_folder(&temp.path).unwrap();
-        let back = |desktop: &Shell| {
-            desktop
-                .draft()
-                .unwrap()
-                .tracks
-                .iter()
-                .flat_map(|track| &track.segments)
-                .find(|segment| segment.id.as_str() == "back")
-                .unwrap()
-                .uniform_scale
-                .value
-        };
+        desktop
+    }
+
+    fn backdrop_scale(desktop: &Shell) -> f64 {
+        desktop
+            .draft()
+            .unwrap()
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| segment.id.as_str() == "back")
+            .unwrap()
+            .uniform_scale
+            .value
+    }
+
+    #[test]
+    fn a_wider_move_grows_the_backdrop_in_the_same_undo_step() {
+        let temp = Temp::new();
+        let mut desktop = cover_desktop(&temp);
+        let back = backdrop_scale;
         // Push In spreads the scene and needs no more.
         desktop.add_camera("camera:cutlass-camera-push-in").unwrap();
         let spread = back(&desktop);
@@ -17487,6 +17516,49 @@ mod tests {
             desktop.camera().map(|camera| camera.preset),
             Some("cutlass-camera-push-in".to_owned())
         );
+    }
+
+    #[test]
+    fn moving_the_camera_grows_the_backdrop_once_a_drag_is_let_go() {
+        let temp = Temp::new();
+        let mut desktop = cover_desktop(&temp);
+        desktop.add_camera("camera:cutlass-camera-push-in").unwrap();
+        let spread = backdrop_scale(&desktop);
+        // Standing off to the side shows an edge: the backdrop grows, and
+        // one undo takes both.
+        desktop.set_camera_place(0.3, 0.0).unwrap();
+        let aside = backdrop_scale(&desktop);
+        assert!(aside > spread * 1.01, "{spread} {aside}");
+        desktop.undo().unwrap();
+        assert_eq!(backdrop_scale(&desktop), spread);
+        desktop.redo().unwrap();
+        // A held drag out to the far side and back is looked at once let
+        // go, from where it ended: nothing more is needed.
+        desktop.hold_edits(true);
+        desktop.set_camera_place(0.6, 0.0).unwrap();
+        desktop.set_camera_place(0.2, 0.0).unwrap();
+        assert_eq!(backdrop_scale(&desktop), aside);
+        desktop.hold_edits(false);
+        assert_eq!(backdrop_scale(&desktop), aside);
+        // Let go far out, it grows, in the drag's undo step.
+        desktop.hold_edits(true);
+        desktop.set_camera_place(0.6, 0.0).unwrap();
+        desktop.hold_edits(false);
+        let far = backdrop_scale(&desktop);
+        assert!(far > aside * 1.01, "{aside} {far}");
+        desktop.undo().unwrap();
+        assert_eq!(backdrop_scale(&desktop), aside);
+        // A key counts as the camera changing too: turned at 3 s, keyed
+        // straight at 1 s, it shows an edge as it turns.
+        desktop.seek(Micros(1_000_000));
+        desktop
+            .toggle_setting_key(super::KeyedSetting::CameraPan)
+            .unwrap();
+        assert_eq!(backdrop_scale(&desktop), aside);
+        desktop.seek(Micros(3_000_000));
+        desktop.set_camera_pan(8.0).unwrap();
+        let turned = backdrop_scale(&desktop);
+        assert!(turned > aside * 1.01, "{aside} {turned}");
     }
 
     #[test]

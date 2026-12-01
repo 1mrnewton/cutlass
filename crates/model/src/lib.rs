@@ -41,7 +41,7 @@ pub use animation::{
     Motion, animated_at, animation_preset, letters_at, segment_animations,
 };
 pub use bin::{BinFolder, BinLink, BinPath, VirtualStore};
-pub use camera::{CAMERA_LENS_KEY, CameraAt, camera_at, camera_of};
+pub use camera::{CAMERA_LENS_KEY, CameraAt, camera_at, camera_of, camera_pose};
 pub use camera_preset::{
     CAMERA_PRESETS, CAMERA_REACH, CameraMotion, CameraMove, CameraPreset, camera_preset,
 };

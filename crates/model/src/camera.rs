@@ -62,32 +62,16 @@ pub fn camera_at(draft: &Draft, time: Micros) -> Option<CameraAt> {
         .find_map(|segment| camera_of(draft, segment, time))
 }
 
-/// The camera `segment` is at `time`, which falls inside it.
+/// The camera `segment` is at `time`, which falls inside it: its own pose
+/// with its preset's move on top.
 #[must_use]
 pub fn camera_of(draft: &Draft, segment: &Segment, time: Micros) -> Option<CameraAt> {
     let Some(MaterialRef::Camera(material)) = draft.materials.get(segment.material_id.as_str())
     else {
         return None;
     };
-    let graphs = &draft.keyframe_graph_list;
-    let (clip, _) = clip_at(segment, graphs, time)?;
+    let mut camera = camera_pose(draft, segment, time)?;
     let offset = time.0.saturating_sub(segment.target.start.0);
-    let lens = sample(
-        &segment.common_keyframes,
-        graphs,
-        &[CAMERA_LENS_KEY],
-        offset,
-    )?
-    .unwrap_or(material.lens);
-    let mut camera = CameraAt {
-        x: clip.transform.x,
-        y: clip.transform.y,
-        z: clip.space.z,
-        tilt: clip.space.rotation_x,
-        pan: clip.space.rotation_y,
-        roll: clip.rotation,
-        lens,
-    };
     if let Some(preset) = camera_preset(&material.preset) {
         let length = segment.target.duration.0;
         #[allow(clippy::cast_precision_loss)]
@@ -126,6 +110,35 @@ pub fn camera_of(draft: &Draft, segment: &Segment, time: Micros) -> Option<Camer
         camera.lens,
     ];
     (values.iter().all(|value| value.is_finite()) && camera.lens > 0.0).then_some(camera)
+}
+
+/// The pose camera `segment` is given at `time`, its keys read there,
+/// without its preset's move: what the inspector shows and sets.
+#[must_use]
+pub fn camera_pose(draft: &Draft, segment: &Segment, time: Micros) -> Option<CameraAt> {
+    let Some(MaterialRef::Camera(material)) = draft.materials.get(segment.material_id.as_str())
+    else {
+        return None;
+    };
+    let graphs = &draft.keyframe_graph_list;
+    let (clip, _) = clip_at(segment, graphs, time)?;
+    let offset = time.0.saturating_sub(segment.target.start.0);
+    let lens = sample(
+        &segment.common_keyframes,
+        graphs,
+        &[CAMERA_LENS_KEY],
+        offset,
+    )?
+    .unwrap_or(material.lens);
+    Some(CameraAt {
+        x: clip.transform.x,
+        y: clip.transform.y,
+        z: clip.space.z,
+        tilt: clip.space.rotation_x,
+        pan: clip.space.rotation_y,
+        roll: clip.rotation,
+        lens,
+    })
 }
 
 fn covers(segment: &Segment, time: Micros) -> bool {
@@ -264,5 +277,20 @@ mod tests {
         // An id this build does not know moves nothing.
         draft.materials.cameras[0].preset = "later-preset".to_owned();
         assert_eq!(at(&draft, 500_000).z, 0.0);
+    }
+
+    #[test]
+    fn a_cameras_own_pose_leaves_out_its_move() {
+        let mut draft = cameras(&[("a", 0, 35.0)]);
+        draft.materials.cameras[0].preset = "cutlass-camera-push-in".to_owned();
+        draft.tracks[0].segments[0].clip.space.z = 0.2;
+        let segment = draft.tracks[0].segments[0].clone();
+        let pose = camera_pose(&draft, &segment, Micros(999_999)).unwrap();
+        assert_eq!((pose.z, pose.lens), (0.2, 35.0));
+        let seen = camera_of(&draft, &segment, Micros(999_999)).unwrap();
+        assert!(seen.z < 0.0, "the move pushes in on top");
+        // Not a camera: no pose.
+        draft.materials.cameras.clear();
+        assert!(camera_pose(&draft, &segment, Micros(0)).is_none());
     }
 }

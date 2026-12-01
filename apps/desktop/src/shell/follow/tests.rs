@@ -5,7 +5,7 @@ use super::*;
 
 /// A project with a video clip `v` over two seconds, a sticker-row clip `s`
 /// over it, and a clip `x` on a locked row.
-fn open(name: &str) -> (Shell, std::path::PathBuf) {
+fn open(name: &str) -> (Shell, PathBuf) {
     let temp = std::env::temp_dir().join(format!("cutlass-track-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&temp);
     let mut draft = Draft::empty("draft");

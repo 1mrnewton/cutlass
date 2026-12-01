@@ -17,8 +17,8 @@
 use std::error::Error;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use cutlass_jpeg::{ColorModel, Tables, decode_image};
@@ -36,7 +36,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let (data, out) = (PathBuf::from(data), PathBuf::from(out));
     std::fs::create_dir_all(&out)?;
-    let net = NanoTrack::load(Path::new(models))?;
+    let net = Arc::new(NanoTrack::load(Path::new(models))?);
     let names: Vec<String> = std::fs::read_to_string(data.join("list.txt"))?
         .split_whitespace()
         .filter(|name| only.is_empty() || only.contains(name))
@@ -131,7 +131,11 @@ fn upright(line: &str) -> Option<Boxed> {
     })
 }
 
-fn run(net: &NanoTrack, folder: &Path, out: &Path) -> Result<(Duration, usize), Box<dyn Error>> {
+fn run(
+    net: &Arc<NanoTrack>,
+    folder: &Path,
+    out: &Path,
+) -> Result<(Duration, usize), Box<dyn Error>> {
     let truth = std::fs::read_to_string(folder.join("groundtruth.txt"))?;
     let first = truth
         .lines()
@@ -154,7 +158,7 @@ fn run(net: &NanoTrack, folder: &Path, out: &Path) -> Result<(Duration, usize), 
         rgb: &pixels,
     };
     let clock = Instant::now();
-    let mut tracker = BoxTracker::start(net, &frame, first)?;
+    let mut tracker = BoxTracker::start(Arc::clone(net), &frame, first)?;
     spent += clock.elapsed();
     let write = |lines: &mut String, b: Boxed, score: f64| {
         let _ = writeln!(

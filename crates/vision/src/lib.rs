@@ -113,8 +113,8 @@ pub use matte_job::{MATTE_SIDE, follow_clip, matte_clip, matte_size};
 pub use matting::{MATTING_MODEL, MATTING_MULTIPLE, MATTING_SIDE, MATTING_WEIGHTS, Matting};
 pub use mobile_sam::{MOBILE_SAM_WEIGHTS, MobileSam};
 pub use nanotrack::{
-    Answer, BoxTracker, Boxed, EXEMPLAR, Frame, INSTANCE, NanoTrack, OUTPUT, TRACK_BACKBONE,
-    TRACK_HEAD, Template,
+    Answer, BoxTracker, Boxed, EXEMPLAR, Frame, INSTANCE, NanoFinder, NanoTrack, OUTPUT,
+    TRACK_BACKBONE, TRACK_HEAD, Template,
 };
 pub use portrait::{PORTRAIT_MODEL, PORTRAIT_SIDE, PORTRAIT_WEIGHTS, Portrait};
 pub use reframe_job::{REFRAME_SIDE, find_subjects, subject_of};

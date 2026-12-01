@@ -30,6 +30,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::Arc;
 
 use cutlass_ml::{Conv2d, Linear, MlError, Node, Onnx, Precision, Size, Window};
 
@@ -587,8 +588,8 @@ pub struct Boxed {
 }
 
 /// Follows a box from frame to frame, as the authors' `NanoTracker` does.
-pub struct BoxTracker<'a> {
-    net: &'a NanoTrack,
+pub struct BoxTracker {
+    net: Arc<NanoTrack>,
     template: Template,
     centre: (f64, f64),
     size: (f64, f64),
@@ -597,14 +598,14 @@ pub struct BoxTracker<'a> {
     window: Vec<f64>,
 }
 
-impl<'a> BoxTracker<'a> {
+impl BoxTracker {
     /// Starts on `frame` with the target at `target`.
     ///
     /// # Errors
     ///
     /// [`MlError::Shape`] when the frame's pixels do not fill it or the box
     /// is empty.
-    pub fn start(net: &'a NanoTrack, frame: &Frame<'_>, target: Boxed) -> Result<Self, MlError> {
+    pub fn start(net: Arc<NanoTrack>, frame: &Frame<'_>, target: Boxed) -> Result<Self, MlError> {
         if frame.rgb.len() != frame.width * frame.height * 3
             || frame.width == 0
             || frame.height == 0
@@ -706,6 +707,63 @@ impl<'a> BoxTracker<'a> {
             },
             score,
         ))
+    }
+}
+
+/// NanoTrack as the tracking job's [`cutlass_eval::BoxFinder`]: boxes in
+/// unit coordinates of the frame.
+pub struct NanoFinder {
+    net: Arc<NanoTrack>,
+    tracker: Option<BoxTracker>,
+}
+
+impl NanoFinder {
+    #[must_use]
+    pub fn new(net: Arc<NanoTrack>) -> Self {
+        Self { net, tracker: None }
+    }
+}
+
+fn frame_of(frame: &cutlass_eval::RgbFrame) -> Frame<'_> {
+    Frame {
+        width: frame.width,
+        height: frame.height,
+        rgb: &frame.rgb,
+    }
+}
+
+impl cutlass_eval::BoxFinder for NanoFinder {
+    fn start(
+        &mut self,
+        frame: &cutlass_eval::RgbFrame,
+        target: cutlass_eval::Guide,
+    ) -> Result<(), String> {
+        let (w, h) = (frame.width as f64, frame.height as f64);
+        let target = Boxed {
+            x: target.left * w,
+            y: target.top * h,
+            width: (target.right - target.left) * w,
+            height: (target.bottom - target.top) * h,
+        };
+        let tracker = BoxTracker::start(Arc::clone(&self.net), &frame_of(frame), target)
+            .map_err(|error| error.to_string())?;
+        self.tracker = Some(tracker);
+        Ok(())
+    }
+
+    fn step(&mut self, frame: &cutlass_eval::RgbFrame) -> Result<cutlass_eval::Guide, String> {
+        let tracker = self.tracker.as_mut().ok_or("not started")?;
+        let (found, score) = tracker
+            .step(&frame_of(frame))
+            .map_err(|error| error.to_string())?;
+        let (w, h) = (frame.width as f64, frame.height as f64);
+        Ok(cutlass_eval::Guide {
+            left: found.x / w,
+            top: found.y / h,
+            right: (found.x + found.width) / w,
+            bottom: (found.y + found.height) / h,
+            confidence: score as f32,
+        })
     }
 }
 

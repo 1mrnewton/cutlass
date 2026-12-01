@@ -1538,6 +1538,7 @@ dependencies = [
  "cutlass-export",
  "cutlass-h264",
  "cutlass-isobmff",
+ "cutlass-jpeg",
  "cutlass-ml",
  "cutlass-ml-gpu",
  "cutlass-model",

@@ -22282,6 +22282,15 @@ mod tests {
         picture(&mut harness, "start");
         harness.state_mut().0.seek(Micros(3_900_000));
         picture(&mut harness, "end");
+        // The card selected: its box is where the orbiting camera shows it.
+        let camera = harness.state().0.selected().cloned();
+        harness.state_mut().0.select(Some(SegmentId::new("card")));
+        picture(&mut harness, "end-boxed");
+        harness.state_mut().0.seek(Micros(2_000_000));
+        picture(&mut harness, "mid-boxed");
+        harness.state_mut().0.select(camera);
+        harness.state_mut().0.seek(Micros(3_900_000));
+        picture(&mut harness, "end");
         // The camera panel's Move picker, through its own widgets.
         // The picker shows the move as its value.
         harness.get_by_value("Orbit Left").click();
@@ -22344,6 +22353,38 @@ mod tests {
         assert_eq!(harness.state().0.selected(), Some(&card));
         assert!(after[1] < before[1] - 0.1, "{before:?} to {after:?}");
         picture(&mut harness, "dragged");
+        // The card's box on the preview is where the camera shows it, and a
+        // drag there keeps the card under the pointer.
+        let placed = harness.state().1.preview_canvas.unwrap();
+        let canvas = cutlass_editor::canvas_size(harness.state().0.draft().unwrap());
+        let size = Vec2::new(canvas.0 as f32, canvas.1 as f32);
+        let stage = harness.state().0.stage_box(&card).unwrap();
+        assert!(stage.seen.is_some());
+        let from = screen_point(placed, size, stage.middle());
+        let to = from + Vec2::new(60.0, -24.0);
+        harness.hover_at(from);
+        harness.run_steps(1);
+        harness.event(egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        for step in 1..=6 {
+            harness.hover_at(from + (to - from) * (step as f32 / 6.0));
+            harness.run_steps(1);
+        }
+        harness.event(egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(2);
+        let moved = harness.state().0.stage_box(&card).unwrap().middle();
+        let moved = screen_point(placed, size, moved);
+        assert!(moved.distance(to) < 1.5, "{moved:?} not under {to:?}");
+        picture(&mut harness, "boxed");
         drop(harness);
         let _ = std::fs::remove_dir_all(&temp);
     }

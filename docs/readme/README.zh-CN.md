@@ -41,6 +41,8 @@ Cutlass 是一款时间线视频编辑器。导入视频、声音和图片，在
 | macOS，Apple 芯片 | [Cutlass.dmg](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass.dmg) |
 | Windows，64 位 | [Cutlass-setup.exe](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass-setup.exe) |
 | Linux，x86_64 | [Cutlass-x86_64.AppImage](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass-x86_64.AppImage) |
+| iPhone，iPad | [App Store](https://apps.apple.com/app/id6835591495) |
+| Android | [Google Play](https://play.google.com/store/apps/details?id=com.scytheralpha.cutlassapp) |
 
 在[发布](https://github.com/1mrnewton/cutlass/releases)页面上，每个文件旁边都有一个 `.sha256` 校验和。安装之后，Cutlass 会自己检查新版本：菜单里的 **Check for updates…**。
 
@@ -127,7 +129,7 @@ Cutlass 还很年轻。在应用里，画出来但还没做好的功能会变暗
 - **跟踪。** 跟随主体的文字、贴纸和蒙版。
 - **更多语言的字幕。**
 - **给助手用的托管模型。** 目前它使用本地模型。
-- **手机。** iOS 和 Android 应用在 [`apps`](../../apps) 里，共用同一个 Rust 核心，但桌面版优先。
+- **手机。** iOS 和 Android 应用在 [`apps`](../../apps) 里，共用同一个 Rust 核心，但目前功能比桌面版少。
 
 附上出问题的文件的错误报告，是你能发给我们的最有用的东西。[提交 issue](https://github.com/1mrnewton/cutlass/issues)。
 

@@ -40,6 +40,8 @@ Under the editor, the codecs are our own. H.264, HEVC, AV1, ProRes, AAC, Opus an
 | macOS, Apple silicon | [Cutlass.dmg](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass.dmg) |
 | Windows, 64-bit | [Cutlass-setup.exe](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass-setup.exe) |
 | Linux, x86_64 | [Cutlass-x86_64.AppImage](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass-x86_64.AppImage) |
+| iPhone, iPad | [App Store](https://apps.apple.com/app/id6835591495) |
+| Android | [Google Play](https://play.google.com/store/apps/details?id=com.scytheralpha.cutlassapp) |
 
 Every file has a `.sha256` checksum beside it on the [releases](https://github.com/1mrnewton/cutlass/releases) page. Once installed, Cutlass checks for a newer release itself: **Check for updates…** in the menu.
 
@@ -122,7 +124,7 @@ Cutlass is young. In the app, a feature that is drawn but not built is dimmed an
 - **Tracking.** Text, stickers and masks that follow a subject.
 - **Captions in more languages.**
 - **A hosted model for the assistant.** It uses a local model today.
-- **Phones.** The iOS and Android apps are in [`apps`](apps) and share the same Rust core, but the desktop comes first.
+- **Phones.** The iOS and Android apps are in [`apps`](apps) and share the same Rust core, but they do less than the desktop for now.
 
 A bug report with the file that caused it is the most useful thing you can send. [Open an issue](https://github.com/1mrnewton/cutlass/issues).
 

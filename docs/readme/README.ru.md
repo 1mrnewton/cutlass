@@ -41,6 +41,8 @@ Cutlass — это видеоредактор с таймлайном. Доба�
 | macOS, Apple silicon | [Cutlass.dmg](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass.dmg) |
 | Windows, 64-разрядная | [Cutlass-setup.exe](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass-setup.exe) |
 | Linux, x86_64 | [Cutlass-x86_64.AppImage](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass-x86_64.AppImage) |
+| iPhone, iPad | [App Store](https://apps.apple.com/app/id6835591495) |
+| Android | [Google Play](https://play.google.com/store/apps/details?id=com.scytheralpha.cutlassapp) |
 
 На странице [релизов](https://github.com/1mrnewton/cutlass/releases) рядом с каждым файлом лежит контрольная сумма `.sha256`. После установки Cutlass сам проверяет, вышел ли новый релиз: пункт **Check for updates…** в меню.
 
@@ -127,7 +129,7 @@ Cutlass ещё молод. В приложении функция, котора�
 - **Трекинг.** Текст, стикеры и маски, которые следуют за объектом.
 - **Субтитры на других языках.**
 - **Облачная модель для ассистента.** Сейчас он использует локальную модель.
-- **Телефоны.** Приложения для iOS и Android лежат в [`apps`](../../apps) и используют то же ядро на Rust, но сначала идёт настольная версия.
+- **Телефоны.** Приложения для iOS и Android лежат в [`apps`](../../apps) и используют то же ядро на Rust, но пока умеют меньше настольной версии.
 
 Сообщение об ошибке вместе с файлом, который её вызвал, — самое полезное, что вы можете прислать. [Откройте issue](https://github.com/1mrnewton/cutlass/issues).
 

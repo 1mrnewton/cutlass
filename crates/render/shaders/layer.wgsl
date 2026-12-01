@@ -21,6 +21,10 @@ struct Params {
     adapt_r: vec4<f32>,
     adapt_g: vec4<f32>,
     adapt_b: vec4<f32>,
+    // The canvas-to-picture map's divisor row: a picture seen at an angle
+    // is at (picture_x . p, picture_y . p) / (picture_w . p). A flat one
+    // has (0, 0, 1).
+    picture_w: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -180,7 +184,13 @@ fn picture_pixel(index: vec2<f32>) -> vec4<f32> {
 fn fs(in: Out) -> @location(0) vec4<f32> {
     // `position.xy` is the canvas pixel center, and `picture` the matching
     // point of the placed picture, where pixel i spans i to i + 1.
-    let picture = map(params.picture_x, params.picture_y, in.position.xy);
+    let canvas = vec3<f32>(in.position.xy, 1.0);
+    // At or behind the camera's plane there is no picture.
+    let w = dot(params.picture_w.xyz, canvas);
+    if (!(w > 0.0)) {
+        discard;
+    }
+    let picture = vec2<f32>(dot(params.picture_x.xyz, canvas), dot(params.picture_y.xyz, canvas)) / w;
     if (outside(picture, params.sizes.xy)) {
         discard;
     }
@@ -209,7 +219,13 @@ fn fs(in: Out) -> @location(0) vec4<f32> {
     // noise more between pixel centers than on them, which shows as a grid
     // on an enlarged noisy picture. `step` is picture pixels to one canvas
     // pixel along the coarser axis.
-    let step = max(length(params.picture_x.xy), length(params.picture_y.xy));
+    // Under an angle it changes across the picture: the map's derivative
+    // here, d(u)/d(x) = (a - u g) / w and so on, as Projective::step.
+    let g = params.picture_w.xy;
+    let step = max(
+        length((params.picture_x.xy - picture.x * g) / w),
+        length((params.picture_y.xy - picture.y * g) / w),
+    );
     let t = clamp((1.0 - step) / 0.2, 0.0, 1.0);
     let share = t * t * (3.0 - 2.0 * t);
     if (share > 0.0) {

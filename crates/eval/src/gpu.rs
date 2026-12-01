@@ -286,7 +286,7 @@ impl GpuLayer {
         Self {
             source: GpuSource::Rgba(pixel),
             placement: Placement {
-                to_picture: Affine([0.0, 0.0, 0.5, 0.0, 0.0, 0.5]),
+                to_picture: Affine([0.0, 0.0, 0.5, 0.0, 0.0, 0.5]).into(),
                 ..Placement::canvas(1, 1)
             },
             backdrop: None,

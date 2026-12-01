@@ -42,7 +42,7 @@ mod vector;
 pub use cut::Selected;
 pub use cutlass_decode::Surface;
 pub use cutlass_effects::{Block, Recipe, Step};
-pub use cutlass_gpu::{Affine, Placement};
+pub use cutlass_gpu::{Affine, Placement, Projective};
 pub use layer::{Layer, Plane, PlaneSource, Planes, Rgba};
 pub use relight::Relit;
 pub use target::Canvas;
@@ -923,13 +923,11 @@ impl Renderer {
 /// that size each way: a target pixel centre at `p` is the canvas point
 /// `p / scale`.
 fn shrunk(placement: Placement, scale: (f64, f64)) -> Placement {
-    let (sx, sy) = scale;
-    if sx == 1.0 && sy == 1.0 {
+    if scale == (1.0, 1.0) {
         return placement;
     }
-    let [a, b, c, d, e, f] = placement.to_picture.0;
     Placement {
-        to_picture: Affine([a / sx, b / sy, c, d / sx, e / sy, f]),
+        to_picture: placement.to_picture.for_canvas_scale(scale),
         ..placement
     }
 }
@@ -1003,7 +1001,7 @@ fn able(flags: wgpu::DownlevelFlags, limits: &wgpu::Limits) -> Result<(), Render
 
 #[cfg(test)]
 mod tests {
-    use super::{Affine, Layer, Placement, Planes, Renderer, Rgba};
+    use super::{Affine, Layer, Placement, Planes, Projective, Renderer, Rgba};
 
     #[test]
     fn a_gpu_without_compute_is_refused_before_a_pipeline_is_made() {
@@ -1159,7 +1157,7 @@ mod tests {
         let bytes: Vec<u8> = grey.iter().flat_map(|&g| [g, g, g, 255]).collect();
         let canvas = renderer.canvas(canvas_side, canvas_side).unwrap();
         let placement = Placement {
-            to_picture: Affine([0.8, 0.0, 0.0, 0.0, 0.8, 0.0]),
+            to_picture: Affine([0.8, 0.0, 0.0, 0.0, 0.8, 0.0]).into(),
             picture: (side, side),
             to_oriented: Affine::IDENTITY,
             oriented: (side, side),
@@ -1223,6 +1221,152 @@ mod tests {
                 "({x}, {y}): {} vs {expected}",
                 at(x, y)
             );
+        }
+    }
+
+    /// A card turned 60 degrees about its middle column, seen from 80
+    /// pixels away, as a projective canvas-to-picture map.
+    fn turned_card(side: f64) -> Projective {
+        let (cos, sin, f, cx) = (0.5_f64, 3.0_f64.sqrt() / 2.0, 80.0, side / 2.0);
+        Projective([
+            f - cx * sin,
+            0.0,
+            cx * f * cos + cx * cx * sin - cx * f,
+            0.0,
+            f * cos,
+            0.0,
+            -sin,
+            0.0,
+            f * cos + cx * sin,
+        ])
+    }
+
+    /// A card seen at an angle is drawn where the projective map puts it:
+    /// each canvas pixel is the picture at that pixel's divided point. A
+    /// gradient picture is linear, which bilinear and B-spline reads both
+    /// reproduce, so the expected pixel is the gradient at that point.
+    #[test]
+    fn a_card_seen_at_an_angle_is_read_through_the_divide() {
+        let Some(renderer) = renderer() else { return };
+        let side = 64_u32;
+        let bytes: Vec<u8> = (0..side * side)
+            .flat_map(|i| {
+                let (x, y) = (i % side, i / side);
+                [(x * 4) as u8, (y * 4) as u8, 128, 255]
+            })
+            .collect();
+        let map = turned_card(f64::from(side));
+        let placement = Placement {
+            to_picture: map,
+            picture: (side, side),
+            to_oriented: Affine::IDENTITY,
+            oriented: (side, side),
+            to_texture: Affine::IDENTITY,
+            opacity: 1.0,
+        };
+        let canvas = renderer.canvas(side, side).unwrap();
+        let layer = Rgba {
+            width: side,
+            height: side,
+            bytes: &bytes,
+        };
+        renderer
+            .draw(&canvas, &[Layer::Rgba(layer, placement)])
+            .unwrap();
+        let drawn = renderer.read(&canvas).unwrap();
+        let (mut inside, mut clear) = (0, 0);
+        for y in 0..side {
+            for x in 0..side {
+                let at = 4 * (y * side + x) as usize;
+                let got = &drawn[at..at + 4];
+                let (px, py) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+                let point = map.apply(px, py);
+                let Some((u, v)) = point.filter(|&(u, v)| {
+                    (0.0..f64::from(side)).contains(&u) && (0.0..f64::from(side)).contains(&v)
+                }) else {
+                    assert_eq!(got, [0, 0, 0, 0], "{x} {y} is off the card");
+                    clear += 1;
+                    continue;
+                };
+                // Pixel centres hold 4 i; the edge pixel repeats past them.
+                let last = f64::from(side - 1);
+                let red = 4.0 * (u - 0.5).clamp(0.0, last);
+                let green = 4.0 * (v - 0.5).clamp(0.0, last);
+                let near = |value: u8, expected: f64| (f64::from(value) - expected).abs() <= 1.5;
+                assert!(
+                    near(got[0], red) && near(got[1], green),
+                    "{x} {y}: {got:?} vs {red} {green}"
+                );
+                assert_eq!((got[2], got[3]), (128, 255), "{x} {y}");
+                inside += 1;
+            }
+        }
+        // The near half is drawn wider than the far half, and some of the
+        // canvas is past the card.
+        assert!(inside > 1_000 && clear > 300, "{inside} {clear}");
+    }
+
+    /// A point at or behind the camera's plane has no picture point, even
+    /// where the divided point lands on the picture: the map that is the
+    /// identity with every row negated draws nothing.
+    #[test]
+    fn nothing_behind_the_camera_is_drawn() {
+        let Some(renderer) = renderer() else { return };
+        let bytes = vec![255_u8; 8 * 8 * 4];
+        let placement = Placement {
+            to_picture: Projective([-1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0]),
+            ..Placement::canvas(8, 8)
+        };
+        let canvas = renderer.canvas(8, 8).unwrap();
+        let layer = Rgba {
+            width: 8,
+            height: 8,
+            bytes: &bytes,
+        };
+        renderer
+            .draw(&canvas, &[Layer::Rgba(layer, placement)])
+            .unwrap();
+        assert!(
+            renderer
+                .read(&canvas)
+                .unwrap()
+                .iter()
+                .all(|&byte| byte == 0)
+        );
+    }
+
+    /// Drawn to a canvas half the size, a card at an angle covers the same
+    /// share of it.
+    #[test]
+    fn a_card_at_an_angle_shrinks_with_the_canvas() {
+        let Some(renderer) = renderer() else { return };
+        let side = 64_u32;
+        let bytes = vec![255_u8; (side * side * 4) as usize];
+        let placement = Placement {
+            to_picture: turned_card(f64::from(side)),
+            ..Placement::canvas(side, side)
+        };
+        let small = super::shrunk(placement, (0.5, 0.5));
+        let canvas = renderer.canvas(side / 2, side / 2).unwrap();
+        let layer = Rgba {
+            width: side,
+            height: side,
+            bytes: &bytes,
+        };
+        renderer
+            .draw(&canvas, &[Layer::Rgba(layer, small)])
+            .unwrap();
+        let drawn = renderer.read(&canvas).unwrap();
+        for y in 0..side / 2 {
+            for x in 0..side / 2 {
+                let (px, py) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+                let on = placement
+                    .to_picture
+                    .apply(px * 2.0, py * 2.0)
+                    .is_some_and(|(u, v)| (0.0..64.0).contains(&u) && (0.0..64.0).contains(&v));
+                let alpha = drawn[4 * (y * side / 2 + x) as usize + 3];
+                assert_eq!(alpha == 255, on, "{x} {y}: {alpha}");
+            }
         }
     }
 
@@ -1350,7 +1494,7 @@ mod tests {
         // A 2x1 texture, red then green, turned clockwise into 1x2.
         let bytes = [255, 0, 0, 255, 0, 255, 0, 255];
         let placement = Placement {
-            to_picture: Affine::IDENTITY,
+            to_picture: Affine::IDENTITY.into(),
             picture: (1, 2),
             to_oriented: Affine::IDENTITY,
             oriented: (1, 2),

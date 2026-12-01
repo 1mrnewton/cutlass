@@ -70,7 +70,7 @@ impl PlacedLottie {
         }
         let size = (self.scene.width, self.scene.height);
         let placement = Placement {
-            to_picture: gpu_place(self.transform, size, (self.width, self.height))?,
+            to_picture: gpu_place(self.transform, size, (self.width, self.height))?.into(),
             picture: size,
             to_oriented: Affine::IDENTITY,
             oriented: size,
@@ -677,7 +677,7 @@ mod tests {
         let (scene, placement) = vectors[0];
         assert_eq!((scene.width, scene.height), (100, 100));
         assert_eq!(placement.picture, (100, 100));
-        assert_eq!(placement.to_picture, Affine::IDENTITY);
+        assert_eq!(placement.to_picture, cutlass_gpu::Projective::IDENTITY);
         assert!((placement.opacity - 1.0).abs() < 1e-12);
         let _ = std::fs::remove_dir_all(folder);
     }

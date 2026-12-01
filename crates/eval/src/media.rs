@@ -32,7 +32,7 @@ use cutlass_engine::{
     ClockKind, DecodedFrame, DisplayQuarter, ReaderFactory, VideoSource, decoded_picture,
     open_plan, open_segment_from, segment_plan_from, segment_plan_in,
 };
-use cutlass_gpu::{Affine, Placement, ToneCurve, YuvMatrix, YuvTone};
+use cutlass_gpu::{Affine, Placement, Projective, ToneCurve, YuvMatrix, YuvTone};
 use cutlass_model::{
     Clip, Crop, Draft, DraftId, MaterialCanvas, MaterialRef, Micros, Segment, SegmentId, TimeRange,
     TrackAttribute, UniformScale,
@@ -1187,7 +1187,7 @@ impl Placed<'_> {
             None => to_oriented,
         };
         let placement = Placement {
-            to_picture: gpu_place(self.transform, picture, (self.width, self.height))?,
+            to_picture: gpu_place(self.transform, picture, (self.width, self.height))?.into(),
             picture,
             to_oriented,
             oriented,
@@ -1229,7 +1229,7 @@ impl Placed<'_> {
         let backdrop = match blur {
             Some(radius) => Some(GpuBackdrop {
                 cover: Placement {
-                    to_picture: gpu_cover(picture, (self.width, self.height))?,
+                    to_picture: gpu_cover(picture, (self.width, self.height))?.into(),
                     opacity: 1.0,
                     ..placement
                 },
@@ -1274,7 +1274,7 @@ fn upright_layer(
 ) -> GpuLayer {
     let oriented = placement.oriented;
     let upright = Placement {
-        to_picture: Affine::IDENTITY,
+        to_picture: Projective::IDENTITY,
         picture: oriented,
         to_oriented: Affine::IDENTITY,
         oriented,

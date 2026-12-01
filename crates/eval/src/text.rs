@@ -58,7 +58,7 @@ impl PlacedText {
     pub(crate) fn gpu(&self) -> Option<Vec<GpuLayer>> {
         let size = (self.raster.width(), self.raster.height());
         let placement = Placement {
-            to_picture: gpu_place(self.transform, size, (self.width, self.height))?,
+            to_picture: gpu_place(self.transform, size, (self.width, self.height))?.into(),
             picture: size,
             to_oriented: Affine::IDENTITY,
             oriented: size,

@@ -85,7 +85,7 @@ impl NestedPicture {
         let source = GpuSource::Nested(Box::new(layers.clone()));
         let (to_oriented, picture) = gpu_crop(*crop, 1.0, size)?;
         let placement = Placement {
-            to_picture: gpu_place(self.transform, picture, (self.canvas_w, self.canvas_h))?,
+            to_picture: gpu_place(self.transform, picture, (self.canvas_w, self.canvas_h))?.into(),
             picture,
             to_oriented,
             oriented: size,
@@ -109,7 +109,7 @@ impl NestedPicture {
             crate::canvas::Backdrop::Blur(radius) => {
                 backdrop = Some(GpuBackdrop {
                     cover: Placement {
-                        to_picture: gpu_cover(picture, canvas)?,
+                        to_picture: gpu_cover(picture, canvas)?.into(),
                         opacity: 1.0,
                         ..placement
                     },

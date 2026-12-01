@@ -95,7 +95,7 @@ impl From<Affine> for Projective {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placement {
     /// Canvas pixel center to placed-picture pixels.
-    pub to_picture: Affine,
+    pub to_picture: Projective,
     pub picture: (u32, u32),
     /// Placed-picture pixel center to oriented-source pixels.
     pub to_oriented: Affine,
@@ -111,7 +111,7 @@ impl Placement {
     #[must_use]
     pub const fn canvas(width: u32, height: u32) -> Self {
         Self {
-            to_picture: Affine::IDENTITY,
+            to_picture: Projective::IDENTITY,
             picture: (width, height),
             to_oriented: Affine::IDENTITY,
             oriented: (width, height),

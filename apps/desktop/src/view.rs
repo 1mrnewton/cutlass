@@ -22434,6 +22434,54 @@ mod tests {
         let moved = screen_point(placed, size, moved);
         assert!(moved.distance(to) < 1.5, "{moved:?} not under {to:?}");
         picture(&mut harness, "boxed");
+        // From the side: the card's line drags up, and the card rises.
+        harness.get_by_label("Side view").click();
+        picture(&mut harness, "side");
+        let side = cutlass_editor::MapView::Side;
+        let before = harness.state().0.scene_place(&card, side).unwrap();
+        let map = harness.state().0.scene_map(side).unwrap();
+        let room = scene::open_room(harness.state().1.preview_frame);
+        let fit = scene::MapFit::of(map.bounds(), room);
+        let line = map
+            .cards
+            .iter()
+            .find(|line| line.segment_id == card)
+            .unwrap()
+            .ends;
+        let from = fit.screen(
+            room,
+            [
+                (line[0][0] + line[1][0]) / 2.0,
+                (line[0][1] + line[1][1]) / 2.0,
+            ],
+        );
+        let to = from - Vec2::new(0.0, 20.0);
+        harness.hover_at(from);
+        harness.run_steps(1);
+        harness.event(egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        for step in 1..=6 {
+            harness.hover_at(from + (to - from) * (step as f32 / 6.0));
+            harness.run_steps(1);
+        }
+        harness.event(egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(2);
+        let after = harness.state().0.scene_place(&card, side).unwrap();
+        assert!(after[1] < before[1] - 0.05, "{before:?} to {after:?}");
+        assert!(
+            (after[0] - before[0]).abs() < 0.02,
+            "{before:?} to {after:?}"
+        );
+        picture(&mut harness, "side-dragged");
         drop(harness);
         let _ = std::fs::remove_dir_all(&temp);
     }

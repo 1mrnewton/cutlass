@@ -20,6 +20,7 @@ mod projects;
 mod proxies;
 mod reframe;
 mod relight;
+mod removed;
 mod repair;
 mod stable;
 mod templates;
@@ -48,6 +49,7 @@ pub use projects::{
 pub use proxies::ProjectProxies;
 pub use reframe::{ReframeKey, SubjectPath, load_subject_path, save_subject_path};
 pub use relight::{RelightKey, find_relight, relight_file};
+pub use removed::{RemoveKey, find_removed, remove_removed_but, removed_file};
 pub use repair::{RepairNote, repair};
 pub use stable::{StableKey, load_camera_path, save_camera_path};
 pub use templates::{

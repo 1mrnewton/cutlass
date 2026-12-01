@@ -58,9 +58,10 @@ fn open_clip(
     patient: bool,
     kept: Option<VideoSource>,
 ) -> Option<VideoSource> {
-    // A clip with an enhanced copy draws from it; a copy that will not
-    // open leaves the clip its own file.
+    // A clip with an enhanced copy, or else a filled one, draws from it;
+    // a copy that will not open leaves the clip its own file.
     let copy = crate::enhance::enhanced_copy(draft, root, id)
+        .or_else(|| crate::removal::removed_copy(draft, root, id))
         .and_then(|(path, from)| segment_plan_from(draft, id, path, from).ok());
     if let (Some(plan), Some(source)) = (&copy, &kept)
         && source.reads(media, plan)

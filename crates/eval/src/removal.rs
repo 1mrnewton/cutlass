@@ -1,0 +1,135 @@
+//! AI remove, as eval sees it: what a clip's filled video is made from,
+//! and which filled video draws a clip.
+//!
+//! [`removal_ask`] names the filled video: the stretch of the clip's file
+//! its timeline shows, and the clip's removal. The job follows the picks
+//! through that stretch as Custom removal does (the hole), fills each
+//! frame, and writes a picture for each of the file's own frames at its
+//! time where `cutlass_store::removed_file` says. Once it is there, the
+//! clip draws from it in preview and export alike, at any speed and
+//! trim; until then it draws its own file. A clip with an enhanced copy
+//! draws the copy for now.
+
+use std::path::{Path, PathBuf};
+
+use cutlass_effects::{Matting, MattingMode, Removal, segment_removal};
+use cutlass_model::{Draft, MaterialRef, Micros, SegmentId, TimeRange};
+use cutlass_store::{RemoveKey, find_removed};
+
+use crate::enhance::{EnhanceAsk, EnhanceError, clip_stretch};
+use crate::matte::MatteAsk;
+
+/// How filled videos are made: the follower that finds the hole, the fill
+/// model, and Cutlass's own way of borrowing from other frames. A filled
+/// video made another way is not used.
+pub const REMOVE_METHOD: &str = "sam2.1-hiera-tiny-1024+migan-512-places2+borrow-1";
+
+/// What a filled video is made from: a stretch of one file and what is
+/// taken out of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RemoveAsk {
+    /// The clip's file on disk.
+    pub source: PathBuf,
+    /// The stretch the clip shows, in the file's own time.
+    pub range: TimeRange,
+    /// The project's frame rate.
+    pub rate: f64,
+    /// The clip's settings when the job was asked for.
+    pub removal: Removal,
+}
+
+impl RemoveAsk {
+    /// The name its filled video is kept under.
+    #[must_use]
+    pub fn key(&self) -> RemoveKey {
+        RemoveKey {
+            source: self.source.clone(),
+            method: REMOVE_METHOD.into(),
+            removal: self.removal.key(),
+        }
+    }
+
+    /// The hole as Custom removal would follow it: the picks, read as what
+    /// to keep.
+    #[must_use]
+    pub fn hole(&self) -> MatteAsk {
+        MatteAsk {
+            source: self.source.clone(),
+            range: self.range.clone(),
+            rate: self.rate,
+            matting: Matting {
+                mode: MattingMode::Custom,
+                picks: self.removal.picks.clone(),
+                ..Matting::default()
+            },
+            still: false,
+        }
+    }
+
+    /// The same stretch as [`crate::EnhanceFrames`] reads it: the clip's
+    /// own frames, upright.
+    #[must_use]
+    pub fn frames(&self) -> EnhanceAsk {
+        self.hole().frames()
+    }
+}
+
+/// What filling clip `segment_id` reads. Refused when the clip has no
+/// removal, nothing is picked yet, or the clip is a photo.
+pub fn removal_ask(
+    draft: &Draft,
+    root: Option<&Path>,
+    segment_id: &SegmentId,
+) -> Result<RemoveAsk, EnhanceError> {
+    let (_, _, _, segment) = clip_stretch(draft, root, segment_id, "filled")?;
+    let removal = segment_removal(draft, segment).ok_or_else(|| EnhanceError::Clip {
+        reason: "the clip has no AI remove".into(),
+    })?;
+    removal_ask_with(draft, root, segment_id, removal)
+}
+
+/// What filling clip `segment_id` with `removal` would read, before the
+/// clip has it: so a shell can tell whether a new filled video is needed.
+pub fn removal_ask_with(
+    draft: &Draft,
+    root: Option<&Path>,
+    segment_id: &SegmentId,
+    removal: Removal,
+) -> Result<RemoveAsk, EnhanceError> {
+    let (source, range, rate, segment) = clip_stretch(draft, root, segment_id, "filled")?;
+    if matches!(
+        draft.materials.get(segment.material_id.as_str()),
+        Some(MaterialRef::Video(video)) if video.kind == "photo"
+    ) {
+        return Err(EnhanceError::Clip {
+            reason: "AI remove works on video clips for now".into(),
+        });
+    }
+    if !removal.ready() {
+        return Err(EnhanceError::Clip {
+            reason: "AI remove has nothing picked yet".into(),
+        });
+    }
+    Ok(RemoveAsk {
+        source,
+        range,
+        rate,
+        removal,
+    })
+}
+
+/// The filled video that draws `segment_id` and where in the file it
+/// starts, when the clip has a removal and its video is in the project.
+pub(crate) fn removed_copy(
+    draft: &Draft,
+    root: Option<&Path>,
+    segment_id: &SegmentId,
+) -> Option<(PathBuf, Micros)> {
+    let root = root?;
+    let ask = removal_ask(draft, Some(root), segment_id).ok()?;
+    let (path, held) = find_removed(root, &ask.key(), &ask.range)?;
+    Some((path, held.start))
+}
+
+#[cfg(test)]
+mod tests;

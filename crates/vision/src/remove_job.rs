@@ -19,9 +19,8 @@
 //!    agree ([`AGREE`]): someone who walks through in a few frames, and
 //!    was not picked, is outvoted.
 //! 2. **Invent.** What no frame shows goes to the fill model, LaMa,
-//!    with the borrowed pixels as its surroundings. Its fine detail is
-//!    kept, but the broad tone across the hole is spread in from what is
-//!    known around it, so a big hole does not drift off the wall. Where it
+//!    with the borrowed pixels as its surroundings, grown first by
+//!    [`FILL_GROW`] so no rim of the object is left for it to continue. Where it
 //!    invented the same pixel on the frame before and the camera held
 //!    still, the two are averaged, so the invented part flickers less.
 //!
@@ -90,13 +89,12 @@ const HOLE_LEVEL: u8 = 24;
 /// otherwise be copied in.
 const LEND_MARGIN: f64 = 0.015;
 
-/// The size, as a share of the short side, below which the fill model's
-/// detail is kept; the broad tone above it comes from around the hole.
-const DETAIL: f64 = 0.025;
-
-/// The most the invented detail may stray from the broad tone, in spreads
-/// of the real detail around the hole.
-const BOLDEST: f32 = 3.0;
+/// How far what is left to invent grows before the fill model sees it, as
+/// a share of the short side. What the follower left of the object at its
+/// edge (a rim of hair or sleeve, or the object as a frame that also
+/// missed it lent it) would otherwise be carried into the hole by the
+/// model, which continues what it sees around the hole.
+const FILL_GROW: f64 = 0.04;
 
 /// A way of inventing what no frame shows: the frame and its hole in, the
 /// frame filled out.
@@ -219,6 +217,11 @@ pub(crate) fn fill_frame(
             left[*at] = 0;
         }
     }
+    if left.contains(&255) {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let r = (FILL_GROW * width.min(height) as f64).round() as usize;
+        grow_hole(&mut left, width, height, r);
+    }
     let invented: Vec<bool> = left.iter().map(|v| *v == 255).collect();
     if invented.iter().any(|v| *v) {
         let image = Image {
@@ -232,7 +235,7 @@ pub(crate) fn fill_frame(
                 message: format!("a fill of {} bytes for {width}x{height}", made.len()),
             });
         }
-        out = settled(&out, made, &invented, (width, height));
+        out = made;
         if let Some(before) = before.filter(|_| still_before) {
             for at in 0..pixels {
                 if invented[at] && before.invented.get(at) == Some(&true) {
@@ -247,104 +250,6 @@ pub(crate) fn fill_frame(
     Ok(Filled { rgb: out, invented })
 }
 
-/// `made`, with what it invented (`invented`) settled into what was known
-/// around it in `known`: the model keeps its detail, finer than
-/// [`DETAIL`] of the short side, but the broad tone across the hole comes
-/// from the known pixels around it, spread smoothly over the hole, and the
-/// detail is no bolder than the real detail around the hole. The model's
-/// fill of a big hole drifts a shade off the wall, brighter in the middle,
-/// and can grow a stripe from a speck: the object's shape would show.
-fn settled(
-    known: &[u8],
-    mut made: Vec<u8>,
-    invented: &[bool],
-    (width, height): (usize, usize),
-) -> Vec<u8> {
-    let Some((x0, y0, x1, y1)) = bounds_of(invented, width, height) else {
-        return made;
-    };
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let r = ((DETAIL * width.min(height) as f64).round() as usize).max(1);
-    // Work in the hole's box and a border of known pixels around it.
-    let pad = 2 * r;
-    let (bx0, by0) = (x0.saturating_sub(pad), y0.saturating_sub(pad));
-    let (bx1, by1) = ((x1 + pad).min(width), (y1 + pad).min(height));
-    let (bw, bh) = (bx1 - bx0, by1 - by0);
-    let mut known_box = vec![0.0_f32; bw * bh * 3];
-    let mut made_box = vec![0.0_f32; bw * bh * 3];
-    let mut hole_box = vec![false; bw * bh];
-    for y in 0..bh {
-        for x in 0..bw {
-            let (at, here) = ((by0 + y) * width + bx0 + x, y * bw + x);
-            hole_box[here] = invented[at];
-            for c in 0..3 {
-                known_box[here * 3 + c] = f32::from(known[at * 3 + c]);
-                made_box[here * 3 + c] = f32::from(made[at * 3 + c]);
-            }
-        }
-    }
-    let broad = push_pull(&known_box, &hole_box, bw, bh);
-    let fine = masked_blur(&made_box, &hole_box, bw, bh, r);
-    // How bold the detail around the hole is, and the fill's: the fill's
-    // is brought down to it, so a flat wall is not given a stripe the
-    // model grew from a speck.
-    let around: Vec<bool> = hole_box.iter().map(|v| !v).collect();
-    let around_fine = masked_blur(&known_box, &around, bw, bh, r);
-    let spread = |values: &[f32], blurred: &[f32], set: &[bool]| -> [f32; 3] {
-        let mut sum = [0.0_f64; 3];
-        let mut count = 0_usize;
-        for (at, on) in set.iter().enumerate() {
-            if *on {
-                for c in 0..3 {
-                    let d = f64::from(values[at * 3 + c] - blurred[at * 3 + c]);
-                    sum[c] += d * d;
-                }
-                count += 1;
-            }
-        }
-        #[allow(clippy::cast_possible_truncation)]
-        std::array::from_fn(|c| (sum[c] / count.max(1) as f64).sqrt() as f32)
-    };
-    let real = spread(&known_box, &around_fine, &around);
-    let invented_spread = spread(&made_box, &fine, &hole_box);
-    let scale: [f32; 3] = std::array::from_fn(|c| {
-        if invented_spread[c] > real[c] {
-            real[c] / invented_spread[c]
-        } else {
-            1.0
-        }
-    });
-    let limit: [f32; 3] = std::array::from_fn(|c| (BOLDEST * real[c]).max(2.0));
-    for y in 0..bh {
-        for x in 0..bw {
-            let here = y * bw + x;
-            if !hole_box[here] {
-                continue;
-            }
-            let at = (by0 + y) * width + bx0 + x;
-            for c in 0..3 {
-                let detail = (made_box[here * 3 + c] - fine[here * 3 + c]) * scale[c];
-                let v = broad[here * 3 + c] + detail.clamp(-limit[c], limit[c]);
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let v = v.round().clamp(0.0, 255.0) as u8;
-                made[at * 3 + c] = v;
-            }
-        }
-    }
-    made
-}
-
-/// The box around the `true` pixels: left, top, right and bottom, past the
-/// end.
-fn bounds_of(set: &[bool], width: usize, height: usize) -> Option<(usize, usize, usize, usize)> {
-    let marked: Vec<u8> = set.iter().map(|v| if *v { 255 } else { 0 }).collect();
-    bounds(&marked, width, height)
-}
-
-/// One level of [`push_pull`]: three floats a pixel, how much of each is
-/// known, and its size.
-type Level = (Vec<f32>, Vec<f32>, usize, usize);
-
 /// A frame read for filling.
 struct Held {
     at: usize,
@@ -356,142 +261,6 @@ struct Held {
     /// How its background lies against the first frame's, from the moves
     /// between neighbouring frames: a guess for lining it up with another.
     world: Plane,
-}
-
-/// `rgb` (three floats a pixel, `w` by `h`) with each `hole` pixel filled
-/// smoothly from the others: averaged down by halves until every pixel has
-/// a value, then brought back up, each level filling its holes from the
-/// coarser one between its pixels.
-fn push_pull(rgb: &[f32], hole: &[bool], w: usize, h: usize) -> Vec<f32> {
-    let weight: Vec<f32> = hole.iter().map(|v| if *v { 0.0 } else { 1.0 }).collect();
-    let mut levels: Vec<Level> = vec![(rgb.to_vec(), weight, w, h)];
-    while let Some((values, weights, w, h)) = levels.last() {
-        if (*w <= 1 && *h <= 1) || weights.iter().all(|v| *v > 0.0) {
-            break;
-        }
-        let (nw, nh) = (w.div_ceil(2), h.div_ceil(2));
-        let mut sums = vec![0.0_f32; nw * nh * 3];
-        let mut total = vec![0.0_f32; nw * nh];
-        for y in 0..*h {
-            for x in 0..*w {
-                let (at, to) = (y * w + x, (y / 2) * nw + x / 2);
-                let k = weights[at];
-                total[to] += k;
-                for c in 0..3 {
-                    sums[to * 3 + c] += values[at * 3 + c] * k;
-                }
-            }
-        }
-        for (to, sum) in total.iter_mut().enumerate() {
-            if *sum > 0.0 {
-                for c in 0..3 {
-                    sums[to * 3 + c] /= *sum;
-                }
-                *sum = sum.min(1.0);
-            }
-        }
-        levels.push((sums, total, nw, nh));
-    }
-    // Back up: a pixel keeps its own value as far as it has weight, and
-    // takes the coarser level's, read between its four nearest, for the
-    // rest.
-    while levels.len() > 1 {
-        let Some((coarse, _, cw, ch)) = levels.pop() else {
-            break;
-        };
-        let Some((values, weights, w, h)) = levels.last_mut() else {
-            break;
-        };
-        for y in 0..*h {
-            for x in 0..*w {
-                let at = y * *w + x;
-                let k = weights[at];
-                if k >= 1.0 {
-                    continue;
-                }
-                let fx = ((x as f32 + 0.5) / 2.0 - 0.5).clamp(0.0, (cw - 1) as f32);
-                let fy = ((y as f32 + 0.5) / 2.0 - 0.5).clamp(0.0, (ch - 1) as f32);
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let (ax, ay) = (fx as usize, fy as usize);
-                let (bx, by) = ((ax + 1).min(cw - 1), (ay + 1).min(ch - 1));
-                let (tx, ty) = (fx - ax as f32, fy - ay as f32);
-                for c in 0..3 {
-                    let v = |x: usize, y: usize| coarse[(y * cw + x) * 3 + c];
-                    let top = v(ax, ay) * (1.0 - tx) + v(bx, ay) * tx;
-                    let bottom = v(ax, by) * (1.0 - tx) + v(bx, by) * tx;
-                    let from = top * (1.0 - ty) + bottom * ty;
-                    values[at * 3 + c] = values[at * 3 + c] * k + from * (1.0 - k);
-                }
-                weights[at] = 1.0;
-            }
-        }
-    }
-    levels
-        .pop()
-        .map(|(values, _, _, _)| values)
-        .unwrap_or_default()
-}
-
-/// `rgb` blurred over the `hole` pixels only (three box blurs of radius
-/// `r`, near a Gaussian), each pixel the average of the hole pixels near
-/// it; other pixels are left as they are.
-fn masked_blur(rgb: &[f32], hole: &[bool], w: usize, h: usize, r: usize) -> Vec<f32> {
-    let (pixels, _) = rgb.as_chunks::<3>();
-    let mut sums: Vec<f32> = pixels
-        .iter()
-        .zip(hole)
-        .flat_map(|(px, on)| {
-            let k = if *on { 1.0 } else { 0.0 };
-            [px[0] * k, px[1] * k, px[2] * k, k]
-        })
-        .collect();
-    for _ in 0..3 {
-        box_pass(&mut sums, w, h, r, true);
-        box_pass(&mut sums, w, h, r, false);
-    }
-    let mut out = rgb.to_vec();
-    for (at, on) in hole.iter().enumerate() {
-        let k = sums[at * 4 + 3];
-        if *on && k > 0.0 {
-            for c in 0..3 {
-                out[at * 3 + c] = sums[at * 4 + c] / k;
-            }
-        }
-    }
-    out
-}
-
-/// One running box sum of radius `r` over four floats a pixel, along rows
-/// or along columns.
-fn box_pass(data: &mut [f32], w: usize, h: usize, r: usize, rows: bool) {
-    let (lines, length) = if rows { (h, w) } else { (w, h) };
-    let index = |line: usize, i: usize| if rows { line * w + i } else { i * w + line };
-    let mut line_values = vec![0.0_f32; length * 4];
-    for line in 0..lines {
-        for i in 0..length {
-            line_values[i * 4..i * 4 + 4]
-                .copy_from_slice(&data[index(line, i) * 4..index(line, i) * 4 + 4]);
-        }
-        let mut sum = [0.0_f32; 4];
-        for i in 0..r.min(length) {
-            for c in 0..4 {
-                sum[c] += line_values[i * 4 + c];
-            }
-        }
-        for i in 0..length {
-            if i + r < length {
-                for c in 0..4 {
-                    sum[c] += line_values[(i + r) * 4 + c];
-                }
-            }
-            if i > r {
-                for c in 0..4 {
-                    sum[c] -= line_values[(i - r - 1) * 4 + c];
-                }
-            }
-            data[index(line, i) * 4..index(line, i) * 4 + 4].copy_from_slice(&sum);
-        }
-    }
 }
 
 /// The box around the hole: left, top, right and bottom, past the end.

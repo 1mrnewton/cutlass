@@ -16,6 +16,10 @@ use crate::{Matte, Prompt};
 const W: usize = 48;
 const H: usize = 32;
 
+/// The pixels the model is asked for in an 8 by 12 hole: grown by
+/// [`FILL_GROW`] of the short side, a pixel all round.
+const GROWN: usize = 10 * 14;
+
 /// A pattern every pixel of which differs, moved `shift` pixels across.
 fn pattern(shift: usize) -> Vec<u8> {
     (0..H)
@@ -192,12 +196,12 @@ fn frames_that_disagree_lend_nothing() {
         &mut green(&mut asked),
     )
     .unwrap();
-    assert_eq!(asked, 8 * 12);
+    assert_eq!(asked, GROWN);
 }
 
 #[test]
-fn what_no_frame_shows_is_invented_in_the_tone_around_it_and_evened_with_the_frame_before() {
-    // A flat grey wall: the model's green is moved to grey.
+fn what_no_frame_shows_is_invented_and_evened_with_the_frame_before() {
+    // A flat grey wall, the model's fill kept as it made it.
     let back: Vec<u8> = (0..W * H).flat_map(|_| [100, 100, 100]).collect();
     let here = hole(10, 18);
     let frame = covered(&back, &here);
@@ -218,10 +222,10 @@ fn what_no_frame_shows_is_invented_in_the_tone_around_it_and_evened_with_the_fra
         &mut green(&mut asked),
     )
     .unwrap();
-    assert_eq!(asked, 8 * 12);
-    assert_eq!(filled.invented.iter().filter(|v| **v).count(), 8 * 12);
+    assert_eq!(asked, GROWN);
+    assert_eq!(filled.invented.iter().filter(|v| **v).count(), GROWN);
     let at = (12 * W + 12) * 3;
-    assert_eq!(&filled.rgb[at..at + 3], &[100, 100, 100]);
+    assert_eq!(&filled.rgb[at..at + 3], &[0, 255, 0]);
 
     // Invented again on the next frame, the camera still: halfway to the
     // frame before's.
@@ -242,68 +246,7 @@ fn what_no_frame_shows_is_invented_in_the_tone_around_it_and_evened_with_the_fra
         &mut green(&mut asked),
     )
     .unwrap();
-    assert_eq!(&next.rgb[at..at + 3], &[50, 50, 150]);
-}
-
-#[test]
-fn a_hole_is_filled_smoothly_from_around_it() {
-    // A ramp from 0 at the left to 200 at the right, its middle unknown.
-    let (w, h) = (40, 8);
-    let rgb: Vec<f32> = (0..w * h)
-        .flat_map(|at| {
-            let v = (at % w) as f32 * 200.0 / (w - 1) as f32;
-            [v, v, v]
-        })
-        .collect();
-    let hole: Vec<bool> = (0..w * h).map(|at| (12..28).contains(&(at % w))).collect();
-    let mut blank = rgb.clone();
-    for (at, on) in hole.iter().enumerate() {
-        if *on {
-            blank[at * 3..at * 3 + 3].fill(0.0);
-        }
-    }
-    let filled = push_pull(&blank, &hole, w, h);
-    for y in 0..h {
-        let row: Vec<f32> = (0..w).map(|x| filled[(y * w + x) * 3]).collect();
-        // Known pixels stay; the hole climbs from one side to the other.
-        assert!((row[5] - rgb[(y * w + 5) * 3]).abs() < 1e-3);
-        assert!(row[11] < row[20] && row[20] < row[28], "{row:?}");
-        assert!((row[20] - 100.0).abs() < 25.0, "{row:?}");
-    }
-}
-
-#[test]
-fn invented_detail_is_no_bolder_than_the_detail_around_it() {
-    // A flat wall with faint noise around the hole; the model draws a dark
-    // stripe down the middle of it.
-    let (w, h) = (64, 64);
-    let noise = |at: usize| (((at * 2_654_435_761) >> 7) % 5) as u8;
-    let known: Vec<u8> = (0..w * h)
-        .flat_map(|at| {
-            let v = 120 + noise(at);
-            [v, v, v]
-        })
-        .collect();
-    let invented: Vec<bool> = (0..w * h)
-        .map(|at| (16..48).contains(&(at % w)) && (16..48).contains(&(at / w)))
-        .collect();
-    let mut made = known.clone();
-    for (at, on) in invented.iter().enumerate() {
-        if *on {
-            let v = if (30..34).contains(&(at % w)) {
-                20
-            } else {
-                122
-            };
-            made[at * 3..at * 3 + 3].fill(v);
-        }
-    }
-    let out = settled(&known, made, &invented, (w, h));
-    for (at, on) in invented.iter().enumerate() {
-        if *on {
-            assert!(out[at * 3].abs_diff(122) <= 8, "{} at {at}", out[at * 3]);
-        }
-    }
+    assert_eq!(&next.rgb[at..at + 3], &[0, 128, 100]);
 }
 
 #[test]
@@ -361,7 +304,7 @@ fn a_frame_that_does_not_line_up_lends_nothing() {
         &mut green(&mut asked),
     )
     .unwrap();
-    assert_eq!(asked, 8 * 12);
+    assert_eq!(asked, GROWN);
     assert!(filled.invented.iter().any(|v| *v));
 }
 
@@ -551,7 +494,7 @@ fn the_job_writes_a_filled_video_its_clip_finds() {
     assert_eq!(found.canonicalize().unwrap(), file.canonicalize().unwrap());
     // Each frame is a different grey: the camera never counts as still, so
     // every frame's hole is invented.
-    assert!(asked > 0 && asked % (16 * 16) == 0, "{asked}");
+    assert!(asked > 0, "{asked}");
     assert!(heard.windows(2).all(|pair| pair[0] <= pair[1]));
     assert!((heard.last().copied().unwrap() - 1.0).abs() < 1e-6);
 
@@ -563,14 +506,19 @@ fn the_job_writes_a_filled_video_its_clip_finds() {
         panic!("not in memory");
     };
     assert_eq!((picture.width(), picture.height()), (W as u32, H as u32));
-    // The green the stand-in invents is moved to the grey around it.
+    // The middle is the stand-in's green, kept as it made it; the corner,
+    // far from the hole, stays grey.
     let rgba = picture.rgba();
     let middle = (16 * W + 24) * 4;
     let corner = (2 * W + 2) * 4;
     assert!(
-        (0..3).all(|c| rgba[middle + c].abs_diff(rgba[corner + c]) < 12),
-        "{:?} {:?}",
-        &rgba[middle..middle + 4],
+        rgba[middle + 1] > 200 && rgba[middle] < 60 && rgba[middle + 2] < 60,
+        "{:?}",
+        &rgba[middle..middle + 4]
+    );
+    assert!(
+        (0..3).all(|c| rgba[corner + c].abs_diff(100) < 12),
+        "{:?}",
         &rgba[corner..corner + 4]
     );
 }
@@ -695,7 +643,7 @@ fn the_real_models_take_a_dancer_out() {
 /// Each step of the fill on a project's own clip, for the frames from
 /// `CUTLASS_TRACE_FROM` to `CUTLASS_TRACE_TO` (counted among the frames
 /// the model fills): what is left to invent over what was borrowed, the
-/// model's raw fill, and that fill settled, into `CUTLASS_REMOVE_OUT`. The
+/// model's fill, the frame as it came, and the hole, into `CUTLASS_REMOVE_OUT`. The
 /// project (`CUTLASS_TRACE_PROJECT`) is copied, not changed; the filled
 /// video lands there as `traced.mp4`. Run by hand with `--ignored`.
 #[test]
@@ -769,9 +717,9 @@ fn trace_a_project_clip() {
                 }
                 save(&shown, w, h, format!("{k:04}-a-left.png"));
                 save(&made, w, h, format!("{k:04}-b-model.png"));
-                let invented: Vec<bool> = hole.iter().map(|v| *v >= 128).collect();
-                let settled = settled(image.rgb, made.clone(), &invented, (w as usize, h as usize));
-                save(&settled, w, h, format!("{k:04}-c-settled.png"));
+                save(image.rgb, w, h, format!("{k:04}-d-raw.png"));
+                let holed: Vec<u8> = hole.iter().flat_map(|v| [*v, *v, *v]).collect();
+                save(&holed, w, h, format!("{k:04}-e-hole.png"));
             }
             k += 1;
             Ok(made)
@@ -850,13 +798,9 @@ fn try_hole_shapes() {
             rgb: &frame,
         };
         let made = inpainter.fill(&image, shape).unwrap();
-        let invented: Vec<bool> = shape.iter().map(|v| *v >= 128).collect();
-        let settled = settled(&frame, made.clone(), &invented, (w, h));
-        for (step, rgb) in [("model", made), ("settled", settled)] {
-            image::RgbImage::from_raw(w as u32, h as u32, rgb)
-                .unwrap()
-                .save(dir.join(format!("try-{name}-{step}.png")))
-                .unwrap();
-        }
+        image::RgbImage::from_raw(w as u32, h as u32, made)
+            .unwrap()
+            .save(dir.join(format!("try-{name}.png")))
+            .unwrap();
     }
 }

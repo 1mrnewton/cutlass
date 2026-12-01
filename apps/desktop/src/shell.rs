@@ -4959,7 +4959,32 @@ impl Shell {
         )
         .ok_or(ShellError::Edit(EditError::CameraPreset))?;
         self.apply(request)?;
+        self.cover_for_camera(&segment_id)?;
         self.select(Some(segment_id));
+        Ok(())
+    }
+
+    /// Grow each picture filling the frame under camera `segment_id` just
+    /// enough that its move never shows the picture's edges, in the undo
+    /// step that added the camera or changed its move.
+    pub(crate) fn cover_for_camera(&mut self, segment_id: &SegmentId) -> Result<(), ShellError> {
+        let draft = self.session_draft()?;
+        let sizes = FaceSizes {
+            draft,
+            fonts: &*self.face,
+        };
+        let covers = cutlass_editor::cover_requests(draft, segment_id, &sizes);
+        if covers.is_empty() {
+            return Ok(());
+        }
+        let session = self.session.as_mut().ok_or(ShellError::NoProject)?;
+        let next = session
+            .fold(session.revision(), &covers)
+            .map_err(ShellError::Edit)?;
+        cutlass_logger::info!(
+            "camera {segment_id}: {} picture(s) grown to fill its move, revision {next}",
+            covers.len()
+        );
         Ok(())
     }
 
@@ -17378,6 +17403,72 @@ mod tests {
         desktop.add_camera("camera:cutlass-camera-push-in").unwrap();
         desktop.seek(Micros(1_000_000));
         desktop
+    }
+
+    #[test]
+    fn a_wider_move_grows_the_backdrop_in_the_same_undo_step() {
+        let temp = Temp::new();
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 1920;
+        draft.canvas_config.height = 1080;
+        let mut video = MaterialVideo::new("wide");
+        video.path = "clip.mp4".to_owned();
+        (video.width, video.height) = (1920, 1080);
+        draft.materials.videos.push(video);
+        let clip = |id: &str| {
+            let mut segment = Segment::new(id, "wide", TimeRange::new(0, 5_000_000));
+            segment.source_range = Some(TimeRange::new(0, 5_000_000));
+            segment
+        };
+        draft.tracks[0].segments.push(clip("back"));
+        let mut over = Track::main("over");
+        over.flag = cutlass_model::TrackFlag::SubVideo;
+        let mut card = clip("card");
+        card.uniform_scale.value = 0.4;
+        card.clip.scale.x = 0.4;
+        card.clip.scale.y = 0.4;
+        over.segments.push(card);
+        draft.tracks.insert(0, over);
+        Folder::new(draft).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let back = |desktop: &Shell| {
+            desktop
+                .draft()
+                .unwrap()
+                .tracks
+                .iter()
+                .flat_map(|track| &track.segments)
+                .find(|segment| segment.id.as_str() == "back")
+                .unwrap()
+                .uniform_scale
+                .value
+        };
+        // Push In spreads the scene and needs no more.
+        desktop.add_camera("camera:cutlass-camera-push-in").unwrap();
+        let spread = back(&desktop);
+        assert!(spread > 1.0);
+        // Orbit Right would show the backdrop's edges: it grows.
+        desktop
+            .set_camera_move(Some("cutlass-camera-orbit-right"))
+            .unwrap();
+        let grown = back(&desktop);
+        assert!(grown > spread * 1.01, "{spread} {grown}");
+        // Back to Push In: nothing shrinks.
+        desktop
+            .set_camera_move(Some("cutlass-camera-push-in"))
+            .unwrap();
+        assert_eq!(back(&desktop), grown);
+        // One undo takes the move change; one more, the orbit and its
+        // growth together.
+        desktop.undo().unwrap();
+        assert_eq!(back(&desktop), grown);
+        desktop.undo().unwrap();
+        assert_eq!(back(&desktop), spread);
+        assert_eq!(
+            desktop.camera().map(|camera| camera.preset),
+            Some("cutlass-camera-push-in".to_owned())
+        );
     }
 
     #[test]

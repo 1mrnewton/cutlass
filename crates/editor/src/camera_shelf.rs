@@ -6,10 +6,11 @@
 //! (see the session's `add_camera`), so dropping one already looks good.
 
 use cutlass_model::{
-    CAMERA_PRESETS, CAMERA_REACH, CameraAt, CameraMotion, CameraPreset, MaterialId, Micros,
-    SegmentId, Space, TrackId, camera_preset,
+    CAMERA_PRESETS, CAMERA_REACH, CameraAt, CameraMotion, CameraPreset, Draft, MaterialId, Micros,
+    SCALE_KEYS, SegmentId, Space, TrackAttribute, TrackId, TrackType, camera_preset, has_keys,
 };
 
+use crate::stage::{TextSizes, cover_growth};
 use crate::stage_space::Seen;
 use cutlass_session::Request;
 
@@ -98,6 +99,76 @@ pub fn camera_sketch(preset: &CameraPreset, points: usize, aspect: f64) -> Camer
         path,
         zoom,
     }
+}
+
+/// How many times across a camera clip a cover looks.
+const COVER_SAMPLES: i64 = 24;
+
+/// The requests that grow each picture filling the frame under camera clip
+/// `camera_id` just enough, about its pivot, that it keeps filling the
+/// frame through the camera's whole move. A scene is spread for the move
+/// first dropped on it; a wider move picked later, or a second camera over
+/// the same scene, would otherwise show a backdrop's edges. A picture is
+/// only ever grown. Pictures not in 3D, keyed in size, flipped, or on
+/// hidden or locked rows are left as they are.
+#[must_use]
+pub fn cover_requests(draft: &Draft, camera_id: &SegmentId, sizes: &dyn TextSizes) -> Vec<Request> {
+    let Some(camera) = draft
+        .tracks
+        .iter()
+        .filter(|track| track.kind == TrackType::Camera)
+        .flat_map(|track| &track.segments)
+        .find(|segment| segment.id == *camera_id)
+    else {
+        return Vec::new();
+    };
+    let (start, length) = (camera.target.start.0, camera.target.duration.0.max(1));
+    let mut requests = Vec::new();
+    for track in &draft.tracks {
+        let picture = matches!(
+            track.kind,
+            TrackType::Video | TrackType::Mixed | TrackType::Sticker | TrackType::Text
+        );
+        if !picture
+            || track.attribute.contains(TrackAttribute::HIDE)
+            || track.attribute.contains(TrackAttribute::LOCK)
+        {
+            continue;
+        }
+        for segment in &track.segments {
+            let from = segment.target.start.0;
+            let to = from.saturating_add(segment.target.duration.0);
+            let times: Vec<Micros> = (0..=COVER_SAMPLES)
+                .map(|step| start + (length - 1) * step / COVER_SAMPLES)
+                .filter(|&time| from <= time && time < to)
+                .map(Micros)
+                .collect();
+            let now = if segment.uniform_scale.on {
+                segment.uniform_scale.value
+            } else {
+                segment.clip.scale.x
+            };
+            if !segment.visible
+                || times.is_empty()
+                || has_keys(segment, &SCALE_KEYS)
+                || now <= 0.0
+                || segment.clip.scale.y <= 0.0
+            {
+                continue;
+            }
+            let Some(grow) = cover_growth(draft, &segment.id, &times, sizes) else {
+                continue;
+            };
+            // Past what rounding would ask for.
+            if grow > 1.0 + 1e-6 {
+                requests.push(Request::SetScale {
+                    segment_id: segment.id.clone(),
+                    scale: now * grow,
+                });
+            }
+        }
+    }
+    requests
 }
 
 /// The pieces of the little scene a camera card plays its move over, back
@@ -194,6 +265,133 @@ mod tests {
     use cutlass_session::Session;
 
     const WIDE: f64 = 16.0 / 9.0;
+
+    /// A backdrop filling the frame under a card, both 4 s long, with a
+    /// Push In camera over them, spread for it.
+    fn pushed_scene() -> Session {
+        let mut draft = Draft::empty("D");
+        draft.canvas_config.width = 1920;
+        draft.canvas_config.height = 1080;
+        let mut video = cutlass_model::MaterialVideo::new("wide");
+        (video.width, video.height) = (1920, 1080);
+        draft.materials.videos.push(video);
+        let clip = |id: &str| {
+            let mut segment = cutlass_model::Segment::new(
+                id,
+                "wide",
+                cutlass_model::TimeRange::new(0, 4_000_000),
+            );
+            segment.source_range = Some(cutlass_model::TimeRange::new(0, 4_000_000));
+            segment
+        };
+        draft.tracks[0].segments.push(clip("back"));
+        let mut over = cutlass_model::Track::main("over");
+        over.flag = cutlass_model::TrackFlag::SubVideo;
+        let mut card = clip("card");
+        card.uniform_scale.value = 0.4;
+        card.clip.scale.x = 0.4;
+        card.clip.scale.y = 0.4;
+        over.segments.push(card);
+        draft.tracks.insert(0, over);
+        let mut session = Session::open(draft);
+        let request = camera_request(
+            "camera:cutlass-camera-push-in",
+            TrackId::new("cam"),
+            SegmentId::new("camera"),
+            MaterialId::new("camera-1"),
+            Micros(0),
+        )
+        .unwrap();
+        session.apply(0, &[request]).unwrap();
+        session
+    }
+
+    fn scale_of(draft: &Draft, id: &str) -> f64 {
+        let segment = draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| segment.id.as_str() == id)
+            .unwrap();
+        segment.uniform_scale.value
+    }
+
+    #[test]
+    fn a_wider_move_picked_later_grows_the_backdrop_just_enough() {
+        let mut session = pushed_scene();
+        let camera = SegmentId::new("camera");
+        let sizes = crate::stage::NoText;
+        // Pushing in never shows the backdrop's edges.
+        assert!(cover_requests(session.draft(), &camera, &sizes).is_empty());
+        let spread = scale_of(session.draft(), "back");
+        assert!(spread > 1.0, "spread in depth: {spread}");
+        // Orbiting does: the scene was spread for Push In.
+        let revision = session.revision();
+        session
+            .apply(
+                revision,
+                &[Request::SetCameraPreset {
+                    segment_id: camera.clone(),
+                    preset: Some("cutlass-camera-orbit-right".to_owned()),
+                }],
+            )
+            .unwrap();
+        let covers = cover_requests(session.draft(), &camera, &sizes);
+        let [Request::SetScale { segment_id, scale }] = covers.as_slice() else {
+            panic!("{covers:?}");
+        };
+        // Only the backdrop; the card does not fill the frame.
+        assert_eq!(segment_id.as_str(), "back");
+        let grow = scale / spread;
+        assert!(grow > 1.01 && grow < 1.25, "{grow}");
+        let revision = session.revision();
+        session.apply(revision, &covers).unwrap();
+        // Now it fills through the whole orbit, and asks for no more.
+        assert!(cover_requests(session.draft(), &camera, &sizes).is_empty());
+        // Just enough: a hundredth less shows an edge somewhere.
+        let times: Vec<Micros> = (0..=24).map(|step| Micros(step * 3_999_999 / 24)).collect();
+        let mut short = session.draft().clone();
+        for segment in short
+            .tracks
+            .iter_mut()
+            .flat_map(|track| &mut track.segments)
+        {
+            if segment.id.as_str() == "back" {
+                segment.uniform_scale.value *= 0.99;
+                segment.clip.scale.x *= 0.99;
+                segment.clip.scale.y *= 0.99;
+            }
+        }
+        let regrow = cover_growth(&short, &SegmentId::new("back"), &times, &sizes).unwrap();
+        assert!(regrow > 1.0 + 1e-6, "{regrow}");
+        // A locked row is left as it is.
+        let mut locked = session.draft().clone();
+        let row = locked
+            .tracks
+            .iter()
+            .position(|track| {
+                track
+                    .segments
+                    .iter()
+                    .any(|segment| segment.id.as_str() == "back")
+            })
+            .unwrap();
+        locked.tracks[row].attribute = TrackAttribute(TrackAttribute::LOCK);
+        for segment in locked
+            .tracks
+            .iter_mut()
+            .flat_map(|track| &mut track.segments)
+        {
+            if segment.id.as_str() == "back" {
+                segment.uniform_scale.value = spread;
+                segment.clip.scale.x = spread;
+                segment.clip.scale.y = spread;
+            }
+        }
+        assert!(cover_requests(&locked, &camera, &sizes).is_empty());
+        locked.tracks[row].attribute = TrackAttribute(0);
+        assert_eq!(cover_requests(&locked, &camera, &sizes).len(), 1);
+    }
 
     #[test]
     fn a_peek_at_rest_looks_flat_and_the_move_changes_it() {

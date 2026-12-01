@@ -223,6 +223,55 @@ fn any_box(
     sizes: &dyn TextSizes,
     flat: bool,
 ) -> Option<StageBox> {
+    let placed = placed(draft, segment_id, time, sizes)?;
+    let mut stage = placed.stage.clone();
+    if flat {
+        return Some(stage);
+    }
+    if placed.space.on {
+        let camera = cutlass_model::camera_at(draft, time).unwrap_or(CameraAt::DEFAULT);
+        stage.seen = Some(placed.seen(1.0, camera)?);
+    }
+    Some(stage)
+}
+
+/// A clip as it lies at one time: its flat box, the flat point it turns
+/// and grows about, its depth and tilts, and the canvas.
+struct Placed {
+    stage: StageBox,
+    pivot: (f64, f64),
+    space: cutlass_model::Space,
+    canvas: (f64, f64),
+}
+
+impl Placed {
+    /// The clip drawn `grow` times larger about its pivot, as `camera`
+    /// sees it.
+    fn seen(&self, grow: f64, camera: CameraAt) -> Option<Seen> {
+        let pivot = self.pivot;
+        let grown = |(x, y): (f64, f64)| {
+            (
+                pivot.0 + (x - pivot.0) * grow,
+                pivot.1 + (y - pivot.1) * grow,
+            )
+        };
+        Seen::of(
+            self.stage.corners().map(grown),
+            grown((self.stage.center_x, self.stage.center_y)),
+            pivot,
+            &self.space,
+            camera,
+            self.canvas,
+        )
+    }
+}
+
+fn placed(
+    draft: &Draft,
+    segment_id: &SegmentId,
+    time: Micros,
+    sizes: &dyn TextSizes,
+) -> Option<Placed> {
     let segment = draft
         .tracks
         .iter()
@@ -240,31 +289,89 @@ fn any_box(
         pose_of(segment, graphs, time),
         pivot_of(segment, graphs, time),
     );
-    let mut stage = box_at(segment_id, canvas, fitted, pose, pivot);
-    if flat {
-        return Some(stage);
-    }
     let space = clip_at(segment, graphs, time)
         .map_or_else(|| segment.clip.space.clone(), |(clip, _)| clip.space);
-    if space.on {
-        let finite = |value: f64| if value.is_finite() { value } else { 0.0 };
-        let space = cutlass_model::Space {
+    let finite = |value: f64| if value.is_finite() { value } else { 0.0 };
+    Some(Placed {
+        stage: box_at(segment_id, canvas, fitted, pose, pivot),
+        pivot: pivot_point(canvas, fitted, pose, pivot),
+        space: cutlass_model::Space {
             z: finite(space.z),
             rotation_x: finite(space.rotation_x),
             rotation_y: finite(space.rotation_y),
             ..space
+        },
+        canvas,
+    })
+}
+
+/// How far in from each canvas edge, in canvas pixels, a picture must
+/// reach to count as filling the frame: past rounding, short of a real
+/// gap.
+const FILL_SLACK: f64 = 1.0;
+
+/// Whether clip `segment_id`, `grow` times larger about its pivot, fills
+/// the whole canvas as `camera` sees it at `time`.
+fn fills(placed: &Placed, grow: f64, camera: CameraAt) -> bool {
+    let Some(seen) = placed.seen(grow, camera) else {
+        return false;
+    };
+    let (w, h) = placed.canvas;
+    let s = FILL_SLACK;
+    [(s, s), (w - s, s), (w - s, h - s), (s, h - s)]
+        .iter()
+        .all(|&(x, y)| seen.contains(x, y))
+}
+
+/// The most a cover may grow a clip.
+const MOST_GROWTH: f64 = 8.0;
+
+/// How many times larger, about its pivot, clip `segment_id` must be drawn
+/// to fill the canvas at each of `times` through the camera seeing it
+/// then: 1 when it already does. `None` when it is not in 3D, or does not
+/// fill the canvas through the default camera to begin with (it is not a
+/// backdrop), or could not fill it at all.
+pub(crate) fn cover_growth(
+    draft: &Draft,
+    segment_id: &SegmentId,
+    times: &[Micros],
+    sizes: &dyn TextSizes,
+) -> Option<f64> {
+    let mut most = 1.0_f64;
+    let mut backdrop = false;
+    for &time in times {
+        let Some(placed) = placed(draft, segment_id, time, sizes) else {
+            continue;
         };
-        let seen = Seen::of(
-            stage.corners(),
-            (stage.center_x, stage.center_y),
-            pivot_point(canvas, fitted, pose, pivot),
-            &space,
-            cutlass_model::camera_at(draft, time).unwrap_or(CameraAt::DEFAULT),
-            canvas,
-        )?;
-        stage.seen = Some(seen);
+        if !placed.space.on {
+            return None;
+        }
+        if !backdrop {
+            if !fills(&placed, 1.0, CameraAt::DEFAULT) {
+                return None;
+            }
+            backdrop = true;
+        }
+        let camera = cutlass_model::camera_at(draft, time).unwrap_or(CameraAt::DEFAULT);
+        if fills(&placed, most, camera) {
+            continue;
+        }
+        if !fills(&placed, MOST_GROWTH, camera) {
+            return None;
+        }
+        // The least growth that fills, found by halving.
+        let (mut short, mut enough) = (most, MOST_GROWTH);
+        for _ in 0..30 {
+            let mid = (short + enough) / 2.0;
+            if fills(&placed, mid, camera) {
+                enough = mid;
+            } else {
+                short = mid;
+            }
+        }
+        most = enough;
     }
-    Some(stage)
+    backdrop.then_some(most)
 }
 
 /// Where an align button puts a clip on the canvas.

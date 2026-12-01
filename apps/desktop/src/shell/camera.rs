@@ -50,13 +50,15 @@ impl Shell {
         Ok(segment_id)
     }
 
-    /// Play the Cutlass move `preset` across the camera, or none.
+    /// Play the Cutlass move `preset` across the camera, or none, growing a
+    /// backdrop the new move would show the edges of.
     pub fn set_camera_move(&mut self, preset: Option<&str>) -> Result<(), ShellError> {
         let segment_id = self.camera_segment()?;
         self.apply(Request::SetCameraPreset {
-            segment_id,
+            segment_id: segment_id.clone(),
             preset: preset.map(str::to_owned),
-        })
+        })?;
+        self.cover_for_camera(&segment_id)
     }
 
     /// The camera's lens, in mm on a 36 mm frame.

@@ -22483,9 +22483,51 @@ mod tests {
         harness
             .state_mut()
             .0
-            .add_camera("camera:cutlass-camera-orbit-left")
+            .add_camera("camera:cutlass-camera-push-in")
             .unwrap();
         harness.run_steps(2);
+        let floor_scale = |harness: &egui_kittest::Harness<'_, (Shell, ViewState)>| {
+            harness
+                .state()
+                .0
+                .draft()
+                .unwrap()
+                .tracks
+                .iter()
+                .flat_map(|track| &track.segments)
+                .find(|segment| segment.id.as_str() == "floor")
+                .unwrap()
+                .uniform_scale
+                .value
+        };
+        let spread = floor_scale(&harness);
+        // The scene is spread for Push In. Orbit Left set on its own shows
+        // the floor's edges at the end of the orbit.
+        let camera_id = harness.state().0.selected().cloned().unwrap();
+        harness
+            .state_mut()
+            .0
+            .apply(cutlass_session::Request::SetCameraPreset {
+                segment_id: camera_id,
+                preset: Some("cutlass-camera-orbit-left".to_owned()),
+            })
+            .unwrap();
+        harness.state_mut().0.seek(Micros(3_900_000));
+        picture(&mut harness, "uncovered");
+        harness.state_mut().0.undo().unwrap();
+        harness.state_mut().0.seek(Micros(0));
+        picture(&mut harness, "push-in");
+        // Picked in the panel, the floor grows to fill the orbit.
+        harness.get_by_value("Push In").click();
+        harness.run_steps(2);
+        harness
+            .query_all_by_label("Orbit Left")
+            .last()
+            .unwrap()
+            .click();
+        harness.run_steps(2);
+        let covered = floor_scale(&harness);
+        assert!(covered > spread * 1.01, "{spread} {covered}");
         assert!(
             harness
                 .state()

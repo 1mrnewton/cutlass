@@ -3422,6 +3422,59 @@ fn paint_camera_mark(painter: &egui::Painter, rect: Rect, preset: &cutlass_model
     }
 }
 
+/// The pieces of a camera card's little scene, back first: the backdrop,
+/// its sun, the middle row and the front one.
+const PEEK_FILLS: [Color32; 4] = [
+    tokens::CLIP_VIDEO,
+    tokens::MUTED,
+    tokens::CLIP_AUDIO_BAR,
+    tokens::EXPORT,
+];
+
+/// A camera card under the pointer: its move played over a little scene
+/// of rows in depth, `elapsed` into the loop, so the card shows what
+/// the move does to a scene before it is dropped.
+fn paint_camera_peek(
+    painter: &egui::Painter,
+    rect: Rect,
+    preset: &cutlass_model::CameraPreset,
+    elapsed: Micros,
+) {
+    let share = cutlass_editor::camera_peek_share(elapsed);
+    let aspect = f64::from(rect.width() / rect.height().max(1.0));
+    let clipped = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
+    let rows = cutlass_editor::camera_peek(preset, share, aspect);
+    for (row, outline) in rows.iter().enumerate() {
+        let points: Vec<Pos2> = outline
+            .iter()
+            .map(|&[x, y]| {
+                rect.left_top() + Vec2::new(x as f32 * rect.width(), y as f32 * rect.height())
+            })
+            .collect();
+        clipped.add(egui::Shape::convex_polygon(
+            points,
+            PEEK_FILLS[row.min(PEEK_FILLS.len() - 1)],
+            egui::Stroke::new(1.0, tokens::GAP),
+        ));
+    }
+    painter
+        .ctx()
+        .request_repaint_after_secs(1.0 / f32::from(PREVIEW_FPS));
+}
+
+/// The rate a camera card's peek is drawn at.
+const PREVIEW_FPS: u8 = 30;
+
+/// How long the pointer has rested on card `card_id`, when it is the card
+/// that plays on hover.
+fn card_hovered_for(ctx: &egui::Context, card_id: &str) -> Option<Micros> {
+    let (id, since) = ctx.data(|data| data.get_temp::<(String, f64)>(effect_hover_id()))?;
+    (id == card_id).then(|| {
+        let now = ctx.input(|input| input.time);
+        Micros(((now - since).max(0.0) * 1_000_000.0) as i64)
+    })
+}
+
 fn paint_shape_mark(painter: &egui::Painter, rect: Rect, kind: cutlass_model::ShapeKind) {
     use cutlass_model::ShapeKind;
     let stroke = egui::Stroke::new(2.0, tokens::TEXT);
@@ -4302,7 +4355,10 @@ fn paint_card_face(painter: &egui::Painter, rect: Rect, card: &BinCard) {
         }
         CardLook::Camera(preset) => {
             painter.rect_filled(rect, radius, tokens::ICON_BUTTON);
-            paint_camera_mark(painter, rect, preset);
+            match card_hovered_for(painter.ctx(), &card.id) {
+                Some(elapsed) => paint_camera_peek(painter, rect, preset, elapsed),
+                None => paint_camera_mark(painter, rect, preset),
+            }
         }
         CardLook::Pen => {
             painter.rect_filled(rect, radius, tokens::ICON_BUTTON);
@@ -4598,11 +4654,12 @@ fn effect_card(effect: cutlass_editor::EffectCard) -> BinCard {
     }
 }
 
-/// Whether a card plays while the pointer rests on it: an effect or a
-/// transition.
+/// Whether a card plays while the pointer rests on it: an effect, a
+/// transition or a camera move.
 fn plays_on_hover(card_id: &str) -> bool {
     card_id.starts_with(cutlass_editor::EFFECT_CARD_PREFIX)
         || card_id.starts_with(cutlass_editor::TRANSITION_CARD_PREFIX)
+        || card_id.starts_with(cutlass_editor::CAMERA_CARD_PREFIX)
 }
 
 /// Where the effect card under the pointer is kept between frames: its id
@@ -16256,6 +16313,75 @@ mod tests {
     }
 
     #[test]
+    fn a_camera_card_plays_its_move_over_a_little_scene_while_hovered() {
+        let temp = std::env::temp_dir().join(format!("cutlass-camera-peek-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        cutlass_store::Folder::new(cutlass_model::Draft::empty("draft"))
+            .save(&temp)
+            .unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        let mut view = ViewState::new();
+        view.library_shelf = Shelf::Camera;
+        let ctx = egui::Context::default();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0)));
+        let mut frame = |time: f64, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: screen,
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(&mut shell, ui, &mut view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        // The width of the front row, the one in the accent colour.
+        fn front(shape: &egui::Shape) -> Option<f32> {
+            match shape {
+                egui::Shape::Path(path) if path.fill == tokens::EXPORT => {
+                    let (low, high) = path
+                        .points
+                        .iter()
+                        .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), point| {
+                            (low.min(point.x), high.max(point.x))
+                        });
+                    Some(high - low)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(front),
+                _ => None,
+            }
+        }
+        let width = |output: &egui::FullOutput| {
+            output
+                .shapes
+                .iter()
+                .find_map(|clipped| front(&clipped.shape))
+        };
+        let output = frame(0.0, Vec::new());
+        let name = text_pos(&output, "Push In").expect("the Push In card");
+        assert!(width(&output).is_none(), "still, the card shows its sketch");
+        let over = name + Vec2::new(30.0, -30.0);
+        frame(0.0, vec![egui::Event::PointerMoved(over)]);
+        let start = width(&frame(0.1, Vec::new())).expect("the scene plays");
+        let end = width(&frame(3.0, Vec::new())).expect("the scene plays");
+        assert!(
+            end > start * 1.15,
+            "pushed in, the front row grows: {start} {end}"
+        );
+        // Off the card, it is the sketch again.
+        frame(
+            3.1,
+            vec![egui::Event::PointerMoved(Pos2::new(640.0, 700.0))],
+        );
+        assert!(width(&frame(3.2, Vec::new())).is_none());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
     fn the_plus_on_a_hovered_card_adds_the_clip_to_the_main_lane() {
         let temp = std::env::temp_dir().join(format!("cutlass-plus-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&temp);
@@ -22342,6 +22468,17 @@ mod tests {
             }
         };
         picture(&mut harness, "shelf");
+        // A card under the pointer plays its move over a little scene.
+        // Where the shelf lays those cards out in this window.
+        for (name, card) in [
+            ("push-in", Pos2::new(140.0, 150.0)),
+            ("orbit-right", Pos2::new(140.0, 268.0)),
+            ("tilt-reveal", Pos2::new(234.0, 268.0)),
+        ] {
+            harness.hover_at(card);
+            picture(&mut harness, &format!("peek-{name}"));
+        }
+        harness.hover_at(Pos2::new(800.0, 900.0));
         // What the card's add button does.
         harness
             .state_mut()

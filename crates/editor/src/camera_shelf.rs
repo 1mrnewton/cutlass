@@ -1,13 +1,16 @@
 //! The camera shelf: the Cutlass camera moves as cards, the request that
-//! puts one on a camera row, and the sketch a card draws of its move.
+//! puts one on a camera row, the sketch a card draws of its move, and the
+//! little scene it plays the move over while the pointer rests on it.
 //!
 //! A camera move dropped on a flat scene spreads its rows in depth first
 //! (see the session's `add_camera`), so dropping one already looks good.
 
 use cutlass_model::{
-    CAMERA_PRESETS, CAMERA_REACH, CameraMotion, CameraPreset, MaterialId, Micros, SegmentId,
-    TrackId, camera_preset,
+    CAMERA_PRESETS, CAMERA_REACH, CameraAt, CameraMotion, CameraPreset, MaterialId, Micros,
+    SegmentId, Space, TrackId, camera_preset,
 };
+
+use crate::stage_space::Seen;
 use cutlass_session::Request;
 
 /// A camera card's id starts with this, then the preset's id.
@@ -97,6 +100,93 @@ pub fn camera_sketch(preset: &CameraPreset, points: usize, aspect: f64) -> Camer
     }
 }
 
+/// The pieces of the little scene a camera card plays its move over, back
+/// first: each one's middle and size as shares of a flat canvas, and its
+/// depth in half canvas widths, as a spread lays three rows (the top one
+/// on the canvas plane, each lower one 0.4 farther). The back row is a
+/// backdrop with a small sun on it, so a move shows it sliding too.
+const PEEK_ROWS: [([f64; 2], [f64; 2], f64); 4] = [
+    ([0.5, 0.5], [1.0, 1.0], PEEK_BACK),
+    ([0.42, 0.16], [0.08, 0.12], PEEK_BACK),
+    ([0.3, 0.56], [0.42, 0.6], -0.4),
+    ([0.7, 0.64], [0.3, 0.44], 0.0),
+];
+
+/// The back row's depth.
+const PEEK_BACK: f64 = -0.8;
+
+/// The canvas height the peek works in, in its own pixels; only shares of
+/// it come out.
+const PEEK_HIGH: f64 = 1000.0;
+
+/// How long a camera card's hover loop holds still before the move, plays
+/// it, and holds its end.
+const PEEK_REST: Micros = Micros(400_000);
+const PEEK_MOVE: Micros = Micros(2_400_000);
+const PEEK_HOLD: Micros = Micros(600_000);
+
+/// How far through its move a camera card is `elapsed` into its hover
+/// loop, 0 to 1: still a moment, the move, its end held, and again.
+#[must_use]
+pub fn camera_peek_share(elapsed: Micros) -> f64 {
+    let whole = PEEK_REST.0 + PEEK_MOVE.0 + PEEK_HOLD.0;
+    let into = elapsed.0.max(0) % whole - PEEK_REST.0;
+    #[allow(clippy::cast_precision_loss)]
+    let share = into as f64 / PEEK_MOVE.0 as f64;
+    share.clamp(0.0, 1.0)
+}
+
+/// The little scene of `preset` at `share` of its move on a canvas
+/// `aspect` times as wide as it is high: each piece's outline as the move's
+/// camera sees it, back row first, in shares of the canvas from its top
+/// left. Each piece is made as much larger, and set as much farther out, as
+/// its depth makes it look smaller, and the back row's `overscan` larger
+/// again, as a spread does, so at rest the scene looks flat. A piece
+/// wholly behind the camera is left out.
+#[must_use]
+pub fn camera_peek(preset: &CameraPreset, share: f64, aspect: f64) -> Vec<Vec<[f64; 2]>> {
+    let canvas = (PEEK_HIGH * aspect, PEEK_HIGH);
+    let camera = preset.moved(CameraAt::DEFAULT, share, aspect);
+    PEEK_ROWS
+        .iter()
+        .filter_map(|&(middle, size, z)| {
+            let wider = 1.0 - z / CAMERA_REACH;
+            #[allow(clippy::float_cmp)]
+            let larger = if z == PEEK_BACK {
+                wider * preset.overscan
+            } else {
+                wider
+            };
+            let at = (
+                canvas.0 * (0.5 + (middle[0] - 0.5) * wider),
+                canvas.1 * (0.5 + (middle[1] - 0.5) * wider),
+            );
+            let (half_w, half_h) = (
+                canvas.0 * size[0] * larger / 2.0,
+                canvas.1 * size[1] * larger / 2.0,
+            );
+            let corners = [
+                (at.0 - half_w, at.1 - half_h),
+                (at.0 + half_w, at.1 - half_h),
+                (at.0 + half_w, at.1 + half_h),
+                (at.0 - half_w, at.1 + half_h),
+            ];
+            let space = Space {
+                on: true,
+                z,
+                ..Space::default()
+            };
+            let seen = Seen::of(corners, at, at, &space, camera, canvas)?;
+            Some(
+                seen.outline
+                    .iter()
+                    .map(|&(x, y)| [x / canvas.0, y / canvas.1])
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,6 +194,56 @@ mod tests {
     use cutlass_session::Session;
 
     const WIDE: f64 = 16.0 / 9.0;
+
+    #[test]
+    fn a_peek_at_rest_looks_flat_and_the_move_changes_it() {
+        let push = camera_preset("cutlass-camera-push-in").unwrap();
+        let rest = camera_peek(push, 0.0, WIDE);
+        assert_eq!(rest.len(), 4);
+        // The back row fills the canvas; the front row is where it lies
+        // on the flat canvas.
+        let near =
+            |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9;
+        assert!(near(rest[0][0], [0.0, 0.0]), "{:?}", rest[0]);
+        assert!(near(rest[0][2], [1.0, 1.0]), "{:?}", rest[0]);
+        assert!(near(rest[3][0], [0.55, 0.42]), "{:?}", rest[3]);
+        assert!(near(rest[2][0], [0.09, 0.26]), "{:?}", rest[2]);
+        assert!(near(rest[1][0], [0.38, 0.1]), "{:?}", rest[1]);
+        // Pushed in, everything grows, the front row most.
+        let end = camera_peek(push, 1.0, WIDE);
+        let wide = |outline: &[[f64; 2]]| outline[1][0] - outline[0][0];
+        let grew = |row: usize| wide(&end[row]) / wide(&rest[row]);
+        assert!(grew(0) > 1.0 && grew(2) > grew(0) && grew(3) > grew(2));
+        // An orbit swings round the canvas plane, looking at it: the row
+        // on the plane stays nearly put and the far row slides behind it.
+        let orbit = camera_preset("cutlass-camera-orbit-right").unwrap();
+        let swung = camera_peek(orbit, 1.0, WIDE);
+        let shift = |row: usize| swung[row][0][0] - camera_peek(orbit, 0.0, WIDE)[row][0][0];
+        assert!(
+            shift(0).abs() > shift(3).abs() * 3.0,
+            "{} {}",
+            shift(0),
+            shift(3)
+        );
+        assert!(shift(0).abs() > 0.05, "{}", shift(0));
+        // Every move keeps every row in sight along the way.
+        for preset in CAMERA_PRESETS {
+            for step in 0..=10 {
+                assert_eq!(camera_peek(preset, f64::from(step) / 10.0, WIDE).len(), 4);
+            }
+        }
+    }
+
+    #[test]
+    fn a_peek_holds_then_moves_then_holds_and_loops() {
+        assert_eq!(camera_peek_share(Micros(0)), 0.0);
+        assert_eq!(camera_peek_share(Micros(400_000)), 0.0);
+        assert_eq!(camera_peek_share(Micros(1_600_000)), 0.5);
+        assert_eq!(camera_peek_share(Micros(2_800_000)), 1.0);
+        assert_eq!(camera_peek_share(Micros(3_300_000)), 1.0);
+        assert_eq!(camera_peek_share(Micros(3_400_000 + 1_600_000)), 0.5);
+        assert_eq!(camera_peek_share(Micros(-5)), 0.0);
+    }
 
     #[test]
     fn every_card_names_its_move() {

@@ -18,7 +18,7 @@
 //!    hole, gives its colour there, and the pixel is borrowed when most
 //!    agree ([`AGREE`]): someone who walks through in a few frames, and
 //!    was not picked, is outvoted.
-//! 2. **Invent.** What no frame shows goes to the fill model, MI-GAN,
+//! 2. **Invent.** What no frame shows goes to the fill model, LaMa,
 //!    with the borrowed pixels as its surroundings. Its fine detail is
 //!    kept, but the broad tone across the hole is spread in from what is
 //!    known around it, so a big hole does not drift off the wall. Where it
@@ -121,6 +121,7 @@ pub(crate) struct Warp {
 
 impl Warp {
     /// The same place.
+    #[cfg(test)]
     pub const SAME: Self = Self {
         plane: Plane::SAME,
         shrink: 1.0,

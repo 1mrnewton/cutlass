@@ -1,7 +1,6 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::*;
-use crate::made_up::gpu_or_skip;
 
 /// Set in a tagged run, the tests that need the real weights fail when
 /// they are missing instead of skipping.
@@ -11,111 +10,26 @@ fn local_models() -> PathBuf {
     crate::matte_frame::real::models("inpaint")
 }
 
-/// MI-GAN's input and its answer under PyTorch, written by
-/// `tools/vision-models/scripts/fetch_inpaint.sh`.
-struct Reference {
-    rgb: Vec<u8>,
-    mask: Vec<u8>,
-    input: Vec<f32>,
-    output: Vec<f32>,
-}
-
-fn floats(bytes: &[u8]) -> Vec<f32> {
-    bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|b| f32::from_le_bytes(*b))
-        .collect()
-}
-
-fn reference() -> Option<Reference> {
+/// The fill model from the local models, or `None` when it was not
+/// fetched.
+fn model() -> Option<Inpainter> {
     let dir = local_models();
-    let file = dir.join("reference.safetensors");
-    if !dir.join(INPAINT_WEIGHTS).is_file() || !file.is_file() {
+    if !dir.join(INPAINT_WEIGHTS).is_file() {
         assert!(
             std::env::var_os(REQUIRE).is_none(),
-            "{REQUIRE} is set and the inpaint weights or {} are missing",
-            file.display()
+            "{REQUIRE} is set and {} is missing",
+            dir.join(INPAINT_WEIGHTS).display()
         );
         return None;
     }
-    let bytes = std::fs::read(&file).unwrap();
-    let tensors = safetensors::SafeTensors::deserialize(&bytes).unwrap();
-    let take = |name: &str| tensors.tensor(name).unwrap().data().to_vec();
-    Some(Reference {
-        rgb: take("rgb"),
-        mask: take("mask"),
-        input: floats(&take("input")),
-        output: floats(&take("output")),
-    })
-}
-
-fn worst(a: &[f32], b: &[f32]) -> f32 {
-    assert_eq!(a.len(), b.len());
-    a.iter()
-        .zip(b)
-        .map(|(x, y)| (x - y).abs())
-        .fold(0.0, f32::max)
-}
-
-fn worst_against_pytorch(compute: Compute) -> Option<f32> {
-    let reference = reference()?;
-    let model = Inpainter::load(&local_models(), compute).unwrap();
-    let output = model.run(&reference.input).unwrap();
-    Some(worst(&output, &reference.output))
-}
-
-#[test]
-fn the_real_weights_make_what_pytorch_makes() {
-    if let Some(worst) = worst_against_pytorch(Compute::Cpu) {
-        assert!(worst < 1e-4, "{worst} from PyTorch");
-    }
-}
-
-#[test]
-fn the_real_weights_on_the_gpu_make_what_pytorch_makes() {
-    if !gpu_or_skip() {
-        return;
-    }
-    if let Some(worst) = worst_against_pytorch(Compute::Gpu) {
-        assert!(worst < 1e-4, "{worst} from PyTorch");
-    }
-}
-
-#[test]
-fn the_input_is_made_as_the_pipeline_makes_it() {
-    let Some(reference) = reference() else {
-        return;
-    };
-    // A 512 square with the hole well inside is its own crop, unscaled.
-    let hole: Vec<u8> = reference.mask.iter().map(|m| 255 - m).collect();
-    let n = INPAINT_SIDE;
-    let crop = crop_around(&hole, n, n).unwrap();
-    assert_eq!(
-        crop,
-        Crop {
-            left: 0,
-            top: 0,
-            side_w: n,
-            side_h: n
-        }
-    );
-    let image = Image {
-        width: n as u32,
-        height: n as u32,
-        rgb: &reference.rgb,
-    };
-    let input = model_input(&image, &hole, n, crop);
-    assert!(worst(&input, &reference.input) < 1e-6);
+    Some(Inpainter::load(&dir, Compute::Cpu).unwrap())
 }
 
 #[test]
 fn a_fill_changes_only_the_hole_and_its_edge() {
-    let Some(reference) = reference() else {
+    let Some(model) = model() else {
         return;
     };
-    let model = Inpainter::load(&local_models(), Compute::Cpu).unwrap();
     let (w, h) = (700_usize, 600_usize);
     let rgb: Vec<u8> = (0..w * h)
         .flat_map(|at| {
@@ -153,15 +67,13 @@ fn a_fill_changes_only_the_hole_and_its_edge() {
     }
     let at = (330 * w + 540) * 3;
     assert_ne!(&filled[at..at + 3], &[255, 0, 255]);
-    let _ = reference;
 }
 
 #[test]
 fn no_hole_leaves_the_picture() {
-    let Some(_) = reference() else {
+    let Some(model) = model() else {
         return;
     };
-    let model = Inpainter::load(&local_models(), Compute::Cpu).unwrap();
     let rgb = vec![7u8; 30 * 20 * 3];
     let image = Image {
         width: 30,
@@ -169,6 +81,122 @@ fn no_hole_leaves_the_picture() {
         rgb: &rgb,
     };
     assert_eq!(model.fill(&image, &[0; 600]).unwrap(), rgb);
+}
+
+#[test]
+fn the_network_sees_the_crop_at_most_512_long_in_eights() {
+    let crop = |side_w, side_h| Crop {
+        left: 0,
+        top: 0,
+        side_w,
+        side_h,
+    };
+    assert_eq!(network_size(crop(512, 512)), (512, 512));
+    assert_eq!(network_size(crop(576, 956)), (312, 512));
+    assert_eq!(network_size(crop(100, 60)), (104, 64));
+    assert_eq!(network_size(crop(3, 2)), (8, 8));
+}
+
+/// A zip of `entries` (name, data, deflated) as a zip writer lays it out.
+fn zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, data, deflate) in entries {
+        let packed = if *deflate {
+            let wrapped = cutlass_png_deflate(data);
+            wrapped[2..wrapped.len() - 4].to_vec()
+        } else {
+            data.to_vec()
+        };
+        let method: u16 = if *deflate { 8 } else { 0 };
+        let local = out.len() as u32;
+        out.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04, 20, 0, 0, 0]);
+        out.extend_from_slice(&method.to_le_bytes());
+        out.extend_from_slice(&[0; 8]);
+        out.extend_from_slice(&(packed.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(&packed);
+        central.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02, 20, 0, 20, 0, 0, 0]);
+        central.extend_from_slice(&method.to_le_bytes());
+        central.extend_from_slice(&[0; 8]);
+        central.extend_from_slice(&(packed.len() as u32).to_le_bytes());
+        central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        central.extend_from_slice(&[0; 12]);
+        central.extend_from_slice(&local.to_le_bytes());
+        central.extend_from_slice(name.as_bytes());
+    }
+    let start = out.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0]);
+    let count = entries.len() as u16;
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+    out.extend_from_slice(&start.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out
+}
+
+/// zlib-wrapped deflate of `data`, through the PNG encoder's own stream:
+/// an image one row tall whose row is `data`.
+fn cutlass_png_deflate(data: &[u8]) -> Vec<u8> {
+    // Stored blocks are deflate too: one block per 65535 bytes.
+    let mut out = vec![0x78, 0x01];
+    let chunks: Vec<&[u8]> = data.chunks(65_535).collect();
+    for (i, chunk) in chunks.iter().enumerate() {
+        out.push(u8::from(i + 1 == chunks.len()));
+        let len = chunk.len() as u16;
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(!len).to_le_bytes());
+        out.extend_from_slice(chunk);
+    }
+    out.extend_from_slice(&[0; 4]);
+    out
+}
+
+#[test]
+fn a_zip_entry_is_found_stored_or_deflated() {
+    let text: Vec<u8> = (0..70_000_u32).map(|i| (i % 251) as u8).collect();
+    let bytes = zip(&[("a.txt", b"first", false), (CHECKPOINT, &text, true)]);
+    assert_eq!(zip_entry(&bytes, CHECKPOINT, 1 << 20).unwrap(), text);
+    assert_eq!(zip_entry(&bytes, "a.txt", 10).unwrap(), b"first");
+    assert_eq!(zip_entry(&bytes, "missing", 10), None);
+    assert_eq!(zip_entry(&bytes, CHECKPOINT, 1000), None);
+    assert_eq!(zip_entry(&bytes[..bytes.len() - 30], CHECKPOINT, 1 << 20), None);
+}
+
+#[test]
+fn a_zip_without_the_checkpoint_is_refused_and_kept() {
+    let dir = std::env::temp_dir().join(format!("cutlass-inpaint-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(INPAINT_SOURCE);
+    std::fs::write(&file, zip(&[("other", b"x", false)])).unwrap();
+    assert!(prepare_inpaint(&file, &dir).is_err());
+    assert!(file.is_file());
+    assert!(!dir.join(INPAINT_WEIGHTS).exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Writes the fill model from the authors' zip beside the repository
+/// (`local-files/models/lama-src/big-lama.zip`, kept) into the local
+/// models' inpaint folder. Run by hand once after fetching.
+#[test]
+#[ignore = "reads the 381 MB zip"]
+fn prepare_the_local_model() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../local-files/models/lama-src")
+        .join(INPAINT_SOURCE);
+    let dir = local_models();
+    std::fs::create_dir_all(&dir).unwrap();
+    let copy = dir.join(INPAINT_SOURCE);
+    std::fs::copy(&source, &copy).unwrap();
+    prepare_inpaint(&copy, &dir).unwrap();
+    assert!(!copy.exists());
+    assert!(dir.join(INPAINT_WEIGHTS).is_file());
 }
 
 #[test]

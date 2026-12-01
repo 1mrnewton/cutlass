@@ -9,9 +9,11 @@ use cutlass_effects::{Matting, MattingMode, Stroke, StrokeStyle};
 use egui::{RichText, Ui, Vec2};
 
 use crate::shell::{
-    Inspection, KeyedSetting, Shell, auto_model_here, follow_model_here, matte_model_question,
+    Inspection, KeyedSetting, PickFor, PickRow, Shell, ShellError, auto_model_here,
+    follow_model_here, matte_model_question,
 };
 use crate::{tokens, ui};
+use cutlass_model::Micros;
 
 use super::audio::{later_slider, name_tile};
 use super::inspector::{
@@ -269,8 +271,9 @@ fn custom_removal(
     inspection: &Inspection,
     matting: Option<&Matting>,
 ) {
-    let picking = shell.picking().is_some();
-    let painting = shell.painting().is_some();
+    let ours = shell.pick_for() == PickFor::Matting;
+    let picking = ours && shell.picking().is_some();
+    let painting = ours && shell.painting().is_some();
     let custom = matting.filter(|m| m.mode == MattingMode::Custom);
     let on = custom.is_some() || inspection.selected || picking || painting;
     let header = section(
@@ -313,7 +316,8 @@ fn custom_removal(
             download_row(shell, ui, true);
         }
         if custom.is_some() {
-            pick_rows(shell, ui);
+            let rows = shell.picks_listed();
+            pick_rows(shell, ui, &rows, Shell::remove_pick);
             matte_state(shell, ui);
         }
         ui.horizontal(|ui| {
@@ -350,17 +354,21 @@ fn custom_removal(
             }
         });
         ui.add_space(ROW_GAP);
-        paint_by_hand(shell, ui, state, follows);
+        paint_by_hand(shell, ui, state, follows, PickFor::Matting);
         if let Some(custom) = custom {
             edge_sliders(shell, ui, state, custom);
         }
     });
 }
 
-/// Each Custom removal pick: where it is, what is on it, a button that
-/// moves the playhead to it and one that takes it out.
-fn pick_rows(shell: &mut Shell, ui: &mut Ui) {
-    let rows = shell.picks_listed();
+/// Each pick in `rows`: where it is, what is on it, a button that moves
+/// the playhead to it and one that takes it out with `remove`.
+pub(super) fn pick_rows(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    rows: &[PickRow],
+    remove: fn(&mut Shell, Micros) -> Result<(), ShellError>,
+) {
     let free = shell.job().is_none() && shell.picking().is_none() && shell.painting().is_none();
     for (index, row) in rows.iter().enumerate() {
         let what = match (row.clicks, row.strokes) {
@@ -390,12 +398,12 @@ fn pick_rows(shell: &mut Shell, ui: &mut Ui) {
             }
             if ui
                 .add_enabled(free, ui::Button::new("Remove").text_size(12.0))
-                .on_hover_text("Take this pick out and make the matte again.")
+                .on_hover_text("Take this pick out and make the clip again.")
                 .on_disabled_hover_text("Wait for the job, or finish picking or painting.")
                 .clicked()
             {
                 let frame = row.frame;
-                send(shell, move |shell| shell.remove_pick(frame));
+                send(shell, move |shell| remove(shell, frame));
             }
         });
     }
@@ -412,13 +420,21 @@ fn plural(count: usize, word: &str) -> String {
     }
 }
 
-/// Paint by hand: brushes that keep or take out, plain or edge-finding,
-/// painted on the preview's frame and followed through the clip on Apply.
-fn paint_by_hand(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, follows: bool) {
+/// Paint by hand: brushes that paint in or erase, plain or edge-finding,
+/// painted on the preview's frame and followed through the clip on Apply,
+/// for Remove BG or AI remove as `target` says.
+pub(super) fn paint_by_hand(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    state: &mut InspectorState,
+    follows: bool,
+    target: PickFor,
+) {
     ui.label(RichText::new("Paint by hand").size(12.0));
     ui.add_space(4.0);
     let now = shell
         .painting()
+        .filter(|_| shell.pick_for() == target)
         .map(|p| (p.smart, p.keep, p.size, p.brushes.len()));
     let brushes = [
         ("Smart brush", true, true),
@@ -443,7 +459,10 @@ fn paint_by_hand(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, fol
     .on_disabled_hover_text("Painting needs the model that follows the object.");
     if let Some((smart, keep)) = chosen {
         if now.is_none() {
-            send(shell, Shell::start_painting);
+            match target {
+                PickFor::Matting => send(shell, Shell::start_painting),
+                PickFor::Removal => send(shell, Shell::start_removal_painting),
+            }
         }
         shell.set_brush(smart, keep);
     }

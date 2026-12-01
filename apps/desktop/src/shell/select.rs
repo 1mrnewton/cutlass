@@ -116,6 +116,7 @@ impl Shell {
             ));
         }
         self.picking = Some(self.pick_target()?);
+        self.pick_for = super::PickFor::Matting;
         self.pen = None;
         self.drawing = false;
         Ok(())

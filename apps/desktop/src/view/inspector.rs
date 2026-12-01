@@ -320,8 +320,11 @@ fn video_panel(
             super::relight::relight(shell, ui, state);
             super::reframe::auto_reframe(shell, ui, state);
             super::motion_blur::motion_blur(shell, ui, state);
-            // The generative AI rows (AI remove, AI expand, AI remix, Lip
-            // sync, AI movement) wait for the next version.
+            if !still {
+                super::ai_remove::ai_remove(shell, ui, state);
+            }
+            // The other generative AI rows (AI expand, AI remix, Lip sync,
+            // AI movement) wait for the next version.
             later_row(ui, "Camera tracking");
             canvas(shell, ui, state, inspection);
             super::template::template_section(shell, ui, state, super::template::MarkKind::Picture);

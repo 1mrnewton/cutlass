@@ -74,6 +74,7 @@ mod matting;
 mod precompile;
 mod reframe;
 mod relight;
+mod removal;
 mod render;
 mod select;
 mod shape;
@@ -96,6 +97,7 @@ pub use masks::{MaskDraw, MaskFocus, MaskRow};
 pub use matting::{
     Painting, PickRow, Trail, auto_model_here, follow_model_here, matte_model_question,
 };
+pub use removal::{PickFor, inpaint_model_here, remove_model_question, remove_models_here};
 
 use crate::face::FaceTable;
 use crate::tokens;
@@ -972,6 +974,9 @@ pub struct Shell {
     /// Brush strokes being painted for Custom removal, while the preview
     /// takes drags.
     painting: Option<Painting>,
+    /// Whether picks and strokes on the preview go to Remove BG or to AI
+    /// remove.
+    pick_for: PickFor,
     /// The draft revision mattes were last looked for at, so a trim or an
     /// edit from the assistant that leaves a clip without its matte starts
     /// one, once.
@@ -1153,6 +1158,7 @@ impl Shell {
             detectors: Vec::new(),
             picking: None,
             painting: None,
+            pick_for: PickFor::Matting,
             matte_swept: None,
             matte_failed: std::collections::HashSet::new(),
             tracking: None,
@@ -1925,6 +1931,7 @@ impl Shell {
                     self.session.as_ref().map_or(0, Session::revision)
                 );
                 self.prune_mattes();
+                self.prune_removed();
             }
             Err(error) => cutlass_logger::error!("open project {}: {error}", path.display()),
         }

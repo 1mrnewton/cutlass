@@ -2008,7 +2008,51 @@ impl Backend for GpuGraph {
         } else {
             (sb.w, sb.c)
         };
-        if k != kb || !(sb.n == sa.n || sb.n == 1) || !(sb.h == sa.h || sb.h == 1) {
+        if k != kb {
+            return Err(MlError::Shape);
+        }
+        // One `a` for each of `b`'s: one dispatch, `a` read again for each.
+        if sa.n * sa.h == 1 && sb.n * sb.h > 1 {
+            let batch = sb.n * sb.h;
+            let out = self.output(Shape::new(sb.n, sb.h, m, n))?;
+            if m * n * k == 0 {
+                return Ok(out);
+            }
+            let (av, bv, cv) = (a.view(), b.view(), out.view());
+            self.recording(|recorder| {
+                recorder.matmul(
+                    Product { m, n, k, batch },
+                    (
+                        &av,
+                        Strided {
+                            offset: 0,
+                            row: k,
+                            batch: 0,
+                        },
+                    ),
+                    (
+                        &bv,
+                        Strided {
+                            offset: 0,
+                            row: sb.c,
+                            batch: sb.w * sb.c,
+                        },
+                    ),
+                    b_transposed,
+                    (
+                        &cv,
+                        Strided {
+                            offset: 0,
+                            row: n,
+                            batch: m * n,
+                        },
+                    ),
+                )
+            })
+            .map_err(device)?;
+            return Ok(out);
+        }
+        if !(sb.n == sa.n || sb.n == 1) || !(sb.h == sa.h || sb.h == 1) {
             return Err(MlError::Shape);
         }
         let out_shape = Shape::new(sa.n, sa.h, m, n);

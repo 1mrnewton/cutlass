@@ -606,7 +606,32 @@ impl Backend for Cpu {
         } else {
             (sb.w, sb.c)
         };
-        if k != kb || !(sb.n == sa.n || sb.n == 1) || !(sb.h == sa.h || sb.h == 1) {
+        if k != kb {
+            return Err(MlError::Shape);
+        }
+        // One `a` for each of `b`'s.
+        if sa.n * sa.h == 1 && sb.n * sb.h > 1 {
+            let out = Shape::new(sb.n, sb.h, m, n);
+            let mut values = vec![0.0; out.len()?];
+            if m * n * k > 0 {
+                values
+                    .par_chunks_mut(m * n)
+                    .enumerate()
+                    .try_for_each(|(batch, c)| {
+                        let base = batch * sb.w * sb.c;
+                        let matrix = Matrix::from_fn(k, n, |row, col| {
+                            if b_transposed {
+                                b.values[base + col * k + row]
+                            } else {
+                                b.values[base + row * n + col]
+                            }
+                        });
+                        crate::product(&a.values[..m * k], m, &matrix, c)
+                    })?;
+            }
+            return CpuTensor::new(out, values);
+        }
+        if !(sb.n == sa.n || sb.n == 1) || !(sb.h == sa.h || sb.h == 1) {
             return Err(MlError::Shape);
         }
         let out = Shape::new(sa.n, sa.h, m, n);

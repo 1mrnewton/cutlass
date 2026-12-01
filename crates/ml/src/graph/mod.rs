@@ -405,7 +405,8 @@ pub trait Backend {
 
     /// For each of the first two sides, `a · b` (or `a · bᵀ`) over the
     /// last two: `a` is `m` by `k`, `b` is `k` by `n` (`n` by `k`). A `b`
-    /// with first sides of 1 is used for every one of `a`'s.
+    /// with first sides of 1 is used for every one of `a`'s, and an `a`
+    /// with first sides of 1 for every one of `b`'s.
     fn matmul(
         &mut self,
         a: &Self::Tensor,

@@ -187,7 +187,7 @@ pub struct Pick {
 }
 
 impl Pick {
-    fn is_valid(&self) -> bool {
+    pub(crate) fn is_valid(&self) -> bool {
         let unit = |value: f64| (0.0..=1.0).contains(&value);
         self.frame.0 >= 0
             && (!self.clicks.is_empty() || !self.brushes.is_empty())
@@ -277,7 +277,7 @@ impl Matting {
     }
 }
 
-fn fnv1a(bytes: &[u8]) -> u64 {
+pub(crate) fn fnv1a(bytes: &[u8]) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     for byte in bytes {
         hash ^= u64::from(*byte);
@@ -541,7 +541,7 @@ fn squared_1d(f: &[f64], d: &mut [f64], v: &mut [usize], z: &mut [f64]) {
 
 /// The smallest value within `r` pixels along each axis: a square erosion,
 /// in time that does not grow with `r`.
-fn min_filter(alpha: &mut [u8], w: usize, h: usize, r: usize) {
+pub(crate) fn min_filter(alpha: &mut [u8], w: usize, h: usize, r: usize) {
     let mut line = Vec::with_capacity(w.max(h));
     let mut out = Vec::with_capacity(w.max(h));
     for y in 0..h {
@@ -589,7 +589,14 @@ fn running_min(line: &[u8], r: usize, out: &mut Vec<u8>) {
     for i in 0..n {
         let lo = i.saturating_sub(r);
         let hi = (i + r).min(n - 1);
-        out.push(backward[lo].min(forward[hi]));
+        // A window cut short at an end can lie inside one block, where the
+        // backward run reaches past `hi`: read it directly.
+        let least = if lo / block == hi / block {
+            line[lo..=hi].iter().copied().min().unwrap_or(line[i])
+        } else {
+            backward[lo].min(forward[hi])
+        };
+        out.push(least);
     }
 }
 

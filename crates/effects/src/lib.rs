@@ -32,6 +32,7 @@ pub mod package;
 pub mod preview;
 pub mod recipe;
 pub mod relight;
+pub mod removal;
 pub mod selection;
 pub mod source;
 pub mod transitions;
@@ -103,6 +104,7 @@ pub use relight::{
     RELIGHT_WGSL, RelightGroup, RelightPreset, lighting, relight_preset, relight_rgba,
     relight_tile, relight_uniform, stretch_axis,
 };
+pub use removal::{DEFAULT_GROW, GROW_REACH, REMOVAL, Removal, grow_hole, segment_removal};
 pub use selection::{
     MAX_SELECTION_SIDE, SELECTION, Selection, segment_has_selection, segment_selection,
 };

@@ -504,3 +504,55 @@ fn setting_a_shared_first_mask_keeps_its_place_in_the_list() {
     let other = segment_masks(&draft, &draft.tracks[0].segments[1]);
     assert_eq!(other[0].mask, circle);
 }
+
+#[test]
+fn a_removal_is_set_beside_the_matting_and_taken_off() {
+    use cutlass_effects::{Matting, segment_matting, segment_removal};
+    let mut draft = one_clip();
+    let matting = serde_json::json!({"op": "set_matting", "segment_id": "a",
+        "material_id": "a-matting", "matting": Matting::auto()});
+    let removal = serde_json::json!({"op": "set_removal", "segment_id": "a",
+        "material_id": "a-removal", "removal": {"picks": [{"frame": 0,
+        "clicks": [{"x": 0.62, "y": 0.4, "keep": true}], "brushes": []}], "grow": 0.4}});
+    for value in [matting, removal] {
+        let request: Request = serde_json::from_value(value).unwrap();
+        apply_request(&mut draft, &request).unwrap();
+    }
+    let clip = &draft.tracks[0].segments[0];
+    let got = segment_removal(&draft, clip).unwrap();
+    assert!(got.ready());
+    assert!((got.grow - 0.4).abs() < 1e-12);
+    assert!(segment_matting(&draft, clip).is_some());
+
+    let mut bad = got.clone();
+    bad.grow = 2.0;
+    let refused = apply_request(
+        &mut draft,
+        &Request::SetRemoval {
+            segment_id: a(),
+            material_id: id("a-removal"),
+            removal: Some(bad),
+        },
+    );
+    assert_eq!(refused, Err(EditError::Mask));
+
+    apply_request(
+        &mut draft,
+        &Request::SetRemoval {
+            segment_id: a(),
+            material_id: id("a-removal"),
+            removal: None,
+        },
+    )
+    .unwrap();
+    let clip = &draft.tracks[0].segments[0];
+    assert!(segment_removal(&draft, clip).is_none());
+    assert!(segment_matting(&draft, clip).is_some());
+    assert!(
+        draft
+            .materials
+            .common_mask
+            .iter()
+            .all(|raw| raw.id.as_str() != "a-removal")
+    );
+}

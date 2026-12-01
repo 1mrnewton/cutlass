@@ -420,3 +420,40 @@ fn attention_in_row_parts_is_attention_at_once() {
     assert_eq!(rows_within(q_shape, kv_shape, 6 * 17 * 5), 5);
     assert_eq!(rows_within(q_shape, kv_shape, 1), 1);
 }
+
+#[test]
+fn one_a_is_used_for_every_b() {
+    let mut cpu = Cpu;
+    let (m, k, n) = (4, 6, 5);
+    let a = noise(m * k, 8);
+    let b = noise(2 * 3 * k * n, 9);
+    let ta = cpu.tensor(&a, Shape::new(1, 1, m, k)).unwrap();
+    for transposed in [false, true] {
+        let shape = if transposed {
+            Shape::new(2, 3, n, k)
+        } else {
+            Shape::new(2, 3, k, n)
+        };
+        let tb = cpu.tensor(&b, shape).unwrap();
+        let got = cpu.matmul(&ta, &tb, transposed).unwrap();
+        assert_eq!(cpu.shape(&got), Shape::new(2, 3, m, n));
+        let got = cpu.read(&got).unwrap();
+        for batch in 0..6 {
+            for i in 0..m {
+                for j in 0..n {
+                    let sum: f32 = (0..k)
+                        .map(|l| {
+                            let bv = if transposed {
+                                b[batch * n * k + j * k + l]
+                            } else {
+                                b[batch * k * n + l * n + j]
+                            };
+                            a[i * k + l] * bv
+                        })
+                        .sum();
+                    assert!((got[batch * m * n + i * n + j] - sum).abs() < 1e-5);
+                }
+            }
+        }
+    }
+}

@@ -1015,6 +1015,11 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             material_id,
             matting,
         } => mask::set_matting(draft, segment_id, material_id, matting.as_ref()),
+        Request::SetRemoval {
+            segment_id,
+            material_id,
+            removal,
+        } => mask::set_removal(draft, segment_id, material_id, removal.as_ref()),
         Request::Track {
             target,
             followers,

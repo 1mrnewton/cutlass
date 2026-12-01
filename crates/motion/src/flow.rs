@@ -36,8 +36,21 @@ pub(crate) fn follow_all(
 /// Where `p` in `prev` is in `next`, or `None` when its window has too
 /// little texture or it lands outside the frame.
 pub(crate) fn follow(prev: &Pyramid, next: &Pyramid, p: (f32, f32)) -> Option<(f32, f32)> {
+    follow_from(prev, next, p, (0.0, 0.0))
+}
+
+/// Where `p` in `prev` is in `next`, starting the search `start` pixels
+/// away from it: so a point that moved far is found when where it went is
+/// roughly known.
+pub(crate) fn follow_from(
+    prev: &Pyramid,
+    next: &Pyramid,
+    p: (f32, f32),
+    start: (f32, f32),
+) -> Option<(f32, f32)> {
     let levels = prev.levels.len().min(next.levels.len());
-    let mut guess = (0.0_f32, 0.0_f32);
+    let top = (1_u32 << levels.saturating_sub(1)) as f32;
+    let mut guess = (start.0 / top, start.1 / top);
     let mut found = (0.0_f32, 0.0_f32);
     for level in (0..levels).rev() {
         let scale = (1_u32 << level) as f32;

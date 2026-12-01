@@ -834,6 +834,14 @@ pub enum Request {
         material_id: MaterialId,
         matting: Option<cutlass_effects::Matting>,
     },
+    /// AI remove: set what the video clip has taken out (picks followed
+    /// through the clip, and how far the hole grows), or take it off with
+    /// `None`. The filled frames are made by a job after.
+    SetRemoval {
+        segment_id: SegmentId,
+        material_id: MaterialId,
+        removal: Option<cutlass_effects::Removal>,
+    },
     /// Make `followers` (video, sticker or text clips) follow the video clip
     /// `target` along `path`, the target's corners on the canvas frame by
     /// frame. Each follower keeps its offset from the target at `anchor`,

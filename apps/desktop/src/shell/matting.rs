@@ -98,7 +98,7 @@ const FOLLOW_CONVERTED: &str = "sam2.1_hiera_tiny.bpk";
 /// landed; the follower's are read through once and then renamed to
 /// [`FOLLOW_WEIGHTS`], so a file that does not read is never taken for
 /// the model.
-fn install_weights(published: &Path, folder: &Path, custom: bool) -> Result<(), String> {
+pub(super) fn install_weights(published: &Path, folder: &Path, custom: bool) -> Result<(), String> {
     if !custom {
         let _ = std::fs::remove_file(folder.join(AUTO_CONVERTED));
         return Ok(());
@@ -121,7 +121,10 @@ fn load_matter(dir: &Path, compute: Compute) -> Result<Box<dyn Matter + Send>, S
 }
 
 /// Custom removal's follower, SAM 2.1 tiny, loaded from `dir`.
-fn load_follower(dir: &Path, compute: Compute) -> Result<Box<dyn Follower + Send>, String> {
+pub(super) fn load_follower(
+    dir: &Path,
+    compute: Compute,
+) -> Result<Box<dyn Follower + Send>, String> {
     let model =
         cutlass_vision::FollowModel::load(dir, compute).map_err(|error| error.to_string())?;
     Ok(Box::new(model))
@@ -236,7 +239,7 @@ pub fn follow_model_here() -> bool {
 impl Shell {
     /// The selected clip, when it is a movie or a photo that can be cut
     /// out.
-    fn matting_segment(&self) -> Result<SegmentId, ShellError> {
+    pub(super) fn matting_segment(&self) -> Result<SegmentId, ShellError> {
         let refusal = "only a video or photo clip can have its background removed";
         let segment_id = self.picture_segment(refusal)?;
         let draft = self.session_draft()?;
@@ -507,6 +510,7 @@ impl Shell {
         }
         self.matte_swept = Some(revision);
         let Some((ask, body)) = self.missing_matte(&root) else {
+            self.sweep_removed(root);
             return;
         };
         let tried = failure_key(&ask);
@@ -628,8 +632,8 @@ impl Shell {
         })
     }
 
-    /// Add `pick` to the selected clip's Custom removal, replacing one on
-    /// the same frame, and follow the picks through the clip. `before` goes
+    /// Add `pick` to the selected clip's Custom removal, or to its AI remove
+    /// while picks go there, merged with one on the same frame, and follow the picks through the clip. `before` goes
     /// in the same undo step.
     fn add_pick(
         &mut self,
@@ -637,6 +641,9 @@ impl Shell {
         pick: Pick,
         before: Vec<Request>,
     ) -> Result<(), ShellError> {
+        if self.pick_for == super::PickFor::Removal {
+            return self.add_removal_pick(segment_id, pick, before);
+        }
         let draft = self.session_draft()?;
         let now = super::placed(draft, &segment_id)
             .and_then(|(segment, _)| segment_matting(draft, segment));
@@ -801,6 +808,7 @@ impl Shell {
         self.picking = None;
         self.pen = None;
         self.drawing = false;
+        self.pick_for = super::PickFor::Matting;
         self.painting = Some(Painting {
             segment_id,
             time,
@@ -982,7 +990,7 @@ fn unit_of_clip((u, v): (f64, f64)) -> (f64, f64) {
 
 /// Put `pick` among `picks` in source time order. A pick on a frame that
 /// already has one adds its clicks and strokes to it.
-fn merge_pick(picks: &mut Vec<Pick>, pick: Pick) {
+pub(super) fn merge_pick(picks: &mut Vec<Pick>, pick: Pick) {
     match picks.binary_search_by_key(&pick.frame, |kept| kept.frame) {
         Ok(at) => {
             let kept = &mut picks[at];
@@ -996,7 +1004,7 @@ fn merge_pick(picks: &mut Vec<Pick>, pick: Pick) {
     }
 }
 
-fn stopped_or(error: EnhanceJobError) -> Option<String> {
+pub(super) fn stopped_or(error: EnhanceJobError) -> Option<String> {
     match error {
         EnhanceJobError::Stopped => None,
         error => Some(error.to_string()),

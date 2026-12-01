@@ -55,8 +55,10 @@ mod follow;
 mod frame;
 mod gpu_check;
 mod humanseg;
+mod inpaint;
 mod interpolate;
 mod job;
+mod lama;
 #[cfg(test)]
 mod made_up;
 mod mask;
@@ -71,6 +73,7 @@ mod person;
 mod portrait;
 mod reframe_job;
 mod relight_job;
+mod remove_job;
 #[cfg(test)]
 mod timed;
 mod yunet;
@@ -97,6 +100,9 @@ pub use gpu_check::{GpuCheck, check_gpu};
 pub use humanseg::{
     HUMANSEG_CREDIT, HUMANSEG_MODEL, HUMANSEG_SIDE, HUMANSEG_WEIGHTS, HumanSeg, ModelCredit,
 };
+pub use inpaint::{
+    INPAINT_MAX_SIDE, INPAINT_SIDE, INPAINT_SOURCE, INPAINT_WEIGHTS, Inpainter, prepare_inpaint,
+};
 pub use interpolate::{INTERPOLATE_MAX_SIDE, INTERPOLATE_WEIGHTS, Interpolator, Prepared};
 pub use job::{JobError, SelectJob};
 pub use mask::Mask;
@@ -108,6 +114,7 @@ pub use mobile_sam::{MOBILE_SAM_WEIGHTS, MobileSam};
 pub use portrait::{PORTRAIT_MODEL, PORTRAIT_SIDE, PORTRAIT_WEIGHTS, Portrait};
 pub use reframe_job::{REFRAME_SIDE, find_subjects, subject_of};
 pub use relight_job::{RELIGHT_SIDE, relight_clip};
+pub use remove_job::remove_clip;
 
 /// The most clicks one selection takes.
 pub const MAX_CLICKS: usize = 32;

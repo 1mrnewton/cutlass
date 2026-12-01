@@ -1507,3 +1507,72 @@ fn a_graph_uses_again_at_once_what_only_its_own_work_holds() {
     pool.give(buffer());
     assert!(pool.take(size, two).is_some());
 }
+
+/// How fast the convolutions of LaMa's generator run on a 312 by 512
+/// picture: its 3x3 layers over 512 channels on the 39 by 64 map, one of
+/// its 1x1s there, and its first layer and a stride-2 one at full and half
+/// size. `HALF` set runs them in half precision.
+#[test]
+#[ignore = "a timing, not a check"]
+fn time_lama_convolutions() {
+    let Some(gpu) = gpu() else { return };
+    let mut b = if std::env::var_os("HALF").is_some() {
+        GpuGraph::half(Arc::clone(&gpu))
+    } else {
+        GpuGraph::new(Arc::clone(&gpu))
+    };
+    // (name, height, width, spec), the input already padded.
+    let layers = [
+        ("3x3 512 to 128", 41, 66, ConvSpec::square(512, 128, 3, 1, 0)),
+        ("3x3 128 to 384", 41, 66, ConvSpec::square(128, 384, 3, 1, 0)),
+        ("1x1 384 to 192", 39, 64, ConvSpec::square(384, 192, 1, 1, 0)),
+        ("7x7 4 to 64", 518, 318, ConvSpec::square(4, 64, 7, 1, 0)),
+        ("3x3/2 64 to 128", 514, 314, ConvSpec::square(64, 128, 3, 2, 0)),
+    ];
+    for (name, h, w, spec) in layers {
+        let shape = Shape::new(1, h, w, spec.inputs);
+        let conv = b
+            .conv_weights(
+                spec,
+                &noise(spec.weights(), 1),
+                Some(&noise(spec.outputs, 2)),
+                Post::default(),
+            )
+            .unwrap();
+        let x = b.tensor(&noise(shape.len().unwrap(), 4), shape).unwrap();
+        let mut y = b.conv(&conv, &x, None).unwrap();
+        b.read(&y).unwrap();
+        let runs = 64;
+        let start = std::time::Instant::now();
+        for _ in 0..runs {
+            y = b.conv(&conv, &x, None).unwrap();
+        }
+        b.read(&y).unwrap();
+        let each = start.elapsed().as_secs_f64() / f64::from(runs);
+        let out = b.shape(&y);
+        let flops = 2.0 * (out.pixels() * spec.outputs * spec.weights() / spec.outputs) as f64;
+        eprintln!(
+            "{name}: {:.3} ms, {:.2} TFLOP/s",
+            each * 1e3,
+            flops / each / 1e12
+        );
+    }
+}
+
+#[test]
+fn one_a_is_used_for_every_b() {
+    let Some(gpu) = gpu() else { return };
+    let a_shape = Shape::new(1, 1, 40, 78);
+    let a = noise(a_shape.len().unwrap(), 21);
+    for (b_shape, transposed) in [
+        (Shape::new(1, 128, 78, 192), false),
+        (Shape::new(2, 3, 33, 78), true),
+    ] {
+        let bv = noise(b_shape.len().unwrap(), 22);
+        both!(&gpu, format!("one a over {b_shape:?}"), 1e-5, |b| {
+            let x = b.tensor(&a, a_shape).unwrap();
+            let y = b.tensor(&bv, b_shape).unwrap();
+            b.matmul(&x, &y, transposed).unwrap()
+        });
+    }
+}

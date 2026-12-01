@@ -18,6 +18,7 @@
 //!
 //! Pure Rust; no model, no file.
 
+mod background;
 mod fit;
 mod flow;
 mod gray;
@@ -31,7 +32,8 @@ use fit::{Model, Random, ransac};
 use gray::Pyramid;
 use quad::Corners;
 
-pub use gray::{GRAY_SIDE, Gray, MAX_SIDE};
+pub use background::{Backdrop, Plane, align};
+pub use gray::{GRAY_SIDE, Gray, MAX_SIDE, shrink};
 pub use reframe::{Follow, Subject, plan_reframe, window_size};
 pub use stabilize::{Camera, Correction, Move, Path, Plan, Strength, plan};
 

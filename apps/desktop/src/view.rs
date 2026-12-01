@@ -18,6 +18,7 @@ use crate::tokens;
 use crate::ui;
 use crate::widgets;
 
+mod ai_remove;
 mod assistant;
 mod audio;
 mod cover;
@@ -12403,6 +12404,7 @@ mod tests {
                     "Stabilize",
                     "Remove flicker",
                     "Motion blur",
+                    "AI remove",
                     "Canvas",
                     "Later",
                 ]
@@ -12417,7 +12419,6 @@ mod tests {
                     "Line width",
                     "Flip upside down",
                     "Tracking",
-                    "AI remove",
                     "AI expand",
                     "AI remix",
                     "Lip sync",

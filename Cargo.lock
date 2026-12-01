@@ -1547,6 +1547,7 @@ dependencies = [
  "image",
  "rustfft",
  "safetensors",
+ "serde_json",
 ]
 
 [[package]]

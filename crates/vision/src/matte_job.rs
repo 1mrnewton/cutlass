@@ -103,8 +103,34 @@ pub fn follow_clip(
     progress: &mut dyn FnMut(f32) -> bool,
 ) -> Result<PathBuf, EnhanceJobError> {
     let (mut frames, stretch) = open_frames(readers, ask)?;
+    let followed = follow_packed(
+        &mut frames,
+        &stretch,
+        follower,
+        &ask.matting.picks,
+        progress,
+    )?;
+    let mut make = |k: usize| -> Result<Matte, EnhanceJobError> {
+        let (packed, width, height) = followed.get(k).ok_or_else(|| lost(k))?;
+        Matte::new(*width, *height, packed.unpack()).ok_or_else(|| lost(k))
+    };
+    // Every frame was read and followed above; writing only encodes.
+    write_mattes(encoders, ask, project, &stretch, &mut make, &mut |_| true)
+}
+
+/// What `follower` finds on every frame of `frames` from `picks`, each
+/// packed with its frame's size, hardened as Custom removal keeps it.
+/// `progress` hears the share read, and stops the run by answering
+/// `false`.
+pub(crate) fn follow_packed(
+    frames: &mut EnhanceFrames,
+    stretch: &Stretch,
+    follower: &mut dyn Follower,
+    picks: &[Pick],
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Result<Vec<(Packed, u32, u32)>, EnhanceJobError> {
     let count = frames.len();
-    let picks = picked_frames(&ask.matting.picks, &stretch.times);
+    let picks = picked_frames(picks, &stretch.times);
     let Some(&(first, _)) = picks.first() else {
         return Err(EnhanceJobError::Clip(EnhanceError::Clip {
             reason: "Custom removal has nothing picked yet".into(),
@@ -121,14 +147,14 @@ pub fn follow_clip(
 
     // From the first pick back to the start, read forward a chunk at a
     // time and followed backward.
-    let mut before: Vec<Packed> = Vec::with_capacity(first);
+    let mut before: Vec<(Packed, u32, u32)> = Vec::with_capacity(first);
     follower.reset();
     let mut end = first + 1;
     while end > 0 {
         let start = end.saturating_sub(CHUNK);
         let mut chunk = Vec::with_capacity(end - start);
         for k in start..end {
-            chunk.push(read_rgb(&mut frames, k)?);
+            chunk.push(read_rgb(frames, k)?);
         }
         for (offset, (rgb, width, height)) in chunk.iter().enumerate().rev() {
             let k = start + offset;
@@ -140,7 +166,7 @@ pub fn follow_clip(
             let prompt = (k == first).then(|| &picks[0].1);
             let matte = prompted_step(follower, &image, prompt, k)?;
             if k < first {
-                before.push(Packed::pack(&matte.alpha));
+                before.push((Packed::pack(&matte.alpha), *width, *height));
             }
             if !tell(progress) {
                 return Err(EnhanceJobError::Stopped);
@@ -150,16 +176,11 @@ pub fn follow_clip(
     }
     before.reverse();
 
-    // From the first pick to the end, written as it goes.
+    // From the first pick to the end.
     follower.reset();
-    let mut size = None;
-    let mut make = |k: usize| -> Result<Matte, EnhanceJobError> {
-        let (rgb, width, height) = read_rgb(&mut frames, k)?;
-        size = Some((width, height));
-        if k < first {
-            let alpha = before.get(k).map(Packed::unpack).ok_or_else(|| lost(k))?;
-            return Matte::new(width, height, alpha).ok_or_else(|| lost(k));
-        }
+    let mut all = before;
+    for k in first..count {
+        let (rgb, width, height) = read_rgb(frames, k)?;
         let image = Image {
             width,
             height,
@@ -169,16 +190,13 @@ pub fn follow_clip(
             .iter()
             .find(|(at, _)| *at == k)
             .map(|(_, prompt)| prompt);
-        prompted_step(follower, &image, prompt, k)
-    };
-    write_mattes(encoders, ask, project, &stretch, &mut make, &mut |done| {
-        // The frames before the first pick were counted on the way back.
-        if done as usize <= first {
-            true
-        } else {
-            tell(progress)
+        let matte = prompted_step(follower, &image, prompt, k)?;
+        all.push((Packed::pack(&matte.alpha), width, height));
+        if !tell(progress) {
+            return Err(EnhanceJobError::Stopped);
         }
-    })
+    }
+    Ok(all)
 }
 
 /// One step of `follower` on frame `k`, with `prompt` when the frame was
@@ -373,12 +391,12 @@ fn picked_frames(picks: &[Pick], times: &[Micros]) -> Vec<(usize, PickPrompt)> {
 
 /// When the frames a job reads start, in the file's own time, and when the
 /// last stops showing.
-struct Stretch {
-    times: Vec<Micros>,
-    end: Micros,
+pub(crate) struct Stretch {
+    pub(crate) times: Vec<Micros>,
+    pub(crate) end: Micros,
 }
 
-fn open_frames(
+pub(crate) fn open_frames(
     readers: &ReaderFactory,
     ask: &MatteAsk,
 ) -> Result<(EnhanceFrames, Stretch), EnhanceJobError> {
@@ -408,7 +426,10 @@ fn open_frames(
     Ok((frames, stretch))
 }
 
-fn read_rgb(frames: &mut EnhanceFrames, k: usize) -> Result<(Vec<u8>, u32, u32), EnhanceJobError> {
+pub(crate) fn read_rgb(
+    frames: &mut EnhanceFrames,
+    k: usize,
+) -> Result<(Vec<u8>, u32, u32), EnhanceJobError> {
     let picture = frames.frame(k).map_err(EnhanceJobError::Clip)?;
     Ok((rgb_of(picture.rgba()), picture.width(), picture.height()))
 }
@@ -539,7 +560,7 @@ fn write_mattes(
 /// Where a matte video of `stretch` starts in the file's time, and each
 /// picture's time from there with the end last: the last frame lasts at
 /// least to the end of `range`, so the video covers what the clip shows.
-fn matte_times(
+pub(crate) fn matte_times(
     stretch: &Stretch,
     range: &TimeRange,
 ) -> Result<(Micros, Vec<Micros>), EnhanceJobError> {
@@ -611,7 +632,7 @@ fn grey_rgba(matte: &Matte, size: (u32, u32)) -> Result<Vec<u8>, EnhanceJobError
     Ok(alpha.iter().flat_map(|a| [*a, *a, *a, 255]).collect())
 }
 
-fn lost(k: usize) -> EnhanceJobError {
+pub(crate) fn lost(k: usize) -> EnhanceJobError {
     EnhanceJobError::Clip(EnhanceError::Frame {
         reason: format!("the clip has no frame {k}"),
     })
@@ -619,10 +640,10 @@ fn lost(k: usize) -> EnhanceJobError {
 
 /// A matte packed as runs of one value: most of a matte is all kept or all
 /// removed, so a long backward run fits in memory.
-struct Packed(Vec<(u32, u8)>);
+pub(crate) struct Packed(Vec<(u32, u8)>);
 
 impl Packed {
-    fn pack(alpha: &[u8]) -> Self {
+    pub(crate) fn pack(alpha: &[u8]) -> Self {
         let mut runs: Vec<(u32, u8)> = Vec::new();
         for value in alpha {
             match runs.last_mut() {
@@ -633,7 +654,7 @@ impl Packed {
         Self(runs)
     }
 
-    fn unpack(&self) -> Vec<u8> {
+    pub(crate) fn unpack(&self) -> Vec<u8> {
         let mut out = Vec::new();
         for (count, value) in &self.0 {
             out.resize(out.len() + *count as usize, *value);

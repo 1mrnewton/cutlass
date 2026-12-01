@@ -204,6 +204,7 @@ fn edit_cause(error: EditError) -> String {
         EditError::FrameRate => "the frame rate is not a project rate".to_owned(),
         EditError::ColorSpace => "the color space is not a project color space".to_owned(),
         EditError::TooLong => "a clip would end past 24 hours".to_owned(),
+        EditError::NothingToSlip => "that clip has no media to slip".to_owned(),
     }
 }
 

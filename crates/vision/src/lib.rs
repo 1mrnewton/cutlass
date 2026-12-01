@@ -58,6 +58,7 @@ mod humanseg;
 mod inpaint;
 mod interpolate;
 mod job;
+mod lama;
 #[cfg(test)]
 mod made_up;
 mod mask;

@@ -191,3 +191,98 @@ fn the_fill_model_downloads_from_its_pinned_file() {
     assert_eq!(INPAINT_DOWNLOAD.sha256.len(), 64);
     assert_eq!(DEFAULT_GROW, Removal::default().grow);
 }
+
+/// The whole of AI remove on a real clip: three clicks on a dancer against
+/// a green wall are followed through a second of it by SAM 2.1 tiny, each
+/// frame is filled by MI-GAN, and the preview shows wall where she was.
+/// Slow, so run by hand with `--ignored`; set `CUTLASS_REMOVE_OUT` to a
+/// folder to keep the frames before and after.
+#[test]
+#[ignore = "reads a real clip and runs the real models"]
+fn ai_remove_takes_a_dancer_out_of_a_real_clip() {
+    let local = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../local-files");
+    let clip = local.join("6905095-hd_1920_1080_25fps.mp4");
+    if !clip.is_file() || !remove_models_here() {
+        return;
+    }
+    let temp = std::env::temp_dir().join(format!("cutlass-remove-real-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp);
+    let mut draft = Draft::empty("draft");
+    draft.fps = 25.0;
+    draft.materials.videos.push(MaterialVideo {
+        id: "m".into(),
+        kind: "video".into(),
+        width: 1920,
+        height: 1080,
+        duration: Micros(76_926_667),
+        path: "dancer.mp4".into(),
+        ..MaterialVideo::default()
+    });
+    let mut segment = Segment::new("v", "m", TimeRange::new(0, 1_000_000));
+    segment.source_range = Some(TimeRange::new(2_000_000, 1_000_000));
+    draft.tracks[0].segments.push(segment);
+    cutlass_store::Folder::new(draft).save(&temp).unwrap();
+    std::fs::copy(&clip, temp.join("dancer.mp4")).unwrap();
+    let (decoders, encoders) = crate::register_codecs();
+    let mut shell = Shell::new(decoders, encoders, Settings::default());
+    shell.open_folder(&temp).unwrap();
+    shell.select(Some("v".into()));
+    shell.seek(Micros(0));
+    let keep = |picture: &crate::shell::Picture, name: &str| {
+        if let Some(out) = std::env::var_os("CUTLASS_REMOVE_OUT") {
+            image::RgbaImage::from_raw(picture.width, picture.height, picture.rgba.clone())
+                .unwrap()
+                .save(PathBuf::from(out).join(name))
+                .unwrap();
+        }
+    };
+    let before = shell.preview_bytes().unwrap();
+    keep(&before, "remove-before.png");
+    // Face, torso and shorts on the frame at 2 s of the file.
+    let points = [(0.444, 0.333), (0.417, 0.556), (0.417, 0.796)];
+    let pick = Pick {
+        frame: Micros(2_000_000),
+        clicks: points
+            .iter()
+            .map(|&(x, y)| PickClick { x, y, keep: true })
+            .collect(),
+        brushes: Vec::new(),
+    };
+    shell
+        .add_removal_pick("v".into(), pick, Vec::new())
+        .unwrap();
+    assert!(shell.remove_progress().is_some(), "a pick starts the job");
+    let start = std::time::Instant::now();
+    while shell.poll_job() && start.elapsed().as_secs() < 1800 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let took = start.elapsed();
+    assert!(shell.removed_made(), "{:?}", shell.notice());
+    shell.seek(Micros(0));
+    let after = shell.preview_bytes().unwrap();
+    keep(&after, "remove-after.png");
+    shell.seek(Micros(800_000));
+    keep(&shell.preview_bytes().unwrap(), "remove-after-0.8s.png");
+    let (w, h) = (after.width as usize, after.height as usize);
+    let pixel = |picture: &crate::shell::Picture, (x, y): (f64, f64)| {
+        let at = ((y * h as f64) as usize * w + (x * w as f64) as usize) * 4;
+        [
+            i32::from(picture.rgba[at]),
+            i32::from(picture.rgba[at + 1]),
+            i32::from(picture.rgba[at + 2]),
+        ]
+    };
+    let green = |[r, g, b]: [i32; 3]| g > r + 15 && g > b + 15;
+    // A corner of the wall, untouched, stays as it was.
+    let corner = (0.05, 0.1);
+    let (a, b) = (pixel(&before, corner), pixel(&after, corner));
+    assert!((0..3).all(|c| (a[c] - b[c]).abs() < 12), "{a:?} {b:?}");
+    for point in points {
+        let (was, now) = (pixel(&before, point), pixel(&after, point));
+        eprintln!("{point:?}: {was:?} -> {now:?}");
+        assert!(!green(was), "she was there: {was:?}");
+        assert!(green(now), "wall where she was: {now:?}");
+    }
+    eprintln!("the AI remove job took {took:.2?}");
+    let _ = std::fs::remove_dir_all(&temp);
+}

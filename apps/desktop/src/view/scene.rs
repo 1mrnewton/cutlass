@@ -65,14 +65,32 @@ impl MapFit {
     }
 }
 
-/// A drag on the map: what moves, where it stood, where the press was,
-/// and the fit it began with.
+/// A drag on the map: what moves, where it has been taken so far, where
+/// the pointer was last, and the fit it began with.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct SceneDrag {
     segment_id: cutlass_model::SegmentId,
-    start: [f64; 2],
-    press: Pos2,
+    point: [f64; 2],
+    last: Pos2,
     fit: MapFit,
+}
+
+/// How much of the pointer's travel a drag with Shift held moves things.
+const FINE: f64 = 0.2;
+
+impl SceneDrag {
+    /// Follow the pointer to `pos`: what it moved since last, over the
+    /// fit's scale, and a fifth of that with `fine` (Shift held). Each step
+    /// adds to the last, so Shift can be pressed or let go mid-drag without
+    /// a jump. Where the item is taken now.
+    fn follow(&mut self, pos: Pos2, fine: bool) -> [f64; 2] {
+        let moved = (pos - self.last) / self.fit.scale.max(1e-6);
+        let share = if fine { FINE } else { 1.0 };
+        self.point[0] += f64::from(moved.x) * share;
+        self.point[1] += f64::from(moved.y) * share;
+        self.last = pos;
+        self.point
+    }
 }
 
 /// The fit the map drew with last: for which view and room.
@@ -183,23 +201,20 @@ pub(super) fn scene_layer(shell: &mut Shell, ui: &mut Ui, state: &mut SceneMapSt
             .or(response.interact_pointer_pos());
         state.drag = press.and_then(|press| {
             let segment_id = id_of(picked(press)?);
-            let start = shell.scene_place(&segment_id, view)?;
+            let point = shell.scene_place(&segment_id, view)?;
             Some(SceneDrag {
                 segment_id,
-                start,
-                press,
+                point,
+                last: press,
                 fit,
             })
         });
     }
-    if let (Some(drag), Some(pos)) = (&state.drag, response.interact_pointer_pos())
+    if let (Some(drag), Some(pos)) = (&mut state.drag, response.interact_pointer_pos())
         && response.dragged()
     {
-        let moved = (pos - drag.press) / drag.fit.scale.max(1e-6);
-        let point = [
-            drag.start[0] + f64::from(moved.x),
-            drag.start[1] + f64::from(moved.y),
-        ];
+        let fine = ui.input(|input| input.modifiers.shift);
+        let point = drag.follow(pos, fine);
         let segment_id = drag.segment_id.clone();
         super::inspector::send(shell, |shell| {
             shell.place_in_scene(&segment_id, view, point)
@@ -217,6 +232,7 @@ pub(super) fn scene_layer(shell: &mut Shell, ui: &mut Ui, state: &mut SceneMapSt
         && picked(pos).is_some()
     {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        response.on_hover_text("Drag to move it. Hold Shift for a fine move.");
     }
     paint_map(shell, &painter, &map, fit, room, eye);
 }
@@ -423,6 +439,32 @@ fn paint_map(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shift_moves_a_fifth_as_far_and_can_change_mid_drag() {
+        let fit = MapFit {
+            middle: [0.0, 0.0],
+            scale: 10.0,
+        };
+        let mut drag = SceneDrag {
+            segment_id: cutlass_model::SegmentId::new("card"),
+            point: [1.0, 2.0],
+            last: Pos2::new(50.0, 50.0),
+            fit,
+        };
+        // Ten points is one half width.
+        assert_eq!(drag.follow(Pos2::new(60.0, 50.0), false), [2.0, 2.0]);
+        // With Shift, ten more points is a fifth of that.
+        let fine = drag.follow(Pos2::new(70.0, 40.0), true);
+        assert!(
+            (fine[0] - 2.2).abs() < 1e-9 && (fine[1] - 1.8).abs() < 1e-9,
+            "{fine:?}"
+        );
+        // Let go of Shift: no jump, just the next step at full speed.
+        assert_eq!(drag.follow(Pos2::new(70.0, 40.0), false), fine);
+        let after = drag.follow(Pos2::new(80.0, 40.0), false);
+        assert!((after[0] - 3.2).abs() < 1e-9);
+    }
 
     #[test]
     fn the_fit_stays_put_until_the_scene_leaves_it_or_shrinks_far() {

@@ -22482,6 +22482,54 @@ mod tests {
             "{before:?} to {after:?}"
         );
         picture(&mut harness, "side-dragged");
+        // The same drag with Shift held moves it a fifth as far.
+        let rise = before[1] - after[1];
+        let map = harness.state().0.scene_map(side).unwrap();
+        let fit = harness.state().1.scene_map.shown.unwrap().fit;
+        let line = map
+            .cards
+            .iter()
+            .find(|line| line.segment_id == card)
+            .unwrap()
+            .ends;
+        let from = fit.screen(
+            room,
+            [
+                (line[0][0] + line[1][0]) / 2.0,
+                (line[0][1] + line[1][1]) / 2.0,
+            ],
+        );
+        let to = from - Vec2::new(0.0, 20.0);
+        // Shift goes down before the press and up after the release.
+        let shift = egui::Modifiers::SHIFT;
+        harness.hover_at(from);
+        harness.event(egui::Event::ModifiersChanged(shift));
+        harness.run_steps(1);
+        harness.event(egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: shift,
+        });
+        for step in 1..=6 {
+            harness.hover_at(from + (to - from) * (step as f32 / 6.0));
+            harness.run_steps(1);
+        }
+        harness.event(egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: shift,
+        });
+        harness.run_steps(1);
+        harness.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        harness.run_steps(2);
+        let fine = harness.state().0.scene_place(&card, side).unwrap();
+        let fine_rise = after[1] - fine[1];
+        assert!(
+            (fine_rise - rise / 5.0).abs() < rise / 5.0 * 0.3,
+            "{rise} then {fine_rise}"
+        );
         drop(harness);
         let _ = std::fs::remove_dir_all(&temp);
     }

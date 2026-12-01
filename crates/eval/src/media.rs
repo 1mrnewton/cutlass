@@ -3428,6 +3428,46 @@ mod tests {
         assert!(behind.apply(80.0, 45.0).is_none());
     }
 
+    /// A clip set back in depth, made as much larger and its place as much
+    /// farther out as the depth makes it look smaller, as a camera preset
+    /// spreads a scene, is seen by the camera at rest where it was flat,
+    /// turned or not. A moved pivot sits a share of the clip's unscaled
+    /// size from its middle, so there it would need the clip's size too.
+    #[test]
+    fn a_clip_spread_in_depth_and_sized_back_looks_as_it_did_flat() {
+        let flat = Clip {
+            rotation: 20.0,
+            transform: Point::new(0.3, -0.2),
+            ..Clip::default()
+        };
+        let uniform = UniformScale {
+            value: 0.6,
+            ..UniformScale::default()
+        };
+        let (canvas, picture) = ((160_u32, 90_u32), (64_u32, 48_u32));
+        let before = gpu_place(
+            transform_of(flat.clone(), uniform.clone(), 160, 90),
+            picture,
+            canvas,
+        )
+        .expect("flat");
+        let z = -0.8;
+        let wider = 1.0 - z / cutlass_model::CAMERA_REACH;
+        let mut deep = flat;
+        deep.space.on = true;
+        deep.space.z = z;
+        deep.transform = Point::new(0.3 * wider, -0.2 * wider);
+        let sized = UniformScale {
+            value: 0.6 * wider,
+            ..uniform
+        };
+        let after = gpu_place(transform_of(deep, sized, 160, 90), picture, canvas).expect("deep");
+        for (x, y) in [(20.5, 10.5), (80.5, 45.5), (140.5, 80.5)] {
+            let (a, b) = (before.apply(x, y).unwrap(), after.apply(x, y).unwrap());
+            assert!(near(a, b), "{x} {y}: {a:?} {b:?}");
+        }
+    }
+
     /// A camera clip in the draft sees its clips in 3D: their frame moves
     /// with it.
     #[test]

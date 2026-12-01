@@ -14,6 +14,7 @@
 pub mod animation;
 mod bin;
 mod camera;
+mod camera_preset;
 mod clip;
 mod compound_file;
 mod draft;
@@ -41,6 +42,9 @@ pub use animation::{
 };
 pub use bin::{BinFolder, BinLink, BinPath, VirtualStore};
 pub use camera::{CAMERA_LENS_KEY, CameraAt, camera_at, camera_of};
+pub use camera_preset::{
+    CAMERA_PRESETS, CAMERA_REACH, CameraMotion, CameraMove, CameraPreset, camera_preset,
+};
 pub use clip::{Clip, Flip, Point, Space, UniformScale};
 pub use compound_file::{compounds_from_file, compounds_to_file};
 pub use draft::{COVER_FILE, CanvasConfig, Cover, Draft, DraftConfig, THUMBNAIL_FILE};

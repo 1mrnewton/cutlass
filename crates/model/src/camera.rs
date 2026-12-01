@@ -10,6 +10,7 @@
 //! Where camera clips overlap, the one on the top row wins. With none, the
 //! default camera sees the canvas plane pixel for pixel.
 
+use crate::camera_preset::{CAMERA_REACH, camera_preset};
 use crate::keyframe::{clip_at, sample};
 use crate::materials::{CAMERA_LENS_MM, MaterialRef};
 use crate::time::Micros;
@@ -78,7 +79,7 @@ pub fn camera_of(draft: &Draft, segment: &Segment, time: Micros) -> Option<Camer
         offset,
     )?
     .unwrap_or(material.lens);
-    let camera = CameraAt {
+    let mut camera = CameraAt {
         x: clip.transform.x,
         y: clip.transform.y,
         z: clip.space.z,
@@ -87,6 +88,28 @@ pub fn camera_of(draft: &Draft, segment: &Segment, time: Micros) -> Option<Camer
         roll: clip.rotation,
         lens,
     };
+    if let Some(preset) = camera_preset(&material.preset) {
+        let length = segment.target.duration.0;
+        #[allow(clippy::cast_precision_loss)]
+        let share = if length > 0 {
+            offset as f64 / length as f64
+        } else {
+            0.0
+        };
+        let step = preset.at(share);
+        camera.x += step.x;
+        camera.y += step.y;
+        camera.z += step.z;
+        camera.tilt += step.tilt;
+        camera.pan += step.pan;
+        camera.roll += step.roll;
+        camera.lens *= step.zoom;
+        if preset.hold_size {
+            // The canvas plane is seen at lens over distance: the
+            // distance grows with the lens.
+            camera.z = step.zoom * (CAMERA_REACH + camera.z) - CAMERA_REACH;
+        }
+    }
     let values = [
         camera.x,
         camera.y,
@@ -96,7 +119,7 @@ pub fn camera_of(draft: &Draft, segment: &Segment, time: Micros) -> Option<Camer
         camera.roll,
         camera.lens,
     ];
-    (values.iter().all(|value| value.is_finite()) && lens > 0.0).then_some(camera)
+    (values.iter().all(|value| value.is_finite()) && camera.lens > 0.0).then_some(camera)
 }
 
 fn covers(segment: &Segment, time: Micros) -> bool {
@@ -212,5 +235,28 @@ mod tests {
         // A draft with no camera writes no camera pool.
         let plain = serde_json::to_value(Draft::empty("D")).expect("json");
         assert!(plain["materials"].get("cameras").is_none());
+    }
+
+    #[test]
+    fn a_preset_moves_the_camera_across_its_clip() {
+        let mut draft = cameras(&[("a", 0, 35.0)]);
+        draft.materials.cameras[0].preset = "cutlass-camera-push-in".to_owned();
+        draft.tracks[0].segments[0].clip.transform.x = 0.1;
+        let at = |draft: &Draft, time: i64| camera_at(draft, Micros(time)).unwrap();
+        assert_eq!(
+            (at(&draft, 0).x, at(&draft, 0).z),
+            (0.1, 0.0),
+            "at rest on the clip's pose"
+        );
+        assert_eq!(at(&draft, 500_000).z, -0.25, "half way through the clip");
+        assert_eq!(at(&draft, 999_999).lens, 35.0);
+        // A dolly zoom keeps lens over distance as it is.
+        draft.materials.cameras[0].preset = "cutlass-camera-dolly-zoom".to_owned();
+        let seen = |camera: CameraAt| camera.lens / (CAMERA_REACH + camera.z);
+        assert!(at(&draft, 500_000).lens > 35.0);
+        assert!((seen(at(&draft, 500_000)) - seen(at(&draft, 0))).abs() < 1e-12);
+        // An id this build does not know moves nothing.
+        draft.materials.cameras[0].preset = "later-preset".to_owned();
+        assert_eq!(at(&draft, 500_000).z, 0.0);
     }
 }

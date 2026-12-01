@@ -155,6 +155,8 @@ pub enum EditError {
     Space,
     /// A camera's lens is not a finite length above 0 mm.
     Lens,
+    /// The camera move is not one Cutlass ships.
+    CameraPreset,
     /// The pivot is not a finite number, or is further from the picture's
     /// middle than [`rotate::PIVOT_REACH`] half sizes.
     Pivot,
@@ -324,6 +326,7 @@ impl std::fmt::Display for EditError {
             Self::Angle => "the rotation is not a finite number of degrees",
             Self::Space => "the depth or a tilt is not a finite number",
             Self::Lens => "the lens is not a finite length above 0 mm",
+            Self::CameraPreset => "that camera move is not one Cutlass ships",
             Self::Pivot => {
                 "the pivot is not a finite number, or is more than 8 half sizes from the middle"
             }
@@ -881,6 +884,7 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             start,
             duration,
             lens,
+            preset,
         } => camera::add_camera(
             draft,
             track_id,
@@ -888,7 +892,11 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             material_id,
             TimeRange::new(start.0, duration.0),
             *lens,
+            preset.as_deref(),
         ),
+        Request::SetCameraPreset { segment_id, preset } => {
+            camera::set_camera_preset(draft, segment_id, preset.as_deref())
+        }
         Request::SetCameraLens { segment_id, lens } => {
             camera::set_camera_lens(draft, segment_id, *lens)
         }

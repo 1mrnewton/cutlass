@@ -673,6 +673,13 @@ pub enum Request {
     /// with [`Request::SetPosition`], [`Request::SetSpace`] (depth, tilt
     /// looking up, turn looking right) and [`Request::SetRotation`] (roll),
     /// and key it like any clip; `KFTypeCameraLens` keys the lens.
+    ///
+    /// With `preset`, a Cutlass camera move (`cutlass-camera-push-in` and
+    /// the rest of [`cutlass_model::CAMERA_PRESETS`]) plays across it, and
+    /// the picture clips under it are put in 3D so it sees them. When
+    /// none of them is off the canvas plane yet, their rows are spread in
+    /// depth, the bottom row farthest, each sized and placed so the camera
+    /// at rest sees them as they were flat.
     AddCamera {
         track_id: TrackId,
         segment_id: SegmentId,
@@ -680,6 +687,14 @@ pub enum Request {
         start: Micros,
         duration: Micros,
         lens: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preset: Option<String>,
+    },
+    /// Play a Cutlass camera move across the camera clip, or take it off
+    /// with `None`. The clips it sees are left as they are.
+    SetCameraPreset {
+        segment_id: SegmentId,
+        preset: Option<String>,
     },
     /// Set a camera clip's lens, in mm on a 36 mm frame.
     SetCameraLens { segment_id: SegmentId, lens: f64 },

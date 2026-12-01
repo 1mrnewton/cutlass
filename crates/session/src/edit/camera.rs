@@ -8,8 +8,9 @@
 //! is its material's.
 
 use cutlass_model::{
-    CAMERA_TYPE, Draft, MaterialCamera, MaterialId, MaterialRef, Segment, SegmentId, TimeRange,
-    TrackId, TrackType,
+    CAMERA_REACH, CAMERA_TYPE, Draft, MaterialCamera, MaterialId, MaterialRef, POSITION_KEYS,
+    SCALE_KEYS, SPACE_KEYS, Segment, SegmentId, TimeRange, TrackAttribute, TrackId, TrackType,
+    camera_preset, has_keys,
 };
 
 use super::{EditError, ensure_unlocked, locate};
@@ -24,10 +25,15 @@ pub fn add_camera(
     material_id: &MaterialId,
     target: TimeRange,
     lens: f64,
+    preset: Option<&str>,
 ) -> Result<(), EditError> {
     if !lens_reads(lens) {
         return Err(EditError::Lens);
     }
+    let preset = match preset {
+        Some(id) => Some(camera_preset(id).ok_or(EditError::CameraPreset)?),
+        None => None,
+    };
     if material_id.is_empty() || draft.materials.get(material_id.as_str()).is_some() {
         return Err(EditError::DuplicateMaterial);
     }
@@ -39,7 +45,7 @@ pub fn add_camera(
     } else {
         super::track::insert_track(draft, track_id, &TrackType::Camera)?;
     }
-    let mut segment = Segment::new(segment_id.clone(), material_id.clone(), target);
+    let mut segment = Segment::new(segment_id.clone(), material_id.clone(), target.clone());
     // Its depth and tilts are keyed with the rest of its pose.
     segment.clip.space.on = true;
     super::place::place(draft, track_id, segment)?;
@@ -50,8 +56,134 @@ pub fn add_camera(
     });
     if let Some(camera) = draft.materials.cameras.last_mut() {
         camera.lens = lens;
+        camera.preset = preset
+            .map(|preset| preset.id.to_owned())
+            .unwrap_or_default();
+    }
+    if let Some(preset) = preset {
+        spread(draft, &target, preset.overscan);
     }
     Ok(())
+}
+
+/// Play the Cutlass camera move `preset` across the camera clip, or none.
+pub fn set_camera_preset(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    preset: Option<&str>,
+) -> Result<(), EditError> {
+    let id = match preset {
+        Some(id) => camera_preset(id).ok_or(EditError::CameraPreset)?.id,
+        None => "",
+    };
+    let camera = camera_material(draft, segment_id)?;
+    camera.preset = id.to_owned();
+    Ok(())
+}
+
+/// The deepest a scene is spread, and the gap between two rows, in half
+/// canvas widths.
+const SPREAD_DEPTH: f64 = 1.6;
+const SPREAD_STEP: f64 = 0.4;
+
+/// Put the picture clips shown over `target` in 3D so a camera sees them.
+/// When none is off the canvas plane yet, nor keyed to be, spread their
+/// rows in depth, the top row at the plane and each lower row farther, and
+/// make each as much larger, and its place as much farther out, as its
+/// depth makes it look smaller, so the camera at rest sees the picture as
+/// it was flat. The farthest row is made `overscan` times larger again.
+/// Locked rows are left alone. That holds exactly for a clip turned about
+/// its middle; a moved pivot sits a share of the clip's unscaled size from
+/// it, so such a clip turns about a point a little off where it was.
+fn spread(draft: &mut Draft, target: &TimeRange, overscan: f64) {
+    let end = target.start.0.saturating_add(target.duration.0);
+    let mut chosen: Vec<(usize, usize)> = Vec::new();
+    for (track_index, track) in draft.tracks.iter().enumerate() {
+        let picture = matches!(
+            track.kind,
+            TrackType::Video | TrackType::Mixed | TrackType::Sticker | TrackType::Text
+        );
+        if !picture
+            || track.attribute.contains(TrackAttribute::HIDE)
+            || track.attribute.contains(TrackAttribute::LOCK)
+        {
+            continue;
+        }
+        for (index, segment) in track.segments.iter().enumerate() {
+            let from = segment.target.start.0;
+            let to = from.saturating_add(segment.target.duration.0);
+            if segment.visible && from < end && target.start.0 < to {
+                chosen.push((track_index, index));
+            }
+        }
+    }
+    let flat = chosen.iter().all(|&(track, index)| {
+        let segment = &draft.tracks[track].segments[index];
+        let space = &segment.clip.space;
+        (!space.on || (space.z == 0.0 && space.rotation_x == 0.0 && space.rotation_y == 0.0))
+            && !has_keys(segment, &SPACE_KEYS)
+    });
+    // Rows bottom first.
+    let mut rows: Vec<usize> = chosen.iter().map(|&(track, _)| track).collect();
+    rows.sort_unstable_by(|a, b| b.cmp(a));
+    rows.dedup();
+    let gaps = rows.len().saturating_sub(1);
+    #[allow(clippy::cast_precision_loss)]
+    let step = if gaps == 0 {
+        0.0
+    } else {
+        SPREAD_STEP.min(SPREAD_DEPTH / gaps as f64)
+    };
+    for (track, index) in chosen {
+        let segment = &mut draft.tracks[track].segments[index];
+        segment.clip.space.on = true;
+        if !flat {
+            continue;
+        }
+        let rank = rows.iter().position(|&row| row == track).unwrap_or(0);
+        #[allow(clippy::cast_precision_loss)]
+        let z = -step * (gaps - rank.min(gaps)) as f64;
+        let wider = 1.0 - z / CAMERA_REACH;
+        let larger = if rank == 0 { wider * overscan } else { wider };
+        segment.clip.space.z = z;
+        segment.clip.transform.x *= wider;
+        segment.clip.transform.y *= wider;
+        segment.clip.scale.x *= larger;
+        segment.clip.scale.y *= larger;
+        segment.uniform_scale.value *= larger;
+        for group in &mut segment.common_keyframes {
+            let by = if POSITION_KEYS.contains(&group.property_type.as_str()) {
+                wider
+            } else if SCALE_KEYS.contains(&group.property_type.as_str()) {
+                larger
+            } else {
+                continue;
+            };
+            for key in &mut group.keyframe_list {
+                for value in &mut key.values {
+                    *value *= by;
+                }
+            }
+        }
+    }
+}
+
+/// The camera material of the camera clip `segment_id`.
+fn camera_material<'a>(
+    draft: &'a mut Draft,
+    segment_id: &SegmentId,
+) -> Result<&'a mut MaterialCamera, EditError> {
+    let (track_index, segment_index) = locate(draft, segment_id)?;
+    ensure_unlocked(draft.tracks[track_index].attribute)?;
+    let material_id = draft.tracks[track_index].segments[segment_index]
+        .material_id
+        .clone();
+    draft
+        .materials
+        .cameras
+        .iter_mut()
+        .find(|camera| camera.id == material_id)
+        .ok_or(EditError::TrackKind)
 }
 
 /// Set the camera clip's lens, in mm on a 36 mm frame.
@@ -63,20 +195,7 @@ pub fn set_camera_lens(
     if !lens_reads(lens) {
         return Err(EditError::Lens);
     }
-    let (track_index, segment_index) = locate(draft, segment_id)?;
-    ensure_unlocked(draft.tracks[track_index].attribute)?;
-    let material_id = draft.tracks[track_index].segments[segment_index]
-        .material_id
-        .clone();
-    let Some(camera) = draft
-        .materials
-        .cameras
-        .iter_mut()
-        .find(|camera| camera.id == material_id)
-    else {
-        return Err(EditError::TrackKind);
-    };
-    camera.lens = lens;
+    camera_material(draft, segment_id)?.lens = lens;
     Ok(())
 }
 
@@ -145,6 +264,7 @@ mod tests {
             &format!("{segment}-camera").into(),
             TimeRange::new(start, 1_000_000),
             lens,
+            None,
         )
     }
 
@@ -235,5 +355,134 @@ mod tests {
             set_camera_lens(&mut draft, &"v".into(), 35.0),
             Err(EditError::TrackKind)
         );
+    }
+
+    /// Picture rows top first, each with one clip at the place given.
+    fn scene(rows: &[(&str, TrackType, f64)]) -> Draft {
+        let mut draft = draft();
+        for (id, kind, x) in rows {
+            let mut row = cutlass_model::Track::main(*id);
+            row.kind = kind.clone();
+            let mut segment = Segment::new(*id, "m", TimeRange::new(0, 1_000_000));
+            segment.clip.transform.x = *x;
+            row.segments.push(segment);
+            draft.tracks.push(row);
+        }
+        draft
+    }
+
+    fn with_preset(draft: &mut Draft, preset: &str) -> Result<(), EditError> {
+        add_camera(
+            draft,
+            &"cameras".into(),
+            &"cam".into(),
+            &"cam-camera".into(),
+            TimeRange::new(0, 1_000_000),
+            50.0,
+            Some(preset),
+        )
+    }
+
+    fn clip_of<'a>(draft: &'a Draft, id: &str) -> &'a Segment {
+        draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| segment.id.as_str() == id)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_preset_spreads_a_flat_scene_in_depth_as_it_looks() {
+        let mut draft = scene(&[
+            ("title", TrackType::Text, 0.5),
+            ("cutout", TrackType::Sticker, -0.25),
+            ("back", TrackType::Video, 0.0),
+        ]);
+        cutlass_model::put_key(
+            draft.tracks[1].segments.first_mut().unwrap(),
+            "KFTypeScaleX",
+            Micros(0),
+            2.0,
+        );
+        with_preset(&mut draft, "cutlass-camera-orbit-right").unwrap();
+        let preset = camera_preset("cutlass-camera-orbit-right").unwrap();
+        assert_eq!(draft.materials.cameras[0].preset, preset.id);
+        for (id, z, x) in [
+            ("title", 0.0, 0.5),
+            ("cutout", -0.4, -0.25),
+            ("back", -0.8, 0.0),
+        ] {
+            let segment = clip_of(&draft, id);
+            let wider = 1.0 - z / CAMERA_REACH;
+            let larger = if id == "back" {
+                wider * preset.overscan
+            } else {
+                wider
+            };
+            assert!(segment.clip.space.on, "{id}");
+            assert_eq!(segment.clip.space.z, z, "{id}");
+            assert!((segment.clip.transform.x - x * wider).abs() < 1e-12, "{id}");
+            assert!((segment.clip.scale.x - larger).abs() < 1e-12, "{id}");
+            assert!((segment.uniform_scale.value - larger).abs() < 1e-12, "{id}");
+        }
+        // Keys are sized with the clip.
+        let cutout = clip_of(&draft, "cutout");
+        let (keyed, uniform) = cutlass_model::clip_at(cutout, &[], Micros(0)).unwrap();
+        let drawn = if uniform.on {
+            uniform.value
+        } else {
+            keyed.scale.x
+        };
+        let wider = 1.0 + 0.4 / CAMERA_REACH;
+        assert!((drawn - 2.0 * wider).abs() < 1e-12, "{drawn}");
+    }
+
+    #[test]
+    fn a_scene_already_in_depth_is_only_put_in_3d() {
+        let mut draft = scene(&[("a", TrackType::Video, 0.5), ("b", TrackType::Video, 0.0)]);
+        draft.tracks[1].segments[0].clip.space.on = true;
+        draft.tracks[1].segments[0].clip.space.z = -0.3;
+        with_preset(&mut draft, "cutlass-camera-push-in").unwrap();
+        let a = clip_of(&draft, "a");
+        assert!(a.clip.space.on);
+        assert_eq!((a.clip.space.z, a.clip.transform.x), (0.0, 0.5));
+        assert_eq!(clip_of(&draft, "b").clip.space.z, -0.3);
+    }
+
+    #[test]
+    fn locked_and_sound_rows_are_left_and_an_unknown_move_is_refused() {
+        let mut draft = scene(&[
+            ("a", TrackType::Video, 0.0),
+            ("locked", TrackType::Video, 0.0),
+            ("sound", TrackType::Audio, 0.0),
+        ]);
+        draft.tracks[1].attribute.0 |= TrackAttribute::LOCK;
+        let before = draft.clone();
+        assert_eq!(
+            with_preset(&mut draft, "no-such-move"),
+            Err(EditError::CameraPreset)
+        );
+        assert_eq!(draft, before);
+        with_preset(&mut draft, "cutlass-camera-push-in").unwrap();
+        assert!(clip_of(&draft, "a").clip.space.on);
+        assert!(!clip_of(&draft, "locked").clip.space.on);
+        assert!(!clip_of(&draft, "sound").clip.space.on);
+        // One row is not spread: it stays at the plane.
+        assert_eq!(clip_of(&draft, "a").clip.space.z, 0.0);
+    }
+
+    #[test]
+    fn a_cameras_move_is_set_and_taken_off() {
+        let mut draft = draft();
+        add(&mut draft, "cam", 0, 50.0).unwrap();
+        set_camera_preset(&mut draft, &"cam".into(), Some("cutlass-camera-dolly-zoom")).unwrap();
+        assert!(camera_at(&draft, Micros(999_999)).unwrap().lens > 85.0);
+        assert_eq!(
+            set_camera_preset(&mut draft, &"cam".into(), Some("zoom")),
+            Err(EditError::CameraPreset)
+        );
+        set_camera_preset(&mut draft, &"cam".into(), None).unwrap();
+        assert_eq!(camera_at(&draft, Micros(999_999)).unwrap().lens, 50.0);
     }
 }

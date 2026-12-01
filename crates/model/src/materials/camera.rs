@@ -23,6 +23,10 @@ pub struct MaterialCamera {
     /// The lens, in millimetres on a [`CAMERA_FRAME_MM`] frame.
     #[serde(default = "lens_default")]
     pub lens: f64,
+    /// The id of the Cutlass camera move played across the clip, on top
+    /// of its own pose; empty for none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub preset: String,
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
 }
@@ -37,6 +41,7 @@ impl Default for MaterialCamera {
             id: MaterialId::default(),
             kind: CAMERA_TYPE.to_owned(),
             lens: CAMERA_LENS_MM,
+            preset: String::new(),
             rest: Map::new(),
         }
     }

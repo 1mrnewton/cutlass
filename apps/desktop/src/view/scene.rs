@@ -1,11 +1,14 @@
-//! The scene map: a small top view in the preview's corner while the
-//! playhead is on clips in 3D or a camera. Each clip in 3D is a line at its
-//! depth and turn, the canvas plane a faint line, and the camera a dot with
-//! what it sees. A press picks a clip or the camera; a drag moves it across
-//! and in depth, one undo step. A click on the title folds the map away.
-//! It hides while playing.
+//! The scene map: a small view of the scene in the preview's corner while
+//! the playhead is on clips in 3D or a camera, from above (Top) or from the
+//! side (Side). Each clip in 3D is a line at its depth and turn (from the
+//! side, its height and tilt), the canvas plane a faint line, and the camera
+//! a dot with what it sees. A press picks a clip or the camera; a drag moves
+//! it across (from the side, up) and in depth, one undo step. The tabs
+//! switch the view; the arrow folds the map away. It hides while playing.
 
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+
+use cutlass_editor::MapView;
 
 use crate::shell::Shell;
 use crate::tokens;
@@ -71,14 +74,19 @@ pub(super) struct SceneDrag {
 /// The map's state between frames.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct SceneMapState {
-    /// Folded to its title.
+    /// Folded to its tabs.
     pub(super) shut: bool,
+    /// From above or from the side.
+    pub(super) view: MapView,
     pub(super) drag: Option<SceneDrag>,
 }
 
+/// The tabs' names and the views they show.
+const TABS: [(&str, MapView); 2] = [("Top", MapView::Top), ("Side", MapView::Side)];
+
 /// Draw the map in `frame`'s bottom left corner and take its presses.
 pub(super) fn scene_layer(shell: &mut Shell, ui: &mut Ui, state: &mut SceneMapState, frame: Rect) {
-    let map = match shell.scene_map() {
+    let map = match shell.scene_map(state.view) {
         Some(map) if !shell.playing() => map,
         _ => {
             state.drag = None;
@@ -86,7 +94,7 @@ pub(super) fn scene_layer(shell: &mut Shell, ui: &mut Ui, state: &mut SceneMapSt
         }
     };
     let size = if state.shut {
-        Vec2::new(96.0, MAP_TITLE + 8.0)
+        Vec2::new(112.0, MAP_TITLE + 8.0)
     } else {
         MAP_SIZE
     };
@@ -99,29 +107,13 @@ pub(super) fn scene_layer(shell: &mut Shell, ui: &mut Ui, state: &mut SceneMapSt
     }
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, CornerRadius::same(8), Color32::from_black_alpha(190));
-    let title = Rect::from_min_size(rect.min, Vec2::new(rect.width(), MAP_TITLE + 6.0));
-    let fold = ui.interact(title, ui.scope_id().with("scene-map-title"), Sense::click());
-    fold.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::Button, true, !state.shut, "Top view")
-    });
-    painter.text(
-        rect.min + Vec2::new(10.0, 6.0),
-        Align2::LEFT_TOP,
-        if state.shut {
-            "Top view ▸"
-        } else {
-            "Top view"
-        },
-        FontId::proportional(11.0),
-        tokens::MUTED,
-    );
-    if fold.clicked() {
-        state.shut = !state.shut;
+    if title_row(ui, &painter, state, rect) {
         state.drag = None;
     }
     if state.shut {
         return;
     }
+    let view = state.view;
     let room = open_room(frame);
     let fit = state
         .drag
@@ -143,7 +135,7 @@ pub(super) fn scene_layer(shell: &mut Shell, ui: &mut Ui, state: &mut SceneMapSt
             .or(response.interact_pointer_pos());
         state.drag = press.and_then(|press| {
             let segment_id = id_of(picked(press)?);
-            let start = shell.space_place(&segment_id)?;
+            let start = shell.scene_place(&segment_id, view)?;
             Some(SceneDrag {
                 segment_id,
                 start,
@@ -156,10 +148,14 @@ pub(super) fn scene_layer(shell: &mut Shell, ui: &mut Ui, state: &mut SceneMapSt
         && response.dragged()
     {
         let moved = (pos - drag.press) / drag.fit.scale.max(1e-6);
-        let x = drag.start[0] + f64::from(moved.x);
-        let z = drag.start[1] + f64::from(moved.y);
+        let point = [
+            drag.start[0] + f64::from(moved.x),
+            drag.start[1] + f64::from(moved.y),
+        ];
         let segment_id = drag.segment_id.clone();
-        super::inspector::send(shell, |shell| shell.place_in_space(&segment_id, x, z));
+        super::inspector::send(shell, |shell| {
+            shell.place_in_scene(&segment_id, view, point)
+        });
     }
     if response.drag_stopped() {
         state.drag = None;
@@ -175,6 +171,95 @@ pub(super) fn scene_layer(shell: &mut Shell, ui: &mut Ui, state: &mut SceneMapSt
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
     }
     paint_map(shell, &painter, &map, fit, room);
+}
+
+/// The tabs along the map's top and the arrow that folds it; a click on a
+/// tab shows its view (opening a folded map), on the arrow folds or opens
+/// it. Whether anything changed.
+fn title_row(ui: &mut Ui, painter: &egui::Painter, state: &mut SceneMapState, rect: Rect) -> bool {
+    let font = FontId::proportional(11.0);
+    let mut left = rect.left() + 10.0;
+    let top = rect.top() + 6.0;
+    let mut changed = false;
+    for (name, view) in TABS {
+        let on = state.view == view;
+        let width = painter
+            .layout_no_wrap(name.to_owned(), font.clone(), tokens::TEXT)
+            .size()
+            .x;
+        let hit = Rect::from_min_size(
+            Pos2::new(left - 4.0, rect.top()),
+            Vec2::new(width + 8.0, MAP_TITLE + 6.0),
+        );
+        let tab = ui.interact(
+            hit,
+            ui.scope_id().with(("scene-map-tab", name)),
+            Sense::click(),
+        );
+        tab.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Tab, true, on, format!("{name} view"))
+        });
+        let color = if on && !state.shut {
+            tokens::TEXT
+        } else {
+            tokens::MUTED
+        };
+        painter.text(
+            Pos2::new(left, top),
+            Align2::LEFT_TOP,
+            name,
+            font.clone(),
+            color,
+        );
+        if on && !state.shut {
+            painter.line_segment(
+                [
+                    Pos2::new(left, top + 14.0),
+                    Pos2::new(left + width, top + 14.0),
+                ],
+                Stroke::new(1.0, tokens::EXPORT),
+            );
+        }
+        if tab.clicked() && (!on || state.shut) {
+            state.view = view;
+            state.shut = false;
+            changed = true;
+        }
+        left += width + 12.0;
+    }
+    let arrow = Rect::from_min_size(
+        Pos2::new(rect.right() - MAP_TITLE - 6.0, rect.top()),
+        Vec2::splat(MAP_TITLE + 6.0),
+    );
+    let fold = ui.interact(arrow, ui.scope_id().with("scene-map-fold"), Sense::click());
+    fold.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, true, !state.shut, "Fold the map")
+    });
+    // Down when open, right when folded.
+    let c = arrow.center();
+    let points = if state.shut {
+        vec![
+            c + Vec2::new(-2.0, -4.0),
+            c + Vec2::new(3.0, 0.0),
+            c + Vec2::new(-2.0, 4.0),
+        ]
+    } else {
+        vec![
+            c + Vec2::new(-4.0, -2.0),
+            c + Vec2::new(4.0, -2.0),
+            c + Vec2::new(0.0, 3.0),
+        ]
+    };
+    painter.add(egui::Shape::convex_polygon(
+        points,
+        tokens::MUTED,
+        Stroke::NONE,
+    ));
+    if fold.clicked() {
+        state.shut = !state.shut;
+        changed = true;
+    }
+    changed
 }
 
 /// Where the open map in `frame` draws the scene.
@@ -206,7 +291,7 @@ fn paint_map(
     let at = |point: [f64; 2]| fit.screen(room, point);
     // The canvas plane, where the default camera sees the picture 1:1.
     painter.line_segment(
-        [at([-1.0, 0.0]), at([1.0, 0.0])],
+        [at(map.plane[0]), at(map.plane[1])],
         Stroke::new(1.0, tokens::FAINT),
     );
     // What the camera sees: a wedge out past the farthest card.
@@ -215,7 +300,7 @@ fn paint_map(
         .cards
         .iter()
         .flat_map(|card| card.ends)
-        .chain([[-1.0, 0.0], [1.0, 0.0]])
+        .chain(map.plane)
         .map(|point| (point[0] - camera.at[0]).hypot(point[1] - camera.at[1]))
         .fold(0.0_f64, f64::max)
         * 1.2;

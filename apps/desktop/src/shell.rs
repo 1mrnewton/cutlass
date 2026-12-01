@@ -17446,7 +17446,7 @@ mod tests {
         let camera = desktop.selected().cloned().unwrap();
         let picture = SegmentId::new("picture");
         // The camera put the flat picture in 3D; the map shows both.
-        let map = desktop.scene_map().unwrap();
+        let map = desktop.scene_map(cutlass_editor::MapView::Top).unwrap();
         assert_eq!(map.camera.segment_id.as_ref(), Some(&camera));
         let start = desktop.space_place(&picture).unwrap();
         let before = desktop.draft().unwrap().clone();
@@ -17482,6 +17482,47 @@ mod tests {
         desktop.undo().unwrap();
         assert!(desktop.space_place(&picture).is_none());
         assert!(desktop.place_in_space(&picture, 0.0, 0.0).is_err());
+    }
+
+    #[test]
+    fn from_the_side_the_map_moves_a_clip_and_the_camera_up_and_in_depth() {
+        use cutlass_editor::MapView;
+        let temp = Temp::new();
+        let mut desktop = camera_desktop(&temp);
+        let camera = desktop.selected().cloned().unwrap();
+        let picture = SegmentId::new("picture");
+        let map = desktop.scene_map(MapView::Side).unwrap();
+        assert_eq!(map.view, MapView::Side);
+        assert_eq!(map.camera.segment_id.as_ref(), Some(&camera));
+        let (width, height) = cutlass_editor::canvas_size(desktop.draft().unwrap());
+        let tall = height / width;
+        // From the side a clip stands at its depth and up the canvas.
+        let top = desktop.space_place(&picture).unwrap();
+        let start = desktop.scene_place(&picture, MapView::Side).unwrap();
+        assert!((start[0] - top[1]).abs() < 1e-12);
+        // Up the map by a tenth of a half width, and nearer by 0.2.
+        desktop
+            .place_in_scene(&picture, MapView::Side, [start[0] + 0.2, start[1] - 0.1])
+            .unwrap();
+        let segment = desktop.selected_segment().unwrap();
+        assert_eq!(segment.id, picture, "the press picks it");
+        assert!((segment.clip.space.z - start[0] - 0.2).abs() < 1e-9);
+        // Stored in half canvas heights: up 0.1 half widths is 0.1 / tall.
+        assert!((segment.clip.transform.y - (-start[1] + 0.1) / tall).abs() < 1e-9);
+        // Across is kept.
+        assert!((desktop.space_place(&picture).unwrap()[0] - top[0]).abs() < 1e-12);
+        // One undo step.
+        desktop.undo().unwrap();
+        assert_eq!(desktop.scene_place(&picture, MapView::Side), Some(start));
+        // The camera rises by its own pose; across stays.
+        desktop.select(Some(camera.clone()));
+        desktop.set_camera_place(0.3, 0.0).unwrap();
+        desktop
+            .place_in_scene(&camera, MapView::Side, [0.5, -0.45])
+            .unwrap();
+        let pose = desktop.camera().unwrap().pose;
+        assert!((pose.x - 0.3).abs() < 1e-12 && (pose.z - 0.5).abs() < 1e-12);
+        assert!((pose.y - 0.45 / tall).abs() < 1e-9, "{}", pose.y);
     }
 
     #[test]

@@ -1,11 +1,13 @@
-//! The scene seen from above: every clip drawn in 3D as a line at its depth
-//! and turn, and the camera with what it sees, so depth can be read and
-//! dragged. Flat clips are drawn flat whatever the camera does, so they are
-//! left out.
+//! The scene seen from above or from the side: every clip drawn in 3D as a
+//! line at its depth and turn (or height and tilt), and the camera with what
+//! it sees, so depth can be read and dragged. Flat clips are drawn flat
+//! whatever the camera does, so they are left out.
 //!
-//! Points are `[x, z]` in half canvas widths: x to the right, z toward the
-//! viewer, the canvas plane at z = 0. The camera with no camera clip stands
-//! at `[0, CAMERA_REACH]` looking down −z.
+//! Points are in half canvas widths, as a map draws them, right and down.
+//! From above they are `[x, z]`: x to the right, z toward the viewer, the
+//! canvas plane at z = 0. From the side they are `[z, −y]`: toward the
+//! viewer to the right and up the canvas up, the camera on the right. The
+//! camera with no camera clip stands `CAMERA_REACH` toward the viewer.
 
 use cutlass_model::{
     CAMERA_REACH, CameraAt, Draft, MaterialRef, SegmentId, TrackAttribute, TrackType, camera_at,
@@ -15,15 +17,26 @@ use cutlass_session::Micros;
 
 use crate::stage::{TextSizes, canvas_size, flat_box};
 
-/// A clip in 3D, from above.
+/// Which way the map looks at the scene.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MapView {
+    /// From above: across and in depth, and each card's turn.
+    #[default]
+    Top,
+    /// From the side: in depth and up, and each card's tilt.
+    Side,
+}
+
+/// A clip in 3D, on the map.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MapCard {
     pub segment_id: SegmentId,
-    /// Its left and right edges.
+    /// Its left and right edges from above; its top and bottom ones from
+    /// the side.
     pub ends: [[f64; 2]; 2],
 }
 
-/// The camera, from above.
+/// The camera, on the map.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MapCamera {
     /// The camera clip seen at this time; `None` for the default camera.
@@ -31,15 +44,20 @@ pub struct MapCamera {
     pub at: [f64; 2],
     /// Which way it looks, as a unit `[x, z]`.
     pub look: [f64; 2],
-    /// Half the angle it sees across, in degrees.
+    /// Half the angle it sees across (from above) or up (from the side),
+    /// in degrees.
     pub half_view: f64,
 }
 
 /// What the scene map shows at one time.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneMap {
+    pub view: MapView,
     pub cards: Vec<MapCard>,
     pub camera: MapCamera,
+    /// The canvas plane's ends, where the default camera sees the picture
+    /// 1:1.
+    pub plane: [[f64; 2]; 2],
 }
 
 /// What a press on the map lands on.
@@ -49,12 +67,20 @@ pub enum MapItem {
     Camera(SegmentId),
 }
 
-/// The scene at `time`, or `None` when nothing there is in 3D and no
-/// camera clip covers it. Hidden rows and hidden clips are left out.
+/// The scene at `time` seen as `view` says, or `None` when nothing there
+/// is in 3D and no camera clip covers it. Hidden rows and hidden clips are
+/// left out.
 #[must_use]
-pub fn scene_map(draft: &Draft, time: Micros, sizes: &dyn TextSizes) -> Option<SceneMap> {
-    let (canvas_w, _) = canvas_size(draft);
+pub fn scene_map(
+    draft: &Draft,
+    time: Micros,
+    sizes: &dyn TextSizes,
+    view: MapView,
+) -> Option<SceneMap> {
+    let (canvas_w, canvas_h) = canvas_size(draft);
     let half = canvas_w / 2.0;
+    // Half the canvas height, in half widths.
+    let tall = canvas_h / canvas_w;
     let mut cards = Vec::new();
     for track in &draft.tracks {
         let picture = matches!(
@@ -78,16 +104,32 @@ pub fn scene_map(draft: &Draft, time: Micros, sizes: &dyn TextSizes) -> Option<S
             let Some(stage) = flat_box(draft, &segment.id, time, sizes) else {
                 continue;
             };
-            // The stage box is in canvas pixels from the top left.
-            let x = (stage.center_x - half) / half;
-            let reach = stage.width / 2.0 / half;
-            // A positive turn takes the right edge away from the viewer.
-            let (sin, cos) = clip.space.rotation_y.to_radians().sin_cos();
             let z = clip.space.z;
-            let ends = [
-                [x - reach * cos, z + reach * sin],
-                [x + reach * cos, z - reach * sin],
-            ];
+            // The stage box is in canvas pixels from the top left.
+            let ends = match view {
+                MapView::Top => {
+                    let x = (stage.center_x - half) / half;
+                    let reach = stage.width / 2.0 / half;
+                    // A positive turn takes the right edge away from the
+                    // viewer.
+                    let (sin, cos) = clip.space.rotation_y.to_radians().sin_cos();
+                    [
+                        [x - reach * cos, z + reach * sin],
+                        [x + reach * cos, z - reach * sin],
+                    ]
+                }
+                MapView::Side => {
+                    // Down the map is down the canvas.
+                    let down = (stage.center_y - canvas_h / 2.0) / half;
+                    let reach = stage.height / 2.0 / half;
+                    // A positive tilt tips the top edge away.
+                    let (sin, cos) = clip.space.rotation_x.to_radians().sin_cos();
+                    [
+                        [z - reach * sin, down - reach * cos],
+                        [z + reach * sin, down + reach * cos],
+                    ]
+                }
+            };
             if ends.iter().flatten().all(|value| value.is_finite()) {
                 cards.push(MapCard {
                     segment_id: segment.id.clone(),
@@ -101,16 +143,42 @@ pub fn scene_map(draft: &Draft, time: Micros, sizes: &dyn TextSizes) -> Option<S
         return None;
     }
     let camera = camera_at(draft, time).unwrap_or(CameraAt::DEFAULT);
-    let (sin, cos) = camera.pan.to_radians().sin_cos();
+    let half_view = field_of_view(camera.lens) / 2.0;
+    let (at, look, half_view, plane) = match view {
+        MapView::Top => {
+            let (sin, cos) = camera.pan.to_radians().sin_cos();
+            (
+                [camera.x, CAMERA_REACH + camera.z],
+                // A positive pan looks right.
+                [sin, -cos],
+                half_view,
+                [[-1.0, 0.0], [1.0, 0.0]],
+            )
+        }
+        MapView::Side => {
+            let (sin, cos) = camera.tilt.to_radians().sin_cos();
+            (
+                // Its height is in half canvas heights.
+                [CAMERA_REACH + camera.z, -camera.y * tall],
+                // A positive tilt looks up, away from the viewer.
+                [-cos, -sin],
+                // The frame is as much shorter than it is wide as the
+                // canvas.
+                (half_view.to_radians().tan() * tall).atan().to_degrees(),
+                [[0.0, -tall], [0.0, tall]],
+            )
+        }
+    };
     Some(SceneMap {
+        view,
         cards,
         camera: MapCamera {
             segment_id,
-            at: [camera.x, CAMERA_REACH + camera.z],
-            // A positive pan looks right.
-            look: [sin, -cos],
-            half_view: field_of_view(camera.lens) / 2.0,
+            at,
+            look,
+            half_view,
         },
+        plane,
     })
 }
 
@@ -155,15 +223,16 @@ impl SceneMap {
     }
 
     /// The smallest `[low, high]` box holding every card, the camera, and
-    /// the canvas plane's width.
+    /// the canvas plane.
     #[must_use]
     pub fn bounds(&self) -> [[f64; 2]; 2] {
-        let mut low = [-1.0_f64, 0.0];
-        let mut high = [1.0_f64, 0.0];
+        let mut low = self.plane[0];
+        let mut high = self.plane[0];
         let points = self
             .cards
             .iter()
             .flat_map(|card| card.ends)
+            .chain(self.plane)
             .chain([self.camera.at]);
         for point in points {
             low = [low[0].min(point[0]), low[1].min(point[1])];
@@ -232,7 +301,7 @@ mod tests {
 
     #[test]
     fn a_clip_in_3d_is_a_line_at_its_depth_and_the_default_camera_looks_at_it() {
-        let map = scene_map(&draft(-0.4, 0.0), Micros(0), &NoText).unwrap();
+        let map = scene_map(&draft(-0.4, 0.0), Micros(0), &NoText, MapView::Top).unwrap();
         assert_eq!(map.cards.len(), 1);
         let [left, right] = map.cards[0].ends;
         // Half the canvas wide, its middle half a half width right.
@@ -249,7 +318,7 @@ mod tests {
 
     #[test]
     fn a_turned_clip_takes_its_right_edge_away() {
-        let map = scene_map(&draft(0.0, 90.0), Micros(0), &NoText).unwrap();
+        let map = scene_map(&draft(0.0, 90.0), Micros(0), &NoText, MapView::Top).unwrap();
         let [left, right] = map.cards[0].ends;
         assert!(
             near(left, [0.5, 0.5]) && near(right, [0.5, -0.5]),
@@ -261,9 +330,9 @@ mod tests {
     fn nothing_in_3d_and_no_camera_is_no_map() {
         let mut flat = draft(0.0, 0.0);
         flat.tracks[0].segments[0].clip.space.on = false;
-        assert!(scene_map(&flat, Micros(0), &NoText).is_none());
+        assert!(scene_map(&flat, Micros(0), &NoText, MapView::Top).is_none());
         // Past the clip's end there is nothing either.
-        assert!(scene_map(&draft(0.0, 0.0), Micros(2_000_000), &NoText).is_none());
+        assert!(scene_map(&draft(0.0, 0.0), Micros(2_000_000), &NoText, MapView::Top).is_none());
     }
 
     #[test]
@@ -283,7 +352,7 @@ mod tests {
         row.kind = TrackType::Camera;
         row.segments.push(camera);
         draft.tracks.insert(0, row);
-        let map = scene_map(&draft, Micros(0), &NoText).unwrap();
+        let map = scene_map(&draft, Micros(0), &NoText, MapView::Top).unwrap();
         assert_eq!(map.camera.segment_id, Some(SegmentId::new("cam")));
         assert!(near(map.camera.at, [-0.3, CAMERA_REACH + 0.5]));
         // Panned right, it looks right and ahead.
@@ -291,13 +360,67 @@ mod tests {
         assert!(map.camera.half_view > 30.0, "a wide lens sees more");
         // A camera alone, with nothing in 3D, still makes a map.
         draft.tracks[1].segments[0].clip.space.on = false;
-        let map = scene_map(&draft, Micros(0), &NoText).unwrap();
+        let map = scene_map(&draft, Micros(0), &NoText, MapView::Top).unwrap();
         assert!(map.cards.is_empty());
     }
 
     #[test]
+    fn from_the_side_a_card_is_a_line_at_its_height_and_tilt() {
+        let mut flat = draft(-0.4, 0.0);
+        let card = &mut flat.tracks[0].segments[0];
+        // Up a quarter of the canvas height, tipped back a quarter turn.
+        card.clip.transform.y = 0.5;
+        card.clip.space.rotation_x = 90.0;
+        let map = scene_map(&flat, Micros(0), &NoText, MapView::Side).unwrap();
+        assert_eq!(map.view, MapView::Side);
+        // Half size, 540 pixels high, so it reaches 0.28125 half widths
+        // either way; its middle 270 pixels up, -0.28125 down the map;
+        // tipped flat, its top edge away from the viewer.
+        let [top, bottom] = map.cards[0].ends;
+        let reach = 270.0 / 960.0;
+        assert!(near(top, [-0.4 - reach, -0.28125]), "{top:?}");
+        assert!(near(bottom, [-0.4 + reach, -0.28125]), "{bottom:?}");
+        // The default camera on the right, looking left, seeing less up
+        // than across on a wide canvas.
+        assert!(near(map.camera.at, [CAMERA_REACH, 0.0]));
+        assert!(near(map.camera.look, [-1.0, 0.0]));
+        let across = field_of_view(50.0) / 2.0;
+        assert!(map.camera.half_view < across && map.camera.half_view > across / 2.0);
+        // The canvas plane is upright, as tall as the canvas.
+        assert!(near(map.plane[0], [0.0, -0.5625]) && near(map.plane[1], [0.0, 0.5625]));
+        let [low, high] = map.bounds();
+        assert!(low[1] <= -0.5625 && high[0] >= CAMERA_REACH);
+    }
+
+    #[test]
+    fn from_the_side_a_raised_camera_tilted_up_stands_high_and_looks_up() {
+        let mut draft = draft(0.0, 0.0);
+        draft.materials.cameras.push(MaterialCamera {
+            id: "lens".into(),
+            ..MaterialCamera::default()
+        });
+        let mut camera = Segment::new("cam", "lens", TimeRange::new(0, 2_000_000));
+        camera.clip.space.on = true;
+        camera.clip.transform.y = 0.4;
+        camera.clip.space.rotation_x = 20.0;
+        let mut row = Track::main("cameras");
+        row.kind = TrackType::Camera;
+        row.segments.push(camera);
+        draft.tracks.insert(0, row);
+        let map = scene_map(&draft, Micros(0), &NoText, MapView::Side).unwrap();
+        // 0.4 half heights is 0.225 half widths, up the map.
+        assert!(
+            near(map.camera.at, [CAMERA_REACH, -0.225]),
+            "{:?}",
+            map.camera.at
+        );
+        // Looking left and up.
+        assert!(map.camera.look[0] < 0.0 && map.camera.look[1] < 0.0);
+    }
+
+    #[test]
     fn a_press_picks_the_camera_first_then_the_nearest_card() {
-        let mut map = scene_map(&draft(-0.4, 0.0), Micros(0), &NoText).unwrap();
+        let mut map = scene_map(&draft(-0.4, 0.0), Micros(0), &NoText, MapView::Top).unwrap();
         let card = MapItem::Card(SegmentId::new("card"));
         assert_eq!(map.pick([0.5, -0.35], 0.1), Some(card.clone()));
         assert_eq!(map.pick([0.5, 0.0], 0.1), None);

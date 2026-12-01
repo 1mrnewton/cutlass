@@ -18933,6 +18933,51 @@ mod tests {
     }
 
     #[test]
+    fn the_scene_maps_tabs_show_the_side_and_the_arrow_folds_it() {
+        use egui_kittest::kittest::Queryable;
+        let (temp, mut shell, _, _) = stage_window("scene-tabs");
+        shell
+            .apply(cutlass_session::Request::SetSpace {
+                segment_id: SegmentId::new("over"),
+                on: true,
+                z: -0.5,
+                rotation_x: 0.0,
+                rotation_y: 0.0,
+            })
+            .unwrap();
+        let mut view = ViewState::new();
+        view.library_shelf = Shelf::Filters;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1280.0, 800.0))
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, view),
+            );
+        harness.run_steps(2);
+        assert_eq!(
+            harness.state().1.scene_map.view,
+            cutlass_editor::MapView::Top
+        );
+        harness.get_by_label("Side view").click();
+        harness.run_steps(2);
+        assert_eq!(
+            harness.state().1.scene_map.view,
+            cutlass_editor::MapView::Side
+        );
+        harness.get_by_label("Fold the map").click();
+        harness.run_steps(2);
+        assert!(harness.state().1.scene_map.shut);
+        // A tab opens a folded map on its view.
+        harness.get_by_label("Top view").click();
+        harness.run_steps(2);
+        let state = &harness.state().1.scene_map;
+        assert!(!state.shut);
+        assert_eq!(state.view, cutlass_editor::MapView::Top);
+        drop(harness);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
     fn dragging_a_corner_scales_and_the_knob_turns_the_selected_clip() {
         let (temp, mut shell, mut view, ctx) = stage_window("stage-grips");
         let placed = view.preview_canvas.expect("the canvas");
@@ -22313,7 +22358,11 @@ mod tests {
         picture(&mut harness, "map");
         let card = SegmentId::new("card");
         let before = harness.state().0.space_place(&card).unwrap();
-        let map = harness.state().0.scene_map().unwrap();
+        let map = harness
+            .state()
+            .0
+            .scene_map(cutlass_editor::MapView::Top)
+            .unwrap();
         let room = scene::open_room(harness.state().1.preview_frame);
         let fit = scene::MapFit::of(map.bounds(), room);
         let line = map

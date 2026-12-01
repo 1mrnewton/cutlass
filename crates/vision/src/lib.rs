@@ -72,6 +72,7 @@ mod person;
 mod portrait;
 mod reframe_job;
 mod relight_job;
+mod remove_job;
 #[cfg(test)]
 mod timed;
 mod yunet;
@@ -110,6 +111,7 @@ pub use mobile_sam::{MOBILE_SAM_WEIGHTS, MobileSam};
 pub use portrait::{PORTRAIT_MODEL, PORTRAIT_SIDE, PORTRAIT_WEIGHTS, Portrait};
 pub use reframe_job::{REFRAME_SIDE, find_subjects, subject_of};
 pub use relight_job::{RELIGHT_SIDE, relight_clip};
+pub use remove_job::remove_clip;
 
 /// The most clicks one selection takes.
 pub const MAX_CLICKS: usize = 32;

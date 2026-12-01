@@ -34,7 +34,7 @@
 //! no draft, so a shell runs it off the main thread. A stopped or failed
 //! job leaves nothing behind.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use cutlass_effects::grow_hole;
@@ -157,7 +157,8 @@ pub(crate) struct Filled {
 }
 
 /// Fill `rgb`'s `hole` (both `width` by `height`) from `near`, each lined
-/// up by `warp` (from its offset; `None` when it cannot be), then with
+/// up by `warp` (from its offset, and whether to search rather than take
+/// the guess; `None` when it cannot be), then with
 /// `invent` for what none of them shows. `before` is the frame before as
 /// filled, which evens out what is invented on both.
 pub(crate) fn fill_frame(
@@ -165,7 +166,7 @@ pub(crate) fn fill_frame(
     hole: &[u8],
     (width, height): (usize, usize),
     near: &[Near<'_>],
-    warp: &mut dyn FnMut(isize) -> Option<Warp>,
+    warp: &mut dyn FnMut(isize, bool) -> Option<Warp>,
     before: Option<&Filled>,
     invent: &mut Invent<'_>,
 ) -> Result<Filled, VisionError> {
@@ -195,12 +196,19 @@ pub(crate) fn fill_frame(
         if other.rgb.len() != rgb.len() || other.hole.len() != hole.len() {
             continue;
         }
-        let Some(warp) = warp(other.offset) else {
+        // The guess first: only when it does not hold is the move
+        // searched for, which takes far longer.
+        let Some(guess) = warp(other.offset, false) else {
             continue;
         };
-        if !still(rgb, &left, other, &warp, width, bounds) {
-            continue;
-        }
+        let warp = if still(rgb, &left, other, &guess, width, bounds) {
+            guess
+        } else {
+            match warp(other.offset, true) {
+                Some(found) if still(rgb, &left, other, &found, width, bounds) => found,
+                _ => continue,
+            }
+        };
         if other.offset == -1 {
             still_before = warp.steady(bounds);
         }
@@ -490,12 +498,18 @@ pub(crate) fn remove_with(
 
     // The frames from `reach` before the one filled to `reach` after.
     let mut window: VecDeque<Held> = VecDeque::new();
+    // Each pair's searched move, from the earlier frame into the later:
+    // the later frame asks for it the other way round.
+    let mut searched: HashMap<(usize, usize), Option<Plane>> = HashMap::new();
     let mut next = 0_usize;
     let mut before: Option<Filled> = None;
     let mut failed = None;
     let mut make = |k: usize| -> Result<Vec<u8>, EnhanceJobError> {
         while window.front().is_some_and(|held| held.at + reach < k) {
             window.pop_front();
+        }
+        if let Some(first) = window.front().map(|held| held.at) {
+            searched.retain(|(a, _), _| *a >= first);
         }
         while next < count && next <= k + reach {
             let (rgb, fw, fh) = read_rgb(&mut frames, next)?;
@@ -541,12 +555,26 @@ pub(crate) fn remove_with(
                 hole: &held.lend,
             })
             .collect();
-        let mut warp = |offset: isize| -> Option<Warp> {
+        let mut warp = |offset: isize, search: bool| -> Option<Warp> {
             let other = window
                 .iter()
                 .find(|held| held.at as isize == k as isize + offset)?;
             let guess = here.world.then(&other.world.inverse()?);
-            let plane = align(&here.backdrop, &other.backdrop, &guess).unwrap_or(guess);
+            let plane = if search {
+                let (early, late) = if offset > 0 { (here, other) } else { (other, here) };
+                let forward = *searched.entry((early.at, late.at)).or_insert_with(|| {
+                    let guess = early.world.then(&late.world.inverse()?);
+                    align(&early.backdrop, &late.backdrop, &guess)
+                });
+                let found = if offset > 0 {
+                    forward
+                } else {
+                    forward.and_then(|plane| plane.inverse())
+                };
+                found.unwrap_or(guess)
+            } else {
+                guess
+            };
             Some(Warp {
                 plane,
                 shrink: f64::from(factor),

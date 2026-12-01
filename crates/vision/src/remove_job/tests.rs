@@ -60,7 +60,7 @@ fn covered(rgb: &[u8], hole: &[u8]) -> Vec<u8> {
 
 /// Lines every frame up where it is.
 #[allow(clippy::unnecessary_wraps)]
-fn same(_: isize) -> Option<Warp> {
+fn same(_: isize, _: bool) -> Option<Warp> {
     Some(Warp::SAME)
 }
 
@@ -261,7 +261,7 @@ fn a_moving_camera_lends_once_lined_up() {
         hole: &moved_hole,
     }];
     // The camera slid five pixels: what is at x here is at x - 5 there.
-    let mut slid = |_| {
+    let mut slid = |_, _| {
         Some(Warp {
             plane: Plane([1.0, 0.0, -5.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]),
             shrink: 1.0,
@@ -278,6 +278,53 @@ fn a_moving_camera_lends_once_lined_up() {
         &mut green(&mut asked),
     )
     .unwrap();
+    assert_eq!(asked, 0);
+    assert_eq!(filled.rgb, pattern(0));
+}
+
+#[test]
+fn the_move_is_searched_only_when_the_guess_does_not_hold() {
+    let here = hole(10, 18);
+    let frame = covered(&pattern(0), &here);
+    let moved_hole = hole(30, 38);
+    let moved = covered(&pattern(5), &moved_hole);
+    let near = [
+        Near {
+            offset: -1,
+            rgb: &pattern(0),
+            hole: &[0; W * H],
+        },
+        Near {
+            offset: 1,
+            rgb: &moved,
+            hole: &moved_hole,
+        },
+    ];
+    // The guess is that nothing moved: right for the frame before, wrong
+    // for the one after, whose search finds the slide.
+    let mut searched = Vec::new();
+    let mut guessed = |offset: isize, search: bool| {
+        if search {
+            searched.push(offset);
+            return Some(Warp {
+                plane: Plane([1.0, 0.0, -5.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]),
+                shrink: 1.0,
+            });
+        }
+        Some(Warp::SAME)
+    };
+    let mut asked = 0;
+    let filled = fill_frame(
+        &frame,
+        &here,
+        (W, H),
+        &near,
+        &mut guessed,
+        None,
+        &mut green(&mut asked),
+    )
+    .unwrap();
+    assert_eq!(searched, [1]);
     assert_eq!(asked, 0);
     assert_eq!(filled.rgb, pattern(0));
 }
@@ -701,12 +748,16 @@ fn trace_a_project_clip() {
     };
     let mut k = 0;
     let started = std::time::Instant::now();
+    let mut filling = std::time::Duration::ZERO;
+    let mut followed_at = None;
     let file = remove_with(
         &readers(),
         &encoders(),
         &mut follower,
         &mut |image, hole| {
+            let timer = std::time::Instant::now();
             let made = inpainter.fill(image, hole)?;
+            filling += timer.elapsed();
             if (from..=to).contains(&k) {
                 let (w, h) = (image.width, image.height);
                 let mut shown = image.rgb.to_vec();
@@ -726,11 +777,20 @@ fn trace_a_project_clip() {
         },
         &ask,
         &temp.0,
-        &mut |_| true,
+        &mut |done| {
+            if done >= 0.5 && followed_at.is_none() {
+                followed_at = Some(started.elapsed());
+            }
+            true
+        },
     )
     .unwrap();
     fs::copy(&file, out.join("traced.mp4")).unwrap();
-    eprintln!("{k} frames invented in {:.2?}", started.elapsed());
+    eprintln!(
+        "{k} frames invented in {:.2?}: following {:.2?}, the fill model {filling:.2?}",
+        started.elapsed(),
+        followed_at.unwrap_or_default()
+    );
 }
 
 /// One traced frame filled with its hole in other shapes: as it is, grown

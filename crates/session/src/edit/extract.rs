@@ -153,7 +153,7 @@ fn sound_is_separate(draft: &Draft, segment: &Segment) -> bool {
         })
 }
 
-fn sound_for(draft: &Draft, id: &SegmentId, video_id: &MaterialId) -> bool {
+pub(super) fn sound_for(draft: &Draft, id: &SegmentId, video_id: &MaterialId) -> bool {
     let Some(segment) = draft
         .tracks
         .iter()

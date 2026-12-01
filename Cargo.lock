@@ -1166,6 +1166,9 @@ dependencies = [
 [[package]]
 name = "cutlass-motion"
 version = "0.8.0"
+dependencies = [
+ "cutlass-jpeg",
+]
 
 [[package]]
 name = "cutlass-mp3"

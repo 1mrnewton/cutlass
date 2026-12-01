@@ -7,6 +7,7 @@
 //! at one end, where the camera is the clip's own, so a preset dropped
 //! over a scene starts or ends on the picture as it is flat.
 
+use crate::camera::CameraAt;
 use crate::materials::{CAMERA_FRAME_MM, CAMERA_LENS_MM};
 use crate::time::Micros;
 
@@ -166,6 +167,26 @@ pub fn camera_preset(id: &str) -> Option<&'static CameraPreset> {
 }
 
 impl CameraPreset {
+    /// `camera` with this move on top at `share` of the way through its
+    /// clip, on a canvas `aspect` times as wide as it is high.
+    #[must_use]
+    pub fn moved(&self, mut camera: CameraAt, share: f64, aspect: f64) -> CameraAt {
+        let step = self.at(share, aspect);
+        camera.x += step.x;
+        camera.y += step.y;
+        camera.z += step.z;
+        camera.tilt += step.tilt;
+        camera.pan += step.pan;
+        camera.roll += step.roll;
+        camera.lens *= step.zoom;
+        if self.hold_size {
+            // The canvas plane is seen at lens over distance: the
+            // distance grows with the lens.
+            camera.z = step.zoom * (CAMERA_REACH + camera.z) - CAMERA_REACH;
+        }
+        camera
+    }
+
     /// The move at `share` of the way through its clip, 0 to 1, on a
     /// canvas `aspect` times as wide as it is high.
     #[must_use]

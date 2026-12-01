@@ -10,7 +10,7 @@
 //! Where camera clips overlap, the one on the top row wins. With none, the
 //! default camera sees the canvas plane pixel for pixel.
 
-use crate::camera_preset::{CAMERA_REACH, camera_preset};
+use crate::camera_preset::camera_preset;
 use crate::keyframe::{clip_at, sample};
 use crate::materials::{CAMERA_LENS_MM, MaterialRef};
 use crate::time::Micros;
@@ -86,19 +86,7 @@ pub fn camera_of(draft: &Draft, segment: &Segment, time: Micros) -> Option<Camer
         } else {
             1.0
         };
-        let step = preset.at(share, aspect);
-        camera.x += step.x;
-        camera.y += step.y;
-        camera.z += step.z;
-        camera.tilt += step.tilt;
-        camera.pan += step.pan;
-        camera.roll += step.roll;
-        camera.lens *= step.zoom;
-        if preset.hold_size {
-            // The canvas plane is seen at lens over distance: the
-            // distance grows with the lens.
-            camera.z = step.zoom * (CAMERA_REACH + camera.z) - CAMERA_REACH;
-        }
+        camera = preset.moved(camera, share, aspect);
     }
     let values = [
         camera.x,
@@ -150,7 +138,7 @@ fn covers(segment: &Segment, time: Micros) -> bool {
 mod tests {
     use super::*;
     use crate::keyframe::put_key;
-    use crate::{MaterialCamera, TimeRange, Track};
+    use crate::{CAMERA_REACH, MaterialCamera, TimeRange, Track};
 
     /// Rows, top first: each a camera row with one camera clip from
     /// `start` for a second, its lens `lens`.

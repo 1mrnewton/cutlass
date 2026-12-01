@@ -915,7 +915,7 @@ pub(super) fn placement(
             send(shell, |shell| shell.set_rotation(value));
         }
         if keys.is_some() {
-            ease_rows(shell, ui, state);
+            ease_rows(shell, ui, state, &EASED_PARTS);
         }
         if rotate_label == Some("Rotate") {
             use cutlass_editor::StageAlign;
@@ -1644,18 +1644,25 @@ fn key_buttons(ui: &mut Ui, keys: &cutlass_editor::ClipKeys, playhead: Micros) -
 /// each curve drawn in its tile, the one easing the span outlined. A
 /// press answers the curve to ease along, or `None` inside for none.
 /// The pose parts the Graphs row can ease, and their names on its chips.
-const EASED_PARTS: [(KeyedSetting, &str); 4] = [
+pub(super) const EASED_PARTS: [(KeyedSetting, &str); 4] = [
     (KeyedSetting::Position, "Position"),
     (KeyedSetting::Scale, "Scale"),
     (KeyedSetting::Rotation, "Rotate"),
     (KeyedSetting::Opacity, "Opacity"),
 ];
 
-/// A chip for each pose part with keys on both sides of the playhead, and
-/// the Graphs row for the one picked: a curve eases that part's keys only.
-fn ease_rows(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
-    let parts: Vec<(KeyedSetting, &str, cutlass_editor::ClipKeys)> = EASED_PARTS
-        .into_iter()
+/// A chip for each of `eased` (a setting and its chip's name) with keys
+/// on both sides of the playhead, and the Graphs row for the one picked: a
+/// curve eases that setting's keys only.
+pub(super) fn ease_rows(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    state: &mut InspectorState,
+    eased: &[(KeyedSetting, &'static str)],
+) {
+    let parts: Vec<(KeyedSetting, &str, cutlass_editor::ClipKeys)> = eased
+        .iter()
+        .copied()
         .filter_map(|(part, name)| {
             let keys = shell.setting_keys(part)?;
             keys.span.is_some().then_some((part, name, keys))

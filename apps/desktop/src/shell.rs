@@ -16732,7 +16732,7 @@ mod tests {
         desktop.set_position(0.5, 0.0).unwrap();
         desktop.set_scale(2.0).unwrap();
         desktop.seek(Micros(1_000_000));
-        let curve = cutlass_editor::key_graphs()[0].name.clone();
+        let curve = "Ease In".to_owned();
         desktop
             .ease_setting_keys(KeyedSetting::Position, Some(curve.clone()))
             .unwrap();
@@ -16854,7 +16854,7 @@ mod tests {
         assert_eq!(desktop.playhead(), Micros(0));
 
         desktop.seek(Micros(1_000_000));
-        let curve = cutlass_editor::key_graphs()[0].name.clone();
+        let curve = "Ease In".to_owned();
         desktop.ease_keyframes(Some(curve.clone())).unwrap();
         assert_eq!(desktop.keys().unwrap().graph, Some(curve));
         desktop.undo().unwrap();
@@ -17378,6 +17378,60 @@ mod tests {
         desktop.add_camera("camera:cutlass-camera-push-in").unwrap();
         desktop.seek(Micros(1_000_000));
         desktop
+    }
+
+    #[test]
+    fn a_cameras_own_keys_show_on_the_timeline_and_ease_along_a_curve() {
+        let temp = Temp::new();
+        let mut desktop = camera_desktop(&temp);
+        let camera = desktop.selected().cloned().unwrap();
+        // Depth keyed at 1 s as it is, then at 3 s half a width back.
+        desktop
+            .toggle_setting_key(super::KeyedSetting::Depth)
+            .unwrap();
+        desktop.seek(Micros(3_000_000));
+        desktop.set_camera_depth(0.5).unwrap();
+        // The keys are on the camera's clip on the timeline.
+        assert_eq!(
+            desktop.clip_key_times(&camera),
+            vec![Micros(1_000_000), Micros(3_000_000)]
+        );
+        // A quarter of the way between, straight: a quarter there.
+        desktop.seek(Micros(1_500_000));
+        let straight = desktop.camera().unwrap().pose.z;
+        assert!((straight - 0.125).abs() < 1e-9, "{straight}");
+        let keys = desktop.setting_keys(super::KeyedSetting::Depth).unwrap();
+        assert_eq!(keys.span, Some(Micros(3_000_000)));
+        assert_eq!(keys.graph, None);
+        // Eased in: not a quarter there yet, and the span names its curve.
+        let curve = "Ease In".to_owned();
+        desktop
+            .ease_setting_keys(super::KeyedSetting::Depth, Some(curve.clone()))
+            .unwrap();
+        let eased = desktop.camera().unwrap().pose.z;
+        assert!((eased - straight).abs() > 0.01, "{eased}");
+        assert_eq!(
+            desktop
+                .setting_keys(super::KeyedSetting::Depth)
+                .unwrap()
+                .graph,
+            Some(curve)
+        );
+        // The lens eases on its own the same way.
+        desktop.seek(Micros(1_000_000));
+        desktop
+            .toggle_setting_key(super::KeyedSetting::CameraLens)
+            .unwrap();
+        desktop.seek(Micros(3_000_000));
+        desktop.set_camera_lens(100.0).unwrap();
+        desktop.seek(Micros(2_000_000));
+        assert!((desktop.camera().unwrap().pose.lens - 75.0).abs() < 1e-9);
+        // One undo puts the depth back to straight.
+        desktop.undo().unwrap();
+        desktop.undo().unwrap();
+        desktop.undo().unwrap();
+        desktop.seek(Micros(1_500_000));
+        assert!((desktop.camera().unwrap().pose.z - straight).abs() < 1e-9);
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! A camera's inspector: its Move, its Lens, and its own pose, Position
 //! (across, up and depth) and Turn (tilt, pan and roll). The move plays on
 //! top of the pose, so the rows show the camera as it is set, not where the
-//! move has taken it. Each number row keys on its own.
+//! move has taken it. Each number row keys on its own; with the playhead
+//! between two keys of one, a Graphs row eases them.
 
 use egui::{ComboBox, Ui};
 
@@ -9,7 +10,7 @@ use crate::shell::{CameraSettings, KeyedSetting, Shell};
 use crate::ui;
 
 use super::inspector::{
-    InspectorState, body, label_row, pair_row, section, send, setting_row, slider,
+    InspectorState, body, ease_rows, label_row, pair_row, section, send, setting_row, slider,
 };
 
 /// Sections that start open.
@@ -18,6 +19,17 @@ pub(super) const SECTIONS: [&str; 4] = [
     "camera-lens",
     "camera-position",
     "camera-turn",
+];
+
+/// The camera's keyed parts the Graphs row can ease, and their names on
+/// its chips.
+const EASED: [(KeyedSetting, &str); 6] = [
+    (KeyedSetting::CameraPosition, "Position"),
+    (KeyedSetting::Depth, "Depth"),
+    (KeyedSetting::CameraTilt, "Tilt"),
+    (KeyedSetting::CameraPan, "Pan"),
+    (KeyedSetting::CameraRoll, "Roll"),
+    (KeyedSetting::CameraLens, "Lens"),
 ];
 
 /// The lens slider's ends, in mm on a 36 mm frame: a wide 12 to a long 200.
@@ -35,6 +47,8 @@ pub(super) fn camera_panel(shell: &mut Shell, ui: &mut Ui, state: &mut Inspector
     lens_section(shell, ui, state, &camera);
     position_section(shell, ui, state, &camera);
     turn_section(shell, ui, state, &camera);
+    // Easing between the camera's own keys, under its rows.
+    body(ui, |ui| ease_rows(shell, ui, state, &EASED));
 }
 
 fn move_section(

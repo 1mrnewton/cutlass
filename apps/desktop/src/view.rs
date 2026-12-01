@@ -18933,6 +18933,41 @@ mod tests {
     }
 
     #[test]
+    fn the_camera_panel_eases_the_cameras_keys_between_two() {
+        let (temp, mut shell, mut view, ctx) = stage_window("camera-graphs");
+        shell.add_camera("camera:cutlass-camera-push-in").unwrap();
+        // Depth keyed at 0.2 s and 0.8 s; the playhead between them.
+        shell.seek(Micros(200_000));
+        shell
+            .toggle_setting_key(crate::shell::KeyedSetting::Depth)
+            .unwrap();
+        shell.seek(Micros(800_000));
+        shell.set_camera_depth(0.5).unwrap();
+        shell.seek(Micros(500_000));
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 1400.0)));
+        let mut frame = |shell: &mut Shell| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: screen,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, &mut view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        frame(&mut shell);
+        let output = frame(&mut shell);
+        assert!(text_pos(&output, "Graphs").is_some(), "the Graphs row");
+        // Past the last key there is no span to ease.
+        shell.seek(Micros(900_000));
+        frame(&mut shell);
+        let output = frame(&mut shell);
+        assert!(text_pos(&output, "Graphs").is_none());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
     fn the_scene_maps_tabs_show_the_side_and_the_arrow_folds_it() {
         use egui_kittest::kittest::Queryable;
         let (temp, mut shell, _, _) = stage_window("scene-tabs");

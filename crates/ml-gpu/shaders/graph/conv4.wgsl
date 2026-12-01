@@ -54,8 +54,17 @@ struct Params {
 @group(0) @binding(1) var<storage, read> w: array<f32>;
 @group(0) @binding(2) var<storage, read> extra: array<f32>;
 @group(0) @binding(3) var<storage, read> residual: array<f32>;
-@group(0) @binding(4) var<storage, read_write> out: array<f32>;
+@group(0) @binding(4) var<storage, read_write> out: array<f32>; // out in ones
+@group(0) @binding(4) var<storage, read_write> out: array<vec4<f32>>; // out in fours
 @group(0) @binding(5) var<uniform> p: Params;
+
+// The first `count` of `v` into `out` from `at` on: four at a time where
+// every output comes in fours (`at` then a multiple of four), which ran
+// linears with few inputs and many outputs up to a tenth quicker.
+fn put(at: u32, v: vec4<f32>, count: u32) {
+    out[at / 4u] = v; // out in fours
+    for (var j = 0u; j < count; j++) { out[at + j] = v[j]; } // out in ones
+}
 
 // Each of the tile's 128 rows by its four steps of four; each step by the
 // tile's 64 columns, four to a vector; and where each row's window
@@ -185,17 +194,21 @@ fn main(
         if (row < p.m) {
             // unroll h 2
             {
-                let sum = acc[i * 2u + h];
-                for (var j = 0u; j < 4u; j++) {
-                    let col = col0 + h * 32u + local.x * 4u + j;
-                    if (col < p.n) {
-                        if (p.chunk > 0u) {
-                            out[(group.z * p.m + row) * p.n + col] = f32(sum[j]);
-                        } else {
-                            let channel = g * p.n + col;
-                            let at = (p.first + row) * p.out_c + channel;
-                            out[at] = finish(f32(sum[j]), channel, at);
+                let col = col0 + h * 32u + local.x * 4u;
+                if (col < p.n) {
+                    let count = min(4u, p.n - col);
+                    var v = vec4<f32>(acc[i * 2u + h]);
+                    if (p.chunk > 0u) {
+                        put((group.z * p.m + row) * p.n + col, v, count);
+                    } else {
+                        let channel = g * p.n + col;
+                        let at = (p.first + row) * p.out_c + channel;
+                        // unroll j 4
+                        if (j < count) {
+                            v[j] = finish(v[j], channel + j, at + j);
                         }
+                        // end unroll
+                        put(at, v, count);
                     }
                 }
             }

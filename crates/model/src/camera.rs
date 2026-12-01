@@ -96,7 +96,13 @@ pub fn camera_of(draft: &Draft, segment: &Segment, time: Micros) -> Option<Camer
         } else {
             0.0
         };
-        let step = preset.at(share);
+        let (wide, high) = (draft.canvas_config.width, draft.canvas_config.height);
+        let aspect = if wide > 0 && high > 0 {
+            f64::from(wide) / f64::from(high)
+        } else {
+            1.0
+        };
+        let step = preset.at(share, aspect);
         camera.x += step.x;
         camera.y += step.y;
         camera.z += step.z;

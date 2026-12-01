@@ -28,8 +28,10 @@ pub const REMOVAL: &str = "removal";
 /// The most the hole grows, as a share of the picture's short side.
 pub const GROW_REACH: f64 = 0.03;
 
-/// The grow a new removal starts with: about 10 pixels at 1080p.
-pub const DEFAULT_GROW: f64 = 0.3;
+/// The grow a new removal starts with: about 16 pixels at 1080p, enough
+/// that stray hair and a soft edge left by the follower do not seed the
+/// fill.
+pub const DEFAULT_GROW: f64 = 0.5;
 
 fn default_grow() -> f64 {
     DEFAULT_GROW
@@ -205,7 +207,7 @@ mod tests {
             ..Removal::default()
         };
         assert_eq!(removal.grow_pixels(1920, 1080), 32);
-        assert_eq!(Removal::default().grow_pixels(1920, 1080), 10);
+        assert_eq!(Removal::default().grow_pixels(1920, 1080), 16);
     }
 
     #[test]

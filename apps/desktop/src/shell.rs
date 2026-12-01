@@ -10366,6 +10366,10 @@ fn clip_name(draft: &Draft, segment: &Segment) -> String {
         Some(MaterialRef::Text(text)) if !text.content.is_empty() => text.content.clone(),
         Some(MaterialRef::Draft(compound)) if !compound.name.is_empty() => compound.name.clone(),
         Some(MaterialRef::Shape(shape)) if !shape.name.is_empty() => shape.name.clone(),
+        // A camera is named for its move.
+        Some(MaterialRef::Camera(camera)) => cutlass_model::camera_preset(&camera.preset)
+            .map_or("Camera", |preset| preset.name)
+            .to_owned(),
         _ => segment.id.as_str().to_owned(),
     }
 }
@@ -10380,6 +10384,13 @@ fn material_label(draft: &Draft, id: &MaterialId) -> (String, Option<String>, Wo
             text.words.clone(),
         ),
         Some(MaterialRef::Color(color)) => (color.solid_color.clone(), None, Default::default()),
+        Some(MaterialRef::Camera(camera)) => (
+            cutlass_model::camera_preset(&camera.preset)
+                .map_or("Camera", |preset| preset.name)
+                .to_owned(),
+            None,
+            Default::default(),
+        ),
         _ => (id.as_str().to_owned(), None, Default::default()),
     }
 }
@@ -17316,6 +17327,8 @@ mod tests {
         assert_eq!(*kind, TrackType::Camera);
         assert_eq!(segment.target.duration, preset.duration);
         assert_eq!(draft.materials.cameras[0].preset, preset.id);
+        assert_eq!(super::clip_name(draft, segment), "Orbit Left");
+        assert_eq!(desktop.inspection().unwrap().material, "Orbit Left");
         // The flat picture went into 3D so the camera sees it.
         let picture = draft.tracks.iter().flat_map(|track| &track.segments);
         assert!(

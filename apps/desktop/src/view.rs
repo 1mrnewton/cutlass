@@ -3357,22 +3357,34 @@ fn paint_camera_mark(painter: &egui::Painter, rect: Rect, preset: &cutlass_model
         low = [low[0].min(point[0]), low[1].min(point[1])];
         high = [high[0].max(point[0]), high[1].max(point[1])];
     }
-    let span = (high[0] - low[0]).max(high[1] - low[1]).max(1e-6);
-    let side = rect.width().min(rect.height()) * 0.62;
-    let middle = [(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0];
+    // Clear of the length at the top right.
+    let room = Rect::from_min_max(
+        rect.left_top() + Vec2::new(14.0, 26.0),
+        rect.right_bottom() - Vec2::new(14.0, 12.0),
+    );
     // Seen from above, away runs down the card; from the side, right, with
     // up up.
+    let (wide, tall) = if sketch.from_side {
+        (high[1] - low[1], high[0] - low[0])
+    } else {
+        (high[0] - low[0], high[1] - low[1])
+    };
+    let scale = (f64::from(room.width()) / wide.max(1e-6))
+        .min(f64::from(room.height()) / tall.max(1e-6)) as f32;
+    let middle = [(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0];
     let at = |point: [f64; 2]| -> Pos2 {
-        let across = ((point[0] - middle[0]) / span) as f32 * side;
-        let away = ((point[1] - middle[1]) / span) as f32 * side;
+        let across = (point[0] - middle[0]) as f32 * scale;
+        let away = (point[1] - middle[1]) as f32 * scale;
         if sketch.from_side {
-            rect.center() + Vec2::new(away, -across)
+            room.center() + Vec2::new(away, -across)
         } else {
-            rect.center() + Vec2::new(across, away)
+            room.center() + Vec2::new(across, away)
         }
     };
-    let plane = egui::Stroke::new(3.0, tokens::MUTED);
-    painter.line_segment([at([-1.0, 0.0]), at([1.0, 0.0])], plane);
+    painter.line_segment(
+        [at([-1.0, 0.0]), at([1.0, 0.0])],
+        egui::Stroke::new(3.0, tokens::MUTED),
+    );
     let path: Vec<Pos2> = sketch.path.iter().map(|point| at(*point)).collect();
     painter.add(egui::Shape::line(
         path.clone(),
@@ -3381,11 +3393,26 @@ fn paint_camera_mark(painter: &egui::Painter, rect: Rect, preset: &cutlass_model
     if let Some(start) = path.first() {
         painter.circle_stroke(*start, 3.0, egui::Stroke::new(1.5, tokens::MUTED));
     }
+    if let [.., before, end] = path.as_slice() {
+        // An arrowhead the way the camera goes.
+        let along = (*end - *before).normalized();
+        if along.is_finite() {
+            let across = Vec2::new(-along.y, along.x);
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    *end + along * 5.0,
+                    *end - along * 4.0 + across * 5.0,
+                    *end - along * 4.0 - across * 5.0,
+                ],
+                tokens::TEXT,
+                egui::Stroke::NONE,
+            ));
+        }
+    }
     if let Some(end) = path.last() {
-        painter.circle_filled(*end, 4.0, tokens::TEXT);
         let zoom = sketch.zoom.last().copied().unwrap_or(1.0) as f32;
         if zoom > 1.01 {
-            painter.circle_stroke(*end, 4.0 + 4.0 * zoom, egui::Stroke::new(1.5, tokens::TEXT));
+            painter.circle_stroke(*end, 4.0 + 2.5 * zoom, egui::Stroke::new(1.5, tokens::TEXT));
         }
     }
 }
@@ -22058,6 +22085,107 @@ mod tests {
         assert!(!kinds.audio);
         assert!(kinds.text && kinds.overlay);
         assert!(harness.state().1.linkage_kinds.is_none());
+        drop(harness);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    /// The Camera shelf in the drawn window: its cards, then a click on
+    /// Orbit Left over a flat photo and a card, the preview at the start and
+    /// near the end of the move. Run by hand with `--ignored`; with
+    /// `CUTLASS_RENDER_DIR` set the window pictures are kept there, and the
+    /// photos are read from `CUTLASS_CAMERA_ASSETS` (`floor.png`, `card1.png`).
+    #[test]
+    #[ignore = "draws the window with the real renderer"]
+    fn the_camera_shelf_in_the_drawn_window() {
+        let Some(assets) = std::env::var_os("CUTLASS_CAMERA_ASSETS").map(std::path::PathBuf::from)
+        else {
+            return;
+        };
+        let temp =
+            std::env::temp_dir().join(format!("cutlass-camera-shelf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let mut draft = cutlass_model::Draft::empty("draft");
+        let mut add = |id: &str, file: &str, size: (i32, i32)| {
+            let mut photo = cutlass_model::MaterialVideo::new(id);
+            photo.kind = "photo".into();
+            (photo.width, photo.height) = size;
+            photo.duration = Micros(10_000_000);
+            photo.path = temp.join(file).display().to_string();
+            draft.materials.videos.push(photo);
+        };
+        add("floor", "floor.png", (1920, 1080));
+        add("card", "card1.png", (960, 640));
+        let mut floor = cutlass_model::Segment::new(
+            "floor",
+            "floor",
+            cutlass_model::TimeRange::new(0, 6_000_000),
+        );
+        floor.source_range = Some(cutlass_model::TimeRange::new(0, 6_000_000));
+        draft.tracks[0].segments.push(floor);
+        let mut over = cutlass_model::Track::main(TrackId::new("over"));
+        over.flag = cutlass_model::TrackFlag::SubVideo;
+        let mut card = cutlass_model::Segment::new(
+            "card",
+            "card",
+            cutlass_model::TimeRange::new(0, 6_000_000),
+        );
+        card.source_range = Some(cutlass_model::TimeRange::new(0, 6_000_000));
+        card.uniform_scale.value = 0.5;
+        card.clip.scale.x = 0.5;
+        card.clip.scale.y = 0.5;
+        over.segments.push(card);
+        draft.tracks.insert(0, over);
+        std::fs::create_dir_all(&temp).unwrap();
+        for file in ["floor.png", "card1.png"] {
+            std::fs::copy(assets.join(file), temp.join(file)).unwrap();
+        }
+        cutlass_store::Folder::new(draft).save(&temp).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        let mut view = ViewState::new();
+        view.library_shelf = Shelf::Camera;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1600.0, 1000.0))
+            .allow_missing_glyphs()
+            .wgpu()
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, view),
+            );
+        let keep = std::env::var_os("CUTLASS_RENDER_DIR").map(std::path::PathBuf::from);
+        let picture = |harness: &mut egui_kittest::Harness<'_, (Shell, ViewState)>, name: &str| {
+            for _ in 0..40 {
+                harness.run_steps(1);
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            let image = window_image(harness);
+            if let Some(dir) = &keep {
+                std::fs::create_dir_all(dir).unwrap();
+                image.save(dir.join(format!("{name}.png"))).unwrap();
+            }
+        };
+        picture(&mut harness, "shelf");
+        // What the card's add button does.
+        harness
+            .state_mut()
+            .0
+            .add_camera("camera:cutlass-camera-orbit-left")
+            .unwrap();
+        harness.run_steps(2);
+        assert!(
+            harness
+                .state()
+                .0
+                .draft()
+                .unwrap()
+                .tracks
+                .iter()
+                .any(|track| track.kind == cutlass_model::TrackType::Camera)
+        );
+        picture(&mut harness, "start");
+        harness.state_mut().0.seek(Micros(3_900_000));
+        picture(&mut harness, "end");
         drop(harness);
         let _ = std::fs::remove_dir_all(&temp);
     }

@@ -78,6 +78,13 @@ impl Weights {
         safetensors::read(bytes)
     }
 
+    /// Every tensor as a safetensors file of 32-bit floats, which
+    /// [`Weights::safetensors`] reads back as they are.
+    #[must_use]
+    pub fn to_safetensors(&self) -> Vec<u8> {
+        safetensors::write(self)
+    }
+
     /// Reads either format, told apart by the bytes and not the name.
     ///
     /// # Errors

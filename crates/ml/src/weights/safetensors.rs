@@ -10,6 +10,55 @@ use crate::MlError;
 /// How deep the header's arrays and objects may nest.
 const DEPTH: usize = 16;
 
+/// `weights` as a safetensors file: every tensor as 32-bit floats, in
+/// name order.
+pub(super) fn write(weights: &Weights) -> Vec<u8> {
+    let mut header = String::from("{");
+    let mut at = 0_usize;
+    for (i, (name, stored)) in weights.tensors.iter().enumerate() {
+        if i > 0 {
+            header.push(',');
+        }
+        let end = at + stored.values.len() * 4;
+        let shape: Vec<String> = stored.shape.iter().map(usize::to_string).collect();
+        header.push_str(&format!(
+            "{}:{{\"dtype\":\"F32\",\"shape\":[{}],\"data_offsets\":[{at},{end}]}}",
+            quoted(name),
+            shape.join(",")
+        ));
+        at = end;
+    }
+    header.push('}');
+    // The data starts on a multiple of eight, as the format asks.
+    while (header.len() + 8) % 8 != 0 {
+        header.push(' ');
+    }
+    let mut out = Vec::with_capacity(8 + header.len() + at);
+    out.extend_from_slice(&(header.len() as u64).to_le_bytes());
+    out.extend_from_slice(header.as_bytes());
+    for stored in weights.tensors.values() {
+        for v in &stored.values {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    out
+}
+
+/// `text` as a JSON string.
+fn quoted(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 pub(super) fn read(bytes: &[u8]) -> Result<Weights, MlError> {
     let mut r = Reader::new(bytes);
     let length = Reader::length(r.u64()?)?;
@@ -250,6 +299,20 @@ mod tests {
             "aé😀\"\n" : {"dtype":"F32","shape":[],"data_offsets":[0,4]} } "#;
         let weights = read(&file(header, &1.5_f32.to_le_bytes())).unwrap();
         assert_eq!(weights.get("a\u{e9}\u{1f600}\"\n", &[]).unwrap(), [1.5]);
+    }
+
+    #[test]
+    fn what_is_written_reads_back() {
+        let header = r#"{"b.x":{"dtype":"F32","shape":[2,1],"data_offsets":[0,8]},
+            "a\"\n":{"dtype":"F32","shape":[],"data_offsets":[8,12]}}"#;
+        let data: Vec<u8> = [1.5_f32, -2.0, 7.25]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let weights = read(&file(header, &data)).unwrap();
+        let written = write(&weights);
+        assert_eq!(u64::from_le_bytes(written[..8].try_into().unwrap()) % 8, 0);
+        assert_eq!(read(&written).unwrap(), weights);
     }
 
     #[test]

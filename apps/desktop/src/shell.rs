@@ -77,6 +77,7 @@ mod relight;
 mod render;
 mod select;
 mod shape;
+mod slip;
 mod sound;
 mod speech_model;
 mod stable;
@@ -945,6 +946,8 @@ pub struct Shell {
     /// says whether it takes the other's place.
     asked_transition: Option<Request>,
     clip_drag: Option<ClipDrag>,
+    /// An Option-drag slipping a clip's media under it.
+    slip_drag: Option<slip::SlipDrag>,
     /// A clip whose drag Escape called off; its release does nothing.
     escaped_drag: Option<SegmentId>,
     pending_trim: Option<PendingTrim>,
@@ -1138,6 +1141,7 @@ impl Shell {
             selected_transition: None,
             asked_transition: None,
             clip_drag: None,
+            slip_drag: None,
             escaped_drag: None,
             pending_trim: None,
             pending_moves: Vec::new(),
@@ -3678,8 +3682,12 @@ impl Shell {
     }
 
     /// Escape during a drag: the clip goes back and the release that follows
-    /// does nothing. The draft is not written.
+    /// does nothing. The draft is not written, except to put back the media
+    /// a slip moved.
     pub fn escape_clip_drag(&mut self) {
+        if let Err(error) = self.escape_slip() {
+            cutlass_logger::warn!("the slip could not go back: {error}");
+        }
         self.escaped_drag = self.clip_drag.take().map(|drag| drag.id);
         self.pending_trim = None;
         self.pending_moves.clear();

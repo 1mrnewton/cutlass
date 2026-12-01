@@ -37,6 +37,7 @@ mod replace;
 mod reverse;
 mod rotate;
 mod shape;
+mod slip;
 mod speed;
 mod split;
 mod stable;
@@ -256,6 +257,9 @@ pub enum EditError {
     /// A clip would end past [`MAX_TIMELINE`], or its length or start
     /// does not fit a time at all.
     TooLong,
+    /// A slip moves which part of the media a clip plays: a still, a
+    /// title, an effect or any clip without a source range has none.
+    NothingToSlip,
 }
 
 /// The latest time a clip may end: 24 hours, in microseconds. Past it a
@@ -297,6 +301,7 @@ impl std::fmt::Display for EditError {
             Self::DuplicateBeat => "a beat is already at that time",
             Self::NotAudio => "the clip is not on an audio track",
             Self::NotVideo => "the clip is not a video clip",
+            Self::NothingToSlip => "the clip plays no stretch of video or sound to slip",
             Self::FlowRate => "the frame rate is not 30, 50 or 60",
             Self::Relight => "a relight preset, strength, color or angle is not one it stores",
             Self::Reframe => "a reframe ratio, stability or speed is not one it offers",
@@ -415,6 +420,10 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             edge,
             time,
         } => trim(draft, segment_id, *edge, *time),
+        Request::Slip {
+            segment_id,
+            source_start,
+        } => slip::slip(draft, segment_id, *source_start),
         Request::SetWords { material_id, words } => set_words(draft, material_id, words.clone()),
         Request::AddCaption {
             source_id,

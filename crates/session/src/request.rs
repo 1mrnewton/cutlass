@@ -100,6 +100,14 @@ pub enum Request {
         edge: TrimEdge,
         time: Micros,
     },
+    /// Play another stretch of the media in the same place: the clip keeps
+    /// its timeline start and length, and its source starts at
+    /// `source_start`. The source length, speed and keys stay. The
+    /// picture's own sound, when it is a clip of its own, slips with it.
+    Slip {
+        segment_id: SegmentId,
+        source_start: Micros,
+    },
     /// Replace the recognized words and the current words on one text material.
     ///
     /// Word times are milliseconds. The caption string becomes those words

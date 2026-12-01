@@ -7,6 +7,9 @@ move: Move a clip to a timeline start (microseconds) on a lane of its kind, the 
 trim: Move one edge (start or end) of a clip to a timeline time in microseconds; the other edge stays, and the media must reach that far.
 {"op":"trim","segment_id":"a","edge":"start","time":500000}
 
+slip: Play another part of a video or sound clip's media in the same place: the clip keeps its timeline start and length, and its media starts at source_start (microseconds into the file), which must leave the clip's whole length inside the media. Keys, speed and effects stay; the picture's sound slips with it when it was extracted to its own clip. A still, a title or an effect has nothing to slip.
+{"op":"slip","segment_id":"a","source_start":2000000}
+
 set_words: Replace the words of a caption's text material (its material_id from draft.query). words is three parallel arrays; start_time and end_time are milliseconds from the caption's start, text the words; the caption reads the words joined by spaces, and a word "\n" breaks the line.
 {"op":"set_words","material_id":"cap-1-text","words":{"start_time":[0,400],"end_time":[400,900],"text":["Hello","again"]}}
 

@@ -627,6 +627,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::Place { .. } => "place",
         Request::Move { .. } => "move",
         Request::Trim { .. } => "trim",
+        Request::Slip { .. } => "slip",
         Request::SetWords { .. } => "set_words",
         Request::AddCaption { .. } => "add_caption",
         Request::RecaptionClip { .. } => "recaption_clip",

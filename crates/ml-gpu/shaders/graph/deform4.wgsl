@@ -6,10 +6,19 @@
 // 2k + 1 (across) of its pixel, its mask channel k. Bias, scale and the
 // activation are applied as the sums are stored; there is no residual.
 // 128 rows by 64 columns per workgroup of 128, 8 by 8 per invocation, 16
-// steps at a time. In half each tile's 16 steps are summed in f16 and the
-// tiles in f32; in f32 every step goes straight into the sums, as in
-// conv4.wgsl (a line ending `// in half` or `// in f32` is kept only in
-// that precision).
+// steps at a time, laid out over the invocations as conv4.wgsl lays them.
+// In half each tile's 16 steps are summed in f16 and the tiles in f32; in
+// f32 every step goes straight into the sums, as in conv4.wgsl (a line
+// ending `// in half` or `// in f32` is kept only in that precision).
+//
+// When the channels come sixteen at a time, each run of 16 steps is of
+// one tap, and each row's four corners and their weights (zero outside,
+// times the mask) are worked out once a tap into `corners` and `weights`,
+// so the loads are four reads and no tests: the 7x7 branch of BiRefNet's
+// decoder at 192x192 (BiRefNet at 768) went from 14.3 to 10.7 ms on the
+// M5 Pro. Loading the next run while one is multiplied, with the table
+// kept for two taps or with each invocation keeping its own row's corners,
+// took 12.1 ms.
 
 struct Params {
     m: u32,
@@ -50,6 +59,10 @@ var<workgroup> tile_a: array<vec4<hf>, 512>;
 var<workgroup> tile_b: array<vec4<hf>, 256>;
 // Each row's pixel, its window's top and left, and whether it is a row.
 var<workgroup> starts: array<vec4<i32>, 128>;
+// Each row's four corners for the tap at hand, in fours of channels from
+// the start of `x`, and their weights.
+var<workgroup> corners: array<vec4<i32>, 128>;
+var<workgroup> weights: array<vec4<f32>, 128>;
 
 // Four channels from `c4` of pixel (`y`, `x0`) of image `image`, zero
 // outside.
@@ -59,6 +72,50 @@ fn corner(image: i32, y: f32, x0: f32, c4: i32) -> vec4<f32> {
     }
     let c = i32(p.in_c) / 4;
     return x[((image * i32(p.in_h) + i32(y)) * i32(p.in_w) + i32(x0)) * c + c4];
+}
+
+// Where row `row` reads tap `tap`'s four corners, and how much of each.
+fn sample(row: u32, tap: u32) {
+    let s = starts[row];
+    var at = vec4<i32>(0);
+    var weight = vec4<f32>(0.0);
+    if (s.w == 1) {
+        let taps = p.kh * p.kw;
+        let pixel = u32(s.x);
+        let ky = tap / p.kw;
+        let kx = tap - ky * p.kw;
+        let dy = offsets[(pixel * taps + tap) * 2u];
+        let dx = offsets[(pixel * taps + tap) * 2u + 1u];
+        let m = mask[pixel * taps + tap];
+        let sy = f32(s.y + i32(ky * p.dh)) + dy;
+        let sx = f32(s.z + i32(kx * p.dw)) + dx;
+        if (sy > -1.0 && sx > -1.0 && sy < f32(p.in_h) && sx < f32(p.in_w)) {
+            let image = i32(pixel / (p.out_h * p.out_w));
+            let c = i32(p.in_c) / 4;
+            let y0 = floor(sy);
+            let x0 = floor(sx);
+            let ly = sy - y0;
+            let lx = sx - x0;
+            let ys = vec4<f32>(y0, y0, y0 + 1.0, y0 + 1.0);
+            let xs = vec4<f32>(x0, x0 + 1.0, x0, x0 + 1.0);
+            let share = vec4<f32>(
+                (1.0 - ly) * (1.0 - lx) * m,
+                (1.0 - ly) * lx * m,
+                ly * (1.0 - lx) * m,
+                ly * lx * m,
+            );
+            for (var j = 0u; j < 4u; j++) {
+                let inside = ys[j] >= 0.0 && xs[j] >= 0.0 && ys[j] < f32(p.in_h)
+                    && xs[j] < f32(p.in_w);
+                if (inside) {
+                    at[j] = ((image * i32(p.in_h) + i32(ys[j])) * i32(p.in_w) + i32(xs[j])) * c;
+                    weight[j] = share[j];
+                }
+            }
+        }
+    }
+    corners[row] = at;
+    weights[row] = weight;
 }
 
 fn finish(sum: f32, channel: u32) -> f32 {
@@ -96,8 +153,27 @@ fn main(
     }
     workgroupBarrier();
 
+    let by_tap = p.in_c % 16u == 0u;
     var acc: array<vec4<f32>, 16>;
     for (var k0 = 0u; k0 < p.k; k0 += 16u) {
+        if (by_tap) {
+            if (k0 % p.in_c == 0u) {
+                sample(index, k0 / p.in_c);
+                workgroupBarrier();
+            }
+            let c4 = i32((k0 % p.in_c) / 4u);
+            // unroll q 4
+            {
+                let at = index + q * 128u;
+                let row = at / 4u;
+                let kq = at % 4u;
+                let i = corners[row] + vec4<i32>(c4 + i32(kq));
+                let v = weights[row];
+                let four = v.x * x[i.x] + v.y * x[i.y] + v.z * x[i.z] + v.w * x[i.w];
+                tile_a[row * 4u + kq] = vec4<hf>(four);
+            }
+            // end unroll
+        } else {
         // unroll q 4
         {
             let at = index + q * 128u;
@@ -133,6 +209,7 @@ fn main(
             tile_a[row * 4u + kq] = vec4<hf>(four);
         }
         // end unroll
+        }
         // unroll q 2
         {
             let at = index + q * 128u;
@@ -159,12 +236,12 @@ fn main(
         for (var kq = 0u; kq < 4u; kq++) {
             var a: array<vec4<hf>, 8>;
             // unroll r 8
-            a[r] = tile_a[(local.y * 8u + r) * 4u + kq];
+            a[r] = tile_a[(local.y + r * 16u) * 4u + kq];
             // end unroll
             // unroll t 4
             {
-                let b0 = tile_b[(kq * 4u + t) * 16u + local.x * 2u];
-                let b1 = tile_b[(kq * 4u + t) * 16u + local.x * 2u + 1u];
+                let b0 = tile_b[(kq * 4u + t) * 16u + local.x];
+                let b1 = tile_b[(kq * 4u + t) * 16u + local.x + 8u];
                 // unroll r 8
                 part[r * 2u] = fma(vec4<hf>(a[r][t]), b0, part[r * 2u]); // in half
                 part[r * 2u + 1u] = fma(vec4<hf>(a[r][t]), b1, part[r * 2u + 1u]); // in half
@@ -181,13 +258,13 @@ fn main(
     }
     // unroll i 8
     {
-        let row = row0 + local.y * 8u + i;
+        let row = row0 + local.y + i * 16u;
         if (row < p.m) {
             // unroll h 2
             {
                 let sum = acc[i * 2u + h];
                 for (var j = 0u; j < 4u; j++) {
-                    let col = col0 + local.x * 8u + h * 4u + j;
+                    let col = col0 + h * 32u + local.x * 4u + j;
                     if (col < p.n) {
                         out[row * p.out_c + col] = finish(f32(sum[j]), col);
                     }

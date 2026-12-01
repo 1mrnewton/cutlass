@@ -221,10 +221,12 @@ fn convolutions_match_the_cpu() {
 fn a_deformable_convolution_matches_the_cpu() {
     let Some(gpu) = gpu() else { return };
     // Channels in fours are read as the multiply loads them (and in half
-    // precision too), six through a strip of laid-out windows. Two images,
-    // outputs past one tile of 64, and offsets that reach past the edge.
+    // precision too), in sixteens with each tap's corners worked out once,
+    // six through a strip of laid-out windows. Two images, outputs past one
+    // tile of 64, and offsets that reach past the edge.
     for (side, pad, channels, outputs, images) in [
         (3, 1, 12, 20, 1),
+        (3, 1, 16, 20, 1),
         (1, 0, 12, 20, 1),
         (7, 3, 12, 20, 1),
         (3, 1, 6, 20, 1),

@@ -45,7 +45,7 @@ pub use delegate::{
     CHILD_TOOLS, DELEGATE, Delegating, definitions_with_delegate, delegate_definition,
 };
 pub use draft::{
-    ApplyInput, ApplyMode, ApplyResult, DraftError, DraftQuery, DraftTools, FullSnapshot,
+    ApplyInput, ApplyMode, ApplyResult, DraftError, DraftQuery, DraftTools, FollowUp, FullSnapshot,
     MaterialSnapshot, MaterialsSnapshot, ProjectSnapshot, QueryView, RangeSnapshot, Remembered,
     SegmentDetail, SegmentSnapshot, TrackSnapshot, request_name,
 };

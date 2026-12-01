@@ -499,11 +499,34 @@ struct Committed {
 /// The most request ids kept; past it the oldest are forgotten together.
 const REMEMBERED_LIMIT: usize = 1024;
 
+/// What the app adds to a committed combo, in the same undo step: given
+/// the draft after the combo and the combo's requests, the requests that
+/// follow them (a camera's backdrop grown to fill its move, say). The rules
+/// that work these out live above this crate, so the app hands them in.
+pub struct FollowUp(Box<FollowUpFn>);
+
+/// The rule a [`FollowUp`] runs.
+type FollowUpFn = dyn Fn(&Draft, &[Request]) -> Vec<Request>;
+
+impl FollowUp {
+    #[must_use]
+    pub fn new(follow: impl Fn(&Draft, &[Request]) -> Vec<Request> + 'static) -> Self {
+        Self(Box::new(follow))
+    }
+}
+
+impl fmt::Debug for FollowUp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("FollowUp")
+    }
+}
+
 /// Draft queries and combos for one open session.
 #[derive(Debug)]
 pub struct DraftTools {
     session: Session,
     idempotent: HashMap<String, Committed>,
+    follow_up: Option<FollowUp>,
 }
 
 impl DraftTools {
@@ -513,7 +536,15 @@ impl DraftTools {
         Self {
             session,
             idempotent: HashMap::new(),
+            follow_up: None,
         }
+    }
+
+    /// These tools with `follow_up` adding to each combo they commit.
+    #[must_use]
+    pub fn with_follow_up(mut self, follow_up: FollowUp) -> Self {
+        self.follow_up = Some(follow_up);
+        self
     }
 
     /// The session these tools read and write.
@@ -603,7 +634,9 @@ impl DraftTools {
         mode: ApplyMode,
     ) -> Result<ApplyResult, DraftError> {
         match mode {
-            ApplyMode::DryRun => preview(&self.session, expected, requests),
+            ApplyMode::DryRun => {
+                preview(&self.session, expected, requests, self.follow_up.as_ref())
+            }
             ApplyMode::Commit => self.commit(expected, requests),
         }
     }
@@ -611,10 +644,25 @@ impl DraftTools {
     fn commit(&mut self, expected: u64, requests: &[Request]) -> Result<ApplyResult, DraftError> {
         let outcome = self.session.apply(expected, requests);
         match outcome {
-            Ok(revision) => Ok(ApplyResult {
-                revision,
-                committed: !requests.is_empty(),
-            }),
+            Ok(mut revision) => {
+                let more = match &self.follow_up {
+                    Some(follow) if !requests.is_empty() => {
+                        (follow.0)(self.session.draft(), requests)
+                    }
+                    _ => Vec::new(),
+                };
+                // The follow-up rides in the combo's undo step; should it
+                // be refused, the combo stands as asked.
+                if !more.is_empty()
+                    && let Ok(next) = self.session.fold(revision, &more)
+                {
+                    revision = next;
+                }
+                Ok(ApplyResult {
+                    revision,
+                    committed: !requests.is_empty(),
+                })
+            }
             Err(error) => Err(explain(&self.session, expected, requests, error)),
         }
     }
@@ -1188,10 +1236,21 @@ fn preview(
     session: &Session,
     expected: u64,
     requests: &[Request],
+    follow_up: Option<&FollowUp>,
 ) -> Result<ApplyResult, DraftError> {
     let outcome = {
         let mut clone = session.clone();
-        clone.apply(expected, requests)
+        clone.apply(expected, requests).map(|revision| {
+            let more = match follow_up {
+                Some(follow) if !requests.is_empty() => (follow.0)(clone.draft(), requests),
+                _ => Vec::new(),
+            };
+            if more.is_empty() {
+                revision
+            } else {
+                clone.fold(revision, &more).unwrap_or(revision)
+            }
+        })
     };
     match outcome {
         Ok(revision) => Ok(ApplyResult {
@@ -1602,6 +1661,54 @@ mod tests {
             requests,
             mode,
         }
+    }
+
+    #[test]
+    fn a_follow_up_rides_in_the_combos_undo_step_and_its_dry_run() {
+        let (tools, track) = open_tools();
+        // A placed clip is made half clear after it.
+        let mut tools = tools.with_follow_up(super::FollowUp::new(|_, requests| {
+            requests
+                .iter()
+                .filter_map(|request| match request {
+                    Request::Place { segment, .. } => Some(Request::SetOpacity {
+                        segment_id: segment.id.clone(),
+                        opacity: 0.5,
+                    }),
+                    _ => None,
+                })
+                .collect()
+        }));
+        let opacity = |tools: &DraftTools| {
+            tools.session().draft().tracks[0]
+                .segments
+                .first()
+                .map(|segment| segment.clip.alpha)
+        };
+        let dry = tools
+            .apply(apply_input(
+                None,
+                0,
+                vec![place(&track, "a", 0, 10)],
+                ApplyMode::DryRun,
+            ))
+            .unwrap();
+        assert_eq!(opacity(&tools), None);
+        let done = tools
+            .apply(apply_input(
+                None,
+                0,
+                vec![place(&track, "a", 0, 10)],
+                ApplyMode::Commit,
+            ))
+            .unwrap();
+        assert!(done.committed);
+        assert_eq!(dry.revision, done.revision);
+        assert_eq!(tools.session().revision(), done.revision);
+        assert_eq!(opacity(&tools), Some(0.5));
+        // One undo takes the clip and what followed it.
+        tools.undo().unwrap();
+        assert_eq!(opacity(&tools), None);
     }
 
     #[test]

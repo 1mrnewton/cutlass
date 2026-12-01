@@ -194,6 +194,49 @@ fn fs(in: Out) -> @location(0) vec4<f32> {
     if (outside(picture, params.sizes.xy)) {
         discard;
     }
+    // How the picture point moves for one canvas pixel right (`across`)
+    // and one down (`down`): d(u)/d(x) = (a - u g) / w and so on, as
+    // Projective::step. Under an angle these change across the picture.
+    let g = params.picture_w.xy;
+    let du = (params.picture_x.xy - picture.x * g) / w;
+    let dv = (params.picture_y.xy - picture.y * g) / w;
+    let across = vec2<f32>(du.x, dv.x);
+    let down = vec2<f32>(du.y, dv.y);
+    // `step` is picture pixels to one canvas pixel along the coarser
+    // picture axis.
+    let step = max(length(du), length(dv));
+    // A picture drawn smaller than its size is the mean of a grid of reads
+    // over the patch of picture one canvas pixel covers, one read per
+    // picture pixel each way, at most MAX_TAPS: one read would skip pixels
+    // between canvas pixels, and a fine pattern would break into stripes
+    // that crawl as it moves. At its size or larger it is one read.
+    let taps = vec2<i32>(
+        clamp(i32(ceil(length(across) - TAP_SLACK)), 1, MAX_TAPS),
+        clamp(i32(ceil(length(down) - TAP_SLACK)), 1, MAX_TAPS),
+    );
+    if (taps.x == 1 && taps.y == 1) {
+        return read(picture, step) * params.source.z;
+    }
+    var sum = vec4<f32>(0.0);
+    for (var j = 0; j < taps.y; j = j + 1) {
+        let fy = (f32(j) + 0.5) / f32(taps.y) - 0.5;
+        for (var i = 0; i < taps.x; i = i + 1) {
+            let fx = (f32(i) + 0.5) / f32(taps.x) - 0.5;
+            sum = sum + read(picture + across * fx + down * fy, step);
+        }
+    }
+    return sum / f32(taps.x * taps.y) * params.source.z;
+}
+
+// Reads per canvas pixel along each way a shrunk picture is read, at most:
+// past eight times smaller the reads stand further apart than a pixel.
+const MAX_TAPS: i32 = 8;
+// So a picture at its size, whose slope comes out a hair over 1 in f32,
+// is still read once.
+const TAP_SLACK: f32 = 0.001;
+
+// The picture at `picture`, read `step` picture pixels to one canvas pixel.
+fn read(picture: vec2<f32>, step: f32) -> vec4<f32> {
     // Bilinear between the four nearest pixel centers, the edge pixel
     // repeated past the edge.
     let at = picture - 0.5;
@@ -217,15 +260,7 @@ fn fs(in: Out) -> @location(0) vec4<f32> {
     // a cubic B-spline over the sixteen nearest pixels, all of it from 1.25
     // times its size, as the CPU path does: bilinear weights soften fine
     // noise more between pixel centers than on them, which shows as a grid
-    // on an enlarged noisy picture. `step` is picture pixels to one canvas
-    // pixel along the coarser axis.
-    // Under an angle it changes across the picture: the map's derivative
-    // here, d(u)/d(x) = (a - u g) / w and so on, as Projective::step.
-    let g = params.picture_w.xy;
-    let step = max(
-        length((params.picture_x.xy - picture.x * g) / w),
-        length((params.picture_y.xy - picture.y * g) / w),
-    );
+    // on an enlarged noisy picture.
     let t = clamp((1.0 - step) / 0.2, 0.0, 1.0);
     let share = t * t * (3.0 - 2.0 * t);
     if (share > 0.0) {
@@ -243,7 +278,7 @@ fn fs(in: Out) -> @location(0) vec4<f32> {
         }
         color = mix(color, spline, share);
     }
-    return color * params.source.z;
+    return color;
 }
 
 // The cubic B-spline's weights for the four pixels around a point `f` past

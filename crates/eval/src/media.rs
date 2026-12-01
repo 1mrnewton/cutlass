@@ -2091,13 +2091,16 @@ fn sample_transformed(
     // picture is read smoother the larger it is drawn.
     let step = (f64::from(src_w) / (draw.fitted_w * draw.transform.scale_x))
         .max(f64::from(src_h) / (draw.fitted_h * draw.transform.scale_y));
+    let (across, down) = draw.slopes();
     let mut wrote = false;
     for y in y0..y1 {
         for x in x0..x1 {
             let Some((u, v)) = source_point(x, y, &draw) else {
                 continue;
             };
-            let Some(pixel) = crate::sample::smoothed(src, src_w, src_h, u, v, step) else {
+            let Some(pixel) =
+                crate::sample::footprint(src, src_w, src_h, (u, v), across, down, step)
+            else {
                 continue;
             };
             let Some(dest) = canvas_slot(&mut canvas, canvas_w, x, y) else {
@@ -2133,6 +2136,16 @@ struct Draw {
 }
 
 impl Draw {
+    /// How far the picture point moves for one canvas pixel right and one
+    /// down, as [`source_point`] maps them.
+    fn slopes(&self) -> ((f64, f64), (f64, f64)) {
+        let t = self.transform;
+        let flip = |on: bool| if on { -1.0 } else { 1.0 };
+        let ku = flip(t.flip_h) * f64::from(self.src_w) / self.fitted_w / t.scale_x;
+        let kv = flip(t.flip_v) * f64::from(self.src_h) / self.fitted_h / t.scale_y;
+        ((ku * t.cos, kv * t.sin), (-ku * t.sin, kv * t.cos))
+    }
+
     fn drawn_w(&self) -> f64 {
         self.fitted_w * self.transform.scale_x
     }
@@ -2786,6 +2799,11 @@ mod tests {
                 let (px, py) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
                 assert!((a * px + b * py + c - u).abs() < 1e-9, "{x} {y}");
                 assert!((d * px + e * py + f - v).abs() < 1e-9, "{x} {y}");
+                // The read's patch follows the same map: one canvas pixel
+                // right and one down move the picture point by its slopes.
+                let ((ux, vx), (uy, vy)) = draw.slopes();
+                assert!((ux - a).abs() < 1e-9 && (vx - d).abs() < 1e-9, "{x} {y}");
+                assert!((uy - b).abs() < 1e-9 && (vy - e).abs() < 1e-9, "{x} {y}");
                 sampled += 1;
             }
         }

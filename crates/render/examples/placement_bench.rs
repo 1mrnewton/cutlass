@@ -20,6 +20,9 @@ use cutlass_render::{Affine, Layer, Placement, Planes, Projective, Renderer};
 
 type Failure = Box<dyn Error>;
 
+/// A label, the picture's planes and size, the canvas size, and the map.
+type Case<'a> = (&'a str, &'a [u8], (u32, u32), (u32, u32), Projective);
+
 /// Frames drawn and thrown away before timing.
 const WARM: usize = 5;
 /// Frames timed per case.
@@ -33,7 +36,7 @@ fn main() -> Result<(), Failure> {
     let hd = yuv(1920, 1080);
     println!("median of {FRAMES} frames, {REPEAT} layers each");
     println!("{:<34} {:>10}", "case", "frame ms");
-    let cases: [(&str, &[u8], (u32, u32), (u32, u32), Projective); 5] = [
+    let cases: [Case<'_>; 5] = [
         (
             "1080p at its size",
             &hd,
@@ -131,7 +134,7 @@ fn yuv(width: u32, height: u32) -> Vec<u8> {
     let mut bytes = Vec::with_capacity((width * height * 3 / 2) as usize);
     for y in 0..height {
         for x in 0..width {
-            bytes.push(if (x + y) % 2 == 0 { 220 } else { 30 });
+            bytes.push(if (x + y).is_multiple_of(2) { 220 } else { 30 });
         }
     }
     for plane in 0..2 {

@@ -1370,6 +1370,107 @@ mod tests {
         }
     }
 
+    /// `map` read from a canvas moved `dx` pixels to the right.
+    fn moved(map: Projective, dx: f64) -> Projective {
+        let [a, b, c, d, e, f, g, h, i] = map.0;
+        Projective([a, b, c - a * dx, d, e, f - d * dx, g, h, i - g * dx])
+    }
+
+    /// How much a one-pixel checkerboard, drawn smaller than its size by
+    /// `map` and moved a quarter canvas pixel at a time, strays from grey
+    /// and flickers: the mean over the canvas pixels whose whole read lies
+    /// well inside the picture and is shrunk at least 1.5 times, of the
+    /// distance from mid grey and of the spread over the frames.
+    fn shimmer(renderer: &Renderer, map: Projective, canvas_side: u32) -> (f64, f64, usize) {
+        let side = 256_u32;
+        let bytes: Vec<u8> = (0..side * side)
+            .flat_map(|i| {
+                let on = (i % side + i / side).is_multiple_of(2);
+                let value = if on { 255 } else { 0 };
+                [value, value, value, 255]
+            })
+            .collect();
+        let canvas = renderer.canvas(canvas_side, canvas_side).unwrap();
+        let frames = 8;
+        let mut drawn = Vec::new();
+        for frame in 0..frames {
+            let placement = Placement {
+                to_picture: moved(map, f64::from(frame) * 0.25),
+                picture: (side, side),
+                to_oriented: Affine::IDENTITY,
+                oriented: (side, side),
+                to_texture: Affine::IDENTITY,
+                opacity: 1.0,
+            };
+            let layer = Rgba {
+                width: side,
+                height: side,
+                bytes: &bytes,
+            };
+            renderer
+                .draw(&canvas, &[Layer::Rgba(layer, placement)])
+                .unwrap();
+            drawn.push(renderer.read(&canvas).unwrap());
+        }
+        let (mut bias, mut flicker, mut counted) = (0.0, 0.0, 0);
+        for y in 0..canvas_side {
+            for x in 0..canvas_side {
+                let (px, py) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+                let inside = (0..frames).all(|frame| {
+                    let map = moved(map, f64::from(frame) * 0.25);
+                    [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)]
+                        .iter()
+                        .all(|(ox, oy)| {
+                            map.apply(px + ox, py + oy).is_some_and(|(u, v)| {
+                                (8.0..f64::from(side) - 8.0).contains(&u)
+                                    && (8.0..f64::from(side) - 8.0).contains(&v)
+                            })
+                        })
+                });
+                if !inside || map.step(px, py).is_none_or(|step| step < 1.5) {
+                    continue;
+                }
+                let values: Vec<f64> = drawn
+                    .iter()
+                    .map(|frame| f64::from(frame[4 * (y * canvas_side + x) as usize]))
+                    .collect();
+                let (low, high) = values
+                    .iter()
+                    .fold((f64::MAX, 0.0_f64), |(l, h), v| (l.min(*v), h.max(*v)));
+                bias += values.iter().map(|v| (v - 127.5).abs()).sum::<f64>() / values.len() as f64;
+                flicker += high - low;
+                counted += 1;
+            }
+        }
+        let n = counted.max(1) as f64;
+        (bias / n, flicker / n, counted)
+    }
+
+    /// A fine checkerboard drawn smaller than its size reads as the grey it
+    /// averages to and holds still as it moves, flat or seen at an angle,
+    /// instead of breaking into moving stripes.
+    #[test]
+    fn a_shrunk_checkerboard_reads_grey_and_holds_still() {
+        let Some(renderer) = renderer() else { return };
+        // Flat, 3.3 times smaller.
+        let flat = Projective::from(Affine([3.3, 0.0, 0.0, 0.0, 3.3, 0.0]));
+        let (bias, flicker, counted) = shimmer(&renderer, flat, 72);
+        eprintln!("flat: bias {bias:.1} flicker {flicker:.1} over {counted}");
+        // Turned 60 degrees and 2.67 times smaller: from about 2 times
+        // smaller at its near edge to far more at its far edge.
+        let tilted = turned_card(256.0).for_canvas_scale((0.375, 0.375));
+        let (tbias, tflicker, tcounted) = shimmer(&renderer, tilted, 96);
+        eprintln!("tilted: bias {tbias:.1} flicker {tflicker:.1} over {tcounted}");
+        assert!(counted > 1_000 && tcounted > 1_000, "{counted} {tcounted}");
+        // One read per canvas pixel gave 32 and 109 flat, 33 and 127 at
+        // the angle: stripes that crawled.
+        assert!(bias < 4.0 && flicker < 10.0, "flat: {bias} {flicker}");
+        assert!(
+            tbias < 12.0 && tflicker < 30.0,
+            "tilted: {tbias} {tflicker}"
+        );
+    }
+
     #[test]
     fn layers_blend_with_premultiplied_over() {
         let Some(renderer) = renderer() else { return };

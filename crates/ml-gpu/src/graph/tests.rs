@@ -779,6 +779,12 @@ fn time_attention_products() {
         timed("q kT", &mut b, flops, &|b| {
             b.matmul(&q, &keys, true).unwrap()
         });
+        let keys_t = b
+            .tensor(&noise(batch * n * k, 2), Shape::new(1, batch, k, n))
+            .unwrap();
+        timed("q kT laid out", &mut b, flops, &|b| {
+            b.matmul(&q, &keys_t, false).unwrap()
+        });
         let scores = b.matmul(&q, &keys, true).unwrap();
         timed("softmax", &mut b, 0.0, &|b| b.softmax(&scores).unwrap());
         timed("attn v", &mut b, flops, &|b| {

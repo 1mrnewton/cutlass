@@ -1373,14 +1373,30 @@ fn attention_in_steps(
     let most = usize::try_from(b.gpu.limits.max_storage_buffer_binding_size / 4)
         .map_err(|_| MlError::Shape)?;
     let rows = rows_within(q.shape, k.shape, most);
+    let k = laid_out(b, k)?;
     in_row_parts(b, q, extra, rows, |b, q, extra| {
-        let mut scores = b.matmul(q, k, true)?;
+        let mut scores = b.matmul(q, &k, false)?;
         for map in extra {
             scores = b.binary(Binary::Add, &scores, map)?;
         }
         let shares = b.softmax(&scores)?;
         b.matmul(&shares, v, false)
     })
+}
+
+/// `k` with each batch turned, its width by its rows, for `q · kᵀ` to
+/// read as it lies, once for every part of the queries: on the M5 Pro
+/// 1167 queries by 28,736 keys of 256 (SAM 2's memories) took 5.3 ms so
+/// against 6.4 reading `k` transposed, and Hiera's 4 heads of 2048 by
+/// 4096 of 96 3.0 against 3.2.
+fn laid_out(b: &mut GpuGraph, k: &GpuTensor) -> Result<GpuTensor, MlError> {
+    let s = k.shape;
+    b.permute(
+        k,
+        [s.n, s.h, s.w, s.c, 1, 1],
+        [0, 1, 3, 2, 4, 5],
+        Shape::new(s.n, s.h, s.c, s.w),
+    )
 }
 
 /// [`Backend::attention`] as a multiply, the extra maps added, then each
@@ -1410,8 +1426,9 @@ fn attention_in_passes(
     let most = usize::try_from(b.gpu.limits.max_storage_buffer_binding_size / 4)
         .map_err(|_| MlError::Shape)?;
     let rows = rows_within(sq, sk, most);
+    let k = laid_out(b, k)?;
     in_row_parts(b, q, extra, rows, |b, q, extra| {
-        let mut scores = b.matmul(q, k, true)?;
+        let mut scores = b.matmul(q, &k, false)?;
         for map in extra {
             scores = b.binary(Binary::Add, &scores, map)?;
         }

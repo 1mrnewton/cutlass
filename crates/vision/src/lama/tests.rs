@@ -200,3 +200,19 @@ fn the_real_weights_on_the_gpu_make_what_pytorch_makes() {
         assert!(worst[2] < 1e-4, "{worst:?} from PyTorch");
     }
 }
+
+#[test]
+fn the_real_weights_in_half_precision_stay_near_pytorch() {
+    if !crate::made_up::gpu_or_skip() {
+        return;
+    }
+    let gpu = std::sync::Arc::new(cutlass_ml_gpu::Gpu::open().unwrap());
+    let mut b = cutlass_ml_gpu::GpuGraph::half(gpu);
+    if !b.half_precision() {
+        return;
+    }
+    if let Some(worst) = against_pytorch(&mut b) {
+        eprintln!("gpu half: down, block, output {worst:?}");
+        assert!(worst[2] < 0.02, "{worst:?} from PyTorch");
+    }
+}

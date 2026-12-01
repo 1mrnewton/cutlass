@@ -223,3 +223,25 @@ fn the_crop_stays_inside_the_picture() {
     assert_eq!((crop.left, crop.top), (0, 0));
     assert!(crop_around(&vec![127u8; w * h], w, h).is_none());
 }
+
+/// How long the fill model takes on the GPU at a few sizes, each run a
+/// few times after a first that warms it up. Run by hand.
+#[test]
+#[ignore = "times the real model"]
+fn time_the_model() {
+    if !crate::gpu_available() {
+        return;
+    }
+    let dir = local_models();
+    let model = Inpainter::load(&dir, Compute::Gpu).unwrap();
+    for (h, w) in [(512, 312), (512, 512), (384, 232), (256, 160)] {
+        let input: Vec<f32> = (0..h * w * 4).map(|i| (i % 97) as f32 / 97.0).collect();
+        model.run(&input, h, w).unwrap();
+        let started = std::time::Instant::now();
+        let runs = 5;
+        for _ in 0..runs {
+            model.run(&input, h, w).unwrap();
+        }
+        eprintln!("{w}x{h}: {:.1?} a run", started.elapsed() / runs);
+    }
+}

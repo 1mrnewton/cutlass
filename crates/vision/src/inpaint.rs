@@ -49,7 +49,12 @@ const CHECKPOINT_LIMIT: usize = 1 << 30;
 
 enum Net {
     Cpu(Box<Lama<Cpu>>),
-    Gpu { gpu: Arc<Gpu>, net: Box<Lama<GpuGraph>> },
+    Gpu {
+        gpu: Arc<Gpu>,
+        /// Whether its convolutions sum in half precision.
+        half: bool,
+        net: Box<Lama<GpuGraph>>,
+    },
 }
 
 /// The fill model, loaded on one processor.
@@ -76,17 +81,19 @@ impl Inpainter {
         })
     }
 
-    /// The model from weights by name, built for `compute`, in full
-    /// precision.
+    /// The model from weights by name, built for `compute`: on the GPU its
+    /// convolutions sum in half precision where the GPU is trusted with it,
+    /// about a third of a colour step off on big-lama's test picture.
     pub(crate) fn from(weights: &dyn Source, compute: Compute) -> Result<Self, VisionError> {
-        let net = match Place::of(compute, false)? {
+        let net = match Place::of(compute, true)? {
             Place::Cpu => Net::Cpu(Box::new(Lama::new(&mut Cpu, weights).map_err(model_error)?)),
-            Place::Gpu { gpu, .. } => {
-                let mut b = GpuGraph::new(Arc::clone(&gpu));
+            Place::Gpu { gpu, half } => {
+                let mut b = Place::graph(&gpu, half);
                 let net = Lama::new(&mut b, weights).map_err(model_error)?;
                 b.flush();
                 Net::Gpu {
                     gpu,
+                    half,
                     net: Box::new(net),
                 }
             }
@@ -105,8 +112,8 @@ impl Inpainter {
                 let y = net.forward(b, &x)?;
                 b.read(&y)
             }
-            Net::Gpu { gpu, net } => {
-                let b = &mut GpuGraph::new(Arc::clone(gpu));
+            Net::Gpu { gpu, half, net } => {
+                let b = &mut Place::graph(gpu, *half);
                 let x = b.tensor(input, shape)?;
                 let y = net.forward(b, &x)?;
                 b.read(&y)

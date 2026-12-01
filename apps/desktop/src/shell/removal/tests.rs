@@ -261,8 +261,13 @@ fn ai_remove_takes_a_dancer_out_of_a_real_clip() {
     shell.seek(Micros(0));
     let after = shell.preview_bytes().unwrap();
     keep(&after, "remove-after.png");
-    shell.seek(Micros(800_000));
-    keep(&shell.preview_bytes().unwrap(), "remove-after-0.8s.png");
+    for at in [400_000, 600_000, 800_000] {
+        shell.seek(Micros(at));
+        keep(
+            &shell.preview_bytes().unwrap(),
+            &format!("remove-after-{at}.png"),
+        );
+    }
     let (w, h) = (after.width as usize, after.height as usize);
     let pixel = |picture: &crate::shell::Picture, (x, y): (f64, f64)| {
         let at = ((y * h as f64) as usize * w + (x * w as f64) as usize) * 4;

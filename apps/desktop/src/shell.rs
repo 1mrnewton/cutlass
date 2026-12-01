@@ -47,6 +47,7 @@ use cutlass_transcription::{HeardClip, HeardMiss, PcmSource, Recognizer, caption
 mod assistant;
 mod beats;
 mod bundled;
+mod camera;
 mod compound;
 mod cover;
 mod effect_preview;
@@ -93,6 +94,7 @@ pub use assistant::AgentRun;
 pub(crate) use assistant::{log_tool_call, loudness_text};
 pub use update::RUNNING_VERSION;
 
+pub use camera::CameraSettings;
 pub use inspector::{KeyedSetting, LetterCase, Panel, SILENT_DB, TextLook, gain_of_db, volume_db};
 pub use masks::{MaskDraw, MaskFocus, MaskRow};
 pub use matting::{
@@ -17355,6 +17357,124 @@ mod tests {
             .unwrap();
         assert_eq!(row.segments.len(), 1);
         assert_eq!(row.segments[0].target.duration, preset.duration);
+    }
+
+    /// A project with one photo and a Push In camera over it, the camera
+    /// picked and the playhead at 1 s.
+    fn camera_desktop(temp: &Temp) -> Shell {
+        let mut draft = Draft::empty("draft");
+        let mut video = MaterialVideo::new("picture");
+        video.path = "clip.mp4".to_owned();
+        draft.materials.videos.push(video);
+        draft.tracks[0].segments.push(Segment::new(
+            "picture",
+            "picture",
+            TimeRange::new(0, 5_000_000),
+        ));
+        Folder::new(draft).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.add_camera("camera:cutlass-camera-push-in").unwrap();
+        desktop.seek(Micros(1_000_000));
+        desktop
+    }
+
+    #[test]
+    fn the_camera_inspector_reads_and_sets_the_cameras_own_pose() {
+        let temp = Temp::new();
+        let mut desktop = camera_desktop(&temp);
+        assert_eq!(desktop.panel(), Some(cutlass_editor::Panel::Camera));
+        let camera = desktop.camera().unwrap();
+        assert_eq!(camera.preset, "cutlass-camera-push-in");
+        // The pose leaves the move out: at 1 s Push In has moved the
+        // camera, the pose has not.
+        assert_eq!(camera.pose, cutlass_model::CameraAt::DEFAULT);
+        desktop.set_camera_lens(35.0).unwrap();
+        desktop.set_camera_place(0.25, -0.5).unwrap();
+        desktop.set_camera_depth(0.4).unwrap();
+        desktop.set_camera_tilt(5.0).unwrap();
+        desktop.set_camera_pan(-12.0).unwrap();
+        desktop.set_camera_roll(3.0).unwrap();
+        let pose = desktop.camera().unwrap().pose;
+        assert_eq!(
+            (
+                pose.lens, pose.x, pose.y, pose.z, pose.tilt, pose.pan, pose.roll
+            ),
+            (35.0, 0.25, -0.5, 0.4, 5.0, -12.0, 3.0)
+        );
+        desktop
+            .set_camera_move(Some("cutlass-camera-orbit-right"))
+            .unwrap();
+        assert_eq!(
+            desktop.camera().unwrap().preset,
+            "cutlass-camera-orbit-right"
+        );
+        desktop.set_camera_move(None).unwrap();
+        assert_eq!(desktop.camera().unwrap().preset, "");
+        assert!(
+            desktop
+                .set_camera_move(Some("cutlass-camera-spin"))
+                .is_err()
+        );
+        assert!(desktop.set_camera_lens(0.0).is_err());
+        // Each reset is one undo step.
+        desktop.reset_camera_position().unwrap();
+        desktop.reset_camera_turn().unwrap();
+        let pose = desktop.camera().unwrap().pose;
+        assert_eq!(
+            (
+                pose.x, pose.y, pose.z, pose.tilt, pose.pan, pose.roll, pose.lens
+            ),
+            (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 35.0)
+        );
+        desktop.undo().unwrap();
+        assert_eq!(desktop.camera().unwrap().pose.pan, -12.0);
+        assert_eq!(desktop.camera().unwrap().pose.z, 0.0);
+        desktop.undo().unwrap();
+        assert_eq!(desktop.camera().unwrap().pose.z, 0.4);
+        // Not a camera: the camera edits are refused.
+        desktop.select(Some(SegmentId::new("picture")));
+        assert!(desktop.camera().is_none());
+        assert!(desktop.set_camera_depth(1.0).is_err());
+    }
+
+    #[test]
+    fn a_keyed_camera_value_is_keyed_where_the_playhead_is() {
+        let temp = Temp::new();
+        let mut desktop = camera_desktop(&temp);
+        // Key the depth at 1 s, then at 3 s set it: a second key, the first
+        // kept.
+        desktop
+            .toggle_setting_key(super::KeyedSetting::CameraDepth)
+            .unwrap();
+        desktop.seek(Micros(3_000_000));
+        desktop.set_camera_depth(-0.6).unwrap();
+        assert_eq!(desktop.camera().unwrap().pose.z, -0.6);
+        desktop.seek(Micros(1_000_000));
+        assert_eq!(desktop.camera().unwrap().pose.z, 0.0);
+        let keys = desktop
+            .setting_keys(super::KeyedSetting::CameraDepth)
+            .unwrap();
+        assert_eq!(keys.times.len(), 2);
+        // Only the depth is keyed; the lens and tilt still set the clip.
+        assert!(
+            desktop
+                .setting_keys(super::KeyedSetting::CameraLens)
+                .is_none_or(|keys| keys.times.is_empty())
+        );
+        desktop.set_camera_tilt(7.0).unwrap();
+        desktop.seek(Micros(3_000_000));
+        assert_eq!(desktop.camera().unwrap().pose.tilt, 7.0);
+        // The lens keys too, and reads between its keys.
+        desktop.seek(Micros(1_000_000));
+        desktop
+            .toggle_setting_key(super::KeyedSetting::CameraLens)
+            .unwrap();
+        desktop.seek(Micros(3_000_000));
+        desktop.set_camera_lens(100.0).unwrap();
+        desktop.seek(Micros(2_000_000));
+        let lens = desktop.camera().unwrap().pose.lens;
+        assert!(lens > 50.0 && lens < 100.0, "{lens}");
     }
 
     #[test]

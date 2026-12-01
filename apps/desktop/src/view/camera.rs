@@ -1,0 +1,211 @@
+//! A camera's inspector: its Move, its Lens, and its own pose, Position
+//! (across, up and depth) and Turn (tilt, pan and roll). The move plays on
+//! top of the pose, so the rows show the camera as it is set, not where the
+//! move has taken it. Each number row keys on its own.
+
+use egui::{ComboBox, Ui};
+
+use crate::shell::{CameraSettings, KeyedSetting, Shell};
+use crate::ui;
+
+use super::inspector::{
+    InspectorState, body, label_row, pair_row, section, send, setting_row, slider,
+};
+
+/// Sections that start open.
+pub(super) const SECTIONS: [&str; 4] = [
+    "camera-move",
+    "camera-lens",
+    "camera-position",
+    "camera-turn",
+];
+
+/// The lens slider's ends, in mm on a 36 mm frame: a wide 12 to a long 200.
+const LENS_RANGE: std::ops::RangeInclusive<f64> = 12.0..=200.0;
+
+/// How far the depth slider reaches either way, in half canvas widths:
+/// past the canvas plane, which the default camera stands 2.78 from.
+const DEPTH_REACH: f64 = 4.0;
+
+pub(super) fn camera_panel(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
+    let Some(camera) = shell.camera() else {
+        return;
+    };
+    move_section(shell, ui, state, &camera);
+    lens_section(shell, ui, state, &camera);
+    position_section(shell, ui, state, &camera);
+    turn_section(shell, ui, state, &camera);
+}
+
+fn move_section(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    state: &mut InspectorState,
+    camera: &CameraSettings,
+) {
+    let header = section(ui, state, "camera-move", "Move", None, true);
+    if header.reset {
+        send(shell, |shell| shell.set_camera_move(None));
+    }
+    if !header.open {
+        return;
+    }
+    body(ui, |ui| {
+        let current = cutlass_model::camera_preset(&camera.preset);
+        let mut picked: Option<Option<&'static str>> = None;
+        label_row(ui, "Move", |ui| {
+            ComboBox::from_id_salt("camera-move")
+                .selected_text(current.map_or("None", |preset| preset.name))
+                .show_ui(ui, |ui| {
+                    if ui
+                        .add(ui::Choice::new(current.is_none(), "None").wide())
+                        .clicked()
+                    {
+                        picked = Some(None);
+                    }
+                    for preset in cutlass_model::CAMERA_PRESETS {
+                        let on = current.is_some_and(|current| current.id == preset.id);
+                        if ui.add(ui::Choice::new(on, preset.name).wide()).clicked() {
+                            picked = Some(Some(preset.id));
+                        }
+                    }
+                });
+        });
+        if let Some(preset) = picked.filter(|preset| *preset != current.map(|now| now.id)) {
+            send(shell, |shell| shell.set_camera_move(preset));
+        }
+    });
+}
+
+fn lens_section(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    state: &mut InspectorState,
+    camera: &CameraSettings,
+) {
+    let header = section(ui, state, "camera-lens", "Lens", None, true);
+    if header.reset {
+        send(shell, |shell| {
+            shell.set_camera_lens(cutlass_model::CAMERA_LENS_MM)
+        });
+    }
+    if !header.open {
+        return;
+    }
+    body(ui, |ui| {
+        let lens = camera.pose.lens;
+        let moved = setting_row(shell, ui, KeyedSetting::CameraLens, true, |ui| {
+            slider(ui, state, "camera-lens", "Lens", lens, LENS_RANGE, |mm| {
+                format!("{mm:.0} mm")
+            })
+        });
+        if let Some(mm) = moved {
+            send(shell, |shell| shell.set_camera_lens(mm));
+        }
+    });
+}
+
+fn position_section(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    state: &mut InspectorState,
+    camera: &CameraSettings,
+) {
+    let header = section(ui, state, "camera-position", "Position", None, true);
+    if header.reset {
+        send(shell, Shell::reset_camera_position);
+    }
+    if !header.open {
+        return;
+    }
+    let canvas = shell.draft().map_or((0, 0), |draft| {
+        (draft.canvas_config.width, draft.canvas_config.height)
+    });
+    // Canvas pixels from the default camera, Y down, as clips show theirs;
+    // depth in pixels too, positive standing back.
+    let half_width = cutlass_editor::canvas_pixels((1.0, 0.0), canvas).0;
+    body(ui, |ui| {
+        let pose = &camera.pose;
+        let (x, y) = cutlass_editor::canvas_pixels((pose.x, pose.y), canvas);
+        let (new_x, new_y) = setting_row(shell, ui, KeyedSetting::CameraPosition, true, |ui| {
+            pair_row(ui, state, "Position", ("X", x), ("Y", y))
+        });
+        if new_x.is_some() || new_y.is_some() {
+            let (stored_x, stored_y) =
+                cutlass_editor::stored_position((new_x.unwrap_or(x), new_y.unwrap_or(y)), canvas);
+            let stored_x = if new_x.is_some() { stored_x } else { pose.x };
+            let stored_y = if new_y.is_some() { stored_y } else { pose.y };
+            send(shell, |shell| shell.set_camera_place(stored_x, stored_y));
+        }
+        let depth = (pose.z * half_width).round();
+        let reach = DEPTH_REACH * half_width;
+        let moved = setting_row(shell, ui, KeyedSetting::CameraDepth, true, |ui| {
+            slider(
+                ui,
+                state,
+                "camera-depth",
+                "Depth",
+                depth,
+                -reach..=reach,
+                |px| format!("{px:.0}"),
+            )
+        });
+        if let Some(px) = moved.filter(|_| half_width > 0.0) {
+            send(shell, |shell| shell.set_camera_depth(px / half_width));
+        }
+    });
+}
+
+fn turn_section(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    state: &mut InspectorState,
+    camera: &CameraSettings,
+) {
+    let header = section(ui, state, "camera-turn", "Turn", None, true);
+    if header.reset {
+        send(shell, Shell::reset_camera_turn);
+    }
+    if !header.open {
+        return;
+    }
+    let degrees = |value: f64| format!("{value:.0}°");
+    body(ui, |ui| {
+        let pose = &camera.pose;
+        let rows = [
+            (
+                KeyedSetting::CameraTilt,
+                "camera-tilt",
+                "Tilt",
+                pose.tilt,
+                90.0,
+            ),
+            (
+                KeyedSetting::CameraPan,
+                "camera-pan",
+                "Pan",
+                pose.pan,
+                180.0,
+            ),
+            (
+                KeyedSetting::CameraRoll,
+                "camera-roll",
+                "Roll",
+                pose.roll,
+                180.0,
+            ),
+        ];
+        for (setting, key, label, value, reach) in rows {
+            let moved = setting_row(shell, ui, setting, true, |ui| {
+                slider(ui, state, key, label, value, -reach..=reach, degrees)
+            });
+            if let Some(value) = moved {
+                send(shell, |shell| match setting {
+                    KeyedSetting::CameraTilt => shell.set_camera_tilt(value),
+                    KeyedSetting::CameraPan => shell.set_camera_pan(value),
+                    _ => shell.set_camera_roll(value),
+                });
+            }
+        }
+    });
+}

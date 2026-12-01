@@ -21,6 +21,7 @@ use crate::widgets;
 mod ai_remove;
 mod assistant;
 mod audio;
+mod camera;
 mod cover;
 mod follow;
 mod grade;
@@ -22097,6 +22098,7 @@ mod tests {
     #[test]
     #[ignore = "draws the window with the real renderer"]
     fn the_camera_shelf_in_the_drawn_window() {
+        use egui_kittest::kittest::Queryable;
         let Some(assets) = std::env::var_os("CUTLASS_CAMERA_ASSETS").map(std::path::PathBuf::from)
         else {
             return;
@@ -22186,6 +22188,22 @@ mod tests {
         picture(&mut harness, "start");
         harness.state_mut().0.seek(Micros(3_900_000));
         picture(&mut harness, "end");
+        // The camera panel's Move picker, through its own widgets.
+        // The picker shows the move as its value.
+        harness.get_by_value("Orbit Left").click();
+        harness.run_steps(2);
+        picture(&mut harness, "moves");
+        harness
+            .query_all_by_label("Dolly Zoom")
+            .last()
+            .unwrap()
+            .click();
+        harness.run_steps(2);
+        assert_eq!(
+            harness.state().0.camera().map(|camera| camera.preset),
+            Some("cutlass-camera-dolly-zoom".to_owned())
+        );
+        picture(&mut harness, "dolly");
         drop(harness);
         let _ = std::fs::remove_dir_all(&temp);
     }

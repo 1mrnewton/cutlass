@@ -115,6 +115,7 @@ fn tab_labels(panel: Panel) -> &'static [&'static str] {
         Panel::Effect => &["Effect"],
         Panel::Filter => &["Filter"],
         Panel::Adjust => &["Adjust"],
+        Panel::Camera => &["Camera"],
         Panel::Other => &["Clip"],
     }
 }
@@ -156,6 +157,11 @@ pub(super) fn clip_tabs(shell: &Shell, ui: &mut Ui, view: &mut ViewState, inspec
             ]
             .into_iter()
             .chain(matches!(panel, Panel::Text | Panel::Caption).then_some("blend"))
+            .chain(
+                super::camera::SECTIONS
+                    .into_iter()
+                    .filter(|_| panel == Panel::Camera),
+            )
             .map(str::to_owned)
             .collect(),
             tiles: std::mem::take(&mut state.tiles),
@@ -228,6 +234,7 @@ pub(super) fn clip_panel(
         Panel::Effect => effect_panel(shell, ui, state, inspection, false),
         Panel::Filter => effect_panel(shell, ui, state, inspection, true),
         Panel::Adjust => adjust_panel(shell, ui, state, inspection),
+        Panel::Camera => super::camera::camera_panel(shell, ui, state),
         Panel::Other => note(ui, &inspection.material),
     });
 }

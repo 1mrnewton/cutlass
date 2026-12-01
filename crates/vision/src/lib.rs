@@ -55,6 +55,7 @@ mod follow;
 mod frame;
 mod gpu_check;
 mod humanseg;
+mod inpaint;
 mod interpolate;
 mod job;
 #[cfg(test)]
@@ -97,6 +98,7 @@ pub use gpu_check::{GpuCheck, check_gpu};
 pub use humanseg::{
     HUMANSEG_CREDIT, HUMANSEG_MODEL, HUMANSEG_SIDE, HUMANSEG_WEIGHTS, HumanSeg, ModelCredit,
 };
+pub use inpaint::{INPAINT_MAX_SIDE, INPAINT_SIDE, INPAINT_WEIGHTS, Inpainter};
 pub use interpolate::{INTERPOLATE_MAX_SIDE, INTERPOLATE_WEIGHTS, Interpolator, Prepared};
 pub use job::{JobError, SelectJob};
 pub use mask::Mask;

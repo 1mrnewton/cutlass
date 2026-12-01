@@ -81,6 +81,15 @@ pub fn clip_at(
     if let Some(value) = sample(groups, graphs, &["KFTypePositionY"], offset)? {
         clip.transform.y = value;
     }
+    if let Some(value) = sample(groups, graphs, &[POSITION_Z_KEY], offset)? {
+        clip.space.z = value;
+    }
+    if let Some(value) = sample(groups, graphs, &[ROTATION_X_KEY], offset)? {
+        clip.space.rotation_x = value;
+    }
+    if let Some(value) = sample(groups, graphs, &[ROTATION_Y_KEY], offset)? {
+        clip.space.rotation_y = value;
+    }
     let both = sample(groups, graphs, &["KFTypeScale"], offset)?;
     if uniform.on {
         let value = match both {
@@ -439,6 +448,15 @@ pub const SCALE_KEYS: [&str; 3] = ["KFTypeScaleX", "KFTypeScaleY", "KFTypeScale"
 pub const ROTATION_KEYS: [&str; 2] = ["KFTypeRotation", "rotation"];
 /// Opacity, under its current and its older name.
 pub const OPACITY_KEYS: [&str; 2] = [ALPHA_KEY, "alpha"];
+/// Depth toward the viewer, for a clip drawn in 3D ([`crate::Space::z`]).
+/// Ours; the reference editor has no 3D and carries these through.
+pub const POSITION_Z_KEY: &str = "KFTypePositionZ";
+/// Tilt about the horizontal line ([`crate::Space::rotation_x`]).
+pub const ROTATION_X_KEY: &str = "KFTypeRotationX";
+/// Turn about the vertical line ([`crate::Space::rotation_y`]).
+pub const ROTATION_Y_KEY: &str = "KFTypeRotationY";
+/// Each part of a 3D pose that keys on its own.
+pub const SPACE_KEYS: [&str; 3] = [POSITION_Z_KEY, ROTATION_X_KEY, ROTATION_Y_KEY];
 
 /// Whether `segment` has a key on any of `names`.
 #[must_use]
@@ -505,11 +523,12 @@ pub const MASK_FEATHER_KEYS: [&str; 1] = ["KFTypeCommonMaskFeather"];
 /// The mask's round corners.
 pub const MASK_ROUND_KEYS: [&str; 1] = ["KFTypeCommonMaskRoundCorner"];
 
-/// Whether `property` is part of the clip's pose: place, size, turn or
-/// opacity, under any name [`clip_at`] reads.
+/// Whether `property` is part of the clip's pose: place, size, turn,
+/// opacity, or depth and tilt, under any name [`clip_at`] reads.
 #[must_use]
 pub fn is_pose_key(property: &str) -> bool {
     POSE_KEYS.contains(&property)
+        || SPACE_KEYS.contains(&property)
         || matches!(property, ALPHA_KEY | "alpha" | "rotation" | "KFTypeScale")
 }
 
@@ -879,6 +898,16 @@ pub fn add_keys_where(
     if keep(ALPHA_KEY) {
         put_key(segment, ALPHA_KEY, offset, clip.alpha);
     }
+    // A clip drawn in 3D keys its depth and tilt with the rest of its
+    // pose; a flat one does not, so its keys stay the reference editor's.
+    if clip.space.on {
+        let space = [clip.space.z, clip.space.rotation_x, clip.space.rotation_y];
+        for (property, value) in SPACE_KEYS.iter().zip(space) {
+            if keep(property) {
+                put_key(segment, property, offset, value);
+            }
+        }
+    }
     Some(())
 }
 
@@ -1029,9 +1058,44 @@ mod tests {
             .chain(&SCALE_KEYS)
             .chain(&ROTATION_KEYS)
             .chain(&OPACITY_KEYS)
+            .chain(&SPACE_KEYS)
         {
             assert!(is_pose_key(name), "{name}");
+            assert!(is_keyable(name), "{name}");
         }
+    }
+
+    #[test]
+    fn a_clip_in_space_keys_and_samples_its_depth_and_tilt() {
+        let mut segment = segment();
+        put_key(&mut segment, POSITION_Z_KEY, Micros(0), 0.0);
+        put_key(&mut segment, POSITION_Z_KEY, Micros(2_000), -1.0);
+        put_key(&mut segment, ROTATION_Y_KEY, Micros(0), 40.0);
+        let (clip, _) = clip_at(&segment, &[], Micros(2_000)).unwrap();
+        assert_eq!(clip.space.z, -0.5);
+        assert_eq!(clip.space.rotation_y, 40.0);
+        assert_eq!(clip.space.rotation_x, 0.0, "unkeyed: the stored value");
+        // Keying a flat clip's pose leaves depth and tilt unkeyed, so a
+        // flat clip's keys stay the reference editor's.
+        let mut flat = self::segment();
+        add_keys(&mut flat, &[], Micros(500)).unwrap();
+        assert!(!has_keys(&flat, &SPACE_KEYS));
+        // A clip in space keys them with the rest of its pose, at their
+        // sampled values.
+        segment.clip.space.on = true;
+        segment.clip.space.rotation_x = 15.0;
+        add_keys(&mut segment, &[], Micros(1_000)).unwrap();
+        let (keyed, _) = clip_at(&segment, &[], Micros(2_000)).unwrap();
+        assert_eq!(keyed.space.z, -0.5);
+        assert_eq!(keyed.space.rotation_x, 15.0);
+        assert!(has_keys(&segment, &[ROTATION_X_KEY]));
+        // `keep` holds for these as for the rest.
+        let mut kept = self::segment();
+        kept.clip.space.on = true;
+        add_keys_where(&mut kept, &[], Micros(0), |name| name == ROTATION_Y_KEY).unwrap();
+        assert!(has_keys(&kept, &[ROTATION_Y_KEY]));
+        assert!(!has_keys(&kept, &[POSITION_Z_KEY, ROTATION_X_KEY]));
+        assert!(!has_keys(&kept, &POSITION_KEYS));
     }
 
     #[test]

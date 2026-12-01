@@ -593,7 +593,9 @@ pub(crate) fn remove_with(
         let size = (w, h);
         let here = match pending.take() {
             Some((at, borrowed)) if at == k => borrowed,
-            _ => borrow_at(k, &window, &mut searched, &lends, factor, size).ok_or_else(|| lost(k))?,
+            _ => {
+                borrow_at(k, &window, &mut searched, &lends, factor, size).ok_or_else(|| lost(k))?
+            }
         };
         // The model's work is mostly the GPU's; the next frame's borrowing
         // is the CPU's, so it runs beside it.
@@ -674,7 +676,11 @@ fn borrow_at(
             .find(|held| held.at as isize == k as isize + offset)?;
         let guess = here.world.then(&other.world.inverse()?);
         let plane = if search {
-            let (early, late) = if offset > 0 { (here, other) } else { (other, here) };
+            let (early, late) = if offset > 0 {
+                (here, other)
+            } else {
+                (other, here)
+            };
             let forward = *searched.entry((early.at, late.at)).or_insert_with(|| {
                 let guess = early.world.then(&late.world.inverse()?);
                 align(&early.backdrop, &late.backdrop, &guess)

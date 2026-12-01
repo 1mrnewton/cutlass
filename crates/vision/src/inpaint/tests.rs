@@ -166,7 +166,10 @@ fn a_zip_entry_is_found_stored_or_deflated() {
     assert_eq!(zip_entry(&bytes, "a.txt", 10).unwrap(), b"first");
     assert_eq!(zip_entry(&bytes, "missing", 10), None);
     assert_eq!(zip_entry(&bytes, CHECKPOINT, 1000), None);
-    assert_eq!(zip_entry(&bytes[..bytes.len() - 30], CHECKPOINT, 1 << 20), None);
+    assert_eq!(
+        zip_entry(&bytes[..bytes.len() - 30], CHECKPOINT, 1 << 20),
+        None
+    );
 }
 
 #[test]

@@ -49,9 +49,9 @@ fn the_spectrum_is_the_real_fourier_transform_and_comes_back() {
         for channel in 0..c {
             let one: Vec<f32> = (0..h * w).map(|i| x[i * c + channel]).collect();
             for (i, (re, im)) in naive(&one, h, w).into_iter().enumerate() {
-                let at = i * 2 * c + 2 * channel;
+                let at = i * 2 * c + channel;
                 assert!((f64::from(got[at]) - re).abs() < 1e-4, "{h}x{w} re {i}");
-                assert!((f64::from(got[at + 1]) - im).abs() < 1e-4, "{h}x{w} im {i}");
+                assert!((f64::from(got[at + c]) - im).abs() < 1e-4, "{h}x{w} im {i}");
             }
         }
         let pic = tables.picture(b, &f).unwrap();
@@ -215,4 +215,56 @@ fn the_real_weights_in_half_precision_stay_near_pytorch() {
         eprintln!("gpu half: down, block, output {worst:?}");
         assert!(worst[2] < 0.02, "{worst:?} from PyTorch");
     }
+}
+
+/// How long the Fourier unit's two transforms and the block's other small
+/// steps take on the GPU, 36 times over as the generator runs them, on the
+/// 39 by 64 map of a 312 by 512 picture. Run by hand.
+#[test]
+#[ignore = "a timing, not a check"]
+fn time_the_transforms() {
+    if !crate::made_up::gpu_or_skip() {
+        return;
+    }
+    let gpu = std::sync::Arc::new(cutlass_ml_gpu::Gpu::open().unwrap());
+    let b = &mut cutlass_ml_gpu::GpuGraph::new(gpu);
+    let (h, w) = (64, 39);
+    let tables = Tables::new(b, h, w).unwrap();
+    let x = b
+        .tensor(&values(h * w * SPECTRAL, 3), Shape::new(1, h, w, SPECTRAL))
+        .unwrap();
+    let wide = b
+        .tensor(&values(h * w * DIM, 5), Shape::new(1, h, w, DIM))
+        .unwrap();
+    let timed =
+        |name: &str,
+         b: &mut cutlass_ml_gpu::GpuGraph,
+         run: &dyn Fn(&mut cutlass_ml_gpu::GpuGraph) -> cutlass_ml_gpu::GpuTensor| {
+            let y = run(b);
+            b.read(&y).unwrap();
+            let start = std::time::Instant::now();
+            let mut y = y;
+            for _ in 0..36 {
+                y = run(b);
+            }
+            let recorded = start.elapsed();
+            b.read(&y).unwrap();
+            eprintln!(
+                "{name}, 36 times: {:.1?} ({recorded:.1?} recording)",
+                start.elapsed()
+            );
+        };
+    timed("spectrum and back", b, &|b| {
+        let f = tables.spectrum(b, &x).unwrap();
+        tables.picture(b, &f).unwrap()
+    });
+    timed("pad, split, add, join", b, &|b| {
+        let padded = b.pad(&wide, [1, 1, 1, 1], Fill::Reflect).unwrap();
+        let global = b.channels(&wide, LOCAL, GLOBAL).unwrap();
+        let local = b.channels(&padded, 0, LOCAL).unwrap();
+        let _ = b.binary(Binary::Add, &global, &global).unwrap();
+        let sum = b.binary(Binary::Add, &wide, &wide).unwrap();
+        let _ = local;
+        b.concat(&[&sum]).unwrap()
+    });
 }

@@ -93,18 +93,25 @@ fn pointwise(
 }
 
 /// The cosine and sine tables of one Fourier unit's size, as backend
-/// matrices.
+/// matrices. Each transform is two products and nothing else: along the
+/// height with the map seen as `h` rows of `w c` values, then along the
+/// width with each row's `w` by `c` matrix times one table, channels last
+/// throughout. A spectrum's channels are every real part, then every
+/// imaginary one.
 struct Tables<B: Backend> {
     h: usize,
     w: usize,
-    /// `w` by `2 (w/2 + 1)`: a row of the map times it is the real
-    /// transform along the width, real parts then imaginary.
+    /// `2 h` by `h`: for each height frequency its cosines, then its
+    /// sines.
+    forward_h: B::Tensor,
+    /// `2 (w/2 + 1)` by `2 w`: for each width frequency its real part,
+    /// then its imaginary, from the height step's two parts of a row.
     forward_w: B::Tensor,
-    /// `h` by `2 h`: cosines then sines, for the transform along the
-    /// height either way.
-    along_h: B::Tensor,
-    /// `2 (w/2 + 1)` by `w`: real parts then imaginary back to a row.
+    /// `2 w` by `2 (w/2 + 1)`: a row's spectrum back to the two parts of
+    /// a complex row.
     back_w: B::Tensor,
+    /// `h` by `2 h`: the real part of the complex rows summed back.
+    back_h: B::Tensor,
 }
 
 impl<B: Backend> Tables<B> {
@@ -112,82 +119,83 @@ impl<B: Backend> Tables<B> {
         let half = w / 2 + 1;
         let (rh, rw) = (1.0 / (h as f64).sqrt(), 1.0 / (w as f64).sqrt());
         let angle = |k: usize, x: usize, n: usize| TAU * ((k * x) % n) as f64 / n as f64;
-        let mut forward_w = vec![0.0_f32; w * 2 * half];
-        for x in 0..w {
-            for k in 0..half {
-                let a = angle(k, x, w);
-                forward_w[x * 2 * half + k] = (a.cos() * rw) as f32;
-                forward_w[x * 2 * half + half + k] = (-a.sin() * rw) as f32;
+        // Along the height: A = Σ x e^(-iθ) = cos part - i sin part.
+        let mut forward_h = vec![0.0_f32; 2 * h * h];
+        for k in 0..h {
+            for y in 0..h {
+                let a = angle(k, y, h);
+                forward_h[(2 * k) * h + y] = (a.cos() * rh) as f32;
+                forward_h[(2 * k + 1) * h + y] = (a.sin() * rh) as f32;
             }
         }
-        let mut along_h = vec![0.0_f32; h * 2 * h];
+        // Along the width: X = Σ (Ac - i As)(cos φ - i sin φ)
+        //   = Σ (Ac cos φ - As sin φ) - i Σ (Ac sin φ + As cos φ).
+        let mut forward_w = vec![0.0_f32; 2 * half * 2 * w];
+        for k in 0..half {
+            for x in 0..w {
+                let a = angle(k, x, w);
+                let (c, s) = ((a.cos() * rw) as f32, (a.sin() * rw) as f32);
+                let (re, im) = (2 * k * 2 * w, (2 * k + 1) * 2 * w);
+                forward_w[re + x] = c;
+                forward_w[re + w + x] = -s;
+                forward_w[im + x] = -s;
+                forward_w[im + w + x] = -c;
+            }
+        }
+        // Back along the width, each frequency but the first (and the
+        // last of an even width) counted twice for the half not kept:
+        // P = Σ t (Gr + i Gi)(cos φ + i sin φ).
+        let mut back_w = vec![0.0_f32; 2 * w * 2 * half];
+        for x in 0..w {
+            for k in 0..half {
+                let twice = if k == 0 || (w.is_multiple_of(2) && k == w / 2) {
+                    1.0
+                } else {
+                    2.0
+                };
+                let a = angle(k, x, w);
+                let (c, s) = ((a.cos() * rw * twice) as f32, (a.sin() * rw * twice) as f32);
+                let (re, im) = (x * 2 * half, (w + x) * 2 * half);
+                back_w[re + 2 * k] = c;
+                back_w[re + 2 * k + 1] = -s;
+                back_w[im + 2 * k] = s;
+                back_w[im + 2 * k + 1] = c;
+            }
+        }
+        // Back along the height, the real part: Σ (Pr cos θ - Pi sin θ).
+        let mut back_h = vec![0.0_f32; h * 2 * h];
         for y in 0..h {
             for k in 0..h {
                 let a = angle(k, y, h);
-                along_h[y * 2 * h + k] = (a.cos() * rh) as f32;
-                along_h[y * 2 * h + h + k] = (a.sin() * rh) as f32;
-            }
-        }
-        let mut back_w = vec![0.0_f32; 2 * half * w];
-        for k in 0..half {
-            let twice = if k == 0 || (w.is_multiple_of(2) && k == w / 2) {
-                1.0
-            } else {
-                2.0
-            };
-            for x in 0..w {
-                let a = angle(k, x, w);
-                back_w[k * w + x] = (a.cos() * rw * twice) as f32;
-                back_w[(half + k) * w + x] = (-a.sin() * rw * twice) as f32;
+                back_h[y * 2 * h + 2 * k] = (a.cos() * rh) as f32;
+                back_h[y * 2 * h + 2 * k + 1] = (-a.sin() * rh) as f32;
             }
         }
         Ok(Self {
             h,
             w,
-            forward_w: b.tensor(&forward_w, Shape::new(1, 1, w, 2 * half))?,
-            along_h: b.tensor(&along_h, Shape::new(1, 1, h, 2 * h))?,
-            back_w: b.tensor(&back_w, Shape::new(1, 1, 2 * half, w))?,
+            forward_h: b.tensor(&forward_h, Shape::new(1, 1, 2 * h, h))?,
+            forward_w: b.tensor(&forward_w, Shape::new(1, 1, 2 * half, 2 * w))?,
+            back_w: b.tensor(&back_w, Shape::new(1, 1, 2 * w, 2 * half))?,
+            back_h: b.tensor(&back_h, Shape::new(1, 1, h, 2 * h))?,
         })
     }
 
     /// `x` (`n` by `h` by `w` by `c`) in frequencies: `n` by `h` by
-    /// `w/2 + 1` by `2 c`, each channel's real part then its imaginary.
+    /// `w/2 + 1` by `2 c`, every channel's real part, then every
+    /// imaginary part.
     fn spectrum(&self, b: &mut B, x: &B::Tensor) -> Result<B::Tensor, MlError> {
         let s = b.shape(x);
         let (h, w, c, n) = (self.h, self.w, s.c, s.n);
+        if (s.h, s.w) != (h, w) {
+            return Err(MlError::Shape);
+        }
         let half = w / 2 + 1;
-        // Along the width: rows of each channel times the table.
-        let rows = b.permute(
-            x,
-            [n, h, w, c, 1, 1],
-            [0, 1, 3, 2, 4, 5],
-            Shape::new(n, h, c, w),
-        )?;
-        let along = b.matmul(&rows, &self.forward_w, false)?;
-        // Along the height: the real and imaginary parts apart, each
-        // column of frequencies times the table.
-        let cols = b.permute(
-            &along,
-            [n, h, c, 2, half, 1],
-            [0, 3, 2, 4, 1, 5],
-            Shape::new(n, 2, c * half, h),
-        )?;
-        let both = b.matmul(&cols, &self.along_h, false)?;
-        let re = b.crop(&both, 0, 0, 1, c * half)?;
-        let im = b.crop(&both, 1, 0, 1, c * half)?;
-        let (re_cos, re_sin) = (b.channels(&re, 0, h)?, b.channels(&re, h, h)?);
-        let (im_cos, im_sin) = (b.channels(&im, 0, h)?, b.channels(&im, h, h)?);
-        // (a + ib)(cos - i sin) = a cos + b sin + i (b cos - a sin).
-        let real = b.binary(Binary::Add, &re_cos, &im_sin)?;
-        let imag = b.binary(Binary::Sub, &im_cos, &re_sin)?;
-        let parts = b.concat(&[&real, &imag])?;
-        // To channels last: each channel's real part, then its imaginary.
-        b.permute(
-            &parts,
-            [n, c, half, 2, h, 1],
-            [0, 4, 2, 1, 3, 5],
-            Shape::new(n, h, half, 2 * c),
-        )
+        let columns = b.reshape(x, Shape::new(n, 1, h, w * c))?;
+        let along = b.matmul(&self.forward_h, &columns, false)?;
+        let rows = b.reshape(&along, Shape::new(n, h, 2 * w, c))?;
+        let both = b.matmul(&self.forward_w, &rows, false)?;
+        b.reshape(&both, Shape::new(n, h, half, 2 * c))
     }
 
     /// [`Tables::spectrum`] undone: `n` by `h` by `w` by `c`.
@@ -195,36 +203,33 @@ impl<B: Backend> Tables<B> {
         let s = b.shape(f);
         let (h, w, c, n) = (self.h, self.w, s.c / 2, s.n);
         let half = w / 2 + 1;
-        let cols = b.permute(
-            f,
-            [n, h, half, c, 2, 1],
-            [0, 4, 3, 2, 1, 5],
-            Shape::new(n, 2, c * half, h),
-        )?;
-        let both = b.matmul(&cols, &self.along_h, false)?;
-        let re = b.crop(&both, 0, 0, 1, c * half)?;
-        let im = b.crop(&both, 1, 0, 1, c * half)?;
-        let (re_cos, re_sin) = (b.channels(&re, 0, h)?, b.channels(&re, h, h)?);
-        let (im_cos, im_sin) = (b.channels(&im, 0, h)?, b.channels(&im, h, h)?);
-        // (a + ib)(cos + i sin) = a cos - b sin + i (a sin + b cos).
-        let real = b.binary(Binary::Sub, &re_cos, &im_sin)?;
-        let imag = b.binary(Binary::Add, &re_sin, &im_cos)?;
-        let parts = b.concat(&[&real, &imag])?;
-        // Rows of frequencies, real then imaginary, times the table back.
-        let rows = b.permute(
-            &parts,
-            [n, c, half, 2, h, 1],
-            [0, 4, 1, 3, 2, 5],
-            Shape::new(n, h, c, 2 * half),
-        )?;
-        let back = b.matmul(&rows, &self.back_w, false)?;
-        b.permute(
-            &back,
-            [n, h, c, w, 1, 1],
-            [0, 1, 3, 2, 4, 5],
-            Shape::new(n, h, w, c),
-        )
+        if (s.h, s.w, s.c) != (h, half, 2 * c) {
+            return Err(MlError::Shape);
+        }
+        let rows = b.reshape(f, Shape::new(n, h, 2 * half, c))?;
+        let along = b.matmul(&self.back_w, &rows, false)?;
+        let columns = b.reshape(&along, Shape::new(n, 1, 2 * h, w * c))?;
+        let back = b.matmul(&self.back_h, &columns, false)?;
+        b.reshape(&back, Shape::new(n, h, w, c))
     }
+}
+
+/// The Fourier unit's 1x1 (outputs first) and norm with PyTorch's
+/// channels, each channel's real part then its imaginary, moved to every
+/// real part then every imaginary part, as [`Tables`] lays a spectrum out.
+fn blocked(
+    weight: &[f32],
+    (scale, shift): &(Vec<f32>, Vec<f32>),
+    c: usize,
+) -> (Vec<f32>, (Vec<f32>, Vec<f32>)) {
+    let from = |j: usize| (j % c) * 2 + j / c;
+    let both = 2 * c;
+    let weight = (0..both * both)
+        .map(|at| weight[from(at / both) * both + from(at % both)])
+        .collect();
+    let scale = (0..both).map(|j| scale[from(j)]).collect();
+    let shift = (0..both).map(|j| shift[from(j)]).collect();
+    (weight, (scale, shift))
 }
 
 /// One fast Fourier convolution with its norms and ReLUs, on 512
@@ -265,6 +270,7 @@ impl<B: Backend> Ffc<B> {
             2 * SPECTRAL,
         )?;
         let unit_bn = norm(weights, &format!("{g2g}.fu.bn"), 2 * SPECTRAL)?;
+        let (unit, unit_bn) = blocked(&unit, &unit_bn, SPECTRAL);
         let up = pointwise(weights, &format!("{g2g}.conv2"), SPECTRAL, GLOBAL)?;
         Ok(Self {
             local: conv_norm(
@@ -433,7 +439,11 @@ impl<B: Backend> Lama<B> {
     /// of [`LAMA_MULTIPLE`]. Answers `n` by `h` by `w` by 3, 0 to 1.
     pub(crate) fn forward(&self, b: &mut B, x: &B::Tensor) -> Result<B::Tensor, MlError> {
         let s = b.shape(x);
-        if s.c != 4 || !s.h.is_multiple_of(LAMA_MULTIPLE) || !s.w.is_multiple_of(LAMA_MULTIPLE) || s.h == 0 || s.w == 0
+        if s.c != 4
+            || !s.h.is_multiple_of(LAMA_MULTIPLE)
+            || !s.w.is_multiple_of(LAMA_MULTIPLE)
+            || s.h == 0
+            || s.w == 0
         {
             return Err(MlError::Shape);
         }

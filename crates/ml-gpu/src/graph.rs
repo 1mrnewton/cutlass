@@ -480,10 +480,34 @@ fn typed(body: &str, half: bool) -> String {
     }
 }
 
+/// `body` for a GPU with subgroups or without: of each `// if subgroups`
+/// .. `// else` .. `// end if`, the first part with them and the second
+/// without, the `// else` part being optional.
+fn chosen(body: &str, subgroups: bool) -> String {
+    let mut out = String::new();
+    // Inside a block: whether this part is kept.
+    let mut keep: Option<bool> = None;
+    for line in body.lines() {
+        match line.trim() {
+            "// if subgroups" => keep = Some(subgroups),
+            "// else" if keep.is_some() => keep = Some(!subgroups),
+            "// end if" => keep = None,
+            _ if keep != Some(false) => {
+                out.push_str(line);
+                out.push('\n');
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 impl Pipelines {
-    fn new(device: &wgpu::Device, half: bool) -> Self {
+    /// Every pipeline, in half precision too where `half`, and reducing
+    /// through subgroups where `subgroups`.
+    fn new(device: &wgpu::Device, half: bool, subgroups: bool) -> Self {
         let build = |label: &str, body: &str, finish: bool| {
-            let body = body.to_owned();
+            let body = chosen(body, subgroups);
             // Directives such as `enable f16;` come before everything.
             let (directives, rest): (Vec<&str>, Vec<&str>) =
                 body.lines().partition(|line| line.starts_with("enable "));
@@ -674,6 +698,11 @@ pub struct GpuGraph {
     recorded: usize,
     /// Which of a pair of pipelines: 1 for half precision.
     precision: usize,
+    /// Whether rows and attention's shares meet in shared memory even
+    /// where the GPU's subgroups would do, as the shaders written for
+    /// subgroups fall back to where they are too small or not all full;
+    /// the tests set it to hold that way to the CPU.
+    shared: bool,
 }
 
 impl Drop for GpuGraph {
@@ -833,10 +862,12 @@ impl GpuGraph {
     /// shaders.
     #[must_use]
     pub fn new(gpu: Arc<Gpu>) -> Self {
-        let half = gpu.device.features().contains(wgpu::Features::SHADER_F16);
+        let features = gpu.device.features();
+        let half = features.contains(wgpu::Features::SHADER_F16);
+        let subgroups = features.contains(wgpu::Features::SUBGROUP);
         let pipes = Arc::clone(
             gpu.graph
-                .get_or_init(|| Arc::new(Pipelines::new(&gpu.device, half))),
+                .get_or_init(|| Arc::new(Pipelines::new(&gpu.device, half, subgroups))),
         );
         let id = gpu.pool.graph();
         Self {
@@ -847,7 +878,31 @@ impl GpuGraph {
             encoder: None,
             recorded: 0,
             precision: 0,
+            shared: false,
         }
+    }
+
+    /// The same with the shaders written for subgroups told to meet in
+    /// shared memory, as they do where the subgroups are too small or not
+    /// all full.
+    #[cfg(test)]
+    pub(crate) fn shared_memory(gpu: Arc<Gpu>) -> Self {
+        let mut graph = Self::new(gpu);
+        graph.shared = true;
+        graph
+    }
+
+    /// The same with every reduction through shared memory, as on a GPU
+    /// without subgroups, for the tests to hold that way to the CPU too.
+    #[cfg(test)]
+    pub(crate) fn without_subgroups(gpu: Arc<Gpu>) -> Self {
+        let mut graph = Self::new(Arc::clone(&gpu));
+        let half = gpu.device.features().contains(wgpu::Features::SHADER_F16);
+        graph.pipes = Arc::clone(
+            gpu.plain
+                .get_or_init(|| Arc::new(Pipelines::new(&gpu.device, half, false))),
+        );
+        graph
     }
 
     /// The GPU it runs on.
@@ -1250,7 +1305,7 @@ impl GpuGraph {
             mode,
             eps.to_bits(),
             word(lanes)?,
-            0,
+            u32::from(self.shared),
             0,
             0,
         ];
@@ -1526,7 +1581,10 @@ fn attention_tiled(
     if sq.w * batches == 0 {
         return Ok(out);
     }
-    let flags = u32::from(sk.n > 1) | u32::from(sk.h > 1) << 1 | u32::from(merged) << 2;
+    let flags = u32::from(sk.n > 1)
+        | u32::from(sk.h > 1) << 1
+        | u32::from(merged) << 2
+        | u32::from(b.shared) << 3;
     let pipes = Arc::clone(&b.pipes);
     let pipeline = pipes.attention_tiled.get(at).ok_or(MlError::Shape)?;
     b.run(

@@ -19,6 +19,15 @@ fn noise(count: usize, seed: u64) -> Vec<f32> {
         .collect()
 }
 
+/// A graph reducing through subgroups where the GPU has them, one whose
+/// shaders for subgroups are told to fall back to shared memory, and one
+/// reducing through shared memory as a GPU without subgroups does.
+const GRAPHS: [fn(Arc<Gpu>) -> GpuGraph; 3] = [
+    GpuGraph::new,
+    GpuGraph::shared_memory,
+    GpuGraph::without_subgroups,
+];
+
 fn gpu() -> Option<Arc<Gpu>> {
     match Gpu::open() {
         Ok(gpu) => Some(Arc::new(gpu)),
@@ -321,29 +330,32 @@ fn elementwise_operations_match_the_cpu() {
 fn norms_and_softmax_match_the_cpu() {
     let Some(gpu) = gpu() else { return };
     // Narrow rows share a workgroup, a last one partly filled; 198 rows:
-    // several groups of rows and part of one more.
-    for c in [1, 2, 7, 49, 64, 65, 96, 192, 196, 256, 257, 384, 1000] {
-        let shape = Shape::new(2, 9, 11, c);
-        let x: Vec<f32> = noise(shape.len().unwrap(), 9)
-            .iter()
-            .map(|v| v * 4.0 + 1.0)
-            .collect();
-        let w = noise(c, 10);
-        let bias = noise(c, 11);
-        both!(&gpu, format!("softmax {c}"), 1e-5, |b| {
-            let t = b.tensor(&x, shape).unwrap();
-            b.softmax(&t).unwrap()
-        });
-        both!(&gpu, format!("layer norm {c}"), 1e-5, |b| {
-            let t = b.tensor(&x, shape).unwrap();
-            let w = b.tensor(&w, Shape::rows(1, c)).unwrap();
-            let bias = b.tensor(&bias, Shape::rows(1, c)).unwrap();
-            b.layer_norm(&t, &w, &bias, 1e-6).unwrap()
-        });
-        both!(&gpu, format!("l2 {c}"), 1e-6, |b| {
-            let t = b.tensor(&x, shape).unwrap();
-            b.l2_normalize(&t, 1e-12).unwrap()
-        });
+    // several groups of rows and part of one more. Each through subgroups
+    // where the GPU has them, and through shared memory.
+    for make in GRAPHS {
+        for c in [1, 2, 7, 49, 64, 65, 96, 192, 196, 256, 257, 384, 1000] {
+            let shape = Shape::new(2, 9, 11, c);
+            let x: Vec<f32> = noise(shape.len().unwrap(), 9)
+                .iter()
+                .map(|v| v * 4.0 + 1.0)
+                .collect();
+            let w = noise(c, 10);
+            let bias = noise(c, 11);
+            both!(&gpu, make, format!("softmax {c}"), 1e-5, |b| {
+                let t = b.tensor(&x, shape).unwrap();
+                b.softmax(&t).unwrap()
+            });
+            both!(&gpu, make, format!("layer norm {c}"), 1e-5, |b| {
+                let t = b.tensor(&x, shape).unwrap();
+                let w = b.tensor(&w, Shape::rows(1, c)).unwrap();
+                let bias = b.tensor(&bias, Shape::rows(1, c)).unwrap();
+                b.layer_norm(&t, &w, &bias, 1e-6).unwrap()
+            });
+            both!(&gpu, make, format!("l2 {c}"), 1e-6, |b| {
+                let t = b.tensor(&x, shape).unwrap();
+                b.l2_normalize(&t, 1e-12).unwrap()
+            });
+        }
     }
     let shape = Shape::new(2, 33, 17, 12);
     let x: Vec<f32> = noise(shape.len().unwrap(), 12)
@@ -938,6 +950,10 @@ fn tiled_attention_cuts_fit() {
         assert_eq!(tiled.rows % tiled.out_rows, 0, "{what}");
         assert_eq!(d4 % tiled.out_fours, 0, "{what}");
         assert_eq!(tiled.threads % tiled.rows, 0, "{what}");
+        // The invocations sharing score rows meet through shuffles in
+        // halves, and fit in any subgroup of 8 or more.
+        let sharing = tiled.keys / tiled.score_keys;
+        assert!(sharing.is_power_of_two() && sharing <= 8, "{what}");
         let bytes = (tiled.rows * tiled.keys + tiled.threads + tiled.rows) * 4;
         assert!(bytes <= 16 * 1024, "{what}: {bytes}");
     }
@@ -994,20 +1010,27 @@ fn attention_in_passes_matches_the_cpu() {
             .attention(&cpu_in[0], &cpu_in[1], &cpu_in[2], &maps[..extras])
             .unwrap();
         let want = Cpu.read(&want).unwrap();
-        let mut b = GpuGraph::new(Arc::clone(&gpu));
-        let mut gpu_in = Vec::new();
-        tensors(&mut |values, shape| gpu_in.push(b.tensor(values, shape).unwrap()));
-        let maps = [&gpu_in[3], &gpu_in[4]];
-        let got =
-            super::attention_in_passes(&mut b, &gpu_in[0], &gpu_in[1], &gpu_in[2], &maps[..extras])
-                .unwrap()
-                .unwrap();
-        let got = b.read(&got).unwrap();
-        let off = worst(&got, &want);
-        assert!(
-            off <= 1e-5,
-            "attention in passes {images}x{heads} {m} by {n}, widths {d} and {dv}: {off}"
-        );
+        for make in GRAPHS {
+            let mut b = make(Arc::clone(&gpu));
+            let mut gpu_in = Vec::new();
+            tensors(&mut |values, shape| gpu_in.push(b.tensor(values, shape).unwrap()));
+            let maps = [&gpu_in[3], &gpu_in[4]];
+            let got = super::attention_in_passes(
+                &mut b,
+                &gpu_in[0],
+                &gpu_in[1],
+                &gpu_in[2],
+                &maps[..extras],
+            )
+            .unwrap()
+            .unwrap();
+            let got = b.read(&got).unwrap();
+            let off = worst(&got, &want);
+            assert!(
+                off <= 1e-5,
+                "attention in passes {images}x{heads} {m} by {n}, widths {d} and {dv}: {off}"
+            );
+        }
     }
 }
 
@@ -1050,34 +1073,37 @@ fn attention_matches_the_cpu() {
             .iter()
             .map(|v| if *v > 0.6 { -100.0 } else { 0.0 })
             .collect();
-        let what = format!("attention {images}x{heads} {m} by {n}, width {d}, extras {extras}");
-        both!(&gpu, what, 1e-5, |b| {
-            let q = b.tensor(&q, q_shape).unwrap();
-            let k = b.tensor(&k, kv_shape).unwrap();
-            let v = b.tensor(&v, kv_shape).unwrap();
-            let bias = b.tensor(&bias, bias_shape).unwrap();
-            let mask = b.tensor(&mask, mask_shape).unwrap();
-            let maps = [&bias, &mask];
-            b.attention(&q, &k, &v, &maps[..extras]).unwrap()
-        });
-        // The same with each image's heads side by side: written so by the
-        // tiles, permuted after the others.
-        both!(
-            &gpu,
-            format!("merged {images}x{heads} {m} by {n}, width {d}"),
-            1e-5,
-            |b| {
+        for make in GRAPHS {
+            let what = format!("attention {images}x{heads} {m} by {n}, width {d}, extras {extras}");
+            both!(&gpu, make, what, 1e-5, |b| {
                 let q = b.tensor(&q, q_shape).unwrap();
                 let k = b.tensor(&k, kv_shape).unwrap();
                 let v = b.tensor(&v, kv_shape).unwrap();
                 let bias = b.tensor(&bias, bias_shape).unwrap();
                 let mask = b.tensor(&mask, mask_shape).unwrap();
                 let maps = [&bias, &mask];
-                let merged = b.attention_merged(&q, &k, &v, &maps[..extras]).unwrap();
-                assert_eq!(b.shape(&merged), Shape::new(images, 1, m, heads * d));
-                merged
-            }
-        );
+                b.attention(&q, &k, &v, &maps[..extras]).unwrap()
+            });
+            // The same with each image's heads side by side: written so by the
+            // tiles, permuted after the others.
+            both!(
+                &gpu,
+                make,
+                format!("merged {images}x{heads} {m} by {n}, width {d}"),
+                1e-5,
+                |b| {
+                    let q = b.tensor(&q, q_shape).unwrap();
+                    let k = b.tensor(&k, kv_shape).unwrap();
+                    let v = b.tensor(&v, kv_shape).unwrap();
+                    let bias = b.tensor(&bias, bias_shape).unwrap();
+                    let mask = b.tensor(&mask, mask_shape).unwrap();
+                    let maps = [&bias, &mask];
+                    let merged = b.attention_merged(&q, &k, &v, &maps[..extras]).unwrap();
+                    assert_eq!(b.shape(&merged), Shape::new(images, 1, m, heads * d));
+                    merged
+                }
+            );
+        }
     }
 }
 
@@ -1148,12 +1174,14 @@ fn time_attention() {
         } else {
             10
         };
-        let mut best = [std::time::Duration::MAX; 5];
+        // In tiles and in passes as a GPU without subgroups runs them.
+        let mut plain = GpuGraph::without_subgroups(Arc::clone(&gpu));
+        let mut best = [std::time::Duration::MAX; 7];
         for round in 0..11 {
             for (way, best) in best.iter_mut().enumerate() {
-                if (way == 2 && tiled.is_none())
+                if ((way == 2 || way == 5) && tiled.is_none())
                     || (way == 3 && one.is_none())
-                    || (way == 4 && !keys.is_multiple_of(4))
+                    || ((way == 4 || way == 6) && !keys.is_multiple_of(4))
                 {
                     continue;
                 }
@@ -1172,10 +1200,20 @@ fn time_attention() {
                         (4, _, _) => super::attention_in_passes(&mut b, &o, &t, &t, maps)
                             .unwrap()
                             .unwrap(),
+                        (5, Some(at), _) => {
+                            super::attention_tiled(&mut plain, at, &o, &t, &t, false).unwrap()
+                        }
+                        (6, _, _) => super::attention_in_passes(&mut plain, &o, &t, &t, maps)
+                            .unwrap()
+                            .unwrap(),
                         _ => b.attention(&o, &t, &t, maps).unwrap(),
                     };
                 }
-                b.read(&o).unwrap();
+                if way >= 5 {
+                    plain.read(&o).unwrap();
+                } else {
+                    b.read(&o).unwrap();
+                }
                 if round > 0 {
                     *best = (*best).min(started.elapsed() / repeats);
                 }
@@ -1189,12 +1227,79 @@ fn time_attention() {
             }
         };
         println!(
-            "{windows}x{heads} {queries} over {keys} width {width}: as run {}, in steps {}, in tiles {}, in one pass {}, in passes {}",
+            "{windows}x{heads} {queries} over {keys} width {width}: as run {}, in steps {}, in tiles {}, in one pass {}, in passes {}, in tiles without subgroups {}, in passes without {}",
             shown(0),
             shown(1),
             shown(2),
             shown(3),
-            shown(4)
+            shown(4),
+            shown(5),
+            shown(6)
+        );
+    }
+}
+
+/// How long softmaxes and layer norms take through subgroups and through
+/// shared memory, the two in turn and each one's quickest kept: Depth
+/// Anything's layer norms at 518 (2442 rows of 384), Hiera's (4096 of 96
+/// and 1024 of 384), SAM 2's memory (4096 of 256), BiRefNet's windows'
+/// softmax (1369 x 3 x 49 rows of 49), and wider rows.
+#[test]
+#[ignore = "timing"]
+fn time_rows() {
+    let Some(gpu) = gpu() else { return };
+    let subgroups = gpu.device.features().contains(wgpu::Features::SUBGROUP);
+    println!("{}, subgroups: {subgroups}", gpu.name());
+    // (rows, width, a layer norm or a softmax)
+    let cases = [
+        (2442, 384, true),
+        (4096, 96, true),
+        (1024, 384, true),
+        (4096, 256, true),
+        (1369 * 3 * 49, 49, false),
+        (4096, 64, false),
+        (1369 * 4, 1024, true),
+        (4096, 4096, false),
+    ];
+    for (rows, width, norm) in cases {
+        let shape = Shape::rows(rows, width);
+        let x = noise(rows * width, 1);
+        let w = noise(width, 2);
+        let mut best = [std::time::Duration::MAX; 3];
+        let mut graphs = GRAPHS.map(|make| make(Arc::clone(&gpu)));
+        let tensors: Vec<_> = graphs
+            .iter_mut()
+            .map(|b| {
+                (
+                    b.tensor(&x, shape).unwrap(),
+                    b.tensor(&w, Shape::rows(1, width)).unwrap(),
+                )
+            })
+            .collect();
+        let repeats = 20;
+        for round in 0..11 {
+            for (way, (b, (x, w))) in graphs.iter_mut().zip(&tensors).enumerate() {
+                let started = std::time::Instant::now();
+                let mut o = x.clone();
+                for _ in 0..repeats {
+                    o = if norm {
+                        b.layer_norm(&o, w, w, 1e-6).unwrap()
+                    } else {
+                        b.softmax(&o).unwrap()
+                    };
+                }
+                b.read(&o).unwrap();
+                if round > 0 {
+                    best[way] = best[way].min(started.elapsed() / repeats);
+                }
+            }
+        }
+        println!(
+            "{} of {rows} rows of {width}: subgroups {:?}, falling back {:?}, without {:?}",
+            if norm { "layer norm" } else { "softmax" },
+            best[0],
+            best[1],
+            best[2]
         );
     }
 }

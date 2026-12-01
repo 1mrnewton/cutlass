@@ -3,9 +3,12 @@
 //!
 //! wgpu turns the one set of shaders into Metal on Apple devices, Vulkan
 //! on Android and Linux, and Direct3D 12 or Vulkan on Windows. Every
-//! shader keeps to what every GPU has: 32-bit integers and floats, no
-//! optional device features, workgroups of 256, and the device's own
-//! limits, which [`Gpu::open`] reads and checks.
+//! shader keeps to what every GPU has: 32-bit integers and floats,
+//! workgroups of 256, and the device's own limits, which [`Gpu::open`]
+//! reads and checks. Two optional features are used where the GPU has
+//! them, each with a way without: half precision for the convolutions
+//! that ask for it, and subgroups for the sums and largest values that
+//! would otherwise meet in shared memory.
 //!
 //! Values live on the GPU as [`Tensor`]s of 32-bit floats and stay there
 //! between operations: a model records its whole forward pass into a
@@ -79,6 +82,9 @@ pub struct Gpu {
     nothing: wgpu::Buffer,
     /// The graph operations' pipelines, built when first asked for.
     graph: std::sync::OnceLock<std::sync::Arc<graph::Pipelines>>,
+    /// The same without subgroups, for the tests.
+    #[cfg(test)]
+    plain: std::sync::OnceLock<std::sync::Arc<graph::Pipelines>>,
     /// Buffers no tensor holds any more, kept to be used again.
     pool: std::sync::Arc<graph::Pool>,
 }
@@ -158,7 +164,9 @@ impl Gpu {
         able(adapter.get_downlevel_capabilities().flags, &limits)?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("cutlass-ml-gpu"),
-            required_features: adapter.features() & wgpu::Features::SHADER_F16,
+            // Both optional: the shaders have a way without each.
+            required_features: adapter.features()
+                & (wgpu::Features::SHADER_F16 | wgpu::Features::SUBGROUP),
             required_limits: limits.clone(),
             ..wgpu::DeviceDescriptor::default()
         }))
@@ -179,6 +187,8 @@ impl Gpu {
             name: format!("{} ({:?})", info.name, info.backend),
             nothing,
             graph: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            plain: std::sync::OnceLock::new(),
             pool: std::sync::Arc::default(),
         })
     }

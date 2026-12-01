@@ -222,7 +222,13 @@ fn place_child<D: Device>(
     let Some((clip, uniform)) = cutlass_model::animated_at(draft, segment, time) else {
         return Ok(None);
     };
-    let Some(transform) = picture_transform(&clip, &uniform, pass.width, pass.height) else {
+    let Some(transform) = picture_transform(
+        &clip,
+        &uniform,
+        pass.width,
+        pass.height,
+        cutlass_model::camera_at(draft, time),
+    ) else {
         return Ok(None);
     };
     if transform.omitted() {

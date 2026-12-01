@@ -162,9 +162,14 @@ pub(crate) fn text_layers(
             let Some((clip, uniform)) = cutlass_model::animated_at(draft, segment, time) else {
                 continue;
             };
-            let Some(transform) = picture_transform(&clip, &uniform, width, height)
-                .map(crate::media::PictureTransform::native)
-            else {
+            let Some(transform) = picture_transform(
+                &clip,
+                &uniform,
+                width,
+                height,
+                cutlass_model::camera_at(draft, time),
+            )
+            .map(crate::media::PictureTransform::native) else {
                 continue;
             };
             if transform.omitted() {

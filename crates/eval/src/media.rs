@@ -34,8 +34,8 @@ use cutlass_engine::{
 };
 use cutlass_gpu::{Affine, Placement, Projective, ToneCurve, YuvMatrix, YuvTone};
 use cutlass_model::{
-    Clip, Crop, Draft, DraftId, MaterialCanvas, MaterialRef, Micros, Segment, SegmentId, TimeRange,
-    TrackAttribute, UniformScale,
+    CAMERA_FRAME_MM, CAMERA_LENS_MM, CameraAt, Clip, Crop, Draft, DraftId, MaterialCanvas,
+    MaterialRef, Micros, Segment, SegmentId, TimeRange, TrackAttribute, UniformScale,
 };
 use cutlass_picture::{CpuBytes, Picture, PictureSource, Sample, rgba_len};
 
@@ -617,6 +617,8 @@ pub(crate) struct Depth {
     cos_x: f64,
     sin_y: f64,
     cos_y: f64,
+    /// The camera it is seen through.
+    camera: Camera,
 }
 
 /// The default camera's distance from the canvas, in canvas pixels: a
@@ -624,7 +626,79 @@ pub(crate) struct Depth {
 /// canvas plane pixel for pixel, so a clip in 3D at depth 0 with no tilt
 /// lands where it would flat.
 pub(crate) fn camera_distance(canvas_w: u32) -> f64 {
-    f64::from(canvas_w) * 50.0 / 36.0
+    f64::from(canvas_w) * CAMERA_LENS_MM / CAMERA_FRAME_MM
+}
+
+/// A camera in canvas pixels: where it stands, from the canvas middle with
+/// y up and z toward the viewer; the rows that turn a direction in space
+/// into the camera's own, x right, y up, looking down -z; and its focal
+/// length.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Camera {
+    at: [f64; 3],
+    view: [[f64; 3]; 3],
+    focal: f64,
+    /// Whether it is the default camera, which leaves a clip at rest flat.
+    default: bool,
+}
+
+impl Camera {
+    /// The camera clip `camera` on a canvas this size, or the default
+    /// camera for none. Its depth is from where the default stands; its
+    /// lens zooms without moving it.
+    pub(crate) fn of(camera: Option<CameraAt>, canvas: (u32, u32)) -> Self {
+        let camera = camera.unwrap_or(CameraAt::DEFAULT);
+        let (cw, ch) = (f64::from(canvas.0), f64::from(canvas.1));
+        // The camera's turn is its pan (about y, positive looks right),
+        // after its tilt (about x, positive looks up), after its roll
+        // (about its line of sight, counterclockwise): R = Ry(-pan) Rx(tilt)
+        // Rz(roll). Its rows turn the camera's directions into space's, so
+        // its columns turn space's into the camera's.
+        let (sp, cp) = sin_cos((-camera.pan).rem_euclid(360.0));
+        let (st, ct) = sin_cos(camera.tilt.rem_euclid(360.0));
+        let (sr, cr) = sin_cos(camera.roll.rem_euclid(360.0));
+        let yaw = [[cp, 0.0, sp], [0.0, 1.0, 0.0], [-sp, 0.0, cp]];
+        let pitch = [[1.0, 0.0, 0.0], [0.0, ct, -st], [0.0, st, ct]];
+        let roll = [[cr, -sr, 0.0], [sr, cr, 0.0], [0.0, 0.0, 1.0]];
+        let turn = product(product(yaw, pitch), roll);
+        let view = [
+            [turn[0][0], turn[1][0], turn[2][0]],
+            [turn[0][1], turn[1][1], turn[2][1]],
+            [turn[0][2], turn[1][2], turn[2][2]],
+        ];
+        Self {
+            at: [
+                camera.x * cw / 2.0,
+                camera.y * ch / 2.0,
+                camera_distance(canvas.0) + camera.z * cw / 2.0,
+            ],
+            view,
+            focal: cw * camera.lens / CAMERA_FRAME_MM,
+            default: camera == CameraAt::DEFAULT,
+        }
+    }
+
+    /// The point `p` in space, in the camera's own frame.
+    fn sees(&self, p: [f64; 3]) -> [f64; 3] {
+        let d = [p[0] - self.at[0], p[1] - self.at[1], p[2] - self.at[2]];
+        self.turned(d)
+    }
+
+    /// The direction `d` in space, in the camera's own frame.
+    fn turned(&self, d: [f64; 3]) -> [f64; 3] {
+        let row = |r: [f64; 3]| r[0] * d[0] + r[1] * d[1] + r[2] * d[2];
+        [row(self.view[0]), row(self.view[1]), row(self.view[2])]
+    }
+}
+
+fn product(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    let mut out = [[0.0; 3]; 3];
+    for (i, row) in out.iter_mut().enumerate() {
+        for (j, cell) in row.iter_mut().enumerate() {
+            *cell = (0..3).map(|k| a[i][k] * b[k][j]).sum();
+        }
+    }
+    out
 }
 
 /// How a clip's body-effect subject is found this revision.
@@ -670,11 +744,14 @@ pub(crate) struct Placed<'a> {
     subject: Option<(MatteFrom<'a>, Box<cutlass_effects::Matting>)>,
 }
 
+/// `camera` is the camera clip seeing the canvas, `None` for the default;
+/// it sees only a clip in 3D.
 pub(crate) fn picture_transform(
     clip: &Clip,
     uniform: &UniformScale,
     canvas_w: u32,
     canvas_h: u32,
+    camera: Option<CameraAt>,
 ) -> Option<PictureTransform> {
     let (mut scale_x, mut scale_y) = if uniform.on {
         (uniform.value, uniform.value)
@@ -719,11 +796,14 @@ pub(crate) fn picture_transform(
             cos_x,
             sin_y,
             cos_y,
+            camera: Camera::of(camera, (canvas_w, canvas_h)),
         }
     });
-    // At depth 0 with no tilt the camera sees the clip as it is flat.
+    // At depth 0 with no tilt the default camera sees the clip as it is
+    // flat.
     let space = space.filter(|depth| {
-        depth.z != 0.0
+        !depth.camera.default
+            || depth.z != 0.0
             || depth.sin_x != 0.0
             || depth.sin_y != 0.0
             || depth.cos_x != 1.0
@@ -830,7 +910,13 @@ pub(crate) fn video_layers<'a>(
             let Some((clip, uniform)) = cutlass_model::animated_at(draft, segment, time) else {
                 continue;
             };
-            let Some(transform) = picture_transform(&clip, &uniform, width, height) else {
+            let Some(transform) = picture_transform(
+                &clip,
+                &uniform,
+                width,
+                height,
+                cutlass_model::camera_at(draft, time),
+            ) else {
                 continue;
             };
             if transform.omitted() {
@@ -917,7 +1003,13 @@ pub(crate) fn video_picture(
         crate::reframe::crop_at(clips, draft, segment, time, (width, height)).unwrap_or(video.crop);
     let crop_scale = video.crop_scale;
     let (clip, uniform) = cutlass_model::animated_at(draft, segment, time)?;
-    let transform = picture_transform(&clip, &uniform, width, height)?;
+    let transform = picture_transform(
+        &clip,
+        &uniform,
+        width,
+        height,
+        cutlass_model::camera_at(draft, time),
+    )?;
     if transform.omitted() {
         return None;
     }
@@ -1571,7 +1663,7 @@ pub(crate) fn gpu_place(
 /// A clip in 3D: picture pixels to the card, in drawn pixels from its
 /// pivot with y up; the card spun in its plane, tipped about its
 /// horizontal line, turned about its vertical one, and set where the flat
-/// clip's pivot would be, `z` toward the viewer; that seen by the default
+/// clip's pivot would be, `z` toward the viewer; that seen by its
 /// camera; and all of it turned round, canvas to picture.
 fn space_place(
     transform: PictureTransform,
@@ -1607,6 +1699,7 @@ fn space_place(
         cos_x,
         sin_y,
         cos_y,
+        ..
     } = depth;
     let turned = |x: f64, y: f64| {
         // Tipped about x: y' = y cos + z sin, z' = -y sin (z is 0 here).
@@ -1627,20 +1720,25 @@ fn space_place(
         b.2 * transform.scale_y,
     );
     // The pivot, from the canvas middle with y up.
-    let t = (transform.dx + ox, transform.dy + oy, z);
-    let d = camera_distance(canvas.0);
-    // A point p in space is seen at (cw/2 + d px / (d - pz), ch/2 - d py /
-    // (d - pz)): the card's point (x, y) is t + x a + y b.
+    let t = [transform.dx + ox, transform.dy + oy, z];
+    // A point the camera sees at q in its own frame is drawn at
+    // (cw/2 + f qx / -qz, ch/2 - f qy / -qz): the card's point (x, y) is
+    // t + x a + y b in space, so q is the camera's t + x a + y b.
+    let camera = depth.camera;
+    let a = camera.turned([a.0, a.1, a.2]);
+    let b = camera.turned([b.0, b.1, b.2]);
+    let t = camera.sees(t);
+    let f = camera.focal;
     let seen = Projective([
-        -cw / 2.0 * a.2 + d * a.0,
-        -cw / 2.0 * b.2 + d * b.0,
-        cw / 2.0 * (d - t.2) + d * t.0,
-        -ch / 2.0 * a.2 - d * a.1,
-        -ch / 2.0 * b.2 - d * b.1,
-        ch / 2.0 * (d - t.2) - d * t.1,
-        -a.2,
-        -b.2,
-        d - t.2,
+        -cw / 2.0 * a[2] + f * a[0],
+        -cw / 2.0 * b[2] + f * b[0],
+        -cw / 2.0 * t[2] + f * t[0],
+        -ch / 2.0 * a[2] - f * a[1],
+        -ch / 2.0 * b[2] - f * b[1],
+        -ch / 2.0 * t[2] - f * t[1],
+        -a[2],
+        -b[2],
+        -t[2],
     ]);
     let [m0, m1, m2, m3, m4, m5, m6, m7, m8] = seen.0;
     // Then picture to card first.
@@ -1718,7 +1816,13 @@ pub(crate) fn clip_frame(
     canvas: (u32, u32),
 ) -> Option<Projective> {
     let (clip, uniform) = cutlass_model::animated_at(draft, segment, time)?;
-    let transform = picture_transform(&clip, &uniform, canvas.0, canvas.1)?;
+    let transform = picture_transform(
+        &clip,
+        &uniform,
+        canvas.0,
+        canvas.1,
+        cutlass_model::camera_at(draft, time),
+    )?;
     let material = draft.materials.get(segment.material_id.as_str());
     if let Some(MaterialRef::Shape(stored)) = material {
         let keyed =
@@ -2718,7 +2822,7 @@ mod tests {
         width: u32,
         height: u32,
     ) -> PictureTransform {
-        picture_transform(&clip, &uniform, width, height).expect("transform")
+        picture_transform(&clip, &uniform, width, height, None).expect("transform")
     }
 
     fn identity(width: u32, height: u32) -> PictureTransform {
@@ -2978,7 +3082,7 @@ mod tests {
             pivot: Point::new(f64::NAN, 0.0),
             ..Clip::default()
         };
-        assert!(picture_transform(&broken, &UniformScale::default(), 8, 8).is_none());
+        assert!(picture_transform(&broken, &UniformScale::default(), 8, 8, None).is_none());
     }
 
     /// A clip whose space is on, with depth and tilt as given.
@@ -3021,6 +3125,7 @@ mod tests {
             cos_x: 1.0,
             sin_y: 0.0,
             cos_y: 1.0,
+            camera: Camera::of(None, canvas),
         };
         let seen = space_place(at_rest, still, picture, canvas).expect("seen");
         let affine = Projective::from(flat);
@@ -3135,7 +3240,7 @@ mod tests {
         let canvas = (160, 90);
         let frame = clip_frame(&draft, &segment, Micros(0), canvas).expect("frame");
         let (clip, uniform) = cutlass_model::animated_at(&draft, &segment, Micros(0)).unwrap();
-        let transform = picture_transform(&clip, &uniform, 160, 90).unwrap();
+        let transform = picture_transform(&clip, &uniform, 160, 90, None).unwrap();
         let map = gpu_place(transform, canvas, canvas).expect("placed");
         for (x, y) in [(40.5, 30.5), (80.5, 45.5), (120.5, 60.5)] {
             let (u, v) = map.apply(x, y).expect("picture");
@@ -3160,7 +3265,7 @@ mod tests {
             in_space(0.0, f64::INFINITY, 0.0),
             in_space(0.0, 0.0, f64::NEG_INFINITY),
         ] {
-            assert!(picture_transform(&clip, &UniformScale::default(), 16, 9).is_none());
+            assert!(picture_transform(&clip, &UniformScale::default(), 16, 9, None).is_none());
         }
     }
 
@@ -3195,6 +3300,139 @@ mod tests {
             }
         }
         assert!(filled > 200, "{filled}");
+    }
+
+    /// A clip in 3D on a 160 by 90 canvas filling it, its middle at `x`,
+    /// `y`, seen by `camera`: canvas to picture.
+    fn seen_by(camera: Option<CameraAt>, x: f64, y: f64) -> Projective {
+        let mut clip = Clip {
+            transform: Point::new(x, y),
+            ..Clip::default()
+        };
+        clip.space.on = true;
+        let transform =
+            picture_transform(&clip, &UniformScale::default(), 160, 90, camera).expect("transform");
+        gpu_place(transform, (160, 90), (160, 90)).expect("placed")
+    }
+
+    fn camera(change: impl FnOnce(&mut CameraAt)) -> Option<CameraAt> {
+        let mut camera = CameraAt::DEFAULT;
+        change(&mut camera);
+        Some(camera)
+    }
+
+    fn near(a: (f64, f64), b: (f64, f64)) -> bool {
+        (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6
+    }
+
+    /// A camera clip that has not moved is the default camera, and leaves a
+    /// clip in 3D at rest drawn flat.
+    #[test]
+    fn a_camera_at_rest_is_the_default_camera() {
+        assert_eq!(
+            Camera::of(Some(CameraAt::DEFAULT), (160, 90)),
+            Camera::of(None, (160, 90))
+        );
+        let mut clip = Clip::default();
+        clip.space.on = true;
+        let still = picture_transform(&clip, &UniformScale::default(), 160, 90, camera(|_| ()));
+        assert!(still.expect("transform").space.is_none());
+        // Moved, it sees the clip at rest through itself.
+        let moved = picture_transform(
+            &clip,
+            &UniformScale::default(),
+            160,
+            90,
+            camera(|c| c.x = 0.5),
+        );
+        assert!(moved.expect("transform").space.is_some());
+        // A flat clip is not seen by any camera.
+        let flat = picture_transform(
+            &Clip::default(),
+            &UniformScale::default(),
+            160,
+            90,
+            camera(|c| c.x = 0.5),
+        );
+        assert!(flat.expect("transform").space.is_none());
+    }
+
+    /// The canvas plane is seen pixel for pixel from where the default
+    /// camera stands, so a camera moved across and up moves what it sees
+    /// the other way by as many pixels, and a lens twice as long doubles
+    /// it about the canvas middle.
+    #[test]
+    fn a_camera_moves_and_zooms_the_canvas_plane() {
+        let flat = seen_by(None, 0.0, 0.0);
+        let moved = seen_by(camera(|c| (c.x, c.y) = (0.5, 0.25)), 0.0, 0.0);
+        let zoomed = seen_by(camera(|c| c.lens = 100.0), 0.0, 0.0);
+        for (x, y) in [(10.5, 20.5), (80.5, 45.5), (150.5, 70.5)] {
+            let want = flat.apply(x, y).expect("flat");
+            // 40 pixels right and 11.25 up.
+            assert!(
+                near(moved.apply(x - 40.0, y + 11.25).expect("moved"), want),
+                "{x} {y}"
+            );
+            let far = (80.0 + 2.0 * (x - 80.0), 45.0 + 2.0 * (y - 45.0));
+            assert!(
+                near(zoomed.apply(far.0, far.1).expect("zoomed"), want),
+                "{x} {y}"
+            );
+        }
+    }
+
+    /// Panned right, a camera brings a clip to the right into the middle of
+    /// the frame; tilted up, one above; and rolled a quarter turn
+    /// counterclockwise, one to the right is seen below the middle.
+    #[test]
+    fn a_camera_pans_tilts_and_rolls() {
+        let d = camera_distance(160);
+        let middle = (80.0, 45.0);
+        let pan = (40.0 / d).atan().to_degrees();
+        let panned = seen_by(camera(|c| c.pan = pan), 0.5, 0.0);
+        assert!(near(panned.apply(80.0, 45.0).expect("panned"), middle));
+        let tilt = (22.5 / d).atan().to_degrees();
+        let tilted = seen_by(camera(|c| c.tilt = tilt), 0.0, 0.5);
+        assert!(near(tilted.apply(80.0, 45.0).expect("tilted"), middle));
+        let rolled = seen_by(camera(|c| c.roll = 90.0), 0.5, 0.0);
+        assert!(near(rolled.apply(80.0, 85.0).expect("rolled"), middle));
+        // Turned right round, the camera looks away and sees nothing.
+        let behind = seen_by(camera(|c| c.pan = 180.0), 0.0, 0.0);
+        assert!(behind.apply(80.0, 45.0).is_none());
+    }
+
+    /// A camera clip in the draft sees its clips in 3D: their frame moves
+    /// with it.
+    #[test]
+    fn the_drafts_camera_clip_sees_its_clips_in_space() {
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 160;
+        draft.canvas_config.height = 90;
+        let mut segment = Segment::new("s", "none", TimeRange::new(0, 1_000_000));
+        segment.clip.space.on = true;
+        let before = clip_frame(&draft, &segment, Micros(0), (160, 90)).expect("frame");
+        let mut row = cutlass_model::Track::main("cameras");
+        row.kind = cutlass_model::TrackType::Camera;
+        let mut held = Segment::new("cam", "cam", TimeRange::new(0, 1_000_000));
+        held.clip.space.on = true;
+        held.clip.transform.x = 0.5;
+        row.segments.push(held);
+        draft.tracks.insert(0, row);
+        draft.materials.cameras.push(cutlass_model::MaterialCamera {
+            id: "cam".into(),
+            ..cutlass_model::MaterialCamera::default()
+        });
+        let after = clip_frame(&draft, &segment, Micros(0), (160, 90)).expect("frame");
+        for (x, y) in [(40.5, 30.5), (120.5, 60.5)] {
+            let want = before.apply(x, y).expect("before");
+            assert!(
+                near(after.apply(x - 40.0, y).expect("after"), want),
+                "{x} {y}"
+            );
+        }
+        // Past the camera clip's end the default camera is back.
+        let later = clip_frame(&draft, &segment, Micros(1_000_000), (160, 90)).expect("frame");
+        assert_eq!(later, before);
     }
 
     #[test]
@@ -3497,7 +3735,7 @@ mod tests {
             rotation: f64::NAN,
             ..Clip::default()
         };
-        assert!(picture_transform(&clip, &UniformScale::default(), 2, 2).is_none());
+        assert!(picture_transform(&clip, &UniformScale::default(), 2, 2, None).is_none());
     }
 
     fn quad(corners: [f64; 8]) -> Crop {
@@ -3612,8 +3850,8 @@ mod tests {
                 [255, 255, 0, 255],
             ],
         );
-        let transform =
-            picture_transform(&Clip::default(), &UniformScale::default(), 1, 2).expect("transform");
+        let transform = picture_transform(&Clip::default(), &UniformScale::default(), 1, 2, None)
+            .expect("transform");
         let left = quad([0.0, 0.0, 0.5, 0.0, 0.0, 1.0, 0.5, 1.0]);
         let Sample::Ready(Picture::Cpu(bytes)) = finish_picture(
             (1, 2),

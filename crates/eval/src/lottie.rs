@@ -148,9 +148,14 @@ pub(crate) fn shape_layers(
             let Some((clip, uniform)) = cutlass_model::animated_at(draft, segment, time) else {
                 continue;
             };
-            let Some(transform) =
-                picture_transform(&clip, &uniform, width, height).map(PictureTransform::native)
-            else {
+            let Some(transform) = picture_transform(
+                &clip,
+                &uniform,
+                width,
+                height,
+                cutlass_model::camera_at(draft, time),
+            )
+            .map(PictureTransform::native) else {
                 continue;
             };
             if transform.omitted() {
@@ -270,7 +275,13 @@ pub(crate) fn lottie_layers(
             let Some((clip, uniform)) = cutlass_model::animated_at(draft, segment, time) else {
                 continue;
             };
-            let Some(transform) = picture_transform(&clip, &uniform, width, height) else {
+            let Some(transform) = picture_transform(
+                &clip,
+                &uniform,
+                width,
+                height,
+                cutlass_model::camera_at(draft, time),
+            ) else {
                 continue;
             };
             if transform.omitted() {

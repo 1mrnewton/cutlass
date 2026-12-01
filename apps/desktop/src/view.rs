@@ -9930,53 +9930,64 @@ fn paint_clip(
             if !ui.input(|input| input.modifiers.shift) && !shell.is_selected(&clip.id) {
                 shell.select(Some(clip.id.clone()));
             }
-        }
-        let pointer = pointer_pos(ui, &response);
-        let moved = pointer.is_some_and(|pos| shell.clip_drag_moved(pos.x, pos.y));
-        // With Shift held the clip keeps its row or its time.
-        let held = pointer.map(|pos| held_on_axis(shell, &clip.id, pos, (clip_rect, index)));
-        let pos = held.map(|(pos, _)| pos);
-        let kept_row = held.and_then(|(_, row)| row);
-        if moved
-            && response.dragged_by(egui::PointerButton::Primary)
-            && shell.clip_edge(&clip.id).is_none()
-            && let Some(pos) = pos
-        {
-            scroll_with_drag(shell, ui, f64::from(pos.x - lanes_left).max(0.0));
-            // The clip keeps the spot it was taken by, so it does not jump to the pointer.
-            let (grab_x, grab_y) = shell.clip_grab(&clip.id);
-            let x = f64::from(pos.x - grab_x - lanes_left).max(0.0);
-            let spot = kept_row.or_else(|| lane_spot(boxes, pos));
-            match spot.unwrap_or(LaneSpot::On(index)) {
-                LaneSpot::On(row) => shell.preview_move(clip.id.clone(), x, editor_lane_y(row)),
-                LaneSpot::Between(row) => shell.preview_move_between(clip.id.clone(), x, row),
-            }
-            let floating =
-                Rect::from_min_size(Pos2::new(pos.x - grab_x, pos.y - grab_y), clip_rect.size());
-            if !shell.drag_escaped(&clip.id) {
-                paint_floating_clip(shell, ui, lane, clip, floating, lanes_left);
-            }
-        }
-        if response.drag_stopped_by(egui::PointerButton::Primary) && !moved {
-            if ui.input(|input| input.modifiers.shift) {
-                shell.toggle_selected(clip.id.clone());
-            } else {
+            // Option held: the clip stays and its media slides under it.
+            if ui.input(|input| input.modifiers.alt) {
                 shell.select(Some(clip.id.clone()));
+                shell.begin_slip(clip.id.clone());
             }
-            shell.cancel_clip_drag();
+        }
+        if shell.slipping(&clip.id) {
+            slip_clip(shell, ui, &response, &clip.id, clip_rect);
         } else {
-            let spot = kept_row
-                .or_else(|| pos.and_then(|pos| lane_spot(boxes, pos)))
-                .unwrap_or(LaneSpot::On(index));
-            finish_clip_pointer(
-                shell,
-                ui,
-                &response,
-                (&clip.id, pos),
-                lanes_left,
-                spot,
-                None,
-            );
+            let pointer = pointer_pos(ui, &response);
+            let moved = pointer.is_some_and(|pos| shell.clip_drag_moved(pos.x, pos.y));
+            // With Shift held the clip keeps its row or its time.
+            let held = pointer.map(|pos| held_on_axis(shell, &clip.id, pos, (clip_rect, index)));
+            let pos = held.map(|(pos, _)| pos);
+            let kept_row = held.and_then(|(_, row)| row);
+            if moved
+                && response.dragged_by(egui::PointerButton::Primary)
+                && shell.clip_edge(&clip.id).is_none()
+                && let Some(pos) = pos
+            {
+                scroll_with_drag(shell, ui, f64::from(pos.x - lanes_left).max(0.0));
+                // The clip keeps the spot it was taken by, so it does not jump to the pointer.
+                let (grab_x, grab_y) = shell.clip_grab(&clip.id);
+                let x = f64::from(pos.x - grab_x - lanes_left).max(0.0);
+                let spot = kept_row.or_else(|| lane_spot(boxes, pos));
+                match spot.unwrap_or(LaneSpot::On(index)) {
+                    LaneSpot::On(row) => shell.preview_move(clip.id.clone(), x, editor_lane_y(row)),
+                    LaneSpot::Between(row) => shell.preview_move_between(clip.id.clone(), x, row),
+                }
+                let floating = Rect::from_min_size(
+                    Pos2::new(pos.x - grab_x, pos.y - grab_y),
+                    clip_rect.size(),
+                );
+                if !shell.drag_escaped(&clip.id) {
+                    paint_floating_clip(shell, ui, lane, clip, floating, lanes_left);
+                }
+            }
+            if response.drag_stopped_by(egui::PointerButton::Primary) && !moved {
+                if ui.input(|input| input.modifiers.shift) {
+                    shell.toggle_selected(clip.id.clone());
+                } else {
+                    shell.select(Some(clip.id.clone()));
+                }
+                shell.cancel_clip_drag();
+            } else {
+                let spot = kept_row
+                    .or_else(|| pos.and_then(|pos| lane_spot(boxes, pos)))
+                    .unwrap_or(LaneSpot::On(index));
+                finish_clip_pointer(
+                    shell,
+                    ui,
+                    &response,
+                    (&clip.id, pos),
+                    lanes_left,
+                    spot,
+                    None,
+                );
+            }
         }
     }
     if !ghost {
@@ -10466,6 +10477,46 @@ fn finish_clip_pointer(
     // The lanes above were painted from the draft before the drop, so this
     // frame would show the clip back where it was for a moment. Paint it again.
     ui.ctx().request_discard("a clip was dropped");
+}
+
+/// An Option-drag on a clip's body: the media follows the pointer under
+/// the clip, which keeps its place, and a label says how far it has gone.
+/// Letting go keeps it there.
+fn slip_clip(
+    shell: &mut Shell,
+    ui: &Ui,
+    response: &egui::Response,
+    id: &SegmentId,
+    clip_rect: Rect,
+) {
+    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    if response.dragged_by(egui::PointerButton::Primary)
+        && let Some(pos) = pointer_pos(ui, response)
+        && let Some((press_x, _)) = shell.clip_press(id)
+        && let Err(error) = shell.slip_drag_to(id, f64::from(pos.x - press_x))
+    {
+        shell.notice_error(&error);
+    }
+    if let Some(shift) = shell.slip_shift(id) {
+        ui.painter().text(
+            clip_rect.center_top() + Vec2::new(0.0, 4.0),
+            Align2::CENTER_TOP,
+            slip_label(shift),
+            FontId::proportional(12.0),
+            tokens::TEXT,
+        );
+    }
+    if response.drag_stopped_by(egui::PointerButton::Primary) {
+        shell.end_slip();
+        shell.cancel_clip_drag();
+    }
+}
+
+/// How far a slip has moved the media, as the label over the clip reads:
+/// "Slip +1.20 s" plays later footage, "Slip -0.40 s" earlier.
+fn slip_label(shift: i64) -> String {
+    let seconds = shift as f64 / 1_000_000.0;
+    format!("Slip {seconds:+.2} s")
 }
 
 /// The keys held now, for the drag under way: Shift keeps it on one axis,
@@ -19680,6 +19731,100 @@ mod tests {
         );
         assert_eq!(shell.draft().unwrap().tracks, before);
         assert_eq!(shell.revision(), revision);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn option_dragging_a_clip_slips_its_media_and_keeps_its_place() {
+        let temp = std::env::temp_dir().join(format!("cutlass-slip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft.config.maintrack_adsorb = false;
+        draft.canvas_config.width = 2;
+        draft.canvas_config.height = 1;
+        draft.materials.videos.push(cutlass_model::MaterialVideo {
+            id: "v".into(),
+            path: "v.mp4".to_owned(),
+            duration: Micros(10_000_000),
+            ..cutlass_model::MaterialVideo::default()
+        });
+        let mut clip = cutlass_model::Segment::new(
+            "segment",
+            "v",
+            cutlass_model::TimeRange::new(0, 2_000_000),
+        );
+        clip.source_range = Some(cutlass_model::TimeRange::new(4_000_000, 2_000_000));
+        draft.tracks[0].segments.push(clip);
+        cutlass_store::Folder::new(draft).save(&temp).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0)));
+        let option = egui::Modifiers {
+            alt: true,
+            ..egui::Modifiers::default()
+        };
+        let press = |pos: Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: option,
+        };
+        let frame = |events: Vec<egui::Event>, shell: &mut Shell, view: &mut ViewState| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: screen,
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let output = frame(Vec::new(), &mut shell, &mut view);
+        // The library names the file too; the clip's name is the lowest.
+        let from = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| shape_pos(&clipped.shape, "v.mp4"))
+            .max_by(|a, b| a.y.total_cmp(&b.y))
+            .expect("clip")
+            + Vec2::new(60.0, 0.0);
+        let to = from - Vec2::new(100.0, 0.0);
+        let before = shell.draft().unwrap().tracks[0].segments[0].clone();
+        frame(
+            vec![
+                egui::Event::ModifiersChanged(option),
+                egui::Event::PointerMoved(from),
+                press(from, true),
+            ],
+            &mut shell,
+            &mut view,
+        );
+        let output = frame(vec![egui::Event::PointerMoved(to)], &mut shell, &mut view);
+        assert!(shell.move_preview().is_none(), "the clip does not move");
+        let shift = (100.0 / shell.pixel_size()).round() as i64;
+        assert!(shift > 0);
+        let label = format!("Slip {:+.2} s", shift as f64 / 1_000_000.0);
+        assert!(text_pos(&output, &label).is_some(), "{label}");
+        frame(
+            vec![egui::Event::PointerMoved(to), press(to, false)],
+            &mut shell,
+            &mut view,
+        );
+        frame(Vec::new(), &mut shell, &mut view);
+        let after = shell.draft().unwrap().tracks[0].segments[0].clone();
+        assert_eq!(after.target, before.target, "same place, same length");
+        assert_eq!(
+            after.source_range,
+            Some(cutlass_model::TimeRange::new(4_000_000 + shift, 2_000_000))
+        );
+        assert!(!shell.slipping(&"segment".into()));
+        shell.undo().unwrap();
+        assert_eq!(shell.draft().unwrap().tracks[0].segments[0], before);
         let _ = std::fs::remove_dir_all(&temp);
     }
 

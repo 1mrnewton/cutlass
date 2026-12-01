@@ -1,0 +1,216 @@
+//! The camera that sees the clips in 3D at a time.
+//!
+//! A camera is a clip on a camera row. Where it stands and where it looks
+//! are its clip's pose: its position across and up, in half the canvas on
+//! that axis as a clip's is; its depth toward the viewer from where the
+//! default camera stands, in half canvas widths as a clip's is; its tilt
+//! (positive looks up), its pan (positive looks right) and its roll
+//! (positive spins the camera counterclockwise, so the picture turns
+//! clockwise), in degrees. Its lens is its material's, and can be keyed.
+//! Where camera clips overlap, the one on the top row wins. With none, the
+//! default camera sees the canvas plane pixel for pixel.
+
+use crate::keyframe::{clip_at, sample};
+use crate::materials::{CAMERA_LENS_MM, MaterialRef};
+use crate::time::Micros;
+use crate::{Draft, Segment, TrackAttribute, TrackType};
+
+/// The key that zooms a camera's lens, in mm.
+pub const CAMERA_LENS_KEY: &str = "KFTypeCameraLens";
+
+/// A camera as it is at one time. See the module notes for units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraAt {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub tilt: f64,
+    pub pan: f64,
+    pub roll: f64,
+    /// In mm on a 36 mm frame.
+    pub lens: f64,
+}
+
+impl CameraAt {
+    /// The default camera: where a camera clip that has not moved stands.
+    pub const DEFAULT: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        tilt: 0.0,
+        pan: 0.0,
+        roll: 0.0,
+        lens: CAMERA_LENS_MM,
+    };
+}
+
+/// The camera clip seeing the canvas at `time`: on the top row of those
+/// that are shown, whose clip is visible and covers `time`. A camera whose
+/// pose or lens does not read, or whose lens is not above 0, is passed
+/// over. `None` when there is none, for the default camera.
+#[must_use]
+pub fn camera_at(draft: &Draft, time: Micros) -> Option<CameraAt> {
+    draft
+        .tracks
+        .iter()
+        .filter(|track| {
+            track.kind == TrackType::Camera && !track.attribute.contains(TrackAttribute::HIDE)
+        })
+        .flat_map(|track| &track.segments)
+        .filter(|segment| segment.visible && covers(segment, time))
+        .find_map(|segment| camera_of(draft, segment, time))
+}
+
+/// The camera `segment` is at `time`, which falls inside it.
+#[must_use]
+pub fn camera_of(draft: &Draft, segment: &Segment, time: Micros) -> Option<CameraAt> {
+    let Some(MaterialRef::Camera(material)) = draft.materials.get(segment.material_id.as_str())
+    else {
+        return None;
+    };
+    let graphs = &draft.keyframe_graph_list;
+    let (clip, _) = clip_at(segment, graphs, time)?;
+    let offset = time.0.saturating_sub(segment.target.start.0);
+    let lens = sample(
+        &segment.common_keyframes,
+        graphs,
+        &[CAMERA_LENS_KEY],
+        offset,
+    )?
+    .unwrap_or(material.lens);
+    let camera = CameraAt {
+        x: clip.transform.x,
+        y: clip.transform.y,
+        z: clip.space.z,
+        tilt: clip.space.rotation_x,
+        pan: clip.space.rotation_y,
+        roll: clip.rotation,
+        lens,
+    };
+    let values = [
+        camera.x,
+        camera.y,
+        camera.z,
+        camera.tilt,
+        camera.pan,
+        camera.roll,
+        camera.lens,
+    ];
+    (values.iter().all(|value| value.is_finite()) && lens > 0.0).then_some(camera)
+}
+
+fn covers(segment: &Segment, time: Micros) -> bool {
+    let start = segment.target.start.0;
+    time.0 >= start && time.0 - start < segment.target.duration.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keyframe::put_key;
+    use crate::{MaterialCamera, TimeRange, Track};
+
+    /// Rows, top first: each a camera row with one camera clip from
+    /// `start` for a second, its lens `lens`.
+    fn cameras(rows: &[(&str, i64, f64)]) -> Draft {
+        let mut draft = Draft::empty("D");
+        draft.tracks.clear();
+        for (id, start, lens) in rows {
+            let mut track = Track::main(*id);
+            track.kind = TrackType::Camera;
+            let mut segment = Segment::new(*id, *id, TimeRange::new(*start, 1_000_000));
+            segment.clip.space.on = true;
+            track.segments.push(segment);
+            draft.tracks.push(track);
+            draft.materials.cameras.push(MaterialCamera {
+                id: (*id).into(),
+                lens: *lens,
+                ..MaterialCamera::default()
+            });
+        }
+        draft
+    }
+
+    #[test]
+    fn with_no_camera_clip_there_is_none() {
+        assert_eq!(camera_at(&Draft::empty("D"), Micros(0)), None);
+        let draft = cameras(&[("a", 1_000_000, 35.0)]);
+        assert_eq!(camera_at(&draft, Micros(999_999)), None, "before it");
+        assert_eq!(camera_at(&draft, Micros(2_000_000)), None, "after it");
+    }
+
+    #[test]
+    fn the_camera_on_the_top_row_wins() {
+        let draft = cameras(&[("top", 500_000, 35.0), ("under", 0, 85.0)]);
+        assert_eq!(camera_at(&draft, Micros(0)).map(|c| c.lens), Some(85.0));
+        assert_eq!(
+            camera_at(&draft, Micros(600_000)).map(|c| c.lens),
+            Some(35.0)
+        );
+        let mut hidden = draft.clone();
+        hidden.tracks[0].attribute.0 |= TrackAttribute::HIDE;
+        assert_eq!(
+            camera_at(&hidden, Micros(600_000)).map(|c| c.lens),
+            Some(85.0)
+        );
+        let mut off = draft;
+        off.tracks[0].segments[0].visible = false;
+        assert_eq!(camera_at(&off, Micros(600_000)).map(|c| c.lens), Some(85.0));
+    }
+
+    #[test]
+    fn a_camera_is_its_clips_keyed_pose_and_lens() {
+        let mut draft = cameras(&[("a", 0, 50.0)]);
+        let segment = &mut draft.tracks[0].segments[0];
+        segment.clip.transform.x = 0.25;
+        segment.clip.rotation = 10.0;
+        segment.clip.space.rotation_x = 5.0;
+        put_key(segment, "KFTypePositionZ", Micros(0), 0.0);
+        put_key(segment, "KFTypePositionZ", Micros(1_000), -1.0);
+        put_key(segment, ROTATION_PAN, Micros(0), 30.0);
+        put_key(segment, CAMERA_LENS_KEY, Micros(0), 24.0);
+        put_key(segment, CAMERA_LENS_KEY, Micros(1_000), 48.0);
+        let camera = camera_at(&draft, Micros(500)).expect("camera");
+        assert_eq!(
+            camera,
+            CameraAt {
+                x: 0.25,
+                y: 0.0,
+                z: -0.5,
+                tilt: 5.0,
+                pan: 30.0,
+                roll: 10.0,
+                lens: 36.0,
+            }
+        );
+    }
+
+    const ROTATION_PAN: &str = crate::keyframe::ROTATION_Y_KEY;
+
+    #[test]
+    fn a_camera_that_does_not_read_is_passed_over() {
+        let mut draft = cameras(&[("bad", 0, 0.0), ("good", 0, 85.0)]);
+        assert_eq!(camera_at(&draft, Micros(0)).map(|c| c.lens), Some(85.0));
+        draft.materials.cameras[0].lens = 50.0;
+        draft.tracks[0].segments[0].clip.space.z = f64::NAN;
+        assert_eq!(camera_at(&draft, Micros(0)).map(|c| c.lens), Some(85.0));
+        // A camera clip with some other material is not a camera.
+        draft.tracks[0].segments[0].clip.space.z = 0.0;
+        draft.tracks[0].segments[0].material_id = "none".into();
+        assert_eq!(camera_at(&draft, Micros(0)).map(|c| c.lens), Some(85.0));
+    }
+
+    #[test]
+    fn a_camera_row_round_trips() {
+        let draft = cameras(&[("a", 0, 35.0)]);
+        let json = serde_json::to_value(&draft).expect("json");
+        assert_eq!(json["tracks"][0]["type"], "camera");
+        assert_eq!(json["materials"]["cameras"][0]["lens"], 35.0);
+        let back: Draft = serde_json::from_value(json).expect("draft");
+        assert_eq!(back.tracks[0].kind, TrackType::Camera);
+        assert_eq!(camera_at(&back, Micros(0)).map(|c| c.lens), Some(35.0));
+        // A draft with no camera writes no camera pool.
+        let plain = serde_json::to_value(Draft::empty("D")).expect("json");
+        assert!(plain["materials"].get("cameras").is_none());
+    }
+}

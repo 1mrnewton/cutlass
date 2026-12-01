@@ -6,6 +6,7 @@ use crate::id::MaterialId;
 mod adjust;
 mod audio;
 mod beat;
+mod camera;
 mod caption;
 mod color;
 mod draft;
@@ -24,6 +25,9 @@ pub use audio::{MaterialAudio, MaterialAudioFade};
 pub use beat::{
     BEAT_NEAR, VisibleBeat, beat_timeline_time, beats_to_mark, new_beats, segment_beats,
     set_user_beats, source_time_at, track_holds_beats, user_beats, visible_beats,
+};
+pub use camera::{
+    CAMERA_FRAME_MM, CAMERA_LENS_MM, CAMERA_TYPE, MaterialCamera, field_of_view, lens_for_view,
 };
 pub use caption::{CaptionTemplateInfo, Kept, SubtitleKeywords, TextRange, keywords_in_ranges};
 pub use color::{MaterialCanvas, MaterialColorConfig};
@@ -186,6 +190,10 @@ pub struct Materials {
     pub video_strokes: Vec<RawMaterial>,
     #[serde(default)]
     pub video_radius: Vec<RawMaterial>,
+    /// Camera clips' settings, a pool of this editor's own; not written
+    /// when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cameras: Vec<MaterialCamera>,
     /// Pool names this build has not listed.
     #[serde(flatten, default)]
     pub extra_pools: Map<String, Value>,
@@ -209,6 +217,7 @@ pub enum MaterialRef<'a> {
     VideoEffect(&'a MaterialVideoEffect),
     Shape(&'a MaterialShape),
     Color(&'a MaterialColorConfig),
+    Camera(&'a MaterialCamera),
     Other(&'a RawMaterial),
     /// An item in a pool this model does not list.
     Extra(&'a Value),
@@ -273,7 +282,8 @@ macro_rules! each_pool {
                 multi_language_refs, MaterialRef::Other;
                 video_shadows, MaterialRef::Other;
                 video_strokes, MaterialRef::Other;
-                video_radius, MaterialRef::Other
+                video_radius, MaterialRef::Other;
+                cameras, MaterialRef::Camera
         )
     };
 }

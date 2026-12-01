@@ -42,9 +42,11 @@ impl KindSwitches {
             TrackType::Filter => self.filter,
             TrackType::Adjust => self.adjust,
             TrackType::Audio | TrackType::TextToVideoTextAudio => self.audio,
-            TrackType::None | TrackType::Composition | TrackType::Adcube | TrackType::Other(_) => {
-                false
-            }
+            TrackType::None
+            | TrackType::Composition
+            | TrackType::Adcube
+            | TrackType::Camera
+            | TrackType::Other(_) => false,
         }
     }
 }

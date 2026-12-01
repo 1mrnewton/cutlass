@@ -932,6 +932,7 @@ fn package_of(material: MaterialRef<'_>) -> Option<&str> {
         | MaterialRef::Hsl(_)
         | MaterialRef::Shape(_)
         | MaterialRef::Color(_)
+        | MaterialRef::Camera(_)
         | MaterialRef::Other(_)
         | MaterialRef::Extra(_) => None,
     }

@@ -40,6 +40,7 @@ mod ripple;
 mod ruler;
 mod saved_grade;
 mod saved_look;
+mod scene_map;
 mod shape_shelf;
 mod snap;
 mod stage;
@@ -141,6 +142,7 @@ pub use saved_look::{
     SavedBox, SavedGlow, SavedLook, look_glow_request, look_requests, read_looks, saved_look,
     write_looks,
 };
+pub use scene_map::{MapCamera, MapCard, MapItem, SceneMap, scene_map};
 pub use shape_shelf::{DRAW_CARD, PEN_CARD, SHAPE_CARD_PREFIX, shape_cards, shape_of_card};
 pub use snap::{SnapKind, SnapTarget, snap, snap_span, transition_middle};
 pub use stage::{

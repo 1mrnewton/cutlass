@@ -3502,6 +3502,63 @@ mod tests {
         assert_eq!(later, before);
     }
 
+    /// The preview's box for a clip in 3D is where this crate draws it:
+    /// each corner the editor shows lands on the picture's own corner.
+    #[test]
+    fn the_stage_box_of_a_clip_in_3d_is_where_it_is_drawn() {
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 1920;
+        draft.canvas_config.height = 1080;
+        let mut photo = cutlass_model::MaterialVideo::new("photo");
+        photo.kind = "photo".into();
+        (photo.width, photo.height) = (800, 600);
+        draft.materials.videos.push(photo);
+        let mut segment = Segment::new("card", "photo", TimeRange::new(0, 1_000_000));
+        segment.source_range = Some(TimeRange::new(0, 1_000_000));
+        segment.clip.space.on = true;
+        segment.clip.space.z = -0.6;
+        segment.clip.space.rotation_x = 25.0;
+        segment.clip.space.rotation_y = -35.0;
+        segment.clip.rotation = 12.0;
+        segment.clip.transform = Point::new(0.2, -0.1);
+        segment.clip.pivot = Point::new(-0.4, 0.3);
+        segment.uniform_scale.value = 0.6;
+        let mut row = cutlass_model::Track::main("over");
+        row.segments.push(segment.clone());
+        draft.tracks.insert(0, row);
+        let mut cameras = cutlass_model::Track::main("cameras");
+        cameras.kind = cutlass_model::TrackType::Camera;
+        let mut camera = Segment::new("cam", "cam", TimeRange::new(0, 1_000_000));
+        camera.clip.space.on = true;
+        camera.clip.transform.x = -0.2;
+        camera.clip.space.z = 0.4;
+        camera.clip.space.rotation_y = 10.0;
+        camera.clip.space.rotation_x = -6.0;
+        camera.clip.rotation = 4.0;
+        cameras.segments.push(camera);
+        draft.tracks.insert(0, cameras);
+        draft.materials.cameras.push(cutlass_model::MaterialCamera {
+            id: "cam".into(),
+            lens: 35.0,
+            ..cutlass_model::MaterialCamera::default()
+        });
+        let stage =
+            cutlass_editor::stage_box(&draft, &segment.id, Micros(0), &cutlass_editor::NoText)
+                .expect("a box");
+        let corners = stage.shown_corners().expect("all of it ahead");
+        let place = clip_frame(&draft, &segment, Micros(0), (1920, 1080)).expect("placed");
+        let want = [(-1.0, 1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)];
+        for (corner, want) in corners.into_iter().zip(want) {
+            let got = place.apply(corner.0, corner.1).expect("ahead");
+            assert!(
+                (got.0 - want.0).abs() < 1e-6 && (got.1 - want.1).abs() < 1e-6,
+                "{corner:?} drew {got:?}, not {want:?}"
+            );
+        }
+        // And the flat box is somewhere else: the camera moved it.
+        assert!((stage.corners()[0].0 - corners[0].0).abs() > 10.0);
+    }
+
     #[test]
     fn the_gpu_places_a_pivoted_clip_where_the_cpu_samples_it() {
         let clip = Clip {

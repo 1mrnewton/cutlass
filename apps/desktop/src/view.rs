@@ -5138,12 +5138,14 @@ enum StageGrip {
 }
 
 /// A preview drag: what it grabbed, and where it was pressed and the
-/// clip's centre then, in canvas pixels.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// clip's middle as shown then, in canvas pixels; and the clip's box then,
+/// whose camera carries a drag on a clip in 3D out to its depth.
+#[derive(Clone, Debug, PartialEq)]
 struct StageDrag {
     grip: StageGrip,
     start: (f64, f64),
     center: (f64, f64),
+    stage: Option<cutlass_editor::StageBox>,
 }
 
 /// How near, in screen points, a press has to be to a handle to grab it.
@@ -5151,21 +5153,23 @@ const STAGE_HANDLE_REACH: f32 = 9.0;
 /// How far past the bottom edge, in screen points, the turn knob sits.
 const STAGE_TURN_OFFSET: f32 = 26.0;
 
-/// The selected clip's box on screen: its four corners after the turn, top
-/// left first, the middle of its bottom edge, and the turn knob below that.
+/// The selected clip's box on screen as it is shown: its four corners after
+/// the turn (for a clip in 3D, where its camera draws them), top left
+/// first, the middle of its bottom edge, and the turn knob below that.
 /// When the knob would fall outside `frame`, as on a clip that fills the
-/// canvas, it sits just inside the bottom edge instead.
+/// canvas, it sits just inside the bottom edge instead. A clip in 3D that
+/// reaches past its camera has no corners to hold, so no handles.
 fn stage_handles(
     stage: &cutlass_editor::StageBox,
     placed: Rect,
     size: Vec2,
     frame: Rect,
-) -> ([Pos2; 4], Pos2, Pos2) {
+) -> Option<([Pos2; 4], Pos2, Pos2)> {
     let corners = stage
-        .corners()
+        .shown_corners()?
         .map(|corner| screen_point(placed, size, corner));
     let bottom = corners[3] + (corners[2] - corners[3]) / 2.0;
-    let center = screen_point(placed, size, (stage.center_x, stage.center_y));
+    let center = screen_point(placed, size, stage.middle());
     // Down, in the box's own turned frame.
     let down = (bottom - center).normalized();
     let down = if down.is_finite() && down != Vec2::ZERO {
@@ -5180,7 +5184,16 @@ fn stage_handles(
     } else {
         bottom - down * STAGE_TURN_OFFSET
     };
-    (corners, bottom, knob)
+    Some((corners, bottom, knob))
+}
+
+/// The clip's outline on screen as it is shown.
+fn stage_outline(stage: &cutlass_editor::StageBox, placed: Rect, size: Vec2) -> Vec<Pos2> {
+    stage
+        .outline()
+        .into_iter()
+        .map(|point| screen_point(placed, size, point))
+        .collect()
 }
 
 /// What a press at screen point `at` grabs on the selected clip's box.
@@ -5192,15 +5205,16 @@ fn stage_grip(
     at: Pos2,
 ) -> Option<StageGrip> {
     let stage = stage?;
-    let (corners, _, knob) = stage_handles(stage, placed, size, frame);
-    if at.distance(knob) <= STAGE_HANDLE_REACH {
-        return Some(StageGrip::Turn);
-    }
-    if corners
-        .iter()
-        .any(|corner| at.distance(*corner) <= STAGE_HANDLE_REACH)
-    {
-        return Some(StageGrip::Scale);
+    if let Some((corners, _, knob)) = stage_handles(stage, placed, size, frame) {
+        if at.distance(knob) <= STAGE_HANDLE_REACH {
+            return Some(StageGrip::Turn);
+        }
+        if corners
+            .iter()
+            .any(|corner| at.distance(*corner) <= STAGE_HANDLE_REACH)
+        {
+            return Some(StageGrip::Scale);
+        }
     }
     let (x, y) = canvas_pixel(placed, size, at);
     stage.contains(x, y).then_some(StageGrip::Move)
@@ -5262,6 +5276,7 @@ fn stage_input(
                     grip: StageGrip::Pan,
                     start,
                     center: start,
+                    stage: None,
                 });
             };
             if shell.playing() {
@@ -5273,7 +5288,8 @@ fn stage_input(
                     Some(StageDrag {
                         grip,
                         start,
-                        center: (stage.center_x, stage.center_y),
+                        center: stage.middle(),
+                        stage: Some(stage),
                     })
                 }
                 Err(error) => {
@@ -5284,7 +5300,7 @@ fn stage_input(
             }
         });
     }
-    if let Some(drag) = view.stage_drag
+    if let Some(drag) = view.stage_drag.clone()
         && response.dragged()
     {
         if drag.grip == StageGrip::Pan {
@@ -5294,7 +5310,17 @@ fn stage_input(
         } else if let Some(pos) = response.interact_pointer_pos() {
             let now = at_canvas(pos);
             let (shift, pinch, turn) = match drag.grip {
-                StageGrip::Move => ((now.0 - drag.start.0, now.1 - drag.start.1), 1.0, 0.0),
+                // A clip in 3D moves at its depth, so it keeps up with
+                // the pointer.
+                StageGrip::Move => (
+                    drag.stage
+                        .as_ref()
+                        .map_or((now.0 - drag.start.0, now.1 - drag.start.1), |stage| {
+                            stage.shift(drag.start, now)
+                        }),
+                    1.0,
+                    0.0,
+                ),
                 StageGrip::Scale => {
                     let from = (drag.start.0 - drag.center.0).hypot(drag.start.1 - drag.center.1);
                     let to = (now.0 - drag.center.0).hypot(now.1 - drag.center.1);
@@ -5419,13 +5445,12 @@ fn stage_paint(
             .filter(|id| Some(id) != selected_id.as_ref())
             .and_then(|id| shell.stage_box(&id))
         {
-            let (corners, _, _) = stage_handles(&stage, placed, size, frame);
             painter.add(egui::Shape::closed_line(
-                corners.to_vec(),
+                stage_outline(&stage, placed, size),
                 egui::Stroke::new(1.0, Color32::from_white_alpha(150)),
             ));
         }
-    } else if let Some(drag) = view.stage_drag {
+    } else if let Some(drag) = &view.stage_drag {
         let cursor = match drag.grip {
             StageGrip::Move => egui::CursorIcon::Grabbing,
             StageGrip::Scale => egui::CursorIcon::Crosshair,
@@ -5440,9 +5465,8 @@ fn stage_paint(
             continue;
         }
         if let Some(stage) = shown(id) {
-            let (corners, _, _) = stage_handles(stage, placed, size, frame);
             painter.add(egui::Shape::closed_line(
-                corners.to_vec(),
+                stage_outline(stage, placed, size),
                 egui::Stroke::new(1.0, tokens::SELECTED),
             ));
         }
@@ -5467,9 +5491,14 @@ fn stage_paint(
     let Some(stage) = selected else {
         return;
     };
-    let (corners, bottom, knob) = stage_handles(&stage, placed, size, frame);
     let stroke = egui::Stroke::new(1.5, tokens::SELECTED);
-    painter.add(egui::Shape::closed_line(corners.to_vec(), stroke));
+    painter.add(egui::Shape::closed_line(
+        stage_outline(&stage, placed, size),
+        stroke,
+    ));
+    let Some((corners, bottom, knob)) = stage_handles(&stage, placed, size, frame) else {
+        return;
+    };
     painter.line_segment([bottom, knob], stroke);
     let rest = egui::Stroke::new(1.0, Color32::from_black_alpha(160));
     for corner in corners {
@@ -18849,6 +18878,61 @@ mod tests {
     }
 
     #[test]
+    fn a_clip_in_3d_is_picked_and_dragged_where_its_camera_shows_it() {
+        let (temp, mut shell, mut view, ctx) = stage_window("stage-space");
+        let placed = view.preview_canvas.expect("the canvas");
+        let size = Vec2::new(1920.0, 1080.0);
+        // Pushed back as far again as the camera stands, the half-size
+        // overlay is drawn a quarter of the canvas wide, round the middle.
+        shell
+            .apply(cutlass_session::Request::SetSpace {
+                segment_id: SegmentId::new("over"),
+                on: true,
+                z: -cutlass_model::CAMERA_REACH,
+                rotation_x: 0.0,
+                rotation_y: 0.0,
+            })
+            .unwrap();
+        // The top view folded, so it covers none of this small preview.
+        view.scene_map.shut = true;
+        frame_once(&ctx, Vec::new(), &mut shell, &mut view);
+        // Inside its flat box but outside what is drawn: the clip under it.
+        click(
+            &ctx,
+            screen_point(placed, size, (700.0, 350.0)),
+            &mut shell,
+            &mut view,
+        );
+        assert_eq!(shell.selected().map(|id| id.as_str()), Some("under"));
+        click(
+            &ctx,
+            screen_point(placed, size, (760.0, 430.0)),
+            &mut shell,
+            &mut view,
+        );
+        assert_eq!(shell.selected().map(|id| id.as_str()), Some("over"));
+        // The box drawn round it is the one the camera shows.
+        let stage = shell.stage_box(&SegmentId::new("over")).unwrap();
+        let (corners, _, _) = stage_handles(&stage, placed, size, view.preview_frame).unwrap();
+        let top_left = screen_point(placed, size, (720.0, 405.0));
+        assert!(corners[0].distance(top_left) < 0.01, "{corners:?}");
+        // A drag moves it twice as far flat, so it stays under the pointer.
+        let from = screen_point(placed, size, (960.0, 540.0));
+        let to = screen_point(placed, size, (1060.0, 490.0));
+        drag(&ctx, from, to, &mut shell, &mut view);
+        let (x, y, _, _) = stage_pose(&shell, "over");
+        let px = 2.0 * 1920.0 / f64::from(placed.width());
+        assert!((x * 960.0 - 200.0).abs() <= px, "{x}");
+        assert!((y * 540.0 - 100.0).abs() <= px, "{y}");
+        let moved = shell.stage_box(&SegmentId::new("over")).unwrap().middle();
+        assert!(
+            (moved.0 - 1060.0).abs() <= px && (moved.1 - 490.0).abs() <= px,
+            "{moved:?}"
+        );
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
     fn dragging_a_corner_scales_and_the_knob_turns_the_selected_clip() {
         let (temp, mut shell, mut view, ctx) = stage_window("stage-grips");
         let placed = view.preview_canvas.expect("the canvas");
@@ -18867,7 +18951,7 @@ mod tests {
         // The knob sits below the middle of the bottom edge. Dragging it
         // round to the left of the centre is a quarter turn clockwise.
         let stage = shell.stage_box(&over).unwrap();
-        let (_, _, knob) = stage_handles(&stage, placed, size, view.preview_frame);
+        let (_, _, knob) = stage_handles(&stage, placed, size, view.preview_frame).unwrap();
         let center = screen_point(placed, size, (stage.center_x, stage.center_y));
         let left = center - Vec2::new(knob.y - center.y, 0.0);
         drag(&ctx, knob, left, &mut shell, &mut view);
@@ -18961,10 +19045,11 @@ mod tests {
             width: 400.0,
             height: 200.0,
             turn: 90.0,
+            seen: None,
         };
         let placed = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
         let size = Vec2::new(1920.0, 1080.0);
-        let (corners, bottom, knob) = stage_handles(&stage, placed, size, placed);
+        let (corners, bottom, knob) = stage_handles(&stage, placed, size, placed).unwrap();
         // A quarter turn clockwise puts the bottom edge on the left.
         assert!((bottom.x - 860.0).abs() < 1e-3 && (bottom.y - 540.0).abs() < 1e-3);
         assert!((knob.x - (860.0 - STAGE_TURN_OFFSET)).abs() < 1e-3);
@@ -18976,7 +19061,7 @@ mod tests {
             turn: 0.0,
             ..stage.clone()
         };
-        let (_, bottom, inside) = stage_handles(&full, placed, size, placed);
+        let (_, bottom, inside) = stage_handles(&full, placed, size, placed).unwrap();
         assert_eq!(inside, bottom - Vec2::new(0.0, STAGE_TURN_OFFSET));
         assert_eq!(
             stage_grip(Some(&stage), placed, size, placed, knob),

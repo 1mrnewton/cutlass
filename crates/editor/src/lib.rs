@@ -44,6 +44,7 @@ mod scene_map;
 mod shape_shelf;
 mod snap;
 mod stage;
+mod stage_space;
 mod sticker_place;
 mod subtitles;
 mod sync;

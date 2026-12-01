@@ -13,10 +13,13 @@
 //! is drawn at, which only a host with the faces knows: it answers through
 //! [`TextSizes`].
 
-use cutlass_model::{Crop, Draft, KeyframeGraph, MaterialRef, Segment, TrackAttribute, clip_at};
+use cutlass_model::{
+    CameraAt, Crop, Draft, KeyframeGraph, MaterialRef, Segment, TrackAttribute, clip_at,
+};
 use cutlass_session::{Micros, Request, SegmentId};
 
 use crate::DragKeys;
+use crate::stage_space::Seen;
 
 /// A centre or an edge snaps within this share of the canvas's short side.
 pub const SNAP_REACH: f64 = 0.02;
@@ -41,12 +44,20 @@ pub struct StageBox {
     pub height: f64,
     /// Degrees clockwise on screen.
     pub turn: f64,
+    /// For a clip in 3D, where its camera shows it; the fields above are
+    /// the card as it lies flat, before its depth and tilts.
+    pub seen: Option<Seen>,
 }
 
 impl StageBox {
-    /// Whether the canvas point `(x, y)` is inside the turned box.
+    /// Whether the canvas point `(x, y)` is on the clip as it is shown:
+    /// inside the turned box, or for a clip in 3D the outline its camera
+    /// draws.
     #[must_use]
     pub fn contains(&self, x: f64, y: f64) -> bool {
+        if let Some(seen) = &self.seen {
+            return seen.contains(x, y);
+        }
         let (sin, cos) = self.turn.to_radians().sin_cos();
         let (dx, dy) = (x - self.center_x, y - self.center_y);
         // Turn the point back by the box's turn.
@@ -55,7 +66,49 @@ impl StageBox {
         local_x.abs() <= self.width / 2.0 && local_y.abs() <= self.height / 2.0
     }
 
-    /// Top left, top right, bottom right, bottom left, after the turn.
+    /// The corners as shown, top left first: the flat ones, or those the
+    /// camera draws for a clip in 3D. `None` for a clip in 3D reaching past
+    /// its camera, which has an outline but no corners to hold.
+    #[must_use]
+    pub fn shown_corners(&self) -> Option<[(f64, f64); 4]> {
+        match &self.seen {
+            Some(seen) => seen.corners,
+            None => Some(self.corners()),
+        }
+    }
+
+    /// The outline as shown: the four corners, or the cut outline of a
+    /// clip in 3D reaching past its camera.
+    #[must_use]
+    pub fn outline(&self) -> Vec<(f64, f64)> {
+        match &self.seen {
+            Some(seen) => seen.outline.clone(),
+            None => self.corners().to_vec(),
+        }
+    }
+
+    /// Where the clip's middle is shown.
+    #[must_use]
+    pub fn middle(&self) -> (f64, f64) {
+        self.seen
+            .as_ref()
+            .map_or((self.center_x, self.center_y), |seen| seen.middle)
+    }
+
+    /// The flat move, in canvas pixels, that keeps the clip under a pointer
+    /// dragged from `from` to `to`: the same for a flat clip; for one in 3D,
+    /// carried out to its depth through its camera. A camera that sees the
+    /// clip's plane edge on gives the drag as it is.
+    #[must_use]
+    pub fn shift(&self, from: (f64, f64), to: (f64, f64)) -> (f64, f64) {
+        self.seen
+            .as_ref()
+            .and_then(|seen| seen.shift(from, to))
+            .unwrap_or((to.0 - from.0, to.1 - from.1))
+    }
+
+    /// Top left, top right, bottom right, bottom left, after the turn, as
+    /// the clip lies flat.
     #[must_use]
     pub fn corners(&self) -> [(f64, f64); 4] {
         let (sin, cos) = self.turn.to_radians().sin_cos();
@@ -141,13 +194,34 @@ pub fn canvas_size(draft: &Draft) -> (f64, f64) {
 }
 
 /// The box of the picture, title or shape clip `segment_id` at `time`.
-/// Other clips, and ones with no size, have none.
+/// Other clips, and ones with no size, have none. A clip in 3D has where
+/// its camera shows it too, and none when all of it is behind the camera.
 #[must_use]
 pub fn stage_box(
     draft: &Draft,
     segment_id: &SegmentId,
     time: Micros,
     sizes: &dyn TextSizes,
+) -> Option<StageBox> {
+    any_box(draft, segment_id, time, sizes, false)
+}
+
+/// [`stage_box`] as the clip lies flat, before any depth or tilt.
+pub(crate) fn flat_box(
+    draft: &Draft,
+    segment_id: &SegmentId,
+    time: Micros,
+    sizes: &dyn TextSizes,
+) -> Option<StageBox> {
+    any_box(draft, segment_id, time, sizes, true)
+}
+
+fn any_box(
+    draft: &Draft,
+    segment_id: &SegmentId,
+    time: Micros,
+    sizes: &dyn TextSizes,
+    flat: bool,
 ) -> Option<StageBox> {
     let segment = draft
         .tracks
@@ -161,13 +235,36 @@ pub fn stage_box(
         &draft.keyframe_graph_list,
         time,
     );
-    Some(box_at(
-        segment_id,
-        canvas,
-        fitted,
-        pose_of(segment, &draft.keyframe_graph_list, time),
-        pivot_of(segment, &draft.keyframe_graph_list, time),
-    ))
+    let graphs = &draft.keyframe_graph_list;
+    let (pose, pivot) = (
+        pose_of(segment, graphs, time),
+        pivot_of(segment, graphs, time),
+    );
+    let mut stage = box_at(segment_id, canvas, fitted, pose, pivot);
+    if flat {
+        return Some(stage);
+    }
+    let space = clip_at(segment, graphs, time)
+        .map_or_else(|| segment.clip.space.clone(), |(clip, _)| clip.space);
+    if space.on {
+        let finite = |value: f64| if value.is_finite() { value } else { 0.0 };
+        let space = cutlass_model::Space {
+            z: finite(space.z),
+            rotation_x: finite(space.rotation_x),
+            rotation_y: finite(space.rotation_y),
+            ..space
+        };
+        let seen = Seen::of(
+            stage.corners(),
+            (stage.center_x, stage.center_y),
+            pivot_point(canvas, fitted, pose, pivot),
+            &space,
+            cutlass_model::camera_at(draft, time).unwrap_or(CameraAt::DEFAULT),
+            canvas,
+        )?;
+        stage.seen = Some(seen);
+    }
+    Some(stage)
 }
 
 /// Where an align button puts a clip on the canvas.
@@ -547,10 +644,7 @@ fn box_at(
     let (rest_x, rest_y) = centre_of(canvas, pose);
     // The pivot from the middle, right and up: before the clip is sized,
     // and as sized and turned.
-    let before = (
-        pivot.x * fitted.0 / 2.0,
-        pivot.y * fitted.1 / pivot.stretch / 2.0,
-    );
+    let before = pivot_before(fitted, pivot);
     let sized = (
         pivot.x * fitted.0 / 2.0 * pose.scale,
         pivot.y * fitted.1 / 2.0 * pose.scale,
@@ -567,7 +661,25 @@ fn box_at(
         height: fitted.1 * pose.scale,
         // Adding zero turns a negative zero into zero.
         turn: (-pose.rotation).rem_euclid(360.0) + 0.0,
+        seen: None,
     }
+}
+
+/// The pivot's offset from the clip's middle before it is sized, right and
+/// up.
+fn pivot_before(fitted: (f64, f64), pivot: Pivot) -> (f64, f64) {
+    (
+        pivot.x * fitted.0 / 2.0,
+        pivot.y * fitted.1 / pivot.stretch / 2.0,
+    )
+}
+
+/// Where on the canvas the clip turns about, in canvas pixels: it stays
+/// put as the clip is sized and turned.
+fn pivot_point(canvas: (f64, f64), fitted: (f64, f64), pose: Pose, pivot: Pivot) -> (f64, f64) {
+    let (rest_x, rest_y) = centre_of(canvas, pose);
+    let before = pivot_before(fitted, pivot);
+    (rest_x + before.0, rest_y - before.1)
 }
 
 /// The size drawn at scale 1. A picture fits inside the canvas, keeping
@@ -686,6 +798,59 @@ mod tests {
 
     fn near(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-6
+    }
+
+    #[test]
+    fn a_clip_in_3d_is_boxed_and_picked_where_its_camera_shows_it() {
+        let mut draft = draft();
+        let over = SegmentId::new("over");
+        {
+            let segment = &mut draft.tracks[0].segments[0];
+            segment.uniform_scale.value = 0.5;
+            segment.clip.space.on = true;
+            // Pushed back as far again as the camera stands: drawn half
+            // its flat size, a quarter of the canvas wide.
+            segment.clip.space.z = -cutlass_model::CAMERA_REACH;
+        }
+        let stage = stage_box(&draft, &over, Micros(0), &NoText).unwrap();
+        // The flat box is still the card as it lies.
+        assert!(near(stage.width, 960.0));
+        let corners = stage.shown_corners().unwrap();
+        assert!(
+            near(corners[0].0, 720.0) && near(corners[0].1, 405.0),
+            "{corners:?}"
+        );
+        assert!(
+            near(corners[2].0, 1200.0) && near(corners[2].1, 675.0),
+            "{corners:?}"
+        );
+        assert_eq!(stage.middle(), (960.0, 540.0));
+        assert_eq!(stage.outline().len(), 4);
+        // Inside the flat box but outside what is drawn: the tall clip
+        // under it, which is 607.5 wide in the middle.
+        assert!(stage.contains(800.0, 450.0) && !stage.contains(700.0, 350.0));
+        assert_eq!(
+            stage_pick(&draft, Micros(0), (800.0, 450.0), &NoText),
+            Some(over.clone())
+        );
+        assert_eq!(
+            stage_pick(&draft, Micros(0), (700.0, 350.0), &NoText),
+            Some(SegmentId::new("main"))
+        );
+        // A drag moves it twice as far flat, so it keeps up with the pointer.
+        let shift = stage.shift((960.0, 540.0), (1010.0, 520.0));
+        assert!(near(shift.0, 100.0) && near(shift.1, -40.0), "{shift:?}");
+        // A flat clip moves as the pointer does.
+        let main = stage_box(&draft, &SegmentId::new("main"), Micros(0), &NoText).unwrap();
+        assert_eq!(main.shift((0.0, 0.0), (5.0, 6.0)), (5.0, 6.0));
+        assert_eq!(main.seen, None);
+        // All of it behind the camera: nothing shown, nothing picked.
+        draft.tracks[0].segments[0].clip.space.z = cutlass_model::CAMERA_REACH + 1.0;
+        assert_eq!(stage_box(&draft, &over, Micros(0), &NoText), None);
+        assert_eq!(
+            stage_pick(&draft, Micros(0), (960.0, 540.0), &NoText),
+            Some(SegmentId::new("main"))
+        );
     }
 
     #[test]

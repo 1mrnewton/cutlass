@@ -13,7 +13,7 @@ use cutlass_model::{
 };
 use cutlass_session::Micros;
 
-use crate::stage::{TextSizes, canvas_size, stage_box};
+use crate::stage::{TextSizes, canvas_size, flat_box};
 
 /// A clip in 3D, from above.
 #[derive(Clone, Debug, PartialEq)]
@@ -75,7 +75,7 @@ pub fn scene_map(draft: &Draft, time: Micros, sizes: &dyn TextSizes) -> Option<S
             if !clip.space.on {
                 continue;
             }
-            let Some(stage) = stage_box(draft, &segment.id, time, sizes) else {
+            let Some(stage) = flat_box(draft, &segment.id, time, sizes) else {
                 continue;
             };
             // The stage box is in canvas pixels from the top left.

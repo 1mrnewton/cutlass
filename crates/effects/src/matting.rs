@@ -589,7 +589,14 @@ fn running_min(line: &[u8], r: usize, out: &mut Vec<u8>) {
     for i in 0..n {
         let lo = i.saturating_sub(r);
         let hi = (i + r).min(n - 1);
-        out.push(backward[lo].min(forward[hi]));
+        // A window cut short at an end can lie inside one block, where the
+        // backward run reaches past `hi`: read it directly.
+        let least = if lo / block == hi / block {
+            line[lo..=hi].iter().copied().min().unwrap_or(line[i])
+        } else {
+            backward[lo].min(forward[hi])
+        };
+        out.push(least);
     }
 }
 

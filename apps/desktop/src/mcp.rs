@@ -769,6 +769,14 @@ impl Speech for Headless {
             .hearing(job_id)
             .map_err(|error| error.to_string())
     }
+
+    /// Hears the clip before it answers, as a track or an export runs.
+    fn beats(&mut self, segment_id: &cutlass_model::SegmentId) -> Result<Vec<i64>, String> {
+        self.0
+            .borrow()
+            .find_clip_beats(segment_id)
+            .map_err(|error| error.to_string())
+    }
 }
 
 impl Tracking for Headless {

@@ -7,7 +7,10 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
-use cutlass_model::{Draft, MaterialId, Micros, SegmentId, TrackId, TrackMode, TrackPath};
+use cutlass_model::{
+    Draft, MaterialId, Micros, SegmentId, TrackId, TrackMode, TrackPath, beat_timeline_time,
+    beats_to_mark, segment_beats, track_holds_beats, user_beats,
+};
 use cutlass_session::Request;
 use cutlass_settings::{McpServer, Settings};
 
@@ -39,6 +42,7 @@ pub const TOOL_NAMES: &[&str] = &[
     "media.probe",
     "speech.start",
     "speech.poll",
+    "beats.mark",
     "track.start",
     "track.poll",
     "catalog.search",
@@ -160,6 +164,18 @@ pub trait Speech {
     /// Returns the words for `job_id`, `None` while the host is still
     /// listening, or an error string from the host.
     fn poll(&mut self, job_id: &str) -> Result<Option<String>, String>;
+    /// Finds the beats of the audio clip `segment_id` with the Auto beats
+    /// model and returns where each is in the clip's file: the source
+    /// times a beat mark stores. It marks nothing; `beats.mark` does. A
+    /// host that cannot hear beats keeps this answer.
+    fn beats(&mut self, segment_id: &SegmentId) -> Result<Vec<i64>, String> {
+        let _ = segment_id;
+        Err(
+            "this Cutlass cannot find beats here; in the window, right-click the audio clip \
+             and choose Auto beats"
+                .to_owned(),
+        )
+    }
 }
 
 /// A box to follow on a video clip, as the host's tracking job takes it.
@@ -281,6 +297,11 @@ pub enum Invocation {
     SpeechPoll {
         /// The id returned by start.
         job_id: String,
+    },
+    /// Find an audio clip's beats and mark them.
+    BeatsMark {
+        /// The audio clip.
+        segment_id: SegmentId,
     },
     /// Start a tracking job.
     TrackStart {
@@ -630,6 +651,7 @@ where
             Invocation::SpeechPoll { job_id } => {
                 poll_speech(&self.draft, &mut self.speech, &self.speech_jobs, &job_id)
             }
+            Invocation::BeatsMark { segment_id } => self.mark_beats(&segment_id),
             Invocation::TrackStart {
                 ask,
                 followers,
@@ -774,6 +796,9 @@ where
             "speech.poll" => {
                 text_arg(arguments, "speech.poll").map(|job_id| Invocation::SpeechPoll { job_id })
             }
+            "beats.mark" => text_arg(arguments, "beats.mark").map(|id| Invocation::BeatsMark {
+                segment_id: SegmentId::new(id),
+            }),
             "track.start" => parse_track(arguments),
             "track.poll" => {
                 text_arg(arguments, "track.poll").map(|job_id| Invocation::TrackPoll { job_id })
@@ -794,6 +819,97 @@ where
             "mcp.call" => parse_mcp(arguments),
             other => Err(ToolError::Unknown(other.to_owned())),
         }
+    }
+
+    /// Find the beats of the audio clip `segment_id` through the host and
+    /// mark the ones not marked yet, as one undo step. The answer gives
+    /// the revision after and every beat the clip now has where it sits
+    /// on the timeline, so cuts can be put on them.
+    fn mark_beats(&mut self, segment_id: &SegmentId) -> Result<String, ToolError> {
+        let draft = self.draft.session().draft();
+        let Some(kind) = draft.tracks.iter().find_map(|track| {
+            track
+                .segments
+                .iter()
+                .any(|segment| &segment.id == segment_id)
+                .then_some(&track.kind)
+        }) else {
+            return Err(ToolError::BadArguments(format!(
+                "beats.mark: no clip has the id {segment_id}"
+            )));
+        };
+        if !track_holds_beats(kind) {
+            return Err(ToolError::BadArguments(format!(
+                "beats.mark: {segment_id} is not on an audio lane; a beat belongs on audio"
+            )));
+        }
+        let revision = self.draft.session().revision();
+        let found = self.speech.beats(segment_id).map_err(ToolError::Host)?;
+        let draft = self.draft.session().draft();
+        let Some(segment) = draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| &segment.id == segment_id)
+        else {
+            return Err(ToolError::Host(format!(
+                "{segment_id} went while its beats were found"
+            )));
+        };
+        let marked = segment_beats(&draft.materials, segment)
+            .map(user_beats)
+            .unwrap_or_default();
+        let sources = beats_to_mark(segment, &marked, &found);
+        let mut revision = revision;
+        if !sources.is_empty() {
+            // The first beat makes the clip's beats material when it has none.
+            let material_id = (1_u32..)
+                .map(|n| format!("beats-{n}"))
+                .find(|id| draft.materials.get(id).is_none())
+                .map(MaterialId::new)
+                .unwrap_or_default();
+            let requests = sources
+                .iter()
+                .map(|source| Request::AddBeat {
+                    segment_id: segment_id.clone(),
+                    source: Micros(*source),
+                    material_id: material_id.clone(),
+                })
+                .collect();
+            revision = self
+                .draft
+                .apply(ApplyInput {
+                    request_id: None,
+                    expected_revision: revision,
+                    requests,
+                    mode: ApplyMode::Commit,
+                })
+                .map_err(ToolError::Draft)?
+                .revision;
+        }
+        let draft = self.draft.session().draft();
+        let mut times: Vec<i64> = draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .filter(|segment| &segment.id == segment_id)
+            .flat_map(|segment| {
+                segment_beats(&draft.materials, segment)
+                    .map(user_beats)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|source| beat_timeline_time(segment, source))
+            })
+            .map(|time| time.0)
+            .collect();
+        times.sort_unstable();
+        let joined: Vec<String> = times.iter().map(ToString::to_string).collect();
+        Ok(format!(
+            "revision={revision} found={} marked={} beats_us={}",
+            found.len(),
+            sources.len(),
+            joined.join(",")
+        ))
     }
 
     /// Poll `job_id`; once its path is in and the draft has not moved,
@@ -981,6 +1097,14 @@ fn description(name: &str) -> &'static str {
              a moment by itself), stale when the draft was edited since it started, or words=, \
              one line a word as \"<start_us> <end_us> <word>\" on the timeline clock. Poll \
              before you edit."
+        }
+        "beats.mark" => {
+            "Find the beats of an audio clip, \"<clip id>\", with the on-device Auto beats model \
+             and mark them on the clip as one undo step, as the clip menu's Auto beats does; \
+             beats already marked stay. It answers the revision after, how many it found and \
+             marked, and beats_us=: every beat the clip has, as timeline times in \
+             microseconds, to put cuts and effects on. The clip plays at one speed and lasts \
+             from a few seconds to a few minutes."
         }
         "track.start" => {
             "Follow a box on a video clip through it, then make clips follow it. JSON: \
@@ -2271,6 +2395,9 @@ mod tests {
         job_id: String,
         polled_id: String,
         words: String,
+        /// What `beats` answers, and the clips it was asked about.
+        beats: Result<Vec<i64>, String>,
+        beats_asked: Vec<SegmentId>,
     }
 
     impl Talk {
@@ -2285,6 +2412,8 @@ mod tests {
                 job_id: "job-1".to_owned(),
                 polled_id: String::new(),
                 words: "hello from speech".to_owned(),
+                beats: Ok(Vec::new()),
+                beats_asked: Vec::new(),
             }
         }
     }
@@ -2304,6 +2433,11 @@ mod tests {
             self.polled_id = job_id.to_owned();
             // An empty answer stands for a job still listening.
             Ok((!self.words.is_empty()).then(|| self.words.clone()))
+        }
+
+        fn beats(&mut self, segment_id: &SegmentId) -> Result<Vec<i64>, String> {
+            self.beats_asked.push(segment_id.clone());
+            self.beats.clone()
         }
     }
 
@@ -2561,6 +2695,7 @@ mod tests {
                 "media.probe",
                 "speech.start",
                 "speech.poll",
+                "beats.mark",
                 "track.start",
                 "track.poll",
                 "catalog.search",
@@ -2572,7 +2707,7 @@ mod tests {
                 "mcp.call",
             ]
         );
-        assert_eq!(TOOL_NAMES.len(), 22);
+        assert_eq!(TOOL_NAMES.len(), 23);
     }
 
     #[test]
@@ -3454,6 +3589,96 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(text.contains("request 0 link_media: moved.mov"), "{text}");
+        assert_eq!(registry.draft.session().revision(), 0);
+    }
+
+    /// A video clip "a" on main, and the audio clip "song" on its own lane
+    /// from 1 s for ten seconds, playing its file from 2 s.
+    fn with_song(temp: &Temp) -> TestRegistry {
+        let mut draft = Draft::empty("D");
+        draft.tracks[0].id = TrackId::new("main");
+        draft
+            .materials
+            .videos
+            .push(cutlass_model::MaterialVideo::new("media"));
+        draft.tracks[0]
+            .segments
+            .push(Segment::new("a", "media", TimeRange::new(0, 1_000_000)));
+        draft.materials.audios.push(cutlass_model::MaterialAudio {
+            id: cutlass_model::MaterialId::new("song-file"),
+            path: "/song.wav".to_owned(),
+            duration: Micros(20_000_000),
+            ..cutlass_model::MaterialAudio::default()
+        });
+        let mut song = Segment::new("song", "song-file", TimeRange::new(1_000_000, 10_000_000));
+        song.source_range = Some(TimeRange::new(2_000_000, 10_000_000));
+        let mut sound = cutlass_model::Track::main("sound");
+        sound.kind = cutlass_model::TrackType::Audio;
+        sound.segments.push(song);
+        draft.tracks.push(sound);
+        open_draft(temp, Gate::refuse(), draft)
+    }
+
+    #[test]
+    fn beats_mark_marks_the_found_beats_once_as_one_undo_step() {
+        let temp = Temp::new();
+        let mut registry = with_song(&temp);
+        // A beat on one already kept, and one past what the clip plays,
+        // are left out.
+        registry.speech.beats = Ok(vec![2_100_000, 2_500_000, 2_520_000, 13_000_000, 3_000_000]);
+        let call = registry.parse("beats.mark", "song").unwrap();
+        assert_eq!(
+            call,
+            Invocation::BeatsMark {
+                segment_id: SegmentId::new("song")
+            }
+        );
+        let marked = registry.invoke(call.clone()).unwrap();
+        assert_eq!(
+            marked,
+            "revision=1 found=5 marked=3 beats_us=1100000,1500000,2000000"
+        );
+        assert_eq!(registry.speech.beats_asked, [SegmentId::new("song")]);
+        // Asked again, nothing new is marked and the draft does not move.
+        let again = registry.invoke(call).unwrap();
+        assert_eq!(
+            again,
+            "revision=1 found=5 marked=0 beats_us=1100000,1500000,2000000"
+        );
+        registry
+            .invoke(registry.parse("draft.undo", "1").unwrap())
+            .unwrap();
+        let draft = registry.draft.session().draft();
+        let song = &draft.tracks[1].segments[0];
+        assert!(
+            cutlass_model::segment_beats(&draft.materials, song)
+                .map(cutlass_model::user_beats)
+                .unwrap_or_default()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn beats_mark_refuses_a_clip_that_is_not_audio_before_it_asks_the_host() {
+        let temp = Temp::new();
+        let mut registry = with_song(&temp);
+        let missing = registry
+            .invoke(registry.parse("beats.mark", "nothing").unwrap())
+            .unwrap_err()
+            .to_string();
+        assert!(missing.contains("no clip has the id nothing"), "{missing}");
+        let video = registry
+            .invoke(registry.parse("beats.mark", "a").unwrap())
+            .unwrap_err()
+            .to_string();
+        assert!(video.contains("not on an audio lane"), "{video}");
+        assert!(registry.parse("beats.mark", " ").is_err());
+        assert!(registry.speech.beats_asked.is_empty());
+        registry.speech.beats = Err("the Auto beats model is not on this machine".to_owned());
+        assert!(matches!(
+            registry.invoke(registry.parse("beats.mark", "song").unwrap()),
+            Err(ToolError::Host(error)) if error == "the Auto beats model is not on this machine"
+        ));
         assert_eq!(registry.draft.session().revision(), 0);
     }
 

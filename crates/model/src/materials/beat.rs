@@ -22,6 +22,30 @@ pub fn track_holds_beats(kind: &TrackType) -> bool {
     matches!(kind, TrackType::Audio | TrackType::TextToVideoTextAudio)
 }
 
+/// A found beat this close to one already marked is that mark: Auto beats
+/// answers every 20 ms and a beat is rarely under 200 ms long.
+pub const BEAT_NEAR: i64 = 70_000;
+
+/// Of `found`, source times on `segment`, the ones to mark: each inside the
+/// part of its file the clip plays, and none within [`BEAT_NEAR`] of a time
+/// in `marked` or of one kept before it.
+#[must_use]
+pub fn beats_to_mark(segment: &Segment, marked: &[i64], found: &[i64]) -> Vec<i64> {
+    let mut held = marked.to_vec();
+    let mut kept = Vec::with_capacity(found.len());
+    for &source in found {
+        let near = held
+            .iter()
+            .any(|mark| mark.abs_diff(source) < BEAT_NEAR.unsigned_abs());
+        if near || beat_timeline_time(segment, source).is_none() {
+            continue;
+        }
+        held.push(source);
+        kept.push(source);
+    }
+    kept
+}
+
 /// A new beats material with one source time.
 #[must_use]
 pub fn new_beats(id: MaterialId, source: i64) -> RawMaterial {
@@ -203,6 +227,26 @@ mod tests {
     use super::*;
     use crate::draft::Draft;
     use crate::time::TimeRange;
+
+    #[test]
+    fn only_beats_inside_the_clip_and_away_from_the_marks_are_marked() {
+        let mut segment = Segment::new("s", "m", TimeRange::new(1_000_000, 10_000_000));
+        segment.source_range = Some(TimeRange::new(2_000_000, 10_000_000));
+        let found = [
+            1_900_000,
+            2_000_000,
+            2_050_000,
+            3_000_000,
+            3_000_000 + BEAT_NEAR,
+            5_000_000,
+            12_000_000,
+        ];
+        assert_eq!(
+            beats_to_mark(&segment, &[5_000_000 - BEAT_NEAR + 1], &found),
+            [2_000_000, 3_000_000, 3_000_000 + BEAT_NEAR]
+        );
+        assert!(beats_to_mark(&segment, &[], &[]).is_empty());
+    }
 
     #[test]
     fn a_beat_is_a_source_time_and_double_speed_uses_half() {

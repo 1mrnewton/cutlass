@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use cutlass_codec::access::{ChannelLayout, Pcm};
 use cutlass_engine::{Media, ReaderFactory};
 use cutlass_model::{
-    MaterialId, Micros, beat_timeline_time, segment_beats, track_holds_beats, user_beats,
+    MaterialId, Micros, SegmentId, beats_to_mark, segment_beats, track_holds_beats, user_beats,
 };
 use cutlass_session::Request;
 use cutlass_transcription::HeardClip;
@@ -36,10 +36,6 @@ const WINDOW: u32 = 240_000;
 
 /// The share of the job that is reading the file; the rest is the model.
 const READING: f32 = 0.2;
-
-/// A found beat this close to a mark already on the clip is that mark.
-/// The model answers every 20 ms and a beat is rarely under 200 ms long.
-const NEAR: i64 = 70_000;
 
 /// The samples `micros` of sound take at `rate`.
 fn samples_at(micros: i64, rate: u32) -> usize {
@@ -138,6 +134,22 @@ fn clip_sound(media: &mut Media, clip: &HeardClip, progress: &Progress) -> Optio
     heard.then_some(sound)
 }
 
+/// `beats`, times from the start of the sound `clip` plays, as times in
+/// its file. A clip played backwards meets its last beat first.
+fn sources_of(clip: &HeardClip, beats: &[i64]) -> Vec<i64> {
+    beats
+        .iter()
+        .filter_map(|beat| {
+            let offset = if clip.reverse {
+                clip.range.duration.0.saturating_sub(*beat)
+            } else {
+                *beat
+            };
+            clip.range.start.0.checked_add(offset)
+        })
+        .collect()
+}
+
 /// What the job found: the beats, in microseconds from the start of the
 /// sound the clip plays; `None` when it was cancelled; or why it failed.
 type Found = Result<Option<Vec<i64>>, String>;
@@ -185,6 +197,13 @@ impl Shell {
                 ShellError::Unavailable("nothing is selected".to_owned())
             });
         };
+        self.beat_clip_of(&segment_id)
+    }
+
+    /// The clip `segment_id`, when its beats can be found, as
+    /// [`Self::beat_clip`] says.
+    fn beat_clip_of(&self, segment_id: &SegmentId) -> Result<HeardClip, ShellError> {
+        let segment_id = segment_id.clone();
         let draft = self.session_draft()?;
         let on_audio = placed(draft, &segment_id).is_some_and(|(_, kind)| track_holds_beats(kind));
         if !on_audio {
@@ -245,6 +264,37 @@ impl Shell {
         })
     }
 
+    /// Find the beats of the audio clip `segment_id` now, on this thread,
+    /// as Auto beats finds them, and mark nothing: the times are where
+    /// each beat is in the clip's file, the source times a beat mark
+    /// stores. The agent's `beats.mark` marks them through its own draft.
+    pub fn find_clip_beats(&self, segment_id: &SegmentId) -> Result<Vec<i64>, ShellError> {
+        self.find_clip_beats_with(segment_id, &model_dir(BEATS_FOLDER, BEATS_WEIGHTS))
+    }
+
+    /// [`Self::find_clip_beats`] with the model in folder `dir`.
+    fn find_clip_beats_with(
+        &self,
+        segment_id: &SegmentId,
+        dir: &std::path::Path,
+    ) -> Result<Vec<i64>, ShellError> {
+        let clip = self.beat_clip_of(segment_id)?;
+        let file = self.sound_file(&clip.path)?;
+        if !dir.join(BEATS_WEIGHTS).is_file() {
+            return Err(ShellError::Unavailable(format!(
+                "the {BEATS_JOB} model is not on this machine"
+            )));
+        }
+        let progress = Progress::default();
+        match find_beats(&self.readers, &file, dir, &clip, &progress) {
+            Ok(Some(beats)) => Ok(sources_of(&clip, &beats)),
+            Ok(None) => Err(ShellError::Unavailable(
+                "the search was cancelled".to_owned(),
+            )),
+            Err(message) => Err(ShellError::Unavailable(message)),
+        }
+    }
+
     /// Mark `beats` on the clip they were found in, as one undo step, and
     /// say how many. Each is a time in microseconds from the start of the
     /// sound the clip plays.
@@ -257,29 +307,10 @@ impl Shell {
                 "the clip changed while it was heard".to_owned(),
             ));
         };
-        let mut marked = segment_beats(&draft.materials, segment)
+        let marked = segment_beats(&draft.materials, segment)
             .map(user_beats)
             .unwrap_or_default();
-        let mut sources = Vec::with_capacity(beats.len());
-        for beat in beats {
-            // A clip played backwards meets its last beat first.
-            let offset = if clip.reverse {
-                clip.range.duration.0.saturating_sub(*beat)
-            } else {
-                *beat
-            };
-            let Some(source) = clip.range.start.0.checked_add(offset) else {
-                continue;
-            };
-            let near = marked
-                .iter()
-                .any(|mark| mark.abs_diff(source) < NEAR.unsigned_abs());
-            if near || beat_timeline_time(segment, source).is_none() {
-                continue;
-            }
-            marked.push(source);
-            sources.push(source);
-        }
+        let sources = beats_to_mark(segment, &marked, &sources_of(clip, beats));
         if sources.is_empty() {
             self.set_notice(if beats.is_empty() {
                 "No beats were found in the clip"
@@ -313,12 +344,13 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use cutlass_model::{
-        Draft, MaterialAudio, MaterialId, Micros, Segment, SegmentId, TimeRange, Track, TrackType,
+        BEAT_NEAR as NEAR, Draft, MaterialAudio, MaterialId, Micros, Segment, SegmentId, TimeRange,
+        Track, TrackType,
     };
     use cutlass_store::Folder;
     use cutlass_vision::BEATS_WEIGHTS;
 
-    use super::{BEATS_RATE, NEAR};
+    use super::BEATS_RATE;
     use crate::shell::tests::{Temp, land_job, shell};
 
     const RATE: u32 = 22_050;
@@ -624,6 +656,37 @@ mod tests {
         assert_eq!(desktop.notice(), format!("Marked {} beats", found.len()));
         desktop.undo().unwrap();
         assert!(marks(&desktop).is_empty());
+    }
+
+    #[test]
+    fn a_named_clip_s_beats_are_found_with_nothing_selected_and_nothing_marked() {
+        let Some(model) = fetched_model() else {
+            return;
+        };
+        let temp = Temp::new();
+        let desktop = opened(&temp);
+        assert!(desktop.selected().is_none());
+        let found = desktop
+            .find_clip_beats_with(&SegmentId::new("song"), &model)
+            .unwrap();
+        // The same drums the job marks, as times in the file: the clip
+        // plays it from two seconds, so the first is at 2.25 s.
+        assert!(found.len() >= 16, "{found:?}");
+        for time in &found {
+            let off = (time - 2_250_000).rem_euclid(500_000);
+            assert!(off.min(500_000 - off) <= 40_000, "{time}: {found:?}");
+        }
+        assert!(marks(&desktop).is_empty());
+        assert_eq!(
+            desktop
+                .find_clip_beats_with(&SegmentId::new("nothing"), &model)
+                .unwrap_err()
+                .to_string(),
+            desktop
+                .beat_clip_of(&SegmentId::new("nothing"))
+                .unwrap_err()
+                .to_string()
+        );
     }
 
     /// The real-media check: `CUTLASS_BEATS_SONG=<file> cargo test -p

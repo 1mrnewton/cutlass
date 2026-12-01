@@ -186,7 +186,9 @@ fn opening_a_project_takes_out_the_filled_videos_no_clip_draws_from() {
 
 #[test]
 fn the_fill_model_downloads_from_its_pinned_file() {
-    assert_eq!(INPAINT_DOWNLOAD.file, INPAINT_WEIGHTS);
+    assert_eq!(INPAINT_DOWNLOAD.file, INPAINT_SOURCE);
+    assert!(INPAINT_DOWNLOAD.url.ends_with(INPAINT_SOURCE));
+    assert!(!INPAINT_DOWNLOAD.url.contains(char::is_whitespace));
     assert_eq!(INPAINT_DOWNLOAD.folder, INPAINT_FOLDER);
     assert_eq!(INPAINT_DOWNLOAD.sha256.len(), 64);
     assert_eq!(DEFAULT_GROW, Removal::default().grow);
@@ -194,7 +196,7 @@ fn the_fill_model_downloads_from_its_pinned_file() {
 
 /// The whole of AI remove on a real clip: three clicks on a dancer against
 /// a green wall are followed through a second of it by SAM 2.1 tiny, each
-/// frame is filled by MI-GAN, and the preview shows wall where she was.
+/// frame is filled by LaMa, and the preview shows wall where she was.
 /// Slow, so run by hand with `--ignored`; set `CUTLASS_REMOVE_OUT` to a
 /// folder to keep the frames before and after.
 #[test]

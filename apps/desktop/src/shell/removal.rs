@@ -8,7 +8,7 @@
 //! tools on the preview; [`PickFor`] says which of the two the picks go to.
 //! The job follows the picks through the clip with Custom removal's
 //! follower, borrows what other frames show behind the object, and has
-//! MI-GAN invent the rest.
+//! LaMa invent the rest.
 
 use std::path::{Path, PathBuf};
 
@@ -18,7 +18,7 @@ use cutlass_eval::{RemoveAsk, removal_ask, removal_ask_with};
 use cutlass_model::{MaterialId, Micros, SegmentId};
 use cutlass_session::Request;
 use cutlass_store::find_removed;
-use cutlass_vision::{INPAINT_WEIGHTS, Inpainter, remove_clip};
+use cutlass_vision::{INPAINT_SOURCE, INPAINT_WEIGHTS, Inpainter, prepare_inpaint, remove_clip};
 
 use super::enhance::model_dir;
 use super::matting::{
@@ -37,17 +37,21 @@ const REMOVE_MODEL_JOB: &str = "Download the AI remove models";
 /// The folder in `Models` holding the fill model.
 pub(super) const INPAINT_FOLDER: &str = "inpaint";
 
-/// MI-GAN 512 Places2 as its authors publish it (Picsart AI Research, MIT
-/// weights), from the Google Drive file their README links, pinned by its
-/// SHA-256. Loaded as it comes.
+/// big-lama as its authors publish it (Samsung AI Center, Apache-2.0),
+/// the zip of the checkpoint from the Hugging Face copy at a pinned
+/// commit, checked by its SHA-256. [`prepare_inpaint`] takes the generator
+/// out of it into [`INPAINT_WEIGHTS`], and the zip goes.
 pub(super) const INPAINT_DOWNLOAD: ModelFile = ModelFile {
     folder: INPAINT_FOLDER,
-    file: INPAINT_WEIGHTS,
-    url: "https://drive.usercontent.google.com/download?\
-          id=1D_YCuCgo20S2256sqpedsmENNm2WMtVY&export=download&confirm=t",
-    sha256: "1d6087eee0aac8923ad2606be5d8caeb4824d3e4de331995e420c74e124a466a",
-    bytes: 29_553_256,
+    file: INPAINT_SOURCE,
+    url: "https://huggingface.co/smartywu/big-lama/resolve/\
+          05cb2be7f8dbe6ca7c6e78f4fc827a4b2baaa4a9/big-lama.zip",
+    sha256: "f1b358ca24093b93a106183b98a3dea6e8ed09f3b43ea7251eb2c81e7b4575f6",
+    bytes: 381_428_720,
 };
+
+/// The fill model Cutlass used before LaMa, taken out once LaMa is ready.
+const OLD_INPAINT_WEIGHTS: &str = "migan_512_places2.pt";
 
 /// Which tool the preview's picks and brush strokes go to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -82,7 +86,7 @@ pub fn remove_model_question() -> String {
         parts.push("SAM 2.1 tiny to follow the object (156 MB, from Hugging Face, Apache-2.0)");
     }
     if !inpaint_model_here() {
-        parts.push("MI-GAN to fill where it was (30 MB, from its authors' Google Drive, MIT)");
+        parts.push("LaMa to fill where it was (381 MB, from Hugging Face, Apache-2.0)");
     }
     format!(
         "AI remove needs {}, downloaded into Cutlass's Models folder.",
@@ -365,8 +369,8 @@ impl Shell {
     }
 
     /// Download the models AI remove lacks, as one job: the follower is
-    /// read through once as Remove BG's download does, the fill model is
-    /// loaded as it comes. Ask the user first ([`remove_model_question`]).
+    /// read through once as Remove BG's download does, and the fill
+    /// model's generator is taken out of the authors' zip. Ask the user first ([`remove_model_question`]).
     pub fn download_remove_models(&mut self) -> Result<(), ShellError> {
         let mut models: Vec<&'static ModelFile> = Vec::new();
         if !follow_model_here() {
@@ -384,10 +388,13 @@ impl Shell {
             for model in models {
                 progress.stage("Downloading the model");
                 result = fetch_model(model, &root, progress).and_then(|published| {
+                    progress.stage("Preparing the model");
+                    let folder = root.join(model.folder);
                     if model.folder == FOLLOW_FOLDER {
-                        progress.stage("Preparing the model");
-                        install_weights(&published, &root.join(model.folder), true)
+                        install_weights(&published, &folder, true)
                     } else {
+                        prepare_inpaint(&published, &folder).map_err(|error| error.to_string())?;
+                        let _ = std::fs::remove_file(folder.join(OLD_INPAINT_WEIGHTS));
                         Ok(())
                     }
                 });

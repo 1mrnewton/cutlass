@@ -222,6 +222,41 @@ impl SceneMap {
             .map(|(_, card)| MapItem::Card(card.segment_id.clone()))
     }
 
+    /// The box the map frames: every card and the canvas plane, and the
+    /// camera when it stands near them (within [`MAP_CAMERA_REACH`] of
+    /// that box). A camera far back, as a dolly zoom takes it, would make
+    /// the cards too small to read or drag; the map pins it at its edge.
+    #[must_use]
+    pub fn framed(&self) -> [[f64; 2]; 2] {
+        let scene = self.scene_bounds();
+        if self.camera_framed() {
+            grow(scene, self.camera.at)
+        } else {
+            scene
+        }
+    }
+
+    /// Whether [`Self::framed`] holds the camera.
+    #[must_use]
+    pub fn camera_framed(&self) -> bool {
+        let [low, high] = self.scene_bounds();
+        let [x, y] = self.camera.at;
+        let out = [
+            (low[0] - x).max(x - high[0]).max(0.0),
+            (low[1] - y).max(y - high[1]).max(0.0),
+        ];
+        out[0].hypot(out[1]) <= MAP_CAMERA_REACH
+    }
+
+    /// The box holding every card and the canvas plane.
+    fn scene_bounds(&self) -> [[f64; 2]; 2] {
+        self.cards
+            .iter()
+            .flat_map(|card| card.ends)
+            .chain(self.plane)
+            .fold([self.plane[0], self.plane[0]], grow)
+    }
+
     /// The smallest `[low, high]` box holding every card, the camera, and
     /// the canvas plane.
     #[must_use]
@@ -240,6 +275,20 @@ impl SceneMap {
         }
         [low, high]
     }
+}
+
+/// How far past the cards and the canvas plane, in half canvas widths, the
+/// camera may stand and still be framed: the default camera's distance and
+/// a quarter more, so it always is.
+pub const MAP_CAMERA_REACH: f64 = CAMERA_REACH * 1.25;
+
+/// `bounds` grown to hold `point`.
+fn grow(bounds: [[f64; 2]; 2], point: [f64; 2]) -> [[f64; 2]; 2] {
+    let [low, high] = bounds;
+    [
+        [low[0].min(point[0]), low[1].min(point[1])],
+        [high[0].max(point[0]), high[1].max(point[1])],
+    ]
 }
 
 fn distance(a: [f64; 2], b: [f64; 2]) -> f64 {
@@ -416,6 +465,23 @@ mod tests {
         );
         // Looking left and up.
         assert!(map.camera.look[0] < 0.0 && map.camera.look[1] < 0.0);
+    }
+
+    #[test]
+    fn the_map_frames_a_near_camera_and_leaves_a_far_one_out() {
+        let mut map = scene_map(&draft(-0.4, 0.0), Micros(0), &NoText, MapView::Top).unwrap();
+        // The default camera is always framed.
+        assert!(map.camera_framed());
+        assert_eq!(map.framed(), map.bounds());
+        // Backed off as a dolly zoom takes it: the cards and the plane only.
+        map.camera.at = [0.0, CAMERA_REACH * 2.5];
+        assert!(!map.camera_framed());
+        let [low, high] = map.framed();
+        assert!(
+            near(low, [-1.0, -0.4]) && near(high, [1.0, 0.0]),
+            "{low:?} {high:?}"
+        );
+        assert!(map.bounds()[1][1] > high[1]);
     }
 
     #[test]

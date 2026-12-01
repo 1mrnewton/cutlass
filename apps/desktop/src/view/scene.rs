@@ -22,6 +22,10 @@ const MAP_MARGIN: f32 = 14.0;
 const MAP_TITLE: f32 = 18.0;
 /// How near, in screen points, a press has to land to pick.
 const PICK_REACH: f32 = 8.0;
+/// How much larger the scene may come to be drawn before the map refits
+/// to it. Below that the map keeps its scale, so scrubbing a camera move
+/// does not zoom it in and out.
+const REFIT: f32 = 1.6;
 
 /// How the map is laid over the scene: the scene point at the middle and
 /// screen points per half canvas width. Held still while a drag goes on, so
@@ -71,6 +75,14 @@ pub(super) struct SceneDrag {
     fit: MapFit,
 }
 
+/// The fit the map drew with last: for which view and room.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ShownFit {
+    view: MapView,
+    room: Rect,
+    pub(super) fit: MapFit,
+}
+
 /// The map's state between frames.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct SceneMapState {
@@ -79,6 +91,34 @@ pub(super) struct SceneMapState {
     /// From above or from the side.
     pub(super) view: MapView,
     pub(super) drag: Option<SceneDrag>,
+    /// The fit drawn with last, kept while the scene still fits it well.
+    pub(super) shown: Option<ShownFit>,
+}
+
+/// The fit for `bounds` in `room`: the one drawn with last, `shown`, while
+/// it is for the same view and room, holds all of `bounds`, and draws them
+/// no smaller than [`REFIT`] times less than a fresh fit would; else a
+/// fresh one.
+pub(super) fn steady_fit(
+    shown: Option<ShownFit>,
+    view: MapView,
+    room: Rect,
+    bounds: [[f64; 2]; 2],
+) -> MapFit {
+    let fresh = MapFit::of(bounds, room);
+    let Some(shown) = shown.filter(|shown| shown.view == view && shown.room == room) else {
+        return fresh;
+    };
+    let [low, high] = bounds;
+    let edge = room.expand(0.5);
+    let holds = [low, high, [low[0], high[1]], [high[0], low[1]]]
+        .into_iter()
+        .all(|corner| edge.contains(shown.fit.screen(room, corner)));
+    if holds && fresh.scale <= shown.fit.scale * REFIT {
+        shown.fit
+    } else {
+        fresh
+    }
 }
 
 /// The tabs' names and the views they show.
@@ -115,17 +155,25 @@ pub(super) fn scene_layer(shell: &mut Shell, ui: &mut Ui, state: &mut SceneMapSt
     }
     let view = state.view;
     let room = open_room(frame);
-    let fit = state
-        .drag
-        .as_ref()
-        .map_or_else(|| MapFit::of(map.bounds(), room), |drag| drag.fit);
+    let fit = state.drag.as_ref().map_or_else(
+        || steady_fit(state.shown, view, room, map.framed()),
+        |drag| drag.fit,
+    );
+    state.shown = Some(ShownFit { view, room, fit });
+    let eye = Eye::of(&map, fit, room);
     let response = ui.interact(
         room.expand(MAP_MARGIN * 0.5),
         ui.scope_id().with("scene-map"),
         Sense::click_and_drag(),
     );
     let reach = f64::from(PICK_REACH / fit.scale.max(1e-6));
-    let picked = |pos: Pos2| map.pick(fit.scene(room, pos), reach);
+    // A camera pinned at the edge is picked where it is drawn.
+    let picked = |pos: Pos2| match (&map.camera.segment_id, eye.pinned) {
+        (Some(id), true) if pos.distance(eye.drawn) <= PICK_REACH => {
+            Some(cutlass_editor::MapItem::Camera(id.clone()))
+        }
+        _ => map.pick(fit.scene(room, pos), reach),
+    };
     let id_of = |item: cutlass_editor::MapItem| match item {
         cutlass_editor::MapItem::Card(id) | cutlass_editor::MapItem::Camera(id) => id,
     };
@@ -170,7 +218,29 @@ pub(super) fn scene_layer(shell: &mut Shell, ui: &mut Ui, state: &mut SceneMapSt
     {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
     }
-    paint_map(shell, &painter, &map, fit, room);
+    paint_map(shell, &painter, &map, fit, room, eye);
+}
+
+/// Where the camera is drawn: where it stands, or pinned at the room's
+/// edge when it stands off the map.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Eye {
+    /// Where it stands, maybe off the map.
+    pub(super) at: Pos2,
+    pub(super) drawn: Pos2,
+    pub(super) pinned: bool,
+}
+
+impl Eye {
+    pub(super) fn of(map: &cutlass_editor::SceneMap, fit: MapFit, room: Rect) -> Self {
+        let at = fit.screen(room, map.camera.at);
+        let drawn = room.clamp(at);
+        Self {
+            at,
+            drawn,
+            pinned: drawn.distance(at) > 1.0,
+        }
+    }
 }
 
 /// The tabs along the map's top and the arrow that folds it; a click on a
@@ -287,6 +357,7 @@ fn paint_map(
     map: &cutlass_editor::SceneMap,
     fit: MapFit,
     room: Rect,
+    eye_at: Eye,
 ) {
     let at = |point: [f64; 2]| fit.screen(room, point);
     // The canvas plane, where the default camera sees the picture 1:1.
@@ -311,7 +382,8 @@ fn paint_map(
         let ray = [lx * cos - lz * sin, lx * sin + lz * cos];
         at([camera.at[0] + ray[0] * reach, camera.at[1] + ray[1] * reach])
     };
-    let eye = at(camera.at);
+    // The wedge comes from where the camera stands, even off the map.
+    let eye = eye_at.at;
     painter.add(egui::Shape::convex_polygon(
         vec![eye, edge(-1.0), edge(1.0)],
         Color32::from_white_alpha(14),
@@ -334,6 +406,12 @@ fn paint_map(
     }
     let lit = camera.segment_id.is_some() && camera.segment_id.as_ref() == selected;
     let color = if lit { tokens::EXPORT } else { tokens::TEXT };
+    let eye = eye_at.drawn;
+    if eye_at.pinned {
+        // Off the map: a tick out toward where it stands.
+        let out = (eye_at.at - eye).normalized() * 9.0;
+        painter.line_segment([eye, eye + out], Stroke::new(1.5, color));
+    }
     if camera.segment_id.is_some() {
         painter.circle_filled(eye, 5.0, color);
     } else {
@@ -345,6 +423,58 @@ fn paint_map(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fit_stays_put_until_the_scene_leaves_it_or_shrinks_far() {
+        let room = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(200.0, 100.0));
+        let wide = [[-1.0, -0.5], [1.0, 2.5]];
+        let first = steady_fit(None, MapView::Top, room, wide);
+        let shown = Some(ShownFit {
+            view: MapView::Top,
+            room,
+            fit: first,
+        });
+        // A little smaller, as a camera move goes on: the same fit.
+        let less = [[-1.0, -0.4], [1.0, 2.2]];
+        assert_eq!(steady_fit(shown, MapView::Top, room, less), first);
+        // Out past it: a new fit that holds it.
+        let more = [[-1.0, -0.5], [1.0, 4.0]];
+        let grown = steady_fit(shown, MapView::Top, room, more);
+        assert!(grown.scale < first.scale);
+        // Much smaller: a new fit, drawn larger.
+        let small = [[-0.3, -0.2], [0.3, 0.5]];
+        assert!(steady_fit(shown, MapView::Top, room, small).scale > first.scale * REFIT);
+        // Another view or room starts afresh.
+        assert_eq!(
+            steady_fit(shown, MapView::Side, room, less),
+            MapFit::of(less, room)
+        );
+    }
+
+    #[test]
+    fn a_camera_off_the_map_is_pinned_at_its_edge_and_picked_there() {
+        let room = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(200.0, 100.0));
+        let mut map = cutlass_editor::SceneMap {
+            view: MapView::Top,
+            cards: Vec::new(),
+            camera: cutlass_editor::MapCamera {
+                segment_id: Some(cutlass_model::SegmentId::new("cam")),
+                at: [0.0, 9.0],
+                look: [0.0, -1.0],
+                half_view: 20.0,
+            },
+            plane: [[-1.0, 0.0], [1.0, 0.0]],
+        };
+        let fit = MapFit::of(map.framed(), room);
+        let eye = Eye::of(&map, fit, room);
+        assert!(eye.pinned);
+        // Straight below the middle, on the bottom edge.
+        assert!((eye.drawn.x - 100.0).abs() < 1e-3 && (eye.drawn.y - 100.0).abs() < 1e-3);
+        assert!(eye.at.y > 100.0);
+        map.camera.at = [0.0, 0.2];
+        let near = Eye::of(&map, fit, room);
+        assert!(!near.pinned && near.drawn == near.at);
+    }
 
     #[test]
     fn the_fit_holds_the_scene_and_turns_back() {

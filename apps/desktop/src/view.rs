@@ -22364,7 +22364,7 @@ mod tests {
             .scene_map(cutlass_editor::MapView::Top)
             .unwrap();
         let room = scene::open_room(harness.state().1.preview_frame);
-        let fit = scene::MapFit::of(map.bounds(), room);
+        let fit = harness.state().1.scene_map.shown.unwrap().fit;
         let line = map
             .cards
             .iter()
@@ -22441,7 +22441,7 @@ mod tests {
         let before = harness.state().0.scene_place(&card, side).unwrap();
         let map = harness.state().0.scene_map(side).unwrap();
         let room = scene::open_room(harness.state().1.preview_frame);
-        let fit = scene::MapFit::of(map.bounds(), room);
+        let fit = harness.state().1.scene_map.shown.unwrap().fit;
         let line = map
             .cards
             .iter()

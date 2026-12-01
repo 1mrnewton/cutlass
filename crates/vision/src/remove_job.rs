@@ -156,20 +156,44 @@ pub(crate) struct Filled {
     pub invented: Vec<bool>,
 }
 
+/// A frame with what other frames show of its hole borrowed: what is left
+/// for the model to invent, and whether the frame before lined up still.
+pub(crate) struct Borrowed {
+    rgb: Vec<u8>,
+    /// 255 where the model invents: what no frame showed, grown.
+    left: Vec<u8>,
+    still_before: bool,
+}
+
 /// Fill `rgb`'s `hole` (both `width` by `height`) from `near`, each lined
 /// up by `warp` (from its offset, and whether to search rather than take
-/// the guess; `None` when it cannot be), then with
-/// `invent` for what none of them shows. `before` is the frame before as
-/// filled, which evens out what is invented on both.
+/// the guess; `None` when it cannot be), then with `invent` for what none
+/// of them shows. `before` is the frame before as filled, which evens out
+/// what is invented on both. The job runs the two halves apart.
+#[cfg(test)]
 pub(crate) fn fill_frame(
     rgb: &[u8],
     hole: &[u8],
-    (width, height): (usize, usize),
+    size: (usize, usize),
     near: &[Near<'_>],
     warp: &mut dyn FnMut(isize, bool) -> Option<Warp>,
     before: Option<&Filled>,
     invent: &mut Invent<'_>,
 ) -> Result<Filled, VisionError> {
+    let borrowed = borrow_frame(rgb, hole, size, near, warp);
+    finish_frame(borrowed, size, before, invent)
+}
+
+/// The first half of [`fill_frame`]: what other frames show of the hole.
+/// It needs no model, so it can run beside the model's work on another
+/// frame.
+pub(crate) fn borrow_frame(
+    rgb: &[u8],
+    hole: &[u8],
+    (width, height): (usize, usize),
+    near: &[Near<'_>],
+    warp: &mut dyn FnMut(isize, bool) -> Option<Warp>,
+) -> Borrowed {
     let pixels = width * height;
     let mut out = rgb.to_vec();
     let mut left: Vec<u8> = hole
@@ -177,10 +201,11 @@ pub(crate) fn fill_frame(
         .map(|v| if *v >= 128 { 255 } else { 0 })
         .collect();
     let Some(bounds) = bounds(&left, width, height) else {
-        return Ok(Filled {
+        return Borrowed {
             rgb: out,
-            invented: vec![false; pixels],
-        });
+            left,
+            still_before: false,
+        };
     };
     let mut still_before = false;
     let mut order: Vec<&Near<'_>> = near.iter().filter(|n| n.offset != 0).collect();
@@ -230,6 +255,26 @@ pub(crate) fn fill_frame(
         let r = (FILL_GROW * width.min(height) as f64).round() as usize;
         grow_hole(&mut left, width, height, r);
     }
+    Borrowed {
+        rgb: out,
+        left,
+        still_before,
+    }
+}
+
+/// The second half of [`fill_frame`]: the model invents what was left,
+/// evened with `before` where that lined up still.
+pub(crate) fn finish_frame(
+    borrowed: Borrowed,
+    (width, height): (usize, usize),
+    before: Option<&Filled>,
+    invent: &mut Invent<'_>,
+) -> Result<Filled, VisionError> {
+    let Borrowed {
+        rgb: mut out,
+        left,
+        still_before,
+    } = borrowed;
     let invented: Vec<bool> = left.iter().map(|v| *v == 255).collect();
     if invented.iter().any(|v| *v) {
         let image = Image {
@@ -245,8 +290,8 @@ pub(crate) fn fill_frame(
         }
         out = made;
         if let Some(before) = before.filter(|_| still_before) {
-            for at in 0..pixels {
-                if invented[at] && before.invented.get(at) == Some(&true) {
+            for (at, made) in invented.iter().enumerate() {
+                if *made && before.invented.get(at) == Some(&true) {
                     for c in 0..3 {
                         let (a, b) = (out[at * 3 + c], before.rgb[at * 3 + c]);
                         out[at * 3 + c] = ((u16::from(a) + u16::from(b)).div_ceil(2)) as u8;
@@ -503,6 +548,8 @@ pub(crate) fn remove_with(
     let mut searched: HashMap<(usize, usize), Option<Plane>> = HashMap::new();
     let mut next = 0_usize;
     let mut before: Option<Filled> = None;
+    // The next frame borrowed while the model filled this one.
+    let mut pending: Option<(usize, Borrowed)> = None;
     let mut failed = None;
     let mut make = |k: usize| -> Result<Vec<u8>, EnhanceJobError> {
         while window.front().is_some_and(|held| held.at + reach < k) {
@@ -511,7 +558,8 @@ pub(crate) fn remove_with(
         if let Some(first) = window.front().map(|held| held.at) {
             searched.retain(|(a, _), _| *a >= first);
         }
-        while next < count && next <= k + reach {
+        // A frame further than the one filled: the next is borrowed now.
+        while next < count && next <= k + 1 + reach {
             let (rgb, fw, fh) = read_rgb(&mut frames, next)?;
             if (fw, fh) != (width, height) {
                 return Err(lost(next));
@@ -542,54 +590,27 @@ pub(crate) fn remove_with(
             });
             next += 1;
         }
-        let here = window
-            .iter()
-            .find(|held| held.at == k)
-            .ok_or_else(|| lost(k))?;
-        let near: Vec<Near<'_>> = window
-            .iter()
-            .filter(|held| lends.contains(&held.at.abs_diff(k)))
-            .map(|held| Near {
-                offset: held.at as isize - k as isize,
-                rgb: &held.rgb,
-                hole: &held.lend,
-            })
-            .collect();
-        let mut warp = |offset: isize, search: bool| -> Option<Warp> {
-            let other = window
-                .iter()
-                .find(|held| held.at as isize == k as isize + offset)?;
-            let guess = here.world.then(&other.world.inverse()?);
-            let plane = if search {
-                let (early, late) = if offset > 0 { (here, other) } else { (other, here) };
-                let forward = *searched.entry((early.at, late.at)).or_insert_with(|| {
-                    let guess = early.world.then(&late.world.inverse()?);
-                    align(&early.backdrop, &late.backdrop, &guess)
-                });
-                let found = if offset > 0 {
-                    forward
-                } else {
-                    forward.and_then(|plane| plane.inverse())
-                };
-                found.unwrap_or(guess)
-            } else {
-                guess
-            };
-            Some(Warp {
-                plane,
-                shrink: f64::from(factor),
-            })
+        let size = (w, h);
+        let here = match pending.take() {
+            Some((at, borrowed)) if at == k => borrowed,
+            _ => borrow_at(k, &window, &mut searched, &lends, factor, size).ok_or_else(|| lost(k))?,
         };
-        let filled = fill_frame(
-            &here.rgb,
-            &here.hole,
-            (w, h),
-            &near,
-            &mut warp,
-            before.as_ref(),
-            invent,
-        )
-        .map_err(EnhanceJobError::Vision)?;
+        // The model's work is mostly the GPU's; the next frame's borrowing
+        // is the CPU's, so it runs beside it.
+        let (filled, ahead) = std::thread::scope(|scope| {
+            let worker = (k + 1 < count).then(|| {
+                let (window, searched, lends) = (&window, &mut searched, &lends);
+                scope.spawn(move || borrow_at(k + 1, window, searched, lends, factor, size))
+            });
+            let filled = finish_frame(here, size, before.as_ref(), invent);
+            let ahead = worker.map(|worker| match worker.join() {
+                Ok(borrowed) => borrowed,
+                Err(panic) => std::panic::resume_unwind(panic),
+            });
+            (filled, ahead)
+        });
+        let filled = filled.map_err(EnhanceJobError::Vision)?;
+        pending = ahead.flatten().map(|borrowed| (k + 1, borrowed));
         let rgba = even_rgba(&filled.rgb, (w, h), (out_w as usize, out_h as usize));
         before = Some(filled);
         Ok(rgba)
@@ -623,6 +644,56 @@ pub(crate) fn remove_with(
             Err(failed.unwrap_or(EnhanceJobError::Movie(error)))
         }
     }
+}
+
+/// Frame `k` of `window` with what the frames near it (`lends` away) show
+/// of its hole borrowed, each lined up from its guessed move or, when that
+/// does not hold, a searched one kept in `searched`. `None` when `k` is not
+/// in the window.
+fn borrow_at(
+    k: usize,
+    window: &VecDeque<Held>,
+    searched: &mut HashMap<(usize, usize), Option<Plane>>,
+    lends: &[usize],
+    factor: u32,
+    size: (usize, usize),
+) -> Option<Borrowed> {
+    let here = window.iter().find(|held| held.at == k)?;
+    let near: Vec<Near<'_>> = window
+        .iter()
+        .filter(|held| lends.contains(&held.at.abs_diff(k)))
+        .map(|held| Near {
+            offset: held.at as isize - k as isize,
+            rgb: &held.rgb,
+            hole: &held.lend,
+        })
+        .collect();
+    let mut warp = |offset: isize, search: bool| -> Option<Warp> {
+        let other = window
+            .iter()
+            .find(|held| held.at as isize == k as isize + offset)?;
+        let guess = here.world.then(&other.world.inverse()?);
+        let plane = if search {
+            let (early, late) = if offset > 0 { (here, other) } else { (other, here) };
+            let forward = *searched.entry((early.at, late.at)).or_insert_with(|| {
+                let guess = early.world.then(&late.world.inverse()?);
+                align(&early.backdrop, &late.backdrop, &guess)
+            });
+            let found = if offset > 0 {
+                forward
+            } else {
+                forward.and_then(|plane| plane.inverse())
+            };
+            found.unwrap_or(guess)
+        } else {
+            guess
+        };
+        Some(Warp {
+            plane,
+            shrink: f64::from(factor),
+        })
+    };
+    Some(borrow_frame(&here.rgb, &here.hole, size, &near, &mut warp))
 }
 
 /// How far from the frame filled a frame may lend, as far as

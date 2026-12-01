@@ -1716,7 +1716,7 @@ pub(crate) fn clip_frame(
     segment: &Segment,
     time: Micros,
     canvas: (u32, u32),
-) -> Option<Affine> {
+) -> Option<Projective> {
     let (clip, uniform) = cutlass_model::animated_at(draft, segment, time)?;
     let transform = picture_transform(&clip, &uniform, canvas.0, canvas.1)?;
     let material = draft.materials.get(segment.material_id.as_str());
@@ -1735,15 +1735,20 @@ pub(crate) fn clip_frame(
         _ => None,
     }
     .unwrap_or(canvas);
-    let [a, b, c, d, e, f] = flat_place(transform, picture, canvas)?.0;
+    let [a, b, c, d, e, f, g, h, i] = gpu_place(transform, picture, canvas)?.0;
     let (kx, ky) = (2.0 / f64::from(picture.0), 2.0 / f64::from(picture.1));
-    Some(Affine([
-        a * kx,
-        b * kx,
-        c * kx - 1.0,
-        -d * ky,
-        -e * ky,
-        1.0 - f * ky,
+    // Picture pixels (u, v) = (row 0, row 1) / row 2 to -1 to 1 with y up:
+    // u kx - 1 and 1 - v ky, over the same divisor.
+    Some(Projective([
+        a * kx - g,
+        b * kx - h,
+        c * kx - i,
+        g - d * ky,
+        h - e * ky,
+        i - f * ky,
+        g,
+        h,
+        i,
     ]))
 }
 
@@ -1755,7 +1760,7 @@ fn shape_frame(
     transform: PictureTransform,
     wanted: f64,
     canvas: (u32, u32),
-) -> Option<Affine> {
+) -> Option<Projective> {
     let (half_w, half_h) = cutlass_generated::shape_picture_half(shape)?;
     let longest = 2.0 * half_w.max(half_h);
     if !(longest.is_finite() && longest > 0.0) {
@@ -1775,15 +1780,20 @@ fn shape_frame(
     if !(ow.is_finite() && oh.is_finite() && ow > 0.0 && oh > 0.0) {
         return None;
     }
-    let [a, b, c, d, e, f] = flat_place(transform.native().dense(density), picture, canvas)?.0;
+    let [a, b, c, d, e, f, g, h, i] =
+        gpu_place(transform.native().dense(density), picture, canvas)?.0;
     let (kx, ky) = (2.0 / ow, 2.0 / oh);
-    Some(Affine([
-        a * kx,
-        b * kx,
-        (c - pw / 2.0) * kx,
-        -d * ky,
-        -e * ky,
-        (ph / 2.0 - f) * ky,
+    // (u - pw / 2) kx and (ph / 2 - v) ky, over the picture's divisor.
+    Some(Projective([
+        (a - g * pw / 2.0) * kx,
+        (b - h * pw / 2.0) * kx,
+        (c - i * pw / 2.0) * kx,
+        (g * ph / 2.0 - d) * ky,
+        (h * ph / 2.0 - e) * ky,
+        (i * ph / 2.0 - f) * ky,
+        g,
+        h,
+        i,
     ]))
 }
 
@@ -3109,6 +3119,36 @@ mod tests {
             place_with(32, 18, bytes, transform, DisplayQuarter::Zero),
             Sample::Miss
         ));
+    }
+
+    /// A clip in 3D measures its masks in the frame its picture is drawn
+    /// through: each canvas point's clip point is its picture point, -1 to
+    /// 1 across and up, through the same divide; the corners of the
+    /// picture are the corners of the frame.
+    #[test]
+    fn a_clip_in_space_has_the_frame_its_picture_is_drawn_through() {
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 160;
+        draft.canvas_config.height = 90;
+        let mut segment = Segment::new("s", "none", TimeRange::new(0, 1_000_000));
+        segment.clip = in_space(0.2, -20.0, 35.0);
+        let canvas = (160, 90);
+        let frame = clip_frame(&draft, &segment, Micros(0), canvas).expect("frame");
+        let (clip, uniform) = cutlass_model::animated_at(&draft, &segment, Micros(0)).unwrap();
+        let transform = picture_transform(&clip, &uniform, 160, 90).unwrap();
+        let map = gpu_place(transform, canvas, canvas).expect("placed");
+        for (x, y) in [(40.5, 30.5), (80.5, 45.5), (120.5, 60.5)] {
+            let (u, v) = map.apply(x, y).expect("picture");
+            let (fu, fv) = frame.apply(x, y).expect("frame");
+            assert!((fu - (u / 80.0 - 1.0)).abs() < 1e-9, "{x} {y}");
+            assert!((fv - (1.0 - v / 45.0)).abs() < 1e-9, "{x} {y}");
+        }
+        let back = map.inverse().unwrap();
+        for (corner, want) in [((0.0, 0.0), (-1.0, 1.0)), ((160.0, 90.0), (1.0, -1.0))] {
+            let (x, y) = back.apply(corner.0, corner.1).unwrap();
+            let (u, v) = frame.apply(x, y).unwrap();
+            assert!((u - want.0).abs() < 1e-9 && (v - want.1).abs() < 1e-9);
+        }
     }
 
     /// Depth or tilt that is not a number refuses the clip, as any other

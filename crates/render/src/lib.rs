@@ -947,15 +947,16 @@ fn scaled_mask(
 
 /// `frame`, from full-size canvas pixels to a layer's own frame, from the
 /// pixels of a canvas `scale` times that size each way.
-fn scaled_frame(frame: [f32; 6], scale: (f64, f64)) -> [f32; 6] {
+fn scaled_frame(
+    frame: cutlass_effects::MaskFrame,
+    scale: (f64, f64),
+) -> cutlass_effects::MaskFrame {
     let (sx, sy) = scale;
     if sx == 1.0 && sy == 1.0 {
         return frame;
     }
     #[allow(clippy::cast_possible_truncation)]
-    let (sx, sy) = (sx as f32, sy as f32);
-    let [a, b, c, d, e, f] = frame;
-    [a / sx, b / sy, c, d / sx, e / sy, f]
+    cutlass_effects::scaled_frame(frame, sx as f32, sy as f32)
 }
 
 /// A canvas-sized texture as a picture the layer pass draws.

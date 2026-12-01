@@ -308,14 +308,14 @@ fn colour_inside_a_mask_matches_the_cpu_limit() {
     let bytes = scene(size.0, size.1);
     let mut colour = Colour::default();
     colour.adjust.set(AdjustKey::Exposure, 0.8);
-    let frame = [
+    let frame = cutlass_effects::flat_frame([
         2.0 / size.0 as f32,
         0.0,
         -1.0,
         0.0,
         -2.0 / size.1 as f32,
         1.0,
-    ];
+    ]);
     let mask = CanvasMask {
         mask: Mask {
             feather: 0.4,
@@ -325,8 +325,7 @@ fn colour_inside_a_mask_matches_the_cpu_limit() {
     };
     let mut expected = on_cpu(&bytes, size, &colour, 0);
     mask.mask.limit(&bytes, &mut expected, size.0, |x, y| {
-        let [a, b, c, d, e, f] = frame;
-        Some((a * x + b * y + c, d * x + e * y + f))
+        cutlass_effects::frame_point(frame, x, y)
     });
     let got = on_gpu(&renderer, &bytes, size, &colour, 0, Some(&mask));
     matches("masked", &got, &expected, 2);
@@ -339,14 +338,14 @@ fn colour_inside_a_stack_of_masks_matches_the_cpu_limit() {
     let bytes = scene(size.0, size.1);
     let mut colour = Colour::default();
     colour.adjust.set(AdjustKey::Exposure, 0.8);
-    let frame = [
+    let frame = cutlass_effects::flat_frame([
         2.0 / size.0 as f32,
         0.0,
         -1.0,
         0.0,
         -2.0 / size.1 as f32,
         1.0,
-    ];
+    ]);
     let side = 17_u32;
     let alpha: Vec<u8> = (0..side * side)
         .map(|index| if index % side < side / 2 { 255 } else { 40 })
@@ -374,8 +373,7 @@ fn colour_inside_a_stack_of_masks_matches_the_cpu_limit() {
     ];
     let mut expected = on_cpu(&bytes, size, &colour, 0);
     cutlass_effects::limit_drawn(&masks, &bytes, &mut expected, size.0, |x, y| {
-        let [a, b, c, d, e, f] = frame;
-        Some((a * x + b * y + c, d * x + e * y + f))
+        cutlass_effects::frame_point(frame, x, y)
     });
     let stack = cutlass_effects::CanvasMasks { masks, frame };
     let canvas = renderer.canvas(size.0, size.1).expect("canvas");

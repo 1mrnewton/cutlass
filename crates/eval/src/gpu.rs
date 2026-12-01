@@ -97,8 +97,8 @@ pub struct SelectionCut {
     /// Keep everything but the object.
     pub invert: bool,
     /// A canvas pixel centre to the clip point it shows, -1 to 1 across
-    /// the clip with y up, as `(a·x + b·y + c, d·x + e·y + f)`.
-    pub frame: [f32; 6],
+    /// the clip with y up, as a [`cutlass_effects::MaskFrame`].
+    pub frame: cutlass_effects::MaskFrame,
 }
 
 /// Where a 4:2:0 layer's samples are.

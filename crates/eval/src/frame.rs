@@ -1326,6 +1326,72 @@ mod tests {
         assert_eq!(at(&frame, 3, 4), [128, 128, 128, 255]);
     }
 
+    /// A clip in 3D carries its mask with it: tipped and turned, the circle
+    /// is where the clip's own frame puts it, an oval leaning with the
+    /// card, and the canvas shows outside it. The clip's frame is the one
+    /// its picture is drawn through.
+    #[test]
+    fn a_mask_on_a_clip_in_space_tilts_with_it() {
+        let side = 48_usize;
+        let circle = cutlass_effects::Mask::new(cutlass_effects::MaskShape::Circle);
+        let mut draft = color_clip("0xFFFF0000", false);
+        draft.canvas_config.width = side as i32;
+        draft.canvas_config.height = side as i32;
+        draft.canvas_config.background = Some("#808080".to_owned());
+        let mut session = cutlass_session::Session::open(draft);
+        session
+            .apply(
+                0,
+                &[cutlass_session::Request::SetMask {
+                    segment_id: cutlass_model::SegmentId::new("segment"),
+                    material_id: "mask".into(),
+                    mask: Some(circle),
+                }],
+            )
+            .unwrap();
+        let mut draft = session.draft().clone();
+        let segment = &mut draft.tracks[0].segments[0];
+        segment.clip.scale = cutlass_model::Point::new(0.8, 0.8);
+        segment.uniform_scale.value = 0.8;
+        segment.clip.space.on = true;
+        segment.clip.space.rotation_x = 30.0;
+        segment.clip.space.rotation_y = 45.0;
+        let segment = draft.tracks[0].segments[0].clone();
+        let canvas = (side as u32, side as u32);
+        let frame_map =
+            crate::media::clip_frame(&draft, &segment, Micros(0), canvas).expect("frame");
+        let drawn = pixels(&draft, 0);
+        let (mut inside, mut outside) = (0, 0);
+        for y in 0..side {
+            for x in 0..side {
+                let at = (y * side + x) * 4;
+                let pixel = &drawn[at..at + 4];
+                // The circle's own coverage at this pixel's clip point.
+                let cover = frame_map
+                    .apply(x as f64 + 0.5, y as f64 + 0.5)
+                    .map_or(0.0, |(u, v)| circle.coverage(u as f32, v as f32));
+                if cover > 0.99 {
+                    assert_eq!(pixel, [255, 0, 0, 255], "{x} {y} inside");
+                    inside += 1;
+                } else if cover < 0.01 {
+                    assert_eq!(pixel, [128, 128, 128, 255], "{x} {y} outside");
+                    outside += 1;
+                }
+            }
+        }
+        assert!(inside > 100 && outside > 500, "{inside} {outside}");
+        // Flat, the same circle covers other pixels: the tilt moved it.
+        let mut flat = draft.clone();
+        flat.tracks[0].segments[0].clip.space.on = false;
+        assert_ne!(pixels(&flat, 0), drawn);
+        // The public frame is the flat map only: a clip in 3D has none yet,
+        // while a canvas point still finds its clip point.
+        assert!(crate::clip_frame(&draft, &segment, Micros(0), canvas).is_none());
+        assert!(crate::clip_frame(&flat, &flat.tracks[0].segments[0], Micros(0), canvas).is_some());
+        let middle = crate::clip_point(&draft, &segment, Micros(0), canvas, 24.0, 24.0);
+        assert_eq!(middle, frame_map.apply(24.0, 24.0));
+    }
+
     #[test]
     fn a_keyed_mask_moves_from_key_to_key() {
         let mut draft = color_clip("0xFFFF0000", false);

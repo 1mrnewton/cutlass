@@ -842,7 +842,7 @@ fn selected(
     let mut rgba = input.rgba().to_vec();
     #[allow(clippy::cast_possible_truncation)]
     selection.apply(&mut rgba, width, |x, y| {
-        let (u, v) = frame.apply(f64::from(x), f64::from(y));
+        let (u, v) = frame.apply(f64::from(x), f64::from(y))?;
         Some((u as f32, v as f32))
     });
     CpuBytes::new(width, height, rgba).unwrap_or(input)
@@ -864,7 +864,7 @@ fn masked(
     let mut rgba = input.rgba().to_vec();
     #[allow(clippy::cast_possible_truncation)]
     cutlass_effects::apply_drawn(masks, &mut rgba, width, |x, y| {
-        let (u, v) = frame.apply(f64::from(x), f64::from(y));
+        let (u, v) = frame.apply(f64::from(x), f64::from(y))?;
         Some((u as f32, v as f32))
     });
     CpuBytes::new(width, height, rgba).unwrap_or(input)
@@ -890,7 +890,7 @@ fn adjusted_in(
     let mut rgba = after.rgba().to_vec();
     #[allow(clippy::cast_possible_truncation)]
     cutlass_effects::limit_drawn(&masks, &before, &mut rgba, width, |x, y| {
-        let (u, v) = frame.apply(f64::from(x), f64::from(y));
+        let (u, v) = frame.apply(f64::from(x), f64::from(y))?;
         Some((u as f32, v as f32))
     });
     CpuBytes::new(width, height, rgba).unwrap_or(after)

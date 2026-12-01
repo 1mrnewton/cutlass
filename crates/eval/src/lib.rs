@@ -121,7 +121,7 @@ pub fn clip_point(
     x: f64,
     y: f64,
 ) -> Option<(f64, f64)> {
-    Some(media::clip_frame(draft, segment, time, canvas)?.apply(x, y))
+    media::clip_frame(draft, segment, time, canvas)?.apply(x, y)
 }
 
 /// The map from a canvas pixel to `segment`'s own picture (-1 to 1 each
@@ -134,7 +134,7 @@ pub fn clip_frame(
     time: Micros,
     canvas: (u32, u32),
 ) -> Option<[f64; 6]> {
-    Some(media::clip_frame(draft, segment, time, canvas)?.0)
+    Some(media::clip_frame(draft, segment, time, canvas)?.affine()?.0)
 }
 
 #[cfg(test)]

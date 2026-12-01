@@ -1,8 +1,9 @@
 
 @group(0) @binding(0) var picture: texture_2d<f32>;
 @group(0) @binding(1) var selection: texture_2d<f32>;
-// A mask, or for a selection: the canvas-to-clip frame in frame0 and
-// frame1.xy, invert in frame1.w, and the selection's size in shape0.xy.
+// A mask, or for a selection: the canvas-to-clip frame in frame0,
+// frame1.xy and frame2.xyz, invert in frame1.w, and the selection's size
+// in shape0.xy.
 @group(0) @binding(2) var<uniform> mask: CanvasMask;
 
 struct Out {
@@ -24,9 +25,10 @@ fn selected(x: i32, y: i32) -> f32 {
 
 // How much of the object is at canvas pixel centre `pixel`: 0 off the clip.
 fn selection_coverage(pixel: vec2<f32>) -> f32 {
-    let u = mask.frame0.x * pixel.x + mask.frame0.y * pixel.y + mask.frame0.z;
-    let v = mask.frame0.w * pixel.x + mask.frame1.x * pixel.y + mask.frame1.y;
-    if (u < -1.0 || u > 1.0 || v < -1.0 || v > 1.0) {
+    let point = mask_frame_point(mask.frame0, mask.frame1, mask.frame2, pixel);
+    let u = point.x;
+    let v = point.y;
+    if (point.z < 0.5 || u < -1.0 || u > 1.0 || v < -1.0 || v > 1.0) {
         return 0.0;
     }
     let w = mask.shape0.x;

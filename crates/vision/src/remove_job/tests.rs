@@ -54,6 +54,12 @@ fn covered(rgb: &[u8], hole: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Lines every frame up where it is.
+#[allow(clippy::unnecessary_wraps)]
+fn same(_: isize) -> Option<Warp> {
+    Some(Warp::SAME)
+}
+
 /// Invents flat green, counting the pixels it was asked for.
 fn green(asked: &mut usize) -> impl FnMut(&Image<'_>, &[u8]) -> Result<Vec<u8>, VisionError> + '_ {
     move |image, hole| {
@@ -88,11 +94,105 @@ fn a_still_shot_borrows_the_background_from_the_frames_around() {
         },
     ];
     let mut asked = 0;
-    let filled = fill_frame(&frame, &here, (W, H), &near, None, &mut green(&mut asked)).unwrap();
+    let filled = fill_frame(
+        &frame,
+        &here,
+        (W, H),
+        &near,
+        &mut same,
+        None,
+        &mut green(&mut asked),
+    )
+    .unwrap();
     // The frame before shows columns 10 to 13, the frame after the rest.
     assert_eq!(filled.rgb, back);
     assert_eq!(asked, 0);
     assert!(filled.invented.iter().all(|v| !v));
+}
+
+#[test]
+fn what_walked_through_in_one_frame_is_outvoted() {
+    let back = pattern(0);
+    let here = hole(10, 18);
+    let frame = covered(&back, &here);
+    let away = hole(30, 38);
+    let clear = covered(&back, &away);
+    // Someone else walks over the place in the frame before, unpicked.
+    let mut crossed = clear.clone();
+    for y in 6..22 {
+        for x in 8..20 {
+            crossed[(y * W + x) * 3..(y * W + x) * 3 + 3].copy_from_slice(&[200, 30, 30]);
+        }
+    }
+    let no_hole = vec![0; W * H];
+    let near = [
+        Near {
+            offset: -1,
+            rgb: &crossed,
+            hole: &no_hole,
+        },
+        Near {
+            offset: 1,
+            rgb: &clear,
+            hole: &away,
+        },
+        Near {
+            offset: 2,
+            rgb: &clear,
+            hole: &away,
+        },
+    ];
+    let mut asked = 0;
+    let filled = fill_frame(
+        &frame,
+        &here,
+        (W, H),
+        &near,
+        &mut same,
+        None,
+        &mut green(&mut asked),
+    )
+    .unwrap();
+    assert_eq!(asked, 0);
+    assert_eq!(filled.rgb, back);
+}
+
+#[test]
+fn frames_that_disagree_lend_nothing() {
+    let back = pattern(0);
+    let here = hole(10, 18);
+    let frame = covered(&back, &here);
+    let mut crossed = back.clone();
+    for y in 8..20 {
+        for x in 10..18 {
+            crossed[(y * W + x) * 3..(y * W + x) * 3 + 3].copy_from_slice(&[200, 30, 30]);
+        }
+    }
+    let no_hole = vec![0; W * H];
+    let near = [
+        Near {
+            offset: -1,
+            rgb: &crossed,
+            hole: &no_hole,
+        },
+        Near {
+            offset: 1,
+            rgb: &back,
+            hole: &no_hole,
+        },
+    ];
+    let mut asked = 0;
+    fill_frame(
+        &frame,
+        &here,
+        (W, H),
+        &near,
+        &mut same,
+        None,
+        &mut green(&mut asked),
+    )
+    .unwrap();
+    assert_eq!(asked, 8 * 12);
 }
 
 #[test]
@@ -108,7 +208,16 @@ fn what_no_frame_shows_is_invented_in_the_tone_around_it_and_evened_with_the_fra
         hole: &here,
     }];
     let mut asked = 0;
-    let filled = fill_frame(&frame, &here, (W, H), &near, None, &mut green(&mut asked)).unwrap();
+    let filled = fill_frame(
+        &frame,
+        &here,
+        (W, H),
+        &near,
+        &mut same,
+        None,
+        &mut green(&mut asked),
+    )
+    .unwrap();
     assert_eq!(asked, 8 * 12);
     assert_eq!(filled.invented.iter().filter(|v| **v).count(), 8 * 12);
     let at = (12 * W + 12) * 3;
@@ -128,6 +237,7 @@ fn what_no_frame_shows_is_invented_in_the_tone_around_it_and_evened_with_the_fra
         &here,
         (W, H),
         &near,
+        &mut same,
         Some(&blue),
         &mut green(&mut asked),
     )
@@ -197,7 +307,40 @@ fn invented_detail_is_no_bolder_than_the_detail_around_it() {
 }
 
 #[test]
-fn a_moving_camera_borrows_nothing() {
+fn a_moving_camera_lends_once_lined_up() {
+    let here = hole(10, 18);
+    let frame = covered(&pattern(0), &here);
+    let moved_hole = hole(30, 38);
+    let moved = covered(&pattern(5), &moved_hole);
+    let near = [Near {
+        offset: 1,
+        rgb: &moved,
+        hole: &moved_hole,
+    }];
+    // The camera slid five pixels: what is at x here is at x - 5 there.
+    let mut slid = |_| {
+        Some(Warp {
+            plane: Plane([1.0, 0.0, -5.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]),
+            shrink: 1.0,
+        })
+    };
+    let mut asked = 0;
+    let filled = fill_frame(
+        &frame,
+        &here,
+        (W, H),
+        &near,
+        &mut slid,
+        None,
+        &mut green(&mut asked),
+    )
+    .unwrap();
+    assert_eq!(asked, 0);
+    assert_eq!(filled.rgb, pattern(0));
+}
+
+#[test]
+fn a_frame_that_does_not_line_up_lends_nothing() {
     let here = hole(10, 18);
     let frame = covered(&pattern(0), &here);
     let moved_hole = hole(30, 38);
@@ -208,7 +351,16 @@ fn a_moving_camera_borrows_nothing() {
         hole: &moved_hole,
     }];
     let mut asked = 0;
-    let filled = fill_frame(&frame, &here, (W, H), &near, None, &mut green(&mut asked)).unwrap();
+    let filled = fill_frame(
+        &frame,
+        &here,
+        (W, H),
+        &near,
+        &mut same,
+        None,
+        &mut green(&mut asked),
+    )
+    .unwrap();
     assert_eq!(asked, 8 * 12);
     assert!(filled.invented.iter().any(|v| *v));
 }
@@ -218,7 +370,16 @@ fn a_frame_with_no_hole_is_left_as_it_is() {
     let frame = pattern(0);
     let none = vec![0u8; W * H];
     let mut asked = 0;
-    let filled = fill_frame(&frame, &none, (W, H), &[], None, &mut green(&mut asked)).unwrap();
+    let filled = fill_frame(
+        &frame,
+        &none,
+        (W, H),
+        &[],
+        &mut same,
+        None,
+        &mut green(&mut asked),
+    )
+    .unwrap();
     assert_eq!(filled.rgb, frame);
     assert_eq!(asked, 0);
 }

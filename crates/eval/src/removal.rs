@@ -22,7 +22,7 @@ use crate::matte::MatteAsk;
 /// How filled videos are made: the follower that finds the hole, the fill
 /// model, and Cutlass's own way of borrowing from other frames. A filled
 /// video made another way is not used.
-pub const REMOVE_METHOD: &str = "sam2.1-hiera-tiny-1024+migan-512-places2+borrow-2";
+pub const REMOVE_METHOD: &str = "sam2.1-hiera-tiny-1024+migan-512-places2+borrow-3";
 
 /// What a filled video is made from: a stretch of one file and what is
 /// taken out of it.

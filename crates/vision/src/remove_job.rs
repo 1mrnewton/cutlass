@@ -7,20 +7,27 @@
 //!
 //! 1. **Borrow.** In video the background behind a moving object usually
 //!    shows in another frame. The nearest frames are tried in turn, one
-//!    before, one after, two before and so on up to [`REACH`] away. A frame
-//!    lends its pixels only while the camera holds still between the two:
-//!    the ring of pixels around the hole that neither frame hides must
-//!    match within [`STILL`] on average. Each pixel of the hole that frame
-//!    shows, past a margin around its own hole, is copied as it is.
+//!    before, one after, two before and so on: every frame up to [`NEAR`]
+//!    away, then farther ones ([`FAR`]) as far as memory allows. The two
+//!    frames' backgrounds are lined up first (`cutlass_motion::align`, a
+//!    homography the background agrees on, searched from the moves between
+//!    neighbouring frames), so a camera that pans or shakes still lends. A
+//!    frame votes only when, lined up, half the ring of pixels around the
+//!    hole that neither frame hides matches within [`STILL`]. Each voting
+//!    frame that shows a pixel of the hole, past a margin around its own
+//!    hole, gives its colour there, and the pixel is borrowed when most
+//!    agree ([`AGREE`]): someone who walks through in a few frames, and
+//!    was not picked, is outvoted.
 //! 2. **Invent.** What no frame shows goes to the fill model, MI-GAN,
 //!    with the borrowed pixels as its surroundings. Its fine detail is
 //!    kept, but the broad tone across the hole is spread in from what is
-//!    known around it, so a big hole does not drift off the wall. Where it invented the
-//!    same pixel on the frame before and the camera held still, the two
-//!    are averaged, so the invented part flickers less.
+//!    known around it, so a big hole does not drift off the wall. Where it
+//!    invented the same pixel on the frame before and the camera held
+//!    still, the two are averaged, so the invented part flickers less.
 //!
-//! A moving camera borrows nothing yet: every frame is invented. Optical
-//! flow will let it borrow too.
+//! The lining up is one plane for the whole background, so what stands
+//! far in front of it (a planter by a far wall) can sit a little off; the
+//! ring check turns such a frame away.
 //!
 //! The filled video has a picture for each of the file's own frames at its
 //! time, like a matte, so it fits the clip at any speed and trim, at the
@@ -35,17 +42,37 @@ use cutlass_effects::grow_hole;
 use cutlass_eval::{ReaderFactory, RemoveAsk};
 use cutlass_export::{ExportError, PictureMovie, video_bitrate, write_pictures_at};
 use cutlass_model::TimeRange;
+use cutlass_motion::{Backdrop, Gray, Plane, align, shrink};
 use cutlass_store::removed_file;
 
 use crate::matte_job::{follow_packed, lost, matte_times, open_frames, read_rgb};
 use crate::{EnhanceJobError, Follower, Image, Inpainter, VisionError};
 
-/// How many frames away a frame may lend its pixels.
-const REACH: usize = 8;
+/// Every frame this many away or nearer may lend its pixels.
+const NEAR: usize = 8;
 
-/// The most the ring around the hole may differ between two frames, on
-/// average in 8-bit levels, for the camera to count as still.
+/// Farther frames that may lend too, as long as [`WINDOW_BYTES`] holds
+/// them: an object that stands still for a while hides the same
+/// background in every frame near it.
+const FAR: [usize; 9] = [12, 16, 24, 32, 48, 64, 96, 128, 192];
+
+/// The most memory the frames held for lending may take.
+const WINDOW_BYTES: usize = 1 << 30;
+
+/// A frame lines up as still when no corner of the hole's box moves this
+/// many pixels.
+const STEADY: f64 = 0.5;
+
+/// The most the ring around the hole may differ between two frames lined
+/// up, in 8-bit levels for half its pixels, for them to show the same
+/// background.
 const STILL: f64 = 6.0;
+
+/// The most frames that vote on a pixel's colour.
+const VOTERS: usize = 24;
+
+/// Frames agree on a pixel within this many 8-bit levels, on average.
+const AGREE: u16 = 12;
 
 /// The ring around the hole the still check reads, in pixels past the
 /// hole's box.
@@ -84,13 +111,54 @@ pub(crate) struct Near<'a> {
     pub hole: &'a [u8],
 }
 
+/// Where a pixel of the frame filled is in a frame near it: the two
+/// backgrounds lined up, in grey-copy pixels `shrink` frame pixels a side.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Warp {
+    pub plane: Plane,
+    pub shrink: f64,
+}
+
+impl Warp {
+    /// The same place.
+    pub const SAME: Self = Self {
+        plane: Plane::SAME,
+        shrink: 1.0,
+    };
+
+    /// Where frame pixel `(x, y)` is in the other frame.
+    fn map(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        if self.plane == Plane::SAME {
+            return Some((x, y));
+        }
+        // A grey pixel's middle is the middle of the frame pixels it takes.
+        let half = (self.shrink - 1.0) / 2.0;
+        let q = self
+            .plane
+            .apply(((x - half) / self.shrink, (y - half) / self.shrink))?;
+        Some((q.0 * self.shrink + half, q.1 * self.shrink + half))
+    }
+
+    /// Whether no corner of `bounds` moves [`STEADY`] or more.
+    fn steady(&self, (x0, y0, x1, y1): (usize, usize, usize, usize)) -> bool {
+        [(x0, y0), (x1, y0), (x0, y1), (x1, y1)]
+            .iter()
+            .all(|&(x, y)| {
+                let (x, y) = (x as f64, y as f64);
+                self.map(x, y)
+                    .is_some_and(|q| (q.0 - x).abs() < STEADY && (q.1 - y).abs() < STEADY)
+            })
+    }
+}
+
 /// One frame filled, and which of its pixels the model made up.
 pub(crate) struct Filled {
     pub rgb: Vec<u8>,
     pub invented: Vec<bool>,
 }
 
-/// Fill `rgb`'s `hole` (both `width` by `height`) from `near`, then with
+/// Fill `rgb`'s `hole` (both `width` by `height`) from `near`, each lined
+/// up by `warp` (from its offset; `None` when it cannot be), then with
 /// `invent` for what none of them shows. `before` is the frame before as
 /// filled, which evens out what is invented on both.
 pub(crate) fn fill_frame(
@@ -98,6 +166,7 @@ pub(crate) fn fill_frame(
     hole: &[u8],
     (width, height): (usize, usize),
     near: &[Near<'_>],
+    warp: &mut dyn FnMut(isize) -> Option<Warp>,
     before: Option<&Filled>,
     invent: &mut Invent<'_>,
 ) -> Result<Filled, VisionError> {
@@ -116,24 +185,37 @@ pub(crate) fn fill_frame(
     let mut still_before = false;
     let mut order: Vec<&Near<'_>> = near.iter().filter(|n| n.offset != 0).collect();
     order.sort_by_key(|n| (n.offset.unsigned_abs(), n.offset > 0));
+    // Each hole pixel's colour in every frame that lines up and shows it.
+    let spots: Vec<usize> = (0..pixels).filter(|at| left[*at] == 255).collect();
+    let mut seen: Vec<Vec<[u8; 3]>> = vec![Vec::new(); spots.len()];
+    let mut voters = 0;
     for other in order {
+        if voters == VOTERS {
+            break;
+        }
         if other.rgb.len() != rgb.len() || other.hole.len() != hole.len() {
             continue;
         }
-        if !still(rgb, &left, other, width, bounds) {
+        let Some(warp) = warp(other.offset) else {
+            continue;
+        };
+        if !still(rgb, &left, other, &warp, width, bounds) {
             continue;
         }
         if other.offset == -1 {
-            still_before = true;
+            still_before = warp.steady(bounds);
         }
-        for at in 0..pixels {
-            if left[at] == 255 && other.hole[at] < 128 {
-                out[at * 3..at * 3 + 3].copy_from_slice(&other.rgb[at * 3..at * 3 + 3]);
-                left[at] = 0;
+        voters += 1;
+        for (spot, at) in spots.iter().enumerate() {
+            if let Some(lent) = lent(other, &warp, width, height, *at) {
+                seen[spot].push(lent);
             }
         }
-        if left.iter().all(|v| *v == 0) {
-            break;
+    }
+    for (spot, at) in spots.iter().enumerate() {
+        if let Some(agreed) = agreed(&seen[spot]) {
+            out[at * 3..at * 3 + 3].copy_from_slice(&agreed);
+            left[*at] = 0;
         }
     }
     let invented: Vec<bool> = left.iter().map(|v| *v == 255).collect();
@@ -262,9 +344,18 @@ fn bounds_of(set: &[bool], width: usize, height: usize) -> Option<(usize, usize,
 /// known, and its size.
 type Level = (Vec<f32>, Vec<f32>, usize, usize);
 
-/// A frame read for filling: its index, its pixels, its hole and where it
-/// may not lend.
-type Held = (usize, Vec<u8>, (Vec<u8>, Vec<u8>));
+/// A frame read for filling.
+struct Held {
+    at: usize,
+    rgb: Vec<u8>,
+    hole: Vec<u8>,
+    /// Where it may not lend: its hole and a margin past it.
+    lend: Vec<u8>,
+    backdrop: Backdrop,
+    /// How its background lies against the first frame's, from the moves
+    /// between neighbouring frames: a guess for lining it up with another.
+    world: Plane,
+}
 
 /// `rgb` (three floats a pixel, `w` by `h`) with each `hole` pixel filled
 /// smoothly from the others: averaged down by halves until every pixel has
@@ -417,32 +508,118 @@ fn bounds(hole: &[u8], width: usize, height: usize) -> Option<(usize, usize, usi
     (x1 > 0).then_some((x0, y0, x1, y1))
 }
 
-/// Whether the camera held still between the frame and `other`: the ring
-/// around the hole that neither hides matches on average.
+/// Whether `other`, lined up by `warp`, shows the same background as the
+/// frame: the ring around the hole that neither hides matches on average.
 fn still(
     rgb: &[u8],
     hole: &[u8],
     other: &Near<'_>,
+    warp: &Warp,
     width: usize,
     (x0, y0, x1, y1): (usize, usize, usize, usize),
 ) -> bool {
     let height = hole.len() / width;
     let (rx0, ry0) = (x0.saturating_sub(RING), y0.saturating_sub(RING));
     let (rx1, ry1) = ((x1 + RING).min(width), (y1 + RING).min(height));
-    let (mut sum, mut count) = (0_u64, 0_usize);
+    let mut off: Vec<u16> = Vec::new();
     for y in ry0..ry1 {
         for x in rx0..rx1 {
             let at = y * width + x;
-            if hole[at] == 255 || other.hole[at] >= 128 {
+            if hole[at] == 255 {
                 continue;
             }
-            for c in 0..3 {
-                sum += u64::from(rgb[at * 3 + c].abs_diff(other.rgb[at * 3 + c]));
-            }
-            count += 1;
+            let Some(lent) = lent(other, warp, width, height, at) else {
+                continue;
+            };
+            off.push(
+                (0..3)
+                    .map(|c| u16::from(rgb[at * 3 + c].abs_diff(lent[c])))
+                    .sum(),
+            );
         }
     }
-    count >= RING_PIXELS && (sum as f64 / (count * 3) as f64) <= STILL
+    if off.len() < RING_PIXELS {
+        return false;
+    }
+    let middle = off.len() / 2;
+    let (_, median, _) = off.select_nth_unstable(middle);
+    f64::from(*median) / 3.0 <= STILL
+}
+
+/// The colour most of `seen` agree on: their median, when more than half
+/// lie within [`AGREE`] of it. `None` without such a majority, so what
+/// walked through in a few frames is not lent.
+fn agreed(seen: &[[u8; 3]]) -> Option<[u8; 3]> {
+    if seen.is_empty() {
+        return None;
+    }
+    let median: [u8; 3] = std::array::from_fn(|c| {
+        let mut values: Vec<u8> = seen.iter().map(|v| v[c]).collect();
+        let middle = values.len() / 2;
+        *values.select_nth_unstable(middle).1
+    });
+    let close: Vec<&[u8; 3]> = seen
+        .iter()
+        .filter(|v| {
+            (0..3)
+                .map(|c| u16::from(v[c].abs_diff(median[c])))
+                .sum::<u16>()
+                <= AGREE * 3
+        })
+        .collect();
+    if close.len() * 2 <= seen.len() {
+        return None;
+    }
+    Some(std::array::from_fn(|c| {
+        let sum: usize = close.iter().map(|v| usize::from(v[c])).sum();
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            ((sum + close.len() / 2) / close.len()) as u8
+        }
+    }))
+}
+
+/// The colour `other` shows, lined up by `warp`, at the frame's pixel
+/// `at`: `None` off its edge or where it may not lend.
+fn lent(other: &Near<'_>, warp: &Warp, width: usize, height: usize, at: usize) -> Option<[u8; 3]> {
+    if warp.plane == Plane::SAME {
+        return (other.hole[at] < 128).then(|| {
+            [
+                other.rgb[at * 3],
+                other.rgb[at * 3 + 1],
+                other.rgb[at * 3 + 2],
+            ]
+        });
+    }
+    let (x, y) = warp.map((at % width) as f64, (at / width) as f64)?;
+    if !(x >= 0.0 && y >= 0.0 && x <= (width - 1) as f64 && y <= (height - 1) as f64) {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let (ix, iy) = (x.floor() as usize, y.floor() as usize);
+    let (nx, ny) = ((ix + 1).min(width - 1), (iy + 1).min(height - 1));
+    let (fx, fy) = (x - ix as f64, y - iy as f64);
+    let corners = [
+        (iy * width + ix, (1.0 - fx) * (1.0 - fy)),
+        (iy * width + nx, fx * (1.0 - fy)),
+        (ny * width + ix, (1.0 - fx) * fy),
+        (ny * width + nx, fx * fy),
+    ];
+    if corners.iter().any(|(i, _)| other.hole[*i] >= 128) {
+        return None;
+    }
+    let mut out = [0_u8; 3];
+    for (c, value) in out.iter_mut().enumerate() {
+        let v: f64 = corners
+            .iter()
+            .map(|(i, k)| f64::from(other.rgb[i * 3 + c]) * k)
+            .sum();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        {
+            *value = v.round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    Some(out)
 }
 
 /// Make `ask`'s filled video in the project at `project`: `follower` finds
@@ -537,37 +714,84 @@ pub(crate) fn remove_with(
     let file = removed_file(project, &ask.key(), &TimeRange::new(start.0, reach))
         .map_err(|error| EnhanceJobError::Store(error.to_string()))?;
 
-    // The frames from `REACH` before the one filled to `REACH` after.
+    let reach = reach_for(w, h);
+    let lends: Vec<usize> = (1..=NEAR).chain(FAR).filter(|d| *d <= reach).collect();
+    let factor = shrink(width, height);
+
+    // The frames from `reach` before the one filled to `reach` after.
     let mut window: VecDeque<Held> = VecDeque::new();
     let mut next = 0_usize;
     let mut before: Option<Filled> = None;
     let mut failed = None;
     let mut make = |k: usize| -> Result<Vec<u8>, EnhanceJobError> {
-        while window.front().is_some_and(|(at, _, _)| at + REACH < k) {
+        while window.front().is_some_and(|held| held.at + reach < k) {
             window.pop_front();
         }
-        while next < count && next <= k + REACH {
+        while next < count && next <= k + reach {
             let (rgb, fw, fh) = read_rgb(&mut frames, next)?;
             if (fw, fh) != (width, height) {
                 return Err(lost(next));
             }
-            window.push_back((next, rgb, hole_of(next)?));
+            let (hole, lend) = hole_of(next)?;
+            let gray = Gray::from_rgb(width, height, &rgb).map_err(|error| {
+                EnhanceJobError::Clip(cutlass_eval::EnhanceError::Frame {
+                    reason: error.to_string(),
+                })
+            })?;
+            let hidden = hidden_of(&lend, (w, h), &gray, factor as usize);
+            let backdrop = Backdrop::new(&gray, hidden);
+            // Where this frame lies against the one before, carried back
+            // to the first; as the one before when they do not line up.
+            let world = match window.back() {
+                Some(prev) if prev.at + 1 == next => align(&prev.backdrop, &backdrop, &Plane::SAME)
+                    .and_then(|step| step.inverse())
+                    .map_or(prev.world, |back| back.then(&prev.world)),
+                _ => Plane::SAME,
+            };
+            window.push_back(Held {
+                at: next,
+                rgb,
+                hole,
+                lend,
+                backdrop,
+                world,
+            });
             next += 1;
         }
-        let (_, rgb, (hole, _)) = window
+        let here = window
             .iter()
-            .find(|(at, _, _)| *at == k)
+            .find(|held| held.at == k)
             .ok_or_else(|| lost(k))?;
         let near: Vec<Near<'_>> = window
             .iter()
-            .map(|(at, rgb, (_, lend))| Near {
-                offset: *at as isize - k as isize,
-                rgb,
-                hole: lend,
+            .filter(|held| lends.contains(&held.at.abs_diff(k)))
+            .map(|held| Near {
+                offset: held.at as isize - k as isize,
+                rgb: &held.rgb,
+                hole: &held.lend,
             })
             .collect();
-        let filled = fill_frame(rgb, hole, (w, h), &near, before.as_ref(), invent)
-            .map_err(EnhanceJobError::Vision)?;
+        let mut warp = |offset: isize| -> Option<Warp> {
+            let other = window
+                .iter()
+                .find(|held| held.at as isize == k as isize + offset)?;
+            let guess = here.world.then(&other.world.inverse()?);
+            let plane = align(&here.backdrop, &other.backdrop, &guess).unwrap_or(guess);
+            Some(Warp {
+                plane,
+                shrink: f64::from(factor),
+            })
+        };
+        let filled = fill_frame(
+            &here.rgb,
+            &here.hole,
+            (w, h),
+            &near,
+            &mut warp,
+            before.as_ref(),
+            invent,
+        )
+        .map_err(EnhanceJobError::Vision)?;
         let rgba = even_rgba(&filled.rgb, (w, h), (out_w as usize, out_h as usize));
         before = Some(filled);
         Ok(rgba)
@@ -601,6 +825,33 @@ pub(crate) fn remove_with(
             Err(failed.unwrap_or(EnhanceJobError::Movie(error)))
         }
     }
+}
+
+/// How far from the frame filled a frame may lend, as far as
+/// [`WINDOW_BYTES`] holds the frames between, each `w` by `h`: its pixels,
+/// hole and margin, and its grey copy's pyramid.
+fn reach_for(w: usize, h: usize) -> usize {
+    let factor = shrink(w as u32, h as u32) as usize;
+    let each = w * h * 5 + (w / factor) * (h / factor) * 17;
+    let far = FAR.last().copied().unwrap_or(NEAR);
+    (WINDOW_BYTES / each.max(1) / 2).clamp(NEAR, far)
+}
+
+/// `lend` (a byte a frame pixel, `w` by `h`) on `gray`'s pixels, each
+/// `factor` frame pixels a side: hidden where any frame pixel it takes is.
+fn hidden_of(lend: &[u8], (w, _): (usize, usize), gray: &Gray, factor: usize) -> Vec<bool> {
+    let (gw, gh) = (gray.width() as usize, gray.height() as usize);
+    let mut out = vec![false; gw * gh];
+    for gy in 0..gh {
+        for gx in 0..gw {
+            out[gy * gw + gx] = (gy * factor..(gy + 1) * factor).any(|y| {
+                lend[y * w + gx * factor..y * w + (gx + 1) * factor]
+                    .iter()
+                    .any(|v| *v >= 128)
+            });
+        }
+    }
+    out
 }
 
 /// `rgb`, `size`, as RGBA cut to `out` (each side at most one less).

@@ -601,6 +601,30 @@ pub(crate) struct PictureTransform {
     native: bool,
     /// Picture pixels to one drawn pixel of a native picture.
     density: f64,
+    /// Depth and tilt, for a clip drawn in 3D that is off the canvas plane
+    /// or tilted; `None` draws it flat.
+    space: Option<Depth>,
+}
+
+/// A clip's depth and tilt as the camera sees it: `z` in canvas pixels
+/// toward the viewer, then the sine and cosine of its tilt about its
+/// horizontal line (positive tips the top away) and its turn about its
+/// vertical line (positive turns the right edge away).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Depth {
+    z: f64,
+    sin_x: f64,
+    cos_x: f64,
+    sin_y: f64,
+    cos_y: f64,
+}
+
+/// The default camera's distance from the canvas, in canvas pixels: a
+/// 50 mm lens on a frame 36 mm wide, the canvas width across. It sees the
+/// canvas plane pixel for pixel, so a clip in 3D at depth 0 with no tilt
+/// lands where it would flat.
+pub(crate) fn camera_distance(canvas_w: u32) -> f64 {
+    f64::from(canvas_w) * 50.0 / 36.0
 }
 
 /// How a clip's body-effect subject is found this revision.
@@ -665,6 +689,9 @@ pub(crate) fn picture_transform(
         || !clip.pivot.x.is_finite()
         || !clip.pivot.y.is_finite()
         || !clip.alpha.is_finite()
+        || !clip.space.z.is_finite()
+        || !clip.space.rotation_x.is_finite()
+        || !clip.space.rotation_y.is_finite()
     {
         return None;
     }
@@ -683,7 +710,27 @@ pub(crate) fn picture_transform(
     let dx = clip.transform.x * f64::from(canvas_w) / 2.0;
     let dy = clip.transform.y * f64::from(canvas_h) / 2.0;
     let opacity = opacity_byte(clip.alpha)?;
-    let geometry_identity = scale_x == 1.0
+    let space = clip.space.on.then(|| {
+        let (sin_x, cos_x) = sin_cos(clip.space.rotation_x.rem_euclid(360.0));
+        let (sin_y, cos_y) = sin_cos(clip.space.rotation_y.rem_euclid(360.0));
+        Depth {
+            z: clip.space.z * f64::from(canvas_w) / 2.0,
+            sin_x,
+            cos_x,
+            sin_y,
+            cos_y,
+        }
+    });
+    // At depth 0 with no tilt the camera sees the clip as it is flat.
+    let space = space.filter(|depth| {
+        depth.z != 0.0
+            || depth.sin_x != 0.0
+            || depth.sin_y != 0.0
+            || depth.cos_x != 1.0
+            || depth.cos_y != 1.0
+    });
+    let geometry_identity = space.is_none()
+        && scale_x == 1.0
         && scale_y == 1.0
         && degrees == 0.0
         && !flip_h
@@ -705,6 +752,7 @@ pub(crate) fn picture_transform(
         geometry_identity,
         native: false,
         density: 1.0,
+        space,
     })
 }
 
@@ -1187,7 +1235,7 @@ impl Placed<'_> {
             None => to_oriented,
         };
         let placement = Placement {
-            to_picture: gpu_place(self.transform, picture, (self.width, self.height))?.into(),
+            to_picture: gpu_place(self.transform, picture, (self.width, self.height))?,
             picture,
             to_oriented,
             oriented,
@@ -1507,8 +1555,111 @@ pub(crate) fn gpu_crop(
     ))
 }
 
-/// Canvas pixel center to placed-picture pixels, as [`place_with`].
+/// Canvas pixel center to placed-picture pixels, as [`place_with`]: flat,
+/// or through the camera for a clip in 3D. Nothing for a card seen edge on.
 pub(crate) fn gpu_place(
+    transform: PictureTransform,
+    picture: (u32, u32),
+    canvas: (u32, u32),
+) -> Option<Projective> {
+    match transform.space {
+        None => flat_place(transform, picture, canvas).map(Projective::from),
+        Some(depth) => space_place(transform, depth, picture, canvas),
+    }
+}
+
+/// A clip in 3D: picture pixels to the card, in drawn pixels from its
+/// pivot with y up; the card spun in its plane, tipped about its
+/// horizontal line, turned about its vertical one, and set where the flat
+/// clip's pivot would be, `z` toward the viewer; that seen by the default
+/// camera; and all of it turned round, canvas to picture.
+fn space_place(
+    transform: PictureTransform,
+    depth: Depth,
+    picture: (u32, u32),
+    canvas: (u32, u32),
+) -> Option<Projective> {
+    let (fw, fh) = transform.drawn_size(picture, canvas)?;
+    let (fw, fh) = (f64::from(fw), f64::from(fh));
+    let (pw, ph) = (f64::from(picture.0), f64::from(picture.1));
+    let (cw, ch) = (f64::from(canvas.0), f64::from(canvas.1));
+    if pw <= 0.0 || ph <= 0.0 {
+        return None;
+    }
+    let (ox, oy) = transform.pivot_in((fw, fh));
+    // Picture to card: u across, v down, flips first.
+    let (ku, cu) = if transform.flip_h {
+        (-fw / pw, fw / 2.0 - ox)
+    } else {
+        (fw / pw, -fw / 2.0 - ox)
+    };
+    let (kv, cv) = if transform.flip_v {
+        (fh / ph, -fh / 2.0 - oy)
+    } else {
+        (-fh / ph, fh / 2.0 - oy)
+    };
+    // The card's two edges in space, sized: its x axis spun by the clip's
+    // turn, tipped, then turned, and likewise its y axis.
+    let (sin, cos) = (transform.sin, transform.cos);
+    let Depth {
+        z,
+        sin_x,
+        cos_x,
+        sin_y,
+        cos_y,
+    } = depth;
+    let turned = |x: f64, y: f64| {
+        // Tipped about x: y' = y cos + z sin, z' = -y sin (z is 0 here).
+        let (y1, z1) = (y * cos_x, -y * sin_x);
+        // Turned about y: x' = x cos + z sin, z' = -x sin + z cos.
+        (x * cos_y + z1 * sin_y, y1, -x * sin_y + z1 * cos_y)
+    };
+    let a = turned(cos, sin);
+    let a = (
+        a.0 * transform.scale_x,
+        a.1 * transform.scale_x,
+        a.2 * transform.scale_x,
+    );
+    let b = turned(-sin, cos);
+    let b = (
+        b.0 * transform.scale_y,
+        b.1 * transform.scale_y,
+        b.2 * transform.scale_y,
+    );
+    // The pivot, from the canvas middle with y up.
+    let t = (transform.dx + ox, transform.dy + oy, z);
+    let d = camera_distance(canvas.0);
+    // A point p in space is seen at (cw/2 + d px / (d - pz), ch/2 - d py /
+    // (d - pz)): the card's point (x, y) is t + x a + y b.
+    let seen = Projective([
+        -cw / 2.0 * a.2 + d * a.0,
+        -cw / 2.0 * b.2 + d * b.0,
+        cw / 2.0 * (d - t.2) + d * t.0,
+        -ch / 2.0 * a.2 - d * a.1,
+        -ch / 2.0 * b.2 - d * b.1,
+        ch / 2.0 * (d - t.2) - d * t.1,
+        -a.2,
+        -b.2,
+        d - t.2,
+    ]);
+    let [m0, m1, m2, m3, m4, m5, m6, m7, m8] = seen.0;
+    // Then picture to card first.
+    let forward = Projective([
+        m0 * ku,
+        m1 * kv,
+        m0 * cu + m1 * cv + m2,
+        m3 * ku,
+        m4 * kv,
+        m3 * cu + m4 * cv + m5,
+        m6 * ku,
+        m7 * kv,
+        m6 * cu + m7 * cv + m8,
+    ]);
+    forward.inverse()
+}
+
+/// Canvas pixel center to placed-picture pixels for a clip drawn flat.
+pub(crate) fn flat_place(
     transform: PictureTransform,
     picture: (u32, u32),
     canvas: (u32, u32),
@@ -1584,7 +1735,7 @@ pub(crate) fn clip_frame(
         _ => None,
     }
     .unwrap_or(canvas);
-    let [a, b, c, d, e, f] = gpu_place(transform, picture, canvas)?.0;
+    let [a, b, c, d, e, f] = flat_place(transform, picture, canvas)?.0;
     let (kx, ky) = (2.0 / f64::from(picture.0), 2.0 / f64::from(picture.1));
     Some(Affine([
         a * kx,
@@ -1624,7 +1775,7 @@ fn shape_frame(
     if !(ow.is_finite() && oh.is_finite() && ow > 0.0 && oh > 0.0) {
         return None;
     }
-    let [a, b, c, d, e, f] = gpu_place(transform.native().dense(density), picture, canvas)?.0;
+    let [a, b, c, d, e, f] = flat_place(transform.native().dense(density), picture, canvas)?.0;
     let (kx, ky) = (2.0 / ow, 2.0 / oh);
     Some(Affine([
         a * kx,
@@ -1945,6 +2096,13 @@ pub(crate) fn place_with(
     let Some(picture) = orient(picture, display) else {
         return Sample::Miss;
     };
+    if transform.space.is_some() {
+        let size = (picture.width(), picture.height());
+        let Some(map) = gpu_place(transform, size, (canvas_w, canvas_h)) else {
+            return Sample::Miss;
+        };
+        return sample_projective(canvas_w, canvas_h, &picture, map, transform.opacity);
+    }
     if transform.geometry_identity {
         let sample = place(canvas_w, canvas_h, picture, transform);
         return if transform.opacity == 255 {
@@ -2051,6 +2209,60 @@ fn fade(sample: Sample, opacity: u8) -> Sample {
 fn mix_channel(channel: u8, opacity: u8) -> u8 {
     let mixed = u16::from(channel) * u16::from(opacity) + 127;
     u8::try_from(mixed / 255).unwrap_or(0)
+}
+
+/// `picture` drawn on a clear canvas through `map`, canvas to picture, as
+/// the layer shader draws it: a canvas pixel whose point is off the
+/// picture or behind the camera stays clear.
+fn sample_projective(
+    canvas_w: u32,
+    canvas_h: u32,
+    picture: &CpuBytes,
+    map: Projective,
+    opacity: u8,
+) -> Sample {
+    let (src_w, src_h) = (picture.width(), picture.height());
+    let Some(canvas_len) = rgba_len(canvas_w, canvas_h) else {
+        return Sample::Miss;
+    };
+    let mut canvas = vec![0_u8; canvas_len];
+    let src = picture.rgba();
+    let (pw, ph) = (f64::from(src_w), f64::from(src_h));
+    let mut wrote = false;
+    for y in 0..canvas_h {
+        for x in 0..canvas_w {
+            let (px, py) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+            let Some((u, v)) = map.apply(px, py) else {
+                continue;
+            };
+            if !((0.0..pw).contains(&u) && (0.0..ph).contains(&v)) {
+                continue;
+            }
+            let Some((across, down)) = map.slopes(px, py) else {
+                continue;
+            };
+            let step = (across.0.hypot(down.0)).max(across.1.hypot(down.1));
+            let Some(pixel) =
+                crate::sample::footprint(src, src_w, src_h, (u, v), across, down, step)
+            else {
+                continue;
+            };
+            let Some(dest) = canvas_slot(&mut canvas, canvas_w, x, y) else {
+                continue;
+            };
+            for (slot, channel) in dest.iter_mut().zip(pixel) {
+                *slot = mix_channel(channel, opacity);
+            }
+            wrote = true;
+        }
+    }
+    if !wrote {
+        return Sample::Miss;
+    }
+    match CpuBytes::new(canvas_w, canvas_h, canvas) {
+        Ok(bytes) => Sample::Ready(Picture::Cpu(bytes)),
+        Err(_) => Sample::Miss,
+    }
 }
 
 fn sample_transformed(
@@ -2759,6 +2971,192 @@ mod tests {
         assert!(picture_transform(&broken, &UniformScale::default(), 8, 8).is_none());
     }
 
+    /// A clip whose space is on, with depth and tilt as given.
+    fn in_space(z: f64, rotation_x: f64, rotation_y: f64) -> Clip {
+        let mut clip = Clip {
+            rotation: 25.0,
+            transform: Point::new(0.2, -0.3),
+            pivot: Point::new(0.4, -0.5),
+            flip: Flip {
+                horizontal: true,
+                ..Flip::default()
+            },
+            ..Clip::default()
+        };
+        clip.space.on = true;
+        clip.space.z = z;
+        clip.space.rotation_x = rotation_x;
+        clip.space.rotation_y = rotation_y;
+        clip
+    }
+
+    /// Through the camera, a card at depth 0 with no tilt is exactly the
+    /// flat clip: the camera sees the canvas plane pixel for pixel. Turned
+    /// all the way round about both lines it is the flat clip again.
+    #[test]
+    fn a_clip_in_space_at_rest_lands_where_it_would_flat() {
+        let uniform = UniformScale {
+            value: 0.7,
+            ..UniformScale::default()
+        };
+        let (canvas, picture) = ((160_u32, 90_u32), (64_u32, 48_u32));
+        let at_rest = transform_of(in_space(0.0, 0.0, 0.0), uniform.clone(), canvas.0, canvas.1);
+        assert!(at_rest.space.is_none(), "drawn flat");
+        let flat = flat_place(at_rest, picture, canvas).expect("flat");
+        assert_eq!(gpu_place(at_rest, picture, canvas), Some(flat.into()));
+        // The camera's own sums, at rest.
+        let still = Depth {
+            z: 0.0,
+            sin_x: 0.0,
+            cos_x: 1.0,
+            sin_y: 0.0,
+            cos_y: 1.0,
+        };
+        let seen = space_place(at_rest, still, picture, canvas).expect("seen");
+        let affine = Projective::from(flat);
+        for (x, y) in [(3.5, 4.5), (80.5, 45.5), (150.5, 70.5)] {
+            let (u, v) = seen.apply(x, y).expect("in front");
+            let (fu, fv) = affine.apply(x, y).expect("flat");
+            assert!((u - fu).abs() < 1e-9 && (v - fv).abs() < 1e-9, "{x} {y}");
+        }
+        let round = transform_of(in_space(0.0, 360.0, -720.0), uniform, canvas.0, canvas.1);
+        assert!(round.space.is_none());
+    }
+
+    /// Turned about its vertical line a card keeps its pivot where it was,
+    /// and its far edge is drawn shorter than its near one; nearer the
+    /// camera it is drawn larger.
+    #[test]
+    fn a_turned_card_keeps_its_pivot_and_shrinks_its_far_edge() {
+        let (canvas, picture) = ((320_u32, 180_u32), (64_u32, 64_u32));
+        let mut clip = in_space(0.0, 0.0, 50.0);
+        clip.rotation = 0.0;
+        clip.flip = Flip::default();
+        clip.pivot = Point::new(0.0, 0.0);
+        clip.transform = Point::new(0.0, 0.0);
+        let transform = transform_of(clip.clone(), UniformScale::default(), canvas.0, canvas.1);
+        let map = gpu_place(transform, picture, canvas).expect("placed");
+        let back = map.inverse().expect("forward");
+        // The picture's middle is the canvas middle.
+        let (mx, my) = back.apply(32.0, 32.0).expect("middle");
+        assert!(
+            (mx - 160.0).abs() < 1e-9 && (my - 90.0).abs() < 1e-9,
+            "{mx} {my}"
+        );
+        // Its right edge turned away is shorter on the canvas than its left.
+        let edge = |u: f64| {
+            let (_, top) = back.apply(u, 0.0).expect("top");
+            let (_, bottom) = back.apply(u, 64.0).expect("bottom");
+            bottom - top
+        };
+        assert!(
+            edge(64.0) < edge(0.0) * 0.95,
+            "{} {}",
+            edge(64.0),
+            edge(0.0)
+        );
+        // Nearer the camera, larger.
+        let near = |z: f64| {
+            let mut clip = clip.clone();
+            clip.space.z = z;
+            let transform = transform_of(clip, UniformScale::default(), canvas.0, canvas.1);
+            let back = gpu_place(transform, picture, canvas)
+                .and_then(Projective::inverse)
+                .expect("placed");
+            let (left, _) = back.apply(0.0, 32.0).expect("left");
+            let (right, _) = back.apply(64.0, 32.0).expect("right");
+            right - left
+        };
+        assert!(near(0.5) > near(0.0) && near(0.0) > near(-0.5));
+        // Tipped back, its top edge is shorter than its bottom.
+        let mut tipped = clip.clone();
+        tipped.space.rotation_y = 0.0;
+        tipped.space.rotation_x = 50.0;
+        let transform = transform_of(tipped, UniformScale::default(), canvas.0, canvas.1);
+        let back = gpu_place(transform, picture, canvas)
+            .and_then(Projective::inverse)
+            .expect("placed");
+        let width = |v: f64| back.apply(64.0, v).unwrap().0 - back.apply(0.0, v).unwrap().0;
+        assert!(
+            width(0.0) < width(64.0) * 0.95,
+            "{} {}",
+            width(0.0),
+            width(64.0)
+        );
+    }
+
+    /// Seen edge on, a card is a line: there is nothing to draw, and the
+    /// frame draws on without it. Its plane has to hold the camera: a card
+    /// turned a quarter off to one side is seen at an angle.
+    #[test]
+    fn a_card_seen_edge_on_draws_nothing() {
+        let (canvas, picture) = ((32_u32, 18_u32), (8_u32, 8_u32));
+        let mut clip = in_space(0.0, 0.0, 90.0);
+        clip.transform = Point::new(0.0, -0.3);
+        clip.pivot = Point::new(0.0, -0.5);
+        let transform = transform_of(clip, UniformScale::default(), 32, 18);
+        let edge_on = gpu_place(transform, picture, canvas);
+        assert!(edge_on.is_none_or(|map| {
+            (0..18).all(|y| {
+                (0..32).all(|x| {
+                    map.apply(f64::from(x) + 0.5, f64::from(y) + 0.5)
+                        .is_none_or(|(u, v)| !((0.0..8.0).contains(&u) && (0.0..8.0).contains(&v)))
+                })
+            })
+        }));
+        let bytes = CpuBytes::new(8, 8, vec![255; 8 * 8 * 4]).unwrap();
+        assert!(matches!(
+            place_with(32, 18, bytes, transform, DisplayQuarter::Zero),
+            Sample::Miss
+        ));
+    }
+
+    /// Depth or tilt that is not a number refuses the clip, as any other
+    /// pose value that is not one does.
+    #[test]
+    fn a_space_that_is_not_a_number_refuses_the_clip() {
+        for clip in [
+            in_space(f64::NAN, 0.0, 0.0),
+            in_space(0.0, f64::INFINITY, 0.0),
+            in_space(0.0, 0.0, f64::NEG_INFINITY),
+        ] {
+            assert!(picture_transform(&clip, &UniformScale::default(), 16, 9).is_none());
+        }
+    }
+
+    /// The CPU draws a clip in 3D through the same map the GPU reads: every
+    /// canvas pixel it fills is one whose point lands on the picture, and
+    /// the fill there is the picture's colour.
+    #[test]
+    fn the_cpu_draws_a_clip_in_space_through_the_gpu_map() {
+        let (canvas, picture) = ((96_u32, 54_u32), (32_u32, 32_u32));
+        let transform = transform_of(in_space(0.3, 25.0, -40.0), UniformScale::default(), 96, 54);
+        let map = gpu_place(transform, picture, canvas).expect("placed");
+        let bytes = CpuBytes::new(32, 32, [40_u8, 90, 200, 255].repeat(32 * 32)).unwrap();
+        let Sample::Ready(Picture::Cpu(drawn)) =
+            place_with(96, 54, bytes, transform, DisplayQuarter::Zero)
+        else {
+            panic!("drawn");
+        };
+        let mut filled = 0;
+        for y in 0..54 {
+            for x in 0..96 {
+                let at = 4 * (y * 96 + x) as usize;
+                let pixel = &drawn.rgba()[at..at + 4];
+                let on = map
+                    .apply(f64::from(x) + 0.5, f64::from(y) + 0.5)
+                    .is_some_and(|(u, v)| (0.0..32.0).contains(&u) && (0.0..32.0).contains(&v));
+                if on {
+                    assert_eq!(pixel, [40, 90, 200, 255], "{x} {y}");
+                    filled += 1;
+                } else {
+                    assert_eq!(pixel, [0, 0, 0, 0], "{x} {y}");
+                }
+            }
+        }
+        assert!(filled > 200, "{filled}");
+    }
+
     #[test]
     fn the_gpu_places_a_pivoted_clip_where_the_cpu_samples_it() {
         let clip = Clip {
@@ -2777,7 +3175,7 @@ mod tests {
         };
         let (canvas, picture) = ((16_u32, 12_u32), (8_u32, 4_u32));
         let transform = transform_of(clip, uniform, canvas.0, canvas.1);
-        let Affine([a, b, c, d, e, f]) = gpu_place(transform, picture, canvas).expect("placed");
+        let Affine([a, b, c, d, e, f]) = flat_place(transform, picture, canvas).expect("placed");
         let (fitted_w, fitted_h) = transform.drawn_size(picture, canvas).expect("fitted");
         let pivot = transform.pivot_in((f64::from(fitted_w), f64::from(fitted_h)));
         let draw = Draw {

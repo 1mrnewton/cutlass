@@ -70,7 +70,7 @@ impl PlacedLottie {
         }
         let size = (self.scene.width, self.scene.height);
         let placement = Placement {
-            to_picture: gpu_place(self.transform, size, (self.width, self.height))?.into(),
+            to_picture: gpu_place(self.transform, size, (self.width, self.height))?,
             picture: size,
             to_oriented: Affine::IDENTITY,
             oriented: size,

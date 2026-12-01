@@ -11,6 +11,7 @@
 //! cargo run -p cutlass-motion --release --example vot -- DIR --against today.tsv
 //! cargo run -p cutlass-motion --release --example vot -- DIR --only book --trace
 //! cargo run -p cutlass-motion --release --example vot -- DIR --still
+//! cargo run -p cutlass-motion --release --example vot -- DIR --boxes OUT
 //! ```
 //!
 //! Each sequence is tracked once, forward from its first frame, started on
@@ -25,7 +26,9 @@
 //! as drawn caps a perfect track near 0.66; `--turned` scores them that way
 //! anyway. Frames without an annotation are left out. `--still` scores a
 //! box that never moves from the first frame, the floor any tracker should
-//! beat.
+//! beat. `--boxes OUT` scores another tracker's answers instead, read
+//! from `OUT/<sequence>.txt`, one `x,y,w,h` line per frame in frame pixels
+//! (as `scripts/nanotrack_reference.py` writes them).
 //!
 //! Per sequence: the mean overlap, the share of frames over half overlap,
 //! the first frame the overlap reaches 0 (the target was dropped), and the
@@ -71,6 +74,7 @@ struct Options {
     trace: bool,
     turned: bool,
     still: bool,
+    boxes: Option<PathBuf>,
 }
 
 /// One sequence's frames and annotation.
@@ -178,6 +182,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, Box<dyn Erro
     let mut trace = false;
     let mut turned = false;
     let mut still = false;
+    let mut boxes = None;
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
         match arg.as_str() {
@@ -194,6 +199,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, Box<dyn Erro
             "--trace" => trace = true,
             "--turned" => turned = true,
             "--still" => still = true,
+            "--boxes" => boxes = Some(PathBuf::from(value()?)),
             _ if root.is_none() && !arg.starts_with("--") => root = Some(PathBuf::from(arg)),
             _ => return Err(format!("unknown argument {arg}").into()),
         }
@@ -207,6 +213,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, Box<dyn Erro
         trace,
         turned,
         still,
+        boxes,
     })
 }
 
@@ -304,6 +311,9 @@ fn gray(path: &Path) -> Result<(Gray, u32, u32), Box<dyn Error>> {
 }
 
 fn score(sequence: &Sequence, options: &Options) -> Result<Scored, Box<dyn Error>> {
+    if let Some(folder) = &options.boxes {
+        return score_boxes(sequence, folder, options.turned);
+    }
     let (mode, turned) = (options.mode, options.turned);
     let mut scored = Scored {
         name: sequence.name.clone(),
@@ -411,6 +421,52 @@ fn bounds(shape: &[(f64, f64)]) -> (f64, f64, f64, f64) {
         ),
         |(l, t, r, b), &(x, y)| (l.min(x), t.min(y), r.max(x), b.max(y)),
     )
+}
+
+/// Scores boxes another tracker saved, one `x,y,w,h` line per frame.
+fn score_boxes(sequence: &Sequence, folder: &Path, turned: bool) -> Result<Scored, Box<dyn Error>> {
+    let path = folder.join(format!("{}.txt", sequence.name));
+    let answers: Vec<Option<Polygon>> = std::fs::read_to_string(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?
+        .lines()
+        .map(polygon)
+        .collect();
+    let mut scored = Scored {
+        name: sequence.name.clone(),
+        overlaps: Vec::new(),
+        refused: None,
+        first_drop: None,
+        hidden: 0,
+        lost: 0,
+        tracking: Duration::ZERO,
+        tags: sequence.tags.clone(),
+        trace: String::new(),
+    };
+    for (k, truth) in sequence.truth.iter().enumerate().skip(1) {
+        let answer = answers.get(k).cloned().flatten();
+        if answer.is_none() {
+            scored.hidden += 1;
+        }
+        let Some(truth) = truth else { continue };
+        let overlap = answer.as_deref().map_or(0.0, |quad| {
+            if turned {
+                overlap(quad, truth)
+            } else {
+                overlap(&upright(quad), &upright(truth))
+            }
+        });
+        if overlap <= 0.0 && scored.first_drop.is_none() {
+            scored.first_drop = Some(k);
+        }
+        let _ = writeln!(
+            scored.trace,
+            "{k:>5} {overlap:.3}  answer {}  truth {}",
+            answer.as_deref().map_or("-".into(), middle),
+            middle(truth)
+        );
+        scored.overlaps.push((k, overlap));
+    }
+    Ok(scored)
 }
 
 /// Four corners for the tracker: the polygon itself when it has four,

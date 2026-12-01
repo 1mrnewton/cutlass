@@ -377,7 +377,7 @@ add_time_mark: Add a marker with color "#rrggbb"; segment_id null puts it on the
 remove_time_mark: Remove a marker at start: the ruler time with segment_id null, or with a clip id the marker's offset from that clip's start (not the timeline time); microseconds.
 {"op":"remove_time_mark","segment_id":null,"start":2000000}
 
-add_beat: Add a beat to a clip on an audio lane at source, its time in the audio file in microseconds, inside the part the clip plays; material_id names the beats material when the clip has none.
+add_beat: Add a beat to a clip on an audio lane at source, its time in the audio file in microseconds, inside the part the clip plays; material_id names the beats material when the clip has none. The beats.mark tool finds a clip's beats with Auto beats and marks them all.
 {"op":"add_beat","segment_id":"music-1","source":1500000,"material_id":"music-1-beats"}
 
 remove_beat: Remove the beat at source microseconds in the audio file.

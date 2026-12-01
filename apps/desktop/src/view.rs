@@ -22785,6 +22785,15 @@ mod tests {
             .ease_setting_keys(crate::shell::KeyedSetting::Depth, Some(ease_in.name))
             .unwrap();
         picture(&mut harness, "graphs-eased");
+        // Turning the camera, held as the panel's slider holds it: once let
+        // go, the floor grows to keep filling the frame.
+        let before_pan = floor_scale(&harness);
+        harness.state_mut().0.seek(Micros(3_900_000));
+        harness.state_mut().0.hold_edits(true);
+        harness.state_mut().0.set_camera_pan(-14.0).unwrap();
+        harness.state_mut().0.hold_edits(false);
+        assert!(floor_scale(&harness) > before_pan, "{before_pan}");
+        picture(&mut harness, "panned");
         drop(harness);
         let _ = std::fs::remove_dir_all(&temp);
     }

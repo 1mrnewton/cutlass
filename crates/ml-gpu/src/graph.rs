@@ -277,6 +277,9 @@ pub(crate) struct Pipelines {
     permute: wgpu::ComputePipeline,
     /// The permute moving four floats at a time.
     permute4: wgpu::ComputePipeline,
+    /// A map stored in the other precision turned into this set's, where
+    /// the GPU has f16.
+    cast: Option<wgpu::ComputePipeline>,
     copy: wgpu::ComputePipeline,
     place: wgpu::ComputePipeline,
     grid: wgpu::ComputePipeline,
@@ -653,6 +656,18 @@ impl Pipelines {
                 &PERMUTE.replace("array<sf>", "array<vec4<sf>>"),
                 false,
             ),
+            cast: half.then(|| {
+                // The other precision, as the cast reads it.
+                let other = if store_half { "f32" } else { "f16" };
+                build(
+                    "graph cast",
+                    &format!(
+                        "enable f16;\nalias other = {other};\n{}",
+                        include_str!("../shaders/graph/cast.wgsl")
+                    ),
+                    false,
+                )
+            }),
             copy: build(
                 "graph copy",
                 include_str!("../shaders/graph/copy.wgsl"),
@@ -727,8 +742,11 @@ pub struct GpuGraph {
     /// without them, for the tests.
     #[cfg(test)]
     plain: bool,
-    /// Whether its maps hold f16 rather than f32.
+    /// Whether the maps it writes now hold f16 rather than f32.
     half_store: bool,
+    /// Whether it was made to keep its maps in f16, which
+    /// [`Backend::set_full_precision`] turns off for a while.
+    half_maps: bool,
 }
 
 impl Drop for GpuGraph {
@@ -900,6 +918,7 @@ impl GpuGraph {
             #[cfg(test)]
             plain: false,
             half_store: false,
+            half_maps: false,
         }
     }
 
@@ -966,6 +985,7 @@ impl GpuGraph {
             return self;
         }
         self.half_store = true;
+        self.half_maps = true;
         self
     }
 
@@ -1010,13 +1030,31 @@ impl GpuGraph {
         if self.half_store { 2 } else { 4 }
     }
 
-    /// [`MlError::Shape`] unless every map in `maps` is stored as this
-    /// graph stores its own.
-    fn ours(&self, maps: &[&GpuTensor]) -> Result<(), MlError> {
-        if maps.iter().any(|map| map.half != self.half_store) {
-            return Err(MlError::Shape);
+    /// `x` as this graph now writes its maps: `x` itself, or where it
+    /// is stored in the other precision a copy turned into this one (one
+    /// dispatch), so the operations that read it need take only one.
+    fn mine(&mut self, x: &GpuTensor) -> Result<GpuTensor, MlError> {
+        if x.half == self.half_store {
+            return Ok(x.clone());
         }
-        Ok(())
+        let pipes = self.pipes();
+        let Some(cast) = &pipes.cast else {
+            return Err(MlError::Shape);
+        };
+        let out = self.output(x.shape)?;
+        let count = x.len();
+        self.run(
+            cast,
+            &[x.buffer(), out.buffer()],
+            &[word(count)?],
+            spread(count)?,
+        )?;
+        Ok(out)
+    }
+
+    /// [`Self::mine`] of each of `maps`.
+    fn all_mine(&mut self, maps: &[&GpuTensor]) -> Result<Vec<GpuTensor>, MlError> {
+        maps.iter().map(|map| self.mine(map)).collect()
     }
 
     /// Run what has been recorded; [`Backend::read`] does this itself.
@@ -1152,7 +1190,7 @@ impl GpuGraph {
         first: usize,
         shape: Shape,
     ) -> Result<GpuTensor, MlError> {
-        self.ours(&[x])?;
+        let x = &self.mine(x)?;
         let len = x.len();
         let mut seen = [false; 6];
         for o in order {
@@ -1400,8 +1438,12 @@ impl GpuGraph {
         weight: Option<(&GpuTensor, &GpuTensor)>,
         eps: f32,
     ) -> Result<GpuTensor, MlError> {
-        self.ours(&[x])?;
-        self.ours(&weight.map_or(Vec::new(), |(w, b)| vec![w, b]))?;
+        let x = &self.mine(x)?;
+        let weight = match weight {
+            Some((w, b)) => Some((self.mine(w)?, self.mine(b)?)),
+            None => None,
+        };
+        let weight = weight.as_ref().map(|(w, b)| (w, b));
         let s = x.shape;
         let out = self.output(s)?;
         if s.c == 0 {
@@ -1445,7 +1487,7 @@ impl GpuGraph {
         fill: u32,
         at: [usize; 4],
     ) -> Result<GpuTensor, MlError> {
-        self.ours(&[x])?;
+        let x = &self.mine(x)?;
         let s = x.shape;
         let out = self.output(out_shape)?;
         let count = out_shape.len()?;
@@ -1827,6 +1869,12 @@ impl Backend for GpuGraph {
             .collect())
     }
 
+    fn set_full_precision(&mut self, full: bool) -> bool {
+        let was = !self.half_store;
+        self.half_store = self.half_maps && !full;
+        was
+    }
+
     fn reshape(&mut self, t: &GpuTensor, shape: Shape) -> Result<GpuTensor, MlError> {
         if shape.len()? != t.len() {
             return Err(MlError::Shape);
@@ -1914,8 +1962,9 @@ impl Backend for GpuGraph {
         x: &GpuTensor,
         residual: Option<&GpuTensor>,
     ) -> Result<GpuTensor, MlError> {
-        self.ours(&[x])?;
-        self.ours(&residual.into_iter().collect::<Vec<_>>())?;
+        let x = &self.mine(x)?;
+        let residual = residual.map(|r| self.mine(r)).transpose()?;
+        let residual = residual.as_ref();
         let spec = conv.spec;
         let s = x.shape;
         if s.c != spec.inputs {
@@ -2068,7 +2117,9 @@ impl Backend for GpuGraph {
         offsets: &GpuTensor,
         mask: &GpuTensor,
     ) -> Result<GpuTensor, MlError> {
-        self.ours(&[x, offsets, mask])?;
+        let x = &self.mine(x)?;
+        let offsets = &self.mine(offsets)?;
+        let mask = &self.mine(mask)?;
         let spec = conv.spec;
         if !matches!(conv.kind, ConvKind::Dense) || spec.groups != 1 {
             return Err(MlError::Shape);
@@ -2152,7 +2203,8 @@ impl Backend for GpuGraph {
     }
 
     fn binary(&mut self, op: Binary, a: &GpuTensor, b: &GpuTensor) -> Result<GpuTensor, MlError> {
-        self.ours(&[a, b])?;
+        let a = &self.mine(a)?;
+        let b = &self.mine(b)?;
         let shape = cutlass_ml::graph::spread(a.shape, b.shape)?;
         let out = self.output(shape)?;
         let count = shape.len()?;
@@ -2178,7 +2230,7 @@ impl Backend for GpuGraph {
     }
 
     fn unary(&mut self, act: Act, x: &GpuTensor) -> Result<GpuTensor, MlError> {
-        self.ours(&[x])?;
+        let x = &self.mine(x)?;
         if act == Act::Prelu {
             return Err(MlError::Shape);
         }
@@ -2202,7 +2254,8 @@ impl Backend for GpuGraph {
         b: &GpuTensor,
         b_transposed: bool,
     ) -> Result<GpuTensor, MlError> {
-        self.ours(&[a, b])?;
+        let a = &self.mine(a)?;
+        let b = &self.mine(b)?;
         let (sa, sb) = (a.shape, b.shape);
         let (m, k) = (sa.w, sa.c);
         let (kb, n) = if b_transposed {
@@ -2297,8 +2350,9 @@ impl Backend for GpuGraph {
         v: &GpuTensor,
         extra: &[&GpuTensor],
     ) -> Result<GpuTensor, MlError> {
-        self.ours(&[q, k, v])?;
-        self.ours(extra)?;
+        let (q, k, v) = (&self.mine(q)?, &self.mine(k)?, &self.mine(v)?);
+        let extra = self.all_mine(extra)?;
+        let extra = &extra.iter().collect::<Vec<_>>()[..];
         let (sq, sk, sv) = (q.shape, k.shape, v.shape);
         let (m, d, n) = (sq.w, sq.c, sk.w);
         if let Some(at) = tiled_for(d, m, extra.len())
@@ -2329,8 +2383,9 @@ impl Backend for GpuGraph {
         v: &GpuTensor,
         extra: &[&GpuTensor],
     ) -> Result<GpuTensor, MlError> {
-        self.ours(&[q, k, v])?;
-        self.ours(extra)?;
+        let (q, k, v) = (&self.mine(q)?, &self.mine(k)?, &self.mine(v)?);
+        let extra = self.all_mine(extra)?;
+        let extra = &extra.iter().collect::<Vec<_>>()[..];
         let (sq, sk) = (q.shape, k.shape);
         if let Some(at) = tiled_for(sq.c, sq.w, extra.len())
             && sk == v.shape
@@ -2364,7 +2419,7 @@ impl Backend for GpuGraph {
     }
 
     fn group_norm(&mut self, x: &GpuTensor, groups: usize, eps: f32) -> Result<GpuTensor, MlError> {
-        self.ours(&[x])?;
+        let x = &self.mine(x)?;
         let s = x.shape;
         if groups == 0 || !s.c.is_multiple_of(groups) {
             return Err(MlError::Shape);
@@ -2476,7 +2531,7 @@ impl Backend for GpuGraph {
         w: usize,
         mode: Resize,
     ) -> Result<GpuTensor, MlError> {
-        self.ours(&[x])?;
+        let x = &self.mine(x)?;
         let s = x.shape;
         if h == 0 || w == 0 || s.h == 0 || s.w == 0 {
             return Err(MlError::Shape);
@@ -2557,11 +2612,11 @@ impl Backend for GpuGraph {
         {
             return Err(MlError::Shape);
         }
-        self.ours(parts)?;
+        let parts = self.all_mine(parts)?;
         let c: usize = parts.iter().map(|p| p.shape.c).sum();
         let out = self.output(Shape::new(s.n, s.h, s.w, c))?;
         let mut at = 0;
-        for part in parts {
+        for part in &parts {
             self.copy(part, 0, part.shape.c, &out, at)?;
             at += part.shape.c;
         }
@@ -2574,7 +2629,7 @@ impl Backend for GpuGraph {
         first: usize,
         count: usize,
     ) -> Result<GpuTensor, MlError> {
-        self.ours(&[x])?;
+        let x = &self.mine(x)?;
         let s = x.shape;
         if first + count > s.c {
             return Err(MlError::Shape);
@@ -2633,7 +2688,8 @@ impl Backend for GpuGraph {
         align_corners: bool,
         outside: Outside,
     ) -> Result<GpuTensor, MlError> {
-        self.ours(&[x, grid])?;
+        let x = &self.mine(x)?;
+        let grid = &self.mine(grid)?;
         let s = x.shape;
         let g = grid.shape;
         if g.c != 2 || g.n != s.n || s.h == 0 || s.w == 0 {
@@ -2669,7 +2725,9 @@ impl Backend for GpuGraph {
         cos: &GpuTensor,
         sin: &GpuTensor,
     ) -> Result<GpuTensor, MlError> {
-        self.ours(&[x, cos, sin])?;
+        let x = &self.mine(x)?;
+        let cos = &self.mine(cos)?;
+        let sin = &self.mine(sin)?;
         let s = x.shape;
         if !s.c.is_multiple_of(2) || cos.shape != sin.shape {
             return Err(MlError::Shape);
@@ -2759,7 +2817,7 @@ impl GpuGraph {
         stride: (usize, usize),
         pads: [usize; 4],
     ) -> Result<GpuTensor, MlError> {
-        self.ours(&[x])?;
+        let x = &self.mine(x)?;
         let s = x.shape;
         let out = self.output(shape)?;
         let count = shape.len()?;

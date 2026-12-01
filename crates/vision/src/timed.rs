@@ -52,6 +52,9 @@ impl<B: Backend> Backend for Timed<'_, B> {
     fn reshape(&mut self, t: &Self::Tensor, shape: Shape) -> Result<Self::Tensor, MlError> {
         self.b.reshape(t, shape)
     }
+    fn set_full_precision(&mut self, full: bool) -> bool {
+        self.b.set_full_precision(full)
+    }
     fn conv_weights(
         &mut self,
         spec: ConvSpec,

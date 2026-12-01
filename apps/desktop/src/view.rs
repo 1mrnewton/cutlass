@@ -62,11 +62,12 @@ enum Shelf {
     Transitions,
     Filters,
     Adjustments,
+    Camera,
     Templates,
 }
 
 impl Shelf {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Media,
         Self::Audio,
         Self::Text,
@@ -75,6 +76,7 @@ impl Shelf {
         Self::Transitions,
         Self::Filters,
         Self::Adjustments,
+        Self::Camera,
         Self::Templates,
     ];
 
@@ -88,6 +90,7 @@ impl Shelf {
             Self::Transitions => "Transitions",
             Self::Filters => "Filters",
             Self::Adjustments => "Adjustments",
+            Self::Camera => "Camera",
             Self::Templates => "Templates",
         }
     }
@@ -102,6 +105,7 @@ impl Shelf {
             Self::Transitions => "Search transitions",
             Self::Filters => "Search filters",
             Self::Adjustments => "Search adjustments",
+            Self::Camera => "Search camera moves",
             Self::Templates => "Search templates",
         }
     }
@@ -116,6 +120,7 @@ impl Shelf {
             Self::Transitions => "transitions",
             Self::Filters => "filters",
             Self::Adjustments => "adjustments",
+            Self::Camera => "camera",
             Self::Templates => "templates",
         }
     }
@@ -130,6 +135,7 @@ impl Shelf {
             Self::Transitions => "No transitions in this project.",
             Self::Filters => "No filters in this project.",
             Self::Adjustments => "No adjustments in this project.",
+            Self::Camera => "No camera move matches the search.",
             Self::Templates => {
                 "No templates yet. Mark clips as slots, then File › Save as template."
             }
@@ -3097,6 +3103,8 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
                     shell.add_adjustment()
                 } else if id.starts_with(cutlass_editor::FILTER_CARD_PREFIX) {
                     shell.add_filter(&id)
+                } else if id.starts_with(cutlass_editor::CAMERA_CARD_PREFIX) {
+                    shell.add_camera(&id)
                 } else if crate::shell::is_sticker_card(&id) {
                     shell.add_sticker(&id)
                 } else if id == cutlass_editor::PEN_CARD {
@@ -3338,6 +3346,50 @@ fn shape_cards(query: &str) -> Vec<BinCard> {
 }
 
 /// A shape's outline, white on the card, as the library shows it.
+/// A camera move's card mark: the canvas plane as a line at the top (or
+/// the left, seen from the side), and the path the camera takes toward,
+/// away from or round it, ending in a dot. A zoom is a ring that grows.
+fn paint_camera_mark(painter: &egui::Painter, rect: Rect, preset: &cutlass_model::CameraPreset) {
+    let sketch = cutlass_editor::camera_sketch(preset, 24, 16.0 / 9.0);
+    // The plane spans one half width either side of its middle.
+    let (mut low, mut high) = ([-1.0_f64, 0.0], [1.0_f64, 0.0]);
+    for point in &sketch.path {
+        low = [low[0].min(point[0]), low[1].min(point[1])];
+        high = [high[0].max(point[0]), high[1].max(point[1])];
+    }
+    let span = (high[0] - low[0]).max(high[1] - low[1]).max(1e-6);
+    let side = rect.width().min(rect.height()) * 0.62;
+    let middle = [(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0];
+    // Seen from above, away runs down the card; from the side, right, with
+    // up up.
+    let at = |point: [f64; 2]| -> Pos2 {
+        let across = ((point[0] - middle[0]) / span) as f32 * side;
+        let away = ((point[1] - middle[1]) / span) as f32 * side;
+        if sketch.from_side {
+            rect.center() + Vec2::new(away, -across)
+        } else {
+            rect.center() + Vec2::new(across, away)
+        }
+    };
+    let plane = egui::Stroke::new(3.0, tokens::MUTED);
+    painter.line_segment([at([-1.0, 0.0]), at([1.0, 0.0])], plane);
+    let path: Vec<Pos2> = sketch.path.iter().map(|point| at(*point)).collect();
+    painter.add(egui::Shape::line(
+        path.clone(),
+        egui::Stroke::new(2.0, tokens::TEXT),
+    ));
+    if let Some(start) = path.first() {
+        painter.circle_stroke(*start, 3.0, egui::Stroke::new(1.5, tokens::MUTED));
+    }
+    if let Some(end) = path.last() {
+        painter.circle_filled(*end, 4.0, tokens::TEXT);
+        let zoom = sketch.zoom.last().copied().unwrap_or(1.0) as f32;
+        if zoom > 1.01 {
+            painter.circle_stroke(*end, 4.0 + 4.0 * zoom, egui::Stroke::new(1.5, tokens::TEXT));
+        }
+    }
+}
+
 fn paint_shape_mark(painter: &egui::Painter, rect: Rect, kind: cutlass_model::ShapeKind) {
     use cutlass_model::ShapeKind;
     let stroke = egui::Stroke::new(2.0, tokens::TEXT);
@@ -4186,7 +4238,8 @@ fn fill_looks(shell: &mut Shell, ctx: &egui::Context, cards: &mut [BinCard]) {
                 | CardLook::Title(_)
                 | CardLook::Shape(_)
                 | CardLook::Pen
-                | CardLook::Brush => {}
+                | CardLook::Brush
+                | CardLook::Camera(_) => {}
             }
         }
     });
@@ -4214,6 +4267,10 @@ fn paint_card_face(painter: &egui::Painter, rect: Rect, card: &BinCard) {
         CardLook::Shape(kind) => {
             painter.rect_filled(rect, radius, tokens::ICON_BUTTON);
             paint_shape_mark(painter, rect, *kind);
+        }
+        CardLook::Camera(preset) => {
+            painter.rect_filled(rect, radius, tokens::ICON_BUTTON);
+            paint_camera_mark(painter, rect, preset);
         }
         CardLook::Pen => {
             painter.rect_filled(rect, radius, tokens::ICON_BUTTON);
@@ -4330,6 +4387,8 @@ enum CardLook {
     Pen,
     /// The brush, which draws freehand lines on the preview.
     Brush,
+    /// A camera move, drawn as the path the camera takes.
+    Camera(&'static cutlass_model::CameraPreset),
 }
 
 /// Where the library is looking: its folders, the one shown, and the order.
@@ -4471,6 +4530,20 @@ fn bin_cards(
                     meta: card_meta(crate::shell::sticker_length(sticker).0),
                     on_timeline: false,
                     look: CardLook::Picture(None),
+                });
+            }
+        }
+        Shelf::Camera => {
+            for (id, preset) in cutlass_editor::camera_cards() {
+                if !query.is_empty() && !preset.name.to_lowercase().contains(&query) {
+                    continue;
+                }
+                cards.push(BinCard {
+                    id,
+                    name: preset.name.to_owned(),
+                    meta: card_meta(preset.duration.0),
+                    on_timeline: false,
+                    look: CardLook::Camera(preset),
                 });
             }
         }
@@ -14680,6 +14753,18 @@ mod tests {
         assert_eq!(layers[0].name, "Adjustment");
         assert!(top_cards(&draft, Shelf::Adjustments, "adj").len() == 1);
         assert!(top_cards(&draft, Shelf::Adjustments, "nope").is_empty());
+        let moves = top_cards(&draft, Shelf::Camera, "");
+        assert_eq!(moves.len(), cutlass_model::CAMERA_PRESETS.len());
+        assert_eq!(moves[0].name, cutlass_model::CAMERA_PRESETS[0].name);
+        assert_eq!(moves[0].meta, "4.0s");
+        assert_eq!(
+            moves[0].look,
+            CardLook::Camera(&cutlass_model::CAMERA_PRESETS[0])
+        );
+        assert!(cutlass_editor::camera_of_card(&moves[0].id).is_some());
+        // Orbit Left and Orbit Right.
+        assert_eq!(top_cards(&draft, Shelf::Camera, "orbit").len(), 2);
+        assert!(top_cards(&draft, Shelf::Camera, "nope").is_empty());
         let filters = top_cards(&draft, Shelf::Filters, "");
         assert_eq!(filters.len(), cutlass_effects::looks().len());
         assert_eq!(filters[0].name, cutlass_effects::looks()[0].name);

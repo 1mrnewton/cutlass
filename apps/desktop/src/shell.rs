@@ -3942,6 +3942,8 @@ impl Shell {
                 (TrackType::Adjust, EFFECT_LENGTH)
             } else if material_id.starts_with(cutlass_editor::FILTER_CARD_PREFIX) {
                 (TrackType::Filter, EFFECT_LENGTH)
+            } else if let Some(preset) = cutlass_editor::camera_of_card(material_id) {
+                (TrackType::Camera, preset.duration)
             } else if is_sticker_card(material_id) {
                 let sticker = self.shelf_sticker(material_id).ok()?;
                 (TrackType::Sticker, sticker.length())
@@ -4021,6 +4023,8 @@ impl Shell {
             self.drop_adjustment(x, y)
         } else if material_id.starts_with(cutlass_editor::FILTER_CARD_PREFIX) {
             self.drop_filter(material_id, x, y)
+        } else if material_id.starts_with(cutlass_editor::CAMERA_CARD_PREFIX) {
+            self.drop_camera(material_id, x, y)
         } else if is_sticker_card(material_id) {
             self.drop_sticker(material_id, x, y)
         } else if material_id.starts_with(cutlass_editor::SHAPE_CARD_PREFIX) {
@@ -4048,6 +4052,8 @@ impl Shell {
             self.place_adjustment(track_id, start)
         } else if material_id.starts_with(cutlass_editor::FILTER_CARD_PREFIX) {
             self.place_filter(material_id, track_id, start)
+        } else if material_id.starts_with(cutlass_editor::CAMERA_CARD_PREFIX) {
+            self.place_camera(material_id, track_id, start)
         } else if is_sticker_card(material_id) {
             let sticker = self.shelf_sticker(material_id)?;
             self.place_sticker(&sticker, duration, Some(track_id), start)
@@ -4908,6 +4914,52 @@ impl Shell {
         self.place_filter(card_id, track_id, start)
     }
 
+    /// Add the camera shelf's `card_id` at the playhead, on the first
+    /// camera row with room, else on a new one at the top. On a flat
+    /// scene its rows are spread in depth first, so the move shows.
+    pub fn add_camera(&mut self, card_id: &str) -> Result<(), ShellError> {
+        let preset = cutlass_editor::camera_of_card(card_id)
+            .ok_or(ShellError::Edit(EditError::CameraPreset))?;
+        let start = self.playhead;
+        let track_id = free_row(
+            self.session_draft()?,
+            TrackType::Camera,
+            start,
+            preset.duration,
+        )
+        .unwrap_or_else(|| TrackId::new(self.fresh("track")));
+        self.place_camera(card_id, track_id, start)
+    }
+
+    /// Place the camera shelf's `card_id` where it was dropped on the lanes.
+    pub fn drop_camera(&mut self, card_id: &str, x: f64, y: f64) -> Result<(), ShellError> {
+        let preset = cutlass_editor::camera_of_card(card_id)
+            .ok_or(ShellError::Edit(EditError::CameraPreset))?;
+        let (track_id, start) = self.layer_drop_for(TrackType::Camera, preset.duration, x, y)?;
+        self.place_camera(card_id, track_id, start)
+    }
+
+    fn place_camera(
+        &mut self,
+        card_id: &str,
+        track_id: TrackId,
+        start: Micros,
+    ) -> Result<(), ShellError> {
+        let segment_id = SegmentId::new(self.fresh("seg"));
+        let material_id = MaterialId::new(self.fresh("camera"));
+        let request = cutlass_editor::camera_request(
+            card_id,
+            track_id,
+            segment_id.clone(),
+            material_id,
+            start,
+        )
+        .ok_or(ShellError::Edit(EditError::CameraPreset))?;
+        self.apply(request)?;
+        self.select(Some(segment_id));
+        Ok(())
+    }
+
     /// Place the filters shelf's `card_id` where it was dropped on the lanes.
     pub fn drop_filter(&mut self, card_id: &str, x: f64, y: f64) -> Result<(), ShellError> {
         let (track_id, start) = self.layer_drop(TrackType::Filter, x, y)?;
@@ -4949,11 +5001,23 @@ impl Shell {
         x: f64,
         y: f64,
     ) -> Result<(TrackId, Micros), ShellError> {
+        self.layer_drop_for(kind, EFFECT_LENGTH, x, y)
+    }
+
+    /// Where a layer `duration` long dropped at `x`, `y` lands: a row of
+    /// `kind` with room under the pointer, else a new one.
+    fn layer_drop_for(
+        &mut self,
+        kind: TrackType,
+        duration: Micros,
+        x: f64,
+        y: f64,
+    ) -> Result<(TrackId, Micros), ShellError> {
         let x = self.time_zero_x(x);
         let outcome = {
             let gesture = DropGesture {
                 kind,
-                duration: EFFECT_LENGTH,
+                duration,
                 pointer: Pointer { x, y },
                 scale: self.scale(),
                 playhead: self.playhead,
@@ -17222,6 +17286,62 @@ mod tests {
                 .iter()
                 .all(|track| track.kind != TrackType::Filter)
         );
+    }
+
+    #[test]
+    fn a_camera_move_from_its_card_spreads_the_scene_and_plays() {
+        let temp = Temp::new();
+        let mut draft = Draft::empty("draft");
+        let mut video = MaterialVideo::new("picture");
+        video.path = "clip.mp4".to_owned();
+        draft.materials.videos.push(video);
+        draft.tracks[0].segments.push(Segment::new(
+            "picture",
+            "picture",
+            TimeRange::new(0, 5_000_000),
+        ));
+        Folder::new(draft).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let before = desktop.draft().unwrap().clone();
+        assert!(desktop.add_camera("camera:cutlass-camera-spin").is_err());
+        let (card, preset) = cutlass_editor::camera_cards()
+            .into_iter()
+            .find(|(_, preset)| preset.id == "cutlass-camera-orbit-left")
+            .unwrap();
+        desktop.add_camera(&card).unwrap();
+        let camera = desktop.selected().cloned().unwrap();
+        let draft = desktop.draft().unwrap();
+        let (segment, kind) = super::placed(draft, &camera).unwrap();
+        assert_eq!(*kind, TrackType::Camera);
+        assert_eq!(segment.target.duration, preset.duration);
+        assert_eq!(draft.materials.cameras[0].preset, preset.id);
+        // The flat picture went into 3D so the camera sees it.
+        let picture = draft.tracks.iter().flat_map(|track| &track.segments);
+        assert!(
+            picture
+                .filter(|segment| segment.id.as_str() == "picture")
+                .all(|segment| segment.clip.space.on)
+        );
+        desktop.undo().unwrap();
+        assert_eq!(
+            desktop.draft().unwrap().tracks,
+            before.tracks,
+            "one undo step"
+        );
+
+        // Dropped on the lanes: a camera lane of its own, for its length.
+        let x = lane_time(&desktop, 1_000_000.0);
+        let top_row = crate::tokens::LANE_HEIGHT / 2.0;
+        desktop.drop_library(&card, x, top_row, Some(0)).unwrap();
+        let draft = desktop.draft().unwrap();
+        let row = draft
+            .tracks
+            .iter()
+            .find(|track| track.kind == TrackType::Camera)
+            .unwrap();
+        assert_eq!(row.segments.len(), 1);
+        assert_eq!(row.segments[0].target.duration, preset.duration);
     }
 
     #[test]

@@ -22,6 +22,7 @@ mod background;
 mod fit;
 mod flow;
 mod gray;
+mod guided;
 mod points;
 mod quad;
 mod reframe;
@@ -34,6 +35,7 @@ use quad::Corners;
 
 pub use background::{Backdrop, Plane, align};
 pub use gray::{GRAY_SIDE, Gray, MAX_SIDE, shrink};
+pub use guided::{AGREE, Guide, Guided, TRUST};
 pub use reframe::{Follow, Subject, plan_reframe, window_size};
 pub use stabilize::{Camera, Correction, Move, Path, Plan, Strength, plan};
 

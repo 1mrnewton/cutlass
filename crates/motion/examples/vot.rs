@@ -12,6 +12,7 @@
 //! cargo run -p cutlass-motion --release --example vot -- DIR --only book --trace
 //! cargo run -p cutlass-motion --release --example vot -- DIR --still
 //! cargo run -p cutlass-motion --release --example vot -- DIR --boxes OUT
+//! cargo run -p cutlass-motion --release --example vot -- DIR --guide OUT
 //! ```
 //!
 //! Each sequence is tracked once, forward from its first frame, started on
@@ -28,7 +29,9 @@
 //! box that never moves from the first frame, the floor any tracker should
 //! beat. `--boxes OUT` scores another tracker's answers instead, read
 //! from `OUT/<sequence>.txt`, one `x,y,w,h` line per frame in frame pixels
-//! (as `scripts/nanotrack_reference.py` writes them).
+//! (as `scripts/nanotrack_reference.py` writes them). `--guide OUT` runs
+//! the point tracker steered by such boxes, with a confidence as a fifth
+//! value (as the vision crate's `nanotrack_vot` example writes them).
 //!
 //! Per sequence: the mean overlap, the share of frames over half overlap,
 //! the first frame the overlap reaches 0 (the target was dropped), and the
@@ -49,7 +52,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use cutlass_jpeg::{ColorModel, Tables, decode_image};
-use cutlass_motion::{Gray, Mode, Quad, Step, Tracker};
+use cutlass_motion::{Gray, Guide, Guided, Mode, Quad, Step, Tracker};
 
 /// VOT's per-frame attribute files, in the order the summary lists them.
 const ATTRIBUTES: [&str; 5] = [
@@ -75,6 +78,7 @@ struct Options {
     turned: bool,
     still: bool,
     boxes: Option<PathBuf>,
+    guide: Option<PathBuf>,
 }
 
 /// One sequence's frames and annotation.
@@ -183,6 +187,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, Box<dyn Erro
     let mut turned = false;
     let mut still = false;
     let mut boxes = None;
+    let mut guide = None;
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
         match arg.as_str() {
@@ -200,6 +205,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, Box<dyn Erro
             "--turned" => turned = true,
             "--still" => still = true,
             "--boxes" => boxes = Some(PathBuf::from(value()?)),
+            "--guide" => guide = Some(PathBuf::from(value()?)),
             _ if root.is_none() && !arg.starts_with("--") => root = Some(PathBuf::from(arg)),
             _ => return Err(format!("unknown argument {arg}").into()),
         }
@@ -214,6 +220,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, Box<dyn Erro
         turned,
         still,
         boxes,
+        guide,
     })
 }
 
@@ -283,7 +290,7 @@ fn polygon(line: &str) -> Option<Polygon> {
         return None;
     }
     let shape: Polygon = match values.as_slice() {
-        &[x, y, w, h] => vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)],
+        &[x, y, w, h] | &[x, y, w, h, _] => vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)],
         v if v.len() >= 6 && v.len() % 2 == 0 => {
             v.as_chunks::<2>().0.iter().map(|&[x, y]| (x, y)).collect()
         }
@@ -334,7 +341,16 @@ fn score(sequence: &Sequence, options: &Options) -> Result<Scored, Box<dyn Error
     let (w, h) = (f64::from(width), f64::from(height));
     let target = Quad(four_corners(start).map(|(x, y)| (x / w, y / h)));
     let clock = Instant::now();
-    let mut tracker = match Tracker::start(&first, target, mode) {
+    let guides = match &options.guide {
+        Some(folder) => Some(read_guides(folder, &sequence.name, w, h)?),
+        None => None,
+    };
+    let started = if guides.is_some() {
+        Guided::start(&first, target, mode).map(Either::Guided)
+    } else {
+        Tracker::start(&first, target, mode).map(Either::Points)
+    };
+    let mut tracker = match started {
         Ok(tracker) => tracker,
         Err(error) => {
             scored.refused = Some(error.to_string());
@@ -364,7 +380,13 @@ fn score(sequence: &Sequence, options: &Options) -> Result<Scored, Box<dyn Error
                 confidence: 1.0,
             }
         } else {
-            tracker.step(&frame)?
+            match &mut tracker {
+                Either::Points(points) => points.step(&frame)?,
+                Either::Guided(guided) => {
+                    let guide = guides.as_ref().and_then(|g| g.get(k).copied().flatten());
+                    guided.step(&frame, guide)?
+                }
+            }
         };
         scored.tracking += clock.elapsed();
         let tracked = match step {
@@ -421,6 +443,42 @@ fn bounds(shape: &[(f64, f64)]) -> (f64, f64, f64, f64) {
         ),
         |(l, t, r, b), &(x, y)| (l.min(x), t.min(y), r.max(x), b.max(y)),
     )
+}
+
+enum Either {
+    Points(Tracker),
+    Guided(Guided),
+}
+
+/// A box tracker's answers, `x,y,w,h,score` a frame in pixels, as guides in
+/// unit coordinates of a `w` by `h` frame.
+fn read_guides(
+    folder: &Path,
+    name: &str,
+    w: f64,
+    h: f64,
+) -> Result<Vec<Option<Guide>>, Box<dyn Error>> {
+    let path = folder.join(format!("{name}.txt"));
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(text
+        .lines()
+        .map(|line| {
+            let v: Vec<f64> = line
+                .split(',')
+                .filter_map(|v| v.trim().parse().ok())
+                .collect();
+            let &[x, y, bw, bh, score] = v.as_slice() else {
+                return None;
+            };
+            Some(Guide {
+                left: x / w,
+                top: y / h,
+                right: (x + bw) / w,
+                bottom: (y + bh) / h,
+                confidence: score as f32,
+            })
+        })
+        .collect())
 }
 
 /// Scores boxes another tracker saved, one `x,y,w,h` line per frame.

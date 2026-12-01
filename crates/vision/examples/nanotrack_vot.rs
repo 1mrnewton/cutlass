@@ -1,5 +1,5 @@
 //! Runs [`BoxTracker`] (NanoTrack V3 on cutlass-ml) over a VOT dataset and
-//! writes a box a frame for `cutlass-motion`'s `vot` example to score with
+//! writes a box a frame, `x,y,w,h,score`, for `cutlass-motion`'s `vot` example to score with
 //! `--boxes`, as `scripts/nanotrack_reference.py` does for onnxruntime.
 //!
 //! ```sh
@@ -156,14 +156,14 @@ fn run(net: &NanoTrack, folder: &Path, out: &Path) -> Result<(Duration, usize), 
     let clock = Instant::now();
     let mut tracker = BoxTracker::start(net, &frame, first)?;
     spent += clock.elapsed();
-    let write = |lines: &mut String, b: Boxed| {
+    let write = |lines: &mut String, b: Boxed, score: f64| {
         let _ = writeln!(
             lines,
-            "{:.3},{:.3},{:.3},{:.3}",
+            "{:.3},{:.3},{:.3},{:.3},{score:.4}",
             b.x, b.y, b.width, b.height
         );
     };
-    write(&mut lines, first);
+    write(&mut lines, first, 1.0);
     for path in &frames[1..] {
         let (pixels, width, height) = rgb(path)?;
         let frame = Frame {
@@ -172,9 +172,9 @@ fn run(net: &NanoTrack, folder: &Path, out: &Path) -> Result<(Duration, usize), 
             rgb: &pixels,
         };
         let clock = Instant::now();
-        let (found, _) = tracker.step(&frame)?;
+        let (found, score) = tracker.step(&frame)?;
         spent += clock.elapsed();
-        write(&mut lines, found);
+        write(&mut lines, found, score);
     }
     std::fs::write(out, lines)?;
     Ok((spent, frames.len()))

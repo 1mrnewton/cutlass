@@ -809,8 +809,7 @@ fn time_attention_products() {
 #[ignore = "a timing, not a check"]
 fn time_transformer_linears() {
     let Some(gpu) = gpu() else { return };
-    // HALF=1 for convolutions summed in half, as BiRefNet runs; PLAIN=1
-    // for no activation after (GELU by default).
+    // HALF=1 for convolutions summed in half, as BiRefNet runs.
     let mut b = if std::env::var_os("HALF").is_some() {
         GpuGraph::half(Arc::clone(&gpu))
     } else {
@@ -843,11 +842,7 @@ fn time_transformer_linears() {
                 spec,
                 &noise(spec.weights(), 1),
                 Some(&noise(outputs, 2)),
-                Post::act(if std::env::var_os("PLAIN").is_some() {
-                    Act::None
-                } else {
-                    Act::Gelu
-                }),
+                Post::act(Act::Gelu),
             )
             .unwrap();
         let x = b

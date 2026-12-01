@@ -239,8 +239,7 @@ pub struct GpuConv {
 pub(crate) struct Pipelines {
     /// The convolutions in f32, then in f16 when the GPU has it.
     conv: [wgpu::ComputePipeline; 2],
-    /// Storing outputs one at a time, then four at a time.
-    conv4: [[wgpu::ComputePipeline; 2]; 2],
+    conv4: [wgpu::ComputePipeline; 2],
     /// Few rows and long sums: four rows a workgroup, the sum split four
     /// ways.
     conv_rows: wgpu::ComputePipeline,
@@ -469,33 +468,16 @@ fn narrow(rows: usize, cols: usize, fours: bool) -> String {
 /// `// in half` is kept only in half, one ending `// in f32` only in f32.
 fn typed(body: &str, half: bool) -> String {
     let drop = if half { "// in f32" } else { "// in half" };
-    let body = without(body, drop);
+    let body: String = body
+        .lines()
+        .filter(|line| !line.trim_end().ends_with(drop))
+        .flat_map(|line| [line, "\n"])
+        .collect();
     if half {
         format!("enable f16;\nalias hf = f16;\n{body}")
     } else {
         format!("alias hf = f32;\n{body}")
     }
-}
-
-/// `body` without its lines ending `drop`.
-fn without(body: &str, drop: &str) -> String {
-    body.lines()
-        .filter(|line| !line.trim_end().ends_with(drop))
-        .flat_map(|line| [line, "\n"])
-        .collect()
-}
-
-/// conv4.wgsl storing its outputs one at a time, or four at a time for
-/// outputs that all come in fours.
-fn conv4_out(fours: bool) -> String {
-    without(
-        CONV4,
-        if fours {
-            "// out in ones"
-        } else {
-            "// out in fours"
-        },
-    )
 }
 
 impl Pipelines {
@@ -518,12 +500,10 @@ impl Pipelines {
                 build("graph conv", &typed(CONV, false), true),
                 build("graph conv half", &typed(CONV, half), true),
             ],
-            conv4: [false, true].map(|fours| {
-                [
-                    build("graph conv4", &typed(&conv4_out(fours), false), true),
-                    build("graph conv4 half", &typed(&conv4_out(fours), half), true),
-                ]
-            }),
+            conv4: [
+                build("graph conv4", &typed(CONV4, false), true),
+                build("graph conv4 half", &typed(CONV4, half), true),
+            ],
             conv_rows: build(
                 "graph conv rows",
                 include_str!("../shaders/graph/conv_rows.wgsl"),
@@ -734,12 +714,6 @@ const BUSY: usize = 160;
 /// from 3 maps to 9 both take 2.9 ms.
 fn thin(spec: ConvSpec, pixels: usize) -> bool {
     spec.groups == 1 && spec.outputs <= 4 && taps(spec) * spec.inputs <= 128 && pixels >= 16_384
-}
-
-/// Whether every output of `g` comes in a four of its own: each row and
-/// each group's outputs are whole fours, so conv4 can store them so.
-fn out_fours(g: &Gemm<'_>) -> bool {
-    g.n.is_multiple_of(4) && g.out_c.is_multiple_of(4)
 }
 
 /// How many steps each run takes when a convolution's `k` steps are cut
@@ -1157,7 +1131,7 @@ impl GpuGraph {
             return self.gemm_split(g, params, chunk);
         }
         let pipeline = if fours {
-            &pipes.conv4[usize::from(out_fours(g))][self.precision]
+            &pipes.conv4[self.precision]
         } else {
             &pipes.conv[self.precision]
         };
@@ -1179,7 +1153,7 @@ impl GpuGraph {
         let pipes = Arc::clone(&self.pipes);
         let nothing = self.gpu.nothing.clone();
         self.run(
-            &pipes.conv4[usize::from(g.n.is_multiple_of(4))][self.precision],
+            &pipes.conv4[self.precision],
             &[g.x, g.weight, &nothing, &nothing, sums.buffer()],
             &words,
             (

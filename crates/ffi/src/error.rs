@@ -137,6 +137,8 @@ fn edit_cause(error: EditError) -> String {
         EditError::TemplateMark => "that template mark does not fit this clip".to_owned(),
         EditError::ClosedTemplate => "a template stays one clip".to_owned(),
         EditError::Angle => "the rotation is not a finite number of degrees".to_owned(),
+        EditError::Space => "the depth or a tilt is not a finite number".to_owned(),
+        EditError::Lens => "the lens is not a finite length above 0 mm".to_owned(),
         EditError::Pivot => {
             "the pivot is not a finite number, or is too far from the picture".to_owned()
         }

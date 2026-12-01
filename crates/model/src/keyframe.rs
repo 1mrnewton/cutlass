@@ -780,6 +780,7 @@ pub fn is_keyable(property: &str) -> bool {
         || crate::text_keys::GLOW_STRENGTH_KEYS.contains(&property)
         || crate::text_keys::GLOW_RANGE_KEYS.contains(&property)
         || crate::shape_keys::SHAPE_STYLE_KEYS.contains(&property)
+        || property == crate::camera::CAMERA_LENS_KEY
 }
 
 /// The keyed letter color of `segment` at timeline `time`, red, green and

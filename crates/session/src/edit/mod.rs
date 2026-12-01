@@ -2,6 +2,7 @@ mod adjust;
 mod animation;
 mod beat;
 mod blend;
+mod camera;
 mod canvas;
 mod chroma;
 mod color;
@@ -150,6 +151,10 @@ pub enum EditError {
     MainTrack,
     /// The rotation is not a finite number of degrees.
     Angle,
+    /// A clip's depth or tilt is not a finite number.
+    Space,
+    /// A camera's lens is not a finite length above 0 mm.
+    Lens,
     /// The pivot is not a finite number, or is further from the picture's
     /// middle than [`rotate::PIVOT_REACH`] half sizes.
     Pivot,
@@ -317,6 +322,8 @@ impl std::fmt::Display for EditError {
             }
             Self::MainTrack => "the main track cannot be removed",
             Self::Angle => "the rotation is not a finite number of degrees",
+            Self::Space => "the depth or a tilt is not a finite number",
+            Self::Lens => "the lens is not a finite length above 0 mm",
             Self::Pivot => {
                 "the pivot is not a finite number, or is more than 8 half sizes from the middle"
             }
@@ -867,6 +874,31 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             material_id,
             TimeRange::new(start.0, duration.0),
         ),
+        Request::AddCamera {
+            track_id,
+            segment_id,
+            material_id,
+            start,
+            duration,
+            lens,
+        } => camera::add_camera(
+            draft,
+            track_id,
+            segment_id,
+            material_id,
+            TimeRange::new(start.0, duration.0),
+            *lens,
+        ),
+        Request::SetCameraLens { segment_id, lens } => {
+            camera::set_camera_lens(draft, segment_id, *lens)
+        }
+        Request::SetSpace {
+            segment_id,
+            on,
+            z,
+            rotation_x,
+            rotation_y,
+        } => camera::set_space(draft, segment_id, *on, *z, *rotation_x, *rotation_y),
         Request::AddFilter {
             track_id,
             segment_id,

@@ -666,6 +666,35 @@ pub enum Request {
         start: Micros,
         duration: Micros,
     },
+    /// Put a camera from `start` for `duration` on `track_id`, a camera row
+    /// made at the top when it is missing, its lens `lens` mm on a 36 mm
+    /// frame (50 sees the canvas as it is). The top camera at a time sees
+    /// every clip in 3D. It stands where the default camera does: move it
+    /// with [`Request::SetPosition`], [`Request::SetSpace`] (depth, tilt
+    /// looking up, turn looking right) and [`Request::SetRotation`] (roll),
+    /// and key it like any clip; `KFTypeCameraLens` keys the lens.
+    AddCamera {
+        track_id: TrackId,
+        segment_id: SegmentId,
+        material_id: MaterialId,
+        start: Micros,
+        duration: Micros,
+        lens: f64,
+    },
+    /// Set a camera clip's lens, in mm on a 36 mm frame.
+    SetCameraLens { segment_id: SegmentId, lens: f64 },
+    /// Draw the clip in 3D (`on`) or flat, with its depth `z` toward the
+    /// viewer in half canvas widths and its tilts in degrees: `rotation_x`
+    /// tips its top away, `rotation_y` turns its right edge away. On a
+    /// camera they are its depth, its tilt looking up and its turn looking
+    /// right, and it stays in 3D. Flat, the values are kept.
+    SetSpace {
+        segment_id: SegmentId,
+        on: bool,
+        z: f64,
+        rotation_x: f64,
+        rotation_y: f64,
+    },
     /// Put the bundled filter `filter_id`, such as `look/warm`, from `start`
     /// for `duration` on `track_id`, a filter row made when it is missing.
     /// It runs over every picture below it; its strength is set with

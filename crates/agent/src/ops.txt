@@ -263,6 +263,15 @@ set_template_mark: Mark a clip for a project template, or take its mark off with
 add_adjustment: Place an adjustment layer from start for duration (microseconds) on adjust lane track_id, made when missing, with new ids segment_id and material_id; set its sliders with set_adjust; it acts on every picture below.
 {"op":"add_adjustment","track_id":"adjust-1","segment_id":"adj-2","material_id":"adj-2-adjust","start":5000000,"duration":3000000}
 
+add_camera: Place a camera from start for duration (microseconds) on camera lane track_id, made at the top when missing, with new ids segment_id and material_id and lens in mm on a 36 mm frame (50 sees the canvas as it is; lower is wider, higher zooms in). The camera on the top lane at a time sees every clip in 3D (set_space); flat clips ignore it. It starts where the default camera stands; move it with set_position (x, y), set_space on the camera (z toward the viewer in half canvas widths, rotation_x tilts it to look up, rotation_y pans it to look right) and set_rotation (roll), and key it like any clip.
+{"op":"add_camera","track_id":"camera-1","segment_id":"cam-1","material_id":"cam-1-camera","start":0,"duration":5000000,"lens":50.0}
+
+set_camera_lens: Set a camera clip's lens in mm on a 36 mm frame; key it with key_values and KFTypeCameraLens.
+{"op":"set_camera_lens","segment_id":"cam-1","lens":35.0}
+
+set_space: Draw a clip in 3D (on true) or flat, with z its depth toward the viewer in half canvas widths, rotation_x degrees tipping its top away and rotation_y degrees turning its right edge away; a camera sees it, and at z 0 with no tilt the default camera shows it as flat. On a camera clip these are where it stands and looks, and on must stay true. Key them with key_values: KFTypePositionZ, KFTypeRotationX, KFTypeRotationY.
+{"op":"set_space","segment_id":"a","on":true,"z":-0.5,"rotation_x":0.0,"rotation_y":35.0}
+
 add_filter: Place the bundled filter filter_id, "look/<name>" such as look/warm or look/cinema, at full strength from start for duration (microseconds) on filter lane track_id, made when missing, with new ids segment_id and material_id; it acts on every picture below; strength via set_effect_strength.
 {"op":"add_filter","track_id":"filters","segment_id":"filter-2","material_id":"filter-2-look","start":5000000,"duration":3000000,"filter_id":"look/cinema"}
 
@@ -329,7 +338,7 @@ set_keyframes: Replace all of a clip's keyframe groups; each has property_type (
 add_keyframe: Key a clip's pose (position, scale, rotation, opacity) as it is now at offset microseconds from the clip's start (0 to its length); properties (optional) keys only those, from KFTypePositionX, KFTypePositionY, KFTypeScaleX, KFTypeScaleY, KFTypeRotation, KFTypeAlpha.
 {"op":"add_keyframe","segment_id":"a","offset":0,"properties":["KFTypeAlpha"]}
 
-key_values: Key named settings at offset microseconds from the clip's start, each as [name, value] in the setting's own units, such as KFTypeVolume (1 as recorded) or KFTypeCommonMaskFeather (0 to 1).
+key_values: Key named settings at offset microseconds from the clip's start, each as [name, value] in the setting's own units, such as KFTypeVolume (1 as recorded), KFTypeCommonMaskFeather (0 to 1), a clip in 3D's KFTypePositionZ, KFTypeRotationX or KFTypeRotationY, or a camera's KFTypeCameraLens (mm).
 {"op":"key_values","segment_id":"a","offset":2000000,"values":[["KFTypeVolume",0.2]]}
 
 unkey_values: Remove the keys on the named settings at offset microseconds from the clip's start; refused when none is there.

@@ -9,10 +9,10 @@ struct Params {
     eps: f32,
 }
 
-@group(0) @binding(0) var<storage, read> x: array<f32>;
-@group(0) @binding(1) var<storage, read> weight: array<f32>;
-@group(0) @binding(2) var<storage, read> bias: array<f32>;
-@group(0) @binding(3) var<storage, read_write> out: array<f32>;
+@group(0) @binding(0) var<storage, read> x: array<sf>;
+@group(0) @binding(1) var<storage, read> weight: array<sf>;
+@group(0) @binding(2) var<storage, read> bias: array<sf>;
+@group(0) @binding(3) var<storage, read_write> out: array<sf>;
 @group(0) @binding(4) var<uniform> p: Params;
 
 var<workgroup> part: array<f32, 64>;
@@ -63,7 +63,7 @@ fn main(
         var own = -3.4e38;
         var sum = 0.0;
         for (var i = index; i < p.width; i += 64u) {
-            let v = x[base + i];
+            let v = f32(x[base + i]);
             if (v > own) {
                 sum = fma(sum, exp(own - v), 1.0);
                 own = v;
@@ -74,31 +74,31 @@ fn main(
         let top = largest(index, own);
         let scale = 1.0 / total(index, sum * exp(own - top));
         for (var i = index; i < p.width; i += 64u) {
-            out[base + i] = exp(x[base + i] - top) * scale;
+            out[base + i] = sf(exp(f32(x[base + i]) - top) * scale);
         }
     } else if (p.mode == 1u) {
         var sum = 0.0;
         for (var i = index; i < p.width; i += 64u) {
-            sum += x[base + i];
+            sum += f32(x[base + i]);
         }
         let mean = total(index, sum) / count;
         var spread = 0.0;
         for (var i = index; i < p.width; i += 64u) {
-            let centred = x[base + i] - mean;
+            let centred = f32(x[base + i]) - mean;
             spread = fma(centred, centred, spread);
         }
         let scale = inverseSqrt(total(index, spread) / count + p.eps);
         for (var i = index; i < p.width; i += 64u) {
-            out[base + i] = fma((x[base + i] - mean) * scale, weight[i], bias[i]);
+            out[base + i] = sf(fma((f32(x[base + i]) - mean) * scale, f32(weight[i]), f32(bias[i])));
         }
     } else {
         var squares = 0.0;
         for (var i = index; i < p.width; i += 64u) {
-            squares = fma(x[base + i], x[base + i], squares);
+            squares = fma(f32(x[base + i]), f32(x[base + i]), squares);
         }
         let scale = 1.0 / max(sqrt(total(index, squares)), p.eps);
         for (var i = index; i < p.width; i += 64u) {
-            out[base + i] = x[base + i] * scale;
+            out[base + i] = sf(f32(x[base + i]) * scale);
         }
     }
 }

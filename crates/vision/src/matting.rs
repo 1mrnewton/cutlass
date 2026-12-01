@@ -17,8 +17,11 @@
 //! made; where a resize comes before a 1x1 convolution, the convolution
 //! runs first, on the smaller map.
 //!
-//! On the GPU the convolutions run in half precision, as burn ran them;
-//! attention, softmax and the norms stay in f32.
+//! On the GPU the convolutions run in half precision, as burn ran them,
+//! and the maps are kept in f16 between operations; attention, softmax
+//! and the norms work in f32. Storing in f16 takes a frame read at 1024
+//! from 173.9 to 171.1 ms on an M5 Pro, and at 768 from 107.6 to 104.0,
+//! with the worst point against PyTorch 9.7e-3 in place of 7.2e-3.
 //!
 //! The model was trained on squares: the frame is scaled to a square of
 //! [`MATTING_SIDE`] whatever its shape, and the matte scaled back.
@@ -31,7 +34,7 @@ use cutlass_ml::graph::{Act, Backend, Binary, ConvSpec, Cpu, Fill, Post, Resize,
 use cutlass_ml_gpu::{Gpu, GpuGraph};
 
 use crate::device::Compute;
-use crate::engine::{Place, Source, model_error, read_weights};
+use crate::engine::{Half, Place, Source, model_error, read_weights};
 use crate::matte_frame;
 use crate::{Image, Matte, Matter, VisionError};
 
@@ -1161,7 +1164,7 @@ enum Built {
     },
     Gpu {
         gpu: Arc<Gpu>,
-        half: bool,
+        half: Half,
         net: Box<Net<GpuGraph>>,
         masks: Masks<GpuGraph>,
     },
@@ -1208,7 +1211,7 @@ impl Matting {
         side: u32,
     ) -> Result<Self, VisionError> {
         check_side(side)?;
-        let built = match Place::of(compute, true)? {
+        let built = match Place::of(compute, Half::ALL)? {
             Place::Cpu => Built::Cpu {
                 net: Box::new(Net::new(&mut Cpu, weights).map_err(model_error)?),
                 masks: Masks::new(),

@@ -40,26 +40,52 @@ fn worst(got: &[f32], want: &[f32]) -> f32 {
         / top.max(1e-6)
 }
 
-/// Runs `f` on the CPU and the GPU and compares what it reads back.
+/// How far from the CPU a graph storing its maps in f16 may be, against
+/// the largest value wanted: each value is rounded to f16 going in and
+/// coming out, at most 2⁻¹¹ (4.9e-4) of itself each time, and a sum over
+/// the noise's values carries its inputs' roundings, which mostly cancel.
+/// Five such roundings of the largest value.
+const HALF_STORED: f32 = 2.5e-3;
+
+/// Runs `f` on the CPU and the GPU and compares what it reads back: on a
+/// graph storing f32 within `$within`, then on one storing f16 within
+/// that or [`HALF_STORED`], whichever is more, or within `half $half`
+/// where it is given.
 macro_rules! both {
-    ($gpu:expr, $what:expr, $within:expr, |$b:ident| $body:expr) => {
-        both!($gpu, GpuGraph::new, $what, $within, |$b| $body)
+    ($gpu:expr, $what:expr, $within:expr, half $half:expr, |$b:ident| $body:expr) => {
+        both!($gpu, GpuGraph::new, $what, $within, $half, |$b| $body)
     };
-    ($gpu:expr, $make:path, $what:expr, $within:expr, |$b:ident| $body:expr) => {{
+    ($gpu:expr, $what:expr, $within:expr, |$b:ident| $body:expr) => {
+        both!($gpu, GpuGraph::new, $what, $within, HALF_STORED, |$b| $body)
+    };
+    ($gpu:expr, $make:path, $what:expr, $within:expr, |$b:ident| $body:expr) => {
+        both!($gpu, $make, $what, $within, HALF_STORED, |$b| $body)
+    };
+    ($gpu:expr, $make:path, $what:expr, $within:expr, $half:expr, |$b:ident| $body:expr) => {{
         let want = {
             let mut cpu = Cpu;
             let $b = &mut cpu;
             let t = $body;
             $b.read(&t).unwrap()
         };
-        let got = {
-            let mut graph = $make(Arc::clone($gpu));
-            let $b = &mut graph;
-            let t = $body;
-            $b.read(&t).unwrap()
-        };
-        let off = worst(&got, &want);
-        assert!(off <= $within, "{}: {off}", $what);
+        for half in [false, true] {
+            let got = {
+                let mut graph = $make(Arc::clone($gpu));
+                if half {
+                    graph = graph.storing_half();
+                }
+                let $b = &mut graph;
+                let t = $body;
+                $b.read(&t).unwrap()
+            };
+            let off = worst(&got, &want);
+            let within = if half {
+                f32::max($within, $half)
+            } else {
+                $within
+            };
+            assert!(off <= within, "{}, f16 stored {half}: {off}", $what);
+        }
     }};
 }
 
@@ -370,10 +396,14 @@ fn norms_and_softmax_match_the_cpu() {
             .iter()
             .map(|v| v * 3.0 + 20.0)
             .collect();
+        // In f16 a value about 20 is rounded by up to 2⁻¹¹ of itself, 0.01:
+        // after the norm, 0.006 of a spread of 1.7 against the largest
+        // value of about 1.7.
         both!(
             &gpu,
             format!("group norm {groups} of {shape:?}"),
             2e-5,
+            half 4e-3,
             |b| {
                 let t = b.tensor(&x, shape).unwrap();
                 b.group_norm(&t, groups, 1e-5).unwrap()
@@ -893,6 +923,14 @@ fn a_long_chain_of_operations_in_one_pass_matches_the_cpu() {
     let got = chain(&mut b, &values, shape);
     let want = chain(&mut Cpu, &values, shape);
     assert!(worst(&got, &want) < 1e-5, "{}", worst(&got, &want));
+    // Stored in f16, each step rounds what it writes, and tanh's slope
+    // under 1 keeps the roundings from growing.
+    let got = chain(
+        &mut GpuGraph::new(Arc::clone(&gpu)).storing_half(),
+        &values,
+        shape,
+    );
+    assert!(worst(&got, &want) < HALF_STORED, "{}", worst(&got, &want));
 }
 
 /// How long a chain of tiny operations takes a step, recording and all.
@@ -994,20 +1032,34 @@ fn attention_in_passes_matches_the_cpu() {
             .attention(&cpu_in[0], &cpu_in[1], &cpu_in[2], &maps[..extras])
             .unwrap();
         let want = Cpu.read(&want).unwrap();
-        let mut b = GpuGraph::new(Arc::clone(&gpu));
-        let mut gpu_in = Vec::new();
-        tensors(&mut |values, shape| gpu_in.push(b.tensor(values, shape).unwrap()));
-        let maps = [&gpu_in[3], &gpu_in[4]];
-        let got =
-            super::attention_in_passes(&mut b, &gpu_in[0], &gpu_in[1], &gpu_in[2], &maps[..extras])
-                .unwrap()
-                .unwrap();
-        let got = b.read(&got).unwrap();
-        let off = worst(&got, &want);
-        assert!(
-            off <= 1e-5,
-            "attention in passes {images}x{heads} {m} by {n}, widths {d} and {dv}: {off}"
-        );
+        for half in [false, true] {
+            let mut b = GpuGraph::new(Arc::clone(&gpu));
+            if half {
+                b = b.storing_half();
+            }
+            let mut gpu_in = Vec::new();
+            tensors(&mut |values, shape| gpu_in.push(b.tensor(values, shape).unwrap()));
+            let maps = [&gpu_in[3], &gpu_in[4]];
+            let got = super::attention_in_passes(
+                &mut b,
+                &gpu_in[0],
+                &gpu_in[1],
+                &gpu_in[2],
+                &maps[..extras],
+            )
+            .unwrap()
+            .unwrap();
+            let got = b.read(&got).unwrap();
+            let off = worst(&got, &want);
+            // In f16 the scores are written out as well, each rounded by
+            // up to 2⁻¹¹ of itself: with scores up to about 8, 0.004 of
+            // each share.
+            let within = if half { 6e-3 } else { 1e-5 };
+            assert!(
+                off <= within,
+                "attention in passes {images}x{heads} {m} by {n}, widths {d} and {dv}, f16 stored {half}: {off}"
+            );
+        }
     }
 }
 
@@ -1197,6 +1249,30 @@ fn time_attention() {
             shown(4)
         );
     }
+}
+
+/// A graph storing f16 holds each value rounded to the nearest f16, odd
+/// counts too (its buffers are whole words), reads them back as they are
+/// held, and takes no map from a graph storing f32.
+#[test]
+fn a_graph_storing_half_holds_f16() {
+    let Some(gpu) = gpu() else { return };
+    let mut b = GpuGraph::new(Arc::clone(&gpu)).storing_half();
+    if !b.half_storage() {
+        eprintln!("skipped: no f16 on {}", gpu.name());
+        return;
+    }
+    let values = [0.1, -3.0, 65504.0, 1e-8, 70000.0];
+    let t = b.tensor(&values, Shape::rows(1, 5)).unwrap();
+    let got = b.read(&t).unwrap();
+    let want = [0.099_975_586, -3.0, 65504.0, 0.0, f32::INFINITY];
+    assert_eq!(got, want);
+    let doubled = b.binary(Binary::Add, &t, &t).unwrap();
+    assert_eq!(b.read(&doubled).unwrap()[..2], [0.199_951_17, -6.0]);
+    let mut full = GpuGraph::new(Arc::clone(&gpu));
+    let other = full.tensor(&values, Shape::rows(1, 5)).unwrap();
+    assert!(b.binary(Binary::Add, &t, &other).is_err());
+    assert!(full.unary(Act::Relu, &t).is_err());
 }
 
 #[test]

@@ -12,9 +12,9 @@ struct Params {
     pad2: u32,
 }
 
-@group(0) @binding(0) var<storage, read> x: array<f32>;
+@group(0) @binding(0) var<storage, read> x: array<sf>;
 @group(0) @binding(1) var<storage, read> stats: array<f32>;
-@group(0) @binding(2) var<storage, read_write> out: array<f32>;
+@group(0) @binding(2) var<storage, read_write> out: array<sf>;
 @group(0) @binding(3) var<uniform> p: Params;
 
 @compute @workgroup_size(256)
@@ -26,5 +26,5 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let channel = at % p.channels;
     let n = at / (p.channels * p.plane);
     let s = (n * p.groups + channel / p.per) * 2u;
-    out[at] = (x[at] - stats[s]) * stats[s + 1u];
+    out[at] = sf((f32(x[at]) - stats[s]) * stats[s + 1u]);
 }

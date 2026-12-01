@@ -2,11 +2,12 @@
 // source `floor(out * scale)`), 1 bilinear (`corners` set: the corner
 // pixels' centres meet), 2 bicubic with `a`, half-pixel centres and edges
 // held. `scale_y` and `scale_x` are the input over the output side,
-// worked out as the CPU works them out. `V` is one value: graph.rs
-// builds a second pipeline with four channels to a value, `c` then
-// counting fours.
+// worked out as the CPU works them out. `V` is one value, and `SV` one
+// as it is stored: graph.rs builds a second pipeline with four channels
+// to a value, `c` then counting fours.
 
 alias V = f32;
+alias SV = sf;
 
 struct Params {
     count: u32,
@@ -23,8 +24,8 @@ struct Params {
     pad0: u32,
 }
 
-@group(0) @binding(0) var<storage, read> x: array<V>;
-@group(0) @binding(1) var<storage, read_write> out: array<V>;
+@group(0) @binding(0) var<storage, read> x: array<SV>;
+@group(0) @binding(1) var<storage, read_write> out: array<SV>;
 @group(0) @binding(2) var<uniform> p: Params;
 
 fn at(n: u32, y: u32, xx: u32, channel: u32) -> u32 {
@@ -79,13 +80,13 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let x1 = min(x0 + 1u, p.in_w - 1u);
         let ly = sy - f32(y0);
         let lx = sx - f32(x0);
-        let a = x[at(n, y0, x0, channel)];
-        let b = x[at(n, y0, x1, channel)];
-        let c = x[at(n, y1, x0, channel)];
-        let d = x[at(n, y1, x1, channel)];
+        let a = V(x[at(n, y0, x0, channel)]);
+        let b = V(x[at(n, y0, x1, channel)]);
+        let c = V(x[at(n, y1, x0, channel)]);
+        let d = V(x[at(n, y1, x1, channel)]);
         let top = a + (b - a) * lx;
         let bottom = c + (d - c) * lx;
-        out[i] = top + (bottom - top) * ly;
+        out[i] = SV(top + (bottom - top) * ly);
     } else {
         let sy = (f32(oy) + 0.5) * p.scale_y - 0.5;
         let sx = (f32(ox) + 0.5) * p.scale_x - 0.5;
@@ -99,10 +100,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             var line = V(0.0);
             for (var k = 0; k < 4; k++) {
                 let xx = u32(clamp(i32(bx) + k - 1, 0, i32(p.in_w) - 1));
-                line += wx[k] * x[at(n, yy, xx, channel)];
+                line += wx[k] * V(x[at(n, yy, xx, channel)]);
             }
             sum += wy[j] * line;
         }
-        out[i] = sum;
+        out[i] = SV(sum);
     }
 }

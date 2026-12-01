@@ -1,5 +1,6 @@
 //! The operations a [`Recorder`] records.
 
+use crate::shaders::Products;
 use crate::{GpuError, Linear, Recorder, Tensor};
 
 /// What a linear layer does with its answer before it is stored.
@@ -186,6 +187,20 @@ impl Recorder<'_> {
         b_transposed: bool,
         c: (&Tensor, Strided),
     ) -> Result<(), GpuError> {
+        self.product(None, size, a, b, b_transposed, c)
+    }
+
+    /// [`Self::matmul`] by `products`, or by the GPU's own for maps
+    /// stored in f32.
+    pub(crate) fn product(
+        &mut self,
+        products: Option<&Products>,
+        size: Product,
+        a: (&Tensor, Strided),
+        b: (&Tensor, Strided),
+        b_transposed: bool,
+        c: (&Tensor, Strided),
+    ) -> Result<(), GpuError> {
         let (b_rows, b_columns) = if b_transposed {
             (size.n, size.k)
         } else {
@@ -228,10 +243,11 @@ impl Recorder<'_> {
         };
         let fours =
             size.m > 64 && size.k.is_multiple_of(4) && whole(a.1) && (!b_transposed || whole(b.1));
+        let products = products.unwrap_or(&self.gpu.pipelines.products);
         let (rows, pipeline) = if fours {
-            (128, &self.gpu.pipelines.matmul4[usize::from(b_transposed)])
+            (128, &products.matmul4[usize::from(b_transposed)])
         } else {
-            (64, &self.gpu.pipelines.matmul)
+            (64, &products.matmul)
         };
         let groups = (
             self.gpu.groups(size.n.div_ceil(64))?,

@@ -24,7 +24,7 @@ use cutlass_ml::graph::{Act, Backend, Binary, ConvSpec, Cpu, Post, Shape};
 use cutlass_ml_gpu::GpuGraph;
 
 use crate::device::Compute;
-use crate::engine::{Place, Source, model_error};
+use crate::engine::{Half, Place, Source, model_error};
 use crate::matte_net::{self, resize};
 use crate::{Image, Matte, Matter, VisionError, matte_frame};
 
@@ -465,7 +465,7 @@ impl HumanSeg {
     /// The model from weights by name, built for `compute`, in full
     /// precision.
     pub(crate) fn from(weights: &dyn Source, compute: Compute) -> Result<Self, VisionError> {
-        let net = match Place::of(compute, false)? {
+        let net = match Place::of(compute, Half::NONE)? {
             Place::Cpu => Built::Cpu(Box::new(Net::new(&mut Cpu, weights).map_err(model_error)?)),
             Place::Gpu { gpu, half } => {
                 let mut b = Place::graph(&gpu, half);

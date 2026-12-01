@@ -77,8 +77,10 @@ pub struct Gpu {
     name: String,
     /// One word, bound where a shader's input goes unread.
     nothing: wgpu::Buffer,
-    /// The graph operations' pipelines, built when first asked for.
+    /// The graph operations' pipelines, built when first asked for: for
+    /// maps stored in f32, and for maps stored in f16.
     graph: std::sync::OnceLock<std::sync::Arc<graph::Pipelines>>,
+    graph_half: std::sync::OnceLock<std::sync::Arc<graph::Pipelines>>,
     /// Buffers no tensor holds any more, kept to be used again.
     pool: std::sync::Arc<graph::Pool>,
 }
@@ -179,6 +181,7 @@ impl Gpu {
             name: format!("{} ({:?})", info.name, info.backend),
             nothing,
             graph: std::sync::OnceLock::new(),
+            graph_half: std::sync::OnceLock::new(),
             pool: std::sync::Arc::default(),
         })
     }
@@ -320,10 +323,26 @@ impl Gpu {
     ///
     /// [`GpuError::Lost`] when the device stops before the copy is read.
     pub fn read(&self, tensor: &Tensor) -> Result<Vec<f32>, GpuError> {
-        if tensor.len == 0 {
+        let bytes = self.read_bytes(&tensor.buffer, tensor.len * 4)?;
+        Ok(bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|word| f32::from_le_bytes(*word))
+            .collect())
+    }
+
+    /// The first `bytes` of `buffer`, read as [`Self::read`] reads: a
+    /// whole number of words, so a little past `bytes` when it is not.
+    pub(crate) fn read_bytes(
+        &self,
+        buffer: &wgpu::Buffer,
+        bytes: usize,
+    ) -> Result<Vec<u8>, GpuError> {
+        if bytes == 0 {
             return Ok(Vec::new());
         }
-        let size = u64::try_from(tensor.len * 4).map_err(|_| GpuError::Shape)?;
+        let size = u64::try_from(bytes.next_multiple_of(4)).map_err(|_| GpuError::Shape)?;
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size,
@@ -333,7 +352,7 @@ impl Gpu {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        encoder.copy_buffer_to_buffer(&tensor.buffer, 0, &staging, 0, size);
+        encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, size);
         self.queue.submit([encoder.finish()]);
         let slice = staging.slice(..);
         let (sender, receiver) = mpsc::channel();
@@ -347,16 +366,10 @@ impl Gpu {
             .recv()
             .map_err(|error| GpuError::Lost(error.to_string()))?
             .map_err(|error| GpuError::Lost(error.to_string()))?;
-        let values = {
-            let view = slice
-                .get_mapped_range()
-                .map_err(|error| GpuError::Lost(error.to_string()))?;
-            view.as_chunks::<4>()
-                .0
-                .iter()
-                .map(|word| f32::from_le_bytes(*word))
-                .collect()
-        };
+        let values = slice
+            .get_mapped_range()
+            .map_err(|error| GpuError::Lost(error.to_string()))?
+            .to_vec();
         staging.unmap();
         Ok(values)
     }

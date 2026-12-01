@@ -8,7 +8,9 @@
 //!
 //! On the GPU the model runs in half precision, as burn ran it, which on
 //! an Apple GPU is about one and a half times as fast; a byte comes out
-//! the same or a level or two apart.
+//! the same or a level or two apart. Its maps stay in f32 between the
+//! convolutions: kept in f16 a 720p frame took 442 ms in place of 432 (the
+//! middle of five runs on an M5 Pro).
 //!
 //! A frame is read in tiles so memory stays flat at any size. Each tile
 //! carries [`REACH`] pixels of its neighbours, as far as one output pixel
@@ -21,7 +23,7 @@ use cutlass_ml::graph::{Act, Backend, Binary, ConvSpec, Cpu, Post, Resize, Shape
 use cutlass_ml_gpu::GpuGraph;
 
 use crate::device::Compute;
-use crate::engine::{Place, Source, model_error};
+use crate::engine::{Half, Place, Source, model_error};
 use crate::{Image, VisionError};
 
 /// The weights, in the folder passed to [`Enhancer::load`]: the
@@ -138,7 +140,7 @@ impl Enhancer {
 
     /// The model from weights by name, built for `compute`.
     pub(crate) fn from(weights: &dyn Source, compute: Compute) -> Result<Self, VisionError> {
-        let net = match Place::of(compute, true)? {
+        let net = match Place::of(compute, Half::MULTIPLY)? {
             Place::Cpu => Net::Cpu(Srvgg::new(&mut Cpu, weights).map_err(model_error)?),
             Place::Gpu { gpu, half } => {
                 let mut b = Place::graph(&gpu, half);

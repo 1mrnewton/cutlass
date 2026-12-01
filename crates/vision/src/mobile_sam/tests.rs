@@ -124,7 +124,7 @@ impl MobileSam {
         match &self.net {
             Net::Cpu(sam) => Cpu.read(&sam.frame.as_ref().unwrap().embeddings),
             Net::Gpu { gpu, sam } => {
-                Place::graph(gpu, false).read(&sam.frame.as_ref().unwrap().embeddings)
+                Place::graph(gpu, Half::NONE).read(&sam.frame.as_ref().unwrap().embeddings)
             }
         }
         .unwrap()

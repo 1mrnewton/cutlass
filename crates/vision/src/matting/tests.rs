@@ -156,7 +156,7 @@ fn the_gpu_makes_what_the_cpu_makes() {
     }
     let gpu = Gpu::shared().unwrap();
     let cpu = kept_on(&mut Cpu, 128);
-    for half in [false, true] {
+    for half in [Half::NONE, Half::MULTIPLY, Half::ALL] {
         let got = kept_on(&mut Place::graph(&gpu, half), 128);
         assert_eq!(got.len(), cpu.len());
         let worst = got
@@ -165,9 +165,9 @@ fn the_gpu_makes_what_the_cpu_makes() {
             .map(|(a, b)| (a - b).abs())
             .fold(0.0, f32::max);
         // Half precision keeps its tiles in f16 and sums in f32.
-        let bound = if half { 1e-3 } else { 1e-5 };
-        real::say(&format!("made-up weights, half {half}: worst {worst}"));
-        assert!(worst < bound, "half {half}: worst {worst}");
+        let bound = if half == Half::NONE { 1e-5 } else { 1e-3 };
+        real::say(&format!("made-up weights, {half:?}: worst {worst}"));
+        assert!(worst < bound, "{half:?}: worst {worst}");
     }
 }
 
@@ -627,7 +627,7 @@ fn matting_profile_on_the_gpu() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(1024);
-    let mut graph = Place::graph(&gpu, true);
+    let mut graph = Place::graph(&gpu, Half::ALL);
     let sync = graph.tensor(&[0.0], Shape::image(1, 1, 1)).unwrap();
     let mut b = Timed {
         b: &mut graph,
@@ -681,7 +681,7 @@ fn matting_profile_on_the_gpu() {
     }
     // Unsynced: how long recording takes against the whole run.
     {
-        let mut plain = Place::graph(&gpu, true);
+        let mut plain = Place::graph(&gpu, Half::ALL);
         let net = Net::new(&mut plain, &weights).unwrap();
         let mut masks = Masks::new();
         for _ in 0..3 {

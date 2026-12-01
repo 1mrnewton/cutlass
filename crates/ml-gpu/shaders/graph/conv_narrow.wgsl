@@ -40,8 +40,8 @@ struct Params {
 
 @group(0) @binding(1) var<storage, read> w: array<f32>;
 @group(0) @binding(2) var<storage, read> extra: array<f32>;
-@group(0) @binding(3) var<storage, read> residual: array<f32>;
-@group(0) @binding(4) var<storage, read_write> out: array<f32>;
+@group(0) @binding(3) var<storage, read> residual: array<sf>;
+@group(0) @binding(4) var<storage, read_write> out: array<sf>;
 @group(0) @binding(5) var<uniform> p: Params;
 
 // 64 steps by `COLS` vectors of columns.
@@ -165,7 +165,7 @@ fn main(
                     if (col < p.n) {
                         let channel = g * p.n + col;
                         let at = (p.first + row) * p.out_c + channel;
-                        out[at] = finish(sum[i], channel, at);
+                        out[at] = sf(finish(sum[i], channel, at));
                     }
                 }
             }

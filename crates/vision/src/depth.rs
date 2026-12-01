@@ -13,9 +13,13 @@
 //! folded into the linear before them, and attention's into its query.
 //!
 //! The frame is scaled so its short side is [`DEPTH_SIDE`] and both sides
-//! are whole patches. The model runs in full precision: depth is turned
+//! are whole patches. The model works in full precision: depth is turned
 //! into the direction each surface faces, which reads small differences
-//! between neighbours.
+//! between neighbours. On the GPU it keeps its maps between operations
+//! in f16 all the same: against transformers the worst point moves from
+//! 3.2e-5 of the depth's spread to 2.4e-3 (the mean to 1.8e-4), under
+//! the 1/255 the relight job keeps depth in, and a frame read at 518
+//! goes from 87.7 to 81.9 ms on an M5 Pro.
 
 use std::path::Path;
 use std::sync::Mutex;
@@ -25,7 +29,7 @@ use cutlass_ml::graph::{Act, Backend, Binary, ConvSpec, Cpu, Fill, Post, Resize,
 use cutlass_ml_gpu::GpuGraph;
 
 use crate::device::Compute;
-use crate::engine::{Place, Source, model_error};
+use crate::engine::{Half, Place, Source, model_error};
 use crate::{Image, VisionError};
 
 /// The weights, in the folder passed to [`DepthModel::load`]: the
@@ -631,10 +635,10 @@ impl DepthModel {
         })
     }
 
-    /// The model from weights by name, built for `compute`, in full
-    /// precision.
+    /// The model from weights by name, built for `compute`, working in
+    /// full precision on maps stored in half.
     pub(crate) fn from(weights: &dyn Source, compute: Compute) -> Result<Self, VisionError> {
-        let net = match Place::of(compute, false)? {
+        let net = match Place::of(compute, Half::STORE)? {
             Place::Cpu => Built::Cpu(Box::new(Net::new(&mut Cpu, weights).map_err(model_error)?)),
             Place::Gpu { gpu, half } => {
                 let mut b = Place::graph(&gpu, half);

@@ -40,11 +40,11 @@ struct Params {
     pad2: u32,
 }
 
-@group(0) @binding(0) var<storage, read> x: array<f32>;
+@group(0) @binding(0) var<storage, read> x: array<sf>;
 @group(0) @binding(1) var<storage, read> w: array<f32>;
 @group(0) @binding(2) var<storage, read> extra: array<f32>;
-@group(0) @binding(3) var<storage, read> residual: array<f32>;
-@group(0) @binding(4) var<storage, read_write> out: array<f32>;
+@group(0) @binding(3) var<storage, read> residual: array<sf>;
+@group(0) @binding(4) var<storage, read_write> out: array<sf>;
 @group(0) @binding(5) var<uniform> p: Params;
 
 // Step `s` of the 16 by the tile's 128 rows, four to a vector; step `s`
@@ -117,7 +117,7 @@ fn main(
                     ok = ok && iy >= 0 && ix >= 0 && iy < i32(p.in_h) && ix < in_w;
                 }
                 if (ok) {
-                    four[i] = x[s.x + offset];
+                    four[i] = f32(x[s.x + offset]);
                 }
             }
             tile_a[lane * 32u + block * 4u + q] = vec4<hf>(four);
@@ -178,7 +178,7 @@ fn main(
                     if (col < p.n) {
                         let channel = g * p.n + col;
                         let at = (p.first + row) * p.out_c + channel;
-                        out[at] = finish(f32(sum[j]), channel, at);
+                        out[at] = sf(finish(f32(sum[j]), channel, at));
                     }
                 }
             }

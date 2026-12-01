@@ -25,10 +25,10 @@ struct Params {
     pad1: u32,
 }
 
-@group(0) @binding(0) var<storage, read> cols: array<f32>;
+@group(0) @binding(0) var<storage, read> cols: array<sf>;
 @group(0) @binding(1) var<storage, read> extra: array<f32>;
-@group(0) @binding(2) var<storage, read> residual: array<f32>;
-@group(0) @binding(3) var<storage, read_write> out: array<f32>;
+@group(0) @binding(2) var<storage, read> residual: array<sf>;
+@group(0) @binding(3) var<storage, read_write> out: array<sf>;
 @group(0) @binding(4) var<uniform> p: Params;
 
 @compute @workgroup_size(256)
@@ -58,8 +58,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 continue;
             }
             let ix = u32(reach_x) / p.sw;
-            sum += cols[((n * p.in_h + iy) * p.in_w + ix) * width + (ky * p.kw + kx) * c + channel];
+            sum += f32(cols[((n * p.in_h + iy) * p.in_w + ix) * width + (ky * p.kw + kx) * c + channel]);
         }
     }
-    out[at] = finish(sum, channel, at);
+    out[at] = sf(finish(sum, channel, at));
 }

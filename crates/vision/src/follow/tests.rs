@@ -689,7 +689,7 @@ fn follow_profile_on_the_gpu() {
         return;
     };
     let pixels = pixels(&still, FOLLOW_SIDE).unwrap();
-    let mut b = Place::graph(gpu, false);
+    let mut b = Place::graph(gpu, Half::NONE);
     let tokens = (side / TOKEN) * (side / TOKEN);
     let rows = MEMORIES * tokens + POINTERS * 4;
     let gathered = Gathered {

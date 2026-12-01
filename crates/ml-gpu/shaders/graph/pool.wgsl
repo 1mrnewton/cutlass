@@ -21,8 +21,8 @@ struct Params {
     pad2: u32,
 }
 
-@group(0) @binding(0) var<storage, read> x: array<f32>;
-@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+@group(0) @binding(0) var<storage, read> x: array<sf>;
+@group(0) @binding(1) var<storage, read_write> out: array<sf>;
 @group(0) @binding(2) var<uniform> p: Params;
 
 @compute @workgroup_size(256)
@@ -46,10 +46,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         var sum = 0.0;
         for (var y = y0; y < y1; y++) {
             for (var x1i = x0; x1i < x1; x1i++) {
-                sum += x[((image + y) * p.in_w + x1i) * p.c + channel];
+                sum += f32(x[((image + y) * p.in_w + x1i) * p.c + channel]);
             }
         }
-        out[at] = sum / f32((y1 - y0) * (x1 - x0));
+        out[at] = sf(sum / f32((y1 - y0) * (x1 - x0)));
     } else {
         var top = bitcast<f32>(0xff800000u);
         for (var ky = 0u; ky < p.kh; ky++) {
@@ -62,9 +62,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 if (ix < 0 || u32(ix) >= p.in_w) {
                     continue;
                 }
-                top = max(top, x[((image + u32(iy)) * p.in_w + u32(ix)) * p.c + channel]);
+                top = max(top, f32(x[((image + u32(iy)) * p.in_w + u32(ix)) * p.c + channel]));
             }
         }
-        out[at] = top;
+        out[at] = sf(top);
     }
 }

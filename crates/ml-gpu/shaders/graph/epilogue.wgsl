@@ -12,7 +12,7 @@ fn finish(sum: f32, channel: u32, at: u32) -> f32 {
         v *= extra[p.out_c + channel];
     }
     if ((p.flags & 8u) != 0u) {
-        v += residual[at];
+        v += f32(residual[at]);
     }
     var slope = 0.0;
     if ((p.flags & 4u) != 0u) {

@@ -267,17 +267,17 @@ fn the_gpu_makes_the_frames_the_cpu_makes() {
     let frames = clip(4, w, h);
     let (want, _) = run(&cpu, &frames, w, h);
     assert_varied(&want[1]);
-    for half in [false, true] {
+    for half in [Half::NONE, Half::ALL] {
         let place = Place::Gpu {
             gpu: Gpu::shared().unwrap(),
             half,
         };
         let gpu = Denoiser::built(&weights, place).unwrap();
         let (got, _) = run(&gpu, &frames, w, h);
-        let allowed = if half { 2 } else { 1 };
+        let allowed = if half == Half::ALL { 2 } else { 1 };
         assert!(
             worst(&want, &got) <= allowed,
-            "half {half}: {}",
+            "{half:?}: {}",
             worst(&want, &got)
         );
     }

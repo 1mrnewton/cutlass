@@ -21,17 +21,17 @@ struct Params {
     pad0: u32,
 }
 
-@group(0) @binding(0) var<storage, read> x: array<f32>;
-@group(0) @binding(1) var<storage, read> offsets: array<f32>;
-@group(0) @binding(2) var<storage, read> mask: array<f32>;
-@group(0) @binding(3) var<storage, read_write> cols: array<f32>;
+@group(0) @binding(0) var<storage, read> x: array<sf>;
+@group(0) @binding(1) var<storage, read> offsets: array<sf>;
+@group(0) @binding(2) var<storage, read> mask: array<sf>;
+@group(0) @binding(3) var<storage, read_write> cols: array<sf>;
 @group(0) @binding(4) var<uniform> p: Params;
 
 fn pick(n: u32, y: f32, x0: f32, ci: u32) -> f32 {
     if (y < 0.0 || x0 < 0.0 || y >= f32(p.in_h) || x0 >= f32(p.in_w)) {
         return 0.0;
     }
-    return x[((n * p.in_h + u32(y)) * p.in_w + u32(x0)) * p.in_c + ci];
+    return f32(x[((n * p.in_h + u32(y)) * p.in_w + u32(x0)) * p.in_c + ci]);
 }
 
 @compute @workgroup_size(256)
@@ -53,9 +53,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let n = rest / p.out_h;
     let ky = k / p.kw;
     let kx = k % p.kw;
-    let dy = offsets[pixel * 2u * taps + 2u * k];
-    let dx = offsets[pixel * 2u * taps + 2u * k + 1u];
-    let m = mask[pixel * taps + k];
+    let dy = f32(offsets[pixel * 2u * taps + 2u * k]);
+    let dx = f32(offsets[pixel * 2u * taps + 2u * k + 1u]);
+    let m = f32(mask[pixel * taps + k]);
     let sy = f32(oy * p.sh + ky * p.dh) - f32(p.pt) + dy;
     let sx = f32(ox * p.sw + kx * p.dw) - f32(p.pl) + dx;
     var v = 0.0;
@@ -70,5 +70,5 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             + ly * lx * pick(n, y0 + 1.0, x0 + 1.0, ci);
         v *= m;
     }
-    cols[at] = v;
+    cols[at] = sf(v);
 }

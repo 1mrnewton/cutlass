@@ -13,7 +13,7 @@ struct Params {
     pad2: u32,
 }
 
-@group(0) @binding(0) var<storage, read> x: array<f32>;
+@group(0) @binding(0) var<storage, read> x: array<sf>;
 @group(0) @binding(1) var<storage, read_write> stats: array<f32>;
 @group(0) @binding(2) var<uniform> p: Params;
 
@@ -44,12 +44,12 @@ fn main(
     let base = n * p.plane * p.channels + g * p.per;
     var sum = 0.0;
     for (var i = index; i < count; i += 256u) {
-        sum += x[base + (i / p.per) * p.channels + i % p.per];
+        sum += f32(x[base + (i / p.per) * p.channels + i % p.per]);
     }
     let mean = total(index, sum) / f32(count);
     var spread = 0.0;
     for (var i = index; i < count; i += 256u) {
-        let d = x[base + (i / p.per) * p.channels + i % p.per] - mean;
+        let d = f32(x[base + (i / p.per) * p.channels + i % p.per]) - mean;
         spread = fma(d, d, spread);
     }
     let variance = total(index, spread) / f32(count);

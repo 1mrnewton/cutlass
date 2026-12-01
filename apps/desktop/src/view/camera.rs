@@ -139,7 +139,7 @@ fn position_section(
         }
         let depth = (pose.z * half_width).round();
         let reach = DEPTH_REACH * half_width;
-        let moved = setting_row(shell, ui, KeyedSetting::CameraDepth, true, |ui| {
+        let moved = setting_row(shell, ui, KeyedSetting::Depth, true, |ui| {
             slider(
                 ui,
                 state,

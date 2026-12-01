@@ -77,6 +77,7 @@ mod reframe;
 mod relight;
 mod removal;
 mod render;
+mod scene;
 mod select;
 mod shape;
 mod slip;
@@ -17439,22 +17440,84 @@ mod tests {
     }
 
     #[test]
+    fn the_scene_map_moves_a_clip_and_the_camera_in_depth_one_step_a_drag() {
+        let temp = Temp::new();
+        let mut desktop = camera_desktop(&temp);
+        let camera = desktop.selected().cloned().unwrap();
+        let picture = SegmentId::new("picture");
+        // The camera put the flat picture in 3D; the map shows both.
+        let map = desktop.scene_map().unwrap();
+        assert_eq!(map.camera.segment_id.as_ref(), Some(&camera));
+        let start = desktop.space_place(&picture).unwrap();
+        let before = desktop.draft().unwrap().clone();
+        // A drag: three moves while held, one undo step.
+        desktop.hold_edits(true);
+        for step in 1..=3 {
+            let by = f64::from(step) * 0.1;
+            desktop
+                .place_in_space(&picture, start[0] + by, start[1] - by)
+                .unwrap();
+        }
+        desktop.hold_edits(false);
+        assert_eq!(desktop.selected(), Some(&picture), "the press picks it");
+        let moved = desktop.space_place(&picture).unwrap();
+        assert!((moved[0] - start[0] - 0.3).abs() < 1e-9);
+        assert!((moved[1] - start[1] + 0.3).abs() < 1e-9);
+        desktop.undo().unwrap();
+        assert_eq!(
+            desktop.draft().unwrap().tracks,
+            before.tracks,
+            "one undo step"
+        );
+        // The camera moves by its own pose; its height stays.
+        desktop.select(Some(camera.clone()));
+        desktop.set_camera_place(0.0, 0.2).unwrap();
+        desktop.place_in_space(&camera, -0.4, 0.6).unwrap();
+        let pose = desktop.camera().unwrap().pose;
+        assert_eq!((pose.x, pose.y, pose.z), (-0.4, 0.2, 0.6));
+        assert_eq!(desktop.space_place(&camera), Some([-0.4, 0.6]));
+        // A flat clip is not in the scene.
+        desktop.undo().unwrap();
+        desktop.undo().unwrap();
+        desktop.undo().unwrap();
+        assert!(desktop.space_place(&picture).is_none());
+        assert!(desktop.place_in_space(&picture, 0.0, 0.0).is_err());
+    }
+
+    #[test]
+    fn a_keyed_depth_on_a_clip_is_keyed_from_the_map() {
+        let temp = Temp::new();
+        let mut desktop = camera_desktop(&temp);
+        let picture = SegmentId::new("picture");
+        desktop.select(Some(picture.clone()));
+        desktop
+            .toggle_setting_key(super::KeyedSetting::Depth)
+            .unwrap();
+        desktop.seek(Micros(3_000_000));
+        let start = desktop.space_place(&picture).unwrap();
+        desktop
+            .place_in_space(&picture, start[0], start[1] - 0.5)
+            .unwrap();
+        assert!((desktop.space_place(&picture).unwrap()[1] - (start[1] - 0.5)).abs() < 1e-9);
+        desktop.seek(Micros(1_000_000));
+        assert!((desktop.space_place(&picture).unwrap()[1] - start[1]).abs() < 1e-9);
+    }
+
+    #[test]
     fn a_keyed_camera_value_is_keyed_where_the_playhead_is() {
         let temp = Temp::new();
         let mut desktop = camera_desktop(&temp);
         // Key the depth at 1 s, then at 3 s set it: a second key, the first
         // kept.
         desktop
-            .toggle_setting_key(super::KeyedSetting::CameraDepth)
+            .toggle_setting_key(super::KeyedSetting::Depth)
             .unwrap();
         desktop.seek(Micros(3_000_000));
         desktop.set_camera_depth(-0.6).unwrap();
         assert_eq!(desktop.camera().unwrap().pose.z, -0.6);
         desktop.seek(Micros(1_000_000));
         assert_eq!(desktop.camera().unwrap().pose.z, 0.0);
-        let keys = desktop
-            .setting_keys(super::KeyedSetting::CameraDepth)
-            .unwrap();
+        let keys = desktop.setting_keys(super::KeyedSetting::Depth).unwrap();
         assert_eq!(keys.times.len(), 2);
         // Only the depth is keyed; the lens and tilt still set the clip.
         assert!(

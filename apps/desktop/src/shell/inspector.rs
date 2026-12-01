@@ -67,8 +67,9 @@ pub enum KeyedSetting {
     MotionBlurBlend,
     /// Where a camera stands across and up.
     CameraPosition,
-    /// How far back a camera stands.
-    CameraDepth,
+    /// How far toward the viewer a clip in 3D stands, or how far back a
+    /// camera does.
+    Depth,
     /// How far a camera looks up.
     CameraTilt,
     /// How far a camera looks right.
@@ -130,7 +131,7 @@ impl KeyedSetting {
             Self::MotionBlurBlend => &cutlass_model::MOTION_BLUR_BLEND_KEYS,
             Self::TextColor => &cutlass_model::TEXT_COLOR_KEYS,
             Self::CameraPosition => &cutlass_model::POSITION_KEYS,
-            Self::CameraDepth => &[cutlass_model::POSITION_Z_KEY],
+            Self::Depth => &[cutlass_model::POSITION_Z_KEY],
             Self::CameraTilt => &[cutlass_model::ROTATION_X_KEY],
             Self::CameraPan => &[cutlass_model::ROTATION_Y_KEY],
             Self::CameraRoll => &cutlass_model::ROTATION_KEYS,
@@ -675,7 +676,7 @@ impl Shell {
                 }
                 KeyedSetting::TextColor => "a color key belongs on text".to_owned(),
                 KeyedSetting::CameraPosition
-                | KeyedSetting::CameraDepth
+                | KeyedSetting::Depth
                 | KeyedSetting::CameraTilt
                 | KeyedSetting::CameraPan
                 | KeyedSetting::CameraRoll
@@ -795,8 +796,12 @@ impl Shell {
                 }
                 unit_rgb(&inspection.text_color).to_vec()
             }
+            // A clip in 3D keys its depth as a camera does.
+            KeyedSetting::Depth if self.camera().is_none() => {
+                vec![self.space_place(self.selected()?)?[1]]
+            }
             KeyedSetting::CameraPosition
-            | KeyedSetting::CameraDepth
+            | KeyedSetting::Depth
             | KeyedSetting::CameraTilt
             | KeyedSetting::CameraPan
             | KeyedSetting::CameraRoll

@@ -92,7 +92,7 @@ impl Shell {
     /// How far the camera stands back from where the default camera does,
     /// in half canvas widths: negative is closer in.
     pub fn set_camera_depth(&mut self, z: f64) -> Result<(), ShellError> {
-        self.set_camera_space(KeyedSetting::CameraDepth, z, |space| space.z = z)
+        self.set_camera_space(KeyedSetting::Depth, z, |space| space.z = z)
     }
 
     /// How far the camera looks up, in degrees.
@@ -138,7 +138,7 @@ impl Shell {
     /// Put the camera back where the default camera stands, its depth
     /// too, as one undo step. Keyed parts are keyed back at the playhead.
     pub fn reset_camera_position(&mut self) -> Result<(), ShellError> {
-        self.reset_camera(&[KeyedSetting::CameraPosition, KeyedSetting::CameraDepth])
+        self.reset_camera(&[KeyedSetting::CameraPosition, KeyedSetting::Depth])
     }
 
     /// Point the camera straight ahead, level, as one undo step. Keyed
@@ -182,7 +182,7 @@ impl Shell {
                     segment_id: segment_id.clone(),
                     degrees: 0.0,
                 }),
-                KeyedSetting::CameraDepth => space.z = 0.0,
+                KeyedSetting::Depth => space.z = 0.0,
                 KeyedSetting::CameraTilt => space.rotation_x = 0.0,
                 KeyedSetting::CameraPan => space.rotation_y = 0.0,
                 _ => {}
@@ -203,7 +203,7 @@ impl Shell {
         let pose = self.camera()?.pose;
         Some(match setting {
             KeyedSetting::CameraPosition => vec![pose.x, pose.y],
-            KeyedSetting::CameraDepth => vec![pose.z],
+            KeyedSetting::Depth => vec![pose.z],
             KeyedSetting::CameraTilt => vec![pose.tilt],
             KeyedSetting::CameraPan => vec![pose.pan],
             KeyedSetting::CameraRoll => vec![pose.roll],

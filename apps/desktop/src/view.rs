@@ -33,6 +33,7 @@ mod reframe;
 mod relight;
 mod remove_bg;
 mod retouch;
+mod scene;
 mod shape;
 mod speed;
 mod template;
@@ -256,6 +257,8 @@ pub struct ViewState {
     track_drag: Option<(f64, f64)>,
     /// A move, scale or turn of a clip on the preview in flight.
     stage_drag: Option<StageDrag>,
+    /// The top view in the preview's corner.
+    scene_map: scene::SceneMapState,
     /// A drag on a handle of the mask in hand.
     mask_drag: Option<cutlass_editor::MaskGesture>,
     /// The canvas pixels a brush has gone through in this stroke.
@@ -390,6 +393,7 @@ impl Default for ViewState {
             preview_frame: Rect::NOTHING,
             track_drag: None,
             stage_drag: None,
+            scene_map: scene::SceneMapState::default(),
             mask_drag: None,
             brush_trace: Vec::new(),
             draw_trace: Vec::new(),
@@ -4825,6 +4829,11 @@ fn preview_panel(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
     } else {
         view.mask_drag = None;
         view.brush_trace.clear();
+    }
+    if staging {
+        scene::scene_layer(shell, ui, &mut view.scene_map, frame);
+    } else {
+        view.scene_map.drag = None;
     }
     transport_bar(shell, ui, view, transport);
 }
@@ -22204,6 +22213,52 @@ mod tests {
             Some("cutlass-camera-dolly-zoom".to_owned())
         );
         picture(&mut harness, "dolly");
+        // The top view: drag the card's line up the map, away from the
+        // camera.
+        harness.state_mut().0.seek(Micros(1_000_000));
+        picture(&mut harness, "map");
+        let card = SegmentId::new("card");
+        let before = harness.state().0.space_place(&card).unwrap();
+        let map = harness.state().0.scene_map().unwrap();
+        let room = scene::open_room(harness.state().1.preview_frame);
+        let fit = scene::MapFit::of(map.bounds(), room);
+        let line = map
+            .cards
+            .iter()
+            .find(|line| line.segment_id == card)
+            .unwrap()
+            .ends;
+        let from = fit.screen(
+            room,
+            [
+                (line[0][0] + line[1][0]) / 2.0,
+                (line[0][1] + line[1][1]) / 2.0,
+            ],
+        );
+        let to = from - Vec2::new(0.0, 30.0);
+        harness.hover_at(from);
+        harness.run_steps(1);
+        harness.event(egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        for step in 1..=6 {
+            harness.hover_at(from + (to - from) * (step as f32 / 6.0));
+            harness.run_steps(1);
+        }
+        harness.event(egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(2);
+        let after = harness.state().0.space_place(&card).unwrap();
+        assert_eq!(harness.state().0.selected(), Some(&card));
+        assert!(after[1] < before[1] - 0.1, "{before:?} to {after:?}");
+        picture(&mut harness, "dragged");
         drop(harness);
         let _ = std::fs::remove_dir_all(&temp);
     }

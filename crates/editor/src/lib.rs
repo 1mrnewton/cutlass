@@ -63,8 +63,8 @@ pub use act::{can_cut_at, clip_under, delete_side, frame_margin};
 pub use animation::{ClipAnimation, ClipAnimations, clip_animations};
 pub use append::{Append, AppendLane, append_placement, free_row, material_span};
 pub use camera_shelf::{
-    CAMERA_CARD_PREFIX, CameraSketch, camera_cards, camera_of_card, camera_peek, camera_peek_share,
-    camera_request, camera_sketch, cover_requests,
+    CAMERA_CARD_PREFIX, CameraSketch, camera_cards, camera_covers, camera_of_card, camera_peek,
+    camera_peek_share, camera_request, camera_sketch, cover_requests,
 };
 pub use caption_list::{
     CaptionListMiss, CaptionRow, NEW_CAPTION_GAP, NEW_CAPTION_LENGTH, NEW_CAPTION_TEXT, Paragraph,

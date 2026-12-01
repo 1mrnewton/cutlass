@@ -171,6 +171,43 @@ pub fn cover_requests(draft: &Draft, camera_id: &SegmentId, sizes: &dyn TextSize
     requests
 }
 
+/// [`cover_requests`] for each camera `requests` added or gave a new move,
+/// read on `draft` as it is after them: what a host adds to a combo so a
+/// camera from any source keeps its scene filling the frame.
+#[must_use]
+pub fn camera_covers(draft: &Draft, requests: &[Request], sizes: &dyn TextSizes) -> Vec<Request> {
+    let mut cameras: Vec<&SegmentId> = Vec::new();
+    for request in requests {
+        if let Request::AddCamera { segment_id, .. } | Request::SetCameraPreset { segment_id, .. } =
+            request
+            && !cameras.contains(&segment_id)
+        {
+            cameras.push(segment_id);
+        }
+    }
+    let mut covers: Vec<Request> = Vec::new();
+    for camera in cameras {
+        for cover in cover_requests(draft, camera, sizes) {
+            // A picture two cameras grow takes the larger size.
+            let Request::SetScale { segment_id, scale } = &cover else {
+                continue;
+            };
+            let kept = covers.iter_mut().find_map(|kept| match kept {
+                Request::SetScale {
+                    segment_id: id,
+                    scale: was,
+                } if id == segment_id => Some(was),
+                _ => None,
+            });
+            match kept {
+                Some(was) => *was = was.max(*scale),
+                None => covers.push(cover),
+            }
+        }
+    }
+    covers
+}
+
 /// The pieces of the little scene a camera card plays its move over, back
 /// first: each one's middle and size as shares of a flat canvas, and its
 /// depth in half canvas widths, as a spread lays three rows (the top one
@@ -337,6 +374,19 @@ mod tests {
             )
             .unwrap();
         let covers = cover_requests(session.draft(), &camera, &sizes);
+        // A host reads the same from the combo that changed the move.
+        let changed = [Request::SetCameraPreset {
+            segment_id: camera.clone(),
+            preset: Some("cutlass-camera-orbit-right".to_owned()),
+        }];
+        assert_eq!(camera_covers(session.draft(), &changed, &sizes), covers);
+        let both = [changed[0].clone(), changed[0].clone()];
+        assert_eq!(camera_covers(session.draft(), &both, &sizes), covers);
+        let other = [Request::SetOpacity {
+            segment_id: SegmentId::new("back"),
+            opacity: 0.5,
+        }];
+        assert!(camera_covers(session.draft(), &other, &sizes).is_empty());
         let [Request::SetScale { segment_id, scale }] = covers.as_slice() else {
             panic!("{covers:?}");
         };

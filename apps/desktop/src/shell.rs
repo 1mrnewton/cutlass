@@ -6937,6 +6937,11 @@ impl Shell {
         cutlass_editor::stage_pick(draft, self.playhead, (x, y), &sizes)
     }
 
+    /// The fonts titles are drawn with.
+    pub(crate) fn face(&self) -> Arc<FaceTable> {
+        Arc::clone(&self.face)
+    }
+
     /// Where picture or title `segment_id` sits on the canvas at the
     /// playhead, in canvas pixels with y down. Other clips have none.
     #[must_use]
@@ -10470,6 +10475,19 @@ impl cutlass_editor::TextSizes for FaceSizes<'_> {
         let (width, height) = cutlass_eval::text_size_at(self.draft, self.fonts, segment, time)?;
         Some((f64::from(width), f64::from(height)))
     }
+}
+
+/// What the assistant's and the MCP server's draft tools add to a combo:
+/// each camera it adds or gives a new move keeps the pictures filling the
+/// frame filling it, as the desktop's own camera edits do.
+pub(crate) fn camera_follow_up(face: Arc<FaceTable>) -> cutlass_agent::FollowUp {
+    cutlass_agent::FollowUp::new(move |draft, requests| {
+        let sizes = FaceSizes {
+            draft,
+            fonts: &*face,
+        };
+        cutlass_editor::camera_covers(draft, requests, &sizes)
+    })
 }
 
 /// A file copied into the project for an import, removed unless the import

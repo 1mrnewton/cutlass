@@ -271,9 +271,10 @@ impl Own {
             settings.settings(),
             crate::sandbox::local_sandbox(crate::sandbox::this_program(), Some(path)),
         );
+        let follow_up = crate::shell::camera_follow_up(shell.face());
         let shell = Rc::new(RefCell::new(shell));
         let registry = Registry::new(
-            DraftTools::new(session),
+            DraftTools::new(session).with_follow_up(follow_up),
             settings,
             Headless(Rc::clone(&shell)),
             Probe,
@@ -975,6 +976,96 @@ mod tests {
             .iter()
             .map(|message| format!("{message}\n"))
             .collect()
+    }
+
+    #[test]
+    fn a_camera_over_mcp_keeps_the_backdrop_filling_the_frame() {
+        let project = Project::new("camera-cover");
+        // A backdrop filling the frame, a card over it.
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft.tracks[0].id = cutlass_model::TrackId::new("main");
+        draft.canvas_config.width = 1920;
+        draft.canvas_config.height = 1080;
+        let mut video = cutlass_model::MaterialVideo::new("wide");
+        video.path = "clip.mp4".to_owned();
+        (video.width, video.height) = (1920, 1080);
+        draft.materials.videos.push(video);
+        let clip = |id: &str| {
+            let mut segment = cutlass_model::Segment::new(
+                id,
+                "wide",
+                cutlass_model::TimeRange::new(0, 4_000_000),
+            );
+            segment.source_range = Some(cutlass_model::TimeRange::new(0, 4_000_000));
+            segment
+        };
+        draft.tracks[0].segments.push(clip("back"));
+        let mut over = cutlass_model::Track::main("over");
+        over.flag = cutlass_model::TrackFlag::SubVideo;
+        let mut card = clip("card");
+        card.uniform_scale.value = 0.4;
+        card.clip.scale.x = 0.4;
+        card.clip.scale.y = 0.4;
+        over.segments.push(card);
+        draft.tracks.insert(0, over);
+        cutlass_store::Folder::new(draft).save(&project.0).unwrap();
+        // Push In spreads the scene; Orbit Right, picked in the same
+        // combo, would show the backdrop's edges.
+        let (client, heard, host) = typed_host(&project.0);
+        client
+            .send(
+                format!(
+                    "{}\n",
+                    json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})
+                )
+                .into_bytes(),
+            )
+            .unwrap();
+        heard.answer(1, || {});
+        let opened_at = read_revision(&client, &heard, 2, || {});
+        // Push In spreads the scene; Orbit Right, picked in the same
+        // combo, would show the backdrop's edges.
+        let combo = json!({
+            "expected_revision": opened_at,
+            "requests": [{
+                "op": "add_camera",
+                "track_id": "cam",
+                "segment_id": "camera",
+                "material_id": "camera-1",
+                "start": 0,
+                "duration": 4_000_000,
+                "lens": 50.0,
+                "preset": "cutlass-camera-push-in",
+            }, {
+                "op": "set_camera_preset",
+                "segment_id": "camera",
+                "preset": "cutlass-camera-orbit-right",
+            }],
+        });
+        client.send(call_line(3, "draft_apply", combo)).unwrap();
+        // The growth rides in the combo's own undo step.
+        let answer = heard.answer(3, || {});
+        assert_eq!(
+            said(&answer),
+            format!("revision={} committed=true", opened_at + 2),
+            "{answer}"
+        );
+        drop(client);
+        host.join().unwrap().unwrap();
+        let opened = cutlass_store::open(&project.0).unwrap();
+        let back = opened
+            .folder
+            .draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| segment.id.as_str() == "back")
+            .unwrap()
+            .uniform_scale
+            .value;
+        // Spread alone makes it this much larger; the orbit needs more.
+        let spread = 1.0 + 0.4 / cutlass_model::CAMERA_REACH;
+        assert!(back > spread * 1.01, "{spread} {back}");
     }
 
     #[test]

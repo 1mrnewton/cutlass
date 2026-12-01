@@ -417,8 +417,9 @@ pub trait Backend {
     fn softmax(&mut self, x: &Self::Tensor) -> Result<Self::Tensor, MlError>;
 
     /// Attention for each of the first two sides: `softmax(q · kᵀ + each
-    /// of `extra`) · v`, where `q` is `m` by `d` and `k` and `v` are `n`
-    /// by `d`, and each extra map is `m` by `n`. `k`, `v` and the extra
+    /// of `extra`) · v`, where `q` is `m` by `d`, `k` is `n` by `d`, `v`
+    /// is `n` by a width of its own (the output's), and each extra map is
+    /// `m` by `n`. `k`, `v` and the extra
     /// maps may have first sides of 1, used for every one of `q`'s, as
     /// [`Backend::matmul`] and [`Backend::binary`] spread them. Any
     /// scale is the caller's, folded into `q`. A backend may run it

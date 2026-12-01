@@ -1214,11 +1214,16 @@ impl<B: Backend> Decoder<B> {
 /// MLP.
 struct MemoryLayer<B: Backend> {
     norm1: Norm<B>,
-    /// Queries (times the scale), keys, values and the output, of each
-    /// attention.
+    /// Queries (times the scale), keys, values and the output, of the
+    /// self-attention.
     own: [B::Conv; 4],
     norm2: Norm<B>,
-    cross: [B::Conv; 4],
+    /// Queries, keys and the output of the attention to the memories, the
+    /// output reading the memories' shares themselves: the values are not
+    /// turned, so `o(v(Σ shares · m)) = (o · v)(Σ shares · m)` plus `o`
+    /// of `v`'s bias plus `o`'s, as the shares sum to one. The second
+    /// product then runs over 64 values a key in place of 256.
+    cross: [B::Conv; 3],
     norm3: Norm<B>,
     lin1: B::Conv,
     lin2: B::Conv,
@@ -1254,16 +1259,53 @@ impl<B: Backend> MemoryLayer<B> {
         };
         let norm =
             |b: &mut B, k: usize| Norm::new(b, w, &format!("{name}.layer_norm{k}"), HIDDEN, LN_EPS);
+        let cross = format!("{name}.cross_attn_image");
+        let [q, k, _, _] = attn(b, &cross, MEM)?;
+        let out = values_out(b, w, &cross)?;
         Ok(Self {
             norm1: norm(b, 1)?,
             own: attn(b, &format!("{name}.self_attn"), HIDDEN)?,
             norm2: norm(b, 2)?,
-            cross: attn(b, &format!("{name}.cross_attn_image"), MEM)?,
+            cross: [q, k, out],
             norm3: norm(b, 3)?,
             lin1: linear(b, w, &format!("{name}.linear1"), (HIDDEN, 2048), Act::Relu)?,
             lin2: linear(b, w, &format!("{name}.linear2"), (2048, HIDDEN), Act::None)?,
         })
     }
+}
+
+/// The attention `name`'s value projection (64 to 256) and output
+/// projection (256 to 256) as one linear, 64 to 256: `o · v`, and `o`
+/// of `v`'s bias plus `o`'s bias, summed in f64.
+fn values_out<B: Backend>(b: &mut B, w: &dyn Source, name: &str) -> Result<B::Conv, MlError> {
+    let v = w.get(&format!("{name}.v_proj.weight"), &[HIDDEN, MEM])?;
+    let v_bias = w.get(&format!("{name}.v_proj.bias"), &[HIDDEN])?;
+    let o = w.get(&format!("{name}.o_proj.weight"), &[HIDDEN, HIDDEN])?;
+    let o_bias = w.get(&format!("{name}.o_proj.bias"), &[HIDDEN])?;
+    let mut weight = Vec::with_capacity(HIDDEN * MEM);
+    let mut bias = Vec::with_capacity(HIDDEN);
+    for (o_row, own_bias) in o.as_chunks::<HIDDEN>().0.iter().zip(o_bias) {
+        for i in 0..MEM {
+            let sum: f64 = o_row
+                .iter()
+                .zip(v.as_chunks::<MEM>().0)
+                .map(|(a, v_row)| f64::from(*a) * f64::from(v_row[i]))
+                .sum();
+            weight.push(sum as f32);
+        }
+        let sum: f64 = o_row
+            .iter()
+            .zip(v_bias)
+            .map(|(a, c)| f64::from(*a) * f64::from(*c))
+            .sum();
+        bias.push((sum + f64::from(*own_bias)) as f32);
+    }
+    b.conv_weights(
+        ConvSpec::square(MEM, HIDDEN, 1, 1, 0),
+        &weight,
+        Some(&bias),
+        Post::default(),
+    )
 }
 
 /// The memories as one attention reads them: keys and values, each
@@ -1328,13 +1370,12 @@ impl<B: Backend> MemoryAttention<B> {
             x = b.conv(o, &out, Some(&x))?;
 
             let normed = layer.norm2.forward(b, &x)?;
-            let [q, k, v, o] = &layer.cross;
+            let [q, k, o] = &layer.cross;
             let qs = b.conv(q, &normed, None)?;
             let qs = b.rotary(&qs, &self.cos, &self.sin)?;
             let ks = b.conv(k, &memory.keys, None)?;
             let ks = b.rotary(&ks, &memory.cos, &memory.sin)?;
-            let vs = b.conv(v, &memory.values, None)?;
-            let out = attention(b, &qs, &ks, &vs, 1)?;
+            let out = attention(b, &qs, &ks, &memory.values, 1)?;
             x = b.conv(o, &out, Some(&x))?;
 
             let normed = layer.norm3.forward(b, &x)?;

@@ -948,26 +948,30 @@ fn tiled_attention_cuts_fit() {
 #[test]
 fn attention_in_passes_matches_the_cpu() {
     let Some(gpu) = gpu() else { return };
-    // (images, heads, queries, keys, width, keys and values shared, extras)
+    // (images, heads, queries, keys, width, values' width, keys and values
+    // shared, extras): values narrower than the keys as SAM 2's memory
+    // attention reads them.
     let cases = [
-        (1, 1, 300, 5000, 256, false, 0),
-        (2, 3, 70, 44, 24, false, 2),
-        (1, 4, 129, 2048, 96, true, 1),
-        (2, 2, 33, 1200, 64, false, 0),
+        (1, 1, 300, 5000, 256, 256, false, 0),
+        (1, 1, 300, 5000, 256, 64, true, 0),
+        (2, 3, 70, 44, 24, 24, false, 2),
+        (1, 4, 129, 2048, 96, 96, true, 1),
+        (2, 2, 33, 1200, 64, 8, false, 0),
     ];
-    for (images, heads, m, n, d, shared, extras) in cases {
+    for (images, heads, m, n, d, dv, shared, extras) in cases {
         let q_shape = Shape::new(images, heads, m, d);
         let kv_shape = if shared {
             Shape::new(1, 1, n, d)
         } else {
             Shape::new(images, heads, n, d)
         };
+        let v_shape = Shape { c: dv, ..kv_shape };
         let q: Vec<f32> = noise(q_shape.len().unwrap(), 1)
             .iter()
             .map(|v| v * 0.5)
             .collect();
         let k = noise(kv_shape.len().unwrap(), 2);
-        let v = noise(kv_shape.len().unwrap(), 3);
+        let v = noise(v_shape.len().unwrap(), 3);
         let bias_shape = Shape::new(1, heads, m, n);
         let mask_shape = Shape::new(images, 1, m, n);
         let bias = noise(bias_shape.len().unwrap(), 4);
@@ -978,7 +982,7 @@ fn attention_in_passes_matches_the_cpu() {
         let tensors = |b: &mut dyn FnMut(&[f32], Shape)| {
             b(&q, q_shape);
             b(&k, kv_shape);
-            b(&v, kv_shape);
+            b(&v, v_shape);
             b(&bias, bias_shape);
             b(&mask, mask_shape);
         };
@@ -1001,7 +1005,7 @@ fn attention_in_passes_matches_the_cpu() {
         let off = worst(&got, &want);
         assert!(
             off <= 1e-5,
-            "attention in passes {images}x{heads} {m} by {n}, width {d}: {off}"
+            "attention in passes {images}x{heads} {m} by {n}, widths {d} and {dv}: {off}"
         );
     }
 }

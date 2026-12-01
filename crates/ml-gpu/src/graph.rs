@@ -1387,8 +1387,9 @@ fn attention_in_steps(
 /// row's largest score and sum, and the shares worked out as they are
 /// multiplied by the values, in runs of keys added up after when the
 /// rows and values alone would leave the GPU idle. The shares are never
-/// written out. `None` where the sides do not suit: keys or a head's
-/// width not in fours, more than 65,535 heads, or `k` and `v` not alike.
+/// written out. `None` where the sides do not suit: keys, a head's width
+/// or the values' not in fours, more than 65,535 heads, or `k` and `v`
+/// with different counts of images, heads or rows.
 fn attention_in_passes(
     b: &mut GpuGraph,
     q: &GpuTensor,
@@ -1398,8 +1399,12 @@ fn attention_in_passes(
 ) -> Result<Option<GpuTensor>, MlError> {
     let (sq, sk) = (q.shape, k.shape);
     let fits = |s: Shape| (s.n == sq.n || s.n == 1) && (s.h == sq.h || s.h == 1);
-    let suits = sk.w.is_multiple_of(4) && sq.c.is_multiple_of(4) && sq.n * sq.h <= 65_535;
-    if !suits || v.shape != sk || !fits(sk) {
+    let sv = v.shape;
+    let suits = sk.w.is_multiple_of(4)
+        && sq.c.is_multiple_of(4)
+        && sv.c.is_multiple_of(4)
+        && sq.n * sq.h <= 65_535;
+    if !suits || (sv.n, sv.h, sv.w) != (sk.n, sk.h, sk.w) || !fits(sk) {
         return Ok(None);
     }
     let most = usize::try_from(b.gpu.limits.max_storage_buffer_binding_size / 4)

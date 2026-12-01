@@ -14,8 +14,13 @@ pub(crate) struct SolidLayer {
 /// a packed `0xAARRGGBB` value contribute nothing. The caller sorts them
 /// in the paint order ([`cutlass_model::PaintLayers`]). The solid fills
 /// the canvas.
-pub(crate) fn solid_layers(draft: &Draft, width: u32, height: u32) -> Vec<SolidLayer> {
-    let painted = cutlass_model::PaintLayers::of(draft);
+pub(crate) fn solid_layers(
+    draft: &Draft,
+    width: u32,
+    height: u32,
+    time: cutlass_model::Micros,
+) -> Vec<SolidLayer> {
+    let painted = crate::media::painted(draft, time, (width, height));
     let mut layers = Vec::new();
     for (track_index, track) in draft.tracks.iter().enumerate() {
         if track.attribute.contains(TrackAttribute::HIDE) {

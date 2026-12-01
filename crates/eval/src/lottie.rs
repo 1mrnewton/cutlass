@@ -118,7 +118,7 @@ pub(crate) fn shape_layers(
     time: Micros,
     kept: &mut HashMap<SegmentId, KeptShape>,
 ) -> Vec<LottieLayer> {
-    let painted = cutlass_model::PaintLayers::of(draft);
+    let painted = crate::media::painted(draft, time, (width, height));
     let mut layers = Vec::new();
     for (track_index, track) in draft.tracks.iter().enumerate() {
         if track.attribute.contains(TrackAttribute::HIDE) {
@@ -248,7 +248,7 @@ pub(crate) fn lottie_layers(
     time: Micros,
     clips: &mut OpenClips,
 ) -> Vec<LottieLayer> {
-    let painted = cutlass_model::PaintLayers::of(draft);
+    let painted = crate::media::painted(draft, time, (width, height));
     let mut layers = Vec::new();
     for (track_index, track) in draft.tracks.iter().enumerate() {
         if track.attribute.contains(TrackAttribute::HIDE) {

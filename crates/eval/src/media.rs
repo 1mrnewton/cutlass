@@ -871,6 +871,33 @@ fn opacity_byte(alpha: f64) -> Option<u8> {
     Some(byte)
 }
 
+/// The drawing places at `time` on a canvas this size, for every kind of
+/// clip alike: clips in 3D are drawn back to front by how far ahead of the
+/// camera their middle is (where it is before it turns; a moved pivot
+/// turns it about another point), and flat clips stay where their rows put
+/// them. See [`cutlass_model::PaintLayers::in_depth`].
+pub(crate) fn painted(
+    draft: &Draft,
+    time: Micros,
+    canvas: (u32, u32),
+) -> cutlass_model::PaintLayers {
+    let camera = Camera::of(cutlass_model::camera_at(draft, time), canvas);
+    let (cw, ch) = (f64::from(canvas.0), f64::from(canvas.1));
+    cutlass_model::PaintLayers::in_depth(draft, time, |segment| {
+        if !segment.clip.space.on {
+            return None;
+        }
+        let (clip, _) = cutlass_model::animated_at(draft, segment, time)?;
+        let middle = [
+            clip.transform.x * cw / 2.0,
+            clip.transform.y * ch / 2.0,
+            clip.space.z * cw / 2.0,
+        ];
+        // The camera looks down -z.
+        Some(-camera.sees(middle)[2])
+    })
+}
+
 /// Visible video segments whose target covers `time`.
 ///
 /// A segment already in `clips` is sampled from that file. A failed open is
@@ -883,7 +910,7 @@ pub(crate) fn video_layers<'a>(
     time: Micros,
     clips: &'a mut OpenClips,
 ) -> Vec<VideoLayer<'a>> {
-    let painted = cutlass_model::PaintLayers::of(draft);
+    let painted = painted(draft, time, (width, height));
     let mut chosen = Vec::new();
     for (track_index, track) in draft.tracks.iter().enumerate() {
         if track.attribute.contains(TrackAttribute::HIDE) {

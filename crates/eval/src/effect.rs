@@ -95,7 +95,7 @@ pub(crate) fn present<D: Device>(
     extent: Extent,
     stack: &[StackLayer<'_>],
 ) -> Result<Frame, EvalError<D::Error>> {
-    let marks = global_marks(draft, time, stack);
+    let marks = global_marks(draft, time, extent, stack);
     let filtered = stack.iter().any(|layer| {
         !matches!(
             clip_filter(draft, layer.track_index, layer.segment_index),
@@ -311,8 +311,13 @@ fn paint<D: Device>(
     submit(device, extent, time, &refs).map_err(EvalError::Compose)
 }
 
-fn global_marks<'a>(draft: &'a Draft, time: Micros, stack: &[StackLayer<'_>]) -> Vec<Mark<'a>> {
-    let painted = cutlass_model::PaintLayers::of(draft);
+fn global_marks<'a>(
+    draft: &'a Draft,
+    time: Micros,
+    extent: Extent,
+    stack: &[StackLayer<'_>],
+) -> Vec<Mark<'a>> {
+    let painted = crate::media::painted(draft, time, (extent.width, extent.height));
     let mut marks: Vec<Mark<'a>> = effect_segments(draft, time, stack)
         .filter(|(_, _, _, id)| bundled_recipe(id).is_none())
         .filter(|(_, _, _, id)| {
@@ -332,7 +337,7 @@ fn global_marks<'a>(draft: &'a Draft, time: Micros, stack: &[StackLayer<'_>]) ->
                 adjust,
             })
         })
-        .chain(adjustment_layers(draft, time, stack))
+        .chain(adjustment_layers(draft, time, extent, stack))
         .collect();
     marks.sort_by_key(|mark| drawn_at((mark.paint_layer, mark.track_index, mark.segment_index)));
     marks
@@ -342,9 +347,10 @@ fn global_marks<'a>(draft: &'a Draft, time: Micros, stack: &[StackLayer<'_>]) ->
 fn adjustment_layers<'a>(
     draft: &'a Draft,
     time: Micros,
+    extent: Extent,
     stack: &[StackLayer<'_>],
 ) -> impl Iterator<Item = Mark<'a>> {
-    let painted = cutlass_model::PaintLayers::of(draft);
+    let painted = crate::media::painted(draft, time, (extent.width, extent.height));
     let drawn_now: Vec<(usize, usize)> = stack
         .iter()
         .map(|layer| (layer.track_index, layer.segment_index))
@@ -393,7 +399,7 @@ pub(crate) fn colour_marks(
     extent: Extent,
     stack: &[StackLayer<'_>],
 ) -> Vec<((i32, usize, usize), GpuLayer)> {
-    global_marks(draft, time, stack)
+    global_marks(draft, time, extent, stack)
         .into_iter()
         .filter_map(|mark| {
             let key = (mark.paint_layer, mark.track_index, mark.segment_index);
@@ -522,7 +528,7 @@ pub(crate) fn recipe_marks(
     extent: Extent,
     stack: &[StackLayer<'_>],
 ) -> Vec<RecipeMark> {
-    let painted = cutlass_model::PaintLayers::of(draft);
+    let painted = crate::media::painted(draft, time, (extent.width, extent.height));
     let mut marks: Vec<RecipeMark> = effect_segments(draft, time, stack)
         .filter_map(|(track_index, segment_index, segment, id)| {
             let recipe = bundled_recipe(id)?;

@@ -114,7 +114,7 @@ pub(crate) fn text_layers(
     time: Micros,
     kept: KeptText<'_>,
 ) -> Vec<TextLayer> {
-    let painted = cutlass_model::PaintLayers::of(draft);
+    let painted = crate::media::painted(draft, time, (width, height));
     let KeptText {
         titles: rasters,
         captions,

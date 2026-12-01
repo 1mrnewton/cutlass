@@ -13,7 +13,7 @@
 
 use std::cmp::Reverse;
 
-use crate::{Draft, TrackType};
+use crate::{Draft, Micros, Segment, TrackAttribute, TrackType};
 
 /// A clip's place in the drawing order. Sorting keys ascending gives the
 /// order to draw in, bottom first.
@@ -95,6 +95,73 @@ impl PaintLayers {
         Self { places }
     }
 
+    /// The places at `time`, with clips in 3D drawn back to front.
+    ///
+    /// `depth` gives a clip in 3D its distance ahead of the camera, and
+    /// nothing for a flat clip. Walking the drawing order bottom first,
+    /// over the clips drawn at `time` (a camera, a sound, a hidden row or
+    /// clip and a clip not at `time` are not drawn), each run of clips in
+    /// 3D with no flat clip between them trades places so the farthest
+    /// is drawn first; equal depths keep their order. A flat clip stays
+    /// where its row puts it, above or below the run. With nothing to
+    /// trade, these are [`PaintLayers::of`].
+    #[must_use]
+    pub fn in_depth(draft: &Draft, time: Micros, depth: impl Fn(&Segment) -> Option<f64>) -> Self {
+        let base = Self::of(draft);
+        let mut slots: Vec<(usize, usize)> = draft
+            .tracks
+            .iter()
+            .enumerate()
+            .flat_map(|(track, row)| (0..row.segments.len()).map(move |at| (track, at)))
+            .collect();
+        slots.sort_by_key(|&(track, segment)| base.order(track, segment));
+        // Each run: its clips' slots in the order, and their depths.
+        let mut runs: Vec<Vec<(usize, f64)>> = Vec::new();
+        let mut run: Vec<(usize, f64)> = Vec::new();
+        for (at, &(track, index)) in slots.iter().enumerate() {
+            let row = &draft.tracks[track];
+            let segment = &row.segments[index];
+            let drawn = !matches!(
+                row.kind,
+                TrackType::Camera | TrackType::Audio | TrackType::TextToVideoTextAudio
+            ) && !row.attribute.contains(TrackAttribute::HIDE)
+                && segment.visible
+                && covers(segment, time);
+            if !drawn {
+                continue;
+            }
+            match depth(segment) {
+                Some(far) if far.is_finite() => run.push((at, far)),
+                _ => runs.push(std::mem::take(&mut run)),
+            }
+        }
+        runs.push(run);
+        let mut places: Vec<(usize, usize)> = (0..slots.len()).map(|at| (at, at)).collect();
+        let mut traded = false;
+        for run in runs.into_iter().filter(|run| run.len() > 1) {
+            let mut sorted = run.clone();
+            // Farthest first; a stable sort keeps equal depths in order.
+            sorted.sort_by(|a, b| b.1.total_cmp(&a.1));
+            for (&(place, _), &(slot, _)) in run.iter().zip(&sorted) {
+                traded |= place != slot;
+                places[slot].1 = place;
+            }
+        }
+        if !traded {
+            return base;
+        }
+        let mut layers: Vec<Vec<i32>> = draft
+            .tracks
+            .iter()
+            .map(|row| vec![0; row.segments.len()])
+            .collect();
+        for (slot, place) in places {
+            let (track, segment) = slots[slot];
+            layers[track][segment] = i32::try_from(place).unwrap_or(i32::MAX);
+        }
+        Self { places: layers }
+    }
+
     /// The layer of the clip at `segment_index` on track `track_index`.
     #[must_use]
     pub fn at(&self, track_index: usize, segment_index: usize) -> i32 {
@@ -116,10 +183,15 @@ impl PaintLayers {
     }
 }
 
+fn covers(segment: &Segment, time: Micros) -> bool {
+    let start = segment.target.start.0;
+    time.0 >= start && time.0 - start < segment.target.duration.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::{PaintLayers, paint_order};
-    use crate::{Draft, Segment, TimeRange, Track, TrackType};
+    use crate::{Draft, Micros, Segment, TimeRange, Track, TrackAttribute, TrackType};
 
     #[test]
     fn on_one_layer_the_upper_row_is_drawn_over_the_lower() {
@@ -198,5 +270,114 @@ mod tests {
         let mut off = draft.clone();
         off.config.free_layer = false;
         assert_eq!(drawn(&off), ["main", "title", "effect", "high"]);
+    }
+
+    /// Clips named for their rows, top first, each at depth `far` when it
+    /// is in 3D, drawn at time 0 with the depth `far` gives.
+    fn deep(draft: &Draft, far: &[(&str, f64)]) -> Vec<String> {
+        let layers = PaintLayers::in_depth(draft, Micros(0), |segment| {
+            far.iter()
+                .find(|(id, _)| *id == segment.id.as_str())
+                .map(|(_, far)| *far)
+        });
+        let mut keys: Vec<_> = (0..draft.tracks.len())
+            .flat_map(|t| (0..draft.tracks[t].segments.len()).map(move |s| (t, s)))
+            .map(|(t, s)| {
+                (
+                    layers.order(t, s),
+                    draft.tracks[t].segments[s].id.to_string(),
+                )
+            })
+            .collect();
+        keys.sort();
+        keys.into_iter().map(|(_, id)| id).collect()
+    }
+
+    #[test]
+    fn clips_in_3d_are_drawn_farthest_first_and_flat_ones_where_their_rows_are() {
+        let draft = rows(
+            false,
+            &[
+                ("title", TrackType::Text, 14_000),
+                ("near", TrackType::Video, 0),
+                ("far", TrackType::Video, 0),
+                ("middle", TrackType::Sticker, 0),
+                ("main", TrackType::Video, 0),
+            ],
+        );
+        let far = [("near", 100.0), ("far", 900.0), ("middle", 500.0)];
+        assert_eq!(
+            deep(&draft, &far),
+            ["main", "far", "middle", "near", "title"]
+        );
+        // Nothing in 3D: the rows decide, as `of` does.
+        assert_eq!(deep(&draft, &[]), drawn(&draft));
+        // A flat clip between them splits the run: each side sorts alone.
+        let split = rows(
+            false,
+            &[
+                ("near", TrackType::Video, 0),
+                ("far", TrackType::Video, 0),
+                ("flat", TrackType::Video, 0),
+                ("close", TrackType::Video, 0),
+                ("away", TrackType::Video, 0),
+            ],
+        );
+        let depths = [("near", 1.0), ("far", 9.0), ("close", 2.0), ("away", 8.0)];
+        assert_eq!(
+            deep(&split, &depths),
+            ["away", "close", "flat", "far", "near"]
+        );
+        // Equal depths keep the rows' order.
+        let tied = [("near", 5.0), ("far", 5.0), ("middle", 5.0)];
+        assert_eq!(deep(&draft, &tied), drawn(&draft));
+    }
+
+    #[test]
+    fn only_clips_drawn_now_split_a_run() {
+        // The top row's clip is the farther, so in 3D it goes under.
+        let mut draft = rows(
+            false,
+            &[
+                ("top", TrackType::Video, 0),
+                ("gone", TrackType::Video, 0),
+                ("cam", TrackType::Camera, 0),
+                ("bottom", TrackType::Video, 0),
+            ],
+        );
+        let depths = [("top", 9.0), ("bottom", 1.0)];
+        let below = |order: &[String], a: &str, b: &str| {
+            let at = |id: &str| order.iter().position(|o| o == id);
+            at(a) < at(b)
+        };
+        // A clip that is over, and a camera, do not split the run.
+        draft.tracks[1].segments[0].target = TimeRange::new(5_000_000, 1_000_000);
+        assert!(below(&deep(&draft, &depths), "top", "bottom"));
+        // Nor does a hidden row.
+        draft.tracks[1].segments[0].target = TimeRange::new(0, 1_000_000);
+        draft.tracks[1].attribute.0 |= TrackAttribute::HIDE;
+        assert!(below(&deep(&draft, &depths), "top", "bottom"));
+        // Shown and drawn, the flat clip splits it: the rows decide.
+        draft.tracks[1].attribute.0 = 0;
+        assert_eq!(deep(&draft, &depths), drawn(&draft));
+        assert!(below(&deep(&draft, &depths), "bottom", "top"));
+    }
+
+    #[test]
+    fn free_layer_places_are_traded_in_depth_too() {
+        let draft = rows(
+            true,
+            &[("high", TrackType::Video, 0), ("main", TrackType::Video, 2)],
+        );
+        // Free layer puts main on top; in 3D the far one goes under.
+        assert_eq!(drawn(&draft), ["high", "main"]);
+        assert_eq!(
+            deep(&draft, &[("high", 9.0), ("main", 1.0)]),
+            ["high", "main"]
+        );
+        assert_eq!(
+            deep(&draft, &[("high", 1.0), ("main", 9.0)]),
+            ["main", "high"]
+        );
     }
 }

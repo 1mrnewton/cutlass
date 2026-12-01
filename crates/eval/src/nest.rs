@@ -145,7 +145,7 @@ pub(crate) fn nest_layers<D: Device>(
     draft: &Draft,
     pass: &mut NestPass<'_, D>,
 ) -> Result<Vec<NestedLayer>, EvalError<D::Error>> {
-    let painted = cutlass_model::PaintLayers::of(draft);
+    let painted = crate::media::painted(draft, pass.time, (pass.width, pass.height));
     let mut layers = Vec::new();
     for (track_index, track) in draft.tracks.iter().enumerate() {
         if track.attribute.contains(TrackAttribute::HIDE) {

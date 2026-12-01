@@ -555,7 +555,7 @@ fn with_layers<D: Device, T>(
         pass.clips.shapes(),
     ));
     let mut layers = ordered(
-        solid_layers(draft, extent.width, extent.height),
+        solid_layers(draft, extent.width, extent.height, pass.time),
         text_layers(
             draft,
             pass.fonts,
@@ -1324,6 +1324,79 @@ mod tests {
         let frame = pixels(&moved, 0);
         assert_eq!(at(&frame, 6, 4), [255, 0, 0, 255]);
         assert_eq!(at(&frame, 3, 4), [128, 128, 128, 255]);
+    }
+
+    /// Two colour clips that both fill the canvas: blue on the top row,
+    /// red under it, each in 3D with the depth given (half canvas widths)
+    /// and across at -0.5 (red) and 0.5 (blue), seen by `camera`.
+    fn two_in_space(
+        blue: Option<f64>,
+        red: Option<f64>,
+        camera: Option<cutlass_model::CameraAt>,
+    ) -> Draft {
+        let mut draft = color_clip("0xFFFF0000", false);
+        draft.materials.material_colors.push(MaterialColorConfig {
+            id: "blue".into(),
+            is_color_clip: true,
+            solid_color: "0xFF0000FF".to_owned(),
+            ..MaterialColorConfig::default()
+        });
+        let mut row = cutlass_model::Track::main("top");
+        row.kind = cutlass_model::TrackType::Video;
+        row.flag = cutlass_model::TrackFlag::SubVideo;
+        row.segments
+            .push(Segment::new("blue", "blue", TimeRange::new(0, 1_000_000)));
+        draft.tracks.insert(0, row);
+        for (track, (z, x)) in [(blue, 0.5), (red, -0.5)].into_iter().enumerate() {
+            let clip = &mut draft.tracks[track].segments[0].clip;
+            clip.transform.x = x;
+            if let Some(z) = z {
+                clip.space.on = true;
+                clip.space.z = z;
+            }
+        }
+        if let Some(at) = camera {
+            let mut cameras = cutlass_model::Track::main("camera");
+            cameras.kind = cutlass_model::TrackType::Camera;
+            let mut held = Segment::new("cam", "cam", TimeRange::new(0, 1_000_000));
+            held.clip.space.on = true;
+            held.clip.space.rotation_y = at.pan;
+            cameras.segments.push(held);
+            draft.tracks.insert(0, cameras);
+            draft.materials.cameras.push(cutlass_model::MaterialCamera {
+                id: "cam".into(),
+                ..cutlass_model::MaterialCamera::default()
+            });
+        }
+        draft
+    }
+
+    /// Clips in 3D are drawn back to front whatever their rows say; a
+    /// flat clip keeps its row's place over or under them; and the
+    /// camera decides which is nearer.
+    #[test]
+    fn clips_in_space_are_drawn_farthest_first() {
+        let top = |draft: &Draft| pixels(draft, 0)[0..4].to_vec();
+        let (blue, red) = (vec![0, 0, 255, 255], vec![255, 0, 0, 255]);
+        assert_eq!(top(&two_in_space(None, None, None)), blue, "rows decide");
+        assert_eq!(
+            top(&two_in_space(Some(-0.2), Some(0.0), None)),
+            red,
+            "blue is farther"
+        );
+        assert_eq!(
+            top(&two_in_space(Some(0.3), Some(0.0), None)),
+            blue,
+            "blue is nearer"
+        );
+        // Flat on the top row, blue covers a nearer red.
+        assert_eq!(top(&two_in_space(None, Some(0.5), None)), blue);
+        // Looking left, the red clip on the left is the farther.
+        let left = cutlass_model::CameraAt {
+            pan: -40.0,
+            ..cutlass_model::CameraAt::DEFAULT
+        };
+        assert_eq!(top(&two_in_space(Some(-0.2), Some(0.0), Some(left))), blue);
     }
 
     /// A clip in 3D carries its mask with it: tipped and turned, the circle

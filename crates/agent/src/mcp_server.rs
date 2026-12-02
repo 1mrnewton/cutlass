@@ -22,7 +22,12 @@ const SPOKEN_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// The tools a host that serves Cutlass's own projects adds: the projects
 /// listed, one made, and one opened for the other tools to work on.
-pub const PROJECT_TOOLS: &[&str] = &["project.list", "project.new", "project.open"];
+pub const PROJECT_TOOLS: &[&str] = &[
+    "project.list",
+    "project.new",
+    "project.open",
+    "project.delete",
+];
 
 /// What each of [`PROJECT_TOOLS`] does, for the client.
 fn project_description(tool: &str) -> &'static str {
@@ -36,6 +41,12 @@ fn project_description(tool: &str) -> &'static str {
             "Make a new empty project where Cutlass keeps its projects, as the window's New \
              project does, and open it here. input: its name, or nothing for the next \
              \"Project N\". Answers its id."
+        }
+        "project.delete" => {
+            "Delete a project for good, with everything in its folder; it cannot be undone. \
+             For a build that failed part-way or a probe. The project open here and one the \
+             Cutlass window has open are refused. input: its id or its exact name, from \
+             project_list."
         }
         _ => {
             "Open a project here, for the draft, player and export tools to work on; the one \
@@ -150,7 +161,8 @@ impl<S: ToolSink> McpServer<S> {
         if self.projects {
             instructions.push_str(
                 "Open a project first: project_list names Cutlass's projects, project_new makes \
-                 one and project_open opens one. ",
+                 one and project_open opens one; project_delete deletes one for good (a failed \
+                 build or a probe). ",
             );
         }
         instructions.push_str(
@@ -418,6 +430,7 @@ pub(crate) fn input_schema(tool: &str) -> Value {
             false,
         )),
         "project.open" => Some(("The project's id or exact name.", true)),
+        "project.delete" => Some(("The project's id or exact name.", true)),
         _ => None,
     } {
         let schema = json!({

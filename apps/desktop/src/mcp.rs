@@ -588,6 +588,7 @@ impl Host {
                 }
                 self.open(&path)
             }
+            "project.delete" => self.delete(root, input),
             _ => {
                 let path = find_project(root, input)?;
                 self.open(&path)
@@ -628,6 +629,28 @@ impl Host {
             return "no project's name holds those words".to_owned();
         }
         lines.join("\n")
+    }
+
+    /// Delete the project in `root` that `asked` names, unless it is open
+    /// here or another Cutlass holds it.
+    fn delete(&self, root: &Path, asked: &str) -> Result<String, String> {
+        let path = find_project(root, asked)?;
+        let id = project_id(&path);
+        if self.path.as_deref() == Some(path.as_path()) {
+            return Err(format!(
+                "{id} is the project open here; open another one first, then delete it"
+            ));
+        }
+        let name = cutlass_store::listed_project(&path)
+            .map(|project| project.name)
+            .unwrap_or_default();
+        // Taking the hold proves no other Cutlass has it open; it is let go
+        // before the folder goes.
+        drop(cutlass_store::hold(&path).map_err(|_| {
+            format!("\"{name}\" ({id}) is open in another Cutlass; close it there first")
+        })?);
+        cutlass_store::delete_project(&path).map_err(|error| error.to_string())?;
+        Ok(format!("deleted \"{name}\" ({id})"))
     }
 
     /// Save and let go the project open here, then open `path` in its
@@ -1473,6 +1496,61 @@ mod tests {
 
     fn text(answer: &Value) -> &str {
         answer["result"]["content"][0]["text"].as_str().unwrap()
+    }
+
+    #[test]
+    fn a_project_is_deleted_unless_it_is_open_here_or_held_elsewhere() {
+        let home = Project::new("delete-home");
+        let _ = std::fs::remove_dir_all(&home.0);
+        let made = served_projects(
+            &home.0,
+            &[
+                call(1, "project_new", "Gone"),
+                call(2, "project_new", "Held"),
+                call(3, "project_new", "Here"),
+            ],
+        );
+        // "opened \"Held\" (Project 2). ..." names its folder.
+        let held_id = text(&made[1])
+            .split_once('(')
+            .and_then(|(_, rest)| rest.split_once(')'))
+            .map(|(id, _)| id.to_owned())
+            .unwrap();
+        let _other = cutlass_store::hold(&home.0.join("Projects").join(&held_id)).unwrap();
+        let answers = served_projects(
+            &home.0,
+            &[
+                call(1, "project_open", "Here"),
+                call(2, "project_delete", "Here"),
+                call(3, "project_delete", "Held"),
+                call(4, "project_delete", "gone"),
+                call(5, "project_list", ""),
+                call(6, "project_delete", "Gone"),
+            ],
+        );
+        assert_eq!(answers[1]["result"]["isError"], true);
+        assert!(text(&answers[1]).contains("open here"), "{}", answers[1]);
+        assert_eq!(answers[2]["result"]["isError"], true);
+        assert!(
+            text(&answers[2]).contains("open in another Cutlass"),
+            "{}",
+            answers[2]
+        );
+        assert_eq!(answers[3]["result"]["isError"], false, "{}", answers[3]);
+        assert!(
+            text(&answers[3]).starts_with("deleted \"Gone\""),
+            "{}",
+            answers[3]
+        );
+        let listed = text(&answers[4]);
+        assert_eq!(listed.lines().count(), 2, "{listed}");
+        assert!(!listed.contains("\"Gone\""), "{listed}");
+        assert_eq!(answers[5]["result"]["isError"], true);
+        assert!(
+            text(&answers[5]).contains("no project is called"),
+            "{}",
+            answers[5]
+        );
     }
 
     #[test]

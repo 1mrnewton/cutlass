@@ -161,3 +161,91 @@ fn fractal_noise_screens_multiplies_and_cuts_as_named() {
         assert!((i32::from(*a) + i32::from(b) - 255).abs() <= 2, "{a} {b}");
     }
 }
+
+/// A picture `width` across whose blue climbs from left to right, its red
+/// and green held at `red` and `green`.
+fn ramp(width: u32, height: u32, red: u8, green: u8) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity((width * height * 4) as usize);
+    for _ in 0..height {
+        for x in 0..width {
+            let blue = (x * 255 / (width - 1)) as u8;
+            bytes.extend_from_slice(&[red, green, blue, 255]);
+        }
+    }
+    bytes
+}
+
+fn blues(bytes: &[u8]) -> Vec<u8> {
+    bytes.chunks(4).map(|pixel| pixel[2]).collect()
+}
+
+#[test]
+fn a_displace_moves_pixels_by_its_noise_and_nothing_at_no_amount() {
+    let Some(renderer) = renderer() else { return };
+    let size = (64, 36);
+    let picture = ramp(size.0, size.1, 128, 128);
+    let rest = draw(&renderer, &picture, size, &[step(Block::Displace, &[])]);
+    assert_eq!(rest, picture);
+    // A flat picture stays flat however its pixels move.
+    let flat = grey(size);
+    let moved = draw(
+        &renderer,
+        &flat,
+        size,
+        &[step(Block::Displace, &[(0, 0.2)])],
+    );
+    assert!(moved.iter().zip(&flat).all(|(a, b)| a.abs_diff(*b) <= 1));
+    // A ramp is pushed about, the same way each time.
+    let push = [step(Block::Displace, &[(0, 0.1)])];
+    let pushed = draw(&renderer, &picture, size, &push);
+    assert!(mean_difference(&blues(&pushed), &blues(&picture)) > 4.0);
+    assert_eq!(pushed, draw(&renderer, &picture, size, &push));
+    // Pushed only up and down, a picture that changes only across is as
+    // it was.
+    let down = [step(Block::Displace, &[(0, 0.2), (1, 1.0), (2, 90.0)])];
+    let along = draw(&renderer, &picture, size, &down);
+    assert!(along.iter().zip(&picture).all(|(a, b)| a.abs_diff(*b) <= 1));
+}
+
+#[test]
+fn a_displace_by_a_kept_map_pushes_by_its_red_and_green_and_mid_grey_holds() {
+    let Some(renderer) = renderer() else { return };
+    let size = (64, 32);
+    let by_original = |set: &[(usize, f32)]| {
+        let mut displace = step(Block::Displace, set);
+        displace.with = Some(0);
+        displace
+    };
+    // The picture is its own map: red and green at mid grey move nothing.
+    let held = ramp(size.0, size.1, 128, 128);
+    let got = draw(&renderer, &held, size, &[by_original(&[(0, 0.2)])]);
+    let off = mean_difference(&blues(&got), &blues(&held));
+    assert!(off < 2.0, "{off}");
+    // Full red pushes every pixel across by the amount, a quarter of the
+    // short side: 8 pixels, so each takes the blue 8 to its right, and
+    // with no edge the last 8 columns are clear.
+    let picture = ramp(size.0, size.1, 255, 128);
+    let got = draw(
+        &renderer,
+        &picture,
+        size,
+        &[by_original(&[(0, 0.25), (12, 2.0)])],
+    );
+    for y in [4_usize, 20] {
+        for x in [0_usize, 20, 50] {
+            let at = (y * 64 + x) * 4;
+            let from = (y * 64 + x + 8) * 4 + 2;
+            assert!(got[at + 2].abs_diff(picture[from]) <= 6, "x {x} y {y}");
+        }
+        assert_eq!(got[(y * 64 + 60) * 4 + 3], 0, "past the edge");
+    }
+    // With the far side shown, the edge wraps round instead.
+    let wrapped = draw(
+        &renderer,
+        &picture,
+        size,
+        &[by_original(&[(0, 0.25), (12, 1.0)])],
+    );
+    assert_eq!(wrapped[(4 * 64 + 60) * 4 + 3], 255);
+    assert!(wrapped[(4 * 64 + 60) * 4 + 2] < 40);
+}

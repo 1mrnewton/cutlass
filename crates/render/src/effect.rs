@@ -78,7 +78,8 @@ pub(crate) const fn space(block: Block) -> Option<Space> {
         | Block::Blocks
         | Block::Kaleido
         | Block::Fringe
-        | Block::BandTear => None,
+        | Block::BandTear
+        | Block::Displace => None,
         // Colour tuned by eye, and light whose thresholds and strengths
         // were tuned on encoded values.
         Block::Grade
@@ -246,6 +247,8 @@ const SHADER: &str = concat!(
     "\n",
     include_str!("../shaders/effects/noise/fractal.wgsl"),
     "\n",
+    include_str!("../shaders/effects/noise/displace.wgsl"),
+    "\n",
     include_str!("../shaders/effects/base/entry.wgsl"),
     "\n",
     include_str!("../shaders/effects/kernel.wgsl"),
@@ -305,6 +308,10 @@ pub(crate) fn shrunk_size(size: (u32, u32), shrink: u32) -> (u32, u32) {
     )
 }
 
+/// The `arg` a draw of a block that may read a kept picture gets when its
+/// step names none.
+const NO_PICTURE: u32 = 2;
+
 /// The kernels past the blocks' own codes.
 const GAUSS: u32 = 100;
 const HALVE: u32 = 101;
@@ -347,7 +354,14 @@ pub(crate) fn plan(step: &Step, size: (u32, u32)) -> Plan {
             work: Vec::new(),
             draws: vec![Draw {
                 kernel: step.block.code(),
-                arg: 0,
+                // A block that may read a picture and names none is told
+                // so; one that reads one is told what values it holds
+                // when the draw runs.
+                arg: if step.block.reads_picture() && step.with.is_none() {
+                    NO_PICTURE
+                } else {
+                    0
+                },
                 read: Picture::Current,
                 other: step.with.map(Picture::Kept),
                 write: Picture::Current,

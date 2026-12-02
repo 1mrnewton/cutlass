@@ -235,6 +235,11 @@ pub enum Block {
     /// pushed through themselves, drawn from arithmetic alone and laid
     /// on the picture, or used as its alpha.
     Fractal,
+    /// Move each pixel by a map: the block's own fractal noise, which
+    /// gives turbulent displacement and heat haze, or a picture kept
+    /// earlier (`with`), whose red and green push across and down, or
+    /// whose brightness pushes one way.
+    Displace,
 }
 
 /// One parameter of a block: its name, its value when a recipe leaves it
@@ -944,6 +949,30 @@ const FRACTAL: &[Param] = &[
     param("mode", 0.0, 0.0, 5.0),
 ];
 
+/// `amount` is the furthest a pixel moves, in shorter sides. `along` 0
+/// pushes each pixel its own way, by two noises (or a map's red and
+/// green), 1 pushes them all along `direction` (degrees), by one noise
+/// (or a map's brightness); mid grey moves nothing either way. The noise
+/// is the fractal block's: `kind`, `size`, `detail`, `time`, `seed`, `x`,
+/// `y`, `stretch` and `angle`, unused when the pass reads a map. `edge`
+/// is what shows past the frame: 0 a reflection, 1 the far side, 2
+/// nothing.
+const DISPLACE: &[Param] = &[
+    param("amount", 0.0, 0.0, 0.5),
+    param("along", 0.0, 0.0, 1.0),
+    param("direction", 0.0, -180.0, 180.0),
+    param("kind", 0.0, 0.0, 3.0),
+    param("size", 0.5, 0.01, 4.0),
+    param("detail", 4.0, 1.0, 8.0),
+    param("time", 0.0, 0.0, 86_400.0),
+    param("seed", 1.0, 0.0, 1000.0),
+    param("x", 0.0, -1000.0, 1000.0),
+    param("y", 0.0, -1000.0, 1000.0),
+    param("stretch", 1.0, 0.1, 10.0),
+    param("angle", 0.0, -180.0, 180.0),
+    param("edge", 0.0, 0.0, 2.0),
+];
+
 /// `distance` is how far the copies sway apart, in shorter sides, and
 /// `speed` how many times a second they sway.
 const SUBJECT_ECHO: &[Param] = &[
@@ -961,7 +990,7 @@ const SUBJECT_ECHO: &[Param] = &[
 
 impl Block {
     /// Every block, in the order of their codes.
-    pub const ALL: [Self; 64] = [
+    pub const ALL: [Self; 65] = [
         Self::Transform,
         Self::RgbSplit,
         Self::Slices,
@@ -1026,6 +1055,7 @@ impl Block {
         Self::SubjectSparks,
         Self::SubjectEcho,
         Self::Fractal,
+        Self::Displace,
     ];
 
     /// The parameters in the order the shader reads them.
@@ -1096,6 +1126,7 @@ impl Block {
             Self::SubjectSparks => SUBJECT_SPARKS,
             Self::SubjectEcho => SUBJECT_ECHO,
             Self::Fractal => FRACTAL,
+            Self::Displace => DISPLACE,
         }
     }
 
@@ -1113,12 +1144,20 @@ impl Block {
         )
     }
 
+    /// Whether a pass of this block may read a kept picture (`with`). A
+    /// blend always reads one, [`ORIGINAL`] when it names none; the
+    /// others read one only when they name it.
+    #[must_use]
+    pub const fn reads_picture(self) -> bool {
+        matches!(self, Self::Blend | Self::Displace)
+    }
+
     /// The first recipe format that may name this block. An older app
     /// reads a recipe that names it as one for a newer app.
     #[must_use]
     pub const fn since(self) -> u32 {
         match self {
-            Self::Fractal => NOISE_VERSION,
+            Self::Fractal | Self::Displace => NOISE_VERSION,
             _ => 1,
         }
     }
@@ -1191,6 +1230,7 @@ impl Block {
             Self::SubjectSparks => 61,
             Self::SubjectEcho => 62,
             Self::Fractal => 63,
+            Self::Displace => 64,
         }
     }
 }
@@ -1479,8 +1519,9 @@ pub struct Pass {
     /// The name this pass's result is kept under, for a later blend.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub save: Option<String>,
-    /// The kept picture a [`Block::Blend`] pass lays over; none is
-    /// [`ORIGINAL`].
+    /// The kept picture a [`Block::Blend`] pass lays over (none is
+    /// [`ORIGINAL`]), or the map a [`Block::Displace`] pass moves the
+    /// picture by (none is its own noise).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub with: Option<String>,
 }
@@ -1577,9 +1618,10 @@ pub struct Step {
     pub values: [f32; MAX_VALUES],
     /// Where this step's result is kept: 1 to [`MAX_SAVED`].
     pub save: Option<u8>,
-    /// The kept picture a blend reads: 0 is the picture as it entered the
-    /// effect, 1 to [`MAX_SAVED`] one a step saved. `None` for any other
-    /// block.
+    /// The kept picture a blend or a displace reads: 0 is the picture as
+    /// it entered the effect, 1 to [`MAX_SAVED`] one a step saved. `None`
+    /// for a block that reads none, or a displace that moves by its own
+    /// noise.
     pub with: Option<u8>,
 }
 
@@ -1631,7 +1673,7 @@ pub enum RecipeError {
     Control(String),
     /// A kept picture is misused: a name read before it is saved, a name
     /// that is not a name, more than [`MAX_SAVED`] of them, or a picture
-    /// read by a block that is not a blend. Says which.
+    /// read by a block that reads none. Says which.
     Picture(String),
 }
 
@@ -2029,12 +2071,12 @@ impl<'a> Kept<'a> {
     /// [`Step::save`] and [`Step::with`], once its names are checked by
     /// [`Self::check`].
     fn pass(&mut self, pass: &'a Pass) -> (Option<u8>, Option<u8>) {
-        let with = (pass.block == Block::Blend).then(|| {
-            pass.with
-                .as_deref()
-                .and_then(|name| self.slot(name))
-                .unwrap_or(0)
-        });
+        let named = pass.with.as_deref().and_then(|name| self.slot(name));
+        let with = match pass.block {
+            Block::Blend => Some(named.unwrap_or(0)),
+            block if block.reads_picture() => named,
+            _ => None,
+        };
         let save = pass.save.as_deref().map(|name| {
             if !self.names.contains(&name) {
                 self.names.push(name);
@@ -2058,11 +2100,8 @@ impl<'a> Kept<'a> {
     fn check(&mut self, pass: &'a Pass) -> Result<(), RecipeError> {
         let refuse = |reason: String| Err(RecipeError::Picture(reason));
         if let Some(with) = pass.with.as_deref() {
-            if pass.block != Block::Blend {
-                return refuse(format!(
-                    "only a blend reads a picture, not {:?}",
-                    pass.block
-                ));
+            if !pass.block.reads_picture() {
+                return refuse(format!("{:?} does not read a picture", pass.block));
             }
             if self.slot(with).is_none() {
                 return refuse(format!("{with} is read before it is saved"));
@@ -2866,7 +2905,10 @@ mod tests {
             "read before it is saved",
         );
         refused(r#"{"block":"blend","with":"nowhere"}"#, "read before");
-        refused(r#"{"block":"blur","with":"original"}"#, "only a blend");
+        refused(
+            r#"{"block":"blur","with":"original"}"#,
+            "does not read a picture",
+        );
         for bad in ["original", "Soft", "1st", "", "a-b", "seventeen_letters"] {
             refused(
                 &format!(r#"{{"block":"blur","save":"{bad}"}}"#),
@@ -3016,6 +3058,31 @@ mod tests {
                 r#"{"version":5,"id":"a","name":"A","passes":[{"block":"fractal","params":{"kind":4}}]}"#
             ),
             Err(RecipeError::Range { .. })
+        ));
+    }
+
+    #[test]
+    fn a_displace_reads_a_map_only_when_it_names_one() {
+        let recipe = read(
+            r#"{"version":5,"id":"a","name":"A","passes":[
+                {"block":"displace","params":{"amount":0.1}},
+                {"block":"displace","with":"original"},
+                {"block":"fractal","params":{"amount":1},"save":"map"},
+                {"block":"displace","with":"map"}
+            ]}"#,
+        )
+        .unwrap();
+        let withs: Vec<_> = recipe.steps_at(Micros(0)).iter().map(|s| s.with).collect();
+        assert_eq!(withs, [None, Some(0), None, Some(1)]);
+        assert!(matches!(
+            read(
+                r#"{"version":5,"id":"a","name":"A","passes":[{"block":"fractal","with":"original"}]}"#
+            ),
+            Err(RecipeError::Picture(_))
+        ));
+        assert!(matches!(
+            read(r#"{"version":4,"id":"a","name":"A","passes":[{"block":"displace"}]}"#),
+            Err(RecipeError::Shape(_))
         ));
     }
 

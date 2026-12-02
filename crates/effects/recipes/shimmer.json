@@ -1,0 +1,74 @@
+{
+  "version": 5,
+  "id": "shimmer",
+  "name": "Shimmer",
+  "category": "Distort",
+  "preview": "road",
+  "controls": [
+    {
+      "id": "speed",
+      "name": "Speed",
+      "default": 1,
+      "min": 0.25,
+      "max": 3,
+      "unit": "times",
+      "speed": true
+    },
+    {
+      "id": "intensity",
+      "name": "Intensity",
+      "default": 1,
+      "min": 0,
+      "max": 3,
+      "unit": "percent",
+      "scale": [
+        [
+          0,
+          "amount"
+        ]
+      ]
+    },
+    {
+      "id": "size",
+      "name": "Size",
+      "default": 1,
+      "min": 0.25,
+      "max": 3,
+      "unit": "times",
+      "scale": [
+        [
+          0,
+          "size"
+        ]
+      ]
+    }
+  ],
+  "passes": [
+    {
+      "block": "displace",
+      "params": {
+        "amount": 0.012,
+        "along": 1,
+        "size": 0.06,
+        "detail": 3,
+        "stretch": 3,
+        "time": {
+          "clock": {
+            "rate": 1.2
+          }
+        },
+        "y": {
+          "clock": {
+            "rate": -0.25
+          }
+        }
+      }
+    },
+    {
+      "block": "blur",
+      "params": {
+        "radius": 0.0012
+      }
+    }
+  ]
+}

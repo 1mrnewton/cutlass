@@ -1,0 +1,73 @@
+{
+  "version": 5,
+  "id": "burning-edge",
+  "name": "Burning Edge",
+  "category": "Reveal",
+  "preview": "lake",
+  "poster": 0.9,
+  "controls": [
+    {
+      "id": "speed",
+      "name": "Speed",
+      "default": 1,
+      "min": 0.25,
+      "max": 3,
+      "unit": "times",
+      "speed": true
+    },
+    {
+      "id": "glow",
+      "name": "Glow",
+      "default": 1,
+      "min": 0,
+      "max": 3,
+      "unit": "percent",
+      "scale": [
+        [
+          0,
+          "edge"
+        ]
+      ]
+    },
+    {
+      "id": "size",
+      "name": "Size",
+      "default": 1,
+      "min": 0.25,
+      "max": 3,
+      "unit": "times",
+      "scale": [
+        [
+          0,
+          "size"
+        ]
+      ]
+    }
+  ],
+  "passes": [
+    {
+      "block": "dissolve",
+      "params": {
+        "progress": {
+          "keys": [
+            [
+              0.2,
+              0
+            ],
+            [
+              2.4,
+              1
+            ]
+          ]
+        },
+        "kind": 1,
+        "size": 0.35,
+        "soft": 0.02,
+        "edge": 0.12,
+        "red": 1,
+        "green": 0.5,
+        "blue": 0.1
+      }
+    }
+  ]
+}

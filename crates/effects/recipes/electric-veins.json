@@ -1,0 +1,108 @@
+{
+  "version": 5,
+  "id": "electric-veins",
+  "name": "Electric Veins",
+  "category": "Noise",
+  "preview": "concert",
+  "controls": [
+    {
+      "id": "speed",
+      "name": "Speed",
+      "default": 1,
+      "min": 0.25,
+      "max": 3,
+      "unit": "times",
+      "speed": true
+    },
+    {
+      "id": "intensity",
+      "name": "Intensity",
+      "default": 1,
+      "min": 0,
+      "max": 1,
+      "unit": "percent",
+      "scale": [
+        [
+          4,
+          "amount"
+        ]
+      ]
+    },
+    {
+      "id": "size",
+      "name": "Size",
+      "default": 1,
+      "min": 0.25,
+      "max": 3,
+      "unit": "times",
+      "scale": [
+        [
+          0,
+          "size"
+        ]
+      ]
+    },
+    {
+      "id": "detail",
+      "name": "Detail",
+      "default": 4,
+      "min": 1,
+      "max": 8,
+      "set": [
+        [
+          0,
+          "detail"
+        ]
+      ]
+    }
+  ],
+  "passes": [
+    {
+      "block": "fractal",
+      "params": {
+        "amount": 1,
+        "kind": 2,
+        "size": 0.35,
+        "detail": 4,
+        "time": {
+          "clock": {
+            "rate": 0.6
+          }
+        }
+      }
+    },
+    {
+      "block": "gradient_map",
+      "params": {
+        "amount": 1,
+        "high_red": 0.35,
+        "high_green": 0.85,
+        "high_blue": 1
+      }
+    },
+    {
+      "block": "glow",
+      "params": {
+        "amount": 1.2,
+        "radius": 0.02,
+        "threshold": 0.3
+      },
+      "save": "veins"
+    },
+    {
+      "block": "blend",
+      "params": {
+        "mode": 4,
+        "amount": 1
+      }
+    },
+    {
+      "block": "blend",
+      "with": "veins",
+      "params": {
+        "mode": 1,
+        "amount": 0.85
+      }
+    }
+  ]
+}

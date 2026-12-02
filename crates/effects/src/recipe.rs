@@ -1018,7 +1018,7 @@ const POLAR: &[Param] = &[
     param("mode", 0.0, 0.0, 1.0),
     param("x", 0.0, -0.5, 0.5),
     param("y", 0.0, -0.5, 0.5),
-    param("turn", 0.0, -3600.0, 3600.0),
+    param("turn", 0.0, -86_400.0, 86_400.0),
     param("repeat", 1.0, 1.0, 8.0),
     param("mirror", 0.0, 0.0, 1.0),
 ];
@@ -1670,6 +1670,7 @@ pub const EFFECT_CATEGORIES: &[&str] = &[
     "Light",
     "Atmosphere",
     "Distort",
+    "Noise",
 ];
 
 /// Whether `steps` read the subject of the clip they are bound to: a
@@ -2302,7 +2303,7 @@ fn unit_hash(seed: u64, step: u64) -> f32 {
     (x >> 40) as f32 / (1u64 << 24) as f32
 }
 
-const BUNDLED_FILES: [&str; 252] = [
+const BUNDLED_FILES: [&str; 269] = [
     include_str!("../recipes/vignette.json"),
     include_str!("../recipes/black-white.json"),
     include_str!("../recipes/vivid.json"),
@@ -2555,6 +2556,23 @@ const BUNDLED_FILES: [&str; 252] = [
     include_str!("../recipes/background-blur.json"),
     include_str!("../recipes/dark-room.json"),
     include_str!("../recipes/color-echo.json"),
+    include_str!("../recipes/turbulence.json"),
+    include_str!("../recipes/shimmer.json"),
+    include_str!("../recipes/underwater.json"),
+    include_str!("../recipes/liquid-warp.json"),
+    include_str!("../recipes/frosted-glass.json"),
+    include_str!("../recipes/flag-wave.json"),
+    include_str!("../recipes/dream-warp.json"),
+    include_str!("../recipes/tunnel.json"),
+    include_str!("../recipes/little-planet.json"),
+    include_str!("../recipes/fractal-clouds.json"),
+    include_str!("../recipes/electric-veins.json"),
+    include_str!("../recipes/caustics.json"),
+    include_str!("../recipes/living-texture.json"),
+    include_str!("../recipes/noise-dissolve.json"),
+    include_str!("../recipes/smoke-reveal.json"),
+    include_str!("../recipes/burning-edge.json"),
+    include_str!("../recipes/endless-scroll.json"),
 ];
 
 /// The recipes that ship in the app, in picker order.

@@ -1,0 +1,104 @@
+{
+  "version": 5,
+  "id": "caustics",
+  "name": "Caustics",
+  "category": "Noise",
+  "preview": "beach",
+  "controls": [
+    {
+      "id": "speed",
+      "name": "Speed",
+      "default": 1,
+      "min": 0.25,
+      "max": 3,
+      "unit": "times",
+      "speed": true
+    },
+    {
+      "id": "intensity",
+      "name": "Intensity",
+      "default": 1,
+      "min": 0,
+      "max": 2,
+      "unit": "percent",
+      "scale": [
+        [
+          3,
+          "amount"
+        ],
+        [
+          4,
+          "amount"
+        ]
+      ]
+    },
+    {
+      "id": "size",
+      "name": "Size",
+      "default": 1,
+      "min": 0.25,
+      "max": 3,
+      "unit": "times",
+      "scale": [
+        [
+          0,
+          "size"
+        ]
+      ]
+    }
+  ],
+  "passes": [
+    {
+      "block": "fractal",
+      "params": {
+        "amount": 1,
+        "kind": 2,
+        "size": 0.14,
+        "detail": 2,
+        "time": {
+          "clock": {
+            "rate": 0.5
+          }
+        }
+      }
+    },
+    {
+      "block": "gradient_map",
+      "params": {
+        "amount": 1,
+        "high_red": 0.75,
+        "high_green": 0.95,
+        "high_blue": 1
+      },
+      "save": "light"
+    },
+    {
+      "block": "blend",
+      "params": {
+        "mode": 4,
+        "amount": 1
+      }
+    },
+    {
+      "block": "displace",
+      "params": {
+        "amount": 0.006,
+        "size": 0.3,
+        "detail": 2,
+        "time": {
+          "clock": {
+            "rate": 0.5
+          }
+        }
+      }
+    },
+    {
+      "block": "blend",
+      "with": "light",
+      "params": {
+        "mode": 1,
+        "amount": 0.35
+      }
+    }
+  ]
+}

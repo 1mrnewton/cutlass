@@ -1,0 +1,75 @@
+{
+  "version": 5,
+  "id": "liquid-warp",
+  "name": "Liquid Warp",
+  "category": "Distort",
+  "preview": "flowers",
+  "controls": [
+    {
+      "id": "speed",
+      "name": "Speed",
+      "default": 1,
+      "min": 0.25,
+      "max": 3,
+      "unit": "times",
+      "speed": true
+    },
+    {
+      "id": "intensity",
+      "name": "Intensity",
+      "default": 1,
+      "min": 0,
+      "max": 2.5,
+      "unit": "percent",
+      "scale": [
+        [
+          0,
+          "amount"
+        ]
+      ]
+    },
+    {
+      "id": "size",
+      "name": "Size",
+      "default": 1,
+      "min": 0.25,
+      "max": 3,
+      "unit": "times",
+      "scale": [
+        [
+          0,
+          "size"
+        ]
+      ]
+    },
+    {
+      "id": "detail",
+      "name": "Detail",
+      "default": 4,
+      "min": 1,
+      "max": 8,
+      "set": [
+        [
+          0,
+          "detail"
+        ]
+      ]
+    }
+  ],
+  "passes": [
+    {
+      "block": "displace",
+      "params": {
+        "amount": 0.09,
+        "kind": 3,
+        "size": 0.55,
+        "detail": 4,
+        "time": {
+          "clock": {
+            "rate": 0.2
+          }
+        }
+      }
+    }
+  ]
+}

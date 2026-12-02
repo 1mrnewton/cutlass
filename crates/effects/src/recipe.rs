@@ -2365,7 +2365,7 @@ fn unit_hash(seed: u64, step: u64) -> f32 {
     (x >> 40) as f32 / (1u64 << 24) as f32
 }
 
-const BUNDLED_FILES: [&str; 269] = [
+const BUNDLED_FILES: [&str; 270] = [
     include_str!("../recipes/vignette.json"),
     include_str!("../recipes/black-white.json"),
     include_str!("../recipes/vivid.json"),
@@ -2635,6 +2635,7 @@ const BUNDLED_FILES: [&str; 269] = [
     include_str!("../recipes/smoke-reveal.json"),
     include_str!("../recipes/burning-edge.json"),
     include_str!("../recipes/endless-scroll.json"),
+    include_str!("../recipes/flow-warp.json"),
 ];
 
 /// The recipes that ship in the app, in picker order.

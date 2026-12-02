@@ -409,16 +409,6 @@ fn paint_map(
     for sign in [-1.0, 1.0] {
         painter.line_segment([eye, edge(sign)], Stroke::new(1.0, tokens::MUTED));
     }
-    // The depth the camera keeps sharp, across what it sees.
-    if let Some([from, to]) = map.focus {
-        let (from, to) = (at(from), at(to));
-        painter.add(egui::Shape::dashed_line(
-            &[from, to],
-            Stroke::new(1.5, tokens::EXPORT),
-            4.0,
-            3.0,
-        ));
-    }
     let selected = shell.selected();
     for card in &map.cards {
         let color = if selected == Some(&card.segment_id) {
@@ -430,6 +420,17 @@ fn paint_map(
             [at(card.ends[0]), at(card.ends[1])],
             Stroke::new(3.0, color),
         );
+    }
+    // The depth the camera keeps sharp, across what it sees, over the cards
+    // so one at that depth does not hide it.
+    if let Some([from, to]) = map.focus {
+        let (from, to) = (at(from), at(to));
+        painter.add(egui::Shape::dashed_line(
+            &[from, to],
+            Stroke::new(1.5, tokens::EXPORT),
+            4.0,
+            3.0,
+        ));
     }
     let lit = camera.segment_id.is_some() && camera.segment_id.as_ref() == selected;
     let color = if lit { tokens::EXPORT } else { tokens::TEXT };

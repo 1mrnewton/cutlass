@@ -3,6 +3,7 @@ mod animation;
 mod beat;
 mod blend;
 mod camera;
+pub use camera::SPREAD_BLUR;
 mod canvas;
 mod chroma;
 mod color;

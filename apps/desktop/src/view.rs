@@ -22548,6 +22548,21 @@ mod tests {
         harness.state_mut().0.undo().unwrap();
         harness.state_mut().0.seek(Micros(0));
         picture(&mut harness, "push-in");
+        // Depth of field: the dropped move draws the floor, a row back, a
+        // little soft and the card sharp; pulled to the floor at full blur,
+        // the card goes soft instead.
+        let focus = harness.state().0.camera().unwrap().focus;
+        assert_eq!(
+            (focus.depth, focus.blur),
+            (0.0, cutlass_session::SPREAD_BLUR)
+        );
+        harness.state_mut().0.set_camera_blur(1.0).unwrap();
+        picture(&mut harness, "focus-front");
+        harness.state_mut().0.set_camera_focus(-0.4).unwrap();
+        picture(&mut harness, "focus-back");
+        for _ in 0..2 {
+            harness.state_mut().0.undo().unwrap();
+        }
         // Picked in the panel, the floor grows to fill the orbit.
         harness.get_by_value("Push In").click();
         harness.run_steps(2);

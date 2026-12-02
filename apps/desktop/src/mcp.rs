@@ -515,6 +515,20 @@ impl ToolSink for Host {
                 Err(error) => failed(error),
             };
         }
+        // The catalog is what Cutlass ships, the same for every project,
+        // so it answers before one is open.
+        if call.name == "catalog.search"
+            && matches!(self.place, Place::Unset)
+            && self.path.is_none()
+        {
+            return ToolOutcome {
+                content: cutlass_agent::catalog_answer(&cutlass_editor::catalog_search(
+                    &call.arguments,
+                )),
+                is_error: false,
+                picture: None,
+            };
+        }
         if matches!(self.place, Place::Unset)
             && let Err(error) = self.attach()
         {
@@ -1459,6 +1473,27 @@ mod tests {
 
     fn text(answer: &Value) -> &str {
         answer["result"]["content"][0]["text"].as_str().unwrap()
+    }
+
+    #[test]
+    fn the_catalog_answers_before_a_project_is_open() {
+        let home = Project::new("catalog-home");
+        let _ = std::fs::remove_dir_all(&home.0);
+        let answers = served_projects(
+            &home.0,
+            &[
+                call(1, "catalog_search", "dissolve"),
+                call(2, "draft_query", "project"),
+            ],
+        );
+        assert_eq!(answers[0]["result"]["isError"], false, "{}", answers[0]);
+        assert!(
+            text(&answers[0]).contains("transition cutlass-dissolve Dissolve"),
+            "{}",
+            answers[0]
+        );
+        // Calls that read a project still need one.
+        assert_eq!(answers[1]["result"]["isError"], true);
     }
 
     #[test]

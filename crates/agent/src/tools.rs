@@ -690,15 +690,7 @@ where
             Invocation::CatalogSearch { query } => self
                 .catalog
                 .search(&query)
-                .map(|ids| {
-                    if ids.is_empty() {
-                        "ids= (nothing matches; search one word, such as blur or dissolve, \
-                         or nothing at all for the whole catalog)"
-                            .to_owned()
-                    } else {
-                        format!("ids={}", ids.join(","))
-                    }
-                })
+                .map(|ids| catalog_answer(&ids))
                 .map_err(ToolError::Host),
             Invocation::PackageEnsure { package_id } => self
                 .packages
@@ -2264,6 +2256,18 @@ fn unquoted(text: &str) -> &str {
         }
     }
     text
+}
+
+/// What `catalog.search` answers for the entries `ids` it found.
+#[must_use]
+pub fn catalog_answer(ids: &[String]) -> String {
+    if ids.is_empty() {
+        "ids= (nothing matches; search one word, such as blur or dissolve, \
+         or nothing at all for the whole catalog)"
+            .to_owned()
+    } else {
+        format!("ids={}", ids.join(","))
+    }
 }
 
 #[cfg(test)]

@@ -72,7 +72,7 @@ pub use subagent::{Subagent, SubagentError, SubagentResult, allowed_tools, paren
 pub use tools::{
     Catalog, Export, Frame, HearAsk, Invocation, Media, MediaInfo, Packages, Player, RESULT_LIMIT,
     Registry, Speech, SpeechJob, SpeechPoll, TOOL_NAMES, ToolError, TrackAsk, TrackJob, Tracking,
-    assistant_approvals, pending_approvals, tool_definitions,
+    assistant_approvals, catalog_answer, pending_approvals, tool_definitions,
 };
 pub use view::{ask_with_view, typed, view_note};
 

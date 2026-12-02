@@ -553,6 +553,20 @@ impl Host {
         match call.name.as_str() {
             "project.list" => Ok(self.list(root, input)),
             "project.new" => {
+                // A second project of a name already used would make the
+                // name ambiguous; the one there is opened instead.
+                if let Some(taken) = Shell::list_projects(root)
+                    .iter()
+                    .find(|project| project.name.to_lowercase() == input.to_lowercase())
+                    .filter(|_| !input.is_empty())
+                {
+                    return Err(format!(
+                        "a project is already called \"{}\" ({}); project_open opens it, or give \
+                         project_new another name",
+                        taken.name,
+                        project_id(&taken.path)
+                    ));
+                }
                 let path = Shell::create_project(root).map_err(|error| error.to_string())?;
                 if !input.is_empty() {
                     cutlass_store::rename_project(&path, input)
@@ -1464,6 +1478,7 @@ mod tests {
                 call(8, "project_open", "intro"),
                 call(9, "project_list", "out"),
                 call(10, "project_open", "Nowhere"),
+                call(11, "project_new", "outro"),
             ],
         );
         let names: Vec<&str> = answers[0]["result"]["tools"]
@@ -1517,6 +1532,14 @@ mod tests {
             text(&answers[9]).contains("no project is called"),
             "{}",
             answers[9]
+        );
+        // A name already used, in any case, makes nothing and names the one
+        // there.
+        assert_eq!(answers[10]["result"]["isError"], true);
+        assert!(
+            text(&answers[10]).starts_with("a project is already called \"Outro\" (Project"),
+            "{}",
+            answers[10]
         );
         let made = std::fs::read_dir(home.0.join("Projects")).unwrap().count();
         assert_eq!(made, 2);

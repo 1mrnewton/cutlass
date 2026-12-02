@@ -413,7 +413,10 @@ pub(crate) fn input_schema(tool: &str) -> Value {
     }
     if let Some((hint, required)) = match tool {
         "project.list" => Some(("Words the names hold, or nothing for every project.", false)),
-        "project.new" => Some(("The new project's name, or nothing.", false)),
+        "project.new" => Some((
+            "The new project's name, one no project has yet, or nothing.",
+            false,
+        )),
         "project.open" => Some(("The project's id or exact name.", true)),
         _ => None,
     } {

@@ -17,8 +17,21 @@ use cutlass_editor::MapView;
 use crate::shell::Shell;
 use crate::tokens;
 
-/// The map's size and its gap from the preview frame's corner.
+/// The map's size on a preview this wide or wider, and its gap from the
+/// preview frame's corner. On a narrower preview it shrinks with it, to
+/// no less than [`MAP_LEAST`] of that.
 const MAP_SIZE: Vec2 = Vec2::new(220.0, 160.0);
+const MAP_FULL_AT: f32 = 1_000.0;
+const MAP_LEAST: f32 = 0.6;
+/// Below this preview width the map starts folded, until it is opened or
+/// folded by hand.
+const MAP_FOLD_BELOW: f32 = 400.0;
+
+/// The open map's size on a preview frame this wide: a share of it, so a
+/// small preview keeps most of its picture.
+fn map_size(frame: Rect) -> Vec2 {
+    MAP_SIZE * (frame.width() / MAP_FULL_AT).clamp(MAP_LEAST, 1.0)
+}
 const MAP_GAP: f32 = 12.0;
 /// The room left round the scene inside the map, and above it for the
 /// title.
@@ -138,6 +151,8 @@ pub(super) struct ShownFit {
 pub(super) struct SceneMapState {
     /// Folded to its tabs.
     pub(super) shut: bool,
+    /// Folded or opened by hand; until then a small preview folds it.
+    pub(super) chosen: bool,
     /// From above or from the side.
     pub(super) view: MapView,
     pub(super) drag: Option<SceneDrag>,
@@ -202,10 +217,13 @@ pub(super) fn scene_layer(shell: &mut Shell, ui: &mut Ui, state: &mut SceneMapSt
             return;
         }
     };
+    if !state.chosen {
+        state.shut = frame.width() < MAP_FOLD_BELOW;
+    }
     let size = if state.shut {
         Vec2::new(112.0, MAP_TITLE + 8.0)
     } else {
-        MAP_SIZE
+        map_size(frame)
     };
     let rect = Rect::from_min_size(
         Pos2::new(frame.left() + MAP_GAP, frame.bottom() - MAP_GAP - size.y),
@@ -416,6 +434,7 @@ fn title_row(ui: &mut Ui, painter: &egui::Painter, state: &mut SceneMapState, re
         if tab.clicked() && (!on || state.shut) {
             state.view = view;
             state.shut = false;
+            state.chosen = true;
             changed = true;
         }
         left += width + 12.0;
@@ -450,6 +469,7 @@ fn title_row(ui: &mut Ui, painter: &egui::Painter, state: &mut SceneMapState, re
     ));
     if fold.clicked() {
         state.shut = !state.shut;
+        state.chosen = true;
         changed = true;
     }
     changed
@@ -457,12 +477,10 @@ fn title_row(ui: &mut Ui, painter: &egui::Painter, state: &mut SceneMapState, re
 
 /// Where the open map in `frame` draws the scene.
 pub(super) fn open_room(frame: Rect) -> Rect {
+    let size = map_size(frame);
     map_room(Rect::from_min_size(
-        Pos2::new(
-            frame.left() + MAP_GAP,
-            frame.bottom() - MAP_GAP - MAP_SIZE.y,
-        ),
-        MAP_SIZE,
+        Pos2::new(frame.left() + MAP_GAP, frame.bottom() - MAP_GAP - size.y),
+        size,
     ))
 }
 
@@ -654,6 +672,20 @@ mod tests {
         let panned = fit.panned(Vec2::new(12.0, -6.0));
         let moved = panned.screen(room, under);
         assert!(moved.distance(pos + Vec2::new(12.0, -6.0)) < 1e-3);
+    }
+
+    #[test]
+    fn the_map_shrinks_with_a_small_preview() {
+        let wide = Rect::from_min_size(Pos2::ZERO, Vec2::new(1_400.0, 800.0));
+        assert_eq!(map_size(wide), MAP_SIZE);
+        let half = Rect::from_min_size(Pos2::ZERO, Vec2::new(700.0, 400.0));
+        assert!((map_size(half).x - MAP_SIZE.x * 0.7).abs() < 1e-3);
+        let tiny = Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 200.0));
+        assert!((map_size(tiny).x - MAP_SIZE.x * MAP_LEAST).abs() < 1e-3);
+        // The room it draws in sits inside it, in the frame's corner.
+        let room = open_room(half);
+        assert!(half.contains_rect(room));
+        assert!(room.width() < map_size(half).x);
     }
 
     #[test]

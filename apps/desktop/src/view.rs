@@ -19148,6 +19148,48 @@ mod tests {
     }
 
     #[test]
+    fn a_small_preview_starts_with_the_scene_map_folded_until_it_is_opened() {
+        use egui_kittest::kittest::Queryable;
+        let (temp, mut shell, _, _) = stage_window("scene-small");
+        shell
+            .apply(cutlass_session::Request::SetSpace {
+                segment_id: SegmentId::new("over"),
+                on: true,
+                z: -0.5,
+                rotation_x: 0.0,
+                rotation_y: 0.0,
+            })
+            .unwrap();
+        let mut view = ViewState::new();
+        view.library_shelf = Shelf::Filters;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1180.0, 800.0))
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, view),
+            );
+        harness.run_steps(2);
+        let frame = harness.state().1.preview_frame;
+        assert!((200.0..400.0).contains(&frame.width()), "{frame:?}");
+        assert!(
+            harness.state().1.scene_map.shut,
+            "folded on a small preview"
+        );
+        // Opened by hand, it stays open, drawn smaller than on a wide one.
+        harness.get_by_label("Top view").click();
+        harness.run_steps(3);
+        let state = &harness.state().1.scene_map;
+        assert!(!state.shut && state.chosen);
+        let drawn = state.drawn.expect("drawn open");
+        assert!(
+            drawn.width() < 220.0 && frame.contains_rect(drawn),
+            "{drawn:?}"
+        );
+        drop(harness);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
     fn the_scene_maps_tabs_show_the_side_and_the_arrow_folds_it() {
         use egui_kittest::kittest::Queryable;
         let (temp, mut shell, _, _) = stage_window("scene-tabs");

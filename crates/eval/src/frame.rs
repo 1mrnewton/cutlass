@@ -2459,6 +2459,29 @@ mod recipe_tests {
     }
 
     #[test]
+    fn the_stack_an_effect_runs_in_is_the_effects_bound_to_its_clip_bottom_first() {
+        let draft = bind_both(with_effect("recipe/fractal-clouds"), "recipe/flow-warp");
+        let ids = |effect: &str| -> Vec<String> {
+            crate::effect_stack(&draft, &effect.into(), Micros(600_000))
+                .iter()
+                .map(|(recipe, _)| recipe.id.clone())
+                .collect()
+        };
+        assert_eq!(ids("fx"), ["fractal-clouds", "flow-warp"]);
+        assert_eq!(ids("fx2"), ids("fx"));
+        assert!(ids("below").is_empty(), "a picture clip is no effect");
+        // Merged, the stack draws what the chain drew.
+        let stack = crate::effect_stack(&draft, &"fx".into(), Micros(600_000));
+        let merged = cutlass_effects::merge_stack("Both", &stack).expect("merges");
+        let chain = &bound_effects(&layers(&draft, 600_000))[0];
+        let fx_start = 500_000;
+        assert_eq!(
+            merged.steps_at(Micros(600_000 - fx_start)).len(),
+            chain.len()
+        );
+    }
+
+    #[test]
     fn a_masked_effect_on_a_clip_runs_alone_and_breaks_the_chain() {
         let mut draft = bind_both(with_effect("recipe/fractal-clouds"), "recipe/flow-warp");
         let shape = cutlass_effects::Mask::new(cutlass_effects::MaskShape::Circle);

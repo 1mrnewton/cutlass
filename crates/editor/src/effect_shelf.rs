@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use cutlass_effects::{bundled, bundled_recipe};
+use cutlass_effects::bundled;
 use cutlass_model::{
     Draft, MaterialId, MaterialRef, Micros, Segment, SegmentId, Track, TrackAttribute, TrackId,
     TrackType,
@@ -75,11 +75,13 @@ pub struct EffectCard {
     pub category: String,
 }
 
-/// Every effect the app can run, in shelf order.
+/// Every effect the app can run, in shelf order: the user's own first,
+/// then the ones the app ships.
 #[must_use]
 pub fn effect_cards() -> Vec<EffectCard> {
-    bundled()
-        .iter()
+    cutlass_effects::mine()
+        .into_iter()
+        .chain(bundled())
         .map(|recipe| {
             let effect_id = recipe.effect_id();
             EffectCard {
@@ -107,7 +109,7 @@ pub fn effect_categories() -> Vec<&'static str> {
 #[must_use]
 pub fn effect_of_card(card_id: &str) -> Option<String> {
     let effect_id = card_id.strip_prefix(EFFECT_CARD_PREFIX)?;
-    bundled_recipe(effect_id).map(cutlass_effects::Recipe::effect_id)
+    cutlass_effects::recipe(effect_id).map(cutlass_effects::Recipe::effect_id)
 }
 
 /// Where a new effect goes and what its ids are.

@@ -286,7 +286,7 @@ pub(crate) fn clip_effect_requests(
     unlocked(draft, clip)?;
     let (start, duration) =
         effect_target(draft, clip).ok_or_else(|| refused("an effect belongs on a picture"))?;
-    if cutlass_effects::bundled_recipe(effect_id).is_none() {
+    if cutlass_effects::recipe(effect_id).is_none() {
         return Err(refused("that effect is not in the app"));
     }
     let mut ids = FreshIds::new(draft, 0);

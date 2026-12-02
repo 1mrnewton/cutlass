@@ -73,6 +73,15 @@ impl PictureSource for NestedPicture {
 }
 
 impl NestedPicture {
+    /// See [`crate::media::depth_row`]: the child frame as cropped.
+    pub(crate) fn depth_row(&self) -> Option<[f64; 3]> {
+        let picture = match &self.child {
+            Child::Cpu(bytes) => (bytes.width(), bytes.height()),
+            Child::Gpu(layers, crop) => gpu_crop(*crop, 1.0, (layers.width, layers.height))?.1,
+        };
+        crate::media::depth_row(self.transform, picture, (self.canvas_w, self.canvas_h))
+    }
+
     /// The compound as GPU layers: a color or image backdrop, if any, then
     /// the child frame placed like a picture, over a blurred copy of it when
     /// the backdrop is a blur. `None` for a child composed on the CPU, which

@@ -959,16 +959,19 @@ impl Defocus {
     /// pixel to pixel, so a tilted card is softer where it is farther from
     /// the focus. Three boxes each a quarter of the disc spread a point
     /// about as far.
+    /// `drawn` is the clip's own [`depth_row`] as it is drawn, when it
+    /// knows it.
     pub(crate) fn field(
         &self,
         draft: &Draft,
         segment: &Segment,
         time: Micros,
+        drawn: Option<[f64; 3]>,
     ) -> Option<crate::gpu::DefocusField> {
         if !segment.clip.space.on {
             return None;
         }
-        let [g, h, i] = inverse_depth(draft, segment, time, self.canvas)?;
+        let [g, h, i] = drawn.or_else(|| inverse_depth(draft, segment, time, self.canvas))?;
         let (cw, ch) = (f64::from(self.canvas.0), f64::from(self.canvas.1));
         // Nothing for a card whose plane, where it crosses the middle of
         // the picture, is not ahead of the camera.
@@ -994,10 +997,25 @@ impl Defocus {
     }
 }
 
+/// [`inverse_depth`] for a card placed by `transform` from a picture this
+/// size, as it is drawn: `None` when it is drawn flat.
+pub(crate) fn depth_row(
+    transform: PictureTransform,
+    picture: (u32, u32),
+    canvas: (u32, u32),
+) -> Option<[f64; 3]> {
+    transform.space?;
+    let [_, _, _, _, _, _, g, h, i] = gpu_place(transform, picture, canvas)?.0;
+    Some([g, h, i])
+}
+
 /// One over the distance from the camera, along its line of sight, of the
 /// point of clip `segment` drawn at each canvas pixel centre `(x, y)` at
 /// `time`: `[g, h, i]` with that `g x + h y + i`. A flat card seen in
-/// perspective has one, the bottom row of its canvas-to-picture map.
+/// perspective has one, the bottom row of its canvas-to-picture map. This
+/// one guesses the picture's size from the clip's material, which only
+/// matters for a moved pivot; a drawn clip knows its own (see
+/// [`depth_row`]).
 pub(crate) fn inverse_depth(
     draft: &Draft,
     segment: &Segment,
@@ -1451,6 +1469,18 @@ impl Placed<'_> {
     /// a relit or cut-out clip. The caller then uses the CPU picture. A
     /// relit clip whose depth is decoded, or a cut-out clip whose matte is,
     /// is drawn upright on its own canvas, lit and cut there.
+    /// See [`depth_row`]: the picture as decoded, turned and cropped.
+    pub(crate) fn depth_row(&self) -> Option<[f64; 3]> {
+        let info = self.source.info();
+        let (width, height) = (info.width?, info.height?);
+        let oriented = match self.source.display() {
+            DisplayQuarter::Zero | DisplayQuarter::Half => (width, height),
+            DisplayQuarter::Clockwise90 | DisplayQuarter::Clockwise270 => (height, width),
+        };
+        let (_, picture) = gpu_crop(self.crop, self.crop_scale, oriented)?;
+        depth_row(self.transform, picture, (self.width, self.height))
+    }
+
     pub(crate) fn gpu(&self, time: Micros) -> Option<Vec<GpuLayer>> {
         let (backdrop, blur) = match &self.backdrop {
             Backdrop::None => (None, None),
@@ -3530,7 +3560,7 @@ mod tests {
             .flat_map(|track| &track.segments)
             .find(|segment| segment.id.as_str() == "card")
             .expect("card");
-        Defocus::at(draft, Micros(0), (1920, 1080))?.field(draft, card, Micros(0))
+        Defocus::at(draft, Micros(0), (1920, 1080))?.field(draft, card, Micros(0), None)
     }
 
     /// Each box's half width at the middle of the canvas, 0 for none.

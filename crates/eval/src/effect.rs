@@ -41,6 +41,8 @@ pub(crate) struct StackLayer<'a> {
     pub(crate) track_index: usize,
     pub(crate) segment_index: usize,
     source: &'a dyn PictureSource,
+    /// How the clip's depth runs across the canvas as drawn, when known.
+    depth: Option<[f64; 3]>,
 }
 
 impl<'a> StackLayer<'a> {
@@ -55,7 +57,13 @@ impl<'a> StackLayer<'a> {
             track_index,
             segment_index,
             source,
+            depth: None,
         }
+    }
+
+    /// With the clip's depth across the canvas as it is drawn.
+    pub(crate) fn with_depth(self, depth: Option<[f64; 3]>) -> Self {
+        Self { depth, ..self }
     }
 }
 
@@ -206,7 +214,7 @@ fn push_visual<'a, D: Device>(
     let selection = cutlass_effects::segment_selection(pass.draft, segment);
     let soft = pass
         .defocus
-        .and_then(|defocus| defocus.field(pass.draft, segment, pass.time));
+        .and_then(|defocus| defocus.field(pass.draft, segment, pass.time, layer.depth));
     let draft = pass.draft;
     let sample = |time| {
         let input = sample_cpu(layer.source, time)?;

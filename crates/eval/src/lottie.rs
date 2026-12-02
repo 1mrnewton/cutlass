@@ -57,6 +57,12 @@ impl PlacedLottie {
             .as_ref()
     }
 
+    /// See [`crate::media::depth_row`].
+    pub(crate) fn depth_row(&self) -> Option<[f64; 3]> {
+        let size = (self.scene.width, self.scene.height);
+        crate::media::depth_row(self.transform, size, (self.width, self.height))
+    }
+
     /// The frame as one vector layer, placed as [`PictureSource::sample`]
     /// places the raster. `None` when the frame costs the GPU too much.
     pub(crate) fn gpu(&self) -> Option<Vec<GpuLayer>> {

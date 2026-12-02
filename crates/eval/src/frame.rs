@@ -406,7 +406,7 @@ fn gpu_layers(
         // together, before it lands or mixes.
         let soft = defocus
             .zip(segment)
-            .and_then(|(defocus, segment)| defocus.field(draft, segment, time));
+            .and_then(|(defocus, segment)| defocus.field(draft, segment, time, layer.depth_row()));
         if let Some(soft) = soft {
             own.push(GpuLayer::cut(
                 crate::GpuSource::Defocus(soft),
@@ -605,7 +605,10 @@ fn with_layers<D: Device, T>(
 fn stack_of<'a>(layers: &'a [Ordered<'a>]) -> Vec<StackLayer<'a>> {
     layers
         .iter()
-        .map(|layer| StackLayer::new(layer.key.0, layer.key.1, layer.key.2, layer.source()))
+        .map(|layer| {
+            StackLayer::new(layer.key.0, layer.key.1, layer.key.2, layer.source())
+                .with_depth(layer.depth_row())
+        })
         .collect()
 }
 
@@ -645,6 +648,18 @@ struct Ordered<'a> {
 }
 
 impl Ordered<'_> {
+    /// How the clip's depth runs across the canvas as it is drawn; see
+    /// [`crate::media::depth_row`].
+    fn depth_row(&self) -> Option<[f64; 3]> {
+        match &self.paint {
+            Paint::Text(text) => text.depth_row(),
+            Paint::Video(video) => video.depth_row(),
+            Paint::Lottie(lottie) => lottie.depth_row(),
+            Paint::Nest(nested) => nested.depth_row(),
+            Paint::Solid(_) | Paint::Mixed(_) => None,
+        }
+    }
+
     fn source(&self) -> &dyn PictureSource {
         match &self.paint {
             Paint::Solid(solid) => solid,
@@ -993,6 +1008,118 @@ mod tests {
             panic!("colour last: {child:?}");
         };
         assert_eq!(colour.adjust.get(cutlass_effects::AdjustKey::Exposure), 0.5);
+    }
+
+    /// The softening field the frame's layers carry, wherever it is.
+    fn defocus_in(frame: &FrameLayers) -> Option<crate::gpu::DefocusField> {
+        frame.layers.iter().find_map(|layer| match &layer.source {
+            crate::GpuSource::Defocus(field) => Some(*field),
+            crate::GpuSource::Nested(child) | crate::GpuSource::Blend { layers: child, .. } => {
+                defocus_in(child)
+            }
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_shape_tipped_about_its_moved_pivot_is_sharp_along_that_pivot() {
+        use cutlass_session::Request;
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 320;
+        draft.canvas_config.height = 180;
+        let mut session = cutlass_session::Session::open(draft);
+        let shape = cutlass_model::SegmentId::new("shape");
+        session
+            .apply(
+                0,
+                &[
+                    Request::AddShape {
+                        track_id: "shapes".into(),
+                        segment_id: shape.clone(),
+                        material_id: "box".into(),
+                        start: Micros(0),
+                        duration: Micros(1_000_000),
+                        kind: cutlass_model::ShapeKind::Rectangle,
+                    },
+                    Request::AddCamera {
+                        track_id: "cameras".into(),
+                        segment_id: "camera".into(),
+                        material_id: "lens".into(),
+                        start: Micros(0),
+                        duration: Micros(1_000_000),
+                        lens: cutlass_model::CAMERA_LENS_MM,
+                        preset: None,
+                    },
+                    // A picture of its own size, not the canvas's.
+                    Request::SetShapeSize {
+                        segment_id: shape.clone(),
+                        width: 120.0,
+                        height: 60.0,
+                    },
+                    // Its top edge, which stays put as it tips.
+                    Request::SetPivot {
+                        segment_id: shape.clone(),
+                        x: 0.0,
+                        y: 1.0,
+                    },
+                ],
+            )
+            .unwrap();
+        // Where its top edge is drawn, flat.
+        let flat = pixels(session.draft(), 0);
+        let top = (0..180)
+            .find(|y| (0..320).any(|x| flat[(y * 320 + x) * 4 + 3] > 0))
+            .expect("the shape is drawn");
+        session
+            .apply(
+                1,
+                &[
+                    Request::SetCameraFocus {
+                        segment_id: "camera".into(),
+                        depth: 0.0,
+                        blur: 1.0,
+                    },
+                    Request::SetSpace {
+                        segment_id: shape.clone(),
+                        on: true,
+                        z: 0.0,
+                        rotation_x: 60.0,
+                        rotation_y: 0.0,
+                    },
+                ],
+            )
+            .unwrap();
+        let draft = session.draft();
+        let field = defocus_in(&gpu_frame(draft)).expect("softened");
+        let sharpest = |field: crate::gpu::DefocusField| {
+            (0..180)
+                .min_by(|a, b| {
+                    let at = |y: usize| field.half_width(160.0, y as f32 + 0.5);
+                    at(*a).total_cmp(&at(*b))
+                })
+                .unwrap()
+        };
+        // Sharp along its top edge, the pivot it tipped about at the
+        // focus, as the shape's own size puts it: the edge of its picture,
+        // which bleeds a pixel or two past the drawn edge.
+        let row = sharpest(field);
+        assert!(
+            (1..=3).contains(&top.saturating_sub(row)),
+            "sharp at {row}, top at {top}"
+        );
+        // Guessed from the canvas's size, the pivot would be elsewhere.
+        let (track, index) = (
+            draft
+                .tracks
+                .iter()
+                .position(|t| t.segments.iter().any(|s| s.id == shape))
+                .unwrap(),
+            0,
+        );
+        let segment = &draft.tracks[track].segments[index];
+        let defocus = crate::media::Defocus::at(draft, Micros(0), (320, 180)).unwrap();
+        let guessed = defocus.field(draft, segment, Micros(0), None).unwrap();
+        assert!(sharpest(guessed).abs_diff(top) > 20, "the guess would miss");
     }
 
     fn gpu_frame(draft: &Draft) -> FrameLayers {

@@ -53,6 +53,12 @@ impl PictureSource for PlacedText {
 }
 
 impl PlacedText {
+    /// See [`crate::media::depth_row`].
+    pub(crate) fn depth_row(&self) -> Option<[f64; 3]> {
+        let size = (self.raster.width(), self.raster.height());
+        crate::media::depth_row(self.transform, size, (self.width, self.height))
+    }
+
     /// The raster as a GPU layer, placed as [`PictureSource::sample`] places
     /// it, so the canvas-sized picture is never built.
     pub(crate) fn gpu(&self) -> Option<Vec<GpuLayer>> {

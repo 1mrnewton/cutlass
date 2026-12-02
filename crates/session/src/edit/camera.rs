@@ -227,6 +227,19 @@ pub fn set_camera_focus(
     Ok(())
 }
 
+/// Set the blades of the camera clip's iris: 0 for round, else 3 to 9.
+pub fn set_camera_blades(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    blades: u8,
+) -> Result<(), EditError> {
+    if !cutlass_model::blades_read(blades) {
+        return Err(EditError::Blades);
+    }
+    camera_material(draft, segment_id)?.blades = blades;
+    Ok(())
+}
+
 /// Draw the clip in 3D or flat, and store its depth and tilts. Flat, the
 /// values are kept for when it is in 3D again. A camera is always in 3D,
 /// and a sound has no picture to place.
@@ -356,6 +369,24 @@ mod tests {
         )
         .unwrap();
         assert!(!lens_keyed(&draft));
+    }
+
+    #[test]
+    fn a_cameras_iris_takes_round_or_three_to_nine_blades() {
+        let mut draft = draft();
+        add(&mut draft, "cam", 0, 50.0).unwrap();
+        let cam: SegmentId = "cam".into();
+        set_camera_blades(&mut draft, &cam, 6).unwrap();
+        assert_eq!(cutlass_model::blades_at(&draft, Micros(0)), 6);
+        for wrong in [1, 2, 10, 255] {
+            assert_eq!(
+                set_camera_blades(&mut draft, &cam, wrong),
+                Err(EditError::Blades)
+            );
+        }
+        assert_eq!(draft.materials.cameras[0].blades, 6);
+        set_camera_blades(&mut draft, &cam, 0).unwrap();
+        assert_eq!(cutlass_model::blades_at(&draft, Micros(0)), 0);
     }
 
     #[test]

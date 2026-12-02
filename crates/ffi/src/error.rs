@@ -142,6 +142,7 @@ fn edit_cause(error: EditError) -> String {
         EditError::Focus => {
             "the focus is not a finite depth, or the blur is not from 0 to 1".to_owned()
         }
+        EditError::Blades => "the iris is not round (0) or 3 to 9 blades".to_owned(),
         EditError::CameraPreset => "that camera move is not in this version".to_owned(),
         EditError::Pivot => {
             "the pivot is not a finite number, or is too far from the picture".to_owned()

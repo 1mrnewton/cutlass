@@ -211,10 +211,12 @@ pub(crate) fn defocused(picture: CpuBytes, field: crate::gpu::DefocusField) -> C
         }
     }
     let (wide, high) = (w as i64, h as i64);
+    let iris = crate::gpu::Iris::of(field.blades);
     // One output row: each pixel's disc, a row of it at a time.
     let draw_row = |y: usize, out: &mut [u8]| {
-        // The spans of the last radius met; neighbours mostly share one.
-        let mut spans: Vec<(u32, u32)> = Vec::new();
+        // The spans of the last radius met, top row first, `None` for a
+        // row the iris misses; neighbours mostly share one.
+        let mut spans: Vec<Option<(u32, u32)>> = Vec::new();
         let mut spans_for = 0_u32;
         for x in 0..w {
             let radius = field.sixteenths(x as u32, y as u32);
@@ -223,9 +225,19 @@ pub(crate) fn defocused(picture: CpuBytes, field: crate::gpu::DefocusField) -> C
                 continue;
             }
             if radius != spans_for {
-                let rows = radius / 16;
+                let rows = (radius / 16) as i32;
                 spans.clear();
-                spans.extend((0..=rows).map(|row| disc_span(radius, row)));
+                // Each pixel gathers its disc, so a bright point spreads
+                // into the disc turned over: the iris is read upside down
+                // for the point's shape to have its corner at the top.
+                spans.extend((-rows..=rows).map(|dy| {
+                    match &iris {
+                        Some(iris) => iris
+                            .span(radius, 16 * dy)
+                            .map(|span| (span / 16, span % 16)),
+                        None => Some(disc_span(radius, dy.unsigned_abs())),
+                    }
+                }));
                 spans_for = radius;
             }
             let (xi, yi) = (x as i64, y as i64);
@@ -233,7 +245,9 @@ pub(crate) fn defocused(picture: CpuBytes, field: crate::gpu::DefocusField) -> C
             let mut weight = 0_u32;
             let rows = i64::from(radius / 16);
             for dy in -rows..=rows {
-                let (whole, part) = spans[dy.unsigned_abs() as usize];
+                let Some((whole, part)) = spans[(dy + rows) as usize] else {
+                    continue;
+                };
                 let row = mirrored(yi + dy, high) as usize;
                 let running = &sums[row * stride..(row + 1) * stride];
                 let reach = i64::from(whole);
@@ -521,6 +535,7 @@ mod tests {
             across: 0.0,
             down: 0.0,
             most: 100.0,
+            blades: 0,
         }
     }
 
@@ -576,6 +591,61 @@ mod tests {
         }
         // Opaque stays opaque.
         assert!(disc.rgba().chunks(4).all(|pixel| pixel[3] == 255));
+    }
+
+    #[test]
+    fn a_bladed_iris_spreads_a_point_into_its_polygon_corner_up() {
+        let mut dark = [0_u8, 0, 0, 255].repeat(31 * 31);
+        dark[(15 * 31 + 15) * 4..(15 * 31 + 15) * 4 + 3].copy_from_slice(&[255; 3]);
+        let point = CpuBytes::new(31, 31, dark).unwrap();
+        let through = |blades: u8| {
+            let field = crate::gpu::DefocusField {
+                blades,
+                ..even(8.0)
+            };
+            let spread = defocused(point.clone(), field);
+            move |x: usize, y: usize| spread.rgba()[(y * 31 + x) * 4]
+        };
+        let round = through(0);
+        // Round, 7 px off is inside the radius of 8 every way.
+        for (x, y) in [(15, 8), (15, 22), (22, 15), (8, 15)] {
+            assert!(round(x, y) > 0, "{x} {y}");
+        }
+        // Five blades: a corner 8 px up, a flat edge 6.5 px down.
+        let five = through(5);
+        assert!(five(15, 8) > 0);
+        assert_eq!(five(15, 22), 0);
+        // Six: corners up and down, flat sides 6.9 px either way (the
+        // pixel 7 px out lit only by the sixteenths past 6).
+        let six = through(6);
+        assert!(six(15, 8) > 0 && six(15, 22) > 0);
+        assert_eq!((six(23, 15), six(7, 15)), (0, 0));
+        assert!(six(21, 15) > 0 && six(9, 15) > 0);
+    }
+
+    #[test]
+    fn an_iris_row_is_the_most_sixteenths_inside_every_edge() {
+        use crate::gpu::Iris;
+        assert_eq!(Iris::of(0), None);
+        assert_eq!(Iris::of(2), None);
+        assert_eq!(Iris::of(10), None);
+        // A square on its corner: |up| + |across| within the radius.
+        let four = Iris::of(4).unwrap();
+        for up in [-160_i32, -100, -1, 0, 37, 160] {
+            let by_hand = 160 - up.unsigned_abs();
+            let span = four.span(160, up).unwrap();
+            assert!(span.abs_diff(by_hand) <= 1, "{up} {span}");
+        }
+        assert_eq!(four.span(160, 170), None);
+        assert_eq!(four.span(160, -170), None);
+        // A hexagon's flat sides are its apothem out.
+        let six = Iris::of(6).unwrap();
+        assert_eq!(six.span(160, 0), Some(138));
+        // A triangle's flat edge is half the radius down: past it, nothing.
+        let three = Iris::of(3).unwrap();
+        assert!(three.span(160, -80).is_some());
+        assert_eq!(three.span(160, -81), None);
+        assert_eq!(three.span(160, 160), Some(0));
     }
 
     #[test]

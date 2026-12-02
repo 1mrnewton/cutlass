@@ -15,6 +15,9 @@ const SUMS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 const SHADER: &str = include_str!("../shaders/blur.wgsl");
 const DEFOCUS: &str = include_str!("../shaders/defocus.wgsl");
 const DEFOCUS_SUMS: &str = include_str!("../shaders/defocus_sums.wgsl");
+/// The defocus pass's uniform: the field, the size, the iris and its nine
+/// edges, sixteen bytes each.
+const DEFOCUS_PARAMS: u64 = 16 * (3 + 9);
 
 pub(crate) struct Blurs {
     pipeline: wgpu::ComputePipeline,
@@ -42,7 +45,7 @@ impl Blurs {
             device,
             "cutlass-render defocus",
             DEFOCUS,
-            32,
+            DEFOCUS_PARAMS,
             CANVAS_FORMAT,
             true,
         );
@@ -130,16 +133,34 @@ impl Blurs {
         size: (u32, u32),
         field: cutlass_eval::DefocusField,
     ) {
-        let mut bytes = Vec::with_capacity(32);
+        let mut bytes = Vec::with_capacity(DEFOCUS_PARAMS as usize);
         for value in [field.base, field.across, field.down, field.most] {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
         for value in [size.0, size.1, 0, 0] {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
-        let buffer = self
-            .pool
-            .uniform(device, queue, "cutlass-render defocus params", 32, &bytes);
+        // The iris, as the CPU path shapes it: its edge count (0 round)
+        // and apothem, then each edge's normal.
+        let iris = cutlass_eval::Iris::of(field.blades);
+        let (count, apothem, edges) = iris.map_or((0, 0, [[0; 2]; 9]), |iris| {
+            (i32::from(iris.count), iris.apothem, iris.edges)
+        });
+        for value in [count, apothem, 0, 0] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        for [s, c] in edges {
+            for value in [s, c, 0, 0] {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        let buffer = self.pool.uniform(
+            device,
+            queue,
+            "cutlass-render defocus params",
+            DEFOCUS_PARAMS,
+            &bytes,
+        );
         // Entry i of a row sums its first i pixels, so one wider.
         let (_, sums) = self.pool.texture(
             device,

@@ -275,6 +275,9 @@ set_camera_lens: Set a camera clip's lens in mm on a 36 mm frame; key it with ke
 set_camera_focus: Set what a camera clip keeps sharp, a depth of field: depth in the scene in half canvas widths toward the viewer as set_space's z is (0 the canvas plane, so a clip at that depth is sharp), and blur from 0 (all sharp) to 1, how soft the 3D clips off that depth are drawn, the more the farther. Key them with key_values and KFTypeCameraFocus, KFTypeCameraBlur to pull focus.
 {"op":"set_camera_focus","segment_id":"cam-1","depth":-0.4,"blur":0.3}
 
+set_camera_blades: Set the blades of a camera clip's iris, which shape what it draws off its focus (set_camera_focus): 0 for a round opening, else 3 to 9 for straight-edged shapes with a corner at the top (6 a hexagon).
+{"op":"set_camera_blades","segment_id":"cam-1","blades":6}
+
 set_space: Draw a clip in 3D (on true) or flat, with z its depth toward the viewer in half canvas widths, rotation_x degrees tipping its top away and rotation_y degrees turning its right edge away; a camera sees it, and at z 0 with no tilt the default camera shows it as flat. On a camera clip these are where it stands and looks, and on must stay true. Key them with key_values: KFTypePositionZ, KFTypeRotationX, KFTypeRotationY.
 {"op":"set_space","segment_id":"a","on":true,"z":-0.5,"rotation_x":0.0,"rotation_y":35.0}
 

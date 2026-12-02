@@ -7,12 +7,20 @@
 // times as the sixteenths left over. The sum is divided by the total with
 // the remainder dropped, on whole byte values, as the CPU path does. Past
 // an edge the picture is read mirrored, the edge itself not repeated.
+// With blades the disc is a straight-edged iris instead, corners at the
+// radius: a row's half width is the most sixteenths inside every edge,
+// worked in whole numbers as the CPU path does, and the iris is read
+// upside down so a bright point spreads into it corner up.
 
 struct Soft {
     // Radius base + across x + down y at a pixel centre, at most w.
     field: vec4<f32>,
     // Width, height.
     params: vec4<u32>,
+    // The iris's edge count, 0 for round, and its apothem in 1/16384s.
+    iris: vec4<i32>,
+    // Each edge's outward normal (up, across) in 1/16384s.
+    edges: array<vec4<i32>, 9>,
 };
 
 @group(0) @binding(0) var source: texture_2d<f32>;
@@ -77,6 +85,28 @@ fn isqrt(n: u32) -> u32 {
     return s;
 }
 
+// The half width in sixteenths of the iris row `up` sixteenths above its
+// middle, corners `radius` out; -1 when the row misses it.
+fn iris_span(radius: i32, up: i32) -> i32 {
+    let limit = soft.iris.y * radius;
+    var half = 2147483647;
+    for (var k = 0; k < soft.iris.x; k = k + 1) {
+        let edge = soft.edges[k];
+        let reach = limit - up * edge.x;
+        if (edge.y > 0) {
+            // Rounded down, as the CPU path's division is.
+            var most = reach / edge.y;
+            if (reach % edge.y != 0 && reach < 0) {
+                most = most - 1;
+            }
+            half = min(half, most);
+        } else if (edge.y == 0 && reach < 0) {
+            return -1;
+        }
+    }
+    return half;
+}
+
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let width = i32(soft.params.x);
@@ -99,8 +129,17 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     var total = vec4<u32>(0u);
     var weight = 0u;
     for (var dy = -rows; dy <= rows; dy = dy + 1) {
-        let off = 16u * u32(abs(dy));
-        let span = isqrt(radius * radius - off * off);
+        var span = 0u;
+        if (soft.iris.x > 0) {
+            let half = iris_span(i32(radius), 16 * dy);
+            if (half < 0) {
+                continue;
+            }
+            span = u32(half);
+        } else {
+            let off = 16u * u32(abs(dy));
+            span = isqrt(radius * radius - off * off);
+        }
         let whole = i32(span / 16u);
         let part = span % 16u;
         let row = mirrored(y + dy, height);

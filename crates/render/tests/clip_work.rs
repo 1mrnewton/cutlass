@@ -834,6 +834,17 @@ fn a_clip_off_the_cameras_focus_is_as_soft_on_both_paths() {
     let (gpu, cpu, sources) = both(&renderer, &highlight, 0);
     agree("a highlight far behind", &gpu, &cpu);
     assert!(defocused(&sources), "{sources:?}");
+    // Through irises of five and six blades, the highlight spreads into
+    // their shapes alike on both paths, unlike the round one.
+    let round = cpu;
+    for blades in [5, 6] {
+        let mut bladed = highlight.clone();
+        bladed.materials.cameras[0].blades = blades;
+        let (gpu, cpu, sources) = both(&renderer, &bladed, 0);
+        agree(&format!("{blades} blades"), &gpu, &cpu);
+        assert!(defocused(&sources), "{sources:?}");
+        assert_ne!(cpu, round, "{blades} blades shape it");
+    }
     // Softened before it mixes with what is below.
     let screened = apply(
         behind,

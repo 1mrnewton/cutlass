@@ -19133,6 +19133,14 @@ mod tests {
         assert!(blur.y > lens.y);
         assert!(text_pos(&output, "35%").is_some(), "the blur shown");
         assert!(text_pos(&output, "-240").is_some(), "the focus shown");
+        // Under them the iris, round until it is given blades.
+        let iris = text_pos(&output, "Iris").expect("the Iris row");
+        assert!(iris.y > blur.y);
+        assert!(text_pos(&output, "Round").is_some());
+        shell.set_camera_blades(6).unwrap();
+        frame(&mut shell);
+        let output = frame(&mut shell);
+        assert!(text_pos(&output, "6 blades").is_some());
         let _ = std::fs::remove_dir_all(&temp);
     }
 

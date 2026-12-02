@@ -27,7 +27,8 @@ pub use beat::{
     set_user_beats, source_time_at, track_holds_beats, user_beats, visible_beats,
 };
 pub use camera::{
-    CAMERA_FRAME_MM, CAMERA_LENS_MM, CAMERA_TYPE, MaterialCamera, field_of_view, lens_for_view,
+    CAMERA_FRAME_MM, CAMERA_LENS_MM, CAMERA_TYPE, MOST_BLADES, MaterialCamera, blades_read,
+    field_of_view, lens_for_view,
 };
 pub use caption::{CaptionTemplateInfo, Kept, SubtitleKeywords, TextRange, keywords_in_ranges};
 pub use color::{MaterialCanvas, MaterialColorConfig};

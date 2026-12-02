@@ -97,6 +97,22 @@ pub fn focus_of(draft: &Draft, segment: &Segment, time: Micros) -> Option<Camera
     })
 }
 
+/// The iris blades of the camera seeing the canvas at `time` (see
+/// [`camera_at`]): 0 for a round opening, as with no camera, or one whose
+/// count is not one a camera can have.
+#[must_use]
+pub fn blades_at(draft: &Draft, time: Micros) -> u8 {
+    let Some((segment, _)) = seeing(draft, time) else {
+        return 0;
+    };
+    match draft.materials.get(segment.material_id.as_str()) {
+        Some(MaterialRef::Camera(material)) if crate::materials::blades_read(material.blades) => {
+            material.blades
+        }
+        _ => 0,
+    }
+}
+
 /// The camera clip seeing the canvas at `time`, and where it is.
 fn seeing(draft: &Draft, time: Micros) -> Option<(&Segment, CameraAt)> {
     draft

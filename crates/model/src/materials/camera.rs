@@ -35,12 +35,32 @@ pub struct MaterialCamera {
     /// How soft what is off that depth is drawn, from 0 (all sharp) to 1.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub blur: f64,
+    /// The blades of the lens's iris, which give what is off the focus
+    /// their shape: 0 for a round opening, else 3 to [`MOST_BLADES`], a
+    /// straight-edged one with a corner at the top.
+    #[serde(default, skip_serializing_if = "is_round")]
+    pub blades: u8,
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
 }
 
 fn lens_default() -> f64 {
     CAMERA_LENS_MM
+}
+
+/// The most blades an iris has.
+pub const MOST_BLADES: u8 = 9;
+
+/// Whether `blades` is an iris a camera can have: 0 (round) or 3 to
+/// [`MOST_BLADES`].
+#[must_use]
+pub const fn blades_read(blades: u8) -> bool {
+    blades == 0 || (blades >= 3 && blades <= MOST_BLADES)
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_round(blades: &u8) -> bool {
+    *blades == 0
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -57,6 +77,7 @@ impl Default for MaterialCamera {
             preset: String::new(),
             focus: 0.0,
             blur: 0.0,
+            blades: 0,
             rest: Map::new(),
         }
     }

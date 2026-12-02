@@ -711,6 +711,10 @@ pub enum Request {
         depth: f64,
         blur: f64,
     },
+    /// Set the blades of a camera clip's iris, which shape what it draws
+    /// off its focus: 0 for a round opening, else 3 to 9, straight edges
+    /// with a corner at the top.
+    SetCameraBlades { segment_id: SegmentId, blades: u8 },
     /// Draw the clip in 3D (`on`) or flat, with its depth `z` toward the
     /// viewer in half canvas widths and its tilts in degrees: `rotation_x`
     /// tips its top away, `rotation_y` turns its right edge away. On a

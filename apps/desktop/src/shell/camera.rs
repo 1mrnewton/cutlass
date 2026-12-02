@@ -21,6 +21,8 @@ pub struct CameraSettings {
     pub pose: CameraAt,
     /// What it keeps sharp at the playhead, its keys read there.
     pub focus: CameraFocus,
+    /// The blades of its iris: 0 for round, else 3 to 9.
+    pub blades: u8,
 }
 
 impl Shell {
@@ -43,6 +45,7 @@ impl Shell {
             preset: material.preset.clone(),
             pose: camera_pose(draft, segment, time)?,
             focus: focus_of(draft, segment, time)?,
+            blades: material.blades,
         })
     }
 
@@ -122,8 +125,8 @@ impl Shell {
         })
     }
 
-    /// Draw everything sharp again, focused on the canvas plane, as one
-    /// undo step. Keyed parts are keyed back at the playhead.
+    /// Draw everything sharp again, focused on the canvas plane through a
+    /// round iris, as one undo step. Keyed parts are keyed back at the playhead.
     pub fn reset_camera_focus(&mut self) -> Result<(), ShellError> {
         let segment_id = self.camera_segment()?;
         let mut requests: Vec<Request> = [KeyedSetting::CameraFocus, KeyedSetting::CameraBlur]
@@ -131,11 +134,22 @@ impl Shell {
             .filter_map(|setting| self.key_setting_here(setting, vec![0.0]))
             .collect();
         requests.push(Request::SetCameraFocus {
-            segment_id,
+            segment_id: segment_id.clone(),
             depth: 0.0,
             blur: 0.0,
         });
+        requests.push(Request::SetCameraBlades {
+            segment_id,
+            blades: 0,
+        });
         self.apply_requests(&requests)
+    }
+
+    /// The blades of the camera's iris, which shape what it draws off its
+    /// focus: 0 for round, else 3 to 9.
+    pub fn set_camera_blades(&mut self, blades: u8) -> Result<(), ShellError> {
+        let segment_id = self.camera_segment()?;
+        self.apply(Request::SetCameraBlades { segment_id, blades })
     }
 
     /// Where the camera stands across and up, in half canvas sizes.

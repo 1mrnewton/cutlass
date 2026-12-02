@@ -17779,6 +17779,17 @@ mod tests {
         desktop.undo().unwrap();
         assert!((focus(&desktop).depth + 0.8).abs() < 1e-9);
         assert_eq!(focus(&desktop).blur, 0.5);
+        // The iris shapes it: six blades, a count no iris has refused, and
+        // the reset back to round in the same step.
+        desktop.set_camera_blades(6).unwrap();
+        assert_eq!(desktop.camera().unwrap().blades, 6);
+        assert!(desktop.set_camera_blades(2).is_err());
+        assert_eq!(desktop.camera().unwrap().blades, 6);
+        desktop.reset_camera_focus().unwrap();
+        assert_eq!(desktop.camera().unwrap().blades, 0);
+        assert_eq!(focus(&desktop).blur, 0.0);
+        desktop.undo().unwrap();
+        assert_eq!(desktop.camera().unwrap().blades, 6);
     }
 
     #[test]

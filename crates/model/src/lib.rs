@@ -42,8 +42,8 @@ pub use animation::{
 };
 pub use bin::{BinFolder, BinLink, BinPath, VirtualStore};
 pub use camera::{
-    CAMERA_BLUR_KEY, CAMERA_FOCUS_KEY, CAMERA_LENS_KEY, CameraAt, CameraFocus, camera_at,
-    camera_of, camera_pose, focus_at, focus_of,
+    CAMERA_BLUR_KEY, CAMERA_FOCUS_KEY, CAMERA_LENS_KEY, CameraAt, CameraFocus, blades_at,
+    camera_at, camera_of, camera_pose, focus_at, focus_of,
 };
 pub use camera_preset::{
     CAMERA_PRESETS, CAMERA_REACH, CameraMotion, CameraMove, CameraPreset, camera_preset,
@@ -74,22 +74,22 @@ pub use linkage::{KindSwitches, LinkageSettings, linkage_from_biz};
 pub use materials::{
     Algorithm, BEAT_NEAR, BloomParams, Bubble, CAMERA_FRAME_MM, CAMERA_LENS_MM, CAMERA_TYPE,
     CAPTION_STYLE_KEYS, COMBINATION_KIND, CaptionTemplateInfo, ConstantSpeedError, Crop,
-    CurveSpeed, FreezeInfo, Kept, MAX_CURVE, MAX_FONT_AXES, MAX_GLOW_LEAN, MaterialAnimations,
-    MaterialAudio, MaterialAudioFade, MaterialCamera, MaterialCanvas, MaterialColorConfig,
-    MaterialDraft, MaterialEffect, MaterialHsl, MaterialPictureAdjust, MaterialPluginEffect,
-    MaterialRef, MaterialShape, MaterialSpeed, MaterialText, MaterialTransition, MaterialVideo,
-    MaterialVideoEffect, Materials, MotionBlur, PatternChange, RawMaterial, Reframe, Relight,
-    RichFill, RichFont, RichPaint, RichPattern, RichShadow, RichSolid, RichStroke, RichStyle,
-    RichText, SHAPE_ARROW, SHAPE_CONTOUR, SHAPE_FILL, SHAPE_LINE, SHAPE_LINE_WIDTH, SHAPE_PEN,
-    SHAPE_SHADOW, SHAPE_SIZE, SHAPE_STROKE_WIDTH, ShapeGradient, ShapeKind, ShapePoint, SpeedPoint,
-    SpeedPreset, StickerAnimation, SubtitleKeywords, TEXT_BOLD_WIDTH, TEXT_ITALIC_DEGREE,
-    TextRange, TimeMarkItem, VideoAlgorithm, VideoStable, VisibleBeat, VisibleMark, WordColumns,
-    beat_timeline_time, beats_to_mark, blend_extents, blend_window, clip_mark_time,
-    constant_target_duration, curve_speed_at, curve_speed_factor, curve_target_duration,
-    field_of_view, keywords_in_ranges, lens_for_view, new_beats, new_time_mark, read_font_axes,
-    referenced_time_marks, segment_beats, segment_bloom, segment_time_mark, set_time_mark_items,
-    set_user_beats, source_time_at, split_curve, time_mark_items, track_holds_beats, user_beats,
-    visible_beats, visible_marks, write_font_axes,
+    CurveSpeed, FreezeInfo, Kept, MAX_CURVE, MAX_FONT_AXES, MAX_GLOW_LEAN, MOST_BLADES,
+    MaterialAnimations, MaterialAudio, MaterialAudioFade, MaterialCamera, MaterialCanvas,
+    MaterialColorConfig, MaterialDraft, MaterialEffect, MaterialHsl, MaterialPictureAdjust,
+    MaterialPluginEffect, MaterialRef, MaterialShape, MaterialSpeed, MaterialText,
+    MaterialTransition, MaterialVideo, MaterialVideoEffect, Materials, MotionBlur, PatternChange,
+    RawMaterial, Reframe, Relight, RichFill, RichFont, RichPaint, RichPattern, RichShadow,
+    RichSolid, RichStroke, RichStyle, RichText, SHAPE_ARROW, SHAPE_CONTOUR, SHAPE_FILL, SHAPE_LINE,
+    SHAPE_LINE_WIDTH, SHAPE_PEN, SHAPE_SHADOW, SHAPE_SIZE, SHAPE_STROKE_WIDTH, ShapeGradient,
+    ShapeKind, ShapePoint, SpeedPoint, SpeedPreset, StickerAnimation, SubtitleKeywords,
+    TEXT_BOLD_WIDTH, TEXT_ITALIC_DEGREE, TextRange, TimeMarkItem, VideoAlgorithm, VideoStable,
+    VisibleBeat, VisibleMark, WordColumns, beat_timeline_time, beats_to_mark, blades_read,
+    blend_extents, blend_window, clip_mark_time, constant_target_duration, curve_speed_at,
+    curve_speed_factor, curve_target_duration, field_of_view, keywords_in_ranges, lens_for_view,
+    new_beats, new_time_mark, read_font_axes, referenced_time_marks, segment_beats, segment_bloom,
+    segment_time_mark, set_time_mark_items, set_user_beats, source_time_at, split_curve,
+    time_mark_items, track_holds_beats, user_beats, visible_beats, visible_marks, write_font_axes,
 };
 pub use meta::MetaType;
 pub use paint::{PaintLayers, PaintOrder, is_free_picture, paint_order};

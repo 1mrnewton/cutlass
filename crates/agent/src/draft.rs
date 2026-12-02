@@ -769,6 +769,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::AddCamera { .. } => "add_camera",
         Request::SetCameraLens { .. } => "set_camera_lens",
         Request::SetCameraFocus { .. } => "set_camera_focus",
+        Request::SetCameraBlades { .. } => "set_camera_blades",
         Request::SetCameraPreset { .. } => "set_camera_preset",
         Request::SetSpace { .. } => "set_space",
         Request::AddFilter { .. } => "add_filter",

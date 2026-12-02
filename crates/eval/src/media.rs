@@ -919,6 +919,8 @@ pub(crate) struct Defocus {
     spread: f64,
     widest: f64,
     canvas: (u32, u32),
+    /// The iris's blades: 0 for round.
+    blades: u8,
 }
 
 impl Defocus {
@@ -944,6 +946,7 @@ impl Defocus {
             spread: focus.blur * DEFOCUS_APERTURE * cw * camera.focal,
             widest: DEFOCUS_WIDEST * cw,
             canvas,
+            blades: cutlass_model::blades_at(draft, time),
         })
     }
 
@@ -980,6 +983,7 @@ impl Defocus {
             across: (-half * g) as f32,
             down: (-half * h) as f32,
             most: (self.widest / 2.0) as f32,
+            blades: self.blades,
         };
         let [base, across, down] = [field.base, field.across, field.down];
         let parts_read = [base, across, down].iter().all(|part| part.is_finite());

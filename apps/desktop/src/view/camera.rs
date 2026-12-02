@@ -1,5 +1,5 @@
 //! A camera's inspector: its Move, its Lens, its Focus (how soft it draws
-//! what is off the depth it keeps sharp), and its own pose, Position
+//! what is off the depth it keeps sharp, and the iris that shapes it), and its own pose, Position
 //! (across, up and depth) and Turn (tilt, pan and roll). The move plays on
 //! top of the pose, so the rows show the camera as it is set, not where the
 //! move has taken it. Each number row keys on its own; with the playhead
@@ -176,7 +176,39 @@ fn focus_section(
         if let Some(px) = moved.filter(|_| half_width > 0.0) {
             send(shell, |shell| shell.set_camera_focus(px / half_width));
         }
+        // The iris: what shape the soft parts take.
+        let mut picked: Option<u8> = None;
+        label_row(ui, "Iris", |ui| {
+            ComboBox::from_id_salt("camera-iris")
+                .selected_text(iris_name(camera.blades))
+                .show_ui(ui, |ui| {
+                    for blades in IRIS_CHOICES {
+                        let on = camera.blades == blades;
+                        if ui
+                            .add(ui::Choice::new(on, iris_name(blades)).wide())
+                            .clicked()
+                        {
+                            picked = Some(blades);
+                        }
+                    }
+                });
+        });
+        if let Some(blades) = picked.filter(|blades| *blades != camera.blades) {
+            send(shell, |shell| shell.set_camera_blades(blades));
+        }
     });
+}
+
+/// The irises on offer: round, then 3 to 9 blades.
+const IRIS_CHOICES: [u8; 8] = [0, 3, 4, 5, 6, 7, 8, 9];
+
+/// An iris's name in its menu.
+fn iris_name(blades: u8) -> String {
+    if blades == 0 {
+        "Round".to_owned()
+    } else {
+        format!("{blades} blades")
+    }
 }
 
 fn position_section(

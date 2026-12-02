@@ -298,6 +298,7 @@ mod tests {
         ("set_lut_skin", &["set_lut"]),
         ("set_camera_lens", &["add_camera"]),
         ("set_camera_focus", &["add_camera"]),
+        ("set_camera_blades", &["add_camera"]),
         ("set_camera_preset", &["add_camera"]),
     ];
 

@@ -1027,14 +1027,18 @@ pub enum Request {
     /// Change the picture's place, size, and turn at `offset` from the
     /// clip's start. Each part that changed is keyed there when it already
     /// has keys and stored, as the three requests above do, when it has
-    /// none. A part that did not change is left alone.
+    /// none. A part that did not change, or is `None`, is left alone.
     KeyPose {
         segment_id: SegmentId,
         offset: Micros,
-        x: f64,
-        y: f64,
-        scale: f64,
-        rotation: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scale: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rotation: Option<f64>,
     },
     /// Add a material to the library. This does not place a segment.
     Import { medium: ImportedMedium },

@@ -28,6 +28,16 @@ pub struct Pose {
     pub rotation: f64,
 }
 
+/// The parts of a pose a [`key_pose`] changes; a part left out keeps the
+/// value the clip plays at that time.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PoseChange {
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub scale: Option<f64>,
+    pub rotation: Option<f64>,
+}
+
 /// Key the clip's place, size, turn, and opacity at `offset` from its start;
 /// a camera's lens too, as part of the shot.
 pub fn add_keyframe(
@@ -200,15 +210,16 @@ pub fn key_pose(
     draft: &mut Draft,
     segment_id: &SegmentId,
     offset: Micros,
-    pose: Pose,
+    change: PoseChange,
 ) -> Result<(), EditError> {
-    if !pose.x.is_finite() || !pose.y.is_finite() {
+    let finite = |part: Option<f64>| part.is_none_or(f64::is_finite);
+    if !finite(change.x) || !finite(change.y) {
         return Err(EditError::Position);
     }
-    if !pose.scale.is_finite() || pose.scale <= 0.0 {
+    if !finite(change.scale) || change.scale.is_some_and(|scale| scale <= 0.0) {
         return Err(EditError::Scale);
     }
-    if !pose.rotation.is_finite() {
+    if !finite(change.rotation) {
         return Err(EditError::Angle);
     }
     let graphs = draft.keyframe_graph_list.clone();
@@ -219,6 +230,12 @@ pub fn key_pose(
         uniform.value
     } else {
         clip.scale.x
+    };
+    let pose = Pose {
+        x: change.x.unwrap_or(clip.transform.x),
+        y: change.y.unwrap_or(clip.transform.y),
+        scale: change.scale.unwrap_or(was_scale.abs()),
+        rotation: change.rotation.unwrap_or(clip.rotation),
     };
     let same = |a: f64, b: f64| (a - b).abs() <= 1e-9;
     let moved = !same(clip.transform.x, pose.x) || !same(clip.transform.y, pose.y);
@@ -422,10 +439,10 @@ mod tests {
         Request::KeyPose {
             segment_id: "a".into(),
             offset: Micros(offset),
-            x,
-            y: 0.0,
-            scale: 2.0,
-            rotation: 0.0,
+            x: Some(x),
+            y: Some(0.0),
+            scale: Some(2.0),
+            rotation: Some(0.0),
         }
     }
 
@@ -556,10 +573,10 @@ mod tests {
                 &[Request::KeyPose {
                     segment_id: "a".into(),
                     offset: Micros(400_000),
-                    x: -0.5,
-                    y: 0.25,
-                    scale: 3.0,
-                    rotation: 0.0,
+                    x: Some(-0.5),
+                    y: Some(0.25),
+                    scale: Some(3.0),
+                    rotation: Some(0.0),
                 }],
             )
             .unwrap();
@@ -581,23 +598,52 @@ mod tests {
             let (_, uniform) = cutlass_model::clip_at(segment, &[], Micros(time)).unwrap();
             assert_eq!(uniform.value, 3.0);
         }
-        // Resizing alone adds no position key.
+        // Resizing alone, the place left out, adds no position key.
         session
             .apply(
                 revision,
                 &[Request::KeyPose {
                     segment_id: "a".into(),
                     offset: Micros(600_000),
-                    x: 0.25,
-                    y: 0.125,
-                    scale: 2.0,
-                    rotation: 0.0,
+                    x: None,
+                    y: None,
+                    scale: Some(2.0),
+                    rotation: None,
                 }],
             )
             .unwrap();
         let segment = &session.draft().tracks[0].segments[0];
         assert_eq!(key_offsets(segment).len(), 3);
         assert_eq!(segment.uniform_scale.value, 2.0);
+    }
+
+    #[test]
+    fn a_pose_with_only_its_place_keys_the_place_and_keeps_the_rest() {
+        let mut session = open();
+        let revision = session
+            .apply(
+                1,
+                &[
+                    Request::SetRotation {
+                        segment_id: "a".into(),
+                        degrees: 30.0,
+                    },
+                    values(0, &[("KFTypePositionX", 0.0), ("KFTypePositionY", 0.0)]),
+                ],
+            )
+            .unwrap();
+        // Written as an assistant writes it: only x.
+        let request: Request = serde_json::from_str(
+            r#"{"op":"key_pose","segment_id":"a","offset":500000,"x":0.75}"#,
+        )
+        .unwrap();
+        session.apply(revision, &[request]).unwrap();
+        let segment = &session.draft().tracks[0].segments[0];
+        let (clip, uniform) = cutlass_model::clip_at(segment, &[], Micros(500_000)).unwrap();
+        assert_eq!((clip.transform.x, clip.transform.y), (0.75, 0.0));
+        assert_eq!(clip.rotation, 30.0);
+        assert_eq!(uniform.value, 1.0, "the size is the fixture's, untouched");
+        assert_eq!(key_offsets(segment), [Micros(0), Micros(500_000)]);
     }
 
     #[test]
@@ -621,10 +667,10 @@ mod tests {
                 &[Request::KeyPose {
                     segment_id: "a".into(),
                     offset: Micros(0),
-                    x: 0.0,
-                    y: 0.0,
-                    scale: 1.5,
-                    rotation: 0.0,
+                    x: Some(0.0),
+                    y: Some(0.0),
+                    scale: Some(1.5),
+                    rotation: Some(0.0),
                 }],
             )
             .unwrap();

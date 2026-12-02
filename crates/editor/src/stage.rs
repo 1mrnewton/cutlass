@@ -637,10 +637,10 @@ impl StageGesture {
             return vec![Request::KeyPose {
                 segment_id: self.segment_id.clone(),
                 offset,
-                x: pose.x,
-                y: pose.y,
-                scale: pose.scale,
-                rotation: pose.rotation,
+                x: Some(pose.x),
+                y: Some(pose.y),
+                scale: Some(pose.scale),
+                rotation: Some(pose.rotation),
             }];
         }
         vec![

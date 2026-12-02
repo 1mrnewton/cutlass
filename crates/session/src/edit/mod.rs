@@ -1183,7 +1183,7 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             draft,
             segment_id,
             *offset,
-            keyframe::Pose {
+            keyframe::PoseChange {
                 x: *x,
                 y: *y,
                 scale: *scale,

@@ -3060,7 +3060,7 @@ mod tests {
         // its kind's own JSON, and the ones that read are not run.
         let several = run(r##"{"expected_revision":0,"requests":[
                 {"op":"split","segment_id":"a","at":500000,"right_id":"b"},
-                {"op":"key_pose","segment_id":"a","offset":0,"scale":1.2},
+                {"op":"set_position","segment_id":"a","x":0.2},
                 {"op":"set_shape_stroke","segment_id":"s","color":"#ffffff","width":4.0,"opacity":1.0},
                 {"op":"set_background","color":"#101010"}
             ]}"##);
@@ -3070,12 +3070,12 @@ mod tests {
         assert_eq!(lines[0], "3 requests do not read, so none was applied:");
         assert!(
             lines[1].starts_with(
-                "request 1 key_pose: missing field `x`. It is written {\"op\":\"key_pose\""
+                "request 1 set_position: missing field `y`. It is written {\"op\":\"set_position\""
             ),
             "{}",
             lines[1]
         );
-        assert!(lines[1].contains("\"rotation\""), "{}", lines[1]);
+        assert!(lines[1].contains("\"y\""), "{}", lines[1]);
         assert!(
             lines[2].starts_with("request 2 set_shape_stroke: missing field `style`. It is written {\"op\":\"set_shape_stroke\""),
             "{}",
@@ -3090,7 +3090,7 @@ mod tests {
         assert!(lines[3].contains("set_canvas_background"), "{}", lines[3]);
         // A long list of them names the first and counts the rest.
         let many: Vec<String> = (0..super::UNREAD_NAMED + 5)
-            .map(|_| r#"{"op":"key_pose","segment_id":"a","offset":0}"#.to_owned())
+            .map(|_| r#"{"op":"set_position","segment_id":"a","x":0.1}"#.to_owned())
             .collect();
         let many = run(&format!(
             r#"{{"expected_revision":0,"requests":[{}]}}"#,

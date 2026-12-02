@@ -42,6 +42,11 @@ pub const NOISE_VERSION: u32 = 5;
 pub const MAX_SAVED: usize = 3;
 /// The picture as it entered the effect, which a blend may always read.
 pub const ORIGINAL: &str = "original";
+/// The map the effect before this one on the same clip left
+/// ([`Recipe::leaves`]). A pass that reads it where none was left reads as
+/// if it named none: a blend the picture as it entered the effect, a
+/// displace its own noise, a dissolve nothing.
+pub const LEFT: &str = "left";
 /// The most passes one recipe may run.
 pub const MAX_PASSES: usize = 8;
 /// The most keyframes one curve may hold.
@@ -1647,6 +1652,11 @@ pub struct Recipe {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub controls: Vec<Control>,
     pub passes: Vec<Pass>,
+    /// A picture one of its passes saves, left for the effect after it on
+    /// the same clip to read as [`LEFT`]: noise left by one effect can
+    /// push or eat the picture in the next.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaves: Option<String>,
 }
 
 /// The category of the effects that follow a body: they read the subject
@@ -1854,6 +1864,16 @@ impl Recipe {
         }
         self.check_controls()?;
         check_passes(&self.passes)?;
+        if let Some(name) = self.leaves.as_deref()
+            && !self
+                .passes
+                .iter()
+                .any(|pass| pass.save.as_deref() == Some(name))
+        {
+            return Err(RecipeError::Picture(format!(
+                "it leaves {name}, which no pass saves"
+            )));
+        }
         check_version(self.version, self.least_version())
     }
 
@@ -1877,8 +1897,37 @@ impl Recipe {
     /// broken file.
     #[must_use]
     pub fn least_version(&self) -> u32 {
+        let leaves = if self.leaves.is_some() {
+            NOISE_VERSION
+        } else {
+            1
+        };
         least_version(self.passes.iter().flat_map(|pass| pass.params.values()))
             .max(passes_version(&self.passes))
+            .max(leaves)
+    }
+
+    /// The slot the picture it leaves is kept in, as [`Step::save`] counts
+    /// them, when it leaves one.
+    #[must_use]
+    pub fn leaves_slot(&self) -> Option<u8> {
+        let name = self.leaves.as_deref()?;
+        let mut kept = Kept::default();
+        for pass in &self.passes {
+            kept.pass(pass);
+        }
+        kept.slot(name)
+    }
+
+    /// The places of the passes that read [`LEFT`].
+    #[must_use]
+    pub fn reads_left(&self) -> Vec<usize> {
+        self.passes
+            .iter()
+            .enumerate()
+            .filter(|(_, pass)| pass.with.as_deref() == Some(LEFT))
+            .map(|(index, _)| index)
+            .collect()
     }
 
     fn check_controls(&self) -> Result<(), RecipeError> {
@@ -2121,9 +2170,15 @@ pub(crate) fn passes_version<'a>(passes: impl IntoIterator<Item = &'a Pass>) -> 
         .into_iter()
         .map(|pass| {
             let kept = pass.block == Block::Blend || pass.save.is_some() || pass.with.is_some();
+            let left = if pass.with.as_deref() == Some(LEFT) {
+                NOISE_VERSION
+            } else {
+                1
+            };
             pass.block
                 .since()
                 .max(if kept { PICTURE_VERSION } else { 1 })
+                .max(left)
         })
         .max()
         .unwrap_or(1)
@@ -2141,7 +2196,13 @@ impl<'a> Kept<'a> {
     /// [`Step::save`] and [`Step::with`], once its names are checked by
     /// [`Self::check`].
     fn pass(&mut self, pass: &'a Pass) -> (Option<u8>, Option<u8>) {
-        let named = pass.with.as_deref().and_then(|name| self.slot(name));
+        // The map left by the effect before is joined in by
+        // [`crate::join_effects`]; alone, a pass reads as if it named none.
+        let named = pass
+            .with
+            .as_deref()
+            .filter(|name| *name != LEFT)
+            .and_then(|name| self.slot(name));
         let with = match pass.block {
             Block::Blend => Some(named.unwrap_or(0)),
             block if block.reads_picture() => named,
@@ -2173,7 +2234,7 @@ impl<'a> Kept<'a> {
             if !pass.block.reads_picture() {
                 return refuse(format!("{:?} does not read a picture", pass.block));
             }
-            if self.slot(with).is_none() {
+            if with != LEFT && self.slot(with).is_none() {
                 return refuse(format!("{with} is read before it is saved"));
             }
         }
@@ -2198,6 +2259,7 @@ impl<'a> Kept<'a> {
 fn picture_name_ok(name: &str) -> bool {
     name.len() <= 16
         && name != ORIGINAL
+        && name != LEFT
         && name
             .bytes()
             .next()
@@ -3171,6 +3233,45 @@ mod tests {
             read(r#"{"version":4,"id":"a","name":"A","passes":[{"block":"displace"}]}"#),
             Err(RecipeError::Shape(_))
         ));
+    }
+
+    #[test]
+    fn a_recipe_leaves_a_map_it_saves_and_reads_the_one_left_before_it() {
+        let recipe = read(
+            r#"{"version":5,"id":"a","name":"A","leaves":"map","passes":[
+                {"block":"blend","with":"left","params":{"mode":4}},
+                {"block":"fractal","params":{"amount":1},"save":"map"},
+                {"block":"displace","with":"left"},
+                {"block":"blend"}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(recipe.leaves_slot(), Some(1));
+        assert_eq!(recipe.reads_left(), [0, 2]);
+        // Alone, a pass that reads the left map reads as if it named none.
+        let withs: Vec<_> = recipe.steps_at(Micros(0)).iter().map(|s| s.with).collect();
+        assert_eq!(withs, [Some(0), None, None, Some(0)]);
+        let json = recipe.to_json().unwrap();
+        assert!(json.contains("\"leaves\": \"map\""), "{json}");
+        assert_eq!(read(&json).unwrap(), recipe);
+        let refused = |text: &str| {
+            assert!(
+                matches!(
+                    read(text),
+                    Err(RecipeError::Picture(_) | RecipeError::Shape(_))
+                ),
+                "{text}"
+            );
+        };
+        // It leaves only a picture it saves; left is not a name to save
+        // under; and both need version 5.
+        refused(r#"{"version":5,"id":"a","name":"A","leaves":"map","passes":[{"block":"blur"}]}"#);
+        refused(r#"{"version":5,"id":"a","name":"A","passes":[{"block":"blur","save":"left"}]}"#);
+        refused(
+            r#"{"version":4,"id":"a","name":"A","leaves":"map","passes":[{"block":"blur","save":"map"}]}"#,
+        );
+        refused(r#"{"version":4,"id":"a","name":"A","passes":[{"block":"blend","with":"left"}]}"#);
+        refused(r#"{"version":5,"id":"a","name":"A","passes":[{"block":"blur","with":"left"}]}"#);
     }
 
     #[test]

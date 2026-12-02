@@ -18,6 +18,7 @@
 pub mod adjust;
 pub mod blend;
 pub mod catalog;
+pub mod chain;
 pub mod chroma;
 pub mod controls;
 pub mod correction;
@@ -47,6 +48,7 @@ pub use catalog::{
     INVERT, MULTIPLY, PIXELATE, PIXELATE_BLOCK, PackageKind, SCREEN, SOURCE_OVER, TRANSITION_FADE,
     Transition, entries, entry,
 };
+pub use chain::{MAX_JOINED, StackedEffect, join_effects};
 pub use chroma::{CHROMA, Chroma, parse_hex, segment_chroma};
 pub use controls::{keyed_controls, store_control, stored_controls};
 pub use correction::{
@@ -94,7 +96,7 @@ pub use preview::{
 };
 pub use recipe::{
     BLEND_PLAIN_MODES, BODY_CATEGORY, Block, CLOCK_VERSION, Clock, Control, ControlUnit, Curve,
-    EASE_VERSION, EFFECT_CATEGORIES, Ease, Jitter, MAX_CONTROLS, MAX_JITTER_RATE, MAX_KEYS,
+    EASE_VERSION, EFFECT_CATEGORIES, Ease, Jitter, LEFT, MAX_CONTROLS, MAX_JITTER_RATE, MAX_KEYS,
     MAX_PASSES, MAX_RECIPE_BYTES, MAX_SAVED, MAX_VALUES, NOISE_VERSION, ORIGINAL, PICTURE_VERSION,
     Param, Pass, RECIPE_PREFIX, RECIPE_VERSION, Recipe, RecipeError, SUBJECT_FRAME, Step, Target,
     Wave, bundled, bundled_recipe, gap_ease, steps_read_subject,

@@ -75,13 +75,13 @@ pub struct EffectCard {
     pub category: String,
 }
 
-/// Every effect the app can run, in shelf order: the user's own first,
-/// then the ones the app ships.
+/// Every effect the app can run, in shelf order: the ones the app ships,
+/// then the user's own, which their own category chip leads the shelf to.
 #[must_use]
 pub fn effect_cards() -> Vec<EffectCard> {
-    cutlass_effects::mine()
-        .into_iter()
-        .chain(bundled())
+    bundled()
+        .iter()
+        .chain(cutlass_effects::mine())
         .map(|recipe| {
             let effect_id = recipe.effect_id();
             EffectCard {

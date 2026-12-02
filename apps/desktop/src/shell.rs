@@ -864,6 +864,9 @@ pub struct Shell {
     /// Where your own stickers are kept, and the ones found there.
     stickers_folder: Option<PathBuf>,
     own_stickers: Vec<cutlass_stickers::OwnSticker>,
+    /// Where the effects kept with "Save as preset" are, one recipe file
+    /// each.
+    effects_folder: Option<PathBuf>,
     /// The assistant's notes, when this shell has a file for them.
     notes_file: Option<PathBuf>,
     saved_looks: Vec<cutlass_editor::SavedLook>,
@@ -1100,6 +1103,7 @@ impl Shell {
             grades_file: None,
             saved_grades: Vec::new(),
             stickers_folder: None,
+            effects_folder: None,
             own_stickers: Vec::new(),
             notes_file: None,
             saved_looks: Vec::new(),
@@ -10610,7 +10614,7 @@ fn notice_file(file: &str) -> String {
 #[must_use]
 pub(crate) fn is_body_card(card_id: &str) -> bool {
     effect_of_card(card_id)
-        .and_then(|id| cutlass_effects::bundled_recipe(&id))
+        .and_then(|id| cutlass_effects::recipe(&id))
         .is_some_and(|recipe| recipe.reads_subject())
 }
 
@@ -14213,6 +14217,72 @@ mod tests {
             .unwrap();
         assert_eq!(row.clips.len(), 1);
         assert!(row.clips.iter().all(|clip| clip.id != effect));
+    }
+
+    #[test]
+    fn a_clips_effects_save_as_one_preset_of_your_own_that_drops_like_any_effect() {
+        let temp = Temp::new();
+        touching_cut(&temp.path);
+        let folder = temp.path.join("Presets").join("Effects");
+        let mut desktop = shell();
+        desktop.keep_effects_folder(folder.clone());
+        desktop.open_folder(&temp.path).unwrap();
+        let right = SegmentId::new("right");
+        let span = (Micros(1_000_000), Micros(1_000_000));
+        let card = |id: &str| format!("{}recipe/{id}", cutlass_editor::EFFECT_CARD_PREFIX);
+        // Nothing picked, or a picture, is no effect to keep.
+        desktop.select(Some(right.clone()));
+        assert!(!desktop.can_save_effect_preset());
+        for id in ["fractal-clouds", "flow-warp"] {
+            desktop
+                .effect_onto(&card(id), right.clone(), span.0, span.1)
+                .unwrap();
+        }
+        // The last one added is picked.
+        assert!(desktop.can_save_effect_preset());
+        assert_eq!(desktop.effect_preset_size(), 2);
+        desktop.save_effect_preset("Cloud Flow Test").unwrap();
+        let saved: Vec<_> = std::fs::read_dir(&folder)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(saved.len(), 1, "{saved:?}");
+        assert!(saved[0].starts_with("my-cloud-flow-test-"), "{saved:?}");
+        let mine = cutlass_editor::effect_cards()
+            .into_iter()
+            .find(|card| card.name == "Cloud Flow Test")
+            .expect("on the shelf");
+        assert_eq!(mine.category, cutlass_effects::MINE_CATEGORY);
+
+        // It drops on a clip like any effect, and the project carries it.
+        desktop
+            .effect_onto(
+                &mine.id,
+                SegmentId::new("left"),
+                Micros(0),
+                Micros(1_000_000),
+            )
+            .unwrap();
+        let draft = desktop.draft().unwrap();
+        let carried = draft
+            .materials
+            .video_effects
+            .iter()
+            .find(|effect| effect.effect_id == mine.effect_id)
+            .expect("placed");
+        assert!(carried.cutlass_recipe.is_some());
+
+        // Deleted, it leaves the shelf and the folder; the clip still has it.
+        desktop.delete_effect_preset(&mine.id).unwrap();
+        assert!(
+            cutlass_editor::effect_cards()
+                .iter()
+                .all(|card| card.id != mine.id)
+        );
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+        assert!(cutlass_effects::recipe(&mine.effect_id).is_some());
+        assert!(desktop.delete_effect_preset(&card("shake")).is_err());
     }
 
     #[test]

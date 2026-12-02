@@ -730,6 +730,51 @@ fn recipe_pages(
             }
         }
     });
+    effect_preset_row(shell, ui, state);
+}
+
+/// A name and "Save as preset": the effect, with the effects it runs
+/// with on its clip and the values set now, kept as one effect of your
+/// own on the effects shelf.
+fn effect_preset_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
+    let together = shell.effect_preset_size();
+    if together == 0 {
+        return;
+    }
+    ui.add_space(8.0);
+    let default = shell.effect_name().unwrap_or_default();
+    let name = state
+        .fields
+        .entry("effect preset name".to_owned())
+        .or_insert_with(|| default.clone());
+    let mut save = false;
+    ui.horizontal(|ui| {
+        let field = ui.add(
+            egui::TextEdit::singleline(name)
+                .hint_text("Preset name")
+                .desired_width(140.0),
+        );
+        if field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+            save = true;
+        }
+        let tip = if together > 1 {
+            format!("Keep the {together} effects on this clip, as set now, as one effect in Yours")
+        } else {
+            "Keep this effect, as set now, in Yours on the effects shelf".to_owned()
+        };
+        if ui
+            .add(ui::Button::new("Save as preset").text_size(12.0).tip(&tip))
+            .clicked()
+        {
+            save = true;
+        }
+    });
+    if save {
+        let name = name.trim().to_owned();
+        let name = if name.is_empty() { default } else { name };
+        state.fields.remove("effect preset name");
+        send(shell, move |shell| shell.save_effect_preset(&name));
+    }
 }
 
 /// One recipe control as a slider, shown in its unit. Returns the value to

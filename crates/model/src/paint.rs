@@ -252,6 +252,19 @@ mod tests {
     }
 
     #[test]
+    fn a_shape_row_over_a_title_row_covers_the_title() {
+        let draft = rows(
+            false,
+            &[
+                ("door", TrackType::Sticker, 14_000),
+                ("title", TrackType::Text, 14_000),
+                ("main", TrackType::Video, 0),
+            ],
+        );
+        assert_eq!(drawn(&draft), ["main", "title", "door"]);
+    }
+
+    #[test]
     fn free_layer_trades_places_within_a_kind_and_keeps_the_rest() {
         let draft = rows(
             true,

@@ -393,10 +393,10 @@ replace_media: Play material_id (already in the library) in clip segment_id in p
 link_media: Point a material at its file at path after the media moved; width and height in pixels, duration in microseconds, long enough for its clips; a reversed copy is forgotten.
 {"op":"link_media","material_id":"m-a","path":"/Users/me/Movies/beach.mp4","width":1920,"height":1080,"duration":8000000}
 
-insert_track: Add an empty lane with a new id; kind video, audio, text, sticker, effect, filter, adjust or mixed; video and mixed lanes go on top of the video lanes (under any text, sticker or effect lane), audio just below the main track, the rest on the top row. Rows are drawn bottom first, so the top row shows on top and a new lane shows over the ones already there; an effect, filter or adjustment changes only the rows under its own. An empty lane stays until the project is opened again, which drops every empty lane but main; an edit that empties a lane drops it at once.
+insert_track: Add an empty lane with a new id; kind video, audio, text, sticker, effect, filter, adjust or mixed; video and mixed lanes go on top of the video lanes (under any text, sticker or effect lane), audio just below the main track, the rest on the top row. Rows are drawn bottom first, whatever their kind, so the top row shows on top and a new lane shows over the ones already there (use insert_track_at to open one lower, such as a title lane under a shape lane); an effect, filter or adjustment changes only the rows under its own. An empty lane stays until the project is opened again, which drops every empty lane but main; an edit that empties a lane drops it at once.
 {"op":"insert_track","track_id":"overlay-1","kind":"video"}
 
-insert_track_at: Add an empty lane of kind at index in the track order (0 is the top row); audio must go under the main track, the rest above it; an index outside the kind's block is refused.
+insert_track_at: Add an empty lane of kind at index in the track order (0 is the top row); audio must go under the main track, and every other kind anywhere above it, among lanes of any kind: a text lane opened under a sticker lane puts its titles under those shapes (two doors opening on a word, say), and a video lane opened over a text lane covers its titles. An index on the wrong side of main is refused.
 {"op":"insert_track_at","track_id":"text-2","kind":"text","index":0}
 
 remove_track: Remove a lane and its clips, and their linked clips on other lanes; the main track and locked lanes are refused.

@@ -160,3 +160,161 @@ impl Shell {
         self.apply_requests(&[place, depth])
     }
 }
+
+/// A picture, title, sticker or shape's own 3D pose: whether it is drawn
+/// in 3D, how far toward the viewer it stands (half canvas widths), and
+/// how far it tips back about its middle line across and turns about its
+/// middle line up (degrees).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClipSpace {
+    pub on: bool,
+    pub z: f64,
+    pub tilt: f64,
+    pub turn: f64,
+}
+
+impl Shell {
+    /// The selected clip's own 3D pose at the playhead, keys read; `None`
+    /// for a camera or a clip with no pose to place (sound, an effect).
+    #[must_use]
+    pub fn clip_space(&self) -> Option<ClipSpace> {
+        let draft = self.draft()?;
+        let segment = self.selected_segment()?;
+        // Something drawn with a place of its own: a picture, a title or
+        // caption, a shape, a sticker, a colour or a compound clip.
+        match draft.materials.get(segment.material_id.as_str()) {
+            Some(
+                MaterialRef::Video(_)
+                | MaterialRef::Text(_)
+                | MaterialRef::Shape(_)
+                | MaterialRef::Draft(_)
+                | MaterialRef::Color(_)
+                | MaterialRef::Other(_),
+            ) => {}
+            _ => return None,
+        }
+        let (clip, _) = clip_at(
+            segment,
+            &draft.keyframe_graph_list,
+            self.playhead_on(segment),
+        )?;
+        Some(ClipSpace {
+            on: clip.space.on,
+            z: clip.space.z,
+            tilt: clip.space.rotation_x,
+            turn: clip.space.rotation_y,
+        })
+    }
+
+    /// Draw the selected clip in 3D, or flat again, its depth and tilts
+    /// kept for when it is put back. One undo step.
+    pub fn set_clip_in_3d(&mut self, on: bool) -> Result<(), ShellError> {
+        self.edit_clip_space(|space| space.on = on)
+    }
+
+    /// How far toward the viewer the selected clip stands, in half canvas
+    /// widths; keyed at the playhead when its depth has keys.
+    pub fn set_clip_depth(&mut self, z: f64) -> Result<(), ShellError> {
+        self.set_clip_space(KeyedSetting::Depth, z, |space| space.z = z)
+    }
+
+    /// How far the selected clip tips back about its middle line across,
+    /// in degrees; keyed at the playhead when its tilt has keys.
+    pub fn set_clip_tilt(&mut self, degrees: f64) -> Result<(), ShellError> {
+        self.set_clip_space(KeyedSetting::CameraTilt, degrees, |space| {
+            space.rotation_x = degrees;
+        })
+    }
+
+    /// How far the selected clip turns about its middle line up, in
+    /// degrees; keyed at the playhead when its turn has keys.
+    pub fn set_clip_turn(&mut self, degrees: f64) -> Result<(), ShellError> {
+        self.set_clip_space(KeyedSetting::CameraPan, degrees, |space| {
+            space.rotation_y = degrees;
+        })
+    }
+
+    /// Stand the selected clip back on the canvas plane, facing straight
+    /// on, still in 3D: one undo step, keyed parts keyed back at the
+    /// playhead.
+    pub fn reset_clip_space(&mut self) -> Result<(), ShellError> {
+        let segment_id = self.clip_space_segment()?;
+        let mut requests = Vec::new();
+        let mut space = self.stored_space(&segment_id)?;
+        for setting in [
+            KeyedSetting::Depth,
+            KeyedSetting::CameraTilt,
+            KeyedSetting::CameraPan,
+        ] {
+            if let Some(key) = self.key_setting_here(setting, vec![0.0]) {
+                requests.push(key);
+                continue;
+            }
+            match setting {
+                KeyedSetting::Depth => space.z = 0.0,
+                KeyedSetting::CameraTilt => space.rotation_x = 0.0,
+                _ => space.rotation_y = 0.0,
+            }
+        }
+        requests.push(space_request(segment_id, &space));
+        self.apply_requests(&requests)
+    }
+
+    /// Key `setting` as `value` at the playhead when it is keyed, else
+    /// set it on the clip's stored pose.
+    fn set_clip_space(
+        &mut self,
+        setting: KeyedSetting,
+        value: f64,
+        edit: impl FnOnce(&mut cutlass_model::Space),
+    ) -> Result<(), ShellError> {
+        self.clip_space_segment()?;
+        if !value.is_finite() {
+            return Err(ShellError::Unavailable("that is not a number".to_owned()));
+        }
+        if let Some(key) = self.key_setting_here(setting, vec![value]) {
+            return self.apply(key);
+        }
+        self.edit_clip_space(edit)
+    }
+
+    /// Change the selected clip's stored 3D pose with `edit`.
+    fn edit_clip_space(
+        &mut self,
+        edit: impl FnOnce(&mut cutlass_model::Space),
+    ) -> Result<(), ShellError> {
+        let segment_id = self.clip_space_segment()?;
+        let mut space = self.stored_space(&segment_id)?;
+        edit(&mut space);
+        self.apply(space_request(segment_id, &space))
+    }
+
+    /// The selected clip, when it has a 3D pose of its own to set.
+    fn clip_space_segment(&self) -> Result<SegmentId, ShellError> {
+        if self.clip_space().is_none() {
+            return Err(ShellError::Unavailable(
+                "3D belongs on a picture, title, sticker or shape".to_owned(),
+            ));
+        }
+        let segment_id = self.selected().cloned().ok_or(ShellError::NoProject)?;
+        self.refuse_locked(&segment_id)?;
+        Ok(segment_id)
+    }
+
+    /// Clip `segment_id`'s 3D pose as stored, keys aside.
+    fn stored_space(&self, segment_id: &SegmentId) -> Result<cutlass_model::Space, ShellError> {
+        let draft = self.session_draft()?;
+        let (segment, _) = super::locate(draft, segment_id).ok_or(ShellError::NoProject)?;
+        Ok(segment.clip.space.clone())
+    }
+}
+
+fn space_request(segment_id: SegmentId, space: &cutlass_model::Space) -> Request {
+    Request::SetSpace {
+        segment_id,
+        on: space.on,
+        z: space.z,
+        rotation_x: space.rotation_x,
+        rotation_y: space.rotation_y,
+    }
+}

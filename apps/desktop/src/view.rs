@@ -35,6 +35,7 @@ mod remove_bg;
 mod retouch;
 mod scene;
 mod shape;
+mod space;
 mod speed;
 mod template;
 
@@ -12596,6 +12597,7 @@ mod tests {
                     "Uniform scale",
                     "Position",
                     "Rotate",
+                    "3D",
                     "Blend",
                     "Stabilize",
                     "Remove flicker",

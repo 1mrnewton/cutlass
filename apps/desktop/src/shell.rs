@@ -68,6 +68,7 @@ pub(crate) use offscreen::tests::{
 pub use offscreen::{LeftOut, OpenRenderer};
 mod proxy;
 pub use proxy::ProxyState;
+pub use scene::ClipSpace;
 mod transition;
 pub use template::{SlotView, TemplateAsk, TemplateClip, TemplateText, template_card_id};
 pub use transition::TransitionDrop;
@@ -17471,6 +17472,73 @@ mod tests {
         let mut desktop = shell();
         desktop.open_folder(&temp.path).unwrap();
         desktop
+    }
+
+    #[test]
+    fn a_card_is_put_in_3d_tipped_turned_and_keyed_from_its_own_panel() {
+        let temp = Temp::new();
+        let mut desktop = cover_desktop(&temp);
+        let card = SegmentId::new("card");
+        desktop.select(Some(card.clone()));
+        desktop.seek(Micros(1_000_000));
+        let flat = desktop.clip_space().expect("a picture has a 3D pose");
+        assert!(!flat.on);
+        let stored = |desktop: &Shell| {
+            desktop
+                .draft()
+                .unwrap()
+                .tracks
+                .iter()
+                .flat_map(|track| &track.segments)
+                .find(|segment| segment.id == card)
+                .unwrap()
+                .clip
+                .space
+                .clone()
+        };
+        // On, then tipped, turned and stood nearer, each one undo step.
+        desktop.set_clip_in_3d(true).unwrap();
+        desktop.set_clip_tilt(30.0).unwrap();
+        desktop.set_clip_turn(-20.0).unwrap();
+        desktop.set_clip_depth(0.25).unwrap();
+        let space = stored(&desktop);
+        assert!(space.on);
+        assert_eq!(
+            (space.z, space.rotation_x, space.rotation_y),
+            (0.25, 30.0, -20.0)
+        );
+        desktop.undo().unwrap();
+        assert_eq!(stored(&desktop).z, 0.0);
+        desktop.redo().unwrap();
+        // Off keeps the numbers for when it is on again.
+        desktop.set_clip_in_3d(false).unwrap();
+        assert!(!stored(&desktop).on);
+        assert_eq!(stored(&desktop).rotation_x, 30.0);
+        desktop.set_clip_in_3d(true).unwrap();
+        // Keyed tilt: a key here, another later; between them, halfway.
+        desktop
+            .toggle_setting_key(super::KeyedSetting::CameraTilt)
+            .unwrap();
+        desktop.seek(Micros(3_000_000));
+        desktop.set_clip_tilt(70.0).unwrap();
+        assert!(desktop.setting_keyed(super::KeyedSetting::CameraTilt));
+        desktop.seek(Micros(2_000_000));
+        let halfway = desktop.clip_space().unwrap().tilt;
+        assert!((halfway - 50.0).abs() < 1e-6, "{halfway}");
+        // The stored tilt is untouched by the keyed edit.
+        assert_eq!(stored(&desktop).rotation_x, 30.0);
+        // Reset: back on the canvas plane facing on, the tilt keyed back
+        // to 0 here, one undo step; still in 3D.
+        desktop.reset_clip_space().unwrap();
+        let now = desktop.clip_space().unwrap();
+        assert!(now.on);
+        assert_eq!((now.z, now.tilt, now.turn), (0.0, 0.0, 0.0));
+        desktop.undo().unwrap();
+        assert!((desktop.clip_space().unwrap().tilt - 50.0).abs() < 1e-6);
+        // A camera has its own panel, not this one.
+        desktop.add_camera("camera:cutlass-camera-push-in").unwrap();
+        assert_eq!(desktop.clip_space(), None);
+        assert!(desktop.set_clip_tilt(10.0).is_err());
     }
 
     fn backdrop_scale(desktop: &Shell) -> f64 {

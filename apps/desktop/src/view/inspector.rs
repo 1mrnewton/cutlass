@@ -817,9 +817,22 @@ fn transform(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspect
     placement(shell, ui, state, inspection, "Transform", None, false);
 }
 
-/// The clip's place on the canvas. With `size`, a shape's own size comes
-/// first, in canvas pixels.
+/// The clip's place on the canvas, then its 3D section. With `size`, a
+/// shape's own size comes first, in canvas pixels.
 pub(super) fn placement(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    state: &mut InspectorState,
+    inspection: &Inspection,
+    title: &str,
+    rotate_label: Option<&str>,
+    size: bool,
+) {
+    flat_placement(shell, ui, state, inspection, title, rotate_label, size);
+    super::space::space_section(shell, ui, state);
+}
+
+fn flat_placement(
     shell: &mut Shell,
     ui: &mut Ui,
     state: &mut InspectorState,

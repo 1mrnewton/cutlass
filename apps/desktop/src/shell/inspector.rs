@@ -804,9 +804,13 @@ impl Shell {
                 }
                 unit_rgb(&inspection.text_color).to_vec()
             }
-            // A clip in 3D keys its depth as a camera does.
-            KeyedSetting::Depth if self.camera().is_none() => {
-                vec![self.space_place(self.selected()?)?[1]]
+            // A clip in 3D keys its depth and tilts as a camera does.
+            KeyedSetting::Depth if self.camera().is_none() => vec![self.clip_space()?.z],
+            KeyedSetting::CameraTilt if self.camera().is_none() => {
+                vec![self.clip_space()?.tilt]
+            }
+            KeyedSetting::CameraPan if self.camera().is_none() => {
+                vec![self.clip_space()?.turn]
             }
             KeyedSetting::CameraPosition
             | KeyedSetting::Depth

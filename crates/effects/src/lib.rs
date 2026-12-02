@@ -29,6 +29,7 @@ pub mod look;
 pub mod lut;
 pub mod mask;
 pub mod matting;
+pub mod merge;
 pub mod package;
 pub mod preview;
 pub mod recipe;
@@ -85,6 +86,7 @@ pub use mask::{
 pub use matting::{
     Brush, MATTING, Matting, MattingMode, Pick, PickClick, Stroke, StrokeStyle, segment_matting,
 };
+pub use merge::{MINE_CATEGORY, MergeError, merge_stack, mine_id};
 pub use package::{
     Located, MAX_PACKAGE_BYTES, MissingPackages, Package, PackageError, PackageStore,
     animation_package_id, load, load_segment, load_transition, map_storage_error, package_id,

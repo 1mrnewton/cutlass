@@ -511,6 +511,10 @@ pub(crate) struct RecipeMark {
     pub(crate) steps: Vec<Step>,
     pub(crate) bound: Option<(usize, usize)>,
     pub(crate) mask: Option<cutlass_effects::CanvasMasks>,
+    /// The slot of the map it leaves for the next effect on its clip, and
+    /// the places of its passes that read the one left before it.
+    pub(crate) leaves: Option<u8>,
+    pub(crate) reads_left: Vec<usize>,
 }
 
 /// The recipe effects covering `time`, back to front. Their steps
@@ -551,6 +555,8 @@ pub(crate) fn recipe_marks(
                 steps: recipe.steps_with(offset, &controls),
                 bound,
                 mask: effect_mask(draft, segment, time, extent),
+                leaves: recipe.leaves_slot(),
+                reads_left: recipe.reads_left(),
             })
         })
         .collect();

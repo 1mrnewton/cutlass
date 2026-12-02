@@ -206,6 +206,9 @@ set_caption_stagger: Start each letter of a caption word millis milliseconds aft
 add_text: Place a new white text clip at size 80 saying content (not blank) from start for duration (microseconds) on text lane track_id, made when missing, with new ids segment_id and material_id; face is a font file name with no folder, such as Inter[opsz,wght].ttf, and must not be empty.
 {"op":"add_text","track_id":"text-1","segment_id":"title-2","material_id":"title-2-text","start":3000000,"duration":3000000,"content":"Day two","face":"Inter[opsz,wght].ttf"}
 
+add_color: Place a new clip of one color (#RRGGBB) from start for duration (microseconds) on picture lane track_id, a video lane made when missing, with new ids segment_id and material_id. Flat it fills the canvas whatever its transform (a backdrop); put in 3D with set_space it is a card the canvas's size at scale 1 that moves, turns and recedes as the camera sees it.
+{"op":"add_color","track_id":"backdrop","segment_id":"color-1","material_id":"color-1-color","start":0,"duration":3000000,"color":"#1a2433"}
+
 add_shape: Place a new 320 by 320 pixel shape from start for duration (microseconds) on sticker lane track_id, made when missing, with new ids segment_id and material_id; kind is rectangle, circle, triangle, parallelogram, trapezoid, line or arrow.
 {"op":"add_shape","track_id":"shapes","segment_id":"shape-2","material_id":"shape-2-shape","start":3000000,"duration":3000000,"kind":"circle"}
 

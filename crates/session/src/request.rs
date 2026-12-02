@@ -548,6 +548,18 @@ pub enum Request {
         content: String,
         face: String,
     },
+    /// Place a new clip of one `color` (`#RRGGBB`) from `start` for
+    /// `duration` on picture row `track_id`, a video row made when it is
+    /// missing. Flat it fills the canvas; put in 3D it is a card the
+    /// canvas's size.
+    AddColor {
+        track_id: TrackId,
+        segment_id: SegmentId,
+        material_id: MaterialId,
+        start: Micros,
+        duration: Micros,
+        color: String,
+    },
     /// Place a new `kind` shape from `start` for `duration` on `track_id`,
     /// a sticker row made when it is missing.
     AddShape {

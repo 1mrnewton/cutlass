@@ -40,6 +40,7 @@ mod reverse;
 mod rotate;
 mod shape;
 mod slip;
+mod solid;
 mod speed;
 mod split;
 mod stable;
@@ -145,6 +146,8 @@ pub enum EditError {
     ClosedTemplate,
     /// A track with this id is already on the draft, or this type cannot be a lane.
     TrackKind,
+    /// A colour clip's colour is not `#RRGGBB`.
+    SolidColor,
     /// The named row holds another kind of clip than the one being put
     /// there: `row` is its kind, `wants` the kind the clip goes on.
     RowKind {
@@ -331,6 +334,7 @@ impl std::fmt::Display for EditError {
             Self::TemplateMark => "that template mark does not fit this kind of clip",
             Self::ClosedTemplate => "a template stays one clip and is not ungrouped",
             Self::TrackKind => "the track id is already used, or that kind cannot be a track",
+            Self::SolidColor => "a colour clip's colour is #RRGGBB",
             Self::RowKind { row, wants } => {
                 return write!(
                     formatter,
@@ -790,6 +794,21 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             TimeRange::new(start.0, duration.0),
             content,
             face,
+        ),
+        Request::AddColor {
+            track_id,
+            segment_id,
+            material_id,
+            start,
+            duration,
+            color,
+        } => solid::add_color(
+            draft,
+            track_id,
+            segment_id,
+            material_id,
+            TimeRange::new(start.0, duration.0),
+            color,
         ),
         Request::AddShape {
             track_id,

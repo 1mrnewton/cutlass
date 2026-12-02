@@ -746,6 +746,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetCaptionStagger { .. } => "set_caption_stagger",
         Request::SetTextGlow { .. } => "set_text_glow",
         Request::AddText { .. } => "add_text",
+        Request::AddColor { .. } => "add_color",
         Request::AddShape { .. } => "add_shape",
         Request::DrawShape { .. } => "draw_shape",
         Request::SetShapeSize { .. } => "set_shape_size",

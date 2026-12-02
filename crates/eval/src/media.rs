@@ -915,13 +915,14 @@ const DEFOCUS_WIDEST: f64 = 0.08;
 /// soft it draws the rest: a thin lens, focused on a depth in the scene.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Defocus {
-    /// The camera's depth and the depth it keeps sharp, in canvas pixels
-    /// toward the viewer.
-    camera: f64,
-    focus: f64,
+    /// One over the distance, along the camera's line of sight, to where
+    /// that line meets the depth kept sharp; 0 when it never does ahead,
+    /// focusing past everything.
+    near: f64,
     /// The lens opening times its focal length, in square canvas pixels.
     spread: f64,
     widest: f64,
+    canvas: (u32, u32),
 }
 
 impl Defocus {
@@ -934,44 +935,94 @@ impl Defocus {
         }
         let camera = Camera::of(cutlass_model::camera_at(draft, time), canvas);
         let cw = f64::from(canvas.0);
+        // The line of sight in space: the camera's own -z turned back.
+        let ahead = -camera.view[2][2];
+        let along = (focus.depth * cw / 2.0 - camera.at[2]) / ahead;
+        let near = if along.is_finite() && along > 0.0 {
+            1.0 / along
+        } else {
+            0.0
+        };
         Some(Self {
-            camera: camera.at[2],
-            focus: focus.depth * cw / 2.0,
+            near,
             spread: focus.blur * DEFOCUS_APERTURE * cw * camera.focal,
             widest: DEFOCUS_WIDEST * cw,
+            canvas,
         })
     }
 
-    /// The half width, in canvas pixels, of each of the
-    /// [`DEFOCUS_PASSES`] box blurs that soften `segment` at `time`: 0 for
-    /// a clip drawn sharp, flat, or at or behind the camera. A clip's
-    /// whole picture is as soft as its middle's depth calls for, and
-    /// depth is along the scene's own z, so a turned camera keeps a clip
-    /// at its focus sharp.
-    pub(crate) fn radius(&self, draft: &Draft, segment: &Segment, time: Micros) -> u32 {
+    /// How [`DEFOCUS_PASSES`] box blurs soften `segment` at `time`, pixel
+    /// by pixel: `None` for a clip drawn sharp all over, flat, or with its
+    /// middle at or behind the camera. A point a distance d from a thin
+    /// lens focused at s is drawn as a disc A·F·|1/s − 1/d| across, and
+    /// across a flat card seen in perspective 1/d changes evenly from
+    /// pixel to pixel, so a tilted card is softer where it is farther from
+    /// the focus. Three boxes each a quarter of the disc spread a point
+    /// about as far.
+    pub(crate) fn field(
+        &self,
+        draft: &Draft,
+        segment: &Segment,
+        time: Micros,
+    ) -> Option<crate::gpu::DefocusField> {
         if !segment.clip.space.on {
-            return 0;
+            return None;
         }
-        let Some((clip, _)) = cutlass_model::animated_at(draft, segment, time) else {
-            return 0;
+        let [g, h, i] = inverse_depth(draft, segment, time, self.canvas)?;
+        let (cw, ch) = (f64::from(self.canvas.0), f64::from(self.canvas.1));
+        // Nothing for a card whose plane, where it crosses the middle of
+        // the picture, is not ahead of the camera.
+        let ahead = g * cw / 2.0 + h * ch / 2.0 + i;
+        if ahead.is_nan() || ahead <= 0.0 {
+            return None;
+        }
+        let quarter = self.spread / 4.0;
+        let field = crate::gpu::DefocusField {
+            base: (quarter * (self.near - i)) as f32,
+            across: (-quarter * g) as f32,
+            down: (-quarter * h) as f32,
+            most: (self.widest / 4.0) as f32,
         };
-        let cw = self.widest / DEFOCUS_WIDEST;
-        let away = self.camera - clip.space.z * cw / 2.0;
-        let focus = self.camera - self.focus;
-        if !(away > 0.0 && focus > 0.0) {
-            return 0;
-        }
-        // A point `away` from a thin lens focused `focus` away is drawn as
-        // a disc this wide; three box blurs each about a quarter of it
-        // wide spread a point about as far.
-        let across = (self.spread * (away - focus).abs() / (away * focus)).min(self.widest);
-        let radius = (across / 4.0).round();
-        if radius.is_finite() && radius >= 1.0 {
-            radius as u32
-        } else {
-            0
-        }
+        let [base, across, down] = [field.base, field.across, field.down];
+        let parts_read = [base, across, down].iter().all(|part| part.is_finite());
+        // Its largest on the canvas is at a corner.
+        let largest = [(0.0, 0.0), (cw, 0.0), (0.0, ch), (cw, ch)]
+            .into_iter()
+            .map(|(x, y)| field.half_width(x as f32, y as f32))
+            .fold(0.0_f32, f32::max);
+        (parts_read && largest * 16.0 >= 0.5).then_some(field)
     }
+}
+
+/// One over the distance from the camera, along its line of sight, of the
+/// point of clip `segment` drawn at each canvas pixel centre `(x, y)` at
+/// `time`: `[g, h, i]` with that `g x + h y + i`. A flat card seen in
+/// perspective has one, the bottom row of its canvas-to-picture map.
+pub(crate) fn inverse_depth(
+    draft: &Draft,
+    segment: &Segment,
+    time: Micros,
+    canvas: (u32, u32),
+) -> Option<[f64; 3]> {
+    let (clip, uniform) = cutlass_model::animated_at(draft, segment, time)?;
+    let at = cutlass_model::camera_at(draft, time);
+    let transform = picture_transform(&clip, &uniform, canvas.0, canvas.1, at)?;
+    if transform.space.is_none() {
+        // Drawn flat: on the canvas plane, as far as the camera stands.
+        let away = Camera::of(at, canvas).at[2] - clip.space.z * f64::from(canvas.0) / 2.0;
+        return (away > 0.0).then(|| [0.0, 0.0, 1.0 / away]);
+    }
+    // The picture's size only moves its pivot, so the plane, a little.
+    let picture = match draft.materials.get(segment.material_id.as_str()) {
+        Some(MaterialRef::Video(video)) => u32::try_from(video.width)
+            .ok()
+            .zip(u32::try_from(video.height).ok())
+            .filter(|&(width, height)| width > 0 && height > 0),
+        _ => None,
+    }
+    .unwrap_or(canvas);
+    let [_, _, _, _, _, _, g, h, i] = gpu_place(transform, picture, canvas)?.0;
+    Some([g, h, i])
 }
 
 /// Visible video segments whose target covers `time`.
@@ -3472,15 +3523,19 @@ mod tests {
         draft
     }
 
-    fn soft(draft: &Draft) -> u32 {
+    fn field(draft: &Draft) -> Option<crate::gpu::DefocusField> {
         let card = draft
             .tracks
             .iter()
             .flat_map(|track| &track.segments)
             .find(|segment| segment.id.as_str() == "card")
             .expect("card");
-        Defocus::at(draft, Micros(0), (1920, 1080))
-            .map_or(0, |defocus| defocus.radius(draft, card, Micros(0)))
+        Defocus::at(draft, Micros(0), (1920, 1080))?.field(draft, card, Micros(0))
+    }
+
+    /// Each box's half width at the middle of the canvas, 0 for none.
+    fn soft(draft: &Draft) -> f32 {
+        field(draft).map_or(0.0, |field| field.half_width(960.0, 540.0))
     }
 
     #[test]
@@ -3495,18 +3550,21 @@ mod tests {
             None
         );
         // At the focus it is sharp; behind it, softer the farther.
-        assert_eq!(soft(&focused(-0.8, -0.8, 1.0)), 0);
+        assert_eq!(field(&focused(-0.8, -0.8, 1.0)), None);
         let near = soft(&focused(-0.4, 0.0, 1.0));
         let far = soft(&focused(-1.6, 0.0, 1.0));
-        assert!(0 < near && near < far, "{near} {far}");
+        assert!(0.0 < near && near < far, "{near} {far}");
         // About 2.5% of the width across a row behind at full blur, each
         // of the three boxes a quarter of that.
-        assert_eq!(near, 12);
+        assert!((near - 12.0).abs() < 0.5, "{near}");
+        // Face on, the same all over.
+        let even = field(&focused(-0.4, 0.0, 1.0)).unwrap();
+        assert!((even.half_width(0.0, 0.0) - near).abs() < 1e-3);
         // Less blur, less soft; in front of the focus is soft too.
         assert!(soft(&focused(-1.6, 0.0, 0.3)) < far);
-        assert!(soft(&focused(0.4, 0.0, 1.0)) > 0);
+        assert!(soft(&focused(0.4, 0.0, 1.0)) > 0.0);
         // No more than the widest, however far.
-        assert_eq!(soft(&focused(-40.0, 1.0, 1.0)), 38);
+        assert!((soft(&focused(-40.0, 1.0, 1.0)) - 38.4).abs() < 1e-3);
         // A flat card is never softened, nor one behind the camera.
         let mut flat = focused(-0.8, 0.0, 1.0);
         for segment in flat.tracks.iter_mut().flat_map(|track| &mut track.segments) {
@@ -3514,8 +3572,43 @@ mod tests {
                 segment.clip.space.on = false;
             }
         }
-        assert_eq!(soft(&flat), 0);
-        assert_eq!(soft(&focused(4.0, 0.0, 1.0)), 0);
+        assert_eq!(field(&flat), None);
+        assert_eq!(field(&focused(4.0, 0.0, 1.0)), None);
+    }
+
+    #[test]
+    fn a_tilted_card_is_softer_where_it_is_farther_from_the_focus() {
+        // Tipped back about its middle, which stays at the focus.
+        let mut tipped = focused(0.0, 0.0, 1.0);
+        for segment in tipped
+            .tracks
+            .iter_mut()
+            .flat_map(|track| &mut track.segments)
+        {
+            if segment.id.as_str() == "card" {
+                segment.clip.space.rotation_x = 60.0;
+            }
+        }
+        let soft_field = field(&tipped).expect("soft away from its middle");
+        let middle = soft_field.half_width(960.0, 540.0);
+        let top = soft_field.half_width(960.0, 300.0);
+        let bottom = soft_field.half_width(960.0, 780.0);
+        assert!(middle < 0.05, "{middle}");
+        // The top, tipped away, and the bottom, tipped near, both soft;
+        // and evenly so across a row.
+        assert!(top > 2.0 && bottom > 2.0, "{top} {bottom}");
+        assert!((soft_field.half_width(200.0, 300.0) - top).abs() < 1e-3);
+        // Pulled to the depth its top is at, the top is the sharp part.
+        let mut pulled = tipped.clone();
+        pulled.materials.cameras[0].focus = -0.4;
+        let pulled = field(&pulled).expect("soft");
+        let row = (0..1080)
+            .min_by(|a, b| {
+                let at = |y: i32| pulled.half_width(960.0, y as f32 + 0.5);
+                at(*a).total_cmp(&at(*b))
+            })
+            .unwrap();
+        assert!(row < 540, "sharpest at row {row}");
     }
 
     /// A camera clip that has not moved is the default camera, and leaves a

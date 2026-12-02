@@ -59,9 +59,9 @@ pub enum GpuSource {
     /// Every layer before it, kept only where a clip's selection is.
     Select(SelectionCut),
     /// Every layer before it, softened as a clip off the camera's focus
-    /// is: [`crate::DEFOCUS_PASSES`] box blurs of this half width in
-    /// canvas pixels.
-    Defocus(u32),
+    /// is: [`crate::DEFOCUS_PASSES`] box blurs, each as wide at a pixel as
+    /// the field says there.
+    Defocus(DefocusField),
     /// Every layer before it, painted by an effect package's stand-in; for
     /// a blend package, the clip's fade before [`GpuSource::Blend`] mixes.
     Package(cutlass_effects::PackagePass),
@@ -89,6 +89,56 @@ pub enum GpuSource {
         outgoing: CpuBytes,
         incoming: CpuBytes,
     },
+}
+
+/// How wide the box blurs that soften a clip off the camera's focus are
+/// at each canvas pixel: half widths `|base + across x + down y|` in
+/// canvas pixels at pixel centre `(x, y)`, no more than `most`. Both
+/// drawing paths round it to sixteenths of a pixel the same way, and run
+/// each box with its two end samples weighted by the part past a whole
+/// pixel, past an edge reading the picture mirrored there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DefocusField {
+    pub base: f32,
+    pub across: f32,
+    pub down: f32,
+    pub most: f32,
+}
+
+impl DefocusField {
+    /// The half width at canvas point `(x, y)`.
+    #[must_use]
+    pub fn half_width(self, x: f32, y: f32) -> f32 {
+        (self.base + self.across * x + self.down * y)
+            .abs()
+            .min(self.most)
+    }
+
+    /// The half width at pixel `(x, y)`'s centre, in sixteenths of a
+    /// pixel.
+    #[must_use]
+    pub fn sixteenths(self, x: u32, y: u32) -> u32 {
+        let half = self.half_width(x as f32 + 0.5, y as f32 + 0.5);
+        // Halves up, as the shader rounds.
+        (half * 16.0 + 0.5).floor() as u32
+    }
+
+    /// The field for a canvas `scale` times this one's size each way:
+    /// each smaller pixel reads the full canvas at its centre over the
+    /// scale, and its blur is as much narrower as the canvas is.
+    #[must_use]
+    pub fn scaled(self, scale: (f64, f64)) -> Self {
+        if scale == (1.0, 1.0) {
+            return self;
+        }
+        let narrower = scale.0.min(scale.1);
+        Self {
+            base: (f64::from(self.base) * narrower) as f32,
+            across: (f64::from(self.across) * narrower / scale.0) as f32,
+            down: (f64::from(self.down) * narrower / scale.1) as f32,
+            most: (f64::from(self.most) * narrower) as f32,
+        }
+    }
 }
 
 /// A clip's selection placed on the canvas.

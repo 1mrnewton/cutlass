@@ -60,7 +60,9 @@ pub use frame::{
 pub use freeze::{
     FREEZE_DURATION, FREEZE_EDGE, FreezeMiss, FreezePoint, FrozenImage, freeze_image, freeze_point,
 };
-pub use gpu::{FrameLayers, GpuBackdrop, GpuLayer, GpuSource, SelectionCut, YuvSamples};
+pub use gpu::{
+    DefocusField, FrameLayers, GpuBackdrop, GpuLayer, GpuSource, SelectionCut, YuvSamples,
+};
 pub use heard::{ClipAsk, Heard};
 pub use mask_art::text_mask_art;
 pub use matte::{

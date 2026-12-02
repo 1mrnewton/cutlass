@@ -180,21 +180,114 @@ pub(crate) fn cover_size(
     }
 }
 
-/// `picture` softened as a clip off the camera's focus is: the
-/// [`crate::media::DEFOCUS_PASSES`] box blurs of half width `radius`, as
-/// the GPU path draws it.
-pub(crate) fn defocused(picture: CpuBytes, radius: u32) -> CpuBytes {
-    if radius == 0 {
+/// `picture`, the size of the canvas, softened as a clip off the camera's
+/// focus is: [`crate::media::DEFOCUS_PASSES`] box blurs as wide at each
+/// pixel as `field` says, as the GPU path draws it.
+pub(crate) fn defocused(picture: CpuBytes, field: crate::gpu::DefocusField) -> CpuBytes {
+    let (width, height) = (picture.width(), picture.height());
+    let (Ok(w), Ok(h)) = (usize::try_from(width), usize::try_from(height)) else {
+        return picture;
+    };
+    if w == 0 || h == 0 {
         return picture;
     }
-    let (width, height) = (picture.width(), picture.height());
-    let mut pixels = picture.rgba().to_vec();
-    for _ in 0..crate::media::DEFOCUS_PASSES {
-        if box_blur(&mut pixels, width, height, radius).is_none() {
-            return picture;
+    // Each pixel's half width in sixteenths, read once.
+    let mut wide = Vec::with_capacity(w * h);
+    for y in 0..height {
+        for x in 0..width {
+            wide.push(field.sixteenths(x, y));
         }
     }
+    let mut pixels = picture.rgba().to_vec();
+    let mut other = vec![0_u8; pixels.len()];
+    let mut prefix = Vec::new();
+    for _ in 0..crate::media::DEFOCUS_PASSES {
+        varied_pass(&pixels, &mut other, w, h, &wide, true, &mut prefix);
+        varied_pass(&other, &mut pixels, w, h, &wide, false, &mut prefix);
+    }
     CpuBytes::new(width, height, pixels).unwrap_or(picture)
+}
+
+/// Index `index` of a line `length` long, mirrored past either end without
+/// repeating the end itself.
+pub(crate) fn mirrored(index: i64, length: i64) -> i64 {
+    if length <= 1 {
+        return 0;
+    }
+    let period = 2 * (length - 1);
+    let folded = index.rem_euclid(period);
+    if folded < length {
+        folded
+    } else {
+        period - folded
+    }
+}
+
+/// One box blur along rows (`rows`) or columns, each output pixel's box
+/// `wide` sixteenths of a pixel either side of it: the whole samples in
+/// it at full weight, the two past them weighted by the sixteenths left
+/// over, the sum divided by the total weight with the remainder dropped.
+fn varied_pass(
+    src: &[u8],
+    dst: &mut [u8],
+    w: usize,
+    h: usize,
+    wide: &[u32],
+    rows: bool,
+    prefix: &mut Vec<[u32; 4]>,
+) {
+    let (lines, length) = if rows { (h, w) } else { (w, h) };
+    let at = |line: usize, index: usize| -> usize {
+        if rows {
+            (line * w + index) * 4
+        } else {
+            (index * w + line) * 4
+        }
+    };
+    let reach = wide.iter().copied().max().unwrap_or(0) / 16 + 1;
+    let reach = reach as usize;
+    let len = length as i64;
+    for line in 0..lines {
+        // Sums of the line mirrored out `reach` past either end.
+        prefix.clear();
+        prefix.push([0; 4]);
+        let mut sum = [0_u32; 4];
+        for extended in 0..length + 2 * reach {
+            let index = mirrored(extended as i64 - reach as i64, len) as usize;
+            let pixel = &src[at(line, index)..at(line, index) + 4];
+            for channel in 0..4 {
+                sum[channel] += u32::from(pixel[channel]);
+            }
+            prefix.push(sum);
+        }
+        let sample = |offset: i64, channel: usize| -> u32 {
+            let index = mirrored(offset, len) as usize;
+            u32::from(src[at(line, index) + channel])
+        };
+        for index in 0..length {
+            let out = at(line, index);
+            let sixteenths = if rows {
+                wide[line * w + index]
+            } else {
+                wide[index * w + line]
+            };
+            let (whole, part) = ((sixteenths / 16) as usize, sixteenths % 16);
+            if whole == 0 && part == 0 {
+                dst[out..out + 4].copy_from_slice(&src[out..out + 4]);
+                continue;
+            }
+            // Extended index of index - whole, and one past index + whole.
+            let first = index + reach - whole;
+            let last = index + reach + whole + 1;
+            let weight = 16 * (2 * whole as u32 + 1) + 2 * part;
+            for channel in 0..4 {
+                let inside = prefix[last][channel] - prefix[first][channel];
+                let ends = sample(index as i64 - whole as i64 - 1, channel)
+                    + sample(index as i64 + whole as i64 + 1, channel);
+                dst[out + channel] = ((16 * inside + part * ends) / weight) as u8;
+            }
+        }
+    }
 }
 
 /// Separable box blur. Samples past an edge repeat that edge.
@@ -368,6 +461,44 @@ mod tests {
 
     fn pixel(width: u32, height: u32, rgba: &[u8]) -> CpuBytes {
         CpuBytes::new(width, height, rgba.to_vec()).expect("bytes")
+    }
+
+    fn even(half: f32) -> crate::gpu::DefocusField {
+        crate::gpu::DefocusField {
+            base: half,
+            across: 0.0,
+            down: 0.0,
+            most: 100.0,
+        }
+    }
+
+    #[test]
+    fn a_line_mirrors_past_either_end_without_its_end_twice() {
+        let at: Vec<i64> = (-3..8).map(|index| mirrored(index, 5)).collect();
+        assert_eq!(at, [3, 2, 1, 0, 1, 2, 3, 4, 3, 2, 1]);
+        assert_eq!(mirrored(-7, 1), 0);
+    }
+
+    #[test]
+    fn a_defocus_box_reads_mirrored_edges_and_weighs_its_part_pixel() {
+        // A bright first column on a dark row of 20.
+        let mut row = vec![0_u8; 20 * 4];
+        row[..4].copy_from_slice(&[255, 255, 255, 255]);
+        let mut out = vec![0_u8; row.len()];
+        let mut prefix = Vec::new();
+        // Two pixels either side: the edge pixel counted once, not three
+        // times as repeating the edge would.
+        varied_pass(&row, &mut out, 20, 1, &[32; 20], true, &mut prefix);
+        assert_eq!(&out[..4], &[51; 4]);
+        // Two and a half: the ends weigh half, the total 16·5 + 2·8.
+        varied_pass(&row, &mut out, 20, 1, &[40; 20], true, &mut prefix);
+        assert_eq!(out[0], (16 * 255 / 96) as u8);
+        // A flat picture stays as it is, edges and all.
+        let flat = CpuBytes::new(6, 4, [90_u8, 40, 200, 255].repeat(24)).unwrap();
+        assert_eq!(defocused(flat.clone(), even(3.3)).rgba(), flat.rgba());
+        // Under a sixteenth of a pixel, nothing moves.
+        let line = CpuBytes::new(20, 1, row.clone()).unwrap();
+        assert_eq!(defocused(line.clone(), even(0.02)).rgba(), line.rgba());
     }
 
     #[test]

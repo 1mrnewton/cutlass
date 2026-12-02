@@ -786,7 +786,7 @@ fn a_clip_off_the_cameras_focus_is_as_soft_on_both_paths() {
             GpuSource::Nested(child) | GpuSource::Blend { layers: child, .. } => child
                 .layers
                 .iter()
-                .any(|layer| matches!(layer.source, GpuSource::Defocus(radius) if radius > 0)),
+                .any(|layer| matches!(layer.source, GpuSource::Defocus(_))),
             _ => false,
         })
     };
@@ -809,6 +809,23 @@ fn a_clip_off_the_cameras_focus_is_as_soft_on_both_paths() {
     assert_ne!(cpu, plain, "softened");
     agree("behind the focus", &gpu, &cpu);
     assert!(defocused(&sources), "{sources:?}");
+    // Over the canvas's top edge, its turned edge crossing it, the blur
+    // reads the picture mirrored there on both paths.
+    let mut edge = behind.clone();
+    orange(&mut edge).clip.transform.y = 0.85;
+    let (gpu, cpu, sources) = both(&renderer, &edge, 0);
+    agree("over the edge", &gpu, &cpu);
+    assert!(defocused(&sources), "{sources:?}");
+    // Tipped back at the focus: sharp across its middle, softer up and
+    // down it, alike on both paths.
+    let mut tipped = focused(0.0);
+    orange(&mut tipped).clip.space.rotation_x = 55.0;
+    let (gpu, cpu, sources) = both(&renderer, &tipped, 0);
+    agree("tipped", &gpu, &cpu);
+    assert!(defocused(&sources), "{sources:?}");
+    let mut sharp = tipped.clone();
+    sharp.materials.cameras[0].blur = 0.0;
+    assert_ne!(cpu, both(&renderer, &sharp, 0).1, "tipped is softened");
     // Softened before it mixes with what is below.
     let screened = apply(
         behind,

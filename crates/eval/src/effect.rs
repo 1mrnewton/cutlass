@@ -206,7 +206,7 @@ fn push_visual<'a, D: Device>(
     let selection = cutlass_effects::segment_selection(pass.draft, segment);
     let soft = pass
         .defocus
-        .map_or(0, |defocus| defocus.radius(pass.draft, segment, pass.time));
+        .and_then(|defocus| defocus.field(pass.draft, segment, pass.time));
     let draft = pass.draft;
     let sample = |time| {
         let input = sample_cpu(layer.source, time)?;
@@ -228,10 +228,13 @@ fn push_visual<'a, D: Device>(
     };
     // Off the camera's focus, the clip and its own work are softened
     // together, before it lands or mixes.
-    let soften = |input: CpuBytes| crate::canvas::defocused(input, soft);
+    let soften = |input: CpuBytes| match soft {
+        Some(field) => crate::canvas::defocused(input, field),
+        None => input,
+    };
     match filter {
         ClipFilter::None
-            if adjust.is_none() && masks.is_empty() && selection.is_none() && soft == 0 =>
+            if adjust.is_none() && masks.is_empty() && selection.is_none() && soft.is_none() =>
         {
             batch.push(Slot::Borrowed(layer.source));
         }

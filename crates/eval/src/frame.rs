@@ -406,8 +406,8 @@ fn gpu_layers(
         // together, before it lands or mixes.
         let soft = defocus
             .zip(segment)
-            .map_or(0, |(defocus, segment)| defocus.radius(draft, segment, time));
-        if soft > 0 {
+            .and_then(|(defocus, segment)| defocus.field(draft, segment, time));
+        if let Some(soft) = soft {
             own.push(GpuLayer::cut(
                 crate::GpuSource::Defocus(soft),
                 extent.width,

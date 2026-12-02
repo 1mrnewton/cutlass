@@ -648,19 +648,14 @@ impl Renderer {
                         Placement::canvas(size.0, size.1),
                     ));
                 }
-                Layer::Defocus(radius) => {
+                Layer::Defocus(field) => {
                     // The blur reaches as far across the smaller canvas.
-                    let radius = scaled_radius(*radius, scale.0.min(scale.1));
-                    if radius == 0 {
-                        continue;
-                    }
+                    let field = field.scaled(scale);
                     let first = blur::scratch(&self.pool, device, size);
                     Self::paint(&self.layers, encoder, &first, &bound);
                     let second = blur::scratch(&self.pool, device, size);
-                    for _ in 0..cutlass_eval::DEFOCUS_PASSES {
-                        self.blurs
-                            .run(device, queue, encoder, &first, &second, size, radius);
-                    }
+                    self.blurs
+                        .defocus(device, queue, encoder, &first, &second, size, field);
                     bound.clear();
                     bound.push(self.layers.bind(
                         &self.pool,

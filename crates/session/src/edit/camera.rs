@@ -334,6 +334,31 @@ mod tests {
     }
 
     #[test]
+    fn add_keyframe_keys_a_cameras_lens_and_remove_takes_it_away() {
+        use crate::edit::keyframe::{add_keyframe, remove_keyframe};
+        let mut draft = draft();
+        add(&mut draft, "cam", 0, 35.0).unwrap();
+        let cam: SegmentId = "cam".into();
+        add_keyframe(&mut draft, &cam, Micros(0), &[]).unwrap();
+        let lens_keyed = |draft: &Draft| has_keys(&draft.tracks[0].segments[0], &[CAMERA_LENS_KEY]);
+        assert!(lens_keyed(&draft));
+        // The key holds the lens it was made with.
+        set_camera_lens(&mut draft, &cam, 85.0).unwrap();
+        assert_eq!(camera_at(&draft, Micros(0)).map(|c| c.lens), Some(35.0));
+        remove_keyframe(&mut draft, &cam, Micros(0)).unwrap();
+        assert!(!lens_keyed(&draft));
+        // Naming only the pose leaves the lens unkeyed.
+        add_keyframe(
+            &mut draft,
+            &cam,
+            Micros(0),
+            &["KFTypePositionX".to_string()],
+        )
+        .unwrap();
+        assert!(!lens_keyed(&draft));
+    }
+
+    #[test]
     fn a_cameras_lens_and_place_are_set() {
         let mut draft = draft();
         add(&mut draft, "cam", 0, 50.0).unwrap();

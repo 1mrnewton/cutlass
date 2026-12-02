@@ -28,7 +28,8 @@ pub struct Pose {
     pub rotation: f64,
 }
 
-/// Key the clip's place, size, turn, and opacity at `offset` from its start.
+/// Key the clip's place, size, turn, and opacity at `offset` from its start;
+/// a camera's lens too, as part of the shot.
 pub fn add_keyframe(
     draft: &mut Draft,
     segment_id: &SegmentId,
@@ -38,17 +39,44 @@ pub fn add_keyframe(
     // Only the pose takes these keys; another name is keyed by value.
     let pose = [
         cutlass_model::POSE_KEYS.as_slice(),
-        &[cutlass_model::ALPHA_KEY],
+        &[cutlass_model::ALPHA_KEY, cutlass_model::CAMERA_LENS_KEY],
     ]
     .concat();
     if properties.iter().any(|name| !pose.contains(&name.as_str())) {
         return Err(EditError::KeyValue);
     }
+    let lens = camera_lens(draft, segment_id, offset);
     let graphs = draft.keyframe_graph_list.clone();
     let segment = keyed(draft, segment_id, offset)?;
     let keep =
         |property: &str| properties.is_empty() || properties.iter().any(|name| name == property);
-    cutlass_model::add_keys_where(segment, &graphs, offset, keep).ok_or(EditError::KeyTime)
+    cutlass_model::add_keys_where(segment, &graphs, offset, keep).ok_or(EditError::KeyTime)?;
+    if let Some(lens) = lens
+        && keep(cutlass_model::CAMERA_LENS_KEY)
+    {
+        cutlass_model::put_key(segment, cutlass_model::CAMERA_LENS_KEY, offset, lens);
+    }
+    Ok(())
+}
+
+/// The lens of camera clip `segment_id` at `offset` from its start, keys
+/// read; `None` for any other clip.
+fn camera_lens(draft: &Draft, segment_id: &SegmentId, offset: Micros) -> Option<f64> {
+    let (track, index) = locate(draft, segment_id).ok()?;
+    let segment = &draft.tracks[track].segments[index];
+    let Some(cutlass_model::MaterialRef::Camera(_)) =
+        draft.materials.get(segment.material_id.as_str())
+    else {
+        return None;
+    };
+    let at = Micros(segment.target.start.0.saturating_add(offset.0));
+    cutlass_model::camera_pose(draft, segment, at).map(|pose| pose.lens)
+}
+
+/// A key the Add keyframe button sets on this kind of clip: its pose, and
+/// for a camera its lens.
+fn is_shot_key(camera: bool) -> impl Fn(&str) -> bool {
+    move |property| is_pose_key(property) || (camera && property == cutlass_model::CAMERA_LENS_KEY)
 }
 
 /// Remove the pose keys at `offset` from the clip's start.
@@ -57,16 +85,18 @@ pub fn remove_keyframe(
     segment_id: &SegmentId,
     offset: Micros,
 ) -> Result<(), EditError> {
+    let camera = camera_lens(draft, segment_id, offset).is_some();
+    let shot = is_shot_key(camera);
     let segment = keyed(draft, segment_id, offset)?;
     let graphs: Vec<String> = segment
         .common_keyframes
         .iter()
-        .filter(|group| is_pose_key(&group.property_type))
+        .filter(|group| shot(&group.property_type))
         .flat_map(|group| &group.keyframe_list)
         .filter(|key| key.time_offset == offset && !key.graph_id.is_empty())
         .map(|key| key.graph_id.clone())
         .collect();
-    if !cutlass_model::remove_keys_where(segment, offset, is_pose_key) {
+    if !cutlass_model::remove_keys_where(segment, offset, shot) {
         return Err(EditError::NoKey);
     }
     prune(draft, &graphs);

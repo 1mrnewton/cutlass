@@ -437,3 +437,24 @@ fn mirrored_polar_leaves_no_seam_where_the_sides_meet() {
     assert!(seam(0.0) > 300, "{}", seam(0.0));
     assert!(seam(1.0) < 60, "{}", seam(1.0));
 }
+
+#[test]
+fn a_joined_stack_keeps_more_pictures_than_one_recipe_may() {
+    let Some(renderer) = renderer() else { return };
+    let size = (32, 18);
+    let flat = grey(size);
+    // Five pictures kept, past what one recipe may name, each read back:
+    // the last blend lays the untouched fifth one over a darkened picture.
+    let mut steps = Vec::new();
+    for slot in 1..=5_u8 {
+        let mut keep = step(Block::Grade, &[]);
+        keep.save = Some(slot);
+        steps.push(keep);
+    }
+    steps.push(step(Block::Grade, &[(0, -0.4)]));
+    let mut back = step(Block::Blend, &[(0, 4.0), (1, 1.0)]);
+    back.with = Some(5);
+    steps.push(back);
+    let got = draw(&renderer, &flat, size, &steps);
+    assert!(got.iter().zip(&flat).all(|(a, b)| a.abs_diff(*b) <= 2));
+}

@@ -963,7 +963,16 @@ impl Effects {
         let mut to = self.light(device, size);
         // The pictures kept for a blend, each with the values it holds;
         // the first is the input, as the canvas bytes it is.
-        let mut kept: [Option<(wgpu::TextureView, Space)>; MAX_SAVED + 1] = Default::default();
+        // A joined stack of effects keeps more than one recipe's worth.
+        let slots = steps
+            .iter()
+            .flat_map(|step| [step.save, step.with])
+            .flatten()
+            .map(usize::from)
+            .max()
+            .unwrap_or(0)
+            .max(MAX_SAVED);
+        let mut kept: Vec<Option<(wgpu::TextureView, Space)>> = vec![None; slots + 1];
         kept[0] = Some((input.clone(), Space::Display));
         // The canvas holds encoded values: a first step that wants them
         // reads the input itself, and one that wants light reads it

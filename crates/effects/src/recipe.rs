@@ -1670,6 +1670,7 @@ pub const SUBJECT_FRAME: f32 = 2.0 / 255.0;
 
 /// The effects shelf's categories, in the order the shelf lists them.
 pub const EFFECT_CATEGORIES: &[&str] = &[
+    crate::merge::MINE_CATEGORY,
     "Basic",
     BODY_CATEGORY,
     "Motion",

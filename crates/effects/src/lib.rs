@@ -30,6 +30,7 @@ pub mod lut;
 pub mod mask;
 pub mod matting;
 pub mod merge;
+pub mod mine;
 pub mod package;
 pub mod preview;
 pub mod recipe;
@@ -87,6 +88,11 @@ pub use matting::{
     Brush, MATTING, Matting, MattingMode, Pick, PickClick, Stroke, StrokeStyle, segment_matting,
 };
 pub use merge::{MINE_CATEGORY, MergeError, merge_stack, mine_id};
+pub use mine::{
+    MAX_MINE_FILES, MINE_PREFIX, MineError, Refused as MineRefused, carry_recipe, hold_mine,
+    is_mine, load_mine, material_recipe, mine, mine_generation, read_mine, recipe, register_draft,
+    remove_mine, save_mine,
+};
 pub use package::{
     Located, MAX_PACKAGE_BYTES, MissingPackages, Package, PackageError, PackageStore,
     animation_package_id, load, load_segment, load_transition, map_storage_error, package_id,

@@ -24,7 +24,7 @@ use crate::recipe::{
 };
 
 /// The shelf category of the user's own effects.
-pub const MINE_CATEGORY: &str = "Mine";
+pub const MINE_CATEGORY: &str = "Yours";
 
 /// Why a stack cannot be one recipe.
 #[derive(Clone, Debug, PartialEq)]

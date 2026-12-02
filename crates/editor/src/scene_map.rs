@@ -8,10 +8,11 @@
 //! canvas plane at z = 0. From the side they are `[z, −y]`: toward the
 //! viewer to the right and up the canvas up, the camera on the right. The
 //! camera with no camera clip stands `CAMERA_REACH` toward the viewer.
+//! A camera with a blur marks the depth it keeps sharp across what it sees.
 
 use cutlass_model::{
     CAMERA_REACH, CameraAt, Draft, MaterialRef, SegmentId, TrackAttribute, TrackType, camera_at,
-    clip_at, field_of_view,
+    clip_at, field_of_view, focus_at,
 };
 use cutlass_session::Micros;
 
@@ -58,6 +59,10 @@ pub struct SceneMap {
     /// The canvas plane's ends, where the default camera sees the picture
     /// 1:1.
     pub plane: [[f64; 2]; 2],
+    /// Where the depth the camera keeps sharp crosses what it sees, from
+    /// one edge of its view to the other; `None` when it draws everything
+    /// sharp or that depth is not ahead of it.
+    pub focus: Option<[[f64; 2]; 2]>,
 }
 
 /// What a press on the map lands on.
@@ -169,17 +174,45 @@ pub fn scene_map(
             )
         }
     };
+    let camera = MapCamera {
+        segment_id,
+        at,
+        look,
+        half_view,
+    };
+    let focus = focus_at(draft, time)
+        .filter(|focus| focus.blur > 0.0)
+        .and_then(|focus| {
+            // Depth is down the map from above, and across it from the side.
+            let axis = match view {
+                MapView::Top => 1,
+                MapView::Side => 0,
+            };
+            Some([
+                camera.edge_at(-1.0, axis, focus.depth)?,
+                camera.edge_at(1.0, axis, focus.depth)?,
+            ])
+        });
     Some(SceneMap {
         view,
         cards,
-        camera: MapCamera {
-            segment_id,
-            at,
-            look,
-            half_view,
-        },
+        camera,
         plane,
+        focus,
     })
+}
+
+impl MapCamera {
+    /// Where the edge of the view on side `sign` (−1 or 1) crosses
+    /// coordinate `axis` at `value`, when it is ahead of the camera.
+    fn edge_at(&self, sign: f64, axis: usize, value: f64) -> Option<[f64; 2]> {
+        let (sin, cos) = (sign * self.half_view).to_radians().sin_cos();
+        let [lx, lz] = self.look;
+        let ray = [lx * cos - lz * sin, lx * sin + lz * cos];
+        let along = (value - self.at[axis]) / ray[axis];
+        (along.is_finite() && along > 0.0)
+            .then(|| [self.at[0] + ray[0] * along, self.at[1] + ray[1] * along])
+    }
 }
 
 /// The camera clip seen at `time`: the top camera row's.
@@ -407,6 +440,29 @@ mod tests {
         // Panned right, it looks right and ahead.
         assert!(map.camera.look[0] > 0.0 && map.camera.look[1] < 0.0);
         assert!(map.camera.half_view > 30.0, "a wide lens sees more");
+        assert_eq!(map.focus, None, "all sharp, no focus drawn");
+        // With a blur, the depth kept sharp is marked across the view.
+        draft.materials.cameras[0].blur = 0.4;
+        draft.materials.cameras[0].focus = -0.4;
+        draft.tracks[0].segments[0].clip.space.rotation_y = 0.0;
+        let map = scene_map(&draft, Micros(0), &NoText, MapView::Top).unwrap();
+        let [left, right] = map.focus.expect("the focus");
+        assert!((left[1] + 0.4).abs() < 1e-9 && (right[1] + 0.4).abs() < 1e-9);
+        // Each end on an edge of the view, round where the camera stands.
+        let away = CAMERA_REACH + 0.5 + 0.4;
+        let half = away * map.camera.half_view.to_radians().tan();
+        assert!(
+            (left[0] - (-0.3 - half)).abs() < 1e-9 && (right[0] - (-0.3 + half)).abs() < 1e-9,
+            "{left:?} {right:?}"
+        );
+        // From the side it stands upright at that depth.
+        let side = scene_map(&draft, Micros(0), &NoText, MapView::Side).unwrap();
+        let [top, bottom] = side.focus.expect("the focus");
+        assert!((top[0] + 0.4).abs() < 1e-9 && (bottom[0] + 0.4).abs() < 1e-9);
+        // Behind the camera, there is nothing to mark.
+        draft.materials.cameras[0].focus = 9.0;
+        let map = scene_map(&draft, Micros(0), &NoText, MapView::Top).unwrap();
+        assert_eq!(map.focus, None);
         // A camera alone, with nothing in 3D, still makes a map.
         draft.tracks[1].segments[0].clip.space.on = false;
         let map = scene_map(&draft, Micros(0), &NoText, MapView::Top).unwrap();

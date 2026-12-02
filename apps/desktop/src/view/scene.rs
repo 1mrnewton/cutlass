@@ -2,7 +2,8 @@
 //! the playhead is on clips in 3D or a camera, from above (Top) or from the
 //! side (Side). Each clip in 3D is a line at its depth and turn (from the
 //! side, its height and tilt), the canvas plane a faint line, and the camera
-//! a dot with what it sees. A press picks a clip or the camera; a drag moves
+//! a dot with what it sees, a dashed line across it at the depth it keeps
+//! sharp when it has a blur. A press picks a clip or the camera; a drag moves
 //! it across (from the side, up) and in depth, one undo step. The tabs
 //! switch the view; the arrow folds the map away. It hides while playing.
 
@@ -408,6 +409,16 @@ fn paint_map(
     for sign in [-1.0, 1.0] {
         painter.line_segment([eye, edge(sign)], Stroke::new(1.0, tokens::MUTED));
     }
+    // The depth the camera keeps sharp, across what it sees.
+    if let Some([from, to]) = map.focus {
+        let (from, to) = (at(from), at(to));
+        painter.add(egui::Shape::dashed_line(
+            &[from, to],
+            Stroke::new(1.5, tokens::EXPORT),
+            4.0,
+            3.0,
+        ));
+    }
     let selected = shell.selected();
     for card in &map.cards {
         let color = if selected == Some(&card.segment_id) {
@@ -506,6 +517,7 @@ mod tests {
                 half_view: 20.0,
             },
             plane: [[-1.0, 0.0], [1.0, 0.0]],
+            focus: None,
         };
         let fit = MapFit::of(map.framed(), room);
         let eye = Eye::of(&map, fit, room);

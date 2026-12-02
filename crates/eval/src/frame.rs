@@ -321,7 +321,8 @@ fn gpu_layers(
                 Sample::Ready(Picture::Platform(_)) | Sample::Miss => Vec::new(),
             },
         };
-        let mut own = clip_passes(draft, time, extent, layer.key.1, layer.key.2);
+        let mixed = matches!(layer.paint, Paint::Mixed(_));
+        let mut own = clip_passes(draft, time, extent, layer.key.1, layer.key.2, mixed);
         let package = clip_package(draft, store, time, layer.key.1, layer.key.2);
         let package_blend = package.as_ref().and_then(|pass| pass.blend);
         // A blend package's own pass is its fade, left out when it has none.
@@ -616,6 +617,7 @@ fn stack_of<'a>(layers: &'a [Ordered<'a>]) -> Vec<StackLayer<'a>> {
         .map(|layer| {
             StackLayer::new(layer.key.0, layer.key.1, layer.key.2, layer.source())
                 .with_depth(layer.depth_row())
+                .mixed(matches!(layer.paint, Paint::Mixed(_)))
         })
         .collect()
 }
@@ -719,6 +721,19 @@ fn apply_transitions(
         {
             continue;
         }
+        // Each side is cut by its own masks before the mix, each at its
+        // own time, so a masked clip keeps its shape through the
+        // transition and its mask does not cut the other side.
+        let side = |track: usize, segment: usize, picture: CpuBytes, at: Micros| match draft
+            .tracks
+            .get(track)
+            .and_then(|row| row.segments.get(segment))
+        {
+            Some(clip) => crate::effect::own_masked(draft, clip, picture, at),
+            None => picture,
+        };
+        let covering = side(cover_track, cover_segment, covering, time);
+        let partner = side(partner_track, partner_segment, partner, partner_time);
         let (outgoing, incoming) = if cut.covers_outgoing() {
             (covering, partner)
         } else {

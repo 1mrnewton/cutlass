@@ -43,6 +43,9 @@ pub(crate) struct StackLayer<'a> {
     source: &'a dyn PictureSource,
     /// How the clip's depth runs across the canvas as drawn, when known.
     depth: Option<[f64; 3]>,
+    /// In a transition: each side was cut by its own masks before the
+    /// mix, so the clip's masks are not run over the mix again.
+    mixed: bool,
 }
 
 impl<'a> StackLayer<'a> {
@@ -58,12 +61,18 @@ impl<'a> StackLayer<'a> {
             segment_index,
             source,
             depth: None,
+            mixed: false,
         }
     }
 
     /// With the clip's depth across the canvas as it is drawn.
     pub(crate) fn with_depth(self, depth: Option<[f64; 3]>) -> Self {
         Self { depth, ..self }
+    }
+
+    /// A clip in a transition, whose two sides carry their own masks.
+    pub(crate) fn mixed(self, mixed: bool) -> Self {
+        Self { mixed, ..self }
     }
 }
 
@@ -111,7 +120,8 @@ pub(crate) fn present<D: Device>(
                 clip_filter(draft, layer.track_index, layer.segment_index),
                 ClipFilter::None
             ) || clip_adjust(draft, layer.track_index, layer.segment_index, time).is_some()
-                || !clip_masks(draft, layer.track_index, layer.segment_index).is_empty()
+                || (!layer.mixed
+                    && !clip_masks(draft, layer.track_index, layer.segment_index).is_empty())
                 || clip_has_selection(draft, layer.track_index, layer.segment_index)
         });
     let canvas = project_canvas(
@@ -209,7 +219,11 @@ fn push_visual<'a, D: Device>(
         layer.segment_index,
         pass.time,
     );
-    let masks = clip_masks(pass.draft, layer.track_index, layer.segment_index);
+    let masks = if layer.mixed {
+        Vec::new()
+    } else {
+        clip_masks(pass.draft, layer.track_index, layer.segment_index)
+    };
     // Decoded once for this frame, not once per sample.
     let selection = cutlass_effects::segment_selection(pass.draft, segment);
     let soft = pass
@@ -469,13 +483,16 @@ pub(crate) fn clip_package(
 /// A drawn clip's own colour work, mask and selection at `time` as GPU
 /// layers over that clip alone, in the order the CPU runs them: the colour
 /// kept to its colour mask, then the mask, then the selection. A cut whose
-/// clip has no frame on the canvas is left out, as the CPU leaves it.
+/// clip has no frame on the canvas is left out, as the CPU leaves it. A
+/// clip in a transition (`mixed`) has no mask pass: each side was cut by
+/// its own masks before the mix.
 pub(crate) fn clip_passes(
     draft: &Draft,
     time: Micros,
     extent: Extent,
     track_index: usize,
     segment_index: usize,
+    mixed: bool,
 ) -> Vec<GpuLayer> {
     let Some(segment) = segment(draft, track_index, segment_index) else {
         return Vec::new();
@@ -500,7 +517,11 @@ pub(crate) fn clip_passes(
     let Some(frame) = frame else {
         return passes;
     };
-    let masks = drawn_masks(draft, segment, cutlass_effects::MASK, time);
+    let masks = if mixed {
+        Vec::new()
+    } else {
+        drawn_masks(draft, segment, cutlass_effects::MASK, time)
+    };
     if !masks.is_empty() {
         passes.push(GpuLayer::cut(
             GpuSource::Cut(cutlass_effects::CanvasMasks { masks, frame }),
@@ -876,6 +897,22 @@ fn selected(
         Some((u as f32, v as f32))
     });
     CpuBytes::new(width, height, rgba).unwrap_or(input)
+}
+
+/// `input`, a canvas-sized picture of `segment` at `time`, cut by the
+/// clip's own masks then, as it is drawn: one side of a transition, cut
+/// before the two are mixed.
+pub(crate) fn own_masked(
+    draft: &Draft,
+    segment: &Segment,
+    input: CpuBytes,
+    time: Micros,
+) -> CpuBytes {
+    let drawn = drawn_masks(draft, segment, cutlass_effects::MASK, time);
+    if drawn.is_empty() {
+        return input;
+    }
+    masked(&drawn, draft, segment, input, time)
 }
 
 /// `input`, a canvas-sized picture of `segment`, with `masks` cut in the

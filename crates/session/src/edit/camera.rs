@@ -199,6 +199,23 @@ pub fn set_camera_lens(
     Ok(())
 }
 
+/// Set what the camera clip keeps sharp: the depth in the scene, and how
+/// soft what is off it is drawn, 0 to 1.
+pub fn set_camera_focus(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    depth: f64,
+    blur: f64,
+) -> Result<(), EditError> {
+    if !depth.is_finite() || !(0.0..=1.0).contains(&blur) {
+        return Err(EditError::Focus);
+    }
+    let camera = camera_material(draft, segment_id)?;
+    camera.focus = depth;
+    camera.blur = blur;
+    Ok(())
+}
+
 /// Draw the clip in 3D or flat, and store its depth and tilts. Flat, the
 /// values are kept for when it is in 3D again. A camera is always in 3D,
 /// and a sound has no picture to place.
@@ -327,6 +344,28 @@ mod tests {
         );
         // Its lens is keyed as its other settings are.
         assert!(cutlass_model::is_keyable(CAMERA_LENS_KEY));
+    }
+
+    #[test]
+    fn a_cameras_focus_is_set_and_a_bad_one_refused() {
+        let mut draft = draft();
+        add(&mut draft, "cam", 0, 50.0).unwrap();
+        set_camera_focus(&mut draft, &"cam".into(), -0.6, 0.5).unwrap();
+        assert_eq!(
+            cutlass_model::focus_at(&draft, Micros(0)),
+            Some(cutlass_model::CameraFocus {
+                depth: -0.6,
+                blur: 0.5
+            })
+        );
+        for (depth, blur) in [(f64::NAN, 0.5), (0.0, -0.1), (0.0, 1.5), (0.0, f64::NAN)] {
+            assert_eq!(
+                set_camera_focus(&mut draft, &"cam".into(), depth, blur),
+                Err(EditError::Focus)
+            );
+        }
+        assert!(cutlass_model::is_keyable(cutlass_model::CAMERA_FOCUS_KEY));
+        assert!(cutlass_model::is_keyable(cutlass_model::CAMERA_BLUR_KEY));
     }
 
     #[test]

@@ -272,6 +272,9 @@ set_camera_preset: Play a ready camera move across a camera clip (ids as in add_
 set_camera_lens: Set a camera clip's lens in mm on a 36 mm frame; key it with key_values and KFTypeCameraLens.
 {"op":"set_camera_lens","segment_id":"cam-1","lens":35.0}
 
+set_camera_focus: Set what a camera clip keeps sharp, a depth of field: depth in the scene in half canvas widths toward the viewer as set_space's z is (0 the canvas plane, so a clip at that depth is sharp), and blur from 0 (all sharp) to 1, how soft the 3D clips off that depth are drawn, the more the farther. Key them with key_values and KFTypeCameraFocus, KFTypeCameraBlur to pull focus.
+{"op":"set_camera_focus","segment_id":"cam-1","depth":-0.4,"blur":0.3}
+
 set_space: Draw a clip in 3D (on true) or flat, with z its depth toward the viewer in half canvas widths, rotation_x degrees tipping its top away and rotation_y degrees turning its right edge away; a camera sees it, and at z 0 with no tilt the default camera shows it as flat. On a camera clip these are where it stands and looks, and on must stay true. Key them with key_values: KFTypePositionZ, KFTypeRotationX, KFTypeRotationY.
 {"op":"set_space","segment_id":"a","on":true,"z":-0.5,"rotation_x":0.0,"rotation_y":35.0}
 
@@ -341,7 +344,7 @@ set_keyframes: Replace all of a clip's keyframe groups; each has property_type (
 add_keyframe: Key a clip's pose (position, scale, rotation, opacity) as it is now at offset microseconds from the clip's start (0 to its length); properties (optional) keys only those, from KFTypePositionX, KFTypePositionY, KFTypeScaleX, KFTypeScaleY, KFTypeRotation, KFTypeAlpha.
 {"op":"add_keyframe","segment_id":"a","offset":0,"properties":["KFTypeAlpha"]}
 
-key_values: Key named settings at offset microseconds from the clip's start, each as [name, value] in the setting's own units, such as KFTypeVolume (1 as recorded), KFTypeCommonMaskFeather (0 to 1), a clip in 3D's KFTypePositionZ, KFTypeRotationX or KFTypeRotationY, or a camera's KFTypeCameraLens (mm).
+key_values: Key named settings at offset microseconds from the clip's start, each as [name, value] in the setting's own units, such as KFTypeVolume (1 as recorded), KFTypeCommonMaskFeather (0 to 1), a clip in 3D's KFTypePositionZ, KFTypeRotationX or KFTypeRotationY, or a camera's KFTypeCameraLens (mm), KFTypeCameraFocus (depth) or KFTypeCameraBlur (0 to 1).
 {"op":"key_values","segment_id":"a","offset":2000000,"values":[["KFTypeVolume",0.2]]}
 
 unkey_values: Remove the keys on the named settings at offset microseconds from the clip's start; refused when none is there.

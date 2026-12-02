@@ -27,12 +27,25 @@ pub struct MaterialCamera {
     /// of its own pose; empty for none.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub preset: String,
+    /// The depth in the scene the camera keeps sharp, in half canvas
+    /// widths toward the viewer as a clip's depth is: 0 is the canvas
+    /// plane.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub focus: f64,
+    /// How soft what is off that depth is drawn, from 0 (all sharp) to 1.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub blur: f64,
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
 }
 
 fn lens_default() -> f64 {
     CAMERA_LENS_MM
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
 }
 
 impl Default for MaterialCamera {
@@ -42,6 +55,8 @@ impl Default for MaterialCamera {
             kind: CAMERA_TYPE.to_owned(),
             lens: CAMERA_LENS_MM,
             preset: String::new(),
+            focus: 0.0,
+            blur: 0.0,
             rest: Map::new(),
         }
     }
@@ -77,6 +92,14 @@ mod tests {
         let back = serde_json::to_value(&wide).expect("json");
         assert_eq!(back["lens"], 24.0);
         assert_eq!(back["later"], 1);
+        // All sharp unless it says otherwise, and not written when so.
+        assert_eq!((wide.focus, wide.blur), (0.0, 0.0));
+        assert!(back.get("focus").is_none() && back.get("blur").is_none());
+        let soft: MaterialCamera = serde_json::from_value(
+            serde_json::json!({"id": "c", "type": "camera", "focus": -0.4, "blur": 0.3}),
+        )
+        .expect("camera");
+        assert_eq!((soft.focus, soft.blur), (-0.4, 0.3));
     }
 
     #[test]

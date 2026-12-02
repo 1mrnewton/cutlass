@@ -18,6 +18,19 @@ use crate::{Draft, Segment, TrackAttribute, TrackType};
 
 /// The key that zooms a camera's lens, in mm.
 pub const CAMERA_LENS_KEY: &str = "KFTypeCameraLens";
+/// The key that moves the depth a camera keeps sharp.
+pub const CAMERA_FOCUS_KEY: &str = "KFTypeCameraFocus";
+/// The key that sets how soft a camera draws what is off its focus.
+pub const CAMERA_BLUR_KEY: &str = "KFTypeCameraBlur";
+
+/// What a camera keeps sharp at one time: the depth in the scene, in half
+/// canvas widths as a clip's depth is, and how soft what is off it is
+/// drawn, 0 (all sharp) to 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraFocus {
+    pub depth: f64,
+    pub blur: f64,
+}
 
 /// A camera as it is at one time. See the module notes for units.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,6 +64,41 @@ impl CameraAt {
 /// over. `None` when there is none, for the default camera.
 #[must_use]
 pub fn camera_at(draft: &Draft, time: Micros) -> Option<CameraAt> {
+    seeing(draft, time).map(|(_, camera)| camera)
+}
+
+/// What the camera seeing the canvas at `time` (see [`camera_at`]) keeps
+/// sharp; `None` with no camera, or one whose focus does not read, which
+/// draws everything sharp.
+#[must_use]
+pub fn focus_at(draft: &Draft, time: Micros) -> Option<CameraFocus> {
+    let (segment, _) = seeing(draft, time)?;
+    focus_of(draft, segment, time)
+}
+
+/// What camera `segment` keeps sharp at `time`, its keys read there. The
+/// blur is held between 0 and 1.
+#[must_use]
+pub fn focus_of(draft: &Draft, segment: &Segment, time: Micros) -> Option<CameraFocus> {
+    let Some(MaterialRef::Camera(material)) = draft.materials.get(segment.material_id.as_str())
+    else {
+        return None;
+    };
+    let graphs = &draft.keyframe_graph_list;
+    let offset = time.0.saturating_sub(segment.target.start.0);
+    let read = |key: &str, rest: f64| -> Option<f64> {
+        Some(sample(&segment.common_keyframes, graphs, &[key], offset)?.unwrap_or(rest))
+    };
+    let depth = read(CAMERA_FOCUS_KEY, material.focus)?;
+    let blur = read(CAMERA_BLUR_KEY, material.blur)?;
+    (depth.is_finite() && blur.is_finite()).then(|| CameraFocus {
+        depth,
+        blur: blur.clamp(0.0, 1.0),
+    })
+}
+
+/// The camera clip seeing the canvas at `time`, and where it is.
+fn seeing(draft: &Draft, time: Micros) -> Option<(&Segment, CameraAt)> {
     draft
         .tracks
         .iter()
@@ -59,7 +107,7 @@ pub fn camera_at(draft: &Draft, time: Micros) -> Option<CameraAt> {
         })
         .flat_map(|track| &track.segments)
         .filter(|segment| segment.visible && covers(segment, time))
-        .find_map(|segment| camera_of(draft, segment, time))
+        .find_map(|segment| Some((segment, camera_of(draft, segment, time)?)))
 }
 
 /// The camera `segment` is at `time`, which falls inside it: its own pose
@@ -216,6 +264,48 @@ mod tests {
     }
 
     const ROTATION_PAN: &str = crate::keyframe::ROTATION_Y_KEY;
+
+    #[test]
+    fn the_seeing_camera_keeps_its_keyed_focus_sharp() {
+        let mut draft = cameras(&[("top", 500_000, 35.0), ("under", 0, 85.0)]);
+        // Sharp everywhere unless the camera says otherwise.
+        assert_eq!(
+            focus_at(&draft, Micros(0)),
+            Some(CameraFocus {
+                depth: 0.0,
+                blur: 0.0
+            })
+        );
+        assert_eq!(focus_at(&Draft::empty("D"), Micros(0)), None);
+        draft.materials.cameras[1].focus = -0.8;
+        draft.materials.cameras[1].blur = 0.4;
+        assert_eq!(
+            focus_at(&draft, Micros(0)),
+            Some(CameraFocus {
+                depth: -0.8,
+                blur: 0.4
+            })
+        );
+        // The top camera's focus, keyed, once it covers the time.
+        let top = &mut draft.tracks[0].segments[0];
+        put_key(top, CAMERA_FOCUS_KEY, Micros(0), 0.0);
+        put_key(top, CAMERA_FOCUS_KEY, Micros(1_000), -1.0);
+        put_key(top, CAMERA_BLUR_KEY, Micros(0), 3.0);
+        assert_eq!(
+            focus_at(&draft, Micros(500_500)),
+            Some(CameraFocus {
+                depth: -0.5,
+                blur: 1.0
+            }),
+            "the blur held to 1"
+        );
+        // A camera whose pose does not read is passed over for its focus too.
+        draft.tracks[0].segments[0].clip.space.z = f64::NAN;
+        assert_eq!(
+            focus_at(&draft, Micros(500_500)).map(|f| f.depth),
+            Some(-0.8)
+        );
+    }
 
     #[test]
     fn a_camera_that_does_not_read_is_passed_over() {

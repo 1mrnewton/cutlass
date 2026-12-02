@@ -698,6 +698,16 @@ pub enum Request {
     },
     /// Set a camera clip's lens, in mm on a 36 mm frame.
     SetCameraLens { segment_id: SegmentId, lens: f64 },
+    /// Set what a camera clip keeps sharp: `depth` in the scene in half
+    /// canvas widths toward the viewer, as a clip's depth is (0 is the
+    /// canvas plane), and `blur` from 0 (all sharp) to 1, how soft the
+    /// clips off that depth are drawn. `KFTypeCameraFocus` and
+    /// `KFTypeCameraBlur` key them.
+    SetCameraFocus {
+        segment_id: SegmentId,
+        depth: f64,
+        blur: f64,
+    },
     /// Draw the clip in 3D (`on`) or flat, with its depth `z` toward the
     /// viewer in half canvas widths and its tilts in degrees: `rotation_x`
     /// tips its top away, `rotation_y` turns its right edge away. On a

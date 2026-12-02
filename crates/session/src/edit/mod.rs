@@ -155,6 +155,9 @@ pub enum EditError {
     Space,
     /// A camera's lens is not a finite length above 0 mm.
     Lens,
+    /// A camera's focus is not a finite depth, or its blur is not from 0
+    /// to 1.
+    Focus,
     /// The camera move is not one Cutlass ships.
     CameraPreset,
     /// The pivot is not a finite number, or is further from the picture's
@@ -326,6 +329,7 @@ impl std::fmt::Display for EditError {
             Self::Angle => "the rotation is not a finite number of degrees",
             Self::Space => "the depth or a tilt is not a finite number",
             Self::Lens => "the lens is not a finite length above 0 mm",
+            Self::Focus => "the focus is not a finite depth, or the blur is not from 0 to 1",
             Self::CameraPreset => "that camera move is not one Cutlass ships",
             Self::Pivot => {
                 "the pivot is not a finite number, or is more than 8 half sizes from the middle"
@@ -900,6 +904,11 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
         Request::SetCameraLens { segment_id, lens } => {
             camera::set_camera_lens(draft, segment_id, *lens)
         }
+        Request::SetCameraFocus {
+            segment_id,
+            depth,
+            blur,
+        } => camera::set_camera_focus(draft, segment_id, *depth, *blur),
         Request::SetSpace {
             segment_id,
             on,

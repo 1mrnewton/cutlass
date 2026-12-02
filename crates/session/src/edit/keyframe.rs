@@ -290,7 +290,7 @@ fn in_range(property: &str, value: f64) -> bool {
     if SCALE_KEYS.contains(&property) || property == cutlass_model::CAMERA_LENS_KEY {
         return value > 0.0;
     }
-    if OPACITY_KEYS.contains(&property) {
+    if OPACITY_KEYS.contains(&property) || property == cutlass_model::CAMERA_BLUR_KEY {
         return (0.0..=1.0).contains(&value);
     }
     if ADJUST_KEYS.contains(&property)

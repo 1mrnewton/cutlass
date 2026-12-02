@@ -1,8 +1,10 @@
-//! The selected camera: its move, lens and pose, and the edits its
+//! The selected camera: its move, lens, focus and pose, and the edits its
 //! inspector makes. Each setter is one undo step; a value that is already
 //! keyed is keyed at the playhead instead, as every other inspector row.
 
-use cutlass_model::{CameraAt, MaterialRef, Micros, SegmentId, Space, camera_pose};
+use cutlass_model::{
+    CameraAt, CameraFocus, MaterialRef, Micros, SegmentId, Space, camera_pose, focus_of,
+};
 use cutlass_session::Request;
 
 use super::{KeyedSetting, Shell, ShellError};
@@ -17,6 +19,8 @@ pub struct CameraSettings {
     /// the default camera (depth in half widths), and how it looks, in
     /// degrees.
     pub pose: CameraAt,
+    /// What it keeps sharp at the playhead, its keys read there.
+    pub focus: CameraFocus,
 }
 
 impl Shell {
@@ -38,6 +42,7 @@ impl Shell {
         Some(CameraSettings {
             preset: material.preset.clone(),
             pose: camera_pose(draft, segment, time)?,
+            focus: focus_of(draft, segment, time)?,
         })
     }
 
@@ -67,6 +72,70 @@ impl Shell {
             return self.apply(key);
         }
         self.apply(Request::SetCameraLens { segment_id, lens })
+    }
+
+    /// The depth the camera keeps sharp, in half canvas widths toward the
+    /// viewer as a clip's depth is.
+    pub fn set_camera_focus(&mut self, depth: f64) -> Result<(), ShellError> {
+        self.set_focus(KeyedSetting::CameraFocus, depth, |focus| {
+            focus.depth = depth;
+        })
+    }
+
+    /// How soft the camera draws what is off its focus, 0 (all sharp) to 1.
+    pub fn set_camera_blur(&mut self, blur: f64) -> Result<(), ShellError> {
+        self.set_focus(KeyedSetting::CameraBlur, blur, |focus| focus.blur = blur)
+    }
+
+    /// Key `setting` as `value` at the playhead when it is keyed, else set
+    /// it on the camera's stored focus, the other part kept.
+    fn set_focus(
+        &mut self,
+        setting: KeyedSetting,
+        value: f64,
+        edit: impl FnOnce(&mut CameraFocus),
+    ) -> Result<(), ShellError> {
+        let segment_id = self.camera_segment()?;
+        if let Some(key) = self.key_setting_here(setting, vec![value]) {
+            return self.apply(key);
+        }
+        let mut focus = self.stored_focus().ok_or(ShellError::NoProject)?;
+        edit(&mut focus);
+        self.apply(Request::SetCameraFocus {
+            segment_id,
+            depth: focus.depth,
+            blur: focus.blur,
+        })
+    }
+
+    /// The selected camera's focus as stored, under any keys.
+    fn stored_focus(&self) -> Option<CameraFocus> {
+        let segment = self.selected_segment()?;
+        let Some(MaterialRef::Camera(material)) =
+            self.draft()?.materials.get(segment.material_id.as_str())
+        else {
+            return None;
+        };
+        Some(CameraFocus {
+            depth: material.focus,
+            blur: material.blur,
+        })
+    }
+
+    /// Draw everything sharp again, focused on the canvas plane, as one
+    /// undo step. Keyed parts are keyed back at the playhead.
+    pub fn reset_camera_focus(&mut self) -> Result<(), ShellError> {
+        let segment_id = self.camera_segment()?;
+        let mut requests: Vec<Request> = [KeyedSetting::CameraFocus, KeyedSetting::CameraBlur]
+            .into_iter()
+            .filter_map(|setting| self.key_setting_here(setting, vec![0.0]))
+            .collect();
+        requests.push(Request::SetCameraFocus {
+            segment_id,
+            depth: 0.0,
+            blur: 0.0,
+        });
+        self.apply_requests(&requests)
     }
 
     /// Where the camera stands across and up, in half canvas sizes.
@@ -201,8 +270,10 @@ impl Shell {
 
     /// The selected camera's values for `setting`, for a new key.
     pub(super) fn camera_values(&self, setting: KeyedSetting) -> Option<Vec<f64>> {
-        let pose = self.camera()?.pose;
+        let CameraSettings { pose, focus, .. } = self.camera()?;
         Some(match setting {
+            KeyedSetting::CameraFocus => vec![focus.depth],
+            KeyedSetting::CameraBlur => vec![focus.blur],
             KeyedSetting::CameraPosition => vec![pose.x, pose.y],
             KeyedSetting::Depth => vec![pose.z],
             KeyedSetting::CameraTilt => vec![pose.tilt],

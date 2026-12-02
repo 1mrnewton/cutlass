@@ -1,4 +1,5 @@
-//! A camera's inspector: its Move, its Lens, and its own pose, Position
+//! A camera's inspector: its Move, its Lens, its Focus (how soft it draws
+//! what is off the depth it keeps sharp), and its own pose, Position
 //! (across, up and depth) and Turn (tilt, pan and roll). The move plays on
 //! top of the pose, so the rows show the camera as it is set, not where the
 //! move has taken it. Each number row keys on its own; with the playhead
@@ -14,22 +15,25 @@ use super::inspector::{
 };
 
 /// Sections that start open.
-pub(super) const SECTIONS: [&str; 4] = [
+pub(super) const SECTIONS: [&str; 5] = [
     "camera-move",
     "camera-lens",
+    "camera-focus",
     "camera-position",
     "camera-turn",
 ];
 
 /// The camera's keyed parts the Graphs row can ease, and their names on
 /// its chips.
-const EASED: [(KeyedSetting, &str); 6] = [
+const EASED: [(KeyedSetting, &str); 8] = [
     (KeyedSetting::CameraPosition, "Position"),
     (KeyedSetting::Depth, "Depth"),
     (KeyedSetting::CameraTilt, "Tilt"),
     (KeyedSetting::CameraPan, "Pan"),
     (KeyedSetting::CameraRoll, "Roll"),
     (KeyedSetting::CameraLens, "Lens"),
+    (KeyedSetting::CameraFocus, "Focus"),
+    (KeyedSetting::CameraBlur, "Blur"),
 ];
 
 /// The lens slider's ends, in mm on a 36 mm frame: a wide 12 to a long 200.
@@ -45,6 +49,7 @@ pub(super) fn camera_panel(shell: &mut Shell, ui: &mut Ui, state: &mut Inspector
     };
     move_section(shell, ui, state, &camera);
     lens_section(shell, ui, state, &camera);
+    focus_section(shell, ui, state, &camera);
     position_section(shell, ui, state, &camera);
     turn_section(shell, ui, state, &camera);
     // Easing between the camera's own keys, under its rows.
@@ -115,6 +120,61 @@ fn lens_section(
         });
         if let Some(mm) = moved {
             send(shell, |shell| shell.set_camera_lens(mm));
+        }
+    });
+}
+
+fn focus_section(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    state: &mut InspectorState,
+    camera: &CameraSettings,
+) {
+    let header = section(ui, state, "camera-focus", "Focus", None, true);
+    if header.reset {
+        send(shell, Shell::reset_camera_focus);
+    }
+    if !header.open {
+        return;
+    }
+    let canvas = shell.draft().map_or((0, 0), |draft| {
+        (draft.canvas_config.width, draft.canvas_config.height)
+    });
+    let half_width = cutlass_editor::canvas_pixels((1.0, 0.0), canvas).0;
+    body(ui, |ui| {
+        // Blur first: at 0 everything is sharp, wherever the focus is.
+        let blur = (camera.focus.blur * 100.0).round();
+        let moved = setting_row(shell, ui, KeyedSetting::CameraBlur, true, |ui| {
+            slider(
+                ui,
+                state,
+                "camera-blur",
+                "Blur",
+                blur,
+                0.0..=100.0,
+                |share| format!("{share:.0}%"),
+            )
+        });
+        if let Some(share) = moved {
+            send(shell, |shell| shell.set_camera_blur(share / 100.0));
+        }
+        // The depth kept sharp, in pixels toward the viewer as a clip's
+        // depth shows.
+        let depth = (camera.focus.depth * half_width).round();
+        let reach = DEPTH_REACH * half_width;
+        let moved = setting_row(shell, ui, KeyedSetting::CameraFocus, true, |ui| {
+            slider(
+                ui,
+                state,
+                "camera-focus",
+                "Focus",
+                depth,
+                -reach..=reach,
+                |px| format!("{px:.0}"),
+            )
+        });
+        if let Some(px) = moved.filter(|_| half_width > 0.0) {
+            send(shell, |shell| shell.set_camera_focus(px / half_width));
         }
     });
 }

@@ -17675,6 +17675,45 @@ mod tests {
     }
 
     #[test]
+    fn the_camera_inspector_sets_and_keys_what_the_camera_keeps_sharp() {
+        let temp = Temp::new();
+        let mut desktop = camera_desktop(&temp);
+        let focus = |desktop: &Shell| desktop.camera().unwrap().focus;
+        desktop.set_camera_blur(0.5).unwrap();
+        desktop.set_camera_focus(-0.4).unwrap();
+        assert_eq!(
+            focus(&desktop),
+            cutlass_model::CameraFocus {
+                depth: -0.4,
+                blur: 0.5
+            }
+        );
+        assert!(desktop.set_camera_blur(1.5).is_err());
+        // Keyed, a pull of focus: halfway between two keys, halfway there.
+        desktop
+            .toggle_setting_key(super::KeyedSetting::CameraFocus)
+            .unwrap();
+        desktop.seek(Micros(3_000_000));
+        desktop.set_camera_focus(-1.2).unwrap();
+        desktop.seek(Micros(2_000_000));
+        assert!((focus(&desktop).depth + 0.8).abs() < 1e-9);
+        assert_eq!(focus(&desktop).blur, 0.5, "the blur, not keyed, kept");
+        // The reset is one step: the key here back to the canvas plane, and
+        // everything sharp.
+        desktop.reset_camera_focus().unwrap();
+        assert_eq!(
+            focus(&desktop),
+            cutlass_model::CameraFocus {
+                depth: 0.0,
+                blur: 0.0
+            }
+        );
+        desktop.undo().unwrap();
+        assert!((focus(&desktop).depth + 0.8).abs() < 1e-9);
+        assert_eq!(focus(&desktop).blur, 0.5);
+    }
+
+    #[test]
     fn the_scene_map_moves_a_clip_and_the_camera_in_depth_one_step_a_drag() {
         let temp = Temp::new();
         let mut desktop = camera_desktop(&temp);

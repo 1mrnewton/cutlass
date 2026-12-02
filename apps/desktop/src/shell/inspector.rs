@@ -78,6 +78,10 @@ pub enum KeyedSetting {
     CameraRoll,
     /// A camera's lens.
     CameraLens,
+    /// The depth a camera keeps sharp.
+    CameraFocus,
+    /// How soft a camera draws what is off its focus.
+    CameraBlur,
 }
 
 impl KeyedSetting {
@@ -136,6 +140,8 @@ impl KeyedSetting {
             Self::CameraPan => &[cutlass_model::ROTATION_Y_KEY],
             Self::CameraRoll => &cutlass_model::ROTATION_KEYS,
             Self::CameraLens => &[cutlass_model::CAMERA_LENS_KEY],
+            Self::CameraFocus => &[cutlass_model::CAMERA_FOCUS_KEY],
+            Self::CameraBlur => &[cutlass_model::CAMERA_BLUR_KEY],
         }
     }
 }
@@ -680,7 +686,9 @@ impl Shell {
                 | KeyedSetting::CameraTilt
                 | KeyedSetting::CameraPan
                 | KeyedSetting::CameraRoll
-                | KeyedSetting::CameraLens => "a camera key belongs on a camera".to_owned(),
+                | KeyedSetting::CameraLens
+                | KeyedSetting::CameraFocus
+                | KeyedSetting::CameraBlur => "a camera key belongs on a camera".to_owned(),
             })
         })?;
         self.apply(Request::KeyValues {
@@ -805,7 +813,9 @@ impl Shell {
             | KeyedSetting::CameraTilt
             | KeyedSetting::CameraPan
             | KeyedSetting::CameraRoll
-            | KeyedSetting::CameraLens => self.camera_values(setting)?,
+            | KeyedSetting::CameraLens
+            | KeyedSetting::CameraFocus
+            | KeyedSetting::CameraBlur => self.camera_values(setting)?,
         };
         Some(
             self.setting_names(setting)

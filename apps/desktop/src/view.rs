@@ -19094,6 +19094,37 @@ mod tests {
     }
 
     #[test]
+    fn the_camera_panel_shows_how_soft_and_where_the_camera_focuses() {
+        let (temp, mut shell, mut view, ctx) = stage_window("camera-focus");
+        shell.add_camera("camera:cutlass-camera-push-in").unwrap();
+        shell.set_camera_blur(0.35).unwrap();
+        shell.set_camera_focus(-0.25).unwrap();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 1400.0)));
+        let mut frame = |shell: &mut Shell| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: screen,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, &mut view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        frame(&mut shell);
+        let output = frame(&mut shell);
+        // Under Lens, a Focus section: Blur, then the depth kept sharp in
+        // canvas pixels as a clip's depth shows, a quarter of half the
+        // 1920 width behind.
+        let lens = text_pos(&output, "Lens").expect("the Lens section");
+        let blur = text_pos(&output, "Blur").expect("the Blur row");
+        assert!(blur.y > lens.y);
+        assert!(text_pos(&output, "35%").is_some(), "the blur shown");
+        assert!(text_pos(&output, "-240").is_some(), "the focus shown");
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
     fn the_scene_maps_tabs_show_the_side_and_the_arrow_folds_it() {
         use egui_kittest::kittest::Queryable;
         let (temp, mut shell, _, _) = stage_window("scene-tabs");

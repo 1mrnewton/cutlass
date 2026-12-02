@@ -52,11 +52,44 @@ fn ensure_apart(track: &Track) -> Result<(), EditError> {
     Ok(())
 }
 
+/// A video overlay near row `at` with no clip over `start..finish`, when
+/// no row between has one there either: looking down from `at` to `floor`
+/// (not included) first, then up from just above `at`.
+fn free_overlay_near(
+    draft: &Draft,
+    at: usize,
+    floor: usize,
+    start: i64,
+    finish: i64,
+) -> Option<usize> {
+    let busy = |track: &Track| {
+        track
+            .segments
+            .iter()
+            .any(|segment| segment.target.start.0 < finish && end(&segment.target) > start)
+    };
+    let first_free = |rows: &mut dyn Iterator<Item = usize>| {
+        for index in rows {
+            let track = &draft.tracks[index];
+            if busy(track) {
+                return None;
+            }
+            if track.is_sub_video() && ensure_unlocked(track.attribute).is_ok() {
+                return Some(index);
+            }
+        }
+        None
+    };
+    first_free(&mut (at..floor.min(draft.tracks.len()))).or_else(|| first_free(&mut (0..at).rev()))
+}
+
 /// Make the clips `segment_ids` one compound clip `segment_id`, which
 /// plays the draft material `material_id`, from the first one's start to
 /// the last one's end. A compound clip is a picture, so it sits on the top
 /// video row of the clips; when none of them is on a video row, it goes on
-/// a new video row in the place of their row nearest the main row.
+/// the nearest video overlay to their row nearest the main row that is
+/// free then, with nothing drawn between, or else on a new video row in
+/// the place of that row.
 /// Clips that are all sound stay on their top sound row.
 pub fn create_compound(
     draft: &mut Draft,
@@ -181,6 +214,12 @@ pub fn create_compound(
             .position(|track| track.is_main() || track.kind == TrackType::Audio)
             .unwrap_or(draft.tracks.len());
         let at = lowest.map_or(floor, |lowest| lowest.min(floor));
+        // A video overlay next to it with room, with nothing drawn between
+        // at that time, takes the compound instead: scenes grouped one
+        // after another share a row, so a transition can join them.
+        if let Some(row) = free_overlay_near(draft, at, floor, start, finish) {
+            return row;
+        }
         let mut row = Track::main(new_row);
         row.flag = TrackFlag::SubVideo;
         draft.tracks.insert(at, row);
@@ -889,6 +928,80 @@ mod tests {
             .find(|track| track.kind == TrackType::Sticker)
             .unwrap();
         assert_eq!(ids(sticker), ids(&before.tracks[0]));
+    }
+
+    #[test]
+    fn scenes_grouped_one_after_another_share_a_video_row() {
+        let mut draft = Draft::empty("D");
+        draft
+            .materials
+            .shapes
+            .push(cutlass_model::MaterialShape::preset(
+                "rect".into(),
+                cutlass_model::ShapeKind::Rectangle,
+                200.0,
+                200.0,
+            ));
+        let mut shapes = Track::main("shapes");
+        shapes.kind = TrackType::Sticker;
+        shapes.segments = vec![
+            Segment::new("r1", "rect", TimeRange::new(0, 2_000_000)),
+            Segment::new("r2", "rect", TimeRange::new(2_000_000, 2_000_000)),
+            Segment::new("r3", "rect", TimeRange::new(4_000_000, 2_000_000)),
+        ];
+        draft.tracks.insert(0, shapes);
+        let mut session = Session::open(draft);
+        let group = |id: &str, nest: &str| Request::CreateCompound {
+            segment_ids: vec![id.into()],
+            segment_id: nest.into(),
+            material_id: format!("{nest}-inside").into(),
+        };
+        session.apply(0, &[group("r1", "one")]).unwrap();
+        session
+            .apply(session.revision(), &[group("r2", "two")])
+            .unwrap();
+        let draft = session.draft();
+        let row = draft
+            .tracks
+            .iter()
+            .find(|track| track.id.as_str() == "one-video")
+            .unwrap();
+        assert_eq!(
+            ids(row),
+            [
+                ("one".into(), 0, 2_000_000),
+                ("two".into(), 2_000_000, 2_000_000)
+            ]
+        );
+        assert!(
+            draft
+                .tracks
+                .iter()
+                .all(|track| track.id.as_str() != "two-video")
+        );
+
+        // A clip drawn between at that time keeps the next scene on a row
+        // of its own, so it is still drawn over that clip.
+        let mut draft = draft.clone();
+        let mut mid = Track::main("mid");
+        mid.flag = cutlass_model::TrackFlag::SubVideo;
+        mid.segments = vec![Segment::new(
+            "m",
+            "rect",
+            TimeRange::new(4_000_000, 1_000_000),
+        )];
+        // Between the scenes' row and the shapes.
+        let at = draft
+            .tracks
+            .iter()
+            .position(|track| track.id.as_str() == "shapes")
+            .unwrap();
+        draft.tracks.insert(at, mid);
+        let mut session = Session::open(draft);
+        session.apply(0, &[group("r3", "three")]).unwrap();
+        let draft = session.draft();
+        let order: Vec<&str> = draft.tracks.iter().map(|track| track.id.as_str()).collect();
+        assert_eq!(order, ["one-video", "mid", "three-video", "main"]);
     }
 
     #[test]

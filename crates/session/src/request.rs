@@ -679,7 +679,10 @@ pub enum Request {
     /// the picture clips under it are put in 3D so it sees them. When
     /// none of them is off the canvas plane yet, their rows are spread in
     /// depth, the bottom row farthest, each sized and placed so the camera
-    /// at rest sees them as they were flat.
+    /// at rest sees them as they were flat, and the camera draws the rows
+    /// behind the top one a little softer the farther back they are (a
+    /// blur of 0.3, focused on the canvas plane; see
+    /// [`Request::SetCameraFocus`]).
     AddCamera {
         track_id: TrackId,
         segment_id: SegmentId,

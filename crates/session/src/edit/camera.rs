@@ -60,11 +60,20 @@ pub fn add_camera(
             .map(|preset| preset.id.to_owned())
             .unwrap_or_default();
     }
-    if let Some(preset) = preset {
-        spread(draft, &target, preset.overscan);
+    if let Some(preset) = preset
+        && spread(draft, &target, preset.overscan)
+        && let Some(camera) = draft.materials.cameras.last_mut()
+    {
+        // The rows it spread are drawn a little softer the farther back
+        // they are, the top row, at the canvas plane, sharp.
+        camera.blur = SPREAD_BLUR;
     }
     Ok(())
 }
+
+/// How soft a camera move put on a flat scene draws the rows it spreads
+/// behind the top one.
+pub const SPREAD_BLUR: f64 = 0.3;
 
 /// Play the Cutlass camera move `preset` across the camera clip, or none.
 pub fn set_camera_preset(
@@ -95,7 +104,8 @@ const SPREAD_STEP: f64 = 0.4;
 /// Locked rows are left alone. That holds exactly for a clip turned about
 /// its middle; a moved pivot sits a share of the clip's unscaled size from
 /// it, so such a clip turns about a point a little off where it was.
-fn spread(draft: &mut Draft, target: &TimeRange, overscan: f64) {
+/// Whether rows were spread: more than one, all flat.
+fn spread(draft: &mut Draft, target: &TimeRange, overscan: f64) -> bool {
     let end = target.start.0.saturating_add(target.duration.0);
     let mut chosen: Vec<(usize, usize)> = Vec::new();
     for (track_index, track) in draft.tracks.iter().enumerate() {
@@ -134,7 +144,7 @@ fn spread(draft: &mut Draft, target: &TimeRange, overscan: f64) {
     } else {
         SPREAD_STEP.min(SPREAD_DEPTH / gaps as f64)
     };
-    for (track, index) in chosen {
+    for &(track, index) in &chosen {
         let segment = &mut draft.tracks[track].segments[index];
         segment.clip.space.on = true;
         if !flat {
@@ -166,6 +176,7 @@ fn spread(draft: &mut Draft, target: &TimeRange, overscan: f64) {
             }
         }
     }
+    flat && gaps > 0
 }
 
 /// The camera material of the camera clip `segment_id`.
@@ -475,6 +486,9 @@ mod tests {
         };
         let wider = 1.0 + 0.4 / CAMERA_REACH;
         assert!((drawn - 2.0 * wider).abs() < 1e-12, "{drawn}");
+        // The rows behind the title drawn a little soft, the title sharp.
+        let camera = &draft.materials.cameras[0];
+        assert_eq!((camera.focus, camera.blur), (0.0, SPREAD_BLUR));
     }
 
     #[test]
@@ -487,6 +501,8 @@ mod tests {
         assert!(a.clip.space.on);
         assert_eq!((a.clip.space.z, a.clip.transform.x), (0.0, 0.5));
         assert_eq!(clip_of(&draft, "b").clip.space.z, -0.3);
+        // Its depth was set by hand: all of it stays sharp.
+        assert_eq!(draft.materials.cameras[0].blur, 0.0);
     }
 
     #[test]
@@ -507,8 +523,9 @@ mod tests {
         assert!(clip_of(&draft, "a").clip.space.on);
         assert!(!clip_of(&draft, "locked").clip.space.on);
         assert!(!clip_of(&draft, "sound").clip.space.on);
-        // One row is not spread: it stays at the plane.
+        // One row is not spread: it stays at the plane, and sharp.
         assert_eq!(clip_of(&draft, "a").clip.space.z, 0.0);
+        assert_eq!(draft.materials.cameras[0].blur, 0.0);
     }
 
     #[test]

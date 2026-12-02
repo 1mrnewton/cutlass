@@ -5379,15 +5379,25 @@ fn stage_input(
                     1.0,
                     0.0,
                 ),
+                // A clip in 3D scales and turns as measured in its own
+                // plane, so the handle stays under the pointer.
                 StageGrip::Scale => {
-                    let from = (drag.start.0 - drag.center.0).hypot(drag.start.1 - drag.center.1);
-                    let to = (now.0 - drag.center.0).hypot(now.1 - drag.center.1);
-                    let pinch = if from > f64::EPSILON { to / from } else { 1.0 };
+                    let pinch = drag.stage.as_ref().map_or_else(
+                        || {
+                            let from =
+                                (drag.start.0 - drag.center.0).hypot(drag.start.1 - drag.center.1);
+                            let to = (now.0 - drag.center.0).hypot(now.1 - drag.center.1);
+                            if from > f64::EPSILON { to / from } else { 1.0 }
+                        },
+                        |stage| stage.pinch(drag.start, now),
+                    );
                     ((0.0, 0.0), pinch, 0.0)
                 }
                 StageGrip::Turn => {
-                    let turn =
-                        screen_angle(drag.center, now) - screen_angle(drag.center, drag.start);
+                    let turn = drag.stage.as_ref().map_or_else(
+                        || screen_angle(drag.center, now) - screen_angle(drag.center, drag.start),
+                        |stage| stage.twist(drag.start, now),
+                    );
                     ((0.0, 0.0), 1.0, turn)
                 }
                 StageGrip::Pan => ((0.0, 0.0), 1.0, 0.0),

@@ -107,6 +107,45 @@ impl StageBox {
             .unwrap_or((to.0 - from.0, to.1 - from.1))
     }
 
+    /// How much a corner drag from `from` to `to` scales the clip: the
+    /// pointer's distance from the middle now over at the start. For a
+    /// clip in 3D both are read in the card's own plane, so a card turned
+    /// far away grows as much as the corner under the pointer moved on it;
+    /// seen edge on, on the screen instead.
+    #[must_use]
+    pub fn pinch(&self, from: (f64, f64), to: (f64, f64)) -> f64 {
+        let (middle, from, to) = self.in_plane(from, to);
+        let start = (from.0 - middle.0).hypot(from.1 - middle.1);
+        let now = (to.0 - middle.0).hypot(to.1 - middle.1);
+        if start > f64::EPSILON {
+            now / start
+        } else {
+            1.0
+        }
+    }
+
+    /// How far, in degrees clockwise, a knob drag from `from` to `to` turns
+    /// the clip about its middle: on the screen for a flat clip, in the
+    /// card's own plane for one in 3D (on the screen when seen edge on).
+    #[must_use]
+    pub fn twist(&self, from: (f64, f64), to: (f64, f64)) -> f64 {
+        let (middle, from, to) = self.in_plane(from, to);
+        let angle = |point: (f64, f64)| (point.1 - middle.1).atan2(point.0 - middle.0);
+        let turned = (angle(to) - angle(from)).to_degrees();
+        // The short way round.
+        (turned + 180.0).rem_euclid(360.0) - 180.0
+    }
+
+    /// The middle and the two points as the gesture measures them: flat
+    /// in the card's plane for a clip in 3D the camera sees both points
+    /// on, else as shown.
+    fn in_plane(&self, from: (f64, f64), to: (f64, f64)) -> ((f64, f64), (f64, f64), (f64, f64)) {
+        self.seen
+            .as_ref()
+            .and_then(|seen| Some((seen.flat_middle(), seen.flat(from)?, seen.flat(to)?)))
+            .unwrap_or((self.middle(), from, to))
+    }
+
     /// Top left, top right, bottom right, bottom left, after the turn, as
     /// the clip lies flat.
     #[must_use]

@@ -107,6 +107,14 @@ pub struct Seen {
     lens: Lens,
     /// The card's pivot in space; a move slides it at this depth.
     pivot: [f64; 3],
+    /// The same pivot flat, in canvas pixels from the top left.
+    flat_pivot: (f64, f64),
+    /// The flat box's middle.
+    flat_middle: (f64, f64),
+    /// The card's own right and up in space, and the way it faces.
+    right: [f64; 3],
+    up: [f64; 3],
+    facing: [f64; 3],
 }
 
 impl Seen {
@@ -163,13 +171,56 @@ impl Seen {
                 .fold((0.0, 0.0), |sum, point| (sum.0 + point.0, sum.1 + point.1));
             (sum.0 / n, sum.1 / n)
         });
+        // Where the flat right (u = 1) and up (v = 1) go, as `placed`
+        // turns them.
+        let right = [cos_y, 0.0, -sin_y];
+        let up = [-sin_x * sin_y, cos_x, -sin_x * cos_y];
+        let facing = [
+            right[1] * up[2] - right[2] * up[1],
+            right[2] * up[0] - right[0] * up[2],
+            right[0] * up[1] - right[1] * up[0],
+        ];
         Some(Self {
             outline,
             corners,
             middle,
             lens,
             pivot: pivot3,
+            flat_pivot: pivot,
+            flat_middle: middle,
+            right,
+            up,
+            facing,
         })
+    }
+
+    /// The flat point (canvas pixels from the top left, as the card lies
+    /// before its depth and tilts) under canvas point `point`: where the
+    /// camera's ray through it meets the card's own plane. `None` when it
+    /// meets it behind the camera or the camera sees the card edge on.
+    #[must_use]
+    pub fn flat(&self, point: (f64, f64)) -> Option<(f64, f64)> {
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let ray = self.lens.ray(point);
+        let length = dot(ray, ray).sqrt();
+        let across = dot(self.facing, ray);
+        // Within about half a degree of edge on, nothing is read.
+        let seen_on = across.abs() > 1e-2 * length;
+        let to_pivot = [0, 1, 2].map(|k| self.pivot[k] - self.lens.at[k]);
+        let reach = dot(self.facing, to_pivot) / across;
+        let ahead = reach > 0.0 && reach.is_finite();
+        if !(seen_on && ahead) {
+            return None;
+        }
+        let off = [0, 1, 2].map(|k| self.lens.at[k] + ray[k] * reach - self.pivot[k]);
+        let (u, v) = (dot(off, self.right), dot(off, self.up));
+        Some((self.flat_pivot.0 + u, self.flat_pivot.1 - v))
+    }
+
+    /// The flat box's middle, in canvas pixels from the top left.
+    #[must_use]
+    pub fn flat_middle(&self) -> (f64, f64) {
+        self.flat_middle
     }
 
     /// Whether the canvas point `(x, y)` is inside the outline.
@@ -269,6 +320,69 @@ mod tests {
 
     fn near(a: (f64, f64), b: (f64, f64)) -> bool {
         (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6
+    }
+
+    /// Where the card turned by `space` draws flat point `point`: the top
+    /// right corner of a card made with that corner there.
+    fn drawn(space: &Space, point: (f64, f64)) -> (f64, f64) {
+        let (mx, my) = (960.0, 540.0);
+        let (dx, dy) = (point.0 - mx, point.1 - my);
+        Seen::of(
+            [
+                (mx - dx, my + dy),
+                point,
+                (mx + dx, my - dy),
+                (mx - dx, my - dy),
+            ],
+            (mx, my),
+            (mx, my),
+            space,
+            CameraAt::DEFAULT,
+            CANVAS,
+        )
+        .and_then(|seen| seen.corners)
+        .expect("ahead")[1]
+    }
+
+    #[test]
+    fn a_corner_and_the_knob_measure_in_the_cards_own_plane() {
+        let turned = space(0.2, 20.0, 60.0);
+        let seen = card(&turned, CameraAt::DEFAULT).unwrap();
+        let corner = seen.corners.unwrap()[1];
+        // The pointer on the drawn corner is the flat corner.
+        let flat = seen.flat(corner).unwrap();
+        assert!(near(flat, (1440.0, 270.0)), "{flat:?}");
+        let stage = crate::StageBox {
+            segment_id: "card".into(),
+            center_x: 960.0,
+            center_y: 540.0,
+            width: 960.0,
+            height: 540.0,
+            turn: 0.0,
+            seen: Some(seen),
+        };
+        // Dragged to where the corner of the card half again as big is
+        // drawn: half again, though the screen distance says otherwise.
+        let grown = drawn(&turned, (960.0 + 480.0 * 1.5, 540.0 - 270.0 * 1.5));
+        let pinch = stage.pinch(corner, grown);
+        assert!((pinch - 1.5).abs() < 1e-6, "{pinch}");
+        let middle = stage.middle();
+        let on_screen = (grown.0 - middle.0).hypot(grown.1 - middle.1)
+            / (corner.0 - middle.0).hypot(corner.1 - middle.1);
+        assert!((on_screen - 1.5).abs() > 0.01, "{on_screen}");
+        // Dragged to where the corner turned 30 degrees clockwise in the
+        // card's plane is drawn: 30 degrees.
+        let (sin, cos) = 30.0_f64.to_radians().sin_cos();
+        let (dx, dy) = (480.0, -270.0);
+        let swung = drawn(
+            &turned,
+            (960.0 + dx * cos - dy * sin, 540.0 + dx * sin + dy * cos),
+        );
+        let twist = stage.twist(corner, swung);
+        assert!((twist - 30.0).abs() < 1e-6, "{twist}");
+        // Seen edge on, the screen measures instead.
+        let edge = card(&space(0.0, 0.0, 90.0), CameraAt::DEFAULT).unwrap();
+        assert_eq!(edge.flat((960.0, 540.0)), None);
     }
 
     #[test]

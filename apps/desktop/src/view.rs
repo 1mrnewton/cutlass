@@ -5192,6 +5192,12 @@ enum StageGrip {
     Scale,
     /// The knob below its bottom edge: the drag turns it about its centre.
     Turn,
+    /// For a clip in 3D, the knob above its top edge: a drag up or down
+    /// tips it about its line across (its Tilt).
+    Tilt,
+    /// For a clip in 3D, the knob past its right edge: a drag across turns
+    /// it about its line up (its 3D Turn).
+    Swivel,
     /// Nothing under the press: a zoomed canvas pans.
     Pan,
 }
@@ -5205,6 +5211,65 @@ struct StageDrag {
     start: (f64, f64),
     center: (f64, f64),
     stage: Option<cutlass_editor::StageBox>,
+    /// The clip's tilt and 3D turn when a Tilt or Swivel drag began.
+    space: (f64, f64),
+}
+
+/// Degrees a Tilt or Swivel knob turns the clip per screen point dragged.
+const STAGE_SPACE_DEGREES: f64 = 0.5;
+
+/// The 3D knobs of a clip in 3D on screen: the middle of its top edge and
+/// the Tilt knob above it, and the middle of its right edge and the Swivel
+/// knob past it, each kept inside `frame` as the turn knob is.
+fn space_handles(
+    stage: &cutlass_editor::StageBox,
+    placed: Rect,
+    size: Vec2,
+    frame: Rect,
+) -> Option<[(Pos2, Pos2); 2]> {
+    let corners = stage
+        .shown_corners()?
+        .map(|corner| screen_point(placed, size, corner));
+    let center = screen_point(placed, size, stage.middle());
+    let knob = |edge: Pos2| {
+        let out = (edge - center).normalized();
+        if !out.is_finite() || out == Vec2::ZERO {
+            return None;
+        }
+        let outside = edge + out * STAGE_TURN_OFFSET;
+        Some(if frame.shrink(STAGE_HANDLE_REACH).contains(outside) {
+            outside
+        } else {
+            edge - out * STAGE_TURN_OFFSET
+        })
+    };
+    let top = corners[0] + (corners[1] - corners[0]) / 2.0;
+    let right = corners[1] + (corners[2] - corners[1]) / 2.0;
+    Some([(top, knob(top)?), (right, knob(right)?)])
+}
+
+/// What a press at `at` grabs on the selected clip's box: its 3D knobs
+/// first when it is drawn in 3D, then what [`stage_grip`] finds.
+fn grip_at(
+    shell: &Shell,
+    stage: Option<&cutlass_editor::StageBox>,
+    placed: Rect,
+    size: Vec2,
+    frame: Rect,
+    at: Pos2,
+) -> Option<StageGrip> {
+    let in_3d = shell.clip_space().is_some_and(|space| space.on);
+    if let Some(stage) = stage.filter(|stage| in_3d && shell.selected() == Some(&stage.segment_id))
+        && let Some([(_, tilt), (_, swivel)]) = space_handles(stage, placed, size, frame)
+    {
+        if at.distance(tilt) <= STAGE_HANDLE_REACH {
+            return Some(StageGrip::Tilt);
+        }
+        if at.distance(swivel) <= STAGE_HANDLE_REACH {
+            return Some(StageGrip::Swivel);
+        }
+    }
+    stage_grip(stage, placed, size, frame, at)
 }
 
 /// How near, in screen points, a press has to be to a handle to grab it.
@@ -5318,9 +5383,25 @@ fn stage_input(
             .or(response.interact_pointer_pos());
         view.stage_drag = press.and_then(|press| {
             let start = at_canvas(press);
-            let grip = stage_grip(selected.as_ref(), placed, size, frame, press);
+            let grip = grip_at(shell, selected.as_ref(), placed, size, frame, press);
             // A handle of the selected clip wins; then the topmost clip under
             // the press, which may sit over the selected one.
+            // A 3D knob tips or turns the selected clip with its own
+            // settings, each frame joining one undo step.
+            if let (Some(grip @ (StageGrip::Tilt | StageGrip::Swivel)), Some(stage), Some(space)) =
+                (grip, selected.as_ref(), shell.clip_space())
+            {
+                if shell.playing() {
+                    shell.pause();
+                }
+                return Some(StageDrag {
+                    grip,
+                    start,
+                    center: stage.middle(),
+                    stage: None,
+                    space: (space.tilt, space.turn),
+                });
+            }
             let target = match (grip, selected.as_ref()) {
                 (Some(grip @ (StageGrip::Scale | StageGrip::Turn)), Some(stage)) => {
                     Some((stage.segment_id.clone(), grip))
@@ -5336,6 +5417,7 @@ fn stage_input(
                     start,
                     center: start,
                     stage: None,
+                    space: (0.0, 0.0),
                 });
             };
             if shell.playing() {
@@ -5349,6 +5431,7 @@ fn stage_input(
                         start,
                         center: stage.middle(),
                         stage: Some(stage),
+                        space: (0.0, 0.0),
                     })
                 }
                 Err(error) => {
@@ -5365,6 +5448,27 @@ fn stage_input(
         if drag.grip == StageGrip::Pan {
             if view.preview_zoom.is_some() {
                 view.preview_pan += response.drag_delta();
+            }
+        } else if let (StageGrip::Tilt | StageGrip::Swivel, Some(pos)) =
+            (drag.grip, response.interact_pointer_pos())
+        {
+            // Screen points dragged: down tips the top away, and left turns
+            // the right edge away, as the card then looks.
+            let now = at_canvas(pos);
+            let points = f64::from(placed.width()) / f64::from(size.x).max(1.0);
+            let (across, down) = (
+                (now.0 - drag.start.0) * points,
+                (now.1 - drag.start.1) * points,
+            );
+            let (tilt, turn) = drag.space;
+            let done = if drag.grip == StageGrip::Tilt {
+                shell.set_clip_tilt(tilt + down * STAGE_SPACE_DEGREES)
+            } else {
+                shell.set_clip_turn(turn - across * STAGE_SPACE_DEGREES)
+            };
+            if let Err(error) = done {
+                shell.notice_error(&error);
+                view.stage_drag = None;
             }
         } else if let Some(pos) = response.interact_pointer_pos() {
             let now = at_canvas(pos);
@@ -5401,7 +5505,7 @@ fn stage_input(
                     );
                     ((0.0, 0.0), 1.0, turn)
                 }
-                StageGrip::Pan => ((0.0, 0.0), 1.0, 0.0),
+                StageGrip::Pan | StageGrip::Tilt | StageGrip::Swivel => ((0.0, 0.0), 1.0, 0.0),
             };
             if let Err(error) = shell.stage_move(shift.0, shift.1, pinch, turn) {
                 shell.notice_error(&error);
@@ -5419,8 +5523,8 @@ fn stage_input(
     {
         let (x, y) = at_canvas(pos);
         let on_handle = matches!(
-            stage_grip(selected.as_ref(), placed, size, frame, pos),
-            Some(StageGrip::Scale | StageGrip::Turn)
+            grip_at(shell, selected.as_ref(), placed, size, frame, pos),
+            Some(StageGrip::Scale | StageGrip::Turn | StageGrip::Tilt | StageGrip::Swivel)
         );
         let picked = shell.stage_pick(x, y);
         let shift = ui.input(|input| input.modifiers.shift || input.modifiers.command);
@@ -5495,14 +5599,16 @@ fn stage_paint(
     let shown = |id: &SegmentId| boxes.iter().find(|stage| stage.segment_id == *id);
     let selected = selected_id.as_ref().and_then(shown).cloned();
     if let Some(pos) = hover {
-        let grip = stage_grip(selected.as_ref(), placed, size, frame, pos);
+        let grip = grip_at(shell, selected.as_ref(), placed, size, frame, pos);
         let (x, y) = at_canvas(pos);
         let under = match grip {
-            Some(StageGrip::Scale | StageGrip::Turn) => None,
+            Some(StageGrip::Scale | StageGrip::Turn | StageGrip::Tilt | StageGrip::Swivel) => None,
             _ => shell.stage_pick(x, y),
         };
         let cursor = match grip {
             Some(StageGrip::Turn) => Some(egui::CursorIcon::Alias),
+            Some(StageGrip::Tilt) => Some(egui::CursorIcon::ResizeVertical),
+            Some(StageGrip::Swivel) => Some(egui::CursorIcon::ResizeHorizontal),
             Some(StageGrip::Scale) => Some(egui::CursorIcon::Crosshair),
             Some(StageGrip::Move) => Some(egui::CursorIcon::Move),
             Some(StageGrip::Pan) | None => under.is_some().then_some(egui::CursorIcon::Move),
@@ -5524,6 +5630,8 @@ fn stage_paint(
             StageGrip::Move => egui::CursorIcon::Grabbing,
             StageGrip::Scale => egui::CursorIcon::Crosshair,
             StageGrip::Turn => egui::CursorIcon::Alias,
+            StageGrip::Tilt => egui::CursorIcon::ResizeVertical,
+            StageGrip::Swivel => egui::CursorIcon::ResizeHorizontal,
             StageGrip::Pan => egui::CursorIcon::Grabbing,
         };
         ui.ctx().set_cursor_icon(cursor);
@@ -5580,6 +5688,20 @@ fn stage_paint(
         );
     }
     painter.circle(knob, 5.5, tokens::SELECTED, rest);
+    // A clip in 3D: hollow knobs above and to the right tip and turn it.
+    let in_3d = shell.clip_space().is_some_and(|space| space.on)
+        && shell.selected() == Some(&stage.segment_id);
+    if in_3d && let Some(knobs) = space_handles(&stage, placed, size, frame) {
+        for (edge, knob) in knobs {
+            painter.line_segment([edge, knob], stroke);
+            painter.circle(
+                knob,
+                5.5,
+                Color32::WHITE,
+                egui::Stroke::new(2.0, tokens::SELECTED),
+            );
+        }
+    }
 }
 
 /// While an object is being picked: a click on the canvas adds a point
@@ -19425,6 +19547,78 @@ mod tests {
         // frame is the moved one, not the one before it.
         assert_ne!(shell.revision(), before);
         assert_eq!(shell.shown_revision(), shell.revision());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn a_clip_in_3d_is_tipped_and_turned_by_its_knobs_on_the_preview() {
+        let (temp, mut shell, mut view, ctx) = stage_window("stage-knobs");
+        let placed = view.preview_canvas.expect("the canvas");
+        let size = Vec2::new(1920.0, 1080.0);
+        let over = SegmentId::new("over");
+        shell.select(Some(over.clone()));
+        // The top view folded, so it covers none of this small preview.
+        view.scene_map.shut = true;
+        frame_once(&ctx, Vec::new(), &mut shell, &mut view);
+        // Flat, it has no 3D knobs.
+        let stage = shell.stage_box(&over).unwrap();
+        let [(_, tilt), _] = space_handles(&stage, placed, size, view.preview_frame).unwrap();
+        assert_ne!(
+            grip_at(&shell, Some(&stage), placed, size, view.preview_frame, tilt),
+            Some(StageGrip::Tilt)
+        );
+        shell.set_clip_in_3d(true).unwrap();
+        frame_once(&ctx, Vec::new(), &mut shell, &mut view);
+        let stage = shell.stage_box(&over).unwrap();
+        let [(top, tilt), (right, swivel)] =
+            space_handles(&stage, placed, size, view.preview_frame).unwrap();
+        // Above the top edge and past the right one.
+        assert!(
+            tilt.y < top.y && (tilt.x - top.x).abs() < 1e-3,
+            "{top:?} {tilt:?}"
+        );
+        assert!(swivel.x > right.x && (swivel.y - right.y).abs() < 1e-3);
+        assert_eq!(
+            grip_at(&shell, Some(&stage), placed, size, view.preview_frame, tilt),
+            Some(StageGrip::Tilt)
+        );
+        assert_eq!(
+            grip_at(
+                &shell,
+                Some(&stage),
+                placed,
+                size,
+                view.preview_frame,
+                swivel
+            ),
+            Some(StageGrip::Swivel)
+        );
+        // Down 40 points tips it 20 degrees, in one undo step.
+        let before = shell.clip_space().unwrap();
+        drag(
+            &ctx,
+            tilt,
+            tilt + Vec2::new(0.0, 40.0),
+            &mut shell,
+            &mut view,
+        );
+        let tipped = shell.clip_space().unwrap();
+        assert!((tipped.tilt - 20.0).abs() < 1e-3, "{tipped:?}");
+        assert_eq!((tipped.turn, tipped.z), (0.0, 0.0));
+        assert_eq!(shell.selected(), Some(&over));
+        shell.undo().unwrap();
+        assert_eq!(shell.clip_space().unwrap(), before);
+        // Left 30 points turns the right edge 15 degrees away.
+        drag(
+            &ctx,
+            swivel,
+            swivel - Vec2::new(30.0, 0.0),
+            &mut shell,
+            &mut view,
+        );
+        let turned = shell.clip_space().unwrap();
+        assert!((turned.turn - 15.0).abs() < 1e-3, "{turned:?}");
+        assert_eq!(turned.tilt, 0.0);
         let _ = std::fs::remove_dir_all(&temp);
     }
 

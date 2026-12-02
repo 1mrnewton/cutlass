@@ -898,10 +898,6 @@ pub(crate) fn painted(
     })
 }
 
-/// How many box blurs, one after another, soften a clip off the camera's
-/// focus: three come close to a Gaussian, on both drawing paths.
-pub const DEFOCUS_PASSES: u32 = 3;
-
 /// The widest a camera's lens opens at a blur of 1, as a share of the
 /// canvas width: a row 0.4 half widths behind the focus is drawn with a
 /// blur about 2.5% of the canvas across.
@@ -951,14 +947,13 @@ impl Defocus {
         })
     }
 
-    /// How [`DEFOCUS_PASSES`] box blurs soften `segment` at `time`, pixel
-    /// by pixel: `None` for a clip drawn sharp all over, flat, or with its
+    /// How wide a disc softens `segment` at `time`, pixel by pixel: `None` for a clip drawn sharp all over, flat, or with its
     /// middle at or behind the camera. A point a distance d from a thin
     /// lens focused at s is drawn as a disc A·F·|1/s − 1/d| across, and
     /// across a flat card seen in perspective 1/d changes evenly from
     /// pixel to pixel, so a tilted card is softer where it is farther from
-    /// the focus. Three boxes each a quarter of the disc spread a point
-    /// about as far.
+    /// the focus: the round opening of the lens, a point drawn as an even
+    /// disc, not a Gaussian smudge.
     /// `drawn` is the clip's own [`depth_row`] as it is drawn, when it
     /// knows it.
     pub(crate) fn field(
@@ -979,19 +974,19 @@ impl Defocus {
         if ahead.is_nan() || ahead <= 0.0 {
             return None;
         }
-        let quarter = self.spread / 4.0;
+        let half = self.spread / 2.0;
         let field = crate::gpu::DefocusField {
-            base: (quarter * (self.near - i)) as f32,
-            across: (-quarter * g) as f32,
-            down: (-quarter * h) as f32,
-            most: (self.widest / 4.0) as f32,
+            base: (half * (self.near - i)) as f32,
+            across: (-half * g) as f32,
+            down: (-half * h) as f32,
+            most: (self.widest / 2.0) as f32,
         };
         let [base, across, down] = [field.base, field.across, field.down];
         let parts_read = [base, across, down].iter().all(|part| part.is_finite());
         // Its largest on the canvas is at a corner.
         let largest = [(0.0, 0.0), (cw, 0.0), (0.0, ch), (cw, ch)]
             .into_iter()
-            .map(|(x, y)| field.half_width(x as f32, y as f32))
+            .map(|(x, y)| field.radius(x as f32, y as f32))
             .fold(0.0_f32, f32::max);
         (parts_read && largest * 16.0 >= 0.5).then_some(field)
     }
@@ -3565,7 +3560,7 @@ mod tests {
 
     /// Each box's half width at the middle of the canvas, 0 for none.
     fn soft(draft: &Draft) -> f32 {
-        field(draft).map_or(0.0, |field| field.half_width(960.0, 540.0))
+        field(draft).map_or(0.0, |field| field.radius(960.0, 540.0))
     }
 
     #[test]
@@ -3584,17 +3579,17 @@ mod tests {
         let near = soft(&focused(-0.4, 0.0, 1.0));
         let far = soft(&focused(-1.6, 0.0, 1.0));
         assert!(0.0 < near && near < far, "{near} {far}");
-        // About 2.5% of the width across a row behind at full blur, each
-        // of the three boxes a quarter of that.
-        assert!((near - 12.0).abs() < 0.5, "{near}");
+        // About 2.5% of the width across a row behind at full blur, the
+        // disc's radius half that.
+        assert!((near - 24.0).abs() < 1.0, "{near}");
         // Face on, the same all over.
         let even = field(&focused(-0.4, 0.0, 1.0)).unwrap();
-        assert!((even.half_width(0.0, 0.0) - near).abs() < 1e-3);
+        assert!((even.radius(0.0, 0.0) - near).abs() < 1e-3);
         // Less blur, less soft; in front of the focus is soft too.
         assert!(soft(&focused(-1.6, 0.0, 0.3)) < far);
         assert!(soft(&focused(0.4, 0.0, 1.0)) > 0.0);
         // No more than the widest, however far.
-        assert!((soft(&focused(-40.0, 1.0, 1.0)) - 38.4).abs() < 1e-3);
+        assert!((soft(&focused(-40.0, 1.0, 1.0)) - 76.8).abs() < 1e-3);
         // A flat card is never softened, nor one behind the camera.
         let mut flat = focused(-0.8, 0.0, 1.0);
         for segment in flat.tracks.iter_mut().flat_map(|track| &mut track.segments) {
@@ -3620,21 +3615,21 @@ mod tests {
             }
         }
         let soft_field = field(&tipped).expect("soft away from its middle");
-        let middle = soft_field.half_width(960.0, 540.0);
-        let top = soft_field.half_width(960.0, 300.0);
-        let bottom = soft_field.half_width(960.0, 780.0);
+        let middle = soft_field.radius(960.0, 540.0);
+        let top = soft_field.radius(960.0, 300.0);
+        let bottom = soft_field.radius(960.0, 780.0);
         assert!(middle < 0.05, "{middle}");
         // The top, tipped away, and the bottom, tipped near, both soft;
         // and evenly so across a row.
         assert!(top > 2.0 && bottom > 2.0, "{top} {bottom}");
-        assert!((soft_field.half_width(200.0, 300.0) - top).abs() < 1e-3);
+        assert!((soft_field.radius(200.0, 300.0) - top).abs() < 1e-3);
         // Pulled to the depth its top is at, the top is the sharp part.
         let mut pulled = tipped.clone();
         pulled.materials.cameras[0].focus = -0.4;
         let pulled = field(&pulled).expect("soft");
         let row = (0..1080)
             .min_by(|a, b| {
-                let at = |y: i32| pulled.half_width(960.0, y as f32 + 0.5);
+                let at = |y: i32| pulled.radius(960.0, y as f32 + 0.5);
                 at(*a).total_cmp(&at(*b))
             })
             .unwrap();

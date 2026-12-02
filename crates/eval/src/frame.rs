@@ -1094,7 +1094,7 @@ mod tests {
         let sharpest = |field: crate::gpu::DefocusField| {
             (0..180)
                 .min_by(|a, b| {
-                    let at = |y: usize| field.half_width(160.0, y as f32 + 0.5);
+                    let at = |y: usize| field.radius(160.0, y as f32 + 0.5);
                     at(*a).total_cmp(&at(*b))
                 })
                 .unwrap()

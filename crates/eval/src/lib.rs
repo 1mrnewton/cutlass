@@ -69,7 +69,7 @@ pub use matte::{
     MATTE_AUTO_MODEL, MATTE_FOLLOW_MODEL, MatteAsk, matte_ask, matte_ask_with, subject_ask,
     subject_matting,
 };
-pub use media::{DEFOCUS_PASSES, OpenClips};
+pub use media::OpenClips;
 pub use reframe::{REFRAME_MODEL, REFRAME_RATE, ReframeAsk, reframe_ask};
 pub use relight::{RELIGHT_MODEL, RelightAsk, relight_ask};
 pub use removal::{REMOVE_METHOD, RemoveAsk, removal_ask, removal_ask_with};

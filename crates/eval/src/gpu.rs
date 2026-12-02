@@ -59,8 +59,7 @@ pub enum GpuSource {
     /// Every layer before it, kept only where a clip's selection is.
     Select(SelectionCut),
     /// Every layer before it, softened as a clip off the camera's focus
-    /// is: [`crate::DEFOCUS_PASSES`] box blurs, each as wide at a pixel as
-    /// the field says there.
+    /// is: each pixel the mean of a disc as wide as the field says there.
     Defocus(DefocusField),
     /// Every layer before it, painted by an effect package's stand-in; for
     /// a blend package, the clip's fade before [`GpuSource::Blend`] mixes.
@@ -91,12 +90,12 @@ pub enum GpuSource {
     },
 }
 
-/// How wide the box blurs that soften a clip off the camera's focus are
-/// at each canvas pixel: half widths `|base + across x + down y|` in
-/// canvas pixels at pixel centre `(x, y)`, no more than `most`. Both
-/// drawing paths round it to sixteenths of a pixel the same way, and run
-/// each box with its two end samples weighted by the part past a whole
-/// pixel, past an edge reading the picture mirrored there.
+/// How wide the disc that softens a clip off the camera's focus is at
+/// each canvas pixel: a radius `|base + across x + down y|` in canvas
+/// pixels at pixel centre `(x, y)`, no more than `most`. Both drawing
+/// paths round it to sixteenths of a pixel the same way and sum the disc
+/// a row at a time, each row's two end samples weighted by the part past
+/// a whole pixel, past an edge reading the picture mirrored there.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DefocusField {
     pub base: f32,
@@ -106,19 +105,19 @@ pub struct DefocusField {
 }
 
 impl DefocusField {
-    /// The half width at canvas point `(x, y)`.
+    /// The disc's radius at canvas point `(x, y)`.
     #[must_use]
-    pub fn half_width(self, x: f32, y: f32) -> f32 {
+    pub fn radius(self, x: f32, y: f32) -> f32 {
         (self.base + self.across * x + self.down * y)
             .abs()
             .min(self.most)
     }
 
-    /// The half width at pixel `(x, y)`'s centre, in sixteenths of a
+    /// The disc's radius at pixel `(x, y)`'s centre, in sixteenths of a
     /// pixel.
     #[must_use]
     pub fn sixteenths(self, x: u32, y: u32) -> u32 {
-        let half = self.half_width(x as f32 + 0.5, y as f32 + 0.5);
+        let half = self.radius(x as f32 + 0.5, y as f32 + 0.5);
         // Halves up, as the shader rounds.
         (half * 16.0 + 0.5).floor() as u32
     }

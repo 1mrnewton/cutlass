@@ -826,6 +826,14 @@ fn a_clip_off_the_cameras_focus_is_as_soft_on_both_paths() {
     let mut sharp = tipped.clone();
     sharp.materials.cameras[0].blur = 0.0;
     assert_ne!(cpu, both(&renderer, &sharp, 0).1, "tipped is softened");
+    // A small card far behind, a highlight spread into a wide disc of
+    // many rows, alike on both paths.
+    let mut highlight = focused(-6.0);
+    let small = &mut orange(&mut highlight).clip.scale;
+    (small.x, small.y) = (0.08, 0.08);
+    let (gpu, cpu, sources) = both(&renderer, &highlight, 0);
+    agree("a highlight far behind", &gpu, &cpu);
+    assert!(defocused(&sources), "{sources:?}");
     // Softened before it mixes with what is below.
     let screened = apply(
         behind,

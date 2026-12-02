@@ -181,8 +181,13 @@ pub(crate) fn cover_size(
 }
 
 /// `picture`, the size of the canvas, softened as a clip off the camera's
-/// focus is: [`crate::media::DEFOCUS_PASSES`] box blurs as wide at each
-/// pixel as `field` says, as the GPU path draws it.
+/// focus is, as the GPU path draws it: each pixel the even mean of a disc
+/// around it as wide as `field` says there, the round opening of a lens.
+/// The disc is summed a row at a time, each row's span from that row's
+/// running sums; a span's two end pixels weigh the sixteenths of a pixel
+/// its half width runs past them, and the sum is divided by the total
+/// weight with the remainder dropped. Past an edge the picture is read
+/// mirrored, the edge itself not repeated.
 pub(crate) fn defocused(picture: CpuBytes, field: crate::gpu::DefocusField) -> CpuBytes {
     let (width, height) = (picture.width(), picture.height());
     let (Ok(w), Ok(h)) = (usize::try_from(width), usize::try_from(height)) else {
@@ -191,21 +196,135 @@ pub(crate) fn defocused(picture: CpuBytes, field: crate::gpu::DefocusField) -> C
     if w == 0 || h == 0 {
         return picture;
     }
-    // Each pixel's half width in sixteenths, read once.
-    let mut wide = Vec::with_capacity(w * h);
-    for y in 0..height {
-        for x in 0..width {
-            wide.push(field.sixteenths(x, y));
+    let src = picture.rgba();
+    // Each row's running sums: entry i sums the row's first i pixels.
+    let stride = w + 1;
+    let mut sums = vec![[0_u32; 4]; h * stride];
+    for y in 0..h {
+        for x in 0..w {
+            let pixel = &src[(y * w + x) * 4..(y * w + x) * 4 + 4];
+            let mut next = sums[y * stride + x];
+            for channel in 0..4 {
+                next[channel] += u32::from(pixel[channel]);
+            }
+            sums[y * stride + x + 1] = next;
         }
     }
-    let mut pixels = picture.rgba().to_vec();
-    let mut other = vec![0_u8; pixels.len()];
-    let mut prefix = Vec::new();
-    for _ in 0..crate::media::DEFOCUS_PASSES {
-        varied_pass(&pixels, &mut other, w, h, &wide, true, &mut prefix);
-        varied_pass(&other, &mut pixels, w, h, &wide, false, &mut prefix);
+    let (wide, high) = (w as i64, h as i64);
+    // One output row: each pixel's disc, a row of it at a time.
+    let draw_row = |y: usize, out: &mut [u8]| {
+        // The spans of the last radius met; neighbours mostly share one.
+        let mut spans: Vec<(u32, u32)> = Vec::new();
+        let mut spans_for = 0_u32;
+        for x in 0..w {
+            let radius = field.sixteenths(x as u32, y as u32);
+            if radius == 0 {
+                out[x * 4..x * 4 + 4].copy_from_slice(&src[(y * w + x) * 4..(y * w + x) * 4 + 4]);
+                continue;
+            }
+            if radius != spans_for {
+                let rows = radius / 16;
+                spans.clear();
+                spans.extend((0..=rows).map(|row| disc_span(radius, row)));
+                spans_for = radius;
+            }
+            let (xi, yi) = (x as i64, y as i64);
+            let mut total = [0_u32; 4];
+            let mut weight = 0_u32;
+            let rows = i64::from(radius / 16);
+            for dy in -rows..=rows {
+                let (whole, part) = spans[dy.unsigned_abs() as usize];
+                let row = mirrored(yi + dy, high) as usize;
+                let running = &sums[row * stride..(row + 1) * stride];
+                let reach = i64::from(whole);
+                let line = &src[row * w * 4..(row + 1) * w * 4];
+                let (first, last) = (xi - reach - 1, xi + reach + 1);
+                if first >= 0 && last < wide {
+                    // All inside the row: no mirror to read through.
+                    let (from, to) = ((first + 1) as usize, last as usize);
+                    let (first, last) = (first as usize * 4, last as usize * 4);
+                    for channel in 0..4 {
+                        let inside = running[to][channel] - running[from][channel];
+                        let ends =
+                            u32::from(line[first + channel]) + u32::from(line[last + channel]);
+                        total[channel] += 16 * inside + part * ends;
+                    }
+                } else {
+                    let to = mirrored_sum(running, xi + reach + 1, wide);
+                    let from = mirrored_sum(running, xi - reach, wide);
+                    let (first, last) = (
+                        mirrored(first, wide) as usize * 4,
+                        mirrored(last, wide) as usize * 4,
+                    );
+                    for channel in 0..4 {
+                        let inside = (to[channel] - from[channel]) as u32;
+                        let ends =
+                            u32::from(line[first + channel]) + u32::from(line[last + channel]);
+                        total[channel] += 16 * inside + part * ends;
+                    }
+                }
+                weight += 16 * (2 * whole + 1) + 2 * part;
+            }
+            for channel in 0..4 {
+                out[x * 4 + channel] = (total[channel] / weight) as u8;
+            }
+        }
+    };
+    let mut out = vec![0_u8; src.len()];
+    // Rows split across the cores, each band its own.
+    let bands = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let band = h.div_ceil(bands.max(1)).max(1);
+    std::thread::scope(|scope| {
+        for (index, chunk) in out.chunks_mut(band * w * 4).enumerate() {
+            let draw_row = &draw_row;
+            scope.spawn(move || {
+                for (offset, row) in chunk.chunks_mut(w * 4).enumerate() {
+                    draw_row(index * band + offset, row);
+                }
+            });
+        }
+    });
+    CpuBytes::new(width, height, out).unwrap_or(picture)
+}
+
+/// The half width, in whole pixels and sixteenths over, of the row `rows`
+/// pixels off the middle of a disc `radius` sixteenths of a pixel each
+/// way: the most sixteenths whose square, with the row's own, is within
+/// the radius's.
+pub(crate) fn disc_span(radius: u32, rows: u32) -> (u32, u32) {
+    let off = 16 * rows;
+    let span = (radius * radius).saturating_sub(off * off).isqrt();
+    (span / 16, span % 16)
+}
+
+/// The sum of a row's pixels at indices below `index`, the row read
+/// mirrored past either end, from its `running` sums (entry i the sum of
+/// the first i pixels); below 0 the pixels from `index` to -1 count
+/// against it. One stretch out and back, 2(w - 1) long, repeats.
+pub(crate) fn mirrored_sum(running: &[[u32; 4]], index: i64, w: i64) -> [i64; 4] {
+    let at = |i: i64| running[i as usize].map(i64::from);
+    if w <= 1 {
+        return at(1).map(|first| first * index);
     }
-    CpuBytes::new(width, height, pixels).unwrap_or(picture)
+    let period = 2 * (w - 1);
+    let (turns, rest) = (index.div_euclid(period), index.rem_euclid(period));
+    let (all, last, first) = (at(w), at(w - 1), at(1));
+    let partial = if rest <= w {
+        at(rest)
+    } else {
+        at(2 * w - 1 - rest)
+    };
+    let mut sum = [0_i64; 4];
+    for channel in 0..4 {
+        let round = all[channel] + last[channel] - first[channel];
+        let partial = if rest <= w {
+            partial[channel]
+        } else {
+            all[channel] + last[channel] - partial[channel]
+        };
+        sum[channel] = turns * round + partial;
+    }
+    sum
 }
 
 /// Index `index` of a line `length` long, mirrored past either end without
@@ -220,73 +339,6 @@ pub(crate) fn mirrored(index: i64, length: i64) -> i64 {
         folded
     } else {
         period - folded
-    }
-}
-
-/// One box blur along rows (`rows`) or columns, each output pixel's box
-/// `wide` sixteenths of a pixel either side of it: the whole samples in
-/// it at full weight, the two past them weighted by the sixteenths left
-/// over, the sum divided by the total weight with the remainder dropped.
-fn varied_pass(
-    src: &[u8],
-    dst: &mut [u8],
-    w: usize,
-    h: usize,
-    wide: &[u32],
-    rows: bool,
-    prefix: &mut Vec<[u32; 4]>,
-) {
-    let (lines, length) = if rows { (h, w) } else { (w, h) };
-    let at = |line: usize, index: usize| -> usize {
-        if rows {
-            (line * w + index) * 4
-        } else {
-            (index * w + line) * 4
-        }
-    };
-    let reach = wide.iter().copied().max().unwrap_or(0) / 16 + 1;
-    let reach = reach as usize;
-    let len = length as i64;
-    for line in 0..lines {
-        // Sums of the line mirrored out `reach` past either end.
-        prefix.clear();
-        prefix.push([0; 4]);
-        let mut sum = [0_u32; 4];
-        for extended in 0..length + 2 * reach {
-            let index = mirrored(extended as i64 - reach as i64, len) as usize;
-            let pixel = &src[at(line, index)..at(line, index) + 4];
-            for channel in 0..4 {
-                sum[channel] += u32::from(pixel[channel]);
-            }
-            prefix.push(sum);
-        }
-        let sample = |offset: i64, channel: usize| -> u32 {
-            let index = mirrored(offset, len) as usize;
-            u32::from(src[at(line, index) + channel])
-        };
-        for index in 0..length {
-            let out = at(line, index);
-            let sixteenths = if rows {
-                wide[line * w + index]
-            } else {
-                wide[index * w + line]
-            };
-            let (whole, part) = ((sixteenths / 16) as usize, sixteenths % 16);
-            if whole == 0 && part == 0 {
-                dst[out..out + 4].copy_from_slice(&src[out..out + 4]);
-                continue;
-            }
-            // Extended index of index - whole, and one past index + whole.
-            let first = index + reach - whole;
-            let last = index + reach + whole + 1;
-            let weight = 16 * (2 * whole as u32 + 1) + 2 * part;
-            for channel in 0..4 {
-                let inside = prefix[last][channel] - prefix[first][channel];
-                let ends = sample(index as i64 - whole as i64 - 1, channel)
-                    + sample(index as i64 + whole as i64 + 1, channel);
-                dst[out + channel] = ((16 * inside + part * ends) / weight) as u8;
-            }
-        }
     }
 }
 
@@ -480,24 +532,76 @@ mod tests {
     }
 
     #[test]
-    fn a_defocus_box_reads_mirrored_edges_and_weighs_its_part_pixel() {
-        // A bright first column on a dark row of 20.
+    fn a_row_summed_mirrored_matches_reading_it_pixel_by_pixel() {
+        for w in [1_i64, 2, 3, 7] {
+            let row: Vec<u8> = (0..w).map(|i| (i * 37 % 251 + 3) as u8).collect();
+            let mut running = vec![[0_u32; 4]];
+            for &value in &row {
+                let last = running[running.len() - 1];
+                running.push(last.map(|sum| sum + u32::from(value)));
+            }
+            let read = |i: i64| i64::from(row[mirrored(i, w) as usize]);
+            for index in -30..30 {
+                let by_hand: i64 = if index >= 0 {
+                    (0..index).map(read).sum()
+                } else {
+                    -(index..0).map(read).sum::<i64>()
+                };
+                assert_eq!(mirrored_sum(&running, index, w)[0], by_hand, "{w} {index}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_point_off_the_focus_spreads_into_an_even_disc() {
+        // One bright pixel in the middle of a dark 31 by 31.
+        let mut dark = [0_u8, 0, 0, 255].repeat(31 * 31);
+        dark[(15 * 31 + 15) * 4..(15 * 31 + 15) * 4 + 3].copy_from_slice(&[255; 3]);
+        let point = CpuBytes::new(31, 31, dark).unwrap();
+        let disc = defocused(point, even(6.0));
+        let at = |x: i64, y: i64| disc.rgba()[((y * 31 + x) * 4) as usize];
+        let lit = at(15, 15);
+        assert!(lit > 0);
+        for y in 0..31 {
+            for x in 0..31 {
+                let away = (((x - 15) * (x - 15) + (y - 15) * (y - 15)) as f64).sqrt();
+                if away < 5.5 {
+                    // Even across the disc, a lens's bokeh, not brighter
+                    // in the middle as a Gaussian is.
+                    assert_eq!(at(x, y), lit, "{x} {y}");
+                } else if away > 6.5 {
+                    assert_eq!(at(x, y), 0, "{x} {y}");
+                }
+            }
+        }
+        // Opaque stays opaque.
+        assert!(disc.rgba().chunks(4).all(|pixel| pixel[3] == 255));
+    }
+
+    #[test]
+    fn a_defocus_disc_reads_mirrored_edges_and_weighs_its_part_pixel() {
+        // A bright first pixel on a dark row of 20, its five disc rows
+        // all mirrored onto that one row, each reading the edge pixel
+        // once (not again past the edge, as repeating it would).
         let mut row = vec![0_u8; 20 * 4];
         row[..4].copy_from_slice(&[255, 255, 255, 255]);
-        let mut out = vec![0_u8; row.len()];
-        let mut prefix = Vec::new();
-        // Two pixels either side: the edge pixel counted once, not three
-        // times as repeating the edge would.
-        varied_pass(&row, &mut out, 20, 1, &[32; 20], true, &mut prefix);
-        assert_eq!(&out[..4], &[51; 4]);
-        // Two and a half: the ends weigh half, the total 16·5 + 2·8.
-        varied_pass(&row, &mut out, 20, 1, &[40; 20], true, &mut prefix);
-        assert_eq!(out[0], (16 * 255 / 96) as u8);
+        let line = CpuBytes::new(20, 1, row.clone()).unwrap();
+        // A radius of 2: rows of half widths 2, 1 and 11/16 twice, and 0
+        // twice, weighing 80 + 2·70 + 2·16 in all.
+        assert_eq!(disc_span(32, 1), (1, 11));
+        let lit = 5 * 16 * 255 / (80 + 2 * 70 + 2 * 16);
+        assert_eq!(
+            &defocused(line.clone(), even(2.0)).rgba()[..4],
+            &[lit as u8; 4]
+        );
+        // Two and a half: half widths 2 and 8/16, 2 and 4/16 twice, 1 and
+        // 8/16 twice, the part pixels past them dark.
+        let lit = 5 * 16 * 255 / (96 + 2 * 88 + 2 * 64);
+        assert_eq!(defocused(line.clone(), even(2.5)).rgba()[0], lit as u8);
         // A flat picture stays as it is, edges and all.
         let flat = CpuBytes::new(6, 4, [90_u8, 40, 200, 255].repeat(24)).unwrap();
         assert_eq!(defocused(flat.clone(), even(3.3)).rgba(), flat.rgba());
         // Under a sixteenth of a pixel, nothing moves.
-        let line = CpuBytes::new(20, 1, row.clone()).unwrap();
         assert_eq!(defocused(line.clone(), even(0.02)).rgba(), line.rgba());
     }
 

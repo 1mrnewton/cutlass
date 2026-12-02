@@ -661,7 +661,7 @@ impl Renderer {
                         &self.pool,
                         device,
                         queue,
-                        &canvas_picture(first, size),
+                        &canvas_picture(second, size),
                         Placement::canvas(size.0, size.1),
                     ));
                 }

@@ -1,21 +1,24 @@
-// A clip off the camera's focus, softened: one box blur along rows or
-// columns, each output pixel's box as wide as the field says there, in
-// sixteenths of a pixel. The whole samples in it count 16 times, the two
-// past them as many times as the sixteenths left over, and the sum is
-// divided by the total with the remainder dropped, on whole byte values,
-// as the CPU path does. Past an edge the line is read mirrored, the edge
-// itself not repeated.
+// A clip off the camera's focus, softened: each pixel the even mean of a
+// disc around it, its radius what the field says there in sixteenths of
+// a pixel, the round opening of a lens. The disc is summed a row at a
+// time from that row's running sums; a row's half width is the most
+// sixteenths whose square, with the row's own, is within the radius's,
+// its whole samples counting 16 times and the two past them as many
+// times as the sixteenths left over. The sum is divided by the total with
+// the remainder dropped, on whole byte values, as the CPU path does. Past
+// an edge the picture is read mirrored, the edge itself not repeated.
 
 struct Soft {
-    // Half width base + across x + down y at a pixel centre, at most w.
+    // Radius base + across x + down y at a pixel centre, at most w.
     field: vec4<f32>,
-    // 1 for rows and 0 for columns, width, height.
+    // Width, height.
     params: vec4<u32>,
 };
 
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var output: texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(2) var<uniform> soft: Soft;
+@group(0) @binding(3) var sums: texture_2d<u32>;
 
 fn mirrored(index: i32, length: i32) -> i32 {
     if (length <= 1) {
@@ -32,51 +35,81 @@ fn mirrored(index: i32, length: i32) -> i32 {
     return period - folded;
 }
 
-fn sample(line: i32, index: i32, length: i32, rows: bool) -> vec4<u32> {
-    let at = mirrored(index, length);
-    var point = vec2<i32>(at, line);
-    if (!rows) {
-        point = vec2<i32>(line, at);
+fn byte(x: i32, y: i32, width: i32) -> vec4<u32> {
+    return vec4<u32>(round(textureLoad(source, vec2<i32>(mirrored(x, width), y), 0) * 255.0));
+}
+
+fn running(y: i32, i: i32) -> vec4<i32> {
+    return vec4<i32>(textureLoad(sums, vec2<i32>(i, y), 0));
+}
+
+// Row y's pixels below `index`, read mirrored; below 0 the pixels from
+// `index` to -1 count against it. One stretch out and back repeats.
+fn mirrored_sum(y: i32, index: i32, width: i32) -> vec4<i32> {
+    if (width <= 1) {
+        return running(y, 1) * index;
     }
-    return vec4<u32>(round(textureLoad(source, point, 0) * 255.0));
+    let period = 2 * (width - 1);
+    var turns = index / period;
+    var rest = index % period;
+    if (rest < 0) {
+        rest = rest + period;
+        turns = turns - 1;
+    }
+    let all = running(y, width);
+    let last = running(y, width - 1);
+    let first = running(y, 1);
+    var partial = running(y, rest);
+    if (rest > width) {
+        partial = all + last - running(y, 2 * width - 1 - rest);
+    }
+    return turns * (all + last - first) + partial;
+}
+
+fn isqrt(n: u32) -> u32 {
+    var s = u32(sqrt(f32(n)));
+    while (s * s > n) {
+        s = s - 1u;
+    }
+    while ((s + 1u) * (s + 1u) <= n) {
+        s = s + 1u;
+    }
+    return s;
 }
 
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-    let rows = soft.params.x == 1u;
-    let width = i32(soft.params.y);
-    let height = i32(soft.params.z);
+    let width = i32(soft.params.x);
+    let height = i32(soft.params.y);
     let x = i32(id.x);
     let y = i32(id.y);
     if (x >= width || y >= height) {
         return;
     }
-    let half = min(
+    let reach = min(
         abs(soft.field.x + soft.field.y * (f32(x) + 0.5) + soft.field.z * (f32(y) + 0.5)),
         soft.field.w,
     );
-    let sixteenths = u32(floor(half * 16.0 + 0.5));
-    let whole = i32(sixteenths / 16u);
-    let part = sixteenths % 16u;
-    var line = y;
-    var index = x;
-    var length = width;
-    if (!rows) {
-        line = x;
-        index = y;
-        length = height;
-    }
-    if (sixteenths == 0u) {
-        textureStore(output, vec2<i32>(x, y), vec4<f32>(sample(line, index, length, rows)) / 255.0);
+    let radius = u32(floor(reach * 16.0 + 0.5));
+    if (radius == 0u) {
+        textureStore(output, vec2<i32>(x, y), vec4<f32>(byte(x, y, width)) / 255.0);
         return;
     }
-    var inside = vec4<u32>(0u);
-    for (var k = -whole; k <= whole; k = k + 1) {
-        inside = inside + sample(line, index + k, length, rows);
+    let rows = i32(radius / 16u);
+    var total = vec4<u32>(0u);
+    var weight = 0u;
+    for (var dy = -rows; dy <= rows; dy = dy + 1) {
+        let off = 16u * u32(abs(dy));
+        let span = isqrt(radius * radius - off * off);
+        let whole = i32(span / 16u);
+        let part = span % 16u;
+        let row = mirrored(y + dy, height);
+        let inside = vec4<u32>(
+            mirrored_sum(row, x + whole + 1, width) - mirrored_sum(row, x - whole, width),
+        );
+        let ends = byte(x - whole - 1, row, width) + byte(x + whole + 1, row, width);
+        total = total + 16u * inside + part * ends;
+        weight = weight + 16u * (2u * u32(whole) + 1u) + 2u * part;
     }
-    let ends = sample(line, index - whole - 1, length, rows)
-        + sample(line, index + whole + 1, length, rows);
-    let weight = 16u * (2u * u32(whole) + 1u) + 2u * part;
-    let out = (16u * inside + part * ends) / weight;
-    textureStore(output, vec2<i32>(x, y), vec4<f32>(out) / 255.0);
+    textureStore(output, vec2<i32>(x, y), vec4<f32>(total / weight) / 255.0);
 }

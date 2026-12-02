@@ -164,8 +164,8 @@ pub enum Layer<'a> {
     /// clip's selection is.
     Select(crate::Selected<'a>),
     /// Everything drawn before it in the same list, softened as a clip off
-    /// the camera's focus is: [`cutlass_eval::DEFOCUS_PASSES`] box blurs as
-    /// wide at each pixel as the field says, for the full canvas.
+    /// the camera's focus is: each pixel the mean of a disc as wide as the
+    /// field says there, for the full canvas.
     Defocus(cutlass_eval::DefocusField),
     /// Everything drawn before it in the same list, lit again from a depth
     /// picture stretched to the canvas. It reads the canvas at the size it

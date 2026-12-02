@@ -180,6 +180,8 @@ pub struct ClipSpace {
     pub tilt: f64,
     pub turn: f64,
     pub pivot_depth: f64,
+    /// Left out while the camera sees its back.
+    pub hide_back: bool,
 }
 
 impl Shell {
@@ -213,6 +215,7 @@ impl Shell {
             tilt: clip.space.rotation_x,
             turn: clip.space.rotation_y,
             pivot_depth: clip.space.pivot_z,
+            hide_back: clip.space.hide_back,
         })
     }
 
@@ -253,6 +256,13 @@ impl Shell {
             return Err(ShellError::Unavailable("that is not a number".to_owned()));
         }
         self.apply(Request::SetPivotDepth { segment_id, depth })
+    }
+
+    /// Leave the selected clip out while the camera sees its back, or draw
+    /// its back mirrored again. One undo step.
+    pub fn set_clip_hide_back(&mut self, hide: bool) -> Result<(), ShellError> {
+        let segment_id = self.clip_space_segment()?;
+        self.apply(Request::SetHideBack { segment_id, hide })
     }
 
     /// Stand the selected clip back on the canvas plane, facing straight

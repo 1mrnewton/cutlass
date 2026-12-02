@@ -957,6 +957,9 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
         Request::SetPivotDepth { segment_id, depth } => {
             camera::set_pivot_depth(draft, segment_id, *depth)
         }
+        Request::SetHideBack { segment_id, hide } => {
+            camera::set_hide_back(draft, segment_id, *hide)
+        }
         Request::AddFilter {
             track_id,
             segment_id,

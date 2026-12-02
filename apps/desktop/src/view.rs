@@ -12881,7 +12881,7 @@ mod tests {
             lines = galleys(&output);
             output.textures_delta.clear();
         }
-        for label in ["Depth", "Tilt", "Turn", "Pivot depth"] {
+        for label in ["Depth", "Tilt", "Turn", "Pivot depth", "Hide back"] {
             assert!(lines.iter().any(|line| line == label), "{label}: {lines:?}");
         }
         shell.set_clip_in_3d(false).unwrap();

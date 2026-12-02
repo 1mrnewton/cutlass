@@ -620,6 +620,8 @@ pub(crate) struct Depth {
     /// How far turning about a point off the card moves its pivot, in
     /// canvas pixels with y up ([`cutlass_model::Space::swing`]).
     swing: [f64; 3],
+    /// Left out while the camera sees its back.
+    hide_back: bool,
     /// The camera it is seen through.
     camera: Camera,
 }
@@ -802,6 +804,7 @@ pub(crate) fn picture_transform(
             sin_y,
             cos_y,
             swing: clip.space.swing().map(|part| part * half),
+            hide_back: clip.space.hide_back,
             camera: Camera::of(camera, (canvas_w, canvas_h)),
         }
     });
@@ -1955,6 +1958,7 @@ fn space_place(
         sin_y,
         cos_y,
         swing,
+        hide_back,
         ..
     } = depth;
     let turned = |x: f64, y: f64| {
@@ -1989,6 +1993,16 @@ fn space_place(
     let a = camera.turned([a.0, a.1, a.2]);
     let b = camera.turned([b.0, b.1, b.2]);
     let t = camera.sees(t);
+    // The card's front, a × b, faces the camera (at the origin of its own
+    // frame) when it points back toward it from the card.
+    let front = [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ];
+    if hide_back && front[0] * t[0] + front[1] * t[1] + front[2] * t[2] >= 0.0 {
+        return None;
+    }
     let f = camera.focal;
     let seen = Projective([
         -cw / 2.0 * a[2] + f * a[0],
@@ -3446,6 +3460,36 @@ mod tests {
         clip
     }
 
+    /// A card that hides its back is left out while the camera sees its
+    /// back, and drawn as before while it sees its front.
+    #[test]
+    fn a_card_that_hides_its_back_is_not_drawn_from_behind() {
+        let (canvas, picture) = ((160_u32, 90_u32), (64_u32, 48_u32));
+        let uniform = UniformScale::default();
+        let placed = |turn: f64, tilt: f64, hide: bool| {
+            let mut clip = in_space(0.2, tilt, turn);
+            clip.space.hide_back = hide;
+            let transform = transform_of(clip, uniform.clone(), canvas.0, canvas.1);
+            gpu_place(transform, picture, canvas)
+        };
+        for (turn, tilt) in [
+            (150.0, 0.0),
+            (0.0, 120.0),
+            (-120.0, 0.0),
+            (180.0, 180.0 + 150.0),
+        ] {
+            assert!(placed(turn, tilt, false).is_some(), "{turn} {tilt}: shown");
+            assert!(placed(turn, tilt, true).is_none(), "{turn} {tilt}: hidden");
+        }
+        for (turn, tilt) in [(30.0, 0.0), (0.0, -60.0), (180.0, 180.0)] {
+            assert_eq!(
+                placed(turn, tilt, true),
+                placed(turn, tilt, false),
+                "{turn} {tilt}"
+            );
+        }
+    }
+
     /// A card turned about a point behind it is drawn where a card at
     /// the place the turn swings it to, turned the same about its own
     /// pivot, is: as a carousel's card goes round.
@@ -3564,6 +3608,7 @@ mod tests {
             sin_y: 0.0,
             cos_y: 1.0,
             swing: [0.0; 3],
+            hide_back: false,
             camera: Camera::of(None, canvas),
         };
         let seen = space_place(at_rest, still, picture, canvas).expect("seen");

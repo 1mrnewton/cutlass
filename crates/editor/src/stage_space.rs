@@ -186,6 +186,13 @@ impl Seen {
             right[2] * up[0] - right[0] * up[2],
             right[0] * up[1] - right[1] * up[0],
         ];
+        // A card that hides its back is not drawn, so it has no box, while
+        // the camera is behind it.
+        let toward = [0, 1, 2].map(|axis| lens.at[axis] - pivot3[axis]);
+        let ahead: f64 = (0..3).map(|axis| facing[axis] * toward[axis]).sum();
+        if space.hide_back && ahead <= 0.0 {
+            return None;
+        }
         Some(Self {
             outline,
             corners,
@@ -326,6 +333,26 @@ mod tests {
 
     fn near(a: (f64, f64), b: (f64, f64)) -> bool {
         (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6
+    }
+
+    #[test]
+    fn a_card_that_hides_its_back_has_no_box_from_behind() {
+        let mut away = space(0.0, 0.0, 150.0);
+        assert!(card(&away, CameraAt::DEFAULT).is_some());
+        away.hide_back = true;
+        assert!(card(&away, CameraAt::DEFAULT).is_none());
+        let mut facing = space(0.0, 20.0, 30.0);
+        facing.hide_back = true;
+        assert!(card(&facing, CameraAt::DEFAULT).is_some());
+        // A camera that has gone round behind it sees its back.
+        let behind = CameraAt {
+            z: -2.0 * CAMERA_REACH,
+            pan: 180.0,
+            ..CameraAt::DEFAULT
+        };
+        let mut flat = space(0.0, 0.0, 0.0);
+        flat.hide_back = true;
+        assert!(card(&flat, behind).is_none());
     }
 
     #[test]

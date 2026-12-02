@@ -72,6 +72,11 @@ pub struct Space {
     /// middle. With no tilt or turn the card stays where `z` puts it.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub pivot_z: f64,
+    /// Not drawn while the camera sees its back: a word on the far side of
+    /// a drum, or a card turned away, is hidden instead of showing through
+    /// mirrored.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hide_back: bool,
     /// Keys this model does not name.
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
@@ -79,6 +84,14 @@ pub struct Space {
 
 fn is_zero(value: &f64) -> bool {
     *value == 0.0
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl Space {
@@ -106,6 +119,7 @@ impl Space {
             && self.rotation_x == 0.0
             && self.rotation_y == 0.0
             && self.pivot_z == 0.0
+            && !self.hide_back
             && self.rest.is_empty()
     }
 }
@@ -220,12 +234,14 @@ mod tests {
                 rotation_x: 12.0,
                 rotation_y: -30.0,
                 pivot_z: -0.8,
+                hide_back: true,
                 rest: Map::new(),
             };
             clip.space.rest.insert("later".into(), Value::from(3));
             let json = serde_json::to_value(&clip).unwrap();
             assert_eq!(json["space"]["rotation_y"], -30.0);
             assert_eq!(json["space"]["pivot_z"], -0.8);
+            assert_eq!(json["space"]["hide_back"], true);
             assert_eq!(json["space"]["later"], 3);
             let back: Clip = serde_json::from_value(json).unwrap();
             assert_eq!(back, clip);

@@ -1,7 +1,8 @@
 //! A picture, title, sticker or shape's own 3D section: a switch that draws
 //! it in 3D (seen by the camera above it, or by the default one standing
 //! where the canvas is seen as it is), its Depth toward the viewer, and how
-//! far it Tilts back and Turns, and the Pivot depth it turns about. Each
+//! far it Tilts back and Turns, the Pivot depth it turns about, and
+//! whether to Hide its back when the camera sees it from behind. Each
 //! of the first three keys on its own; with the playhead between two keys
 //! of one, a Graphs row eases them.
 
@@ -9,7 +10,9 @@ use egui::Ui;
 
 use crate::shell::{KeyedSetting, Shell};
 
-use super::inspector::{InspectorState, body, ease_rows, section, send, setting_row, slider};
+use super::inspector::{
+    InspectorState, body, ease_rows, section, send, setting_row, slider, switch_row,
+};
 
 /// The parts of a clip's 3D pose the Graphs row can ease, and their names
 /// on its chips.
@@ -103,6 +106,10 @@ pub(super) fn space_section(shell: &mut Shell, ui: &mut Ui, state: &mut Inspecto
             );
             if let Some(px) = moved.filter(|_| half_width > 0.0) {
                 send(shell, |shell| shell.set_clip_pivot_depth(px / half_width));
+            }
+            // Seen from behind: hidden, or its back mirrored.
+            if switch_row(ui, "Hide back", space.hide_back, true).clicked() {
+                send(shell, |shell| shell.set_clip_hide_back(!space.hide_back));
             }
             ease_rows(shell, ui, state, &EASED);
         });

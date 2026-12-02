@@ -17555,6 +17555,12 @@ mod tests {
         assert_eq!(stored(&desktop).pivot_z, -0.5);
         assert_eq!(desktop.clip_space().unwrap().pivot_depth, -0.5);
         assert!(desktop.set_clip_pivot_depth(f64::NAN).is_err());
+        // Its back hidden, then shown again, each one undo step.
+        desktop.set_clip_hide_back(true).unwrap();
+        assert!(stored(&desktop).hide_back && desktop.clip_space().unwrap().hide_back);
+        desktop.undo().unwrap();
+        assert!(!stored(&desktop).hide_back);
+        desktop.redo().unwrap();
         // Reset: back on the canvas plane facing on and turning about its
         // own pivot, the tilt keyed back to 0 here, one undo step; still
         // in 3D.

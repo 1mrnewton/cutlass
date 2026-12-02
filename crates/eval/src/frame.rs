@@ -1653,6 +1653,21 @@ mod tests {
         assert_eq!(top(&two_in_space(Some(-0.2), Some(0.0), Some(left))), blue);
     }
 
+    /// Turned away, a card that hides its back lets what is behind it show.
+    #[test]
+    fn a_card_turned_away_that_hides_its_back_is_not_drawn() {
+        let top = |draft: &Draft| {
+            let at = (10 * 40 + 28) * 4;
+            pixels(draft, 0)[at..at + 4].to_vec()
+        };
+        let mut draft = two_in_space(Some(0.3), Some(0.0), None);
+        let blue = &mut draft.tracks[0].segments[0].clip.space;
+        blue.rotation_y = 180.0;
+        assert_eq!(top(&draft), vec![0, 0, 255, 255], "its back, blue");
+        draft.tracks[0].segments[0].clip.space.hide_back = true;
+        assert_eq!(top(&draft), vec![255, 0, 0, 255], "hidden, red shows");
+    }
+
     /// A card turned half round a point behind it is drawn behind what
     /// stands at that point, though it started in front.
     #[test]

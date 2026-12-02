@@ -290,6 +290,27 @@ pub fn set_pivot_depth(
     if !depth.is_finite() {
         return Err(EditError::Space);
     }
+    space_of(draft, segment_id)?.pivot_z = depth;
+    Ok(())
+}
+
+/// Leave clip `segment_id` out while the camera sees its back, or not. A
+/// camera has no back.
+pub fn set_hide_back(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    hide: bool,
+) -> Result<(), EditError> {
+    space_of(draft, segment_id)?.hide_back = hide;
+    Ok(())
+}
+
+/// The 3D pose of clip `segment_id`, a picture, title, sticker or shape on
+/// an unlocked row: not a camera or a sound.
+fn space_of<'a>(
+    draft: &'a mut Draft,
+    segment_id: &SegmentId,
+) -> Result<&'a mut cutlass_model::Space, EditError> {
     let (track_index, segment_index) = locate(draft, segment_id)?;
     let track = &draft.tracks[track_index];
     ensure_unlocked(track.attribute)?;
@@ -299,15 +320,14 @@ pub fn set_pivot_depth(
     ) {
         return Err(EditError::TrackKind);
     }
-    let segment = &mut draft.tracks[track_index].segments[segment_index];
+    let segment = &draft.tracks[track_index].segments[segment_index];
     if matches!(
         draft.materials.get(segment.material_id.as_str()),
         Some(MaterialRef::Audio(_))
     ) {
         return Err(EditError::TrackKind);
     }
-    segment.clip.space.pivot_z = depth;
-    Ok(())
+    Ok(&mut draft.tracks[track_index].segments[segment_index].clip.space)
 }
 
 /// A lens is a finite length above 0 mm.
@@ -516,6 +536,25 @@ mod tests {
         add(&mut draft, "cam", 0, 50.0).unwrap();
         assert_eq!(
             set_pivot_depth(&mut draft, &"cam".into(), -0.5),
+            Err(EditError::TrackKind)
+        );
+    }
+
+    #[test]
+    fn a_clip_hides_its_back_and_shows_it_again_and_a_camera_has_none() {
+        let mut draft = draft();
+        let mut row = cutlass_model::Track::main("main");
+        row.kind = TrackType::Video;
+        row.segments
+            .push(Segment::new("v", "m", TimeRange::new(0, 1_000_000)));
+        draft.tracks.push(row);
+        set_hide_back(&mut draft, &"v".into(), true).unwrap();
+        assert!(draft.tracks[0].segments[0].clip.space.hide_back);
+        set_hide_back(&mut draft, &"v".into(), false).unwrap();
+        assert!(!draft.tracks[0].segments[0].clip.space.hide_back);
+        add(&mut draft, "cam", 0, 50.0).unwrap();
+        assert_eq!(
+            set_hide_back(&mut draft, &"cam".into(), true),
             Err(EditError::TrackKind)
         );
     }

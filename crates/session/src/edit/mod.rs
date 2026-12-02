@@ -145,6 +145,12 @@ pub enum EditError {
     ClosedTemplate,
     /// A track with this id is already on the draft, or this type cannot be a lane.
     TrackKind,
+    /// The named row holds another kind of clip than the one being put
+    /// there: `row` is its kind, `wants` the kind the clip goes on.
+    RowKind {
+        row: &'static str,
+        wants: &'static str,
+    },
     /// The index is outside the block a new lane of its kind opens in:
     /// audio under the main track, every other kind above it.
     LaneIndex,
@@ -325,6 +331,12 @@ impl std::fmt::Display for EditError {
             Self::TemplateMark => "that template mark does not fit this kind of clip",
             Self::ClosedTemplate => "a template stays one clip and is not ungrouped",
             Self::TrackKind => "the track id is already used, or that kind cannot be a track",
+            Self::RowKind { row, wants } => {
+                return write!(
+                    formatter,
+                    "that row is a {row} row; this clip goes on a {wants} row (name a new row id and one is made)"
+                );
+            }
             Self::LaneIndex => {
                 "the index is outside where that kind of lane goes: audio lanes go under the main track, every other kind above it"
             }

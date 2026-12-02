@@ -182,6 +182,34 @@ fn apply_solo(draft: &mut Draft) {
     }
 }
 
+/// What a row of `kind` is called in words, as a refusal names it.
+#[must_use]
+pub(crate) fn row_name(kind: &TrackType) -> &'static str {
+    match kind {
+        TrackType::Video => "video",
+        TrackType::Audio => "audio",
+        TrackType::Sticker => "sticker",
+        TrackType::Text => "text",
+        TrackType::Effect => "effect",
+        TrackType::Filter => "filter",
+        TrackType::Adjust => "adjustment",
+        TrackType::Camera => "camera",
+        TrackType::Mixed => "mixed",
+        TrackType::Composition => "compound",
+        _ => "other",
+    }
+}
+
+/// The refusal for putting a clip that belongs on a `wants` row on a row
+/// of `kind`.
+#[must_use]
+pub(crate) fn wrong_row(kind: &TrackType, wants: &TrackType) -> EditError {
+    EditError::RowKind {
+        row: row_name(kind),
+        wants: row_name(wants),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use cutlass_model::{Micros, Segment, TimeRange, TrackId, TrackType};

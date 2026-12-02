@@ -28,7 +28,7 @@ pub fn add_effect(
     }
     if let Some(track) = draft.tracks.iter().find(|track| &track.id == track_id) {
         if !matches!(track.kind, TrackType::Effect) {
-            return Err(EditError::TrackKind);
+            return Err(super::track::wrong_row(&track.kind, &TrackType::Effect));
         }
         ensure_unlocked(track.attribute)?;
     } else {
@@ -390,7 +390,13 @@ mod tests {
                 add("fx", "x", 0, "../recipe/shake"),
                 EditError::UnknownEffect,
             ),
-            (add("main", "x", 0, "recipe/shake"), EditError::TrackKind),
+            (
+                add("main", "x", 0, "recipe/shake"),
+                EditError::RowKind {
+                    row: "video",
+                    wants: "effect",
+                },
+            ),
             (
                 add("fx", "a", 0, "recipe/shake"),
                 EditError::DuplicateSegment,

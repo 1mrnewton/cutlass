@@ -39,7 +39,7 @@ pub fn add_camera(
     }
     if let Some(track) = draft.tracks.iter().find(|track| &track.id == track_id) {
         if track.kind != TrackType::Camera {
-            return Err(EditError::TrackKind);
+            return Err(super::track::wrong_row(&track.kind, &TrackType::Camera));
         }
         ensure_unlocked(track.attribute)?;
     } else {
@@ -339,7 +339,13 @@ mod tests {
         let mut video = cutlass_model::Track::main("cameras");
         video.kind = TrackType::Video;
         draft.tracks.push(video);
-        assert_eq!(add(&mut draft, "a", 0, 35.0), Err(EditError::TrackKind));
+        assert_eq!(
+            add(&mut draft, "a", 0, 35.0),
+            Err(EditError::RowKind {
+                row: "video",
+                wants: "camera"
+            })
+        );
         draft.tracks[0].kind = TrackType::Camera;
         draft.tracks[0].attribute.0 |= TrackAttribute::LOCK;
         assert_eq!(add(&mut draft, "a", 0, 35.0), Err(EditError::LockedTrack));

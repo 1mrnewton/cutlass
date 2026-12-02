@@ -249,3 +249,191 @@ fn a_displace_by_a_kept_map_pushes_by_its_red_and_green_and_mid_grey_holds() {
     assert_eq!(wrapped[(4 * 64 + 60) * 4 + 3], 255);
     assert!(wrapped[(4 * 64 + 60) * 4 + 2] < 40);
 }
+
+fn alphas(bytes: &[u8]) -> Vec<u8> {
+    bytes.chunks(4).map(|pixel| pixel[3]).collect()
+}
+
+/// The share of pixels at least half clear.
+fn cleared(bytes: &[u8]) -> f64 {
+    let alpha = alphas(bytes);
+    alpha.iter().filter(|a| **a < 128).count() as f64 / alpha.len() as f64
+}
+
+#[test]
+fn a_dissolve_eats_more_of_the_picture_as_it_goes_and_all_of_it_at_the_end() {
+    let Some(renderer) = renderer() else { return };
+    let size = (64, 36);
+    let flat = grey(size);
+    let at = |progress: f32| {
+        draw(
+            &renderer,
+            &flat,
+            size,
+            &[step(Block::Dissolve, &[(0, progress)])],
+        )
+    };
+    assert_eq!(at(0.0), flat);
+    let mut last = 0.0;
+    for progress in [0.2, 0.4, 0.6, 0.8] {
+        let share = cleared(&at(progress));
+        assert!(share > last, "{progress}: {share} after {last}");
+        assert!(share > 0.0 && share < 1.0, "{progress}: {share}");
+        last = share;
+    }
+    assert!(alphas(&at(1.0)).iter().all(|a| *a == 0));
+}
+
+#[test]
+fn a_dissolve_uncovers_a_kept_picture_and_lights_its_front() {
+    let Some(renderer) = renderer() else { return };
+    let size = (64, 36);
+    let flat = grey(size);
+    // Gone over a kept white picture, the white shows where it is gone.
+    let white = step(Block::Flash, &[(0, 1.0), (1, 1.0), (2, 1.0), (3, 1.0)]);
+    let mut saved = white;
+    saved.save = Some(1);
+    let back = step(Block::Fractal, &[(0, 0.0)]);
+    let mut dissolve = step(Block::Dissolve, &[(0, 1.0)]);
+    dissolve.with = Some(1);
+    let got = draw(&renderer, &flat, size, &[saved, back, dissolve]);
+    assert!(
+        got.chunks(4)
+            .all(|pixel| pixel[0] >= 250 && pixel[3] == 255),
+        "{:?}",
+        &got[..8]
+    );
+    // A rim makes what is left brighter than the same front without one.
+    let rimless = draw(
+        &renderer,
+        &flat,
+        size,
+        &[step(Block::Dissolve, &[(0, 0.5)])],
+    );
+    let rimmed = draw(
+        &renderer,
+        &flat,
+        size,
+        &[step(Block::Dissolve, &[(0, 0.5), (11, 0.15)])],
+    );
+    // Measured on what is left whole.
+    let left = |bytes: &[u8]| {
+        let whole: Vec<u8> = bytes
+            .chunks(4)
+            .filter(|pixel| pixel[3] == 255)
+            .flatten()
+            .copied()
+            .collect();
+        mean(&whole)
+    };
+    assert!(
+        left(&rimmed) > left(&rimless) + 3.0,
+        "{} {}",
+        left(&rimmed),
+        left(&rimless)
+    );
+    assert!(
+        rimmed.chunks(4).all(|pixel| pixel[2] <= pixel[0]),
+        "the rim is warm"
+    );
+}
+
+#[test]
+fn polar_wraps_the_bottom_edge_into_the_middle_and_rests_at_no_amount() {
+    let Some(renderer) = renderer() else { return };
+    let size = (48, 48);
+    // Blue above, a red band along the bottom.
+    let mut picture = Vec::new();
+    for y in 0..48 {
+        for _ in 0..48 {
+            picture.extend_from_slice(if y >= 40 {
+                &[255, 0, 0, 255]
+            } else {
+                &[0, 0, 255, 255]
+            });
+        }
+    }
+    assert_eq!(
+        draw(&renderer, &picture, size, &[step(Block::Polar, &[])]),
+        picture
+    );
+    let round = draw(
+        &renderer,
+        &picture,
+        size,
+        &[step(Block::Polar, &[(0, 1.0)])],
+    );
+    let middle = (24 * 48 + 24) * 4;
+    assert!(
+        round[middle] > 200 && round[middle + 2] < 60,
+        "{:?}",
+        &round[middle..middle + 4]
+    );
+    let corner = (2 * 48 + 2) * 4;
+    assert!(round[corner + 2] > 200, "{:?}", &round[corner..corner + 4]);
+    // Unrolled, the round picture's middle spreads along the bottom.
+    let flat = draw(
+        &renderer,
+        &round,
+        size,
+        &[step(Block::Polar, &[(0, 1.0), (1, 1.0)])],
+    );
+    let bottom = (46 * 48 + 24) * 4;
+    assert!(flat[bottom] > 200, "{:?}", &flat[bottom..bottom + 4]);
+}
+
+#[test]
+fn an_offset_slides_the_picture_round_and_a_whole_turn_leaves_it() {
+    let Some(renderer) = renderer() else { return };
+    let size = (64, 8);
+    let picture = ramp(size.0, size.1, 0, 0);
+    let slid = draw(
+        &renderer,
+        &picture,
+        size,
+        &[step(Block::Offset, &[(0, 0.25)])],
+    );
+    let blue = blues(&slid);
+    let was = blues(&picture);
+    for x in [0_usize, 10, 16, 40, 63] {
+        assert!(blue[x].abs_diff(was[(x + 64 - 16) % 64]) <= 3, "x {x}");
+    }
+    let round = draw(
+        &renderer,
+        &picture,
+        size,
+        &[step(Block::Offset, &[(0, 3.0), (1, -2.0)])],
+    );
+    assert!(round.iter().zip(&picture).all(|(a, b)| a.abs_diff(*b) <= 1));
+}
+
+#[test]
+fn mirrored_polar_leaves_no_seam_where_the_sides_meet() {
+    let Some(renderer) = renderer() else { return };
+    let size = (48, 48);
+    // Red on the left half, blue on the right: wrapped round, they meet
+    // straight above the middle.
+    let mut picture = Vec::new();
+    for _ in 0..48 {
+        for x in 0..48 {
+            picture.extend_from_slice(if x < 24 {
+                &[255, 0, 0, 255]
+            } else {
+                &[0, 0, 255, 255]
+            });
+        }
+    }
+    let seam = |mirror: f32| {
+        let got = draw(
+            &renderer,
+            &picture,
+            size,
+            &[step(Block::Polar, &[(0, 1.0), (6, mirror)])],
+        );
+        let (left, right) = ((4 * 48 + 22) * 4, (4 * 48 + 25) * 4);
+        i32::from(got[left].abs_diff(got[right]))
+            + i32::from(got[left + 2].abs_diff(got[right + 2]))
+    };
+    assert!(seam(0.0) > 300, "{}", seam(0.0));
+    assert!(seam(1.0) < 60, "{}", seam(1.0));
+}

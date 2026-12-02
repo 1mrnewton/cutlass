@@ -79,7 +79,9 @@ pub(crate) const fn space(block: Block) -> Option<Space> {
         | Block::Kaleido
         | Block::Fringe
         | Block::BandTear
-        | Block::Displace => None,
+        | Block::Displace
+        | Block::Polar
+        | Block::Offset => None,
         // Colour tuned by eye, and light whose thresholds and strengths
         // were tuned on encoded values.
         Block::Grade
@@ -124,7 +126,8 @@ pub(crate) const fn space(block: Block) -> Option<Space> {
         | Block::SubjectFlames
         | Block::SubjectSparks
         | Block::SubjectEcho
-        | Block::Fractal => Some(Space::Display),
+        | Block::Fractal
+        | Block::Dissolve => Some(Space::Display),
     }
 }
 
@@ -248,6 +251,12 @@ const SHADER: &str = concat!(
     include_str!("../shaders/effects/noise/fractal.wgsl"),
     "\n",
     include_str!("../shaders/effects/noise/displace.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/noise/dissolve.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/distort/polar.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/distort/offset.wgsl"),
     "\n",
     include_str!("../shaders/effects/base/entry.wgsl"),
     "\n",

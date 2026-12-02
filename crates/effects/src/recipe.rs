@@ -240,6 +240,16 @@ pub enum Block {
     /// earlier (`with`), whose red and green push across and down, or
     /// whose brightness pushes one way.
     Displace,
+    /// The picture eaten away along a noise front as `progress` goes 0 to
+    /// 1, with a glowing rim on the front, showing a kept picture behind
+    /// it (`with`) or nothing.
+    Dissolve,
+    /// The picture wrapped round a point, its bottom edge in the middle,
+    /// as a tunnel or a little planet; or a round picture unrolled flat.
+    Polar,
+    /// The picture slid across and down, what leaves one side coming back
+    /// on the other.
+    Offset,
 }
 
 /// One parameter of a block: its name, its value when a recipe leaves it
@@ -973,6 +983,53 @@ const DISPLACE: &[Param] = &[
     param("edge", 0.0, 0.0, 2.0),
 ];
 
+/// `progress` 0 shows the whole picture and 1 none of it; `soft` is how
+/// far the front fades, in the noise's own 0 to 1. The front follows the
+/// fractal block's noise: `kind`, `size`, `detail`, `time`, `seed`, `x`,
+/// `y`, `stretch` and `angle`. `edge` is the width of the rim of light
+/// ahead of the front, in the noise's 0 to 1, in `red`, `green`, `blue`.
+const DISSOLVE: &[Param] = &[
+    param("progress", 0.0, 0.0, 1.0),
+    param("soft", 0.03, 0.0, 0.5),
+    param("kind", 0.0, 0.0, 3.0),
+    param("size", 0.3, 0.01, 4.0),
+    param("detail", 5.0, 1.0, 8.0),
+    param("time", 0.0, 0.0, 86_400.0),
+    param("seed", 1.0, 0.0, 1000.0),
+    param("x", 0.0, -1000.0, 1000.0),
+    param("y", 0.0, -1000.0, 1000.0),
+    param("stretch", 1.0, 0.1, 10.0),
+    param("angle", 0.0, -180.0, 180.0),
+    param("edge", 0.0, 0.0, 0.3),
+    param("red", 1.0, 0.0, 1.0),
+    param("green", 0.55, 0.0, 1.0),
+    param("blue", 0.15, 0.0, 1.0),
+];
+
+/// `mode` 0 wraps the picture round the point (`x`, `y`, shares of the
+/// frame from its middle), its bottom edge at the point and its top at
+/// the corners; 1 unrolls a round picture about the point flat. `amount`
+/// 0 leaves the picture and 1 is the whole change. `turn` turns it
+/// (degrees) and `repeat` goes round that many times. `mirror` 1 goes
+/// across the picture and back each time round, so where its two sides
+/// meet shows no seam.
+const POLAR: &[Param] = &[
+    param("amount", 0.0, 0.0, 1.0),
+    param("mode", 0.0, 0.0, 1.0),
+    param("x", 0.0, -0.5, 0.5),
+    param("y", 0.0, -0.5, 0.5),
+    param("turn", 0.0, -3600.0, 3600.0),
+    param("repeat", 1.0, 1.0, 8.0),
+    param("mirror", 0.0, 0.0, 1.0),
+];
+
+/// `x` and `y` slide the picture by shares of the frame's width and
+/// height; a whole share brings it back to where it was.
+const OFFSET: &[Param] = &[
+    param("x", 0.0, -1000.0, 1000.0),
+    param("y", 0.0, -1000.0, 1000.0),
+];
+
 /// `distance` is how far the copies sway apart, in shorter sides, and
 /// `speed` how many times a second they sway.
 const SUBJECT_ECHO: &[Param] = &[
@@ -990,7 +1047,7 @@ const SUBJECT_ECHO: &[Param] = &[
 
 impl Block {
     /// Every block, in the order of their codes.
-    pub const ALL: [Self; 65] = [
+    pub const ALL: [Self; 68] = [
         Self::Transform,
         Self::RgbSplit,
         Self::Slices,
@@ -1056,6 +1113,9 @@ impl Block {
         Self::SubjectEcho,
         Self::Fractal,
         Self::Displace,
+        Self::Dissolve,
+        Self::Polar,
+        Self::Offset,
     ];
 
     /// The parameters in the order the shader reads them.
@@ -1127,6 +1187,9 @@ impl Block {
             Self::SubjectEcho => SUBJECT_ECHO,
             Self::Fractal => FRACTAL,
             Self::Displace => DISPLACE,
+            Self::Dissolve => DISSOLVE,
+            Self::Polar => POLAR,
+            Self::Offset => OFFSET,
         }
     }
 
@@ -1149,7 +1212,7 @@ impl Block {
     /// others read one only when they name it.
     #[must_use]
     pub const fn reads_picture(self) -> bool {
-        matches!(self, Self::Blend | Self::Displace)
+        matches!(self, Self::Blend | Self::Displace | Self::Dissolve)
     }
 
     /// The first recipe format that may name this block. An older app
@@ -1157,7 +1220,9 @@ impl Block {
     #[must_use]
     pub const fn since(self) -> u32 {
         match self {
-            Self::Fractal | Self::Displace => NOISE_VERSION,
+            Self::Fractal | Self::Displace | Self::Dissolve | Self::Polar | Self::Offset => {
+                NOISE_VERSION
+            }
             _ => 1,
         }
     }
@@ -1231,6 +1296,9 @@ impl Block {
             Self::SubjectEcho => 62,
             Self::Fractal => 63,
             Self::Displace => 64,
+            Self::Dissolve => 65,
+            Self::Polar => 66,
+            Self::Offset => 67,
         }
     }
 }
@@ -1520,8 +1588,9 @@ pub struct Pass {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub save: Option<String>,
     /// The kept picture a [`Block::Blend`] pass lays over (none is
-    /// [`ORIGINAL`]), or the map a [`Block::Displace`] pass moves the
-    /// picture by (none is its own noise).
+    /// [`ORIGINAL`]), the map a [`Block::Displace`] pass moves the
+    /// picture by (none is its own noise), or the picture a
+    /// [`Block::Dissolve`] uncovers (none is nothing).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub with: Option<String>,
 }

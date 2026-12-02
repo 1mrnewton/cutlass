@@ -898,6 +898,82 @@ pub(crate) fn painted(
     })
 }
 
+/// How many box blurs, one after another, soften a clip off the camera's
+/// focus: three come close to a Gaussian, on both drawing paths.
+pub const DEFOCUS_PASSES: u32 = 3;
+
+/// The widest a camera's lens opens at a blur of 1, as a share of the
+/// canvas width: a row 0.4 half widths behind the focus is drawn with a
+/// blur about 2.5% of the canvas across.
+const DEFOCUS_APERTURE: f64 = 0.2;
+
+/// The most a clip is softened, a blur this share of the canvas width
+/// across, however far it is from the focus.
+const DEFOCUS_WIDEST: f64 = 0.08;
+
+/// What the camera seeing the canvas at one time keeps sharp, and how
+/// soft it draws the rest: a thin lens, focused on a depth in the scene.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Defocus {
+    /// The camera's depth and the depth it keeps sharp, in canvas pixels
+    /// toward the viewer.
+    camera: f64,
+    focus: f64,
+    /// The lens opening times its focal length, in square canvas pixels.
+    spread: f64,
+    widest: f64,
+}
+
+impl Defocus {
+    /// The focus of the camera seeing the canvas at `time`, on a canvas
+    /// this size; `None` when it draws everything sharp.
+    pub(crate) fn at(draft: &Draft, time: Micros, canvas: (u32, u32)) -> Option<Self> {
+        let focus = cutlass_model::focus_at(draft, time)?;
+        if focus.blur <= 0.0 {
+            return None;
+        }
+        let camera = Camera::of(cutlass_model::camera_at(draft, time), canvas);
+        let cw = f64::from(canvas.0);
+        Some(Self {
+            camera: camera.at[2],
+            focus: focus.depth * cw / 2.0,
+            spread: focus.blur * DEFOCUS_APERTURE * cw * camera.focal,
+            widest: DEFOCUS_WIDEST * cw,
+        })
+    }
+
+    /// The half width, in canvas pixels, of each of the
+    /// [`DEFOCUS_PASSES`] box blurs that soften `segment` at `time`: 0 for
+    /// a clip drawn sharp, flat, or at or behind the camera. A clip's
+    /// whole picture is as soft as its middle's depth calls for, and
+    /// depth is along the scene's own z, so a turned camera keeps a clip
+    /// at its focus sharp.
+    pub(crate) fn radius(&self, draft: &Draft, segment: &Segment, time: Micros) -> u32 {
+        if !segment.clip.space.on {
+            return 0;
+        }
+        let Some((clip, _)) = cutlass_model::animated_at(draft, segment, time) else {
+            return 0;
+        };
+        let cw = self.widest / DEFOCUS_WIDEST;
+        let away = self.camera - clip.space.z * cw / 2.0;
+        let focus = self.camera - self.focus;
+        if !(away > 0.0 && focus > 0.0) {
+            return 0;
+        }
+        // A point `away` from a thin lens focused `focus` away is drawn as
+        // a disc this wide; three box blurs each about a quarter of it
+        // wide spread a point about as far.
+        let across = (self.spread * (away - focus).abs() / (away * focus)).min(self.widest);
+        let radius = (across / 4.0).round();
+        if radius.is_finite() && radius >= 1.0 {
+            radius as u32
+        } else {
+            0
+        }
+    }
+}
+
 /// Visible video segments whose target covers `time`.
 ///
 /// A segment already in `clips` is sampled from that file. A failed open is
@@ -3350,6 +3426,96 @@ mod tests {
 
     fn near(a: (f64, f64), b: (f64, f64)) -> bool {
         (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6
+    }
+
+    /// A 1920 by 1080 draft with a camera over a card at depth `z`, the
+    /// camera keeping `focus` sharp with `blur`.
+    fn focused(z: f64, focus: f64, blur: f64) -> Draft {
+        use cutlass_session::Request;
+        let mut draft = Draft::empty("D");
+        draft.canvas_config.width = 1920;
+        draft.canvas_config.height = 1080;
+        draft.tracks[0]
+            .segments
+            .push(Segment::new("card", "card", TimeRange::new(0, 1_000_000)));
+        let mut session = cutlass_session::Session::open(draft);
+        session
+            .apply(
+                0,
+                &[
+                    Request::AddCamera {
+                        track_id: "cameras".into(),
+                        segment_id: "camera".into(),
+                        material_id: "lens".into(),
+                        start: Micros(0),
+                        duration: Micros(1_000_000),
+                        lens: CAMERA_LENS_MM,
+                        preset: None,
+                    },
+                    Request::SetCameraFocus {
+                        segment_id: "camera".into(),
+                        depth: focus,
+                        blur,
+                    },
+                ],
+            )
+            .expect("camera");
+        let mut draft = session.draft().clone();
+        let card = draft
+            .tracks
+            .iter_mut()
+            .flat_map(|track| &mut track.segments)
+            .find(|segment| segment.id.as_str() == "card")
+            .expect("card");
+        card.clip.space.on = true;
+        card.clip.space.z = z;
+        draft
+    }
+
+    fn soft(draft: &Draft) -> u32 {
+        let card = draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| segment.id.as_str() == "card")
+            .expect("card");
+        Defocus::at(draft, Micros(0), (1920, 1080))
+            .map_or(0, |defocus| defocus.radius(draft, card, Micros(0)))
+    }
+
+    #[test]
+    fn a_card_off_the_cameras_focus_is_softer_the_farther_it_is() {
+        // All sharp with no blur, or no camera at all.
+        assert_eq!(
+            Defocus::at(&focused(-0.8, 0.0, 0.0), Micros(0), (1920, 1080)),
+            None
+        );
+        assert_eq!(
+            Defocus::at(&Draft::empty("D"), Micros(0), (1920, 1080)),
+            None
+        );
+        // At the focus it is sharp; behind it, softer the farther.
+        assert_eq!(soft(&focused(-0.8, -0.8, 1.0)), 0);
+        let near = soft(&focused(-0.4, 0.0, 1.0));
+        let far = soft(&focused(-1.6, 0.0, 1.0));
+        assert!(0 < near && near < far, "{near} {far}");
+        // About 2.5% of the width across a row behind at full blur, each
+        // of the three boxes a quarter of that.
+        assert_eq!(near, 12);
+        // Less blur, less soft; in front of the focus is soft too.
+        assert!(soft(&focused(-1.6, 0.0, 0.3)) < far);
+        assert!(soft(&focused(0.4, 0.0, 1.0)) > 0);
+        // No more than the widest, however far.
+        assert_eq!(soft(&focused(-40.0, 1.0, 1.0)), 38);
+        // A flat card is never softened, nor one behind the camera.
+        let mut flat = focused(-0.8, 0.0, 1.0);
+        for segment in flat.tracks.iter_mut().flat_map(|track| &mut track.segments) {
+            if segment.id.as_str() == "card" {
+                segment.clip.space.on = false;
+            }
+        }
+        assert_eq!(soft(&flat), 0);
+        assert_eq!(soft(&focused(4.0, 0.0, 1.0)), 0);
     }
 
     /// A camera clip that has not moved is the default camera, and leaves a

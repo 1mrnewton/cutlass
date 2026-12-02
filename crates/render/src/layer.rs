@@ -163,6 +163,10 @@ pub enum Layer<'a> {
     /// Everything drawn before it in the same list, kept only where a
     /// clip's selection is.
     Select(crate::Selected<'a>),
+    /// Everything drawn before it in the same list, softened as a clip off
+    /// the camera's focus is: [`cutlass_eval::DEFOCUS_PASSES`] box blurs of
+    /// this half width in canvas pixels.
+    Defocus(u32),
     /// Everything drawn before it in the same list, lit again from a depth
     /// picture stretched to the canvas. It reads the canvas at the size it
     /// is drawn, so it belongs on a [`Layer::Nested`] canvas, which is

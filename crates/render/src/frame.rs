@@ -103,6 +103,7 @@ fn layers_of(frame: &FrameLayers) -> Result<Vec<Layer<'_>>, RenderError> {
                 frame: cut.frame,
             }),
             GpuSource::Package(pass) => Layer::Package(pass),
+            GpuSource::Defocus(radius) => Layer::Defocus(*radius),
             GpuSource::Relight { depth, lighting } => Layer::Relight(crate::Relit {
                 depth: Rgba {
                     width: depth.width(),

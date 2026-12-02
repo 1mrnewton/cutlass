@@ -58,6 +58,10 @@ pub enum GpuSource {
     Cut(CanvasMasks),
     /// Every layer before it, kept only where a clip's selection is.
     Select(SelectionCut),
+    /// Every layer before it, softened as a clip off the camera's focus
+    /// is: [`crate::DEFOCUS_PASSES`] box blurs of this half width in
+    /// canvas pixels.
+    Defocus(u32),
     /// Every layer before it, painted by an effect package's stand-in; for
     /// a blend package, the clip's fade before [`GpuSource::Blend`] mixes.
     Package(cutlass_effects::PackagePass),

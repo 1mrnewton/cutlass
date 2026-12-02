@@ -741,3 +741,84 @@ fn a_compound_over_a_blurred_copy_of_itself_matches() {
         "{sources:?}"
     );
 }
+
+/// The scene with a camera over it keeping the canvas plane sharp at full
+/// blur, and the orange clip, cut to a hard-edged square so it has an edge
+/// to soften, in 3D `z` half widths toward the viewer.
+fn focused(z: f64) -> Draft {
+    let mut draft = apply(
+        scene(),
+        &[
+            Request::SetMask {
+                segment_id: clip(),
+                material_id: "mask".into(),
+                mask: Some(Mask::new(MaskShape::Rectangle)),
+            },
+            Request::AddCamera {
+                track_id: "cameras".into(),
+                segment_id: "camera".into(),
+                material_id: "lens".into(),
+                start: Micros(0),
+                duration: Micros(1_000_000),
+                lens: cutlass_model::CAMERA_LENS_MM,
+                preset: None,
+            },
+            Request::SetCameraFocus {
+                segment_id: "camera".into(),
+                depth: 0.0,
+                blur: 1.0,
+            },
+        ],
+    );
+    let space = &mut orange(&mut draft).clip.space;
+    space.on = true;
+    space.z = z;
+    draft
+}
+
+#[test]
+fn a_clip_off_the_cameras_focus_is_as_soft_on_both_paths() {
+    let Some(renderer) = renderer() else {
+        return;
+    };
+    let defocused = |sources: &[GpuSource]| {
+        sources.iter().any(|source| match source {
+            GpuSource::Nested(child) | GpuSource::Blend { layers: child, .. } => child
+                .layers
+                .iter()
+                .any(|layer| matches!(layer.source, GpuSource::Defocus(radius) if radius > 0)),
+            _ => false,
+        })
+    };
+    // At the focus, the orange clip is as sharp as with no blur.
+    let at_focus = focused(0.0);
+    let (gpu, cpu, sources) = both(&renderer, &at_focus, 0);
+    let mut sharp = at_focus.clone();
+    sharp.materials.cameras[0].blur = 0.0;
+    assert_eq!(cpu, both(&renderer, &sharp, 0).1, "sharp at its focus");
+    agree("at the focus", &gpu, &cpu);
+    assert!(!defocused(&sources));
+    // Behind it, softened alike; the blue clip, flat, stays sharp.
+    let behind = focused(-1.6);
+    let plain = {
+        let mut sharp = behind.clone();
+        sharp.materials.cameras[0].blur = 0.0;
+        both(&renderer, &sharp, 0).1
+    };
+    let (gpu, cpu, sources) = both(&renderer, &behind, 0);
+    assert_ne!(cpu, plain, "softened");
+    agree("behind the focus", &gpu, &cpu);
+    assert!(defocused(&sources), "{sources:?}");
+    // Softened before it mixes with what is below.
+    let screened = apply(
+        behind,
+        &[Request::SetBlend {
+            segment_id: clip(),
+            material_id: "mix".into(),
+            mode: "blend-screen".to_owned(),
+        }],
+    );
+    let (gpu, cpu, sources) = both(&renderer, &screened, 0);
+    agree("softened and screened", &gpu, &cpu);
+    assert!(defocused(&sources), "{sources:?}");
+}

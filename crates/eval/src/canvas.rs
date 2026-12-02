@@ -180,6 +180,23 @@ pub(crate) fn cover_size(
     }
 }
 
+/// `picture` softened as a clip off the camera's focus is: the
+/// [`crate::media::DEFOCUS_PASSES`] box blurs of half width `radius`, as
+/// the GPU path draws it.
+pub(crate) fn defocused(picture: CpuBytes, radius: u32) -> CpuBytes {
+    if radius == 0 {
+        return picture;
+    }
+    let (width, height) = (picture.width(), picture.height());
+    let mut pixels = picture.rgba().to_vec();
+    for _ in 0..crate::media::DEFOCUS_PASSES {
+        if box_blur(&mut pixels, width, height, radius).is_none() {
+            return picture;
+        }
+    }
+    CpuBytes::new(width, height, pixels).unwrap_or(picture)
+}
+
 /// Separable box blur. Samples past an edge repeat that edge.
 fn box_blur(pixels: &mut [u8], width: u32, height: u32, radius: u32) -> Option<()> {
     if radius == 0 {

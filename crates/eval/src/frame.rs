@@ -282,6 +282,7 @@ fn gpu_layers(
         .any(|(_, mark)| matches!(mark.source, crate::gpu::GpuSource::BodyEffect { .. }));
     let mut below: Vec<GpuLayer> = Vec::new();
     let mut effects = marks.into_iter().peekable();
+    let defocus = crate::media::Defocus::at(draft, time, (extent.width, extent.height));
     if let Some(pixel) = draft
         .canvas_config
         .background
@@ -397,10 +398,23 @@ fn gpu_layers(
                 }),
             }
         }));
-        let mode = draft
+        let segment = draft
             .tracks
             .get(layer.key.1)
-            .and_then(|track| track.segments.get(layer.key.2))
+            .and_then(|track| track.segments.get(layer.key.2));
+        // Off the camera's focus, the clip and its own work are softened
+        // together, before it lands or mixes.
+        let soft = defocus
+            .zip(segment)
+            .map_or(0, |(defocus, segment)| defocus.radius(draft, segment, time));
+        if soft > 0 {
+            own.push(GpuLayer::cut(
+                crate::GpuSource::Defocus(soft),
+                extent.width,
+                extent.height,
+            ));
+        }
+        let mode = segment
             .and_then(|segment| cutlass_effects::segment_blend(draft, segment))
             .or(package_blend);
         if drawn.is_empty() {

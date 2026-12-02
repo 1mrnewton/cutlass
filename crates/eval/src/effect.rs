@@ -96,14 +96,16 @@ pub(crate) fn present<D: Device>(
     stack: &[StackLayer<'_>],
 ) -> Result<Frame, EvalError<D::Error>> {
     let marks = global_marks(draft, time, extent, stack);
-    let filtered = stack.iter().any(|layer| {
-        !matches!(
-            clip_filter(draft, layer.track_index, layer.segment_index),
-            ClipFilter::None
-        ) || clip_adjust(draft, layer.track_index, layer.segment_index, time).is_some()
-            || !clip_masks(draft, layer.track_index, layer.segment_index).is_empty()
-            || clip_has_selection(draft, layer.track_index, layer.segment_index)
-    });
+    let defocus = crate::media::Defocus::at(draft, time, (extent.width, extent.height));
+    let filtered = defocus.is_some()
+        || stack.iter().any(|layer| {
+            !matches!(
+                clip_filter(draft, layer.track_index, layer.segment_index),
+                ClipFilter::None
+            ) || clip_adjust(draft, layer.track_index, layer.segment_index, time).is_some()
+                || !clip_masks(draft, layer.track_index, layer.segment_index).is_empty()
+                || clip_has_selection(draft, layer.track_index, layer.segment_index)
+        });
     let canvas = project_canvas(
         draft.canvas_config.background.as_deref(),
         extent.width,
@@ -125,6 +127,7 @@ pub(crate) fn present<D: Device>(
         time,
         device,
         extent,
+        defocus,
     };
     let mut base = canvas;
     let mut batch = Vec::new();
@@ -178,6 +181,7 @@ struct Pass<'a, D: Device> {
     time: Micros,
     device: &'a mut D,
     extent: Extent,
+    defocus: Option<crate::media::Defocus>,
 }
 
 fn push_visual<'a, D: Device>(
@@ -200,6 +204,9 @@ fn push_visual<'a, D: Device>(
     let masks = clip_masks(pass.draft, layer.track_index, layer.segment_index);
     // Decoded once for this frame, not once per sample.
     let selection = cutlass_effects::segment_selection(pass.draft, segment);
+    let soft = pass
+        .defocus
+        .map_or(0, |defocus| defocus.radius(pass.draft, segment, pass.time));
     let draft = pass.draft;
     let sample = |time| {
         let input = sample_cpu(layer.source, time)?;
@@ -213,37 +220,43 @@ fn push_visual<'a, D: Device>(
             let drawn = drawn_masks(draft, segment, cutlass_effects::MASK, time);
             masked(&drawn, draft, segment, input, time)
         };
-        Some(match selection.as_ref() {
+        let input = match selection.as_ref() {
             Some(selection) => selected(selection, draft, segment, input, time),
             None => input,
-        })
+        };
+        Some(input)
     };
+    // Off the camera's focus, the clip and its own work are softened
+    // together, before it lands or mixes.
+    let soften = |input: CpuBytes| crate::canvas::defocused(input, soft);
     match filter {
-        ClipFilter::None if adjust.is_none() && masks.is_empty() && selection.is_none() => {
+        ClipFilter::None
+            if adjust.is_none() && masks.is_empty() && selection.is_none() && soft == 0 =>
+        {
             batch.push(Slot::Borrowed(layer.source));
         }
         ClipFilter::None => {
             if let Some(input) = sample(pass.time) {
-                batch.push(Slot::Owned(input));
+                batch.push(Slot::Owned(soften(input)));
             }
         }
         ClipFilter::Unary => {
             if let Some(input) = sample(pass.time) {
-                batch.push(Slot::Owned(apply_unary(
+                batch.push(Slot::Owned(soften(apply_unary(
                     pass.store,
                     pass.draft,
                     segment,
                     input,
                     pass.extent,
                     pass.time,
-                )));
+                ))));
             }
         }
         ClipFilter::Blend => {
             let frame = paint(pass.device, pass.extent, pass.time, base.take(), batch)?;
             batch.clear();
             let backdrop = cpu_of(frame, pass.extent)?;
-            let Some(input) = sample(pass.time) else {
+            let Some(input) = sample(pass.time).map(soften) else {
                 *base = Some(backdrop);
                 return Ok(());
             };

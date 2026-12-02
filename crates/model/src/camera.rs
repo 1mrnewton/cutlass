@@ -113,6 +113,60 @@ pub fn blades_at(draft: &Draft, time: Micros) -> u8 {
     }
 }
 
+/// The id of the camera row [`lend_camera`] puts on a child draft.
+pub const LENT_CAMERA_ROW: &str = "cutlass-lent-camera";
+
+/// `child`, the draft a compound clip shows at `child_time` while its
+/// parent is at `time`, seen by the camera seeing the parent then, so the
+/// child's clips in 3D keep their depth under it: a copy of the child with
+/// a camera row on top holding that camera clip, moved in time so its
+/// keys, move and focus read at `child_time` as they do in the parent at
+/// `time`, its material, and the parent's easing curves the child lacks.
+/// `None` when the child has a camera row of its own, which it keeps
+/// seeing through, or no camera clip sees the parent then.
+#[must_use]
+pub fn lend_camera(
+    parent: &Draft,
+    time: Micros,
+    child: &Draft,
+    child_time: Micros,
+) -> Option<Draft> {
+    if child
+        .tracks
+        .iter()
+        .any(|track| track.kind == TrackType::Camera)
+    {
+        return None;
+    }
+    let (segment, _) = seeing(parent, time)?;
+    let Some(MaterialRef::Camera(material)) = parent.materials.get(segment.material_id.as_str())
+    else {
+        return None;
+    };
+    let mut lent = child.clone();
+    let mut clip = segment.clone();
+    let shift = child_time.0.checked_sub(time.0)?;
+    clip.target.start = Micros(clip.target.start.0.checked_add(shift)?);
+    let mut row = crate::Track::main(LENT_CAMERA_ROW);
+    row.kind = TrackType::Camera;
+    row.segments.push(clip);
+    lent.tracks.insert(0, row);
+    lent.materials
+        .cameras
+        .retain(|camera| camera.id != material.id);
+    lent.materials.cameras.push(material.clone());
+    for graph in &parent.keyframe_graph_list {
+        if !lent
+            .keyframe_graph_list
+            .iter()
+            .any(|own| own.id == graph.id)
+        {
+            lent.keyframe_graph_list.push(graph.clone());
+        }
+    }
+    Some(lent)
+}
+
 /// The camera clip seeing the canvas at `time`, and where it is.
 fn seeing(draft: &Draft, time: Micros) -> Option<(&Segment, CameraAt)> {
     draft
@@ -223,6 +277,42 @@ mod tests {
             });
         }
         draft
+    }
+
+    #[test]
+    fn a_child_draft_borrows_the_camera_seeing_its_parent() {
+        let mut parent = cameras(&[("cam", 1_000_000, 35.0)]);
+        let segment = &mut parent.tracks[0].segments[0];
+        put_key(segment, CAMERA_LENS_KEY, Micros(0), 24.0);
+        put_key(segment, CAMERA_LENS_KEY, Micros(1_000_000), 48.0);
+        parent.materials.cameras[0].focus = -0.5;
+        parent.materials.cameras[0].blur = 0.4;
+        parent.materials.cameras[0].blades = 6;
+        let child = Draft::empty("child");
+        // The parent at 1.25 s shows the child at 0.1 s.
+        let lent = lend_camera(&parent, Micros(1_250_000), &child, Micros(100_000)).unwrap();
+        assert_eq!(lent.tracks[0].id.as_str(), LENT_CAMERA_ROW);
+        assert_eq!(lent.tracks.len(), child.tracks.len() + 1);
+        let here = |draft: &Draft, at| {
+            (
+                camera_at(draft, Micros(at)),
+                focus_at(draft, Micros(at)),
+                blades_at(draft, Micros(at)),
+            )
+        };
+        assert_eq!(here(&lent, 100_000), here(&parent, 1_250_000));
+        assert_eq!(camera_at(&lent, Micros(100_000)).unwrap().lens, 30.0);
+        // No camera sees the parent before 1 s; a child with its own
+        // camera row keeps it.
+        assert_eq!(
+            lend_camera(&parent, Micros(500_000), &child, Micros(0)),
+            None
+        );
+        let own = cameras(&[("own", 0, 85.0)]);
+        assert_eq!(
+            lend_camera(&parent, Micros(1_250_000), &own, Micros(0)),
+            None
+        );
     }
 
     #[test]

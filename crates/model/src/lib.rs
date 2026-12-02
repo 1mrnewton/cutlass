@@ -42,8 +42,8 @@ pub use animation::{
 };
 pub use bin::{BinFolder, BinLink, BinPath, VirtualStore};
 pub use camera::{
-    CAMERA_BLUR_KEY, CAMERA_FOCUS_KEY, CAMERA_LENS_KEY, CameraAt, CameraFocus, blades_at,
-    camera_at, camera_of, camera_pose, focus_at, focus_of,
+    CAMERA_BLUR_KEY, CAMERA_FOCUS_KEY, CAMERA_LENS_KEY, CameraAt, CameraFocus, LENT_CAMERA_ROW,
+    blades_at, camera_at, camera_of, camera_pose, focus_at, focus_of, lend_camera,
 };
 pub use camera_preset::{
     CAMERA_PRESETS, CAMERA_REACH, CameraMotion, CameraMove, CameraPreset, camera_preset,

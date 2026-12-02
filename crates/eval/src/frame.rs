@@ -568,16 +568,24 @@ fn with_layers<D: Device, T>(
         pass.time,
         pass.clips.shapes(),
     ));
+    let mut texts = text_layers(
+        draft,
+        pass.fonts,
+        extent.width,
+        extent.height,
+        pass.time,
+        pass.clips.texts(),
+    );
+    // Colour clips in 3D are cards, placed as titles are.
+    texts.extend(crate::sources::solid_cards(
+        draft,
+        extent.width,
+        extent.height,
+        pass.time,
+    ));
     let mut layers = ordered(
         solid_layers(draft, extent.width, extent.height, pass.time),
-        text_layers(
-            draft,
-            pass.fonts,
-            extent.width,
-            extent.height,
-            pass.time,
-            pass.clips.texts(),
-        ),
+        texts,
         video_layers(
             draft,
             pass.media,
@@ -1572,6 +1580,10 @@ mod tests {
         camera: Option<cutlass_model::CameraAt>,
     ) -> Draft {
         let mut draft = color_clip("0xFFFF0000", false);
+        // Room for the clips in 3D, cards the canvas's size, to overlap
+        // across its middle.
+        draft.canvas_config.width = 40;
+        draft.canvas_config.height = 20;
         draft.materials.material_colors.push(MaterialColorConfig {
             id: "blue".into(),
             is_color_clip: true,
@@ -1613,7 +1625,12 @@ mod tests {
     /// camera decides which is nearer.
     #[test]
     fn clips_in_space_are_drawn_farthest_first() {
-        let top = |draft: &Draft| pixels(draft, 0)[0..4].to_vec();
+        // A pixel 0.4 half widths right of the middle, inside both cards
+        // in every case here.
+        let top = |draft: &Draft| {
+            let at = (10 * 40 + 28) * 4;
+            pixels(draft, 0)[at..at + 4].to_vec()
+        };
         let (blue, red) = (vec![0, 0, 255, 255], vec![255, 0, 0, 255]);
         assert_eq!(top(&two_in_space(None, None, None)), blue, "rows decide");
         assert_eq!(
@@ -1630,7 +1647,7 @@ mod tests {
         assert_eq!(top(&two_in_space(None, Some(0.5), None)), blue);
         // Looking left, the red clip on the left is the farther.
         let left = cutlass_model::CameraAt {
-            pan: -40.0,
+            pan: -15.0,
             ..cutlass_model::CameraAt::DEFAULT
         };
         assert_eq!(top(&two_in_space(Some(-0.2), Some(0.0), Some(left))), blue);

@@ -53,6 +53,20 @@ impl PictureSource for PlacedText {
 }
 
 impl PlacedText {
+    /// `raster` placed on a canvas `canvas` wide and tall by `transform`.
+    pub(crate) const fn new(
+        raster: CpuBytes,
+        canvas: (u32, u32),
+        transform: crate::media::PictureTransform,
+    ) -> Self {
+        Self {
+            raster,
+            width: canvas.0,
+            height: canvas.1,
+            transform,
+        }
+    }
+
     /// See [`crate::media::depth_row`].
     pub(crate) fn depth_row(&self) -> Option<[f64; 3]> {
         let size = (self.raster.width(), self.raster.height());

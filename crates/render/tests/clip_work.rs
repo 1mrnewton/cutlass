@@ -858,3 +858,27 @@ fn a_clip_off_the_cameras_focus_is_as_soft_on_both_paths() {
     agree("softened and screened", &gpu, &cpu);
     assert!(defocused(&sources), "{sources:?}");
 }
+
+#[test]
+fn a_colour_clip_in_3d_is_a_card_on_both_paths() {
+    let Some(renderer) = renderer() else {
+        return;
+    };
+    let mut draft = scene();
+    let flat = both(&renderer, &draft, 0).1;
+    // Flat, the colour fills the canvas whatever its transform.
+    let corner = |rgba: &[u8]| rgba[..3].to_vec();
+    assert_eq!(corner(&flat), [0xE0, 0x8A, 0x2C]);
+    let space = &mut orange(&mut draft).clip.space;
+    space.on = true;
+    space.z = -0.3;
+    space.rotation_x = 20.0;
+    space.rotation_y = -30.0;
+    let (gpu, cpu, _) = both(&renderer, &draft, 0);
+    agree("a colour card", &gpu, &cpu);
+    // In 3D it is a card the canvas's size, shrunk and moved: the blue
+    // clip under it shows at the corner, and orange where the card is.
+    assert_eq!(corner(&cpu), [0x2A, 0x5F, 0xB0]);
+    let middle = ((HEIGHT / 2 * WIDTH + WIDTH / 2 + WIDTH / 10) * 4) as usize;
+    assert_eq!(&cpu[middle..middle + 3], [0xE0, 0x8A, 0x2C]);
+}

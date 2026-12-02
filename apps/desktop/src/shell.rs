@@ -876,6 +876,8 @@ pub struct Shell {
     session: Option<Session>,
     /// The levels above an open compound clip, the project first.
     outer: Vec<compound::Outer>,
+    /// The open inside seen through the camera above it.
+    lent: compound::Lent,
     /// The template clip whose slot strip the person hid.
     template_strip_hidden: Option<SegmentId>,
     /// A file the window should ask for, for a template clip.
@@ -1113,6 +1115,7 @@ impl Shell {
             waiting_imports: std::collections::VecDeque::new(),
             session: None,
             outer: Vec::new(),
+            lent: compound::Lent::default(),
             template_strip_hidden: None,
             template_ask: None,
             folder: None,
@@ -3010,6 +3013,15 @@ impl Shell {
             (None, Some(copy)) => (&**copy, &self.precompiled.cache, Some(main.revision())),
             (None, None) => (main, &self.preview_cache, Some(main.revision())),
         };
+        // Inside a compound clip, the camera above sees its clips.
+        let lent = render
+            .is_none()
+            .then(|| self.lent_session(session, Micros(time)))
+            .flatten();
+        let (session, preview_cache) = match &lent {
+            Some(copy) => (&**copy, &self.lent.cache),
+            None => (session, preview_cache),
+        };
         let readers = self.proxies.preview(&self.readers);
         let Some(gpu) = self.gpu.as_mut() else {
             return Ok(None);
@@ -3113,6 +3125,14 @@ impl Shell {
             (Some(render), _) => (&render.session, &self.renders.cache, None),
             (None, Some(copy)) => (&**copy, &self.precompiled.cache, Some(main.revision())),
             (None, None) => (main, &self.preview_cache, Some(main.revision())),
+        };
+        let lent = render
+            .is_none()
+            .then(|| self.lent_session(session, time))
+            .flatten();
+        let (session, cache) = match &lent {
+            Some(copy) => (&**copy, &self.lent.cache),
+            None => (session, cache),
         };
         let mut device = SoftwareDevice::new();
         let root = self.path.clone();
@@ -6936,7 +6956,8 @@ impl Shell {
     /// playhead. Hidden and locked rows and clear clips are passed over.
     #[must_use]
     pub fn stage_pick(&self, x: f64, y: f64) -> Option<SegmentId> {
-        let draft = self.draft()?;
+        let seen = self.seen_draft()?;
+        let draft = &*seen;
         let sizes = FaceSizes {
             draft,
             fonts: &*self.face,
@@ -6953,7 +6974,8 @@ impl Shell {
     /// playhead, in canvas pixels with y down. Other clips have none.
     #[must_use]
     pub fn stage_box(&self, segment_id: &SegmentId) -> Option<cutlass_editor::StageBox> {
-        let draft = self.draft()?;
+        let seen = self.seen_draft()?;
+        let draft = &*seen;
         let sizes = FaceSizes {
             draft,
             fonts: &*self.face,
@@ -6966,8 +6988,9 @@ impl Shell {
     /// playhead. A gesture still open is ended first.
     pub fn stage_begin(&mut self, segment_id: &SegmentId) -> Result<(), ShellError> {
         self.stage = None;
-        let draft = self.session_draft()?;
         self.refuse_locked(segment_id)?;
+        let seen = self.seen_draft().ok_or(ShellError::NoProject)?;
+        let draft = &*seen;
         let sizes = FaceSizes {
             draft,
             fonts: &*self.face,

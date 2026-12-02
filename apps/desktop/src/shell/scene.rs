@@ -13,12 +13,18 @@ impl Shell {
     /// nothing there is in 3D and no camera clip covers it.
     #[must_use]
     pub fn scene_map(&self, view: MapView) -> Option<SceneMap> {
-        let draft = self.draft()?;
+        let seen = self.seen_draft()?;
+        let draft = &*seen;
         let sizes = FaceSizes {
             draft,
             fonts: &*self.face,
         };
-        cutlass_editor::scene_map(draft, self.playhead, &sizes, view)
+        let mut map = cutlass_editor::scene_map(draft, self.playhead, &sizes, view)?;
+        // A camera lent from above is shown, but is not a clip here.
+        if matches!(seen, std::borrow::Cow::Owned(_)) {
+            map.camera.segment_id = None;
+        }
+        Some(map)
     }
 
     /// Where clip or camera `segment_id` stands at the playhead by its own

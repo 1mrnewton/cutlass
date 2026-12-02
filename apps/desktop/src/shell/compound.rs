@@ -6,9 +6,12 @@
 //! on the compound clip as one undo step. A save while inside writes the
 //! whole project with the inside as it is now.
 
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Instant;
 
-use cutlass_model::{Draft, MaterialId, MaterialRef, SegmentId};
+use cutlass_model::{Draft, MaterialId, MaterialRef, Micros, SegmentId};
 use cutlass_session::{Request, Session};
 
 use super::{Shell, ShellError, locate};
@@ -21,8 +24,26 @@ pub(crate) struct Outer {
     material_id: MaterialId,
     /// The inside as it was opened, so Back stores it only when it moved.
     opened: Draft,
-    playhead: cutlass_model::Micros,
+    playhead: Micros,
     saved: Option<(u64, Instant)>,
+}
+
+/// The open inside as the preview draws it while the levels above have a
+/// camera: a copy seeing through it, and the frames drawn from that copy.
+#[derive(Default)]
+pub(crate) struct Lent {
+    /// What the copy was made from (the drawn draft's id and revision and
+    /// each level's time) and the copy.
+    made: RefCell<Option<(LentKey, Rc<Session>)>>,
+    /// Pictures of the copy, apart from the timeline's.
+    pub(crate) cache: RefCell<cutlass_playback::FrameCache>,
+}
+
+#[derive(PartialEq, Eq)]
+struct LentKey {
+    draft: String,
+    revision: u64,
+    times: Vec<Micros>,
 }
 
 impl Shell {
@@ -135,7 +156,7 @@ impl Shell {
         });
         self.session = Some(opened);
         self.saved = Some((opened_at, Instant::now()));
-        self.swapped(cutlass_model::Micros(0));
+        self.swapped(Micros(0));
         Ok(())
     }
 
@@ -161,6 +182,83 @@ impl Shell {
         Ok(())
     }
 
+    /// Each open level's time while the inside is at `time`, outermost
+    /// first: where its compound clip shows that picture. `None` when a
+    /// level's clip shows no picture of it, or is put in 3D itself (a
+    /// card, whose camera does not reach inside).
+    fn outer_times(&self, time: Micros) -> Option<Vec<Micros>> {
+        let mut times = vec![time];
+        for outer in self.outer.iter().rev() {
+            let draft = outer.session.draft();
+            let (segment, _) = locate(draft, &outer.segment_id)?;
+            if segment.clip.space.on {
+                return None;
+            }
+            let map = cutlass_engine::placement_of(draft, segment).ok()?;
+            let inside = *times.last()?;
+            times.push(cutlass_engine::timeline_for_source(&map, inside)?);
+        }
+        times.reverse();
+        Some(times)
+    }
+
+    /// `inside`, the open inside at `time`, seen through the camera seeing
+    /// the project there, lent down through every open level, so its clips
+    /// in 3D keep the depth the project shows them at. `None` on the
+    /// project, or when no camera reaches the inside then (no camera
+    /// above, a clip in 3D on the way, or a camera row of its own).
+    pub(super) fn lent_inside(&self, inside: &Draft, time: Micros) -> Option<Draft> {
+        let times = self.outer_times(time)?;
+        let mut seen: Option<Draft> = None;
+        for (level, outer) in self.outer.iter().enumerate() {
+            let parent = seen.as_ref().unwrap_or_else(|| outer.session.draft());
+            let child = match self.outer.get(level + 1) {
+                Some(next) => next.session.draft(),
+                None => inside,
+            };
+            let (&at, &child_at) = (times.get(level)?, times.get(level + 1)?);
+            seen = cutlass_model::lend_camera(parent, at, child, child_at);
+        }
+        seen
+    }
+
+    /// The open draft as clips are seen on the preview at the playhead:
+    /// inside a compound clip, through the project's camera.
+    pub(super) fn seen_draft(&self) -> Option<Cow<'_, Draft>> {
+        let draft = self.draft()?;
+        Some(match self.lent_inside(draft, self.playhead) {
+            Some(lent) => Cow::Owned(lent),
+            None => Cow::Borrowed(draft),
+        })
+    }
+
+    /// The session the preview draws `base` from at `time` inside a
+    /// compound clip a camera above reaches, and its frames: a copy made
+    /// again only when `base` or a level's time moves. `None` on the
+    /// project or where no camera reaches.
+    pub(super) fn lent_session(&self, base: &Session, time: Micros) -> Option<Rc<Session>> {
+        let times = self.outer_times(time)?;
+        let key = LentKey {
+            draft: base.draft().id.to_string(),
+            revision: base.revision(),
+            times,
+        };
+        if let Some((made, session)) = self.lent.made.borrow().as_ref()
+            && *made == key
+        {
+            return Some(Rc::clone(session));
+        }
+        let mut copy = self.lent_inside(base.draft(), time)?;
+        // Its own id per copy, so a picture drawn from one is never taken
+        // for another's.
+        let shifts: Vec<String> = key.times.iter().map(|at| at.0.to_string()).collect();
+        copy.id = format!("{}-lent-{}-{}", key.draft, key.revision, shifts.join("-")).into();
+        let session = Rc::new(Session::open(copy));
+        self.lent.cache.borrow_mut().clear();
+        *self.lent.made.borrow_mut() = Some((key, Rc::clone(&session)));
+        Some(session)
+    }
+
     /// The project's draft with every open inside stored in place: what a
     /// save writes.
     pub(super) fn root_draft(&self) -> Option<Draft> {
@@ -183,11 +281,13 @@ impl Shell {
 
     /// The window shows another session now: what it drew and played for
     /// the last one goes.
-    fn swapped(&mut self, playhead: cutlass_model::Micros) {
+    fn swapped(&mut self, playhead: Micros) {
         self.pause();
         self.lanes_cache.replace(None);
         self.bars_cache.replace(None);
         self.preview_cache.borrow_mut().clear();
+        *self.lent.made.borrow_mut() = None;
+        self.lent.cache.borrow_mut().clear();
         self.transport.forget_mixer();
         self.transport.forget_files();
         self.selection.clear();
@@ -272,6 +372,102 @@ mod tests {
         assert_eq!(words(&desktop), ["Hello", "There"]);
         desktop.undo().unwrap();
         assert_eq!(words(&desktop), ["Hello", "World"]);
+    }
+
+    #[test]
+    fn an_opened_compound_is_seen_through_the_projects_camera() {
+        let temp = Temp::new();
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 160;
+        draft.canvas_config.height = 90;
+        let mut video = MaterialVideo::new("v");
+        video.path = "clip.mp4".to_owned();
+        (video.width, video.height) = (160, 90);
+        video.duration = Micros(5_000_000);
+        draft.materials.videos.push(video);
+        let mut card = Segment::new("card", "v", TimeRange::new(0, 5_000_000));
+        card.source_range = Some(TimeRange::new(0, 5_000_000));
+        card.clip.space.on = true;
+        card.clip.space.z = -0.3;
+        card.clip.space.rotation_y = 30.0;
+        draft.tracks[0].segments.push(card);
+        Folder::new(draft).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.add_camera("camera:cutlass-camera-push-in").unwrap();
+        desktop.set_camera_pan(-20.0).unwrap();
+        let card = SegmentId::new("card");
+        desktop.seek(Micros(1_000_000));
+        let seen = |desktop: &crate::shell::Shell| desktop.stage_box(&card).unwrap().seen.unwrap();
+        let outside = seen(&desktop);
+        desktop.select(Some(card.clone()));
+        desktop.create_compound().unwrap();
+        desktop.seek(Micros(1_000_000));
+        let parent = desktop.preview_bytes().unwrap();
+        desktop.open_compound().unwrap();
+        // The inside has no camera of its own: the project's one sees it,
+        // as the project shows it at the same time.
+        assert!(
+            desktop
+                .draft()
+                .unwrap()
+                .tracks
+                .iter()
+                .all(|track| track.kind != cutlass_model::TrackType::Camera)
+        );
+        desktop.seek(Micros(1_000_000));
+        let inside = seen(&desktop);
+        for (a, b) in inside
+            .corners
+            .unwrap()
+            .iter()
+            .zip(outside.corners.unwrap().iter())
+        {
+            assert!(
+                (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6,
+                "{inside:?} {outside:?}"
+            );
+        }
+        let picture = desktop.preview_bytes().unwrap();
+        assert_eq!(picture.rgba, parent.rgba, "drawn as the project shows it");
+        // The map shows that camera turned, but not as a clip here to move.
+        let camera = desktop
+            .scene_map(cutlass_editor::MapView::Top)
+            .unwrap()
+            .camera;
+        assert!(camera.look[0].abs() > 0.1, "{camera:?}");
+        assert_eq!(camera.segment_id, None);
+        // A compound inside it is seen through the same camera, lent down
+        // both levels.
+        desktop.select(Some(card.clone()));
+        desktop.create_compound().unwrap();
+        desktop.open_compound().unwrap();
+        assert_eq!(desktop.compound_depth(), 2);
+        desktop.seek(Micros(1_000_000));
+        let deeper = seen(&desktop);
+        for (a, b) in deeper
+            .corners
+            .unwrap()
+            .iter()
+            .zip(outside.corners.unwrap().iter())
+        {
+            assert!(
+                (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6,
+                "{deeper:?}"
+            );
+        }
+        assert_eq!(desktop.preview_bytes().unwrap().rgba, parent.rgba);
+        desktop.close_compound().unwrap();
+        // Back on the project, nothing lent stays.
+        desktop.close_compound().unwrap();
+        assert!(
+            desktop
+                .draft()
+                .unwrap()
+                .tracks
+                .iter()
+                .all(|track| { track.id.as_str() != cutlass_model::LENT_CAMERA_ROW })
+        );
     }
 
     #[test]

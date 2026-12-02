@@ -26,14 +26,18 @@ use serde::{Deserialize, Serialize};
 
 /// The recipe format this app reads. A recipe with a higher version needs
 /// blocks or fields this app does not have. Version 2 added eased keys,
-/// version 3 kept pictures and [`Block::Blend`], version 4 the clock curve.
-pub const RECIPE_VERSION: u32 = 4;
+/// version 3 kept pictures and [`Block::Blend`], version 4 the clock curve,
+/// version 5 the noise blocks ([`Block::Fractal`] and those that read a
+/// map).
+pub const RECIPE_VERSION: u32 = 5;
 /// The first version whose keys may name an [`Ease`].
 pub const EASE_VERSION: u32 = 2;
 /// The first version whose passes may save and blend pictures.
 pub const PICTURE_VERSION: u32 = 3;
 /// The first version whose values may be a clock.
 pub const CLOCK_VERSION: u32 = 4;
+/// The first version whose passes may run the noise blocks.
+pub const NOISE_VERSION: u32 = 5;
 /// The most names one list of passes may save pictures under.
 pub const MAX_SAVED: usize = 3;
 /// The picture as it entered the effect, which a blend may always read.
@@ -227,6 +231,10 @@ pub enum Block {
     /// Two coloured copies of the subject's shape behind it, swaying
     /// apart and back.
     SubjectEcho,
+    /// Fractal noise: soft clouds, turbulent creases, thin ridges or clouds
+    /// pushed through themselves, drawn from arithmetic alone and laid
+    /// on the picture, or used as its alpha.
+    Fractal,
 }
 
 /// One parameter of a block: its name, its value when a recipe leaves it
@@ -910,6 +918,32 @@ const SUBJECT_SPARKS: &[Param] = &[
     param("blue", 0.2, 0.0, 1.0),
 ];
 
+/// `kind` 0 is soft clouds, 1 turbulent creases, 2 thin bright ridges and
+/// 3 clouds pushed through themselves. `size` is the size of the biggest
+/// shapes and `x` and `y` slide them, in shorter sides; `detail` is how
+/// many layers of finer shapes lie on them. `time` makes them boil where
+/// they are: feed it a clock. `stretch` widens them along `angle`.
+/// `contrast`, `brightness` and `invert` shape the grey. `mode` lays it
+/// on: 0 the noise itself, 1 screened, 2 multiplied, 3 overlaid, 4 added,
+/// 5 as the picture's alpha, so the picture shows where the noise is
+/// bright. `amount` 0 leaves the picture.
+const FRACTAL: &[Param] = &[
+    param("amount", 0.0, 0.0, 1.0),
+    param("kind", 0.0, 0.0, 3.0),
+    param("size", 0.5, 0.01, 4.0),
+    param("detail", 5.0, 1.0, 8.0),
+    param("time", 0.0, 0.0, 86_400.0),
+    param("seed", 1.0, 0.0, 1000.0),
+    param("x", 0.0, -1000.0, 1000.0),
+    param("y", 0.0, -1000.0, 1000.0),
+    param("stretch", 1.0, 0.1, 10.0),
+    param("angle", 0.0, -180.0, 180.0),
+    param("contrast", 1.0, 0.0, 4.0),
+    param("brightness", 0.0, -1.0, 1.0),
+    param("invert", 0.0, 0.0, 1.0),
+    param("mode", 0.0, 0.0, 5.0),
+];
+
 /// `distance` is how far the copies sway apart, in shorter sides, and
 /// `speed` how many times a second they sway.
 const SUBJECT_ECHO: &[Param] = &[
@@ -927,7 +961,7 @@ const SUBJECT_ECHO: &[Param] = &[
 
 impl Block {
     /// Every block, in the order of their codes.
-    pub const ALL: [Self; 63] = [
+    pub const ALL: [Self; 64] = [
         Self::Transform,
         Self::RgbSplit,
         Self::Slices,
@@ -991,6 +1025,7 @@ impl Block {
         Self::SubjectFlames,
         Self::SubjectSparks,
         Self::SubjectEcho,
+        Self::Fractal,
     ];
 
     /// The parameters in the order the shader reads them.
@@ -1060,6 +1095,7 @@ impl Block {
             Self::SubjectFlames => SUBJECT_FLAMES,
             Self::SubjectSparks => SUBJECT_SPARKS,
             Self::SubjectEcho => SUBJECT_ECHO,
+            Self::Fractal => FRACTAL,
         }
     }
 
@@ -1075,6 +1111,16 @@ impl Block {
                 | Self::SubjectSparks
                 | Self::SubjectEcho
         )
+    }
+
+    /// The first recipe format that may name this block. An older app
+    /// reads a recipe that names it as one for a newer app.
+    #[must_use]
+    pub const fn since(self) -> u32 {
+        match self {
+            Self::Fractal => NOISE_VERSION,
+            _ => 1,
+        }
     }
 
     /// The number the shader switches on.
@@ -1144,6 +1190,7 @@ impl Block {
             Self::SubjectFlames => 60,
             Self::SubjectSparks => 61,
             Self::SubjectEcho => 62,
+            Self::Fractal => 63,
         }
     }
 }
@@ -1955,12 +2002,19 @@ pub(crate) fn least_version<'a>(curves: impl IntoIterator<Item = &'a Curve>) -> 
         .unwrap_or(1)
 }
 
-/// The lowest format version that can hold `passes`' kept pictures.
+/// The lowest format version that can hold `passes`: their blocks and
+/// their kept pictures.
 pub(crate) fn passes_version<'a>(passes: impl IntoIterator<Item = &'a Pass>) -> u32 {
-    let kept = passes
+    passes
         .into_iter()
-        .any(|pass| pass.block == Block::Blend || pass.save.is_some() || pass.with.is_some());
-    if kept { PICTURE_VERSION } else { 1 }
+        .map(|pass| {
+            let kept = pass.block == Block::Blend || pass.save.is_some() || pass.with.is_some();
+            pass.block
+                .since()
+                .max(if kept { PICTURE_VERSION } else { 1 })
+        })
+        .max()
+        .unwrap_or(1)
 }
 
 /// The names a list of passes has saved, in the order first saved: the
@@ -2941,10 +2995,38 @@ mod tests {
     }
 
     #[test]
+    fn a_noise_block_needs_version_five_and_a_newer_one_reads_as_newer() {
+        let noise = |version: u32| {
+            read(&format!(
+                r#"{{"version":{version},"id":"a","name":"A","passes":[{{"block":"fractal","params":{{"amount":1,"kind":3}}}}]}}"#
+            ))
+        };
+        assert!(matches!(noise(4), Err(RecipeError::Shape(_))));
+        let recipe = noise(5).unwrap();
+        assert_eq!(recipe.least_version(), 5);
+        let json = recipe.to_json().unwrap();
+        assert!(json.contains("\"version\": 5"), "{json}");
+        assert_eq!(read(&json).unwrap(), recipe);
+        assert_eq!(noise(6), Err(RecipeError::Newer(6)));
+        // A plain recipe still names the version it always did.
+        let plain = read(r#"{"version":1,"id":"a","name":"A","passes":[{"block":"blur"}]}"#);
+        assert_eq!(plain.unwrap().least_version(), 1);
+        assert!(matches!(
+            read(
+                r#"{"version":5,"id":"a","name":"A","passes":[{"block":"fractal","params":{"kind":4}}]}"#
+            ),
+            Err(RecipeError::Range { .. })
+        ));
+    }
+
+    #[test]
     fn a_newer_recipe_asks_for_an_update_even_with_blocks_this_app_lacks() {
+        let newer = super::RECIPE_VERSION + 1;
         assert_eq!(
-            read(r#"{"version":5,"id":"a","name":"A","passes":[{"block":"bloom"}]}"#),
-            Err(RecipeError::Newer(5))
+            read(&format!(
+                r#"{{"version":{newer},"id":"a","name":"A","passes":[{{"block":"bloom"}}]}}"#
+            )),
+            Err(RecipeError::Newer(newer))
         );
         assert!(matches!(
             read(r#"{"id":"a","name":"A","passes":[{"block":"blur"}]}"#),

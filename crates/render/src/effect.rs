@@ -122,7 +122,8 @@ pub(crate) const fn space(block: Block) -> Option<Space> {
         | Block::SubjectAura
         | Block::SubjectFlames
         | Block::SubjectSparks
-        | Block::SubjectEcho => Some(Space::Display),
+        | Block::SubjectEcho
+        | Block::Fractal => Some(Space::Display),
     }
 }
 
@@ -242,6 +243,8 @@ const SHADER: &str = concat!(
     include_str!("../shaders/effects/texture/halftone.wgsl"),
     "\n",
     include_str!("../shaders/effects/texture/prints.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/noise/fractal.wgsl"),
     "\n",
     include_str!("../shaders/effects/base/entry.wgsl"),
     "\n",
@@ -1194,6 +1197,9 @@ impl Effects {
 }
 
 #[cfg(test)]
+mod noise_tests;
+
+#[cfg(test)]
 mod tests {
     use cutlass_effects::{Block, MAX_VALUES, Step, bundled};
     use cutlass_gpu::Placement;
@@ -1201,7 +1207,7 @@ mod tests {
 
     use crate::{Layer, Renderer, Rgba};
 
-    fn renderer() -> Option<Renderer> {
+    pub(super) fn renderer() -> Option<Renderer> {
         let renderer = Renderer::for_test().expect("a GPU is required");
         if renderer.is_none() {
             eprintln!("skipped: no GPU");
@@ -1282,7 +1288,7 @@ mod tests {
         }
     }
 
-    fn step(block: Block, set: &[(usize, f32)]) -> Step {
+    pub(super) fn step(block: Block, set: &[(usize, f32)]) -> Step {
         let mut values = [0.0; MAX_VALUES];
         for (slot, param) in values.iter_mut().zip(block.params()) {
             *slot = param.default;
@@ -1298,7 +1304,12 @@ mod tests {
         255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
     ];
 
-    fn draw(renderer: &Renderer, bytes: &[u8], size: (u32, u32), steps: &[Step]) -> Vec<u8> {
+    pub(super) fn draw(
+        renderer: &Renderer,
+        bytes: &[u8],
+        size: (u32, u32),
+        steps: &[Step],
+    ) -> Vec<u8> {
         let canvas = renderer.canvas(size.0, size.1).expect("canvas");
         let picture = Rgba {
             width: size.0,
@@ -1386,11 +1397,11 @@ mod tests {
     }
 
     /// A flat mid grey picture, opaque.
-    fn grey(size: (u32, u32)) -> Vec<u8> {
+    pub(super) fn grey(size: (u32, u32)) -> Vec<u8> {
         [128, 128, 128, 255].repeat((size.0 * size.1) as usize)
     }
 
-    fn mean(bytes: &[u8]) -> f64 {
+    pub(super) fn mean(bytes: &[u8]) -> f64 {
         let colour = bytes.chunks(4).flat_map(|pixel| &pixel[..3]);
         colour.map(|byte| f64::from(*byte)).sum::<f64>() / (bytes.len() / 4 * 3) as f64
     }

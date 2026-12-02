@@ -4892,6 +4892,7 @@ fn preview_panel(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
         scene::scene_layer(shell, ui, &mut view.scene_map, frame);
     } else {
         view.scene_map.drag = None;
+        view.scene_map.drawn = None;
     }
     transport_bar(shell, ui, view, transport);
 }
@@ -5834,7 +5835,9 @@ fn preview_wheel(ui: &Ui, view: &mut ViewState, frame: Rect) {
     let speed = ui
         .ctx()
         .options(|options| options.input_options.scroll_zoom_speed);
-    let Some(pos) = pos.filter(|pos| frame.contains(*pos) && !over_menu(ui, *pos)) else {
+    let Some(pos) = pos
+        .filter(|pos| frame.contains(*pos) && !over_menu(ui, *pos) && !view.scene_map.covers(*pos))
+    else {
         return;
     };
     let mut factor = f64::from(pinch);
@@ -19185,6 +19188,70 @@ mod tests {
         let state = &harness.state().1.scene_map;
         assert!(!state.shut);
         assert_eq!(state.view, cutlass_editor::MapView::Top);
+        drop(harness);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn a_pinch_zooms_the_scene_map_and_a_double_click_fits_it_again() {
+        let (temp, mut shell, _, _) = stage_window("scene-zoom");
+        shell
+            .apply(cutlass_session::Request::SetSpace {
+                segment_id: SegmentId::new("over"),
+                on: true,
+                z: -0.5,
+                rotation_x: 0.0,
+                rotation_y: 0.0,
+            })
+            .unwrap();
+        let mut view = ViewState::new();
+        view.library_shelf = Shelf::Filters;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1280.0, 800.0))
+            // Steps short enough for two clicks to make a double-click.
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, view),
+            );
+        harness.run_steps(2);
+        let room = scene::open_room(harness.state().1.preview_frame);
+        let whole = harness.state().1.scene_map.shown.unwrap().fit;
+        let preview = harness.state().1.preview_zoom;
+        // A pinch over the map: twice as large about the pointer, and the
+        // preview under it left as it was.
+        let pos = room.center() + Vec2::new(30.0, 10.0);
+        let under = whole.scene(room, pos);
+        harness.hover_at(pos);
+        harness.run_steps(1);
+        harness.event(egui::Event::Zoom(2.0));
+        harness.run_steps(2);
+        let state = &harness.state().1;
+        let zoomed = state.scene_map.zoom.expect("zoomed").fit;
+        assert!(zoomed.screen(room, under).distance(pos) < 0.5);
+        assert!(
+            zoomed
+                .zoomed(room, pos, 0.5, 0.0, f32::MAX)
+                .screen(room, under)
+                .distance(pos)
+                < 0.5
+        );
+        assert_eq!(state.preview_zoom, preview, "the preview is not zoomed");
+        assert_ne!(zoomed, whole);
+        // A double-click on empty map fits the scene again.
+        let empty = room.left_top() + Vec2::new(4.0, 4.0);
+        harness.hover_at(empty);
+        harness.run_steps(1);
+        for pressed in [true, false, true, false] {
+            harness.event(egui::Event::PointerButton {
+                pos: empty,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        harness.run_steps(2);
+        assert_eq!(harness.state().1.scene_map.zoom, None);
         drop(harness);
         let _ = std::fs::remove_dir_all(&temp);
     }

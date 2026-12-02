@@ -4,8 +4,11 @@
 //! side, its height and tilt), the canvas plane a faint line, and the camera
 //! a dot with what it sees, a dashed line across it at the depth it keeps
 //! sharp when it has a blur. A press picks a clip or the camera; a drag moves
-//! it across (from the side, up) and in depth, one undo step. The tabs
-//! switch the view; the arrow folds the map away. It hides while playing.
+//! it across (from the side, up) and in depth, one undo step. A pinch, or
+//! the wheel with Cmd (Ctrl off a Mac), zooms the map about the pointer, so
+//! a crowded scene can be read and dragged finely; a plain scroll pans it
+//! and a double-click fits it to the scene again. The tabs switch the view;
+//! the arrow folds the map away. It hides while playing.
 
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 
@@ -57,7 +60,35 @@ impl MapFit {
             ) * self.scale
     }
 
-    fn scene(self, room: Rect, pos: Pos2) -> [f64; 2] {
+    /// This fit `factor` times larger about screen point `pos`, the scene
+    /// point there kept under it, its scale held between `least` and
+    /// `most`.
+    pub(super) fn zoomed(self, room: Rect, pos: Pos2, factor: f32, least: f32, most: f32) -> Self {
+        let under = self.scene(room, pos);
+        let scale = (self.scale * factor).clamp(least, most.max(least));
+        let offset = (pos - room.center()) / scale.max(1e-6);
+        Self {
+            middle: [
+                under[0] - f64::from(offset.x),
+                under[1] - f64::from(offset.y),
+            ],
+            scale,
+        }
+    }
+
+    /// This fit with the scene moved `by` screen points.
+    pub(super) fn panned(self, by: Vec2) -> Self {
+        let by = by / self.scale.max(1e-6);
+        Self {
+            middle: [
+                self.middle[0] - f64::from(by.x),
+                self.middle[1] - f64::from(by.y),
+            ],
+            scale: self.scale,
+        }
+    }
+
+    pub(super) fn scene(self, room: Rect, pos: Pos2) -> [f64; 2] {
         let offset = (pos - room.center()) / self.scale.max(1e-6);
         [
             self.middle[0] + f64::from(offset.x),
@@ -112,7 +143,25 @@ pub(super) struct SceneMapState {
     pub(super) drag: Option<SceneDrag>,
     /// The fit drawn with last, kept while the scene still fits it well.
     pub(super) shown: Option<ShownFit>,
+    /// The fit a pinch, Cmd wheel or scroll set, for its view and room,
+    /// until a double-click fits the scene again.
+    pub(super) zoom: Option<ShownFit>,
+    /// Where the open map was drawn last, so the preview leaves the wheel
+    /// over it to the map.
+    pub(super) drawn: Option<Rect>,
 }
+
+impl SceneMapState {
+    /// Whether `pos` is over the open map as it was drawn last.
+    pub(super) fn covers(&self, pos: Pos2) -> bool {
+        self.drawn.is_some_and(|rect| rect.contains(pos))
+    }
+}
+
+/// How far a zoom may take the map from the fit of the whole scene: half
+/// as large, or sixteen times larger.
+const ZOOM_OUT: f32 = 0.5;
+const ZOOM_IN: f32 = 16.0;
 
 /// The fit for `bounds` in `room`: the one drawn with last, `shown`, while
 /// it is for the same view and room, holds all of `bounds`, and draws them
@@ -145,6 +194,7 @@ const TABS: [(&str, MapView); 2] = [("Top", MapView::Top), ("Side", MapView::Sid
 
 /// Draw the map in `frame`'s bottom left corner and take its presses.
 pub(super) fn scene_layer(shell: &mut Shell, ui: &mut Ui, state: &mut SceneMapState, frame: Rect) {
+    state.drawn = None;
     let map = match shell.scene_map(state.view) {
         Some(map) if !shell.playing() => map,
         _ => {
@@ -172,13 +222,35 @@ pub(super) fn scene_layer(shell: &mut Shell, ui: &mut Ui, state: &mut SceneMapSt
     if state.shut {
         return;
     }
+    state.drawn = Some(rect);
     let view = state.view;
     let room = open_room(frame);
-    let fit = state.drag.as_ref().map_or_else(
-        || steady_fit(state.shown, view, room, map.framed()),
-        |drag| drag.fit,
-    );
-    state.shown = Some(ShownFit { view, room, fit });
+    let whole = steady_fit(state.shown, view, room, map.framed());
+    let zoom = state
+        .zoom
+        .filter(|zoom| zoom.view == view && zoom.room == room)
+        .map(|zoom| zoom.fit);
+    let mut fit = state
+        .drag
+        .as_ref()
+        .map_or_else(|| zoom.unwrap_or(whole), |drag| drag.fit);
+    // A pinch or Cmd wheel zooms about the pointer, a scroll pans; not
+    // while a drag holds the fit still.
+    if state.drag.is_none()
+        && let Some(pos) = ui
+            .input(|input| input.pointer.hover_pos())
+            .filter(|pos| rect.contains(*pos))
+        && let Some(moved) = wheel_fit(ui, fit, room, pos, whole.scale)
+    {
+        fit = moved;
+        state.zoom = Some(ShownFit { view, room, fit });
+    }
+    // The fit of the whole scene, kept steady, is what is left behind.
+    state.shown = Some(ShownFit {
+        view,
+        room,
+        fit: if state.zoom.is_some() { whole } else { fit },
+    });
     let eye = Eye::of(&map, fit, room);
     let response = ui.interact(
         room.expand(MAP_MARGIN * 0.5),
@@ -229,13 +301,47 @@ pub(super) fn scene_layer(shell: &mut Shell, ui: &mut Ui, state: &mut SceneMapSt
     {
         shell.select(Some(id_of(item)));
     }
+    if response.double_clicked() && response.interact_pointer_pos().and_then(picked).is_none() {
+        state.zoom = None;
+    }
     if let Some(pos) = response.hover_pos()
         && picked(pos).is_some()
     {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         response.on_hover_text("Drag to move it. Hold Shift for a fine move.");
+    } else if response.hovered() {
+        response.on_hover_text("Pinch or Cmd-scroll to zoom. Double-click to fit.");
     }
     paint_map(shell, &painter, &map, fit, room, eye);
+}
+
+/// `fit` moved by this frame's wheel over the map at `pos`: a pinch, or the
+/// wheel with Cmd (Ctrl off a Mac, or on one, where it is still a scroll),
+/// zooms about `pos`, between [`ZOOM_OUT`] and [`ZOOM_IN`] times `whole`'s
+/// scale; a plain scroll pans. `None` when the wheel did not move.
+fn wheel_fit(ui: &Ui, fit: MapFit, room: Rect, pos: Pos2, whole: f32) -> Option<MapFit> {
+    let (pinch, scroll, modifier) = ui.input(|input| {
+        (
+            input.zoom_delta(),
+            input.smooth_scroll_delta,
+            input.modifiers.command || input.modifiers.ctrl,
+        )
+    });
+    let speed = ui
+        .ctx()
+        .options(|options| options.input_options.scroll_zoom_speed);
+    let mut factor = pinch;
+    let mut pan = Vec2::ZERO;
+    if modifier {
+        factor *= (speed * (scroll.x + scroll.y)).exp();
+    } else {
+        pan = scroll;
+    }
+    if (factor - 1.0).abs() < f32::EPSILON && pan == Vec2::ZERO {
+        return None;
+    }
+    let zoomed = fit.zoomed(room, pos, factor, whole * ZOOM_OUT, whole * ZOOM_IN);
+    Some(zoomed.panned(pan))
 }
 
 /// Where the camera is drawn: where it stands, or pinned at the room's
@@ -529,6 +635,25 @@ mod tests {
         map.camera.at = [0.0, 0.2];
         let near = Eye::of(&map, fit, room);
         assert!(!near.pinned && near.drawn == near.at);
+    }
+
+    #[test]
+    fn a_zoom_keeps_the_point_under_the_pointer_and_a_pan_moves_the_scene() {
+        let room = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(200.0, 100.0));
+        let fit = MapFit::of([[-1.0, -0.5], [1.0, 2.5]], room);
+        let pos = Pos2::new(40.0, 90.0);
+        let under = fit.scene(room, pos);
+        let zoomed = fit.zoomed(room, pos, 3.0, 1.0, 1_000.0);
+        assert!((zoomed.scale - fit.scale * 3.0).abs() < 1e-3);
+        let still = zoomed.scene(room, pos);
+        assert!((still[0] - under[0]).abs() < 1e-6 && (still[1] - under[1]).abs() < 1e-6);
+        // Held between its least and most.
+        assert_eq!(fit.zoomed(room, pos, 100.0, 1.0, 50.0).scale, 50.0);
+        assert_eq!(fit.zoomed(room, pos, 0.001, 20.0, 50.0).scale, 20.0);
+        // A pan carries the scene with it.
+        let panned = fit.panned(Vec2::new(12.0, -6.0));
+        let moved = panned.screen(room, under);
+        assert!(moved.distance(pos + Vec2::new(12.0, -6.0)) < 1e-3);
     }
 
     #[test]

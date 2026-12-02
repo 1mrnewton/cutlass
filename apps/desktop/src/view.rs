@@ -22560,7 +22560,22 @@ mod tests {
         picture(&mut harness, "focus-front");
         harness.state_mut().0.set_camera_focus(-0.4).unwrap();
         picture(&mut harness, "focus-back");
-        for _ in 0..2 {
+        // Tipped back about its middle, kept sharp: soft toward its top
+        // and bottom, sharp across its middle.
+        harness.state_mut().0.set_camera_focus(0.0).unwrap();
+        harness
+            .state_mut()
+            .0
+            .apply(cutlass_session::Request::SetSpace {
+                segment_id: SegmentId::new("card"),
+                on: true,
+                z: 0.0,
+                rotation_x: 60.0,
+                rotation_y: 0.0,
+            })
+            .unwrap();
+        picture(&mut harness, "focus-tipped");
+        for _ in 0..4 {
             harness.state_mut().0.undo().unwrap();
         }
         // Picked in the panel, the floor grows to fill the orbit.

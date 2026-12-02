@@ -154,6 +154,12 @@ pub enum EditError {
         row: &'static str,
         wants: &'static str,
     },
+    /// A new lane's id is already a row's: `row` is that row's kind, and
+    /// `main` says it is the main row.
+    TrackUsed {
+        row: &'static str,
+        main: bool,
+    },
     /// The index is outside the block a new lane of its kind opens in:
     /// audio under the main track, every other kind above it.
     LaneIndex,
@@ -340,6 +346,19 @@ impl std::fmt::Display for EditError {
                     formatter,
                     "that row is a {row} row; this clip goes on a {wants} row (name a new row id and one is made)"
                 );
+            }
+            Self::TrackUsed { row, main } => {
+                return if *main {
+                    write!(
+                        formatter,
+                        "that id is the main row's ({row}, there in every project); place on it, or give the new lane another id"
+                    )
+                } else {
+                    write!(
+                        formatter,
+                        "that id is already a row's ({row}); place on it, or give the new lane another id"
+                    )
+                };
             }
             Self::LaneIndex => {
                 "the index is outside where that kind of lane goes: audio lanes go under the main track, every other kind above it"

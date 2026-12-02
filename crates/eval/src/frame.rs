@@ -1122,6 +1122,102 @@ mod tests {
         assert!(sharpest(guessed).abs_diff(top) > 20, "the guess would miss");
     }
 
+    /// A mask on a clip in 3D: the editor's handles land on the mask's
+    /// drawn edges, and a drag keeps the mask under the finger.
+    #[test]
+    fn a_mask_on_a_clip_in_3d_is_handled_where_it_is_drawn() {
+        use cutlass_editor::{ClipFrame, MaskGesture, MaskHandle};
+        use cutlass_session::Request;
+        let mut draft = color_clip("0xFFFF0000", false);
+        (draft.canvas_config.width, draft.canvas_config.height) = (320, 180);
+        let clip = cutlass_model::SegmentId::new("segment");
+        let mask = cutlass_effects::Mask {
+            x: 0.2,
+            y: 0.1,
+            width: 0.3,
+            height: 0.25,
+            rotation: 15.0,
+            ..cutlass_effects::Mask::new(cutlass_effects::MaskShape::Rectangle)
+        };
+        let mut session = cutlass_session::Session::open(draft);
+        session
+            .apply(
+                0,
+                &[
+                    Request::SetMask {
+                        segment_id: clip.clone(),
+                        material_id: "mask".into(),
+                        mask: Some(mask),
+                    },
+                    Request::AddCamera {
+                        track_id: "cameras".into(),
+                        segment_id: "camera".into(),
+                        material_id: "lens".into(),
+                        start: Micros(0),
+                        duration: Micros(1_000_000),
+                        lens: cutlass_model::CAMERA_LENS_MM,
+                        preset: None,
+                    },
+                    Request::SetSpace {
+                        segment_id: clip.clone(),
+                        on: true,
+                        z: -0.3,
+                        rotation_x: 40.0,
+                        rotation_y: -30.0,
+                    },
+                ],
+            )
+            .unwrap();
+        let draft = session.draft();
+        let segment = draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| segment.id == clip)
+            .unwrap();
+        let frame =
+            ClipFrame(crate::clip_frame(draft, segment, Micros(0), (320, 180)).expect("seen"));
+        // Seen in 3D, not flat.
+        assert!(frame.0[6] != 0.0 || frame.0[7] != 0.0, "{:?}", frame.0);
+        let handles = cutlass_editor::mask_handles(&mask, &frame).expect("handles");
+        let drawn = pixels(draft, 0);
+        let alpha = |(x, y): (f64, f64)| drawn[((y as usize) * 320 + x as usize) * 4 + 3];
+        let middle = handles.middle;
+        for corner in handles.corners {
+            let toward = |part: f64| {
+                (
+                    corner.0 + part * (middle.0 - corner.0),
+                    corner.1 + part * (middle.1 - corner.1),
+                )
+            };
+            // Just inside each corner the clip shows; just past it, not.
+            assert_eq!(alpha(toward(0.15)), 255, "inside {corner:?}");
+            assert_eq!(alpha(toward(-0.15)), 0, "outside {corner:?}");
+        }
+        assert_eq!(
+            cutlass_editor::mask_pick(&mask, &frame, middle.0, middle.1, 8.0),
+            Some(MaskHandle::Move)
+        );
+        // Dragged 25 pixels right and 10 down, its middle follows.
+        let drag = MaskGesture::begin(
+            draft,
+            &clip,
+            (0, false),
+            frame,
+            Micros(0),
+            MaskHandle::Move,
+            middle,
+        )
+        .expect("a drag");
+        let to = (middle.0 + 25.0, middle.1 + 10.0);
+        let moved = drag.step(to.0, to.1);
+        let now = cutlass_editor::mask_handles(&moved, &frame).unwrap().middle;
+        assert!(
+            (now.0 - to.0).abs() < 1e-3 && (now.1 - to.1).abs() < 1e-3,
+            "{now:?} {to:?}"
+        );
+    }
+
     fn gpu_frame(draft: &Draft) -> FrameLayers {
         let mut device = SoftwareDevice::new();
         let mut clips = OpenClips::new();
@@ -1598,9 +1694,12 @@ mod tests {
         let mut flat = draft.clone();
         flat.tracks[0].segments[0].clip.space.on = false;
         assert_ne!(pixels(&flat, 0), drawn);
-        // The public frame is the flat map only: a clip in 3D has none yet,
-        // while a canvas point still finds its clip point.
-        assert!(crate::clip_frame(&draft, &segment, Micros(0), canvas).is_none());
+        // The public frame is the map the mask is drawn through, divisor
+        // and all.
+        assert_eq!(
+            crate::clip_frame(&draft, &segment, Micros(0), canvas),
+            Some(frame_map.0)
+        );
         assert!(crate::clip_frame(&flat, &flat.tracks[0].segments[0], Micros(0), canvas).is_some());
         let middle = crate::clip_point(&draft, &segment, Micros(0), canvas, 24.0, 24.0);
         assert_eq!(middle, frame_map.apply(24.0, 24.0));

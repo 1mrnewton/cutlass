@@ -127,16 +127,18 @@ pub fn clip_point(
 }
 
 /// The map from a canvas pixel to `segment`'s own picture (-1 to 1 each
-/// way, y up) at `time`, as `(a·x + b·y + c, d·x + e·y + f)`: the frame a
-/// mask is measured in. `None` when the clip is not drawn then.
+/// way, y up) at `time`, as `((a·x + b·y + c) / w, (d·x + e·y + f) / w)`
+/// with `w = g·x + h·y + i`, positive in front of the camera: the frame a
+/// mask is measured in, flat or seen in 3D. `None` when the clip is not
+/// drawn then.
 #[must_use]
 pub fn clip_frame(
     draft: &cutlass_model::Draft,
     segment: &cutlass_model::Segment,
     time: Micros,
     canvas: (u32, u32),
-) -> Option<[f64; 6]> {
-    Some(media::clip_frame(draft, segment, time, canvas)?.affine()?.0)
+) -> Option<[f64; 9]> {
+    Some(media::clip_frame(draft, segment, time, canvas)?.0)
 }
 
 #[cfg(test)]

@@ -43,8 +43,8 @@ fn close(a: f64, b: f64) -> bool {
 #[test]
 fn a_clip_frame_goes_both_ways() {
     let frame = frame();
-    assert_eq!(frame.clip(100.0, 50.0), (0.0, 0.0));
-    let (u, v) = frame.clip(150.0, 25.0);
+    assert_eq!(frame.clip(100.0, 50.0), Some((0.0, 0.0)));
+    let (u, v) = frame.clip(150.0, 25.0).unwrap();
     assert!(close(u, 0.5) && close(v, 0.5));
     let (x, y) = frame.canvas(0.5, 0.5).unwrap();
     assert!(close(x, 150.0) && close(y, 25.0));
@@ -52,6 +52,68 @@ fn a_clip_frame_goes_both_ways() {
         ClipFrame::from_canvas((0.0, 0.0), (1.0, 1.0), (2.0, 2.0)),
         None
     );
+}
+
+/// The same clip seen in 3D: the divisor `0.002 x + 0.8` grows to the
+/// right, so the clip looks nearer on the left; left of x = -400 the
+/// canvas is past what the camera sees of it.
+fn seen() -> ClipFrame {
+    let [a, b, c, d, e, f, ..] = frame().0;
+    ClipFrame([a, b, c, d, e, f, 0.002, 0.0, 0.8])
+}
+
+#[test]
+fn a_clip_frame_seen_in_3d_goes_both_ways_and_stops_at_the_horizon() {
+    let frame = seen();
+    for (x, y) in [(0.0, 0.0), (150.0, 25.0), (37.5, 90.0), (-300.0, 10.0)] {
+        let (u, v) = frame.clip(x, y).expect("seen");
+        let (bx, by) = frame.canvas(u, v).expect("back");
+        assert!(close(bx, x) && close(by, y), "{x} {y} came back {bx} {by}");
+    }
+    // Divided: halfway across the canvas is not halfway across the clip.
+    let (u, _) = frame.clip(150.0, 50.0).unwrap();
+    assert!(!close(u, 0.5), "{u}");
+    assert_eq!(frame.clip(-500.0, 50.0), None);
+    assert_eq!(frame.clip(-400.0, 50.0), None);
+}
+
+#[test]
+fn a_finger_past_the_horizon_draws_nothing_there() {
+    let mask = Mask::new(MaskShape::Brush);
+    let frame = seen();
+    let trace = [(10.0, 10.0), (-500.0, 10.0), (40.0, 30.0)];
+    let stroke = brush_stroke(&mask, &frame, &trace, 6.0, false).expect("a stroke");
+    assert_eq!(stroke.points.len(), 2);
+    let pen = |far: f64| {
+        let point = |x: f64, y: f64| ShapePoint {
+            at: [x, y],
+            handle_in: [0.0, 0.0],
+            handle_out: [0.0, 0.0],
+            round: 0.0,
+        };
+        pen_art(
+            &Mask::new(MaskShape::Pen),
+            &frame,
+            &[point(20.0, 20.0), point(far, 20.0), point(60.0, 80.0)],
+        )
+    };
+    assert!(pen(120.0).is_some());
+    assert_eq!(pen(-500.0), None);
+    // A drag that wanders past it leaves the mask as it began.
+    let mask = Mask::new(MaskShape::Rectangle);
+    let draft = draft_with(mask);
+    let drag = MaskGesture::begin(
+        &draft,
+        &"a".into(),
+        (0, false),
+        frame,
+        Micros(0),
+        MaskHandle::Move,
+        (100.0, 50.0),
+    )
+    .expect("a drag");
+    assert_eq!(drag.step(-600.0, 50.0), mask);
+    assert_ne!(drag.step(120.0, 50.0), mask);
 }
 
 #[test]

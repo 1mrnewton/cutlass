@@ -23,9 +23,12 @@ const MAX_SIDE: f64 = 4.0;
 const BRUSH_STEP: f64 = 1.5;
 
 /// The map from a canvas pixel to the clip's own picture, as
-/// `(a·x + b·y + c, d·x + e·y + f)`.
+/// `((a·x + b·y + c) / w, (d·x + e·y + f) / w)` with `w = g·x + h·y + i`:
+/// for a clip in 3D the picture is seen through the camera, and a canvas
+/// pixel where `w` is not positive shows no point of it (past where its
+/// plane runs to the horizon). A flat clip's `w` is 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ClipFrame(pub [f64; 6]);
+pub struct ClipFrame(pub [f64; 9]);
 
 impl ClipFrame {
     /// The frame from where three clip points land on the canvas: the
@@ -50,28 +53,57 @@ impl ClipFrame {
             ic,
             id,
             -(ic * middle.0 + id * middle.1),
+            0.0,
+            0.0,
+            1.0,
         ]))
     }
 
-    /// The clip point canvas pixel `(x, y)` shows.
+    /// The clip point canvas pixel `(x, y)` shows, or `None` where it shows
+    /// none (behind the camera, for a clip in 3D).
     #[must_use]
-    pub fn clip(&self, x: f64, y: f64) -> (f64, f64) {
-        let [a, b, c, d, e, f] = self.0;
-        (a * x + b * y + c, d * x + e * y + f)
+    pub fn clip(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        divided(self.0, x, y)
     }
 
     /// The canvas pixel clip point `(u, v)` lands on, or `None` for a frame
-    /// that squeezes the clip to nothing.
+    /// that squeezes the clip to nothing or a point the camera does not
+    /// see.
     #[must_use]
     pub fn canvas(&self, u: f64, v: f64) -> Option<(f64, f64)> {
-        let [a, b, c, d, e, f] = self.0;
-        let det = a * e - b * d;
+        let [a, b, c, d, e, f, g, h, i] = self.0;
+        let (ca, cb, cc) = (e * i - f * h, f * g - d * i, d * h - e * g);
+        let det = a * ca + b * cb + c * cc;
         if !det.is_finite() || det.abs() < 1e-12 {
             return None;
         }
-        let (du, dv) = (u - c, v - f);
-        Some(((e * du - b * dv) / det, (a * dv - d * du) / det))
+        // The adjugate over the determinant; where the frame's divisor is
+        // positive the way back's is too.
+        let back = [
+            ca / det,
+            (c * h - b * i) / det,
+            (b * f - c * e) / det,
+            cb / det,
+            (a * i - c * g) / det,
+            (c * d - a * f) / det,
+            cc / det,
+            (b * g - a * h) / det,
+            (a * e - b * d) / det,
+        ];
+        divided(back, u, v)
     }
+}
+
+/// `(x, y)` through the 3×3 map `m`, divided, or `None` where the divisor
+/// is not positive.
+fn divided(m: [f64; 9], x: f64, y: f64) -> Option<(f64, f64)> {
+    let [a, b, c, d, e, f, g, h, i] = m;
+    let w = g * x + h * y + i;
+    if !(w.is_finite() && w > 0.0) {
+        return None;
+    }
+    let point = ((a * x + b * y + c) / w, (d * x + e * y + f) / w);
+    (point.0.is_finite() && point.1.is_finite()).then_some(point)
 }
 
 /// A part of a mask a finger can take hold of.
@@ -157,8 +189,10 @@ pub fn mask_pick(mask: &Mask, frame: &ClipFrame, x: f64, y: f64, reach: f64) -> 
             return Some(MaskHandle::Corner { right, up });
         }
     }
-    let (a, b) = into_mask(mask, frame.clip(x, y));
-    let inside = a.abs() <= f64::from(mask.width) && b.abs() <= f64::from(mask.height);
+    let inside = frame.clip(x, y).is_some_and(|point| {
+        let (a, b) = into_mask(mask, point);
+        a.abs() <= f64::from(mask.width) && b.abs() <= f64::from(mask.height)
+    });
     (inside || near(handles.middle)).then_some(MaskHandle::Move)
 }
 
@@ -202,7 +236,7 @@ impl MaskGesture {
             frame,
             start: held.start,
             handle,
-            grab: frame.clip(x, y),
+            grab: frame.clip(x, y)?,
             keyed: held.keyed,
             key_record: held.key_record,
         })
@@ -220,10 +254,13 @@ impl MaskGesture {
         &self.start
     }
 
-    /// The mask with the finger at canvas pixel `(x, y)`.
+    /// The mask with the finger at canvas pixel `(x, y)`; as it began
+    /// where the finger is past what the camera sees of the clip.
     #[must_use]
     pub fn step(&self, x: f64, y: f64) -> Mask {
-        let now = self.frame.clip(x, y);
+        let Some(now) = self.frame.clip(x, y) else {
+            return self.start;
+        };
         let start = self.start;
         let mut mask = start;
         #[allow(clippy::cast_possible_truncation)]
@@ -382,20 +419,22 @@ pub fn mask_edit_requests(
 }
 
 /// Canvas pixel `(x, y)` as a point in `mask`'s box, -1 to 1 each way
-/// with y up, where a pen or brush mask's drawing is measured.
+/// with y up, where a pen or brush mask's drawing is measured; `None`
+/// where the pixel shows no point of the clip.
 #[must_use]
-pub fn box_point(mask: &Mask, frame: &ClipFrame, x: f64, y: f64) -> [f32; 2] {
-    let (a, b) = into_mask(mask, frame.clip(x, y));
+pub fn box_point(mask: &Mask, frame: &ClipFrame, x: f64, y: f64) -> Option<[f32; 2]> {
+    let (a, b) = into_mask(mask, frame.clip(x, y)?);
     #[allow(clippy::cast_possible_truncation)]
-    [
+    Some([
         (a / f64::from(mask.width).max(1e-4)) as f32,
         (b / f64::from(mask.height).max(1e-4)) as f32,
-    ]
+    ])
 }
 
 /// A brush stroke from the canvas pixels a finger went through, `size`
 /// pixels wide, in `mask`'s box. Points closer than a pixel and a half
-/// are one point. `None` with no points.
+/// are one point, and points that show no part of the clip are left out.
+/// `None` with no points.
 #[must_use]
 pub fn brush_stroke(
     mask: &Mask,
@@ -405,7 +444,8 @@ pub fn brush_stroke(
     erase: bool,
 ) -> Option<BrushStroke> {
     let mut kept: Vec<(f64, f64)> = Vec::with_capacity(trace.len());
-    for &point in trace.iter().filter(|(x, y)| x.is_finite() && y.is_finite()) {
+    let seen = |point: &&(f64, f64)| box_point(mask, frame, point.0, point.1).is_some();
+    for &point in trace.iter().filter(seen) {
         if kept
             .last()
             .is_none_or(|last| (last.0 - point.0).hypot(last.1 - point.1) >= BRUSH_STEP)
@@ -415,15 +455,16 @@ pub fn brush_stroke(
     }
     let first = *kept.first()?;
     // The width across the box: a pixel step to the side, in box parts.
-    let side = box_point(mask, frame, first.0 + size, first.1);
-    let middle = box_point(mask, frame, first.0, first.1);
+    let middle = box_point(mask, frame, first.0, first.1)?;
+    let side = box_point(mask, frame, first.0 + size, first.1)
+        .or_else(|| box_point(mask, frame, first.0 - size, first.1))?;
     let across = (f64::from(side[0] - middle[0])).hypot(f64::from(side[1] - middle[1]));
     #[allow(clippy::cast_possible_truncation)]
     let size = (across as f32).clamp(1e-3, 2.0);
     Some(BrushStroke {
         points: kept
             .iter()
-            .map(|&(x, y)| box_point(mask, frame, x, y))
+            .filter_map(|&(x, y)| box_point(mask, frame, x, y))
             .collect(),
         size,
         erase,
@@ -443,32 +484,32 @@ pub fn brush_art(art: Option<&MaskArt>, stroke: BrushStroke) -> MaskArt {
 
 /// A pen mask's drawing through the canvas pixels of `points`, each with
 /// its handles as canvas pixel offsets, as [`crate::PenPath`] gives them.
-/// `None` with fewer than three points.
+/// `None` with fewer than three points, or one the clip is not seen at.
 #[must_use]
 pub fn pen_art(mask: &Mask, frame: &ClipFrame, points: &[ShapePoint]) -> Option<MaskArt> {
     if points.len() < 3 {
         return None;
     }
     let to_box = |(x, y): (f64, f64)| {
-        let [a, b] = box_point(mask, frame, x, y);
-        [f64::from(a), f64::from(b)]
+        let [a, b] = box_point(mask, frame, x, y)?;
+        Some([f64::from(a), f64::from(b)])
     };
     let points = points
         .iter()
         .map(|point| {
-            let at = to_box((point.at[0], point.at[1]));
+            let at = to_box((point.at[0], point.at[1]))?;
             let handle = |offset: [f64; 2]| {
-                let end = to_box((point.at[0] + offset[0], point.at[1] + offset[1]));
-                [end[0] - at[0], end[1] - at[1]]
+                let end = to_box((point.at[0] + offset[0], point.at[1] + offset[1]))?;
+                Some([end[0] - at[0], end[1] - at[1]])
             };
-            ShapePoint {
+            Some(ShapePoint {
                 at,
-                handle_in: handle(point.handle_in),
-                handle_out: handle(point.handle_out),
+                handle_in: handle(point.handle_in)?,
+                handle_out: handle(point.handle_out)?,
                 round: 0.0,
-            }
+            })
         })
-        .collect();
+        .collect::<Option<Vec<_>>>()?;
     let art = MaskArt::Pen { points };
     art.is_valid().then_some(art)
 }

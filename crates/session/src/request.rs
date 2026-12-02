@@ -1016,7 +1016,7 @@ pub enum Request {
     /// Ease the span that ends at the key `offset` from the clip's start
     /// along the Graphs panel curve named `graph`, or make it straight with
     /// `None`. Only the keys on `properties` are eased; none eases every
-    /// pose key, as before.
+    /// pose key there, or every key there when no pose key is.
     SetKeyframeGraph {
         segment_id: SegmentId,
         offset: Micros,
@@ -1035,7 +1035,9 @@ pub enum Request {
     /// Change the picture's place, size, and turn at `offset` from the
     /// clip's start. Each part that changed is keyed there when it already
     /// has keys and stored, as the three requests above do, when it has
-    /// none. A part that did not change, or is `None`, is left alone.
+    /// none. A part that did not change, or is `None`, is left alone. With
+    /// `key` each part given is keyed there whether or not it has keys yet
+    /// or changed, so two of them start an animation.
     KeyPose {
         segment_id: SegmentId,
         offset: Micros,
@@ -1047,6 +1049,8 @@ pub enum Request {
         scale: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rotation: Option<f64>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        key: bool,
     },
     /// Add a material to the library. This does not place a segment.
     Import { medium: ImportedMedium },
@@ -1303,4 +1307,12 @@ impl From<TrackedMaskForm> for TrackedMask {
             },
         }
     }
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
+const fn is_false(value: &bool) -> bool {
+    !*value
 }

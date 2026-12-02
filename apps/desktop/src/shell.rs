@@ -7169,6 +7169,7 @@ impl Shell {
             y: Some(pose.y),
             scale: Some(pose.scale),
             rotation: Some(pose.rotation),
+            key: false,
         })
     }
 

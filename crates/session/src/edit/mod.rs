@@ -1185,6 +1185,7 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             y,
             scale,
             rotation,
+            key,
         } => keyframe::key_pose(
             draft,
             segment_id,
@@ -1194,6 +1195,7 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
                 y: *y,
                 scale: *scale,
                 rotation: *rotation,
+                key: *key,
             },
         ),
         Request::Import { medium } => import::import(draft, medium.clone()),

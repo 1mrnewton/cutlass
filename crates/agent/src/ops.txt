@@ -365,14 +365,15 @@ unkey_values: Remove the keys on the named settings at offset microseconds from 
 remove_keyframe: Remove the pose keys at offset microseconds from the clip's start; refused when none is there.
 {"op":"remove_keyframe","segment_id":"a","offset":0}
 
-set_keyframe_graph: Ease the span ending at the key at offset (microseconds from the clip's start; there must be an earlier key) along graph, one of the curve names Linear, Ease In, Quad In, Cubic In, Ease Out, Quad Out, Cubic Out, Ease (in and out), Quad Ease, Cubic Ease, Circular Ease, Rebound In, Rebound Out, Flow 1 to Flow 7 or Bounce 1 to Bounce 6, or null for straight; properties (optional) limits it to those keys, else every pose key.
+set_keyframe_graph: Ease the span ending at the key at offset (microseconds from the clip's start; there must be an earlier key) along graph, one of the curve names Linear, Ease In, Quad In, Cubic In, Ease Out, Quad Out, Cubic Out, Ease (in and out), Quad Ease, Cubic Ease, Circular Ease, Rebound In, Rebound Out, Flow 1 to Flow 7 or Bounce 1 to Bounce 6, or null for straight; properties (optional) limits it to those keys, else every pose key there, or every key there (a mask's, a camera's depth) when no pose key is.
 {"op":"set_keyframe_graph","segment_id":"a","offset":1000000,"graph":"Ease Out"}
 
 set_animation: Give a clip an in, out or loop animation (kind in, out, loop, or caption for a text clip) by resource id such as cutlass-anim-in-zoom-in, cutlass-anim-out-slide-down or cutlass-anim-loop-float, lasting duration microseconds (held to at least 100000 and what the clip has room for), or null to clear that side; catalog.search "animation" lists the ids as animation-in, animation-out or animation-loop, and kind must match the one listed; an id listed (text only), such as cutlass-anim-in-pop or cutlass-anim-in-typewriter, moves letters and is refused on a shape, sticker or video clip.
 {"op":"set_animation","segment_id":"title-1","kind":"in","animation":"cutlass-anim-in-zoom-in","duration":500000}
 
-key_pose: Change a clip's pose at offset microseconds from its start; x and y as in set_position, scale as in set_scale, rotation in degrees counter-clockwise; each part is optional, so name only the ones that change (a part left out keeps what the clip plays at that time); parts that already have keys are keyed, others are stored, unchanged parts are left alone.
+key_pose: Change a clip's pose at offset microseconds from its start; x and y as in set_position, scale as in set_scale, rotation in degrees counter-clockwise; each part is optional, so name only the ones that change (a part left out keeps what the clip plays at that time); parts that already have keys are keyed, others are stored, unchanged parts are left alone. key true keys every part given at that offset whether or not it has keys yet (or changed), so two key_pose with key true, at the start and end of a move, animate it.
 {"op":"key_pose","segment_id":"a","offset":1000000,"x":0.2,"y":0.0,"scale":1.2,"rotation":0.0}
+{"op":"key_pose","segment_id":"a","offset":0,"scale":0.2,"key":true}
 
 import: Add a media file to the draft's library without placing it (then use place); the id must be new. medium is video (also pictures, type "video" or "photo") with id, type, path, width, height, duration in microseconds and has_audio, or audio with id, type such as "music", path, duration.
 {"op":"import","medium":{"video":{"id":"m-d","type":"video","path":"/Users/me/Movies/beach.mp4","width":1920,"height":1080,"duration":8000000,"has_audio":true}}}

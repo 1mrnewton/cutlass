@@ -22608,6 +22608,32 @@ mod tests {
         picture(&mut harness, "end-boxed");
         harness.state_mut().0.seek(Micros(2_000_000));
         picture(&mut harness, "mid-boxed");
+        // A mask on the card mid-orbit, its Mask page open: the masked
+        // card and the mask's box and handles on it as the camera sees it.
+        harness
+            .state_mut()
+            .0
+            .add_mask(
+                false,
+                cutlass_effects::Mask {
+                    x: 0.2,
+                    y: 0.1,
+                    width: 0.35,
+                    height: 0.3,
+                    rotation: 15.0,
+                    ..cutlass_effects::Mask::new(cutlass_effects::MaskShape::Rectangle)
+                },
+                None,
+            )
+            .unwrap();
+        harness.run_steps(1);
+        (
+            harness.state_mut().1.inspector.tab,
+            harness.state_mut().1.inspector.page,
+        ) = (0, 2);
+        picture(&mut harness, "mid-masked");
+        harness.state_mut().0.undo().unwrap();
+        harness.state_mut().1.inspector.page = 0;
         harness.state_mut().0.select(camera);
         harness.state_mut().0.seek(Micros(3_900_000));
         picture(&mut harness, "end");

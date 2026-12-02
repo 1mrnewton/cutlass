@@ -17714,6 +17714,29 @@ mod tests {
     }
 
     #[test]
+    fn a_mask_on_a_picture_in_3d_has_its_handles_where_the_camera_shows_it() {
+        let temp = Temp::new();
+        let mut desktop = camera_desktop(&temp);
+        let picture = SegmentId::new("picture");
+        assert!(desktop.space_place(&picture).is_some(), "in 3D");
+        desktop.select(Some(picture));
+        desktop
+            .add_mask(
+                false,
+                cutlass_effects::Mask::new(cutlass_effects::MaskShape::Rectangle),
+                None,
+            )
+            .unwrap();
+        let mask = desktop.focused_mask().expect("in hand");
+        let frame = desktop.mask_frame().expect("a frame in 3D");
+        let frame = cutlass_editor::ClipFrame(frame);
+        let handles = cutlass_editor::mask_handles(&mask, &frame).expect("handles");
+        // Its middle is the picture's own middle where it is drawn.
+        let middle = frame.clip(handles.middle.0, handles.middle.1).unwrap();
+        assert!(middle.0.abs() < 1e-6 && middle.1.abs() < 1e-6, "{middle:?}");
+    }
+
+    #[test]
     fn the_scene_map_moves_a_clip_and_the_camera_in_depth_one_step_a_drag() {
         let temp = Temp::new();
         let mut desktop = camera_desktop(&temp);

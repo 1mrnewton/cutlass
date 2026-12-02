@@ -71,7 +71,17 @@ impl ClipFrame {
     /// see.
     #[must_use]
     pub fn canvas(&self, u: f64, v: f64) -> Option<(f64, f64)> {
-        let [a, b, c, d, e, f, g, h, i] = self.0;
+        // Any multiple of the map is the same map: scaled so its largest
+        // number is 1, a squeeze to nothing is told apart from a map that
+        // is merely small all over.
+        let largest = self
+            .0
+            .iter()
+            .fold(0.0_f64, |most, value| most.max(value.abs()));
+        if !(largest.is_finite() && largest > 0.0) {
+            return None;
+        }
+        let [a, b, c, d, e, f, g, h, i] = self.0.map(|value| value / largest);
         let (ca, cb, cc) = (e * i - f * h, f * g - d * i, d * h - e * g);
         let det = a * ca + b * cb + c * cc;
         if !det.is_finite() || det.abs() < 1e-12 {

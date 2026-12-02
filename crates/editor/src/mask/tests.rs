@@ -73,6 +73,11 @@ fn a_clip_frame_seen_in_3d_goes_both_ways_and_stops_at_the_horizon() {
     // Divided: halfway across the canvas is not halfway across the clip.
     let (u, _) = frame.clip(150.0, 50.0).unwrap();
     assert!(!close(u, 0.5), "{u}");
+    // Any multiple is the same map, however small.
+    let small = ClipFrame(frame.0.map(|value| value * 1e-5));
+    let (x, y) = small.canvas(0.25, -0.5).unwrap();
+    let (bx, by) = frame.canvas(0.25, -0.5).unwrap();
+    assert!(close(x, bx) && close(y, by));
     assert_eq!(frame.clip(-500.0, 50.0), None);
     assert_eq!(frame.clip(-400.0, 50.0), None);
 }

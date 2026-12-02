@@ -20,22 +20,26 @@ use super::{Landing, Shell, ShellError};
 /// The box tracker's folder in `Models`.
 pub(crate) const TRACK_FOLDER: &str = "track";
 
-/// The folder holding the box tracker: the one in `Models`, or in a debug
-/// build the checkout's `local-files` copy when `Models` has none.
-fn track_model_dir() -> PathBuf {
+/// The folder holding the box tracker: the `Models` folder's, the
+/// package's, or in a debug build the checkout's `local-files` copy.
+fn track_model_dir() -> Option<PathBuf> {
     let installed = Shell::home().models().join(TRACK_FOLDER);
-    if installed.join(cutlass_vision::TRACK_HEAD).is_file() {
-        return installed;
-    }
+    let bundled = super::bundled::bundled_folder(TRACK_FOLDER);
     #[cfg(debug_assertions)]
-    {
-        let checkout =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../local-files/models/track");
-        if checkout.join(cutlass_vision::TRACK_HEAD).is_file() {
-            return checkout;
-        }
-    }
-    installed
+    let checkout = Some(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../local-files/models")
+            .join(TRACK_FOLDER),
+    );
+    #[cfg(not(debug_assertions))]
+    let checkout = None;
+    [Some(installed), bundled, checkout]
+        .into_iter()
+        .flatten()
+        .find(|dir| {
+            dir.join(cutlass_vision::TRACK_BACKBONE).is_file()
+                && dir.join(cutlass_vision::TRACK_HEAD).is_file()
+        })
 }
 
 /// The box tracker's network, loaded the first time a job finds its files
@@ -45,10 +49,7 @@ fn box_tracker() -> Option<Arc<cutlass_vision::NanoTrack>> {
     static NET: Mutex<Option<Arc<cutlass_vision::NanoTrack>>> = Mutex::new(None);
     let mut net = NET.lock().ok()?;
     if net.is_none() {
-        let folder = track_model_dir();
-        if !folder.join(cutlass_vision::TRACK_HEAD).is_file() {
-            return None;
-        }
+        let folder = track_model_dir()?;
         match cutlass_vision::NanoTrack::load(&folder) {
             Ok(loaded) => *net = Some(Arc::new(loaded)),
             Err(error) => {

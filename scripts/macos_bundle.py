@@ -134,6 +134,9 @@ def check(app: Path) -> None:
     assert (app / "Contents" / "Resources" / "Cutlass.icns").stat().st_size > 1000
     humanseg = app / "Contents" / "Resources" / "models" / "humanseg" / bundled_models.HUMANSEG["file"]
     assert humanseg.stat().st_size > 10_000_000, humanseg
+    track = app / "Contents" / "Resources" / "models" / bundled_models.NANOTRACK["folder"]
+    for part in bundled_models.NANOTRACK["files"]:
+        assert (track / part["file"]).stat().st_size > 100_000, track / part["file"]
     run("plutil", "-lint", str(app / "Contents" / "Info.plist"))
 
 

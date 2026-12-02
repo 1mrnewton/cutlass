@@ -75,7 +75,8 @@ def lay_out(binary: Path, app_dir: Path) -> None:
 def check(app_dir: Path) -> None:
     """What appimagetool and desktop menus need is there and runs."""
     for name in ["AppRun", "cutlass.desktop", "cutlass.png", "usr/bin/cutlass",
-                 f"usr/share/cutlass/models/humanseg/{bundled_models.HUMANSEG['file']}"]:
+                 f"usr/share/cutlass/models/humanseg/{bundled_models.HUMANSEG['file']}",
+                 *(f"usr/share/cutlass/models/track/{part['file']}" for part in bundled_models.NANOTRACK["files"])]:
         assert (app_dir / name).is_file(), f"{name} is missing from the AppDir"
     for name in ["AppRun", "usr/bin/cutlass"]:
         assert os.access(app_dir / name, os.X_OK), f"{name} is not executable"

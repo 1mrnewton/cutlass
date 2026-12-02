@@ -34,12 +34,21 @@ use std::sync::Arc;
 
 use cutlass_ml::{Conv2d, Linear, MlError, Node, Onnx, Precision, Size, Window};
 
-use crate::VisionError;
 use crate::convs::Convs;
+use crate::{ModelCredit, VisionError};
 
 /// The two files, in the folder passed to [`NanoTrack::load`].
 pub const TRACK_BACKBONE: &str = "nanotrack_backbone.onnx";
 pub const TRACK_HEAD: &str = "nanotrack_head.onnx";
+
+/// NanoTrack V3, which the packages carry for tracking.
+pub const NANOTRACK_CREDIT: ModelCredit = ModelCredit {
+    name: "NanoTrack V3",
+    author: "Honglin Chu",
+    license: "Apache License 2.0",
+    link: "https://github.com/HonglinChu/SiamTrackers",
+    text: include_str!("nanotrack/LICENSE.txt"),
+};
 
 /// The template's and the search window's sides.
 pub const EXEMPLAR: usize = 127;
@@ -837,6 +846,17 @@ fn subwindow(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_credit_carries_the_notice_and_the_whole_apache_license() {
+        let text = NANOTRACK_CREDIT.text;
+        assert!(
+            text.starts_with("nanotrack_backbone.onnx and nanotrack_head.onnx hold NanoTrack V3")
+        );
+        assert!(text.contains("Version 2.0, January 2004"));
+        assert!(text.contains("END OF TERMS AND CONDITIONS"));
+        assert!(text.contains("GOT-10k"));
+    }
+
     use std::path::PathBuf;
 
     use safetensors::SafeTensors;

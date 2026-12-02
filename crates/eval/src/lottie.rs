@@ -167,7 +167,7 @@ pub(crate) fn shape_layers(
             if transform.omitted() {
                 continue;
             }
-            let wanted = shape_density(&clip, &uniform);
+            let wanted = shape_wanted(shape, &clip, &uniform, transform, (width, height));
             let known = kept
                 .get(&segment.id)
                 .filter(|known| known.wanted == wanted && known.shape == *shape)
@@ -232,6 +232,36 @@ pub(crate) fn shape_density(
     } else {
         1.0
     }
+}
+
+/// The density shape clip `shape` is drawn at: [`shape_density`] for its
+/// scale, or more for one in 3D that its camera shows larger, so a camera
+/// pushed in close sees sharp edges.
+pub(crate) fn shape_wanted(
+    shape: &cutlass_model::MaterialShape,
+    clip: &cutlass_model::Clip,
+    uniform: &cutlass_model::UniformScale,
+    transform: PictureTransform,
+    canvas: (u32, u32),
+) -> f64 {
+    let wanted = shape_density(clip, uniform);
+    if transform.depth().is_none() {
+        return wanted;
+    }
+    let Some((half_w, half_h)) = cutlass_generated::shape_picture_half(shape) else {
+        return wanted;
+    };
+    let edge = |half: f64| {
+        let edge = (2.0 * half)
+            .ceil()
+            .clamp(1.0, cutlass_generated::MAX_SHAPE_EDGE);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let edge = edge as u32;
+        edge
+    };
+    let base = (edge(half_w), edge(half_h));
+    let stretch = crate::media::camera_stretch(transform.native(), base, canvas);
+    crate::media::stretched_density(wanted, stretch, MAX_SHAPE_DENSITY)
 }
 
 /// The most shape pictures kept at once.
@@ -579,6 +609,62 @@ mod tests {
         draft.tracks[1].segments[0].uniform_scale.value = 2.0;
         let dense = shown(&draft, &mut kept, 0);
         assert!(dense.width() > first.width());
+    }
+
+    #[test]
+    fn a_shape_in_3d_brought_close_to_the_camera_is_drawn_at_its_shown_size() {
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 100;
+        draft.canvas_config.height = 100;
+        let mut square = cutlass_model::MaterialShape::preset(
+            "sq".into(),
+            cutlass_model::ShapeKind::Rectangle,
+            20.0,
+            20.0,
+        );
+        square.color = "#ff0000".to_owned();
+        draft.materials.shapes.push(square);
+        let mut row = Track::main("stickers");
+        row.kind = TrackType::Sticker;
+        row.segments
+            .push(Segment::new("shape", "sq", TimeRange::new(0, 1_000_000)));
+        draft.tracks.push(row);
+        let mut kept = HashMap::new();
+        let flat = shape_layers(&draft, 100, 100, Micros(0), &mut kept)[0]
+            .placed
+            .raster()
+            .unwrap()
+            .clone();
+        // Halfway to the default camera, which stands 100/36 half widths
+        // off, it is shown twice as large, and drawn that large.
+        let space = &mut draft.tracks[1].segments[0].clip.space;
+        space.on = true;
+        space.z = 50.0 / 36.0;
+        let near = shape_layers(&draft, 100, 100, Micros(0), &mut kept)[0]
+            .placed
+            .raster()
+            .unwrap()
+            .clone();
+        assert_eq!(kept[&SegmentId::new("shape")].drawn, 2.0);
+        assert!(
+            near.width().abs_diff(flat.width() * 2) <= 2,
+            "{} {}",
+            near.width(),
+            flat.width()
+        );
+        let mut clips = OpenClips::new();
+        let picture = cpu(&draft, 0, &mut clips, 0);
+        assert!(red_at(&picture, 31, 50));
+        assert!(red_at(&picture, 69, 69));
+        assert!(!red_at(&picture, 28, 50));
+        // A mask measures it as drawn: its right edge is 1 across.
+        let segment = &draft.tracks[1].segments[0];
+        let frame = crate::media::clip_frame(&draft, segment, Micros(0), (100, 100)).unwrap();
+        let (across, up) = frame.apply(70.0, 50.0).unwrap();
+        assert!(
+            (across - 1.0).abs() < 0.02 && up.abs() < 0.02,
+            "{across} {up}"
+        );
     }
 
     #[test]

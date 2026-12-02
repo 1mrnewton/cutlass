@@ -1826,6 +1826,69 @@ pub(crate) fn gpu_crop(
     ))
 }
 
+/// How many canvas pixels the most enlarged pixel of a native picture
+/// covers where the camera draws it: the picture `base` pixels wide and
+/// tall at density 1, placed by `transform`, measured at its four corners
+/// in front of the camera by the longest stretch there. `None` for a clip
+/// drawn flat, whose scale says it, or one the camera cannot see.
+pub(crate) fn camera_stretch(
+    transform: PictureTransform,
+    base: (u32, u32),
+    canvas: (u32, u32),
+) -> Option<f64> {
+    transform.space?;
+    let place = gpu_place(transform.dense(1.0), base, canvas)?.0;
+    // Picture to canvas: the adjugate of canvas to picture.
+    let [a, b, c, d, e, f, g, h, i] = place;
+    let mut to = [
+        e * i - f * h,
+        c * h - b * i,
+        b * f - c * e,
+        f * g - d * i,
+        a * i - c * g,
+        c * d - a * f,
+        d * h - e * g,
+        b * g - a * h,
+        a * e - b * d,
+    ];
+    let (w, h) = (f64::from(base.0), f64::from(base.1));
+    // The adjugate's sign is the determinant's: the middle is in front.
+    if to[6] * w / 2.0 + to[7] * h / 2.0 + to[8] < 0.0 {
+        to = to.map(|entry| -entry);
+    }
+    let mut most: Option<f64> = None;
+    for (u, v) in [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)] {
+        let weight = to[6] * u + to[7] * v + to[8];
+        if weight <= 0.0 || !weight.is_finite() {
+            continue;
+        }
+        let x = (to[0] * u + to[1] * v + to[2]) / weight;
+        let y = (to[3] * u + to[4] * v + to[5]) / weight;
+        let (j00, j01) = ((to[0] - x * to[6]) / weight, (to[1] - x * to[7]) / weight);
+        let (j10, j11) = ((to[3] - y * to[6]) / weight, (to[4] - y * to[7]) / weight);
+        // The larger singular value of the corner's 2 by 2 stretch.
+        let sum = j00 * j00 + j01 * j01 + j10 * j10 + j11 * j11;
+        let det = j00 * j11 - j01 * j10;
+        let longest = f64::midpoint(sum, (sum * sum - 4.0 * det * det).max(0.0).sqrt()).sqrt();
+        if longest.is_finite() {
+            most = Some(most.map_or(longest, |most| most.max(longest)));
+        }
+    }
+    most
+}
+
+/// The density a native picture is drawn at so its most enlarged pixel
+/// stays sharp: the `stretch` its camera gives it, up in quarter steps,
+/// when that is more than `wanted`, and at most `most`.
+pub(crate) fn stretched_density(wanted: f64, stretch: Option<f64>, most: f64) -> f64 {
+    match stretch {
+        Some(stretch) if stretch.is_finite() && stretch > wanted => {
+            ((stretch * 4.0).ceil() / 4.0).min(most).max(wanted)
+        }
+        _ => wanted,
+    }
+}
+
 /// Canvas pixel center to placed-picture pixels, as [`place_with`]: flat,
 /// or through the camera for a clip in 3D. Nothing for a card seen edge on.
 pub(crate) fn gpu_place(
@@ -2007,7 +2070,7 @@ pub(crate) fn clip_frame(
         let keyed =
             cutlass_model::shape_style_at(stored, segment, &draft.keyframe_graph_list, time);
         let shape = keyed.as_ref().unwrap_or(stored);
-        let wanted = crate::lottie::shape_density(&clip, &uniform);
+        let wanted = crate::lottie::shape_wanted(shape, &clip, &uniform, transform, canvas);
         return shape_frame(shape, transform, wanted, canvas);
     }
     let picture = match material {
@@ -2123,6 +2186,11 @@ impl PictureTransform {
     /// The clip's opacity, 0 to 255.
     pub(crate) const fn opacity(self) -> u8 {
         self.opacity
+    }
+
+    /// Depth and tilt, for a clip drawn in 3D; `None` when drawn flat.
+    pub(crate) const fn depth(self) -> Option<Depth> {
+        self.space
     }
 
     /// Nothing to draw: the picture is fully transparent or scaled to nothing.
@@ -3281,6 +3349,36 @@ mod tests {
         clip.space.rotation_x = rotation_x;
         clip.space.rotation_y = rotation_y;
         clip
+    }
+
+    /// The camera's stretch is its magnification where the card is: none
+    /// for a flat clip, two halfway to the camera, a half as far again
+    /// behind the canvas, and more than one at the near edge of a card
+    /// tipped back.
+    #[test]
+    fn the_camera_stretch_is_how_large_it_shows_a_cards_pixels() {
+        let canvas = (160_u32, 90_u32);
+        let base = (40_u32, 20_u32);
+        let card = |z: f64, tilt: f64| {
+            let mut clip = Clip::default();
+            clip.space.on = true;
+            clip.space.z = z;
+            clip.space.rotation_x = tilt;
+            transform_of(clip, UniformScale::default(), canvas.0, canvas.1).native()
+        };
+        let flat = transform_of(Clip::default(), UniformScale::default(), 160, 90);
+        assert_eq!(camera_stretch(flat.native(), base, canvas), None);
+        let stretch = |z, tilt| camera_stretch(card(z, tilt), base, canvas).unwrap();
+        // The default camera stands 50/36 canvas widths, so 100/36 half
+        // widths, off.
+        assert!((stretch(50.0 / 36.0, 0.0) - 2.0).abs() < 1e-9);
+        assert!((stretch(-100.0 / 36.0, 0.0) - 0.5).abs() < 1e-9);
+        assert!(stretch(0.0, 60.0) > 1.0);
+        assert_eq!(stretched_density(1.0, Some(2.0), 8.0), 2.0);
+        assert_eq!(stretched_density(1.0, Some(1.1), 8.0), 1.25);
+        assert_eq!(stretched_density(1.0, Some(20.0), 8.0), 8.0);
+        assert_eq!(stretched_density(1.5, Some(0.5), 8.0), 1.5);
+        assert_eq!(stretched_density(1.0, None, 8.0), 1.0);
     }
 
     /// Through the camera, a card at depth 0 with no tilt is exactly the

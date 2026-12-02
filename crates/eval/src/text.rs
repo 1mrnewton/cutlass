@@ -201,7 +201,19 @@ pub(crate) fn text_layers(
                 };
                 (bytes, transform.dense(drawn))
             } else {
-                let wanted = density(&clip, &uniform, material.font_size);
+                let mut wanted = density(&clip, &uniform, material.font_size);
+                // A title in 3D is drawn as large as its camera shows it.
+                if transform.depth().is_some() {
+                    let stretch =
+                        title_size(draft, fonts, segment, material, time).and_then(|base| {
+                            crate::media::camera_stretch(transform, base, (width, height))
+                        });
+                    wanted = crate::media::stretched_density(
+                        wanted,
+                        stretch,
+                        most_density(material.font_size),
+                    );
+                }
                 let glow = glow(draft, segment, time);
                 // Letters on the move are drawn for each frame and not kept.
                 let steps = cutlass_model::letters_at(draft, segment, time);
@@ -335,11 +347,17 @@ fn density(clip: &Clip, uniform: &UniformScale, font_size: f64) -> f64 {
     if !scale.is_finite() || scale <= 1.0 {
         return 1.0;
     }
-    let mut most = MAX_DENSITY;
+    ((scale * 4.0).ceil() / 4.0).min(most_density(font_size))
+}
+
+/// The most density a title with this face size is drawn at:
+/// [`MAX_DENSITY`], with the face kept to [`MAX_FACE_PX`].
+fn most_density(font_size: f64) -> f64 {
     if font_size.is_finite() && font_size > 0.0 {
-        most = most.min((MAX_FACE_PX / font_size).max(1.0));
+        MAX_DENSITY.min((MAX_FACE_PX / font_size).max(1.0))
+    } else {
+        MAX_DENSITY
     }
-    ((scale * 4.0).ceil() / 4.0).min(most)
 }
 
 /// The size a title's text picture is drawn at, before placement: tight
@@ -1122,6 +1140,24 @@ mod tests {
         // Stretched, the soft edge would widen with the letters, to about
         // four times; drawn large, it only grows with their outline.
         let (before, after) = (soft_edge(&pixels(&small, 0)), soft_edge(&pixels(&large, 0)));
+        assert!(after < before * 3, "{before} {after}");
+    }
+
+    #[test]
+    fn a_title_in_3d_brought_close_to_the_camera_is_drawn_at_its_shown_size() {
+        let flat = text_segment("A", false);
+        let mut near = flat.clone();
+        // Halfway to the default camera, 100/36 half widths off: twice
+        // as large.
+        let space = &mut near.tracks[0].segments[0].clip.space;
+        space.on = true;
+        space.z = 50.0 / 36.0;
+        let (flat_w, flat_h) = inked_span(&pixels(&flat, 0), 256);
+        let (near_w, near_h) = inked_span(&pixels(&near, 0), 256);
+        assert!(near_w.abs_diff(flat_w * 2) <= 4, "{near_w} {flat_w}");
+        assert!(near_h.abs_diff(flat_h * 2) <= 4, "{near_h} {flat_h}");
+        // Drawn large, the soft edge grows only with the outline.
+        let (before, after) = (soft_edge(&pixels(&flat, 0)), soft_edge(&pixels(&near, 0)));
         assert!(after < before * 3, "{before} {after}");
     }
 

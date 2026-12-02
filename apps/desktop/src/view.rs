@@ -22647,6 +22647,11 @@ mod tests {
         picture(&mut harness, "focus-front");
         harness.state_mut().0.set_camera_focus(-0.4).unwrap();
         picture(&mut harness, "focus-back");
+        // Through six blades, the soft card's highlights take a hexagon's
+        // edges.
+        harness.state_mut().0.set_camera_blades(6).unwrap();
+        picture(&mut harness, "focus-hexagon");
+        harness.state_mut().0.undo().unwrap();
         // Tipped back about its middle, kept sharp: soft toward its top
         // and bottom, sharp across its middle.
         harness.state_mut().0.set_camera_focus(0.0).unwrap();

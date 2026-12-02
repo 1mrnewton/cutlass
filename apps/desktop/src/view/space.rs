@@ -1,8 +1,9 @@
 //! A picture, title, sticker or shape's own 3D section: a switch that draws
 //! it in 3D (seen by the camera above it, or by the default one standing
 //! where the canvas is seen as it is), its Depth toward the viewer, and how
-//! far it Tilts back and Turns. Each row keys on its own; with the playhead
-//! between two keys of one, a Graphs row eases them.
+//! far it Tilts back and Turns, and the Pivot depth it turns about. Each
+//! of the first three keys on its own; with the playhead between two keys
+//! of one, a Graphs row eases them.
 
 use egui::Ui;
 
@@ -87,6 +88,21 @@ pub(super) fn space_section(shell: &mut Shell, ui: &mut Ui, state: &mut Inspecto
             });
             if let Some(value) = moved {
                 send(shell, |shell| shell.set_clip_turn(value));
+            }
+            // Where it turns about, toward the viewer from the card: behind
+            // it, a turn swings the card round that point. Not keyed.
+            let pivot = (space.pivot_depth * half_width).round();
+            let moved = slider(
+                ui,
+                state,
+                "clip-pivot-depth",
+                "Pivot depth",
+                pivot,
+                -reach..=reach,
+                |px| format!("{px:.0}"),
+            );
+            if let Some(px) = moved.filter(|_| half_width > 0.0) {
+                send(shell, |shell| shell.set_clip_pivot_depth(px / half_width));
             }
             ease_rows(shell, ui, state, &EASED);
         });

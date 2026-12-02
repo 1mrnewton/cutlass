@@ -284,6 +284,9 @@ set_camera_blades: Set the blades of a camera clip's iris, which shape what it d
 set_space: Draw a clip in 3D (on true) or flat, with z its depth toward the viewer in half canvas widths, rotation_x degrees tipping its top away and rotation_y degrees turning its right edge away; a camera sees it, and at z 0 with no tilt the default camera shows it as flat. On a camera clip these are where it stands and looks (z measured from where the default camera stands, not from the canvas), and on must stay true. Key them with key_values: KFTypePositionZ, KFTypeRotationX, KFTypeRotationY.
 {"op":"set_space","segment_id":"a","on":true,"z":-0.5,"rotation_x":0.0,"rotation_y":35.0}
 
+set_pivot_depth: Set the point a clip in 3D tilts and turns about to depth half canvas widths toward the viewer from the card (0, the default, is the clip's own pivot; negative is behind it); not on a camera. With the point behind the card, keying rotation_y swings the card round it, facing out, as a carousel's card goes round its middle: a card set_space at z r with set_pivot_depth -r, keyed KFTypeRotationY 0 then 360, circles a point at depth 0 once; give each card of a ring its own start turn (360 × i / n). Its tilt swings it over or under the point the same way. The card's place with no turn is unchanged, and the depth is not keyed.
+{"op":"set_pivot_depth","segment_id":"a","depth":-0.8}
+
 add_filter: Place the bundled filter filter_id, "look/<name>" such as look/warm or look/cinema, at full strength from start for duration (microseconds) on filter lane track_id, made when missing, with new ids segment_id and material_id; it acts on every picture below; strength via set_effect_strength.
 {"op":"add_filter","track_id":"filters","segment_id":"filter-2","material_id":"filter-2-look","start":5000000,"duration":3000000,"filter_id":"look/cinema"}
 

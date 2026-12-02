@@ -633,10 +633,9 @@ mod tests {
             )
             .unwrap();
         // Written as an assistant writes it: only x.
-        let request: Request = serde_json::from_str(
-            r#"{"op":"key_pose","segment_id":"a","offset":500000,"x":0.75}"#,
-        )
-        .unwrap();
+        let request: Request =
+            serde_json::from_str(r#"{"op":"key_pose","segment_id":"a","offset":500000,"x":0.75}"#)
+                .unwrap();
         session.apply(revision, &[request]).unwrap();
         let segment = &session.draft().tracks[0].segments[0];
         let (clip, uniform) = cutlass_model::clip_at(segment, &[], Micros(500_000)).unwrap();

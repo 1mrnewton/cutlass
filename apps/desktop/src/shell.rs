@@ -17550,14 +17550,24 @@ mod tests {
         assert!((halfway - 50.0).abs() < 1e-6, "{halfway}");
         // The stored tilt is untouched by the keyed edit.
         assert_eq!(stored(&desktop).rotation_x, 30.0);
-        // Reset: back on the canvas plane facing on, the tilt keyed back
-        // to 0 here, one undo step; still in 3D.
+        // Turning about a point behind it, one undo step.
+        desktop.set_clip_pivot_depth(-0.5).unwrap();
+        assert_eq!(stored(&desktop).pivot_z, -0.5);
+        assert_eq!(desktop.clip_space().unwrap().pivot_depth, -0.5);
+        assert!(desktop.set_clip_pivot_depth(f64::NAN).is_err());
+        // Reset: back on the canvas plane facing on and turning about its
+        // own pivot, the tilt keyed back to 0 here, one undo step; still
+        // in 3D.
         desktop.reset_clip_space().unwrap();
         let now = desktop.clip_space().unwrap();
         assert!(now.on);
-        assert_eq!((now.z, now.tilt, now.turn), (0.0, 0.0, 0.0));
+        assert_eq!(
+            (now.z, now.tilt, now.turn, now.pivot_depth),
+            (0.0, 0.0, 0.0, 0.0)
+        );
         desktop.undo().unwrap();
         assert!((desktop.clip_space().unwrap().tilt - 50.0).abs() < 1e-6);
+        assert_eq!(stored(&desktop).pivot_z, -0.5);
         // A camera has its own panel, not this one.
         desktop.add_camera("camera:cutlass-camera-push-in").unwrap();
         assert_eq!(desktop.clip_space(), None);

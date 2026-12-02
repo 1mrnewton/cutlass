@@ -12737,6 +12737,32 @@ mod tests {
                 );
             }
         }
+        // The video clip's 3D section, open, has its Pivot depth beside
+        // its Tilt and Turn.
+        shell.select(Some(SegmentId::new("main")));
+        shell.set_clip_in_3d(true).unwrap();
+        shell.set_clip_pivot_depth(-0.5).unwrap();
+        let mut lines = Vec::new();
+        for _ in 0..2 {
+            view.inspector.focus(inspector::Focus {
+                tab: 0,
+                page: 0,
+                section: Some("space"),
+            });
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 2400.0))),
+                    ..Default::default()
+                },
+                |ui| show(&mut shell, ui, &mut view, None),
+            );
+            lines = galleys(&output);
+            output.textures_delta.clear();
+        }
+        for label in ["Depth", "Tilt", "Turn", "Pivot depth"] {
+            assert!(lines.iter().any(|line| line == label), "{label}: {lines:?}");
+        }
+        shell.set_clip_in_3d(false).unwrap();
         // The video clip's Adjust tab shows its sliders with their values.
         shell.select(Some(SegmentId::new("main")));
         shell

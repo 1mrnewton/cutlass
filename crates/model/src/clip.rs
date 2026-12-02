@@ -65,12 +65,39 @@ pub struct Space {
     /// turns its right edge away from the viewer.
     #[serde(default)]
     pub rotation_y: f64,
+    /// How far toward the viewer of the card the point it tilts and turns
+    /// about lies, in half canvas widths: 0 turns it about its own pivot,
+    /// and -1 about a point half a canvas width behind it, so a turn
+    /// swings it round that point as a carousel's cards go round its
+    /// middle. With no tilt or turn the card stays where `z` puts it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pivot_z: f64,
     /// Keys this model does not name.
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
 }
 
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
+}
+
 impl Space {
+    /// How far turning about a pivot off the card moves the card's own
+    /// pivot, in half canvas widths along x (right), y (up) and z (toward
+    /// the viewer): 0 with no tilt or turn, or with `pivot_z` 0.
+    #[must_use]
+    pub fn swing(&self) -> [f64; 3] {
+        if self.pivot_z == 0.0 {
+            return [0.0; 3];
+        }
+        let (sin_x, cos_x) = self.rotation_x.to_radians().sin_cos();
+        let (sin_y, cos_y) = self.rotation_y.to_radians().sin_cos();
+        // The card sits -pivot_z along z from the point it turns about:
+        // tipped about x, then turned about y, as the card itself is.
+        let d = self.pivot_z;
+        [-d * cos_x * sin_y, -d * sin_x, d - d * cos_x * cos_y]
+    }
+
     /// Off with nothing set: left out of the stored clip.
     #[must_use]
     pub fn is_flat(&self) -> bool {
@@ -78,6 +105,7 @@ impl Space {
             && self.z == 0.0
             && self.rotation_x == 0.0
             && self.rotation_y == 0.0
+            && self.pivot_z == 0.0
             && self.rest.is_empty()
     }
 }
@@ -191,11 +219,13 @@ mod tests {
                 z: -0.5,
                 rotation_x: 12.0,
                 rotation_y: -30.0,
+                pivot_z: -0.8,
                 rest: Map::new(),
             };
             clip.space.rest.insert("later".into(), Value::from(3));
             let json = serde_json::to_value(&clip).unwrap();
             assert_eq!(json["space"]["rotation_y"], -30.0);
+            assert_eq!(json["space"]["pivot_z"], -0.8);
             assert_eq!(json["space"]["later"], 3);
             let back: Clip = serde_json::from_value(json).unwrap();
             assert_eq!(back, clip);
@@ -203,6 +233,33 @@ mod tests {
         // Hostile values read as numbers or refuse; they never panic.
         let bad = r#"{"scale":{"x":1.0,"y":1.0},"rotation":0.0,"transform":{"x":0.0,"y":0.0},"flip":{"horizontal":false,"vertical":false},"alpha":1.0,"space":{"on":"yes"}}"#;
         assert!(serde_json::from_str::<Clip>(bad).is_err());
+    }
+
+    #[test]
+    fn a_card_turned_about_a_point_behind_it_goes_round_that_point() {
+        let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-12);
+        let mut space = Space {
+            on: true,
+            z: 0.5,
+            pivot_z: -0.5,
+            ..Space::default()
+        };
+        // Unturned it stays put.
+        assert!(near(space.swing(), [0.0; 3]));
+        // A quarter turn (right edge away) takes it to the right of the
+        // middle, level with it; a half turn to behind it.
+        space.rotation_y = 90.0;
+        assert!(near(space.swing(), [0.5, 0.0, -0.5]), "{:?}", space.swing());
+        space.rotation_y = 180.0;
+        assert!(near(space.swing(), [0.0, 0.0, -1.0]), "{:?}", space.swing());
+        // Tipped a quarter, top away, its face comes up: it goes over
+        // the point, facing up.
+        space.rotation_y = 0.0;
+        space.rotation_x = 90.0;
+        assert!(near(space.swing(), [0.0, 0.5, -0.5]), "{:?}", space.swing());
+        // Turned about its own pivot it does not move.
+        space.pivot_z = 0.0;
+        assert!(near(space.swing(), [0.0; 3]));
     }
 
     #[test]

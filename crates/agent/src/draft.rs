@@ -773,6 +773,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetCameraBlades { .. } => "set_camera_blades",
         Request::SetCameraPreset { .. } => "set_camera_preset",
         Request::SetSpace { .. } => "set_space",
+        Request::SetPivotDepth { .. } => "set_pivot_depth",
         Request::AddFilter { .. } => "add_filter",
         Request::SetHsl { .. } => "set_hsl",
         Request::SetCurve { .. } => "set_curve",

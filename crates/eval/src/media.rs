@@ -617,6 +617,9 @@ pub(crate) struct Depth {
     cos_x: f64,
     sin_y: f64,
     cos_y: f64,
+    /// How far turning about a point off the card moves its pivot, in
+    /// canvas pixels with y up ([`cutlass_model::Space::swing`]).
+    swing: [f64; 3],
     /// The camera it is seen through.
     camera: Camera,
 }
@@ -769,6 +772,7 @@ pub(crate) fn picture_transform(
         || !clip.space.z.is_finite()
         || !clip.space.rotation_x.is_finite()
         || !clip.space.rotation_y.is_finite()
+        || !clip.space.pivot_z.is_finite()
     {
         return None;
     }
@@ -790,12 +794,14 @@ pub(crate) fn picture_transform(
     let space = clip.space.on.then(|| {
         let (sin_x, cos_x) = sin_cos(clip.space.rotation_x.rem_euclid(360.0));
         let (sin_y, cos_y) = sin_cos(clip.space.rotation_y.rem_euclid(360.0));
+        let half = f64::from(canvas_w) / 2.0;
         Depth {
-            z: clip.space.z * f64::from(canvas_w) / 2.0,
+            z: clip.space.z * half,
             sin_x,
             cos_x,
             sin_y,
             cos_y,
+            swing: clip.space.swing().map(|part| part * half),
             camera: Camera::of(camera, (canvas_w, canvas_h)),
         }
     });
@@ -888,10 +894,13 @@ pub(crate) fn painted(
             return None;
         }
         let (clip, _) = cutlass_model::animated_at(draft, segment, time)?;
+        // Where its middle is once a turn about a point off the card has
+        // swung it round.
+        let swing = clip.space.swing();
         let middle = [
-            clip.transform.x * cw / 2.0,
-            clip.transform.y * ch / 2.0,
-            clip.space.z * cw / 2.0,
+            (clip.transform.x + swing[0]) * cw / 2.0,
+            clip.transform.y * ch / 2.0 + swing[1] * cw / 2.0,
+            (clip.space.z + swing[2]) * cw / 2.0,
         ];
         // The camera looks down -z.
         Some(-camera.sees(middle)[2])
@@ -1945,6 +1954,7 @@ fn space_place(
         cos_x,
         sin_y,
         cos_y,
+        swing,
         ..
     } = depth;
     let turned = |x: f64, y: f64| {
@@ -1965,8 +1975,13 @@ fn space_place(
         b.1 * transform.scale_y,
         b.2 * transform.scale_y,
     );
-    // The pivot, from the canvas middle with y up.
-    let t = [transform.dx + ox, transform.dy + oy, z];
+    // The pivot, from the canvas middle with y up, swung round the point
+    // it turns about when that is off the card.
+    let t = [
+        transform.dx + ox + swing[0],
+        transform.dy + oy + swing[1],
+        z + swing[2],
+    ];
     // A point the camera sees at q in its own frame is drawn at
     // (cw/2 + f qx / -qz, ch/2 - f qy / -qz): the card's point (x, y) is
     // t + x a + y b in space, so q is the camera's t + x a + y b.
@@ -3431,6 +3446,33 @@ mod tests {
         clip
     }
 
+    /// A card turned about a point behind it is drawn where a card at
+    /// the place the turn swings it to, turned the same about its own
+    /// pivot, is: as a carousel's card goes round.
+    #[test]
+    fn a_card_turned_about_a_point_off_it_is_drawn_where_the_turn_swings_it() {
+        let (canvas, picture) = ((160_u32, 90_u32), (64_u32, 48_u32));
+        let uniform = UniformScale::default();
+        let mut round = in_space(0.5, 30.0, 60.0);
+        round.space.pivot_z = -0.5;
+        let swing = round.space.swing();
+        let mut placed = in_space(0.5 + swing[2], 30.0, 60.0);
+        placed.transform.x += swing[0];
+        // Up is in half canvas heights, the swing in half widths.
+        placed.transform.y += swing[1] * 160.0 / 90.0;
+        let seen = |clip: Clip| {
+            let transform = transform_of(clip, uniform.clone(), canvas.0, canvas.1);
+            gpu_place(transform, picture, canvas).expect("placed")
+        };
+        let (a, b) = (seen(round), seen(placed));
+        for (x, y) in [(3.5, 4.5), (80.5, 45.5), (150.5, 70.5)] {
+            let (au, av) = a.apply(x, y).expect("in front");
+            let (bu, bv) = b.apply(x, y).expect("in front");
+            assert!((au - bu).abs() < 1e-6 && (av - bv).abs() < 1e-6, "{x},{y}");
+        }
+        assert!(swing[0] > 0.1, "the turn moved it: {swing:?}");
+    }
+
     /// Looking only where a card's corners land draws what looking at
     /// every pixel does: tipped, turned, rolled, far, and reaching past
     /// the camera.
@@ -3521,6 +3563,7 @@ mod tests {
             cos_x: 1.0,
             sin_y: 0.0,
             cos_y: 1.0,
+            swing: [0.0; 3],
             camera: Camera::of(None, canvas),
         };
         let seen = space_place(at_rest, still, picture, canvas).expect("seen");

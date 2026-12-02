@@ -134,7 +134,13 @@ impl Seen {
         let lens = Lens::of(camera, canvas);
         let (sin_x, cos_x) = space.rotation_x.to_radians().sin_cos();
         let (sin_y, cos_y) = space.rotation_y.to_radians().sin_cos();
-        let pivot3 = [pivot.0 - cw / 2.0, ch / 2.0 - pivot.1, space.z * cw / 2.0];
+        // Swung round the point it turns about when that is off the card.
+        let swing = space.swing().map(|part| part * cw / 2.0);
+        let pivot3 = [
+            pivot.0 - cw / 2.0 + swing[0],
+            ch / 2.0 - pivot.1 + swing[1],
+            space.z * cw / 2.0 + swing[2],
+        ];
         // A flat point's place in space: its offset from the pivot, y up,
         // tipped about the card's level line, then turned about its upright
         // one, as the renderer does.
@@ -320,6 +326,40 @@ mod tests {
 
     fn near(a: (f64, f64), b: (f64, f64)) -> bool {
         (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6
+    }
+
+    #[test]
+    fn a_card_turned_about_a_point_behind_it_is_seen_where_it_swings() {
+        let mut round = space(0.5, 20.0, 60.0);
+        round.pivot_z = -0.5;
+        let swing = round.swing();
+        let seen = card(&round, CameraAt::DEFAULT).unwrap();
+        // The same card moved by the swing and turned about its own pivot.
+        let (dx, dy) = (swing[0] * 960.0, -swing[1] * 960.0);
+        let moved = |(x, y): (f64, f64)| (x + dx, y + dy);
+        let placed = Seen::of(
+            [
+                (480.0, 270.0),
+                (1440.0, 270.0),
+                (1440.0, 810.0),
+                (480.0, 810.0),
+            ]
+            .map(moved),
+            moved((960.0, 540.0)),
+            moved((960.0, 540.0)),
+            &space(0.5 + swing[2], 20.0, 60.0),
+            CameraAt::DEFAULT,
+            CANVAS,
+        )
+        .unwrap();
+        assert!(
+            near(seen.middle, placed.middle),
+            "{:?} {:?}",
+            seen.middle,
+            placed.middle
+        );
+        let (a, b) = (seen.corners.unwrap(), placed.corners.unwrap());
+        assert!(a.iter().zip(b).all(|(a, b)| near(*a, b)), "{a:?} {b:?}");
     }
 
     /// Where the card turned by `space` draws flat point `point`: the top

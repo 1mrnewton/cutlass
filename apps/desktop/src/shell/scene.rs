@@ -170,13 +170,16 @@ impl Shell {
 /// A picture, title, sticker or shape's own 3D pose: whether it is drawn
 /// in 3D, how far toward the viewer it stands (half canvas widths), and
 /// how far it tips back about its middle line across and turns about its
-/// middle line up (degrees).
+/// middle line up (degrees), and how far toward the viewer the point it
+/// tilts and turns about lies from it (half canvas widths; negative is
+/// behind, so a turn swings it round that point).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClipSpace {
     pub on: bool,
     pub z: f64,
     pub tilt: f64,
     pub turn: f64,
+    pub pivot_depth: f64,
 }
 
 impl Shell {
@@ -209,6 +212,7 @@ impl Shell {
             z: clip.space.z,
             tilt: clip.space.rotation_x,
             turn: clip.space.rotation_y,
+            pivot_depth: clip.space.pivot_z,
         })
     }
 
@@ -240,9 +244,20 @@ impl Shell {
         })
     }
 
+    /// How far toward the viewer of the selected clip the point it tilts
+    /// and turns about lies, in half canvas widths: negative puts it behind
+    /// the card, so a turn swings the card round it. Not keyed.
+    pub fn set_clip_pivot_depth(&mut self, depth: f64) -> Result<(), ShellError> {
+        let segment_id = self.clip_space_segment()?;
+        if !depth.is_finite() {
+            return Err(ShellError::Unavailable("that is not a number".to_owned()));
+        }
+        self.apply(Request::SetPivotDepth { segment_id, depth })
+    }
+
     /// Stand the selected clip back on the canvas plane, facing straight
-    /// on, still in 3D: one undo step, keyed parts keyed back at the
-    /// playhead.
+    /// on and turning about its own pivot, still in 3D: one undo step,
+    /// keyed parts keyed back at the playhead.
     pub fn reset_clip_space(&mut self) -> Result<(), ShellError> {
         let segment_id = self.clip_space_segment()?;
         let mut requests = Vec::new();
@@ -261,6 +276,12 @@ impl Shell {
                 KeyedSetting::CameraTilt => space.rotation_x = 0.0,
                 _ => space.rotation_y = 0.0,
             }
+        }
+        if space.pivot_z != 0.0 {
+            requests.push(Request::SetPivotDepth {
+                segment_id: segment_id.clone(),
+                depth: 0.0,
+            });
         }
         requests.push(space_request(segment_id, &space));
         self.apply_requests(&requests)

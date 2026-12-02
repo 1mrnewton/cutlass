@@ -1653,6 +1653,22 @@ mod tests {
         assert_eq!(top(&two_in_space(Some(-0.2), Some(0.0), Some(left))), blue);
     }
 
+    /// A card turned half round a point behind it is drawn behind what
+    /// stands at that point, though it started in front.
+    #[test]
+    fn a_card_swung_round_behind_is_drawn_behind() {
+        let top = |draft: &Draft| {
+            let at = (10 * 40 + 28) * 4;
+            pixels(draft, 0)[at..at + 4].to_vec()
+        };
+        let mut draft = two_in_space(Some(0.3), Some(0.0), None);
+        assert_eq!(top(&draft), vec![0, 0, 255, 255], "blue in front");
+        let blue = &mut draft.tracks[0].segments[0].clip.space;
+        blue.pivot_z = -0.6;
+        blue.rotation_y = 180.0;
+        assert_eq!(top(&draft), vec![255, 0, 0, 255], "swung behind red");
+    }
+
     /// A clip in 3D carries its mask with it: tipped and turned, the circle
     /// is where the clip's own frame puts it, an oval leaning with the
     /// card, and the canvas shows outside it. The clip's frame is the one

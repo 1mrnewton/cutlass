@@ -739,6 +739,11 @@ pub enum Request {
         rotation_x: f64,
         rotation_y: f64,
     },
+    /// Put the point a clip in 3D tilts and turns about `depth` toward the
+    /// viewer from the card, in half canvas widths: 0 is the card's own
+    /// pivot, and a negative depth a point behind it, round which a turn
+    /// swings the card as a carousel's cards go round. Not on a camera.
+    SetPivotDepth { segment_id: SegmentId, depth: f64 },
     /// Put the bundled filter `filter_id`, such as `look/warm`, from `start`
     /// for `duration` on `track_id`, a filter row made when it is missing.
     /// It runs over every picture below it; its strength is set with

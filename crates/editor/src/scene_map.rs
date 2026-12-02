@@ -109,11 +109,14 @@ pub fn scene_map(
             let Some(stage) = flat_box(draft, &segment.id, time, sizes) else {
                 continue;
             };
-            let z = clip.space.z;
+            // Swung round the point it turns about when that is off the
+            // card.
+            let swing = clip.space.swing();
+            let z = clip.space.z + swing[2];
             // The stage box is in canvas pixels from the top left.
             let ends = match view {
                 MapView::Top => {
-                    let x = (stage.center_x - half) / half;
+                    let x = (stage.center_x - half) / half + swing[0];
                     let reach = stage.width / 2.0 / half;
                     // A positive turn takes the right edge away from the
                     // viewer.
@@ -125,7 +128,7 @@ pub fn scene_map(
                 }
                 MapView::Side => {
                     // Down the map is down the canvas.
-                    let down = (stage.center_y - canvas_h / 2.0) / half;
+                    let down = (stage.center_y - canvas_h / 2.0) / half - swing[1];
                     let reach = stage.height / 2.0 / half;
                     // A positive tilt tips the top edge away.
                     let (sin, cos) = clip.space.rotation_x.to_radians().sin_cos();
@@ -404,6 +407,20 @@ mod tests {
         let [left, right] = map.cards[0].ends;
         assert!(
             near(left, [0.5, 0.5]) && near(right, [0.5, -0.5]),
+            "{left:?} {right:?}"
+        );
+    }
+
+    #[test]
+    fn a_clip_turned_about_a_point_behind_it_is_drawn_where_it_swings() {
+        // Middle at x 0.5 and depth 0.5, turning about a point half a
+        // width behind: a quarter turn takes it to x 1, depth 0, end on.
+        let mut card = draft(0.5, 90.0);
+        card.tracks[0].segments[0].clip.space.pivot_z = -0.5;
+        let map = scene_map(&card, Micros(0), &NoText, MapView::Top).unwrap();
+        let [left, right] = map.cards[0].ends;
+        assert!(
+            near(left, [1.0, 0.5]) && near(right, [1.0, -0.5]),
             "{left:?} {right:?}"
         );
     }

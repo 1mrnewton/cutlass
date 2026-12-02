@@ -280,6 +280,36 @@ pub fn set_space(
     Ok(())
 }
 
+/// Put the point clip `segment_id` tilts and turns about in 3D `depth`
+/// half canvas widths toward the viewer from the card. A camera has none.
+pub fn set_pivot_depth(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    depth: f64,
+) -> Result<(), EditError> {
+    if !depth.is_finite() {
+        return Err(EditError::Space);
+    }
+    let (track_index, segment_index) = locate(draft, segment_id)?;
+    let track = &draft.tracks[track_index];
+    ensure_unlocked(track.attribute)?;
+    if matches!(
+        track.kind,
+        TrackType::Camera | TrackType::Audio | TrackType::TextToVideoTextAudio
+    ) {
+        return Err(EditError::TrackKind);
+    }
+    let segment = &mut draft.tracks[track_index].segments[segment_index];
+    if matches!(
+        draft.materials.get(segment.material_id.as_str()),
+        Some(MaterialRef::Audio(_))
+    ) {
+        return Err(EditError::TrackKind);
+    }
+    segment.clip.space.pivot_z = depth;
+    Ok(())
+}
+
 /// A lens is a finite length above 0 mm.
 pub(crate) fn lens_reads(lens: f64) -> bool {
     lens.is_finite() && lens > 0.0
@@ -465,6 +495,27 @@ mod tests {
         // A set camera with no camera material is not a camera.
         assert_eq!(
             set_camera_lens(&mut draft, &"v".into(), 35.0),
+            Err(EditError::TrackKind)
+        );
+    }
+
+    #[test]
+    fn a_clip_turns_about_a_point_behind_it_and_a_camera_has_none() {
+        let mut draft = draft();
+        let mut row = cutlass_model::Track::main("main");
+        row.kind = TrackType::Video;
+        row.segments
+            .push(Segment::new("v", "m", TimeRange::new(0, 1_000_000)));
+        draft.tracks.push(row);
+        set_pivot_depth(&mut draft, &"v".into(), -0.75).unwrap();
+        assert_eq!(draft.tracks[0].segments[0].clip.space.pivot_z, -0.75);
+        assert_eq!(
+            set_pivot_depth(&mut draft, &"v".into(), f64::NAN),
+            Err(EditError::Space)
+        );
+        add(&mut draft, "cam", 0, 50.0).unwrap();
+        assert_eq!(
+            set_pivot_depth(&mut draft, &"cam".into(), -0.5),
             Err(EditError::TrackKind)
         );
     }

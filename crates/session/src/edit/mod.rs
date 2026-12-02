@@ -954,6 +954,9 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             rotation_x,
             rotation_y,
         } => camera::set_space(draft, segment_id, *on, *z, *rotation_x, *rotation_y),
+        Request::SetPivotDepth { segment_id, depth } => {
+            camera::set_pivot_depth(draft, segment_id, *depth)
+        }
         Request::AddFilter {
             track_id,
             segment_id,

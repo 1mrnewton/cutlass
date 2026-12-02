@@ -84,7 +84,9 @@ impl Prepared {
     }
 }
 
-/// Pictures for the side of each cut that does not cover `time`.
+/// Pictures for the side of each cut that does not cover `time`, and for
+/// a compound clip that covers it when compounds are left for the GPU:
+/// the mix is made on the CPU, so both sides need their pixels.
 pub(crate) fn prepare<D: Device>(
     draft: &Draft,
     store: &dyn PackageStore,
@@ -119,6 +121,20 @@ pub(crate) fn prepare<D: Device>(
                 }
             }
             _ => {}
+        }
+        let (track, segment) = cut.cover();
+        if pass.gpu
+            && let Some(covering) = draft
+                .tracks
+                .get(track)
+                .and_then(|item| item.segments.get(segment))
+            && matches!(
+                draft.materials.get(covering.material_id.as_str()),
+                Some(MaterialRef::Draft(_))
+            )
+            && let Some(bytes) = picture_at(draft, covering, time, pass)?
+        {
+            pictures.insert((track, segment), bytes);
         }
     }
     Ok(Prepared { cuts, pictures })
@@ -621,6 +637,74 @@ mod tests {
         let store = publish("transition-fade");
         assert_eq!(pixels(&draft, None, 95), [255, 0, 0, 255]);
         assert_eq!(pixels(&draft, Some(&store), 95), [128, 0, 128, 255]);
+    }
+
+    #[test]
+    fn two_compound_clips_mix_on_the_gpu_on_either_side_of_the_cut() {
+        // Two scenes, each a compound of one colour, joined by a dissolve.
+        let scene = |id: &str, color: &str| {
+            let mut child = Draft::empty(id);
+            child.canvas_config.width = 4;
+            child.canvas_config.height = 4;
+            child.materials.material_colors.push(MaterialColorConfig {
+                id: "ground".into(),
+                is_color_clip: true,
+                solid_color: color.to_owned(),
+                ..MaterialColorConfig::default()
+            });
+            child.tracks[0]
+                .segments
+                .push(Segment::new("ground", "ground", TimeRange::new(0, 100)));
+            MaterialDraft {
+                id: id.into(),
+                draft: Some(Box::new(child)),
+                ..MaterialDraft::default()
+            }
+        };
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 4;
+        draft.canvas_config.height = 4;
+        draft.materials.drafts.push(scene("red", "0xFFFF0000"));
+        draft.materials.drafts.push(scene("blue", "0xFF0000FF"));
+        for (id, start) in [("red", 0), ("blue", 100)] {
+            let mut segment = Segment::new(id, id, TimeRange::new(start, 100));
+            segment.source_range = Some(TimeRange::new(0, 100));
+            draft.tracks[0].segments.push(segment);
+        }
+        draft.tracks[0].segments[0]
+            .extra_material_refs
+            .push("blend".into());
+        draft.materials.transitions.push(MaterialTransition {
+            id: "blend".into(),
+            effect_id: "cutlass-dissolve".to_owned(),
+            duration: Micros(10),
+            is_overlap: true,
+            ..MaterialTransition::default()
+        });
+        for time in [98, 101] {
+            let layers = crate::frame::layers_in(
+                &Snapshot::new(&draft),
+                Micros(time),
+                &mut SoftwareDevice::new(),
+                &ReaderFactory::new(),
+                &mut OpenClips::new(),
+                0,
+                None,
+            )
+            .expect("layers");
+            let (outgoing, incoming) = layers
+                .layers
+                .iter()
+                .find_map(|layer| match &layer.source {
+                    crate::GpuSource::Transition {
+                        outgoing, incoming, ..
+                    } => Some((outgoing.rgba()[..4].to_vec(), incoming.rgba()[..4].to_vec())),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no transition at {time}: {:?}", layers.layers));
+            assert_eq!(outgoing, [255, 0, 0, 255], "the red scene at {time}");
+            assert_eq!(incoming, [0, 0, 255, 255], "the blue scene at {time}");
+        }
     }
 
     #[test]

@@ -699,7 +699,10 @@ fn apply_transitions(
         else {
             continue;
         };
-        let Some(covering) = cpu_at(layers[index].source(), time) else {
+        // A compound left for the GPU has its pixels prepared.
+        let Some(covering) = cpu_at(layers[index].source(), time)
+            .or_else(|| prepared.picture(cover_track, cover_segment).cloned())
+        else {
             continue;
         };
         let (partner_track, partner_segment, partner_time) = cut.partner();

@@ -2586,6 +2586,19 @@ fn sample_projective(
     map: Projective,
     opacity: u8,
 ) -> Sample {
+    sample_projective_over(canvas_w, canvas_h, picture, map, opacity, false)
+}
+
+/// [`sample_projective`], looking at every canvas pixel with `whole` and
+/// else only at those [`drawn_bounds`] leaves.
+fn sample_projective_over(
+    canvas_w: u32,
+    canvas_h: u32,
+    picture: &CpuBytes,
+    map: Projective,
+    opacity: u8,
+    whole: bool,
+) -> Sample {
     let (src_w, src_h) = (picture.width(), picture.height());
     let Some(canvas_len) = rgba_len(canvas_w, canvas_h) else {
         return Sample::Miss;
@@ -2594,8 +2607,11 @@ fn sample_projective(
     let src = picture.rgba();
     let (pw, ph) = (f64::from(src_w), f64::from(src_h));
     let mut wrote = false;
-    for y in 0..canvas_h {
-        for x in 0..canvas_w {
+    let ([x0, x1], [y0, y1]) = drawn_bounds(map, (pw, ph), (canvas_w, canvas_h))
+        .filter(|_| !whole)
+        .unwrap_or(([0, canvas_w], [0, canvas_h]));
+    for y in y0..y1 {
+        for x in x0..x1 {
             let (px, py) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
             let Some((u, v)) = map.apply(px, py) else {
                 continue;
@@ -2628,6 +2644,66 @@ fn sample_projective(
         Ok(bytes) => Sample::Ready(Picture::Cpu(bytes)),
         Err(_) => Sample::Miss,
     }
+}
+
+/// The canvas columns and rows, each `[from, to)`, that can hold any of a
+/// picture `size` wide and tall drawn through `map` (canvas to picture):
+/// round its four corners on the canvas, a pixel more each way. `None`
+/// when a corner is at or behind the camera, where the picture reaches
+/// out without end and the whole canvas is looked at.
+fn drawn_bounds(
+    map: Projective,
+    size: (f64, f64),
+    canvas: (u32, u32),
+) -> Option<([u32; 2], [u32; 2])> {
+    let [a, b, c, d, e, f, g, h, i] = map.0;
+    // Picture to canvas: the adjugate, a multiple of the inverse by the
+    // determinant, so a point in front has its weight the determinant's
+    // sign.
+    let to = [
+        e * i - f * h,
+        c * h - b * i,
+        b * f - c * e,
+        f * g - d * i,
+        a * i - c * g,
+        c * d - a * f,
+        d * h - e * g,
+        b * g - a * h,
+        a * e - b * d,
+    ];
+    let det = a * to[0] + b * to[3] + c * to[6];
+    if !det.is_finite() || det == 0.0 {
+        return None;
+    }
+    let mut low = [f64::INFINITY; 2];
+    let mut high = [f64::NEG_INFINITY; 2];
+    for (u, v) in [(0.0, 0.0), (size.0, 0.0), (0.0, size.1), (size.0, size.1)] {
+        let weight = to[6] * u + to[7] * v + to[8];
+        let ahead = weight * det > 0.0;
+        if !ahead {
+            return None;
+        }
+        let x = (to[0] * u + to[1] * v + to[2]) / weight;
+        let y = (to[3] * u + to[4] * v + to[5]) / weight;
+        if !(x.is_finite() && y.is_finite()) {
+            return None;
+        }
+        low = [low[0].min(x), low[1].min(y)];
+        high = [high[0].max(x), high[1].max(y)];
+    }
+    let span = |low: f64, high: f64, most: u32| {
+        let most = f64::from(most);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let span = [
+            (low.floor() - 1.0).clamp(0.0, most) as u32,
+            (high.ceil() + 1.0).clamp(0.0, most) as u32,
+        ];
+        span
+    };
+    Some((
+        span(low[0], high[0], canvas.0),
+        span(low[1], high[1], canvas.1),
+    ))
 }
 
 fn sample_transformed(
@@ -3353,6 +3429,45 @@ mod tests {
         clip.space.rotation_x = rotation_x;
         clip.space.rotation_y = rotation_y;
         clip
+    }
+
+    /// Looking only where a card's corners land draws what looking at
+    /// every pixel does: tipped, turned, rolled, far, and reaching past
+    /// the camera.
+    #[test]
+    fn a_card_in_3d_drawn_within_its_corners_is_drawn_whole() {
+        let canvas = (96_u32, 54_u32);
+        let rgba: Vec<u8> = (0..40 * 30 * 4).map(|i| (i * 7 % 251) as u8).collect();
+        let picture = CpuBytes::new(40, 30, rgba).unwrap();
+        let mut bounded_some = false;
+        for (z, tilt, turn, roll) in [
+            (0.3, 0.0, 0.0, 0.0),
+            (-0.8, 35.0, -50.0, 12.0),
+            (-4.0, 0.0, 20.0, 0.0),
+            (2.5, 70.0, 0.0, 0.0),
+            (2.7, 0.0, 80.0, 30.0),
+        ] {
+            let mut clip = in_space(z, tilt, turn);
+            clip.rotation = roll;
+            let transform = transform_of(clip, UniformScale::default(), canvas.0, canvas.1);
+            let size = (picture.width(), picture.height());
+            let Some(map) = gpu_place(transform, size, canvas) else {
+                continue;
+            };
+            bounded_some |= drawn_bounds(map, (40.0, 30.0), canvas)
+                .is_some_and(|(x, y)| x != [0, 96] || y != [0, 54]);
+            let draw =
+                |whole| match sample_projective_over(canvas.0, canvas.1, &picture, map, 255, whole)
+                {
+                    Sample::Ready(Picture::Cpu(bytes)) => Some(bytes.rgba().to_vec()),
+                    _ => None,
+                };
+            assert_eq!(draw(false), draw(true), "{z} {tilt} {turn} {roll}");
+        }
+        assert!(
+            bounded_some,
+            "some card was looked at only within its corners"
+        );
     }
 
     /// The camera's stretch is its magnification where the card is: none

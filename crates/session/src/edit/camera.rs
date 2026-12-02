@@ -95,15 +95,18 @@ pub fn set_camera_preset(
 const SPREAD_DEPTH: f64 = 1.6;
 const SPREAD_STEP: f64 = 0.4;
 
-/// Put the picture clips shown over `target` in 3D so a camera sees them.
-/// When none is off the canvas plane yet, nor keyed to be, spread their
-/// rows in depth, the top row at the plane and each lower row farther, and
+/// When none of the picture clips shown over `target` is off the canvas
+/// plane yet, nor keyed to be, put them in 3D so a camera sees them and
+/// spread their rows in depth, the top row at the plane and each lower row farther, and
 /// make each as much larger, and its place as much farther out, as its
 /// depth makes it look smaller, so the camera at rest sees the picture as
 /// it was flat. The farthest row is made `overscan` times larger again.
 /// Locked rows are left alone. That holds exactly for a clip turned about
 /// its middle; a moved pivot sits a share of the clip's unscaled size from
 /// it, so such a clip turns about a point a little off where it was.
+/// When some already are, the scene is the author's: its flat clips stay
+/// flat, drawn where their rows put them (a backdrop put in 3D at the plane
+/// would hide everything set behind it).
 /// Whether rows were spread: more than one, all flat.
 fn spread(draft: &mut Draft, target: &TimeRange, overscan: f64) -> bool {
     let end = target.start.0.saturating_add(target.duration.0);
@@ -144,12 +147,12 @@ fn spread(draft: &mut Draft, target: &TimeRange, overscan: f64) -> bool {
     } else {
         SPREAD_STEP.min(SPREAD_DEPTH / gaps as f64)
     };
+    if !flat {
+        return false;
+    }
     for &(track, index) in &chosen {
         let segment = &mut draft.tracks[track].segments[index];
         segment.clip.space.on = true;
-        if !flat {
-            continue;
-        }
         let rank = rows.iter().position(|&row| row == track).unwrap_or(0);
         #[allow(clippy::cast_precision_loss)]
         let z = -step * (gaps - rank.min(gaps)) as f64;
@@ -644,15 +647,21 @@ mod tests {
     }
 
     #[test]
-    fn a_scene_already_in_depth_is_only_put_in_3d() {
-        let mut draft = scene(&[("a", TrackType::Video, 0.5), ("b", TrackType::Video, 0.0)]);
-        draft.tracks[1].segments[0].clip.space.on = true;
-        draft.tracks[1].segments[0].clip.space.z = -0.3;
+    fn a_scene_already_in_depth_is_left_as_it_is() {
+        // A title set back by hand over a flat backdrop: put in 3D at the
+        // plane, the backdrop would be a wall in front of the title.
+        let mut draft = scene(&[("a", TrackType::Text, 0.5), ("b", TrackType::Video, 0.0)]);
+        draft.tracks[0].segments[0].clip.space.on = true;
+        draft.tracks[0].segments[0].clip.space.z = -0.3;
         with_preset(&mut draft, "cutlass-camera-push-in").unwrap();
+        let backdrop = clip_of(&draft, "b");
+        assert!(!backdrop.clip.space.on);
+        assert_eq!(
+            (backdrop.clip.space.z, backdrop.clip.transform.x),
+            (0.0, 0.0)
+        );
         let a = clip_of(&draft, "a");
-        assert!(a.clip.space.on);
-        assert_eq!((a.clip.space.z, a.clip.transform.x), (0.0, 0.5));
-        assert_eq!(clip_of(&draft, "b").clip.space.z, -0.3);
+        assert_eq!((a.clip.space.z, a.clip.transform.x), (-0.3, 0.5));
         // Its depth was set by hand: all of it stays sharp.
         assert_eq!(draft.materials.cameras[0].blur, 0.0);
     }

@@ -1063,11 +1063,15 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_shape_style(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_show_preview_at(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_split(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_stage(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_stage_begin(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_stage_drag(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_stage_end(
     ): Int
@@ -1472,11 +1476,15 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_shape_style(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_show_preview_at(`ptr`: Long,`width`: Int,`height`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_split(`ptr`: Long,`clipId`: RustBuffer.ByValue,`atUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_stage(`ptr`: Long,`clipId`: RustBuffer.ByValue,`atUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_stage_begin(`ptr`: Long,`clipId`: RustBuffer.ByValue,`atUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_stage_drag(`ptr`: Long,`shiftX`: Double,`shiftY`: Double,`pinch`: Double,`turn`: Double,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_stage_end(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
@@ -2349,7 +2357,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_save() and 0xFFFF) != 50350) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_seek() and 0xFFFF) != 51490) {
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_seek() and 0xFFFF) != 47374) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_adjust() and 0xFFFF) != 27641) {
@@ -2421,6 +2429,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_shape_style() and 0xFFFF) != 58512) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_show_preview_at() and 0xFFFF) != 60770) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_split() and 0xFFFF) != 36702) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2428,6 +2439,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_stage_begin() and 0xFFFF) != 38884) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_stage_drag() and 0xFFFF) != 10948) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_stage_end() and 0xFFFF) != 7216) {
@@ -3648,7 +3662,9 @@ public interface EditorInterface {
     
     /**
      * Move the playhead to `time_us`, held inside the project. Playing
-     * goes on from there.
+     * goes on from there. It does not wait for the editor: a scrub sends
+     * one each screen frame and must not stand behind a picture being
+     * drawn. Calls after it still see the playhead moved, in order.
      */
     fun `seek`(`timeUs`: kotlin.Long)
     
@@ -3784,6 +3800,13 @@ public interface EditorInterface {
     fun `shapeStyle`(`clipId`: kotlin.String): ShapeStyle?
     
     /**
+     * Draw pictures no larger than `width` by `height` pixels, the box
+     * the preview shows them in, in screen pixels; zero draws the whole
+     * canvas. A phone shows a 4K canvas in a box a tenth its size.
+     */
+    fun `showPreviewAt`(`width`: kotlin.UInt, `height`: kotlin.UInt)
+    
+    /**
      * Cut a clip at `at_us`. Returns the right piece's id.
      */
     fun `split`(`clipId`: kotlin.String, `atUs`: kotlin.Long): kotlin.String
@@ -3799,6 +3822,14 @@ public interface EditorInterface {
      * keyframes keys its new pose there.
      */
     fun `stageBegin`(`clipId`: kotlin.String, `atUs`: kotlin.Long)
+    
+    /**
+     * [`Self::stage_move`] without waiting for the editor: a finger on
+     * the preview sends one each screen frame, and none should stand
+     * behind a picture being drawn. Read the box with [`Self::stage`]; a
+     * later call, ending the gesture among them, runs after it.
+     */
+    fun `stageDrag`(`shiftX`: kotlin.Double, `shiftY`: kotlin.Double, `pinch`: kotlin.Double, `turn`: kotlin.Double)
     
     /**
      * End the preview gesture.
@@ -5676,7 +5707,9 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
     
     /**
      * Move the playhead to `time_us`, held inside the project. Playing
-     * goes on from there.
+     * goes on from there. It does not wait for the editor: a scrub sends
+     * one each screen frame and must not stand behind a picture being
+     * drawn. Calls after it still see the playhead moved, in order.
      */
     @Throws(EditorException::class)override fun `seek`(`timeUs`: kotlin.Long)
         = 
@@ -6134,6 +6167,26 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
 
     
     /**
+     * Draw pictures no larger than `width` by `height` pixels, the box
+     * the preview shows them in, in screen pixels; zero draws the whole
+     * canvas. A phone shows a 4K canvas in a box a tenth its size.
+     */
+    @Throws(EditorException::class)override fun `showPreviewAt`(`width`: kotlin.UInt, `height`: kotlin.UInt)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_show_preview_at(
+        it,
+        
+        FfiConverterUInt.lower(`width`),
+        FfiConverterUInt.lower(`height`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * Cut a clip at `at_us`. Returns the right piece's id.
      */
     @Throws(EditorException::class)override fun `split`(`clipId`: kotlin.String, `atUs`: kotlin.Long): kotlin.String {
@@ -6185,6 +6238,29 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
         
         FfiConverterString.lower(`clipId`),
         FfiConverterLong.lower(`atUs`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * [`Self::stage_move`] without waiting for the editor: a finger on
+     * the preview sends one each screen frame, and none should stand
+     * behind a picture being drawn. Read the box with [`Self::stage`]; a
+     * later call, ending the gesture among them, runs after it.
+     */
+    @Throws(EditorException::class)override fun `stageDrag`(`shiftX`: kotlin.Double, `shiftY`: kotlin.Double, `pinch`: kotlin.Double, `turn`: kotlin.Double)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_stage_drag(
+        it,
+        
+        FfiConverterDouble.lower(`shiftX`),
+        FfiConverterDouble.lower(`shiftY`),
+        FfiConverterDouble.lower(`pinch`),
+        FfiConverterDouble.lower(`turn`),_status)
 }
     }
     

@@ -126,6 +126,10 @@ pub struct Materials {
     pub audio_pitch_shifts: Vec<RawMaterial>,
     #[serde(default)]
     pub video_trackings: Vec<RawMaterial>,
+    /// Camera tracking records, one per clip whose picture holds a subject
+    /// still ([`crate::LOCK_OBJECT`]).
+    #[serde(default)]
+    pub lock_objects: Vec<RawMaterial>,
     #[serde(default)]
     pub hsl: Vec<MaterialHsl>,
     #[serde(default)]
@@ -244,6 +248,7 @@ macro_rules! each_pool {
                 audio_pannings, MaterialRef::Other;
                 audio_pitch_shifts, MaterialRef::Other;
                 video_trackings, MaterialRef::Other;
+                lock_objects, MaterialRef::Other;
                 hsl, MaterialRef::Hsl;
                 color_curves, MaterialRef::Other;
                 hsl_curves, MaterialRef::Other;

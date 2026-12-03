@@ -33,6 +33,7 @@ mod speed;
 mod stage;
 mod strip;
 mod text;
+mod text_catalog;
 mod timeline;
 mod transition;
 
@@ -94,6 +95,10 @@ pub use strip::{PhoneFilm, PhoneTick, PhoneTile, PhoneWave, Strip};
 pub use text::{
     NEW_TEXT_LENGTH, PhoneFont, PhoneFontAxis, PhonePattern, PhoneText, PhoneTextStyle,
     TEXT_COLORS, TEXT_STYLE_RANGES, TextStyleChange, TextStyleRanges,
+};
+pub use text_catalog::{
+    PhoneCatalogItem, PhoneTextPreset, TextCatalog, text_catalog, text_catalog_categories,
+    text_presets,
 };
 pub use timeline::{Drag, PhoneClip, PhoneLane, phone_lanes};
 pub use transition::{

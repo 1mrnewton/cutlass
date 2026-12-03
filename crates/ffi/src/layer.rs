@@ -25,14 +25,86 @@ pub struct PhoneSticker {
 /// Every sticker the app ships, in shelf order.
 #[must_use]
 pub fn phone_stickers() -> Vec<PhoneSticker> {
-    cutlass_stickers::STICKERS
-        .iter()
+    phone_stickers_in("", "")
+}
+
+/// The shipped stickers of set `set` (every set, when empty) whose name or
+/// tags hold `query`, in shelf order.
+#[must_use]
+pub fn phone_stickers_in(query: &str, set: &str) -> Vec<PhoneSticker> {
+    cutlass_stickers::search_in(query, set)
+        .into_iter()
         .map(|sticker| PhoneSticker {
             id: sticker.id.to_owned(),
             name: sticker.name.to_owned(),
             animated: sticker.animated(),
         })
         .collect()
+}
+
+/// The shipped sets, in shelf order: the sticker shelf's categories.
+#[must_use]
+pub fn sticker_sets() -> Vec<String> {
+    cutlass_stickers::sets()
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A sticker of your own on the shelf's Yours: `file_name` is its id in
+/// the Cutlass folder's stickers, `path` the file a shell may draw its tile
+/// from, and a Lottie one's tile comes from [`own_sticker_poster`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PhoneOwnSticker {
+    pub file_name: String,
+    pub name: String,
+    pub path: String,
+    pub lottie: bool,
+}
+
+/// The stickers of your own in `folder`, by name.
+#[must_use]
+pub fn phone_own_stickers(folder: &std::path::Path) -> Vec<PhoneOwnSticker> {
+    cutlass_stickers::own_stickers(folder)
+        .into_iter()
+        .map(|sticker| PhoneOwnSticker {
+            file_name: sticker.file_name(),
+            name: sticker.name.clone(),
+            path: sticker.path.display().to_string(),
+            lottie: sticker.is_lottie(),
+        })
+        .collect()
+}
+
+/// Keep the file at `source` as your own sticker in `folder`, for every
+/// project, and give its name. A file that does not read is refused.
+pub fn import_own_sticker(
+    folder: &std::path::Path,
+    source: &std::path::Path,
+) -> Result<String, FfiError> {
+    cutlass_stickers::import_own(folder, source)
+        .map(|sticker| sticker.name)
+        .map_err(|reason| FfiError::Refused { reason })
+}
+
+/// Delete your own sticker `file_name` from `folder`. Projects it is
+/// placed in keep their copy.
+pub fn remove_own_sticker(folder: &std::path::Path, file_name: &str) -> Result<(), FfiError> {
+    cutlass_stickers::remove_own(folder, file_name).map_err(|reason| FfiError::Refused { reason })
+}
+
+/// Your own Lottie sticker `file_name` in `folder`, `side` pixels square.
+#[must_use]
+pub fn own_sticker_poster(folder: &std::path::Path, file_name: &str, side: u32) -> Option<Picture> {
+    let side = side.clamp(1, 512);
+    let rgba = cutlass_stickers::own_sticker(folder, file_name)?
+        .lottie_rgba(side)
+        .ok()?;
+    Some(Picture {
+        width: side,
+        height: side,
+        rgba,
+    })
 }
 
 /// Sticker `id` `side` pixels square for its shelf tile; an animation
@@ -101,11 +173,43 @@ pub(crate) fn sticker_at_requests(
     let stored = sticker
         .write_into(project)
         .map_err(|reason| FfiError::Refused { reason })?;
-    let (width, height) = sticker
+    let size = sticker
         .size()
         .map_err(|reason| FfiError::Refused { reason })?;
+    placed_sticker(draft, &stored, size, sticker.seconds(), at, linkage)
+}
+
+/// The requests that place your own sticker `file_name` from `folder` at
+/// `at`, its file copied into the project first, and its clip's id.
+pub(crate) fn own_sticker_at_requests(
+    draft: &Draft,
+    project: &std::path::Path,
+    folder: &std::path::Path,
+    file_name: &str,
+    at: Micros,
+    linkage: bool,
+) -> Result<(Vec<Request>, SegmentId), FfiError> {
+    let sticker = cutlass_stickers::own_sticker(folder, file_name)
+        .ok_or_else(|| refused("that sticker is not in Yours"))?;
+    let stored = sticker
+        .write_into(project)
+        .map_err(|reason| FfiError::Refused { reason })?;
+    let size = sticker
+        .size()
+        .map_err(|reason| FfiError::Refused { reason })?;
+    placed_sticker(draft, &stored, size, sticker.seconds(), at, linkage)
+}
+
+fn placed_sticker(
+    draft: &Draft,
+    stored: &str,
+    (width, height): (u32, u32),
+    seconds: Option<f64>,
+    at: Micros,
+    linkage: bool,
+) -> Result<(Vec<Request>, SegmentId), FfiError> {
     let start = Micros(at.0.max(0));
-    let length = sticker_length(sticker.seconds());
+    let length = sticker_length(seconds);
     let mut ids = FreshIds::new(draft, 0);
     let (track_id, new_lane) = sticker_row(draft, &mut ids, start, length);
     let place = StickerPlace {
@@ -117,7 +221,7 @@ pub(crate) fn sticker_at_requests(
         length,
     };
     let file = StickerFile {
-        stored: &stored,
+        stored,
         width,
         height,
     };

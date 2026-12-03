@@ -347,7 +347,15 @@ pub struct StickerChoice {
 #[uniffi::export]
 #[must_use]
 pub fn sticker_choices() -> Vec<StickerChoice> {
-    cutlass_ffi::phone_stickers()
+    sticker_choices_in(String::new(), String::new())
+}
+
+/// The shipped stickers of set `set` (every set, when empty) whose name or
+/// tags hold `query`, in shelf order.
+#[uniffi::export]
+#[must_use]
+pub fn sticker_choices_in(query: String, set: String) -> Vec<StickerChoice> {
+    cutlass_ffi::phone_stickers_in(&query, &set)
         .into_iter()
         .map(|sticker| StickerChoice {
             id: sticker.id,
@@ -355,6 +363,24 @@ pub fn sticker_choices() -> Vec<StickerChoice> {
             animated: sticker.animated,
         })
         .collect()
+}
+
+/// The shipped sticker sets, in shelf order: the shelf's categories.
+#[uniffi::export]
+#[must_use]
+pub fn sticker_sets() -> Vec<String> {
+    cutlass_ffi::sticker_sets()
+}
+
+/// A sticker of your own on the shelf's Yours. `file_name` is what
+/// `add_own_sticker` takes; a picture's tile is drawn from `path`, a
+/// Lottie one's from `own_sticker_poster`.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct OwnStickerChoice {
+    pub file_name: String,
+    pub name: String,
+    pub path: String,
+    pub lottie: bool,
 }
 
 /// Sticker `sticker_id` `side` pixels square for its shelf tile; an
@@ -2098,6 +2124,52 @@ impl Editor {
     /// room, else a new one. One undo step. Returns the clip's id.
     pub fn add_sticker(&self, sticker_id: String, at_us: i64) -> Result<String, EditorError> {
         self.run(move |host| host.add_sticker(&sticker_id, Micros(at_us)))?
+            .map(|id| id.as_str().to_owned())
+            .map_err(EditorError::from)
+    }
+
+    /// Your own stickers, kept in the Cutlass folder for every project.
+    #[must_use]
+    pub fn own_stickers(&self) -> Vec<OwnStickerChoice> {
+        cutlass_ffi::phone_own_stickers(&self.home.stickers())
+            .into_iter()
+            .map(|sticker| OwnStickerChoice {
+                file_name: sticker.file_name,
+                name: sticker.name,
+                path: sticker.path,
+                lottie: sticker.lottie,
+            })
+            .collect()
+    }
+
+    /// Keep the file at `path` as your own sticker. Returns its name.
+    pub fn import_own_sticker(&self, path: String) -> Result<String, EditorError> {
+        cutlass_ffi::import_own_sticker(&self.home.stickers(), Path::new(&path))
+            .map_err(EditorError::from)
+    }
+
+    /// Delete your own sticker `file_name`. Projects keep their copy.
+    pub fn remove_own_sticker(&self, file_name: String) -> Result<(), EditorError> {
+        cutlass_ffi::remove_own_sticker(&self.home.stickers(), &file_name)
+            .map_err(EditorError::from)
+    }
+
+    /// Your own Lottie sticker `file_name`, `side` pixels square.
+    #[must_use]
+    pub fn own_sticker_poster(&self, file_name: String, side: u32) -> Option<Frame> {
+        let picture = cutlass_ffi::own_sticker_poster(&self.home.stickers(), &file_name, side)?;
+        Some(Frame {
+            width: picture.width,
+            height: picture.height,
+            rgba: picture.rgba,
+        })
+    }
+
+    /// Put your own sticker `file_name` at `at_us` as `add_sticker` puts a
+    /// shipped one. One undo step. Returns the clip's id.
+    pub fn add_own_sticker(&self, file_name: String, at_us: i64) -> Result<String, EditorError> {
+        let folder = self.home.stickers();
+        self.run(move |host| host.add_own_sticker(&folder, &file_name, Micros(at_us)))?
             .map(|id| id.as_str().to_owned())
             .map_err(EditorError::from)
     }

@@ -77,7 +77,11 @@ pub use export::{
 pub use gpu::{wait_for_gpu, warm_up_gpu};
 pub use host::Commands;
 pub use keys::{PhoneGraph, PhoneKeys, graphs};
-pub use layer::{PhoneShape, PhoneSticker, phone_shapes, phone_stickers, sticker_poster};
+pub use layer::{
+    PhoneOwnSticker, PhoneShape, PhoneSticker, import_own_sticker, own_sticker_poster,
+    phone_own_stickers, phone_shapes, phone_stickers, phone_stickers_in, remove_own_sticker,
+    sticker_poster, sticker_sets,
+};
 pub use look::{
     PhoneAdjust, PhoneClipFilter, PhoneFilter, adjust_sliders, clip_filter, phone_filters,
 };
@@ -1045,6 +1049,27 @@ impl PhoneHost {
         Ok(segment_id)
     }
 
+    /// Put your own sticker `file_name` from `folder`, the Cutlass
+    /// folder's stickers, at `at` as [`Self::add_sticker`] does a shipped
+    /// one.
+    pub fn add_own_sticker(
+        &mut self,
+        folder: &Path,
+        file_name: &str,
+        at: Micros,
+    ) -> Result<SegmentId, FfiError> {
+        let (requests, segment_id) = layer::own_sticker_at_requests(
+            self.draft(),
+            self.root(),
+            folder,
+            file_name,
+            at,
+            self.linkage().enabled,
+        )?;
+        self.apply(self.revision(), &requests)?;
+        Ok(segment_id)
+    }
+
     /// Put shape `card_id` at `at` on the first sticker row with room,
     /// else on a new one, as one undo step.
     pub fn add_shape(&mut self, card_id: &str, at: Micros) -> Result<SegmentId, FfiError> {
@@ -1966,6 +1991,39 @@ mod tests {
         assert!(host.remove_clips(&[a]).is_err());
         host.undo().unwrap();
         assert!(clip::locate(host.draft(), &b).is_some());
+    }
+
+    #[test]
+    fn your_own_sticker_is_kept_placed_and_deleted() {
+        use crate::{
+            import_own_sticker, phone_own_stickers, phone_stickers, phone_stickers_in,
+            remove_own_sticker, sticker_sets,
+        };
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let folder = temp.path.join("Stickers");
+        assert!(phone_own_stickers(&folder).is_empty());
+        let name = import_own_sticker(&folder, &fixture("pattern.png")).unwrap();
+        assert_eq!(name, "pattern");
+        let own = phone_own_stickers(&folder);
+        assert_eq!(own.len(), 1);
+        assert!(!own[0].lottie);
+        let clip = host
+            .add_own_sticker(&folder, &own[0].file_name, Micros(0))
+            .unwrap();
+        assert_eq!(host.clip_bar(&clip), Some(crate::Bar::StickerClip));
+        remove_own_sticker(&folder, &own[0].file_name).unwrap();
+        assert!(phone_own_stickers(&folder).is_empty());
+        assert!(
+            host.add_own_sticker(&folder, "pattern.png", Micros(0))
+                .is_err()
+        );
+        assert!(!sticker_sets().is_empty());
+        assert_eq!(
+            phone_stickers_in("", &sticker_sets()[0]).len() < phone_stickers().len(),
+            true
+        );
     }
 
     #[test]

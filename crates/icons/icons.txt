@@ -138,6 +138,8 @@ layerBackward  LayerSendBackwardIcon
 layerBack      LayerSendToBackIcon
 multiSelect    CheckmarkSquare02Icon
 deselectAll    CancelSquareIcon
+chromaKey      DropperIcon
+stabilize      CameraTripodIcon
 
 # Custom marks.
 blade          custom

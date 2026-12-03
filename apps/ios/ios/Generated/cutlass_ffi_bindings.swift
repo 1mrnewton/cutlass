@@ -1499,6 +1499,21 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func speedLength(clipId: String, curve: [CurvePoint]) throws  -> Int64
     
     /**
+     * Steady the clip at `level` (1 cuts least, 2 recommended, 3 most
+     * stable), or stop at 0: one undo step. A clip the project has not
+     * measured is measured first, which is slow: call it off the main
+     * thread. The editor answers other calls meanwhile; a stopped job
+     * changes nothing.
+     */
+    func stabilize(clipId: String, level: Int64, progress: JobProgress) throws 
+    
+    /**
+     * The clip's Stabilize level, 0 when it is not steadied; nil when it
+     * is not a video clip.
+     */
+    func stableLevel(clipId: String) throws  -> Int64?
+    
+    /**
      * Take saved look `index` off the shelf.
      */
     func forgetLook(index: UInt32) throws 
@@ -3656,6 +3671,38 @@ open func speedLength(clipId: String, curve: [CurvePoint])throws  -> Int64  {
 }
     
     /**
+     * Steady the clip at `level` (1 cuts least, 2 recommended, 3 most
+     * stable), or stop at 0: one undo step. A clip the project has not
+     * measured is measured first, which is slow: call it off the main
+     * thread. The editor answers other calls meanwhile; a stopped job
+     * changes nothing.
+     */
+open func stabilize(clipId: String, level: Int64, progress: JobProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_stabilize(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterInt64.lower(level),
+        FfiConverterTypeJobProgress_lower(progress),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The clip's Stabilize level, 0 when it is not steadied; nil when it
+     * is not a video clip.
+     */
+open func stableLevel(clipId: String)throws  -> Int64?  {
+    return try  FfiConverterOptionInt64.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_stable_level(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Take saved look `index` off the shelf.
      */
 open func forgetLook(index: UInt32)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
@@ -4017,6 +4064,213 @@ public func FfiConverterTypeExportProgress_lift(_ handle: UInt64) throws -> Expo
 #endif
 public func FfiConverterTypeExportProgress_lower(_ value: ExportProgress) -> UInt64 {
     return FfiConverterTypeExportProgress.lower(value)
+}
+
+
+
+
+
+
+/**
+ * How far a long job is. `fraction` hears the share done, 0 to 1;
+ * returning false stops the job.
+ */
+public protocol JobProgress: AnyObject, Sendable {
+    
+    func fraction(done: Float)  -> Bool
+    
+}
+/**
+ * How far a long job is. `fraction` hears the share done, 0 to 1;
+ * returning false stops the job.
+ */
+open class JobProgressImpl: JobProgress, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_cutlass_ffi_bindings_fn_clone_jobprogress(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_cutlass_ffi_bindings_fn_free_jobprogress(handle, $0) }
+    }
+
+    
+
+    
+open func fraction(done: Float) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_jobprogress_fraction(
+            self.uniffiCloneHandle(),
+        FfiConverterFloat.lower(done),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceJobProgress {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceJobProgress = UniffiVTableCallbackInterfaceJobProgress(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterTypeJobProgress.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface JobProgress: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterTypeJobProgress.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface JobProgress: handle missing in uniffiClone")
+            }
+        },
+        fraction: { (
+            uniffiHandle: UInt64,
+            done: Float,
+            uniffiOutReturn: UnsafeMutablePointer<Int8>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> Bool in
+                guard let uniffiObj = try? FfiConverterTypeJobProgress.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.fraction(
+                     done: try FfiConverterFloat.lift(done)
+                )
+            }
+
+            
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterBool.lower($0) }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceJobProgress> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceJobProgress>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitJobProgress() {
+    uniffi_cutlass_ffi_bindings_fn_init_callback_vtable_jobprogress(UniffiCallbackInterfaceJobProgress.vtablePtr)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeJobProgress: FfiConverter {
+    fileprivate static let handleMap = UniffiHandleMap<JobProgress>()
+
+    typealias FfiType = UInt64
+    typealias SwiftType = JobProgress
+
+    public static func lift(_ handle: UInt64) throws -> JobProgress {
+        if ((handle & 1) == 0) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return JobProgressImpl(unsafeFromHandle: handle)
+        } else {
+            // Swift-generated handle, get the object from the handle map
+            return try handleMap.remove(handle: handle)
+        }
+    }
+
+    public static func lower(_ value: JobProgress) -> UInt64 {
+         if let rustImpl = value as? JobProgressImpl {
+             // Rust-implemented object.  Clone the handle and return it
+            return rustImpl.uniffiCloneHandle()
+         } else {
+            // Swift object, generate a new vtable handle and return that.
+            return handleMap.insert(obj: value)
+         }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> JobProgress {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: JobProgress, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeJobProgress_lift(_ handle: UInt64) throws -> JobProgress {
+    return try FfiConverterTypeJobProgress.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeJobProgress_lower(_ value: JobProgress) -> UInt64 {
+    return FfiConverterTypeJobProgress.lower(value)
 }
 
 
@@ -9929,6 +10183,7 @@ public enum ToolKind: Equatable, Hashable {
      */
     case effectSettings
     case chromaKey
+    case stabilize
     case deselectAll
 
 
@@ -10037,7 +10292,9 @@ public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
         
         case 43: return .chromaKey
         
-        case 44: return .deselectAll
+        case 44: return .stabilize
+        
+        case 45: return .deselectAll
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -10219,8 +10476,12 @@ public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
             writeInt(&buf, Int32(43))
         
         
-        case .deselectAll:
+        case .stabilize:
             writeInt(&buf, Int32(44))
+        
+        
+        case .deselectAll:
+            writeInt(&buf, Int32(45))
         
         }
     }
@@ -10261,6 +10522,30 @@ fileprivate struct FfiConverterOptionUInt32: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterUInt32.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionInt64: FfiConverterRustBuffer {
+    typealias SwiftType = Int64?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterInt64.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterInt64.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -13245,6 +13530,12 @@ private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_speed_length() != 51301) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_stabilize() != 64795) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_stable_level() != 10260) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_forget_look() != 52871) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -13278,11 +13569,15 @@ private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_speechprogress_fraction() != 41652) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_jobprogress_fraction() != 50612) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_constructor_editor_open() != 960) {
         return InitializationResult.apiChecksumMismatch
     }
 
     uniffiCallbackInitExportProgress()
+    uniffiCallbackInitJobProgress()
     uniffiCallbackInitSpeechProgress()
     return InitializationResult.ok
 }()

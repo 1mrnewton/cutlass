@@ -36,6 +36,7 @@ mod project;
 mod shape;
 mod speech;
 mod speed;
+mod stable;
 mod stage;
 mod strip;
 mod text;
@@ -111,6 +112,7 @@ pub use speech::{
     speech_model_ready,
 };
 pub use speed::{PhoneSpeed, PhoneSpeedPreset, speed_presets};
+pub use stable::PhoneSteadying;
 pub use stage::PhoneStage;
 pub use strip::{PhoneFilm, PhoneTick, PhoneTile, PhoneWave, Strip};
 pub use text::{

@@ -47,6 +47,7 @@ mod saved_look;
 mod shape_shelf;
 mod snap;
 mod speed_graph;
+mod stable_level;
 mod stage;
 mod sticker_place;
 mod subtitles;
@@ -159,6 +160,7 @@ pub use speed_graph::{
     EVEN_CURVE, FASTEST_CURVE_SPEED, MOST_CURVE_POINTS, SLOWEST_CURVE_SPEED, add_curve_point,
     curve_height, curve_point_near, curve_speed_of_height, drag_curve_point, remove_curve_point,
 };
+pub use stable_level::stable_level;
 pub use stage::{
     MAX_SCALE, MIN_SCALE, NoText, Pose, SCALE_REACH, SNAP_REACH, StageAlign, StageBox,
     StageGesture, StageGuides, StageStep, TURN_REACH, TextSizes, canvas_size, clip_pose,

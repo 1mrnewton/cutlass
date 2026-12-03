@@ -264,6 +264,13 @@ typedef void (*UniffiCallbackInterfaceSpeechProgressMethod1)(uint64_t, float, in
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_JOB_PROGRESS_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_JOB_PROGRESS_METHOD0
+typedef void (*UniffiCallbackInterfaceJobProgressMethod0)(uint64_t, float, int8_t* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
 #ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_EXPORT_PROGRESS
 #define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_EXPORT_PROGRESS
 typedef struct UniffiVTableCallbackInterfaceExportProgress {
@@ -281,6 +288,15 @@ typedef struct UniffiVTableCallbackInterfaceSpeechProgress {
     UniffiCallbackInterfaceSpeechProgressMethod0 _Nonnull stage;
     UniffiCallbackInterfaceSpeechProgressMethod1 _Nonnull fraction;
 } UniffiVTableCallbackInterfaceSpeechProgress;
+
+#endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_JOB_PROGRESS
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_JOB_PROGRESS
+typedef struct UniffiVTableCallbackInterfaceJobProgress {
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+    UniffiCallbackInterfaceClone _Nonnull uniffiClone;
+    UniffiCallbackInterfaceJobProgressMethod0 _Nonnull fraction;
+} UniffiVTableCallbackInterfaceJobProgress;
 
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_CLONE_EDITOR
@@ -1018,6 +1034,16 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_speed(uint64_t ptr, Rust
 int64_t uniffi_cutlass_ffi_bindings_fn_method_editor_speed_length(uint64_t ptr, RustBuffer clip_id, RustBuffer curve, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_STABILIZE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_STABILIZE
+void uniffi_cutlass_ffi_bindings_fn_method_editor_stabilize(uint64_t ptr, RustBuffer clip_id, int64_t level, uint64_t progress, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_STABLE_LEVEL
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_STABLE_LEVEL
+RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_stable_level(uint64_t ptr, RustBuffer clip_id, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_FORGET_LOOK
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_FORGET_LOOK
 void uniffi_cutlass_ffi_bindings_fn_method_editor_forget_look(uint64_t ptr, uint32_t index, RustCallStatus *_Nonnull out_status
@@ -1101,6 +1127,26 @@ void uniffi_cutlass_ffi_bindings_fn_method_speechprogress_stage(uint64_t ptr, Ru
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_SPEECHPROGRESS_FRACTION
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_SPEECHPROGRESS_FRACTION
 int8_t uniffi_cutlass_ffi_bindings_fn_method_speechprogress_fraction(uint64_t ptr, float done, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_CLONE_JOBPROGRESS
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_CLONE_JOBPROGRESS
+uint64_t uniffi_cutlass_ffi_bindings_fn_clone_jobprogress(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FREE_JOBPROGRESS
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FREE_JOBPROGRESS
+void uniffi_cutlass_ffi_bindings_fn_free_jobprogress(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_INIT_CALLBACK_VTABLE_JOBPROGRESS
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_INIT_CALLBACK_VTABLE_JOBPROGRESS
+void uniffi_cutlass_ffi_bindings_fn_init_callback_vtable_jobprogress(const UniffiVTableCallbackInterfaceJobProgress* _Nonnull vtable
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_JOBPROGRESS_FRACTION
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_JOBPROGRESS_FRACTION
+int8_t uniffi_cutlass_ffi_bindings_fn_method_jobprogress_fraction(uint64_t ptr, float done, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_ANIMATION_CHOICES
@@ -2992,6 +3038,18 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_speed_length(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_STABILIZE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_STABILIZE
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_stabilize(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_STABLE_LEVEL
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_STABLE_LEVEL
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_stable_level(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_FORGET_LOOK
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_FORGET_LOOK
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_forget_look(void
@@ -3055,6 +3113,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_speechprogress_stage(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_SPEECHPROGRESS_FRACTION
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_SPEECHPROGRESS_FRACTION
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_speechprogress_fraction(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_JOBPROGRESS_FRACTION
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_JOBPROGRESS_FRACTION
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_jobprogress_fraction(void
     
 );
 #endif

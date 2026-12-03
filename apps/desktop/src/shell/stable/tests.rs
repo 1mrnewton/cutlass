@@ -1,4 +1,6 @@
-use cutlass_model::{Draft, MaterialAudio, MaterialVideo, Micros, Segment, TimeRange, Track};
+use cutlass_model::{
+    Draft, MaterialAudio, MaterialVideo, Micros, Segment, TimeRange, Track, VideoStable,
+};
 use cutlass_motion::{Move, Path as CameraPath};
 use cutlass_settings::Settings;
 

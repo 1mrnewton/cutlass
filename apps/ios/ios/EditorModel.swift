@@ -88,6 +88,10 @@ final class EditorModel {
     var speechClip: String?
     /// Hears the speech work under way, and keeps its Stop.
     var speechListener: SpeechListener?
+    /// A clip being measured for Stabilize: its id and how far it is.
+    var steadying: (clip: String, fraction: Double)?
+    /// Hears the Stabilize job under way, and keeps its Stop.
+    var steadyListener: JobListener?
     /// Filter tile pictures by filter id, drawn by Rust once each.
     private(set) var posters: [String: CGImage] = [:]
 

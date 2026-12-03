@@ -39,7 +39,7 @@ struct EditorScreen: View {
         case crop, opacity, fade, mask
         case filters, adjust, clipEffects
         case stickers, draw, transitions, shapeStyle
-        case basic, layers, effectSettings, chromaKey
+        case basic, layers, effectSettings, chromaKey, stabilize
         /// Add text, or change the text clip with this id.
         case text(String?)
     }
@@ -340,6 +340,10 @@ struct EditorScreen: View {
             LayersPanel(model: model, clip: clip) { self.panel = nil }
                 .id(clip)
                 .transition(.move(edge: .bottom))
+        } else if panel == .stabilize, let clip = model.selectedClip {
+            StabilizePanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
         } else if panel == .chromaKey, let clip = model.selectedClip {
             ChromaPanel(model: model, clip: clip) { self.panel = nil }
                 .id(clip)
@@ -365,7 +369,7 @@ struct EditorScreen: View {
                 case .fade: FadePanel(model: model, clip: clip) { self.panel = nil }
                 case .text, .effects, .ratio, .background, .graphs, .animations, .mask,
                      .filters, .adjust, .clipEffects, .stickers, .draw, .transitions, .shapeStyle,
-                     .basic, .layers, .effectSettings, .chromaKey:
+                     .basic, .layers, .effectSettings, .chromaKey, .stabilize:
                     EmptyView()
                 }
             }
@@ -467,6 +471,7 @@ struct EditorScreen: View {
         case .layers: panel = .layers
         case .effectSettings: panel = .effectSettings
         case .chromaKey: panel = .chromaKey
+        case .stabilize: panel = .stabilize
         case .replace:
             if model.selectionBar == .audioClip { pickingReplaceSound = true } else { pickingReplace = true }
         default: model.say("\(tool.label) is coming soon")

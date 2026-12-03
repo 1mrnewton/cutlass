@@ -5,7 +5,7 @@
 //! of a measured clip plans again without measuring.
 
 use cutlass_eval::{StableError, camera_measured, stable_ask, steady_clip};
-use cutlass_model::{MaterialRef, SegmentId, VideoStable};
+use cutlass_model::{MaterialRef, SegmentId};
 use cutlass_session::Request;
 
 use super::{Landing, Shell, ShellError};
@@ -81,21 +81,10 @@ impl Shell {
     /// The selected clip's level, 0 when it is not steadied.
     #[must_use]
     pub fn stable_level(&self) -> i64 {
-        let Some(draft) = self.draft() else {
-            return 0;
-        };
-        let Some(segment_id) = self.selected() else {
-            return 0;
-        };
-        super::placed(draft, segment_id)
-            .and_then(
-                |(segment, _)| match draft.materials.get(segment.material_id.as_str()) {
-                    Some(MaterialRef::Video(video)) => video.stable.as_ref(),
-                    _ => None,
-                },
-            )
-            .filter(|stable| stable.is_on())
-            .map_or(0, |stable: &VideoStable| stable.level)
+        self.draft()
+            .zip(self.selected())
+            .and_then(|(draft, segment_id)| cutlass_editor::stable_level(draft, segment_id))
+            .unwrap_or(0)
     }
 
     /// How far the steadying job is, 0 to 1, while one runs.

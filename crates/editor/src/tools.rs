@@ -91,6 +91,8 @@ pub enum ToolId {
     EffectSettings,
     /// Key a colour out of a picture.
     ChromaKey,
+    /// Steady a shaky video.
+    Stabilize,
 }
 
 /// A tool as a bar shows it.
@@ -154,6 +156,7 @@ const MAIN_CLIP: &[Tool] = &[
     ready(T::Opacity, "Opacity"),
     ready(T::Fade, "Fade"),
     ready(T::Reverse, "Reverse"),
+    ready(T::Stabilize, "Stabilize"),
     ready(T::Freeze, "Freeze"),
     ready(T::ExtractAudio, "Extract audio"),
     ready(T::Filters, "Filters"),
@@ -182,6 +185,7 @@ const OVERLAY_CLIP: &[Tool] = &[
     ready(T::Opacity, "Opacity"),
     ready(T::Fade, "Fade"),
     ready(T::Reverse, "Reverse"),
+    ready(T::Stabilize, "Stabilize"),
     ready(T::Filters, "Filters"),
     ready(T::Adjust, "Adjust"),
     ready(T::Replace, "Replace"),

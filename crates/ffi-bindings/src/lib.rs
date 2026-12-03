@@ -26,6 +26,7 @@ mod effect;
 mod grade;
 mod place;
 mod speed;
+mod stable;
 mod text_catalog;
 
 /// Why a call left the project as it was.
@@ -1356,6 +1357,7 @@ pub enum ToolKind {
     /// An effect clip's own sliders and Save as preset.
     EffectSettings,
     ChromaKey,
+    Stabilize,
     DeselectAll,
 }
 
@@ -1472,6 +1474,7 @@ fn tool_kind(id: cutlass_ffi::ToolId) -> ToolKind {
         T::MultiSelect => ToolKind::MultiSelect,
         T::EffectSettings => ToolKind::EffectSettings,
         T::ChromaKey => ToolKind::ChromaKey,
+        T::Stabilize => ToolKind::Stabilize,
         T::DeselectAll => ToolKind::DeselectAll,
     }
 }

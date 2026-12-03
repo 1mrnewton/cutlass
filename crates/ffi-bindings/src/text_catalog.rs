@@ -71,18 +71,45 @@ pub fn text_catalog_categories(catalog: TextCatalog) -> Vec<String> {
 pub fn text_preset_looks() -> Vec<TextPresetLook> {
     cutlass_ffi::text_presets()
         .into_iter()
-        .map(|preset| TextPresetLook {
-            name: preset.name,
-            color: preset.color,
-            outline: preset.outline,
-            plate: preset.plate,
-            shadow: preset.shadow,
-        })
+        .map(look_of)
         .collect()
+}
+
+fn look_of(preset: cutlass_ffi::PhoneTextPreset) -> TextPresetLook {
+    TextPresetLook {
+        name: preset.name,
+        color: preset.color,
+        outline: preset.outline,
+        plate: preset.plate,
+        shadow: preset.shadow,
+    }
 }
 
 #[uniffi::export]
 impl Editor {
+    /// The looks saved with "Save as preset", oldest first, kept in the
+    /// Cutlass folder for every project.
+    pub fn saved_looks(&self) -> Result<Vec<TextPresetLook>, EditorError> {
+        self.run(|host| host.saved_looks().into_iter().map(look_of).collect())
+    }
+
+    /// Keep the title's look as a preset and return its name.
+    pub fn save_look(&self, clip_id: String) -> Result<String, EditorError> {
+        self.run(move |host| host.save_look(&SegmentId::new(clip_id)))?
+            .map_err(EditorError::from)
+    }
+
+    /// Take saved look `index` off the shelf.
+    pub fn forget_look(&self, index: u32) -> Result<(), EditorError> {
+        self.run(move |host| host.forget_look(index as usize))?
+            .map_err(EditorError::from)
+    }
+
+    /// Give the title saved look `index`. One undo step.
+    pub fn set_saved_look(&self, clip_id: String, index: u32) -> Result<(), EditorError> {
+        self.edit(move |host| host.set_saved_look(&SegmentId::new(clip_id), index as usize))
+    }
+
     /// The tile of `catalog` the title wears: "none" for no effect, empty
     /// for a look no tile is, nil for a clip that is not a title.
     pub fn worn_text_catalog(

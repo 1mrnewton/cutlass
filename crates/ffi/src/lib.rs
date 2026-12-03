@@ -166,6 +166,8 @@ pub struct PhoneHost {
     typing: Option<(SegmentId, u64)>,
     /// The title a slider is restyling, and the revision of its last change.
     styling: Option<(SegmentId, u64)>,
+    /// The text looks saved with "Save as preset".
+    looks: cutlass_editor::LookShelf,
 }
 
 impl PhoneHost {
@@ -209,6 +211,7 @@ impl PhoneHost {
             mask_live: None,
             typing: None,
             styling: None,
+            looks: cutlass_editor::LookShelf::default(),
         })
     }
 

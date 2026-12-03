@@ -1792,6 +1792,7 @@ impl Editor {
         let project = PathBuf::from(project);
         project_in(&home, &project)?;
         let cache = home.cache();
+        let looks = home.text_presets_file();
         let speech_home = home.clone();
         let (jobs, inbox) = mpsc::channel::<Job>();
         let (opened, answer) = mpsc::sync_channel(1);
@@ -1808,6 +1809,7 @@ impl Editor {
                 let mut host = match host {
                     Ok(mut host) => {
                         host.open_audio(device_audio());
+                        host.keep_looks_file(looks);
                         let _ = opened.send(Ok(()));
                         host
                     }

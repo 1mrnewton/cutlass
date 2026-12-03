@@ -5,10 +5,13 @@
 //! What each look sets, how a page files and finds them, and the tile's
 //! picture are `cutlass-editor`'s, as the desktop's are.
 
+use std::path::PathBuf;
+
 use cutlass_editor::{
-    BUBBLE_CATEGORIES, BUBBLE_LOOKS, CatalogTile, EFFECT_CATEGORIES, FreshIds, NO_TEXT_EFFECT,
-    TEXT_EFFECTS, TEXT_PRESETS, bubble_look_of, bubble_look_requests, catalog_shows,
-    preset_requests, text_effect_of, text_effect_requests, text_look, tile_session,
+    BUBBLE_CATEGORIES, BUBBLE_LOOKS, CatalogTile, EFFECT_CATEGORIES, FreshIds, LookShelf,
+    NO_TEXT_EFFECT, SavedLook, TEXT_EFFECTS, TEXT_PRESETS, bubble_look_of, bubble_look_requests,
+    catalog_shows, look_glow_request, look_line_width, look_requests, preset_requests,
+    text_effect_of, text_effect_requests, text_look, tile_session,
 };
 use cutlass_model::MaterialId;
 use cutlass_playback::FrameCache;
@@ -94,6 +97,23 @@ pub fn text_presets() -> Vec<PhoneTextPreset> {
         .collect()
 }
 
+fn tile_of(look: &SavedLook) -> PhoneTextPreset {
+    let on = |color: &str, width: f64| {
+        if width > 0.0 {
+            color.to_owned()
+        } else {
+            String::new()
+        }
+    };
+    PhoneTextPreset {
+        name: look.name.clone(),
+        color: look.color.clone(),
+        outline: on(&look.outline_color, look.outline_width),
+        plate: on(&look.background_color, look.background_alpha),
+        shadow: look.shadow_color.clone(),
+    }
+}
+
 fn refused(reason: impl Into<String>) -> FfiError {
     FfiError::Refused {
         reason: reason.into(),
@@ -167,6 +187,49 @@ impl PhoneHost {
             .ok_or_else(|| refused("no such preset"))?;
         let face = self.faces.name().to_owned();
         let requests = preset_requests(segment_id, preset, &face);
+        self.apply(self.revision(), &requests)?;
+        Ok(())
+    }
+
+    /// Read and save the looks kept with "Save as preset" at `file` from
+    /// now on: the Cutlass folder's, which every shell shares.
+    pub fn keep_looks_file(&mut self, file: PathBuf) {
+        self.looks = LookShelf::open(file);
+    }
+
+    /// The looks saved with "Save as preset", oldest first, as tiles.
+    #[must_use]
+    pub fn saved_looks(&self) -> Vec<PhoneTextPreset> {
+        self.looks.looks().iter().map(tile_of).collect()
+    }
+
+    /// Keep the title's look on the shelf, for every project, and return
+    /// its name.
+    pub fn save_look(&mut self, segment_id: &SegmentId) -> Result<String, FfiError> {
+        self.title_to_style(segment_id)?;
+        let draft = self.commands.draft();
+        self.looks.keep(draft, segment_id).map_err(refused)
+    }
+
+    /// Take saved look `index` off the shelf.
+    pub fn forget_look(&mut self, index: usize) -> Result<(), FfiError> {
+        self.looks.forget(index).map_err(refused)
+    }
+
+    /// Give the title saved look `index` as one undo step.
+    pub fn set_saved_look(&mut self, segment_id: &SegmentId, index: usize) -> Result<(), FfiError> {
+        self.title_to_style(segment_id)?;
+        let look = self
+            .looks
+            .looks()
+            .get(index)
+            .cloned()
+            .ok_or_else(|| refused("no such preset"))?;
+        let face = self.faces.name().to_owned();
+        let draft = self.draft();
+        let mut requests = look_requests(segment_id, &look, &face, look_line_width(draft, &look));
+        let glow = MaterialId::new(FreshIds::new(draft, 0).make("glow"));
+        requests.extend(look_glow_request(segment_id, &look, glow));
         self.apply(self.revision(), &requests)?;
         Ok(())
     }
@@ -307,5 +370,31 @@ mod tests {
             host.set_text_catalog(&clip, TextCatalog::Effects, "none")
                 .is_err()
         );
+    }
+    #[test]
+    fn a_saved_look_is_kept_for_every_project_and_given_in_one_step() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let file = temp.path.join("Presets").join("text.json");
+        let mut host = roots.create();
+        host.keep_looks_file(file.clone());
+        assert!(host.saved_looks().is_empty());
+        let title = host.add_text("Hi", "", Micros(0)).unwrap();
+        host.set_text_preset(&title, 10).unwrap();
+        assert_eq!(host.save_look(&title).unwrap(), "Preset 1");
+        let tile = &host.saved_looks()[0];
+        assert_eq!(tile.name, "Preset 1");
+
+        let other = host.add_text("Yo", "", Micros(0)).unwrap();
+        let elsewhere = Temp::new();
+        let mut again = Roots::new(&elsewhere).create();
+        again.keep_looks_file(file);
+        assert_eq!(again.saved_looks().len(), 1);
+        let revision = host.revision();
+        host.set_saved_look(&other, 0).unwrap();
+        assert_eq!(host.revision(), revision + 1);
+        assert!(host.set_saved_look(&other, 3).is_err());
+        host.forget_look(0).unwrap();
+        assert!(host.saved_looks().is_empty());
     }
 }

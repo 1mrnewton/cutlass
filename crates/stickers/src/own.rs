@@ -52,6 +52,20 @@ fn format_of(path: &Path) -> Option<Format> {
     })
 }
 
+/// The start of the project folder each of your own stickers is copied
+/// into.
+const OWN_FOLDER_PREFIX: &str = "own-sticker-";
+
+/// The name of your own sticker a project keeps at `stored`, from the
+/// file name it was copied under; `None` for any other file.
+#[must_use]
+pub fn own_name_of_stored(stored: &str) -> Option<String> {
+    let path = Path::new(stored);
+    let folder = path.parent()?.file_name()?.to_str()?;
+    folder.strip_prefix(OWN_FOLDER_PREFIX)?;
+    Some(path.file_stem()?.to_str()?.to_owned())
+}
+
 impl OwnSticker {
     fn at(path: PathBuf) -> Option<Self> {
         format_of(&path)?;
@@ -112,16 +126,16 @@ impl OwnSticker {
     }
 
     /// Write the sticker's file into the project at `project` the first
-    /// time, named by its bytes, and give the stored path under the
-    /// project, `Resources/...`.
+    /// time, in a folder named by its bytes and under its own name, so a
+    /// clip can show that name, and give the stored path under the
+    /// project, `Resources/own-sticker-.../...`.
     pub fn write_into(&self, project: &Path) -> Result<String, String> {
         let bytes = self.bytes()?;
-        let extension = self
-            .path
-            .extension()
-            .map(|extension| extension.to_string_lossy().to_ascii_lowercase())
-            .unwrap_or_default();
-        let stored = format!("Resources/own-sticker-{:016x}.{extension}", fnv(&bytes));
+        let stored = format!(
+            "Resources/{OWN_FOLDER_PREFIX}{:016x}/{}",
+            fnv(&bytes),
+            self.file_name()
+        );
         let file = project.join(&stored);
         if !file.is_file() {
             if let Some(folder) = file.parent() {
@@ -437,7 +451,9 @@ mod tests {
         std::fs::write(&source, heart_png()).unwrap();
         let heart = import_own(&folder, &source).unwrap();
         let stored = heart.write_into(&project).unwrap();
-        assert!(stored.starts_with("Resources/own-sticker-") && stored.ends_with(".png"));
+        assert!(stored.starts_with("Resources/own-sticker-") && stored.ends_with("/heart.png"));
+        assert_eq!(own_name_of_stored(&stored).as_deref(), Some("heart"));
+        assert_eq!(own_name_of_stored("Resources/heart.png"), None);
         assert_eq!(std::fs::read(project.join(&stored)).unwrap(), heart_png());
         assert_eq!(heart.write_into(&project), Ok(stored.clone()));
         // The project keeps its copy when the sticker is deleted.

@@ -89,6 +89,9 @@ fn clip_name(draft: &Draft, segment: &Segment) -> String {
     match draft.materials.get(segment.material_id.as_str()) {
         // A sticker from the shelf shows its own name, not its file's.
         Some(MaterialRef::Video(video)) if !video.path.is_empty() => {
+            if let Some(name) = cutlass_stickers::own_name_of_stored(&video.path) {
+                return name;
+            }
             let name = file(&video.path);
             cutlass_stickers::sticker_of_file(&name).map_or(name, |sticker| sticker.name.to_owned())
         }

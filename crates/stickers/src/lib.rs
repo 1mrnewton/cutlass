@@ -17,7 +17,8 @@ mod draw;
 mod own;
 
 pub use own::{
-    MAX_OWN_BYTES, OWN_EXTENSIONS, OwnSticker, import_own, own_sticker, own_stickers, remove_own,
+    MAX_OWN_BYTES, OWN_EXTENSIONS, OwnSticker, import_own, own_name_of_stored, own_sticker,
+    own_stickers, remove_own,
 };
 
 use std::collections::HashMap;

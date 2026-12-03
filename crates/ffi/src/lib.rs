@@ -24,6 +24,7 @@ mod layer;
 mod look;
 mod mask;
 mod media;
+mod place;
 mod player;
 mod preview;
 mod project;
@@ -81,6 +82,7 @@ pub use look::{
     PhoneAdjust, PhoneClipFilter, PhoneFilter, adjust_sliders, clip_filter, phone_filters,
 };
 pub use mask::{PhoneBrush, PhoneMask, PhoneMaskHandles, PhoneMaskShape, mask_shapes};
+pub use place::{LARGEST_SCALE, PhonePlace, PlaceChange, SMALLEST_SCALE};
 pub use player::PhonePlayer;
 pub use preview::{Picture, Preview};
 pub use project::Project;

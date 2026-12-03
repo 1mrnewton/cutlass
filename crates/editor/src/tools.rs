@@ -32,6 +32,8 @@ pub enum Bar {
     ShapeClip,
     /// A template: one closed clip whose places the person fills.
     TemplateClip,
+    /// A compound clip: clips put together to play as one.
+    CompoundClip,
     /// Clips picked with Multi-select, acted on together.
     Picked,
     Audio,
@@ -97,6 +99,9 @@ pub enum ToolId {
     Stabilize,
     Template,
     TemplateMark,
+    Compound,
+    OpenCompound,
+    Ungroup,
 }
 
 /// A tool as a bar shows it.
@@ -278,6 +283,23 @@ const TEMPLATE_CLIP: &[Tool] = &[
     ready(T::MultiSelect, "Multi-select"),
 ];
 
+const COMPOUND_CLIP: &[Tool] = &[
+    ready(T::OpenCompound, "Edit inside"),
+    ready(T::Ungroup, "Ungroup"),
+    ready(T::Split, "Split"),
+    ready(T::Volume, "Volume"),
+    ready(T::Speed, "Speed"),
+    ready(T::Animations, "Animations"),
+    ready(T::Effects, "Effects"),
+    ready(T::Filters, "Filters"),
+    ready(T::Adjust, "Adjust"),
+    ready(T::Opacity, "Opacity"),
+    ready(T::Fade, "Fade"),
+    ready(T::Delete, "Delete"),
+    ready(T::Duplicate, "Duplicate"),
+    ready(T::MultiSelect, "Multi-select"),
+];
+
 const SHAPE_CLIP: &[Tool] = &[
     ready(T::ShapeStyle, "Style"),
     ready(T::Split, "Split"),
@@ -292,6 +314,7 @@ const PICKED: &[Tool] = &[
     ready(T::DeselectAll, "Deselect all"),
     ready(T::Delete, "Delete"),
     ready(T::Duplicate, "Duplicate"),
+    ready(T::Compound, "Compound clip"),
 ];
 
 const AUDIO: &[Tool] = &[
@@ -325,6 +348,7 @@ pub fn tools(bar: Bar) -> &'static [Tool] {
         Bar::StickerClip => STICKER_CLIP,
         Bar::ShapeClip => SHAPE_CLIP,
         Bar::TemplateClip => TEMPLATE_CLIP,
+        Bar::CompoundClip => COMPOUND_CLIP,
         Bar::Picked => PICKED,
         Bar::Audio => AUDIO,
         Bar::Text => TEXT,
@@ -355,7 +379,7 @@ mod tests {
 
     use super::*;
 
-    const BARS: [Bar; 16] = [
+    const BARS: [Bar; 17] = [
         Bar::Root,
         Bar::MainClip,
         Bar::OverlayClip,
@@ -367,6 +391,7 @@ mod tests {
         Bar::StickerClip,
         Bar::ShapeClip,
         Bar::TemplateClip,
+        Bar::CompoundClip,
         Bar::Picked,
         Bar::Audio,
         Bar::Text,
@@ -410,6 +435,7 @@ mod tests {
             Bar::OtherClip,
             Bar::ShapeClip,
             Bar::TemplateClip,
+            Bar::CompoundClip,
         ] {
             for id in [ToolId::Split, ToolId::Delete] {
                 assert!(

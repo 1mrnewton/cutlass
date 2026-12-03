@@ -21,6 +21,7 @@ uniffi::setup_scaffolding!();
 
 mod blend;
 mod chroma;
+mod compound;
 mod cover;
 mod effect;
 mod grade;
@@ -1303,6 +1304,7 @@ pub enum ToolBar {
     OtherClip,
     ShapeClip,
     TemplateClip,
+    CompoundClip,
     Audio,
     Text,
     Effects,
@@ -1362,6 +1364,9 @@ pub enum ToolKind {
     Stabilize,
     Template,
     TemplateMark,
+    Compound,
+    OpenCompound,
+    Ungroup,
     DeselectAll,
 }
 
@@ -1404,6 +1409,7 @@ fn bar_in(bar: ToolBar) -> cutlass_ffi::Bar {
         ToolBar::StickerClip => Bar::StickerClip,
         ToolBar::ShapeClip => Bar::ShapeClip,
         ToolBar::TemplateClip => Bar::TemplateClip,
+        ToolBar::CompoundClip => Bar::CompoundClip,
         ToolBar::Picked => Bar::Picked,
         ToolBar::Audio => Bar::Audio,
         ToolBar::Text => Bar::Text,
@@ -1426,6 +1432,7 @@ fn bar_out(bar: cutlass_ffi::Bar) -> ToolBar {
         Bar::StickerClip => ToolBar::StickerClip,
         Bar::ShapeClip => ToolBar::ShapeClip,
         Bar::TemplateClip => ToolBar::TemplateClip,
+        Bar::CompoundClip => ToolBar::CompoundClip,
         Bar::Picked => ToolBar::Picked,
         Bar::Audio => ToolBar::Audio,
         Bar::Text => ToolBar::Text,
@@ -1483,6 +1490,9 @@ fn tool_kind(id: cutlass_ffi::ToolId) -> ToolKind {
         T::Stabilize => ToolKind::Stabilize,
         T::Template => ToolKind::Template,
         T::TemplateMark => ToolKind::TemplateMark,
+        T::Compound => ToolKind::Compound,
+        T::OpenCompound => ToolKind::OpenCompound,
+        T::Ungroup => ToolKind::Ungroup,
         T::DeselectAll => ToolKind::DeselectAll,
     }
 }
@@ -3516,6 +3526,7 @@ mod tests {
             ToolBar::StickerClip,
             ToolBar::ShapeClip,
             ToolBar::TemplateClip,
+            ToolBar::CompoundClip,
             ToolBar::Picked,
             ToolBar::Audio,
             ToolBar::Text,

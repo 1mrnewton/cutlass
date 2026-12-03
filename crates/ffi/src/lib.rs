@@ -16,6 +16,7 @@ mod canvas;
 mod chroma;
 mod clip;
 mod codecs;
+mod compound;
 mod cover;
 mod effect;
 mod error;
@@ -59,6 +60,7 @@ pub use canvas::{
 pub use chroma::PhoneChroma;
 pub use clip::{CROP_RATIOS, PhoneClipState, clip_state, clockwise_quarter, crop_for};
 pub use codecs::{decoders, readers};
+pub use compound::PhoneCompoundText;
 pub use cover::PhoneCover;
 pub use cutlass_editor::{
     Bar, EVEN_CURVE, Tool, ToolId, add_curve_point, clock, curve_height, curve_point_near,
@@ -193,6 +195,10 @@ pub struct PhoneHost {
     looks: cutlass_editor::LookShelf,
     /// Where the effects saved with "Save as preset" are kept.
     effects_folder: Option<PathBuf>,
+    /// The compound clips opened to edit inside, outermost first.
+    outer: Vec<compound::Outer>,
+    /// How many times a compound clip was opened.
+    visits: u64,
 }
 
 impl PhoneHost {
@@ -238,6 +244,8 @@ impl PhoneHost {
             styling: None,
             looks: cutlass_editor::LookShelf::default(),
             effects_folder: None,
+            outer: Vec::new(),
+            visits: 0,
         })
     }
 
@@ -273,7 +281,7 @@ impl PhoneHost {
 
     /// Write the session draft into the project folder.
     pub fn save(&mut self) -> Result<(), FfiError> {
-        self.project.set_draft(self.commands.draft().clone());
+        self.project.set_draft(self.root_draft()?);
         self.project.save()
     }
 
@@ -786,6 +794,8 @@ impl PhoneHost {
         progress: &mut dyn FnMut(u64, u64) -> bool,
     ) -> Result<PhoneExport, FfiError> {
         self.pause();
+        // The whole project is the movie, not an inside open for editing.
+        self.close_all_compounds()?;
         let draft = self.commands.draft();
         let readers = self.preview.readers().clone();
         let root = self.project.root().to_path_buf();
@@ -1318,6 +1328,8 @@ impl PhoneHost {
                         Bar::ShapeClip
                     } else if cutlass_model::template_clip(self.draft(), segment_id).is_some() {
                         Bar::TemplateClip
+                    } else if self.is_compound(segment_id) {
+                        Bar::CompoundClip
                     } else {
                         cutlass_editor::clip_bar(lane.kind, lane.main)
                     }

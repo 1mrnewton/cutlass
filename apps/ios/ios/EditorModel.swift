@@ -221,9 +221,12 @@ final class EditorModel {
         var speed = flingStart(velocity: velocity)
         guard speed != 0 else { return }
         coasting = Task { [weak self] in
+            let beat = Duration.microseconds(16_667)
             var last = ContinuousClock.now
+            var next = last
             while speed != 0 {
-                try? await Task.sleep(for: .milliseconds(16))
+                next = max(next + beat, ContinuousClock.now)
+                try? await Task.sleep(until: next, clock: .continuous)
                 guard let self, !Task.isCancelled else { return }
                 let now = ContinuousClock.now
                 let elapsed = (now - last).components

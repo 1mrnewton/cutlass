@@ -1,11 +1,18 @@
 name: check
 
-# A pull request runs the checks once; a push runs them only on main, so a
-# push to a branch with an open pull request does not run them twice. Any
-# other branch can be checked by hand from the Actions tab.
+# A pull request runs the checks once; a push runs them only on main and
+# development, so a push to a branch with an open pull request does not run
+# them twice. Any other branch can be checked by hand from the Actions tab.
+#
+# Two sizes of run. The full run, every job below, is for main: a push to
+# it, a pull request into it, or a run by hand. A push to development and a
+# pull request into development run only lint and test, which make the
+# `rust` check; the desktop, Android and bench jobs wait for the pull
+# request into main. A push to development saves the lint and test caches
+# its pull requests then restore.
 on:
   push:
-    branches: [main]
+    branches: [main, development]
   pull_request:
   workflow_dispatch:
 
@@ -15,9 +22,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
-# Only main saves build caches; pull requests restore main's. The cache
-# store holds 10 GB, and each job's cache is 0.5 to 2 GB, so caches saved
-# by every pull request evict one another and main's.
+# Only main and development save build caches; a pull request restores its
+# base branch's. The cache store holds 10 GB, and each job's cache is 0.5
+# to 2 GB, so caches saved by every pull request would evict one another
+# and the branches'. Development saves only lint's and test's.
 env:
   # Line tables keep panic backtraces readable while linking far less debug
   # information than a full debug build. Local builds keep full debug info.
@@ -36,7 +44,7 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development' }}
       - name: Workspace lints are opted in
         run: |
           python3 - <<'PY'
@@ -112,8 +120,47 @@ jobs:
       - name: Dependency policy
         uses: EmbarkStudios/cargo-deny-action@v2
 
-  test:
+  test-build:
+    # Builds every test once into a nextest archive that the four test
+    # shards below run, so the workspace compiles once instead of four
+    # times. The desktop smoke test runs here, beside the build.
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: GTK file dialogs and ALSA
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libasound2-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: Build the tests
+        # Benches use their own harness, which nextest cannot list; clippy in
+        # the lint job still builds them.
+        run: cargo nextest archive --workspace --lib --bins --tests --archive-file tests.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tests
+          path: tests.tar.zst
+          retention-days: 1
+          compression-level: 0
+      - name: Desktop smoke test
+        run: |
+          cargo build -p cutlass
+          python3 scripts/smoke.py target/debug/cutlass
+
+  test:
+    # A quarter of the tests each, from test-build's archive. The archive
+    # unpacks into the checkout, where it was built, so the paths compiled
+    # into the tests (the binaries they run, their scratch folders) hold.
+    needs: test-build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
       - name: GTK file dialogs, a software GPU and ALSA
@@ -122,28 +169,27 @@ jobs:
         # lets the preview queue write without sound hardware.
         run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev mesa-vulkan-drivers libasound2-dev
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
+      - uses: actions/download-artifact@v4
+        with:
+          name: tests
       - name: Test
-        # Benches use their own harness, which nextest cannot list; clippy in
-        # the lint job still builds them.
         env:
           CUTLASS_REQUIRE_GPU: "1"
-        run: cargo nextest run --workspace --lib --bins --tests --no-fail-fast
-      - name: Desktop smoke test
-        run: |
-          cargo build -p cutlass
-          python3 scripts/smoke.py target/debug/cutlass
+        run: >-
+          cargo nextest run --archive-file tests.tar.zst
+          --workspace-remap . --extract-to . --extract-overwrite
+          --partition hash:${{ matrix.shard }}/4 --no-fail-fast
 
   bench:
     # Playback, scrub and export on a three-layer 1080p cut, against the
     # `ci` floors in tools/editor-bench/targets.json. Not part of `rust`:
     # a shared runner's speed varies, so a miss here is a signal to look,
     # not a merge gate. The numbers are in the job summary and artifact.
+    # Full runs only.
+    if: ${{ github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.base_ref == 'main' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -173,21 +219,24 @@ jobs:
           if-no-files-found: ignore
 
   rust:
-    # The check main's branch protection requires: it passes when the lint
-    # and test jobs both pass.
+    # The check main's branch protection requires: it passes when lint, the
+    # test build and every test shard pass.
     if: always()
-    needs: [lint, test]
+    needs: [lint, test-build, test]
     runs-on: ubuntu-latest
     steps:
       - name: Lint and test passed
         run: |
           test "${{ needs.lint.result }}" = success
+          test "${{ needs.test-build.result }}" = success
           test "${{ needs.test.result }}" = success
 
   desktop:
     # The Linux job above covers the whole workspace. Here the desktop app
     # and the platform crate build and test on macOS and Windows, then the
     # built binary makes a project and edits it through `cutlass mcp`.
+    # Full runs only.
+    if: ${{ github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.base_ref == 'main' }}
     strategy:
       fail-fast: false
       matrix:
@@ -201,15 +250,18 @@ jobs:
             binary: debug/cutlass.exe
             python: python
     # Windows runs on the self-hosted runner labelled cutlass-windows when the
-    # repository variable SELF_HOSTED_WINDOWS is 'true'; set it to anything
-    # else while that machine is off and the job goes back to GitHub. A pull
-    # request from a fork never runs on it, since anyone can open one.
+    # repository variable SELF_HOSTED_WINDOWS is 'true', and macOS on the one
+    # labelled cutlass-macos when SELF_HOSTED_MACOS is 'true'; set either to
+    # anything else while its machine is off and the job goes back to
+    # GitHub. A pull request from a fork never runs on them, since anyone
+    # can open one.
     runs-on: >-
-      ${{ matrix.os == 'windows-latest'
-      && vars.SELF_HOSTED_WINDOWS == 'true'
-      && (github.event_name != 'pull_request'
+      ${{ (github.event_name != 'pull_request'
       || github.event.pull_request.head.repo.full_name == github.repository)
+      && (matrix.os == 'windows-latest' && vars.SELF_HOSTED_WINDOWS == 'true'
       && fromJSON('["self-hosted", "cutlass-windows"]')
+      || matrix.os == 'macos-latest' && vars.SELF_HOSTED_MACOS == 'true'
+      && fromJSON('["self-hosted", "cutlass-macos"]'))
       || matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -251,6 +303,8 @@ jobs:
     # builds them (the committed bindings must match), and Gradle builds the
     # app and runs its unit tests. On main and on pull requests into main the
     # device tests then run on an API 30 x86_64 emulator, which needs KVM.
+    # Full runs only.
+    if: ${{ github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.base_ref == 'main' }}
     runs-on: ubuntu-latest
     env:
       NDK_VERSION: 30.0.16248370
@@ -336,7 +390,12 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.base_ref }}
+          REF: ${{ github.ref }}
         run: |
+          if [ "$EVENT" = push ] && [ "$REF" != refs/heads/main ]; then
+            echo run=false >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ "$EVENT" != pull_request ]; then
             echo run=true >> "$GITHUB_OUTPUT"
             exit 0
@@ -396,23 +455,45 @@ jobs:
     # The macOS release build as Cutlass.app and a DMG, signed ad hoc until a
     # Developer ID is set up (CODESIGN_IDENTITY and NOTARY_PROFILE). The
     # binary inside the bundle runs the same smoke test, and the DMG is kept
-    # as an artifact. It runs when packaging-changes says so.
+    # as an artifact. It runs when packaging-changes says so. Like the macOS
+    # desktop job, it runs on the self-hosted runner labelled cutlass-macos
+    # when SELF_HOSTED_MACOS is 'true', and never for a pull request from a
+    # fork.
     needs: packaging-changes
     if: needs.packaging-changes.outputs.run == 'true'
-    runs-on: macos-latest
+    timeout-minutes: 90
+    runs-on: >-
+      ${{ vars.SELF_HOSTED_MACOS == 'true'
+      && (github.event_name != 'pull_request'
+      || github.event.pull_request.head.repo.full_name == github.repository)
+      && fromJSON('["self-hosted", "cutlass-macos"]')
+      || 'macos-latest' }}
     steps:
       - uses: actions/checkout@v4
+      - name: Build folder kept between runs
+        # As the desktop job: the release build lands beside its debug build,
+        # and past 40 GB the folder starts again from empty.
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          dir="${RUNNER_WORKSPACE}-target"
+          if [ -d "$dir" ] && [ "$(du -sk "$dir" | cut -f1)" -gt 41943040 ]; then
+            echo "Build folder is over 40 GB; emptying it."
+            rm -rf "$dir"
+          fi
+          echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build
         # As release.yml builds: the H.264 codec optimised from a profile.
         run: python3 scripts/pgo.py -p cutlass
       - name: Bundle
-        run: python3 scripts/macos_bundle.py target/release/cutlass dist
+        run: python3 scripts/macos_bundle.py ${{ env.CARGO_TARGET_DIR || 'target' }}/release/cutlass dist
       - name: Smoke test the bundle
         run: python3 scripts/smoke.py dist/Cutlass.app/Contents/MacOS/cutlass
       - uses: actions/upload-artifact@v4

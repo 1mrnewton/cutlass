@@ -53,6 +53,26 @@ impl PictureSource for PlacedText {
 }
 
 impl PlacedText {
+    /// `raster` placed on a canvas `canvas` wide and tall by `transform`.
+    pub(crate) const fn new(
+        raster: CpuBytes,
+        canvas: (u32, u32),
+        transform: crate::media::PictureTransform,
+    ) -> Self {
+        Self {
+            raster,
+            width: canvas.0,
+            height: canvas.1,
+            transform,
+        }
+    }
+
+    /// See [`crate::media::depth_row`].
+    pub(crate) fn depth_row(&self) -> Option<[f64; 3]> {
+        let size = (self.raster.width(), self.raster.height());
+        crate::media::depth_row(self.transform, size, (self.width, self.height))
+    }
+
     /// The raster as a GPU layer, placed as [`PictureSource::sample`] places
     /// it, so the canvas-sized picture is never built.
     pub(crate) fn gpu(&self) -> Option<Vec<GpuLayer>> {
@@ -114,7 +134,7 @@ pub(crate) fn text_layers(
     time: Micros,
     kept: KeptText<'_>,
 ) -> Vec<TextLayer> {
-    let painted = cutlass_model::PaintLayers::of(draft);
+    let painted = crate::media::painted(draft, time, (width, height));
     let KeptText {
         titles: rasters,
         captions,
@@ -162,35 +182,81 @@ pub(crate) fn text_layers(
             let Some((clip, uniform)) = cutlass_model::animated_at(draft, segment, time) else {
                 continue;
             };
-            let Some(transform) = picture_transform(&clip, &uniform, width, height)
-                .map(crate::media::PictureTransform::native)
-            else {
+            let Some(transform) = picture_transform(
+                &clip,
+                &uniform,
+                width,
+                height,
+                cutlass_model::camera_at(draft, time),
+            )
+            .map(crate::media::PictureTransform::native) else {
                 continue;
             };
             if transform.omitted() {
                 continue;
             }
             let (raster, transform) = if words_present(material) {
-                let wanted = density(&clip, &uniform, material.font_size);
+                let mut wanted = density(&clip, &uniform, material.font_size);
+                let most = most_density(material.font_size);
+                // A caption in 3D is drawn as large as its camera shows
+                // it, sized by its last picture, else by a first one.
+                let in_3d = transform.depth().is_some();
+                let stretched = |wanted: f64, drawn: f64, bytes: &CpuBytes| {
+                    let base = |edge: u32| {
+                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                        let edge = (f64::from(edge) / drawn.max(1.0)).round().max(1.0) as u32;
+                        edge
+                    };
+                    let base = (base(bytes.width()), base(bytes.height()));
+                    let stretch = crate::media::camera_stretch(transform, base, (width, height));
+                    crate::media::stretched_density(wanted, stretch, most)
+                };
+                if in_3d && let Some((_, drawn, bytes)) = captions.get(&segment.id) {
+                    wanted = stretched(wanted, *drawn, bytes);
+                }
+                let glow = glow(draft, segment, time);
                 // A caption whose style is keyed is another picture at
                 // every frame, and is not kept.
-                let Some((drawn, bytes)) = caption_picture(
-                    Faces { fonts, face },
-                    &Shown {
-                        material,
-                        glow: glow(draft, segment, time).as_ref(),
-                        segment,
-                        time,
-                        density: wanted,
-                        canvas_width: f64::from(width),
-                    },
-                    keyed.is_none().then_some(&mut *captions),
-                ) else {
+                let mut draw = |density: f64| {
+                    caption_picture(
+                        Faces { fonts, face },
+                        &Shown {
+                            material,
+                            glow: glow.as_ref(),
+                            segment,
+                            time,
+                            density,
+                            canvas_width: f64::from(width),
+                        },
+                        keyed.is_none().then_some(&mut *captions),
+                    )
+                };
+                let Some((mut drawn, mut bytes)) = draw(wanted) else {
                     continue;
                 };
+                if in_3d {
+                    let better = stretched(wanted, drawn, &bytes);
+                    if better > wanted
+                        && let Some(again) = draw(better)
+                    {
+                        (drawn, bytes) = again;
+                    }
+                }
                 (bytes, transform.dense(drawn))
             } else {
-                let wanted = density(&clip, &uniform, material.font_size);
+                let mut wanted = density(&clip, &uniform, material.font_size);
+                // A title in 3D is drawn as large as its camera shows it.
+                if transform.depth().is_some() {
+                    let stretch =
+                        title_size(draft, fonts, segment, material, time).and_then(|base| {
+                            crate::media::camera_stretch(transform, base, (width, height))
+                        });
+                    wanted = crate::media::stretched_density(
+                        wanted,
+                        stretch,
+                        most_density(material.font_size),
+                    );
+                }
                 let glow = glow(draft, segment, time);
                 // Letters on the move are drawn for each frame and not kept.
                 let steps = cutlass_model::letters_at(draft, segment, time);
@@ -324,11 +390,17 @@ fn density(clip: &Clip, uniform: &UniformScale, font_size: f64) -> f64 {
     if !scale.is_finite() || scale <= 1.0 {
         return 1.0;
     }
-    let mut most = MAX_DENSITY;
+    ((scale * 4.0).ceil() / 4.0).min(most_density(font_size))
+}
+
+/// The most density a title with this face size is drawn at:
+/// [`MAX_DENSITY`], with the face kept to [`MAX_FACE_PX`].
+fn most_density(font_size: f64) -> f64 {
     if font_size.is_finite() && font_size > 0.0 {
-        most = most.min((MAX_FACE_PX / font_size).max(1.0));
+        MAX_DENSITY.min((MAX_FACE_PX / font_size).max(1.0))
+    } else {
+        MAX_DENSITY
     }
-    ((scale * 4.0).ceil() / 4.0).min(most)
 }
 
 /// The size a title's text picture is drawn at, before placement: tight
@@ -1115,6 +1187,24 @@ mod tests {
     }
 
     #[test]
+    fn a_title_in_3d_brought_close_to_the_camera_is_drawn_at_its_shown_size() {
+        let flat = text_segment("A", false);
+        let mut near = flat.clone();
+        // Halfway to the default camera, 100/36 half widths off: twice
+        // as large.
+        let space = &mut near.tracks[0].segments[0].clip.space;
+        space.on = true;
+        space.z = 50.0 / 36.0;
+        let (flat_w, flat_h) = inked_span(&pixels(&flat, 0), 256);
+        let (near_w, near_h) = inked_span(&pixels(&near, 0), 256);
+        assert!(near_w.abs_diff(flat_w * 2) <= 4, "{near_w} {flat_w}");
+        assert!(near_h.abs_diff(flat_h * 2) <= 4, "{near_h} {flat_h}");
+        // Drawn large, the soft edge grows only with the outline.
+        let (before, after) = (soft_edge(&pixels(&flat, 0)), soft_edge(&pixels(&near, 0)));
+        assert!(after < before * 3, "{before} {after}");
+    }
+
+    #[test]
     fn a_title_reports_the_size_it_is_drawn_at() {
         let draft = text_segment("A", false);
         let segment = &draft.tracks[0].segments[0];
@@ -1374,6 +1464,37 @@ mod tests {
             super::text_size_at(&faceless, &OneFont, &segment, Micros(0)),
             None
         );
+    }
+
+    #[test]
+    fn a_caption_in_3d_brought_close_to_the_camera_is_drawn_at_its_shown_size() {
+        let mut draft = text_segment("", false);
+        draft.materials.texts[0].words = words(&[("A", 0, 1_000_000)]);
+        let mut captions = std::collections::HashMap::new();
+        let drawn = |draft: &Draft, captions: &mut std::collections::HashMap<_, _>| {
+            let layers = super::text_layers(
+                draft,
+                &OneFont,
+                256,
+                256,
+                Micros(0),
+                super::KeptText {
+                    titles: &mut std::collections::HashMap::new(),
+                    captions,
+                },
+            );
+            layers[0].placed.raster.width()
+        };
+        let flat = drawn(&draft, &mut std::collections::HashMap::new());
+        // Halfway to the default camera: twice as large, and drawn so on
+        // its first frame and from what is kept after.
+        let space = &mut draft.tracks[0].segments[0].clip.space;
+        space.on = true;
+        space.z = 50.0 / 36.0;
+        for _ in 0..2 {
+            let near = drawn(&draft, &mut captions);
+            assert!(near.abs_diff(flat * 2) <= 4, "{near} {flat}");
+        }
     }
 
     #[test]

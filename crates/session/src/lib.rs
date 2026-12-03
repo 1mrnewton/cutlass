@@ -17,8 +17,8 @@ pub use edit::masks::MAX_MASKS;
 pub use edit::{
     BOLD_WIDTH, CANVAS_SHAPES, CAPTION_KIND, CanvasShape, ClipAttributes, EditError, GradePart,
     ITALIC_DEGREE, LOCK_BLUR, MAX_CAPTION_STAGGER_MS, MAX_FIT_ZOOM, MAX_TIMELINE, NEW_TEXT_SIZE,
-    TextPattern, canvas_for, follow_first_picture, grade_parts, lane_fits, new_lane_index,
-    ratio_request, text_range_pattern, unlocked,
+    SPREAD_BLUR, TextPattern, canvas_for, follow_first_picture, grade_parts, lane_fits,
+    new_lane_index, ratio_request, text_range_pattern, unlocked,
 };
 pub use history::{UNDO_BYTES, UNDO_LIMIT};
 pub use request::{Arrange, HeardBy, ImportedMedium, Request, SubtitleCue, TrackedMask, TrimEdge};

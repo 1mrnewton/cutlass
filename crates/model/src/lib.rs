@@ -13,6 +13,8 @@
 
 pub mod animation;
 mod bin;
+mod camera;
+mod camera_preset;
 mod clip;
 mod compound_file;
 mod draft;
@@ -39,7 +41,14 @@ pub use animation::{
     Motion, animated_at, animation_preset, letters_at, segment_animations,
 };
 pub use bin::{BinFolder, BinLink, BinPath, VirtualStore};
-pub use clip::{Clip, Flip, Point, UniformScale};
+pub use camera::{
+    CAMERA_BLUR_KEY, CAMERA_FOCUS_KEY, CAMERA_LENS_KEY, CameraAt, CameraFocus, LENT_CAMERA_ROW,
+    blades_at, camera_at, camera_of, camera_pose, focus_at, focus_of, lend_camera,
+};
+pub use camera_preset::{
+    CAMERA_PRESETS, CAMERA_REACH, CameraMotion, CameraMove, CameraPreset, camera_preset,
+};
+pub use clip::{Clip, Flip, Point, Space, UniformScale};
 pub use compound_file::{compounds_from_file, compounds_to_file};
 pub use draft::{COVER_FILE, CanvasConfig, Cover, Draft, DraftConfig, THUMBNAIL_FILE};
 pub use enums::{
@@ -54,31 +63,34 @@ pub use keyframe::{
     HSL_KEYS, KeyframeGraph, LUT_STRENGTH_KEYS, MASK_FEATHER_KEYS, MASK_KEY_MARK, MASK_KEYS,
     MASK_POSITION_KEYS, MASK_ROTATION_KEYS, MASK_ROUND_KEYS, MASK_SIZE_KEYS,
     MOTION_BLUR_BLEND_KEYS, MOTION_BLUR_LENGTH_KEYS, OPACITY_KEYS, POSE_KEYS, POSITION_KEYS,
-    RELIGHT_ANGLE_KEYS, RELIGHT_COLOR_KEYS, RELIGHT_STRENGTH_KEYS, ROTATION_KEYS, SCALE_KEYS,
-    TEXT_COLOR_KEYS, VOLUME_KEY, WHEEL_KEYS, add_keys, add_keys_where, clip_at, effect_control_id,
-    effect_control_key, has_keys, hex_color_at, is_keyable, is_pose_key, is_unit_colour_key,
-    key_offsets, key_offsets_where, mask_key, mask_key_parts, motion_blur_at, put_key, relight_at,
-    remove_keys, remove_keys_where, sample, shift_keys, text_color_at,
+    POSITION_Z_KEY, RELIGHT_ANGLE_KEYS, RELIGHT_COLOR_KEYS, RELIGHT_STRENGTH_KEYS, ROTATION_KEYS,
+    ROTATION_X_KEY, ROTATION_Y_KEY, SCALE_KEYS, SPACE_KEYS, TEXT_COLOR_KEYS, VOLUME_KEY,
+    WHEEL_KEYS, add_keys, add_keys_where, clip_at, effect_control_id, effect_control_key, has_keys,
+    hex_color_at, is_keyable, is_pose_key, is_unit_colour_key, key_offsets, key_offsets_where,
+    mask_key, mask_key_parts, motion_blur_at, put_key, relight_at, remove_keys, remove_keys_where,
+    sample, shift_keys, text_color_at,
 };
 pub use linkage::{KindSwitches, LinkageSettings, linkage_from_biz};
 pub use materials::{
-    Algorithm, BEAT_NEAR, BloomParams, Bubble, CAPTION_STYLE_KEYS, COMBINATION_KIND,
-    CaptionTemplateInfo, ConstantSpeedError, Crop, CurveSpeed, FreezeInfo, Kept, MAX_CURVE,
-    MAX_FONT_AXES, MAX_GLOW_LEAN, MaterialAnimations, MaterialAudio, MaterialAudioFade,
-    MaterialCanvas, MaterialColorConfig, MaterialDraft, MaterialEffect, MaterialHsl,
-    MaterialPictureAdjust, MaterialPluginEffect, MaterialRef, MaterialShape, MaterialSpeed,
-    MaterialText, MaterialTransition, MaterialVideo, MaterialVideoEffect, Materials, MotionBlur,
-    PatternChange, RawMaterial, Reframe, Relight, RichFill, RichFont, RichPaint, RichPattern,
-    RichShadow, RichSolid, RichStroke, RichStyle, RichText, SHAPE_ARROW, SHAPE_CONTOUR, SHAPE_FILL,
-    SHAPE_LINE, SHAPE_LINE_WIDTH, SHAPE_PEN, SHAPE_SHADOW, SHAPE_SIZE, SHAPE_STROKE_WIDTH,
-    ShapeGradient, ShapeKind, ShapePoint, SpeedPoint, SpeedPreset, StickerAnimation,
-    SubtitleKeywords, TEXT_BOLD_WIDTH, TEXT_ITALIC_DEGREE, TextRange, TimeMarkItem, VideoAlgorithm,
-    VideoStable, VisibleBeat, VisibleMark, WordColumns, beat_timeline_time, beats_to_mark,
+    Algorithm, BEAT_NEAR, BloomParams, Bubble, CAMERA_FRAME_MM, CAMERA_LENS_MM, CAMERA_TYPE,
+    CAPTION_STYLE_KEYS, COMBINATION_KIND, CaptionTemplateInfo, ConstantSpeedError, Crop,
+    CurveSpeed, FreezeInfo, Kept, MAX_CURVE, MAX_FONT_AXES, MAX_GLOW_LEAN, MOST_BLADES,
+    MaterialAnimations, MaterialAudio, MaterialAudioFade, MaterialCamera, MaterialCanvas,
+    MaterialColorConfig, MaterialDraft, MaterialEffect, MaterialHsl, MaterialPictureAdjust,
+    MaterialPluginEffect, MaterialRef, MaterialShape, MaterialSpeed, MaterialText,
+    MaterialTransition, MaterialVideo, MaterialVideoEffect, Materials, MotionBlur, PatternChange,
+    RawMaterial, Reframe, Relight, RichFill, RichFont, RichPaint, RichPattern, RichShadow,
+    RichSolid, RichStroke, RichStyle, RichText, SHAPE_ARROW, SHAPE_CONTOUR, SHAPE_FILL, SHAPE_LINE,
+    SHAPE_LINE_WIDTH, SHAPE_PEN, SHAPE_SHADOW, SHAPE_SIZE, SHAPE_STROKE_WIDTH, ShapeGradient,
+    ShapeKind, ShapePoint, SpeedPoint, SpeedPreset, StickerAnimation, SubtitleKeywords,
+    TEXT_BOLD_WIDTH, TEXT_ITALIC_DEGREE, TextRange, TimeMarkItem, VideoAlgorithm, VideoStable,
+    VisibleBeat, VisibleMark, WordColumns, beat_timeline_time, beats_to_mark, blades_read,
     blend_extents, blend_window, clip_mark_time, constant_target_duration, curve_speed_at,
-    curve_speed_factor, curve_target_duration, keywords_in_ranges, new_beats, new_time_mark,
-    read_font_axes, referenced_time_marks, segment_beats, segment_bloom, segment_speed_curve,
-    segment_time_mark, set_time_mark_items, set_user_beats, source_time_at, split_curve,
-    time_mark_items, track_holds_beats, user_beats, visible_beats, visible_marks, write_font_axes,
+    curve_speed_factor, curve_target_duration, field_of_view, keywords_in_ranges, lens_for_view,
+    new_beats, new_time_mark, read_font_axes, referenced_time_marks, segment_beats, segment_bloom,
+    segment_speed_curve, segment_time_mark, set_time_mark_items, set_user_beats, source_time_at,
+    split_curve, time_mark_items, track_holds_beats, user_beats, visible_beats, visible_marks,
+    write_font_axes,
 };
 pub use meta::MetaType;
 pub use paint::{PaintLayers, PaintOrder, is_free_picture, paint_order};

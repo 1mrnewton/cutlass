@@ -490,6 +490,7 @@ fn the_first_box_stays_inside_the_canvas_and_a_sensible_size() {
         width: w,
         height: h,
         turn: 0.0,
+        seen: None,
     };
     // A tiny item gets an eighth of the short side; one at the corner is
     // pulled in.

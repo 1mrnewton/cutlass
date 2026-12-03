@@ -251,7 +251,7 @@ pub(crate) fn matte_passes(
     // Each canvas pixel centre to the matte point it shows, -1 to 1 with y
     // up: the matte covers the canvas exactly.
     #[allow(clippy::cast_precision_loss)]
-    let frame = [2.0 / w as f32, 0.0, -1.0, 0.0, -2.0 / h as f32, 1.0];
+    let frame = cutlass_effects::flat_frame([2.0 / w as f32, 0.0, -1.0, 0.0, -2.0 / h as f32, 1.0]);
     let cut = GpuLayer::cut(
         GpuSource::Select(SelectionCut {
             width: aw,

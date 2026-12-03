@@ -451,11 +451,12 @@ pub fn path_in_clip(draft: &Draft, segment: &Segment, path: &TrackPath) -> Optio
     let mut samples = Vec::with_capacity(path.samples.len());
     let span = segment.target.start.0..segment.target.end().0;
     for sample in path.samples.iter().filter(|s| span.contains(&s.time.0)) {
-        let [a, b, c, d, e, f] = crate::media::clip_frame(draft, segment, sample.time, canvas)?.0;
-        let corners = sample.corners.map(|(x, y)| {
-            let (px, py) = (hw + x * hw, hh - y * hh);
-            (a * px + b * py + c, d * px + e * py + f)
-        });
+        let frame = crate::media::clip_frame(draft, segment, sample.time, canvas)?;
+        let mut corners = [(0.0, 0.0); 4];
+        for (corner, (x, y)) in corners.iter_mut().zip(sample.corners) {
+            // A corner behind the camera has no clip point.
+            *corner = frame.apply(hw + x * hw, hh - y * hh)?;
+        }
         if !corners.iter().all(|p| p.0.is_finite() && p.1.is_finite()) {
             return None;
         }
@@ -479,19 +480,12 @@ fn on_canvas(
     canvas: (u32, u32),
     quad: Quad,
 ) -> Option<[(f64, f64); 4]> {
-    let [a, b, c, d, e, f] = crate::media::clip_frame(draft, segment, time, canvas)?.0;
-    // Invert the canvas-pixel-to-clip map.
-    let det = a * e - b * d;
-    if det.abs() < 1e-12 || !det.is_finite() {
-        return None;
-    }
+    // The clip-to-canvas-pixel map: the clip frame turned round.
+    let back = crate::media::clip_frame(draft, segment, time, canvas)?.inverse()?;
     let (hw, hh) = (f64::from(canvas.0) / 2.0, f64::from(canvas.1) / 2.0);
     let mut out = [(0.0, 0.0); 4];
     for (corner, &(x, y)) in out.iter_mut().zip(&quad.0) {
-        let (u, v) = (2.0 * x - 1.0, 1.0 - 2.0 * y);
-        let (du, dv) = (u - c, v - f);
-        let px = (e * du - b * dv) / det;
-        let py = (a * dv - d * du) / det;
+        let (px, py) = back.apply(2.0 * x - 1.0, 1.0 - 2.0 * y)?;
         *corner = ((px - hw) / hw, (hh - py) / hh);
     }
     out.iter()

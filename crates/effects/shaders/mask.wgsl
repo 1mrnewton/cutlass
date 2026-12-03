@@ -4,6 +4,21 @@ struct CanvasMask {
     frame1: vec4<f32>,
     shape0: vec4<f32>,
     shape1: vec4<f32>,
+    // The frame's divisor row: (0, 0, 1) for a flat layer.
+    frame2: vec4<f32>,
+}
+
+// The layer point at canvas pixel `pixel` through a frame, in xy, and 1 in
+// z when it is in front of the camera; 0 in z behind it.
+fn mask_frame_point(frame0: vec4<f32>, frame1: vec4<f32>, frame2: vec4<f32>, pixel: vec2<f32>) -> vec3<f32> {
+    let p = vec3<f32>(pixel, 1.0);
+    let w = dot(frame2.xyz, p);
+    if (!(w > 0.0)) {
+        return vec3<f32>(0.0);
+    }
+    let u = dot(frame0.xyz, p);
+    let v = dot(vec3<f32>(frame0.w, frame1.x, frame1.y), p);
+    return vec3<f32>(u / w, v / w, 1.0);
 }
 
 fn mask_smooth(low: f32, high: f32, value: f32) -> f32 {
@@ -16,8 +31,13 @@ fn mask_edge(value: f32, soft: f32) -> f32 {
 }
 
 fn mask_coverage(m: CanvasMask, pixel: vec2<f32>) -> f32 {
-    let u = m.frame0.x * pixel.x + m.frame0.y * pixel.y + m.frame0.z;
-    let v = m.frame0.w * pixel.x + m.frame1.x * pixel.y + m.frame1.y;
+    let point = mask_frame_point(m.frame0, m.frame1, m.frame2, pixel);
+    // Behind the camera the layer is not drawn: keep nothing.
+    if (point.z < 0.5) {
+        return 0.0;
+    }
+    let u = point.x;
+    let v = point.y;
     let turn = radians(m.shape1.x);
     let s = sin(turn);
     let c = cos(turn);

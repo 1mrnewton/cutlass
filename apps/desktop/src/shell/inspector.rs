@@ -67,6 +67,23 @@ pub enum KeyedSetting {
     MotionBlurLength,
     /// Motion blur's Blend.
     MotionBlurBlend,
+    /// Where a camera stands across and up.
+    CameraPosition,
+    /// How far toward the viewer a clip in 3D stands, or how far back a
+    /// camera does.
+    Depth,
+    /// How far a camera looks up.
+    CameraTilt,
+    /// How far a camera looks right.
+    CameraPan,
+    /// How far a camera spins.
+    CameraRoll,
+    /// A camera's lens.
+    CameraLens,
+    /// The depth a camera keeps sharp.
+    CameraFocus,
+    /// How soft a camera draws what is off its focus.
+    CameraBlur,
 }
 
 impl KeyedSetting {
@@ -119,6 +136,14 @@ impl KeyedSetting {
             Self::MotionBlurLength => &cutlass_model::MOTION_BLUR_LENGTH_KEYS,
             Self::MotionBlurBlend => &cutlass_model::MOTION_BLUR_BLEND_KEYS,
             Self::TextColor => &cutlass_model::TEXT_COLOR_KEYS,
+            Self::CameraPosition => &cutlass_model::POSITION_KEYS,
+            Self::Depth => &[cutlass_model::POSITION_Z_KEY],
+            Self::CameraTilt => &[cutlass_model::ROTATION_X_KEY],
+            Self::CameraPan => &[cutlass_model::ROTATION_Y_KEY],
+            Self::CameraRoll => &cutlass_model::ROTATION_KEYS,
+            Self::CameraLens => &[cutlass_model::CAMERA_LENS_KEY],
+            Self::CameraFocus => &[cutlass_model::CAMERA_FOCUS_KEY],
+            Self::CameraBlur => &[cutlass_model::CAMERA_BLUR_KEY],
         }
     }
 }
@@ -697,6 +722,14 @@ impl Shell {
                     "colour keys belong on a picture".to_owned()
                 }
                 KeyedSetting::TextColor => "a color key belongs on text".to_owned(),
+                KeyedSetting::CameraPosition
+                | KeyedSetting::Depth
+                | KeyedSetting::CameraTilt
+                | KeyedSetting::CameraPan
+                | KeyedSetting::CameraRoll
+                | KeyedSetting::CameraLens
+                | KeyedSetting::CameraFocus
+                | KeyedSetting::CameraBlur => "a camera key belongs on a camera".to_owned(),
             })
         })?;
         self.apply(Request::KeyValues {
@@ -812,6 +845,22 @@ impl Shell {
                 }
                 unit_rgb(&inspection.text_color).to_vec()
             }
+            // A clip in 3D keys its depth and tilts as a camera does.
+            KeyedSetting::Depth if self.camera().is_none() => vec![self.clip_space()?.z],
+            KeyedSetting::CameraTilt if self.camera().is_none() => {
+                vec![self.clip_space()?.tilt]
+            }
+            KeyedSetting::CameraPan if self.camera().is_none() => {
+                vec![self.clip_space()?.turn]
+            }
+            KeyedSetting::CameraPosition
+            | KeyedSetting::Depth
+            | KeyedSetting::CameraTilt
+            | KeyedSetting::CameraPan
+            | KeyedSetting::CameraRoll
+            | KeyedSetting::CameraLens
+            | KeyedSetting::CameraFocus
+            | KeyedSetting::CameraBlur => self.camera_values(setting)?,
         };
         Some(
             self.setting_names(setting)

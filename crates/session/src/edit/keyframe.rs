@@ -28,7 +28,21 @@ pub struct Pose {
     pub rotation: f64,
 }
 
-/// Key the clip's place, size, turn, and opacity at `offset` from its start.
+/// The parts of a pose a [`key_pose`] changes; a part left out keeps the
+/// value the clip plays at that time.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PoseChange {
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub scale: Option<f64>,
+    pub rotation: Option<f64>,
+    /// Key each part given at that time even when it has no keys yet or
+    /// keeps its value, rather than storing it on the clip.
+    pub key: bool,
+}
+
+/// Key the clip's place, size, turn, and opacity at `offset` from its start;
+/// a camera's lens too, as part of the shot.
 pub fn add_keyframe(
     draft: &mut Draft,
     segment_id: &SegmentId,
@@ -38,17 +52,44 @@ pub fn add_keyframe(
     // Only the pose takes these keys; another name is keyed by value.
     let pose = [
         cutlass_model::POSE_KEYS.as_slice(),
-        &[cutlass_model::ALPHA_KEY],
+        &[cutlass_model::ALPHA_KEY, cutlass_model::CAMERA_LENS_KEY],
     ]
     .concat();
     if properties.iter().any(|name| !pose.contains(&name.as_str())) {
         return Err(EditError::KeyValue);
     }
+    let lens = camera_lens(draft, segment_id, offset);
     let graphs = draft.keyframe_graph_list.clone();
     let segment = keyed(draft, segment_id, offset)?;
     let keep =
         |property: &str| properties.is_empty() || properties.iter().any(|name| name == property);
-    cutlass_model::add_keys_where(segment, &graphs, offset, keep).ok_or(EditError::KeyTime)
+    cutlass_model::add_keys_where(segment, &graphs, offset, keep).ok_or(EditError::KeyTime)?;
+    if let Some(lens) = lens
+        && keep(cutlass_model::CAMERA_LENS_KEY)
+    {
+        cutlass_model::put_key(segment, cutlass_model::CAMERA_LENS_KEY, offset, lens);
+    }
+    Ok(())
+}
+
+/// The lens of camera clip `segment_id` at `offset` from its start, keys
+/// read; `None` for any other clip.
+fn camera_lens(draft: &Draft, segment_id: &SegmentId, offset: Micros) -> Option<f64> {
+    let (track, index) = locate(draft, segment_id).ok()?;
+    let segment = &draft.tracks[track].segments[index];
+    let Some(cutlass_model::MaterialRef::Camera(_)) =
+        draft.materials.get(segment.material_id.as_str())
+    else {
+        return None;
+    };
+    let at = Micros(segment.target.start.0.saturating_add(offset.0));
+    cutlass_model::camera_pose(draft, segment, at).map(|pose| pose.lens)
+}
+
+/// A key the Add keyframe button sets on this kind of clip: its pose, and
+/// for a camera its lens.
+fn is_shot_key(camera: bool) -> impl Fn(&str) -> bool {
+    move |property| is_pose_key(property) || (camera && property == cutlass_model::CAMERA_LENS_KEY)
 }
 
 /// Remove the pose keys at `offset` from the clip's start.
@@ -57,16 +98,18 @@ pub fn remove_keyframe(
     segment_id: &SegmentId,
     offset: Micros,
 ) -> Result<(), EditError> {
+    let camera = camera_lens(draft, segment_id, offset).is_some();
+    let shot = is_shot_key(camera);
     let segment = keyed(draft, segment_id, offset)?;
     let graphs: Vec<String> = segment
         .common_keyframes
         .iter()
-        .filter(|group| is_pose_key(&group.property_type))
+        .filter(|group| shot(&group.property_type))
         .flat_map(|group| &group.keyframe_list)
         .filter(|key| key.time_offset == offset && !key.graph_id.is_empty())
         .map(|key| key.graph_id.clone())
         .collect();
-    if !cutlass_model::remove_keys_where(segment, offset, is_pose_key) {
+    if !cutlass_model::remove_keys_where(segment, offset, shot) {
         return Err(EditError::NoKey);
     }
     prune(draft, &graphs);
@@ -75,7 +118,8 @@ pub fn remove_keyframe(
 
 /// Ease the span that ends at the key `offset` from the clip's start along
 /// the Graphs panel curve `graph`, or make it straight with `None`, on each
-/// pose group with a key there and one before it. Each group gets its own copy
+/// pose group with a key there and one before it (each group of any kind
+/// when no pose group has one). Each group gets its own copy
 /// of the curve, as the reference editor stores it.
 pub fn set_keyframe_graph(
     draft: &mut Draft,
@@ -96,22 +140,35 @@ pub fn set_keyframe_graph(
     let segment = keyed(draft, segment_id, offset)?;
     let owner = segment.id.as_str().to_owned();
     let (mut old, mut new, mut spans) = (Vec::new(), Vec::new(), 0);
-    // Only the named keys are eased; none names every pose key.
+    // A group with a key at `offset` and one before it.
+    let spans_there = |group: &CommonKeyframeGroup| {
+        group
+            .keyframe_list
+            .iter()
+            .any(|key| key.time_offset.0 < offset.0)
+            && group
+                .keyframe_list
+                .iter()
+                .any(|key| key.time_offset == offset)
+    };
+    // Only the named keys are eased; none names every pose key, or every
+    // key there when no pose key ends a span there (a mask's or a
+    // camera's depth, say).
+    let pose_there = segment
+        .common_keyframes
+        .iter()
+        .any(|group| is_pose_key(&group.property_type) && spans_there(group));
     let eases = |property: &str| {
         if properties.is_empty() {
-            is_pose_key(property)
+            !pose_there || is_pose_key(property)
         } else {
             properties.iter().any(|name| name == property)
         }
     };
     for group in &mut segment.common_keyframes {
-        if !eases(&group.property_type) {
+        if !eases(&group.property_type) || !spans_there(group) {
             continue;
         }
-        let earlier = group
-            .keyframe_list
-            .iter()
-            .any(|key| key.time_offset.0 < offset.0);
         let Some(key) = group
             .keyframe_list
             .iter_mut()
@@ -119,9 +176,6 @@ pub fn set_keyframe_graph(
         else {
             continue;
         };
-        if !earlier {
-            continue;
-        }
         spans += 1;
         if !key.graph_id.is_empty() {
             old.push(std::mem::take(&mut key.graph_id));
@@ -166,19 +220,21 @@ fn prune(draft: &mut Draft, ids: &[String]) {
 /// that changed (position, scale, rotation) is keyed there when it already
 /// has keys, and stored on the clip when it has none. A part that did not
 /// change is left alone, so moving a clip never keys or stores its scale.
+/// With `change.key` each part given is keyed there all the same.
 pub fn key_pose(
     draft: &mut Draft,
     segment_id: &SegmentId,
     offset: Micros,
-    pose: Pose,
+    change: PoseChange,
 ) -> Result<(), EditError> {
-    if !pose.x.is_finite() || !pose.y.is_finite() {
+    let finite = |part: Option<f64>| part.is_none_or(f64::is_finite);
+    if !finite(change.x) || !finite(change.y) {
         return Err(EditError::Position);
     }
-    if !pose.scale.is_finite() || pose.scale <= 0.0 {
+    if !finite(change.scale) || change.scale.is_some_and(|scale| scale <= 0.0) {
         return Err(EditError::Scale);
     }
-    if !pose.rotation.is_finite() {
+    if !finite(change.rotation) {
         return Err(EditError::Angle);
     }
     let graphs = draft.keyframe_graph_list.clone();
@@ -190,6 +246,12 @@ pub fn key_pose(
     } else {
         clip.scale.x
     };
+    let pose = Pose {
+        x: change.x.unwrap_or(clip.transform.x),
+        y: change.y.unwrap_or(clip.transform.y),
+        scale: change.scale.unwrap_or(was_scale.abs()),
+        rotation: change.rotation.unwrap_or(clip.rotation),
+    };
     let same = |a: f64, b: f64| (a - b).abs() <= 1e-9;
     let moved = !same(clip.transform.x, pose.x) || !same(clip.transform.y, pose.y);
     let sized = !same(was_scale.abs(), pose.scale);
@@ -197,9 +259,14 @@ pub fn key_pose(
         clip.rotation.rem_euclid(360.0),
         pose.rotation.rem_euclid(360.0),
     );
-    let keyed_place = has_keys(segment, &POSITION_KEYS);
-    let keyed_size = has_keys(segment, &SCALE_KEYS);
-    let keyed_turn = has_keys(segment, &ROTATION_KEYS);
+    let keyed_place = has_keys(segment, &POSITION_KEYS) || change.key;
+    let keyed_size = has_keys(segment, &SCALE_KEYS) || change.key;
+    let keyed_turn = has_keys(segment, &ROTATION_KEYS) || change.key;
+    // Keying, a part given counts as changed even at its value.
+    let given = |part: bool| change.key && part;
+    let moved = moved || given(change.x.is_some() || change.y.is_some());
+    let sized = sized || given(change.scale.is_some());
+    let turned = turned || given(change.rotation.is_some());
     if moved && keyed_place {
         put_part(segment, Part::Position, offset, pose);
     }
@@ -287,10 +354,10 @@ fn in_range(property: &str, value: f64) -> bool {
     if !value.is_finite() {
         return false;
     }
-    if SCALE_KEYS.contains(&property) {
+    if SCALE_KEYS.contains(&property) || property == cutlass_model::CAMERA_LENS_KEY {
         return value > 0.0;
     }
-    if OPACITY_KEYS.contains(&property) {
+    if OPACITY_KEYS.contains(&property) || property == cutlass_model::CAMERA_BLUR_KEY {
         return (0.0..=1.0).contains(&value);
     }
     if ADJUST_KEYS.contains(&property)
@@ -364,7 +431,9 @@ fn keyed<'a>(
 
 #[cfg(test)]
 mod tests {
-    use cutlass_model::{Micros, Segment, TimeRange, key_offsets};
+    use cutlass_model::{
+        Micros, POSITION_KEYS, ROTATION_KEYS, Segment, TimeRange, has_keys, key_offsets,
+    };
 
     use crate::edit::EditError;
     use crate::request::Request;
@@ -392,10 +461,11 @@ mod tests {
         Request::KeyPose {
             segment_id: "a".into(),
             offset: Micros(offset),
-            x,
-            y: 0.0,
-            scale: 2.0,
-            rotation: 0.0,
+            x: Some(x),
+            y: Some(0.0),
+            scale: Some(2.0),
+            rotation: Some(0.0),
+            key: false,
         }
     }
 
@@ -526,10 +596,11 @@ mod tests {
                 &[Request::KeyPose {
                     segment_id: "a".into(),
                     offset: Micros(400_000),
-                    x: -0.5,
-                    y: 0.25,
-                    scale: 3.0,
-                    rotation: 0.0,
+                    x: Some(-0.5),
+                    y: Some(0.25),
+                    scale: Some(3.0),
+                    rotation: Some(0.0),
+                    key: false,
                 }],
             )
             .unwrap();
@@ -551,23 +622,52 @@ mod tests {
             let (_, uniform) = cutlass_model::clip_at(segment, &[], Micros(time)).unwrap();
             assert_eq!(uniform.value, 3.0);
         }
-        // Resizing alone adds no position key.
+        // Resizing alone, the place left out, adds no position key.
         session
             .apply(
                 revision,
                 &[Request::KeyPose {
                     segment_id: "a".into(),
                     offset: Micros(600_000),
-                    x: 0.25,
-                    y: 0.125,
-                    scale: 2.0,
-                    rotation: 0.0,
+                    x: None,
+                    y: None,
+                    scale: Some(2.0),
+                    rotation: None,
+                    key: false,
                 }],
             )
             .unwrap();
         let segment = &session.draft().tracks[0].segments[0];
         assert_eq!(key_offsets(segment).len(), 3);
         assert_eq!(segment.uniform_scale.value, 2.0);
+    }
+
+    #[test]
+    fn a_pose_with_only_its_place_keys_the_place_and_keeps_the_rest() {
+        let mut session = open();
+        let revision = session
+            .apply(
+                1,
+                &[
+                    Request::SetRotation {
+                        segment_id: "a".into(),
+                        degrees: 30.0,
+                    },
+                    values(0, &[("KFTypePositionX", 0.0), ("KFTypePositionY", 0.0)]),
+                ],
+            )
+            .unwrap();
+        // Written as an assistant writes it: only x.
+        let request: Request =
+            serde_json::from_str(r#"{"op":"key_pose","segment_id":"a","offset":500000,"x":0.75}"#)
+                .unwrap();
+        session.apply(revision, &[request]).unwrap();
+        let segment = &session.draft().tracks[0].segments[0];
+        let (clip, uniform) = cutlass_model::clip_at(segment, &[], Micros(500_000)).unwrap();
+        assert_eq!((clip.transform.x, clip.transform.y), (0.75, 0.0));
+        assert_eq!(clip.rotation, 30.0);
+        assert_eq!(uniform.value, 1.0, "the size is the fixture's, untouched");
+        assert_eq!(key_offsets(segment), [Micros(0), Micros(500_000)]);
     }
 
     #[test]
@@ -591,10 +691,11 @@ mod tests {
                 &[Request::KeyPose {
                     segment_id: "a".into(),
                     offset: Micros(0),
-                    x: 0.0,
-                    y: 0.0,
-                    scale: 1.5,
-                    rotation: 0.0,
+                    x: Some(0.0),
+                    y: Some(0.0),
+                    scale: Some(1.5),
+                    rotation: Some(0.0),
+                    key: false,
                 }],
             )
             .unwrap();
@@ -769,6 +870,112 @@ mod tests {
             .map(|group| group.property_type.as_str())
             .collect();
         assert_eq!(keyed, ["KFTypePositionX", "KFTypePositionY"]);
+    }
+
+    #[test]
+    fn a_keying_pose_starts_an_animation_on_a_clip_with_no_keys() {
+        let mut session = open();
+        // As an assistant writes it: the scale only, twice, keyed.
+        let at = |offset: i64, scale: f64| -> Request {
+            serde_json::from_str(&format!(
+                r#"{{"op":"key_pose","segment_id":"a","offset":{offset},"scale":{scale},"key":true}}"#
+            ))
+            .unwrap()
+        };
+        let revision = session.apply(1, &[at(0, 0.5)]).unwrap();
+        session.apply(revision, &[at(800_000, 2.0)]).unwrap();
+        let segment = &session.draft().tracks[0].segments[0];
+        assert_eq!(key_offsets(segment), [Micros(0), Micros(800_000)]);
+        let scale = |time: i64| {
+            let (clip, uniform) = cutlass_model::clip_at(segment, &[], Micros(time)).unwrap();
+            if uniform.on {
+                uniform.value
+            } else {
+                clip.scale.x
+            }
+        };
+        assert_eq!((scale(0), scale(800_000)), (0.5, 2.0));
+        assert!((scale(400_000) - 1.25).abs() < 1e-9, "{}", scale(400_000));
+        // Only the scale is keyed; the place and turn are left alone.
+        assert!(!has_keys(segment, &POSITION_KEYS));
+        assert!(!has_keys(segment, &ROTATION_KEYS));
+        // A part given at the value it already plays is keyed too.
+        session
+            .apply(
+                session.revision(),
+                &[serde_json::from_str(
+                    r#"{"op":"key_pose","segment_id":"a","offset":400000,"rotation":0.0,"key":true}"#,
+                )
+                .unwrap()],
+            )
+            .unwrap();
+        assert!(has_keys(
+            &session.draft().tracks[0].segments[0],
+            &ROTATION_KEYS
+        ));
+    }
+
+    #[test]
+    fn a_curve_with_no_names_eases_a_masks_keys_when_no_pose_key_is_there() {
+        let mut session = open();
+        let (w, h) = (cutlass_model::MASK_KEYS[2], cutlass_model::MASK_KEYS[3]);
+        let revision = session
+            .apply(
+                1,
+                &[
+                    values(0, &[(w, 0.1), (h, 0.1)]),
+                    values(800_000, &[(w, 1.0), (h, 1.0)]),
+                ],
+            )
+            .unwrap();
+        let curve = |offset: i64| Request::SetKeyframeGraph {
+            segment_id: "a".into(),
+            offset: Micros(offset),
+            graph: Some("Cubic Out".to_owned()),
+            properties: Vec::new(),
+        };
+        let revision = session.apply(revision, &[curve(800_000)]).unwrap();
+        let eased = |session: &Session| -> Vec<String> {
+            session.draft().tracks[0].segments[0]
+                .common_keyframes
+                .iter()
+                .filter(|group| {
+                    group
+                        .keyframe_list
+                        .iter()
+                        .any(|key| !key.graph_id.is_empty())
+                })
+                .map(|group| group.property_type.clone())
+                .collect()
+        };
+        assert_eq!(eased(&session), [w, h]);
+        // With a pose key there too, only the pose is eased, as the Graphs
+        // panel does.
+        let revision = session
+            .apply(
+                revision,
+                &[
+                    values(0, &[("KFTypePositionX", 0.0)]),
+                    values(400_000, &[("KFTypePositionX", 1.0), (w, 0.5)]),
+                ],
+            )
+            .unwrap();
+        session.apply(revision, &[curve(400_000)]).unwrap();
+        assert_eq!(eased(&session), [w, h, "KFTypePositionX"]);
+        let x = session.draft().tracks[0].segments[0]
+            .common_keyframes
+            .iter()
+            .find(|group| group.property_type == w)
+            .unwrap();
+        let at_half = x
+            .keyframe_list
+            .iter()
+            .find(|key| key.time_offset == Micros(400_000))
+            .unwrap();
+        assert!(
+            at_half.graph_id.is_empty(),
+            "the mask key at 0.4 s is left straight"
+        );
     }
 
     #[test]

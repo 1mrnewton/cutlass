@@ -66,7 +66,7 @@ pub fn add_text(
     }
     if let Some(track) = draft.tracks.iter().find(|track| &track.id == track_id) {
         if !matches!(track.kind, TrackType::Text) {
-            return Err(EditError::TrackKind);
+            return Err(super::track::wrong_row(&track.kind, &TrackType::Text));
         }
         ensure_unlocked(track.attribute)?;
     } else {
@@ -2002,7 +2002,13 @@ mod tests {
             (add("t1", "x", 0, "  ", "Arial.ttf"), EditError::TextEmpty),
             (add("t1", "x", 0, "Hi", ""), EditError::TextFont),
             (add("t1", "x", 0, "Hi", "../evil.ttf"), EditError::TextFont),
-            (add("main", "x", 0, "Hi", "Arial.ttf"), EditError::TrackKind),
+            (
+                add("main", "x", 0, "Hi", "Arial.ttf"),
+                EditError::RowKind {
+                    row: "video",
+                    wants: "text",
+                },
+            ),
             (
                 add("t1", "a", 0, "Hi", "Arial.ttf"),
                 EditError::DuplicateSegment,

@@ -854,6 +854,7 @@ dependencies = [
  "cutlass-compositor",
  "cutlass-container",
  "cutlass-decode",
+ "cutlass-editor",
  "cutlass-effects",
  "cutlass-encode",
  "cutlass-engine",

@@ -47,6 +47,7 @@ use cutlass_transcription::{HeardClip, HeardMiss, PcmSource, Recognizer, caption
 mod assistant;
 mod beats;
 mod bundled;
+mod camera;
 mod compound;
 mod cover;
 mod effect_preview;
@@ -67,6 +68,7 @@ pub(crate) use offscreen::tests::{
 pub use offscreen::{LeftOut, OpenRenderer};
 mod proxy;
 pub use proxy::ProxyState;
+pub use scene::ClipSpace;
 mod transition;
 pub use cutlass_editor::{SlotView, TemplateClip, TemplateText};
 pub use template::{TemplateAsk, template_card_id};
@@ -77,6 +79,7 @@ mod reframe;
 mod relight;
 mod removal;
 mod render;
+mod scene;
 mod select;
 mod shape;
 mod slip;
@@ -94,6 +97,7 @@ pub use assistant::AgentRun;
 pub(crate) use assistant::{log_tool_call, loudness_text};
 pub use update::RUNNING_VERSION;
 
+pub use camera::CameraSettings;
 pub use inspector::{KeyedSetting, LetterCase, Panel, SILENT_DB, TextLook, gain_of_db, volume_db};
 pub use masks::{MaskDraw, MaskFocus, MaskRow};
 pub use matting::{
@@ -875,6 +879,8 @@ pub struct Shell {
     session: Option<Session>,
     /// The levels above an open compound clip, the project first.
     outer: Vec<compound::Outer>,
+    /// The open inside seen through the camera above it.
+    lent: compound::Lent,
     /// The template clip whose slot strip the person hid.
     template_strip_hidden: Option<SegmentId>,
     /// A file the window should ask for, for a template clip.
@@ -1043,6 +1049,9 @@ pub struct Shell {
     /// A clip with Optical flow on whose speed changed while the pointer
     /// was held: its copy for the new speed starts once it is let go.
     refill: Option<SegmentId>,
+    /// The cameras as they were when the held edit began, looked at again
+    /// once it is let go.
+    cover_from: Option<cutlass_editor::CameraShots>,
     /// A move, scale or turn on the preview in flight.
     stage: Option<StageLive>,
     /// Timeline thumbnails, once the window starts them.
@@ -1109,6 +1118,7 @@ impl Shell {
             waiting_imports: std::collections::VecDeque::new(),
             session: None,
             outer: Vec::new(),
+            lent: compound::Lent::default(),
             template_strip_hidden: None,
             template_ask: None,
             folder: None,
@@ -1194,6 +1204,7 @@ impl Shell {
             holding: false,
             held_edit: None,
             refill: None,
+            cover_from: None,
             stage: None,
             thumbnails: None,
             film_asks: Vec::new(),
@@ -2981,6 +2992,15 @@ impl Shell {
             (None, Some(copy)) => (&**copy, &self.precompiled.cache, Some(main.revision())),
             (None, None) => (main, &self.preview_cache, Some(main.revision())),
         };
+        // Inside a compound clip, the camera above sees its clips.
+        let lent = render
+            .is_none()
+            .then(|| self.lent_session(session, Micros(time)))
+            .flatten();
+        let (session, preview_cache) = match &lent {
+            Some(copy) => (&**copy, &self.lent.cache),
+            None => (session, preview_cache),
+        };
         let readers = self.proxies.preview(&self.readers);
         let Some(gpu) = self.gpu.as_mut() else {
             return Ok(None);
@@ -3084,6 +3104,14 @@ impl Shell {
             (Some(render), _) => (&render.session, &self.renders.cache, None),
             (None, Some(copy)) => (&**copy, &self.precompiled.cache, Some(main.revision())),
             (None, None) => (main, &self.preview_cache, Some(main.revision())),
+        };
+        let lent = render
+            .is_none()
+            .then(|| self.lent_session(session, time))
+            .flatten();
+        let (session, cache) = match &lent {
+            Some(copy) => (&**copy, &self.lent.cache),
+            None => (session, cache),
         };
         let mut device = SoftwareDevice::new();
         let root = self.path.clone();
@@ -3921,6 +3949,8 @@ impl Shell {
                 (TrackType::Adjust, EFFECT_LENGTH)
             } else if material_id.starts_with(cutlass_editor::FILTER_CARD_PREFIX) {
                 (TrackType::Filter, EFFECT_LENGTH)
+            } else if let Some(preset) = cutlass_editor::camera_of_card(material_id) {
+                (TrackType::Camera, preset.duration)
             } else if is_sticker_card(material_id) {
                 let sticker = self.shelf_sticker(material_id).ok()?;
                 (TrackType::Sticker, sticker.length())
@@ -4000,6 +4030,8 @@ impl Shell {
             self.drop_adjustment(x, y)
         } else if material_id.starts_with(cutlass_editor::FILTER_CARD_PREFIX) {
             self.drop_filter(material_id, x, y)
+        } else if material_id.starts_with(cutlass_editor::CAMERA_CARD_PREFIX) {
+            self.drop_camera(material_id, x, y)
         } else if is_sticker_card(material_id) {
             self.drop_sticker(material_id, x, y)
         } else if material_id.starts_with(cutlass_editor::SHAPE_CARD_PREFIX) {
@@ -4027,6 +4059,8 @@ impl Shell {
             self.place_adjustment(track_id, start)
         } else if material_id.starts_with(cutlass_editor::FILTER_CARD_PREFIX) {
             self.place_filter(material_id, track_id, start)
+        } else if material_id.starts_with(cutlass_editor::CAMERA_CARD_PREFIX) {
+            self.place_camera(material_id, track_id, start)
         } else if is_sticker_card(material_id) {
             let sticker = self.shelf_sticker(material_id)?;
             self.place_sticker(&sticker, duration, Some(track_id), start)
@@ -4887,6 +4921,79 @@ impl Shell {
         self.place_filter(card_id, track_id, start)
     }
 
+    /// Add the camera shelf's `card_id` at the playhead, on the first
+    /// camera row with room, else on a new one at the top. On a flat
+    /// scene its rows are spread in depth first, so the move shows.
+    pub fn add_camera(&mut self, card_id: &str) -> Result<(), ShellError> {
+        let preset = cutlass_editor::camera_of_card(card_id)
+            .ok_or(ShellError::Edit(EditError::CameraPreset))?;
+        let start = self.playhead;
+        let track_id = free_row(
+            self.session_draft()?,
+            TrackType::Camera,
+            start,
+            preset.duration,
+        )
+        .unwrap_or_else(|| TrackId::new(self.fresh("track")));
+        self.place_camera(card_id, track_id, start)
+    }
+
+    /// Place the camera shelf's `card_id` where it was dropped on the lanes.
+    pub fn drop_camera(&mut self, card_id: &str, x: f64, y: f64) -> Result<(), ShellError> {
+        let preset = cutlass_editor::camera_of_card(card_id)
+            .ok_or(ShellError::Edit(EditError::CameraPreset))?;
+        let (track_id, start) = self.layer_drop_for(TrackType::Camera, preset.duration, x, y)?;
+        self.place_camera(card_id, track_id, start)
+    }
+
+    fn place_camera(
+        &mut self,
+        card_id: &str,
+        track_id: TrackId,
+        start: Micros,
+    ) -> Result<(), ShellError> {
+        let segment_id = SegmentId::new(self.fresh("seg"));
+        let material_id = MaterialId::new(self.fresh("camera"));
+        let request = cutlass_editor::camera_request(
+            card_id,
+            track_id,
+            segment_id.clone(),
+            material_id,
+            start,
+        )
+        .ok_or(ShellError::Edit(EditError::CameraPreset))?;
+        self.apply(request)?;
+        self.select(Some(segment_id));
+        Ok(())
+    }
+
+    /// Grow each picture filling the frame just enough that no camera
+    /// changed since `before` shows its edges, in the undo step that changed
+    /// the camera. A refused growth leaves the edit as it was made.
+    fn cover_cameras(&mut self, before: &cutlass_editor::CameraShots) {
+        let Some(draft) = self.draft() else {
+            return;
+        };
+        let sizes = FaceSizes {
+            draft,
+            fonts: &*self.face,
+        };
+        let covers = cutlass_editor::camera_covers(before, draft, &sizes);
+        if covers.is_empty() {
+            return;
+        }
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        match session.fold(session.revision(), &covers) {
+            Ok(next) => cutlass_logger::info!(
+                "{} picture(s) grown to fill the camera's view, revision {next}",
+                covers.len()
+            ),
+            Err(error) => cutlass_logger::warn!("growing pictures for a camera refused: {error}"),
+        }
+    }
+
     /// Place the filters shelf's `card_id` where it was dropped on the lanes.
     pub fn drop_filter(&mut self, card_id: &str, x: f64, y: f64) -> Result<(), ShellError> {
         let (track_id, start) = self.layer_drop(TrackType::Filter, x, y)?;
@@ -4928,11 +5035,23 @@ impl Shell {
         x: f64,
         y: f64,
     ) -> Result<(TrackId, Micros), ShellError> {
+        self.layer_drop_for(kind, EFFECT_LENGTH, x, y)
+    }
+
+    /// Where a layer `duration` long dropped at `x`, `y` lands: a row of
+    /// `kind` with room under the pointer, else a new one.
+    fn layer_drop_for(
+        &mut self,
+        kind: TrackType,
+        duration: Micros,
+        x: f64,
+        y: f64,
+    ) -> Result<(TrackId, Micros), ShellError> {
         let x = self.time_zero_x(x);
         let outcome = {
             let gesture = DropGesture {
                 kind,
-                duration: EFFECT_LENGTH,
+                duration,
                 pointer: Pointer { x, y },
                 scale: self.scale(),
                 playhead: self.playhead,
@@ -6816,7 +6935,8 @@ impl Shell {
     /// playhead. Hidden and locked rows and clear clips are passed over.
     #[must_use]
     pub fn stage_pick(&self, x: f64, y: f64) -> Option<SegmentId> {
-        let draft = self.draft()?;
+        let seen = self.seen_draft()?;
+        let draft = &*seen;
         let sizes = FaceSizes {
             draft,
             fonts: &*self.face,
@@ -6824,11 +6944,17 @@ impl Shell {
         cutlass_editor::stage_pick(draft, self.playhead, (x, y), &sizes)
     }
 
+    /// The fonts titles are drawn with.
+    pub(crate) fn face(&self) -> Arc<FaceTable> {
+        Arc::clone(&self.face)
+    }
+
     /// Where picture or title `segment_id` sits on the canvas at the
     /// playhead, in canvas pixels with y down. Other clips have none.
     #[must_use]
     pub fn stage_box(&self, segment_id: &SegmentId) -> Option<cutlass_editor::StageBox> {
-        let draft = self.draft()?;
+        let seen = self.seen_draft()?;
+        let draft = &*seen;
         let sizes = FaceSizes {
             draft,
             fonts: &*self.face,
@@ -6841,8 +6967,9 @@ impl Shell {
     /// playhead. A gesture still open is ended first.
     pub fn stage_begin(&mut self, segment_id: &SegmentId) -> Result<(), ShellError> {
         self.stage = None;
-        let draft = self.session_draft()?;
         self.refuse_locked(segment_id)?;
+        let seen = self.seen_draft().ok_or(ShellError::NoProject)?;
+        let draft = &*seen;
         let sizes = FaceSizes {
             draft,
             fonts: &*self.face,
@@ -7017,10 +7144,11 @@ impl Shell {
         Some(Request::KeyPose {
             segment_id: segment_id.clone(),
             offset,
-            x: pose.x,
-            y: pose.y,
-            scale: pose.scale,
-            rotation: pose.rotation,
+            x: Some(pose.x),
+            y: Some(pose.y),
+            scale: Some(pose.scale),
+            rotation: Some(pose.rotation),
+            key: false,
         })
     }
 
@@ -9250,6 +9378,12 @@ impl Shell {
         let kind = requests
             .first()
             .map(|request| (std::mem::discriminant(request), self.selected().cloned()));
+        // The cameras as they were, to see what the edit changed of them. A
+        // held edit is looked at once it is let go, from where it began.
+        let cameras = match (self.holding, &self.cover_from) {
+            (true, Some(_)) => None,
+            _ => self.draft().map(cutlass_editor::camera_shots),
+        };
         let session = self.session.as_mut().ok_or(ShellError::NoProject)?;
         let revision = session.revision();
         let joins = self.holding
@@ -9291,6 +9425,11 @@ impl Shell {
         } else {
             None
         };
+        match cameras {
+            Some(cameras) if self.holding => self.cover_from = Some(cameras),
+            Some(cameras) => self.cover_cameras(&cameras),
+            None => {}
+        }
         Ok(())
     }
 
@@ -9301,6 +9440,9 @@ impl Shell {
         self.holding = holding;
         if !holding {
             self.held_edit = None;
+            if let Some(cameras) = self.cover_from.take() {
+                self.cover_cameras(&cameras);
+            }
             if let Some(segment_id) = self.refill.take() {
                 self.refill_copy(&segment_id);
             }
@@ -10181,6 +10323,10 @@ fn clip_name(draft: &Draft, segment: &Segment) -> String {
         Some(MaterialRef::Text(text)) if !text.content.is_empty() => text.content.clone(),
         Some(MaterialRef::Draft(compound)) if !compound.name.is_empty() => compound.name.clone(),
         Some(MaterialRef::Shape(shape)) if !shape.name.is_empty() => shape.name.clone(),
+        // A camera is named for its move.
+        Some(MaterialRef::Camera(camera)) => cutlass_model::camera_preset(&camera.preset)
+            .map_or("Camera", |preset| preset.name)
+            .to_owned(),
         _ => segment.id.as_str().to_owned(),
     }
 }
@@ -10195,6 +10341,13 @@ fn material_label(draft: &Draft, id: &MaterialId) -> (String, Option<String>, Wo
             text.words.clone(),
         ),
         Some(MaterialRef::Color(color)) => (color.solid_color.clone(), None, Default::default()),
+        Some(MaterialRef::Camera(camera)) => (
+            cutlass_model::camera_preset(&camera.preset)
+                .map_or("Camera", |preset| preset.name)
+                .to_owned(),
+            None,
+            Default::default(),
+        ),
         _ => (id.as_str().to_owned(), None, Default::default()),
     }
 }
@@ -10246,6 +10399,19 @@ impl cutlass_editor::TextSizes for FaceSizes<'_> {
         let (width, height) = cutlass_eval::text_size_at(self.draft, self.fonts, segment, time)?;
         Some((f64::from(width), f64::from(height)))
     }
+}
+
+/// What the assistant's and the MCP server's draft tools add to a combo:
+/// each camera it adds or changes keeps the pictures filling the frame
+/// filling it, as the desktop's own edits do.
+pub(crate) fn camera_follow_up(face: Arc<FaceTable>) -> cutlass_agent::FollowUp {
+    cutlass_agent::FollowUp::new(move |before, after| {
+        let sizes = FaceSizes {
+            draft: after,
+            fonts: &*face,
+        };
+        cutlass_editor::camera_covers(&cutlass_editor::camera_shots(before), after, &sizes)
+    })
 }
 
 /// A file copied into the project for an import, removed unless the import
@@ -16770,7 +16936,7 @@ mod tests {
         desktop.set_position(0.5, 0.0).unwrap();
         desktop.set_scale(2.0).unwrap();
         desktop.seek(Micros(1_000_000));
-        let curve = cutlass_editor::key_graphs()[0].name.clone();
+        let curve = "Ease In".to_owned();
         desktop
             .ease_setting_keys(KeyedSetting::Position, Some(curve.clone()))
             .unwrap();
@@ -16892,7 +17058,7 @@ mod tests {
         assert_eq!(desktop.playhead(), Micros(0));
 
         desktop.seek(Micros(1_000_000));
-        let curve = cutlass_editor::key_graphs()[0].name.clone();
+        let curve = "Ease In".to_owned();
         desktop.ease_keyframes(Some(curve.clone())).unwrap();
         assert_eq!(desktop.keys().unwrap().graph, Some(curve));
         desktop.undo().unwrap();
@@ -17338,6 +17504,613 @@ mod tests {
                 .iter()
                 .all(|track| track.kind != TrackType::Filter)
         );
+    }
+
+    #[test]
+    fn a_camera_move_from_its_card_spreads_the_scene_and_plays() {
+        let temp = Temp::new();
+        let mut draft = Draft::empty("draft");
+        let mut video = MaterialVideo::new("picture");
+        video.path = "clip.mp4".to_owned();
+        draft.materials.videos.push(video);
+        draft.tracks[0].segments.push(Segment::new(
+            "picture",
+            "picture",
+            TimeRange::new(0, 5_000_000),
+        ));
+        Folder::new(draft).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let before = desktop.draft().unwrap().clone();
+        assert!(desktop.add_camera("camera:cutlass-camera-spin").is_err());
+        let (card, preset) = cutlass_editor::camera_cards()
+            .into_iter()
+            .find(|(_, preset)| preset.id == "cutlass-camera-orbit-left")
+            .unwrap();
+        desktop.add_camera(&card).unwrap();
+        let camera = desktop.selected().cloned().unwrap();
+        let draft = desktop.draft().unwrap();
+        let (segment, kind) = super::placed(draft, &camera).unwrap();
+        assert_eq!(*kind, TrackType::Camera);
+        assert_eq!(segment.target.duration, preset.duration);
+        assert_eq!(draft.materials.cameras[0].preset, preset.id);
+        assert_eq!(super::clip_name(draft, segment), "Orbit Left");
+        assert_eq!(desktop.inspection().unwrap().material, "Orbit Left");
+        // The flat picture went into 3D so the camera sees it.
+        let picture = draft.tracks.iter().flat_map(|track| &track.segments);
+        assert!(
+            picture
+                .filter(|segment| segment.id.as_str() == "picture")
+                .all(|segment| segment.clip.space.on)
+        );
+        desktop.undo().unwrap();
+        assert_eq!(
+            desktop.draft().unwrap().tracks,
+            before.tracks,
+            "one undo step"
+        );
+
+        // Dropped on the lanes: a camera lane of its own, for its length.
+        let x = lane_time(&desktop, 1_000_000.0);
+        let top_row = crate::tokens::LANE_HEIGHT / 2.0;
+        desktop.drop_library(&card, x, top_row, Some(0)).unwrap();
+        let draft = desktop.draft().unwrap();
+        let row = draft
+            .tracks
+            .iter()
+            .find(|track| track.kind == TrackType::Camera)
+            .unwrap();
+        assert_eq!(row.segments.len(), 1);
+        assert_eq!(row.segments[0].target.duration, preset.duration);
+    }
+
+    /// A project with one photo and a Push In camera over it, the camera
+    /// picked and the playhead at 1 s.
+    fn camera_desktop(temp: &Temp) -> Shell {
+        let mut draft = Draft::empty("draft");
+        let mut video = MaterialVideo::new("picture");
+        video.path = "clip.mp4".to_owned();
+        draft.materials.videos.push(video);
+        draft.tracks[0].segments.push(Segment::new(
+            "picture",
+            "picture",
+            TimeRange::new(0, 5_000_000),
+        ));
+        Folder::new(draft).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.add_camera("camera:cutlass-camera-push-in").unwrap();
+        desktop.seek(Micros(1_000_000));
+        desktop
+    }
+
+    /// A backdrop filling the frame under a card, opened with no camera,
+    /// and how large the backdrop is drawn.
+    fn cover_desktop(temp: &Temp) -> Shell {
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 1920;
+        draft.canvas_config.height = 1080;
+        let mut video = MaterialVideo::new("wide");
+        video.path = "clip.mp4".to_owned();
+        (video.width, video.height) = (1920, 1080);
+        draft.materials.videos.push(video);
+        let clip = |id: &str| {
+            let mut segment = Segment::new(id, "wide", TimeRange::new(0, 5_000_000));
+            segment.source_range = Some(TimeRange::new(0, 5_000_000));
+            segment
+        };
+        draft.tracks[0].segments.push(clip("back"));
+        let mut over = Track::main("over");
+        over.flag = cutlass_model::TrackFlag::SubVideo;
+        let mut card = clip("card");
+        card.uniform_scale.value = 0.4;
+        card.clip.scale.x = 0.4;
+        card.clip.scale.y = 0.4;
+        over.segments.push(card);
+        draft.tracks.insert(0, over);
+        Folder::new(draft).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop
+    }
+
+    #[test]
+    fn a_card_is_put_in_3d_tipped_turned_and_keyed_from_its_own_panel() {
+        let temp = Temp::new();
+        let mut desktop = cover_desktop(&temp);
+        let card = SegmentId::new("card");
+        desktop.select(Some(card.clone()));
+        desktop.seek(Micros(1_000_000));
+        let flat = desktop.clip_space().expect("a picture has a 3D pose");
+        assert!(!flat.on);
+        let stored = |desktop: &Shell| {
+            desktop
+                .draft()
+                .unwrap()
+                .tracks
+                .iter()
+                .flat_map(|track| &track.segments)
+                .find(|segment| segment.id == card)
+                .unwrap()
+                .clip
+                .space
+                .clone()
+        };
+        // On, then tipped, turned and stood nearer, each one undo step.
+        desktop.set_clip_in_3d(true).unwrap();
+        desktop.set_clip_tilt(30.0).unwrap();
+        desktop.set_clip_turn(-20.0).unwrap();
+        desktop.set_clip_depth(0.25).unwrap();
+        let space = stored(&desktop);
+        assert!(space.on);
+        assert_eq!(
+            (space.z, space.rotation_x, space.rotation_y),
+            (0.25, 30.0, -20.0)
+        );
+        desktop.undo().unwrap();
+        assert_eq!(stored(&desktop).z, 0.0);
+        desktop.redo().unwrap();
+        // Off keeps the numbers for when it is on again.
+        desktop.set_clip_in_3d(false).unwrap();
+        assert!(!stored(&desktop).on);
+        assert_eq!(stored(&desktop).rotation_x, 30.0);
+        desktop.set_clip_in_3d(true).unwrap();
+        // Keyed tilt: a key here, another later; between them, halfway.
+        desktop
+            .toggle_setting_key(super::KeyedSetting::CameraTilt)
+            .unwrap();
+        desktop.seek(Micros(3_000_000));
+        desktop.set_clip_tilt(70.0).unwrap();
+        assert!(desktop.setting_keyed(super::KeyedSetting::CameraTilt));
+        desktop.seek(Micros(2_000_000));
+        let halfway = desktop.clip_space().unwrap().tilt;
+        assert!((halfway - 50.0).abs() < 1e-6, "{halfway}");
+        // The stored tilt is untouched by the keyed edit.
+        assert_eq!(stored(&desktop).rotation_x, 30.0);
+        // Turning about a point behind it, one undo step.
+        desktop.set_clip_pivot_depth(-0.5).unwrap();
+        assert_eq!(stored(&desktop).pivot_z, -0.5);
+        assert_eq!(desktop.clip_space().unwrap().pivot_depth, -0.5);
+        assert!(desktop.set_clip_pivot_depth(f64::NAN).is_err());
+        // Its back hidden, then shown again, each one undo step.
+        desktop.set_clip_hide_back(true).unwrap();
+        assert!(stored(&desktop).hide_back && desktop.clip_space().unwrap().hide_back);
+        desktop.undo().unwrap();
+        assert!(!stored(&desktop).hide_back);
+        desktop.redo().unwrap();
+        // Reset: back on the canvas plane facing on and turning about its
+        // own pivot, the tilt keyed back to 0 here, one undo step; still
+        // in 3D.
+        desktop.reset_clip_space().unwrap();
+        let now = desktop.clip_space().unwrap();
+        assert!(now.on);
+        assert_eq!(
+            (now.z, now.tilt, now.turn, now.pivot_depth),
+            (0.0, 0.0, 0.0, 0.0)
+        );
+        desktop.undo().unwrap();
+        assert!((desktop.clip_space().unwrap().tilt - 50.0).abs() < 1e-6);
+        assert_eq!(stored(&desktop).pivot_z, -0.5);
+        // A camera has its own panel, not this one.
+        desktop.add_camera("camera:cutlass-camera-push-in").unwrap();
+        assert_eq!(desktop.clip_space(), None);
+        assert!(desktop.set_clip_tilt(10.0).is_err());
+    }
+
+    fn backdrop_scale(desktop: &Shell) -> f64 {
+        desktop
+            .draft()
+            .unwrap()
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| segment.id.as_str() == "back")
+            .unwrap()
+            .uniform_scale
+            .value
+    }
+
+    #[test]
+    fn a_wider_move_grows_the_backdrop_in_the_same_undo_step() {
+        let temp = Temp::new();
+        let mut desktop = cover_desktop(&temp);
+        let back = backdrop_scale;
+        // Push In spreads the scene and needs no more.
+        desktop.add_camera("camera:cutlass-camera-push-in").unwrap();
+        let spread = back(&desktop);
+        assert!(spread > 1.0);
+        // Orbit Right would show the backdrop's edges: it grows.
+        desktop
+            .set_camera_move(Some("cutlass-camera-orbit-right"))
+            .unwrap();
+        let grown = back(&desktop);
+        assert!(grown > spread * 1.01, "{spread} {grown}");
+        // Back to Push In: nothing shrinks.
+        desktop
+            .set_camera_move(Some("cutlass-camera-push-in"))
+            .unwrap();
+        assert_eq!(back(&desktop), grown);
+        // One undo takes the move change; one more, the orbit and its
+        // growth together.
+        desktop.undo().unwrap();
+        assert_eq!(back(&desktop), grown);
+        desktop.undo().unwrap();
+        assert_eq!(back(&desktop), spread);
+        assert_eq!(
+            desktop.camera().map(|camera| camera.preset),
+            Some("cutlass-camera-push-in".to_owned())
+        );
+    }
+
+    #[test]
+    fn moving_the_camera_grows_the_backdrop_once_a_drag_is_let_go() {
+        let temp = Temp::new();
+        let mut desktop = cover_desktop(&temp);
+        desktop.add_camera("camera:cutlass-camera-push-in").unwrap();
+        let spread = backdrop_scale(&desktop);
+        // Standing off to the side shows an edge: the backdrop grows, and
+        // one undo takes both.
+        desktop.set_camera_place(0.3, 0.0).unwrap();
+        let aside = backdrop_scale(&desktop);
+        assert!(aside > spread * 1.01, "{spread} {aside}");
+        desktop.undo().unwrap();
+        assert_eq!(backdrop_scale(&desktop), spread);
+        desktop.redo().unwrap();
+        // A held drag out to the far side and back is looked at once let
+        // go, from where it ended: nothing more is needed.
+        desktop.hold_edits(true);
+        desktop.set_camera_place(0.6, 0.0).unwrap();
+        desktop.set_camera_place(0.2, 0.0).unwrap();
+        assert_eq!(backdrop_scale(&desktop), aside);
+        desktop.hold_edits(false);
+        assert_eq!(backdrop_scale(&desktop), aside);
+        // Let go far out, it grows, in the drag's undo step.
+        desktop.hold_edits(true);
+        desktop.set_camera_place(0.6, 0.0).unwrap();
+        desktop.hold_edits(false);
+        let far = backdrop_scale(&desktop);
+        assert!(far > aside * 1.01, "{aside} {far}");
+        desktop.undo().unwrap();
+        assert_eq!(backdrop_scale(&desktop), aside);
+        // A key counts as the camera changing too: turned at 3 s, keyed
+        // straight at 1 s, it shows an edge as it turns.
+        desktop.seek(Micros(1_000_000));
+        desktop
+            .toggle_setting_key(super::KeyedSetting::CameraPan)
+            .unwrap();
+        assert_eq!(backdrop_scale(&desktop), aside);
+        desktop.seek(Micros(3_000_000));
+        desktop.set_camera_pan(8.0).unwrap();
+        let turned = backdrop_scale(&desktop);
+        assert!(turned > aside * 1.01, "{aside} {turned}");
+    }
+
+    #[test]
+    fn a_cameras_own_keys_show_on_the_timeline_and_ease_along_a_curve() {
+        let temp = Temp::new();
+        let mut desktop = camera_desktop(&temp);
+        let camera = desktop.selected().cloned().unwrap();
+        // Depth keyed at 1 s as it is, then at 3 s half a width back.
+        desktop
+            .toggle_setting_key(super::KeyedSetting::Depth)
+            .unwrap();
+        desktop.seek(Micros(3_000_000));
+        desktop.set_camera_depth(0.5).unwrap();
+        // The keys are on the camera's clip on the timeline.
+        assert_eq!(
+            desktop.clip_key_times(&camera),
+            vec![Micros(1_000_000), Micros(3_000_000)]
+        );
+        // A quarter of the way between, straight: a quarter there.
+        desktop.seek(Micros(1_500_000));
+        let straight = desktop.camera().unwrap().pose.z;
+        assert!((straight - 0.125).abs() < 1e-9, "{straight}");
+        let keys = desktop.setting_keys(super::KeyedSetting::Depth).unwrap();
+        assert_eq!(keys.span, Some(Micros(3_000_000)));
+        assert_eq!(keys.graph, None);
+        // Eased in: not a quarter there yet, and the span names its curve.
+        let curve = "Ease In".to_owned();
+        desktop
+            .ease_setting_keys(super::KeyedSetting::Depth, Some(curve.clone()))
+            .unwrap();
+        let eased = desktop.camera().unwrap().pose.z;
+        assert!((eased - straight).abs() > 0.01, "{eased}");
+        assert_eq!(
+            desktop
+                .setting_keys(super::KeyedSetting::Depth)
+                .unwrap()
+                .graph,
+            Some(curve)
+        );
+        // The lens eases on its own the same way.
+        desktop.seek(Micros(1_000_000));
+        desktop
+            .toggle_setting_key(super::KeyedSetting::CameraLens)
+            .unwrap();
+        desktop.seek(Micros(3_000_000));
+        desktop.set_camera_lens(100.0).unwrap();
+        desktop.seek(Micros(2_000_000));
+        assert!((desktop.camera().unwrap().pose.lens - 75.0).abs() < 1e-9);
+        // One undo puts the depth back to straight.
+        desktop.undo().unwrap();
+        desktop.undo().unwrap();
+        desktop.undo().unwrap();
+        desktop.seek(Micros(1_500_000));
+        assert!((desktop.camera().unwrap().pose.z - straight).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_camera_inspector_reads_and_sets_the_cameras_own_pose() {
+        let temp = Temp::new();
+        let mut desktop = camera_desktop(&temp);
+        assert_eq!(desktop.panel(), Some(cutlass_editor::Panel::Camera));
+        let camera = desktop.camera().unwrap();
+        assert_eq!(camera.preset, "cutlass-camera-push-in");
+        // The pose leaves the move out: at 1 s Push In has moved the
+        // camera, the pose has not.
+        assert_eq!(camera.pose, cutlass_model::CameraAt::DEFAULT);
+        desktop.set_camera_lens(35.0).unwrap();
+        desktop.set_camera_place(0.25, -0.5).unwrap();
+        desktop.set_camera_depth(0.4).unwrap();
+        desktop.set_camera_tilt(5.0).unwrap();
+        desktop.set_camera_pan(-12.0).unwrap();
+        desktop.set_camera_roll(3.0).unwrap();
+        let pose = desktop.camera().unwrap().pose;
+        assert_eq!(
+            (
+                pose.lens, pose.x, pose.y, pose.z, pose.tilt, pose.pan, pose.roll
+            ),
+            (35.0, 0.25, -0.5, 0.4, 5.0, -12.0, 3.0)
+        );
+        desktop
+            .set_camera_move(Some("cutlass-camera-orbit-right"))
+            .unwrap();
+        assert_eq!(
+            desktop.camera().unwrap().preset,
+            "cutlass-camera-orbit-right"
+        );
+        desktop.set_camera_move(None).unwrap();
+        assert_eq!(desktop.camera().unwrap().preset, "");
+        assert!(
+            desktop
+                .set_camera_move(Some("cutlass-camera-spin"))
+                .is_err()
+        );
+        assert!(desktop.set_camera_lens(0.0).is_err());
+        // Each reset is one undo step.
+        desktop.reset_camera_position().unwrap();
+        desktop.reset_camera_turn().unwrap();
+        let pose = desktop.camera().unwrap().pose;
+        assert_eq!(
+            (
+                pose.x, pose.y, pose.z, pose.tilt, pose.pan, pose.roll, pose.lens
+            ),
+            (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 35.0)
+        );
+        desktop.undo().unwrap();
+        assert_eq!(desktop.camera().unwrap().pose.pan, -12.0);
+        assert_eq!(desktop.camera().unwrap().pose.z, 0.0);
+        desktop.undo().unwrap();
+        assert_eq!(desktop.camera().unwrap().pose.z, 0.4);
+        // Not a camera: the camera edits are refused.
+        desktop.select(Some(SegmentId::new("picture")));
+        assert!(desktop.camera().is_none());
+        assert!(desktop.set_camera_depth(1.0).is_err());
+    }
+
+    #[test]
+    fn the_camera_inspector_sets_and_keys_what_the_camera_keeps_sharp() {
+        let temp = Temp::new();
+        let mut desktop = camera_desktop(&temp);
+        let focus = |desktop: &Shell| desktop.camera().unwrap().focus;
+        desktop.set_camera_blur(0.5).unwrap();
+        desktop.set_camera_focus(-0.4).unwrap();
+        assert_eq!(
+            focus(&desktop),
+            cutlass_model::CameraFocus {
+                depth: -0.4,
+                blur: 0.5
+            }
+        );
+        assert!(desktop.set_camera_blur(1.5).is_err());
+        // Keyed, a pull of focus: halfway between two keys, halfway there.
+        desktop
+            .toggle_setting_key(super::KeyedSetting::CameraFocus)
+            .unwrap();
+        desktop.seek(Micros(3_000_000));
+        desktop.set_camera_focus(-1.2).unwrap();
+        desktop.seek(Micros(2_000_000));
+        assert!((focus(&desktop).depth + 0.8).abs() < 1e-9);
+        assert_eq!(focus(&desktop).blur, 0.5, "the blur, not keyed, kept");
+        // The reset is one step: the key here back to the canvas plane, and
+        // everything sharp.
+        desktop.reset_camera_focus().unwrap();
+        assert_eq!(
+            focus(&desktop),
+            cutlass_model::CameraFocus {
+                depth: 0.0,
+                blur: 0.0
+            }
+        );
+        desktop.undo().unwrap();
+        assert!((focus(&desktop).depth + 0.8).abs() < 1e-9);
+        assert_eq!(focus(&desktop).blur, 0.5);
+        // The iris shapes it: six blades, a count no iris has refused, and
+        // the reset back to round in the same step.
+        desktop.set_camera_blades(6).unwrap();
+        assert_eq!(desktop.camera().unwrap().blades, 6);
+        assert!(desktop.set_camera_blades(2).is_err());
+        assert_eq!(desktop.camera().unwrap().blades, 6);
+        desktop.reset_camera_focus().unwrap();
+        assert_eq!(desktop.camera().unwrap().blades, 0);
+        assert_eq!(focus(&desktop).blur, 0.0);
+        desktop.undo().unwrap();
+        assert_eq!(desktop.camera().unwrap().blades, 6);
+    }
+
+    #[test]
+    fn a_mask_on_a_picture_in_3d_has_its_handles_where_the_camera_shows_it() {
+        let temp = Temp::new();
+        let mut desktop = camera_desktop(&temp);
+        let picture = SegmentId::new("picture");
+        assert!(desktop.space_place(&picture).is_some(), "in 3D");
+        desktop.select(Some(picture));
+        desktop
+            .add_mask(
+                false,
+                cutlass_effects::Mask::new(cutlass_effects::MaskShape::Rectangle),
+                None,
+            )
+            .unwrap();
+        let mask = desktop.focused_mask().expect("in hand");
+        let frame = desktop.mask_frame().expect("a frame in 3D");
+        let frame = cutlass_editor::ClipFrame(frame);
+        let handles = cutlass_editor::mask_handles(&mask, &frame).expect("handles");
+        // Its middle is the picture's own middle where it is drawn.
+        let middle = frame.clip(handles.middle.0, handles.middle.1).unwrap();
+        assert!(middle.0.abs() < 1e-6 && middle.1.abs() < 1e-6, "{middle:?}");
+    }
+
+    #[test]
+    fn the_scene_map_moves_a_clip_and_the_camera_in_depth_one_step_a_drag() {
+        let temp = Temp::new();
+        let mut desktop = camera_desktop(&temp);
+        let camera = desktop.selected().cloned().unwrap();
+        let picture = SegmentId::new("picture");
+        // The camera put the flat picture in 3D; the map shows both.
+        let map = desktop.scene_map(cutlass_editor::MapView::Top).unwrap();
+        assert_eq!(map.camera.segment_id.as_ref(), Some(&camera));
+        let start = desktop.space_place(&picture).unwrap();
+        let before = desktop.draft().unwrap().clone();
+        // A drag: three moves while held, one undo step.
+        desktop.hold_edits(true);
+        for step in 1..=3 {
+            let by = f64::from(step) * 0.1;
+            desktop
+                .place_in_space(&picture, start[0] + by, start[1] - by)
+                .unwrap();
+        }
+        desktop.hold_edits(false);
+        assert_eq!(desktop.selected(), Some(&picture), "the press picks it");
+        let moved = desktop.space_place(&picture).unwrap();
+        assert!((moved[0] - start[0] - 0.3).abs() < 1e-9);
+        assert!((moved[1] - start[1] + 0.3).abs() < 1e-9);
+        desktop.undo().unwrap();
+        assert_eq!(
+            desktop.draft().unwrap().tracks,
+            before.tracks,
+            "one undo step"
+        );
+        // The camera moves by its own pose; its height stays.
+        desktop.select(Some(camera.clone()));
+        desktop.set_camera_place(0.0, 0.2).unwrap();
+        desktop.place_in_space(&camera, -0.4, 0.6).unwrap();
+        let pose = desktop.camera().unwrap().pose;
+        assert_eq!((pose.x, pose.y, pose.z), (-0.4, 0.2, 0.6));
+        assert_eq!(desktop.space_place(&camera), Some([-0.4, 0.6]));
+        // A flat clip is not in the scene.
+        desktop.undo().unwrap();
+        desktop.undo().unwrap();
+        desktop.undo().unwrap();
+        assert!(desktop.space_place(&picture).is_none());
+        assert!(desktop.place_in_space(&picture, 0.0, 0.0).is_err());
+    }
+
+    #[test]
+    fn from_the_side_the_map_moves_a_clip_and_the_camera_up_and_in_depth() {
+        use cutlass_editor::MapView;
+        let temp = Temp::new();
+        let mut desktop = camera_desktop(&temp);
+        let camera = desktop.selected().cloned().unwrap();
+        let picture = SegmentId::new("picture");
+        let map = desktop.scene_map(MapView::Side).unwrap();
+        assert_eq!(map.view, MapView::Side);
+        assert_eq!(map.camera.segment_id.as_ref(), Some(&camera));
+        let (width, height) = cutlass_editor::canvas_size(desktop.draft().unwrap());
+        let tall = height / width;
+        // From the side a clip stands at its depth and up the canvas.
+        let top = desktop.space_place(&picture).unwrap();
+        let start = desktop.scene_place(&picture, MapView::Side).unwrap();
+        assert!((start[0] - top[1]).abs() < 1e-12);
+        // Up the map by a tenth of a half width, and nearer by 0.2.
+        desktop
+            .place_in_scene(&picture, MapView::Side, [start[0] + 0.2, start[1] - 0.1])
+            .unwrap();
+        let segment = desktop.selected_segment().unwrap();
+        assert_eq!(segment.id, picture, "the press picks it");
+        assert!((segment.clip.space.z - start[0] - 0.2).abs() < 1e-9);
+        // Stored in half canvas heights: up 0.1 half widths is 0.1 / tall.
+        assert!((segment.clip.transform.y - (-start[1] + 0.1) / tall).abs() < 1e-9);
+        // Across is kept.
+        assert!((desktop.space_place(&picture).unwrap()[0] - top[0]).abs() < 1e-12);
+        // One undo step.
+        desktop.undo().unwrap();
+        assert_eq!(desktop.scene_place(&picture, MapView::Side), Some(start));
+        // The camera rises by its own pose; across stays.
+        desktop.select(Some(camera.clone()));
+        desktop.set_camera_place(0.3, 0.0).unwrap();
+        desktop
+            .place_in_scene(&camera, MapView::Side, [0.5, -0.45])
+            .unwrap();
+        let pose = desktop.camera().unwrap().pose;
+        assert!((pose.x - 0.3).abs() < 1e-12 && (pose.z - 0.5).abs() < 1e-12);
+        assert!((pose.y - 0.45 / tall).abs() < 1e-9, "{}", pose.y);
+    }
+
+    #[test]
+    fn a_keyed_depth_on_a_clip_is_keyed_from_the_map() {
+        let temp = Temp::new();
+        let mut desktop = camera_desktop(&temp);
+        let picture = SegmentId::new("picture");
+        desktop.select(Some(picture.clone()));
+        desktop
+            .toggle_setting_key(super::KeyedSetting::Depth)
+            .unwrap();
+        desktop.seek(Micros(3_000_000));
+        let start = desktop.space_place(&picture).unwrap();
+        desktop
+            .place_in_space(&picture, start[0], start[1] - 0.5)
+            .unwrap();
+        assert!((desktop.space_place(&picture).unwrap()[1] - (start[1] - 0.5)).abs() < 1e-9);
+        desktop.seek(Micros(1_000_000));
+        assert!((desktop.space_place(&picture).unwrap()[1] - start[1]).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_keyed_camera_value_is_keyed_where_the_playhead_is() {
+        let temp = Temp::new();
+        let mut desktop = camera_desktop(&temp);
+        // Key the depth at 1 s, then at 3 s set it: a second key, the first
+        // kept.
+        desktop
+            .toggle_setting_key(super::KeyedSetting::Depth)
+            .unwrap();
+        desktop.seek(Micros(3_000_000));
+        desktop.set_camera_depth(-0.6).unwrap();
+        assert_eq!(desktop.camera().unwrap().pose.z, -0.6);
+        desktop.seek(Micros(1_000_000));
+        assert_eq!(desktop.camera().unwrap().pose.z, 0.0);
+        let keys = desktop.setting_keys(super::KeyedSetting::Depth).unwrap();
+        assert_eq!(keys.times.len(), 2);
+        // Only the depth is keyed; the lens and tilt still set the clip.
+        assert!(
+            desktop
+                .setting_keys(super::KeyedSetting::CameraLens)
+                .is_none_or(|keys| keys.times.is_empty())
+        );
+        desktop.set_camera_tilt(7.0).unwrap();
+        desktop.seek(Micros(3_000_000));
+        assert_eq!(desktop.camera().unwrap().pose.tilt, 7.0);
+        // The lens keys too, and reads between its keys.
+        desktop.seek(Micros(1_000_000));
+        desktop
+            .toggle_setting_key(super::KeyedSetting::CameraLens)
+            .unwrap();
+        desktop.seek(Micros(3_000_000));
+        desktop.set_camera_lens(100.0).unwrap();
+        desktop.seek(Micros(2_000_000));
+        let lens = desktop.camera().unwrap().pose.lens;
+        assert!(lens > 50.0 && lens < 100.0, "{lens}");
     }
 
     #[test]

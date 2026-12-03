@@ -60,7 +60,9 @@ fn picture_half(draft: &Draft, id: &SegmentId, time: Micros) -> Option<(f64, f64
     );
     // Canvas pixel to the picture's own -1 to 1; its inverse takes a step
     // of one across the picture to a step on the canvas.
-    let [a, b, _, d, e, _] = cutlass_eval::clip_frame(draft, segment, time, canvas)?;
+    // A clip seen in 3D adds a perspective row; its flat part is the
+    // picture's size here.
+    let [a, b, _, d, e, _, ..] = cutlass_eval::clip_frame(draft, segment, time, canvas)?;
     let det = a * e - b * d;
     if !(det.is_finite() && det.abs() > f64::EPSILON) {
         return None;

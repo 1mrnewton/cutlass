@@ -41,6 +41,89 @@ pub struct Flip {
     pub rest: Map<String, Value>,
 }
 
+/// Where a picture drawn in 3D sits in depth and how it is tilted.
+///
+/// Axes: x right, y up, z toward the viewer. With `on` off the picture is
+/// drawn flat on the canvas, as before there was 3D, whatever the other
+/// fields hold, so turning 3D off and on again keeps them. With it on the
+/// picture is a flat card in space seen through the camera; at `z` 0 and
+/// no tilt it lands exactly where it would flat. A space that is off and
+/// all zero is not stored.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+pub struct Space {
+    #[serde(default)]
+    pub on: bool,
+    /// Toward the viewer, in half canvas widths, as `transform.x` moves
+    /// right: a card at 1 is half a canvas width nearer than the canvas.
+    #[serde(default)]
+    pub z: f64,
+    /// Degrees about the card's horizontal line through its pivot;
+    /// positive tips its top edge away from the viewer.
+    #[serde(default)]
+    pub rotation_x: f64,
+    /// Degrees about the card's vertical line through its pivot; positive
+    /// turns its right edge away from the viewer.
+    #[serde(default)]
+    pub rotation_y: f64,
+    /// How far toward the viewer of the card the point it tilts and turns
+    /// about lies, in half canvas widths: 0 turns it about its own pivot,
+    /// and -1 about a point half a canvas width behind it, so a turn
+    /// swings it round that point as a carousel's cards go round its
+    /// middle. With no tilt or turn the card stays where `z` puts it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pivot_z: f64,
+    /// Not drawn while the camera sees its back: a word on the far side of
+    /// a drum, or a card turned away, is hidden instead of showing through
+    /// mirrored.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hide_back: bool,
+    /// Keys this model does not name.
+    #[serde(flatten, default)]
+    pub rest: Map<String, Value>,
+}
+
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+impl Space {
+    /// How far turning about a pivot off the card moves the card's own
+    /// pivot, in half canvas widths along x (right), y (up) and z (toward
+    /// the viewer): 0 with no tilt or turn, or with `pivot_z` 0.
+    #[must_use]
+    pub fn swing(&self) -> [f64; 3] {
+        if self.pivot_z == 0.0 {
+            return [0.0; 3];
+        }
+        let (sin_x, cos_x) = self.rotation_x.to_radians().sin_cos();
+        let (sin_y, cos_y) = self.rotation_y.to_radians().sin_cos();
+        // The card sits -pivot_z along z from the point it turns about:
+        // tipped about x, then turned about y, as the card itself is.
+        let d = self.pivot_z;
+        [-d * cos_x * sin_y, -d * sin_x, d - d * cos_x * cos_y]
+    }
+
+    /// Off with nothing set: left out of the stored clip.
+    #[must_use]
+    pub fn is_flat(&self) -> bool {
+        !self.on
+            && self.z == 0.0
+            && self.rotation_x == 0.0
+            && self.rotation_y == 0.0
+            && self.pivot_z == 0.0
+            && !self.hide_back
+            && self.rest.is_empty()
+    }
+}
+
 /// The picture placed on the canvas. Identity is scale 1, no rotation, no move, opaque.
 ///
 /// `bounding_box` and any other key this model does not name stay in `rest`.
@@ -60,6 +143,9 @@ pub struct Clip {
     /// is not stored.
     #[serde(default, skip_serializing_if = "Point::is_origin")]
     pub pivot: Point,
+    /// Depth and tilt, for a picture drawn in 3D.
+    #[serde(default, skip_serializing_if = "Space::is_flat")]
+    pub space: Space,
     /// Keys this model does not name.
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
@@ -74,6 +160,7 @@ impl Default for Clip {
             flip: Flip::default(),
             alpha: 1.0,
             pivot: Point::default(),
+            space: Space::default(),
             rest: Map::new(),
         }
     }
@@ -125,6 +212,70 @@ mod tests {
         let json = serde_json::to_value(&clip).unwrap();
         assert_eq!(json["bounding_box"]["left"], 1);
         assert_eq!(json["scale"]["y"], 2.0);
+    }
+
+    #[test]
+    fn a_space_is_stored_only_when_it_is_set() {
+        let stored = r#"{"scale":{"x":1.0,"y":1.0},"rotation":0.0,"transform":{"x":0.0,"y":0.0},"flip":{"horizontal":false,"vertical":false},"alpha":1.0}"#;
+        // A clip written before there was 3D is flat, and is written back
+        // as it was.
+        let clip: Clip = serde_json::from_str(stored).unwrap();
+        assert!(clip.space.is_flat());
+        let json = serde_json::to_value(&clip).unwrap();
+        assert!(json.get("space").is_none());
+        assert_eq!(json, serde_json::from_str::<Value>(stored).unwrap());
+        // A space that is set comes back, with a key this model does not
+        // name; one switched off keeps its depth and tilt.
+        for on in [true, false] {
+            let mut clip = clip.clone();
+            clip.space = Space {
+                on,
+                z: -0.5,
+                rotation_x: 12.0,
+                rotation_y: -30.0,
+                pivot_z: -0.8,
+                hide_back: true,
+                rest: Map::new(),
+            };
+            clip.space.rest.insert("later".into(), Value::from(3));
+            let json = serde_json::to_value(&clip).unwrap();
+            assert_eq!(json["space"]["rotation_y"], -30.0);
+            assert_eq!(json["space"]["pivot_z"], -0.8);
+            assert_eq!(json["space"]["hide_back"], true);
+            assert_eq!(json["space"]["later"], 3);
+            let back: Clip = serde_json::from_value(json).unwrap();
+            assert_eq!(back, clip);
+        }
+        // Hostile values read as numbers or refuse; they never panic.
+        let bad = r#"{"scale":{"x":1.0,"y":1.0},"rotation":0.0,"transform":{"x":0.0,"y":0.0},"flip":{"horizontal":false,"vertical":false},"alpha":1.0,"space":{"on":"yes"}}"#;
+        assert!(serde_json::from_str::<Clip>(bad).is_err());
+    }
+
+    #[test]
+    fn a_card_turned_about_a_point_behind_it_goes_round_that_point() {
+        let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-12);
+        let mut space = Space {
+            on: true,
+            z: 0.5,
+            pivot_z: -0.5,
+            ..Space::default()
+        };
+        // Unturned it stays put.
+        assert!(near(space.swing(), [0.0; 3]));
+        // A quarter turn (right edge away) takes it to the right of the
+        // middle, level with it; a half turn to behind it.
+        space.rotation_y = 90.0;
+        assert!(near(space.swing(), [0.5, 0.0, -0.5]), "{:?}", space.swing());
+        space.rotation_y = 180.0;
+        assert!(near(space.swing(), [0.0, 0.0, -1.0]), "{:?}", space.swing());
+        // Tipped a quarter, top away, its face comes up: it goes over
+        // the point, facing up.
+        space.rotation_y = 0.0;
+        space.rotation_x = 90.0;
+        assert!(near(space.swing(), [0.0, 0.5, -0.5]), "{:?}", space.swing());
+        // Turned about its own pivot it does not move.
+        space.pivot_z = 0.0;
+        assert!(near(space.swing(), [0.0; 3]));
     }
 
     #[test]

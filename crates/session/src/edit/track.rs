@@ -96,8 +96,11 @@ fn new_lane(draft: &Draft, track_id: &TrackId, kind: &TrackType) -> Result<Track
     if track_id.as_str().is_empty() || matches!(kind, TrackType::None) {
         return Err(EditError::TrackKind);
     }
-    if draft.tracks.iter().any(|track| &track.id == track_id) {
-        return Err(EditError::TrackKind);
+    if let Some(used) = draft.tracks.iter().find(|track| &track.id == track_id) {
+        return Err(EditError::TrackUsed {
+            row: row_name(&used.kind),
+            main: used.is_main(),
+        });
     }
     let mut track = Track::main(track_id.clone());
     track.kind = kind.clone();
@@ -179,6 +182,34 @@ fn apply_solo(draft: &mut Draft) {
         } else {
             track.attribute.0 &= !TrackAttribute::MUTE_BY_SOLO;
         }
+    }
+}
+
+/// What a row of `kind` is called in words, as a refusal names it.
+#[must_use]
+pub(crate) fn row_name(kind: &TrackType) -> &'static str {
+    match kind {
+        TrackType::Video => "video",
+        TrackType::Audio => "audio",
+        TrackType::Sticker => "sticker",
+        TrackType::Text => "text",
+        TrackType::Effect => "effect",
+        TrackType::Filter => "filter",
+        TrackType::Adjust => "adjustment",
+        TrackType::Camera => "camera",
+        TrackType::Mixed => "mixed",
+        TrackType::Composition => "compound",
+        _ => "other",
+    }
+}
+
+/// The refusal for putting a clip that belongs on a `wants` row on a row
+/// of `kind`.
+#[must_use]
+pub(crate) fn wrong_row(kind: &TrackType, wants: &TrackType) -> EditError {
+    EditError::RowKind {
+        row: row_name(kind),
+        wants: row_name(wants),
     }
 }
 
@@ -399,9 +430,45 @@ mod tests {
                 ],
             )
             .unwrap_err();
-        assert_eq!(error, EditError::TrackKind);
+        assert_eq!(
+            error,
+            EditError::TrackUsed {
+                row: "audio",
+                main: false
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "that id is already a row's (audio); place on it, or give the new lane another id"
+        );
         assert_eq!(session.draft().tracks.len(), 1);
         assert_eq!(session.revision(), 0);
+    }
+
+    #[test]
+    fn the_main_rows_id_is_refused_by_name() {
+        let (mut session, main) = open();
+        let error = session
+            .apply(
+                0,
+                &[Request::InsertTrack {
+                    track_id: main,
+                    kind: TrackType::Video,
+                }],
+            )
+            .unwrap_err();
+        assert_eq!(
+            error,
+            EditError::TrackUsed {
+                row: "video",
+                main: true
+            }
+        );
+        assert!(
+            error
+                .to_string()
+                .starts_with("that id is the main row's (video,")
+        );
     }
 
     #[test]

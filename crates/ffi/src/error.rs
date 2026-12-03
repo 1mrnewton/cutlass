@@ -126,6 +126,9 @@ fn edit_cause(error: EditError) -> String {
         EditError::AlreadyLinked => "the segment is already linked".to_owned(),
         EditError::NotLinked => "the clip is not linked".to_owned(),
         EditError::TrackKind => "the track could not be added".to_owned(),
+        EditError::TrackUsed { row, .. } => format!("that id is already a row's ({row})"),
+        EditError::SolidColor => "pick a colour".to_owned(),
+        EditError::RowKind { wants, .. } => format!("that clip goes on a {wants} row"),
         EditError::LaneIndex => "that kind of lane cannot go at that place".to_owned(),
         EditError::MainTrack => "the main track cannot be removed".to_owned(),
         EditError::DuplicateMark => "a marker is already there".to_owned(),
@@ -138,6 +141,13 @@ fn edit_cause(error: EditError) -> String {
         EditError::TemplateMark => "that template mark does not fit this clip".to_owned(),
         EditError::ClosedTemplate => "a template stays one clip".to_owned(),
         EditError::Angle => "the rotation is not a finite number of degrees".to_owned(),
+        EditError::Space => "the depth or a tilt is not a finite number".to_owned(),
+        EditError::Lens => "the lens is not a finite length above 0 mm".to_owned(),
+        EditError::Focus => {
+            "the focus is not a finite depth, or the blur is not from 0 to 1".to_owned()
+        }
+        EditError::Blades => "the iris is not round (0) or 3 to 9 blades".to_owned(),
+        EditError::CameraPreset => "that camera move is not in this version".to_owned(),
         EditError::Pivot => {
             "the pivot is not a finite number, or is too far from the picture".to_owned()
         }

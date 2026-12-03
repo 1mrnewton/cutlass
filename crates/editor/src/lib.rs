@@ -9,6 +9,7 @@ mod act;
 mod animation;
 mod append;
 mod blend_edit;
+mod camera_shelf;
 mod caption_list;
 mod caption_presets;
 mod caption_replace;
@@ -45,11 +46,13 @@ mod ripple;
 mod ruler;
 mod saved_grade;
 mod saved_look;
+mod scene_map;
 mod shape_shelf;
 mod snap;
 mod speed_graph;
 mod stable_level;
 mod stage;
+mod stage_space;
 mod sticker_place;
 mod subtitles;
 mod sync;
@@ -70,6 +73,10 @@ pub use act::{can_cut_at, clip_under, delete_side, frame_margin};
 pub use animation::{ClipAnimation, ClipAnimations, animation_choices, clip_animations};
 pub use append::{Append, AppendLane, append_placement, free_row, material_span};
 pub use blend_edit::{blend_request, clip_blend};
+pub use camera_shelf::{
+    CAMERA_CARD_PREFIX, CameraShots, CameraSketch, camera_cards, camera_covers, camera_of_card,
+    camera_peek, camera_peek_share, camera_request, camera_shots, camera_sketch, cover_requests,
+};
 pub use caption_list::{
     CaptionListMiss, CaptionRow, NEW_CAPTION_GAP, NEW_CAPTION_LENGTH, NEW_CAPTION_TEXT, Paragraph,
     add_after_requests, caption_case_requests, caption_paragraphs, caption_rows,
@@ -158,6 +165,7 @@ pub use saved_look::{
     LookShelf, SavedBox, SavedGlow, SavedLook, look_glow_request, look_line_width, look_requests,
     read_looks, saved_look, write_looks,
 };
+pub use scene_map::{MAP_CAMERA_REACH, MapCamera, MapCard, MapItem, MapView, SceneMap, scene_map};
 pub use shape_shelf::{DRAW_CARD, PEN_CARD, SHAPE_CARD_PREFIX, shape_cards, shape_of_card};
 pub use snap::{SnapKind, SnapTarget, snap, snap_span, transition_middle};
 pub use speed_graph::{

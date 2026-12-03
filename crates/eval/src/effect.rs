@@ -42,6 +42,11 @@ pub(crate) struct StackLayer<'a> {
     pub(crate) track_index: usize,
     pub(crate) segment_index: usize,
     source: &'a dyn PictureSource,
+    /// How the clip's depth runs across the canvas as drawn, when known.
+    depth: Option<[f64; 3]>,
+    /// In a transition: each side was cut by its own masks before the
+    /// mix, so the clip's masks are not run over the mix again.
+    mixed: bool,
 }
 
 impl<'a> StackLayer<'a> {
@@ -56,7 +61,19 @@ impl<'a> StackLayer<'a> {
             track_index,
             segment_index,
             source,
+            depth: None,
+            mixed: false,
         }
+    }
+
+    /// With the clip's depth across the canvas as it is drawn.
+    pub(crate) fn with_depth(self, depth: Option<[f64; 3]>) -> Self {
+        Self { depth, ..self }
+    }
+
+    /// A clip in a transition, whose two sides carry their own masks.
+    pub(crate) fn mixed(self, mixed: bool) -> Self {
+        Self { mixed, ..self }
     }
 }
 
@@ -96,15 +113,18 @@ pub(crate) fn present<D: Device>(
     extent: Extent,
     stack: &[StackLayer<'_>],
 ) -> Result<Frame, EvalError<D::Error>> {
-    let marks = global_marks(draft, time, stack);
-    let filtered = stack.iter().any(|layer| {
-        !matches!(
-            clip_filter(draft, layer.track_index, layer.segment_index),
-            ClipFilter::None
-        ) || clip_adjust(draft, layer.track_index, layer.segment_index, time).is_some()
-            || !clip_masks(draft, layer.track_index, layer.segment_index).is_empty()
-            || clip_has_selection(draft, layer.track_index, layer.segment_index)
-    });
+    let marks = global_marks(draft, time, extent, stack);
+    let defocus = crate::media::Defocus::at(draft, time, (extent.width, extent.height));
+    let filtered = defocus.is_some()
+        || stack.iter().any(|layer| {
+            !matches!(
+                clip_filter(draft, layer.track_index, layer.segment_index),
+                ClipFilter::None
+            ) || clip_adjust(draft, layer.track_index, layer.segment_index, time).is_some()
+                || (!layer.mixed
+                    && !clip_masks(draft, layer.track_index, layer.segment_index).is_empty())
+                || clip_has_selection(draft, layer.track_index, layer.segment_index)
+        });
     let canvas = project_canvas(
         draft.canvas_config.background.as_deref(),
         extent.width,
@@ -126,6 +146,7 @@ pub(crate) fn present<D: Device>(
         time,
         device,
         extent,
+        defocus,
     };
     let mut base = canvas;
     let mut batch = Vec::new();
@@ -179,6 +200,7 @@ struct Pass<'a, D: Device> {
     time: Micros,
     device: &'a mut D,
     extent: Extent,
+    defocus: Option<crate::media::Defocus>,
 }
 
 fn push_visual<'a, D: Device>(
@@ -198,9 +220,16 @@ fn push_visual<'a, D: Device>(
         layer.segment_index,
         pass.time,
     );
-    let masks = clip_masks(pass.draft, layer.track_index, layer.segment_index);
+    let masks = if layer.mixed {
+        Vec::new()
+    } else {
+        clip_masks(pass.draft, layer.track_index, layer.segment_index)
+    };
     // Decoded once for this frame, not once per sample.
     let selection = cutlass_effects::segment_selection(pass.draft, segment);
+    let soft = pass
+        .defocus
+        .and_then(|defocus| defocus.field(pass.draft, segment, pass.time, layer.depth));
     let draft = pass.draft;
     let sample = |time| {
         let input = sample_cpu(layer.source, time)?;
@@ -214,37 +243,46 @@ fn push_visual<'a, D: Device>(
             let drawn = drawn_masks(draft, segment, cutlass_effects::MASK, time);
             masked(&drawn, draft, segment, input, time)
         };
-        Some(match selection.as_ref() {
+        let input = match selection.as_ref() {
             Some(selection) => selected(selection, draft, segment, input, time),
             None => input,
-        })
+        };
+        Some(input)
+    };
+    // Off the camera's focus, the clip and its own work are softened
+    // together, before it lands or mixes.
+    let soften = |input: CpuBytes| match soft {
+        Some(field) => crate::canvas::defocused(input, field),
+        None => input,
     };
     match filter {
-        ClipFilter::None if adjust.is_none() && masks.is_empty() && selection.is_none() => {
+        ClipFilter::None
+            if adjust.is_none() && masks.is_empty() && selection.is_none() && soft.is_none() =>
+        {
             batch.push(Slot::Borrowed(layer.source));
         }
         ClipFilter::None => {
             if let Some(input) = sample(pass.time) {
-                batch.push(Slot::Owned(input));
+                batch.push(Slot::Owned(soften(input)));
             }
         }
         ClipFilter::Unary => {
             if let Some(input) = sample(pass.time) {
-                batch.push(Slot::Owned(apply_unary(
+                batch.push(Slot::Owned(soften(apply_unary(
                     pass.store,
                     pass.draft,
                     segment,
                     input,
                     pass.extent,
                     pass.time,
-                )));
+                ))));
             }
         }
         ClipFilter::Blend => {
             let frame = paint(pass.device, pass.extent, pass.time, base.take(), batch)?;
             batch.clear();
             let backdrop = cpu_of(frame, pass.extent)?;
-            let Some(input) = sample(pass.time) else {
+            let Some(input) = sample(pass.time).map(soften) else {
                 *base = Some(backdrop);
                 return Ok(());
             };
@@ -312,8 +350,13 @@ fn paint<D: Device>(
     submit(device, extent, time, &refs).map_err(EvalError::Compose)
 }
 
-fn global_marks<'a>(draft: &'a Draft, time: Micros, stack: &[StackLayer<'_>]) -> Vec<Mark<'a>> {
-    let painted = cutlass_model::PaintLayers::of(draft);
+fn global_marks<'a>(
+    draft: &'a Draft,
+    time: Micros,
+    extent: Extent,
+    stack: &[StackLayer<'_>],
+) -> Vec<Mark<'a>> {
+    let painted = crate::media::painted(draft, time, (extent.width, extent.height));
     let mut marks: Vec<Mark<'a>> = effect_segments(draft, time, stack)
         .filter(|(_, _, _, id)| find_recipe(id).is_none())
         .filter(|(_, _, _, id)| {
@@ -333,7 +376,7 @@ fn global_marks<'a>(draft: &'a Draft, time: Micros, stack: &[StackLayer<'_>]) ->
                 adjust,
             })
         })
-        .chain(adjustment_layers(draft, time, stack))
+        .chain(adjustment_layers(draft, time, extent, stack))
         .collect();
     marks.sort_by_key(|mark| drawn_at((mark.paint_layer, mark.track_index, mark.segment_index)));
     marks
@@ -343,9 +386,10 @@ fn global_marks<'a>(draft: &'a Draft, time: Micros, stack: &[StackLayer<'_>]) ->
 fn adjustment_layers<'a>(
     draft: &'a Draft,
     time: Micros,
+    extent: Extent,
     stack: &[StackLayer<'_>],
 ) -> impl Iterator<Item = Mark<'a>> {
-    let painted = cutlass_model::PaintLayers::of(draft);
+    let painted = crate::media::painted(draft, time, (extent.width, extent.height));
     let drawn_now: Vec<(usize, usize)> = stack
         .iter()
         .map(|layer| (layer.track_index, layer.segment_index))
@@ -394,7 +438,7 @@ pub(crate) fn colour_marks(
     extent: Extent,
     stack: &[StackLayer<'_>],
 ) -> Vec<((i32, usize, usize), GpuLayer)> {
-    global_marks(draft, time, stack)
+    global_marks(draft, time, extent, stack)
         .into_iter()
         .filter_map(|mark| {
             let key = (mark.paint_layer, mark.track_index, mark.segment_index);
@@ -440,13 +484,16 @@ pub(crate) fn clip_package(
 /// A drawn clip's own colour work, mask and selection at `time` as GPU
 /// layers over that clip alone, in the order the CPU runs them: the colour
 /// kept to its colour mask, then the mask, then the selection. A cut whose
-/// clip has no frame on the canvas is left out, as the CPU leaves it.
+/// clip has no frame on the canvas is left out, as the CPU leaves it. A
+/// clip in a transition (`mixed`) has no mask pass: each side was cut by
+/// its own masks before the mix.
 pub(crate) fn clip_passes(
     draft: &Draft,
     time: Micros,
     extent: Extent,
     track_index: usize,
     segment_index: usize,
+    mixed: bool,
 ) -> Vec<GpuLayer> {
     let Some(segment) = segment(draft, track_index, segment_index) else {
         return Vec::new();
@@ -471,7 +518,11 @@ pub(crate) fn clip_passes(
     let Some(frame) = frame else {
         return passes;
     };
-    let masks = drawn_masks(draft, segment, cutlass_effects::MASK, time);
+    let masks = if mixed {
+        Vec::new()
+    } else {
+        drawn_masks(draft, segment, cutlass_effects::MASK, time)
+    };
     if !masks.is_empty() {
         passes.push(GpuLayer::cut(
             GpuSource::Cut(cutlass_effects::CanvasMasks { masks, frame }),
@@ -527,7 +578,7 @@ pub(crate) fn recipe_marks(
     extent: Extent,
     stack: &[StackLayer<'_>],
 ) -> Vec<RecipeMark> {
-    let painted = cutlass_model::PaintLayers::of(draft);
+    let painted = crate::media::painted(draft, time, (extent.width, extent.height));
     let mut marks: Vec<RecipeMark> = effect_segments(draft, time, stack)
         .filter_map(|(track_index, segment_index, segment, id)| {
             let recipe = find_recipe(id)?;
@@ -920,10 +971,26 @@ fn selected(
     let mut rgba = input.rgba().to_vec();
     #[allow(clippy::cast_possible_truncation)]
     selection.apply(&mut rgba, width, |x, y| {
-        let (u, v) = frame.apply(f64::from(x), f64::from(y));
+        let (u, v) = frame.apply(f64::from(x), f64::from(y))?;
         Some((u as f32, v as f32))
     });
     CpuBytes::new(width, height, rgba).unwrap_or(input)
+}
+
+/// `input`, a canvas-sized picture of `segment` at `time`, cut by the
+/// clip's own masks then, as it is drawn: one side of a transition, cut
+/// before the two are mixed.
+pub(crate) fn own_masked(
+    draft: &Draft,
+    segment: &Segment,
+    input: CpuBytes,
+    time: Micros,
+) -> CpuBytes {
+    let drawn = drawn_masks(draft, segment, cutlass_effects::MASK, time);
+    if drawn.is_empty() {
+        return input;
+    }
+    masked(&drawn, draft, segment, input, time)
 }
 
 /// `input`, a canvas-sized picture of `segment`, with `masks` cut in the
@@ -942,7 +1009,7 @@ fn masked(
     let mut rgba = input.rgba().to_vec();
     #[allow(clippy::cast_possible_truncation)]
     cutlass_effects::apply_drawn(masks, &mut rgba, width, |x, y| {
-        let (u, v) = frame.apply(f64::from(x), f64::from(y));
+        let (u, v) = frame.apply(f64::from(x), f64::from(y))?;
         Some((u as f32, v as f32))
     });
     CpuBytes::new(width, height, rgba).unwrap_or(input)
@@ -968,7 +1035,7 @@ fn adjusted_in(
     let mut rgba = after.rgba().to_vec();
     #[allow(clippy::cast_possible_truncation)]
     cutlass_effects::limit_drawn(&masks, &before, &mut rgba, width, |x, y| {
-        let (u, v) = frame.apply(f64::from(x), f64::from(y));
+        let (u, v) = frame.apply(f64::from(x), f64::from(y))?;
         Some((u as f32, v as f32))
     });
     CpuBytes::new(width, height, rgba).unwrap_or(after)
@@ -1010,6 +1077,7 @@ fn package_of(material: MaterialRef<'_>) -> Option<&str> {
         | MaterialRef::Hsl(_)
         | MaterialRef::Shape(_)
         | MaterialRef::Color(_)
+        | MaterialRef::Camera(_)
         | MaterialRef::Other(_)
         | MaterialRef::Extra(_) => None,
     }

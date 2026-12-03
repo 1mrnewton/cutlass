@@ -2135,7 +2135,7 @@ mod tests {
         let canvas = renderer.canvas(4, 1).expect("canvas");
         let blue = [0, 0, 255, 255];
         let mut place = Placement::canvas(1, 1);
-        place.to_picture = cutlass_gpu::Affine([1.0, 0.0, -3.0, 0.0, 1.0, 0.0]);
+        place.to_picture = cutlass_gpu::Affine([1.0, 0.0, -3.0, 0.0, 1.0, 0.0]).into();
         let steps = [step(Block::Invert, &[])];
         renderer
             .draw(

@@ -13,26 +13,24 @@ pub(crate) struct SolidLayer {
 /// A hidden track, an invisible segment, a gradient, and a color that is not
 /// a packed `0xAARRGGBB` value contribute nothing. The caller sorts them
 /// in the paint order ([`cutlass_model::PaintLayers`]). The solid fills
-/// the canvas.
-pub(crate) fn solid_layers(draft: &Draft, width: u32, height: u32) -> Vec<SolidLayer> {
-    let painted = cutlass_model::PaintLayers::of(draft);
+/// the canvas. A colour clip in 3D is a card instead (see [`solid_cards`]).
+pub(crate) fn solid_layers(
+    draft: &Draft,
+    width: u32,
+    height: u32,
+    time: cutlass_model::Micros,
+) -> Vec<SolidLayer> {
+    let painted = crate::media::painted(draft, time, (width, height));
     let mut layers = Vec::new();
     for (track_index, track) in draft.tracks.iter().enumerate() {
         if track.attribute.contains(TrackAttribute::HIDE) {
             continue;
         }
         for (segment_index, segment) in track.segments.iter().enumerate() {
-            if !segment.visible {
+            if !segment.visible || segment.clip.space.on {
                 continue;
             }
-            let Some(MaterialRef::Color(color)) = draft.materials.get(segment.material_id.as_str())
-            else {
-                continue;
-            };
-            if !color.is_color_clip || color.is_gradient {
-                continue;
-            }
-            let Some(packed) = cutlass_generated::parse_packed(&color.solid_color) else {
+            let Some(packed) = solid_color(draft, segment) else {
                 continue;
             };
             let Ok(solid) = SolidColor::new(
@@ -53,4 +51,84 @@ pub(crate) fn solid_layers(draft: &Draft, width: u32, height: u32) -> Vec<SolidL
         }
     }
     layers
+}
+
+/// The packed colour of a solid colour clip; `None` for anything else, a
+/// gradient, or a colour that does not read.
+fn solid_color(draft: &Draft, segment: &cutlass_model::Segment) -> Option<u32> {
+    let Some(MaterialRef::Color(color)) = draft.materials.get(segment.material_id.as_str()) else {
+        return None;
+    };
+    if !color.is_color_clip || color.is_gradient {
+        return None;
+    }
+    cutlass_generated::parse_packed(&color.solid_color)
+}
+
+/// Colour clips in 3D covering `time`: each a card the canvas's size at
+/// scale 1, placed by its clip and seen by the camera as any clip in 3D,
+/// so it moves, turns, tips and recedes instead of filling the canvas.
+/// The card is a small picture of the canvas's shape drawn large: one
+/// colour has nothing to lose, and its edges stay sharp.
+pub(crate) fn solid_cards(
+    draft: &Draft,
+    width: u32,
+    height: u32,
+    time: cutlass_model::Micros,
+) -> Vec<crate::text::TextLayer> {
+    let painted = crate::media::painted(draft, time, (width, height));
+    let mut layers = Vec::new();
+    for (track_index, track) in draft.tracks.iter().enumerate() {
+        if track.attribute.contains(TrackAttribute::HIDE) {
+            continue;
+        }
+        for (segment_index, segment) in track.segments.iter().enumerate() {
+            if !segment.visible || !segment.clip.space.on {
+                continue;
+            }
+            let (start, duration) = (segment.target.start.0, segment.target.duration.0);
+            if time.0 < start || start.checked_add(duration).is_none_or(|end| time.0 >= end) {
+                continue;
+            }
+            let Some(packed) = solid_color(draft, segment) else {
+                continue;
+            };
+            let Some((clip, uniform)) = cutlass_model::animated_at(draft, segment, time) else {
+                continue;
+            };
+            let Some(transform) = crate::media::picture_transform(
+                &clip,
+                &uniform,
+                width,
+                height,
+                cutlass_model::camera_at(draft, time),
+            ) else {
+                continue;
+            };
+            if transform.omitted() {
+                continue;
+            }
+            // The canvas's shape in whole pixels as small as it goes,
+            // fitted to the canvas as any picture is.
+            let shared = gcd(width, height).max(1);
+            let (w, h) = (width / shared, height / shared);
+            let Ok(raster) = cutlass_generated::fill(w, h, packed) else {
+                continue;
+            };
+            layers.push(crate::text::TextLayer {
+                paint_layer: painted.at(track_index, segment_index),
+                track_index,
+                segment_index,
+                placed: crate::text::PlacedText::new(raster, (width, height), transform),
+            });
+        }
+    }
+    layers
+}
+
+const fn gcd(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
 }

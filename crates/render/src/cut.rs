@@ -16,7 +16,7 @@ use crate::CANVAS_FORMAT;
 const SHADER: &str = include_str!("../shaders/cut.wgsl");
 
 /// Bytes in the selection's uniform block.
-const PARAMS: u64 = 64;
+const PARAMS: u64 = 80;
 
 /// The mask stack's pass: the picture, the drawn masks' atlas, and the
 /// stack.
@@ -24,15 +24,15 @@ const STACK_SHADER: &str = include_str!("../shaders/cut_stack.wgsl");
 
 /// A selection placed on the canvas: its pixels, one byte each and nonzero
 /// selected, and `frame`, which takes a canvas pixel centre to the clip
-/// point it shows (-1 to 1 across the clip, y up) as
-/// `(a·x + b·y + c, d·x + e·y + f)`.
+/// point it shows (-1 to 1 across the clip, y up), as a
+/// [`cutlass_effects::MaskFrame`].
 #[derive(Clone, Copy, Debug)]
 pub struct Selected<'a> {
     pub width: u32,
     pub height: u32,
     pub alpha: &'a [u8],
     pub invert: bool,
-    pub frame: [f32; 6],
+    pub frame: cutlass_effects::MaskFrame,
 }
 
 pub(crate) struct Cuts {
@@ -171,7 +171,7 @@ impl Cuts {
     ) -> Result<(), crate::RenderError> {
         let (width, height) = (selected.width, selected.height);
         let view = alpha_view(&self.pool, device, queue, width, height, selected.alpha)?;
-        let [a, b, c, d, e, f] = selected.frame;
+        let [a, b, c, d, e, f, g, h, i] = selected.frame;
         #[allow(clippy::cast_precision_loss)]
         let values = [
             a,
@@ -189,6 +189,10 @@ impl Cuts {
             0.0,
             0.0,
             0.0,
+            0.0,
+            g,
+            h,
+            i,
             0.0,
         ];
         let uniform: Vec<u8> = values

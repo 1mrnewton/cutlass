@@ -282,6 +282,7 @@ fn gpu_layers(
         .any(|(_, mark)| matches!(mark.source, crate::gpu::GpuSource::BodyEffect { .. }));
     let mut below: Vec<GpuLayer> = Vec::new();
     let mut effects = marks.into_iter().peekable();
+    let defocus = crate::media::Defocus::at(draft, time, (extent.width, extent.height));
     if let Some(pixel) = draft
         .canvas_config
         .background
@@ -320,7 +321,8 @@ fn gpu_layers(
                 Sample::Ready(Picture::Platform(_)) | Sample::Miss => Vec::new(),
             },
         };
-        let mut own = clip_passes(draft, time, extent, layer.key.1, layer.key.2);
+        let mixed = matches!(layer.paint, Paint::Mixed(_));
+        let mut own = clip_passes(draft, time, extent, layer.key.1, layer.key.2, mixed);
         let package = clip_package(draft, store, time, layer.key.1, layer.key.2);
         let package_blend = package.as_ref().and_then(|pass| pass.blend);
         // A blend package's own pass is its fade, left out when it has none.
@@ -422,10 +424,23 @@ fn gpu_layers(
             }
         }
         own.extend(joined(&mut stack));
-        let mode = draft
+        let segment = draft
             .tracks
             .get(layer.key.1)
-            .and_then(|track| track.segments.get(layer.key.2))
+            .and_then(|track| track.segments.get(layer.key.2));
+        // Off the camera's focus, the clip and its own work are softened
+        // together, before it lands or mixes.
+        let soft = defocus
+            .zip(segment)
+            .and_then(|(defocus, segment)| defocus.field(draft, segment, time, layer.depth_row()));
+        if let Some(soft) = soft {
+            own.push(GpuLayer::cut(
+                crate::GpuSource::Defocus(soft),
+                extent.width,
+                extent.height,
+            ));
+        }
+        let mode = segment
             .and_then(|segment| cutlass_effects::segment_blend(draft, segment))
             .or(package_blend);
         if drawn.is_empty() {
@@ -579,16 +594,24 @@ fn with_layers<D: Device, T>(
         pass.time,
         pass.clips.shapes(),
     ));
+    let mut texts = text_layers(
+        draft,
+        pass.fonts,
+        extent.width,
+        extent.height,
+        pass.time,
+        pass.clips.texts(),
+    );
+    // Colour clips in 3D are cards, placed as titles are.
+    texts.extend(crate::sources::solid_cards(
+        draft,
+        extent.width,
+        extent.height,
+        pass.time,
+    ));
     let mut layers = ordered(
-        solid_layers(draft, extent.width, extent.height),
-        text_layers(
-            draft,
-            pass.fonts,
-            extent.width,
-            extent.height,
-            pass.time,
-            pass.clips.texts(),
-        ),
+        solid_layers(draft, extent.width, extent.height, pass.time),
+        texts,
         video_layers(
             draft,
             pass.media,
@@ -616,7 +639,11 @@ fn with_layers<D: Device, T>(
 fn stack_of<'a>(layers: &'a [Ordered<'a>]) -> Vec<StackLayer<'a>> {
     layers
         .iter()
-        .map(|layer| StackLayer::new(layer.key.0, layer.key.1, layer.key.2, layer.source()))
+        .map(|layer| {
+            StackLayer::new(layer.key.0, layer.key.1, layer.key.2, layer.source())
+                .with_depth(layer.depth_row())
+                .mixed(matches!(layer.paint, Paint::Mixed(_)))
+        })
         .collect()
 }
 
@@ -656,6 +683,18 @@ struct Ordered<'a> {
 }
 
 impl Ordered<'_> {
+    /// How the clip's depth runs across the canvas as it is drawn; see
+    /// [`crate::media::depth_row`].
+    fn depth_row(&self) -> Option<[f64; 3]> {
+        match &self.paint {
+            Paint::Text(text) => text.depth_row(),
+            Paint::Video(video) => video.depth_row(),
+            Paint::Lottie(lottie) => lottie.depth_row(),
+            Paint::Nest(nested) => nested.depth_row(),
+            Paint::Solid(_) | Paint::Mixed(_) => None,
+        }
+    }
+
     fn source(&self) -> &dyn PictureSource {
         match &self.paint {
             Paint::Solid(solid) => solid,
@@ -685,7 +724,10 @@ fn apply_transitions(
         else {
             continue;
         };
-        let Some(covering) = cpu_at(layers[index].source(), time) else {
+        // A compound left for the GPU has its pixels prepared.
+        let Some(covering) = cpu_at(layers[index].source(), time)
+            .or_else(|| prepared.picture(cover_track, cover_segment).cloned())
+        else {
             continue;
         };
         let (partner_track, partner_segment, partner_time) = cut.partner();
@@ -707,6 +749,19 @@ fn apply_transitions(
         {
             continue;
         }
+        // Each side is cut by its own masks before the mix, each at its
+        // own time, so a masked clip keeps its shape through the
+        // transition and its mask does not cut the other side.
+        let side = |track: usize, segment: usize, picture: CpuBytes, at: Micros| match draft
+            .tracks
+            .get(track)
+            .and_then(|row| row.segments.get(segment))
+        {
+            Some(clip) => crate::effect::own_masked(draft, clip, picture, at),
+            None => picture,
+        };
+        let covering = side(cover_track, cover_segment, covering, time);
+        let partner = side(partner_track, partner_segment, partner, partner_time);
         let (outgoing, incoming) = if cut.covers_outgoing() {
             (covering, partner)
         } else {
@@ -1004,6 +1059,214 @@ mod tests {
             panic!("colour last: {child:?}");
         };
         assert_eq!(colour.adjust.get(cutlass_effects::AdjustKey::Exposure), 0.5);
+    }
+
+    /// The softening field the frame's layers carry, wherever it is.
+    fn defocus_in(frame: &FrameLayers) -> Option<crate::gpu::DefocusField> {
+        frame.layers.iter().find_map(|layer| match &layer.source {
+            crate::GpuSource::Defocus(field) => Some(*field),
+            crate::GpuSource::Nested(child) | crate::GpuSource::Blend { layers: child, .. } => {
+                defocus_in(child)
+            }
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_shape_tipped_about_its_moved_pivot_is_sharp_along_that_pivot() {
+        use cutlass_session::Request;
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 320;
+        draft.canvas_config.height = 180;
+        let mut session = cutlass_session::Session::open(draft);
+        let shape = cutlass_model::SegmentId::new("shape");
+        session
+            .apply(
+                0,
+                &[
+                    Request::AddShape {
+                        track_id: "shapes".into(),
+                        segment_id: shape.clone(),
+                        material_id: "box".into(),
+                        start: Micros(0),
+                        duration: Micros(1_000_000),
+                        kind: cutlass_model::ShapeKind::Rectangle,
+                    },
+                    Request::AddCamera {
+                        track_id: "cameras".into(),
+                        segment_id: "camera".into(),
+                        material_id: "lens".into(),
+                        start: Micros(0),
+                        duration: Micros(1_000_000),
+                        lens: cutlass_model::CAMERA_LENS_MM,
+                        preset: None,
+                    },
+                    // A picture of its own size, not the canvas's.
+                    Request::SetShapeSize {
+                        segment_id: shape.clone(),
+                        width: 120.0,
+                        height: 60.0,
+                    },
+                    // Its top edge, which stays put as it tips.
+                    Request::SetPivot {
+                        segment_id: shape.clone(),
+                        x: 0.0,
+                        y: 1.0,
+                    },
+                ],
+            )
+            .unwrap();
+        // Where its top edge is drawn, flat.
+        let flat = pixels(session.draft(), 0);
+        let top = (0..180)
+            .find(|y| (0..320).any(|x| flat[(y * 320 + x) * 4 + 3] > 0))
+            .expect("the shape is drawn");
+        session
+            .apply(
+                1,
+                &[
+                    Request::SetCameraFocus {
+                        segment_id: "camera".into(),
+                        depth: 0.0,
+                        blur: 1.0,
+                    },
+                    Request::SetSpace {
+                        segment_id: shape.clone(),
+                        on: true,
+                        z: 0.0,
+                        rotation_x: 60.0,
+                        rotation_y: 0.0,
+                    },
+                ],
+            )
+            .unwrap();
+        let draft = session.draft();
+        let field = defocus_in(&gpu_frame(draft)).expect("softened");
+        let sharpest = |field: crate::gpu::DefocusField| {
+            (0..180)
+                .min_by(|a, b| {
+                    let at = |y: usize| field.radius(160.0, y as f32 + 0.5);
+                    at(*a).total_cmp(&at(*b))
+                })
+                .unwrap()
+        };
+        // Sharp along its top edge, the pivot it tipped about at the
+        // focus, as the shape's own size puts it: the edge of its picture,
+        // which bleeds a pixel or two past the drawn edge.
+        let row = sharpest(field);
+        assert!(
+            (1..=3).contains(&top.saturating_sub(row)),
+            "sharp at {row}, top at {top}"
+        );
+        // Guessed from the canvas's size, the pivot would be elsewhere.
+        let (track, index) = (
+            draft
+                .tracks
+                .iter()
+                .position(|t| t.segments.iter().any(|s| s.id == shape))
+                .unwrap(),
+            0,
+        );
+        let segment = &draft.tracks[track].segments[index];
+        let defocus = crate::media::Defocus::at(draft, Micros(0), (320, 180)).unwrap();
+        let guessed = defocus.field(draft, segment, Micros(0), None).unwrap();
+        assert!(sharpest(guessed).abs_diff(top) > 20, "the guess would miss");
+    }
+
+    /// A mask on a clip in 3D: the editor's handles land on the mask's
+    /// drawn edges, and a drag keeps the mask under the finger.
+    #[test]
+    fn a_mask_on_a_clip_in_3d_is_handled_where_it_is_drawn() {
+        use cutlass_editor::{ClipFrame, MaskGesture, MaskHandle};
+        use cutlass_session::Request;
+        let mut draft = color_clip("0xFFFF0000", false);
+        (draft.canvas_config.width, draft.canvas_config.height) = (320, 180);
+        let clip = cutlass_model::SegmentId::new("segment");
+        let mask = cutlass_effects::Mask {
+            x: 0.2,
+            y: 0.1,
+            width: 0.3,
+            height: 0.25,
+            rotation: 15.0,
+            ..cutlass_effects::Mask::new(cutlass_effects::MaskShape::Rectangle)
+        };
+        let mut session = cutlass_session::Session::open(draft);
+        session
+            .apply(
+                0,
+                &[
+                    Request::SetMask {
+                        segment_id: clip.clone(),
+                        material_id: "mask".into(),
+                        mask: Some(mask),
+                    },
+                    Request::AddCamera {
+                        track_id: "cameras".into(),
+                        segment_id: "camera".into(),
+                        material_id: "lens".into(),
+                        start: Micros(0),
+                        duration: Micros(1_000_000),
+                        lens: cutlass_model::CAMERA_LENS_MM,
+                        preset: None,
+                    },
+                    Request::SetSpace {
+                        segment_id: clip.clone(),
+                        on: true,
+                        z: -0.3,
+                        rotation_x: 40.0,
+                        rotation_y: -30.0,
+                    },
+                ],
+            )
+            .unwrap();
+        let draft = session.draft();
+        let segment = draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| segment.id == clip)
+            .unwrap();
+        let frame =
+            ClipFrame(crate::clip_frame(draft, segment, Micros(0), (320, 180)).expect("seen"));
+        // Seen in 3D, not flat.
+        assert!(frame.0[6] != 0.0 || frame.0[7] != 0.0, "{:?}", frame.0);
+        let handles = cutlass_editor::mask_handles(&mask, &frame).expect("handles");
+        let drawn = pixels(draft, 0);
+        let alpha = |(x, y): (f64, f64)| drawn[((y as usize) * 320 + x as usize) * 4 + 3];
+        let middle = handles.middle;
+        for corner in handles.corners {
+            let toward = |part: f64| {
+                (
+                    corner.0 + part * (middle.0 - corner.0),
+                    corner.1 + part * (middle.1 - corner.1),
+                )
+            };
+            // Just inside each corner the clip shows; just past it, not.
+            assert_eq!(alpha(toward(0.15)), 255, "inside {corner:?}");
+            assert_eq!(alpha(toward(-0.15)), 0, "outside {corner:?}");
+        }
+        assert_eq!(
+            cutlass_editor::mask_pick(&mask, &frame, middle.0, middle.1, 8.0),
+            Some(MaskHandle::Move)
+        );
+        // Dragged 25 pixels right and 10 down, its middle follows.
+        let drag = MaskGesture::begin(
+            draft,
+            &clip,
+            (0, false),
+            frame,
+            Micros(0),
+            MaskHandle::Move,
+            middle,
+        )
+        .expect("a drag");
+        let to = (middle.0 + 25.0, middle.1 + 10.0);
+        let moved = drag.step(to.0, to.1);
+        let now = cutlass_editor::mask_handles(&moved, &frame).unwrap().middle;
+        assert!(
+            (now.0 - to.0).abs() < 1e-3 && (now.1 - to.1).abs() < 1e-3,
+            "{now:?} {to:?}"
+        );
     }
 
     fn gpu_frame(draft: &Draft) -> FrameLayers {
@@ -1349,6 +1612,188 @@ mod tests {
         let frame = pixels(&moved, 0);
         assert_eq!(at(&frame, 6, 4), [255, 0, 0, 255]);
         assert_eq!(at(&frame, 3, 4), [128, 128, 128, 255]);
+    }
+
+    /// Two colour clips that both fill the canvas: blue on the top row,
+    /// red under it, each in 3D with the depth given (half canvas widths)
+    /// and across at -0.5 (red) and 0.5 (blue), seen by `camera`.
+    fn two_in_space(
+        blue: Option<f64>,
+        red: Option<f64>,
+        camera: Option<cutlass_model::CameraAt>,
+    ) -> Draft {
+        let mut draft = color_clip("0xFFFF0000", false);
+        // Room for the clips in 3D, cards the canvas's size, to overlap
+        // across its middle.
+        draft.canvas_config.width = 40;
+        draft.canvas_config.height = 20;
+        draft.materials.material_colors.push(MaterialColorConfig {
+            id: "blue".into(),
+            is_color_clip: true,
+            solid_color: "0xFF0000FF".to_owned(),
+            ..MaterialColorConfig::default()
+        });
+        let mut row = cutlass_model::Track::main("top");
+        row.kind = cutlass_model::TrackType::Video;
+        row.flag = cutlass_model::TrackFlag::SubVideo;
+        row.segments
+            .push(Segment::new("blue", "blue", TimeRange::new(0, 1_000_000)));
+        draft.tracks.insert(0, row);
+        for (track, (z, x)) in [(blue, 0.5), (red, -0.5)].into_iter().enumerate() {
+            let clip = &mut draft.tracks[track].segments[0].clip;
+            clip.transform.x = x;
+            if let Some(z) = z {
+                clip.space.on = true;
+                clip.space.z = z;
+            }
+        }
+        if let Some(at) = camera {
+            let mut cameras = cutlass_model::Track::main("camera");
+            cameras.kind = cutlass_model::TrackType::Camera;
+            let mut held = Segment::new("cam", "cam", TimeRange::new(0, 1_000_000));
+            held.clip.space.on = true;
+            held.clip.space.rotation_y = at.pan;
+            cameras.segments.push(held);
+            draft.tracks.insert(0, cameras);
+            draft.materials.cameras.push(cutlass_model::MaterialCamera {
+                id: "cam".into(),
+                ..cutlass_model::MaterialCamera::default()
+            });
+        }
+        draft
+    }
+
+    /// Clips in 3D are drawn back to front whatever their rows say; a
+    /// flat clip keeps its row's place over or under them; and the
+    /// camera decides which is nearer.
+    #[test]
+    fn clips_in_space_are_drawn_farthest_first() {
+        // A pixel 0.4 half widths right of the middle, inside both cards
+        // in every case here.
+        let top = |draft: &Draft| {
+            let at = (10 * 40 + 28) * 4;
+            pixels(draft, 0)[at..at + 4].to_vec()
+        };
+        let (blue, red) = (vec![0, 0, 255, 255], vec![255, 0, 0, 255]);
+        assert_eq!(top(&two_in_space(None, None, None)), blue, "rows decide");
+        assert_eq!(
+            top(&two_in_space(Some(-0.2), Some(0.0), None)),
+            red,
+            "blue is farther"
+        );
+        assert_eq!(
+            top(&two_in_space(Some(0.3), Some(0.0), None)),
+            blue,
+            "blue is nearer"
+        );
+        // Flat on the top row, blue covers a nearer red.
+        assert_eq!(top(&two_in_space(None, Some(0.5), None)), blue);
+        // Looking left, the red clip on the left is the farther.
+        let left = cutlass_model::CameraAt {
+            pan: -15.0,
+            ..cutlass_model::CameraAt::DEFAULT
+        };
+        assert_eq!(top(&two_in_space(Some(-0.2), Some(0.0), Some(left))), blue);
+    }
+
+    /// Turned away, a card that hides its back lets what is behind it show.
+    #[test]
+    fn a_card_turned_away_that_hides_its_back_is_not_drawn() {
+        let top = |draft: &Draft| {
+            let at = (10 * 40 + 28) * 4;
+            pixels(draft, 0)[at..at + 4].to_vec()
+        };
+        let mut draft = two_in_space(Some(0.3), Some(0.0), None);
+        let blue = &mut draft.tracks[0].segments[0].clip.space;
+        blue.rotation_y = 180.0;
+        assert_eq!(top(&draft), vec![0, 0, 255, 255], "its back, blue");
+        draft.tracks[0].segments[0].clip.space.hide_back = true;
+        assert_eq!(top(&draft), vec![255, 0, 0, 255], "hidden, red shows");
+    }
+
+    /// A card turned half round a point behind it is drawn behind what
+    /// stands at that point, though it started in front.
+    #[test]
+    fn a_card_swung_round_behind_is_drawn_behind() {
+        let top = |draft: &Draft| {
+            let at = (10 * 40 + 28) * 4;
+            pixels(draft, 0)[at..at + 4].to_vec()
+        };
+        let mut draft = two_in_space(Some(0.3), Some(0.0), None);
+        assert_eq!(top(&draft), vec![0, 0, 255, 255], "blue in front");
+        let blue = &mut draft.tracks[0].segments[0].clip.space;
+        blue.pivot_z = -0.6;
+        blue.rotation_y = 180.0;
+        assert_eq!(top(&draft), vec![255, 0, 0, 255], "swung behind red");
+    }
+
+    /// A clip in 3D carries its mask with it: tipped and turned, the circle
+    /// is where the clip's own frame puts it, an oval leaning with the
+    /// card, and the canvas shows outside it. The clip's frame is the one
+    /// its picture is drawn through.
+    #[test]
+    fn a_mask_on_a_clip_in_space_tilts_with_it() {
+        let side = 48_usize;
+        let circle = cutlass_effects::Mask::new(cutlass_effects::MaskShape::Circle);
+        let mut draft = color_clip("0xFFFF0000", false);
+        draft.canvas_config.width = side as i32;
+        draft.canvas_config.height = side as i32;
+        draft.canvas_config.background = Some("#808080".to_owned());
+        let mut session = cutlass_session::Session::open(draft);
+        session
+            .apply(
+                0,
+                &[cutlass_session::Request::SetMask {
+                    segment_id: cutlass_model::SegmentId::new("segment"),
+                    material_id: "mask".into(),
+                    mask: Some(circle),
+                }],
+            )
+            .unwrap();
+        let mut draft = session.draft().clone();
+        let segment = &mut draft.tracks[0].segments[0];
+        segment.clip.scale = cutlass_model::Point::new(0.8, 0.8);
+        segment.uniform_scale.value = 0.8;
+        segment.clip.space.on = true;
+        segment.clip.space.rotation_x = 30.0;
+        segment.clip.space.rotation_y = 45.0;
+        let segment = draft.tracks[0].segments[0].clone();
+        let canvas = (side as u32, side as u32);
+        let frame_map =
+            crate::media::clip_frame(&draft, &segment, Micros(0), canvas).expect("frame");
+        let drawn = pixels(&draft, 0);
+        let (mut inside, mut outside) = (0, 0);
+        for y in 0..side {
+            for x in 0..side {
+                let at = (y * side + x) * 4;
+                let pixel = &drawn[at..at + 4];
+                // The circle's own coverage at this pixel's clip point.
+                let cover = frame_map
+                    .apply(x as f64 + 0.5, y as f64 + 0.5)
+                    .map_or(0.0, |(u, v)| circle.coverage(u as f32, v as f32));
+                if cover > 0.99 {
+                    assert_eq!(pixel, [255, 0, 0, 255], "{x} {y} inside");
+                    inside += 1;
+                } else if cover < 0.01 {
+                    assert_eq!(pixel, [128, 128, 128, 255], "{x} {y} outside");
+                    outside += 1;
+                }
+            }
+        }
+        assert!(inside > 100 && outside > 500, "{inside} {outside}");
+        // Flat, the same circle covers other pixels: the tilt moved it.
+        let mut flat = draft.clone();
+        flat.tracks[0].segments[0].clip.space.on = false;
+        assert_ne!(pixels(&flat, 0), drawn);
+        // The public frame is the map the mask is drawn through, divisor
+        // and all.
+        assert_eq!(
+            crate::clip_frame(&draft, &segment, Micros(0), canvas),
+            Some(frame_map.0)
+        );
+        assert!(crate::clip_frame(&flat, &flat.tracks[0].segments[0], Micros(0), canvas).is_some());
+        let middle = crate::clip_point(&draft, &segment, Micros(0), canvas, 24.0, 24.0);
+        assert_eq!(middle, frame_map.apply(24.0, 24.0));
     }
 
     #[test]

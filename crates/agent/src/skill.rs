@@ -520,7 +520,7 @@ mod tests {
         );
         assert_eq!(
             library.skills[1].description,
-            "Build motion graphics with shapes, text, keyframes, and catalog effects."
+            "Build motion graphics with shapes, text, keyframes, catalog effects, and a camera over layers in 3D."
         );
         assert_eq!(
             library.skills[1].allowed_tools,
@@ -621,6 +621,8 @@ mod tests {
             ("cut the silences", "Remove pauses"),
             ("make it vertical for reels", "Project setup"),
             ("animate a lower third", "Motion graphics"),
+            ("a parallax camera move", "Motion graphics"),
+            ("pull focus in 3D", "Motion graphics"),
         ] {
             assert_eq!(found(ask), Some(title), "{ask}");
         }

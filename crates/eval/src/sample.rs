@@ -9,6 +9,12 @@
 //! pixel centers than on them, so an enlarged noisy picture shows a grid
 //! as wide as its pixels, which the B-spline's even weights do not. The
 //! edge pixel is repeated past the edge either way.
+//!
+//! A picture drawn smaller than its size is the mean of a grid of such
+//! reads over the patch of picture one drawn pixel covers, one read per
+//! picture pixel each way and at most [`MAX_TAPS`]: one read would skip the
+//! pixels between, and a fine pattern would break into stripes that crawl
+//! as it moves. The layer shader reads the same way.
 
 use cutlass_picture::rgba_len;
 
@@ -26,6 +32,68 @@ pub(crate) fn bilinear(src: &[u8], width: u32, height: u32, u: f64, v: f64) -> O
     smoothed(src, width, height, u, v, 1.0)
 }
 
+/// Reads per drawn pixel along each way a shrunk picture is read, at most,
+/// as the layer shader's `MAX_TAPS`.
+pub(crate) const MAX_TAPS: u32 = 8;
+/// So a picture at its size, whose slope may come out a hair over 1, is
+/// still read once, as the layer shader's `TAP_SLACK`.
+const TAP_SLACK: f64 = 0.001;
+
+/// Reads along a way the picture moves `length` of its pixels per drawn
+/// pixel.
+fn taps(length: f64) -> u32 {
+    if !length.is_finite() {
+        return 1;
+    }
+    let wanted = (length - TAP_SLACK).ceil();
+    if wanted <= 1.0 {
+        1
+    } else if wanted >= f64::from(MAX_TAPS) {
+        MAX_TAPS
+    } else {
+        wanted as u32
+    }
+}
+
+/// The picture over the patch one drawn pixel covers, centred on `(u, v)`:
+/// `across` and `down` are how far the picture point moves for one drawn
+/// pixel right and one down, and `step` is as [`smoothed`] takes it.
+pub(crate) fn footprint(
+    src: &[u8],
+    width: u32,
+    height: u32,
+    (u, v): (f64, f64),
+    across: (f64, f64),
+    down: (f64, f64),
+    step: f64,
+) -> Option<[u8; 4]> {
+    let nx = taps(across.0.hypot(across.1));
+    let ny = taps(down.0.hypot(down.1));
+    if nx == 1 && ny == 1 {
+        return smoothed(src, width, height, u, v, step);
+    }
+    let mut sum = [0.0_f64; 4];
+    for j in 0..ny {
+        let fy = (f64::from(j) + 0.5) / f64::from(ny) - 0.5;
+        for i in 0..nx {
+            let fx = (f64::from(i) + 0.5) / f64::from(nx) - 0.5;
+            let read = smoothed_value(
+                src,
+                width,
+                height,
+                u + across.0 * fx + down.0 * fy,
+                v + across.1 * fx + down.1 * fy,
+                step,
+            )?;
+            for (slot, channel) in sum.iter_mut().zip(read) {
+                *slot += channel;
+            }
+        }
+    }
+    let count = f64::from(nx * ny);
+    Some(rounded(sum.map(|channel| channel / count)))
+}
+
 /// The picture at the continuous point `(u, v)`, drawn `step` of its
 /// pixels to each drawn pixel along its coarser axis.
 pub(crate) fn smoothed(
@@ -36,6 +104,22 @@ pub(crate) fn smoothed(
     v: f64,
     step: f64,
 ) -> Option<[u8; 4]> {
+    smoothed_value(src, width, height, u, v, step).map(rounded)
+}
+
+fn rounded(value: [f64; 4]) -> [u8; 4] {
+    value.map(|channel| channel.round().clamp(0.0, 255.0) as u8)
+}
+
+/// As [`smoothed`], before it is rounded to bytes.
+fn smoothed_value(
+    src: &[u8],
+    width: u32,
+    height: u32,
+    u: f64,
+    v: f64,
+    step: f64,
+) -> Option<[f64; 4]> {
     if width == 0 || height == 0 || !u.is_finite() || !v.is_finite() {
         return None;
     }
@@ -79,11 +163,7 @@ pub(crate) fn smoothed(
             *slot += (smooth - *slot) * share;
         }
     }
-    let mut out = [0_u8; 4];
-    for (slot, channel) in out.iter_mut().zip(value) {
-        *slot = channel.round().clamp(0.0, 255.0) as u8;
-    }
-    Some(out)
+    Some(value)
 }
 
 /// The cubic B-spline's weights for the four pixels around a point `f`
@@ -137,8 +217,12 @@ fn scale_with(
         let v = (f64::from(y) + 0.5) * ky;
         for x in 0..dst_w {
             let u = (f64::from(x) + 0.5) * kx;
-            let step = if placed { kx.max(ky) } else { 1.0 };
-            out.extend_from_slice(&smoothed(src, src_w, src_h, u, v, step)?);
+            let pixel = if placed {
+                footprint(src, src_w, src_h, (u, v), (kx, 0.0), (0.0, ky), kx.max(ky))?
+            } else {
+                smoothed(src, src_w, src_h, u, v, 1.0)?
+            };
+            out.extend_from_slice(&pixel);
         }
     }
     Some(out)
@@ -177,6 +261,47 @@ mod tests {
         assert_eq!(spline_share(1.0), 0.0);
         assert_eq!(spline_share(0.8), 1.0);
         assert!((0.0..1.0).contains(&spline_share(0.9)));
+    }
+
+    /// A one-pixel checkerboard drawn 3.3 times smaller reads as the grey
+    /// it averages to, wherever the drawn pixels fall on it; one read per
+    /// drawn pixel lands on whole black or white squares.
+    #[test]
+    fn a_shrunk_checkerboard_reads_grey() {
+        let side = 99_u32;
+        let src: Vec<u8> = (0..side * side)
+            .flat_map(|i| {
+                let value = if (i % side + i / side).is_multiple_of(2) {
+                    255
+                } else {
+                    0
+                };
+                [value, value, value, 255]
+            })
+            .collect();
+        let k = 3.3;
+        for shift in [0.0, 0.25, 0.5, 0.75] {
+            for x in 2..28 {
+                let u = (f64::from(x) + 0.5 + shift) * k;
+                let v = 40.5 * k / 3.0;
+                let pixel = footprint(&src, side, side, (u, v), (k, 0.0), (0.0, k), k).unwrap();
+                assert!(pixel[0].abs_diff(128) <= 10, "{x} {shift}: {pixel:?}");
+                assert_eq!(pixel[3], 255);
+            }
+        }
+        // At its size it is one read, as smoothed.
+        for u in [3.0, 3.25, 10.5] {
+            assert_eq!(
+                footprint(&src, side, side, (u, 7.5), (1.0, 0.0), (0.0, 1.0), 1.0),
+                smoothed(&src, side, side, u, 7.5, 1.0)
+            );
+        }
+        assert_eq!(taps(1.0), 1);
+        assert_eq!(taps(1.0005), 1);
+        assert_eq!(taps(2.0), 2);
+        assert_eq!(taps(2.4), 3);
+        assert_eq!(taps(50.0), MAX_TAPS);
+        assert_eq!(taps(f64::NAN), 1);
     }
 
     /// A noisy picture drawn 1.25 times its size keeps its noise even

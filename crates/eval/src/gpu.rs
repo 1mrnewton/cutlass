@@ -58,6 +58,9 @@ pub enum GpuSource {
     Cut(CanvasMasks),
     /// Every layer before it, kept only where a clip's selection is.
     Select(SelectionCut),
+    /// Every layer before it, softened as a clip off the camera's focus
+    /// is: each pixel the mean of a disc as wide as the field says there.
+    Defocus(DefocusField),
     /// Every layer before it, painted by an effect package's stand-in; for
     /// a blend package, the clip's fade before [`GpuSource::Blend`] mixes.
     Package(cutlass_effects::PackagePass),
@@ -87,6 +90,123 @@ pub enum GpuSource {
     },
 }
 
+/// How wide the disc that softens a clip off the camera's focus is at
+/// each canvas pixel: a radius `|base + across x + down y|` in canvas
+/// pixels at pixel centre `(x, y)`, no more than `most`. Both drawing
+/// paths round it to sixteenths of a pixel the same way and sum the disc
+/// a row at a time, each row's two end samples weighted by the part past
+/// a whole pixel, past an edge reading the picture mirrored there. With
+/// `blades` the disc is the camera's straight-edged [`Iris`] instead, its
+/// corners that far out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DefocusField {
+    pub base: f32,
+    pub across: f32,
+    pub down: f32,
+    pub most: f32,
+    /// The iris's blades: 0 for round, else 3 to 9.
+    pub blades: u8,
+}
+
+/// One in the fixed point an [`Iris`]'s edges are kept in.
+pub const IRIS_ONE: i32 = 1 << 14;
+
+/// A straight-edged iris in whole numbers, so both drawing paths shape it
+/// alike: a regular polygon inside the round opening with a corner at the
+/// top, each edge the line where `s up + c across` reaches `apothem` times
+/// the radius, `(s, c)` its outward normal and `apothem` the share of the
+/// radius from the middle to an edge, all in [`IRIS_ONE`]s.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Iris {
+    pub apothem: i32,
+    /// `[s, c]` for each of the first `count` edges.
+    pub edges: [[i32; 2]; 9],
+    pub count: u8,
+}
+
+impl Iris {
+    /// An iris of `blades` blades; `None` for a round one (0) or a count
+    /// that is not 3 to 9.
+    #[must_use]
+    pub fn of(blades: u8) -> Option<Self> {
+        if !(3..=9).contains(&blades) {
+            return None;
+        }
+        let n = f64::from(blades);
+        let fixed = |value: f64| (value * f64::from(IRIS_ONE)).round() as i32;
+        let mut edges = [[0; 2]; 9];
+        for (k, edge) in edges.iter_mut().take(usize::from(blades)).enumerate() {
+            // Between the corner at the top and the next one round.
+            let angle = std::f64::consts::FRAC_PI_2
+                + std::f64::consts::PI / n
+                + k as f64 * std::f64::consts::TAU / n;
+            *edge = [fixed(angle.sin()), fixed(angle.cos())];
+        }
+        Some(Self {
+            apothem: fixed((std::f64::consts::PI / n).cos()),
+            edges,
+            count: blades,
+        })
+    }
+
+    /// The half width, in sixteenths of a pixel, of the row `up`
+    /// sixteenths above the middle of the iris whose corners are `radius`
+    /// sixteenths out: the most sixteenths across inside every edge.
+    /// `None` when the row misses it. The iris is the same either side.
+    #[must_use]
+    pub fn span(&self, radius: u32, up: i32) -> Option<u32> {
+        let limit = i64::from(self.apothem) * i64::from(radius);
+        let mut half: Option<i64> = None;
+        for &[s, c] in &self.edges[..usize::from(self.count)] {
+            let reach = limit - i64::from(up) * i64::from(s);
+            if c > 0 {
+                let most = reach.div_euclid(i64::from(c));
+                half = Some(half.map_or(most, |half| half.min(most)));
+            } else if c == 0 && reach < 0 {
+                return None;
+            }
+        }
+        u32::try_from(half?).ok()
+    }
+}
+
+impl DefocusField {
+    /// The disc's radius at canvas point `(x, y)`.
+    #[must_use]
+    pub fn radius(self, x: f32, y: f32) -> f32 {
+        (self.base + self.across * x + self.down * y)
+            .abs()
+            .min(self.most)
+    }
+
+    /// The disc's radius at pixel `(x, y)`'s centre, in sixteenths of a
+    /// pixel.
+    #[must_use]
+    pub fn sixteenths(self, x: u32, y: u32) -> u32 {
+        let half = self.radius(x as f32 + 0.5, y as f32 + 0.5);
+        // Halves up, as the shader rounds.
+        (half * 16.0 + 0.5).floor() as u32
+    }
+
+    /// The field for a canvas `scale` times this one's size each way:
+    /// each smaller pixel reads the full canvas at its centre over the
+    /// scale, and its blur is as much narrower as the canvas is.
+    #[must_use]
+    pub fn scaled(self, scale: (f64, f64)) -> Self {
+        if scale == (1.0, 1.0) {
+            return self;
+        }
+        let narrower = scale.0.min(scale.1);
+        Self {
+            base: (f64::from(self.base) * narrower) as f32,
+            across: (f64::from(self.across) * narrower / scale.0) as f32,
+            down: (f64::from(self.down) * narrower / scale.1) as f32,
+            most: (f64::from(self.most) * narrower) as f32,
+            blades: self.blades,
+        }
+    }
+}
+
 /// A clip's selection placed on the canvas.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SelectionCut {
@@ -97,8 +217,8 @@ pub struct SelectionCut {
     /// Keep everything but the object.
     pub invert: bool,
     /// A canvas pixel centre to the clip point it shows, -1 to 1 across
-    /// the clip with y up, as `(a·x + b·y + c, d·x + e·y + f)`.
-    pub frame: [f32; 6],
+    /// the clip with y up, as a [`cutlass_effects::MaskFrame`].
+    pub frame: cutlass_effects::MaskFrame,
 }
 
 /// Where a 4:2:0 layer's samples are.
@@ -286,7 +406,7 @@ impl GpuLayer {
         Self {
             source: GpuSource::Rgba(pixel),
             placement: Placement {
-                to_picture: Affine([0.0, 0.0, 0.5, 0.0, 0.0, 0.5]),
+                to_picture: Affine([0.0, 0.0, 0.5, 0.0, 0.0, 0.5]).into(),
                 ..Placement::canvas(1, 1)
             },
             backdrop: None,

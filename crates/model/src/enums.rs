@@ -20,6 +20,9 @@ pub enum TrackType {
     PluginEffect,
     Adcube,
     Mixed,
+    /// Camera clips: the top one at a time sees the clips in 3D. This
+    /// editor's own kind.
+    Camera,
     Other(String),
 }
 
@@ -42,6 +45,7 @@ impl TrackType {
             | Self::Composition
             | Self::Adcube
             | Self::Mixed
+            | Self::Camera
             | Self::Other(_) => None,
         }
     }
@@ -63,6 +67,7 @@ impl TrackType {
             Self::PluginEffect => "plugin_effect",
             Self::Adcube => "adcube",
             Self::Mixed => "mixed",
+            Self::Camera => "camera",
             Self::Other(name) => name,
         }
     }
@@ -84,6 +89,7 @@ impl TrackType {
             "plugin_effect" => Self::PluginEffect,
             "adcube" => Self::Adcube,
             "mixed" => Self::Mixed,
+            "camera" => Self::Camera,
             _ => return None,
         })
     }

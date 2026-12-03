@@ -8,6 +8,8 @@ struct StackMask {
     art0: vec4<f32>,
     // picture width, height
     art1: vec4<f32>,
+    // The frame's divisor row, as CanvasMask's.
+    frame2: vec4<f32>,
 }
 
 struct MaskStack {
@@ -21,8 +23,9 @@ fn stack_art_at(atlas: texture_2d<f32>, x: i32, y: i32) -> f32 {
 }
 
 fn stack_art(m: StackMask, atlas: texture_2d<f32>, pixel: vec2<f32>) -> f32 {
-    let u = m.frame0.x * pixel.x + m.frame0.y * pixel.y + m.frame0.z;
-    let v = m.frame0.w * pixel.x + m.frame1.x * pixel.y + m.frame1.y;
+    let point = mask_frame_point(m.frame0, m.frame1, m.frame2, pixel);
+    let u = point.x;
+    let v = point.y;
     let turn = radians(m.shape1.x);
     let s = sin(turn);
     let c = cos(turn);
@@ -63,13 +66,18 @@ fn stack_one(m: StackMask, atlas: texture_2d<f32>, pixel: vec2<f32>) -> f32 {
     if (m.art0.y > 0.5) {
         return stack_art(m, atlas, pixel);
     }
-    return mask_coverage(CanvasMask(m.frame0, m.frame1, m.shape0, m.shape1), pixel);
+    return mask_coverage(CanvasMask(m.frame0, m.frame1, m.shape0, m.shape1, m.frame2), pixel);
 }
 
 fn mask_stack(stack: MaskStack, atlas: texture_2d<f32>, pixel: vec2<f32>) -> f32 {
     let count = u32(stack.head.x + 0.5);
     if (count == 0u) {
         return 1.0;
+    }
+    // Behind the camera the layer is not drawn, and its masks keep nothing.
+    let first = stack.masks[0];
+    if (mask_frame_point(first.frame0, first.frame1, first.frame2, pixel).z < 0.5) {
+        return 0.0;
     }
     var kept = stack.head.y;
     for (var index = 0u; index < min(count, 8u); index = index + 1u) {

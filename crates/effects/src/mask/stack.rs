@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use super::{CanvasMask, Mask};
+use super::{CANVAS_MASK_FLOATS, CanvasMask, Mask, MaskFrame, frame_point, scaled_frame};
 
 /// The most masks one pass joins: a clip lists at most eight of a kind.
 pub const MAX_STACK: usize = 8;
@@ -16,8 +16,9 @@ pub const MAX_STACK: usize = 8;
 /// Floats in the uniform block: a head, then each mask.
 pub const STACK_FLOATS: usize = 4 + MAX_STACK * MASK_FLOATS;
 
-/// Floats for one mask: its [`CanvasMask`] and its art.
-const MASK_FLOATS: usize = 24;
+/// Floats for one mask: its [`CanvasMask`] but the frame's last row, its
+/// art, then that row.
+const MASK_FLOATS: usize = 28;
 
 /// A drawn mask's coverage, one byte a pixel, row by row from the top. It
 /// covers the mask's box `reach` times over each way, so a feather may
@@ -127,7 +128,7 @@ pub fn drawn_coverage(masks: &[DrawnMask], u: f32, v: f32) -> f32 {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CanvasMasks {
     pub masks: Vec<DrawnMask>,
-    pub frame: [f32; 6],
+    pub frame: MaskFrame,
 }
 
 impl From<CanvasMask> for CanvasMasks {
@@ -143,18 +144,21 @@ impl CanvasMasks {
     /// How much the masks keep at canvas pixel centre `(x, y)`.
     #[must_use]
     pub fn coverage_at(&self, x: f32, y: f32) -> f32 {
-        let [a, b, c, d, e, f] = self.frame;
-        drawn_coverage(&self.masks, a * x + b * y + c, d * x + e * y + f)
+        if self.masks.is_empty() {
+            return drawn_coverage(&self.masks, 0.0, 0.0);
+        }
+        // Behind the camera the layer is not drawn, and its masks keep
+        // nothing.
+        frame_point(self.frame, x, y).map_or(0.0, |(u, v)| drawn_coverage(&self.masks, u, v))
     }
 
     /// The masks on `frame` scaled for a canvas `sx` and `sy` times the
     /// size each way.
     #[must_use]
     pub fn scaled(&self, sx: f32, sy: f32) -> Self {
-        let [a, b, c, d, e, f] = self.frame;
         Self {
             masks: self.masks.clone(),
-            frame: [a / sx, b / sy, c, d / sx, e / sy, f],
+            frame: scaled_frame(self.frame, sx, sy),
         }
     }
 
@@ -205,7 +209,9 @@ impl CanvasMasks {
                 mask: drawn.mask,
                 frame: self.frame,
             };
-            values[at..at + 16].copy_from_slice(&one.uniform());
+            let packed = one.uniform();
+            values[at..at + 16].copy_from_slice(&packed[..16]);
+            values[at + 24..at + 28].copy_from_slice(&packed[16..CANVAS_MASK_FLOATS]);
             let mode = super::MaskMode::ALL
                 .iter()
                 .position(|mode| *mode == drawn.mask.mode)
@@ -358,7 +364,7 @@ mod tests {
                 },
                 DrawnMask::shape(Mask::new(MaskShape::Brush)),
             ],
-            frame: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            frame: super::super::flat_frame([1.0, 0.0, 0.0, 0.0, 1.0, 0.0]),
         };
         let (width, height, bytes) = masks.atlas();
         assert_eq!((width, height), (4, 5));
@@ -367,7 +373,12 @@ mod tests {
         let uniform = masks.uniform();
         assert_eq!(uniform.len(), STACK_FLOATS);
         assert_eq!(&uniform[..2], &[4.0, 0.0]);
-        let mask = |index: usize| &uniform[4 + index * 24..4 + (index + 1) * 24];
+        let mask = |index: usize| &uniform[4 + index * 28..4 + (index + 1) * 28];
+        assert_eq!(
+            &mask(0)[24..28],
+            &[0.0, 0.0, 1.0, 0.0],
+            "the frame's last row"
+        );
         assert_eq!(&mask(0)[16..22], &[0.0, 1.0, 1.0, 0.0, 4.0, 2.0]);
         assert_eq!(&mask(1)[16..18], &[2.0, 0.0]);
         assert_eq!(&mask(2)[16..22], &[0.0, 1.0, 1.5, 2.0, 2.0, 3.0]);
@@ -375,7 +386,7 @@ mod tests {
         // No pictures, a one pixel atlas; one mask, as one mask was.
         let one = CanvasMasks::from(CanvasMask {
             mask: Mask::new(MaskShape::Circle),
-            frame: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            frame: super::super::flat_frame([1.0, 0.0, 0.0, 0.0, 1.0, 0.0]),
         });
         assert_eq!(one.atlas(), (1, 1, vec![0]));
         assert_eq!(&one.uniform()[..2], &[1.0, 0.0]);

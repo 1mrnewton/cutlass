@@ -2,6 +2,8 @@ mod adjust;
 mod animation;
 mod beat;
 mod blend;
+mod camera;
+pub use camera::SPREAD_BLUR;
 mod canvas;
 mod chroma;
 mod color;
@@ -39,6 +41,7 @@ mod reverse;
 mod rotate;
 mod shape;
 mod slip;
+mod solid;
 mod speed;
 mod split;
 mod stable;
@@ -147,6 +150,20 @@ pub enum EditError {
     ClosedTemplate,
     /// A track with this id is already on the draft, or this type cannot be a lane.
     TrackKind,
+    /// A colour clip's colour is not `#RRGGBB`.
+    SolidColor,
+    /// The named row holds another kind of clip than the one being put
+    /// there: `row` is its kind, `wants` the kind the clip goes on.
+    RowKind {
+        row: &'static str,
+        wants: &'static str,
+    },
+    /// A new lane's id is already a row's: `row` is that row's kind, and
+    /// `main` says it is the main row.
+    TrackUsed {
+        row: &'static str,
+        main: bool,
+    },
     /// The index is outside the block a new lane of its kind opens in:
     /// audio under the main track, every other kind above it.
     LaneIndex,
@@ -154,6 +171,17 @@ pub enum EditError {
     MainTrack,
     /// The rotation is not a finite number of degrees.
     Angle,
+    /// A clip's depth or tilt is not a finite number.
+    Space,
+    /// A camera's lens is not a finite length above 0 mm.
+    Lens,
+    /// A camera's focus is not a finite depth, or its blur is not from 0
+    /// to 1.
+    Focus,
+    /// A camera's iris is not round (0) or 3 to 9 blades.
+    Blades,
+    /// The camera move is not one Cutlass ships.
+    CameraPreset,
     /// The pivot is not a finite number, or is further from the picture's
     /// middle than [`rotate::PIVOT_REACH`] half sizes.
     Pivot,
@@ -317,11 +345,36 @@ impl std::fmt::Display for EditError {
             Self::TemplateMark => "that template mark does not fit this kind of clip",
             Self::ClosedTemplate => "a template stays one clip and is not ungrouped",
             Self::TrackKind => "the track id is already used, or that kind cannot be a track",
+            Self::SolidColor => "a colour clip's colour is #RRGGBB",
+            Self::RowKind { row, wants } => {
+                return write!(
+                    formatter,
+                    "that row is a {row} row; this clip goes on a {wants} row (name a new row id and one is made)"
+                );
+            }
+            Self::TrackUsed { row, main } => {
+                return if *main {
+                    write!(
+                        formatter,
+                        "that id is the main row's ({row}, there in every project); place on it, or give the new lane another id"
+                    )
+                } else {
+                    write!(
+                        formatter,
+                        "that id is already a row's ({row}); place on it, or give the new lane another id"
+                    )
+                };
+            }
             Self::LaneIndex => {
                 "the index is outside where that kind of lane goes: audio lanes go under the main track, every other kind above it"
             }
             Self::MainTrack => "the main track cannot be removed",
             Self::Angle => "the rotation is not a finite number of degrees",
+            Self::Space => "the depth or a tilt is not a finite number",
+            Self::Lens => "the lens is not a finite length above 0 mm",
+            Self::Focus => "the focus is not a finite depth, or the blur is not from 0 to 1",
+            Self::Blades => "the iris is not round (0) or 3 to 9 blades",
+            Self::CameraPreset => "that camera move is not one Cutlass ships",
             Self::Pivot => {
                 "the pivot is not a finite number, or is more than 8 half sizes from the middle"
             }
@@ -767,6 +820,21 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             content,
             face,
         ),
+        Request::AddColor {
+            track_id,
+            segment_id,
+            material_id,
+            start,
+            duration,
+            color,
+        } => solid::add_color(
+            draft,
+            track_id,
+            segment_id,
+            material_id,
+            TimeRange::new(start.0, duration.0),
+            color,
+        ),
         Request::AddShape {
             track_id,
             segment_id,
@@ -873,6 +941,50 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             material_id,
             TimeRange::new(start.0, duration.0),
         ),
+        Request::AddCamera {
+            track_id,
+            segment_id,
+            material_id,
+            start,
+            duration,
+            lens,
+            preset,
+        } => camera::add_camera(
+            draft,
+            track_id,
+            segment_id,
+            material_id,
+            TimeRange::new(start.0, duration.0),
+            *lens,
+            preset.as_deref(),
+        ),
+        Request::SetCameraPreset { segment_id, preset } => {
+            camera::set_camera_preset(draft, segment_id, preset.as_deref())
+        }
+        Request::SetCameraLens { segment_id, lens } => {
+            camera::set_camera_lens(draft, segment_id, *lens)
+        }
+        Request::SetCameraFocus {
+            segment_id,
+            depth,
+            blur,
+        } => camera::set_camera_focus(draft, segment_id, *depth, *blur),
+        Request::SetCameraBlades { segment_id, blades } => {
+            camera::set_camera_blades(draft, segment_id, *blades)
+        }
+        Request::SetSpace {
+            segment_id,
+            on,
+            z,
+            rotation_x,
+            rotation_y,
+        } => camera::set_space(draft, segment_id, *on, *z, *rotation_x, *rotation_y),
+        Request::SetPivotDepth { segment_id, depth } => {
+            camera::set_pivot_depth(draft, segment_id, *depth)
+        }
+        Request::SetHideBack { segment_id, hide } => {
+            camera::set_hide_back(draft, segment_id, *hide)
+        }
         Request::AddFilter {
             track_id,
             segment_id,
@@ -1131,15 +1243,17 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             y,
             scale,
             rotation,
+            key,
         } => keyframe::key_pose(
             draft,
             segment_id,
             *offset,
-            keyframe::Pose {
+            keyframe::PoseChange {
                 x: *x,
                 y: *y,
                 scale: *scale,
                 rotation: *rotation,
+                key: *key,
             },
         ),
         Request::Import { medium } => import::import(draft, medium.clone()),

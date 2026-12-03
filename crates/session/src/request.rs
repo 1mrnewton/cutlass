@@ -551,6 +551,18 @@ pub enum Request {
         content: String,
         face: String,
     },
+    /// Place a new clip of one `color` (`#RRGGBB`) from `start` for
+    /// `duration` on picture row `track_id`, a video row made when it is
+    /// missing. Flat it fills the canvas; put in 3D it is a card the
+    /// canvas's size.
+    AddColor {
+        track_id: TrackId,
+        segment_id: SegmentId,
+        material_id: MaterialId,
+        start: Micros,
+        duration: Micros,
+        color: String,
+    },
     /// Place a new `kind` shape from `start` for `duration` on `track_id`,
     /// a sticker row made when it is missing.
     AddShape {
@@ -669,6 +681,75 @@ pub enum Request {
         start: Micros,
         duration: Micros,
     },
+    /// Put a camera from `start` for `duration` on `track_id`, a camera row
+    /// made at the top when it is missing, its lens `lens` mm on a 36 mm
+    /// frame (50 sees the canvas as it is). The top camera at a time sees
+    /// every clip in 3D. It stands where the default camera does: move it
+    /// with [`Request::SetPosition`], [`Request::SetSpace`] (depth, tilt
+    /// looking up, turn looking right) and [`Request::SetRotation`] (roll),
+    /// and key it like any clip; `KFTypeCameraLens` keys the lens.
+    ///
+    /// With `preset`, a Cutlass camera move (`cutlass-camera-push-in` and
+    /// the rest of [`cutlass_model::CAMERA_PRESETS`]) plays across it, and
+    /// the picture clips under it are put in 3D so it sees them. When
+    /// none of them is off the canvas plane yet, their rows are spread in
+    /// depth, the bottom row farthest, each sized and placed so the camera
+    /// at rest sees them as they were flat, and the camera draws the rows
+    /// behind the top one a little softer the farther back they are (a
+    /// blur of 0.3, focused on the canvas plane; see
+    /// [`Request::SetCameraFocus`]).
+    AddCamera {
+        track_id: TrackId,
+        segment_id: SegmentId,
+        material_id: MaterialId,
+        start: Micros,
+        duration: Micros,
+        lens: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preset: Option<String>,
+    },
+    /// Play a Cutlass camera move across the camera clip, or take it off
+    /// with `None`. The clips it sees are left as they are.
+    SetCameraPreset {
+        segment_id: SegmentId,
+        preset: Option<String>,
+    },
+    /// Set a camera clip's lens, in mm on a 36 mm frame.
+    SetCameraLens { segment_id: SegmentId, lens: f64 },
+    /// Set what a camera clip keeps sharp: `depth` in the scene in half
+    /// canvas widths toward the viewer, as a clip's depth is (0 is the
+    /// canvas plane), and `blur` from 0 (all sharp) to 1, how soft the
+    /// clips off that depth are drawn. `KFTypeCameraFocus` and
+    /// `KFTypeCameraBlur` key them.
+    SetCameraFocus {
+        segment_id: SegmentId,
+        depth: f64,
+        blur: f64,
+    },
+    /// Set the blades of a camera clip's iris, which shape what it draws
+    /// off its focus: 0 for a round opening, else 3 to 9, straight edges
+    /// with a corner at the top.
+    SetCameraBlades { segment_id: SegmentId, blades: u8 },
+    /// Draw the clip in 3D (`on`) or flat, with its depth `z` toward the
+    /// viewer in half canvas widths and its tilts in degrees: `rotation_x`
+    /// tips its top away, `rotation_y` turns its right edge away. On a
+    /// camera they are its depth, its tilt looking up and its turn looking
+    /// right, and it stays in 3D. Flat, the values are kept.
+    SetSpace {
+        segment_id: SegmentId,
+        on: bool,
+        z: f64,
+        rotation_x: f64,
+        rotation_y: f64,
+    },
+    /// Put the point a clip in 3D tilts and turns about `depth` toward the
+    /// viewer from the card, in half canvas widths: 0 is the card's own
+    /// pivot, and a negative depth a point behind it, round which a turn
+    /// swings the card as a carousel's cards go round. Not on a camera.
+    SetPivotDepth { segment_id: SegmentId, depth: f64 },
+    /// Leave a clip in 3D out while the camera sees its back (`hide`), or
+    /// draw its back mirrored as before. Not on a camera.
+    SetHideBack { segment_id: SegmentId, hide: bool },
     /// Put the bundled filter `filter_id`, such as `look/warm`, from `start`
     /// for `duration` on `track_id`, a filter row made when it is missing.
     /// It runs over every picture below it; its strength is set with
@@ -965,7 +1046,7 @@ pub enum Request {
     /// Ease the span that ends at the key `offset` from the clip's start
     /// along the Graphs panel curve named `graph`, or make it straight with
     /// `None`. Only the keys on `properties` are eased; none eases every
-    /// pose key, as before.
+    /// pose key there, or every key there when no pose key is.
     SetKeyframeGraph {
         segment_id: SegmentId,
         offset: Micros,
@@ -984,14 +1065,22 @@ pub enum Request {
     /// Change the picture's place, size, and turn at `offset` from the
     /// clip's start. Each part that changed is keyed there when it already
     /// has keys and stored, as the three requests above do, when it has
-    /// none. A part that did not change is left alone.
+    /// none. A part that did not change, or is `None`, is left alone. With
+    /// `key` each part given is keyed there whether or not it has keys yet
+    /// or changed, so two of them start an animation.
     KeyPose {
         segment_id: SegmentId,
         offset: Micros,
-        x: f64,
-        y: f64,
-        scale: f64,
-        rotation: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scale: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rotation: Option<f64>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        key: bool,
     },
     /// Add a material to the library. This does not place a segment.
     Import { medium: ImportedMedium },
@@ -1248,4 +1337,12 @@ impl From<TrackedMaskForm> for TrackedMask {
             },
         }
     }
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
+const fn is_false(value: &bool) -> bool {
+    !*value
 }

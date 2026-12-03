@@ -665,29 +665,59 @@ fn smoothstep(low: f32, high: f32, value: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// The map from a canvas pixel to a layer's own frame, where a mask's
+/// shape is measured: `((a·x + b·y + c) / w, (d·x + e·y + f) / w)` with
+/// `w = g·x + h·y + i`. A flat layer's has `(g, h, i)` = `(0, 0, 1)`; a
+/// layer seen at an angle through the camera divides, and has no point of
+/// its own where `w` is 0 or less, behind the camera.
+pub type MaskFrame = [f32; 9];
+
+/// The frame `(a·x + b·y + c, d·x + e·y + f)` of a flat layer.
+#[must_use]
+pub const fn flat_frame([a, b, c, d, e, f]: [f32; 6]) -> MaskFrame {
+    [a, b, c, d, e, f, 0.0, 0.0, 1.0]
+}
+
+/// The layer point at canvas point `(x, y)`: nothing behind the camera.
+#[must_use]
+pub fn frame_point(frame: MaskFrame, x: f32, y: f32) -> Option<(f32, f32)> {
+    let [a, b, c, d, e, f, g, h, i] = frame;
+    let w = g * x + h * y + i;
+    if !(w.is_finite() && w > 0.0) {
+        return None;
+    }
+    Some(((a * x + b * y + c) / w, (d * x + e * y + f) / w))
+}
+
+/// `frame` read from a canvas `sx` and `sy` times the size each way.
+#[must_use]
+pub fn scaled_frame(frame: MaskFrame, sx: f32, sy: f32) -> MaskFrame {
+    let [a, b, c, d, e, f, g, h, i] = frame;
+    [a / sx, b / sy, c, d / sx, e / sy, f, g / sx, h / sy, i]
+}
+
 /// A mask placed on the canvas: `frame` takes a canvas pixel to the
-/// layer's own frame, where the shape is measured, as
-/// `(a·x + b·y + c, d·x + e·y + f)`.
+/// layer's own frame, where the shape is measured.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CanvasMask {
     pub mask: Mask,
-    pub frame: [f32; 6],
+    pub frame: MaskFrame,
 }
 
 impl CanvasMask {
     /// How much of the layer's work shows at canvas pixel centre `(x, y)`.
+    /// Behind the camera the layer is not drawn, and the mask keeps
+    /// nothing.
     #[must_use]
     pub fn coverage_at(&self, x: f32, y: f32) -> f32 {
-        let [a, b, c, d, e, f] = self.frame;
-        self.mask
-            .coverage(a * x + b * y + c, d * x + e * y + f)
-            .clamp(0.0, 1.0)
+        frame_point(self.frame, x, y).map_or(0.0, |(u, v)| self.mask.coverage(u, v).clamp(0.0, 1.0))
     }
 
-    /// The sixteen numbers [`MASK_WGSL`]'s `CanvasMask` holds.
+    /// The [`CANVAS_MASK_FLOATS`] numbers [`MASK_WGSL`]'s `CanvasMask`
+    /// holds.
     #[must_use]
-    pub fn uniform(&self) -> [f32; 16] {
-        let [a, b, c, d, e, f] = self.frame;
+    pub fn uniform(&self) -> [f32; CANVAS_MASK_FLOATS] {
+        let [a, b, c, d, e, f, g, h, i] = self.frame;
         let shape = MaskShape::ALL
             .iter()
             .position(|shape| *shape == self.mask.shape)
@@ -712,9 +742,16 @@ impl CanvasMask {
             m.feather,
             m.round,
             0.0,
+            g,
+            h,
+            i,
+            0.0,
         ]
     }
 }
+
+/// Floats in [`MASK_WGSL`]'s `CanvasMask`.
+pub const CANVAS_MASK_FLOATS: usize = 20;
 
 /// [`Mask::coverage`] for a GPU pass, measured at a canvas pixel through a
 /// [`CanvasMask`]. Kept beside the CPU arithmetic so the two change

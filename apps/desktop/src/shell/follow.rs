@@ -1031,6 +1031,7 @@ impl Shell {
                 width: f64::NAN,
                 height: f64::NAN,
                 turn: 0.0,
+                seen: None,
             });
         let canvas_box = Some(first_box(&stage, canvas));
         self.tracking = Some(Tracking {

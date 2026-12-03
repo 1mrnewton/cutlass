@@ -16,7 +16,7 @@
 
 use cutlass_decode::Surface;
 use cutlass_effects::Step;
-use cutlass_gpu::{Affine, Placement, ToneCurve, YuvMatrix, YuvTone};
+use cutlass_gpu::{Affine, Placement, Projective, ToneCurve, YuvMatrix, YuvTone};
 
 use crate::pool::{Bind, Pool, TextureKey};
 use crate::{CANVAS_FORMAT, RenderError};
@@ -163,6 +163,10 @@ pub enum Layer<'a> {
     /// Everything drawn before it in the same list, kept only where a
     /// clip's selection is.
     Select(crate::Selected<'a>),
+    /// Everything drawn before it in the same list, softened as a clip off
+    /// the camera's focus is: each pixel the mean of a disc as wide as the
+    /// field says there, for the full canvas.
+    Defocus(cutlass_eval::DefocusField),
     /// Everything drawn before it in the same list, lit again from a depth
     /// picture stretched to the canvas. It reads the canvas at the size it
     /// is drawn, so it belongs on a [`Layer::Nested`] canvas, which is
@@ -223,7 +227,7 @@ pub(crate) struct Uploaded {
 const SHADER: &str = include_str!("../shaders/layer.wgsl");
 
 /// Bytes in [`SHADER`]'s `Params`.
-const PARAMS: u64 = 12 * 16;
+const PARAMS: u64 = 13 * 16;
 
 pub(crate) struct Pipelines {
     pipeline: wgpu::RenderPipeline,
@@ -411,6 +415,15 @@ impl Pipelines {
                 0.0,
             ]
         };
+        let projective_row = |map: Projective, index: usize| {
+            let m = map.0;
+            [
+                m[index * 3] as f32,
+                m[index * 3 + 1] as f32,
+                m[index * 3 + 2] as f32,
+                0.0,
+            ]
+        };
         let tone = uploaded.tone;
         let curve = |curve| match curve {
             ToneCurve::Rec709 => 0.0,
@@ -423,9 +436,9 @@ impl Pipelines {
             let r = adapt[index];
             [r[0] as f32, r[1] as f32, r[2] as f32, flag]
         };
-        let values: [[f32; 4]; 12] = [
-            row(placement.to_picture, 0),
-            row(placement.to_picture, 1),
+        let values: [[f32; 4]; 13] = [
+            projective_row(placement.to_picture, 0),
+            projective_row(placement.to_picture, 1),
             row(placement.to_oriented, 0),
             row(placement.to_oriented, 1),
             row(placement.to_texture, 0),
@@ -462,6 +475,7 @@ impl Pipelines {
                 },
             ),
             adapt_row(2, if tone.full_range { 1.0 } else { 0.0 }),
+            projective_row(placement.to_picture, 2),
         ];
         let mut bytes = Vec::with_capacity(PARAMS as usize);
         for value in values.iter().flatten() {

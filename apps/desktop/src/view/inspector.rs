@@ -115,6 +115,7 @@ fn tab_labels(panel: Panel) -> &'static [&'static str] {
         Panel::Effect => &["Effect"],
         Panel::Filter => &["Filter"],
         Panel::Adjust => &["Adjust"],
+        Panel::Camera => &["Camera"],
         Panel::Other => &["Clip"],
     }
 }
@@ -156,6 +157,11 @@ pub(super) fn clip_tabs(shell: &Shell, ui: &mut Ui, view: &mut ViewState, inspec
             ]
             .into_iter()
             .chain(matches!(panel, Panel::Text | Panel::Caption).then_some("blend"))
+            .chain(
+                super::camera::SECTIONS
+                    .into_iter()
+                    .filter(|_| panel == Panel::Camera),
+            )
             .map(str::to_owned)
             .collect(),
             tiles: std::mem::take(&mut state.tiles),
@@ -228,6 +234,7 @@ pub(super) fn clip_panel(
         Panel::Effect => effect_panel(shell, ui, state, inspection, false),
         Panel::Filter => effect_panel(shell, ui, state, inspection, true),
         Panel::Adjust => adjust_panel(shell, ui, state, inspection),
+        Panel::Camera => super::camera::camera_panel(shell, ui, state),
         Panel::Other => note(ui, &inspection.material),
     });
 }
@@ -847,9 +854,22 @@ fn transform(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspect
     placement(shell, ui, state, inspection, "Transform", None, false);
 }
 
-/// The clip's place on the canvas. With `size`, a shape's own size comes
-/// first, in canvas pixels.
+/// The clip's place on the canvas, then its 3D section. With `size`, a
+/// shape's own size comes first, in canvas pixels.
 pub(super) fn placement(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    state: &mut InspectorState,
+    inspection: &Inspection,
+    title: &str,
+    rotate_label: Option<&str>,
+    size: bool,
+) {
+    flat_placement(shell, ui, state, inspection, title, rotate_label, size);
+    super::space::space_section(shell, ui, state);
+}
+
+fn flat_placement(
     shell: &mut Shell,
     ui: &mut Ui,
     state: &mut InspectorState,
@@ -945,7 +965,7 @@ pub(super) fn placement(
             send(shell, |shell| shell.set_rotation(value));
         }
         if keys.is_some() {
-            ease_rows(shell, ui, state);
+            ease_rows(shell, ui, state, &EASED_PARTS);
         }
         if rotate_label == Some("Rotate") {
             use cutlass_editor::StageAlign;
@@ -1674,18 +1694,25 @@ fn key_buttons(ui: &mut Ui, keys: &cutlass_editor::ClipKeys, playhead: Micros) -
 /// each curve drawn in its tile, the one easing the span outlined. A
 /// press answers the curve to ease along, or `None` inside for none.
 /// The pose parts the Graphs row can ease, and their names on its chips.
-const EASED_PARTS: [(KeyedSetting, &str); 4] = [
+pub(super) const EASED_PARTS: [(KeyedSetting, &str); 4] = [
     (KeyedSetting::Position, "Position"),
     (KeyedSetting::Scale, "Scale"),
     (KeyedSetting::Rotation, "Rotate"),
     (KeyedSetting::Opacity, "Opacity"),
 ];
 
-/// A chip for each pose part with keys on both sides of the playhead, and
-/// the Graphs row for the one picked: a curve eases that part's keys only.
-fn ease_rows(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
-    let parts: Vec<(KeyedSetting, &str, cutlass_editor::ClipKeys)> = EASED_PARTS
-        .into_iter()
+/// A chip for each of `eased` (a setting and its chip's name) with keys
+/// on both sides of the playhead, and the Graphs row for the one picked: a
+/// curve eases that setting's keys only.
+pub(super) fn ease_rows(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    state: &mut InspectorState,
+    eased: &[(KeyedSetting, &'static str)],
+) {
+    let parts: Vec<(KeyedSetting, &str, cutlass_editor::ClipKeys)> = eased
+        .iter()
+        .copied()
         .filter_map(|(part, name)| {
             let keys = shell.setting_keys(part)?;
             keys.span.is_some().then_some((part, name, keys))

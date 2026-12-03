@@ -100,7 +100,7 @@ fn put_shape(
     }
     if let Some(track) = draft.tracks.iter().find(|track| &track.id == track_id) {
         if !matches!(track.kind, TrackType::Sticker) {
-            return Err(EditError::TrackKind);
+            return Err(super::track::wrong_row(&track.kind, &TrackType::Sticker));
         }
         ensure_unlocked(track.attribute)?;
     } else {
@@ -516,7 +516,17 @@ mod tests {
                 TimeRange::new(0, 1_000_000),
                 ShapeKind::Circle,
             ),
-            Err(EditError::TrackKind)
+            Err(EditError::RowKind {
+                row: "video",
+                wants: "sticker"
+            })
         );
+        // The refusal says where the shape goes.
+        let said = EditError::RowKind {
+            row: "video",
+            wants: "sticker",
+        }
+        .to_string();
+        assert!(said.contains("goes on a sticker row"), "{said}");
     }
 }

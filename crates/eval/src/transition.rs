@@ -84,7 +84,9 @@ impl Prepared {
     }
 }
 
-/// Pictures for the side of each cut that does not cover `time`.
+/// Pictures for the side of each cut that does not cover `time`, and for
+/// a compound clip that covers it when compounds are left for the GPU:
+/// the mix is made on the CPU, so both sides need their pixels.
 pub(crate) fn prepare<D: Device>(
     draft: &Draft,
     store: &dyn PackageStore,
@@ -119,6 +121,20 @@ pub(crate) fn prepare<D: Device>(
                 }
             }
             _ => {}
+        }
+        let (track, segment) = cut.cover();
+        if pass.gpu
+            && let Some(covering) = draft
+                .tracks
+                .get(track)
+                .and_then(|item| item.segments.get(segment))
+            && matches!(
+                draft.materials.get(covering.material_id.as_str()),
+                Some(MaterialRef::Draft(_))
+            )
+            && let Some(bytes) = picture_at(draft, covering, time, pass)?
+        {
+            pictures.insert((track, segment), bytes);
         }
     }
     Ok(Prepared { cuts, pictures })
@@ -455,6 +471,105 @@ mod tests {
     }
 
     #[test]
+    fn each_side_of_a_transition_keeps_its_own_mask() {
+        // A red clip dissolving into a blue one cut to a circle.
+        let mut draft = two_colors(100, 100, 10, true);
+        draft.canvas_config.width = 32;
+        draft.canvas_config.height = 32;
+        draft.materials.transitions[0].effect_id = "cutlass-dissolve".to_owned();
+        let mask = cutlass_effects::Mask::new(cutlass_effects::MaskShape::Circle);
+        draft
+            .materials
+            .common_mask
+            .push(cutlass_model::RawMaterial {
+                id: "round".into(),
+                kind: cutlass_effects::MASK.to_owned(),
+                fields: mask.to_fields(),
+            });
+        draft.tracks[0].segments[1]
+            .extra_material_refs
+            .push("round".into());
+        let at = |time: i64, x: usize, y: usize| -> [u8; 4] {
+            let mut device = SoftwareDevice::new();
+            let rgba = frame(
+                &Snapshot::new(&draft),
+                Micros(time),
+                &mut device,
+                &ReaderFactory::new(),
+                &mut OpenClips::new(),
+                0,
+            )
+            .expect("frame")
+            .rgba;
+            let i = (y * 32 + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+        // Before the cut (the red clip covers the time) and after it (the
+        // blue one does): blue only inside its circle, and red, unmasked,
+        // in the corner too.
+        for time in [98, 101] {
+            let (corner, middle) = (at(time, 0, 0), at(time, 16, 16));
+            assert_eq!(corner[2], 0, "no blue past its mask at {time}: {corner:?}");
+            assert!(
+                corner[0] > 40,
+                "the red clip is not cut by the blue's mask at {time}: {corner:?}"
+            );
+            assert!(
+                middle[0] > 40 && middle[2] > 40,
+                "both inside at {time}: {middle:?}"
+            );
+        }
+        // On the GPU: the two sides arrive cut, and no mask is run over
+        // the mix (the covering clip's would cut the other side).
+        for time in [98, 101] {
+            let layers = crate::frame::layers_in(
+                &Snapshot::new(&draft),
+                Micros(time),
+                &mut SoftwareDevice::new(),
+                &ReaderFactory::new(),
+                &mut OpenClips::new(),
+                0,
+                None,
+            )
+            .expect("layers");
+            let flat = format!("{:?}", layers.layers);
+            assert!(!flat.contains("Cut("), "no mask over the mix at {time}");
+            let (outgoing, incoming) = layers
+                .layers
+                .iter()
+                .find_map(|layer| match &layer.source {
+                    crate::GpuSource::Transition {
+                        outgoing, incoming, ..
+                    } => Some((outgoing.rgba()[..4].to_vec(), incoming.rgba()[..4].to_vec())),
+                    _ => None,
+                })
+                .or_else(|| {
+                    layers.layers.iter().find_map(|layer| match &layer.source {
+                        crate::GpuSource::Nested(child) => {
+                            child.layers.iter().find_map(|inner| match &inner.source {
+                                crate::GpuSource::Transition {
+                                    outgoing, incoming, ..
+                                } => Some((
+                                    outgoing.rgba()[..4].to_vec(),
+                                    incoming.rgba()[..4].to_vec(),
+                                )),
+                                _ => None,
+                            })
+                        }
+                        _ => None,
+                    })
+                })
+                .expect("a transition layer");
+            assert_eq!(
+                outgoing,
+                [255, 0, 0, 255],
+                "the red corner, whole, at {time}"
+            );
+            assert_eq!(incoming[3], 0, "the blue corner, cut away, at {time}");
+        }
+    }
+
+    #[test]
     fn a_missing_package_stays_a_hard_cut_and_a_fade_mixes() {
         let draft = palette(100, 100, 10, false);
         let before = draft.clone();
@@ -522,6 +637,74 @@ mod tests {
         let store = publish("transition-fade");
         assert_eq!(pixels(&draft, None, 95), [255, 0, 0, 255]);
         assert_eq!(pixels(&draft, Some(&store), 95), [128, 0, 128, 255]);
+    }
+
+    #[test]
+    fn two_compound_clips_mix_on_the_gpu_on_either_side_of_the_cut() {
+        // Two scenes, each a compound of one colour, joined by a dissolve.
+        let scene = |id: &str, color: &str| {
+            let mut child = Draft::empty(id);
+            child.canvas_config.width = 4;
+            child.canvas_config.height = 4;
+            child.materials.material_colors.push(MaterialColorConfig {
+                id: "ground".into(),
+                is_color_clip: true,
+                solid_color: color.to_owned(),
+                ..MaterialColorConfig::default()
+            });
+            child.tracks[0]
+                .segments
+                .push(Segment::new("ground", "ground", TimeRange::new(0, 100)));
+            MaterialDraft {
+                id: id.into(),
+                draft: Some(Box::new(child)),
+                ..MaterialDraft::default()
+            }
+        };
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 4;
+        draft.canvas_config.height = 4;
+        draft.materials.drafts.push(scene("red", "0xFFFF0000"));
+        draft.materials.drafts.push(scene("blue", "0xFF0000FF"));
+        for (id, start) in [("red", 0), ("blue", 100)] {
+            let mut segment = Segment::new(id, id, TimeRange::new(start, 100));
+            segment.source_range = Some(TimeRange::new(0, 100));
+            draft.tracks[0].segments.push(segment);
+        }
+        draft.tracks[0].segments[0]
+            .extra_material_refs
+            .push("blend".into());
+        draft.materials.transitions.push(MaterialTransition {
+            id: "blend".into(),
+            effect_id: "cutlass-dissolve".to_owned(),
+            duration: Micros(10),
+            is_overlap: true,
+            ..MaterialTransition::default()
+        });
+        for time in [98, 101] {
+            let layers = crate::frame::layers_in(
+                &Snapshot::new(&draft),
+                Micros(time),
+                &mut SoftwareDevice::new(),
+                &ReaderFactory::new(),
+                &mut OpenClips::new(),
+                0,
+                None,
+            )
+            .expect("layers");
+            let (outgoing, incoming) = layers
+                .layers
+                .iter()
+                .find_map(|layer| match &layer.source {
+                    crate::GpuSource::Transition {
+                        outgoing, incoming, ..
+                    } => Some((outgoing.rgba()[..4].to_vec(), incoming.rgba()[..4].to_vec())),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no transition at {time}: {:?}", layers.layers));
+            assert_eq!(outgoing, [255, 0, 0, 255], "the red scene at {time}");
+            assert_eq!(incoming, [0, 0, 255, 255], "the blue scene at {time}");
+        }
     }
 
     #[test]

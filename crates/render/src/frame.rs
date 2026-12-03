@@ -103,6 +103,7 @@ fn layers_of(frame: &FrameLayers) -> Result<Vec<Layer<'_>>, RenderError> {
                 frame: cut.frame,
             }),
             GpuSource::Package(pass) => Layer::Package(pass),
+            GpuSource::Defocus(field) => Layer::Defocus(*field),
             GpuSource::Relight { depth, lighting } => Layer::Relight(crate::Relit {
                 depth: Rgba {
                     width: depth.width(),
@@ -356,14 +357,14 @@ mod tests {
         let grey: Vec<u8> = [200, 200, 200, 255].repeat((width * height) as usize);
         // Canvas pixels to the frame a full-canvas layer has: -1 to 1 across,
         // 1 at the top to -1 at the bottom.
-        let frame = [
+        let frame = cutlass_effects::flat_frame([
             2.0 / width as f32,
             0.0,
             -1.0,
             0.0,
             -2.0 / height as f32,
             1.0,
-        ];
+        ]);
         for (index, shape) in cutlass_effects::MaskShape::ALL.into_iter().enumerate() {
             let mask = cutlass_effects::CanvasMask {
                 mask: cutlass_effects::Mask {

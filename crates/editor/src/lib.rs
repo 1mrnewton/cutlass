@@ -25,6 +25,7 @@ mod fling;
 mod freeze;
 mod fresh_ids;
 mod gesture;
+mod grade_edit;
 mod group_move;
 mod hit;
 mod inspector;
@@ -101,6 +102,7 @@ pub use gesture::{
     DropGesture, DropOutcome, GestureError, GestureOutcome, MoveGesture, Placement, TrimGesture,
     TrimPlan, drop_gesture, move_gesture, placement, trim_gesture,
 };
+pub use grade_edit::{clip_grade, curve_request, hsl_requests, wheel_requests};
 pub use group_move::{ClipMove, MovePlan, NewLane, move_requests, plan_move, plan_move_between};
 pub use hit::{BadScale, Hit, Pointer, TimelineScale, hit_test};
 pub use inspector::{
@@ -111,8 +113,8 @@ pub use inspector::{
     stored_position, text_look, text_look_at, volume_db,
 };
 pub use keys::{
-    ClipKeys, KeyGraph, clip_keys, key_graphs, move_key, move_keys, remove_key, remove_keys,
-    value_keys,
+    ClipKeys, KeyGraph, clip_keys, key_graphs, key_here, move_key, move_keys, remove_key,
+    remove_keys, value_keys,
 };
 pub use lane::{Lane, lane_category, lanes, lanes_for};
 pub use library::{

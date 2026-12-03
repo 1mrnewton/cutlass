@@ -7074,30 +7074,14 @@ impl Shell {
         let segment_id = self.adjust_segment()?;
         self.refuse_locked(&segment_id)?;
         let material_id = MaterialId::new(self.fresh("hsl"));
-        let now = self.inspection().map(|inspection| inspection.grade);
-        let [hue, saturation, lightness] = values;
-        let mut requests = vec![Request::SetHsl {
-            segment_id,
-            material_id,
+        let requests = cutlass_editor::hsl_requests(
+            self.session_draft()?,
+            &segment_id,
+            self.playhead,
             color,
-            hue,
-            saturation,
-            lightness,
-        }];
-        // A keyed slider plays its keys, so a change to one keys it here.
-        for (part, value) in (0_u8..).zip(values) {
-            let was = now
-                .as_ref()
-                .and_then(|grade| grade.hsl.get(usize::from(color)))
-                .and_then(|values| values.get(usize::from(part)))
-                .map(|was| f64::from(*was));
-            if was.is_some_and(|was| (was - value).abs() > 1e-6)
-                && let Some(key) =
-                    self.key_setting_here(KeyedSetting::Hsl(color, part), vec![value])
-            {
-                requests.push(key);
-            }
-        }
+            values,
+            material_id,
+        );
         self.apply_requests(&requests)
     }
 
@@ -7110,15 +7094,12 @@ impl Shell {
         let segment_id = self.adjust_segment()?;
         self.refuse_locked(&segment_id)?;
         let material_id = MaterialId::new(self.fresh("curves"));
-        self.apply(Request::SetCurve {
-            segment_id,
+        self.apply(cutlass_editor::curve_request(
+            &segment_id,
+            channel,
+            points,
             material_id,
-            channel: channel.key().to_owned(),
-            points: points
-                .iter()
-                .map(|(x, y)| [f64::from(*x), f64::from(*y)])
-                .collect(),
-        })
+        ))
     }
 
     /// Put the `.cube` file at `path` on the selected picture at full
@@ -7367,37 +7348,14 @@ impl Shell {
         let segment_id = self.adjust_segment()?;
         self.refuse_locked(&segment_id)?;
         let material_id = MaterialId::new(self.fresh("wheels"));
-        let setting = setting.held();
-        let now = self
-            .inspection()
-            .map(|inspection| inspection.grade.wheel(wheel));
-        let mut requests = vec![Request::SetWheel {
-            segment_id,
+        let requests = cutlass_editor::wheel_requests(
+            self.session_draft()?,
+            &segment_id,
+            self.playhead,
+            wheel,
+            setting,
             material_id,
-            wheel: wheel.key().to_owned(),
-            x: f64::from(setting.x),
-            y: f64::from(setting.y),
-            luma: f64::from(setting.luma),
-        }];
-        // A keyed puck or ring plays its keys, so a change to one keys it here.
-        if let Some(now) = now {
-            if (now.x, now.y) != (setting.x, setting.y)
-                && let Some(key) = self.key_setting_here(
-                    KeyedSetting::WheelPuck(wheel),
-                    vec![f64::from(setting.x), f64::from(setting.y)],
-                )
-            {
-                requests.push(key);
-            }
-            if now.luma != setting.luma
-                && let Some(key) = self.key_setting_here(
-                    KeyedSetting::WheelLuma(wheel),
-                    vec![f64::from(setting.luma)],
-                )
-            {
-                requests.push(key);
-            }
-        }
+        );
         self.apply_requests(&requests)
     }
 

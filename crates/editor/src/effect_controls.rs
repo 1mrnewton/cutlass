@@ -8,7 +8,7 @@ use cutlass_model::{
 };
 use cutlass_session::Request;
 
-use crate::value_keys;
+use crate::key_here;
 
 fn segment<'a>(draft: &'a Draft, segment_id: &SegmentId) -> Option<&'a Segment> {
     draft
@@ -90,15 +90,9 @@ pub fn effect_control_request(
     let (recipe, _) = recipe_of(draft, segment(draft, segment_id)?)?;
     recipe.controls.iter().find(|control| control.id == id)?;
     if let Some(name) = effect_control_key(draft, segment_id, id)
-        && let Some(keys) = value_keys(draft, segment_id, time, &[name])
-        && !keys.times.is_empty()
-        && let Some(offset) = keys.offset_at(time)
+        && let Some(key) = key_here(draft, segment_id, time, &[name], &[value])
     {
-        return Some(Request::KeyValues {
-            segment_id: segment_id.clone(),
-            offset,
-            values: vec![(name.to_owned(), value)],
-        });
+        return Some(key);
     }
     Some(Request::SetEffectControl {
         segment_id: segment_id.clone(),

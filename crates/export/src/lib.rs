@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 mod config;
+mod cover;
 mod format;
 mod movie;
 mod pictures;
@@ -25,6 +26,7 @@ pub use config::{
     AudioExport, ExportError, ExportRequest, GIF_SHORT_SIDES, MAX_EDGE, MAX_FRAMES, ProresProfile,
     SidecarKind, SidecarRequest, VIDEO_SHORT_SIDES, coded_size, output_size, validate,
 };
+pub use cover::{COVER_ROWS, cover_image, picture_jpeg, write_cover};
 pub use cutlass_audio::Levels;
 pub use format::MovieFormat;
 pub use movie::{

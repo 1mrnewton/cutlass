@@ -1319,6 +1319,37 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func zoom(pixelSize: Double, factor: Double, laneWidth: Double) throws  -> Double
     
     /**
+     * The effect clip's own controls with their values at `at_us`; nil
+     * for a clip that is not an effect.
+     */
+    func effectControls(clipId: String, atUs: Int64) throws  -> [EffectControl]?
+    
+    /**
+     * How many effects "Save as preset" on the effect clip keeps together;
+     * 0 when it is not an effect.
+     */
+    func effectPresetSize(clipId: String, atUs: Int64) throws  -> UInt32
+    
+    /**
+     * Take your own effect `effect_id` off the shelf. Projects using it
+     * keep it.
+     */
+    func forgetEffectPreset(effectId: String) throws 
+    
+    /**
+     * Keep the effect clip, with the effects it runs with on its clip and
+     * their values at `at_us`, as one effect of your own named `name`,
+     * under Yours for every project. Returns its name.
+     */
+    func saveEffectPreset(clipId: String, atUs: Int64, name: String) throws  -> String
+    
+    /**
+     * Set the effect clip's control `control_id` to `value`, keyed at
+     * `at_us` when it is keyed. One undo step.
+     */
+    func setEffectControl(clipId: String, atUs: Int64, controlId: String, value: Double) throws 
+    
+    /**
      * Move the clip up or down among those it overlaps. One undo step.
      */
     func arrange(clipId: String, step: LayerStep) throws 
@@ -3111,6 +3142,82 @@ open func zoom(pixelSize: Double, factor: Double, laneWidth: Double)throws  -> D
         FfiConverterDouble.lower(laneWidth),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * The effect clip's own controls with their values at `at_us`; nil
+     * for a clip that is not an effect.
+     */
+open func effectControls(clipId: String, atUs: Int64)throws  -> [EffectControl]?  {
+    return try  FfiConverterOptionSequenceTypeEffectControl.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_effect_controls(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterInt64.lower(atUs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * How many effects "Save as preset" on the effect clip keeps together;
+     * 0 when it is not an effect.
+     */
+open func effectPresetSize(clipId: String, atUs: Int64)throws  -> UInt32  {
+    return try  FfiConverterUInt32.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_effect_preset_size(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterInt64.lower(atUs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Take your own effect `effect_id` off the shelf. Projects using it
+     * keep it.
+     */
+open func forgetEffectPreset(effectId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_forget_effect_preset(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(effectId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Keep the effect clip, with the effects it runs with on its clip and
+     * their values at `at_us`, as one effect of your own named `name`,
+     * under Yours for every project. Returns its name.
+     */
+open func saveEffectPreset(clipId: String, atUs: Int64, name: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_save_effect_preset(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterInt64.lower(atUs),
+        FfiConverterString.lower(name),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Set the effect clip's control `control_id` to `value`, keyed at
+     * `at_us` when it is keyed. One undo step.
+     */
+open func setEffectControl(clipId: String, atUs: Int64, controlId: String, value: Double)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_effect_control(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterInt64.lower(atUs),
+        FfiConverterString.lower(controlId),
+        FfiConverterDouble.lower(value),uniffiCallStatus
+    )
+}
 }
     
     /**
@@ -5031,19 +5138,36 @@ public func FfiConverterTypeCut_lower(_ value: Cut) -> RustBuffer {
 
 /**
  * An effect the picker shows. `id` is what `add_effect` takes; `preview`
- * is the file name of its looping preview video in the app bundle.
+ * is the file name of its looping preview video in the app bundle, empty
+ * for your own.
  */
 public struct EffectChoice: Equatable, Hashable {
     public var id: String
     public var name: String
     public var preview: String
+    /**
+     * Its shelf category; "Yours" for your own.
+     */
+    public var category: String
+    /**
+     * Saved with "Save as preset"; it can be deleted.
+     */
+    public var mine: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, name: String, preview: String) {
+    public init(id: String, name: String, preview: String, 
+        /**
+         * Its shelf category; "Yours" for your own.
+         */category: String, 
+        /**
+         * Saved with "Save as preset"; it can be deleted.
+         */mine: Bool) {
         self.id = id
         self.name = name
         self.preview = preview
+        self.category = category
+        self.mine = mine
     }
 
     
@@ -5064,7 +5188,9 @@ public struct FfiConverterTypeEffectChoice: FfiConverterRustBuffer {
             try EffectChoice(
                 id: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
-                preview: FfiConverterString.read(from: &buf)
+                preview: FfiConverterString.read(from: &buf), 
+                category: FfiConverterString.read(from: &buf), 
+                mine: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -5072,6 +5198,8 @@ public struct FfiConverterTypeEffectChoice: FfiConverterRustBuffer {
         FfiConverterString.write(value.id, into: &buf)
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterString.write(value.preview, into: &buf)
+        FfiConverterString.write(value.category, into: &buf)
+        FfiConverterBool.write(value.mine, into: &buf)
     }
 }
 
@@ -5088,6 +5216,84 @@ public func FfiConverterTypeEffectChoice_lift(_ buf: RustBuffer) throws -> Effec
 #endif
 public func FfiConverterTypeEffectChoice_lower(_ value: EffectChoice) -> RustBuffer {
     return FfiConverterTypeEffectChoice.lower(value)
+}
+
+
+/**
+ * One of an effect clip's own controls: its value in the recipe's terms,
+ * its range, and the value as the slider shows it.
+ */
+public struct EffectControl: Equatable, Hashable {
+    public var id: String
+    public var name: String
+    public var value: Double
+    public var min: Double
+    public var max: Double
+    public var `default`: Double
+    public var label: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String, value: Double, min: Double, max: Double, `default`: Double, label: String) {
+        self.id = id
+        self.name = name
+        self.value = value
+        self.min = min
+        self.max = max
+        self.`default` = `default`
+        self.label = label
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EffectControl: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEffectControl: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EffectControl {
+        return
+            try EffectControl(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                value: FfiConverterDouble.read(from: &buf), 
+                min: FfiConverterDouble.read(from: &buf), 
+                max: FfiConverterDouble.read(from: &buf), 
+                default: FfiConverterDouble.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EffectControl, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterDouble.write(value.value, into: &buf)
+        FfiConverterDouble.write(value.min, into: &buf)
+        FfiConverterDouble.write(value.max, into: &buf)
+        FfiConverterDouble.write(value.`default`, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEffectControl_lift(_ buf: RustBuffer) throws -> EffectControl {
+    return try FfiConverterTypeEffectControl.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEffectControl_lower(_ value: EffectControl) -> RustBuffer {
+    return FfiConverterTypeEffectControl.lower(value)
 }
 
 
@@ -8832,6 +9038,10 @@ public enum ToolKind: Equatable, Hashable {
     case basic
     case layers
     case multiSelect
+    /**
+     * An effect clip's own sliders and Save as preset.
+     */
+    case effectSettings
     case deselectAll
 
 
@@ -8936,7 +9146,9 @@ public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
         
         case 41: return .multiSelect
         
-        case 42: return .deselectAll
+        case 42: return .effectSettings
+        
+        case 43: return .deselectAll
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -9110,8 +9322,12 @@ public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
             writeInt(&buf, Int32(41))
         
         
-        case .deselectAll:
+        case .effectSettings:
             writeInt(&buf, Int32(42))
+        
+        
+        case .deselectAll:
+            writeInt(&buf, Int32(43))
         
         }
     }
@@ -9568,6 +9784,30 @@ fileprivate struct FfiConverterOptionSequenceTypeCurvePoint: FfiConverterRustBuf
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionSequenceTypeEffectControl: FfiConverterRustBuffer {
+    typealias SwiftType = [EffectControl]?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterSequenceTypeEffectControl.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterSequenceTypeEffectControl.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceUInt32: FfiConverterRustBuffer {
     typealias SwiftType = [UInt32]
 
@@ -9935,6 +10175,31 @@ fileprivate struct FfiConverterSequenceTypeEffectChoice: FfiConverterRustBuffer 
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeEffectChoice.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeEffectControl: FfiConverterRustBuffer {
+    typealias SwiftType = [EffectControl]
+
+    public static func write(_ value: [EffectControl], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeEffectControl.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [EffectControl] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [EffectControl]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeEffectControl.read(from: &buf))
         }
         return seq
     }
@@ -10577,7 +10842,8 @@ public func duplicateProject(root: String, project: String)throws  -> String  {
 })
 }
 /**
- * The effects that ship in the app, in picker order.
+ * Every effect the app can run, in picker order: the ones it ships, then
+ * your own.
  */
 public func effectChoices() -> [EffectChoice]  {
     return try!  FfiConverterSequenceTypeEffectChoice.lift(try! rustCall() {
@@ -10967,6 +11233,29 @@ public func volumePosition(volume: Double) -> Double  {
 })
 }
 /**
+ * The effect shelf's categories that hold an effect, in shelf order.
+ */
+public func effectCategories() -> [String]  {
+    return try!  FfiConverterSequenceString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_effect_categories(uniffiCallStatus
+    )
+})
+}
+/**
+ * The effects in `category` (any, when empty) whose name or category every
+ * word of `query` starts, in picker order.
+ */
+public func effectChoicesIn(query: String, category: String) -> [EffectChoice]  {
+    return try!  FfiConverterSequenceTypeEffectChoice.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_effect_choices_in(
+        FfiConverterString.lower(query),
+        FfiConverterString.lower(category),uniffiCallStatus
+    )
+})
+}
+/**
  * The smallest and largest scale the Basic page sets.
  */
 public func placeScaleRange() -> [Double]  {
@@ -11161,7 +11450,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_func_duplicate_project() != 36546) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_func_effect_choices() != 59474) {
+    if (uniffi_cutlass_ffi_bindings_checksum_func_effect_choices() != 45958) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_export_rates() != 11988) {
@@ -11261,6 +11550,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_volume_position() != 27181) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_effect_categories() != 1931) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_effect_choices_in() != 31735) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_place_scale_range() != 28328) {
@@ -11642,6 +11937,21 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_zoom() != 36237) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_effect_controls() != 21257) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_effect_preset_size() != 32922) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_forget_effect_preset() != 54985) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_save_effect_preset() != 28133) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_effect_control() != 4880) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_arrange() != 45982) {

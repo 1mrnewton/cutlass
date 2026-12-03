@@ -100,6 +100,7 @@ extension ToolKind {
         case .layers: "layers"
         case .multiSelect: "multiSelect"
         case .deselectAll: "deselectAll"
+        case .effectSettings: "settings"
         }
     }
 }

@@ -35,7 +35,7 @@ struct EditorScreen: View {
         case crop, opacity, fade, mask
         case filters, adjust, clipEffects
         case stickers, draw, transitions, shapeStyle
-        case basic, layers
+        case basic, layers, effectSettings
         /// Add text, or change the text clip with this id.
         case text(String?)
     }
@@ -313,6 +313,10 @@ struct EditorScreen: View {
             LayersPanel(model: model, clip: clip) { self.panel = nil }
                 .id(clip)
                 .transition(.move(edge: .bottom))
+        } else if panel == .effectSettings, let clip = model.selectedClip {
+            EffectSettingsPanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
         } else if panel == .transitions, model.cut != nil {
             TransitionsPanel(model: model) { self.panel = nil }
                 .transition(.move(edge: .bottom))
@@ -330,7 +334,7 @@ struct EditorScreen: View {
                 case .fade: FadePanel(model: model, clip: clip) { self.panel = nil }
                 case .text, .effects, .ratio, .background, .graphs, .animations, .mask,
                      .filters, .adjust, .clipEffects, .stickers, .draw, .transitions, .shapeStyle,
-                     .basic, .layers:
+                     .basic, .layers, .effectSettings:
                     EmptyView()
                 }
             }
@@ -421,6 +425,7 @@ struct EditorScreen: View {
         case .shapeStyle: panel = .shapeStyle
         case .basic: panel = .basic
         case .layers: panel = .layers
+        case .effectSettings: panel = .effectSettings
         case .replace:
             if model.selectionBar == .audioClip { pickingReplaceSound = true } else { pickingReplace = true }
         default: model.say("\(tool.label) is coming soon")

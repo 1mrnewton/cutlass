@@ -1349,6 +1349,8 @@ pub enum ToolKind {
     Basic,
     Layers,
     MultiSelect,
+    /// An effect clip's own sliders and Save as preset.
+    EffectSettings,
     DeselectAll,
 }
 
@@ -1463,6 +1465,7 @@ fn tool_kind(id: cutlass_ffi::ToolId) -> ToolKind {
         T::Basic => ToolKind::Basic,
         T::Layers => ToolKind::Layers,
         T::MultiSelect => ToolKind::MultiSelect,
+        T::EffectSettings => ToolKind::EffectSettings,
         T::DeselectAll => ToolKind::DeselectAll,
     }
 }

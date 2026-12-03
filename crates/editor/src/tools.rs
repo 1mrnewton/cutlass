@@ -87,6 +87,8 @@ pub enum ToolId {
     MultiSelect,
     /// Leave Multi-select with nothing picked.
     DeselectAll,
+    /// An effect clip's own sliders and Save as preset.
+    EffectSettings,
 }
 
 /// A tool as a bar shows it.
@@ -222,6 +224,7 @@ const ADJUST_CLIP: &[Tool] = &[
 ];
 
 const OTHER_CLIP: &[Tool] = &[
+    ready(T::EffectSettings, "Settings"),
     ready(T::Split, "Split"),
     ready(T::Delete, "Delete"),
     ready(T::Duplicate, "Duplicate"),

@@ -10203,15 +10203,7 @@ fn next_face(names: &[String], current: &str) -> Option<String> {
 /// The speed curve `segment` runs on: its curve material's points, when it
 /// has two or more.
 fn speed_curve(draft: &Draft, segment: &Segment) -> Option<Vec<cutlass_model::SpeedPoint>> {
-    segment.extra_material_refs.iter().find_map(|material_id| {
-        let speed = draft
-            .materials
-            .speeds
-            .iter()
-            .find(|speed| &speed.id == material_id)?;
-        let points = &speed.curve_speed.as_ref()?.speed_points;
-        (speed.mode == cutlass_model::SpeedMode::Curve && points.len() >= 2).then(|| points.clone())
-    })
+    cutlass_model::segment_speed_curve(&draft.materials.speeds, segment)
 }
 
 fn letterbox_color(draft: &Draft, segment: &Segment) -> String {

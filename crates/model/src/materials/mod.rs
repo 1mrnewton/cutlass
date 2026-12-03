@@ -47,7 +47,7 @@ pub use shape::{
 pub use speed::{
     ConstantSpeedError, CurveSpeed, MaterialSpeed, SpeedPoint, SpeedPreset,
     constant_target_duration, curve_speed_at, curve_speed_factor, curve_target_duration,
-    split_curve,
+    segment_speed_curve, split_curve,
 };
 pub use text::{
     Bubble, CAPTION_STYLE_KEYS, MAX_CURVE, MAX_FONT_AXES, MaterialText, TEXT_BOLD_WIDTH,

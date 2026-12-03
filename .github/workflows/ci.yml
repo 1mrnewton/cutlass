@@ -251,7 +251,7 @@ jobs:
             python: python
     # Windows runs on the self-hosted runner labelled cutlass-windows when the
     # repository variable SELF_HOSTED_WINDOWS is 'true', and macOS on the one
-    # labelled cutlass-macos when SELF_HOSTED_MACOS is 'true'; set either to
+    # labelled cutlass-mac when SELF_HOSTED_MACOS is 'true'; set either to
     # anything else while its machine is off and the job goes back to
     # GitHub. A pull request from a fork never runs on them, since anyone
     # can open one.
@@ -261,7 +261,7 @@ jobs:
       && (matrix.os == 'windows-latest' && vars.SELF_HOSTED_WINDOWS == 'true'
       && fromJSON('["self-hosted", "cutlass-windows"]')
       || matrix.os == 'macos-latest' && vars.SELF_HOSTED_MACOS == 'true'
-      && fromJSON('["self-hosted", "cutlass-macos"]'))
+      && fromJSON('["self-hosted", "cutlass-mac"]'))
       || matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -456,7 +456,7 @@ jobs:
     # Developer ID is set up (CODESIGN_IDENTITY and NOTARY_PROFILE). The
     # binary inside the bundle runs the same smoke test, and the DMG is kept
     # as an artifact. It runs when packaging-changes says so. Like the macOS
-    # desktop job, it runs on the self-hosted runner labelled cutlass-macos
+    # desktop job, it runs on the self-hosted runner labelled cutlass-mac
     # when SELF_HOSTED_MACOS is 'true', and never for a pull request from a
     # fork.
     needs: packaging-changes
@@ -466,7 +466,7 @@ jobs:
       ${{ vars.SELF_HOSTED_MACOS == 'true'
       && (github.event_name != 'pull_request'
       || github.event.pull_request.head.repo.full_name == github.repository)
-      && fromJSON('["self-hosted", "cutlass-macos"]')
+      && fromJSON('["self-hosted", "cutlass-mac"]')
       || 'macos-latest' }}
     steps:
       - uses: actions/checkout@v4

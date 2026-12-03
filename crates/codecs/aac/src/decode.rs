@@ -35,6 +35,9 @@ pub struct AacDecoder {
     live: bool,
     /// The last packet's timestamp and timescale, for the frame a drain releases.
     last: Option<(i64, u32)>,
+    /// Noise generator state. It runs on across channels and frames, so a
+    /// noise band is not the same vector twice.
+    noise: u32,
 }
 
 impl AacDecoder {
@@ -50,6 +53,7 @@ impl AacDecoder {
             frame_index: 0,
             live: false,
             last: None,
+            noise: NOISE_SEED,
         })
     }
 
@@ -117,6 +121,7 @@ impl AacDecoder {
             let kbd = overlap.prev_shape_kbd();
             let spec = vec![0.0; self.config.frame_length];
             channels.push(synthesize(&self.windows, overlap, &spec, seq, kbd)?);
+            overlap.restart();
         }
         self.overlaps = scratch;
         self.frame_index = self.frame_index.saturating_add(1);
@@ -131,6 +136,7 @@ impl AacDecoder {
         self.frame_index = 0;
         self.live = false;
         self.last = None;
+        self.noise = NOISE_SEED;
     }
 
     pub fn frame_index(&self) -> u64 {
@@ -1658,6 +1664,178 @@ mod tests {
             .zip(&b)
             .fold(0.0f32, |max, (x, y)| max.max((x - y).abs()));
         assert!(apart > peak * 0.1, "{apart} {peak}");
+    }
+
+    const NOISE_BAND: Band = Band {
+        gain: 150,
+        book: 13,
+        scale: (256, 9),
+        quad: None,
+        pulse: None,
+    };
+
+    /// A common-window pair with the same noise band in both channels.
+    fn pair_output(ms_mask_present: u32) -> Vec<f32> {
+        let mut writer = BitWriter::with_cap(64);
+        put(&mut writer, 1, 3);
+        put(&mut writer, 0, 4);
+        put(&mut writer, 1, 1);
+        put(&mut writer, 0, 1);
+        put(&mut writer, 0, 2);
+        put(&mut writer, 0, 1);
+        put(&mut writer, 1, 6);
+        put(&mut writer, 0, 1);
+        put(&mut writer, ms_mask_present, 2);
+        write_band(&mut writer, &NOISE_BAND, false);
+        write_band(&mut writer, &NOISE_BAND, false);
+        put(&mut writer, 7, 3);
+        let params = CodecParams::audio(CodecId::Aac, 48_000, ChannelLayout::stereo());
+        let mut decoder = AacDecoder::open(&params).unwrap();
+        let packet = Packet::audio(writer.finish(), 0, 1024, 48_000);
+        decoder.push_packet(&packet).unwrap()
+    }
+
+    /// ISO/IEC 14496-3, 4.6.13.3: each channel draws its own noise, and the
+    /// mid/side flag of a band makes the pair share one vector.
+    #[test]
+    fn a_pair_shares_noise_only_under_the_mid_side_flag() {
+        let shared = pair_output(2);
+        let peak = shared.iter().fold(0.0f32, |max, s| max.max(s.abs()));
+        assert!(peak > 1.0e-4, "{peak}");
+        for [left, right] in shared.as_chunks::<2>().0 {
+            assert!((left - right).abs() <= peak * 1.0e-5, "{left} {right}");
+        }
+        let separate = pair_output(0);
+        let apart = separate
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .fold(0.0f32, |max, [left, right]| max.max((left - right).abs()));
+        assert!(apart > peak * 1.0e-2, "{apart} {peak}");
+    }
+
+    /// The same access unit three times: the second and third frames carry
+    /// the same band energy but not the same noise.
+    #[test]
+    fn a_noise_band_is_a_new_vector_in_every_frame() {
+        let mut writer = BitWriter::with_cap(64);
+        put(&mut writer, 0, 3);
+        put(&mut writer, 0, 4);
+        write_band(&mut writer, &NOISE_BAND, true);
+        put(&mut writer, 7, 3);
+        let params = CodecParams::audio(CodecId::Aac, 48_000, ChannelLayout::mono());
+        let mut decoder = AacDecoder::open(&params).unwrap();
+        let packet = Packet::audio(writer.finish(), 0, 1024, 48_000);
+        decoder.push_packet(&packet).unwrap();
+        let second = decoder.push_packet(&packet).unwrap();
+        let third = decoder.push_packet(&packet).unwrap();
+        let peak = second.iter().fold(0.0f32, |max, s| max.max(s.abs()));
+        assert!(peak > 1.0e-4, "{peak}");
+        let apart = second
+            .iter()
+            .zip(&third)
+            .fold(0.0f32, |max, (a, b)| max.max((a - b).abs()));
+        assert!(apart > peak * 1.0e-2, "{apart} {peak}");
+        // A reset starts the generator again, so a seek decodes the same.
+        decoder.reset_state();
+        decoder.push_packet(&packet).unwrap();
+        assert_eq!(decoder.push_packet(&packet).unwrap(), second);
+    }
+
+    /// A start window with one noise band, a drain, then the short window
+    /// that follows a start window in the stream.
+    #[test]
+    fn the_unit_after_a_drain_decodes_whatever_its_window_sequence() {
+        let mut start = BitWriter::with_cap(64);
+        for (value, width) in [
+            (0, 3),
+            (0, 4),
+            (150, 8),
+            (0, 1),
+            (1, 2),
+            (0, 1),
+            (1, 6),
+            (0, 1),
+        ] {
+            put(&mut start, value, width);
+        }
+        for (value, width) in [(13, 4), (1, 5), (256, 9), (0, 1), (0, 1), (0, 1), (7, 3)] {
+            put(&mut start, value, width);
+        }
+        let mut short = BitWriter::with_cap(64);
+        for (value, width) in [
+            (0, 3),
+            (0, 4),
+            (0, 8),
+            (0, 1),
+            (2, 2),
+            (0, 1),
+            (0, 4),
+            (0, 7),
+        ] {
+            put(&mut short, value, width);
+        }
+        for (value, width) in [(0, 1), (0, 1), (0, 1), (7, 3)] {
+            put(&mut short, value, width);
+        }
+        let params = CodecParams::audio(CodecId::Aac, 48_000, ChannelLayout::mono());
+        let mut decoder = AacDecoder::open(&params).unwrap();
+        let start = Packet::audio(start.finish(), 0, 1024, 48_000);
+        let short = Packet::audio(short.finish(), 1024, 1024, 48_000);
+        decoder.push_packet(&start).unwrap();
+        assert!(decoder.drain_pcm().unwrap().is_some());
+        assert_eq!(decoder.push_packet(&short).unwrap().len(), 1024);
+    }
+
+    /// A packet lost between a short window and its stop window: the long
+    /// units after it decode, as FFmpeg decodes them, instead of failing
+    /// until the stream happens to switch to short windows again.
+    #[test]
+    fn long_units_after_a_lost_stop_window_decode() {
+        let mut start = BitWriter::with_cap(64);
+        for (value, width) in [
+            (0, 3),
+            (0, 4),
+            (150, 8),
+            (0, 1),
+            (1, 2),
+            (0, 1),
+            (1, 6),
+            (0, 1),
+        ] {
+            put(&mut start, value, width);
+        }
+        for (value, width) in [(13, 4), (1, 5), (256, 9), (0, 1), (0, 1), (0, 1), (7, 3)] {
+            put(&mut start, value, width);
+        }
+        let mut short = BitWriter::with_cap(64);
+        for (value, width) in [
+            (0, 3),
+            (0, 4),
+            (0, 8),
+            (0, 1),
+            (2, 2),
+            (0, 1),
+            (0, 4),
+            (0, 7),
+        ] {
+            put(&mut short, value, width);
+        }
+        for (value, width) in [(0, 1), (0, 1), (0, 1), (7, 3)] {
+            put(&mut short, value, width);
+        }
+        let params = CodecParams::audio(CodecId::Aac, 48_000, ChannelLayout::mono());
+        let mut decoder = AacDecoder::open(&params).unwrap();
+        decoder
+            .push_packet(&Packet::audio(start.finish(), 0, 1024, 48_000))
+            .unwrap();
+        decoder
+            .push_packet(&Packet::audio(short.finish(), 1024, 1024, 48_000))
+            .unwrap();
+        let long = Packet::audio(silent_frame(), 2048, 1024, 48_000);
+        for _ in 0..3 {
+            assert_eq!(decoder.push_packet(&long).unwrap().len(), 1024);
+        }
     }
 
     fn refuse_platform(_params: &CodecParams) -> Result<Box<dyn Decoder>, CodecError> {

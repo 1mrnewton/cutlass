@@ -252,6 +252,7 @@ Decoder gaps:
 - The refusals listed under "What it supports".
 - An auxiliary picture (NAL type 19, with its sequence parameter set extension, type 13) is skipped, as FFmpeg skips it, so an alpha plane carried that way is not returned. Reserved and unspecified NAL types (0, 17, 18, 22 to 31) are skipped too.
 - A damaged picture is not repaired. The bad-input tests only check that a later IDR picture still decodes.
+- A lost reference picture, seen as a `frame_num` gap the sequence does not allow, is concealed as FFmpeg conceals it: each missing frame repeats the last reference and is not shown. Pictures after the loss match FFmpeg's when they are P pictures; B pictures that reach the missing frame through list modification or direct prediction need not.
 - Film grain follows H.274, whose random source is not fixed, so grained pictures need not match another decoder.
 - A damaged picture decoded on another thread fails every later picture that predicts from it, up to the next IDR picture, where on one thread the `push` of the damaged access unit fails and leaves the decoder as it was. Neither is a repair.
 

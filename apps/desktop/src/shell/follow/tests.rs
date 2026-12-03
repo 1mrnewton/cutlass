@@ -463,3 +463,187 @@ fn a_video_clips_mask_sets_up_a_track_on_the_clip_itself() {
     assert_eq!(following.target, SegmentId::from("v"));
     let _ = std::fs::remove_dir_all(&temp);
 }
+
+#[test]
+fn a_new_motion_track_starts_with_a_box_on_the_item() {
+    let (mut shell, temp) = open("first-box");
+    shell.select(Some("s".into()));
+    shell.seek(Micros(700_000));
+    shell.start_following().unwrap();
+    let ((x0, y0), (x1, y1)) = shell.tracking().unwrap().canvas_box.expect("a first box");
+    // The sticker has no box of its own here (it names no source), so the
+    // box starts at the canvas's middle, a fifth of the short side.
+    assert!(((x0 + x1) / 2.0 - 960.0).abs() < 1e-6, "{x0} {x1}");
+    assert!(((y0 + y1) / 2.0 - 540.0).abs() < 1e-6, "{y0} {y1}");
+    assert!((x1 - x0 - 216.0).abs() < 1e-6 && (y1 - y0 - 216.0).abs() < 1e-6);
+    assert!(shell.track_ready(), "Start tracking is on at once");
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+#[test]
+fn the_first_box_stays_inside_the_canvas_and_a_sensible_size() {
+    let canvas = (1920.0, 1080.0);
+    let stage = |x: f64, y: f64, w: f64, h: f64| cutlass_editor::StageBox {
+        segment_id: "s".into(),
+        center_x: x,
+        center_y: y,
+        width: w,
+        height: h,
+        turn: 0.0,
+    };
+    // A tiny item gets an eighth of the short side; one at the corner is
+    // pulled in.
+    let ((x0, y0), (x1, y1)) = first_box(&stage(0.0, 0.0, 10.0, 10.0), canvas);
+    assert_eq!(((x0, y0), (x1, y1)), ((0.0, 0.0), (135.0, 135.0)));
+    // A wide title gets a square as tall as it is.
+    let ((x0, _), (x1, _)) = first_box(&stage(960.0, 540.0, 900.0, 200.0), canvas);
+    assert!((x1 - x0 - 200.0).abs() < 1e-9);
+    // Off the canvas on the right and with no size.
+    let ((_, _), (x1, _)) = first_box(&stage(5_000.0, 540.0, f64::NAN, 1.0), canvas);
+    assert!(x1 <= 1920.0);
+    // A centre that is not a number is the canvas's middle.
+    let ((x0, y0), (x1, y1)) = first_box(&stage(f64::NAN, f64::NAN, 300.0, 300.0), canvas);
+    assert_eq!(((x0 + x1) / 2.0, (y0 + y1) / 2.0), (960.0, 540.0));
+}
+
+#[test]
+fn scale_and_distance_wait_for_a_new_track_and_rekey_one_that_landed() {
+    let (mut shell, temp) = open("follow-with");
+    shell.select(Some("s".into()));
+    shell.seek(Micros(700_000));
+    assert_eq!(shell.follow_with(), FollowWith::default());
+    assert!(
+        shell
+            .set_follow_with(FollowWith {
+                scale: false,
+                distance: true
+            })
+            .is_err(),
+        "nothing to change yet"
+    );
+    shell.start_following().unwrap();
+    let off = FollowWith {
+        scale: false,
+        distance: false,
+    };
+    shell.set_follow_with(off).unwrap();
+    assert_eq!(shell.tracking().unwrap().with, off);
+    assert_eq!(shell.follow_with(), off);
+    shell.stop_tracking();
+
+    // A track that landed with both on: the sticker grows with the box.
+    let mut growing = slide();
+    for (i, sample) in growing.samples.iter_mut().enumerate() {
+        let k = 1.0 + 0.1 * i as f64;
+        sample.corners = sample.corners.map(|(x, y)| (x * k, y * k));
+    }
+    shell
+        .apply(Request::Track {
+            with: FollowWith::default(),
+            target: "v".into(),
+            followers: vec!["s".into()],
+            tracking_id: "t".into(),
+            anchor: Micros(500_000),
+            path: growing,
+            masks: Vec::new(),
+        })
+        .unwrap();
+    let scale_at_end = |shell: &Shell| {
+        let draft = shell.draft().unwrap();
+        let segment = &draft.tracks[1].segments[0];
+        let (clip, uniform) =
+            cutlass_model::clip_at(segment, &draft.keyframe_graph_list, Micros(800_000)).unwrap();
+        if uniform.on {
+            uniform.value
+        } else {
+            clip.scale.x
+        }
+    };
+    assert!(scale_at_end(&shell) > 1.5);
+    shell
+        .set_follow_with(FollowWith {
+            scale: false,
+            distance: true,
+        })
+        .unwrap();
+    assert!((scale_at_end(&shell) - 1.0).abs() < 1e-9);
+    assert!(!shell.follow_with().scale && shell.follow_with().distance);
+    let draft = shell.draft().unwrap();
+    assert_eq!(
+        draft.materials.video_trackings.len(),
+        1,
+        "the old record goes"
+    );
+    shell.undo().unwrap();
+    assert!(scale_at_end(&shell) > 1.5, "one undo step");
+    assert!(shell.follow_with().scale);
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+#[test]
+fn camera_tracking_is_set_up_on_the_video_and_its_choices_wait_or_replan() {
+    let (mut shell, temp) = open("camera");
+    shell.select(Some("s".into()));
+    shell.seek(Micros(700_000));
+    assert!(
+        shell.start_camera_tracking().is_err(),
+        "a sticker row is not camera tracked"
+    );
+    shell.select(Some("v".into()));
+    assert_eq!(shell.camera_choices(), LockWith::default());
+    assert!(shell.camera_lock().is_none());
+    shell.start_camera_tracking().unwrap();
+    assert!(shell.camera_setting_up());
+    let tracking = shell.tracking().unwrap();
+    assert_eq!(tracking.segment_id, SegmentId::from("v"));
+    assert!(tracking.followers.is_empty() && tracking.masks.is_empty());
+    assert!(!shell.track_ready(), "a box first");
+    shell
+        .set_track_box((800.0, 400.0), (1100.0, 700.0))
+        .unwrap();
+    assert!(shell.track_ready(), "no follower needed");
+    let fit = LockWith {
+        fit: true,
+        ..LockWith::default()
+    };
+    shell.set_camera_with(fit).unwrap();
+    assert_eq!(shell.camera_choices(), fit);
+    assert!(shell.draft().unwrap().materials.lock_objects.is_empty());
+    shell.stop_camera_tracking().unwrap();
+    assert!(shell.tracking().is_none());
+
+    // A lock that landed, as the job lands it.
+    shell
+        .apply(Request::LockObject {
+            segment_id: "v".into(),
+            lock_id: "lock".into(),
+            anchor: Micros(500_000),
+            path: slide(),
+            picture: (1.0, 1.0),
+            with: LockWith::default(),
+            canvas_id: "c".into(),
+        })
+        .unwrap();
+    assert_eq!(
+        shell.camera_lock(),
+        Some(camera::CameraLock {
+            with: LockWith::default()
+        })
+    );
+    shell.set_camera_with(fit).unwrap();
+    assert_eq!(shell.camera_choices(), fit);
+    let draft = shell.draft().unwrap();
+    assert_eq!(draft.materials.lock_objects.len(), 1);
+    assert!(
+        draft.materials.lock_objects[0].fields["zoom"]
+            .as_f64()
+            .unwrap()
+            > 1.0
+    );
+    shell.stop_camera_tracking().unwrap();
+    assert!(shell.camera_lock().is_none());
+    assert!(shell.draft().unwrap().materials.canvases.is_empty());
+    shell.undo().unwrap();
+    assert!(shell.camera_lock().is_some(), "one undo step");
+    let _ = std::fs::remove_dir_all(&temp);
+}

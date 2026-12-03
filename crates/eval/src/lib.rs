@@ -73,7 +73,9 @@ pub use reframe::{REFRAME_MODEL, REFRAME_RATE, ReframeAsk, reframe_ask};
 pub use relight::{RELIGHT_MODEL, RelightAsk, relight_ask};
 pub use removal::{REMOVE_METHOD, RemoveAsk, removal_ask, removal_ask_with};
 pub use scenes::{blend_blocks, kept_cuts, scene_split_times};
-pub use stable::{StableAsk, StableError, measure_camera, stable_ask};
+pub use stable::{
+    StableAsk, StableError, camera_measured, measure_camera, stable_ask, stable_key, steady_clip,
+};
 pub use subject::{SUBJECT_READ_SIDE, SubjectFinder, set_subject_finder};
 pub use text::{text_size, text_size_at};
 pub use track::{

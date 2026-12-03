@@ -4,24 +4,14 @@
 //! preview draws the clip steadied as soon as it lands. Changing the level
 //! of a measured clip plans again without measuring.
 
-use cutlass_eval::{StableAsk, StableError, measure_camera, stable_ask};
+use cutlass_eval::{StableError, camera_measured, stable_ask, steady_clip};
 use cutlass_model::{MaterialRef, SegmentId, VideoStable};
 use cutlass_session::Request;
-use cutlass_store::{StableKey, load_camera_path, save_camera_path};
 
 use super::{Landing, Shell, ShellError};
 
 /// The job's label, which the inspector looks for to show its progress.
 pub(crate) const STABILIZE_JOB: &str = "Stabilize";
-
-fn key(ask: &StableAsk) -> StableKey {
-    StableKey {
-        source: ask.source.clone(),
-        start: ask.range.start,
-        duration: ask.range.duration,
-        rate: ask.rate,
-    }
-}
 
 impl Shell {
     /// The selected clip, when it is a movie that can be steadied.
@@ -56,21 +46,17 @@ impl Shell {
             })?;
             let ask = stable_ask(self.session_draft()?, Some(&root), &segment_id)
                 .map_err(|error| ShellError::Unavailable(error.to_string()))?;
-            if load_camera_path(&root, &key(&ask)).is_none() {
+            if !camera_measured(&root, &ask) {
                 let readers = self.readers.clone();
                 self.start_job(STABILIZE_JOB, move |progress| {
                     progress.stage("Processing");
-                    let measured = measure_camera(&readers, &ask, &mut |done| {
+                    let measured = steady_clip(&readers, &ask, &root, &mut |done| {
                         progress.fraction(done);
                         !progress.cancelled()
                     })
                     .map_err(|error| match error {
                         StableError::Stopped => None,
                         error => Some(error.to_string()),
-                    })
-                    .and_then(|path| {
-                        save_camera_path(&root, &key(&ask), &path)
-                            .map_err(|error| Some(error.to_string()))
                     });
                     let landing: Landing = Box::new(move |shell: &mut Shell| match measured {
                         Ok(()) => {

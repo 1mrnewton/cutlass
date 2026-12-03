@@ -78,7 +78,7 @@ fn measured(shell: &Shell, temp: &std::path::Path) {
             19
         ],
     };
-    save_camera_path(temp, &key(&ask), &path).unwrap();
+    cutlass_store::save_camera_path(temp, &cutlass_eval::stable_key(&ask), &path).unwrap();
 }
 
 #[test]

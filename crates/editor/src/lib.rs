@@ -146,8 +146,8 @@ pub use speed_graph::{
 };
 pub use stage::{
     MAX_SCALE, MIN_SCALE, NoText, Pose, SCALE_REACH, SNAP_REACH, StageAlign, StageBox,
-    StageGesture, StageGuides, StageStep, TURN_REACH, TextSizes, canvas_size, keyed_pose,
-    stage_align, stage_box, stage_gesture, stage_pick,
+    StageGesture, StageGuides, StageStep, TURN_REACH, TextSizes, canvas_size, clip_pose,
+    keyed_pose, pose_requests, stage_align, stage_box, stage_gesture, stage_pick,
 };
 pub use sticker_place::{
     STICKER_LENGTH, STICKER_SCALE, StickerFile, StickerPlace, sticker_length, sticker_requests,

@@ -650,8 +650,13 @@ pub struct ClipAnimations {
     pub in_us: i64,
     pub out_id: String,
     pub out_us: i64,
+    /// The loop, which plays the whole clip a round each `loop_us`.
+    pub loop_id: String,
+    pub loop_us: i64,
     /// The clip's length, which the two share.
     pub length_us: i64,
+    /// A title: it takes a loop and the animations that move its letters.
+    pub title: bool,
 }
 
 impl From<cutlass_ffi::PhoneAnimations> for ClipAnimations {
@@ -663,12 +668,16 @@ impl From<cutlass_ffi::PhoneAnimations> for ClipAnimations {
         };
         let (in_id, in_us) = side(animations.enter);
         let (out_id, out_us) = side(animations.leave);
+        let (loop_id, loop_us) = side(animations.looped);
         Self {
             in_id,
             in_us,
             out_id,
             out_us,
+            loop_id,
+            loop_us,
             length_us: animations.length.0,
+            title: animations.title,
         }
     }
 }
@@ -682,6 +691,41 @@ pub struct AnimationPreset {
     pub id: String,
     /// The length a new one starts with.
     pub duration_us: i64,
+}
+
+/// A side of the Animation panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum AnimationSide {
+    In,
+    Out,
+    /// Plays the whole clip, a round at a time; a title's only.
+    Loop,
+}
+
+impl From<AnimationSide> for cutlass_ffi::AnimationSide {
+    fn from(side: AnimationSide) -> Self {
+        match side {
+            AnimationSide::In => Self::In,
+            AnimationSide::Out => Self::Out,
+            AnimationSide::Loop => Self::Loop,
+        }
+    }
+}
+
+/// What `side` offers a clip, in order after None; a `title` also takes
+/// the animations that move its letters, and alone takes a loop.
+#[uniffi::export]
+#[must_use]
+pub fn animation_choices(side: AnimationSide, title: bool) -> Vec<AnimationPreset> {
+    cutlass_ffi::animation_choices(side.into(), title)
+        .into_iter()
+        .map(|preset| AnimationPreset {
+            name: preset.name,
+            enter: preset.enter,
+            id: preset.resource_id,
+            duration_us: preset.duration.0,
+        })
+        .collect()
 }
 
 /// The Animations panel's presets, in its order after None.
@@ -2521,6 +2565,27 @@ impl Editor {
         let id = (!id.is_empty()).then_some(id);
         self.run(move |host| {
             host.set_animation(&SegmentId::new(clip_id), enter, id, Micros(duration_us))
+        })?
+        .map_err(EditorError::from)
+    }
+
+    /// Give the clip `side`'s animation `id`, `duration_us` long (a loop's
+    /// is one round), or clear that side with an empty id. One undo step.
+    pub fn set_animation_on(
+        &self,
+        clip_id: String,
+        side: AnimationSide,
+        id: String,
+        duration_us: i64,
+    ) -> Result<(), EditorError> {
+        let id = (!id.is_empty()).then_some(id);
+        self.run(move |host| {
+            host.set_animation_on(
+                &SegmentId::new(clip_id),
+                side.into(),
+                id,
+                Micros(duration_us),
+            )
         })?
         .map_err(EditorError::from)
     }

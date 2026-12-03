@@ -43,6 +43,7 @@
 //! are version 1, with 64-bit times, when a value does not fit 32 bits.
 
 use crate::alac;
+use crate::flac;
 use crate::legacy::{
     CodecId, ColorTags, Edit, Error, MediaKind, Mux, Packet, SampleFormat, StreamParams,
 };
@@ -361,6 +362,7 @@ impl<W: Write + Seek> IsoBmffMux<W> {
         else {
             return Err(Error::Missing { what: "track" });
         };
+        check_flac(track.params.sample_entry, &extradata)?;
         track.params.extradata = extradata;
         Ok(())
     }
@@ -937,6 +939,7 @@ impl<W: Write + Seek> Mux for IsoBmffMux<W> {
             });
         }
         let sample_entry = entry_code(params)?;
+        check_flac(sample_entry, &params.extradata)?;
         let mut stored = params.clone();
         if stored.track_id == 0 {
             stored.track_id = u32::try_from(self.tracks.len() + 1).unwrap_or(1);
@@ -1041,6 +1044,19 @@ fn header_time(options: &MuxOptions) -> u64 {
     options
         .creation_time
         .map_or(0, |unix| unix.saturating_add(EPOCH_1904))
+}
+
+const NOT_FLAC_CONFIG: Error = Error::Unsupported {
+    what: "FLAC configuration that is not a STREAMINFO, a fLaC header, or a dfLa body",
+};
+
+/// Refuses configuration for a `fLaC` entry that `dfLa` cannot be written
+/// from. Empty configuration may still arrive before finish.
+fn check_flac(sample_entry: [u8; 4], extradata: &[u8]) -> Result<(), Error> {
+    if &sample_entry == b"fLaC" && !extradata.is_empty() && flac::dfla(extradata).is_none() {
+        return Err(NOT_FLAC_CONFIG);
+    }
+    Ok(())
 }
 
 fn entry_code(params: &StreamParams) -> Result<[u8; 4], Error> {
@@ -1613,6 +1629,14 @@ fn stsd(track: &TrackOut) -> Result<Vec<u8>, Error> {
                 audio.channels = facts.channels;
                 audio.bits_per_sample = facts.bits;
             }
+            // The encapsulation fills the entry from STREAMINFO.
+            if &code == b"fLaC"
+                && let Some(facts) = flac::facts(&track.params.extradata)
+            {
+                audio.channels = facts.channels;
+                audio.bits_per_sample = facts.bits;
+                audio.sample_rate = facts.rate;
+            }
             entry.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 1]);
             if &code == b"lpcm" {
                 entry.extend(lpcm_description(&audio)?);
@@ -1625,7 +1649,12 @@ fn stsd(track: &TrackOut) -> Result<Vec<u8>, Error> {
             entry.extend_from_slice(&audio.channels.to_be_bytes());
             entry.extend_from_slice(&audio.bits_per_sample.to_be_bytes());
             entry.extend_from_slice(&[0, 0, 0, 0]);
-            let rate = u32::from(u16::try_from(audio.sample_rate).unwrap_or(u16::MAX)) << 16;
+            let rate = if &code == b"fLaC" {
+                flac::entry_rate(audio.sample_rate)
+            } else {
+                u16::try_from(audio.sample_rate).unwrap_or(u16::MAX)
+            };
+            let rate = u32::from(rate) << 16;
             entry.extend_from_slice(&rate.to_be_bytes());
             entry.extend(config_boxes(track)?);
         }
@@ -1670,9 +1699,14 @@ fn config_boxes(track: &TrackOut) -> Result<Vec<u8>, Error> {
     } else if &code == b"ec-3" {
         out.extend(box_bytes(b"dec3", &track.params.extradata));
     } else if &code == b"fLaC" {
-        let dfla = flac_dfla(&track.params.extradata).ok_or(Error::Unsupported {
-            what: "FLAC configuration that is neither STREAMINFO nor dfLa",
-        })?;
+        // Extradata is a bare STREAMINFO, a native `fLaC` header, or a
+        // `dfLa` body; the box holds version, flags, and the blocks.
+        if track.params.extradata.is_empty() {
+            return Err(Error::Missing {
+                what: "FLAC STREAMINFO",
+            });
+        }
+        let dfla = flac::dfla(&track.params.extradata).ok_or(NOT_FLAC_CONFIG)?;
         out.extend(box_bytes(b"dfLa", &dfla));
     } else if matches!(&code, b"mp4a" | b"mp4v")
         && (!track.params.extradata.is_empty() || track.params.codec == CodecId::Mpeg2)
@@ -2245,38 +2279,6 @@ fn fixed_16_16(value: u32) -> u32 {
     u32::from(u16::try_from(value).unwrap_or(u16::MAX)) << 16
 }
 
-/// Bytes in a FLAC STREAMINFO body.
-const STREAMINFO_LEN: usize = 34;
-
-/// The body of a `dfLa` box for FLAC configuration (Encapsulation of FLAC
-/// in ISO Base Media File Format): a version and flags, all zero, then the
-/// metadata blocks with STREAMINFO first. The configuration is the 34-byte
-/// STREAMINFO body, as the FLAC encoder and FLAC files give it; the `fLaC`
-/// marker and the blocks; or a `dfLa` body already, as an MP4 `fLaC` entry
-/// reads.
-fn flac_dfla(config: &[u8]) -> Option<Vec<u8>> {
-    let mut out = vec![0, 0, 0, 0];
-    if config.len() == STREAMINFO_LEN {
-        // The last block, of type 0, 34 bytes long.
-        out.extend_from_slice(&[0x80, 0, 0, 34]);
-        out.extend_from_slice(config);
-        return Some(out);
-    }
-    let blocks = config
-        .strip_prefix(b"fLaC")
-        .or_else(|| config.strip_prefix(&[0; 4]))?;
-    let header = blocks.get(..4)?;
-    if header[0] & 0x7F != 0 || header[1..] != [0, 0, 34] || blocks.len() < 4 + STREAMINFO_LEN {
-        return None;
-    }
-    out.extend_from_slice(blocks);
-    if blocks.len() == 4 + STREAMINFO_LEN {
-        // STREAMINFO alone is the last block.
-        out[4] |= 0x80;
-    }
-    Some(out)
-}
-
 fn box_bytes(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
     let size = 8u32.saturating_add(u32::try_from(payload.len()).unwrap_or(0));
     let mut out = Vec::with_capacity(payload.len() + 8);
@@ -2301,7 +2303,8 @@ fn sized_box(kind: &[u8; 4], payload: &[u8]) -> Result<Vec<u8>, Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{flac_dfla, mpeg2_object_type};
+    use super::mpeg2_object_type;
+    use crate::flac::dfla as flac_dfla;
 
     /// STREAMINFO alone and in the `fLaC` form become one `dfLa` body, and
     /// a `dfLa` body, such as FFmpeg's with a VORBIS_COMMENT after it, is

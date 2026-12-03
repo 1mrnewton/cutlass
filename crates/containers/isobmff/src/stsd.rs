@@ -259,19 +259,19 @@ fn parse_audio(
         configured.extradata = cookie;
     }
     if codec == CodecId::Flac
-        && let Some(stated) = flac_rate(&configured.extradata)
+        && let Some(facts) = crate::flac::facts(&configured.extradata)
     {
-        // STREAMINFO is the rate the decoder gives. The entry's field stops
-        // at 65535, and FFmpeg halves a higher rate until it fits there, so
-        // a 96 kHz track says 48000.
-        rate = stated;
+        // The encapsulation halves a rate above 65535 in the entry and
+        // names STREAMINFO the stream's true rate, count, and depth.
+        channels = facts.channels;
+        bits = facts.bits;
+        rate = facts.rate;
     }
     if rate == 0 {
         // The 16.16 rate field stops at 65535, and some writers store 0
         // above it. The codec configuration states the rate itself.
         rate = match codec {
             CodecId::Aac => aac_rate(&configured.extradata).unwrap_or(0),
-            CodecId::Flac => flac_rate(&configured.extradata).unwrap_or(0),
             // Opus decodes at 48 kHz whatever the input rate in `dOps` was.
             CodecId::Opus => 48_000,
             _ => 0,
@@ -400,20 +400,6 @@ impl Bits<'_> {
         }
         Some(value)
     }
-}
-
-/// The rate in a `dfLa` box: four bytes of version and flags, a metadata
-/// block header, then STREAMINFO, whose rate is 20 bits after ten bytes.
-fn flac_rate(dfla: &[u8]) -> Option<u32> {
-    let header = *dfla.get(4)?;
-    if header & 0x7f != 0 {
-        return None;
-    }
-    let [a, b, c] = *dfla.get(18..21)? else {
-        return None;
-    };
-    let rate = (u32::from(a) << 12) | (u32::from(b) << 4) | (u32::from(c) >> 4);
-    (rate != 0).then_some(rate)
 }
 
 struct Configured {
@@ -1107,15 +1093,16 @@ mod tests {
         assert_eq!(aac_rate(&[0x16, 0x90]), None);
         assert_eq!(aac_rate(&[0x17, 0x80, 0x00, 0x00, 0x10]), None);
 
+        let flac_rate_of = |config: &[u8]| crate::flac::facts(config).map(|facts| facts.rate);
         let mut dfla = vec![0, 0, 0, 0, 0x80, 0, 0, 34];
         let mut info = [0u8; 34];
         info[10..13].copy_from_slice(&[0x17, 0x70, 0x00]);
         dfla.extend(info);
-        assert_eq!(flac_rate(&dfla), Some(96_000));
-        assert_eq!(flac_rate(&dfla[..20]), None);
+        assert_eq!(flac_rate_of(&dfla), Some(96_000));
+        assert_eq!(flac_rate_of(&dfla[..20]), None);
         let mut other = dfla.clone();
         other[4] = 0x84;
-        assert_eq!(flac_rate(&other), None);
+        assert_eq!(flac_rate_of(&other), None);
 
         // The entry's own rate wins when it has one.
         let esds = |config: &[u8]| {

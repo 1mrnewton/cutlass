@@ -16,7 +16,7 @@ The desktop app registers both the decoder and the encoder. On macOS and Windows
 
 Channel order is the AAC element order, center first, not WAV order. Configuration 6 is 5.1, 7 is the wide 7.1 layout and 12 is 7.1 with side surrounds.
 
-The decoder reads single, pair and LFE elements with Huffman coding and escapes, pulse data, temporal noise shaping, perceptual noise substitution, mid/side and intensity stereo, sine and KBD windows, and long, start, short and stop blocks. Data stream and fill elements are skipped, so dynamic range data in a fill element is not applied.
+The decoder reads single, pair and LFE elements with Huffman coding and escapes, pulse data, temporal noise shaping, perceptual noise substitution, mid/side and intensity stereo, sine and KBD windows, and long, start, short and stop blocks. A block sequence that may not follow the previous one, as after a lost packet, still decodes: a long block after a short one overlaps on the short slope, as FFmpeg does. Data stream and fill elements are skipped, so dynamic range data in a fill element is not applied.
 
 Noise substitution draws from one generator that the decoder keeps for its whole life: it runs on through every noise band of every channel, element and frame, so two channels or two frames never get the same noise. A band that is noise in both channels of a pair with its mid/side flag set is the exception the standard asks for: the right channel repeats the left channel's noise at its own energy. A packet that fails leaves the generator where it was, and `reset` puts it back to its start. The generator and the order it is used in are FFmpeg's, so a stream's noise bands come out the same as FFmpeg's.
 

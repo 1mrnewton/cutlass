@@ -279,8 +279,10 @@ jobs:
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+      # Through cargo-ndk, which points the C compiler at the NDK: ring,
+      # under cutlass-download, builds C for the target.
       - name: Clippy for Android
-        run: cargo clippy -p cutlass-platform-android -p cutlass-ffi -p cutlass-ffi-bindings --target aarch64-linux-android --no-deps -- -D warnings
+        run: cargo ndk -t arm64-v8a -P 28 clippy -p cutlass-platform-android -p cutlass-ffi -p cutlass-ffi-bindings --no-deps -- -D warnings
       - name: Rust library and bindings
         run: |
           apps/android/build-rust.sh

@@ -201,6 +201,7 @@ fn apply_filter(
 #[cfg(test)]
 mod tests {
     use super::dequant;
+    use crate::bits::{BitReader, BitSink, BitWriter};
 
     /// ISO/IEC 14496-3 4.6.9.3: `sin(index / iqfac)` keeps the index's sign.
     #[test]
@@ -354,19 +355,54 @@ mod tests {
         assert_eq!(coeffs, [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.5]);
     }
 
+    /// ISO/IEC 14496-3, 4.6.9.3: code `c` of a 3-bit grid is the reflection
+    /// coefficient `sin(c * pi / 7)` for `c >= 0`, and the filter is
+    /// `y(n) = x(n) - a1 * y(n-1) - a2 * y(n-2)`.
+    #[test]
+    fn a_two_tap_filter_has_the_impulse_response_of_the_specification() {
+        let mut writer = BitWriter::with_cap(8);
+        // One filter, 3-bit grid, one band long, order 2, upward, not
+        // compressed, codes 1 and 2.
+        for (value, width) in [
+            (1, 2),
+            (0, 1),
+            (1, 6),
+            (2, 5),
+            (0, 1),
+            (0, 1),
+            (1, 3),
+            (2, 3),
+        ] {
+            writer.write_bits(value, width).unwrap();
+        }
+        let bytes = writer.finish();
+        let windows = super::read_tns(&mut BitReader::new(&bytes), 1, false).unwrap();
+        let bands = [0u16, 4];
+        let mut coeffs = vec![1.0, 0.0, 0.0, 0.0];
+        super::apply(&mut coeffs, &windows, &bands, 1, 1, 4);
+        let k1 = (std::f32::consts::PI / 7.0).sin();
+        let k2 = (2.0 * std::f32::consts::PI / 7.0).sin();
+        let a1 = k1 * (1.0 + k2);
+        let a2 = k2;
+        let y2 = a1 * a1 - a2;
+        let expect = [1.0, -a1, y2, -a1 * y2 + a2 * a1];
+        for (got, want) in coeffs.iter().zip(expect) {
+            assert!((got - want).abs() < 1.0e-5, "{coeffs:?} {expect:?}");
+        }
+    }
+
     #[test]
     fn an_order_past_the_window_limit_is_malformed() {
         // One short window: one filter, 3-bit grid, length 1, order 7 is
         // the limit; a long window refuses order 13.
-        let mut writer = crate::bits::BitWriter::with_cap(8);
-        use crate::bits::BitSink;
+        let mut writer = BitWriter::with_cap(8);
         writer.write_bits(1, 2).unwrap();
         writer.write_bits(0, 1).unwrap();
         writer.write_bits(1, 6).unwrap();
         writer.write_bits(13, 5).unwrap();
         writer.write_bits(0, 16).unwrap();
         let bytes = writer.finish();
-        let mut bits = crate::bits::BitReader::new(&bytes);
+        let mut bits = BitReader::new(&bytes);
         assert!(matches!(
             super::read_tns(&mut bits, 1, false),
             Err(cutlass_decode::CodecError::Malformed {
@@ -374,7 +410,7 @@ mod tests {
                 ..
             })
         ));
-        let mut bits = crate::bits::BitReader::new(&bytes[..1]);
+        let mut bits = BitReader::new(&bytes[..1]);
         assert!(super::read_tns(&mut bits, 1, false).is_err());
     }
 }

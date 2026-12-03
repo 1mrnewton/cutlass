@@ -55,7 +55,7 @@ assert_eq!(decoder.md5_check(), Md5Check::Match);
 Other public items:
 
 - `Settings` holds the block size, the highest LPC order, the partition order range, the stereo search, and the apodization windows (`Apodization`). `FlacEncoder::open_with` takes engine parameters and explicit settings.
-- `StreamInfo` parses and writes the 34-byte STREAMINFO body. `CodecParams.extra` may be empty, that body, `fLaC` followed by a STREAMINFO block, or the body of a `dfLa` box: a version and flags, all zero, then the blocks. The last is what `cutlass-isobmff` hands over for an MP4 `fLaC` entry, so FLAC in MP4 opens. Blocks after STREAMINFO are ignored.
+- `StreamInfo` parses and writes the 34-byte STREAMINFO body. `CodecParams.extra` may be empty, that body, `fLaC` followed by a STREAMINFO block, or the body of an MP4 `dfLa` box (version 0, STREAMINFO first).
 - `FrameHeader` parses and writes a frame header. `crc` and `md5` are the checksums. `layout` gives the RFC channel order for a channel count.
 - Through the `Encoder` trait, the first packet carries the opening STREAMINFO as `SideData::Config`. The last packet from `drain` carries the final one, with the sample count, frame sizes, and MD5, for a muxer to write back.
 - `md5_check` reports `Match` or `Mismatch` only after every sample was decoded in order from the first. Otherwise it is `Incomplete`, or `Unknown` when there is no signature.

@@ -28,6 +28,10 @@ struct EditorScreen: View {
     /// The picker for a video whose sound comes in is open.
     @State private var pickingExtract = false
     @State private var extractPicked: [PhotosPickerItem] = []
+    /// The preview fills the screen.
+    @State private var fullScreen = false
+    /// The Cover sheet is open.
+    @State private var covering = false
 
     /// The tool panel open over the tool bar.
     enum Panel: Equatable {
@@ -63,7 +67,12 @@ struct EditorScreen: View {
             .overlay(alignment: .trailing) { exportButton }
             preview
             transport
-            TimelineStrip(model: model, picked: $picked) { _ in panel = .transitions }
+            TimelineStrip(
+                model: model, picked: $picked, openCut: { _ in panel = .transitions },
+                openCover: {
+                    model.pause()
+                    covering = true
+                })
                 .frame(maxHeight: .infinity)
                 .background(Color(white: 0.09))
             bottom
@@ -154,6 +163,12 @@ struct EditorScreen: View {
         .sheet(isPresented: $exporting) {
             ExportSheet(model: model, name: name)
         }
+        .sheet(isPresented: $covering) {
+            CoverSheet(model: model) { covering = false }
+        }
+        .fullScreenCover(isPresented: $fullScreen) {
+            FullScreenPreview(model: model) { fullScreen = false }
+        }
     }
 
     /// Export, top right as in the reference phone editor.
@@ -208,6 +223,10 @@ struct EditorScreen: View {
     /// when the playhead is between two of its keyframes.
     private var transport: some View {
         HStack {
+            Button { fullScreen = true } label: { HugeIcon("fullScreen", size: 20) }
+                .disabled(!model.hasClips)
+                .accessibilityLabel("Full screen")
+                .padding(.trailing, 10)
             Text(clock(timeUs: model.playheadUs) + " / " + clock(timeUs: model.durationUs))
                 .font(.footnote.monospacedDigit())
                 .foregroundStyle(.white.opacity(0.7))

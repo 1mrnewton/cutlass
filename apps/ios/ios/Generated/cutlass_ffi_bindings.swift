@@ -1352,6 +1352,32 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func setBlendOn(clipId: String, on: Bool) throws 
     
     /**
+     * Take the cover away. One undo step.
+     */
+    func clearCover() throws 
+    
+    /**
+     * The project's cover; nil when none was picked.
+     */
+    func cover() throws  -> ProjectCover?
+    
+    /**
+     * The cover's JPEG file; nil when there is no cover or no file.
+     */
+    func coverFile() throws  -> String?
+    
+    /**
+     * Make the timeline's picture at `time_us` the cover. One undo step.
+     */
+    func setCoverFrame(timeUs: Int64) throws 
+    
+    /**
+     * Make the picture at `path` the cover, cut to the canvas from its
+     * middle. One undo step.
+     */
+    func setCoverImage(path: String) throws 
+    
+    /**
      * The effect clip's own controls with their values at `at_us`; nil
      * for a clip that is not an effect.
      */
@@ -3237,6 +3263,66 @@ open func setBlendOn(clipId: String, on: Bool)throws   {try rustCallWithError(Ff
             self.uniffiCloneHandle(),
         FfiConverterString.lower(clipId),
         FfiConverterBool.lower(on),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Take the cover away. One undo step.
+     */
+open func clearCover()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_clear_cover(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The project's cover; nil when none was picked.
+     */
+open func cover()throws  -> ProjectCover?  {
+    return try  FfiConverterOptionTypeProjectCover.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_cover(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The cover's JPEG file; nil when there is no cover or no file.
+     */
+open func coverFile()throws  -> String?  {
+    return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_cover_file(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Make the timeline's picture at `time_us` the cover. One undo step.
+     */
+open func setCoverFrame(timeUs: Int64)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_cover_frame(
+            self.uniffiCloneHandle(),
+        FfiConverterInt64.lower(timeUs),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Make the picture at `path` the cover, cut to the canvas from its
+     * middle. One undo step.
+     */
+open func setCoverImage(path: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_cover_image(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),uniffiCallStatus
     )
 }
 }
@@ -8965,6 +9051,84 @@ public func FfiConverterTypePlaceChange_lower(_ value: PlaceChange) -> RustBuffe
 
 
 /**
+ * Which cover the project has.
+ */
+
+public enum ProjectCover: Equatable, Hashable {
+    
+    /**
+     * The timeline's picture at this time.
+     */
+    case frame(timeUs: Int64
+    )
+    /**
+     * A picture from the phone.
+     */
+    case picture
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension ProjectCover: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeProjectCover: FfiConverterRustBuffer {
+    typealias SwiftType = ProjectCover
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProjectCover {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .frame(timeUs: try FfiConverterInt64.read(from: &buf)
+        )
+        
+        case 2: return .picture
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ProjectCover, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .frame(timeUs):
+            writeInt(&buf, Int32(1))
+            FfiConverterInt64.write(timeUs, into: &buf)
+            
+        
+        case .picture:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProjectCover_lift(_ buf: RustBuffer) throws -> ProjectCover {
+    return try FfiConverterTypeProjectCover.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProjectCover_lower(_ value: ProjectCover) -> RustBuffer {
+    return FfiConverterTypeProjectCover.lower(value)
+}
+
+
+
+/**
  * One change to a shape's look. See [`ShapeStyle`] for the units.
  */
 
@@ -10348,6 +10512,30 @@ fileprivate struct FfiConverterOptionTypeTextPattern: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeTextPattern.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeProjectCover: FfiConverterRustBuffer {
+    typealias SwiftType = ProjectCover?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeProjectCover.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeProjectCover.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -12796,6 +12984,21 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_blend_on() != 26147) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_clear_cover() != 49425) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_cover() != 13904) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_cover_file() != 62626) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_cover_frame() != 56622) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_cover_image() != 18017) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_effect_controls() != 21257) {

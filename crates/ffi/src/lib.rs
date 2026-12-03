@@ -15,6 +15,7 @@ mod cache;
 mod canvas;
 mod clip;
 mod codecs;
+mod cover;
 mod effect;
 mod error;
 mod export;
@@ -53,6 +54,7 @@ pub use canvas::{
 };
 pub use clip::{CROP_RATIOS, PhoneClipState, clip_state, clockwise_quarter, crop_for};
 pub use codecs::{decoders, readers};
+pub use cover::PhoneCover;
 pub use cutlass_editor::{
     Bar, EVEN_CURVE, Tool, ToolId, add_curve_point, clock, curve_height, curve_point_near,
     curve_speed_of_height, drag_curve_point, fling_start, fling_step, remove_curve_point, speed_at,
@@ -280,12 +282,18 @@ impl PhoneHost {
 
     /// Restore the draft from before the last apply. The revision advances.
     pub fn undo(&mut self) -> Result<u64, FfiError> {
-        self.commands.undo()
+        let cover = self.draft().cover.clone();
+        let revision = self.commands.undo()?;
+        self.follow_cover(cover);
+        Ok(revision)
     }
 
     /// Reapply the draft that undo removed. The revision advances again.
     pub fn redo(&mut self) -> Result<u64, FfiError> {
-        self.commands.redo()
+        let cover = self.draft().cover.clone();
+        let revision = self.commands.redo()?;
+        self.follow_cover(cover);
+        Ok(revision)
     }
 
     /// Snapshot the open draft.

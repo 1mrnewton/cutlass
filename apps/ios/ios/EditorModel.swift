@@ -1,6 +1,7 @@
 import AVFAudio
 import CoreGraphics
 import Foundation
+import UIKit
 import ImageIO
 import Observation
 import os
@@ -24,6 +25,8 @@ final class EditorModel {
         didSet { if playheadUs != oldValue, selectedClip != nil { refreshStage() } }
     }
     private(set) var picture: CGImage?
+    /// The project's cover picture, read again after each edit.
+    private(set) var coverImage: UIImage?
     private(set) var canvasAspect: CGFloat = 16 / 9
     /// The canvas ratios, Original first, as Rust sizes them for this project.
     private(set) var ratios: [CanvasRatio] = []
@@ -1116,6 +1119,7 @@ final class EditorModel {
             ratios = try editor.ratios()
             background = try editor.background()
             linkage = try editor.linkageEnabled()
+            coverImage = try editor.coverFile().flatMap { UIImage(contentsOfFile: $0) }
         } catch {
             show(error)
         }

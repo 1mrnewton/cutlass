@@ -15,6 +15,8 @@ struct TimelineStrip: View {
     @Binding var picked: [PhotosPickerItem]
     /// A tap on the button between two main clips, with the clip before it.
     var openCut: (String) -> Void = { _ in }
+    /// A tap on Cover, left of the main row.
+    var openCover: () -> Void = {}
     @State private var dragStart: Int64?
     @State private var pinchStart: Double?
     /// A clip off main being moved, and how far the finger has gone.
@@ -184,6 +186,8 @@ struct TimelineStrip: View {
                 }
             }
             if lane.main && !lane.clips.isEmpty {
+                coverButton
+                    .offset(x: origin - 96, y: (height - 40) / 2)
                 muteButton(lane)
                     .offset(x: origin - 50, y: (height - 40) / 2)
             }
@@ -326,6 +330,24 @@ struct TimelineStrip: View {
             .background(Color(white: 0.17), in: RoundedRectangle(cornerRadius: 6))
         }
         .accessibilityLabel(lane.muted ? "Unmute clip audio" : "Mute clip audio")
+    }
+
+    /// Cover, left of the sound switch: the cover when there is one.
+    private var coverButton: some View {
+        Button(action: openCover) {
+            ZStack {
+                if let image = model.coverImage {
+                    Image(uiImage: image).resizable().scaledToFill()
+                        .overlay(Color.black.opacity(0.35))
+                }
+                Text("Cover").font(.system(size: 10, weight: .semibold))
+            }
+            .foregroundStyle(.white.opacity(0.9))
+            .frame(width: 40, height: 40)
+            .background(Color(white: 0.17))
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+        }
+        .accessibilityLabel("Cover")
     }
 
     /// A white tab on one end of the selected clip. Dragging it trims that end.

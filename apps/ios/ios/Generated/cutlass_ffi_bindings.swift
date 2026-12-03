@@ -471,6 +471,22 @@ private let UNIFFI_CALLBACK_UNEXPECTED_ERROR: Int32 = 2
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterUInt8: FfiConverterPrimitive {
+    typealias FfiType = UInt8
+    typealias SwiftType = UInt8
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UInt8 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: UInt8, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterUInt32: FfiConverterPrimitive {
     typealias FfiType = UInt32
     typealias SwiftType = UInt32
@@ -1348,6 +1364,29 @@ public protocol EditorProtocol: AnyObject, Sendable {
      * `at_us` when it is keyed. One undo step.
      */
     func setEffectControl(clipId: String, atUs: Int64, controlId: String, value: Double) throws 
+    
+    /**
+     * The picture's grade at `at_us`; nil for a clip that takes none.
+     */
+    func grade(clipId: String, atUs: Int64) throws  -> ClipGrade?
+    
+    /**
+     * Set curve `channel` (0 RGB, 1 red, 2 green, 3 blue) to `points`;
+     * none is the straight line. One undo step.
+     */
+    func setCurve(clipId: String, channel: UInt8, points: [GradePoint]) throws 
+    
+    /**
+     * Set HSL colour `color` (0 red to 7 magenta), keyed at `at_us` where
+     * keyed. One undo step.
+     */
+    func setHsl(clipId: String, atUs: Int64, color: UInt8, value: HslColor) throws 
+    
+    /**
+     * Set wheel `wheel` (0 lift, 1 gamma, 2 gain), keyed at `at_us` where
+     * keyed. One undo step.
+     */
+    func setWheel(clipId: String, atUs: Int64, wheel: UInt8, value: GradeWheel) throws 
     
     /**
      * Move the clip up or down among those it overlaps. One undo step.
@@ -3221,6 +3260,67 @@ open func setEffectControl(clipId: String, atUs: Int64, controlId: String, value
 }
     
     /**
+     * The picture's grade at `at_us`; nil for a clip that takes none.
+     */
+open func grade(clipId: String, atUs: Int64)throws  -> ClipGrade?  {
+    return try  FfiConverterOptionTypeClipGrade.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_grade(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterInt64.lower(atUs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Set curve `channel` (0 RGB, 1 red, 2 green, 3 blue) to `points`;
+     * none is the straight line. One undo step.
+     */
+open func setCurve(clipId: String, channel: UInt8, points: [GradePoint])throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_curve(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterUInt8.lower(channel),
+        FfiConverterSequenceTypeGradePoint.lower(points),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Set HSL colour `color` (0 red to 7 magenta), keyed at `at_us` where
+     * keyed. One undo step.
+     */
+open func setHsl(clipId: String, atUs: Int64, color: UInt8, value: HslColor)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_hsl(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterInt64.lower(atUs),
+        FfiConverterUInt8.lower(color),
+        FfiConverterTypeHslColor_lower(value),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Set wheel `wheel` (0 lift, 1 gamma, 2 gain), keyed at `at_us` where
+     * keyed. One undo step.
+     */
+open func setWheel(clipId: String, atUs: Int64, wheel: UInt8, value: GradeWheel)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_wheel(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterInt64.lower(atUs),
+        FfiConverterUInt8.lower(wheel),
+        FfiConverterTypeGradeWheel_lower(value),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * Move the clip up or down among those it overlaps. One undo step.
      */
 open func arrange(clipId: String, step: LayerStep)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
@@ -4530,6 +4630,68 @@ public func FfiConverterTypeClipFilter_lower(_ value: ClipFilter) -> RustBuffer 
 
 
 /**
+ * A clip's grade: HSL for each colour of `hsl_color_names`, the RGB, red,
+ * green and blue curves, and the lift, gamma and gain wheels.
+ */
+public struct ClipGrade: Equatable, Hashable {
+    public var hsl: [HslColor]
+    public var curves: [GradeCurve]
+    public var wheels: [GradeWheel]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(hsl: [HslColor], curves: [GradeCurve], wheels: [GradeWheel]) {
+        self.hsl = hsl
+        self.curves = curves
+        self.wheels = wheels
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ClipGrade: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeClipGrade: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ClipGrade {
+        return
+            try ClipGrade(
+                hsl: FfiConverterSequenceTypeHslColor.read(from: &buf), 
+                curves: FfiConverterSequenceTypeGradeCurve.read(from: &buf), 
+                wheels: FfiConverterSequenceTypeGradeWheel.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ClipGrade, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeHslColor.write(value.hsl, into: &buf)
+        FfiConverterSequenceTypeGradeCurve.write(value.curves, into: &buf)
+        FfiConverterSequenceTypeGradeWheel.write(value.wheels, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeClipGrade_lift(_ buf: RustBuffer) throws -> ClipGrade {
+    return try FfiConverterTypeClipGrade.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeClipGrade_lower(_ value: ClipGrade) -> RustBuffer {
+    return FfiConverterTypeClipGrade.lower(value)
+}
+
+
+/**
  * One mask of a clip's list, as its keys have it at the time asked for.
  * `shape` is a key from [`mask_shapes`]; `mode` is `add`, `subtract` or
  * `intersect`. The box is in the clip's own frame, -1 to 1 each way with
@@ -4972,6 +5134,63 @@ public func FfiConverterTypeClipState_lift(_ buf: RustBuffer) throws -> ClipStat
 #endif
 public func FfiConverterTypeClipState_lower(_ value: ClipState) -> RustBuffer {
     return FfiConverterTypeClipState.lower(value)
+}
+
+
+/**
+ * A curve's points and the point a change is about.
+ */
+public struct CurveEdit: Equatable, Hashable {
+    public var points: [GradePoint]
+    public var index: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(points: [GradePoint], index: UInt32) {
+        self.points = points
+        self.index = index
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CurveEdit: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCurveEdit: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CurveEdit {
+        return
+            try CurveEdit(
+                points: FfiConverterSequenceTypeGradePoint.read(from: &buf), 
+                index: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CurveEdit, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeGradePoint.write(value.points, into: &buf)
+        FfiConverterUInt32.write(value.index, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCurveEdit_lift(_ buf: RustBuffer) throws -> CurveEdit {
+    return try FfiConverterTypeCurveEdit.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCurveEdit_lower(_ value: CurveEdit) -> RustBuffer {
+    return FfiConverterTypeCurveEdit.lower(value)
 }
 
 
@@ -5806,6 +6025,182 @@ public func FfiConverterTypeFrame_lower(_ value: Frame) -> RustBuffer {
 
 
 /**
+ * One curve: its points, by x, and its height at even steps from 0 to 1
+ * as it renders. No points is the straight line.
+ */
+public struct GradeCurve: Equatable, Hashable {
+    public var points: [GradePoint]
+    public var shape: [Double]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(points: [GradePoint], shape: [Double]) {
+        self.points = points
+        self.shape = shape
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension GradeCurve: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGradeCurve: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GradeCurve {
+        return
+            try GradeCurve(
+                points: FfiConverterSequenceTypeGradePoint.read(from: &buf), 
+                shape: FfiConverterSequenceDouble.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: GradeCurve, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeGradePoint.write(value.points, into: &buf)
+        FfiConverterSequenceDouble.write(value.shape, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGradeCurve_lift(_ buf: RustBuffer) throws -> GradeCurve {
+    return try FfiConverterTypeGradeCurve.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGradeCurve_lower(_ value: GradeCurve) -> RustBuffer {
+    return FfiConverterTypeGradeCurve.lower(value)
+}
+
+
+/**
+ * A point on a curve, each from 0 to 1.
+ */
+public struct GradePoint: Equatable, Hashable {
+    public var x: Double
+    public var y: Double
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(x: Double, y: Double) {
+        self.x = x
+        self.y = y
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension GradePoint: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGradePoint: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GradePoint {
+        return
+            try GradePoint(
+                x: FfiConverterDouble.read(from: &buf), 
+                y: FfiConverterDouble.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: GradePoint, into buf: inout [UInt8]) {
+        FfiConverterDouble.write(value.x, into: &buf)
+        FfiConverterDouble.write(value.y, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGradePoint_lift(_ buf: RustBuffer) throws -> GradePoint {
+    return try FfiConverterTypeGradePoint.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGradePoint_lower(_ value: GradePoint) -> RustBuffer {
+    return FfiConverterTypeGradePoint.lower(value)
+}
+
+
+/**
+ * One colour wheel: the puck in the unit circle and the ring, -1 to 1.
+ */
+public struct GradeWheel: Equatable, Hashable {
+    public var x: Double
+    public var y: Double
+    public var luma: Double
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(x: Double, y: Double, luma: Double) {
+        self.x = x
+        self.y = y
+        self.luma = luma
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension GradeWheel: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGradeWheel: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GradeWheel {
+        return
+            try GradeWheel(
+                x: FfiConverterDouble.read(from: &buf), 
+                y: FfiConverterDouble.read(from: &buf), 
+                luma: FfiConverterDouble.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: GradeWheel, into buf: inout [UInt8]) {
+        FfiConverterDouble.write(value.x, into: &buf)
+        FfiConverterDouble.write(value.y, into: &buf)
+        FfiConverterDouble.write(value.luma, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGradeWheel_lift(_ buf: RustBuffer) throws -> GradeWheel {
+    return try FfiConverterTypeGradeWheel.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGradeWheel_lower(_ value: GradeWheel) -> RustBuffer {
+    return FfiConverterTypeGradeWheel.lower(value)
+}
+
+
+/**
  * A Graphs curve: its name and its line through the unit square, x the
  * share of time and y the share of the change, y up.
  */
@@ -5864,6 +6259,67 @@ public func FfiConverterTypeGraphCurve_lift(_ buf: RustBuffer) throws -> GraphCu
 #endif
 public func FfiConverterTypeGraphCurve_lower(_ value: GraphCurve) -> RustBuffer {
     return FfiConverterTypeGraphCurve.lower(value)
+}
+
+
+/**
+ * One HSL colour's settings, each -1 to 1.
+ */
+public struct HslColor: Equatable, Hashable {
+    public var hue: Double
+    public var saturation: Double
+    public var lightness: Double
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(hue: Double, saturation: Double, lightness: Double) {
+        self.hue = hue
+        self.saturation = saturation
+        self.lightness = lightness
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension HslColor: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeHslColor: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> HslColor {
+        return
+            try HslColor(
+                hue: FfiConverterDouble.read(from: &buf), 
+                saturation: FfiConverterDouble.read(from: &buf), 
+                lightness: FfiConverterDouble.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: HslColor, into buf: inout [UInt8]) {
+        FfiConverterDouble.write(value.hue, into: &buf)
+        FfiConverterDouble.write(value.saturation, into: &buf)
+        FfiConverterDouble.write(value.lightness, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHslColor_lift(_ buf: RustBuffer) throws -> HslColor {
+    return try FfiConverterTypeHslColor.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHslColor_lower(_ value: HslColor) -> RustBuffer {
+    return FfiConverterTypeHslColor.lower(value)
 }
 
 
@@ -9472,6 +9928,30 @@ fileprivate struct FfiConverterOptionTypeClipFilter: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeClipGrade: FfiConverterRustBuffer {
+    typealias SwiftType = ClipGrade?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeClipGrade.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeClipGrade.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeClipPlace: FfiConverterRustBuffer {
     typealias SwiftType = ClipPlace?
 
@@ -9536,6 +10016,30 @@ fileprivate struct FfiConverterOptionTypeClipState: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeClipState.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeCurveEdit: FfiConverterRustBuffer {
+    typealias SwiftType = CurveEdit?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeCurveEdit.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeCurveEdit.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -10308,6 +10812,81 @@ fileprivate struct FfiConverterSequenceTypeFontAxis: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeGradeCurve: FfiConverterRustBuffer {
+    typealias SwiftType = [GradeCurve]
+
+    public static func write(_ value: [GradeCurve], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeGradeCurve.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [GradeCurve] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [GradeCurve]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeGradeCurve.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeGradePoint: FfiConverterRustBuffer {
+    typealias SwiftType = [GradePoint]
+
+    public static func write(_ value: [GradePoint], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeGradePoint.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [GradePoint] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [GradePoint]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeGradePoint.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeGradeWheel: FfiConverterRustBuffer {
+    typealias SwiftType = [GradeWheel]
+
+    public static func write(_ value: [GradeWheel], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeGradeWheel.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [GradeWheel] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [GradeWheel]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeGradeWheel.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeGraphCurve: FfiConverterRustBuffer {
     typealias SwiftType = [GraphCurve]
 
@@ -10325,6 +10904,31 @@ fileprivate struct FfiConverterSequenceTypeGraphCurve: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeGraphCurve.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeHslColor: FfiConverterRustBuffer {
+    typealias SwiftType = [HslColor]
+
+    public static func write(_ value: [HslColor], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeHslColor.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [HslColor] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [HslColor]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeHslColor.read(from: &buf))
         }
         return seq
     }
@@ -11256,6 +11860,81 @@ public func effectChoicesIn(query: String, category: String) -> [EffectChoice]  
 })
 }
 /**
+ * The shape `points` draw at even steps from 0 to 1, as `GradeCurve`'s:
+ * for drawing a curve while a point is dragged.
+ */
+public func curveShape(points: [GradePoint]) -> [Double]  {
+    return try!  FfiConverterSequenceDouble.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_curve_shape(
+        FfiConverterSequenceTypeGradePoint.lower(points),uniffiCallStatus
+    )
+})
+}
+/**
+ * `points` with a point at `x`, `y` added in x order, and where it went;
+ * nil when the curve is full.
+ */
+public func gradeAddPoint(points: [GradePoint], x: Double, y: Double) -> CurveEdit?  {
+    return try!  FfiConverterOptionTypeCurveEdit.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_grade_add_point(
+        FfiConverterSequenceTypeGradePoint.lower(points),
+        FfiConverterDouble.lower(x),
+        FfiConverterDouble.lower(y),uniffiCallStatus
+    )
+})
+}
+/**
+ * A stored curve's points as the editor shows them: the straight line's
+ * ends when it has fewer than two.
+ */
+public func gradeCurvePoints(points: [GradePoint]) -> [GradePoint]  {
+    return try!  FfiConverterSequenceTypeGradePoint.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_grade_curve_points(
+        FfiConverterSequenceTypeGradePoint.lower(points),uniffiCallStatus
+    )
+})
+}
+/**
+ * `points` with point `index` moved to `x`, `y`, kept between its
+ * neighbours.
+ */
+public func gradeMovePoint(points: [GradePoint], index: UInt32, x: Double, y: Double) -> [GradePoint]  {
+    return try!  FfiConverterSequenceTypeGradePoint.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_grade_move_point(
+        FfiConverterSequenceTypeGradePoint.lower(points),
+        FfiConverterUInt32.lower(index),
+        FfiConverterDouble.lower(x),
+        FfiConverterDouble.lower(y),uniffiCallStatus
+    )
+})
+}
+/**
+ * `points` without point `index`, keeping at least two.
+ */
+public func gradeRemovePoint(points: [GradePoint], index: UInt32) -> [GradePoint]  {
+    return try!  FfiConverterSequenceTypeGradePoint.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_grade_remove_point(
+        FfiConverterSequenceTypeGradePoint.lower(points),
+        FfiConverterUInt32.lower(index),uniffiCallStatus
+    )
+})
+}
+/**
+ * The HSL colours, red first.
+ */
+public func hslColorNames() -> [String]  {
+    return try!  FfiConverterSequenceString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_hsl_color_names(uniffiCallStatus
+    )
+})
+}
+/**
  * The smallest and largest scale the Basic page sets.
  */
 public func placeScaleRange() -> [Double]  {
@@ -11556,6 +12235,24 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_effect_choices_in() != 31735) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_curve_shape() != 63289) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_grade_add_point() != 56377) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_grade_curve_points() != 59268) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_grade_move_point() != 47182) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_grade_remove_point() != 26243) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_hsl_color_names() != 4597) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_place_scale_range() != 28328) {
@@ -11952,6 +12649,18 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_effect_control() != 4880) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_grade() != 11404) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_curve() != 32967) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_hsl() != 7075) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_wheel() != 2656) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_arrange() != 45982) {

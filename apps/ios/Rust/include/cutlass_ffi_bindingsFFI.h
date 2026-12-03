@@ -898,6 +898,26 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_save_effect_preset(uint6
 void uniffi_cutlass_ffi_bindings_fn_method_editor_set_effect_control(uint64_t ptr, RustBuffer clip_id, int64_t at_us, RustBuffer control_id, double value, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_GRADE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_GRADE
+RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_grade(uint64_t ptr, RustBuffer clip_id, int64_t at_us, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_CURVE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_CURVE
+void uniffi_cutlass_ffi_bindings_fn_method_editor_set_curve(uint64_t ptr, RustBuffer clip_id, uint8_t channel, RustBuffer points, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_HSL
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_HSL
+void uniffi_cutlass_ffi_bindings_fn_method_editor_set_hsl(uint64_t ptr, RustBuffer clip_id, int64_t at_us, uint8_t color, RustBuffer value, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_WHEEL
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_WHEEL
+void uniffi_cutlass_ffi_bindings_fn_method_editor_set_wheel(uint64_t ptr, RustBuffer clip_id, int64_t at_us, uint8_t wheel, RustBuffer value, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_ARRANGE
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_ARRANGE
 void uniffi_cutlass_ffi_bindings_fn_method_editor_arrange(uint64_t ptr, RustBuffer clip_id, RustBuffer step, RustCallStatus *_Nonnull out_status
@@ -1283,6 +1303,37 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_func_effect_categories(RustCallStatus 
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_EFFECT_CHOICES_IN
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_EFFECT_CHOICES_IN
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_effect_choices_in(RustBuffer query, RustBuffer category, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_CURVE_SHAPE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_CURVE_SHAPE
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_curve_shape(RustBuffer points, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_GRADE_ADD_POINT
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_GRADE_ADD_POINT
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_grade_add_point(RustBuffer points, double x, double y, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_GRADE_CURVE_POINTS
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_GRADE_CURVE_POINTS
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_grade_curve_points(RustBuffer points, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_GRADE_MOVE_POINT
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_GRADE_MOVE_POINT
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_grade_move_point(RustBuffer points, uint32_t index, double x, double y, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_GRADE_REMOVE_POINT
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_GRADE_REMOVE_POINT
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_grade_remove_point(RustBuffer points, uint32_t index, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_HSL_COLOR_NAMES
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_HSL_COLOR_NAMES
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_hsl_color_names(RustCallStatus *_Nonnull out_status
+    
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_PLACE_SCALE_RANGE
@@ -1894,6 +1945,42 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_effect_categories(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_EFFECT_CHOICES_IN
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_EFFECT_CHOICES_IN
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_effect_choices_in(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_CURVE_SHAPE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_CURVE_SHAPE
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_curve_shape(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_GRADE_ADD_POINT
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_GRADE_ADD_POINT
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_grade_add_point(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_GRADE_CURVE_POINTS
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_GRADE_CURVE_POINTS
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_grade_curve_points(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_GRADE_MOVE_POINT
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_GRADE_MOVE_POINT
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_grade_move_point(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_GRADE_REMOVE_POINT
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_GRADE_REMOVE_POINT
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_grade_remove_point(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_HSL_COLOR_NAMES
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_HSL_COLOR_NAMES
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_hsl_color_names(void
     
 );
 #endif
@@ -2686,6 +2773,30 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_save_effect_preset(v
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_EFFECT_CONTROL
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_EFFECT_CONTROL
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_set_effect_control(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_GRADE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_GRADE
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_grade(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_CURVE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_CURVE
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_set_curve(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_HSL
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_HSL
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_set_hsl(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_WHEEL
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_WHEEL
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_set_wheel(void
     
 );
 #endif

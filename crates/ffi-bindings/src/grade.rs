@@ -14,7 +14,7 @@ pub struct HslColor {
 
 /// A point on a curve, each from 0 to 1.
 #[derive(Clone, Copy, Debug, uniffi::Record)]
-pub struct CurvePoint {
+pub struct GradePoint {
     pub x: f64,
     pub y: f64,
 }
@@ -23,7 +23,7 @@ pub struct CurvePoint {
 /// as it renders. No points is the straight line.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct GradeCurve {
-    pub points: Vec<CurvePoint>,
+    pub points: Vec<GradePoint>,
     pub shape: Vec<f64>,
 }
 
@@ -54,18 +54,18 @@ pub fn hsl_color_names() -> Vec<String> {
 /// A curve's points and the point a change is about.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct CurveEdit {
-    pub points: Vec<CurvePoint>,
+    pub points: Vec<GradePoint>,
     pub index: u32,
 }
 
-fn pairs(points: &[CurvePoint]) -> Vec<(f64, f64)> {
+fn pairs(points: &[GradePoint]) -> Vec<(f64, f64)> {
     points.iter().map(|point| (point.x, point.y)).collect()
 }
 
-fn records(points: Vec<(f64, f64)>) -> Vec<CurvePoint> {
+fn records(points: Vec<(f64, f64)>) -> Vec<GradePoint> {
     points
         .into_iter()
-        .map(|(x, y)| CurvePoint { x, y })
+        .map(|(x, y)| GradePoint { x, y })
         .collect()
 }
 
@@ -73,7 +73,7 @@ fn records(points: Vec<(f64, f64)>) -> Vec<CurvePoint> {
 /// for drawing a curve while a point is dragged.
 #[uniffi::export]
 #[must_use]
-pub fn curve_shape(points: Vec<CurvePoint>) -> Vec<f64> {
+pub fn curve_shape(points: Vec<GradePoint>) -> Vec<f64> {
     cutlass_ffi::curve_shape(&pairs(&points))
 }
 
@@ -81,7 +81,7 @@ pub fn curve_shape(points: Vec<CurvePoint>) -> Vec<f64> {
 /// ends when it has fewer than two.
 #[uniffi::export]
 #[must_use]
-pub fn grade_curve_points(points: Vec<CurvePoint>) -> Vec<CurvePoint> {
+pub fn grade_curve_points(points: Vec<GradePoint>) -> Vec<GradePoint> {
     records(cutlass_ffi::grade_curve_points(&pairs(&points)))
 }
 
@@ -89,7 +89,7 @@ pub fn grade_curve_points(points: Vec<CurvePoint>) -> Vec<CurvePoint> {
 /// nil when the curve is full.
 #[uniffi::export]
 #[must_use]
-pub fn grade_add_point(points: Vec<CurvePoint>, x: f64, y: f64) -> Option<CurveEdit> {
+pub fn grade_add_point(points: Vec<GradePoint>, x: f64, y: f64) -> Option<CurveEdit> {
     cutlass_ffi::grade_add_point(&pairs(&points), (x, y)).map(|(points, index)| CurveEdit {
         points: records(points),
         index: u32::try_from(index).unwrap_or(u32::MAX),
@@ -100,7 +100,7 @@ pub fn grade_add_point(points: Vec<CurvePoint>, x: f64, y: f64) -> Option<CurveE
 /// neighbours.
 #[uniffi::export]
 #[must_use]
-pub fn grade_move_point(points: Vec<CurvePoint>, index: u32, x: f64, y: f64) -> Vec<CurvePoint> {
+pub fn grade_move_point(points: Vec<GradePoint>, index: u32, x: f64, y: f64) -> Vec<GradePoint> {
     records(cutlass_ffi::grade_move_point(
         &pairs(&points),
         index as usize,
@@ -111,7 +111,7 @@ pub fn grade_move_point(points: Vec<CurvePoint>, index: u32, x: f64, y: f64) -> 
 /// `points` without point `index`, keeping at least two.
 #[uniffi::export]
 #[must_use]
-pub fn grade_remove_point(points: Vec<CurvePoint>, index: u32) -> Vec<CurvePoint> {
+pub fn grade_remove_point(points: Vec<GradePoint>, index: u32) -> Vec<GradePoint> {
     records(cutlass_ffi::grade_remove_point(
         &pairs(&points),
         index as usize,
@@ -141,7 +141,7 @@ impl Editor {
                             points: curve
                                 .points
                                 .into_iter()
-                                .map(|(x, y)| CurvePoint { x, y })
+                                .map(|(x, y)| GradePoint { x, y })
                                 .collect(),
                             shape: curve.shape,
                         })
@@ -184,7 +184,7 @@ impl Editor {
         &self,
         clip_id: String,
         channel: u8,
-        points: Vec<CurvePoint>,
+        points: Vec<GradePoint>,
     ) -> Result<(), EditorError> {
         self.edit(move |host| {
             let points: Vec<(f64, f64)> = points.iter().map(|point| (point.x, point.y)).collect();

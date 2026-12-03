@@ -127,12 +127,47 @@ struct AdjustPanel: View {
     let close: () -> Void
     @State private var key = "brightness"
     @State private var value: Double = 0
+    @State private var page = Page.basic
+
+    private enum Page: String, CaseIterable {
+        case basic = "Adjust", hsl = "HSL", curves = "Curves", wheels = "Wheels"
+    }
 
     private var sliders: [AdjustSlider] { model.adjustSliders ?? [] }
     private var current: AdjustSlider? { sliders.first { $0.key == key } }
 
     var body: some View {
         PanelFrame(title: "Adjust", close: close) {
+            HStack(spacing: 18) {
+                ForEach(Page.allCases, id: \.self) { each in
+                    Button { page = each } label: {
+                        Text(each.rawValue)
+                            .font(.footnote.weight(page == each ? .semibold : .regular))
+                            .foregroundStyle(page == each ? .white : .white.opacity(0.5))
+                    }
+                    .accessibilityAddTraits(page == each ? .isSelected : [])
+                }
+                Spacer()
+            }
+            if page != .basic, let clip = model.selectedClip {
+                switch page {
+                case .hsl: GradeHslPage(model: model, clip: clip)
+                case .curves: GradeCurvesPage(model: model, clip: clip)
+                case .wheels: GradeWheelsPage(model: model, clip: clip)
+                case .basic: EmptyView()
+                }
+            } else {
+                basic
+            }
+        }
+        .onAppear { value = current?.value ?? 0 }
+        .onChange(of: current?.value) { _, stored in
+            if let stored { value = stored }
+        }
+    }
+
+    @ViewBuilder
+    private var basic: some View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(sliders, id: \.key) { slider in
@@ -173,10 +208,5 @@ struct AdjustPanel: View {
                         .frame(width: 36, alignment: .trailing)
                 }
             }
-        }
-        .onAppear { value = current?.value ?? 0 }
-        .onChange(of: current?.value) { _, stored in
-            if let stored { value = stored }
-        }
     }
 }

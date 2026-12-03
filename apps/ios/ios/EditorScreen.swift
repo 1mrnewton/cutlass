@@ -19,6 +19,8 @@ struct EditorScreen: View {
     @State private var pickingSound = false
     /// The Files picker for captions is open.
     @State private var pickingCaptions = false
+    /// The captions choices are showing.
+    @State private var choosingCaptions = false
     /// The picker for what replaces the selected clip is open.
     @State private var pickingReplace = false
     @State private var replacePicked: [PhotosPickerItem] = []
@@ -69,7 +71,28 @@ struct EditorScreen: View {
         .animation(.easeOut(duration: 0.15), value: model.selectedClip == nil)
         .animation(.easeOut(duration: 0.15), value: openBar)
         .background(Color(white: 0.06))
-        .overlay(alignment: .top) { notice }
+        .overlay(alignment: .top) {
+            VStack(spacing: 0) {
+                SpeechBanner(model: model)
+                notice
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: model.speech?.stage)
+        .confirmationDialog("Captions", isPresented: $choosingCaptions, titleVisibility: .visible) {
+            Button("Auto captions") { model.autoCaptions() }
+            Button("Import captions") { pickingCaptions = true }
+        } message: {
+            Text("Hear the speech in a clip, or bring in an SRT or LRC file.")
+        }
+        .alert("Download the speech model?", isPresented: Binding(
+            get: { model.askSpeechModel },
+            set: { if !$0 { model.askSpeechModel = false } }
+        )) {
+            Button("Download") { model.acceptSpeechModel() }
+            Button("Not now", role: .cancel) { model.declineSpeechModel() }
+        } message: {
+            Text(model.speechQuestion)
+        }
         .onChange(of: picked) { _, items in importPicked(items) }
         .onChange(of: overlayPicked) { _, items in importOverlays(items) }
         .onChange(of: replacePicked) { _, items in importOne(items) { model.replaceSelected(with: $0) } }
@@ -369,7 +392,7 @@ struct EditorScreen: View {
             model.pause()
             model.selectedClip = nil
             panel = .draw
-        case .captions: pickingCaptions = true
+        case .captions: choosingCaptions = true
         case .shapeStyle: panel = .shapeStyle
         case .replace:
             if model.selectionBar == .audioClip { pickingReplaceSound = true } else { pickingReplace = true }

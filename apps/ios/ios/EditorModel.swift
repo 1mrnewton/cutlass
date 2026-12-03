@@ -75,6 +75,14 @@ final class EditorModel {
     var penPoints: [CGPoint] = []
     /// The Mask panel's shapes; they never change.
     let maskShapeList = maskShapes()
+    /// What hearing speech is doing now, for its banner; nil when nothing is.
+    var speech: SpeechWork?
+    /// The speech model is not on the phone: ask before its download.
+    var askSpeechModel = false
+    /// The clip that waits for the speech model's download.
+    var speechClip: String?
+    /// Hears the speech work under way, and keeps its Stop.
+    var speechListener: SpeechListener?
     /// Filter tile pictures by filter id, drawn by Rust once each.
     private(set) var posters: [String: CGImage] = [:]
 
@@ -101,7 +109,7 @@ final class EditorModel {
     private(set) var fonts: [Font] = []
     /// The Rust editor once open. Hidden while an export holds its thread,
     /// so nothing here waits on it.
-    private var editor: Editor? { exporting ? nil : opened }
+    var editor: Editor? { exporting ? nil : opened }
     private var opened: Editor?
     private(set) var exporting = false
     private var drawing = false
@@ -167,7 +175,7 @@ final class EditorModel {
         return try? editor.clipBar(clipId: id)
     }
 
-    private var clipUnderPlayhead: Clip? {
+    var clipUnderPlayhead: Clip? {
         lanes.first(where: \.main)?.clips.first { $0.covers(playheadUs) }
     }
 
@@ -984,7 +992,7 @@ final class EditorModel {
 
     /// Run one edit, save the project, and redraw. A refusal shows its reason
     /// and leaves the project as it was.
-    private func edit(save: Bool = true, _ change: (Editor) throws -> Void) {
+    func edit(save: Bool = true, _ change: (Editor) throws -> Void) {
         guard let editor else { return }
         do {
             try change(editor)
@@ -995,7 +1003,7 @@ final class EditorModel {
         reload()
     }
 
-    private func reload() {
+    func reload() {
         guard let editor else { return }
         edits += 1
         do {

@@ -192,7 +192,7 @@ pub fn placement_of(draft: &Draft, segment: &Segment) -> Result<TimelineMap, Map
         source,
         freeze: freeze_timestamp(draft, segment),
         speed: speed_of(draft, segment)?,
-        reverse: reverse_flag(draft, segment),
+        reverse: segment.plays_backward(&draft.materials),
     })
 }
 
@@ -307,16 +307,6 @@ fn freeze_timestamp(draft: &Draft, segment: &Segment) -> Option<Micros> {
             video.freeze.as_ref().map(|freeze| freeze.timestamp)
         }
         _ => None,
-    }
-}
-
-fn reverse_flag(draft: &Draft, segment: &Segment) -> bool {
-    if !segment.reverse {
-        return false;
-    }
-    match material(draft, segment) {
-        Some(MaterialRef::Video(video)) => video.reverse_path.is_empty(),
-        _ => true,
     }
 }
 

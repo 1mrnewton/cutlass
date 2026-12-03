@@ -166,17 +166,7 @@ impl Shell {
     pub(super) fn root_draft(&self) -> Option<Draft> {
         let mut draft = self.session.as_ref()?.draft().clone();
         for outer in self.outer.iter().rev() {
-            let mut parent = Session::open(outer.session.draft().clone());
-            parent
-                .apply(
-                    0,
-                    &[Request::SetInside {
-                        material_id: outer.material_id.clone(),
-                        inside: Box::new(draft),
-                    }],
-                )
-                .ok()?;
-            draft = parent.draft().clone();
+            draft = cutlass_editor::with_inside(outer.session.draft(), &outer.material_id, draft)?;
         }
         Some(draft)
     }

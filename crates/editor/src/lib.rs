@@ -31,6 +31,7 @@ mod gesture;
 mod grade_edit;
 mod group_move;
 mod hit;
+mod inside;
 mod inspector;
 mod keys;
 mod lane;
@@ -117,6 +118,7 @@ pub use grade_edit::{
 };
 pub use group_move::{ClipMove, MovePlan, NewLane, move_requests, plan_move, plan_move_between};
 pub use hit::{BadScale, Hit, Pointer, TimelineScale, hit_test};
+pub use inside::with_inside;
 pub use inspector::{
     BACKGROUND_ALPHA_START, BACKGROUND_ROUND_START, CURVE_START, GLOW_RANGE_START,
     GLOW_STRENGTH_START, LetterCase, OUTLINE_START, Panel, RAYS_RANGE_START, RAYS_STRENGTH_START,

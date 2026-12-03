@@ -339,6 +339,7 @@ impl TransitionRecipe {
                 poster: None,
                 controls: Vec::new(),
                 passes: passes.to_vec(),
+                leaves: None,
             }
             .steps_at(time)
         };

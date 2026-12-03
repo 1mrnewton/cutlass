@@ -3047,7 +3047,7 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
                 let category = view.effect_category.as_str();
                 cards.retain(|card| {
                     match cutlass_editor::effect_of_card(&card.id)
-                        .and_then(|id| cutlass_effects::bundled_recipe(&id))
+                        .and_then(|id| cutlass_effects::recipe(&id))
                     {
                         Some(recipe) => {
                             (recipe.category == cutlass_effects::BODY_CATEGORY) == body
@@ -3210,7 +3210,12 @@ fn own_sticker_menu(shell: &mut Shell, ui: &Ui, view: &mut ViewState) {
     if shown.picked.is_some_and(|item| item.id == "delete") {
         view.own_sticker_menu = None;
         view.library_picked.retain(|picked| *picked != id);
-        if let Err(error) = shell.delete_own_sticker(&id) {
+        let deleted = if id.starts_with(cutlass_editor::EFFECT_CARD_PREFIX) {
+            shell.delete_effect_preset(&id)
+        } else {
+            shell.delete_own_sticker(&id)
+        };
+        if let Err(error) = deleted {
             shell.notice_error(&error);
         }
     } else if shown.picked.is_some() || shown.dismissed {
@@ -3761,8 +3766,10 @@ fn card_grid(
                 view.library_picked = vec![card.id.clone()];
                 view.library_anchor = Some(card.id.clone());
             }
+            let own_effect = cutlass_editor::effect_of_card(&card.id)
+                .is_some_and(|effect_id| cutlass_effects::is_mine(&effect_id));
             if !bin
-                && card.id.starts_with(crate::shell::OWN_STICKER_CARD_PREFIX)
+                && (card.id.starts_with(crate::shell::OWN_STICKER_CARD_PREFIX) || own_effect)
                 && let Some(at) = response.interact_pointer_pos()
             {
                 view.own_sticker_menu = Some((at, card.id.clone()));
@@ -12834,6 +12841,63 @@ mod tests {
         for label in ["Intensity", "80%"] {
             assert!(lines.iter().any(|line| line == label), "{label}: {lines:?}");
         }
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn an_effects_basic_page_saves_it_as_a_preset_of_your_own() {
+        let temp =
+            std::env::temp_dir().join(format!("cutlass-effect-preset-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft
+            .materials
+            .videos
+            .push(cutlass_model::MaterialVideo::new("movie"));
+        draft.tracks[0].segments.push(cutlass_model::Segment::new(
+            "a",
+            "movie",
+            cutlass_model::TimeRange::new(0, 2_000_000),
+        ));
+        cutlass_store::Folder::new(draft).save(&temp).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        let folder = temp.join("Presets").join("Effects");
+        shell.keep_effects_folder(folder.clone());
+        let card = format!("{}recipe/turbulence", cutlass_editor::EFFECT_CARD_PREFIX);
+        shell
+            .effect_onto(&card, SegmentId::new("a"), Micros(0), Micros(2_000_000))
+            .unwrap();
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 2400.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let _ = frame(&mut shell, &mut view, Vec::new());
+        let output = frame(&mut shell, &mut view, Vec::new());
+        let keep =
+            text_pos(&output, "Save as preset").expect("Save as preset") + Vec2::new(4.0, 6.0);
+        let press = |pressed| egui::Event::PointerButton {
+            pos: keep,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        let _ = frame(&mut shell, &mut view, vec![egui::Event::PointerMoved(keep)]);
+        let _ = frame(&mut shell, &mut view, vec![press(true)]);
+        let _ = frame(&mut shell, &mut view, vec![press(false)]);
+        assert_eq!(shell.notice(), "Saved Turbulence to Yours in Effects");
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(&temp);
     }
 

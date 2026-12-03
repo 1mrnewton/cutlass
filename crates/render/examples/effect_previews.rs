@@ -7,7 +7,11 @@
 //!
 //! ```sh
 //! cargo run -p cutlass-render --release --example effect_previews -- apps/ios/ios/EffectPreviews
+//! cargo run -p cutlass-render --release --example effect_previews -- apps/ios/ios/EffectPreviews tunnel
 //! ```
+//!
+//! Recipe ids after the folder write only those recipes' videos and leave
+//! the rest as they are.
 
 use std::error::Error;
 use std::io::Cursor;
@@ -33,13 +37,23 @@ const BITRATE: u32 = 350_000;
 type Failure = Box<dyn Error>;
 
 fn main() -> Result<(), Failure> {
-    let out = std::env::args_os()
-        .nth(1)
+    let mut args = std::env::args().skip(1);
+    let out = args
+        .next()
         .map(PathBuf::from)
-        .ok_or("usage: effect_previews <output folder>")?;
+        .ok_or("usage: effect_previews <output folder> [recipe id ...]")?;
+    let only: Vec<String> = args.collect();
+    for id in &only {
+        if !bundled().iter().any(|recipe| recipe.id == *id) {
+            return Err(format!("no bundled recipe {id}").into());
+        }
+    }
     std::fs::create_dir_all(&out)?;
     let renderer = Renderer::headless()?;
     for recipe in bundled() {
+        if !only.is_empty() && !only.contains(&recipe.id) {
+            continue;
+        }
         let name = recipe.preview_scene();
         let scene = preview_scene(name).ok_or("a recipe names no scene")?;
         // A body effect lights the person in its scene.

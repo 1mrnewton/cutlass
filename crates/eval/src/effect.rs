@@ -15,9 +15,10 @@
 //! this pass.
 
 use cutlass_compositor::{ComposeError, Device, Extent, Frame, submit};
+use cutlass_effects::recipe as find_recipe;
 use cutlass_effects::{
-    ADJUSTMENT, Colour, EffectSource, PackageKind, PackageStore, Step, animation_package_id,
-    bundled_recipe, entry, package_id, plugin_package_id, segment_package_id, video_package_id,
+    ADJUSTMENT, Colour, EffectSource, PackageKind, PackageStore, Step, animation_package_id, entry,
+    package_id, plugin_package_id, segment_package_id, video_package_id,
 };
 use cutlass_model::{
     Draft, DraftId, MaterialRef, Micros, Segment, SegmentId, TimeRange, TrackAttribute,
@@ -314,7 +315,7 @@ fn paint<D: Device>(
 fn global_marks<'a>(draft: &'a Draft, time: Micros, stack: &[StackLayer<'_>]) -> Vec<Mark<'a>> {
     let painted = cutlass_model::PaintLayers::of(draft);
     let mut marks: Vec<Mark<'a>> = effect_segments(draft, time, stack)
-        .filter(|(_, _, _, id)| bundled_recipe(id).is_none())
+        .filter(|(_, _, _, id)| find_recipe(id).is_none())
         .filter(|(_, _, _, id)| {
             !matches!(entry(id).map(|row| row.kind), Some(PackageKind::Blend(_)))
         })
@@ -511,6 +512,10 @@ pub(crate) struct RecipeMark {
     pub(crate) steps: Vec<Step>,
     pub(crate) bound: Option<(usize, usize)>,
     pub(crate) mask: Option<cutlass_effects::CanvasMasks>,
+    /// The slot of the map it leaves for the next effect on its clip, and
+    /// the places of its passes that read the one left before it.
+    pub(crate) leaves: Option<u8>,
+    pub(crate) reads_left: Vec<usize>,
 }
 
 /// The recipe effects covering `time`, back to front. Their steps
@@ -525,7 +530,7 @@ pub(crate) fn recipe_marks(
     let painted = cutlass_model::PaintLayers::of(draft);
     let mut marks: Vec<RecipeMark> = effect_segments(draft, time, stack)
         .filter_map(|(track_index, segment_index, segment, id)| {
-            let recipe = bundled_recipe(id)?;
+            let recipe = find_recipe(id)?;
             let bound = match segment.bound_clip() {
                 Some(clip) => Some(find_segment(draft, &clip)?),
                 None => None,
@@ -551,11 +556,84 @@ pub(crate) fn recipe_marks(
                 steps: recipe.steps_with(offset, &controls),
                 bound,
                 mask: effect_mask(draft, segment, time, extent),
+                leaves: recipe.leaves_slot(),
+                reads_left: recipe.reads_left(),
             })
         })
         .collect();
     marks.sort_by_key(|mark| drawn_at(mark.key));
     marks
+}
+
+/// The recipe effects that run as one chain with the effect clip `effect`
+/// at `time`, bottom first, each with its controls' values there: the
+/// unmasked effects bound to the same clip, or `effect` alone when it is
+/// not bound or has a mask. What "Save as preset" merges. Empty when
+/// `effect` is not a recipe effect covering `time`.
+#[must_use]
+pub fn effect_stack(
+    draft: &Draft,
+    effect: &SegmentId,
+    time: Micros,
+) -> Vec<(
+    &'static cutlass_effects::Recipe,
+    std::collections::BTreeMap<String, f32>,
+)> {
+    let extent = Extent {
+        width: 16,
+        height: 16,
+    };
+    let painted = cutlass_model::PaintLayers::of(draft);
+    let mut found: Vec<_> = effect_segments(draft, time, &[])
+        .filter_map(|(track_index, segment_index, segment, id)| {
+            let recipe = find_recipe(id)?;
+            let masked = effect_mask(draft, segment, time, extent).is_some();
+            Some((
+                drawn_at((
+                    painted.at(track_index, segment_index),
+                    track_index,
+                    segment_index,
+                )),
+                segment,
+                recipe,
+                masked,
+            ))
+        })
+        .collect();
+    let Some((_, chosen, _, chosen_masked)) = found
+        .iter()
+        .find(|(_, segment, _, _)| &segment.id == effect)
+    else {
+        return Vec::new();
+    };
+    let bound = chosen.bound_clip();
+    let alone = bound.is_none() || *chosen_masked;
+    let chosen_id = chosen.id.clone();
+    found.retain(|(_, segment, _, masked)| {
+        if alone {
+            segment.id == chosen_id
+        } else {
+            !masked && segment.bound_clip() == bound
+        }
+    });
+    found.sort_by_key(|(order, _, _, _)| *order);
+    found
+        .into_iter()
+        .map(|(_, segment, recipe, _)| {
+            let stored = match draft.materials.get(segment.material_id.as_str()) {
+                Some(MaterialRef::VideoEffect(effect)) => cutlass_effects::stored_controls(effect),
+                _ => std::collections::BTreeMap::new(),
+            };
+            let controls = cutlass_effects::keyed_controls(
+                recipe,
+                stored,
+                segment,
+                &draft.keyframe_graph_list,
+                time,
+            );
+            (recipe, controls)
+        })
+        .collect()
 }
 
 /// The recipe effect clips of `draft` that cover any of `range`, by id, a
@@ -603,7 +681,7 @@ fn recipe_clips_in(
                 }
             }
             Some(MaterialRef::Effect(_) | MaterialRef::VideoEffect(_) | MaterialRef::Plugin(_)) => {
-                let recipe = segment_package_id(draft, segment).and_then(bundled_recipe);
+                let recipe = segment_package_id(draft, segment).and_then(find_recipe);
                 let bound_to_nothing = segment
                     .bound_clip()
                     .is_some_and(|clip| find_segment(draft, &clip).is_none());
@@ -755,7 +833,7 @@ pub fn body_bound(draft: &Draft, id: &SegmentId) -> bool {
                 }
                 && is_effect_material(draft, segment)
                 && segment_package_id(draft, segment)
-                    .and_then(bundled_recipe)
+                    .and_then(find_recipe)
                     .is_some_and(cutlass_effects::Recipe::reads_subject)
         })
 }

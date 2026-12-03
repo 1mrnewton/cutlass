@@ -1,0 +1,62 @@
+{
+  "version": 5,
+  "id": "flow-warp",
+  "name": "Flow Warp",
+  "category": "Distort",
+  "preview": "flowers",
+  "controls": [
+    {
+      "id": "speed",
+      "name": "Speed",
+      "default": 1,
+      "min": 0.25,
+      "max": 3,
+      "unit": "times",
+      "speed": true
+    },
+    {
+      "id": "intensity",
+      "name": "Intensity",
+      "default": 1,
+      "min": 0,
+      "max": 2.5,
+      "unit": "percent",
+      "scale": [
+        [
+          0,
+          "amount"
+        ]
+      ]
+    },
+    {
+      "id": "size",
+      "name": "Size",
+      "default": 1,
+      "min": 0.25,
+      "max": 3,
+      "unit": "times",
+      "scale": [
+        [
+          0,
+          "size"
+        ]
+      ]
+    }
+  ],
+  "passes": [
+    {
+      "block": "displace",
+      "with": "left",
+      "params": {
+        "amount": 0.04,
+        "size": 0.4,
+        "detail": 4,
+        "time": {
+          "clock": {
+            "rate": 0.3
+          }
+        }
+      }
+    }
+  ]
+}

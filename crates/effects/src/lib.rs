@@ -18,6 +18,7 @@
 pub mod adjust;
 pub mod blend;
 pub mod catalog;
+pub mod chain;
 pub mod chroma;
 pub mod controls;
 pub mod correction;
@@ -28,6 +29,8 @@ pub mod look;
 pub mod lut;
 pub mod mask;
 pub mod matting;
+pub mod merge;
+pub mod mine;
 pub mod package;
 pub mod preview;
 pub mod recipe;
@@ -47,6 +50,7 @@ pub use catalog::{
     INVERT, MULTIPLY, PIXELATE, PIXELATE_BLOCK, PackageKind, SCREEN, SOURCE_OVER, TRANSITION_FADE,
     Transition, entries, entry,
 };
+pub use chain::{MAX_JOINED, StackedEffect, join_effects};
 pub use chroma::{CHROMA, Chroma, parse_hex, segment_chroma};
 pub use controls::{keyed_controls, store_control, stored_controls};
 pub use correction::{
@@ -83,6 +87,12 @@ pub use mask::{
 pub use matting::{
     Brush, MATTING, Matting, MattingMode, Pick, PickClick, Stroke, StrokeStyle, segment_matting,
 };
+pub use merge::{MINE_CATEGORY, MergeError, merge_stack, mine_id};
+pub use mine::{
+    MAX_MINE_FILES, MINE_PREFIX, MineError, Refused as MineRefused, carry_recipe, hold_mine,
+    is_mine, load_mine, material_recipe, mine, mine_generation, read_mine, recipe, register_draft,
+    remove_mine, save_mine,
+};
 pub use package::{
     Located, MAX_PACKAGE_BYTES, MissingPackages, Package, PackageError, PackageStore,
     animation_package_id, load, load_segment, load_transition, map_storage_error, package_id,
@@ -94,10 +104,10 @@ pub use preview::{
 };
 pub use recipe::{
     BLEND_PLAIN_MODES, BODY_CATEGORY, Block, CLOCK_VERSION, Clock, Control, ControlUnit, Curve,
-    EASE_VERSION, EFFECT_CATEGORIES, Ease, Jitter, MAX_CONTROLS, MAX_JITTER_RATE, MAX_KEYS,
-    MAX_PASSES, MAX_RECIPE_BYTES, MAX_SAVED, MAX_VALUES, ORIGINAL, PICTURE_VERSION, Param, Pass,
-    RECIPE_PREFIX, RECIPE_VERSION, Recipe, RecipeError, SUBJECT_FRAME, Step, Target, Wave, bundled,
-    bundled_recipe, gap_ease, steps_read_subject,
+    EASE_VERSION, EFFECT_CATEGORIES, Ease, Jitter, LEFT, MAX_CONTROLS, MAX_JITTER_RATE, MAX_KEYS,
+    MAX_PASSES, MAX_RECIPE_BYTES, MAX_SAVED, MAX_VALUES, NOISE_VERSION, ORIGINAL, PICTURE_VERSION,
+    Param, Pass, RECIPE_PREFIX, RECIPE_VERSION, Recipe, RecipeError, SUBJECT_FRAME, Step, Target,
+    Wave, bundled, bundled_recipe, gap_ease, steps_read_subject,
 };
 pub use relight::{
     CUSTOM_COLOR, Light, Lighting, MAX_LIGHTS, RELIGHT_PRESETS, RELIGHT_UNIFORM_BYTES,

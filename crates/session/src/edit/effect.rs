@@ -1,7 +1,7 @@
 //! Place a bundled effect on an effect row, bind it to one clip, and set
 //! an effect's strength.
 
-use cutlass_effects::bundled_recipe;
+use cutlass_effects::recipe as find_recipe;
 use cutlass_model::{
     Draft, MaterialEffect, MaterialId, MaterialRef, MaterialVideoEffect, Segment, SegmentId,
     TimeRange, TrackId, TrackType,
@@ -20,7 +20,7 @@ pub fn add_effect(
     target: TimeRange,
     effect_id: &str,
 ) -> Result<(), EditError> {
-    let Some(recipe) = bundled_recipe(effect_id) else {
+    let Some(recipe) = find_recipe(effect_id) else {
         return Err(EditError::UnknownEffect);
     };
     if draft.materials.get(material_id.as_str()).is_some() {
@@ -45,6 +45,9 @@ pub fn add_effect(
         value: 1.0,
         ..MaterialVideoEffect::default()
     });
+    if let Some(effect) = draft.materials.video_effects.last_mut() {
+        cutlass_effects::carry_recipe(effect);
+    }
     Ok(())
 }
 
@@ -98,7 +101,7 @@ pub fn set_effect_strength(
         .clone();
     let video = match draft.materials.get(current.as_str()) {
         // A recipe draws from its controls and never reads the strength.
-        Some(MaterialRef::VideoEffect(effect)) if bundled_recipe(&effect.effect_id).is_some() => {
+        Some(MaterialRef::VideoEffect(effect)) if find_recipe(&effect.effect_id).is_some() => {
             return Err(EditError::RecipeStrength);
         }
         Some(MaterialRef::VideoEffect(_)) => true,
@@ -182,7 +185,7 @@ pub fn set_effect_control(
     let Some(MaterialRef::VideoEffect(effect)) = draft.materials.get(current.as_str()) else {
         return Err(EditError::NotEffect);
     };
-    let recipe = bundled_recipe(&effect.effect_id).ok_or(EditError::NotEffect)?;
+    let recipe = find_recipe(&effect.effect_id).ok_or(EditError::NotEffect)?;
     let found = recipe
         .controls
         .iter()
@@ -261,6 +264,39 @@ mod tests {
             duration: Micros(2_000_000),
             effect_id: effect.to_owned(),
         }
+    }
+
+    #[test]
+    fn a_users_own_effect_is_added_only_once_known_and_is_carried_in_the_project() {
+        let tunnel = cutlass_effects::bundled_recipe("recipe/tunnel").unwrap();
+        let mine =
+            cutlass_effects::merge_stack("Session Carried", &[(tunnel, tunnel.default_controls())])
+                .unwrap();
+        let effect_id = mine.effect_id();
+        // Not known yet: adding it is refused.
+        let mut session = open();
+        assert_eq!(
+            session.apply(0, &[add("fx", "mine", 0, &effect_id)]),
+            Err(EditError::UnknownEffect)
+        );
+        cutlass_effects::hold_mine(mine.clone()).unwrap();
+        session
+            .apply(0, &[add("fx", "mine", 0, &effect_id)])
+            .unwrap();
+        let Some(MaterialRef::VideoEffect(effect)) = session.draft().materials.get("m-mine") else {
+            panic!("no effect material");
+        };
+        assert_eq!(effect.effect_id, effect_id);
+        let carried: cutlass_effects::Recipe =
+            serde_json::from_value(effect.cutlass_recipe.clone().unwrap()).unwrap();
+        assert_eq!(carried.passes, mine.passes);
+        // Written and read back, the project still carries it.
+        let json = serde_json::to_string(session.draft()).unwrap();
+        let read: Draft = serde_json::from_str(&json).unwrap();
+        let Some(MaterialRef::VideoEffect(effect)) = read.materials.get("m-mine") else {
+            panic!("no effect material");
+        };
+        assert!(effect.cutlass_recipe.is_some());
     }
 
     #[test]

@@ -374,10 +374,26 @@ fn gpu_layers(
         });
         let subject = subject.filter(|_| bound_reads);
         let drawn_from = out.len();
-        own.extend(bound_here.into_iter().map(|mark| {
+        // The plain effects bound here, bottom first, run as one chain
+        // while none has a mask of its own, so a map one leaves reaches
+        // the next. A body effect or a masked one runs alone, and the
+        // chain starts again after it.
+        let mut stack: Vec<cutlass_effects::StackedEffect> = Vec::new();
+        let joined = |stack: &mut Vec<cutlass_effects::StackedEffect>| {
+            (!stack.is_empty()).then(|| {
+                GpuLayer::effect(
+                    cutlass_effects::join_effects(std::mem::take(stack)),
+                    None,
+                    extent.width,
+                    extent.height,
+                )
+            })
+        };
+        for mark in bound_here {
             match &subject {
                 Some(subject) if cutlass_effects::steps_read_subject(&mark.steps) => {
-                    GpuLayer::body(
+                    own.extend(joined(&mut stack));
+                    own.push(GpuLayer::body(
                         mark.steps.clone(),
                         mark.mask.clone(),
                         FrameLayers {
@@ -385,18 +401,27 @@ fn gpu_layers(
                             height: extent.height,
                             layers: subject.clone(),
                         },
-                    )
+                    ));
                 }
                 // With no subject yet, a body effect's blocks leave the
                 // clip as it is.
-                _ => effect(RecipeMark {
-                    key: mark.key,
+                _ if mark.mask.is_none() => stack.push(cutlass_effects::StackedEffect {
                     steps: mark.steps.clone(),
-                    bound: mark.bound,
-                    mask: mark.mask.clone(),
+                    leaves: mark.leaves,
+                    reads_left: mark.reads_left.clone(),
                 }),
+                _ => {
+                    own.extend(joined(&mut stack));
+                    own.push(GpuLayer::effect(
+                        mark.steps.clone(),
+                        mark.mask.clone(),
+                        extent.width,
+                        extent.height,
+                    ));
+                }
             }
-        }));
+        }
+        own.extend(joined(&mut stack));
         let mode = draft
             .tracks
             .get(layer.key.1)
@@ -2365,6 +2390,115 @@ mod recipe_tests {
                 .iter()
                 .all(|layer| !matches!(layer.source, GpuSource::Nested(_)))
         );
+    }
+
+    /// `draft` with a second effect clip, `effect_id`, on a new row over
+    /// the first, bound like it to the clip `below`.
+    fn bind_both(mut draft: Draft, effect_id: &str) -> Draft {
+        draft.materials.video_effects.push(MaterialVideoEffect {
+            id: "fx2".into(),
+            effect_id: effect_id.to_owned(),
+            ..MaterialVideoEffect::default()
+        });
+        let mut row = Track::main("effects2");
+        row.kind = TrackType::Effect;
+        let mut segment = Segment::new("fx2", "fx2", TimeRange::new(500_000, 1_000_000));
+        segment.render_index = TrackType::Effect.render_floor().unwrap_or(0) + 1;
+        row.segments.push(segment);
+        draft.tracks.insert(0, row);
+        for track in &mut draft.tracks {
+            for segment in &mut track.segments {
+                if ["fx", "fx2"].contains(&segment.id.as_str()) {
+                    segment.bind_to(Some(&"below".into()));
+                }
+            }
+        }
+        draft
+    }
+
+    /// The effect layers drawn inside the one clip that has any.
+    fn bound_effects(frame: &FrameLayers) -> Vec<Vec<cutlass_effects::Step>> {
+        frame
+            .layers
+            .iter()
+            .filter_map(|layer| match &layer.source {
+                GpuSource::Nested(child) => Some(child.layers.iter()),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|layer| match &layer.source {
+                GpuSource::Effect(steps, _) => Some(steps.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn effects_bound_to_one_clip_run_as_one_chain_and_the_upper_reads_the_lower_map() {
+        let draft = bind_both(with_effect("recipe/fractal-clouds"), "recipe/flow-warp");
+        let chains = bound_effects(&layers(&draft, 600_000));
+        assert_eq!(chains.len(), 1, "one chain, not one layer each");
+        let steps = &chains[0];
+        let clouds = bundled_recipe("recipe/fractal-clouds").expect("recipe");
+        let flow = bundled_recipe("recipe/flow-warp").expect("recipe");
+        assert_eq!(steps.len(), clouds.passes.len() + flow.passes.len());
+        // The clouds' map is kept in slot 1; the warp pushes by it, where
+        // alone it would push by its own noise.
+        assert_eq!(steps[0].save, Some(1));
+        let warp = steps.last().expect("the warp");
+        assert_eq!(warp.block, cutlass_effects::Block::Displace);
+        assert_eq!(warp.with, Some(1));
+        assert_eq!(flow.steps_at(Micros(0))[0].with, None);
+
+        // In the other order nothing below leaves a map: the warp reads
+        // its own noise, and the clouds still run on after it.
+        let flipped = bind_both(with_effect("recipe/flow-warp"), "recipe/fractal-clouds");
+        let chains = bound_effects(&layers(&flipped, 600_000));
+        assert_eq!(chains.len(), 1);
+        assert_eq!(chains[0][0].with, None);
+    }
+
+    #[test]
+    fn the_stack_an_effect_runs_in_is_the_effects_bound_to_its_clip_bottom_first() {
+        let draft = bind_both(with_effect("recipe/fractal-clouds"), "recipe/flow-warp");
+        let ids = |effect: &str| -> Vec<String> {
+            crate::effect_stack(&draft, &effect.into(), Micros(600_000))
+                .iter()
+                .map(|(recipe, _)| recipe.id.clone())
+                .collect()
+        };
+        assert_eq!(ids("fx"), ["fractal-clouds", "flow-warp"]);
+        assert_eq!(ids("fx2"), ids("fx"));
+        assert!(ids("below").is_empty(), "a picture clip is no effect");
+        // Merged, the stack draws what the chain drew.
+        let stack = crate::effect_stack(&draft, &"fx".into(), Micros(600_000));
+        let merged = cutlass_effects::merge_stack("Both", &stack).expect("merges");
+        let chain = &bound_effects(&layers(&draft, 600_000))[0];
+        let fx_start = 500_000;
+        assert_eq!(
+            merged.steps_at(Micros(600_000 - fx_start)).len(),
+            chain.len()
+        );
+    }
+
+    #[test]
+    fn a_masked_effect_on_a_clip_runs_alone_and_breaks_the_chain() {
+        let mut draft = bind_both(with_effect("recipe/fractal-clouds"), "recipe/flow-warp");
+        let shape = cutlass_effects::Mask::new(cutlass_effects::MaskShape::Circle);
+        draft
+            .materials
+            .common_mask
+            .push(cutlass_model::RawMaterial {
+                id: "fx2-mask".into(),
+                kind: cutlass_effects::COLOR_MASK.to_owned(),
+                fields: shape.to_fields(),
+            });
+        draft.tracks[0].segments[0]
+            .extra_material_refs
+            .push("fx2-mask".into());
+        let chains = bound_effects(&layers(&draft, 600_000));
+        assert_eq!(chains.len(), 2);
+        assert_eq!(chains[1].last().and_then(|step| step.with), None);
     }
 
     #[test]

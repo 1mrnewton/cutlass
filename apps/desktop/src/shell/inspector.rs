@@ -11,6 +11,8 @@ pub use cutlass_editor::{LetterCase, Panel, SILENT_DB, TextLook, gain_of_db, vol
 use cutlass_model::{MaterialEffect, MaterialId, MaterialRef, Micros, SegmentId, WordColumns};
 use cutlass_session::Request;
 
+use std::path::PathBuf;
+
 use super::{Shell, ShellError};
 
 /// A setting keyed on its own: a key on one never keys another.
@@ -224,7 +226,7 @@ impl Shell {
         match draft.materials.get(segment.material_id.as_str())? {
             // A recipe's controls set how strong it is.
             MaterialRef::VideoEffect(effect)
-                if cutlass_effects::bundled_recipe(&effect.effect_id).is_some() =>
+                if cutlass_effects::recipe(&effect.effect_id).is_some() =>
             {
                 None
             }
@@ -265,7 +267,7 @@ impl Shell {
         else {
             return None;
         };
-        let recipe = cutlass_effects::bundled_recipe(&effect.effect_id)?;
+        let recipe = cutlass_effects::recipe(&effect.effect_id)?;
         // Keyed controls show where the playhead is.
         let stored = cutlass_effects::keyed_controls(
             recipe,
@@ -288,6 +290,83 @@ impl Shell {
         )
     }
 
+    /// Read the effects kept with "Save as preset" from `folder` and save
+    /// new ones there from now on. A folder that is not there holds none.
+    pub fn keep_effects_folder(&mut self, folder: PathBuf) {
+        // A file that is not a recipe of yours is left off the shelf, as a
+        // file that is not a sticker is.
+        let _refused = cutlass_effects::load_mine(&folder);
+        self.effects_folder = Some(folder);
+    }
+
+    /// The selected effect and the ones it runs with on its clip, bottom
+    /// first, as "Save as preset" keeps them: at the playhead when the
+    /// effect covers it, else at its start.
+    fn effect_preset_stack(
+        &self,
+    ) -> Option<
+        Vec<(
+            &'static cutlass_effects::Recipe,
+            std::collections::BTreeMap<String, f32>,
+        )>,
+    > {
+        let draft = self.draft()?;
+        let segment = self.selected_segment()?;
+        let range = &segment.target;
+        let time = if range.start.0 <= self.playhead.0 && self.playhead.0 < range.end().0 {
+            self.playhead
+        } else {
+            range.start
+        };
+        let stack = cutlass_eval::effect_stack(draft, &segment.id, time);
+        (!stack.is_empty()).then_some(stack)
+    }
+
+    /// Whether the selection is an effect that can be kept as a preset.
+    #[must_use]
+    pub fn can_save_effect_preset(&self) -> bool {
+        self.effect_preset_stack().is_some()
+    }
+
+    /// How many effects "Save as preset" would keep together.
+    #[must_use]
+    pub fn effect_preset_size(&self) -> usize {
+        self.effect_preset_stack().map_or(0, |stack| stack.len())
+    }
+
+    /// Keep the selected effect, with the effects it runs with on its
+    /// clip and the values they are set to, as one effect of your own
+    /// named `name`, on the effects shelf for every project.
+    pub fn save_effect_preset(&mut self, name: &str) -> Result<(), ShellError> {
+        let folder = self
+            .effects_folder
+            .clone()
+            .ok_or_else(|| ShellError::Unavailable("there is no presets folder".to_owned()))?;
+        let stack = self.effect_preset_stack().ok_or_else(|| {
+            ShellError::Unavailable("pick an effect clip to keep as a preset".to_owned())
+        })?;
+        let recipe = cutlass_effects::merge_stack(name, &stack)
+            .map_err(|error| ShellError::Unavailable(error.to_string()))?;
+        cutlass_effects::save_mine(&folder, &recipe)
+            .map_err(|error| ShellError::Unavailable(error.to_string()))?;
+        self.set_notice(format!("Saved {} to Yours in Effects", recipe.name));
+        Ok(())
+    }
+
+    /// Take your own effect `card_id` off the effects shelf. The projects
+    /// it is used in keep it.
+    pub fn delete_effect_preset(&mut self, card_id: &str) -> Result<(), ShellError> {
+        let folder = self
+            .effects_folder
+            .clone()
+            .ok_or_else(|| ShellError::Unavailable("there is no presets folder".to_owned()))?;
+        let effect_id = cutlass_editor::effect_of_card(card_id)
+            .filter(|effect_id| cutlass_effects::is_mine(effect_id))
+            .ok_or_else(|| ShellError::Unavailable("the card is not your effect".to_owned()))?;
+        cutlass_effects::remove_mine(&folder, &effect_id)
+            .map_err(|error| ShellError::Unavailable(error.to_string()))
+    }
+
     /// The keyed setting for the selected recipe effect's control `id`,
     /// when it can be keyed.
     #[must_use]
@@ -298,7 +377,7 @@ impl Shell {
         else {
             return None;
         };
-        let recipe = cutlass_effects::bundled_recipe(&effect.effect_id)?;
+        let recipe = cutlass_effects::recipe(&effect.effect_id)?;
         let control = recipe
             .controls
             .iter()

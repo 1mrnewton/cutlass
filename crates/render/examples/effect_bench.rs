@@ -64,6 +64,17 @@ const CASES: &[(&str, &str, Controls)] = &[
     ("scratched-film", "scratched-film", &[]),
     ("worn-print (4 passes)", "worn-print", &[]),
     ("crumpled-paper", "crumpled-paper", &[]),
+    // Noise: fractal layers in every pixel, three noises for the warped
+    // kind, two for a displace that pushes each pixel its own way.
+    ("fractal-clouds (3 passes)", "fractal-clouds", &[]),
+    ("living-texture", "living-texture", &[]),
+    ("turbulence", "turbulence", &[]),
+    ("liquid-warp", "liquid-warp", &[]),
+    ("underwater (4 passes)", "underwater", &[]),
+    ("electric-veins (5 passes)", "electric-veins", &[]),
+    ("caustics (5 passes)", "caustics", &[]),
+    ("burning-edge", "burning-edge", &[]),
+    ("tunnel", "tunnel", &[]),
     ("ink-reveal", "ink-reveal", &[]),
 ];
 

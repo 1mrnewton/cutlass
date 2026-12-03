@@ -1,0 +1,103 @@
+{
+  "version": 5,
+  "id": "underwater",
+  "name": "Underwater",
+  "category": "Distort",
+  "preview": "beach",
+  "controls": [
+    {
+      "id": "speed",
+      "name": "Speed",
+      "default": 1,
+      "min": 0.25,
+      "max": 3,
+      "unit": "times",
+      "speed": true
+    },
+    {
+      "id": "intensity",
+      "name": "Intensity",
+      "default": 1,
+      "min": 0,
+      "max": 2,
+      "unit": "percent",
+      "scale": [
+        [
+          0,
+          "amount"
+        ],
+        [
+          1,
+          "amount"
+        ],
+        [
+          2,
+          "amount"
+        ]
+      ]
+    },
+    {
+      "id": "size",
+      "name": "Size",
+      "default": 1,
+      "min": 0.25,
+      "max": 3,
+      "unit": "times",
+      "scale": [
+        [
+          0,
+          "size"
+        ],
+        [
+          2,
+          "size"
+        ]
+      ]
+    }
+  ],
+  "passes": [
+    {
+      "block": "displace",
+      "params": {
+        "amount": 0.015,
+        "size": 0.45,
+        "detail": 3,
+        "time": {
+          "clock": {
+            "rate": 0.45
+          }
+        }
+      }
+    },
+    {
+      "block": "flash",
+      "params": {
+        "amount": 0.18,
+        "red": 0.05,
+        "green": 0.45,
+        "blue": 0.6
+      }
+    },
+    {
+      "block": "fractal",
+      "params": {
+        "amount": 0.15,
+        "kind": 2,
+        "size": 0.14,
+        "detail": 2,
+        "mode": 1,
+        "time": {
+          "clock": {
+            "rate": 0.4
+          }
+        }
+      }
+    },
+    {
+      "block": "vignette",
+      "params": {
+        "amount": 0.35
+      }
+    }
+  ]
+}

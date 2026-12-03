@@ -26,18 +26,27 @@ use serde::{Deserialize, Serialize};
 
 /// The recipe format this app reads. A recipe with a higher version needs
 /// blocks or fields this app does not have. Version 2 added eased keys,
-/// version 3 kept pictures and [`Block::Blend`], version 4 the clock curve.
-pub const RECIPE_VERSION: u32 = 4;
+/// version 3 kept pictures and [`Block::Blend`], version 4 the clock curve,
+/// version 5 the noise blocks ([`Block::Fractal`] and those that read a
+/// map).
+pub const RECIPE_VERSION: u32 = 5;
 /// The first version whose keys may name an [`Ease`].
 pub const EASE_VERSION: u32 = 2;
 /// The first version whose passes may save and blend pictures.
 pub const PICTURE_VERSION: u32 = 3;
 /// The first version whose values may be a clock.
 pub const CLOCK_VERSION: u32 = 4;
+/// The first version whose passes may run the noise blocks.
+pub const NOISE_VERSION: u32 = 5;
 /// The most names one list of passes may save pictures under.
 pub const MAX_SAVED: usize = 3;
 /// The picture as it entered the effect, which a blend may always read.
 pub const ORIGINAL: &str = "original";
+/// The map the effect before this one on the same clip left
+/// ([`Recipe::leaves`]). A pass that reads it where none was left reads as
+/// if it named none: a blend the picture as it entered the effect, a
+/// displace its own noise, a dissolve nothing.
+pub const LEFT: &str = "left";
 /// The most passes one recipe may run.
 pub const MAX_PASSES: usize = 8;
 /// The most keyframes one curve may hold.
@@ -227,6 +236,25 @@ pub enum Block {
     /// Two coloured copies of the subject's shape behind it, swaying
     /// apart and back.
     SubjectEcho,
+    /// Fractal noise: soft clouds, turbulent creases, thin ridges or clouds
+    /// pushed through themselves, drawn from arithmetic alone and laid
+    /// on the picture, or used as its alpha.
+    Fractal,
+    /// Move each pixel by a map: the block's own fractal noise, which
+    /// gives turbulent displacement and heat haze, or a picture kept
+    /// earlier (`with`), whose red and green push across and down, or
+    /// whose brightness pushes one way.
+    Displace,
+    /// The picture eaten away along a noise front as `progress` goes 0 to
+    /// 1, with a glowing rim on the front, showing a kept picture behind
+    /// it (`with`) or nothing.
+    Dissolve,
+    /// The picture wrapped round a point, its bottom edge in the middle,
+    /// as a tunnel or a little planet; or a round picture unrolled flat.
+    Polar,
+    /// The picture slid across and down, what leaves one side coming back
+    /// on the other.
+    Offset,
 }
 
 /// One parameter of a block: its name, its value when a recipe leaves it
@@ -910,6 +938,103 @@ const SUBJECT_SPARKS: &[Param] = &[
     param("blue", 0.2, 0.0, 1.0),
 ];
 
+/// `kind` 0 is soft clouds, 1 turbulent creases, 2 thin bright ridges and
+/// 3 clouds pushed through themselves. `size` is the size of the biggest
+/// shapes and `x` and `y` slide them, in shorter sides; `detail` is how
+/// many layers of finer shapes lie on them. `time` makes them boil where
+/// they are: feed it a clock. `stretch` widens them along `angle`.
+/// `contrast`, `brightness` and `invert` shape the grey. `mode` lays it
+/// on: 0 the noise itself, 1 screened, 2 multiplied, 3 overlaid, 4 added,
+/// 5 as the picture's alpha, so the picture shows where the noise is
+/// bright. `amount` 0 leaves the picture.
+const FRACTAL: &[Param] = &[
+    param("amount", 0.0, 0.0, 1.0),
+    param("kind", 0.0, 0.0, 3.0),
+    param("size", 0.5, 0.01, 4.0),
+    param("detail", 5.0, 1.0, 8.0),
+    param("time", 0.0, 0.0, 86_400.0),
+    param("seed", 1.0, 0.0, 1000.0),
+    param("x", 0.0, -1000.0, 1000.0),
+    param("y", 0.0, -1000.0, 1000.0),
+    param("stretch", 1.0, 0.1, 10.0),
+    param("angle", 0.0, -180.0, 180.0),
+    param("contrast", 1.0, 0.0, 4.0),
+    param("brightness", 0.0, -1.0, 1.0),
+    param("invert", 0.0, 0.0, 1.0),
+    param("mode", 0.0, 0.0, 5.0),
+];
+
+/// `amount` is the furthest a pixel moves, in shorter sides. `along` 0
+/// pushes each pixel its own way, by two noises (or a map's red and
+/// green), 1 pushes them all along `direction` (degrees), by one noise
+/// (or a map's brightness); mid grey moves nothing either way. The noise
+/// is the fractal block's: `kind`, `size`, `detail`, `time`, `seed`, `x`,
+/// `y`, `stretch` and `angle`, unused when the pass reads a map. `edge`
+/// is what shows past the frame: 0 a reflection, 1 the far side, 2
+/// nothing.
+const DISPLACE: &[Param] = &[
+    param("amount", 0.0, 0.0, 0.5),
+    param("along", 0.0, 0.0, 1.0),
+    param("direction", 0.0, -180.0, 180.0),
+    param("kind", 0.0, 0.0, 3.0),
+    param("size", 0.5, 0.01, 4.0),
+    param("detail", 4.0, 1.0, 8.0),
+    param("time", 0.0, 0.0, 86_400.0),
+    param("seed", 1.0, 0.0, 1000.0),
+    param("x", 0.0, -1000.0, 1000.0),
+    param("y", 0.0, -1000.0, 1000.0),
+    param("stretch", 1.0, 0.1, 10.0),
+    param("angle", 0.0, -180.0, 180.0),
+    param("edge", 0.0, 0.0, 2.0),
+];
+
+/// `progress` 0 shows the whole picture and 1 none of it; `soft` is how
+/// far the front fades, in the noise's own 0 to 1. The front follows the
+/// fractal block's noise: `kind`, `size`, `detail`, `time`, `seed`, `x`,
+/// `y`, `stretch` and `angle`. `edge` is the width of the rim of light
+/// ahead of the front, in the noise's 0 to 1, in `red`, `green`, `blue`.
+const DISSOLVE: &[Param] = &[
+    param("progress", 0.0, 0.0, 1.0),
+    param("soft", 0.03, 0.0, 0.5),
+    param("kind", 0.0, 0.0, 3.0),
+    param("size", 0.3, 0.01, 4.0),
+    param("detail", 5.0, 1.0, 8.0),
+    param("time", 0.0, 0.0, 86_400.0),
+    param("seed", 1.0, 0.0, 1000.0),
+    param("x", 0.0, -1000.0, 1000.0),
+    param("y", 0.0, -1000.0, 1000.0),
+    param("stretch", 1.0, 0.1, 10.0),
+    param("angle", 0.0, -180.0, 180.0),
+    param("edge", 0.0, 0.0, 0.3),
+    param("red", 1.0, 0.0, 1.0),
+    param("green", 0.55, 0.0, 1.0),
+    param("blue", 0.15, 0.0, 1.0),
+];
+
+/// `mode` 0 wraps the picture round the point (`x`, `y`, shares of the
+/// frame from its middle), its bottom edge at the point and its top at
+/// the corners; 1 unrolls a round picture about the point flat. `amount`
+/// 0 leaves the picture and 1 is the whole change. `turn` turns it
+/// (degrees) and `repeat` goes round that many times. `mirror` 1 goes
+/// across the picture and back each time round, so where its two sides
+/// meet shows no seam.
+const POLAR: &[Param] = &[
+    param("amount", 0.0, 0.0, 1.0),
+    param("mode", 0.0, 0.0, 1.0),
+    param("x", 0.0, -0.5, 0.5),
+    param("y", 0.0, -0.5, 0.5),
+    param("turn", 0.0, -86_400.0, 86_400.0),
+    param("repeat", 1.0, 1.0, 8.0),
+    param("mirror", 0.0, 0.0, 1.0),
+];
+
+/// `x` and `y` slide the picture by shares of the frame's width and
+/// height; a whole share brings it back to where it was.
+const OFFSET: &[Param] = &[
+    param("x", 0.0, -1000.0, 1000.0),
+    param("y", 0.0, -1000.0, 1000.0),
+];
+
 /// `distance` is how far the copies sway apart, in shorter sides, and
 /// `speed` how many times a second they sway.
 const SUBJECT_ECHO: &[Param] = &[
@@ -927,7 +1052,7 @@ const SUBJECT_ECHO: &[Param] = &[
 
 impl Block {
     /// Every block, in the order of their codes.
-    pub const ALL: [Self; 63] = [
+    pub const ALL: [Self; 68] = [
         Self::Transform,
         Self::RgbSplit,
         Self::Slices,
@@ -991,6 +1116,11 @@ impl Block {
         Self::SubjectFlames,
         Self::SubjectSparks,
         Self::SubjectEcho,
+        Self::Fractal,
+        Self::Displace,
+        Self::Dissolve,
+        Self::Polar,
+        Self::Offset,
     ];
 
     /// The parameters in the order the shader reads them.
@@ -1060,6 +1190,11 @@ impl Block {
             Self::SubjectFlames => SUBJECT_FLAMES,
             Self::SubjectSparks => SUBJECT_SPARKS,
             Self::SubjectEcho => SUBJECT_ECHO,
+            Self::Fractal => FRACTAL,
+            Self::Displace => DISPLACE,
+            Self::Dissolve => DISSOLVE,
+            Self::Polar => POLAR,
+            Self::Offset => OFFSET,
         }
     }
 
@@ -1075,6 +1210,26 @@ impl Block {
                 | Self::SubjectSparks
                 | Self::SubjectEcho
         )
+    }
+
+    /// Whether a pass of this block may read a kept picture (`with`). A
+    /// blend always reads one, [`ORIGINAL`] when it names none; the
+    /// others read one only when they name it.
+    #[must_use]
+    pub const fn reads_picture(self) -> bool {
+        matches!(self, Self::Blend | Self::Displace | Self::Dissolve)
+    }
+
+    /// The first recipe format that may name this block. An older app
+    /// reads a recipe that names it as one for a newer app.
+    #[must_use]
+    pub const fn since(self) -> u32 {
+        match self {
+            Self::Fractal | Self::Displace | Self::Dissolve | Self::Polar | Self::Offset => {
+                NOISE_VERSION
+            }
+            _ => 1,
+        }
     }
 
     /// The number the shader switches on.
@@ -1144,6 +1299,11 @@ impl Block {
             Self::SubjectFlames => 60,
             Self::SubjectSparks => 61,
             Self::SubjectEcho => 62,
+            Self::Fractal => 63,
+            Self::Displace => 64,
+            Self::Dissolve => 65,
+            Self::Polar => 66,
+            Self::Offset => 67,
         }
     }
 }
@@ -1432,8 +1592,10 @@ pub struct Pass {
     /// The name this pass's result is kept under, for a later blend.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub save: Option<String>,
-    /// The kept picture a [`Block::Blend`] pass lays over; none is
-    /// [`ORIGINAL`].
+    /// The kept picture a [`Block::Blend`] pass lays over (none is
+    /// [`ORIGINAL`]), the map a [`Block::Displace`] pass moves the
+    /// picture by (none is its own noise), or the picture a
+    /// [`Block::Dissolve`] uncovers (none is nothing).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub with: Option<String>,
 }
@@ -1490,6 +1652,11 @@ pub struct Recipe {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub controls: Vec<Control>,
     pub passes: Vec<Pass>,
+    /// A picture one of its passes saves, left for the effect after it on
+    /// the same clip to read as [`LEFT`]: noise left by one effect can
+    /// push or eat the picture in the next.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaves: Option<String>,
 }
 
 /// The category of the effects that follow a body: they read the subject
@@ -1503,6 +1670,7 @@ pub const SUBJECT_FRAME: f32 = 2.0 / 255.0;
 
 /// The effects shelf's categories, in the order the shelf lists them.
 pub const EFFECT_CATEGORIES: &[&str] = &[
+    crate::merge::MINE_CATEGORY,
     "Basic",
     BODY_CATEGORY,
     "Motion",
@@ -1513,6 +1681,7 @@ pub const EFFECT_CATEGORIES: &[&str] = &[
     "Light",
     "Atmosphere",
     "Distort",
+    "Noise",
 ];
 
 /// Whether `steps` read the subject of the clip they are bound to: a
@@ -1530,9 +1699,10 @@ pub struct Step {
     pub values: [f32; MAX_VALUES],
     /// Where this step's result is kept: 1 to [`MAX_SAVED`].
     pub save: Option<u8>,
-    /// The kept picture a blend reads: 0 is the picture as it entered the
-    /// effect, 1 to [`MAX_SAVED`] one a step saved. `None` for any other
-    /// block.
+    /// The kept picture a blend or a displace reads: 0 is the picture as
+    /// it entered the effect, 1 to [`MAX_SAVED`] one a step saved. `None`
+    /// for a block that reads none, or a displace that moves by its own
+    /// noise.
     pub with: Option<u8>,
 }
 
@@ -1584,7 +1754,7 @@ pub enum RecipeError {
     Control(String),
     /// A kept picture is misused: a name read before it is saved, a name
     /// that is not a name, more than [`MAX_SAVED`] of them, or a picture
-    /// read by a block that is not a blend. Says which.
+    /// read by a block that reads none. Says which.
     Picture(String),
 }
 
@@ -1695,6 +1865,16 @@ impl Recipe {
         }
         self.check_controls()?;
         check_passes(&self.passes)?;
+        if let Some(name) = self.leaves.as_deref()
+            && !self
+                .passes
+                .iter()
+                .any(|pass| pass.save.as_deref() == Some(name))
+        {
+            return Err(RecipeError::Picture(format!(
+                "it leaves {name}, which no pass saves"
+            )));
+        }
         check_version(self.version, self.least_version())
     }
 
@@ -1718,8 +1898,37 @@ impl Recipe {
     /// broken file.
     #[must_use]
     pub fn least_version(&self) -> u32 {
+        let leaves = if self.leaves.is_some() {
+            NOISE_VERSION
+        } else {
+            1
+        };
         least_version(self.passes.iter().flat_map(|pass| pass.params.values()))
             .max(passes_version(&self.passes))
+            .max(leaves)
+    }
+
+    /// The slot the picture it leaves is kept in, as [`Step::save`] counts
+    /// them, when it leaves one.
+    #[must_use]
+    pub fn leaves_slot(&self) -> Option<u8> {
+        let name = self.leaves.as_deref()?;
+        let mut kept = Kept::default();
+        for pass in &self.passes {
+            kept.pass(pass);
+        }
+        kept.slot(name)
+    }
+
+    /// The places of the passes that read [`LEFT`].
+    #[must_use]
+    pub fn reads_left(&self) -> Vec<usize> {
+        self.passes
+            .iter()
+            .enumerate()
+            .filter(|(_, pass)| pass.with.as_deref() == Some(LEFT))
+            .map(|(index, _)| index)
+            .collect()
     }
 
     fn check_controls(&self) -> Result<(), RecipeError> {
@@ -1955,12 +2164,25 @@ pub(crate) fn least_version<'a>(curves: impl IntoIterator<Item = &'a Curve>) -> 
         .unwrap_or(1)
 }
 
-/// The lowest format version that can hold `passes`' kept pictures.
+/// The lowest format version that can hold `passes`: their blocks and
+/// their kept pictures.
 pub(crate) fn passes_version<'a>(passes: impl IntoIterator<Item = &'a Pass>) -> u32 {
-    let kept = passes
+    passes
         .into_iter()
-        .any(|pass| pass.block == Block::Blend || pass.save.is_some() || pass.with.is_some());
-    if kept { PICTURE_VERSION } else { 1 }
+        .map(|pass| {
+            let kept = pass.block == Block::Blend || pass.save.is_some() || pass.with.is_some();
+            let left = if pass.with.as_deref() == Some(LEFT) {
+                NOISE_VERSION
+            } else {
+                1
+            };
+            pass.block
+                .since()
+                .max(if kept { PICTURE_VERSION } else { 1 })
+                .max(left)
+        })
+        .max()
+        .unwrap_or(1)
 }
 
 /// The names a list of passes has saved, in the order first saved: the
@@ -1975,12 +2197,18 @@ impl<'a> Kept<'a> {
     /// [`Step::save`] and [`Step::with`], once its names are checked by
     /// [`Self::check`].
     fn pass(&mut self, pass: &'a Pass) -> (Option<u8>, Option<u8>) {
-        let with = (pass.block == Block::Blend).then(|| {
-            pass.with
-                .as_deref()
-                .and_then(|name| self.slot(name))
-                .unwrap_or(0)
-        });
+        // The map left by the effect before is joined in by
+        // [`crate::join_effects`]; alone, a pass reads as if it named none.
+        let named = pass
+            .with
+            .as_deref()
+            .filter(|name| *name != LEFT)
+            .and_then(|name| self.slot(name));
+        let with = match pass.block {
+            Block::Blend => Some(named.unwrap_or(0)),
+            block if block.reads_picture() => named,
+            _ => None,
+        };
         let save = pass.save.as_deref().map(|name| {
             if !self.names.contains(&name) {
                 self.names.push(name);
@@ -2004,13 +2232,10 @@ impl<'a> Kept<'a> {
     fn check(&mut self, pass: &'a Pass) -> Result<(), RecipeError> {
         let refuse = |reason: String| Err(RecipeError::Picture(reason));
         if let Some(with) = pass.with.as_deref() {
-            if pass.block != Block::Blend {
-                return refuse(format!(
-                    "only a blend reads a picture, not {:?}",
-                    pass.block
-                ));
+            if !pass.block.reads_picture() {
+                return refuse(format!("{:?} does not read a picture", pass.block));
             }
-            if self.slot(with).is_none() {
+            if with != LEFT && self.slot(with).is_none() {
                 return refuse(format!("{with} is read before it is saved"));
             }
         }
@@ -2035,6 +2260,7 @@ impl<'a> Kept<'a> {
 fn picture_name_ok(name: &str) -> bool {
     name.len() <= 16
         && name != ORIGINAL
+        && name != LEFT
         && name
             .bytes()
             .next()
@@ -2140,7 +2366,7 @@ fn unit_hash(seed: u64, step: u64) -> f32 {
     (x >> 40) as f32 / (1u64 << 24) as f32
 }
 
-const BUNDLED_FILES: [&str; 252] = [
+const BUNDLED_FILES: [&str; 270] = [
     include_str!("../recipes/vignette.json"),
     include_str!("../recipes/black-white.json"),
     include_str!("../recipes/vivid.json"),
@@ -2393,6 +2619,24 @@ const BUNDLED_FILES: [&str; 252] = [
     include_str!("../recipes/background-blur.json"),
     include_str!("../recipes/dark-room.json"),
     include_str!("../recipes/color-echo.json"),
+    include_str!("../recipes/turbulence.json"),
+    include_str!("../recipes/shimmer.json"),
+    include_str!("../recipes/underwater.json"),
+    include_str!("../recipes/liquid-warp.json"),
+    include_str!("../recipes/frosted-glass.json"),
+    include_str!("../recipes/flag-wave.json"),
+    include_str!("../recipes/dream-warp.json"),
+    include_str!("../recipes/tunnel.json"),
+    include_str!("../recipes/little-planet.json"),
+    include_str!("../recipes/fractal-clouds.json"),
+    include_str!("../recipes/electric-veins.json"),
+    include_str!("../recipes/caustics.json"),
+    include_str!("../recipes/living-texture.json"),
+    include_str!("../recipes/noise-dissolve.json"),
+    include_str!("../recipes/smoke-reveal.json"),
+    include_str!("../recipes/burning-edge.json"),
+    include_str!("../recipes/endless-scroll.json"),
+    include_str!("../recipes/flow-warp.json"),
 ];
 
 /// The recipes that ship in the app, in picker order.
@@ -2812,7 +3056,10 @@ mod tests {
             "read before it is saved",
         );
         refused(r#"{"block":"blend","with":"nowhere"}"#, "read before");
-        refused(r#"{"block":"blur","with":"original"}"#, "only a blend");
+        refused(
+            r#"{"block":"blur","with":"original"}"#,
+            "does not read a picture",
+        );
         for bad in ["original", "Soft", "1st", "", "a-b", "seventeen_letters"] {
             refused(
                 &format!(r#"{{"block":"blur","save":"{bad}"}}"#),
@@ -2941,10 +3188,102 @@ mod tests {
     }
 
     #[test]
+    fn a_noise_block_needs_version_five_and_a_newer_one_reads_as_newer() {
+        let noise = |version: u32| {
+            read(&format!(
+                r#"{{"version":{version},"id":"a","name":"A","passes":[{{"block":"fractal","params":{{"amount":1,"kind":3}}}}]}}"#
+            ))
+        };
+        assert!(matches!(noise(4), Err(RecipeError::Shape(_))));
+        let recipe = noise(5).unwrap();
+        assert_eq!(recipe.least_version(), 5);
+        let json = recipe.to_json().unwrap();
+        assert!(json.contains("\"version\": 5"), "{json}");
+        assert_eq!(read(&json).unwrap(), recipe);
+        assert_eq!(noise(6), Err(RecipeError::Newer(6)));
+        // A plain recipe still names the version it always did.
+        let plain = read(r#"{"version":1,"id":"a","name":"A","passes":[{"block":"blur"}]}"#);
+        assert_eq!(plain.unwrap().least_version(), 1);
+        assert!(matches!(
+            read(
+                r#"{"version":5,"id":"a","name":"A","passes":[{"block":"fractal","params":{"kind":4}}]}"#
+            ),
+            Err(RecipeError::Range { .. })
+        ));
+    }
+
+    #[test]
+    fn a_displace_reads_a_map_only_when_it_names_one() {
+        let recipe = read(
+            r#"{"version":5,"id":"a","name":"A","passes":[
+                {"block":"displace","params":{"amount":0.1}},
+                {"block":"displace","with":"original"},
+                {"block":"fractal","params":{"amount":1},"save":"map"},
+                {"block":"displace","with":"map"}
+            ]}"#,
+        )
+        .unwrap();
+        let withs: Vec<_> = recipe.steps_at(Micros(0)).iter().map(|s| s.with).collect();
+        assert_eq!(withs, [None, Some(0), None, Some(1)]);
+        assert!(matches!(
+            read(
+                r#"{"version":5,"id":"a","name":"A","passes":[{"block":"fractal","with":"original"}]}"#
+            ),
+            Err(RecipeError::Picture(_))
+        ));
+        assert!(matches!(
+            read(r#"{"version":4,"id":"a","name":"A","passes":[{"block":"displace"}]}"#),
+            Err(RecipeError::Shape(_))
+        ));
+    }
+
+    #[test]
+    fn a_recipe_leaves_a_map_it_saves_and_reads_the_one_left_before_it() {
+        let recipe = read(
+            r#"{"version":5,"id":"a","name":"A","leaves":"map","passes":[
+                {"block":"blend","with":"left","params":{"mode":4}},
+                {"block":"fractal","params":{"amount":1},"save":"map"},
+                {"block":"displace","with":"left"},
+                {"block":"blend"}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(recipe.leaves_slot(), Some(1));
+        assert_eq!(recipe.reads_left(), [0, 2]);
+        // Alone, a pass that reads the left map reads as if it named none.
+        let withs: Vec<_> = recipe.steps_at(Micros(0)).iter().map(|s| s.with).collect();
+        assert_eq!(withs, [Some(0), None, None, Some(0)]);
+        let json = recipe.to_json().unwrap();
+        assert!(json.contains("\"leaves\": \"map\""), "{json}");
+        assert_eq!(read(&json).unwrap(), recipe);
+        let refused = |text: &str| {
+            assert!(
+                matches!(
+                    read(text),
+                    Err(RecipeError::Picture(_) | RecipeError::Shape(_))
+                ),
+                "{text}"
+            );
+        };
+        // It leaves only a picture it saves; left is not a name to save
+        // under; and both need version 5.
+        refused(r#"{"version":5,"id":"a","name":"A","leaves":"map","passes":[{"block":"blur"}]}"#);
+        refused(r#"{"version":5,"id":"a","name":"A","passes":[{"block":"blur","save":"left"}]}"#);
+        refused(
+            r#"{"version":4,"id":"a","name":"A","leaves":"map","passes":[{"block":"blur","save":"map"}]}"#,
+        );
+        refused(r#"{"version":4,"id":"a","name":"A","passes":[{"block":"blend","with":"left"}]}"#);
+        refused(r#"{"version":5,"id":"a","name":"A","passes":[{"block":"blur","with":"left"}]}"#);
+    }
+
+    #[test]
     fn a_newer_recipe_asks_for_an_update_even_with_blocks_this_app_lacks() {
+        let newer = super::RECIPE_VERSION + 1;
         assert_eq!(
-            read(r#"{"version":5,"id":"a","name":"A","passes":[{"block":"bloom"}]}"#),
-            Err(RecipeError::Newer(5))
+            read(&format!(
+                r#"{{"version":{newer},"id":"a","name":"A","passes":[{{"block":"bloom"}}]}}"#
+            )),
+            Err(RecipeError::Newer(newer))
         );
         assert!(matches!(
             read(r#"{"id":"a","name":"A","passes":[{"block":"blur"}]}"#),

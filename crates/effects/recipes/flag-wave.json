@@ -1,0 +1,70 @@
+{
+  "version": 5,
+  "id": "flag-wave",
+  "name": "Flag Wave",
+  "category": "Distort",
+  "preview": "flowers",
+  "controls": [
+    {
+      "id": "speed",
+      "name": "Speed",
+      "default": 1,
+      "min": 0.25,
+      "max": 3,
+      "unit": "times",
+      "speed": true
+    },
+    {
+      "id": "intensity",
+      "name": "Intensity",
+      "default": 1,
+      "min": 0,
+      "max": 2.5,
+      "unit": "percent",
+      "scale": [
+        [
+          0,
+          "amount"
+        ]
+      ]
+    },
+    {
+      "id": "size",
+      "name": "Size",
+      "default": 1,
+      "min": 0.25,
+      "max": 3,
+      "unit": "times",
+      "scale": [
+        [
+          0,
+          "size"
+        ]
+      ]
+    }
+  ],
+  "passes": [
+    {
+      "block": "displace",
+      "params": {
+        "amount": 0.04,
+        "along": 1,
+        "direction": 90,
+        "size": 0.5,
+        "stretch": 6,
+        "angle": 90,
+        "detail": 2,
+        "time": {
+          "clock": {
+            "rate": 0.6
+          }
+        },
+        "x": {
+          "clock": {
+            "rate": 0.4
+          }
+        }
+      }
+    }
+  ]
+}

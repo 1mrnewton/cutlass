@@ -90,9 +90,19 @@ fn open() -> Result<Arc<Renderer>, String> {
         Ok(_) => cutlass_logger::info!("the GPU opened in {:.1?}", started.elapsed()),
         Err(error) => cutlass_logger::warn!("the GPU did not open: {error}"),
     }
-    let renderer = renderer.map(Arc::new)?;
+    let renderer = renderer.map(sampling_surfaces).map(Arc::new)?;
     warm_rest(&renderer);
     Ok(renderer)
+}
+
+/// `renderer`, sampling a decoded picture where the decoder left it on an
+/// Apple GPU, as the desktop does: a 4K frame is not copied out and uploaded
+/// again each time it is drawn.
+#[cfg_attr(not(target_vendor = "apple"), allow(clippy::missing_const_for_fn))]
+fn sampling_surfaces(#[allow(unused_mut)] mut renderer: Renderer) -> Renderer {
+    #[cfg(target_vendor = "apple")]
+    renderer.set_surface_import(Arc::new(cutlass_platform_apple::import_surface));
+    renderer
 }
 
 /// Build the pipeline groups no picture has asked for yet, on a thread of

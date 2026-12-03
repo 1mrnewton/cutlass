@@ -58,8 +58,10 @@ pub fn decoders() -> DecodeFactory {
     cutlass_vorbis::register_decoders(&mut decoders);
     cutlass_webp::register_decoders(&mut decoders);
     cutlass_mjpeg::register_decoders(&mut decoders);
+    // A 4:2:0 picture stays in its IOSurface: the preview samples it in
+    // place, and a reader that needs the bytes copies them out once.
     #[cfg(target_vendor = "apple")]
-    cutlass_platform_apple::register_decoders(&mut decoders);
+    cutlass_platform_apple::register_surface_decoders_with(&mut decoders, true);
     // MediaCodec: H.264, HEVC, VP9 and AV1, the phone's hardware first.
     #[cfg(target_os = "android")]
     cutlass_platform_android::register_decoders(&mut decoders);

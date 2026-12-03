@@ -15,6 +15,10 @@ use std::time::Duration;
 pub(crate) enum Picker {
     OpenProject,
     Import,
+    /// An SRT or LRC file to bring in as captions.
+    Captions,
+    /// A picture or Lottie file to keep as your own sticker.
+    Sticker,
     SaveExport,
     SaveStill,
     SaveLog,
@@ -25,6 +29,10 @@ pub(crate) enum Picker {
     Cover,
     /// A file for a template slot by its place, or for the music with `None`.
     TemplateMedia(Option<usize>),
+    /// Where to write a template's package file.
+    ExportTemplate,
+    /// A template package file to add.
+    InstallTemplate,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -126,9 +134,65 @@ impl Dialogs {
         });
     }
 
+    /// Ask where to write a template's package, offering `name`.
+    pub(crate) fn export_template(&mut self, parent: Option<&eframe::Frame>, name: &str) {
+        let stem = if name.trim().is_empty() {
+            "Template"
+        } else {
+            name.trim()
+        };
+        let extension = cutlass_store::BUNDLE_EXTENSION;
+        let dialog = dialog(parent)
+            .set_file_name(format!("{stem}.{extension}"))
+            .add_filter("Cutlass template", &[extension]);
+        self.start(Picker::ExportTemplate, async move {
+            dialog
+                .save_file()
+                .await
+                .map(|file| with_extension(file.path(), extension))
+        });
+    }
+
+    /// Ask for a template package to add.
+    pub(crate) fn install_template(&mut self, parent: Option<&eframe::Frame>) {
+        let dialog =
+            dialog(parent).add_filter("Cutlass template", &[cutlass_store::BUNDLE_EXTENSION]);
+        self.start(Picker::InstallTemplate, async move {
+            dialog
+                .pick_file()
+                .await
+                .map(|file| file.path().to_path_buf())
+        });
+    }
+
     pub(crate) fn import(&mut self, parent: Option<&eframe::Frame>) {
         let dialog = dialog(parent);
         self.start(Picker::Import, async move {
+            dialog
+                .pick_file()
+                .await
+                .map(|file| file.path().to_path_buf())
+        });
+    }
+
+    pub(crate) fn captions(&mut self, parent: Option<&eframe::Frame>) {
+        let dialog = dialog(parent).add_filter("Subtitles", &["srt", "lrc", "SRT", "LRC"]);
+        self.start(Picker::Captions, async move {
+            dialog
+                .pick_file()
+                .await
+                .map(|file| file.path().to_path_buf())
+        });
+    }
+
+    pub(crate) fn sticker(&mut self, parent: Option<&eframe::Frame>) {
+        let mut kinds: Vec<String> = cutlass_stickers::OWN_EXTENSIONS
+            .iter()
+            .map(|kind| (*kind).to_owned())
+            .collect();
+        kinds.extend(kinds.clone().iter().map(|kind| kind.to_uppercase()));
+        let dialog = dialog(parent).add_filter("Stickers", &kinds);
+        self.start(Picker::Sticker, async move {
             dialog
                 .pick_file()
                 .await

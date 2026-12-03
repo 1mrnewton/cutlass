@@ -8,9 +8,9 @@ use cutlass_audio::{Envelope, align};
 use cutlass_model::{SegmentId, TimeRange, TrackId};
 use cutlass_transcription::{HeardClip, PcmSource};
 
-use super::sound::MediaSource;
 use super::{Shell, ShellError};
 use crate::jobs::Progress;
+use cutlass_speech::MediaSource;
 
 /// The sound read at a time: half a minute, so a long file is never held
 /// whole.

@@ -1,0 +1,60 @@
+{
+  "version": 5,
+  "id": "tunnel",
+  "name": "Tunnel",
+  "category": "Distort",
+  "preview": "city",
+  "controls": [
+    {
+      "id": "speed",
+      "name": "Speed",
+      "default": 1,
+      "min": 0.25,
+      "max": 3,
+      "unit": "times",
+      "speed": true
+    },
+    {
+      "id": "amount",
+      "name": "Amount",
+      "default": 1,
+      "min": 0,
+      "max": 1,
+      "unit": "percent",
+      "set": [
+        [
+          0,
+          "amount"
+        ]
+      ]
+    },
+    {
+      "id": "repeat",
+      "name": "Repeat",
+      "default": 2,
+      "min": 1,
+      "max": 8,
+      "set": [
+        [
+          0,
+          "repeat"
+        ]
+      ]
+    }
+  ],
+  "passes": [
+    {
+      "block": "polar",
+      "params": {
+        "amount": 1,
+        "mirror": 1,
+        "repeat": 2,
+        "turn": {
+          "clock": {
+            "rate": 25
+          }
+        }
+      }
+    }
+  ]
+}

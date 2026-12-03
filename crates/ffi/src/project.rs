@@ -10,6 +10,7 @@ use cutlass_session::LinkageSettings;
 use cutlass_store::{Draft, Folder, RepairNote, StoreError};
 
 use crate::FfiError;
+use crate::writer::Writer;
 
 /// An open project folder.
 #[derive(Debug)]
@@ -17,6 +18,7 @@ pub struct Project {
     root: PathBuf,
     folder: Folder,
     report: Vec<RepairNote>,
+    writer: Writer,
 }
 
 impl Project {
@@ -31,14 +33,32 @@ impl Project {
         let opened = cutlass_store::open(root)?;
         let root = canonicalize(root)?;
         Ok(Self {
+            writer: Writer::new(root.clone()),
             root,
             folder: opened.folder,
             report: opened.report,
         })
     }
 
+    /// Write the folder now, after any save still being written.
     pub fn save(&self) -> Result<(), FfiError> {
+        // This write supersedes theirs; an earlier failure is moot.
+        let _ = self.writer.settle();
         self.folder.save(&self.root)?;
+        Ok(())
+    }
+
+    /// Hand the folder to its writing thread and go on: a save syncs about
+    /// ten files, too slow for every edit on a phone. Answers an earlier
+    /// such write that failed. Dropping the project waits for the write.
+    pub fn save_soon(&self) -> Result<(), FfiError> {
+        self.writer.save(self.folder.clone(), &self.root)?;
+        Ok(())
+    }
+
+    /// Wait for the folder handed to [`Self::save_soon`] to be written.
+    pub fn settle(&self) -> Result<(), FfiError> {
+        self.writer.settle()?;
         Ok(())
     }
 

@@ -93,6 +93,10 @@ pub fn set_reframe(
         return Err(EditError::Reframe);
     }
     let level = i64::from(!ratio.is_empty());
+    // Camera tracking moves the picture the cut would follow; one goes.
+    if level == 1 {
+        super::lock::drop_camera_tracking(draft, segment_id)?;
+    }
     set_filled(
         draft,
         segment_id,

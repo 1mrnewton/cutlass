@@ -7,11 +7,17 @@ license.workspace = true
 description = "The sticker catalog: Cutlass's own pack and the open sets it ships."
 
 [dependencies]
+cutlass-container = { path = "../container", version = "0.8.0" }
 cutlass-decode = { path = "../decode", version = "0.8.0" }
 cutlass-encode = { path = "../encode", version = "0.8.0" }
 cutlass-lottie = { path = "../lottie", version = "0.8.0" }
 cutlass-png = { path = "../codecs/png", version = "0.8.0" }
+cutlass-still = { path = "../containers/still", version = "0.8.0" }
+cutlass-webp = { path = "../codecs/webp", version = "0.8.0" }
 serde_json = "1.0.154"
+
+[dev-dependencies]
+cutlass-gif = { path = "../codecs/gif", version = "0.8.0" }
 
 [lints]
 workspace = true

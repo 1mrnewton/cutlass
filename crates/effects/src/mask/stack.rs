@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use super::{CanvasMask, Mask};
+use super::{CANVAS_MASK_FLOATS, CanvasMask, Mask, MaskFrame, frame_point, scaled_frame};
 
 /// The most masks one pass joins: a clip lists at most eight of a kind.
 pub const MAX_STACK: usize = 8;
@@ -16,8 +16,9 @@ pub const MAX_STACK: usize = 8;
 /// Floats in the uniform block: a head, then each mask.
 pub const STACK_FLOATS: usize = 4 + MAX_STACK * MASK_FLOATS;
 
-/// Floats for one mask: its [`CanvasMask`] and its art.
-const MASK_FLOATS: usize = 24;
+/// Floats for one mask: its [`CanvasMask`] but the frame's last row, its
+/// art, then that row.
+const MASK_FLOATS: usize = 28;
 
 /// A drawn mask's coverage, one byte a pixel, row by row from the top. It
 /// covers the mask's box `reach` times over each way, so a feather may
@@ -127,7 +128,7 @@ pub fn drawn_coverage(masks: &[DrawnMask], u: f32, v: f32) -> f32 {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CanvasMasks {
     pub masks: Vec<DrawnMask>,
-    pub frame: [f32; 6],
+    pub frame: MaskFrame,
 }
 
 impl From<CanvasMask> for CanvasMasks {
@@ -143,18 +144,21 @@ impl CanvasMasks {
     /// How much the masks keep at canvas pixel centre `(x, y)`.
     #[must_use]
     pub fn coverage_at(&self, x: f32, y: f32) -> f32 {
-        let [a, b, c, d, e, f] = self.frame;
-        drawn_coverage(&self.masks, a * x + b * y + c, d * x + e * y + f)
+        if self.masks.is_empty() {
+            return drawn_coverage(&self.masks, 0.0, 0.0);
+        }
+        // Behind the camera the layer is not drawn, and its masks keep
+        // nothing.
+        frame_point(self.frame, x, y).map_or(0.0, |(u, v)| drawn_coverage(&self.masks, u, v))
     }
 
     /// The masks on `frame` scaled for a canvas `sx` and `sy` times the
     /// size each way.
     #[must_use]
     pub fn scaled(&self, sx: f32, sy: f32) -> Self {
-        let [a, b, c, d, e, f] = self.frame;
         Self {
             masks: self.masks.clone(),
-            frame: [a / sx, b / sy, c, d / sx, e / sy, f],
+            frame: scaled_frame(self.frame, sx, sy),
         }
     }
 
@@ -205,7 +209,9 @@ impl CanvasMasks {
                 mask: drawn.mask,
                 frame: self.frame,
             };
-            values[at..at + 16].copy_from_slice(&one.uniform());
+            let packed = one.uniform();
+            values[at..at + 16].copy_from_slice(&packed[..16]);
+            values[at + 24..at + 28].copy_from_slice(&packed[16..CANVAS_MASK_FLOATS]);
             let mode = super::MaskMode::ALL
                 .iter()
                 .position(|mode| *mode == drawn.mask.mode)
@@ -239,95 +245,7 @@ impl CanvasMasks {
 /// What a set of [`CanvasMasks`] keeps at a canvas pixel, for a GPU pass:
 /// `mask_stack(stack, atlas, pixel)`. It needs [`super::MASK_WGSL`] beside
 /// it.
-pub const STACK_WGSL: &str = r"
-struct StackMask {
-    frame0: vec4<f32>,
-    frame1: vec4<f32>,
-    shape0: vec4<f32>,
-    shape1: vec4<f32>,
-    // mode, drawn (1 with a picture, 2 without), reach, atlas row
-    art0: vec4<f32>,
-    // picture width, height
-    art1: vec4<f32>,
-}
-
-struct MaskStack {
-    // count, what is kept before the first
-    head: vec4<f32>,
-    masks: array<StackMask, 8>,
-}
-
-fn stack_art_at(atlas: texture_2d<f32>, x: i32, y: i32) -> f32 {
-    return textureLoad(atlas, vec2<i32>(x, y), 0).r;
-}
-
-fn stack_art(m: StackMask, atlas: texture_2d<f32>, pixel: vec2<f32>) -> f32 {
-    let u = m.frame0.x * pixel.x + m.frame0.y * pixel.y + m.frame0.z;
-    let v = m.frame0.w * pixel.x + m.frame1.x * pixel.y + m.frame1.y;
-    let turn = radians(m.shape1.x);
-    let s = sin(turn);
-    let c = cos(turn);
-    let du = u - m.shape0.x;
-    let dv = v - m.shape0.y;
-    let reach = m.art0.z;
-    let x = (c * du + s * dv) / max(m.shape0.z, 1e-4) / reach;
-    let y = (-s * du + c * dv) / max(m.shape0.w, 1e-4) / reach;
-    var keep = 0.0;
-    if (x >= -1.0 && x <= 1.0 && y >= -1.0 && y <= 1.0) {
-        let w = m.art1.x;
-        let h = m.art1.y;
-        let px = clamp((x + 1.0) * 0.5 * w - 0.5, 0.0, w - 1.0);
-        let py = clamp((1.0 - y) * 0.5 * h - 0.5, 0.0, h - 1.0);
-        let x0 = i32(px);
-        let y0 = i32(py);
-        let x1 = min(x0 + 1, i32(w) - 1);
-        let y1 = min(y0 + 1, i32(h) - 1);
-        let fx = px - f32(x0);
-        let fy = py - f32(y0);
-        let row = i32(m.art0.w);
-        let top = stack_art_at(atlas, x0, row + y0)
-            + (stack_art_at(atlas, x1, row + y0) - stack_art_at(atlas, x0, row + y0)) * fx;
-        let bottom = stack_art_at(atlas, x0, row + y1)
-            + (stack_art_at(atlas, x1, row + y1) - stack_art_at(atlas, x0, row + y1)) * fx;
-        keep = top + (bottom - top) * fy;
-    }
-    if (m.frame1.w > 0.5) {
-        keep = 1.0 - keep;
-    }
-    return clamp(keep, 0.0, 1.0);
-}
-
-fn stack_one(m: StackMask, atlas: texture_2d<f32>, pixel: vec2<f32>) -> f32 {
-    if (m.art0.y > 1.5) {
-        return select(0.0, 1.0, m.frame1.w > 0.5);
-    }
-    if (m.art0.y > 0.5) {
-        return stack_art(m, atlas, pixel);
-    }
-    return mask_coverage(CanvasMask(m.frame0, m.frame1, m.shape0, m.shape1), pixel);
-}
-
-fn mask_stack(stack: MaskStack, atlas: texture_2d<f32>, pixel: vec2<f32>) -> f32 {
-    let count = u32(stack.head.x + 0.5);
-    if (count == 0u) {
-        return 1.0;
-    }
-    var kept = stack.head.y;
-    for (var index = 0u; index < min(count, 8u); index = index + 1u) {
-        let m = stack.masks[index];
-        let cover = clamp(stack_one(m, atlas, pixel), 0.0, 1.0);
-        let mode = u32(m.art0.x + 0.5);
-        if (mode == 0u) {
-            kept = kept + cover - kept * cover;
-        } else if (mode == 1u) {
-            kept = kept * (1.0 - cover);
-        } else {
-            kept = kept * cover;
-        }
-    }
-    return clamp(kept, 0.0, 1.0);
-}
-";
+pub const STACK_WGSL: &str = include_str!("../../shaders/mask_stack.wgsl");
 
 #[cfg(test)]
 mod tests {
@@ -446,7 +364,7 @@ mod tests {
                 },
                 DrawnMask::shape(Mask::new(MaskShape::Brush)),
             ],
-            frame: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            frame: super::super::flat_frame([1.0, 0.0, 0.0, 0.0, 1.0, 0.0]),
         };
         let (width, height, bytes) = masks.atlas();
         assert_eq!((width, height), (4, 5));
@@ -455,7 +373,12 @@ mod tests {
         let uniform = masks.uniform();
         assert_eq!(uniform.len(), STACK_FLOATS);
         assert_eq!(&uniform[..2], &[4.0, 0.0]);
-        let mask = |index: usize| &uniform[4 + index * 24..4 + (index + 1) * 24];
+        let mask = |index: usize| &uniform[4 + index * 28..4 + (index + 1) * 28];
+        assert_eq!(
+            &mask(0)[24..28],
+            &[0.0, 0.0, 1.0, 0.0],
+            "the frame's last row"
+        );
         assert_eq!(&mask(0)[16..22], &[0.0, 1.0, 1.0, 0.0, 4.0, 2.0]);
         assert_eq!(&mask(1)[16..18], &[2.0, 0.0]);
         assert_eq!(&mask(2)[16..22], &[0.0, 1.0, 1.5, 2.0, 2.0, 3.0]);
@@ -463,7 +386,7 @@ mod tests {
         // No pictures, a one pixel atlas; one mask, as one mask was.
         let one = CanvasMasks::from(CanvasMask {
             mask: Mask::new(MaskShape::Circle),
-            frame: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            frame: super::super::flat_frame([1.0, 0.0, 0.0, 0.0, 1.0, 0.0]),
         });
         assert_eq!(one.atlas(), (1, 1, vec![0]));
         assert_eq!(&one.uniform()[..2], &[1.0, 0.0]);

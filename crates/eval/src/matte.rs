@@ -136,6 +136,48 @@ pub fn matte_ask_with(
     })
 }
 
+/// How the subject of `segment` is found for the body effects bound to
+/// it: its own Remove BG when it has one, else Auto removal, with no
+/// outline either way, since the subject is only its shape. `None` when no
+/// body effect is bound to it.
+#[must_use]
+pub fn subject_matting(draft: &Draft, segment: &cutlass_model::Segment) -> Option<Matting> {
+    if !crate::effect::body_bound(draft, &segment.id) {
+        return None;
+    }
+    let mut matting = segment_matting(draft, segment).unwrap_or_else(Matting::auto);
+    matting.stroke = None;
+    Some(matting)
+}
+
+/// What finding the subject of clip `segment_id` reads, for the body
+/// effects bound to it: the same matte Remove BG would cut it with.
+/// Refused when no body effect is bound to it.
+pub fn subject_ask(
+    draft: &Draft,
+    root: Option<&Path>,
+    segment_id: &SegmentId,
+) -> Result<MatteAsk, EnhanceError> {
+    let (_, _, _, segment) = clip_stretch(draft, root, segment_id, "follow a body")?;
+    let matting = subject_matting(draft, segment).ok_or_else(|| EnhanceError::Clip {
+        reason: "no body effect is bound to the clip".into(),
+    })?;
+    matte_ask_with(draft, root, segment_id, matting)
+}
+
+/// The matte video that finds `segment_id`'s subject and where in the file
+/// it starts, when a body effect is bound to it and that matte is made.
+pub(crate) fn subject_video(
+    draft: &Draft,
+    root: Option<&Path>,
+    segment_id: &SegmentId,
+) -> Option<(PathBuf, Micros)> {
+    let root = root?;
+    let ask = subject_ask(draft, Some(root), segment_id).ok()?;
+    let (path, held) = find_matte(root, &ask.key(), &ask.range)?;
+    Some((path, held.start))
+}
+
 /// The matte video that cuts `segment_id` and where in the file it starts,
 /// when the clip has matting and its matte is in the project.
 pub(crate) fn matte_video(
@@ -209,7 +251,7 @@ pub(crate) fn matte_passes(
     // Each canvas pixel centre to the matte point it shows, -1 to 1 with y
     // up: the matte covers the canvas exactly.
     #[allow(clippy::cast_precision_loss)]
-    let frame = [2.0 / w as f32, 0.0, -1.0, 0.0, -2.0 / h as f32, 1.0];
+    let frame = cutlass_effects::flat_frame([2.0 / w as f32, 0.0, -1.0, 0.0, -2.0 / h as f32, 1.0]);
     let cut = GpuLayer::cut(
         GpuSource::Select(SelectionCut {
             width: aw,

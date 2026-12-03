@@ -13,7 +13,7 @@ use cutlass_engine::{DecodedFrame, DisplayQuarter, ReaderFactory};
 use cutlass_model::{MaterialId, MaterialRef, Micros, SegmentId, TimeRange};
 use cutlass_picture::Picture;
 use cutlass_session::Request;
-use cutlass_vision::{Click, Compute, Image, MobileSam, Part, SelectJob, Selector};
+use cutlass_vision::{Click, Image, MobileSam, Part, SelectJob, Selector};
 
 use super::{Landing, Shell, ShellError};
 
@@ -82,8 +82,7 @@ pub(super) fn vision_model_dir() -> PathBuf {
 }
 
 fn has_weights(dir: &std::path::Path) -> bool {
-    dir.join(cutlass_vision::ENCODER_WEIGHTS).is_file()
-        && dir.join(cutlass_vision::DECODER_WEIGHTS).is_file()
+    dir.join(cutlass_vision::MOBILE_SAM_WEIGHTS).is_file()
 }
 
 /// Whether the selection model is on this machine.
@@ -117,7 +116,9 @@ impl Shell {
             ));
         }
         self.picking = Some(self.pick_target()?);
+        self.pick_for = super::PickFor::Matting;
         self.pen = None;
+        self.drawing = false;
         Ok(())
     }
 
@@ -217,7 +218,6 @@ impl Shell {
         let job = SelectJob::start(session);
         let loaded = self.vision.take();
         let readers = self.readers.clone();
-        let kernels = Shell::home().cache().join("kernels");
         let material_id = MaterialId::new(self.fresh("selection"));
         let asked = picking.clone();
         self.picking = Some(picking);
@@ -226,7 +226,7 @@ impl Shell {
                 Some(model) => Ok(model),
                 None => {
                     progress.stage("Loading the selection model");
-                    load_vision(&kernels)
+                    load_vision()
                 }
             };
             let (model, selection) = match model {
@@ -309,13 +309,12 @@ impl Shell {
         });
         let loaded = self.vision.take();
         let readers = self.readers.clone();
-        let kernels = Shell::home().cache().join("kernels");
         self.start_job("Find the subject", move |progress| {
             let model = match loaded {
                 Some(model) => Ok(model),
                 None => {
                     progress.stage("Loading the selection model");
-                    load_vision(&kernels)
+                    load_vision()
                 }
             };
             let (model, found) = match model {
@@ -438,7 +437,6 @@ impl Shell {
             .position(|detector| detector.part() == part);
         let loaded = at.map(|at| self.detectors.swap_remove(at));
         let readers = self.readers.clone();
-        let kernels = Shell::home().cache().join("kernels");
         let key = FrameKey {
             path: picking.path.clone(),
             source: picking.source,
@@ -448,7 +446,7 @@ impl Shell {
                 Some(detector) => Ok(detector),
                 None => {
                     progress.stage(&format!("Loading the {name} detector"));
-                    load_detector(&kernels, part)
+                    load_detector(part)
                 }
             };
             let (detector, found) = match detector {
@@ -507,17 +505,8 @@ impl Shell {
 }
 
 /// Load `part`'s detector; a job does it.
-fn load_detector(
-    kernels: &std::path::Path,
-    part: Part,
-) -> Result<cutlass_vision::Detector, ShellError> {
-    let compute = crate::gpu_trust::compute();
-    if compute == Compute::Gpu
-        && let Err(error) = cutlass_vision::keep_kernels_in(kernels)
-    {
-        cutlass_logger::warn!("kernel cache: {error}");
-    }
-    cutlass_vision::Detector::load(&detect_model_dir(), part, compute).map_err(|error| {
+fn load_detector(part: Part) -> Result<cutlass_vision::Detector, ShellError> {
+    cutlass_vision::Detector::load(&detect_model_dir(), part).map_err(|error| {
         cutlass_logger::error!("{} detector: {error}", part_name(part));
         ShellError::Unavailable(format!(
             "the {} detector could not be loaded",
@@ -656,14 +645,8 @@ fn mask_bounds(mask: &cutlass_vision::Mask) -> Option<((f64, f64), (f64, f64))> 
 }
 
 /// Load the selection model; slow, so a job does it.
-fn load_vision(kernels: &std::path::Path) -> Result<VisionModel, ShellError> {
+fn load_vision() -> Result<VisionModel, ShellError> {
     let compute = crate::gpu_trust::compute();
-    if compute == Compute::Gpu {
-        // A missing cache folder only costs the warm-up on every launch.
-        if let Err(error) = cutlass_vision::keep_kernels_in(kernels) {
-            cutlass_logger::warn!("kernel cache: {error}");
-        }
-    }
     let sam = MobileSam::load(&vision_model_dir(), compute).map_err(|error| {
         cutlass_logger::error!("selection model: {error}");
         ShellError::Unavailable("the selection model could not be loaded".to_owned())

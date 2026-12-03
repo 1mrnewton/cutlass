@@ -18,8 +18,10 @@ use crate::tokens;
 use crate::ui;
 use crate::widgets;
 
+mod ai_remove;
 mod assistant;
 mod audio;
+mod camera;
 mod cover;
 mod follow;
 mod grade;
@@ -31,14 +33,21 @@ mod reframe;
 mod relight;
 mod remove_bg;
 mod retouch;
+mod scene;
 mod shape;
+mod space;
 mod speed;
 mod template;
 
 pub(crate) use markdown::install_fonts;
 
-const CARD_W: f32 = 144.0;
-const CARD_H: f32 = 96.0;
+/// An imported file's card in the Media and Audio bins: a wide picture, as
+/// the files mostly are.
+const CARD_W: f32 = 120.0;
+const CARD_H: f32 = 80.0;
+/// Every other shelf's card (effects, transitions, stickers, text, filters
+/// and the rest): a square picture this wide.
+const SQUARE_CARD: f32 = 86.0;
 /// The name row under a card's picture.
 const CARD_PLUS_RADIUS: f32 = 11.0;
 const CARD_PLUS_INSET: f32 = 6.0;
@@ -56,11 +65,12 @@ enum Shelf {
     Transitions,
     Filters,
     Adjustments,
+    Camera,
     Templates,
 }
 
 impl Shelf {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Media,
         Self::Audio,
         Self::Text,
@@ -69,6 +79,7 @@ impl Shelf {
         Self::Transitions,
         Self::Filters,
         Self::Adjustments,
+        Self::Camera,
         Self::Templates,
     ];
 
@@ -82,6 +93,7 @@ impl Shelf {
             Self::Transitions => "Transitions",
             Self::Filters => "Filters",
             Self::Adjustments => "Adjustments",
+            Self::Camera => "Camera",
             Self::Templates => "Templates",
         }
     }
@@ -96,6 +108,7 @@ impl Shelf {
             Self::Transitions => "Search transitions",
             Self::Filters => "Search filters",
             Self::Adjustments => "Search adjustments",
+            Self::Camera => "Search camera moves",
             Self::Templates => "Search templates",
         }
     }
@@ -110,6 +123,7 @@ impl Shelf {
             Self::Transitions => "transitions",
             Self::Filters => "filters",
             Self::Adjustments => "adjustments",
+            Self::Camera => "camera",
             Self::Templates => "templates",
         }
     }
@@ -124,6 +138,7 @@ impl Shelf {
             Self::Transitions => "No transitions in this project.",
             Self::Filters => "No filters in this project.",
             Self::Adjustments => "No adjustments in this project.",
+            Self::Camera => "No camera move matches the search.",
             Self::Templates => {
                 "No templates yet. Mark clips as slots, then File › Save as template."
             }
@@ -170,6 +185,14 @@ pub struct ViewState {
     preview: Option<egui::TextureHandle>,
     /// The clip menu asked for a file to replace the clip's media with.
     wants_replace: bool,
+    /// The Media shelf's Import button asked for a file to import.
+    wants_import: bool,
+    /// The Text shelf asked for a subtitle file to bring in as captions.
+    wants_captions: bool,
+    /// The Yours group's Import was pressed: the picker opens next frame.
+    wants_sticker: bool,
+    /// Your own sticker whose menu is open, and where.
+    own_sticker_menu: Option<(Pos2, String)>,
     /// The clip menu asked where the clip's missing file is now.
     wants_link: bool,
     export_open: bool,
@@ -206,10 +229,15 @@ pub struct ViewState {
     approval: Option<Approval>,
     /// The Linkage settings dialog is open, with the kinds as ticked so far.
     linkage_kinds: Option<cutlass_model::KindSwitches>,
+    /// The model and language picked beside Transcribe while its menu is
+    /// open, by id and code; `None` until it opens, when the settings' fill it.
+    transcribe_with: Option<(String, String)>,
+    /// What the language search in Transcribe's menu holds.
+    transcribe_search: String,
     /// The dialog's choices; its path is `export_path`.
     export: ExportRequest,
-    /// Write a MOV rather than an MP4.
-    export_mov: bool,
+    /// The movie file the export writes.
+    export_format: cutlass_export::MovieFormat,
     /// A typed bitrate in Mbps, used instead of the quality step.
     export_mbps: Option<String>,
     replace_prompt: bool,
@@ -227,13 +255,17 @@ pub struct ViewState {
     /// The part of the preview the canvas was last drawn inside.
     preview_frame: Rect,
     /// Where a tracking box drag started on the canvas, in canvas pixels.
-    track_drag: Option<(f64, f64)>,
+    track_drag: Option<follow::BoxGrab>,
     /// A move, scale or turn of a clip on the preview in flight.
     stage_drag: Option<StageDrag>,
+    /// The top view in the preview's corner.
+    scene_map: scene::SceneMapState,
     /// A drag on a handle of the mask in hand.
     mask_drag: Option<cutlass_editor::MaskGesture>,
     /// The canvas pixels a brush has gone through in this stroke.
     brush_trace: Vec<(f64, f64)>,
+    /// The canvas pixels a freehand line has gone through so far.
+    draw_trace: Vec<[f64; 2]>,
     /// The selected clips' boxes as each recent revision of the draft
     /// placed them, newest last, so the box drawn matches the picture on
     /// the canvas and never runs ahead of it.
@@ -260,6 +292,8 @@ pub struct ViewState {
     /// range starts from.
     library_picked: Vec<String>,
     library_anchor: Option<String>,
+    /// A box dragged over the library cards from the space between them.
+    library_box: Option<LibraryBox>,
     library_menu: Option<LibraryMenu>,
     /// The library folder shown; empty is the top.
     library_folder: String,
@@ -322,6 +356,10 @@ impl Default for ViewState {
             system_menus: false,
             preview: None,
             wants_replace: false,
+            wants_import: false,
+            wants_captions: false,
+            wants_sticker: false,
+            own_sticker_menu: None,
             wants_link: false,
             export_open: false,
             project_dialog: None,
@@ -341,8 +379,10 @@ impl Default for ViewState {
             local_models: None,
             approval: None,
             linkage_kinds: None,
+            transcribe_with: None,
+            transcribe_search: String::new(),
             export: ExportRequest::default(),
-            export_mov: false,
+            export_format: cutlass_export::MovieFormat::Mp4,
             export_mbps: None,
             replace_prompt: false,
             export_path: String::new(),
@@ -354,8 +394,10 @@ impl Default for ViewState {
             preview_frame: Rect::NOTHING,
             track_drag: None,
             stage_drag: None,
+            scene_map: scene::SceneMapState::default(),
             mask_drag: None,
             brush_trace: Vec::new(),
+            draw_trace: Vec::new(),
             stage_seen: Vec::new(),
             preview_guides: false,
             preview_full: false,
@@ -370,6 +412,7 @@ impl Default for ViewState {
             library_shelf: Shelf::Media,
             library_picked: Vec::new(),
             library_anchor: None,
+            library_box: None,
             library_menu: None,
             library_folder: String::new(),
             library_sort: cutlass_editor::LibrarySort::Name,
@@ -410,6 +453,15 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
     if std::mem::take(&mut view.inspector.wants_lut) {
         view.dialogs.lut(parent);
     }
+    if std::mem::take(&mut view.wants_import) {
+        view.dialogs.import(parent);
+    }
+    if std::mem::take(&mut view.wants_captions) {
+        view.dialogs.captions(parent);
+    }
+    if std::mem::take(&mut view.wants_sticker) {
+        view.dialogs.sticker(parent);
+    }
     // Replace clip and Link to media are asked for from a menu, whose own
     // window is closing: the dialog waits until that window is gone.
     if view.wants_replace || view.wants_link {
@@ -426,6 +478,7 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
     }
     style(ui);
     shell.hold_edits(ui.input(|input| input.pointer.any_down()));
+    shell.set_drag_keys(drag_keys(ui));
     shell.chrome = crate::shell::Chrome::default();
     if shell.poll_job() {
         ui.ctx()
@@ -549,12 +602,13 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
         update_dialog(shell, ui);
     }
     restart_for_update(shell, ui, view);
-    dropped_files(shell, ui);
+    let templates = template::templates_root(&projects_root(view));
+    dropped_files(shell, ui, &templates);
 }
 
 /// Files dragged over the window are named on a scrim; dropped, a project
 /// folder opens and files import into the open project.
-fn dropped_files(shell: &mut Shell, ui: &Ui) {
+fn dropped_files(shell: &mut Shell, ui: &Ui, templates: &std::path::Path) {
     let (hovered, dropped) = ui.input(|input| {
         (
             input.raw.hovered_files.len(),
@@ -586,6 +640,16 @@ fn dropped_files(shell: &mut Shell, ui: &Ui) {
             FontId::proportional(18.0),
             tokens::TEXT,
         );
+    }
+    // Template packages install wherever they are dropped; the rest open
+    // or import as before.
+    let (bundles, dropped): (Vec<_>, Vec<_>) = dropped
+        .into_iter()
+        .partition(|path| path.is_file() && cutlass_store::is_bundle(path));
+    if !bundles.is_empty()
+        && let Err(error) = shell.install_templates(&bundles, templates)
+    {
+        shell.notice_error(&error);
     }
     if !dropped.is_empty()
         && let Err(error) = shell.drop_files(&dropped)
@@ -736,6 +800,7 @@ fn projects_home(
             template::home_tabs(ui, &mut view.template);
             if view.template.tab == template::HomeTab::Templates {
                 template::templates_page(shell, ui, &mut view.template, &root);
+                template::ask_template_files(&mut view.template, &mut view.dialogs, parent);
                 return;
             }
             if new_project_button(ui) {
@@ -877,12 +942,19 @@ fn project_card(ui: &mut Ui, shell: &mut Shell, project: &ListedProject) -> bool
     } else {
         modified_label(project.modified)
     };
-    card(ui, shell, &project.path, &project.name, &meta)
+    card(ui, shell, &project.path, &project.name, &meta, &[]).clicked()
 }
 
 /// A card at home: the folder's first frame over a name and a line under
 /// it. A template's card is drawn the same way as a project's.
-fn card(ui: &mut Ui, shell: &mut Shell, path: &std::path::Path, name: &str, meta: &str) -> bool {
+fn card(
+    ui: &mut Ui,
+    shell: &mut Shell,
+    path: &std::path::Path,
+    name: &str,
+    meta: &str,
+    moving: &[std::path::PathBuf],
+) -> egui::Response {
     const WIDTH: f32 = 220.0;
     const PICTURE: f32 = 124.0;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(WIDTH, PICTURE + 60.0), Sense::click());
@@ -899,7 +971,19 @@ fn card(ui: &mut Ui, shell: &mut Shell, path: &std::path::Path, name: &str, meta
         sw: 0,
         se: 0,
     };
-    match cover::card_picture(shell, ui.ctx(), path) {
+    // While the pointer is on it, a card with a moving preview plays it.
+    let shown = if response.hovered() && !moving.is_empty() {
+        const FRAMES_A_SECOND: f64 = 4.0;
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(250));
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let index = (ui.input(|input| input.time) * FRAMES_A_SECOND) as usize % moving.len();
+        cover::file_picture(shell, ui.ctx(), &moving[index])
+            .or_else(|| cover::card_picture(shell, ui.ctx(), path))
+    } else {
+        cover::card_picture(shell, ui.ctx(), path)
+    };
+    match shown {
         Some(texture) => {
             let [w, h] = texture.size();
             ui.painter().add(
@@ -928,7 +1012,7 @@ fn card(ui: &mut Ui, shell: &mut Shell, path: &std::path::Path, name: &str, meta
         FontId::proportional(12.0),
         tokens::MUTED,
     );
-    response.clicked()
+    response
 }
 
 fn modified_label(time: std::time::SystemTime) -> String {
@@ -1382,6 +1466,10 @@ fn file_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Optio
         ui.close();
         view.dialogs.import(parent);
     }
+    if ui.button("Import captions…").clicked() {
+        ui.close();
+        view.dialogs.captions(parent);
+    }
 }
 
 /// One row of the window's own menus: its label, then the keys bound to it
@@ -1527,8 +1615,8 @@ fn to_text_field(ctx: &egui::Context, id: &str) -> bool {
 /// Run the menu bar item `id`: a window command, or a shortcut action.
 pub fn run_menu(shell: &mut Shell, view: &mut ViewState, parent: Option<&eframe::Frame>, id: &str) {
     use crate::menubar::{
-        CHECK_UPDATES, EXPORT, EXPORT_LOG, IMPORT, LICENSES, OPEN, PROJECTS, SAVE, SAVE_TEMPLATE,
-        SETTINGS,
+        CHECK_UPDATES, EXPORT, EXPORT_LOG, IMPORT, IMPORT_CAPTIONS, LICENSES, OPEN, PROJECTS, SAVE,
+        SAVE_TEMPLATE, SETTINGS,
     };
 
     let open = shell.draft().is_some();
@@ -1553,7 +1641,9 @@ pub fn run_menu(shell: &mut Shell, view: &mut ViewState, parent: Option<&eframe:
             shell.check_for_updates();
             Ok(())
         }
-        SAVE | SAVE_TEMPLATE | IMPORT | EXPORT | PROJECTS if !open => Err(ShellError::NoProject),
+        SAVE | SAVE_TEMPLATE | IMPORT | IMPORT_CAPTIONS | EXPORT | PROJECTS if !open => {
+            Err(ShellError::NoProject)
+        }
         SAVE => shell.save(),
         SAVE_TEMPLATE => {
             view.template.open_save(shell);
@@ -1561,6 +1651,10 @@ pub fn run_menu(shell: &mut Shell, view: &mut ViewState, parent: Option<&eframe:
         }
         IMPORT => {
             view.dialogs.import(parent);
+            Ok(())
+        }
+        IMPORT_CAPTIONS => {
+            view.dialogs.captions(parent);
             Ok(())
         }
         EXPORT => {
@@ -1617,6 +1711,7 @@ fn licenses_window(ui: &mut Ui, view: &mut ViewState) {
                 ui.add_space(8.0);
                 font_credits(ui, &mut view.title_fonts_shown);
                 word_list_credits(ui);
+                model_credits(ui);
                 ui.add_space(8.0);
                 for krate in &notices.crates {
                     egui::CollapsingHeader::new(format!("{} {}", krate.name, krate.version))
@@ -1673,6 +1768,35 @@ fn word_list_credits(ui: &mut Ui) {
             ui.label(RichText::new(words.link).color(tokens::FAINT));
             ui.label(RichText::new(words.text).monospace().size(10.0));
         });
+}
+
+/// The models the packages carry, each on one row that opens: whose it
+/// is, its license and its home, and the notice and license text the
+/// package puts beside it.
+fn model_credits(ui: &mut Ui) {
+    for (title, salt, model) in [
+        (
+            "Person finder for body effects",
+            "person model license",
+            cutlass_vision::HUMANSEG_CREDIT,
+        ),
+        (
+            "Box finder for tracking",
+            "track model license",
+            cutlass_vision::NANOTRACK_CREDIT,
+        ),
+    ] {
+        egui::CollapsingHeader::new(title)
+            .id_salt(salt)
+            .show(ui, |ui| {
+                ui.label(format!(
+                    "{} by {}, licensed under the {}.",
+                    model.name, model.author, model.license
+                ));
+                ui.label(RichText::new(model.link).color(tokens::FAINT));
+                ui.label(RichText::new(model.text).monospace().size(10.0));
+            });
+    }
 }
 
 /// The faces that are part of the app: each face, who made it, its
@@ -1890,6 +2014,7 @@ fn settings_window(
                             settings.import.link = !copy;
                         }
                         settings_note(ui, "Off, the project points at each file where it is.");
+                        speech_settings(ui, &mut settings.speech);
                         settings_heading(ui, "Hardware codecs");
                         ui.add(ui::Check::new(
                             &mut settings.hardware.decode,
@@ -2161,7 +2286,7 @@ fn speech_model_dialog(shell: &mut Shell, ui: &mut Ui) {
             ui.add_space(16.0);
             ui.vertical(|ui| {
                 ui.set_max_width(372.0);
-                ui.label(crate::shell::SPEECH_MODEL_QUESTION);
+                ui.label(shell.speech_model_question());
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui.add(ui::Button::primary("Download")).clicked() {
@@ -2513,6 +2638,68 @@ fn settings_hint(ui: &mut Ui, text: &str) {
 }
 
 /// A line of words about the switch above it, wrapped in the page's width.
+/// The speech model captions and the assistant's hearing use, and, for a
+/// model that hears more than one, the language spoken.
+fn speech_settings(ui: &mut Ui, speech: &mut cutlass_settings::Speech) {
+    use cutlass_speech::model::{MODELS, chosen};
+
+    settings_heading(ui, "Speech");
+    let model = chosen(&speech.model);
+    choices_row(ui, "Model", |ui| {
+        for choice in MODELS {
+            if ui
+                .add(ui::Choice::new(choice == model, choice.short))
+                .on_hover_text(choice.name)
+                .clicked()
+                && choice != model
+            {
+                choice.id.clone_into(&mut speech.model);
+            }
+        }
+    });
+    let model = chosen(&speech.model);
+    if model.multilingual() {
+        let named = model
+            .languages
+            .iter()
+            .find(|(code, _)| *code == speech.language)
+            .map_or("Tell from the speech", |(_, name)| name);
+        choice_row(ui, "Language", |ui| {
+            egui::ComboBox::from_id_salt("speech-language")
+                .selected_text(named)
+                .height(320.0)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .add(
+                            ui::Choice::new(speech.language.is_empty(), "Tell from the speech")
+                                .wide(),
+                        )
+                        .clicked()
+                    {
+                        speech.language.clear();
+                    }
+                    for (code, name) in model.languages {
+                        if ui
+                            .add(ui::Choice::new(speech.language == *code, *name).wide())
+                            .clicked()
+                        {
+                            (*code).clone_into(&mut speech.language);
+                        }
+                    }
+                });
+        });
+    }
+    settings_note(
+        ui,
+        &format!(
+            "{} {:.1} GB, downloaded the first time it is needed, under the {}.",
+            model.note,
+            model.bytes() as f64 / 1e9,
+            model.license
+        ),
+    );
+}
+
 fn settings_note(ui: &mut Ui, text: &str) {
     ui.add(egui::Label::new(RichText::new(text).color(tokens::FAINT)).wrap());
 }
@@ -2683,6 +2870,38 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
     if shelf == Shelf::Media {
         column.add_space(8.0);
         source_switch(&mut column, view);
+        if !stock {
+            column.add_space(8.0);
+            let import = column
+                .add_enabled(
+                    shell.draft().is_some(),
+                    ui::Button::new("Import")
+                        .with_icon("plus")
+                        .min_size(Vec2::new(0.0, 34.0))
+                        .full_width()
+                        .tip("Import a photo, video or sound into this project"),
+                )
+                .on_disabled_hover_text("Open a project first");
+            if import.clicked() {
+                view.wants_import = true;
+            }
+        }
+    }
+    if shelf == Shelf::Text {
+        column.add_space(8.0);
+        let import = column
+            .add_enabled(
+                shell.draft().is_some(),
+                ui::Button::new("Import captions")
+                    .with_icon("plus")
+                    .min_size(Vec2::new(0.0, 34.0))
+                    .full_width()
+                    .tip("Bring in an SRT or LRC file as captions on a new lane"),
+            )
+            .on_disabled_hover_text("Open a project first");
+        if import.clicked() {
+            view.wants_captions = true;
+        }
     }
     if shelf == Shelf::Stickers {
         column.add_space(8.0);
@@ -2707,10 +2926,15 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
         }
         if view.effect_group == VIDEO_EFFECTS {
             column.add_space(8.0);
+            // Body effects have their own group.
+            let categories: Vec<&str> = cutlass_editor::effect_categories()
+                .into_iter()
+                .filter(|category| *category != cutlass_effects::BODY_CATEGORY)
+                .collect();
             category_chips(
                 &mut column,
                 "effect-categories",
-                &cutlass_editor::effect_categories(),
+                &categories,
                 &mut view.effect_category,
             );
         }
@@ -2752,8 +2976,10 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
     if back.clicked() {
         view.library_picked.clear();
         view.library_anchor = None;
-        // The pen's card is lit while the pen is up, so it lets go too.
+        // The pen's and brush's cards are lit while they are up, so they
+        // let go too.
         shell.stop_pen();
+        shell.stop_drawing();
     }
     if bin
         && back.secondary_clicked()
@@ -2786,11 +3012,12 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
                 );
                 return;
             }
-            if shelf == Shelf::Effects && view.effect_group == BODY_EFFECTS {
+            let group = view.sticker_group;
+            if shelf == Shelf::Stickers && group == GIPHY {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Effects that follow a body will show here.")
+                        RichText::new("GIPHY search will show here.")
                             .size(tokens::TYPE_SIZE)
                             .color(tokens::MUTED),
                     );
@@ -2798,21 +3025,8 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
                 });
                 return;
             }
-            let group = view.sticker_group;
-            if shelf == Shelf::Stickers && (group == YOURS || group == GIPHY) {
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(if group == YOURS {
-                            "Stickers you make or import will show here."
-                        } else {
-                            "GIPHY search will show here."
-                        })
-                        .size(tokens::TYPE_SIZE)
-                        .color(tokens::MUTED),
-                    );
-                    inspector::later_badge(ui);
-                });
+            if shelf == Shelf::Stickers && group == YOURS {
+                yours(shell, ui, view, &query);
                 return;
             }
             let mut cards = if bin {
@@ -2850,12 +3064,21 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
             if shelf == Shelf::Stickers && group == SHAPES {
                 cards = shape_cards(&query);
             }
-            if shelf == Shelf::Effects && !view.effect_category.is_empty() {
+            if shelf == Shelf::Effects {
+                // Body effects in their group, the rest by the picked
+                // category in theirs.
+                let body = view.effect_group == BODY_EFFECTS;
                 let category = view.effect_category.as_str();
                 cards.retain(|card| {
-                    cutlass_editor::effect_of_card(&card.id)
-                        .and_then(|id| cutlass_effects::bundled_recipe(&id))
-                        .is_some_and(|recipe| recipe.category == category)
+                    match cutlass_editor::effect_of_card(&card.id)
+                        .and_then(|id| cutlass_effects::recipe(&id))
+                    {
+                        Some(recipe) => {
+                            (recipe.category == cutlass_effects::BODY_CATEGORY) == body
+                                && (body || category.is_empty() || recipe.category == category)
+                        }
+                        None => !body && category.is_empty(),
+                    }
                 });
             }
             if shelf == Shelf::Transitions && !view.transition_category.is_empty() {
@@ -2898,7 +3121,9 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
                     shell.add_adjustment()
                 } else if id.starts_with(cutlass_editor::FILTER_CARD_PREFIX) {
                     shell.add_filter(&id)
-                } else if id.starts_with(crate::shell::STICKER_CARD_PREFIX) {
+                } else if id.starts_with(cutlass_editor::CAMERA_CARD_PREFIX) {
+                    shell.add_camera(&id)
+                } else if crate::shell::is_sticker_card(&id) {
                     shell.add_sticker(&id)
                 } else if id == cutlass_editor::PEN_CARD {
                     if shell.pen().is_some() {
@@ -2907,12 +3132,19 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
                     } else {
                         shell.start_pen()
                     }
+                } else if id == cutlass_editor::DRAW_CARD {
+                    if shell.drawing() {
+                        shell.stop_drawing();
+                        Ok(())
+                    } else {
+                        shell.start_drawing()
+                    }
                 } else if id.starts_with(cutlass_editor::SHAPE_CARD_PREFIX) {
                     shell.add_shape(&id)
                 } else if id.starts_with(cutlass_editor::TEMPLATE_CARD_PREFIX) {
                     shell.add_template(&id)
                 } else {
-                    shell.add_medium(&id)
+                    shell.add_media(&carried(shell, &view.library_picked, &id))
                 };
                 if let Err(error) = added {
                     shell.notice_error(&error);
@@ -2929,6 +3161,91 @@ fn source_switch(ui: &mut Ui, view: &mut ViewState) {
         view.library_stock = picked == 1;
         view.library_picked.clear();
         view.library_anchor = None;
+    }
+}
+
+/// The sticker shelf's Yours group: an Import button, then your own
+/// stickers, kept in the Cutlass folder for every project. A drag places
+/// one, as the catalog's stickers are placed, and a right click deletes it.
+fn yours(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, query: &str) {
+    ui.add_space(4.0);
+    let import = ui.add(
+        ui::Button::new("Import stickers")
+            .with_icon("plus")
+            .min_size(Vec2::new(0.0, 34.0))
+            .full_width()
+            .tip("Keep a PNG, GIF, WebP or Lottie file here for every project"),
+    );
+    if import.clicked() {
+        view.wants_sticker = true;
+    }
+    ui.add_space(8.0);
+    let wanted = query.trim().to_lowercase();
+    let mut cards: Vec<BinCard> = shell
+        .own_stickers()
+        .iter()
+        .filter(|sticker| wanted.is_empty() || sticker.name.to_lowercase().contains(&wanted))
+        .map(|sticker| BinCard {
+            id: crate::shell::own_sticker_card(sticker),
+            name: sticker.name.clone(),
+            meta: card_meta(cutlass_editor::sticker_length(sticker.seconds()).0),
+            on_timeline: false,
+            look: CardLook::Picture(None),
+        })
+        .collect();
+    if cards.is_empty() {
+        let message = if shell.own_stickers().is_empty() {
+            "Import a picture or animation to keep it here for every project."
+        } else {
+            "No matches."
+        };
+        ui.label(
+            RichText::new(message)
+                .size(tokens::TYPE_SIZE)
+                .color(tokens::MUTED),
+        );
+        return;
+    }
+    fill_looks(shell, ui.ctx(), &mut cards);
+    if let Some(id) = card_grid(shell, ui, view, &cards, false)
+        && let Err(error) = shell.add_sticker(&id)
+    {
+        shell.notice_error(&error);
+    }
+    own_sticker_menu(shell, ui, view);
+}
+
+/// The menu over your own sticker: Delete.
+fn own_sticker_menu(shell: &mut Shell, ui: &Ui, view: &mut ViewState) {
+    let Some((at, id)) = view.own_sticker_menu.clone() else {
+        return;
+    };
+    if let Some(pos) = secondary_click(ui)
+        && pos != at
+    {
+        view.own_sticker_menu = None;
+        return;
+    }
+    let shown = crate::menu::show(
+        ui.ctx(),
+        ui.scope_id().with("own-sticker-menu"),
+        at,
+        crate::menu::OWN_STICKER,
+        &|_| true,
+    );
+    if shown.picked.is_some_and(|item| item.id == "delete") {
+        view.own_sticker_menu = None;
+        view.library_picked.retain(|picked| *picked != id);
+        let deleted = if id.starts_with(cutlass_editor::EFFECT_CARD_PREFIX) {
+            shell.delete_effect_preset(&id)
+        } else {
+            shell.delete_own_sticker(&id)
+        };
+        if let Err(error) = deleted {
+            shell.notice_error(&error);
+        }
+    } else if shown.picked.is_some() || shown.dismissed {
+        view.own_sticker_menu = None;
     }
 }
 
@@ -3039,10 +3356,143 @@ fn shape_cards(query: &str) -> Vec<BinCard> {
             look: CardLook::Pen,
         });
     }
+    if query.is_empty() || "draw".contains(query) {
+        cards.push(BinCard {
+            id: cutlass_editor::DRAW_CARD.to_owned(),
+            name: "Draw".to_owned(),
+            meta: String::new(),
+            on_timeline: false,
+            look: CardLook::Brush,
+        });
+    }
     cards
 }
 
 /// A shape's outline, white on the card, as the library shows it.
+/// A camera move's card mark: the canvas plane as a line at the top (or
+/// the left, seen from the side), and the path the camera takes toward,
+/// away from or round it, ending in a dot. A zoom is a ring that grows.
+fn paint_camera_mark(painter: &egui::Painter, rect: Rect, preset: &cutlass_model::CameraPreset) {
+    let sketch = cutlass_editor::camera_sketch(preset, 24, 16.0 / 9.0);
+    // The plane spans one half width either side of its middle.
+    let (mut low, mut high) = ([-1.0_f64, 0.0], [1.0_f64, 0.0]);
+    for point in &sketch.path {
+        low = [low[0].min(point[0]), low[1].min(point[1])];
+        high = [high[0].max(point[0]), high[1].max(point[1])];
+    }
+    // Clear of the length at the top right.
+    let room = Rect::from_min_max(
+        rect.left_top() + Vec2::new(14.0, 26.0),
+        rect.right_bottom() - Vec2::new(14.0, 12.0),
+    );
+    // Seen from above, away runs down the card; from the side, right, with
+    // up up.
+    let (wide, tall) = if sketch.from_side {
+        (high[1] - low[1], high[0] - low[0])
+    } else {
+        (high[0] - low[0], high[1] - low[1])
+    };
+    let scale = (f64::from(room.width()) / wide.max(1e-6))
+        .min(f64::from(room.height()) / tall.max(1e-6)) as f32;
+    let middle = [(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0];
+    let at = |point: [f64; 2]| -> Pos2 {
+        let across = (point[0] - middle[0]) as f32 * scale;
+        let away = (point[1] - middle[1]) as f32 * scale;
+        if sketch.from_side {
+            room.center() + Vec2::new(away, -across)
+        } else {
+            room.center() + Vec2::new(across, away)
+        }
+    };
+    painter.line_segment(
+        [at([-1.0, 0.0]), at([1.0, 0.0])],
+        egui::Stroke::new(3.0, tokens::MUTED),
+    );
+    let path: Vec<Pos2> = sketch.path.iter().map(|point| at(*point)).collect();
+    painter.add(egui::Shape::line(
+        path.clone(),
+        egui::Stroke::new(2.0, tokens::TEXT),
+    ));
+    if let Some(start) = path.first() {
+        painter.circle_stroke(*start, 3.0, egui::Stroke::new(1.5, tokens::MUTED));
+    }
+    if let [.., before, end] = path.as_slice() {
+        // An arrowhead the way the camera goes.
+        let along = (*end - *before).normalized();
+        if along.is_finite() {
+            let across = Vec2::new(-along.y, along.x);
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    *end + along * 5.0,
+                    *end - along * 4.0 + across * 5.0,
+                    *end - along * 4.0 - across * 5.0,
+                ],
+                tokens::TEXT,
+                egui::Stroke::NONE,
+            ));
+        }
+    }
+    if let Some(end) = path.last() {
+        let zoom = sketch.zoom.last().copied().unwrap_or(1.0) as f32;
+        if zoom > 1.01 {
+            painter.circle_stroke(*end, 4.0 + 2.5 * zoom, egui::Stroke::new(1.5, tokens::TEXT));
+        }
+    }
+}
+
+/// The pieces of a camera card's little scene, back first: the backdrop,
+/// its sun, the middle row and the front one.
+const PEEK_FILLS: [Color32; 4] = [
+    tokens::CLIP_VIDEO,
+    tokens::MUTED,
+    tokens::CLIP_AUDIO_BAR,
+    tokens::EXPORT,
+];
+
+/// A camera card under the pointer: its move played over a little scene
+/// of rows in depth, `elapsed` into the loop, so the card shows what
+/// the move does to a scene before it is dropped.
+fn paint_camera_peek(
+    painter: &egui::Painter,
+    rect: Rect,
+    preset: &cutlass_model::CameraPreset,
+    elapsed: Micros,
+) {
+    let share = cutlass_editor::camera_peek_share(elapsed);
+    let aspect = f64::from(rect.width() / rect.height().max(1.0));
+    let clipped = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
+    let rows = cutlass_editor::camera_peek(preset, share, aspect);
+    for (row, outline) in rows.iter().enumerate() {
+        let points: Vec<Pos2> = outline
+            .iter()
+            .map(|&[x, y]| {
+                rect.left_top() + Vec2::new(x as f32 * rect.width(), y as f32 * rect.height())
+            })
+            .collect();
+        clipped.add(egui::Shape::convex_polygon(
+            points,
+            PEEK_FILLS[row.min(PEEK_FILLS.len() - 1)],
+            egui::Stroke::new(1.0, tokens::GAP),
+        ));
+    }
+    painter
+        .ctx()
+        .request_repaint_after_secs(1.0 / f32::from(PREVIEW_FPS));
+}
+
+/// The rate a camera card's peek is drawn at.
+const PREVIEW_FPS: u8 = 30;
+
+/// How long the pointer has rested on card `card_id`, when it is the card
+/// that plays on hover.
+fn card_hovered_for(ctx: &egui::Context, card_id: &str) -> Option<Micros> {
+    let (id, since) = ctx.data(|data| data.get_temp::<(String, f64)>(effect_hover_id()))?;
+    (id == card_id).then(|| {
+        let now = ctx.input(|input| input.time);
+        Micros(((now - since).max(0.0) * 1_000_000.0) as i64)
+    })
+}
+
 fn paint_shape_mark(painter: &egui::Painter, rect: Rect, kind: cutlass_model::ShapeKind) {
     use cutlass_model::ShapeKind;
     let stroke = egui::Stroke::new(2.0, tokens::TEXT);
@@ -3300,6 +3750,26 @@ fn pick_card(view: &mut ViewState, cards: &[BinCard], id: &str, modifiers: egui:
     view.library_anchor = Some(id.to_owned());
 }
 
+/// The size of a card's picture: wide for an imported file in a bin, square
+/// on every other shelf.
+fn card_face(bin: bool) -> Vec2 {
+    if bin {
+        Vec2::new(CARD_W, CARD_H)
+    } else {
+        Vec2::splat(SQUARE_CARD)
+    }
+}
+
+/// A box being dragged over the library cards.
+#[derive(Clone, Debug, PartialEq)]
+struct LibraryBox {
+    /// Where the drag began, from the grid's top-left, so the box keeps to
+    /// the cards as they scroll.
+    from: Vec2,
+    /// The cards picked before it, which Shift or Command keeps.
+    kept: Vec<String>,
+}
+
 /// Lay out the cards. Returns the card whose plus was pressed.
 fn card_grid(
     shell: &mut Shell,
@@ -3309,25 +3779,75 @@ fn card_grid(
     bin: bool,
 ) -> Option<String> {
     let mut added = None;
-    let width = ui.available_width().max(CARD_W);
+    let face = card_face(bin);
+    let width = ui.available_width().max(face.x);
     ui.set_min_width(width);
-    let cols = ((width + CARD_GAP) / (CARD_W + CARD_GAP)).floor().max(1.0) as usize;
+    let cols = ((width + CARD_GAP) / (face.x + CARD_GAP)).floor().max(1.0) as usize;
     let cols = cols.max(1);
     let rows = cards.len().div_ceil(cols);
-    let pitch = CARD_H + CARD_LABEL + CARD_GAP;
+    let pitch = face.y + CARD_LABEL + CARD_GAP;
     let height = rows as f32 * pitch;
-    let (area, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    // The media shelves take a drag from the space around the cards as a
+    // box that picks the cards it touches; it reaches to the foot of the
+    // view so a box can start under the last row.
+    let room = (ui.clip_rect().bottom() - ui.cursor().top()).max(0.0);
+    let (area, space) = if bin {
+        ui.allocate_exact_size(Vec2::new(width, height.max(room)), Sense::click_and_drag())
+    } else {
+        ui.allocate_exact_size(Vec2::new(width, height), Sense::hover())
+    };
+    // It covers the space behind it, so it answers clicks as that does: a
+    // click lets the cards go and a right-click opens the space's menu.
+    if bin && space.clicked() {
+        view.library_picked.clear();
+        view.library_anchor = None;
+        shell.stop_pen();
+    }
+    if bin
+        && space.secondary_clicked()
+        && let Some(at) = space.interact_pointer_pos()
+    {
+        view.library_menu = Some(LibraryMenu {
+            at,
+            target: LibraryTarget::Empty,
+        });
+    }
+    if bin
+        && space.drag_started_by(egui::PointerButton::Primary)
+        && let Some(press) = ui.input(|input| input.pointer.press_origin())
+    {
+        let keep = ui.input(|input| input.modifiers.shift || input.modifiers.command);
+        view.library_box = Some(LibraryBox {
+            from: press - area.min,
+            kept: if keep {
+                view.library_picked.clone()
+            } else {
+                Vec::new()
+            },
+        });
+    }
+    let boxed = view.library_box.as_ref().and_then(|held| {
+        let pointer = ui.input(|input| input.pointer.interact_pos())?;
+        Some(Rect::from_two_pos(area.min + held.from, pointer))
+    });
+    let mut touched = Vec::new();
     let mut hovered_effect = None;
     for (index, card) in cards.iter().enumerate() {
         let origin = area.min
             + Vec2::new(
-                (index % cols) as f32 * (CARD_W + CARD_GAP),
+                (index % cols) as f32 * (face.x + CARD_GAP),
                 (index / cols) as f32 * pitch,
             );
-        let rect = Rect::from_min_size(origin, Vec2::new(CARD_W, CARD_H + CARD_LABEL));
+        let rect = Rect::from_min_size(origin, Vec2::new(face.x, face.y + CARD_LABEL));
+        if boxed.is_some_and(|boxed| boxed.intersects(rect)) {
+            touched.push(card.id.clone());
+        }
         let folder = card.look == CardLook::Folder;
         let pen = card.look == CardLook::Pen;
-        let lit = view.library_picked.contains(&card.id) || (pen && shell.pen().is_some());
+        let brush = card.look == CardLook::Brush;
+        let lit = view.library_picked.contains(&card.id)
+            || (pen && shell.pen().is_some())
+            || (brush && shell.drawing());
         // A file whose proxy is on the way shows a running clock by its
         // name, and one that plays its proxy a Proxy badge.
         let proxy = if bin {
@@ -3339,12 +3859,12 @@ fn card_grid(
             crate::shell::ProxyState::Making(done) => Some(done),
             _ => None,
         };
-        paint_bin_card(ui, rect, card, lit, proxy);
-        if folder && folder_name_field(shell, ui, view, card, rect) {
+        paint_bin_card(ui, rect, face.y, card, lit, proxy);
+        if folder && folder_name_field(shell, ui, view, card, rect, face.y) {
             continue;
         }
         // A click picks the card. A drag only starts once the pointer moves.
-        let sense = if folder || pen {
+        let sense = if folder || pen || brush {
             Sense::click()
         } else {
             Sense::click_and_drag()
@@ -3353,16 +3873,20 @@ fn card_grid(
         if response.hovered() && plays_on_hover(&card.id) {
             hovered_effect = Some(card.id.as_str());
         }
-        if pen {
-            // The pen is a tool, not a clip: a click picks it up or puts
-            // it down.
+        if pen || brush {
+            // The pen and the brush are tools, not clips: a click picks one
+            // up or puts it down.
             if response.clicked() {
-                // Only the pen is lit while it is up.
+                // Only the tool is lit while it is up.
                 view.library_picked.clear();
                 view.library_anchor = None;
                 added = Some(card.id.clone());
             }
-            response.on_hover_text("Draw a shape on the preview");
+            response.on_hover_text(if pen {
+                "Draw a shape on the preview"
+            } else {
+                "Draw freehand lines on the preview"
+            });
             continue;
         }
         if folder {
@@ -3370,6 +3894,7 @@ fn card_grid(
         } else {
             response.dnd_set_drag_payload(LibraryDrop {
                 material_id: card.id.clone(),
+                also: carried(shell, &view.library_picked, &card.id).split_off(1),
             });
         }
         if response.clicked() {
@@ -3381,14 +3906,23 @@ fn card_grid(
                 view.library_anchor = Some(card.id.clone());
             } else {
                 pick_card(view, cards, &card.id, modifiers);
-                // Picking another card puts the pen down.
+                // Picking another card puts the pen and the brush down.
                 shell.stop_pen();
+                shell.stop_drawing();
             }
         }
         if response.secondary_clicked() {
             if !view.library_picked.contains(&card.id) {
                 view.library_picked = vec![card.id.clone()];
                 view.library_anchor = Some(card.id.clone());
+            }
+            let own_effect = cutlass_editor::effect_of_card(&card.id)
+                .is_some_and(|effect_id| cutlass_effects::is_mine(&effect_id));
+            if !bin
+                && (card.id.starts_with(crate::shell::OWN_STICKER_CARD_PREFIX) || own_effect)
+                && let Some(at) = response.interact_pointer_pos()
+            {
+                view.own_sticker_menu = Some((at, card.id.clone()));
             }
             if bin && let Some(at) = response.interact_pointer_pos() {
                 let target = if folder {
@@ -3408,11 +3942,38 @@ fn card_grid(
         if folder {
             continue;
         }
-        if bin && ui.rect_contains_pointer(rect) && card_plus(ui, rect, &card.id) {
+        if bin && ui.rect_contains_pointer(rect) && card_plus(ui, rect, face.y, &card.id) {
             added = Some(card.id.clone());
         }
     }
     note_effect_hover(ui.ctx(), hovered_effect);
+    if let (Some(held), Some(boxed)) = (view.library_box.clone(), boxed) {
+        let mut picked = held.kept;
+        for id in &touched {
+            if !picked.contains(id) {
+                picked.push(id.clone());
+            }
+        }
+        view.library_picked = picked;
+        if let Some(last) = touched.last() {
+            view.library_anchor = Some(last.clone());
+        }
+        let painter = ui.painter().with_clip_rect(ui.clip_rect());
+        painter.rect_filled(
+            boxed,
+            CornerRadius::ZERO,
+            tokens::SELECTED.gamma_multiply(0.25),
+        );
+        painter.rect_stroke(
+            boxed,
+            CornerRadius::ZERO,
+            egui::Stroke::new(1.0, tokens::SELECTED),
+            egui::StrokeKind::Outside,
+        );
+    }
+    if !space.dragged() {
+        view.library_box = None;
+    }
     added
 }
 
@@ -3425,6 +3986,7 @@ fn folder_name_field(
     view: &mut ViewState,
     card: &BinCard,
     rect: Rect,
+    picture_height: f32,
 ) -> bool {
     let Some((id, typed)) = view.library_renaming.as_mut() else {
         return false;
@@ -3433,7 +3995,7 @@ fn folder_name_field(
         return false;
     }
     let label = Rect::from_min_size(
-        Pos2::new(rect.left(), rect.top() + CARD_H + 2.0),
+        Pos2::new(rect.left(), rect.top() + picture_height + 2.0),
         Vec2::new(rect.width(), CARD_LABEL - 2.0),
     );
     let field = ui::Field::new(&mut *typed)
@@ -3453,10 +4015,10 @@ fn folder_name_field(
 }
 
 /// The round plus at the bottom right of a hovered card's picture. True when pressed.
-fn card_plus(ui: &mut Ui, card: Rect, id: &str) -> bool {
+fn card_plus(ui: &mut Ui, card: Rect, picture_height: f32, id: &str) -> bool {
     let center = Pos2::new(
         card.right() - CARD_PLUS_INSET - CARD_PLUS_RADIUS,
-        card.top() + CARD_H - CARD_PLUS_INSET - CARD_PLUS_RADIUS,
+        card.top() + picture_height - CARD_PLUS_INSET - CARD_PLUS_RADIUS,
     );
     let rect = Rect::from_center_size(center, Vec2::splat(CARD_PLUS_RADIUS * 2.0));
     let response = ui
@@ -3521,11 +4083,12 @@ fn paint_proxy_badge(painter: &egui::Painter, at: Pos2) -> f32 {
 fn paint_bin_card(
     ui: &Ui,
     rect: Rect,
+    picture_height: f32,
     card: &BinCard,
     picked: bool,
     proxy: crate::shell::ProxyState,
 ) {
-    let picture = Rect::from_min_size(rect.min, Vec2::new(rect.width(), CARD_H));
+    let picture = Rect::from_min_size(rect.min, Vec2::new(rect.width(), picture_height));
     let painter = ui.painter().with_clip_rect(rect);
     paint_card_face(&painter, picture, card);
     if picked {
@@ -3707,7 +4270,52 @@ fn fill_looks(shell: &mut Shell, ctx: &egui::Context, cards: &mut [BinCard]) {
                         entry.1 = textures.frame;
                         entry.0.id()
                     } else {
-                        let Ok(rgba) = sticker_poster(sticker, width, height) else {
+                        let Ok(rgba) = sticker_poster(|side| sticker.rgba(side), width, height)
+                        else {
+                            continue;
+                        };
+                        let thumb = cutlass_engine::Thumb {
+                            width,
+                            height,
+                            rgba,
+                        };
+                        film_texture(ctx, textures, key, &thumb)
+                    };
+                    card.look = CardLook::Picture(Some((texture, [width, height])));
+                }
+                CardLook::Picture(_)
+                    if card.id.starts_with(crate::shell::OWN_STICKER_CARD_PREFIX) =>
+                {
+                    let Some(sticker) = shell
+                        .own_stickers()
+                        .iter()
+                        .find(|sticker| crate::shell::own_sticker_card(sticker) == card.id)
+                        .cloned()
+                    else {
+                        continue;
+                    };
+                    if !sticker.is_lottie() {
+                        // A picture's poster is its first frame, as any
+                        // picture file's is.
+                        if let Some((key, Some(thumb))) = shell.file_poster(&sticker.path) {
+                            let texture = film_texture(ctx, textures, key, &thumb);
+                            card.look =
+                                CardLook::Picture(Some((texture, [thumb.width, thumb.height])));
+                        }
+                        continue;
+                    }
+                    let key = cutlass_engine::ThumbKey {
+                        path: sticker.path.clone(),
+                        time: Micros(0),
+                    };
+                    let (width, height) = (96, 64);
+                    let texture = if let Some(entry) = textures.shown.get_mut(&key) {
+                        entry.1 = textures.frame;
+                        entry.0.id()
+                    } else {
+                        let Ok(rgba) =
+                            sticker_poster(|side| sticker.lottie_rgba(side), width, height)
+                        else {
                             continue;
                         };
                         let thumb = cutlass_engine::Thumb {
@@ -3734,7 +4342,9 @@ fn fill_looks(shell: &mut Shell, ctx: &egui::Context, cards: &mut [BinCard]) {
                 | CardLook::Folder
                 | CardLook::Title(_)
                 | CardLook::Shape(_)
-                | CardLook::Pen => {}
+                | CardLook::Pen
+                | CardLook::Brush
+                | CardLook::Camera(_) => {}
             }
         }
     });
@@ -3763,12 +4373,28 @@ fn paint_card_face(painter: &egui::Painter, rect: Rect, card: &BinCard) {
             painter.rect_filled(rect, radius, tokens::ICON_BUTTON);
             paint_shape_mark(painter, rect, *kind);
         }
+        CardLook::Camera(preset) => {
+            painter.rect_filled(rect, radius, tokens::ICON_BUTTON);
+            match card_hovered_for(painter.ctx(), &card.id) {
+                Some(elapsed) => paint_camera_peek(painter, rect, preset, elapsed),
+                None => paint_camera_mark(painter, rect, preset),
+            }
+        }
         CardLook::Pen => {
             painter.rect_filled(rect, radius, tokens::ICON_BUTTON);
             let _ = icons::paint(
                 painter,
                 Rect::from_center_size(rect.center(), Vec2::splat(40.0)),
                 "draw",
+                tokens::TEXT,
+            );
+        }
+        CardLook::Brush => {
+            painter.rect_filled(rect, radius, tokens::ICON_BUTTON);
+            let _ = icons::paint(
+                painter,
+                Rect::from_center_size(rect.center(), Vec2::splat(40.0)),
+                "editText",
                 tokens::TEXT,
             );
         }
@@ -3867,6 +4493,10 @@ enum CardLook {
     Shape(cutlass_model::ShapeKind),
     /// The pen, which draws a shape on the preview.
     Pen,
+    /// The brush, which draws freehand lines on the preview.
+    Brush,
+    /// A camera move, drawn as the path the camera takes.
+    Camera(&'static cutlass_model::CameraPreset),
 }
 
 /// Where the library is looking: its folders, the one shown, and the order.
@@ -3893,6 +4523,34 @@ fn folder_cards(store: &cutlass_model::VirtualStore, folder: &str, query: &str) 
 #[derive(Clone, Debug)]
 struct LibraryDrop {
     material_id: String,
+    /// The other picked files carried with it, when it is one of several
+    /// picked: they land after it, in order.
+    also: Vec<String>,
+}
+
+impl LibraryDrop {
+    /// Every file carried, the one grabbed first.
+    fn all(&self) -> Vec<String> {
+        let mut all = vec![self.material_id.clone()];
+        all.extend(self.also.iter().cloned());
+        all
+    }
+}
+
+/// The files a drag or a "+" on media `grabbed` brings: every picked file
+/// when it is one of several picked, the one grabbed first, or else just
+/// it. Only imported files go together; a picked card off a shelf stays.
+fn carried(shell: &Shell, picked: &[String], grabbed: &str) -> Vec<String> {
+    let mut carried = vec![grabbed.to_owned()];
+    if shell.is_media(grabbed) && picked.iter().any(|id| id == grabbed) {
+        carried.extend(
+            picked
+                .iter()
+                .filter(|id| id.as_str() != grabbed && shell.is_media(id))
+                .cloned(),
+        );
+    }
+    carried
 }
 
 fn bin_cards(
@@ -3983,6 +4641,20 @@ fn bin_cards(
                 });
             }
         }
+        Shelf::Camera => {
+            for (id, preset) in cutlass_editor::camera_cards() {
+                if !query.is_empty() && !preset.name.to_lowercase().contains(&query) {
+                    continue;
+                }
+                cards.push(BinCard {
+                    id,
+                    name: preset.name.to_owned(),
+                    meta: card_meta(preset.duration.0),
+                    on_timeline: false,
+                    look: CardLook::Camera(preset),
+                });
+            }
+        }
         // The user's saved templates are files outside the draft; the
         // shelf adds them itself.
         Shelf::Templates => {}
@@ -4002,11 +4674,12 @@ fn effect_card(effect: cutlass_editor::EffectCard) -> BinCard {
     }
 }
 
-/// Whether a card plays while the pointer rests on it: an effect or a
-/// transition.
+/// Whether a card plays while the pointer rests on it: an effect, a
+/// transition or a camera move.
 fn plays_on_hover(card_id: &str) -> bool {
     card_id.starts_with(cutlass_editor::EFFECT_CARD_PREFIX)
         || card_id.starts_with(cutlass_editor::TRANSITION_CARD_PREFIX)
+        || card_id.starts_with(cutlass_editor::CAMERA_CARD_PREFIX)
 }
 
 /// Where the effect card under the pointer is kept between frames: its id
@@ -4039,12 +4712,12 @@ const EFFECT_STILLS_A_FRAME: usize = 12;
 /// A sticker on a clear card `width` by `height`, as tall as the card and
 /// in the middle, so the card's cover crop keeps all of it.
 fn sticker_poster(
-    sticker: &cutlass_stickers::Sticker,
+    draw: impl FnOnce(u32) -> Result<Vec<u8>, String>,
     width: u32,
     height: u32,
 ) -> Result<Vec<u8>, String> {
     let side = height.min(width);
-    let drawn = sticker.rgba(side)?;
+    let drawn = draw(side)?;
     let mut rgba = vec![0_u8; (width * height * 4) as usize];
     let left = (width - side) / 2;
     let top = (height - side) / 2;
@@ -4146,6 +4819,7 @@ fn preview_panel(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
         && shell.painting().is_none()
         && shell.tracking().is_none()
         && shell.pen().is_none()
+        && !shell.drawing()
         && !masking;
     let hover = match (view.preview_canvas, canvas) {
         (Some(placed), Some(size)) if staging => stage_input(shell, ui, view, frame, placed, size),
@@ -4223,6 +4897,7 @@ fn preview_panel(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
         paint_layer(shell, ui, frame, placed, size);
         track_layer(shell, ui, view, frame, placed, size);
         pen_layer(shell, ui, frame, placed, size);
+        draw_layer(shell, ui, view, frame, placed, size);
     }
     if shell.take_mask_page()
         && let (Some(placed), Some(size)) = (view.preview_canvas, canvas)
@@ -4231,6 +4906,12 @@ fn preview_panel(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rec
     } else {
         view.mask_drag = None;
         view.brush_trace.clear();
+    }
+    if staging {
+        scene::scene_layer(shell, ui, &mut view.scene_map, frame);
+    } else {
+        view.scene_map.drag = None;
+        view.scene_map.drawn = None;
     }
     transport_bar(shell, ui, view, transport);
 }
@@ -4358,6 +5039,139 @@ fn pen_layer(shell: &mut Shell, ui: &mut Ui, frame: Rect, placed: Rect, size: Ve
     }
 }
 
+/// The brush on the preview: each drag draws a line in the brush's colour
+/// and width, placed at the playhead when the button lets go. A bar along
+/// the top picks the colour and the width.
+fn draw_layer(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    view: &mut ViewState,
+    frame: Rect,
+    placed: Rect,
+    size: Vec2,
+) {
+    if !shell.drawing() {
+        view.draw_trace.clear();
+        return;
+    }
+    let to_canvas = |pos: Pos2| {
+        let (x, y) = canvas_pixel(placed, size, pos);
+        [x, y]
+    };
+    // The bar first, so its swatches and slider take their own presses.
+    let swatch = 16.0;
+    let gap = 6.0;
+    let colors = cutlass_editor::STROKE_COLORS;
+    let slider_width = 120.0;
+    let bar_size = Vec2::new(
+        colors.len() as f32 * (swatch + gap) + slider_width + 24.0,
+        swatch + 14.0,
+    );
+    let bar = Rect::from_center_size(
+        Pos2::new(frame.center().x, frame.top() + 8.0 + bar_size.y / 2.0),
+        bar_size,
+    );
+    let painter = ui.painter().with_clip_rect(frame.intersect(ui.clip_rect()));
+    painter.rect_filled(bar, 8.0, Color32::from_black_alpha(170));
+    let chosen = shell.brush().color.clone();
+    for (index, color) in colors.iter().enumerate() {
+        let center = Pos2::new(
+            bar.left() + 12.0 + swatch / 2.0 + index as f32 * (swatch + gap),
+            bar.center().y,
+        );
+        let rect = Rect::from_center_size(center, Vec2::splat(swatch));
+        let response = ui
+            .interact(
+                rect,
+                ui.scope_id().with(("brush-color", index)),
+                Sense::click(),
+            )
+            .on_hover_text(*color);
+        painter.circle_filled(center, swatch / 2.0, swatch_color(color));
+        let on = color.eq_ignore_ascii_case(&chosen);
+        let ring = if on {
+            tokens::EXPORT
+        } else {
+            Color32::from_white_alpha(90)
+        };
+        painter.circle_stroke(
+            center,
+            swatch / 2.0 + 1.5,
+            egui::Stroke::new(if on { 2.0 } else { 1.0 }, ring),
+        );
+        if response.clicked() {
+            shell.set_brush_color(color);
+        }
+    }
+    let slider_rect = Rect::from_min_size(
+        Pos2::new(bar.right() - slider_width - 12.0, bar.top() + 4.0),
+        Vec2::new(slider_width, bar.height() - 8.0),
+    );
+    let (thinnest, thickest, _) = cutlass_editor::STROKE_WIDTHS;
+    let mut width = shell.brush().width;
+    let slid = ui
+        .put(
+            slider_rect,
+            egui::Slider::new(&mut width, thinnest..=thickest).show_value(false),
+        )
+        .on_hover_text("Width");
+    if slid.changed() {
+        shell.set_brush_width(width);
+    }
+    let area = placed.intersect(frame);
+    let response = ui
+        .interact(area, ui.scope_id().with("preview-draw"), Sense::drag())
+        .on_hover_cursor(egui::CursorIcon::Crosshair);
+    let over_bar = response
+        .interact_pointer_pos()
+        .is_some_and(|pos| bar.contains(pos));
+    if response.drag_started() && !over_bar {
+        view.draw_trace.clear();
+    }
+    if response.dragged()
+        && !over_bar
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        let at = to_canvas(pos);
+        if view.draw_trace.last() != Some(&at) {
+            view.draw_trace.push(at);
+        }
+    }
+    if response.drag_stopped() {
+        let trace = std::mem::take(&mut view.draw_trace);
+        if let Err(error) = shell.draw_stroke(&trace) {
+            shell.notice_error(&error);
+        }
+    }
+    let brush = shell.brush();
+    let line_width = (brush.width as f32 * placed.width() / size.x.max(1.0)).max(1.0);
+    if view.draw_trace.len() > 1 {
+        let points: Vec<Pos2> = view
+            .draw_trace
+            .iter()
+            .map(|p| screen_point(placed, size, (p[0], p[1])))
+            .collect();
+        painter.add(egui::Shape::line(
+            points,
+            egui::Stroke::new(line_width, swatch_color(&brush.color)),
+        ));
+    }
+    if view.draw_trace.is_empty() {
+        let hint = "Drag on the picture to draw. Esc puts the brush down";
+        let galley =
+            painter.layout_no_wrap(hint.to_owned(), FontId::proportional(12.0), Color32::WHITE);
+        let chip = Rect::from_center_size(
+            Pos2::new(
+                frame.center().x,
+                bar.bottom() + 8.0 + galley.size().y / 2.0 + 4.0,
+            ),
+            galley.size() + Vec2::new(16.0, 8.0),
+        );
+        painter.rect_filled(chip, 6.0, Color32::from_black_alpha(170));
+        painter.galley(chip.center() - galley.size() / 2.0, galley, Color32::WHITE);
+    }
+}
+
 /// Enter or Escape places the path drawn so far (Escape with nothing drawn
 /// puts the pen down), and Backspace or Delete takes back the last point.
 /// Returns whether a key was the pen's.
@@ -4397,17 +5211,84 @@ enum StageGrip {
     Scale,
     /// The knob below its bottom edge: the drag turns it about its centre.
     Turn,
+    /// For a clip in 3D, the knob above its top edge: a drag up or down
+    /// tips it about its line across (its Tilt).
+    Tilt,
+    /// For a clip in 3D, the knob past its right edge: a drag across turns
+    /// it about its line up (its 3D Turn).
+    Swivel,
     /// Nothing under the press: a zoomed canvas pans.
     Pan,
 }
 
 /// A preview drag: what it grabbed, and where it was pressed and the
-/// clip's centre then, in canvas pixels.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// clip's middle as shown then, in canvas pixels; and the clip's box then,
+/// whose camera carries a drag on a clip in 3D out to its depth.
+#[derive(Clone, Debug, PartialEq)]
 struct StageDrag {
     grip: StageGrip,
     start: (f64, f64),
     center: (f64, f64),
+    stage: Option<cutlass_editor::StageBox>,
+    /// The clip's tilt and 3D turn when a Tilt or Swivel drag began.
+    space: (f64, f64),
+}
+
+/// Degrees a Tilt or Swivel knob turns the clip per screen point dragged.
+const STAGE_SPACE_DEGREES: f64 = 0.5;
+
+/// The 3D knobs of a clip in 3D on screen: the middle of its top edge and
+/// the Tilt knob above it, and the middle of its right edge and the Swivel
+/// knob past it, each kept inside `frame` as the turn knob is.
+fn space_handles(
+    stage: &cutlass_editor::StageBox,
+    placed: Rect,
+    size: Vec2,
+    frame: Rect,
+) -> Option<[(Pos2, Pos2); 2]> {
+    let corners = stage
+        .shown_corners()?
+        .map(|corner| screen_point(placed, size, corner));
+    let center = screen_point(placed, size, stage.middle());
+    let knob = |edge: Pos2| {
+        let out = (edge - center).normalized();
+        if !out.is_finite() || out == Vec2::ZERO {
+            return None;
+        }
+        let outside = edge + out * STAGE_TURN_OFFSET;
+        Some(if frame.shrink(STAGE_HANDLE_REACH).contains(outside) {
+            outside
+        } else {
+            edge - out * STAGE_TURN_OFFSET
+        })
+    };
+    let top = corners[0] + (corners[1] - corners[0]) / 2.0;
+    let right = corners[1] + (corners[2] - corners[1]) / 2.0;
+    Some([(top, knob(top)?), (right, knob(right)?)])
+}
+
+/// What a press at `at` grabs on the selected clip's box: its 3D knobs
+/// first when it is drawn in 3D, then what [`stage_grip`] finds.
+fn grip_at(
+    shell: &Shell,
+    stage: Option<&cutlass_editor::StageBox>,
+    placed: Rect,
+    size: Vec2,
+    frame: Rect,
+    at: Pos2,
+) -> Option<StageGrip> {
+    let in_3d = shell.clip_space().is_some_and(|space| space.on);
+    if let Some(stage) = stage.filter(|stage| in_3d && shell.selected() == Some(&stage.segment_id))
+        && let Some([(_, tilt), (_, swivel)]) = space_handles(stage, placed, size, frame)
+    {
+        if at.distance(tilt) <= STAGE_HANDLE_REACH {
+            return Some(StageGrip::Tilt);
+        }
+        if at.distance(swivel) <= STAGE_HANDLE_REACH {
+            return Some(StageGrip::Swivel);
+        }
+    }
+    stage_grip(stage, placed, size, frame, at)
 }
 
 /// How near, in screen points, a press has to be to a handle to grab it.
@@ -4415,21 +5296,23 @@ const STAGE_HANDLE_REACH: f32 = 9.0;
 /// How far past the bottom edge, in screen points, the turn knob sits.
 const STAGE_TURN_OFFSET: f32 = 26.0;
 
-/// The selected clip's box on screen: its four corners after the turn, top
-/// left first, the middle of its bottom edge, and the turn knob below that.
+/// The selected clip's box on screen as it is shown: its four corners after
+/// the turn (for a clip in 3D, where its camera draws them), top left
+/// first, the middle of its bottom edge, and the turn knob below that.
 /// When the knob would fall outside `frame`, as on a clip that fills the
-/// canvas, it sits just inside the bottom edge instead.
+/// canvas, it sits just inside the bottom edge instead. A clip in 3D that
+/// reaches past its camera has no corners to hold, so no handles.
 fn stage_handles(
     stage: &cutlass_editor::StageBox,
     placed: Rect,
     size: Vec2,
     frame: Rect,
-) -> ([Pos2; 4], Pos2, Pos2) {
+) -> Option<([Pos2; 4], Pos2, Pos2)> {
     let corners = stage
-        .corners()
+        .shown_corners()?
         .map(|corner| screen_point(placed, size, corner));
     let bottom = corners[3] + (corners[2] - corners[3]) / 2.0;
-    let center = screen_point(placed, size, (stage.center_x, stage.center_y));
+    let center = screen_point(placed, size, stage.middle());
     // Down, in the box's own turned frame.
     let down = (bottom - center).normalized();
     let down = if down.is_finite() && down != Vec2::ZERO {
@@ -4444,7 +5327,16 @@ fn stage_handles(
     } else {
         bottom - down * STAGE_TURN_OFFSET
     };
-    (corners, bottom, knob)
+    Some((corners, bottom, knob))
+}
+
+/// The clip's outline on screen as it is shown.
+fn stage_outline(stage: &cutlass_editor::StageBox, placed: Rect, size: Vec2) -> Vec<Pos2> {
+    stage
+        .outline()
+        .into_iter()
+        .map(|point| screen_point(placed, size, point))
+        .collect()
 }
 
 /// What a press at screen point `at` grabs on the selected clip's box.
@@ -4456,15 +5348,16 @@ fn stage_grip(
     at: Pos2,
 ) -> Option<StageGrip> {
     let stage = stage?;
-    let (corners, _, knob) = stage_handles(stage, placed, size, frame);
-    if at.distance(knob) <= STAGE_HANDLE_REACH {
-        return Some(StageGrip::Turn);
-    }
-    if corners
-        .iter()
-        .any(|corner| at.distance(*corner) <= STAGE_HANDLE_REACH)
-    {
-        return Some(StageGrip::Scale);
+    if let Some((corners, _, knob)) = stage_handles(stage, placed, size, frame) {
+        if at.distance(knob) <= STAGE_HANDLE_REACH {
+            return Some(StageGrip::Turn);
+        }
+        if corners
+            .iter()
+            .any(|corner| at.distance(*corner) <= STAGE_HANDLE_REACH)
+        {
+            return Some(StageGrip::Scale);
+        }
     }
     let (x, y) = canvas_pixel(placed, size, at);
     stage.contains(x, y).then_some(StageGrip::Move)
@@ -4509,9 +5402,25 @@ fn stage_input(
             .or(response.interact_pointer_pos());
         view.stage_drag = press.and_then(|press| {
             let start = at_canvas(press);
-            let grip = stage_grip(selected.as_ref(), placed, size, frame, press);
+            let grip = grip_at(shell, selected.as_ref(), placed, size, frame, press);
             // A handle of the selected clip wins; then the topmost clip under
             // the press, which may sit over the selected one.
+            // A 3D knob tips or turns the selected clip with its own
+            // settings, each frame joining one undo step.
+            if let (Some(grip @ (StageGrip::Tilt | StageGrip::Swivel)), Some(stage), Some(space)) =
+                (grip, selected.as_ref(), shell.clip_space())
+            {
+                if shell.playing() {
+                    shell.pause();
+                }
+                return Some(StageDrag {
+                    grip,
+                    start,
+                    center: stage.middle(),
+                    stage: None,
+                    space: (space.tilt, space.turn),
+                });
+            }
             let target = match (grip, selected.as_ref()) {
                 (Some(grip @ (StageGrip::Scale | StageGrip::Turn)), Some(stage)) => {
                     Some((stage.segment_id.clone(), grip))
@@ -4526,6 +5435,8 @@ fn stage_input(
                     grip: StageGrip::Pan,
                     start,
                     center: start,
+                    stage: None,
+                    space: (0.0, 0.0),
                 });
             };
             if shell.playing() {
@@ -4537,7 +5448,9 @@ fn stage_input(
                     Some(StageDrag {
                         grip,
                         start,
-                        center: (stage.center_x, stage.center_y),
+                        center: stage.middle(),
+                        stage: Some(stage),
+                        space: (0.0, 0.0),
                     })
                 }
                 Err(error) => {
@@ -4548,29 +5461,70 @@ fn stage_input(
             }
         });
     }
-    if let Some(drag) = view.stage_drag
+    if let Some(drag) = view.stage_drag.clone()
         && response.dragged()
     {
         if drag.grip == StageGrip::Pan {
             if view.preview_zoom.is_some() {
                 view.preview_pan += response.drag_delta();
             }
+        } else if let (StageGrip::Tilt | StageGrip::Swivel, Some(pos)) =
+            (drag.grip, response.interact_pointer_pos())
+        {
+            // Screen points dragged: down tips the top away, and left turns
+            // the right edge away, as the card then looks.
+            let now = at_canvas(pos);
+            let points = f64::from(placed.width()) / f64::from(size.x).max(1.0);
+            let (across, down) = (
+                (now.0 - drag.start.0) * points,
+                (now.1 - drag.start.1) * points,
+            );
+            let (tilt, turn) = drag.space;
+            let done = if drag.grip == StageGrip::Tilt {
+                shell.set_clip_tilt(tilt + down * STAGE_SPACE_DEGREES)
+            } else {
+                shell.set_clip_turn(turn - across * STAGE_SPACE_DEGREES)
+            };
+            if let Err(error) = done {
+                shell.notice_error(&error);
+                view.stage_drag = None;
+            }
         } else if let Some(pos) = response.interact_pointer_pos() {
             let now = at_canvas(pos);
             let (shift, pinch, turn) = match drag.grip {
-                StageGrip::Move => ((now.0 - drag.start.0, now.1 - drag.start.1), 1.0, 0.0),
+                // A clip in 3D moves at its depth, so it keeps up with
+                // the pointer.
+                StageGrip::Move => (
+                    drag.stage
+                        .as_ref()
+                        .map_or((now.0 - drag.start.0, now.1 - drag.start.1), |stage| {
+                            stage.shift(drag.start, now)
+                        }),
+                    1.0,
+                    0.0,
+                ),
+                // A clip in 3D scales and turns as measured in its own
+                // plane, so the handle stays under the pointer.
                 StageGrip::Scale => {
-                    let from = (drag.start.0 - drag.center.0).hypot(drag.start.1 - drag.center.1);
-                    let to = (now.0 - drag.center.0).hypot(now.1 - drag.center.1);
-                    let pinch = if from > f64::EPSILON { to / from } else { 1.0 };
+                    let pinch = drag.stage.as_ref().map_or_else(
+                        || {
+                            let from =
+                                (drag.start.0 - drag.center.0).hypot(drag.start.1 - drag.center.1);
+                            let to = (now.0 - drag.center.0).hypot(now.1 - drag.center.1);
+                            if from > f64::EPSILON { to / from } else { 1.0 }
+                        },
+                        |stage| stage.pinch(drag.start, now),
+                    );
                     ((0.0, 0.0), pinch, 0.0)
                 }
                 StageGrip::Turn => {
-                    let turn =
-                        screen_angle(drag.center, now) - screen_angle(drag.center, drag.start);
+                    let turn = drag.stage.as_ref().map_or_else(
+                        || screen_angle(drag.center, now) - screen_angle(drag.center, drag.start),
+                        |stage| stage.twist(drag.start, now),
+                    );
                     ((0.0, 0.0), 1.0, turn)
                 }
-                StageGrip::Pan => ((0.0, 0.0), 1.0, 0.0),
+                StageGrip::Pan | StageGrip::Tilt | StageGrip::Swivel => ((0.0, 0.0), 1.0, 0.0),
             };
             if let Err(error) = shell.stage_move(shift.0, shift.1, pinch, turn) {
                 shell.notice_error(&error);
@@ -4588,8 +5542,8 @@ fn stage_input(
     {
         let (x, y) = at_canvas(pos);
         let on_handle = matches!(
-            stage_grip(selected.as_ref(), placed, size, frame, pos),
-            Some(StageGrip::Scale | StageGrip::Turn)
+            grip_at(shell, selected.as_ref(), placed, size, frame, pos),
+            Some(StageGrip::Scale | StageGrip::Turn | StageGrip::Tilt | StageGrip::Swivel)
         );
         let picked = shell.stage_pick(x, y);
         let shift = ui.input(|input| input.modifiers.shift || input.modifiers.command);
@@ -4664,14 +5618,16 @@ fn stage_paint(
     let shown = |id: &SegmentId| boxes.iter().find(|stage| stage.segment_id == *id);
     let selected = selected_id.as_ref().and_then(shown).cloned();
     if let Some(pos) = hover {
-        let grip = stage_grip(selected.as_ref(), placed, size, frame, pos);
+        let grip = grip_at(shell, selected.as_ref(), placed, size, frame, pos);
         let (x, y) = at_canvas(pos);
         let under = match grip {
-            Some(StageGrip::Scale | StageGrip::Turn) => None,
+            Some(StageGrip::Scale | StageGrip::Turn | StageGrip::Tilt | StageGrip::Swivel) => None,
             _ => shell.stage_pick(x, y),
         };
         let cursor = match grip {
             Some(StageGrip::Turn) => Some(egui::CursorIcon::Alias),
+            Some(StageGrip::Tilt) => Some(egui::CursorIcon::ResizeVertical),
+            Some(StageGrip::Swivel) => Some(egui::CursorIcon::ResizeHorizontal),
             Some(StageGrip::Scale) => Some(egui::CursorIcon::Crosshair),
             Some(StageGrip::Move) => Some(egui::CursorIcon::Move),
             Some(StageGrip::Pan) | None => under.is_some().then_some(egui::CursorIcon::Move),
@@ -4683,17 +5639,18 @@ fn stage_paint(
             .filter(|id| Some(id) != selected_id.as_ref())
             .and_then(|id| shell.stage_box(&id))
         {
-            let (corners, _, _) = stage_handles(&stage, placed, size, frame);
             painter.add(egui::Shape::closed_line(
-                corners.to_vec(),
+                stage_outline(&stage, placed, size),
                 egui::Stroke::new(1.0, Color32::from_white_alpha(150)),
             ));
         }
-    } else if let Some(drag) = view.stage_drag {
+    } else if let Some(drag) = &view.stage_drag {
         let cursor = match drag.grip {
             StageGrip::Move => egui::CursorIcon::Grabbing,
             StageGrip::Scale => egui::CursorIcon::Crosshair,
             StageGrip::Turn => egui::CursorIcon::Alias,
+            StageGrip::Tilt => egui::CursorIcon::ResizeVertical,
+            StageGrip::Swivel => egui::CursorIcon::ResizeHorizontal,
             StageGrip::Pan => egui::CursorIcon::Grabbing,
         };
         ui.ctx().set_cursor_icon(cursor);
@@ -4704,9 +5661,8 @@ fn stage_paint(
             continue;
         }
         if let Some(stage) = shown(id) {
-            let (corners, _, _) = stage_handles(stage, placed, size, frame);
             painter.add(egui::Shape::closed_line(
-                corners.to_vec(),
+                stage_outline(stage, placed, size),
                 egui::Stroke::new(1.0, tokens::SELECTED),
             ));
         }
@@ -4731,9 +5687,14 @@ fn stage_paint(
     let Some(stage) = selected else {
         return;
     };
-    let (corners, bottom, knob) = stage_handles(&stage, placed, size, frame);
     let stroke = egui::Stroke::new(1.5, tokens::SELECTED);
-    painter.add(egui::Shape::closed_line(corners.to_vec(), stroke));
+    painter.add(egui::Shape::closed_line(
+        stage_outline(&stage, placed, size),
+        stroke,
+    ));
+    let Some((corners, bottom, knob)) = stage_handles(&stage, placed, size, frame) else {
+        return;
+    };
     painter.line_segment([bottom, knob], stroke);
     let rest = egui::Stroke::new(1.0, Color32::from_black_alpha(160));
     for corner in corners {
@@ -4746,6 +5707,20 @@ fn stage_paint(
         );
     }
     painter.circle(knob, 5.5, tokens::SELECTED, rest);
+    // A clip in 3D: hollow knobs above and to the right tip and turn it.
+    let in_3d = shell.clip_space().is_some_and(|space| space.on)
+        && shell.selected() == Some(&stage.segment_id);
+    if in_3d && let Some(knobs) = space_handles(&stage, placed, size, frame) {
+        for (edge, knob) in knobs {
+            painter.line_segment([edge, knob], stroke);
+            painter.circle(
+                knob,
+                5.5,
+                Color32::WHITE,
+                egui::Stroke::new(2.0, tokens::SELECTED),
+            );
+        }
+    }
 }
 
 /// While an object is being picked: a click on the canvas adds a point
@@ -4917,13 +5892,20 @@ fn track_layer(
     }
     if response.drag_started() {
         // From where the press began: a drag is told from a click only
-        // once the pointer has moved.
+        // once the pointer has moved. A press inside the box moves it, one
+        // at a corner resizes it, and one elsewhere draws a new box.
+        let reach = f64::from(CORNER_REACH * size.x / placed.width().max(1.0));
         view.track_drag = ui
             .input(|input| input.pointer.press_origin())
             .map(|pos| canvas_pixel(placed, size, pos))
-            .or(pointer);
+            .or(pointer)
+            .map(|start| follow::grab_box(tracking.canvas_box, start, reach));
     }
-    let dragged = view.track_drag.zip(pointer);
+    let canvas = (f64::from(size.x), f64::from(size.y));
+    let dragged = view
+        .track_drag
+        .zip(pointer)
+        .map(|(grab, at)| follow::dragged_box(grab, at, canvas));
     if response.drag_stopped() {
         if let Some((start, end)) = dragged
             && let Err(error) = shell.set_track_box(start, end)
@@ -4932,17 +5914,29 @@ fn track_layer(
         }
         view.track_drag = None;
     }
-    let shown = match (view.track_drag.zip(pointer), tracking.canvas_box) {
-        (Some((a, b)), _) | (None, Some((a, b))) => Some((a, b)),
-        (None, None) => None,
-    };
-    if let Some((a, b)) = shown {
+    if let Some((a, b)) = dragged.or(tracking.canvas_box) {
         outline(
             [(a.0, a.1), (b.0, a.1), (b.0, b.1), (a.0, b.1)],
             egui::Stroke::new(2.0, Color32::WHITE),
         );
+        // Corner handles show the box can be resized.
+        for corner in [(a.0, a.1), (b.0, a.1), (b.0, b.1), (a.0, b.1)] {
+            let at = screen_point(placed, size, corner);
+            painter.rect_filled(
+                Rect::from_center_size(at, Vec2::splat(CORNER_HANDLE)),
+                CornerRadius::same(1),
+                Color32::WHITE,
+            );
+        }
     }
 }
+
+/// How near a press must be to a tracking box's corner, in screen points,
+/// to resize it.
+const CORNER_REACH: f32 = 10.0;
+
+/// The side of a tracking box's corner handle, in screen points.
+const CORNER_HANDLE: f32 = 7.0;
 
 /// Where screen point `pos` falls on a canvas of `size` pixels drawn at
 /// `placed`.
@@ -5001,7 +5995,9 @@ fn preview_wheel(ui: &Ui, view: &mut ViewState, frame: Rect) {
     let speed = ui
         .ctx()
         .options(|options| options.input_options.scroll_zoom_speed);
-    let Some(pos) = pos.filter(|pos| frame.contains(*pos) && !over_menu(ui, *pos)) else {
+    let Some(pos) = pos
+        .filter(|pos| frame.contains(*pos) && !over_menu(ui, *pos) && !view.scene_map.covers(*pos))
+    else {
         return;
     };
     let mut factor = f64::from(pinch);
@@ -5881,7 +6877,7 @@ fn tools_width(items: &[Option<(&str, &str)>]) -> f32 {
             None => widths.push(TOOL_SEPARATOR),
             Some((name, _)) => {
                 widths.push(TOOL_BUTTON);
-                if *name == "linkage" {
+                if matches!(*name, "linkage" | "transcribe") {
                     widths.push(LINKAGE_CHEVRON);
                 }
             }
@@ -5936,6 +6932,9 @@ fn paint_tools(
                 }
                 if *name == "linkage" {
                     linkage_menu(shell, ui, view);
+                }
+                if *name == "transcribe" {
+                    transcribe_menu(shell, ui, view, enabled);
                 }
             }
         }
@@ -6127,6 +7126,150 @@ fn paint_tool_picker(shell: &mut Shell, ui: &mut Ui) {
                 }
             }
         });
+}
+
+/// The arrow beside Transcribe: a menu that transcribes with a model and
+/// language picked for this caption, whatever the settings choose. It
+/// opens on the settings' choice.
+fn transcribe_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, enabled: bool) {
+    use cutlass_speech::model::{MODELS, chosen};
+
+    let id = egui::Id::unique("transcribe-menu");
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(LINKAGE_CHEVRON, 28.0),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Transcribe options")
+    });
+    let response = response.on_hover_text("Transcribe with a model and language");
+    let open = egui::Popup::is_id_open(ui.ctx(), id);
+    if enabled && (response.hovered() || open) {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(6), tokens::MENU_HOVER);
+    }
+    let c = rect.center();
+    let (tip, wing) = if open { (-2.0, 2.0) } else { (2.0, -2.0) };
+    let ink = if enabled {
+        tokens::MENU_CHEVRON
+    } else {
+        tokens::FAINT
+    };
+    ui.painter().add(egui::Shape::line(
+        vec![
+            c + Vec2::new(-3.5, wing),
+            c + Vec2::new(0.0, tip),
+            c + Vec2::new(3.5, wing),
+        ],
+        egui::Stroke::new(1.5, ink),
+    ));
+    if !open {
+        // The next opening starts again from the settings.
+        view.transcribe_with = None;
+        view.transcribe_search.clear();
+    }
+    let mut go = None;
+    egui::Popup::menu(&response)
+        .id(id)
+        .width(260.0)
+        .gap(4.0)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .frame(
+            egui::Frame::new()
+                .fill(tokens::MENU)
+                .corner_radius(CornerRadius::same(tokens::EXPORT_RADIUS))
+                .inner_margin(egui::Margin::same(8)),
+        )
+        .show(|ui| {
+            ui.set_width(244.0);
+            let (model_id, language) = view.transcribe_with.get_or_insert_with(|| {
+                let (model, language) = shell.speech_choice();
+                (model.id.to_owned(), language.unwrap_or_default())
+            });
+            let faint = |ui: &mut Ui, text: &str| {
+                ui.label(
+                    RichText::new(text)
+                        .size(tokens::TYPE_SIZE - 1.0)
+                        .color(tokens::FAINT),
+                );
+            };
+            faint(ui, "Model");
+            for model in MODELS {
+                let here = shell.speech_model_present(model);
+                let label = format!(
+                    "{} · {:.1} GB{}",
+                    model.short,
+                    model.bytes() as f64 / 1e9,
+                    if here { "" } else { " · downloads first" }
+                );
+                if ui
+                    .add(ui::Choice::new(model.id == model_id.as_str(), label).wide())
+                    .on_hover_text(model.name)
+                    .clicked()
+                    && model.id != model_id.as_str()
+                {
+                    model.id.clone_into(model_id);
+                    language.clear();
+                }
+            }
+            let model = chosen(model_id);
+            if model.multilingual() {
+                ui.add_space(6.0);
+                faint(ui, "Language");
+                ui::Field::new(&mut view.transcribe_search)
+                    .hint("Search languages")
+                    .name("Search languages")
+                    .icon("search")
+                    .show(ui);
+                let query = view.transcribe_search.to_lowercase();
+                egui::ScrollArea::vertical()
+                    .id_salt("transcribe-languages")
+                    .max_height(180.0)
+                    .show(ui, |ui| {
+                        if query.is_empty()
+                            && ui
+                                .add(
+                                    ui::Choice::new(language.is_empty(), "Tell from the speech")
+                                        .wide(),
+                                )
+                                .clicked()
+                        {
+                            language.clear();
+                        }
+                        for (code, name) in model.languages {
+                            if !query.is_empty() && !name.to_lowercase().contains(&query) {
+                                continue;
+                            }
+                            if ui
+                                .add(ui::Choice::new(language == code, *name).wide())
+                                .clicked()
+                            {
+                                (*code).clone_into(language);
+                            }
+                        }
+                    });
+            }
+            ui.add_space(8.0);
+            if ui
+                .add(ui::Button::primary("Transcribe").full_width())
+                .clicked()
+            {
+                go = Some((
+                    model,
+                    Some(language.clone()).filter(|code| !code.is_empty()),
+                ));
+                ui.close();
+            }
+        });
+    if let Some((model, language)) = go
+        && let Err(error) = shell.transcribe_as(model, language)
+    {
+        shell.notice_error(&error);
+    }
 }
 
 fn linkage_menu(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
@@ -6553,7 +7696,7 @@ fn ruler_and_lanes(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: R
             ui.painter().vline(
                 x,
                 ruler.top()..=tracks.bottom(),
-                egui::Stroke::new(1.0, tokens::SELECTED),
+                egui::Stroke::new(tokens::GUIDE_WIDTH, tokens::GUIDE),
             );
         }
     }
@@ -6936,10 +8079,10 @@ fn chain_scroll(layout: &LaneLayout, up: f32, down: f32, delta: f32) -> (f32, f3
 /// Rows sit this far apart: a hairline of the panel shows between them.
 const LANE_GAP: f32 = 1.0;
 
-/// The space kept past the top lane and the bottom one: a regular lane and
-/// the gap beside it.
+/// The space kept past the top lane and the bottom one, room enough to
+/// drop a clip into a new lane there.
 fn lane_room() -> f32 {
-    row_height(RowSize::Thin) + LANE_GAP
+    40.0 + LANE_GAP
 }
 
 /// This frame's wheel, whether the zoom modifier is held, and the pointer.
@@ -7053,11 +8196,13 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
         "flip" => shell.mirror_enabled(),
         "open-file" => shell.selected_has_file(),
         "open-compound" => shell.compound_selected(),
+        "preprocess-compound" => shell.precompile_enabled(),
         "link-media" => shell.link_media_enabled(),
         "group" => shell.group_enabled(),
         "ungroup" => shell.ungroup_enabled(),
         "copy-attributes" => shell.copy_attributes_enabled(),
         "paste-attributes" => shell.paste_attributes_enabled(),
+        "save-preset" => shell.can_save_preset(),
         // Only a video clip plays on a speed curve.
         "variable-speed" => kind == cutlass_model::TrackType::Video,
         _ => true,
@@ -7107,6 +8252,7 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
                 Ok(())
             }
             "open-compound" => shell.open_compound(),
+            "preprocess-compound" => shell.precompile_selected(),
             "sync" => shell.start_sync(),
             "auto-beats" => shell.auto_beats(),
             "edit-effects" => match effects.first() {
@@ -7131,6 +8277,7 @@ fn paint_clip_menu(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
             "ungroup" => shell.ungroup_selected(),
             "copy-attributes" => shell.copy_attributes(),
             "paste-attributes" => shell.paste_attributes(),
+            "save-preset" => shell.save_preset(),
             "range-in" => shell.mark_clip_in(),
             "range-out" => shell.mark_clip_out(),
             "beat" => {
@@ -7535,11 +8682,13 @@ fn release_library_drop(
     lanes_left: f32,
     boxes: &[Rect],
 ) {
-    let Some(material_id) =
-        egui::DragAndDrop::payload::<LibraryDrop>(ui.ctx()).map(|drop| drop.material_id.clone())
+    // Off the lanes, or with nothing held, the card is carried as itself.
+    ui.data_mut(|data| data.insert_temp(library_bar_id(), false));
+    let Some(carried) = egui::DragAndDrop::payload::<LibraryDrop>(ui.ctx()).map(|drop| drop.all())
     else {
         return;
     };
+    let material_id = carried[0].clone();
     let Some(pos) = ui.input(|input| input.pointer.interact_pos()) else {
         return;
     };
@@ -7556,9 +8705,37 @@ fn release_library_drop(
         Some(LaneSpot::Between(row)) => Some(row),
         _ => None,
     };
-    // Mark where the card really goes, which may be another lane or a new one.
-    if let Some(landing) = y.and_then(|y| shell.library_landing(&material_id, x, y, gap)) {
-        paint_library_landing(shell, ui, &landing, boxes, lanes_left);
+    // Mark where the card really goes, which may be another lane or a new
+    // one, and carry it as the clip it makes: a bar its length from the
+    // pointer, in place of the card.
+    let landing = y.and_then(|y| {
+        if carried.len() > 1 {
+            shell.media_landing(&carried, x, y, gap)
+        } else {
+            shell.library_landing(&material_id, x, y, gap)
+        }
+    });
+    if let Some(landing) = &landing {
+        paint_library_landing(shell, ui, landing, boxes, lanes_left);
+    }
+    let bar = landing.as_ref().and_then(|landing| {
+        let mut name = ghost_card(shell, &material_id)?.name;
+        if carried.len() > 1 {
+            name = format!("{name} +{}", carried.len() - 1);
+        }
+        drop_bar(shell, landing, pos, name)
+    });
+    ui.data_mut(|data| data.insert_temp(library_bar_id(), bar.is_some()));
+    if let Some((rect, kind, name)) = bar {
+        let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("library-bar"));
+        let painter = ui
+            .ctx()
+            .layer_painter(layer)
+            .with_clip_rect(Rect::from_x_y_ranges(
+                lanes_left..=tracks.right(),
+                tracks.y_range(),
+            ));
+        paint_drop_bar(&painter, rect, &kind, &name);
     }
     if !ui.input(|input| input.pointer.any_released()) {
         return;
@@ -7568,7 +8745,7 @@ fn release_library_drop(
         shell.notice_error(&"the drag missed the lanes");
         return;
     };
-    let landed = shell.drop_library(&material_id, x, y, gap);
+    let landed = shell.drop_media(&carried, x, y, gap);
     if let Err(error) = landed {
         shell.notice_error(&error);
     }
@@ -7598,18 +8775,20 @@ fn paint_library_landing(
             else {
                 return;
             };
-            ui.painter().rect_stroke(
-                *row,
-                CornerRadius::same(4),
-                egui::Stroke::new(tokens::STROKE, tokens::EXPORT),
-                egui::StrokeKind::Inside,
-            );
             if duration.0 > 0 {
+                // A clip's span: a faint slot, as a moved clip's landing.
                 let spot = clip_bounds(shell, lane_size(lane), *start, *duration, *row, lanes_left);
-                ui.painter().with_clip_rect(*row).rect_stroke(
+                ui.painter().with_clip_rect(*row).rect_filled(
                     spot,
                     CornerRadius::same(7),
-                    egui::Stroke::new(2.0, tokens::SELECTED),
+                    tokens::LANDING,
+                );
+            } else {
+                // A transition: the main lane whose cut it takes.
+                ui.painter().rect_stroke(
+                    *row,
+                    CornerRadius::same(4),
+                    egui::Stroke::new(tokens::STROKE, tokens::EXPORT),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -7620,7 +8799,7 @@ fn paint_library_landing(
                 ui.painter().hline(
                     lanes_left..=right,
                     y,
-                    egui::Stroke::new(2.0, tokens::SELECTED),
+                    egui::Stroke::new(tokens::GUIDE_WIDTH, tokens::GUIDE),
                 );
             }
         }
@@ -7663,13 +8842,104 @@ fn paint_library_ghost(shell: &mut Shell, ui: &Ui) {
     let Some(pos) = ui.input(|input| input.pointer.interact_pos()) else {
         return;
     };
+    // Letting go adds a copy of the card to the project.
+    ui.ctx().set_cursor_icon(egui::CursorIcon::Copy);
+    // Over the lanes the card is carried as the bar of the clip it makes.
+    if ui.data(|data| data.get_temp::<bool>(library_bar_id()).unwrap_or(false)) {
+        return;
+    }
     let Some(mut card) = ghost_card(shell, &payload.material_id) else {
         return;
     };
     fill_looks(shell, ui.ctx(), std::slice::from_mut(&mut card));
-    let rect = Rect::from_center_size(pos, Vec2::new(CARD_W, CARD_H));
+    // An imported file keeps its wide card; anything off a shelf is square.
+    let file = shell.draft().is_some_and(|draft| {
+        let id = payload.material_id.as_str();
+        draft
+            .materials
+            .videos
+            .iter()
+            .any(|item| item.id.as_str() == id)
+            || draft
+                .materials
+                .audios
+                .iter()
+                .any(|item| item.id.as_str() == id)
+    });
+    let rect = Rect::from_center_size(pos, card_face(file));
     let layer = egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with("library-ghost"));
     paint_card_face(&ui.ctx().layer_painter(layer), rect, &card);
+}
+
+/// Whether this frame carries a library drag over the lanes as a clip bar.
+fn library_bar_id() -> egui::Id {
+    egui::Id::unique("library-bar-shown")
+}
+
+/// The bar a library card is carried as over the lanes: its left edge at
+/// the pointer, as long as the clip it lands as at this zoom, as tall as
+/// its kind's clips, the pointer a third of the way down. With it, the
+/// kind and the name. `None` for a transition, which lands on a cut.
+fn drop_bar(
+    shell: &Shell,
+    landing: &crate::shell::LibraryLanding,
+    pos: Pos2,
+    name: String,
+) -> Option<(Rect, cutlass_model::TrackType, String)> {
+    use crate::shell::LibraryLanding;
+    let (kind, duration) = match landing {
+        LibraryLanding::Row {
+            track_id, duration, ..
+        } => (
+            shell
+                .lanes()
+                .iter()
+                .find(|lane| &lane.track_id == track_id)?
+                .kind
+                .clone(),
+            *duration,
+        ),
+        LibraryLanding::NewLane { kind, duration, .. } => (kind.clone(), *duration),
+    };
+    if duration.0 <= 0 {
+        return None;
+    }
+    let height = clip_height(kind_size(&kind));
+    let width = (duration.0 as f32 * shell.pixel_size() as f32).max(8.0);
+    let rect = Rect::from_min_size(
+        Pos2::new(pos.x, pos.y - height / 3.0),
+        Vec2::new(width, height),
+    );
+    Some((rect, kind, name))
+}
+
+/// A row size by clip kind alone: pictures tall, sound for audio, the
+/// rest thin.
+fn kind_size(kind: &cutlass_model::TrackType) -> RowSize {
+    match kind {
+        cutlass_model::TrackType::Video | cutlass_model::TrackType::Mixed => RowSize::Picture,
+        cutlass_model::TrackType::Audio => RowSize::Audio,
+        _ => RowSize::Thin,
+    }
+}
+
+/// A library card carried over the lanes: a flat bar in its kind's color
+/// with its label, no pictures yet.
+fn paint_drop_bar(
+    painter: &egui::Painter,
+    rect: Rect,
+    kind: &cutlass_model::TrackType,
+    name: &str,
+) {
+    painter.rect_filled(rect, CornerRadius::same(7), lane_color(kind));
+    let bounds = painter.clip_rect();
+    if matches!(kind_size(kind), RowSize::Thin) {
+        paint_thin_label(painter, rect, bounds, kind, name);
+    } else {
+        // A picture or sound clip names itself in its header row.
+        let header = Rect::from_min_size(rect.min, Vec2::new(rect.width(), tokens::CLIP_HEADER));
+        paint_thin_label(painter, header, bounds, kind, name);
+    }
 }
 
 fn ghost_card(shell: &Shell, material_id: &str) -> Option<BinCard> {
@@ -8203,7 +9473,8 @@ fn clip_inset(size: RowSize) -> f32 {
     match size {
         RowSize::Main => tokens::MAIN_CLIP_INSET,
         RowSize::Picture => tokens::PICTURE_CLIP_INSET,
-        RowSize::Audio | RowSize::Thin => tokens::CLIP_INSET,
+        RowSize::Audio => tokens::CLIP_INSET,
+        RowSize::Thin => tokens::THIN_CLIP_INSET,
     }
 }
 
@@ -8731,15 +10002,11 @@ fn clip_parts(clip_rect: Rect, main: bool, audio: bool, sound: bool) -> ClipPart
 
 /// The header's chips, left to right from its left edge: the clip's name,
 /// then its length when given.
-fn paint_header(ui: &Ui, header: Rect, clip: Rect, chips: &[String], fill: Color32, faded: bool) {
+fn paint_header(ui: &Ui, header: Rect, clip: Rect, chips: &[String], fill: Color32) {
     let painter = ui
         .painter()
         .with_clip_rect(clip.shrink(1.0).intersect(header));
-    let text = if faded {
-        tokens::CLIP_TEXT.gamma_multiply(0.45)
-    } else {
-        tokens::CLIP_TEXT
-    };
+    let text = tokens::CLIP_TEXT;
     let mut left = header.left() + 4.0;
     for chip in chips {
         let galley = painter.layout_no_wrap(chip.clone(), FontId::proportional(11.0), text);
@@ -8756,6 +10023,43 @@ fn paint_header(ui: &Ui, header: Rect, clip: Rect, chips: &[String], fill: Color
         left = rect.right() + 4.0;
     }
 }
+
+/// A thin clip's label: its kind's icon and its name in one dark chip at
+/// its left, kept inside the clip and the part of `row` that shows.
+fn paint_thin_label(
+    painter: &egui::Painter,
+    clip: Rect,
+    row: Rect,
+    kind: &cutlass_model::TrackType,
+    name: &str,
+) {
+    let painter = painter.with_clip_rect(clip.shrink(1.0).intersect(row));
+    let galley = painter.layout_no_wrap(
+        name.to_owned(),
+        FontId::proportional(11.0),
+        tokens::CLIP_TEXT,
+    );
+    let height = (clip.height() - 6.0).clamp(10.0, 18.0);
+    let icon = height - 6.0;
+    let chip = Rect::from_min_size(
+        Pos2::new(clip.left() + 3.0, clip.center().y - height / 2.0),
+        Vec2::new(4.0 + icon + 4.0 + galley.size().x + 6.0, height),
+    );
+    painter.rect_filled(chip, CornerRadius::same(4), THIN_CHIP);
+    let mark = Rect::from_min_size(
+        Pos2::new(chip.left() + 4.0, chip.center().y - icon / 2.0),
+        Vec2::splat(icon),
+    );
+    let _ = icons::paint(&painter, mark, lane_icon(kind), tokens::CLIP_TEXT);
+    painter.galley(
+        Pos2::new(mark.right() + 4.0, chip.center().y - galley.size().y / 2.0),
+        galley,
+        tokens::CLIP_TEXT,
+    );
+}
+
+/// The chip under a thin clip's label: its own color, darker.
+const THIN_CHIP: Color32 = Color32::from_black_alpha(48);
 
 /// Where a curve clip runs fast and slow, drawn over its bar in timeline
 /// time: 1× is the faint middle line, 10× the top and 0.1× the bottom.
@@ -8836,14 +10140,17 @@ fn paint_clip(
         shell.open_clip_menu(pos.x, pos.y);
     }
     let selected = shell.is_selected(&clip.id);
+    // A clip being dragged leaves its place empty: it floats under the
+    // pointer, and a faint slot shows where it lands.
     let ghost = shell.moving(&clip.id);
     let painter = ui.painter().with_clip_rect(row);
-    let fill = if ghost {
-        lane_color(&lane.kind).gamma_multiply(0.35)
-    } else {
-        lane_color(&lane.kind)
-    };
-    painter.rect_filled(clip_rect, CornerRadius::same(CLIP_RADIUS), fill);
+    if !ghost {
+        painter.rect_filled(
+            clip_rect,
+            CornerRadius::same(CLIP_RADIUS),
+            lane_color(&lane.kind),
+        );
+    }
     let audio = is_audio(lane);
     let span =
         f64::from(visible.left() - clip_rect.left())..f64::from(visible.right() - clip_rect.left());
@@ -8866,7 +10173,7 @@ fn paint_clip(
             paint_wave(ui.painter(), wave, clip_rect.left(), band, visible, colors);
         }
     }
-    if !clip.active {
+    if !clip.active && !ghost {
         // A deactivated clip stays in its place, dimmed.
         painter.rect_filled(
             clip_rect,
@@ -8874,7 +10181,7 @@ fn paint_clip(
             Color32::from_black_alpha(150),
         );
     }
-    if selected {
+    if selected && !ghost {
         painter.rect_stroke(
             clip_rect,
             CornerRadius::same(CLIP_RADIUS),
@@ -8882,7 +10189,9 @@ fn paint_clip(
             egui::StrokeKind::Inside,
         );
     }
-    if let Some(header) = parts.header {
+    if ghost {
+        // No label: the floating copy carries it.
+    } else if let Some(header) = parts.header {
         let mut chips = vec![clip.name.clone()];
         if lane.main {
             chips.push(shell.timecode_at(duration));
@@ -8895,22 +10204,9 @@ fn paint_clip(
         } else {
             tokens::CLIP_VIDEO_CHIP
         };
-        paint_header(ui, header, clip_rect.intersect(row), &chips, chip, ghost);
+        paint_header(ui, header, clip_rect.intersect(row), &chips, chip);
     } else {
-        let painter = ui
-            .painter()
-            .with_clip_rect(clip_rect.shrink(6.0).intersect(row));
-        painter.text(
-            clip_rect.left_center() + Vec2::new(8.0, 0.0),
-            Align2::LEFT_CENTER,
-            &clip.name,
-            FontId::proportional(11.0),
-            if ghost {
-                Color32::WHITE.gamma_multiply(0.45)
-            } else {
-                Color32::WHITE
-            },
-        );
+        paint_thin_label(ui.painter(), clip_rect, row, &lane.kind, &clip.name);
     }
     if shell.speed_curves_shown()
         && let Some(curve) = &clip.speed_curve
@@ -9005,40 +10301,64 @@ fn paint_clip(
             if !ui.input(|input| input.modifiers.shift) && !shell.is_selected(&clip.id) {
                 shell.select(Some(clip.id.clone()));
             }
-        }
-        let pos = pointer_pos(ui, &response);
-        let moved = pos.is_some_and(|pos| shell.clip_drag_moved(pos.x, pos.y));
-        if moved
-            && response.dragged_by(egui::PointerButton::Primary)
-            && shell.clip_edge(&clip.id).is_none()
-            && let Some(pos) = pos
-        {
-            scroll_with_drag(shell, ui, f64::from(pos.x - lanes_left).max(0.0));
-            // The clip keeps the spot it was taken by, so it does not jump to the pointer.
-            let (grab_x, grab_y) = shell.clip_grab(&clip.id);
-            let x = f64::from(pos.x - grab_x - lanes_left).max(0.0);
-            match lane_spot(boxes, pos).unwrap_or(LaneSpot::On(index)) {
-                LaneSpot::On(row) => shell.preview_move(clip.id.clone(), x, editor_lane_y(row)),
-                LaneSpot::Between(row) => shell.preview_move_between(clip.id.clone(), x, row),
-            }
-            let floating =
-                Rect::from_min_size(Pos2::new(pos.x - grab_x, pos.y - grab_y), clip_rect.size());
-            if !shell.drag_escaped(&clip.id) {
-                paint_floating_clip(shell, ui, lane, clip, floating, lanes_left);
-            }
-        }
-        if response.drag_stopped_by(egui::PointerButton::Primary) && !moved {
-            if ui.input(|input| input.modifiers.shift) {
-                shell.toggle_selected(clip.id.clone());
-            } else {
+            // Option held: the clip stays and its media slides under it.
+            if ui.input(|input| input.modifiers.alt) {
                 shell.select(Some(clip.id.clone()));
+                shell.begin_slip(clip.id.clone());
             }
-            shell.cancel_clip_drag();
+        }
+        if shell.slipping(&clip.id) {
+            slip_clip(shell, ui, &response, &clip.id, clip_rect);
         } else {
-            let spot = pos
-                .and_then(|pos| lane_spot(boxes, pos))
-                .unwrap_or(LaneSpot::On(index));
-            finish_clip_pointer(shell, ui, &response, &clip.id, lanes_left, spot, None);
+            let pointer = pointer_pos(ui, &response);
+            let moved = pointer.is_some_and(|pos| shell.clip_drag_moved(pos.x, pos.y));
+            // With Shift held the clip keeps its row or its time.
+            let held = pointer.map(|pos| held_on_axis(shell, &clip.id, pos, (clip_rect, index)));
+            let pos = held.map(|(pos, _)| pos);
+            let kept_row = held.and_then(|(_, row)| row);
+            if moved
+                && response.dragged_by(egui::PointerButton::Primary)
+                && shell.clip_edge(&clip.id).is_none()
+                && let Some(pos) = pos
+            {
+                scroll_with_drag(shell, ui, f64::from(pos.x - lanes_left).max(0.0));
+                // The clip keeps the spot it was taken by, so it does not jump to the pointer.
+                let (grab_x, grab_y) = shell.clip_grab(&clip.id);
+                let x = f64::from(pos.x - grab_x - lanes_left).max(0.0);
+                let spot = kept_row.or_else(|| lane_spot(boxes, pos));
+                match spot.unwrap_or(LaneSpot::On(index)) {
+                    LaneSpot::On(row) => shell.preview_move(clip.id.clone(), x, editor_lane_y(row)),
+                    LaneSpot::Between(row) => shell.preview_move_between(clip.id.clone(), x, row),
+                }
+                let floating = Rect::from_min_size(
+                    Pos2::new(pos.x - grab_x, pos.y - grab_y),
+                    clip_rect.size(),
+                );
+                if !shell.drag_escaped(&clip.id) {
+                    paint_floating_clip(shell, ui, lane, clip, floating, lanes_left);
+                }
+            }
+            if response.drag_stopped_by(egui::PointerButton::Primary) && !moved {
+                if ui.input(|input| input.modifiers.shift) {
+                    shell.toggle_selected(clip.id.clone());
+                } else {
+                    shell.select(Some(clip.id.clone()));
+                }
+                shell.cancel_clip_drag();
+            } else {
+                let spot = kept_row
+                    .or_else(|| pos.and_then(|pos| lane_spot(boxes, pos)))
+                    .unwrap_or(LaneSpot::On(index));
+                finish_clip_pointer(
+                    shell,
+                    ui,
+                    &response,
+                    (&clip.id, pos),
+                    lanes_left,
+                    spot,
+                    None,
+                );
+            }
         }
     }
     if !ghost {
@@ -9065,10 +10385,12 @@ fn paint_clip(
         lanes_left,
         index,
     );
-    paint_clip_markers(shell, ui, clip, lanes_left, row);
-    paint_clip_beats(shell, ui, clip, lanes_left, row);
-    if shell.is_selected(&clip.id) {
-        paint_clip_keys(shell, ui, clip, clip_rect, row);
+    if !ghost {
+        paint_clip_markers(shell, ui, clip, lanes_left, row);
+        paint_clip_beats(shell, ui, clip, lanes_left, row);
+        if shell.is_selected(&clip.id) {
+            paint_clip_keys(shell, ui, clip, clip_rect, row);
+        }
     }
     if !ghost
         && shell.template_strip_shown(&clip.id)
@@ -9309,11 +10631,12 @@ fn drag_clip_edge(
         let x = f64::from(pos.x - grab_x - lanes_left).max(0.0);
         shell.preview_edge(clip.id.clone(), edge, x);
     }
+    let pos = pointer_pos(ui, &response);
     finish_clip_pointer(
         shell,
         ui,
         &response,
-        &clip.id,
+        (&clip.id, pos),
         lanes_left,
         LaneSpot::On(index),
         Some(edge),
@@ -9498,7 +10821,7 @@ fn finish_clip_pointer(
     shell: &mut Shell,
     ui: &Ui,
     response: &egui::Response,
-    id: &SegmentId,
+    (id, pos): (&SegmentId, Option<Pos2>),
     lanes_left: f32,
     spot: LaneSpot,
     edge: Option<TrimEdge>,
@@ -9506,7 +10829,7 @@ fn finish_clip_pointer(
     if !response.drag_stopped_by(egui::PointerButton::Primary) {
         return;
     }
-    let Some(pos) = pointer_pos(ui, response) else {
+    let Some(pos) = pos else {
         shell.cancel_clip_drag();
         return;
     };
@@ -9525,6 +10848,90 @@ fn finish_clip_pointer(
     // The lanes above were painted from the draft before the drop, so this
     // frame would show the clip back where it was for a moment. Paint it again.
     ui.ctx().request_discard("a clip was dropped");
+}
+
+/// An Option-drag on a clip's body: the media follows the pointer under
+/// the clip, which keeps its place, and a label says how far it has gone.
+/// Letting go keeps it there.
+fn slip_clip(
+    shell: &mut Shell,
+    ui: &Ui,
+    response: &egui::Response,
+    id: &SegmentId,
+    clip_rect: Rect,
+) {
+    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    if response.dragged_by(egui::PointerButton::Primary)
+        && let Some(pos) = pointer_pos(ui, response)
+        && let Some((press_x, _)) = shell.clip_press(id)
+        && let Err(error) = shell.slip_drag_to(id, f64::from(pos.x - press_x))
+    {
+        shell.notice_error(&error);
+    }
+    if let Some(shift) = shell.slip_shift(id) {
+        ui.painter().text(
+            clip_rect.center_top() + Vec2::new(0.0, 4.0),
+            Align2::CENTER_TOP,
+            slip_label(shift),
+            FontId::proportional(12.0),
+            tokens::TEXT,
+        );
+    }
+    if response.drag_stopped_by(egui::PointerButton::Primary) {
+        shell.end_slip();
+        shell.cancel_clip_drag();
+    }
+}
+
+/// How far a slip has moved the media, as the label over the clip reads:
+/// "Slip +1.20 s" plays later footage, "Slip -0.40 s" earlier.
+fn slip_label(shift: i64) -> String {
+    let seconds = shift as f64 / 1_000_000.0;
+    format!("Slip {seconds:+.2} s")
+}
+
+/// The keys held now, for the drag under way: Shift keeps it on one axis,
+/// and the primary key (Command on a Mac, Control elsewhere) lets go of
+/// snapping.
+fn drag_keys(ui: &Ui) -> cutlass_editor::DragKeys {
+    ui.input(|input| cutlass_editor::DragKeys {
+        lock_axis: input.modifiers.shift,
+        no_snap: input.modifiers.command,
+    })
+}
+
+/// The pointer of a body drag of clip `id`, drawn at `home` on row `row`,
+/// as the drag takes it. With Shift held it is kept on one axis: across,
+/// the clip stays on its row, which is given back to land on; up or down,
+/// it stays at its own time, with no snap to pull it off.
+fn held_on_axis(
+    shell: &mut Shell,
+    id: &SegmentId,
+    pos: Pos2,
+    (home, row): (Rect, usize),
+) -> (Pos2, Option<LaneSpot>) {
+    if !shell.drag_keys().lock_axis || shell.clip_edge(id).is_some() {
+        return (pos, None);
+    }
+    let Some((press_x, press_y)) = shell.clip_press(id) else {
+        return (pos, None);
+    };
+    let (grab_x, grab_y) = shell.clip_grab(id);
+    let across =
+        cutlass_editor::DragKeys::across(f64::from(pos.x - press_x), f64::from(pos.y - press_y));
+    if across {
+        (
+            Pos2::new(pos.x, home.top() + grab_y),
+            Some(LaneSpot::On(row)),
+        )
+    } else {
+        let keys = shell.drag_keys();
+        shell.set_drag_keys(cutlass_editor::DragKeys {
+            no_snap: true,
+            ..keys
+        });
+        (Pos2::new(home.left() + grab_x, pos.y), None)
+    }
 }
 
 /// Where a body drag is over: a row, or the gap above row `n` (the row count
@@ -9581,7 +10988,7 @@ fn paint_new_lane(shell: &Shell, ui: &Ui, boxes: &[Rect], lanes_left: f32) {
     ui.painter().hline(
         lanes_left..=right,
         y,
-        egui::Stroke::new(2.0, tokens::SELECTED),
+        egui::Stroke::new(tokens::GUIDE_WIDTH, tokens::GUIDE),
     );
 }
 
@@ -9623,15 +11030,20 @@ fn paint_floating_clip(
         egui::Stroke::new(1.5, stroke),
         egui::StrokeKind::Inside,
     );
-    painter
-        .with_clip_rect(rect.shrink(6.0).intersect(painter.clip_rect()))
-        .text(
-            rect.left_top() + Vec2::new(8.0, 6.0),
-            Align2::LEFT_TOP,
-            &clip.name,
-            FontId::proportional(11.0),
-            Color32::WHITE,
-        );
+    if tall_lane(lane) || is_audio(lane) {
+        painter
+            .with_clip_rect(rect.shrink(6.0).intersect(painter.clip_rect()))
+            .text(
+                rect.left_top() + Vec2::new(8.0, 6.0),
+                Align2::LEFT_TOP,
+                &clip.name,
+                FontId::proportional(11.0),
+                Color32::WHITE,
+            );
+    } else {
+        let bounds = painter.clip_rect();
+        paint_thin_label(&painter, rect, bounds, &lane.kind, &clip.name);
+    }
 }
 
 fn editor_lane_y(index: usize) -> f64 {
@@ -9659,22 +11071,13 @@ fn paint_move_follower(
         return;
     }
     let painter = ui.painter().with_clip_rect(row);
-    // The dragged clip floats under the pointer; its landing spot is an outline.
+    // The dragged clip floats under the pointer; where it lands is a faint
+    // slot.
     if shell
         .move_preview()
         .is_some_and(|lead| lead.id == preview.id)
     {
-        painter.rect_filled(
-            clip_rect,
-            CornerRadius::same(7),
-            lane_color(&lane.kind).gamma_multiply(0.25),
-        );
-        painter.rect_stroke(
-            clip_rect,
-            CornerRadius::same(7),
-            egui::Stroke::new(1.5, tokens::SELECTED),
-            egui::StrokeKind::Inside,
-        );
+        painter.rect_filled(clip_rect, CornerRadius::same(7), tokens::LANDING);
         return;
     }
     painter.rect_filled(clip_rect, CornerRadius::same(7), lane_color(&lane.kind));
@@ -9686,16 +11089,20 @@ fn paint_move_follower(
             egui::StrokeKind::Inside,
         );
     }
-    let painter = ui
-        .painter()
-        .with_clip_rect(clip_rect.shrink(6.0).intersect(row));
-    painter.text(
-        clip_rect.left_center() + Vec2::new(8.0, 0.0),
-        Align2::LEFT_CENTER,
-        &preview.name,
-        FontId::proportional(11.0),
-        Color32::WHITE,
-    );
+    if tall_lane(lane) || is_audio(lane) {
+        let painter = ui
+            .painter()
+            .with_clip_rect(clip_rect.shrink(6.0).intersect(row));
+        painter.text(
+            clip_rect.left_center() + Vec2::new(8.0, 0.0),
+            Align2::LEFT_CENTER,
+            &preview.name,
+            FontId::proportional(11.0),
+            Color32::WHITE,
+        );
+    } else {
+        paint_thin_label(ui.painter(), clip_rect, row, &lane.kind, &preview.name);
+    }
 }
 
 fn pointer_pos(ui: &Ui, response: &egui::Response) -> Option<Pos2> {
@@ -9889,22 +11296,18 @@ fn export_choices(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
     ui.add(ui::Check::new(&mut export.picture, "Video"));
     if export.picture {
         choices_row(ui, "Format", |ui| {
-            if ui.add(ui::Choice::new(!view.export_mov, "MP4")).clicked() {
-                view.export_mov = false;
-            }
-            if ui.add(ui::Choice::new(view.export_mov, "MOV")).clicked() {
-                view.export_mov = true;
+            for format in cutlass_export::MovieFormat::ALL {
+                let on = view.export_format == format;
+                if ui.add(ui::Choice::new(on, format.label())).clicked() {
+                    view.export_format = format;
+                }
             }
         });
-        // ProRes and Motion JPEG are written in a MOV, AV1, VP8 and MPEG-2
-        // in an MP4. MPEG-4 in either.
-        let fits = |codec: CodecId| match codec {
-            CodecId::Prores | CodecId::Mjpeg => view.export_mov,
-            CodecId::Av1 | CodecId::Vp8 | CodecId::Mpeg2 => !view.export_mov,
-            _ => true,
-        };
+        // Each file holds its own codecs; the shared table says which.
+        let format = view.export_format;
+        let fits = |codec: CodecId| format.holds_picture(codec);
         if !fits(export.codec) {
-            export.codec = CodecId::H264;
+            export.codec = format.first_picture();
         }
         choices_row(ui, "Codec", |ui| {
             for (codec, name) in [
@@ -9913,6 +11316,7 @@ fn export_choices(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
                 (CodecId::Av1, "AV1"),
                 (CodecId::Mpeg4, "MPEG-4"),
                 (CodecId::Vp8, "VP8"),
+                (CodecId::Vp9, "VP9"),
                 (CodecId::Mpeg2, "MPEG-2"),
                 (CodecId::Prores, "ProRes"),
                 (CodecId::Mjpeg, "Motion JPEG"),
@@ -10026,64 +11430,40 @@ fn export_choices(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
         }
     }
     ui.add(ui::Check::new(&mut export.sound, "Audio"));
-    // PCM goes in a MOV or a WAV, never an MP4. FLAC, MP3, Opus and Vorbis
-    // are sound alone, each in a file of its own (Opus and Vorbis in an Ogg file).
-    let pcm_fits = view.export_mov || !export.picture;
-    let alone_fits = !export.picture;
-    let alone = matches!(
-        export.audio.codec,
-        CodecId::Flac | CodecId::Mp3 | CodecId::Opus | CodecId::Vorbis
-    );
-    if (!pcm_fits && export.audio.codec == CodecId::Pcm) || (!alone_fits && alone) {
-        export.audio.codec = CodecId::Aac;
+    // With a picture, the movie file decides which sound it holds. Sound
+    // alone goes in a file of its own codec's kind (PCM in a WAV, Opus in
+    // an Ogg), so every codec fits.
+    let format = view.export_format;
+    let picture = export.picture;
+    let sound_fits = move |codec: CodecId| !picture || format.holds_sound(codec);
+    if !sound_fits(export.audio.codec) {
+        export.audio.codec = format.first_sound();
+        if export.audio.codec == CodecId::Opus {
+            export.audio.sample_rate = 48_000;
+        }
     }
     if export.sound {
         let audio = &mut export.audio;
         choices_row(ui, "Codec", |ui| {
-            if ui
-                .add(ui::Choice::new(audio.codec == CodecId::Aac, "AAC"))
-                .clicked()
-            {
-                audio.codec = CodecId::Aac;
-            }
-            let mp3 = ui::Choice::new(audio.codec == CodecId::Mp3, "MP3");
-            if ui.add_enabled(alone_fits, mp3).clicked() {
-                audio.codec = CodecId::Mp3;
-            }
-            if ui
-                .add(ui::Choice::new(audio.codec == CodecId::Alac, "ALAC"))
-                .clicked()
-            {
-                audio.codec = CodecId::Alac;
-            }
-            if ui
-                .add(ui::Choice::new(audio.codec == CodecId::Ac3, "AC-3"))
-                .clicked()
-            {
-                audio.codec = CodecId::Ac3;
-            }
-            if ui
-                .add(ui::Choice::new(audio.codec == CodecId::Eac3, "E-AC-3"))
-                .clicked()
-            {
-                audio.codec = CodecId::Eac3;
-            }
-            let pcm = ui::Choice::new(audio.codec == CodecId::Pcm, "PCM");
-            if ui.add_enabled(pcm_fits, pcm).clicked() {
-                audio.codec = CodecId::Pcm;
-            }
-            let flac = ui::Choice::new(audio.codec == CodecId::Flac, "FLAC");
-            if ui.add_enabled(alone_fits, flac).clicked() {
-                audio.codec = CodecId::Flac;
-            }
-            let opus = ui::Choice::new(audio.codec == CodecId::Opus, "Opus");
-            if ui.add_enabled(alone_fits, opus).clicked() {
-                audio.codec = CodecId::Opus;
-                audio.sample_rate = 48_000;
-            }
-            let vorbis = ui::Choice::new(audio.codec == CodecId::Vorbis, "Vorbis");
-            if ui.add_enabled(alone_fits, vorbis).clicked() {
-                audio.codec = CodecId::Vorbis;
+            for (codec, name) in [
+                (CodecId::Aac, "AAC"),
+                (CodecId::Mp3, "MP3"),
+                (CodecId::Alac, "ALAC"),
+                (CodecId::Ac3, "AC-3"),
+                (CodecId::Eac3, "E-AC-3"),
+                (CodecId::Pcm, "PCM"),
+                (CodecId::Flac, "FLAC"),
+                (CodecId::Opus, "Opus"),
+                (CodecId::Vorbis, "Vorbis"),
+            ] {
+                let choice = ui::Choice::new(audio.codec == codec, name);
+                if ui.add_enabled(sound_fits(codec), choice).clicked() {
+                    audio.codec = codec;
+                    // Opus is coded at 48 kHz only.
+                    if codec == CodecId::Opus {
+                        audio.sample_rate = 48_000;
+                    }
+                }
             }
         });
         choices_row(ui, "Sample rate", |ui| {
@@ -10193,7 +11573,7 @@ fn export_choices(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
 /// The extension of the export's main file.
 fn export_extension(view: &ViewState) -> &'static str {
     if view.export.picture {
-        if view.export_mov { "mov" } else { "mp4" }
+        view.export_format.extension()
     } else if view.export.sound {
         view.export.audio.extension()
     } else {
@@ -10283,7 +11663,7 @@ fn project_dialog(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
         }
         widgets::form_section(ui, "Details");
         widgets::form_row(ui, "Name", |ui| {
-            widgets::text_box(ui, &mut settings.name);
+            widgets::text_box(ui, "Name", &mut settings.name);
         });
         if let Some(folder) = &folder {
             widgets::form_row(ui, "Save to", |ui| {
@@ -10449,6 +11829,8 @@ fn apply_dialog(shell: &mut Shell, view: &mut ViewState, finished: Finished) {
     let result = match finished.picker {
         Picker::OpenProject => shell.open_folder(&path),
         Picker::Import => shell.start_import(&path),
+        Picker::Captions => shell.import_captions(&path),
+        Picker::Sticker => shell.import_own_stickers(&[path]),
         Picker::SaveExport => {
             view.export_path = path.display().to_string();
             write_export(shell, view)
@@ -10482,6 +11864,17 @@ fn apply_dialog(shell: &mut Shell, view: &mut ViewState, finished: Finished) {
         Picker::TemplateMedia(_) => {
             template::picked(shell, &mut view.template, &path);
             Ok(())
+        }
+        Picker::ExportTemplate => match view.template.exporting.take() {
+            Some(template) => Shell::export_template(&template, &path).map(|()| {
+                shell.set_notice(format!("Exported the template to {}", path.display()));
+            }),
+            None => Ok(()),
+        },
+        Picker::InstallTemplate => {
+            let root = template::templates_root(&projects_root(view));
+            view.template.refresh();
+            shell.install_templates(&[path], &root)
         }
         Picker::SaveLog => Shell::export_log(&path).map(|()| {
             shell.set_notice(format!("Saved the log to {}", path.display()));
@@ -10546,6 +11939,10 @@ fn shortcuts(shell: &mut Shell, ui: &Ui, view: &mut ViewState) {
         return;
     }
     if shell.pen().is_some() && pen_keys(shell, ui) {
+        return;
+    }
+    if shell.drawing() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+        shell.stop_drawing();
         return;
     }
     if let Some(chord) = ui.input(pressed_chord)
@@ -11373,16 +12770,21 @@ mod tests {
                     "Uniform scale",
                     "Position",
                     "Rotate",
+                    "3D",
                     "Blend",
                     "Stabilize",
                     "Remove flicker",
                     "Motion blur",
+                    "AI remove",
+                    "Camera tracking",
                     "Canvas",
-                    "Later",
                 ]
                 .as_slice(),
                 // Blend starts shut on a video clip, as in the prototype.
+                // Camera tracking is a section of its own now, not a row
+                // waiting for a later version.
                 [
+                    "Later",
                     "Font size",
                     "Stroke",
                     "Volume",
@@ -11391,7 +12793,6 @@ mod tests {
                     "Line width",
                     "Flip upside down",
                     "Tracking",
-                    "AI remove",
                     "AI expand",
                     "AI remix",
                     "Lip sync",
@@ -11499,6 +12900,32 @@ mod tests {
                 );
             }
         }
+        // The video clip's 3D section, open, has its Pivot depth beside
+        // its Tilt and Turn.
+        shell.select(Some(SegmentId::new("main")));
+        shell.set_clip_in_3d(true).unwrap();
+        shell.set_clip_pivot_depth(-0.5).unwrap();
+        let mut lines = Vec::new();
+        for _ in 0..2 {
+            view.inspector.focus(inspector::Focus {
+                tab: 0,
+                page: 0,
+                section: Some("space"),
+            });
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 2400.0))),
+                    ..Default::default()
+                },
+                |ui| show(&mut shell, ui, &mut view, None),
+            );
+            lines = galleys(&output);
+            output.textures_delta.clear();
+        }
+        for label in ["Depth", "Tilt", "Turn", "Pivot depth", "Hide back"] {
+            assert!(lines.iter().any(|line| line == label), "{label}: {lines:?}");
+        }
+        shell.set_clip_in_3d(false).unwrap();
         // The video clip's Adjust tab shows its sliders with their values.
         shell.select(Some(SegmentId::new("main")));
         shell
@@ -11733,6 +13160,229 @@ mod tests {
         assert!(shell.inspection().unwrap().change_pitch);
         shell.undo().unwrap();
         assert!(!shell.inspection().unwrap().change_pitch);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn the_color_correction_switch_corrects_the_picture() {
+        let temp = std::env::temp_dir().join(format!("cutlass-correct-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        std::fs::create_dir_all(&temp).unwrap();
+        let png = temp.join("dark.png");
+        image::RgbaImage::from_fn(8, 4, |x, _| {
+            let lift = u8::try_from(x * 4).unwrap();
+            image::Rgba([0x20 + lift, 0x30 + lift, 0x60 + lift, 0xFF])
+        })
+        .save(&png)
+        .unwrap();
+        let mut draft = cutlass_model::Draft::empty("draft");
+        let mut photo = cutlass_model::MaterialVideo::new("photo");
+        photo.kind = "photo".to_owned();
+        photo.path = png.display().to_string();
+        photo.width = 8;
+        photo.height = 4;
+        draft.materials.videos.push(photo);
+        let mut segment =
+            cutlass_model::Segment::new("a", "photo", cutlass_model::TimeRange::new(0, 1_000_000));
+        segment.source_range = Some(cutlass_model::TimeRange::new(0, 1_000_000));
+        draft.tracks[0].segments.push(segment);
+        let project = temp.join("project");
+        cutlass_store::Folder::new(draft).save(&project).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&project).unwrap();
+        shell.select(Some(SegmentId::new("a")));
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 2400.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        view.inspector.focus(inspector::Focus {
+            tab: 4,
+            page: 0,
+            section: Some("color-correction"),
+        });
+        let _ = frame(&mut shell, &mut view, Vec::new());
+        let output = frame(&mut shell, &mut view, Vec::new());
+        // The box left of the section's name switches it on.
+        let check =
+            text_pos(&output, "Color correction").expect("the section") + Vec2::new(-14.0, 8.0);
+        let press = |pressed| egui::Event::PointerButton {
+            pos: check,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        let _ = frame(
+            &mut shell,
+            &mut view,
+            vec![egui::Event::PointerMoved(check)],
+        );
+        let _ = frame(&mut shell, &mut view, vec![press(true)]);
+        let _ = frame(&mut shell, &mut view, vec![press(false)]);
+        assert_eq!(shell.inspection().unwrap().correction, Some(0.8));
+        let lines = galleys(&frame(&mut shell, &mut view, Vec::new()));
+        for label in ["Intensity", "80%"] {
+            assert!(lines.iter().any(|line| line == label), "{label}: {lines:?}");
+        }
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn an_effects_basic_page_saves_it_as_a_preset_of_your_own() {
+        let temp =
+            std::env::temp_dir().join(format!("cutlass-effect-preset-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft
+            .materials
+            .videos
+            .push(cutlass_model::MaterialVideo::new("movie"));
+        draft.tracks[0].segments.push(cutlass_model::Segment::new(
+            "a",
+            "movie",
+            cutlass_model::TimeRange::new(0, 2_000_000),
+        ));
+        cutlass_store::Folder::new(draft).save(&temp).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        let folder = temp.join("Presets").join("Effects");
+        shell.keep_effects_folder(folder.clone());
+        let card = format!("{}recipe/turbulence", cutlass_editor::EFFECT_CARD_PREFIX);
+        shell
+            .effect_onto(&card, SegmentId::new("a"), Micros(0), Micros(2_000_000))
+            .unwrap();
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 2400.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let _ = frame(&mut shell, &mut view, Vec::new());
+        let output = frame(&mut shell, &mut view, Vec::new());
+        let keep =
+            text_pos(&output, "Save as preset").expect("Save as preset") + Vec2::new(4.0, 6.0);
+        let press = |pressed| egui::Event::PointerButton {
+            pos: keep,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        let _ = frame(&mut shell, &mut view, vec![egui::Event::PointerMoved(keep)]);
+        let _ = frame(&mut shell, &mut view, vec![press(true)]);
+        let _ = frame(&mut shell, &mut view, vec![press(false)]);
+        assert_eq!(shell.notice(), "Saved Turbulence to Yours in Effects");
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn the_adjust_tab_applies_a_clips_colour_to_all_and_saves_it_as_a_preset() {
+        use cutlass_effects::AdjustKey;
+        let temp = std::env::temp_dir().join(format!("cutlass-grade-all-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft
+            .materials
+            .videos
+            .push(cutlass_model::MaterialVideo::new("movie"));
+        for (id, start) in [("a", 0), ("b", 2_000_000)] {
+            draft.tracks[0].segments.push(cutlass_model::Segment::new(
+                id,
+                "movie",
+                cutlass_model::TimeRange::new(start, 2_000_000),
+            ));
+        }
+        cutlass_store::Folder::new(draft).save(&temp).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        shell.keep_grades_file(temp.join("Presets").join("colour.json"));
+        shell.select(Some(SegmentId::new("a")));
+        shell.set_adjust(AdjustKey::Contrast, 0.5).unwrap();
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 2400.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let click = |shell: &mut Shell, view: &mut ViewState, pos: Pos2| {
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+            let _ = frame(shell, view, vec![egui::Event::PointerMoved(pos)]);
+            let _ = frame(shell, view, vec![press(true)]);
+            let _ = frame(shell, view, vec![press(false)]);
+        };
+        view.inspector.focus(inspector::Focus {
+            tab: 4,
+            page: 0,
+            section: None,
+        });
+        let _ = frame(&mut shell, &mut view, Vec::new());
+        let output = frame(&mut shell, &mut view, Vec::new());
+        let all = text_pos(&output, "Apply to all").expect("Apply to all") + Vec2::new(4.0, 6.0);
+        click(&mut shell, &mut view, all);
+        assert_eq!(shell.notice(), "1 clip took this clip's colour");
+        let output = frame(&mut shell, &mut view, Vec::new());
+        let keep =
+            text_pos(&output, "Save as preset").expect("Save as preset") + Vec2::new(4.0, 6.0);
+        click(&mut shell, &mut view, keep);
+        assert_eq!(shell.saved_grades().len(), 1);
+        let lines = galleys(&frame(&mut shell, &mut view, Vec::new()));
+        for label in ["Your presets", "Preset 1"] {
+            assert!(lines.iter().any(|line| line == label), "{label}: {lines:?}");
+        }
+        // The preset gives a clip with no colour its colour.
+        shell.select(Some(SegmentId::new("b")));
+        shell.reset_adjust().unwrap();
+        let _ = frame(&mut shell, &mut view, Vec::new());
+        view.inspector.focus(inspector::Focus {
+            tab: 4,
+            page: 0,
+            section: None,
+        });
+        let _ = frame(&mut shell, &mut view, Vec::new());
+        let output = frame(&mut shell, &mut view, Vec::new());
+        let chip = text_pos(&output, "Preset 1").expect("the preset") + Vec2::new(4.0, 6.0);
+        click(&mut shell, &mut view, chip);
+        let draft = shell.draft().unwrap();
+        let b = draft.tracks[0]
+            .segments
+            .iter()
+            .find(|segment| segment.id.as_str() == "b")
+            .unwrap();
+        let contrast = cutlass_effects::segment_adjust(draft, b).get(AdjustKey::Contrast);
+        assert!((contrast - 0.5).abs() < 1e-6, "{contrast}");
         let _ = std::fs::remove_dir_all(&temp);
     }
 
@@ -12628,6 +14278,7 @@ mod tests {
             if [
                 crate::menubar::OPEN,
                 crate::menubar::IMPORT,
+                crate::menubar::IMPORT_CAPTIONS,
                 crate::menubar::EXPORT_LOG,
             ]
             .contains(&item.id)
@@ -13261,7 +14912,7 @@ mod tests {
             area,
         );
         let heights: Vec<f32> = rows.iter().map(Rect::height).collect();
-        assert_eq!(heights, [40.0, 76.0, 58.0]);
+        assert_eq!(heights, [26.0, 76.0, 58.0]);
         assert_eq!(rows[1].center().y, 200.0);
         assert_eq!(rows[2].top() - rows[1].bottom(), LANE_GAP);
     }
@@ -13278,7 +14929,7 @@ mod tests {
         let (decoders, encoders) = crate::register_codecs();
         let shell = Shell::new(decoders, encoders, Settings::default());
         let grown = clip_bounds(&shell, RowSize::Thin, Micros(0), Micros(1), tall, 0.0);
-        assert_eq!(grown.height(), 100.0 - 2.0 * tokens::CLIP_INSET);
+        assert_eq!(grown.height(), 100.0 - 2.0 * tokens::THIN_CLIP_INSET);
         let kept = clip_bounds(&shell, RowSize::Thin, Micros(0), Micros(1), usual, 0.0);
         assert_eq!(kept.height(), tokens::CLIP_HEIGHT);
     }
@@ -13486,6 +15137,18 @@ mod tests {
         assert_eq!(layers[0].name, "Adjustment");
         assert!(top_cards(&draft, Shelf::Adjustments, "adj").len() == 1);
         assert!(top_cards(&draft, Shelf::Adjustments, "nope").is_empty());
+        let moves = top_cards(&draft, Shelf::Camera, "");
+        assert_eq!(moves.len(), cutlass_model::CAMERA_PRESETS.len());
+        assert_eq!(moves[0].name, cutlass_model::CAMERA_PRESETS[0].name);
+        assert_eq!(moves[0].meta, "4.0s");
+        assert_eq!(
+            moves[0].look,
+            CardLook::Camera(&cutlass_model::CAMERA_PRESETS[0])
+        );
+        assert!(cutlass_editor::camera_of_card(&moves[0].id).is_some());
+        // Orbit Left and Orbit Right.
+        assert_eq!(top_cards(&draft, Shelf::Camera, "orbit").len(), 2);
+        assert!(top_cards(&draft, Shelf::Camera, "nope").is_empty());
         let filters = top_cards(&draft, Shelf::Filters, "");
         assert_eq!(filters.len(), cutlass_effects::looks().len());
         assert_eq!(filters[0].name, cutlass_effects::looks()[0].name);
@@ -13933,6 +15596,16 @@ mod tests {
         let words = cutlass_text::LINE_BREAK_WORDS;
         assert!(words.text.contains("UNICODE LICENSE V3"));
         assert!(words.link.starts_with("https://"));
+        // So does the model the body effects find people with, the
+        // notice the packages put beside its weights under it.
+        assert!(
+            painted.contains("Person finder for body effects"),
+            "{painted}"
+        );
+        let model = cutlass_vision::HUMANSEG_CREDIT;
+        assert!(model.text.starts_with("pphumanseg-lite.safetensors holds"));
+        assert!(model.text.contains("Apache License"));
+        assert!(painted.contains("Box finder for tracking"), "{painted}");
         // The title families are counted, and listed when asked for,
         // each with who made it and its license.
         assert!(
@@ -14090,6 +15763,170 @@ mod tests {
                 .is_empty()
         );
         assert!(shell.unsaved());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn clicks_with_keys_and_a_dragged_box_pick_several_library_cards() {
+        let temp = std::env::temp_dir().join(format!("cutlass-multipick-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        cutlass_store::Folder::new(cutlass_model::Draft::empty("draft"))
+            .save(&temp)
+            .unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        let mut view = ViewState::new();
+        let fixtures = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/engine/fixtures");
+        for name in ["pattern.png", "pattern.jpg"] {
+            view.dialogs
+                .finish_for_test(Picker::Import, Some(fixtures.join(name)));
+            land_import(&mut shell, &mut view);
+        }
+        let ctx = egui::Context::default();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0)));
+        let frame = |shell: &mut Shell,
+                     view: &mut ViewState,
+                     events: Vec<egui::Event>,
+                     modifiers: egui::Modifiers| {
+            let mut events = events;
+            events.insert(0, egui::Event::ModifiersChanged(modifiers));
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: screen,
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let output = frame(
+            &mut shell,
+            &mut view,
+            Vec::new(),
+            egui::Modifiers::default(),
+        );
+        // On the pictures, where a click lands, not on the names.
+        let up = Vec2::new(0.0, CARD_H / 2.0);
+        let png = text_pos(&output, "pattern.png").expect("the png card") - up;
+        let jpg = text_pos(&output, "pattern.jpg").expect("the jpg card") - up;
+        let click = |pos: Pos2, modifiers: egui::Modifiers| {
+            let event = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers,
+            };
+            vec![egui::Event::PointerMoved(pos), event(true), event(false)]
+        };
+        let plain = egui::Modifiers::default();
+        frame(&mut shell, &mut view, click(png, plain), plain);
+        frame(&mut shell, &mut view, Vec::new(), plain);
+        assert_eq!(view.library_picked.len(), 1, "{:?}", view.library_picked);
+        // The modifier is held through the press and the frames around it,
+        // as a window reports it.
+        let command = egui::Modifiers::COMMAND;
+        frame(&mut shell, &mut view, Vec::new(), command);
+        frame(&mut shell, &mut view, click(jpg, command), command);
+        frame(&mut shell, &mut view, Vec::new(), command);
+        assert_eq!(view.library_picked.len(), 2, "{:?}", view.library_picked);
+        frame(&mut shell, &mut view, click(jpg, plain), plain);
+        frame(&mut shell, &mut view, Vec::new(), plain);
+        assert_eq!(view.library_picked.len(), 1);
+        let shift = egui::Modifiers::SHIFT;
+        frame(&mut shell, &mut view, Vec::new(), shift);
+        frame(&mut shell, &mut view, click(png, shift), shift);
+        frame(&mut shell, &mut view, Vec::new(), shift);
+        assert_eq!(view.library_picked.len(), 2, "{:?}", view.library_picked);
+
+        // A plain click on the space around the cards lets them all go.
+        // Under the first row, where a second row has no cards.
+        let empty = jpg + Vec2::new(0.0, 70.0);
+        frame(&mut shell, &mut view, click(empty, plain), plain);
+        frame(&mut shell, &mut view, Vec::new(), plain);
+        assert!(view.library_picked.is_empty(), "{:?}", view.library_picked);
+
+        // A box dragged from that space over both cards picks them both.
+        let drag = |from: Pos2, to: Pos2, modifiers: egui::Modifiers| {
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers,
+            };
+            let mut steps = vec![vec![egui::Event::PointerMoved(from), button(from, true)]];
+            for step in 1..=6 {
+                #[allow(clippy::cast_precision_loss)]
+                let at = from + (to - from) * (step as f32 / 6.0);
+                steps.push(vec![egui::Event::PointerMoved(at)]);
+            }
+            steps.push(vec![button(to, false)]);
+            steps
+        };
+        let corner = png + Vec2::new(20.0, -40.0);
+        for events in drag(empty, corner, plain) {
+            frame(&mut shell, &mut view, events, plain);
+        }
+        frame(&mut shell, &mut view, Vec::new(), plain);
+        assert_eq!(view.library_picked.len(), 2, "{:?}", view.library_picked);
+        assert!(view.library_box.is_none());
+        // Shift keeps what was picked; a box over only the jpg adds nothing
+        // new, and without Shift it picks the jpg alone.
+        let near_jpg = jpg - Vec2::new(0.0, 10.0);
+        for events in drag(empty, near_jpg, shift) {
+            frame(&mut shell, &mut view, events, shift);
+        }
+        assert_eq!(view.library_picked.len(), 2, "{:?}", view.library_picked);
+        for events in drag(empty, near_jpg, plain) {
+            frame(&mut shell, &mut view, events, plain);
+        }
+        assert_eq!(view.library_picked.len(), 1, "{:?}", view.library_picked);
+
+        // Dragging one of several picked cards onto the lanes brings them
+        // all, the one grabbed first, as one bar the length of both.
+        frame(&mut shell, &mut view, Vec::new(), shift);
+        frame(&mut shell, &mut view, click(png, shift), shift);
+        let output = frame(&mut shell, &mut view, Vec::new(), plain);
+        assert_eq!(view.library_picked.len(), 2, "{:?}", view.library_picked);
+        // The main lane runs right of its Cover cell.
+        let cover = text_pos(&output, "Cover").expect("the main lane's cover");
+        let lane = Pos2::new(cover.x + 300.0, cover.y + 6.0);
+        let steps = drag(png, lane, plain);
+        let (last, steps) = steps.split_last().unwrap();
+        for events in steps {
+            frame(&mut shell, &mut view, events.clone(), plain);
+        }
+        let output = frame(&mut shell, &mut view, Vec::new(), plain);
+        assert!(
+            text_pos(&output, "pattern.png +1").is_some(),
+            "the bar names the grabbed card and how many more"
+        );
+        frame(&mut shell, &mut view, last.clone(), plain);
+        frame(&mut shell, &mut view, Vec::new(), plain);
+        let draft = shell.draft().unwrap();
+        let names: Vec<_> = draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .map(|clip| {
+                draft
+                    .materials
+                    .videos
+                    .iter()
+                    .find(|item| item.id == clip.material_id)
+                    .map(|item| item.path.rsplit('/').next().unwrap_or_default().to_owned())
+                    .unwrap_or_default()
+            })
+            .collect();
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert!(
+            names[0].ends_with(".png") && names[1].ends_with(".jpg"),
+            "{names:?}"
+        );
+        assert_eq!(shell.selection().len(), 2);
         let _ = std::fs::remove_dir_all(&temp);
     }
 
@@ -14738,6 +16575,75 @@ mod tests {
     }
 
     #[test]
+    fn a_camera_card_plays_its_move_over_a_little_scene_while_hovered() {
+        let temp = std::env::temp_dir().join(format!("cutlass-camera-peek-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        cutlass_store::Folder::new(cutlass_model::Draft::empty("draft"))
+            .save(&temp)
+            .unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        let mut view = ViewState::new();
+        view.library_shelf = Shelf::Camera;
+        let ctx = egui::Context::default();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0)));
+        let mut frame = |time: f64, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: screen,
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(&mut shell, ui, &mut view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        // The width of the front row, the one in the accent colour.
+        fn front(shape: &egui::Shape) -> Option<f32> {
+            match shape {
+                egui::Shape::Path(path) if path.fill == tokens::EXPORT => {
+                    let (low, high) = path
+                        .points
+                        .iter()
+                        .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), point| {
+                            (low.min(point.x), high.max(point.x))
+                        });
+                    Some(high - low)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(front),
+                _ => None,
+            }
+        }
+        let width = |output: &egui::FullOutput| {
+            output
+                .shapes
+                .iter()
+                .find_map(|clipped| front(&clipped.shape))
+        };
+        let output = frame(0.0, Vec::new());
+        let name = text_pos(&output, "Push In").expect("the Push In card");
+        assert!(width(&output).is_none(), "still, the card shows its sketch");
+        let over = name + Vec2::new(30.0, -30.0);
+        frame(0.0, vec![egui::Event::PointerMoved(over)]);
+        let start = width(&frame(0.1, Vec::new())).expect("the scene plays");
+        let end = width(&frame(3.0, Vec::new())).expect("the scene plays");
+        assert!(
+            end > start * 1.15,
+            "pushed in, the front row grows: {start} {end}"
+        );
+        // Off the card, it is the sketch again.
+        frame(
+            3.1,
+            vec![egui::Event::PointerMoved(Pos2::new(640.0, 700.0))],
+        );
+        assert!(width(&frame(3.2, Vec::new())).is_none());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
     fn the_plus_on_a_hovered_card_adds_the_clip_to_the_main_lane() {
         let temp = std::env::temp_dir().join(format!("cutlass-plus-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&temp);
@@ -14868,6 +16774,81 @@ mod tests {
     }
 
     #[test]
+    fn the_shape_inspector_picks_a_gradient_and_rounds_each_corner() {
+        let temp = std::env::temp_dir().join(format!("cutlass-shape-grad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        cutlass_store::Folder::new(cutlass_model::Draft::empty("draft"))
+            .save(&temp)
+            .unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        shell.add_shape("shape:Rectangle").unwrap();
+        let mut view = ViewState::new();
+        view.library_shelf = Shelf::Stickers;
+        let ctx = egui::Context::default();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 2000.0)));
+        let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: screen,
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let click = |shell: &mut Shell, view: &mut ViewState, pos: Pos2| {
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+            let _ = frame(shell, view, vec![egui::Event::PointerMoved(pos)]);
+            let _ = frame(shell, view, vec![press(true)]);
+            frame(shell, view, vec![press(false)])
+        };
+        let _ = frame(&mut shell, &mut view, Vec::new());
+        let output = frame(&mut shell, &mut view, Vec::new());
+        let lines = galleys(&output);
+        assert!(lines.iter().any(|line| line == "Type"), "{lines:?}");
+        assert!(!lines.iter().any(|line| line == "End color"));
+        // The Type list opens on its value and Linear runs the fill down
+        // into white, as one undo step.
+        let solid = text_pos(&output, "Solid").expect("the Type list") + Vec2::new(4.0, 6.0);
+        let _ = click(&mut shell, &mut view, solid);
+        let output = frame(&mut shell, &mut view, Vec::new());
+        let linear = text_pos(&output, "Linear").expect("the Linear choice") + Vec2::new(4.0, 6.0);
+        let _ = click(&mut shell, &mut view, linear);
+        let gradient = shell
+            .shape()
+            .unwrap()
+            .fill_gradient
+            .clone()
+            .expect("a gradient");
+        assert!(!gradient.radial);
+        assert_eq!(gradient.end, "#FFFFFF");
+        assert!((gradient.angle - 90.0).abs() < f64::EPSILON);
+        let lines = galleys(&frame(&mut shell, &mut view, Vec::new()));
+        assert!(lines.iter().any(|line| line == "End color"), "{lines:?}");
+        assert!(lines.iter().any(|line| line == "90°"), "{lines:?}");
+        shell.undo().unwrap();
+        assert_eq!(shell.shape().unwrap().fill_gradient, None);
+        // Corners that differ open Each corner with a slider each.
+        shell.set_shape_corners(vec![20.0, 0.0, 20.0, 0.0]).unwrap();
+        let _ = frame(&mut shell, &mut view, Vec::new());
+        let lines = galleys(&frame(&mut shell, &mut view, Vec::new()));
+        for label in ["Top left", "Top right", "Bottom right", "Bottom left"] {
+            assert!(lines.iter().any(|line| line == label), "{label}: {lines:?}");
+        }
+        assert_eq!(shell.shape().unwrap().roundness, vec![20.0, 0.0, 20.0, 0.0]);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
     fn the_filters_shelf_shows_one_category_at_a_time() {
         let temp = std::env::temp_dir().join(format!("cutlass-fl-cats-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&temp);
@@ -14953,6 +16934,163 @@ mod tests {
         let output = frame(&mut shell, &mut view, Vec::new());
         assert!(text_pos(&output, "Wipe Left").is_some());
         assert!(text_pos(&output, "Dissolve").is_none());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn shelf_cards_are_square_and_imported_files_stay_wide() {
+        assert_eq!(card_face(false), Vec2::splat(SQUARE_CARD));
+        let wide = card_face(true);
+        assert!(wide.x > wide.y, "{wide:?}");
+        assert!(SQUARE_CARD < 96.0 && wide.x < 144.0, "smaller than before");
+        let temp = std::env::temp_dir().join(format!("cutlass-square-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        cutlass_store::Folder::new(cutlass_model::Draft::empty("draft"))
+            .save(&temp)
+            .unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        let mut view = ViewState::new();
+        view.library_shelf = Shelf::Transitions;
+        let ctx = egui::Context::default();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0)));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: screen,
+                ..Default::default()
+            },
+            |ui| show(&mut shell, ui, &mut view, None),
+        );
+        output.textures_delta.clear();
+        // The first two transition cards sit one square and one gap apart,
+        // and the row under them one square, a name and a gap down.
+        let names: Vec<String> = crate::shell::transition_offers()
+            .iter()
+            .map(|offer| offer.name.to_owned())
+            .collect();
+        let at = |name: &str| text_pos(&output, name).unwrap_or_else(|| panic!("{name}"));
+        let (first, second) = (at(&names[0]), at(&names[1]));
+        assert!((second.x - first.x - (SQUARE_CARD + CARD_GAP)).abs() < 0.5);
+        assert!((second.y - first.y).abs() < 0.5);
+        let below = names
+            .iter()
+            .map(|name| at(name))
+            .find(|pos| pos.y > first.y + 1.0)
+            .expect("a second row");
+        assert!((below.y - first.y - (SQUARE_CARD + CARD_LABEL + CARD_GAP)).abs() < 0.5);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn the_media_shelf_import_button_asks_for_a_file() {
+        let temp = std::env::temp_dir().join(format!("cutlass-import-btn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        cutlass_store::Folder::new(cutlass_model::Draft::empty("draft"))
+            .save(&temp)
+            .unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        let mut view = ViewState::new();
+        view.library_shelf = Shelf::Media;
+        let ctx = egui::Context::default();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0)));
+        let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: screen,
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        shell.open_folder(&temp).unwrap();
+        let output = frame(&mut shell, &mut view, Vec::new());
+        let button = text_pos(&output, "Import").expect("the Import button") + Vec2::new(4.0, 6.0);
+        frame(
+            &mut shell,
+            &mut view,
+            vec![egui::Event::PointerMoved(button)],
+        );
+        // The press asks; the next frame opens the picker File > Import opens.
+        let press = |pressed| egui::Event::PointerButton {
+            pos: button,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        frame(&mut shell, &mut view, vec![press(true), press(false)]);
+        assert!(view.wants_import);
+        // Free stock has nothing to import into.
+        view.wants_import = false;
+        view.library_stock = true;
+        let output = frame(&mut shell, &mut view, Vec::new());
+        assert!(text_pos(&output, "Import").is_none());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn the_text_shelf_brings_in_a_subtitle_file_as_captions() {
+        let temp =
+            std::env::temp_dir().join(format!("cutlass-captions-btn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        cutlass_store::Folder::new(cutlass_model::Draft::empty("draft"))
+            .save(&temp)
+            .unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        let mut view = ViewState::new();
+        view.library_shelf = Shelf::Text;
+        let ctx = egui::Context::default();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0)));
+        let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: screen,
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        shell.open_folder(&temp).unwrap();
+        let output = frame(&mut shell, &mut view, Vec::new());
+        let button =
+            text_pos(&output, "Import captions").expect("the button") + Vec2::new(4.0, 6.0);
+        frame(
+            &mut shell,
+            &mut view,
+            vec![egui::Event::PointerMoved(button)],
+        );
+        let press = |pressed| egui::Event::PointerButton {
+            pos: button,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        frame(&mut shell, &mut view, vec![press(true), press(false)]);
+        assert!(view.wants_captions);
+        view.wants_captions = false;
+        // The file the picker hands back lands as captions.
+        let srt = temp.join("talk.srt");
+        std::fs::write(&srt, "1\n00:00:00,500 --> 00:00:01,500\nHi\n").unwrap();
+        view.dialogs.finish_for_test(Picker::Captions, Some(srt));
+        frame(&mut shell, &mut view, Vec::new());
+        frame(&mut shell, &mut view, Vec::new());
+        let texts: Vec<_> = shell
+            .draft()
+            .unwrap()
+            .materials
+            .texts
+            .iter()
+            .map(|text| text.content.clone())
+            .collect();
+        assert_eq!(texts, ["Hi"]);
         let _ = std::fs::remove_dir_all(&temp);
     }
 
@@ -15043,6 +17181,13 @@ mod tests {
         assert!(after.x < before.x, "{before:?} then {after:?}");
         assert_eq!(after.y, before.y);
         let output = frame(&mut shell, &mut view, Vec::new());
+        // Body effects stay out of the video effects and their chips.
+        let lines = galleys(&output);
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line == "Neon Outline" || line == "Body")
+        );
         let body = text_pos(&output, "Body effects").unwrap() + Vec2::new(4.0, 4.0);
         let press = |pressed| egui::Event::PointerButton {
             pos: body,
@@ -15055,12 +17200,10 @@ mod tests {
         assert_eq!(view.effect_group, BODY_EFFECTS);
         let output = frame(&mut shell, &mut view, Vec::new());
         let lines = galleys(&output);
-        assert!(
-            lines
-                .iter()
-                .any(|line| line == "Effects that follow a body will show here.")
-        );
-        assert!(lines.iter().any(|line| line == "Later"));
+        // The body effects, and none of the others.
+        assert!(lines.iter().any(|line| line == "Neon Outline"), "{lines:?}");
+        assert!(lines.iter().any(|line| line == "Golden Aura"), "{lines:?}");
+        assert!(!lines.iter().any(|line| line == "Later"));
         assert!(text_pos(&output, &first).is_none());
         let _ = std::fs::remove_dir_all(&temp);
     }
@@ -15243,6 +17386,212 @@ mod tests {
     }
 
     #[test]
+    fn the_yours_group_imports_a_sticker_adds_it_and_deletes_it() {
+        let temp = std::env::temp_dir().join(format!("cutlass-yours-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let project = temp.join("Project");
+        cutlass_store::Folder::new(cutlass_model::Draft::empty("draft"))
+            .save(&project)
+            .unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.keep_stickers_folder(temp.join("Stickers"));
+        shell.open_folder(&project).unwrap();
+        let mut view = ViewState::new();
+        view.library_shelf = Shelf::Stickers;
+        view.sticker_group = YOURS;
+        let ctx = egui::Context::default();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 1600.0)));
+        let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: screen,
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let press =
+            |pos: Pos2, button: egui::PointerButton, pressed: bool| egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+        let click = |shell: &mut Shell, view: &mut ViewState, at: Pos2, button| {
+            frame(shell, view, vec![egui::Event::PointerMoved(at)]);
+            frame(
+                shell,
+                view,
+                vec![press(at, button, true), press(at, button, false)],
+            );
+        };
+        let output = frame(&mut shell, &mut view, Vec::new());
+        assert!(
+            text_pos(
+                &output,
+                "Import a picture or animation to keep it here for every project."
+            )
+            .is_some()
+        );
+        let button =
+            text_pos(&output, "Import stickers").expect("the button") + Vec2::new(4.0, 6.0);
+        click(&mut shell, &mut view, button, egui::PointerButton::Primary);
+        assert!(view.wants_sticker);
+        view.wants_sticker = false;
+
+        // The file the picker hands back is kept and shows as a card.
+        let heart = temp.join("Big heart.png");
+        std::fs::write(
+            &heart,
+            cutlass_stickers::sticker("heart").unwrap().bytes().unwrap(),
+        )
+        .unwrap();
+        view.dialogs.finish_for_test(Picker::Sticker, Some(heart));
+        frame(&mut shell, &mut view, Vec::new());
+        let output = frame(&mut shell, &mut view, Vec::new());
+        assert_eq!(shell.notice(), "Added 1 sticker to Yours");
+        assert_eq!(shell.own_stickers().len(), 1);
+        let card = text_pos(&output, "Big heart").expect("the card") - Vec2::new(0.0, 30.0);
+
+        // A click picks it, as the catalog's cards are picked; its id
+        // places it.
+        click(&mut shell, &mut view, card, egui::PointerButton::Primary);
+        assert_eq!(view.library_picked, ["own-sticker:Big heart.png"]);
+        shell.add_sticker(&view.library_picked[0]).unwrap();
+        let draft = shell.draft().unwrap();
+        assert_eq!(draft.materials.videos.len(), 1);
+        assert!(draft.materials.videos[0].path.contains("own-sticker-"));
+
+        // A right click opens its menu, and Delete takes it out of Yours.
+        click(&mut shell, &mut view, card, egui::PointerButton::Secondary);
+        assert!(view.own_sticker_menu.is_some());
+        let output = frame(&mut shell, &mut view, Vec::new());
+        let delete = text_pos(&output, "Delete").expect("the menu") + Vec2::new(4.0, 6.0);
+        click(&mut shell, &mut view, delete, egui::PointerButton::Primary);
+        assert!(shell.own_stickers().is_empty());
+        assert!(view.own_sticker_menu.is_none());
+        assert_eq!(
+            shell.draft().unwrap().materials.videos.len(),
+            1,
+            "the clip stays"
+        );
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn the_brush_draws_freehand_lines_on_the_preview() {
+        let temp = std::env::temp_dir().join(format!("cutlass-brush-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        cutlass_store::Folder::new(cutlass_model::Draft::empty("draft"))
+            .save(&temp)
+            .unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        let mut view = ViewState::new();
+        view.library_shelf = Shelf::Stickers;
+        view.sticker_group = SHAPES;
+        let ctx = egui::Context::default();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 1600.0)));
+        let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: screen,
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let press = |pos: Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        let click = |shell: &mut Shell, view: &mut ViewState, at: Pos2| {
+            frame(shell, view, vec![egui::Event::PointerMoved(at)]);
+            frame(shell, view, vec![press(at, true), press(at, false)]);
+        };
+        let output = frame(&mut shell, &mut view, Vec::new());
+        let card = text_pos(&output, "Draw").expect("the draw card") - Vec2::new(0.0, 30.0);
+        click(&mut shell, &mut view, card);
+        assert!(shell.drawing(), "the card picks up the brush");
+        let lines = galleys(&frame(&mut shell, &mut view, Vec::new()));
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("Drag on the picture to draw"))
+        );
+        // Picking up the pen puts the brush down, and back.
+        shell.start_pen().unwrap();
+        assert!(!shell.drawing());
+        shell.start_drawing().unwrap();
+        assert!(shell.pen().is_none());
+        shell.set_brush_color("#E5484D");
+        shell.set_brush_width(1_000.0);
+        assert_eq!(shell.brush().width, cutlass_editor::STROKE_WIDTHS.1);
+        shell.set_brush_width(12.0);
+
+        let canvas = view.preview_canvas.expect("the preview is drawn");
+        let at = |x: f32, y: f32| canvas.min + canvas.size() * Vec2::new(x, y);
+        let start = at(0.3, 0.6);
+        frame(
+            &mut shell,
+            &mut view,
+            vec![egui::Event::PointerMoved(start)],
+        );
+        frame(&mut shell, &mut view, vec![press(start, true)]);
+        for step in 1..=10 {
+            let x = 0.3 + 0.04 * step as f32;
+            let y = 0.6 + 0.02 * ((step % 3) as f32);
+            frame(
+                &mut shell,
+                &mut view,
+                vec![egui::Event::PointerMoved(at(x, y))],
+            );
+        }
+        assert!(
+            view.draw_trace.len() > 2,
+            "the line shows while it is drawn"
+        );
+        assert!(shell.draft().unwrap().materials.shapes.is_empty());
+        let end = at(0.7, 0.6);
+        frame(
+            &mut shell,
+            &mut view,
+            vec![egui::Event::PointerMoved(end), press(end, false)],
+        );
+        frame(&mut shell, &mut view, Vec::new());
+        let draft = shell.draft().unwrap();
+        assert_eq!(draft.materials.shapes.len(), 1);
+        let shape = &draft.materials.shapes[0];
+        assert!(shape.is_open());
+        assert_eq!(shape.border_color, "#E5484D");
+        assert!((shape.border_width - 12.0).abs() < 1e-9);
+        assert!(shell.drawing(), "the brush stays up for the next line");
+        // One undo takes the line off.
+        shell.undo().unwrap();
+        assert!(shell.draft().unwrap().materials.shapes.is_empty());
+        let key = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut shell, &mut view, vec![key]);
+        assert!(!shell.drawing(), "Escape puts the brush down");
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
     fn the_pen_draws_a_shape_on_the_preview() {
         let temp = std::env::temp_dir().join(format!("cutlass-pen-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&temp);
@@ -15283,8 +17632,9 @@ mod tests {
         let card = text_pos(&output, "Pen").expect("the pen card") - Vec2::new(0.0, 30.0);
         click(&mut shell, &mut view, card);
         assert!(shell.pen().is_some(), "the card picks up the pen");
-        // A click on the empty shelf puts it down, as it unpicks a card.
-        let empty = card + Vec2::new(200.0, 0.0);
+        // A click on the empty shelf puts it down, as it unpicks a card. The
+        // pen is the last card, so the row under it is empty.
+        let empty = card + Vec2::new(0.0, SQUARE_CARD + CARD_LABEL + CARD_GAP);
         click(&mut shell, &mut view, empty);
         assert!(shell.pen().is_none(), "an empty click puts the pen down");
         let rectangle = text_pos(&frame(&mut shell, &mut view, Vec::new()), "Rectangle").unwrap()
@@ -16638,6 +18988,116 @@ mod tests {
     }
 
     #[test]
+    fn a_video_has_camera_tracking_and_an_overlay_video_a_tracking_tab() {
+        let temp = std::env::temp_dir().join(format!("cutlass-camera-tab-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft.canvas_config.width = 1920;
+        draft.canvas_config.height = 1080;
+        draft.duration = Micros(2_000_000);
+        draft.materials.videos.push(cutlass_model::MaterialVideo {
+            id: "m".into(),
+            width: 1920,
+            height: 1080,
+            path: "missing.mp4".into(),
+            ..cutlass_model::MaterialVideo::default()
+        });
+        draft.tracks[0].segments.push(cutlass_model::Segment::new(
+            "v",
+            "m",
+            cutlass_model::TimeRange::new(0, 2_000_000),
+        ));
+        let mut overlay = cutlass_model::Track::main("overlay");
+        overlay.flag = cutlass_model::TrackFlag::SubVideo;
+        overlay.segments.push(cutlass_model::Segment::new(
+            "o",
+            "m",
+            cutlass_model::TimeRange::new(0, 2_000_000),
+        ));
+        draft.tracks.insert(0, overlay);
+        cutlass_store::Folder::new(draft).save(&temp).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        shell.seek(Micros(500_000));
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 2400.0)));
+        let draw = |shell: &mut Shell, view: &mut ViewState| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: screen,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+
+        // The main video: Camera tracking on its Basic page, with the
+        // subject finders, and no Tracking tab of its own.
+        shell.select(Some("v".into()));
+        let _ = draw(&mut shell, &mut view);
+        let output = draw(&mut shell, &mut view);
+        assert!(
+            !galleys(&output)
+                .iter()
+                .any(|line| line.contains("widget ID")),
+            "{:?}",
+            galleys(&output)
+        );
+        // Shut like the other sections until its name is clicked.
+        let name = text_pos(&output, "Camera tracking").expect("Camera tracking");
+        click(&ctx, name + Vec2::new(4.0, 4.0), &mut shell, &mut view);
+        let output = draw(&mut shell, &mut view);
+        let lines = galleys(&output);
+        for label in [
+            "Face",
+            "Body",
+            "Hand",
+            "Custom",
+            "Fit to canvas",
+            "Lock object size",
+            "Blur canvas",
+        ] {
+            assert!(lines.iter().any(|line| line == label), "{label}: {lines:?}");
+        }
+        assert!(!lines.iter().any(|line| line == "Tracking"), "{lines:?}");
+        let custom = text_pos(&output, "Custom").expect("the Custom tile");
+        click(&ctx, custom + Vec2::new(4.0, 4.0), &mut shell, &mut view);
+        assert!(shell.camera_setting_up(), "Custom starts camera tracking");
+        let tracking = shell.tracking().expect("set up").clone();
+        assert_eq!(tracking.segment_id, SegmentId::new("v"));
+        assert!(tracking.followers.is_empty());
+        let output = draw(&mut shell, &mut view);
+        let cancel =
+            text_pos(&output, "Cancel").unwrap_or_else(|| panic!("Cancel: {:?}", galleys(&output)));
+        click(&ctx, cancel + Vec2::new(4.0, 4.0), &mut shell, &mut view);
+        assert!(shell.tracking().is_none());
+
+        // The overlay video: a Tracking tab whose Motion tracking follows
+        // the main video under it.
+        shell.select(Some("o".into()));
+        let _ = draw(&mut shell, &mut view);
+        let output = draw(&mut shell, &mut view);
+        let tab = text_pos(&output, "Tracking").expect("the overlay's Tracking tab");
+        click(&ctx, tab + Vec2::new(4.0, 4.0), &mut shell, &mut view);
+        let output = draw(&mut shell, &mut view);
+        let motion = text_pos(&output, "Motion tracking").expect("the Motion tracking tile");
+        click(&ctx, motion + Vec2::new(4.0, 4.0), &mut shell, &mut view);
+        let tracking = shell.tracking().expect("a track is being set up").clone();
+        assert_eq!(
+            tracking.segment_id,
+            SegmentId::new("v"),
+            "the video under it"
+        );
+        assert_eq!(tracking.followers, vec![SegmentId::new("o")]);
+        assert!(tracking.camera.is_none());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
     fn a_sticker_follows_a_box_drawn_from_its_tracking_tab_and_stops() {
         let temp = std::env::temp_dir().join(format!("cutlass-follow-tab-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&temp);
@@ -16692,11 +19152,16 @@ mod tests {
         click(&ctx, tab + Vec2::new(4.0, 4.0), &mut shell, &mut view);
         let output = draw(&mut shell, &mut view);
         let lines = galleys(&output);
+        // The item's tab picks Motion tracking; the subject finders belong
+        // to the video's camera tracking.
         for label in ["Face", "Body", "Hand", "Custom"] {
-            assert!(lines.iter().any(|line| line == label), "{label}: {lines:?}");
+            assert!(
+                !lines.iter().any(|line| line == label),
+                "{label}: {lines:?}"
+            );
         }
-        let custom = text_pos(&output, "Custom").expect("the Custom tile");
-        click(&ctx, custom + Vec2::new(4.0, 4.0), &mut shell, &mut view);
+        let motion = text_pos(&output, "Motion tracking").expect("the Motion tracking tile");
+        click(&ctx, motion + Vec2::new(4.0, 4.0), &mut shell, &mut view);
         let tracking = shell.tracking().expect("a track is being set up").clone();
         assert_eq!(
             tracking.segment_id,
@@ -16704,11 +19169,12 @@ mod tests {
             "the video under it"
         );
         assert_eq!(tracking.followers, vec![SegmentId::new("s")]);
+        assert!(tracking.canvas_box.is_some(), "the box starts on the item");
         let output = draw(&mut shell, &mut view);
         assert!(
             galleys(&output)
                 .iter()
-                .any(|line| line.starts_with("Drag a box") || line.starts_with("Click the subject")),
+                .any(|line| line.starts_with("Drag the box onto the subject")),
             "{:?}",
             galleys(&output)
         );
@@ -16738,6 +19204,7 @@ mod tests {
         };
         shell
             .apply(cutlass_session::Request::Track {
+                with: Default::default(),
                 target: "v".into(),
                 followers: vec!["s".into()],
                 tracking_id: "t".into(),
@@ -16916,6 +19383,286 @@ mod tests {
     }
 
     #[test]
+    fn a_clip_in_3d_is_picked_and_dragged_where_its_camera_shows_it() {
+        let (temp, mut shell, mut view, ctx) = stage_window("stage-space");
+        let placed = view.preview_canvas.expect("the canvas");
+        let size = Vec2::new(1920.0, 1080.0);
+        // Pushed back as far again as the camera stands, the half-size
+        // overlay is drawn a quarter of the canvas wide, round the middle.
+        shell
+            .apply(cutlass_session::Request::SetSpace {
+                segment_id: SegmentId::new("over"),
+                on: true,
+                z: -cutlass_model::CAMERA_REACH,
+                rotation_x: 0.0,
+                rotation_y: 0.0,
+            })
+            .unwrap();
+        // The top view folded, so it covers none of this small preview.
+        view.scene_map.shut = true;
+        frame_once(&ctx, Vec::new(), &mut shell, &mut view);
+        // Inside its flat box but outside what is drawn: the clip under it.
+        click(
+            &ctx,
+            screen_point(placed, size, (700.0, 350.0)),
+            &mut shell,
+            &mut view,
+        );
+        assert_eq!(shell.selected().map(|id| id.as_str()), Some("under"));
+        click(
+            &ctx,
+            screen_point(placed, size, (760.0, 430.0)),
+            &mut shell,
+            &mut view,
+        );
+        assert_eq!(shell.selected().map(|id| id.as_str()), Some("over"));
+        // The box drawn round it is the one the camera shows.
+        let stage = shell.stage_box(&SegmentId::new("over")).unwrap();
+        let (corners, _, _) = stage_handles(&stage, placed, size, view.preview_frame).unwrap();
+        let top_left = screen_point(placed, size, (720.0, 405.0));
+        assert!(corners[0].distance(top_left) < 0.01, "{corners:?}");
+        // A drag moves it twice as far flat, so it stays under the pointer.
+        let from = screen_point(placed, size, (960.0, 540.0));
+        let to = screen_point(placed, size, (1060.0, 490.0));
+        drag(&ctx, from, to, &mut shell, &mut view);
+        let (x, y, _, _) = stage_pose(&shell, "over");
+        let px = 2.0 * 1920.0 / f64::from(placed.width());
+        assert!((x * 960.0 - 200.0).abs() <= px, "{x}");
+        assert!((y * 540.0 - 100.0).abs() <= px, "{y}");
+        let moved = shell.stage_box(&SegmentId::new("over")).unwrap().middle();
+        assert!(
+            (moved.0 - 1060.0).abs() <= px && (moved.1 - 490.0).abs() <= px,
+            "{moved:?}"
+        );
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn the_camera_panel_eases_the_cameras_keys_between_two() {
+        let (temp, mut shell, mut view, ctx) = stage_window("camera-graphs");
+        shell.add_camera("camera:cutlass-camera-push-in").unwrap();
+        // Depth keyed at 0.2 s and 0.8 s; the playhead between them.
+        shell.seek(Micros(200_000));
+        shell
+            .toggle_setting_key(crate::shell::KeyedSetting::Depth)
+            .unwrap();
+        shell.seek(Micros(800_000));
+        shell.set_camera_depth(0.5).unwrap();
+        shell.seek(Micros(500_000));
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 1400.0)));
+        let mut frame = |shell: &mut Shell| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: screen,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, &mut view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        frame(&mut shell);
+        let output = frame(&mut shell);
+        assert!(text_pos(&output, "Graphs").is_some(), "the Graphs row");
+        // Past the last key there is no span to ease.
+        shell.seek(Micros(900_000));
+        frame(&mut shell);
+        let output = frame(&mut shell);
+        assert!(text_pos(&output, "Graphs").is_none());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn the_camera_panel_shows_how_soft_and_where_the_camera_focuses() {
+        let (temp, mut shell, mut view, ctx) = stage_window("camera-focus");
+        shell.add_camera("camera:cutlass-camera-push-in").unwrap();
+        shell.set_camera_blur(0.35).unwrap();
+        shell.set_camera_focus(-0.25).unwrap();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 1400.0)));
+        let mut frame = |shell: &mut Shell| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: screen,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, &mut view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        frame(&mut shell);
+        let output = frame(&mut shell);
+        // Under Lens, a Focus section: Blur, then the depth kept sharp in
+        // canvas pixels as a clip's depth shows, a quarter of half the
+        // 1920 width behind.
+        let lens = text_pos(&output, "Lens").expect("the Lens section");
+        let blur = text_pos(&output, "Blur").expect("the Blur row");
+        assert!(blur.y > lens.y);
+        assert!(text_pos(&output, "35%").is_some(), "the blur shown");
+        assert!(text_pos(&output, "-240").is_some(), "the focus shown");
+        // Under them the iris, round until it is given blades.
+        let iris = text_pos(&output, "Iris").expect("the Iris row");
+        assert!(iris.y > blur.y);
+        assert!(text_pos(&output, "Round").is_some());
+        shell.set_camera_blades(6).unwrap();
+        frame(&mut shell);
+        let output = frame(&mut shell);
+        assert!(text_pos(&output, "6 blades").is_some());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn a_small_preview_starts_with_the_scene_map_folded_until_it_is_opened() {
+        use egui_kittest::kittest::Queryable;
+        let (temp, mut shell, _, _) = stage_window("scene-small");
+        shell
+            .apply(cutlass_session::Request::SetSpace {
+                segment_id: SegmentId::new("over"),
+                on: true,
+                z: -0.5,
+                rotation_x: 0.0,
+                rotation_y: 0.0,
+            })
+            .unwrap();
+        let mut view = ViewState::new();
+        view.library_shelf = Shelf::Filters;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1180.0, 800.0))
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, view),
+            );
+        harness.run_steps(2);
+        let frame = harness.state().1.preview_frame;
+        assert!((200.0..400.0).contains(&frame.width()), "{frame:?}");
+        assert!(
+            harness.state().1.scene_map.shut,
+            "folded on a small preview"
+        );
+        // Opened by hand, it stays open, drawn smaller than on a wide one.
+        harness.get_by_label("Top view").click();
+        harness.run_steps(3);
+        let state = &harness.state().1.scene_map;
+        assert!(!state.shut && state.chosen);
+        let drawn = state.drawn.expect("drawn open");
+        assert!(
+            drawn.width() < 220.0 && frame.contains_rect(drawn),
+            "{drawn:?}"
+        );
+        drop(harness);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn the_scene_maps_tabs_show_the_side_and_the_arrow_folds_it() {
+        use egui_kittest::kittest::Queryable;
+        let (temp, mut shell, _, _) = stage_window("scene-tabs");
+        shell
+            .apply(cutlass_session::Request::SetSpace {
+                segment_id: SegmentId::new("over"),
+                on: true,
+                z: -0.5,
+                rotation_x: 0.0,
+                rotation_y: 0.0,
+            })
+            .unwrap();
+        let mut view = ViewState::new();
+        view.library_shelf = Shelf::Filters;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1280.0, 800.0))
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, view),
+            );
+        harness.run_steps(2);
+        assert_eq!(
+            harness.state().1.scene_map.view,
+            cutlass_editor::MapView::Top
+        );
+        harness.get_by_label("Side view").click();
+        harness.run_steps(2);
+        assert_eq!(
+            harness.state().1.scene_map.view,
+            cutlass_editor::MapView::Side
+        );
+        harness.get_by_label("Fold the map").click();
+        harness.run_steps(2);
+        assert!(harness.state().1.scene_map.shut);
+        // A tab opens a folded map on its view.
+        harness.get_by_label("Top view").click();
+        harness.run_steps(2);
+        let state = &harness.state().1.scene_map;
+        assert!(!state.shut);
+        assert_eq!(state.view, cutlass_editor::MapView::Top);
+        drop(harness);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn a_pinch_zooms_the_scene_map_and_a_double_click_fits_it_again() {
+        let (temp, mut shell, _, _) = stage_window("scene-zoom");
+        shell
+            .apply(cutlass_session::Request::SetSpace {
+                segment_id: SegmentId::new("over"),
+                on: true,
+                z: -0.5,
+                rotation_x: 0.0,
+                rotation_y: 0.0,
+            })
+            .unwrap();
+        let mut view = ViewState::new();
+        view.library_shelf = Shelf::Filters;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1280.0, 800.0))
+            // Steps short enough for two clicks to make a double-click.
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, view),
+            );
+        harness.run_steps(2);
+        let room = scene::open_room(harness.state().1.preview_frame);
+        let whole = harness.state().1.scene_map.shown.unwrap().fit;
+        let preview = harness.state().1.preview_zoom;
+        // A pinch over the map: twice as large about the pointer, and the
+        // preview under it left as it was.
+        let pos = room.center() + Vec2::new(30.0, 10.0);
+        let under = whole.scene(room, pos);
+        harness.hover_at(pos);
+        harness.run_steps(1);
+        harness.event(egui::Event::Zoom(2.0));
+        harness.run_steps(2);
+        let state = &harness.state().1;
+        let zoomed = state.scene_map.zoom.expect("zoomed").fit;
+        assert!(zoomed.screen(room, under).distance(pos) < 0.5);
+        assert!(
+            zoomed
+                .zoomed(room, pos, 0.5, 0.0, f32::MAX)
+                .screen(room, under)
+                .distance(pos)
+                < 0.5
+        );
+        assert_eq!(state.preview_zoom, preview, "the preview is not zoomed");
+        assert_ne!(zoomed, whole);
+        // A double-click on empty map fits the scene again.
+        let empty = room.left_top() + Vec2::new(4.0, 4.0);
+        harness.hover_at(empty);
+        harness.run_steps(1);
+        for pressed in [true, false, true, false] {
+            harness.event(egui::Event::PointerButton {
+                pos: empty,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        harness.run_steps(2);
+        assert_eq!(harness.state().1.scene_map.zoom, None);
+        drop(harness);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
     fn dragging_a_corner_scales_and_the_knob_turns_the_selected_clip() {
         let (temp, mut shell, mut view, ctx) = stage_window("stage-grips");
         let placed = view.preview_canvas.expect("the canvas");
@@ -16934,7 +19681,7 @@ mod tests {
         // The knob sits below the middle of the bottom edge. Dragging it
         // round to the left of the centre is a quarter turn clockwise.
         let stage = shell.stage_box(&over).unwrap();
-        let (_, _, knob) = stage_handles(&stage, placed, size, view.preview_frame);
+        let (_, _, knob) = stage_handles(&stage, placed, size, view.preview_frame).unwrap();
         let center = screen_point(placed, size, (stage.center_x, stage.center_y));
         let left = center - Vec2::new(knob.y - center.y, 0.0);
         drag(&ctx, knob, left, &mut shell, &mut view);
@@ -17020,6 +19767,78 @@ mod tests {
     }
 
     #[test]
+    fn a_clip_in_3d_is_tipped_and_turned_by_its_knobs_on_the_preview() {
+        let (temp, mut shell, mut view, ctx) = stage_window("stage-knobs");
+        let placed = view.preview_canvas.expect("the canvas");
+        let size = Vec2::new(1920.0, 1080.0);
+        let over = SegmentId::new("over");
+        shell.select(Some(over.clone()));
+        // The top view folded, so it covers none of this small preview.
+        view.scene_map.shut = true;
+        frame_once(&ctx, Vec::new(), &mut shell, &mut view);
+        // Flat, it has no 3D knobs.
+        let stage = shell.stage_box(&over).unwrap();
+        let [(_, tilt), _] = space_handles(&stage, placed, size, view.preview_frame).unwrap();
+        assert_ne!(
+            grip_at(&shell, Some(&stage), placed, size, view.preview_frame, tilt),
+            Some(StageGrip::Tilt)
+        );
+        shell.set_clip_in_3d(true).unwrap();
+        frame_once(&ctx, Vec::new(), &mut shell, &mut view);
+        let stage = shell.stage_box(&over).unwrap();
+        let [(top, tilt), (right, swivel)] =
+            space_handles(&stage, placed, size, view.preview_frame).unwrap();
+        // Above the top edge and past the right one.
+        assert!(
+            tilt.y < top.y && (tilt.x - top.x).abs() < 1e-3,
+            "{top:?} {tilt:?}"
+        );
+        assert!(swivel.x > right.x && (swivel.y - right.y).abs() < 1e-3);
+        assert_eq!(
+            grip_at(&shell, Some(&stage), placed, size, view.preview_frame, tilt),
+            Some(StageGrip::Tilt)
+        );
+        assert_eq!(
+            grip_at(
+                &shell,
+                Some(&stage),
+                placed,
+                size,
+                view.preview_frame,
+                swivel
+            ),
+            Some(StageGrip::Swivel)
+        );
+        // Down 40 points tips it 20 degrees, in one undo step.
+        let before = shell.clip_space().unwrap();
+        drag(
+            &ctx,
+            tilt,
+            tilt + Vec2::new(0.0, 40.0),
+            &mut shell,
+            &mut view,
+        );
+        let tipped = shell.clip_space().unwrap();
+        assert!((tipped.tilt - 20.0).abs() < 1e-3, "{tipped:?}");
+        assert_eq!((tipped.turn, tipped.z), (0.0, 0.0));
+        assert_eq!(shell.selected(), Some(&over));
+        shell.undo().unwrap();
+        assert_eq!(shell.clip_space().unwrap(), before);
+        // Left 30 points turns the right edge 15 degrees away.
+        drag(
+            &ctx,
+            swivel,
+            swivel - Vec2::new(30.0, 0.0),
+            &mut shell,
+            &mut view,
+        );
+        let turned = shell.clip_space().unwrap();
+        assert!((turned.turn - 15.0).abs() < 1e-3, "{turned:?}");
+        assert_eq!(turned.tilt, 0.0);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
     fn a_turned_clips_handles_follow_its_turn() {
         let stage = cutlass_editor::StageBox {
             segment_id: SegmentId::new("c"),
@@ -17028,10 +19847,11 @@ mod tests {
             width: 400.0,
             height: 200.0,
             turn: 90.0,
+            seen: None,
         };
         let placed = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
         let size = Vec2::new(1920.0, 1080.0);
-        let (corners, bottom, knob) = stage_handles(&stage, placed, size, placed);
+        let (corners, bottom, knob) = stage_handles(&stage, placed, size, placed).unwrap();
         // A quarter turn clockwise puts the bottom edge on the left.
         assert!((bottom.x - 860.0).abs() < 1e-3 && (bottom.y - 540.0).abs() < 1e-3);
         assert!((knob.x - (860.0 - STAGE_TURN_OFFSET)).abs() < 1e-3);
@@ -17043,7 +19863,7 @@ mod tests {
             turn: 0.0,
             ..stage.clone()
         };
-        let (_, bottom, inside) = stage_handles(&full, placed, size, placed);
+        let (_, bottom, inside) = stage_handles(&full, placed, size, placed).unwrap();
         assert_eq!(inside, bottom - Vec2::new(0.0, STAGE_TURN_OFFSET));
         assert_eq!(
             stage_grip(Some(&stage), placed, size, placed, knob),
@@ -17445,6 +20265,104 @@ mod tests {
     }
 
     #[test]
+    fn shift_keeps_a_clip_drag_on_its_row_or_at_its_time() {
+        let temp = std::env::temp_dir().join(format!("cutlass-axislock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft.tracks[0].segments.push(cutlass_model::Segment::new(
+            "a",
+            "color",
+            cutlass_model::TimeRange::new(0, 4_000_000),
+        ));
+        cutlass_store::Folder::new(draft).save(&temp).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        let id = SegmentId::new("a");
+        // Taken 30 points into a clip drawn from (100, 200) on row 2.
+        let home = Rect::from_min_size(Pos2::new(100.0, 200.0), Vec2::new(300.0, 40.0));
+        shell.begin_clip_drag(id.clone(), None, (130.0, 210.0), (30.0, 10.0));
+        let free = held_on_axis(&mut shell, &id, Pos2::new(260.0, 250.0), (home, 2));
+        assert_eq!(free, (Pos2::new(260.0, 250.0), None), "nothing held");
+
+        shell.set_drag_keys(cutlass_editor::DragKeys {
+            lock_axis: true,
+            ..cutlass_editor::DragKeys::default()
+        });
+        // Further across than down: the clip stays on its row.
+        let across = held_on_axis(&mut shell, &id, Pos2::new(260.0, 250.0), (home, 2));
+        assert_eq!(across, (Pos2::new(260.0, 210.0), Some(LaneSpot::On(2))));
+        assert!(!shell.drag_keys().no_snap);
+        // Further down than across: it stays at its own time, unsnapped.
+        let down = held_on_axis(&mut shell, &id, Pos2::new(150.0, 330.0), (home, 2));
+        assert_eq!(down, (Pos2::new(130.0, 330.0), None));
+        assert!(shell.drag_keys().no_snap);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn a_dragged_clip_leaves_its_place_empty_and_lands_in_a_faint_slot() {
+        let temp = std::env::temp_dir().join(format!("cutlass-dragslot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft.canvas_config.width = 2;
+        draft.canvas_config.height = 1;
+        draft.tracks[0].segments.push(cutlass_model::Segment::new(
+            "a",
+            "color",
+            cutlass_model::TimeRange::new(0, 4_000_000),
+        ));
+        cutlass_store::Folder::new(draft).save(&temp).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        let card = &cutlass_editor::effect_cards()[0];
+        shell.add_effect(&card.id).unwrap();
+        // Unselected, so the inspector does not show the name too.
+        shell.select(None);
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let mut frame = |shell: &mut Shell| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, &mut view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        frame(&mut shell);
+        let (row, effect, name) = shell
+            .lanes()
+            .iter()
+            .enumerate()
+            .find(|(_, lane)| lane.kind == cutlass_model::TrackType::Effect)
+            .map(|(row, lane)| (row, lane.clips[0].id.clone(), lane.clips[0].name.clone()))
+            .expect("the effect's lane");
+        let name = name.as_str();
+        // At rest the clip shows its name in its chip.
+        assert!(text_pos(&frame(&mut shell), name).is_some());
+
+        // Held in a drag, its place is empty and the spot it lands on is
+        // an unlabelled slot; only the copy under the pointer is named.
+        shell.begin_clip_drag(effect.clone(), None, (0.0, 0.0), (0.0, 0.0));
+        shell.preview_move(
+            effect.clone(),
+            2_000_000.0 * shell.pixel_size(),
+            editor_lane_y(row),
+        );
+        assert!(shell.moving(&effect));
+        assert!(text_pos(&frame(&mut shell), name).is_none());
+
+        // Called off, it is back.
+        shell.cancel_clip_drag();
+        assert!(text_pos(&frame(&mut shell), name).is_some());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
     fn a_right_click_in_a_gap_offers_close_gap_and_closes_it() {
         let temp = std::env::temp_dir().join(format!("cutlass-gap-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&temp);
@@ -17823,6 +20741,100 @@ mod tests {
         );
         assert_eq!(shell.draft().unwrap().tracks, before);
         assert_eq!(shell.revision(), revision);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn option_dragging_a_clip_slips_its_media_and_keeps_its_place() {
+        let temp = std::env::temp_dir().join(format!("cutlass-slip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft.config.maintrack_adsorb = false;
+        draft.canvas_config.width = 2;
+        draft.canvas_config.height = 1;
+        draft.materials.videos.push(cutlass_model::MaterialVideo {
+            id: "v".into(),
+            path: "v.mp4".to_owned(),
+            duration: Micros(10_000_000),
+            ..cutlass_model::MaterialVideo::default()
+        });
+        let mut clip = cutlass_model::Segment::new(
+            "segment",
+            "v",
+            cutlass_model::TimeRange::new(0, 2_000_000),
+        );
+        clip.source_range = Some(cutlass_model::TimeRange::new(4_000_000, 2_000_000));
+        draft.tracks[0].segments.push(clip);
+        cutlass_store::Folder::new(draft).save(&temp).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0)));
+        let option = egui::Modifiers {
+            alt: true,
+            ..egui::Modifiers::default()
+        };
+        let press = |pos: Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: option,
+        };
+        let frame = |events: Vec<egui::Event>, shell: &mut Shell, view: &mut ViewState| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: screen,
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let output = frame(Vec::new(), &mut shell, &mut view);
+        // The library names the file too; the clip's name is the lowest.
+        let from = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| shape_pos(&clipped.shape, "v.mp4"))
+            .max_by(|a, b| a.y.total_cmp(&b.y))
+            .expect("clip")
+            + Vec2::new(60.0, 0.0);
+        let to = from - Vec2::new(100.0, 0.0);
+        let before = shell.draft().unwrap().tracks[0].segments[0].clone();
+        frame(
+            vec![
+                egui::Event::ModifiersChanged(option),
+                egui::Event::PointerMoved(from),
+                press(from, true),
+            ],
+            &mut shell,
+            &mut view,
+        );
+        let output = frame(vec![egui::Event::PointerMoved(to)], &mut shell, &mut view);
+        assert!(shell.move_preview().is_none(), "the clip does not move");
+        let shift = (100.0 / shell.pixel_size()).round() as i64;
+        assert!(shift > 0);
+        let label = format!("Slip {:+.2} s", shift as f64 / 1_000_000.0);
+        assert!(text_pos(&output, &label).is_some(), "{label}");
+        frame(
+            vec![egui::Event::PointerMoved(to), press(to, false)],
+            &mut shell,
+            &mut view,
+        );
+        frame(Vec::new(), &mut shell, &mut view);
+        let after = shell.draft().unwrap().tracks[0].segments[0].clone();
+        assert_eq!(after.target, before.target, "same place, same length");
+        assert_eq!(
+            after.source_range,
+            Some(cutlass_model::TimeRange::new(4_000_000 + shift, 2_000_000))
+        );
+        assert!(!shell.slipping(&"segment".into()));
+        shell.undo().unwrap();
+        assert_eq!(shell.draft().unwrap().tracks[0].segments[0], before);
         let _ = std::fs::remove_dir_all(&temp);
     }
 
@@ -19182,8 +22194,12 @@ mod tests {
     fn the_export_dialog_names_its_file_by_what_it_writes_and_reads_a_typed_bitrate() {
         let mut view = ViewState::new();
         assert_eq!(export_extension(&view), "mp4");
-        view.export_mov = true;
+        view.export_format = cutlass_export::MovieFormat::Mov;
         assert_eq!(export_extension(&view), "mov");
+        for format in cutlass_export::MovieFormat::ALL {
+            view.export_format = format;
+            assert_eq!(export_extension(&view), format.extension());
+        }
         view.export.picture = false;
         assert_eq!(export_extension(&view), "m4a");
         view.export.audio.codec = cutlass_decode::CodecId::Alac;
@@ -19192,7 +22208,7 @@ mod tests {
         assert_eq!(export_extension(&view), "m4a");
         view.export.audio.codec = cutlass_decode::CodecId::Eac3;
         assert_eq!(export_extension(&view), "m4a");
-        view.export_mov = false;
+        view.export_format = cutlass_export::MovieFormat::Mp4;
         view.export.picture = true;
         assert_eq!(export_extension(&view), "mp4");
         view.export.picture = false;
@@ -19828,6 +22844,94 @@ mod tests {
         assert!(painted.contains("Check for updates"), "{painted}");
     }
 
+    /// The arrow beside Transcribe opens on the settings' model, and a
+    /// pick there is this caption's, not the settings'.
+    #[test]
+    fn transcribe_options_pick_a_model_for_one_caption() {
+        use cutlass_model::{MaterialAudio, Segment, TimeRange, Track, TrackType};
+        use cutlass_speech::model::{PARAKEET, WHISPER};
+        use egui_kittest::kittest::Queryable;
+
+        let temp =
+            std::env::temp_dir().join(format!("cutlass-transcribe-with-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft.materials.audios.push(MaterialAudio {
+            id: "song".into(),
+            path: temp.join("missing.wav").display().to_string(),
+            ..MaterialAudio::default()
+        });
+        let mut track = Track::main("a");
+        track.kind = TrackType::Audio;
+        track
+            .segments
+            .push(Segment::new("sound", "song", TimeRange::new(0, 1_000_000)));
+        draft.tracks.push(track);
+        cutlass_store::Folder::new(draft).save(&temp).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        shell.select(Some(SegmentId::new("sound")));
+        assert!(shell.transcribe_enabled());
+        // With `CUTLASS_RENDER_DIR` set the open menu is painted by the
+        // real renderer and kept there to look at.
+        let keep = std::env::var_os("CUTLASS_RENDER_DIR").map(std::path::PathBuf::from);
+        let builder = egui_kittest::Harness::builder().with_size(Vec2::new(1280.0, 800.0));
+        let builder = if keep.is_some() {
+            builder.wgpu()
+        } else {
+            builder
+        };
+        let mut harness = builder.build_ui_state(
+            |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+            (shell, {
+                // The empty media shelf's line has a glyph the test fonts lack.
+                let mut view = ViewState::new();
+                view.library_shelf = Shelf::Filters;
+                view
+            }),
+        );
+        harness.run_steps(2);
+        harness.get_by_label("Transcribe options").click();
+        harness.run_steps(2);
+        assert_eq!(
+            harness.state().1.transcribe_with,
+            Some((PARAKEET.id.to_owned(), String::new()))
+        );
+        // Parakeet hears English only, so no languages are offered yet.
+        assert!(harness.query_by_label("Search languages").is_none());
+        let whisper = harness
+            .query_all_by_label_contains(WHISPER.short)
+            .next()
+            .expect("the Whisper row");
+        whisper.click();
+        harness.run_steps(2);
+        assert_eq!(
+            harness.state().1.transcribe_with,
+            Some((WHISPER.id.to_owned(), String::new()))
+        );
+        harness.get_by_label("Search languages").click();
+        harness.run_steps(1);
+        harness.get_by_label("Search languages").type_text("fren");
+        harness.run_steps(2);
+        assert!(harness.query_by_label("German").is_none());
+        if let Some(dir) = &keep {
+            std::fs::create_dir_all(dir).unwrap();
+            let image = window_image(&mut harness);
+            image.save(dir.join("transcribe-options.png")).unwrap();
+        }
+        harness.get_by_label("French").click();
+        harness.run_steps(2);
+        assert_eq!(
+            harness.state().1.transcribe_with,
+            Some((WHISPER.id.to_owned(), "fr".to_owned()))
+        );
+        // The settings are left as they were.
+        assert_eq!(harness.state().0.speech_choice(), (&PARAKEET, None));
+        drop(harness);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
     /// The arrow beside Linkage opens its settings; Done keeps the ticked
     /// kinds and Cancel leaves them.
     #[test]
@@ -19878,6 +22982,475 @@ mod tests {
         assert!(!kinds.audio);
         assert!(kinds.text && kinds.overlay);
         assert!(harness.state().1.linkage_kinds.is_none());
+        drop(harness);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    /// The Camera shelf in the drawn window: its cards, then a click on
+    /// Orbit Left over a flat photo and a card, the preview at the start and
+    /// near the end of the move. Run by hand with `--ignored`; with
+    /// `CUTLASS_RENDER_DIR` set the window pictures are kept there, and the
+    /// photos are read from `CUTLASS_CAMERA_ASSETS` (`floor.png`, `card1.png`).
+    #[test]
+    #[ignore = "draws the window with the real renderer"]
+    fn the_camera_shelf_in_the_drawn_window() {
+        use egui_kittest::kittest::Queryable;
+        let Some(assets) = std::env::var_os("CUTLASS_CAMERA_ASSETS").map(std::path::PathBuf::from)
+        else {
+            return;
+        };
+        let temp =
+            std::env::temp_dir().join(format!("cutlass-camera-shelf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let mut draft = cutlass_model::Draft::empty("draft");
+        let mut add = |id: &str, file: &str, size: (i32, i32)| {
+            let mut photo = cutlass_model::MaterialVideo::new(id);
+            photo.kind = "photo".into();
+            (photo.width, photo.height) = size;
+            photo.duration = Micros(10_000_000);
+            photo.path = temp.join(file).display().to_string();
+            draft.materials.videos.push(photo);
+        };
+        add("floor", "floor.png", (1920, 1080));
+        add("card", "card1.png", (960, 640));
+        let mut floor = cutlass_model::Segment::new(
+            "floor",
+            "floor",
+            cutlass_model::TimeRange::new(0, 6_000_000),
+        );
+        floor.source_range = Some(cutlass_model::TimeRange::new(0, 6_000_000));
+        draft.tracks[0].segments.push(floor);
+        let mut over = cutlass_model::Track::main(TrackId::new("over"));
+        over.flag = cutlass_model::TrackFlag::SubVideo;
+        let mut card = cutlass_model::Segment::new(
+            "card",
+            "card",
+            cutlass_model::TimeRange::new(0, 6_000_000),
+        );
+        card.source_range = Some(cutlass_model::TimeRange::new(0, 6_000_000));
+        card.uniform_scale.value = 0.5;
+        card.clip.scale.x = 0.5;
+        card.clip.scale.y = 0.5;
+        over.segments.push(card);
+        draft.tracks.insert(0, over);
+        std::fs::create_dir_all(&temp).unwrap();
+        for file in ["floor.png", "card1.png"] {
+            std::fs::copy(assets.join(file), temp.join(file)).unwrap();
+        }
+        cutlass_store::Folder::new(draft).save(&temp).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        let mut view = ViewState::new();
+        view.library_shelf = Shelf::Camera;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1600.0, 1000.0))
+            .allow_missing_glyphs()
+            .wgpu()
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, view),
+            );
+        let keep = std::env::var_os("CUTLASS_RENDER_DIR").map(std::path::PathBuf::from);
+        let picture = |harness: &mut egui_kittest::Harness<'_, (Shell, ViewState)>, name: &str| {
+            for _ in 0..40 {
+                harness.run_steps(1);
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            let image = window_image(harness);
+            if let Some(dir) = &keep {
+                std::fs::create_dir_all(dir).unwrap();
+                image.save(dir.join(format!("{name}.png"))).unwrap();
+            }
+        };
+        picture(&mut harness, "shelf");
+        // A card under the pointer plays its move over a little scene.
+        // Where the shelf lays those cards out in this window.
+        for (name, card) in [
+            ("push-in", Pos2::new(140.0, 150.0)),
+            ("orbit-right", Pos2::new(140.0, 268.0)),
+            ("tilt-reveal", Pos2::new(234.0, 268.0)),
+        ] {
+            harness.hover_at(card);
+            picture(&mut harness, &format!("peek-{name}"));
+        }
+        harness.hover_at(Pos2::new(800.0, 900.0));
+        // What the card's add button does.
+        harness
+            .state_mut()
+            .0
+            .add_camera("camera:cutlass-camera-push-in")
+            .unwrap();
+        harness.run_steps(2);
+        let floor_scale = |harness: &egui_kittest::Harness<'_, (Shell, ViewState)>| {
+            harness
+                .state()
+                .0
+                .draft()
+                .unwrap()
+                .tracks
+                .iter()
+                .flat_map(|track| &track.segments)
+                .find(|segment| segment.id.as_str() == "floor")
+                .unwrap()
+                .uniform_scale
+                .value
+        };
+        let spread = floor_scale(&harness);
+        // The scene is spread for Push In. Orbit Left set on its own shows
+        // the floor's edges at the end of the orbit.
+        let camera_id = harness.state().0.selected().cloned().unwrap();
+        harness
+            .state_mut()
+            .0
+            .apply(cutlass_session::Request::SetCameraPreset {
+                segment_id: camera_id,
+                preset: Some("cutlass-camera-orbit-left".to_owned()),
+            })
+            .unwrap();
+        harness.state_mut().0.seek(Micros(3_900_000));
+        picture(&mut harness, "uncovered");
+        harness.state_mut().0.undo().unwrap();
+        harness.state_mut().0.seek(Micros(0));
+        picture(&mut harness, "push-in");
+        // Depth of field: the dropped move draws the floor, a row back, a
+        // little soft and the card sharp; pulled to the floor at full blur,
+        // the card goes soft instead.
+        let focus = harness.state().0.camera().unwrap().focus;
+        assert_eq!(
+            (focus.depth, focus.blur),
+            (0.0, cutlass_session::SPREAD_BLUR)
+        );
+        harness.state_mut().0.set_camera_blur(1.0).unwrap();
+        picture(&mut harness, "focus-front");
+        harness.state_mut().0.set_camera_focus(-0.4).unwrap();
+        picture(&mut harness, "focus-back");
+        // Through six blades, the soft card's highlights take a hexagon's
+        // edges.
+        harness.state_mut().0.set_camera_blades(6).unwrap();
+        picture(&mut harness, "focus-hexagon");
+        harness.state_mut().0.undo().unwrap();
+        // Tipped back about its middle, kept sharp: soft toward its top
+        // and bottom, sharp across its middle.
+        harness.state_mut().0.set_camera_focus(0.0).unwrap();
+        harness
+            .state_mut()
+            .0
+            .apply(cutlass_session::Request::SetSpace {
+                segment_id: SegmentId::new("card"),
+                on: true,
+                z: 0.0,
+                rotation_x: 60.0,
+                rotation_y: 0.0,
+            })
+            .unwrap();
+        picture(&mut harness, "focus-tipped");
+        for _ in 0..4 {
+            harness.state_mut().0.undo().unwrap();
+        }
+        // Picked in the panel, the floor grows to fill the orbit.
+        harness.get_by_value("Push In").click();
+        harness.run_steps(2);
+        harness
+            .query_all_by_label("Orbit Left")
+            .last()
+            .unwrap()
+            .click();
+        harness.run_steps(2);
+        let covered = floor_scale(&harness);
+        assert!(covered > spread * 1.01, "{spread} {covered}");
+        assert!(
+            harness
+                .state()
+                .0
+                .draft()
+                .unwrap()
+                .tracks
+                .iter()
+                .any(|track| track.kind == cutlass_model::TrackType::Camera)
+        );
+        picture(&mut harness, "start");
+        harness.state_mut().0.seek(Micros(3_900_000));
+        picture(&mut harness, "end");
+        // The card selected: its box is where the orbiting camera shows it.
+        let camera = harness.state().0.selected().cloned();
+        harness.state_mut().0.select(Some(SegmentId::new("card")));
+        picture(&mut harness, "end-boxed");
+        harness.state_mut().0.seek(Micros(2_000_000));
+        picture(&mut harness, "mid-boxed");
+        // A mask on the card mid-orbit, its Mask page open: the masked
+        // card and the mask's box and handles on it as the camera sees it.
+        harness
+            .state_mut()
+            .0
+            .add_mask(
+                false,
+                cutlass_effects::Mask {
+                    x: 0.2,
+                    y: 0.1,
+                    width: 0.35,
+                    height: 0.3,
+                    rotation: 15.0,
+                    ..cutlass_effects::Mask::new(cutlass_effects::MaskShape::Rectangle)
+                },
+                None,
+            )
+            .unwrap();
+        harness.run_steps(1);
+        (
+            harness.state_mut().1.inspector.tab,
+            harness.state_mut().1.inspector.page,
+        ) = (0, 2);
+        picture(&mut harness, "mid-masked");
+        harness.state_mut().0.undo().unwrap();
+        harness.state_mut().1.inspector.page = 0;
+        harness.state_mut().0.select(camera);
+        harness.state_mut().0.seek(Micros(3_900_000));
+        picture(&mut harness, "end");
+        // The camera panel's Move picker, through its own widgets.
+        // The picker shows the move as its value.
+        harness.get_by_value("Orbit Left").click();
+        harness.run_steps(2);
+        picture(&mut harness, "moves");
+        harness
+            .query_all_by_label("Dolly Zoom")
+            .last()
+            .unwrap()
+            .click();
+        harness.run_steps(2);
+        assert_eq!(
+            harness.state().0.camera().map(|camera| camera.preset),
+            Some("cutlass-camera-dolly-zoom".to_owned())
+        );
+        picture(&mut harness, "dolly");
+        // The top view: drag the card's line up the map, away from the
+        // camera.
+        harness.state_mut().0.seek(Micros(1_000_000));
+        picture(&mut harness, "map");
+        let card = SegmentId::new("card");
+        let before = harness.state().0.space_place(&card).unwrap();
+        let map = harness
+            .state()
+            .0
+            .scene_map(cutlass_editor::MapView::Top)
+            .unwrap();
+        let room = scene::open_room(harness.state().1.preview_frame);
+        let fit = harness.state().1.scene_map.shown.unwrap().fit;
+        let line = map
+            .cards
+            .iter()
+            .find(|line| line.segment_id == card)
+            .unwrap()
+            .ends;
+        let from = fit.screen(
+            room,
+            [
+                (line[0][0] + line[1][0]) / 2.0,
+                (line[0][1] + line[1][1]) / 2.0,
+            ],
+        );
+        let to = from - Vec2::new(0.0, 30.0);
+        harness.hover_at(from);
+        harness.run_steps(1);
+        harness.event(egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        for step in 1..=6 {
+            harness.hover_at(from + (to - from) * (step as f32 / 6.0));
+            harness.run_steps(1);
+        }
+        harness.event(egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(2);
+        let after = harness.state().0.space_place(&card).unwrap();
+        assert_eq!(harness.state().0.selected(), Some(&card));
+        assert!(after[1] < before[1] - 0.1, "{before:?} to {after:?}");
+        picture(&mut harness, "dragged");
+        // The card's box on the preview is where the camera shows it, and a
+        // drag there keeps the card under the pointer.
+        let placed = harness.state().1.preview_canvas.unwrap();
+        let canvas = cutlass_editor::canvas_size(harness.state().0.draft().unwrap());
+        let size = Vec2::new(canvas.0 as f32, canvas.1 as f32);
+        let stage = harness.state().0.stage_box(&card).unwrap();
+        assert!(stage.seen.is_some());
+        let from = screen_point(placed, size, stage.middle());
+        let to = from + Vec2::new(60.0, -24.0);
+        harness.hover_at(from);
+        harness.run_steps(1);
+        harness.event(egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        for step in 1..=6 {
+            harness.hover_at(from + (to - from) * (step as f32 / 6.0));
+            harness.run_steps(1);
+        }
+        harness.event(egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(2);
+        let moved = harness.state().0.stage_box(&card).unwrap().middle();
+        let moved = screen_point(placed, size, moved);
+        assert!(moved.distance(to) < 1.5, "{moved:?} not under {to:?}");
+        picture(&mut harness, "boxed");
+        // From the side: the card's line drags up, and the card rises.
+        harness.get_by_label("Side view").click();
+        picture(&mut harness, "side");
+        let side = cutlass_editor::MapView::Side;
+        let before = harness.state().0.scene_place(&card, side).unwrap();
+        let map = harness.state().0.scene_map(side).unwrap();
+        let room = scene::open_room(harness.state().1.preview_frame);
+        let fit = harness.state().1.scene_map.shown.unwrap().fit;
+        let line = map
+            .cards
+            .iter()
+            .find(|line| line.segment_id == card)
+            .unwrap()
+            .ends;
+        let from = fit.screen(
+            room,
+            [
+                (line[0][0] + line[1][0]) / 2.0,
+                (line[0][1] + line[1][1]) / 2.0,
+            ],
+        );
+        let to = from - Vec2::new(0.0, 20.0);
+        harness.hover_at(from);
+        harness.run_steps(1);
+        harness.event(egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        for step in 1..=6 {
+            harness.hover_at(from + (to - from) * (step as f32 / 6.0));
+            harness.run_steps(1);
+        }
+        harness.event(egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(2);
+        let after = harness.state().0.scene_place(&card, side).unwrap();
+        assert!(after[1] < before[1] - 0.05, "{before:?} to {after:?}");
+        assert!(
+            (after[0] - before[0]).abs() < 0.02,
+            "{before:?} to {after:?}"
+        );
+        picture(&mut harness, "side-dragged");
+        // The same drag with Shift held moves it a fifth as far.
+        let rise = before[1] - after[1];
+        let map = harness.state().0.scene_map(side).unwrap();
+        let fit = harness.state().1.scene_map.shown.unwrap().fit;
+        let line = map
+            .cards
+            .iter()
+            .find(|line| line.segment_id == card)
+            .unwrap()
+            .ends;
+        let from = fit.screen(
+            room,
+            [
+                (line[0][0] + line[1][0]) / 2.0,
+                (line[0][1] + line[1][1]) / 2.0,
+            ],
+        );
+        let to = from - Vec2::new(0.0, 20.0);
+        // Shift goes down before the press and up after the release.
+        let shift = egui::Modifiers::SHIFT;
+        harness.hover_at(from);
+        harness.event(egui::Event::ModifiersChanged(shift));
+        harness.run_steps(1);
+        harness.event(egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: shift,
+        });
+        for step in 1..=6 {
+            harness.hover_at(from + (to - from) * (step as f32 / 6.0));
+            harness.run_steps(1);
+        }
+        harness.event(egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: shift,
+        });
+        harness.run_steps(1);
+        harness.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        harness.run_steps(2);
+        let fine = harness.state().0.scene_place(&card, side).unwrap();
+        let fine_rise = after[1] - fine[1];
+        assert!(
+            (fine_rise - rise / 5.0).abs() < rise / 5.0 * 0.3,
+            "{rise} then {fine_rise}"
+        );
+        // The camera's own keys: depth keyed at 1 s and 3 s, the playhead
+        // between them, and the panel offers the curves.
+        let camera = harness
+            .state()
+            .0
+            .draft()
+            .unwrap()
+            .tracks
+            .iter()
+            .find(|track| track.kind == cutlass_model::TrackType::Camera)
+            .map(|track| track.segments[0].id.clone());
+        harness.state_mut().0.select(camera);
+        harness.state_mut().0.seek(Micros(1_000_000));
+        harness
+            .state_mut()
+            .0
+            .toggle_setting_key(crate::shell::KeyedSetting::Depth)
+            .unwrap();
+        harness.state_mut().0.seek(Micros(3_000_000));
+        harness.state_mut().0.set_camera_depth(0.5).unwrap();
+        harness.state_mut().0.seek(Micros(2_000_000));
+        // The Graphs row sits at the foot of the panel.
+        harness.hover_at(Pos2::new(1400.0, 400.0));
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, -2000.0),
+            modifiers: egui::Modifiers::default(),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        });
+        picture(&mut harness, "graphs");
+        let ease_in = cutlass_editor::key_graphs()
+            .into_iter()
+            .find(|graph| graph.name == "Ease In")
+            .unwrap();
+        harness
+            .state_mut()
+            .0
+            .ease_setting_keys(crate::shell::KeyedSetting::Depth, Some(ease_in.name))
+            .unwrap();
+        picture(&mut harness, "graphs-eased");
+        // Turning the camera, held as the panel's slider holds it: once let
+        // go, the floor grows to keep filling the frame.
+        let before_pan = floor_scale(&harness);
+        harness.state_mut().0.seek(Micros(3_900_000));
+        harness.state_mut().0.hold_edits(true);
+        harness.state_mut().0.set_camera_pan(-14.0).unwrap();
+        harness.state_mut().0.hold_edits(false);
+        assert!(floor_scale(&harness) > before_pan, "{before_pan}");
+        picture(&mut harness, "panned");
         drop(harness);
         let _ = std::fs::remove_dir_all(&temp);
     }
@@ -20083,6 +23656,137 @@ mod tests {
     /// The stickers shelf, the Licenses window and the project settings painted by the real
     /// renderer, as the window shows them. With `CUTLASS_RENDER_DIR` set
     /// the pictures are kept there to look at.
+    #[test]
+    fn a_clip_drag_paints_its_landing_slot_and_the_new_lane_line() {
+        let temp = std::env::temp_dir().join(format!("cutlass-render-drag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft.canvas_config.width = 2;
+        draft.canvas_config.height = 1;
+        draft.tracks[0].segments.push(cutlass_model::Segment::new(
+            "a",
+            "color",
+            cutlass_model::TimeRange::new(0, 6_000_000),
+        ));
+        cutlass_store::Folder::new(draft).save(&temp).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        let cards = cutlass_editor::effect_cards();
+        shell.add_effect(&cards[0].id).unwrap();
+        shell.add_effect(&cards[1].id).unwrap();
+        shell.select(None);
+        let names: Vec<String> = shell
+            .lanes()
+            .iter()
+            .filter(|lane| lane.kind == cutlass_model::TrackType::Effect)
+            .map(|lane| lane.clips[0].name.clone())
+            .collect();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1280.0, 800.0))
+            .wgpu()
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, ViewState::new()),
+            );
+        harness.run_steps(4);
+        let keep = std::env::var_os("CUTLASS_RENDER_DIR").map(std::path::PathBuf::from);
+        let picture = |harness: &mut egui_kittest::Harness<'_, (Shell, ViewState)>, name: &str| {
+            let image = window_image(harness);
+            if let Some(dir) = &keep {
+                std::fs::create_dir_all(dir).unwrap();
+                image.save(dir.join(format!("{name}.png"))).unwrap();
+            }
+        };
+        picture(&mut harness, "drag-rest");
+        let top = text_pos(harness.output(), &names[0]).expect("the top effect's label");
+        let held = top + Vec2::new(10.0, 0.0);
+        harness.drag_at(held);
+        harness.run_steps(2);
+        for step in 1..=6 {
+            harness.hover_at(held + Vec2::new(30.0 * step as f32, 0.0));
+            harness.run_steps(1);
+        }
+        assert!(harness.state().0.clip_dragging());
+        picture(&mut harness, "drag-along");
+        // Down past the lower effect row, into the gap over main: a new lane.
+        let lower = text_pos(harness.output(), &names[1]).expect("the lower effect's label");
+        harness.hover_at(Pos2::new(held.x + 180.0, lower.y + 14.0));
+        harness.run_steps(2);
+        picture(&mut harness, "drag-new-lane");
+        harness.drop_at(Pos2::new(held.x + 180.0, lower.y + 14.0));
+        harness.run_steps(2);
+        picture(&mut harness, "drag-dropped");
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn a_library_card_is_carried_over_the_lanes_as_the_clip_it_makes() {
+        let temp = std::env::temp_dir().join(format!("cutlass-render-lib-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft.canvas_config.width = 2;
+        draft.canvas_config.height = 1;
+        let mut video = cutlass_model::MaterialVideo::new("wide");
+        video.duration = Micros(8_000_000);
+        draft.materials.videos.push(video);
+        draft.tracks[0].segments.push(cutlass_model::Segment::new(
+            "a",
+            "wide",
+            cutlass_model::TimeRange::new(0, 6_000_000),
+        ));
+        cutlass_store::Folder::new(draft).save(&temp).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1280.0, 800.0))
+            .wgpu()
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, ViewState::new()),
+            );
+        harness.run_steps(4);
+        let keep = std::env::var_os("CUTLASS_RENDER_DIR").map(std::path::PathBuf::from);
+        let picture = |harness: &mut egui_kittest::Harness<'_, (Shell, ViewState)>, name: &str| {
+            let image = window_image(harness);
+            if let Some(dir) = &keep {
+                std::fs::create_dir_all(dir).unwrap();
+                image.save(dir.join(format!("{name}.png"))).unwrap();
+            }
+        };
+        let main = text_pos(harness.output(), "a").expect("the main clip's label");
+        let shown = |harness: &egui_kittest::Harness<'_, (Shell, ViewState)>| {
+            harness
+                .ctx
+                .data(|data| data.get_temp::<bool>(library_bar_id()))
+                .unwrap_or(false)
+        };
+        let effect = cutlass_editor::effect_cards()[0].clone();
+        for (material, name) in [("wide", "video"), (effect.id.as_str(), "effect")] {
+            egui::DragAndDrop::set_payload(
+                &harness.ctx,
+                LibraryDrop {
+                    material_id: material.to_owned(),
+                    also: Vec::new(),
+                },
+            );
+            // Over the library the card itself is carried.
+            harness.hover_at(Pos2::new(120.0, 200.0));
+            harness.run_steps(2);
+            assert!(!shown(&harness), "{name}: the card, off the lanes");
+            picture(&mut harness, &format!("library-{name}-panel"));
+            // Over the lanes, above main, it is the bar of its clip.
+            harness.hover_at(Pos2::new(main.x + 200.0, main.y - 40.0));
+            harness.run_steps(2);
+            assert!(shown(&harness), "{name}: the bar, over the lanes");
+            picture(&mut harness, &format!("library-{name}-lanes"));
+            egui::DragAndDrop::clear_payload(&harness.ctx);
+            harness.run_steps(2);
+        }
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
     #[test]
     fn the_stickers_shelf_licenses_and_project_settings_paint() {
         let temp = std::env::temp_dir().join(format!("cutlass-render-{}", std::process::id()));

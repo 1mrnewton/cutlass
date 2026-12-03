@@ -5,10 +5,10 @@
 //! keeps whatever color the caption has. A lift is a share of the font
 //! size, up; a box is drawn behind the word being spoken.
 
-use crate::{Channel, Key, PageLimits, RangeStyles, StyleCurves};
+use crate::{Channel, Key, PageLimits, Pulse, RangeStyles, Shake, ShakeAxis, StyleCurves, Wave};
 
-/// How one kind of word looks: its color, the box behind it, its size and
-/// how far it is lifted, in ems.
+/// How one kind of word looks: its color, the box behind it, its size,
+/// how far it is lifted, in ems, and how it moves.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WordLook {
     /// Straight RGBA, 0 to 1; white keeps the caption's color.
@@ -17,6 +17,58 @@ pub struct WordLook {
     pub background: [f64; 4],
     pub scale: f64,
     pub lift: f64,
+    /// Degrees clockwise, about the word's middle.
+    pub turn: f64,
+    /// Where the word starts from as it begins, settling to this look
+    /// over [`GROW_MS`]; none grows a sized word from its own size and
+    /// holds the rest.
+    pub enter: Option<Enter>,
+    /// A word that shakes: across or up and down by ems, or turning by
+    /// degrees, flipping each half period.
+    pub shake: Option<WordShake>,
+    /// A word that throbs: its size grows by this share and back, each
+    /// period.
+    pub pulse: Option<Pulse>,
+    /// Its letters rise and fall in a wave that travels across the page.
+    pub wave: Option<WordWave>,
+}
+
+/// A wave across the letters: each rises `lift` ems and falls as far, once
+/// each `period_ms`, the next letter `spacing_ms` later.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WordWave {
+    pub lift: f64,
+    pub period_ms: i64,
+    pub spacing_ms: i64,
+}
+
+/// How a word shakes; [`WordShake::amount`] is ems for a move and degrees
+/// for a turn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WordShake {
+    pub axis: ShakeAxis,
+    pub amount: f64,
+    pub period_ms: i64,
+}
+
+/// The pose a word enters from: its size, turn in degrees, lift in ems,
+/// and a share of its opacity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Enter {
+    pub scale: f64,
+    pub turn: f64,
+    pub lift: f64,
+    pub alpha: f64,
+}
+
+impl Enter {
+    /// Entering from where it rests: no entrance.
+    pub const REST: Self = Self {
+        scale: 1.0,
+        turn: 0.0,
+        lift: 0.0,
+        alpha: 1.0,
+    };
 }
 
 const PLAIN: WordLook = WordLook {
@@ -24,6 +76,11 @@ const PLAIN: WordLook = WordLook {
     background: [0.0, 0.0, 0.0, 0.0],
     scale: 1.0,
     lift: 0.0,
+    turn: 0.0,
+    enter: None,
+    shake: None,
+    pulse: None,
+    wave: None,
 };
 
 const fn color(red: u8, green: u8, blue: u8, alpha: f64) -> [f64; 4] {
@@ -48,6 +105,17 @@ pub struct CaptionStyle {
     pub unread: WordLook,
     pub reading: WordLook,
     pub read: WordLook,
+    /// The spoken word stays spoken through a pause, until the next word
+    /// on its page starts, so a box or size does not blink off between
+    /// words.
+    pub hold: bool,
+    /// How a marked word looks, over its time look; none draws it as the
+    /// spoken word.
+    pub keyword: Option<WordLook>,
+    /// How the other words on the line being spoken look; none leaves
+    /// them unread and read. A box here and on the spoken word in one
+    /// color draws one box behind the whole line.
+    pub line: Option<WordLook>,
 }
 
 const fn limits(words_per_line: usize, lines_per_page: usize) -> PageLimits {
@@ -59,8 +127,21 @@ const fn limits(words_per_line: usize, lines_per_page: usize) -> PageLimits {
 
 const YELLOW: [f64; 4] = color(0xFF, 0xE1, 0x4A, 1.0);
 
-/// The ten styles, in the order the panel shows them.
-pub const CAPTION_STYLES: [CaptionStyle; 10] = [
+/// The box a pill line draws behind its line.
+const PILL: [f64; 4] = color(0x14, 0x14, 0x18, 0.85);
+
+/// Letters rising and falling in a wave across the line.
+const WAVING: WordLook = WordLook {
+    wave: Some(WordWave {
+        lift: 0.08,
+        period_ms: 1_000,
+        spacing_ms: 70,
+    }),
+    ..PLAIN
+};
+
+/// The styles, in the order the panel shows them.
+pub static CAPTION_STYLES: [CaptionStyle; 20] = [
     CaptionStyle {
         key: "classic",
         name: "Classic",
@@ -68,6 +149,9 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
         unread: PLAIN,
         reading: PLAIN,
         read: PLAIN,
+        hold: true,
+        keyword: None,
+        line: None,
     },
     CaptionStyle {
         key: "karaoke",
@@ -76,6 +160,9 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
         unread: PLAIN,
         reading: ink(YELLOW),
         read: ink(YELLOW),
+        hold: true,
+        keyword: None,
+        line: None,
     },
     CaptionStyle {
         key: "highlight",
@@ -88,6 +175,9 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
             ..PLAIN
         },
         read: PLAIN,
+        hold: true,
+        keyword: None,
+        line: None,
     },
     CaptionStyle {
         key: "pop",
@@ -100,6 +190,9 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
             ..PLAIN
         },
         read: PLAIN,
+        hold: true,
+        keyword: None,
+        line: None,
     },
     CaptionStyle {
         key: "word-by-word",
@@ -111,6 +204,9 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
             ..PLAIN
         },
         read: PLAIN,
+        hold: true,
+        keyword: None,
+        line: None,
     },
     CaptionStyle {
         key: "one-word",
@@ -122,6 +218,9 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
             ..PLAIN
         },
         read: PLAIN,
+        hold: true,
+        keyword: None,
+        line: None,
     },
     CaptionStyle {
         key: "neon",
@@ -130,6 +229,9 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
         unread: ink(color(0xFF, 0xFF, 0xFF, 0.7)),
         reading: ink(color(0x3D, 0xE0, 0xFF, 1.0)),
         read: ink(color(0xFF, 0xFF, 0xFF, 0.7)),
+        hold: true,
+        keyword: None,
+        line: None,
     },
     CaptionStyle {
         key: "bold-box",
@@ -142,6 +244,9 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
             ..PLAIN
         },
         read: PLAIN,
+        hold: true,
+        keyword: None,
+        line: None,
     },
     CaptionStyle {
         key: "fade",
@@ -150,6 +255,9 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
         unread: PLAIN,
         reading: PLAIN,
         read: ink(color(0xFF, 0xFF, 0xFF, 0.45)),
+        hold: true,
+        keyword: None,
+        line: None,
     },
     CaptionStyle {
         key: "rise",
@@ -162,6 +270,179 @@ pub const CAPTION_STYLES: [CaptionStyle; 10] = [
             ..PLAIN
         },
         read: PLAIN,
+        hold: true,
+        keyword: None,
+        line: None,
+    },
+    CaptionStyle {
+        key: "tilt",
+        name: "Tilt in",
+        limits: limits(4, 1),
+        unread: PLAIN,
+        reading: WordLook {
+            color: YELLOW,
+            enter: Some(Enter {
+                turn: -12.0,
+                scale: 1.2,
+                ..Enter::REST
+            }),
+            ..PLAIN
+        },
+        read: PLAIN,
+        hold: true,
+        keyword: None,
+        line: None,
+    },
+    CaptionStyle {
+        key: "line-sweep",
+        name: "Line sweep",
+        limits: limits(3, 2),
+        unread: ink(color(0xFF, 0xFF, 0xFF, 0.45)),
+        reading: ink(YELLOW),
+        read: ink(color(0xFF, 0xFF, 0xFF, 0.45)),
+        hold: true,
+        keyword: None,
+        line: Some(PLAIN),
+    },
+    CaptionStyle {
+        key: "pill",
+        name: "Pill line",
+        limits: limits(4, 1),
+        unread: PLAIN,
+        reading: WordLook {
+            color: YELLOW,
+            background: PILL,
+            ..PLAIN
+        },
+        read: PLAIN,
+        hold: true,
+        keyword: None,
+        line: Some(WordLook {
+            background: PILL,
+            ..PLAIN
+        }),
+    },
+    CaptionStyle {
+        key: "wave",
+        name: "Wave",
+        limits: limits(5, 1),
+        unread: WAVING,
+        reading: WordLook {
+            color: color(0x3D, 0xE0, 0xFF, 1.0),
+            ..WAVING
+        },
+        read: WAVING,
+        hold: true,
+        keyword: None,
+        line: None,
+    },
+    CaptionStyle {
+        key: "letters",
+        name: "Letter by letter",
+        limits: limits(6, 2),
+        unread: ink(color(0xFF, 0xFF, 0xFF, 0.0)),
+        reading: WordLook {
+            enter: Some(Enter {
+                alpha: 0.0,
+                lift: 0.15,
+                ..Enter::REST
+            }),
+            ..PLAIN
+        },
+        read: PLAIN,
+        hold: true,
+        keyword: None,
+        line: None,
+    },
+    CaptionStyle {
+        key: "keyword-punch",
+        name: "Keyword punch",
+        limits: limits(4, 2),
+        unread: PLAIN,
+        reading: ink(YELLOW),
+        read: PLAIN,
+        hold: true,
+        keyword: Some(WordLook {
+            color: color(0xFF, 0x3B, 0x3B, 1.0),
+            scale: 1.15,
+            shake: Some(WordShake {
+                axis: ShakeAxis::Rotation,
+                amount: 3.0,
+                period_ms: 140,
+            }),
+            ..PLAIN
+        }),
+        line: None,
+    },
+    CaptionStyle {
+        key: "jelly",
+        name: "Jelly",
+        limits: limits(3, 1),
+        unread: PLAIN,
+        reading: WordLook {
+            color: color(0xFF, 0x6F, 0xC8, 1.0),
+            enter: Some(Enter {
+                scale: 0.6,
+                ..Enter::REST
+            }),
+            pulse: Some(Pulse {
+                amplitude: 0.06,
+                period_ms: 360,
+            }),
+            ..PLAIN
+        },
+        read: PLAIN,
+        hold: true,
+        keyword: None,
+        line: None,
+    },
+    CaptionStyle {
+        key: "slam",
+        name: "Slam",
+        limits: limits(1, 1),
+        unread: PLAIN,
+        reading: WordLook {
+            enter: Some(Enter {
+                scale: 1.9,
+                alpha: 0.0,
+                ..Enter::REST
+            }),
+            ..PLAIN
+        },
+        read: PLAIN,
+        hold: true,
+        keyword: None,
+        line: None,
+    },
+    CaptionStyle {
+        key: "drop",
+        name: "Drop in",
+        limits: limits(4, 1),
+        unread: PLAIN,
+        reading: WordLook {
+            color: color(0xB6, 0xFF, 0x3B, 1.0),
+            enter: Some(Enter {
+                lift: 0.4,
+                alpha: 0.4,
+                ..Enter::REST
+            }),
+            ..PLAIN
+        },
+        read: PLAIN,
+        hold: true,
+        keyword: None,
+        line: None,
+    },
+    CaptionStyle {
+        key: "focus",
+        name: "Focus",
+        limits: limits(5, 2),
+        unread: ink(color(0xFF, 0xFF, 0xFF, 0.35)),
+        reading: PLAIN,
+        read: ink(color(0xFF, 0xFF, 0xFF, 0.35)),
+        hold: true,
+        keyword: None,
+        line: None,
     },
 ];
 
@@ -188,12 +469,13 @@ impl CaptionStyle {
     /// `font_size` pixels: one held value each.
     #[must_use]
     pub fn styles(&self, font_size: f64) -> RangeStyles {
-        let keyword = self.reading;
+        let keyword = self.keyword.unwrap_or(self.reading);
         RangeStyles {
             unread: curves(self.unread, font_size),
             reading: curves(self.reading, font_size),
             read: curves(self.read, font_size),
             keyword: curves(keyword, font_size),
+            line: self.line.map(|look| curves(look, font_size)),
         }
     }
 }
@@ -223,6 +505,22 @@ fn grow(scale: f64) -> Channel {
     }
 }
 
+/// From `from` to `to` over [`GROW_MS`], then held.
+fn settle(from: f64, to: f64) -> Channel {
+    Channel {
+        keys: vec![
+            Key {
+                millis: 0,
+                value: from,
+            },
+            Key {
+                millis: GROW_MS,
+                value: to,
+            },
+        ],
+    }
+}
+
 fn curves(look: WordLook, font_size: f64) -> StyleCurves {
     let mut curves = StyleCurves::identity();
     if look.color != PLAIN.color {
@@ -231,15 +529,45 @@ fn curves(look: WordLook, font_size: f64) -> StyleCurves {
     if look.background[3] > 0.0 {
         curves.background = look.background.map(held);
     }
-    if look.scale != 1.0 {
-        // A sized word grows to its size as it starts.
-        curves.scale_x = grow(look.scale);
-        curves.scale_y = grow(look.scale);
+    if let Some(enter) = look.enter {
+        // Every part of the pose settles from where it enters.
         curves.from_word_start = true;
+        curves.scale_x = settle(enter.scale, look.scale);
+        curves.scale_y = settle(enter.scale, look.scale);
+        curves.rotation = settle(enter.turn, look.turn);
+        curves.position_y = settle(-enter.lift * font_size, -look.lift * font_size);
+        if enter.alpha != 1.0 {
+            curves.color = look.color.map(held);
+            curves.color[3] = settle(look.color[3] * enter.alpha, look.color[3]);
+        }
+    } else {
+        if look.scale != 1.0 {
+            // A sized word grows to its size as it starts.
+            curves.scale_x = grow(look.scale);
+            curves.scale_y = grow(look.scale);
+            curves.from_word_start = true;
+        }
+        if look.lift != 0.0 {
+            curves.position_y = held(-look.lift * font_size);
+        }
+        if look.turn != 0.0 {
+            curves.rotation = held(look.turn);
+        }
     }
-    if look.lift != 0.0 {
-        curves.position_y = held(-look.lift * font_size);
-    }
+    curves.shake = look.shake.map(|shake| Shake {
+        axis: shake.axis,
+        amplitude: match shake.axis {
+            ShakeAxis::PositionX | ShakeAxis::PositionY => shake.amount * font_size,
+            ShakeAxis::Rotation => shake.amount,
+        },
+        period_ms: shake.period_ms,
+    });
+    curves.pulse = look.pulse;
+    curves.wave = look.wave.map(|wave| Wave {
+        amplitude: wave.lift * font_size,
+        period_ms: wave.period_ms,
+        spacing_ms: wave.spacing_ms,
+    });
     curves
 }
 
@@ -248,10 +576,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ten_styles_each_with_a_key_and_paging() {
-        let mut keys: Vec<_> = CAPTION_STYLES.iter().map(|style| style.key).collect();
-        keys.dedup();
-        assert_eq!(keys.len(), 10);
+    fn every_style_has_its_own_key_and_paging() {
+        let keys: std::collections::HashSet<_> =
+            CAPTION_STYLES.iter().map(|style| style.key).collect();
+        assert_eq!(keys.len(), CAPTION_STYLES.len());
         assert!(
             CAPTION_STYLES
                 .iter()
@@ -264,6 +592,82 @@ mod tests {
             CAPTION_STYLES.map(|style| style.key),
             cutlass_model::CAPTION_STYLE_KEYS
         );
+    }
+
+    #[test]
+    fn a_keyword_takes_its_own_look_or_the_spoken_one() {
+        let karaoke = caption_style("karaoke").unwrap();
+        assert_eq!(karaoke.styles(64.0).keyword, karaoke.styles(64.0).reading);
+        let marked = CaptionStyle {
+            keyword: Some(WordLook {
+                color: color(0xFF, 0x00, 0x00, 1.0),
+                scale: 1.4,
+                ..PLAIN
+            }),
+            ..*karaoke
+        };
+        let keyword = marked.styles(64.0).keyword.sample(GROW_MS).unwrap();
+        assert_eq!(keyword.color.green, 0.0);
+        assert_eq!(keyword.scale_x, 1.4);
+        // The spoken look is left as it was.
+        assert_eq!(marked.styles(64.0).reading, karaoke.styles(64.0).reading);
+    }
+
+    #[test]
+    fn a_shaken_word_moves_by_ems_and_a_pulsed_one_throbs() {
+        let shaken = WordLook {
+            shake: Some(WordShake {
+                axis: ShakeAxis::PositionX,
+                amount: 0.05,
+                period_ms: 80,
+            }),
+            pulse: Some(Pulse {
+                amplitude: 0.1,
+                period_ms: 400,
+            }),
+            ..PLAIN
+        };
+        let curves = curves(shaken, 100.0);
+        assert!((curves.sample(10).unwrap().position_x - 5.0).abs() < 1e-9);
+        assert!((curves.sample(50).unwrap().position_x + 5.0).abs() < 1e-9);
+        assert!((curves.sample(200).unwrap().scale_x - 1.1).abs() < 1e-9);
+        // A plain look neither shakes nor pulses.
+        let plain = super::curves(PLAIN, 100.0);
+        assert_eq!(plain.shake, None);
+        assert_eq!(plain.pulse, None);
+    }
+
+    #[test]
+    fn a_word_enters_from_its_pose_and_settles_to_its_look() {
+        let tilt = WordLook {
+            turn: 0.0,
+            scale: 1.1,
+            enter: Some(Enter {
+                turn: -8.0,
+                lift: 0.5,
+                alpha: 0.0,
+                ..Enter::REST
+            }),
+            ..PLAIN
+        };
+        let curves = curves(tilt, 100.0);
+        assert!(curves.from_word_start);
+        let start = curves.sample(0).unwrap();
+        assert_eq!(start.rotation, -8.0);
+        assert_eq!(start.position_y, -50.0);
+        assert_eq!(start.color.alpha, 0.0);
+        assert_eq!(start.scale_x, 1.0);
+        let half = curves.sample(GROW_MS / 2).unwrap();
+        assert!(half.rotation > -8.0 && half.rotation < 0.0);
+        let settled = curves.sample(GROW_MS * 3).unwrap();
+        assert_eq!(settled.rotation, 0.0);
+        assert_eq!(settled.position_y, 0.0);
+        assert_eq!(settled.color.alpha, 1.0);
+        assert_eq!(settled.scale_x, 1.1);
+        // Without an entrance a turn is held from the start.
+        let held = super::curves(WordLook { turn: 6.0, ..PLAIN }, 100.0);
+        assert!(!held.from_word_start);
+        assert_eq!(held.sample(-500).unwrap().rotation, 6.0);
     }
 
     #[test]

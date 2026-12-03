@@ -1,0 +1,30 @@
+{
+  "version": 5,
+  "id": "endless-scroll",
+  "name": "Endless Scroll",
+  "category": "Motion",
+  "preview": "city",
+  "controls": [
+    {
+      "id": "speed",
+      "name": "Speed",
+      "default": 1,
+      "min": 0.25,
+      "max": 3,
+      "unit": "times",
+      "speed": true
+    }
+  ],
+  "passes": [
+    {
+      "block": "offset",
+      "params": {
+        "x": {
+          "clock": {
+            "rate": 0.25
+          }
+        }
+      }
+    }
+  ]
+}

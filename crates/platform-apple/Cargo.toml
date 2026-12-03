@@ -14,8 +14,10 @@ cutlass-encode = { path = "../encode", version = "0.8.0" }
 cutlass-mpeg4 = { path = "../codecs/mpeg4", version = "0.8.0" }
 pollster = "1.0"
 
-# The preview imports a decoded IOSurface into the renderer's Metal device.
+# The preview imports a decoded IOSurface into the renderer's Metal device,
+# and the Core Audio queue plays the shared held stream.
 [target.'cfg(target_vendor = "apple")'.dependencies]
+cutlass-audio-stream = { path = "../audio-stream", version = "0.8.0" }
 wgpu = "30.0.1"
 objc2 = "0.6"
 objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLAllocation", "MTLDevice", "MTLPixelFormat", "MTLResource", "MTLTexture"] }

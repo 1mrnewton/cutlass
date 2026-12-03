@@ -34,6 +34,8 @@ struct TextPanel: View {
     enum Tab: String, CaseIterable {
         case fonts = "Fonts"
         case styles = "Styles"
+        case effects = "Effects"
+        case bubble = "Bubble"
     }
 
     init(model: EditorModel, clip: String?, close: @escaping () -> Void) {
@@ -76,9 +78,13 @@ struct TextPanel: View {
             .pickerStyle(.segmented)
             switch tab {
             case .fonts: fonts
-            case .styles:
+            case .styles, .effects, .bubble:
                 if let typed {
-                    StylesTab(model: model, clip: typed)
+                    switch tab {
+                    case .effects: TextCatalogPage(model: model, clip: typed, catalog: .effects)
+                    case .bubble: TextCatalogPage(model: model, clip: typed, catalog: .bubbles)
+                    default: StylesTab(model: model, clip: typed)
+                    }
                 } else {
                     Text("Type some words to style them.")
                         .font(.footnote)
@@ -99,7 +105,7 @@ struct TextPanel: View {
             typed = model.typeText(into: typed, words, face: face)
         }
         .onChange(of: tab) { _, tab in
-            if tab == .styles {
+            if tab != .fonts {
                 typing = false
                 searching = false
             }
@@ -305,10 +311,11 @@ private struct SelectingField: View {
 private struct StylesTab: View {
     let model: EditorModel
     let clip: String
-    @State private var part: Part = .text
+    @State private var part: Part = .presets
     @State private var style: TextStyle?
 
     enum Part: String, CaseIterable {
+        case presets = "Presets"
         case text = "Text"
         case format = "Format"
         case outline = "Outline"
@@ -322,17 +329,22 @@ private struct StylesTab: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 16) {
-                ForEach(Part.allCases, id: \.self) { part in
-                    Button { self.part = part } label: {
-                        Text(part.rawValue)
-                            .font(.footnote.weight(self.part == part ? .semibold : .regular))
-                            .foregroundStyle(self.part == part ? .white : .white.opacity(0.55))
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 16) {
+                    ForEach(Part.allCases, id: \.self) { part in
+                        Button { self.part = part } label: {
+                            Text(part.rawValue)
+                                .font(.footnote.weight(self.part == part ? .semibold : .regular))
+                                .foregroundStyle(self.part == part ? .white : .white.opacity(0.55))
+                        }
+                        .accessibilityAddTraits(self.part == part ? .isSelected : [])
                     }
-                    .accessibilityAddTraits(self.part == part ? .isSelected : [])
                 }
             }
-            if let style {
+            if part == .presets {
+                TextPresetRow(model: model, clip: clip)
+                    .frame(height: 84 + 44, alignment: .top)
+            } else if let style {
                 if part == .format { format(style) } else { swatches(style) }
                 // Room for two sliders on every part, so the panel and the
                 // preview above it keep their size.
@@ -421,6 +433,8 @@ private struct StylesTab: View {
     private func sliders(_ style: TextStyle) -> some View {
         let ranges = Self.ranges
         switch part {
+        case .presets:
+            EmptyView()
         case .format:
             StyleSlider(
                 label: "Letters", value: style.letterSpacing,
@@ -497,7 +511,7 @@ private struct StylesTab: View {
     private func chosenColor(_ style: TextStyle) -> String {
         switch part {
         case .text: style.color.isEmpty ? "#FFFFFF" : style.color
-        case .format: ""
+        case .format, .presets: ""
         case .outline: style.outlineColor
         case .background: style.backgroundColor
         case .shadow: style.shadowColor
@@ -511,7 +525,7 @@ private struct StylesTab: View {
         switch part {
         case .text:
             send(.color(color: color), live: false)
-        case .format:
+        case .format, .presets:
             break
         case .outline:
             let width = style.outlineWidth > 0 ? style.outlineWidth : ranges.outlineStart

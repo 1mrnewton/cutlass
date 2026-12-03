@@ -82,6 +82,8 @@ pub struct Settings {
     pub recent_projects: Vec<std::path::PathBuf>,
     #[serde(default)]
     pub updates: Updates,
+    #[serde(default)]
+    pub speech: Speech,
     /// Keys this file does not name.
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
@@ -104,6 +106,7 @@ impl Default for Settings {
             memory: true,
             recent_projects: Vec::new(),
             updates: Updates::default(),
+            speech: Speech::default(),
             rest: Map::new(),
         }
     }
@@ -133,6 +136,23 @@ impl Default for Updates {
             rest: Map::new(),
         }
     }
+}
+
+/// The speech model transcripts and the assistant's hearing use, and the
+/// language it hears.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+pub struct Speech {
+    /// The model's id in `cutlass-speech`'s catalogue; empty for the
+    /// default.
+    #[serde(default)]
+    pub model: String,
+    /// The spoken language's code, such as `fr`; empty for the model to
+    /// tell.
+    #[serde(default)]
+    pub language: String,
+    /// Keys this record does not name.
+    #[serde(flatten, default)]
+    pub rest: Map<String, Value>,
 }
 
 /// How many recent projects the settings keep.

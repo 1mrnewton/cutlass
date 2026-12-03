@@ -13,6 +13,8 @@ pub const MAX_SHAPE_SIZE: f64 = 8_192.0;
 pub const MAX_SHAPE_STROKE: f64 = 256.0;
 /// The farthest shadow, in canvas pixels.
 pub const MAX_SHAPE_SHADOW_DISTANCE: f64 = 1_024.0;
+/// The softest edge, in canvas pixels.
+pub const MAX_SHAPE_SOFTNESS: f64 = 512.0;
 
 /// The key names. Size keys its width and height, the first two.
 pub static SHAPE_STYLE_KEYS: [&str; 9] = [

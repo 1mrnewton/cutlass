@@ -7,7 +7,10 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
-use cutlass_model::{Draft, MaterialId, Micros, SegmentId, TrackId, TrackMode, TrackPath};
+use cutlass_model::{
+    Draft, MaterialId, Micros, SegmentId, TrackId, TrackMode, TrackPath, beat_timeline_time,
+    beats_to_mark, segment_beats, track_holds_beats, user_beats,
+};
 use cutlass_session::Request;
 use cutlass_settings::{McpServer, Settings};
 
@@ -39,6 +42,7 @@ pub const TOOL_NAMES: &[&str] = &[
     "media.probe",
     "speech.start",
     "speech.poll",
+    "beats.mark",
     "track.start",
     "track.poll",
     "catalog.search",
@@ -140,12 +144,38 @@ pub enum SpeechPoll {
 }
 
 /// Starts and polls transcription. The registry stores the draft revision.
+/// A stretch of the timeline to hear, and with what.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct HearAsk {
+    /// Range start in microseconds.
+    pub start_us: i64,
+    /// Range length in microseconds.
+    pub duration_us: i64,
+    /// The speech model's id; empty for the settings' model.
+    pub model: String,
+    /// The spoken language's code; empty for the settings' language.
+    pub language: String,
+}
+
 pub trait Speech {
-    /// Starts a job for `[start_us, start_us + duration_us)` and returns its id.
-    fn start(&mut self, start_us: i64, duration_us: i64) -> Result<String, String>;
+    /// Starts a job hearing `[start_us, start_us + duration_us)` with the
+    /// model and language `ask` names, and returns its id.
+    fn start(&mut self, ask: &HearAsk) -> Result<String, String>;
     /// Returns the words for `job_id`, `None` while the host is still
     /// listening, or an error string from the host.
     fn poll(&mut self, job_id: &str) -> Result<Option<String>, String>;
+    /// Finds the beats of the audio clip `segment_id` with the Auto beats
+    /// model and returns where each is in the clip's file: the source
+    /// times a beat mark stores. It marks nothing; `beats.mark` does. A
+    /// host that cannot hear beats keeps this answer.
+    fn beats(&mut self, segment_id: &SegmentId) -> Result<Vec<i64>, String> {
+        let _ = segment_id;
+        Err(
+            "this Cutlass cannot find beats here; in the window, right-click the audio clip \
+             and choose Auto beats"
+                .to_owned(),
+        )
+    }
 }
 
 /// A box to follow on a video clip, as the host's tracking job takes it.
@@ -174,6 +204,8 @@ pub struct TrackJob {
     pub followers: Vec<SegmentId>,
     /// The clips whose mask follows instead.
     pub masks: Vec<SegmentId>,
+    /// Whether the followers grow with the target, and their gap to it.
+    pub with: cutlass_model::FollowWith,
 }
 
 /// Follows a box through a clip. The host reads the frames; the registry
@@ -209,6 +241,11 @@ pub trait Export {
     /// What became of job `job_id`: `None` while it is still writing, what
     /// it wrote once it has, or why it failed.
     fn poll(&mut self, job_id: &str) -> Result<Option<String>, String>;
+    /// The loudness and peaks of the project's mix, as an export would
+    /// carry it, in words. Nothing is written.
+    fn measure(&mut self) -> Result<String, String> {
+        Err("this host cannot measure the mix".to_owned())
+    }
 }
 
 /// One registry call, after arguments have been parsed or built by the host.
@@ -257,16 +294,16 @@ pub enum Invocation {
         path: String,
     },
     /// Start a transcription job.
-    SpeechStart {
-        /// Range start in microseconds.
-        start_us: i64,
-        /// Range length in microseconds.
-        duration_us: i64,
-    },
+    SpeechStart(HearAsk),
     /// Poll a transcription job.
     SpeechPoll {
         /// The id returned by start.
         job_id: String,
+    },
+    /// Find an audio clip's beats and mark them.
+    BeatsMark {
+        /// The audio clip.
+        segment_id: SegmentId,
     },
     /// Start a tracking job.
     TrackStart {
@@ -276,6 +313,8 @@ pub enum Invocation {
         followers: Vec<SegmentId>,
         /// The clips whose mask will follow it.
         masks: Vec<SegmentId>,
+        /// Whether the followers grow with the target, and their gap to it.
+        with: cutlass_model::FollowWith,
     },
     /// Poll a tracking job, and write its path when it is in.
     TrackPoll {
@@ -299,6 +338,8 @@ pub enum Invocation {
         /// Whether an existing file would be replaced.
         replace: bool,
     },
+    /// Measure the loudness and peaks of the project's mix.
+    ExportMeasure,
     /// Ask what became of an export.
     ExportPoll {
         /// The id returned by start.
@@ -608,23 +649,18 @@ where
                 .probe(&path)
                 .map(|info| format_probe(&info))
                 .map_err(ToolError::Host),
-            Invocation::SpeechStart {
-                start_us,
-                duration_us,
-            } => start_speech(
-                &self.draft,
-                &mut self.speech,
-                &mut self.speech_jobs,
-                start_us,
-                duration_us,
-            ),
+            Invocation::SpeechStart(ask) => {
+                start_speech(&self.draft, &mut self.speech, &mut self.speech_jobs, &ask)
+            }
             Invocation::SpeechPoll { job_id } => {
                 poll_speech(&self.draft, &mut self.speech, &self.speech_jobs, &job_id)
             }
+            Invocation::BeatsMark { segment_id } => self.mark_beats(&segment_id),
             Invocation::TrackStart {
                 ask,
                 followers,
                 masks,
+                with,
             } => {
                 // A clip that is not there is said now, not after the
                 // tracking has run.
@@ -651,6 +687,7 @@ where
                         at_us: ask.at_us,
                         followers,
                         masks,
+                        with,
                     },
                 );
                 Ok(format!("job={id} revision={revision}"))
@@ -659,15 +696,7 @@ where
             Invocation::CatalogSearch { query } => self
                 .catalog
                 .search(&query)
-                .map(|ids| {
-                    if ids.is_empty() {
-                        "ids= (nothing matches; search one word, such as blur or dissolve, \
-                         or nothing at all for the whole catalog)"
-                            .to_owned()
-                    } else {
-                        format!("ids={}", ids.join(","))
-                    }
-                })
+                .map(|ids| catalog_answer(&ids))
                 .map_err(ToolError::Host),
             Invocation::PackageEnsure { package_id } => self
                 .packages
@@ -682,6 +711,7 @@ where
                     _ => format!("job={id}"),
                 })
             }
+            Invocation::ExportMeasure => self.export.measure().map_err(ToolError::Host),
             Invocation::ExportPoll { job_id } => self
                 .export
                 .poll(&job_id)
@@ -760,16 +790,13 @@ where
                 full_path(&path, "media.probe")?;
                 Ok(Invocation::MediaProbe { path })
             }
-            "speech.start" => {
-                let (start_us, duration_us) = two_i64(arguments, "speech.start")?;
-                Ok(Invocation::SpeechStart {
-                    start_us,
-                    duration_us,
-                })
-            }
+            "speech.start" => parse_hear(arguments),
             "speech.poll" => {
                 text_arg(arguments, "speech.poll").map(|job_id| Invocation::SpeechPoll { job_id })
             }
+            "beats.mark" => text_arg(arguments, "beats.mark").map(|id| Invocation::BeatsMark {
+                segment_id: SegmentId::new(id),
+            }),
             "track.start" => parse_track(arguments),
             "track.poll" => {
                 text_arg(arguments, "track.poll").map(|job_id| Invocation::TrackPoll { job_id })
@@ -790,6 +817,97 @@ where
             "mcp.call" => parse_mcp(arguments),
             other => Err(ToolError::Unknown(other.to_owned())),
         }
+    }
+
+    /// Find the beats of the audio clip `segment_id` through the host and
+    /// mark the ones not marked yet, as one undo step. The answer gives
+    /// the revision after and every beat the clip now has where it sits
+    /// on the timeline, so cuts can be put on them.
+    fn mark_beats(&mut self, segment_id: &SegmentId) -> Result<String, ToolError> {
+        let draft = self.draft.session().draft();
+        let Some(kind) = draft.tracks.iter().find_map(|track| {
+            track
+                .segments
+                .iter()
+                .any(|segment| &segment.id == segment_id)
+                .then_some(&track.kind)
+        }) else {
+            return Err(ToolError::BadArguments(format!(
+                "beats.mark: no clip has the id {segment_id}"
+            )));
+        };
+        if !track_holds_beats(kind) {
+            return Err(ToolError::BadArguments(format!(
+                "beats.mark: {segment_id} is not on an audio lane; a beat belongs on audio"
+            )));
+        }
+        let revision = self.draft.session().revision();
+        let found = self.speech.beats(segment_id).map_err(ToolError::Host)?;
+        let draft = self.draft.session().draft();
+        let Some(segment) = draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| &segment.id == segment_id)
+        else {
+            return Err(ToolError::Host(format!(
+                "{segment_id} went while its beats were found"
+            )));
+        };
+        let marked = segment_beats(&draft.materials, segment)
+            .map(user_beats)
+            .unwrap_or_default();
+        let sources = beats_to_mark(segment, &marked, &found);
+        let mut revision = revision;
+        if !sources.is_empty() {
+            // The first beat makes the clip's beats material when it has none.
+            let material_id = (1_u32..)
+                .map(|n| format!("beats-{n}"))
+                .find(|id| draft.materials.get(id).is_none())
+                .map(MaterialId::new)
+                .unwrap_or_default();
+            let requests = sources
+                .iter()
+                .map(|source| Request::AddBeat {
+                    segment_id: segment_id.clone(),
+                    source: Micros(*source),
+                    material_id: material_id.clone(),
+                })
+                .collect();
+            revision = self
+                .draft
+                .apply(ApplyInput {
+                    request_id: None,
+                    expected_revision: revision,
+                    requests,
+                    mode: ApplyMode::Commit,
+                })
+                .map_err(ToolError::Draft)?
+                .revision;
+        }
+        let draft = self.draft.session().draft();
+        let mut times: Vec<i64> = draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .filter(|segment| &segment.id == segment_id)
+            .flat_map(|segment| {
+                segment_beats(&draft.materials, segment)
+                    .map(user_beats)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|source| beat_timeline_time(segment, source))
+            })
+            .map(|time| time.0)
+            .collect();
+        times.sort_unstable();
+        let joined: Vec<String> = times.iter().map(ToString::to_string).collect();
+        Ok(format!(
+            "revision={revision} found={} marked={} beats_us={}",
+            found.len(),
+            sources.len(),
+            joined.join(",")
+        ))
     }
 
     /// Poll `job_id`; once its path is in and the draft has not moved,
@@ -839,6 +957,7 @@ where
                     anchor: Micros(job.at_us),
                     path,
                     masks,
+                    with: job.with,
                 }],
                 mode: ApplyMode::Commit,
             })
@@ -964,15 +1083,27 @@ fn description(name: &str) -> &'static str {
              by the host for one path."
         }
         "speech.start" => {
-            "Start hearing the speech in a stretch of the timeline, \"<start_us> <duration_us>\"; \
-             it answers job=<id> for speech.poll. Any edit before the words are read makes \
-             the job stale."
+            "Start hearing the speech in a stretch of the timeline, \"<start_us> <duration_us> \
+             [model=<id>] [language=<code>]\"; it answers job=<id> for speech.poll. Any edit \
+             before the words are read makes the job stale. The models are \
+             parakeet-unified-en-0.6b (English) and whisper-large-v3-turbo (about 100 \
+             languages); the language is a code such as fr. Left out, they are this hearing's \
+             settings: speech.model (Parakeet when empty) and speech.language (empty for the \
+             model to tell), changed with settings.set for every hearing after."
         }
         "speech.poll" => {
             "Read a transcription job: pending while it listens (poll again; the answer takes \
              a moment by itself), stale when the draft was edited since it started, or words=, \
              one line a word as \"<start_us> <end_us> <word>\" on the timeline clock. Poll \
              before you edit."
+        }
+        "beats.mark" => {
+            "Find the beats of an audio clip, \"<clip id>\", with the on-device Auto beats model \
+             and mark them on the clip as one undo step, as the clip menu's Auto beats does; \
+             beats already marked stay. It answers the revision after, how many it found and \
+             marked, and beats_us=: every beat the clip has, as timeline times in \
+             microseconds, to put cuts and effects on. The clip plays at one speed and lasts \
+             from a few seconds to a few minutes."
         }
         "track.start" => {
             "Follow a box on a video clip through it, then make clips follow it. JSON: \
@@ -982,7 +1113,9 @@ fn description(name: &str) -> &'static str {
              middle, 1 half the canvas, y up) on the frame at at_us. Followers are video, sticker \
              or text clips that move with it. Masks are video or sticker clips whose mask moves \
              with it instead (a clip with no mask gets a box), such as a blurred copy that hides \
-             a number plate; the target itself may be one. Give followers, masks or both."
+             a number plate; the target itself may be one. Give followers, masks or both. \
+             \"scale\":false keeps the followers' own size as the target grows, and \
+             \"distance\":false keeps their gap to it as it is; both are true when left out."
         }
         "track.poll" => {
             "Read a tracking job: pending (poll again), stale when the draft moved, or the revision after \
@@ -1008,7 +1141,11 @@ fn description(name: &str) -> &'static str {
              writes the one frame at the player's time (move it with player.seek first); one \
              ending in .mp4 or .mov writes the whole project as H.264 video; no other ending \
              is written. It answers job=<id>, with \"finished\" when the file is already \
-             written; otherwise export.poll says when."
+             written; otherwise export.poll says when. input \"loudness\" writes nothing: it \
+             measures the whole project's mix as an export carries it and answers its \
+             integrated loudness (LUFS, EBU R128), loudness range, momentary and short-term \
+             maxima, true and sample peaks, and how many samples pass full scale, which the \
+             file clips. Online video plays near -14 LUFS; keep the true peak under -1 dBTP."
         }
         "export.poll" => {
             "What became of an export: pending while it is still writing (poll again), \
@@ -1581,12 +1718,9 @@ fn start_speech(
     draft: &DraftTools,
     speech: &mut impl Speech,
     jobs: &mut BTreeMap<String, SpeechJob>,
-    start_us: i64,
-    duration_us: i64,
+    ask: &HearAsk,
 ) -> Result<String, ToolError> {
-    let id = speech
-        .start(start_us, duration_us)
-        .map_err(ToolError::Host)?;
+    let id = speech.start(ask).map_err(ToolError::Host)?;
     let job = SpeechJob {
         id,
         revision: draft.session().revision(),
@@ -1847,6 +1981,9 @@ fn read_request(index: usize, value: serde_json::Value) -> Result<Request, Strin
 const EXPORT_ENDINGS: &[&str] = &["png", "mp4", "mov", "m4v"];
 
 fn parse_export(arguments: &str) -> Result<Invocation, ToolError> {
+    if unquoted(arguments.trim()).eq_ignore_ascii_case("loudness") {
+        return Ok(Invocation::ExportMeasure);
+    }
     for (keyword, replace) in [("replace", true), ("new", false)] {
         if let Some(path) = headed(arguments, keyword).map(unquoted)
             && !path.is_empty()
@@ -1921,6 +2058,10 @@ fn parse_track(arguments: &str) -> Result<Invocation, ToolError> {
         followers: Vec<String>,
         #[serde(default)]
         masks: Vec<String>,
+        #[serde(default)]
+        scale: Option<bool>,
+        #[serde(default)]
+        distance: Option<bool>,
     }
     let track: Track = serde_json::from_str(arguments)
         .map_err(|error| ToolError::BadArguments(format!("track.start needs JSON: {error}")))?;
@@ -1959,6 +2100,10 @@ fn parse_track(arguments: &str) -> Result<Invocation, ToolError> {
         },
         followers: track.followers.into_iter().map(SegmentId::new).collect(),
         masks: track.masks.into_iter().map(SegmentId::new).collect(),
+        with: cutlass_model::FollowWith {
+            scale: track.scale.unwrap_or(true),
+            distance: track.distance.unwrap_or(true),
+        },
     })
 }
 
@@ -2062,6 +2207,33 @@ fn one_i64(arguments: &str, name: &str) -> Result<i64, ToolError> {
     parse_i64(token, name)
 }
 
+/// `speech.start`'s `<start_us> <duration_us>`, then `model=<id>` and
+/// `language=<code>`, each at most once, in either order.
+fn parse_hear(arguments: &str) -> Result<Invocation, ToolError> {
+    const NAME: &str = "speech.start";
+    let mut parts = arguments.split_whitespace();
+    let (Some(start), Some(duration)) = (parts.next(), parts.next()) else {
+        return Err(bad(NAME));
+    };
+    let mut ask = HearAsk {
+        start_us: parse_i64(start, NAME)?,
+        duration_us: parse_i64(duration, NAME)?,
+        ..HearAsk::default()
+    };
+    for part in parts {
+        let (slot, value) = match part.split_once('=') {
+            Some(("model", value)) => (&mut ask.model, value),
+            Some(("language", value)) => (&mut ask.language, value),
+            _ => return Err(bad(NAME)),
+        };
+        if value.is_empty() || !slot.is_empty() {
+            return Err(bad(NAME));
+        }
+        value.clone_into(slot);
+    }
+    Ok(Invocation::SpeechStart(ask))
+}
+
 fn two_i64(arguments: &str, name: &str) -> Result<(i64, i64), ToolError> {
     let mut parts = arguments.split_whitespace();
     let Some(first) = parts.next() else {
@@ -2103,10 +2275,24 @@ fn unquoted(text: &str) -> &str {
     text
 }
 
+/// What `catalog.search` answers for the entries `ids` it found.
+#[must_use]
+pub fn catalog_answer(ids: &[String]) -> String {
+    if ids.is_empty() {
+        "ids= (nothing matches; search one word, such as blur or dissolve, \
+         or nothing at all for the whole catalog)"
+            .to_owned()
+    } else {
+        format!("ids={}", ids.join(","))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::HearAsk;
 
     use cutlass_model::{
         Draft, Micros, Segment, SegmentId, TimeRange, TrackId, TrackMode, TrackPath,
@@ -2225,9 +2411,14 @@ mod tests {
         polls: u32,
         start_us: i64,
         duration_us: i64,
+        model: String,
+        language: String,
         job_id: String,
         polled_id: String,
         words: String,
+        /// What `beats` answers, and the clips it was asked about.
+        beats: Result<Vec<i64>, String>,
+        beats_asked: Vec<SegmentId>,
     }
 
     impl Talk {
@@ -2237,18 +2428,24 @@ mod tests {
                 polls: 0,
                 start_us: 0,
                 duration_us: 0,
+                model: String::new(),
+                language: String::new(),
                 job_id: "job-1".to_owned(),
                 polled_id: String::new(),
                 words: "hello from speech".to_owned(),
+                beats: Ok(Vec::new()),
+                beats_asked: Vec::new(),
             }
         }
     }
 
     impl Speech for Talk {
-        fn start(&mut self, start_us: i64, duration_us: i64) -> Result<String, String> {
+        fn start(&mut self, ask: &HearAsk) -> Result<String, String> {
             self.starts += 1;
-            self.start_us = start_us;
-            self.duration_us = duration_us;
+            self.start_us = ask.start_us;
+            self.duration_us = ask.duration_us;
+            self.model.clone_from(&ask.model);
+            self.language.clone_from(&ask.language);
             Ok(self.job_id.clone())
         }
 
@@ -2257,6 +2454,11 @@ mod tests {
             self.polled_id = job_id.to_owned();
             // An empty answer stands for a job still listening.
             Ok((!self.words.is_empty()).then(|| self.words.clone()))
+        }
+
+        fn beats(&mut self, segment_id: &SegmentId) -> Result<Vec<i64>, String> {
+            self.beats_asked.push(segment_id.clone());
+            self.beats.clone()
         }
     }
 
@@ -2514,6 +2716,7 @@ mod tests {
                 "media.probe",
                 "speech.start",
                 "speech.poll",
+                "beats.mark",
                 "track.start",
                 "track.poll",
                 "catalog.search",
@@ -2525,7 +2728,7 @@ mod tests {
                 "mcp.call",
             ]
         );
-        assert_eq!(TOOL_NAMES.len(), 22);
+        assert_eq!(TOOL_NAMES.len(), 23);
     }
 
     #[test]
@@ -2878,7 +3081,7 @@ mod tests {
         // its kind's own JSON, and the ones that read are not run.
         let several = run(r##"{"expected_revision":0,"requests":[
                 {"op":"split","segment_id":"a","at":500000,"right_id":"b"},
-                {"op":"key_pose","segment_id":"a","offset":0,"scale":1.2},
+                {"op":"set_position","segment_id":"a","x":0.2},
                 {"op":"set_shape_stroke","segment_id":"s","color":"#ffffff","width":4.0,"opacity":1.0},
                 {"op":"set_background","color":"#101010"}
             ]}"##);
@@ -2888,12 +3091,12 @@ mod tests {
         assert_eq!(lines[0], "3 requests do not read, so none was applied:");
         assert!(
             lines[1].starts_with(
-                "request 1 key_pose: missing field `x`. It is written {\"op\":\"key_pose\""
+                "request 1 set_position: missing field `y`. It is written {\"op\":\"set_position\""
             ),
             "{}",
             lines[1]
         );
-        assert!(lines[1].contains("\"rotation\""), "{}", lines[1]);
+        assert!(lines[1].contains("\"y\""), "{}", lines[1]);
         assert!(
             lines[2].starts_with("request 2 set_shape_stroke: missing field `style`. It is written {\"op\":\"set_shape_stroke\""),
             "{}",
@@ -2908,7 +3111,7 @@ mod tests {
         assert!(lines[3].contains("set_canvas_background"), "{}", lines[3]);
         // A long list of them names the first and counts the rest.
         let many: Vec<String> = (0..super::UNREAD_NAMED + 5)
-            .map(|_| r#"{"op":"key_pose","segment_id":"a","offset":0}"#.to_owned())
+            .map(|_| r#"{"op":"set_position","segment_id":"a","x":0.1}"#.to_owned())
             .collect();
         let many = run(&format!(
             r#"{{"expected_revision":0,"requests":[{}]}}"#,
@@ -2965,6 +3168,9 @@ mod tests {
         assert!(text("draft.query", "materials please").contains("project | full"));
         assert!(text("player.seek", "1.5").contains("<time_us>"));
         assert!(text("speech.start", "0").contains("<start_us> <duration_us>"));
+        assert!(text("speech.start", "0 10 fr").contains("model=<id>"));
+        assert!(text("speech.start", "0 10 language=fr language=de").contains("language=<code>"));
+        assert!(text("speech.start", "0 10 model=").contains("model=<id>"));
         assert!(text("export.start", "/tmp/a.mp4").contains("new <path> | replace <path>"));
         assert!(text("draft.undo", "now").contains("<revision>"));
         assert!(text("player.play", "now").contains("takes no input"));
@@ -2982,6 +3188,12 @@ mod tests {
             }
         );
         assert!(registry.parse("export.start", "new \"\"").is_err());
+        for asked in ["loudness", " \"loudness\" ", "Loudness"] {
+            assert_eq!(
+                registry.parse("export.start", asked).unwrap(),
+                Invocation::ExportMeasure
+            );
+        }
         // A track id loses its quotes too, and `""` is the id-less main track.
         for (asked, id) in [
             ("track \"main\"", "main"),
@@ -3401,6 +3613,96 @@ mod tests {
         assert_eq!(registry.draft.session().revision(), 0);
     }
 
+    /// A video clip "a" on main, and the audio clip "song" on its own lane
+    /// from 1 s for ten seconds, playing its file from 2 s.
+    fn with_song(temp: &Temp) -> TestRegistry {
+        let mut draft = Draft::empty("D");
+        draft.tracks[0].id = TrackId::new("main");
+        draft
+            .materials
+            .videos
+            .push(cutlass_model::MaterialVideo::new("media"));
+        draft.tracks[0]
+            .segments
+            .push(Segment::new("a", "media", TimeRange::new(0, 1_000_000)));
+        draft.materials.audios.push(cutlass_model::MaterialAudio {
+            id: cutlass_model::MaterialId::new("song-file"),
+            path: "/song.wav".to_owned(),
+            duration: Micros(20_000_000),
+            ..cutlass_model::MaterialAudio::default()
+        });
+        let mut song = Segment::new("song", "song-file", TimeRange::new(1_000_000, 10_000_000));
+        song.source_range = Some(TimeRange::new(2_000_000, 10_000_000));
+        let mut sound = cutlass_model::Track::main("sound");
+        sound.kind = cutlass_model::TrackType::Audio;
+        sound.segments.push(song);
+        draft.tracks.push(sound);
+        open_draft(temp, Gate::refuse(), draft)
+    }
+
+    #[test]
+    fn beats_mark_marks_the_found_beats_once_as_one_undo_step() {
+        let temp = Temp::new();
+        let mut registry = with_song(&temp);
+        // A beat on one already kept, and one past what the clip plays,
+        // are left out.
+        registry.speech.beats = Ok(vec![2_100_000, 2_500_000, 2_520_000, 13_000_000, 3_000_000]);
+        let call = registry.parse("beats.mark", "song").unwrap();
+        assert_eq!(
+            call,
+            Invocation::BeatsMark {
+                segment_id: SegmentId::new("song")
+            }
+        );
+        let marked = registry.invoke(call.clone()).unwrap();
+        assert_eq!(
+            marked,
+            "revision=1 found=5 marked=3 beats_us=1100000,1500000,2000000"
+        );
+        assert_eq!(registry.speech.beats_asked, [SegmentId::new("song")]);
+        // Asked again, nothing new is marked and the draft does not move.
+        let again = registry.invoke(call).unwrap();
+        assert_eq!(
+            again,
+            "revision=1 found=5 marked=0 beats_us=1100000,1500000,2000000"
+        );
+        registry
+            .invoke(registry.parse("draft.undo", "1").unwrap())
+            .unwrap();
+        let draft = registry.draft.session().draft();
+        let song = &draft.tracks[1].segments[0];
+        assert!(
+            cutlass_model::segment_beats(&draft.materials, song)
+                .map(cutlass_model::user_beats)
+                .unwrap_or_default()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn beats_mark_refuses_a_clip_that_is_not_audio_before_it_asks_the_host() {
+        let temp = Temp::new();
+        let mut registry = with_song(&temp);
+        let missing = registry
+            .invoke(registry.parse("beats.mark", "nothing").unwrap())
+            .unwrap_err()
+            .to_string();
+        assert!(missing.contains("no clip has the id nothing"), "{missing}");
+        let video = registry
+            .invoke(registry.parse("beats.mark", "a").unwrap())
+            .unwrap_err()
+            .to_string();
+        assert!(video.contains("not on an audio lane"), "{video}");
+        assert!(registry.parse("beats.mark", " ").is_err());
+        assert!(registry.speech.beats_asked.is_empty());
+        registry.speech.beats = Err("the Auto beats model is not on this machine".to_owned());
+        assert!(matches!(
+            registry.invoke(registry.parse("beats.mark", "song").unwrap()),
+            Err(ToolError::Host(error)) if error == "the Auto beats model is not on this machine"
+        ));
+        assert_eq!(registry.draft.session().revision(), 0);
+    }
+
     #[test]
     fn speech_poll_ignores_a_stale_revision() {
         let temp = Temp::new();
@@ -3419,6 +3721,22 @@ mod tests {
         assert_eq!(registry.speech.starts, 1);
         assert_eq!(registry.speech.start_us, 10);
         assert_eq!(registry.speech.duration_us, 20);
+        assert!(registry.speech.model.is_empty() && registry.speech.language.is_empty());
+        let asked = registry
+            .parse(
+                "speech.start",
+                "10 20 language=fr model=whisper-large-v3-turbo",
+            )
+            .unwrap();
+        assert_eq!(
+            asked,
+            Invocation::SpeechStart(HearAsk {
+                start_us: 10,
+                duration_us: 20,
+                model: "whisper-large-v3-turbo".to_owned(),
+                language: "fr".to_owned(),
+            })
+        );
         let ready = registry
             .invoke(Invocation::SpeechPoll {
                 job_id: "job-1".to_owned(),
@@ -4175,6 +4493,7 @@ mod tests {
             ask,
             followers,
             masks,
+            with,
         } = call
         else {
             panic!("{call:?}");
@@ -4182,6 +4501,18 @@ mod tests {
         assert_eq!(ask.target, SegmentId::new("v"));
         assert_eq!(ask.at_us, 500_000);
         assert_eq!(ask.mode, TrackMode::Object);
+        assert!(with.scale && with.distance, "both on when left out");
+        let call = registry
+            .parse(
+                "track.start",
+                r#"{"target":"v","at_us":0,"box":[0,0,0.2,0.2],"followers":["s"],
+                    "scale":false,"distance":false}"#,
+            )
+            .unwrap();
+        let Invocation::TrackStart { with: off, .. } = call else {
+            panic!("{call:?}");
+        };
+        assert!(!off.scale && !off.distance);
         assert_eq!(
             ask.corners,
             [(-0.2, 0.3), (0.2, 0.3), (0.2, -0.1), (-0.2, -0.1)],

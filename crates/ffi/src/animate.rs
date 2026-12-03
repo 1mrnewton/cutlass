@@ -35,3 +35,37 @@ pub fn animation_presets() -> Vec<PhoneAnimationPreset> {
         })
         .collect()
 }
+
+/// A side of the Animation panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnimationSide {
+    In,
+    Out,
+    /// Plays the whole clip, a round at a time; a title's only.
+    Loop,
+}
+
+impl AnimationSide {
+    pub(crate) fn kind(self) -> AnimType {
+        match self {
+            Self::In => AnimType::In,
+            Self::Out => AnimType::Out,
+            Self::Loop => AnimType::Loop,
+        }
+    }
+}
+
+/// What `side` offers a clip, in order after None; a `title` also takes
+/// the animations that move its letters, and alone takes a loop.
+#[must_use]
+pub fn animation_choices(side: AnimationSide, title: bool) -> Vec<PhoneAnimationPreset> {
+    cutlass_editor::animation_choices(side.kind(), title)
+        .into_iter()
+        .map(|preset| PhoneAnimationPreset {
+            name: preset.name.to_owned(),
+            enter: preset.kind == AnimType::In,
+            resource_id: preset.resource_id.to_owned(),
+            duration: preset.duration,
+        })
+        .collect()
+}

@@ -51,7 +51,7 @@ pub use scene::{
 
 /// The shader that draws a [`Packed`] scene: `vs` with `fs_fill` for
 /// fills, `vs` with `fs_group` for groups.
-pub const WGSL: &str = include_str!("vector.wgsl");
+pub const WGSL: &str = include_str!("../shaders/vector.wgsl");
 
 /// Why a file could not be read or a frame not drawn.
 #[derive(Clone, Debug, PartialEq, Eq)]

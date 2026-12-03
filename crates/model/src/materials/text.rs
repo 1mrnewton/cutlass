@@ -115,6 +115,15 @@ pub struct MaterialText {
     /// The spoken language the words were recognized in.
     #[serde(default, skip_serializing_if = "Kept::is_absent")]
     pub language: Kept<String>,
+    /// The speech model that heard the words, by its catalogue id; empty
+    /// when they were typed, read from a file, or heard before models were
+    /// recorded. The app's own, like `bubble`.
+    #[serde(
+        default,
+        rename = "cutlass_speech_model",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub speech_model: String,
     /// The words in another language, as a line.
     #[serde(default, skip_serializing_if = "Kept::is_absent")]
     pub translate_text: Kept<String>,
@@ -317,6 +326,7 @@ impl Default for MaterialText {
             recognize_type: 0,
             recognize_task_id: Kept::Absent,
             language: Kept::Absent,
+            speech_model: String::new(),
             translate_text: Kept::Absent,
             translate_words: Kept::Absent,
             subtitle_keywords: Kept::Absent,
@@ -342,7 +352,7 @@ pub const TEXT_BOLD_WIDTH: f64 = 0.04;
 /// How many degrees an italic letter leans when its face has no italic.
 pub const TEXT_ITALIC_DEGREE: i32 = 12;
 
-pub const CAPTION_STYLE_KEYS: [&str; 10] = [
+pub const CAPTION_STYLE_KEYS: [&str; 20] = [
     "classic",
     "karaoke",
     "highlight",
@@ -353,6 +363,16 @@ pub const CAPTION_STYLE_KEYS: [&str; 10] = [
     "bold-box",
     "fade",
     "rise",
+    "tilt",
+    "line-sweep",
+    "pill",
+    "wave",
+    "letters",
+    "keyword-punch",
+    "jelly",
+    "slam",
+    "drop",
+    "focus",
 ];
 
 /// A shape a title's background takes instead of a plain box.
@@ -538,6 +558,18 @@ mod tests {
         ] {
             assert!(plain.get(key).is_none(), "{key}");
         }
+    }
+
+    #[test]
+    fn the_speech_model_is_kept_under_its_own_key() {
+        let raw = serde_json::json!({"id": "t", "cutlass_speech_model": "whisper-large-v3-turbo"});
+        let text: MaterialText = serde_json::from_value(raw).unwrap();
+        assert_eq!(text.speech_model, "whisper-large-v3-turbo");
+        assert!(!text.rest.contains_key("cutlass_speech_model"));
+        let back = serde_json::to_value(&text).unwrap();
+        assert_eq!(back["cutlass_speech_model"], "whisper-large-v3-turbo");
+        let plain = serde_json::to_value(MaterialText::new("p")).unwrap();
+        assert!(plain.get("cutlass_speech_model").is_none());
     }
 
     #[test]

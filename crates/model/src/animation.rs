@@ -64,13 +64,15 @@ pub enum LetterMotion {
 }
 
 /// How one letter is drawn at a moment of a letter animation: its opacity,
-/// its shift in ems (y down), and its size around its own middle.
+/// its shift in ems (y down), its size around its own middle, and its turn
+/// about its own middle in degrees, clockwise.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LetterPose {
     pub alpha: f64,
     pub dx: f64,
     pub dy: f64,
     pub scale: f64,
+    pub turn: f64,
 }
 
 impl LetterPose {
@@ -80,6 +82,7 @@ impl LetterPose {
         dx: 0.0,
         dy: 0.0,
         scale: 1.0,
+        turn: 0.0,
     };
 
     /// This pose and then `other` on top of it.
@@ -90,6 +93,7 @@ impl LetterPose {
             dx: self.dx + other.dx,
             dy: self.dy + other.dy,
             scale: self.scale * other.scale,
+            turn: self.turn + other.turn,
         }
     }
 }

@@ -372,6 +372,7 @@ pub fn is_colour_work(material: MaterialRef<'_>) -> bool {
         MaterialRef::Effect(effect) => {
             crate::adjust::AdjustKey::from_kind(&effect.kind).is_some()
                 || effect.kind == crate::lut::LUT
+                || effect.kind == crate::correction::COLOR_CORRECTION
         }
         MaterialRef::Hsl(_) => true,
         MaterialRef::Other(raw) => {
@@ -386,6 +387,16 @@ pub fn is_colour_work(material: MaterialRef<'_>) -> bool {
 /// The colour work `segment` lists among its extra materials.
 #[must_use]
 pub fn segment_colour(draft: &Draft, segment: &Segment) -> Colour {
+    let mut colour = stored_colour(draft, segment);
+    if let Some(correction) = crate::correction::segment_correction(draft, segment) {
+        colour.adjust = correction.added_to(colour.adjust);
+    }
+    colour
+}
+
+/// The colour work as stored, before a colour correction is added to the
+/// sliders.
+fn stored_colour(draft: &Draft, segment: &Segment) -> Colour {
     Colour {
         chroma: segment_chroma(draft, segment),
         look: Grade::default(),
@@ -399,9 +410,13 @@ pub fn segment_colour(draft: &Draft, segment: &Segment) -> Colour {
 /// `time`.
 #[must_use]
 pub fn segment_colour_at(draft: &Draft, segment: &Segment, time: Micros) -> Colour {
-    let mut colour = segment_colour(draft, segment);
+    let mut colour = stored_colour(draft, segment);
     let graphs = &draft.keyframe_graph_list;
     colour.adjust = keyed_adjust(colour.adjust, segment, graphs, time);
+    // The correction goes on after the keys, which set the sliders.
+    if let Some(correction) = crate::correction::segment_correction(draft, segment) {
+        colour.adjust = correction.added_to(colour.adjust);
+    }
     colour.grade = keyed_grade(colour.grade, segment, graphs, time);
     let keyed = |names: &[&str]| keyed_unit(segment, graphs, names, time);
     if let Some(lut) = colour.lut.as_mut()

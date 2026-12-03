@@ -627,9 +627,10 @@ fn render(readers: &ReaderFactory, draft: &Draft, time: Micros) -> Result<Vec<u8
 }
 
 /// `canvas` holds `picture` scaled up twice, centered between one clear row
-/// at the top and one at the bottom. Each output pixel center sits a quarter
-/// pixel from a source center, so it is three quarters of that pixel and a
-/// quarter of the next one out, the edge pixel repeated.
+/// at the top and one at the bottom. A picture drawn that much larger is
+/// read through a cubic B-spline: each output pixel center sits a quarter
+/// pixel from a source center, and weighs the four source pixels around it,
+/// the edge pixel repeated.
 fn doubled(
     canvas: &[u8],
     canvas_w: u32,
@@ -655,28 +656,35 @@ fn doubled(
     {
         return Err(format!("corner {:?}", &canvas[..4]));
     }
-    // The source pixel an output pixel leans on, and its quarter neighbor.
+    // The four source pixels an output pixel weighs, and their weights.
     let taps = |out: usize, len: usize| {
-        let own = out / 2;
-        let other = if out.is_multiple_of(2) {
-            own.saturating_sub(1)
-        } else {
-            (own + 1).min(len - 1)
-        };
-        (own, other)
+        let center = (out as f64 + 0.5) / 2.0 - 0.5;
+        let first = center.floor();
+        let f = center - first;
+        let (f2, f3) = (f * f, f * f * f);
+        let weights = [
+            (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0,
+            (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0,
+            (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0,
+            f3 / 6.0,
+        ];
+        let last = (len - 1) as f64;
+        let index = |k: f64| (first + k).clamp(0.0, last) as usize;
+        ([index(-1.0), index(0.0), index(1.0), index(2.0)], weights)
     };
     for y in 0..pic_h * 2 {
-        let (row, row_other) = taps(y, pic_h);
+        let (rows, row_weights) = taps(y, pic_h);
         for x in 0..canvas_w {
-            let (column, column_other) = taps(x, pic_w);
-            let at = |cx: usize, cy: usize, channel: usize| {
-                f64::from(picture[(cy * pic_w + cx) * 4 + channel])
-            };
+            let (columns, column_weights) = taps(x, pic_w);
             for channel in 0..4 {
-                let near = 0.75 * at(column, row, channel) + 0.25 * at(column_other, row, channel);
-                let far = 0.75 * at(column, row_other, channel)
-                    + 0.25 * at(column_other, row_other, channel);
-                let expected = (0.75 * near + 0.25 * far).round();
+                let mut sum = 0.0;
+                for (row, row_weight) in rows.iter().zip(row_weights) {
+                    for (column, column_weight) in columns.iter().zip(column_weights) {
+                        let value = f64::from(picture[(row * pic_w + column) * 4 + channel]);
+                        sum += value * row_weight * column_weight;
+                    }
+                }
+                let expected = sum.round();
                 let got = f64::from(canvas[(y + 1) * stride + x * 4 + channel]);
                 if (got - expected).abs() > 1.0 {
                     return Err(format!(
@@ -754,11 +762,14 @@ fn decodes_on_gpu(frame: &cutlass_eval::FrameLayers) -> bool {
     frame.layers.iter().any(|layer| match &layer.source {
         cutlass_eval::GpuSource::Yuv { .. } => true,
         cutlass_eval::GpuSource::Nested(child)
-        | cutlass_eval::GpuSource::Blend { layers: child, .. } => decodes_on_gpu(child),
+        | cutlass_eval::GpuSource::Blend { layers: child, .. }
+        | cutlass_eval::GpuSource::Erase(child) => decodes_on_gpu(child),
+        cutlass_eval::GpuSource::BodyEffect { subject, .. } => decodes_on_gpu(subject),
         cutlass_eval::GpuSource::Rgba(_)
         | cutlass_eval::GpuSource::Effect(..)
         | cutlass_eval::GpuSource::Colour { .. }
         | cutlass_eval::GpuSource::Cut(_)
+        | cutlass_eval::GpuSource::Defocus(_)
         | cutlass_eval::GpuSource::Select(_)
         | cutlass_eval::GpuSource::Relight { .. }
         | cutlass_eval::GpuSource::Package(_)
@@ -775,11 +786,14 @@ fn decodes_in_place(frame: &cutlass_eval::FrameLayers) -> bool {
             matches!(samples, cutlass_eval::YuvSamples::Surface(_))
         }
         cutlass_eval::GpuSource::Nested(child)
-        | cutlass_eval::GpuSource::Blend { layers: child, .. } => decodes_in_place(child),
+        | cutlass_eval::GpuSource::Blend { layers: child, .. }
+        | cutlass_eval::GpuSource::Erase(child) => decodes_in_place(child),
+        cutlass_eval::GpuSource::BodyEffect { subject, .. } => decodes_in_place(subject),
         cutlass_eval::GpuSource::Rgba(_)
         | cutlass_eval::GpuSource::Effect(..)
         | cutlass_eval::GpuSource::Colour { .. }
         | cutlass_eval::GpuSource::Cut(_)
+        | cutlass_eval::GpuSource::Defocus(_)
         | cutlass_eval::GpuSource::Select(_)
         | cutlass_eval::GpuSource::Relight { .. }
         | cutlass_eval::GpuSource::Package(_)

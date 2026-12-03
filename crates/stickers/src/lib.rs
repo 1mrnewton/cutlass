@@ -3,7 +3,8 @@
 //! Cutlass's own pack is drawn here from signed distance shapes, as a
 //! die-cut sticker: the colored shape, a white edge round it, and a soft
 //! shadow under both. Open sets ship as their own files inside the app:
-//! Noto Emoji pictures (PNG) and Noto Animated Emoji (Lottie). Any app
+//! Noto Emoji pictures (PNG) and Noto Animated Emoji (Lottie). Cutlass's
+//! own animated pictures ship as animated WebP files. Any app
 //! writes a sticker's file into the project and places it like a picture,
 //! so a sticker moves, keys and animates like any other clip, and an
 //! animated one plays round for as long as its clip lasts. [`CREDITS`]
@@ -13,6 +14,12 @@
 
 mod bundled;
 mod draw;
+mod own;
+
+pub use own::{
+    MAX_OWN_BYTES, OWN_EXTENSIONS, OwnSticker, import_own, own_name_of_stored, own_sticker,
+    own_stickers, remove_own,
+};
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -29,6 +36,8 @@ pub enum Kind {
     Picture,
     /// A bundled Lottie animation, written as `.json`.
     Animation,
+    /// A bundled animated picture, written as an animated `.webp`.
+    AnimatedPicture,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +45,7 @@ enum Art {
     Drawn(draw::Shape),
     Png(&'static [u8]),
     Lottie(&'static [u8]),
+    Webp(&'static [u8]),
 }
 
 /// One sticker in the catalog.
@@ -71,6 +81,7 @@ pub struct Credit {
 
 const OWN: &str = "Cutlass";
 const OWN_LICENSE: &str = "Drawn by Cutlass; free to use in anything you make";
+const OWN_ANIMATED_LICENSE: &str = "Made for Cutlass; free to use in anything you make";
 const NOTO: &str = "Noto Emoji";
 const NOTO_LICENSE: &str = "Apache-2.0";
 const NOTO_ANIMATED: &str = "Noto Animated Emoji";
@@ -109,6 +120,25 @@ const fn own(
         license: OWN_LICENSE,
         art: Art::Drawn(shape),
     }
+}
+
+/// One of Cutlass's own animated pictures, by its file name.
+macro_rules! own_animated {
+    ($file:literal, $name:literal, $tags:literal) => {
+        Sticker {
+            id: concat!("cutlass-anim-", $file),
+            name: $name,
+            tags: concat!($tags, " animated moving"),
+            set: OWN,
+            source: OWN,
+            license: OWN_ANIMATED_LICENSE,
+            art: Art::Webp(include_bytes!(concat!(
+                "../assets/cutlass/",
+                $file,
+                ".webp"
+            ))),
+        }
+    };
 }
 
 /// The Noto Emoji commit the pictures come from, when the repository's
@@ -176,6 +206,24 @@ pub const STICKERS: &[Sticker] = &[
     own("check", "Check", "tick yes done", draw::Shape::Check),
     own("smile", "Smile", "happy face emoji", draw::Shape::Smile),
     own("bolt", "Bolt", "lightning flash energy", draw::Shape::Bolt),
+    own_animated!("fire", "Flickering fire", "lit hot flame"),
+    own_animated!("heart-pulse", "Beating heart", "love like red pulse"),
+    own_animated!(
+        "star-sparkle",
+        "Twinkling star",
+        "favourite gold shine sparkle"
+    ),
+    own_animated!("thumbs-up", "Bouncing thumbs up", "like yes good ok"),
+    own_animated!("laughing-face", "Laughing face", "laugh lol funny joy"),
+    own_animated!(
+        "party-popper",
+        "Party popper burst",
+        "celebrate congrats tada"
+    ),
+    own_animated!("lightning", "Lightning strike", "bolt flash energy"),
+    own_animated!("arrow-down", "Bouncing arrow", "point look here down"),
+    own_animated!("rainbow-cloud", "Rainbow cloud", "weather happy colors"),
+    own_animated!("wow-text", "Wow", "amazed word text pop"),
     noto_animated!("1f525", "Animated fire", "lit hot flame"),
     noto_animated!("2764_fe0f", "Animated heart", "love like red"),
     noto_animated!("2728", "Animated sparkles", "shine magic new"),
@@ -254,6 +302,28 @@ pub fn search(query: &str) -> Vec<&'static Sticker> {
         .collect()
 }
 
+/// The sets the catalog holds, in its order: the shelf's categories.
+#[must_use]
+pub fn sets() -> Vec<&'static str> {
+    let mut sets: Vec<&'static str> = Vec::new();
+    for sticker in STICKERS {
+        if !sets.contains(&sticker.set) {
+            sets.push(sticker.set);
+        }
+    }
+    sets
+}
+
+/// The stickers of `set` (every set, when empty) whose name or tags hold
+/// `query`, ignoring case.
+#[must_use]
+pub fn search_in(query: &str, set: &str) -> Vec<&'static Sticker> {
+    search(query)
+        .into_iter()
+        .filter(|sticker| set.is_empty() || sticker.set == set)
+        .collect()
+}
+
 impl Sticker {
     /// What the sticker's file is.
     #[must_use]
@@ -262,15 +332,24 @@ impl Sticker {
             Art::Drawn(_) => Kind::Drawn,
             Art::Png(_) => Kind::Picture,
             Art::Lottie(_) => Kind::Animation,
+            Art::Webp(_) => Kind::AnimatedPicture,
         }
     }
 
-    /// The file name a project keeps this sticker under: `.json` for an
-    /// animation, `.png` for the rest.
+    /// The sticker plays round: a Lottie animation or an animated picture.
+    #[must_use]
+    pub fn animated(&self) -> bool {
+        matches!(self.kind(), Kind::Animation | Kind::AnimatedPicture)
+    }
+
+    /// The file name a project keeps this sticker under: `.json` for a
+    /// Lottie animation, `.webp` for an animated picture, `.png` for the
+    /// rest.
     #[must_use]
     pub fn file_name(&self) -> String {
         let extension = match self.art {
             Art::Lottie(_) => "json",
+            Art::Webp(_) => "webp",
             Art::Drawn(_) | Art::Png(_) => "png",
         };
         format!("sticker-{}.{extension}", self.id)
@@ -281,7 +360,7 @@ impl Sticker {
     pub fn bytes(&self) -> Result<Vec<u8>, String> {
         match self.art {
             Art::Drawn(shape) => drawn_png(shape),
-            Art::Png(bytes) | Art::Lottie(bytes) => Ok(bytes.to_vec()),
+            Art::Png(bytes) | Art::Lottie(bytes) | Art::Webp(bytes) => Ok(bytes.to_vec()),
         }
     }
 
@@ -311,6 +390,7 @@ impl Sticker {
                 let edge = |value: f64| value.round().clamp(1.0, f64::from(u32::MAX)) as u32;
                 Ok((edge(animation.width()), edge(animation.height())))
             }
+            Art::Webp(webp) => bundled::webp_size(webp),
         }
     }
 
@@ -320,6 +400,9 @@ impl Sticker {
     #[must_use]
     pub fn seconds(&self) -> Option<f64> {
         static SECONDS: OnceLock<HashMap<&'static str, f64>> = OnceLock::new();
+        if let Art::Webp(webp) = self.art {
+            return bundled::webp_seconds(webp).ok();
+        }
         if !matches!(self.art, Art::Lottie(_)) {
             return None;
         }
@@ -331,7 +414,7 @@ impl Sticker {
                         Art::Lottie(json) => bundled::animation(json)
                             .ok()
                             .map(|animation| (sticker.id, animation.duration())),
-                        Art::Drawn(_) | Art::Png(_) => None,
+                        Art::Drawn(_) | Art::Png(_) | Art::Webp(_) => None,
                     })
                     .collect()
             })
@@ -339,8 +422,9 @@ impl Sticker {
             .copied()
     }
 
-    /// The sticker `side` pixels square for the shelf, straight RGBA: an
-    /// animation shows its middle frame.
+    /// The sticker `side` pixels square for the shelf, straight RGBA: a
+    /// Lottie animation shows its still pose, an animated picture its
+    /// first frame.
     pub fn rgba(&self, side: u32) -> Result<Vec<u8>, String> {
         match self.art {
             Art::Drawn(shape) => Ok(draw::rgba(shape, side)),
@@ -352,6 +436,13 @@ impl Sticker {
                 Ok(bundled::resample(&rgba, width, side))
             }
             Art::Lottie(json) => bundled::lottie_poster(json, side),
+            Art::Webp(webp) => {
+                let (width, height, rgba) = bundled::webp_first_rgba(webp)?;
+                if width != height {
+                    return Err("the sticker is not square".to_owned());
+                }
+                Ok(bundled::resample(&rgba, width, side))
+            }
         }
     }
 }
@@ -402,10 +493,10 @@ mod tests {
         for item in STICKERS {
             assert!(!item.source.is_empty() && !item.license.is_empty());
             assert_eq!(sticker(item.id), Some(item));
-            let extension = if item.kind() == Kind::Animation {
-                ".json"
-            } else {
-                ".png"
+            let extension = match item.kind() {
+                Kind::Animation => ".json",
+                Kind::AnimatedPicture => ".webp",
+                Kind::Drawn | Kind::Picture => ".png",
             };
             assert!(item.file_name().ends_with(extension), "{}", item.id);
             assert!(
@@ -423,6 +514,12 @@ mod tests {
         assert_eq!(of(Kind::Drawn).count(), 8);
         assert_eq!(of(Kind::Picture).count(), 30);
         assert_eq!(of(Kind::Animation).count(), 16);
+        assert_eq!(of(Kind::AnimatedPicture).count(), 10);
+        for item in of(Kind::AnimatedPicture) {
+            assert_eq!(item.set, OWN);
+            assert_eq!(item.license, OWN_ANIMATED_LICENSE);
+            assert!(item.animated());
+        }
         for item in of(Kind::Picture) {
             let code = item.id.strip_prefix("noto-").unwrap();
             assert_eq!(item.set, "Noto Emoji");
@@ -469,13 +566,9 @@ mod tests {
         assert_eq!(search("wow")[0].id, "burst");
         assert!(search("nothing like this").is_empty());
         let fire: Vec<_> = search("fire").iter().map(|item| item.id).collect();
-        assert_eq!(fire, ["noto-anim-1f525", "noto-1f525"]);
-        assert!(
-            search("animated")
-                .iter()
-                .all(|item| item.kind() == Kind::Animation)
-        );
-        assert_eq!(search("Animated").len(), 16);
+        assert_eq!(fire, ["cutlass-anim-fire", "noto-anim-1f525", "noto-1f525"]);
+        assert!(search("animated").iter().all(|item| item.animated()));
+        assert_eq!(search("Animated").len(), 26);
         assert_eq!(search("rocket").len(), 2);
     }
 
@@ -539,12 +632,71 @@ mod tests {
     }
 
     #[test]
+    fn every_animated_picture_reads_draws_and_moves() {
+        use cutlass_decode::{CodecId, CodecParams, Decoder, Packet};
+
+        for item in STICKERS
+            .iter()
+            .filter(|item| item.kind() == Kind::AnimatedPicture)
+        {
+            let bytes = item.bytes().unwrap();
+            assert_eq!(&bytes[8..12], b"WEBP", "{}", item.id);
+            let seconds = item.seconds().unwrap();
+            assert!((0.5..=5.0).contains(&seconds), "{} {seconds}", item.id);
+            assert_eq!(item.size(), Ok((512, 512)), "{}", item.id);
+            let poster = item.rgba(48).unwrap();
+            let seen = poster
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|pixel| pixel[3] > 200)
+                .count();
+            assert!(seen > 48 * 48 / 10, "{} is nearly clear: {seen}", item.id);
+            assert_eq!(poster[3], 0, "{} has no clear corner", item.id);
+            let mut decoder =
+                cutlass_webp::WebpDecoder::open(&CodecParams::video(CodecId::Webp, 0, 0)).unwrap();
+            let frames = decoder
+                .decode_picture(&Packet::video(bytes, 0, 0, 0, true))
+                .unwrap();
+            let length: i64 = frames.iter().map(|frame| frame.duration).sum();
+            assert_eq!(length, (seconds * 1000.0).round() as i64, "{}", item.id);
+            let middle = frames.len() / 2;
+            assert_ne!(
+                frames[0].image.samples, frames[middle].image.samples,
+                "{} does not move",
+                item.id
+            );
+        }
+    }
+
+    #[test]
     fn the_bundled_files_stay_small() {
         let total: usize = STICKERS
             .iter()
             .filter(|item| item.kind() != Kind::Drawn)
             .map(|item| item.bytes().unwrap().len())
             .sum();
-        assert!(total < 3 * 1024 * 1024, "{total} bytes");
+        // The open sets are about 1.6 MB and the animated pictures about
+        // 2.9 MB, each a 512 pixel loop of some 22 frames.
+        assert!(total < 6 * 1024 * 1024, "{total} bytes");
+    }
+
+    #[test]
+    fn the_shelf_files_its_stickers_by_set_and_finds_them() {
+        let sets = sets();
+        assert_eq!(sets[0], "Cutlass");
+        assert!(sets.len() >= 2);
+        for set in &sets {
+            let filed = search_in("", set);
+            assert!(!filed.is_empty(), "{set}");
+            assert!(filed.iter().all(|sticker| sticker.set == *set));
+        }
+        assert_eq!(search_in("", "").len(), STICKERS.len());
+        assert!(
+            search_in("heart", "Cutlass")
+                .iter()
+                .any(|s| s.id == "heart")
+        );
+        assert!(search_in("zzzz", "").is_empty());
     }
 }

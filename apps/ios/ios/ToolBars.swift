@@ -43,7 +43,8 @@ private struct ToolLabel: View {
 
     var body: some View {
         VStack(spacing: 4) {
-            HugeIcon(tool.kind.icon)
+            // Link shows a whole link; Unlink, on a linked clip, a broken one.
+            HugeIcon(tool.kind == .unlink && tool.label == "Link" ? "linkage" : tool.kind.icon)
                 .frame(height: 26)
             Text(tool.label).font(.caption2).lineLimit(1).minimumScaleFactor(0.8)
         }
@@ -96,6 +97,20 @@ extension ToolKind {
         case .draw: "draw"
         case .videoEffects: "plugin"
         case .shapeStyle: "shapes"
+        case .basic: "basic"
+        case .layers: "layers"
+        case .multiSelect: "multiSelect"
+        case .deselectAll: "deselectAll"
+        case .effectSettings: "settings"
+        case .chromaKey: "chromaKey"
+        case .stabilize: "stabilize"
+        case .template: "templates"
+        case .templateMark: "templates"
+        case .compound: "compound"
+        case .openCompound: "openCompound"
+        case .ungroup: "ungroup"
+        case .captionList: "subtitles"
+        case .captionPresets: "captionPresets"
         }
     }
 }

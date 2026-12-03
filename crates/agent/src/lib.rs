@@ -45,7 +45,7 @@ pub use delegate::{
     CHILD_TOOLS, DELEGATE, Delegating, definitions_with_delegate, delegate_definition,
 };
 pub use draft::{
-    ApplyInput, ApplyMode, ApplyResult, DraftError, DraftQuery, DraftTools, FullSnapshot,
+    ApplyInput, ApplyMode, ApplyResult, DraftError, DraftQuery, DraftTools, FollowUp, FullSnapshot,
     MaterialSnapshot, MaterialsSnapshot, ProjectSnapshot, QueryView, RangeSnapshot, Remembered,
     SegmentDetail, SegmentSnapshot, TrackSnapshot, request_name,
 };
@@ -53,7 +53,7 @@ pub use forward::{Forward, Forwarded, ProjectSocket, Wake, YIELD};
 pub use r#loop::{LoopError, ToolOutcome, ToolSink, Turn, cap_from_settings, run, run_after};
 pub use mcp::{McpClient, McpError, McpTransport};
 pub use mcp_connection::{ANSWER_WITHIN, LIST_TOOLS, McpConnection, McpWire};
-pub use mcp_server::{MCP_PROTOCOL_VERSION, McpServer};
+pub use mcp_server::{MCP_PROTOCOL_VERSION, McpServer, PROJECT_TOOLS};
 pub use model::{
     CloudModel, Completion, CompletionRequest, LocalModel, Message, Model, ModelError, ToolCall,
     ToolDefinition, first_sent, shorten_results,
@@ -70,9 +70,9 @@ pub use settings_tool::{SettingsTool, SettingsToolError, SettingsView};
 pub use skill::{Skill, SkillError, SkillLibrary, SkillPlan, parse_skill_md};
 pub use subagent::{Subagent, SubagentError, SubagentResult, allowed_tools, parent_apply};
 pub use tools::{
-    Catalog, Export, Frame, Invocation, Media, MediaInfo, Packages, Player, RESULT_LIMIT, Registry,
-    Speech, SpeechJob, SpeechPoll, TOOL_NAMES, ToolError, TrackAsk, TrackJob, Tracking,
-    assistant_approvals, pending_approvals, tool_definitions,
+    Catalog, Export, Frame, HearAsk, Invocation, Media, MediaInfo, Packages, Player, RESULT_LIMIT,
+    Registry, Speech, SpeechJob, SpeechPoll, TOOL_NAMES, ToolError, TrackAsk, TrackJob, Tracking,
+    assistant_approvals, catalog_answer, pending_approvals, tool_definitions,
 };
 pub use view::{ask_with_view, typed, view_note};
 
@@ -93,8 +93,8 @@ mod tests {
     use crate::sandbox::{Sandbox, SandboxError};
     use crate::settings_tool::SettingsTool;
     use crate::tools::{
-        Catalog, Export, Media, MediaInfo, Packages, Player, Registry, Speech, TrackAsk, Tracking,
-        tool_definitions,
+        Catalog, Export, HearAsk, Media, MediaInfo, Packages, Player, Registry, Speech, TrackAsk,
+        Tracking, tool_definitions,
     };
 
     struct Temp {
@@ -147,7 +147,7 @@ mod tests {
     }
 
     impl Speech for Host {
-        fn start(&mut self, _start_us: i64, _duration_us: i64) -> Result<String, String> {
+        fn start(&mut self, _ask: &HearAsk) -> Result<String, String> {
             Ok("job".to_owned())
         }
 

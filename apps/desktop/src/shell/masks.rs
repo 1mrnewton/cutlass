@@ -300,7 +300,7 @@ impl Shell {
     /// The selected clip's frame at the playhead: the map from a canvas
     /// pixel to the clip's own picture, where its masks are measured.
     #[must_use]
-    pub fn mask_frame(&self) -> Option<[f64; 6]> {
+    pub fn mask_frame(&self) -> Option<[f64; 9]> {
         let draft = self.draft()?;
         let segment = self.selected_segment()?;
         let (width, height) = cutlass_editor::canvas_size(draft);

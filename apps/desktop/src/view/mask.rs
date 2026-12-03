@@ -272,11 +272,11 @@ fn drawing(
                 ui.label(RichText::new("Text").size(12.0).color(tokens::MUTED));
                 let key = format!("{prefix}mask text");
                 let text = state.fields.entry(key).or_default();
-                let response = ui.add(
-                    egui::TextEdit::singleline(text)
-                        .desired_width(f32::INFINITY)
-                        .char_limit(cutlass_effects::MAX_MASK_TEXT),
-                );
+                let field = ui::Field::new(text)
+                    .name("Mask text")
+                    .char_limit(cutlass_effects::MAX_MASK_TEXT)
+                    .show(ui);
+                let response = field.response;
                 if super::commits(ui, &response) && *text != spelled && !text.trim().is_empty() {
                     let words = text.clone();
                     send(shell, |shell| shell.set_mask_text(&words));

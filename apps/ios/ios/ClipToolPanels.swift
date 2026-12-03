@@ -57,6 +57,8 @@ struct OpacityPanel: View {
     let close: () -> Void
     @State private var value: Double
 
+    private static let modes = blendModes()
+
     init(model: EditorModel, close: @escaping () -> Void) {
         self.model = model
         self.close = close
@@ -64,17 +66,57 @@ struct OpacityPanel: View {
     }
 
     var body: some View {
+        let _ = model.edits
+        let blend = model.selectedClip.flatMap { model.blend($0) }
         PanelFrame(title: "Opacity", close: close) {
-            HStack(spacing: 12) {
-                Slider(value: $value, in: 0...1) { editing in
-                    if !editing { model.setOpacity(value) }
+            VStack(spacing: 12) {
+                if let blend, let clip = model.selectedClip {
+                    HStack {
+                        Text("Blend").font(.footnote)
+                        Spacer()
+                        Toggle("Blend", isOn: Binding(
+                            get: { blend.on },
+                            set: { model.setBlendOn(clip, $0) }))
+                            .labelsHidden()
+                            .tint(Palette.accent)
+                    }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(Array(Self.modes.enumerated()), id: \.offset) { index, name in
+                                let chosen = Int(blend.mode) == index
+                                Button {
+                                    if !chosen { model.setBlend(clip, index) }
+                                } label: {
+                                    Text(name)
+                                        .font(.footnote.weight(chosen ? .semibold : .regular))
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 7)
+                                        .background(
+                                            chosen ? Palette.accent.opacity(0.25) : Color(white: 0.18),
+                                            in: Capsule())
+                                        .overlay(Capsule().strokeBorder(chosen ? Palette.accent : .clear))
+                                }
+                                .accessibilityAddTraits(chosen ? .isSelected : [])
+                            }
+                        }
+                        .padding(.horizontal, 2)
+                    }
+                    .disabled(!blend.on)
+                    .opacity(blend.on ? 1 : 0.4)
                 }
-                .tint(Palette.accent)
-                .accessibilityLabel("Opacity")
-                .accessibilityValue(percent)
-                Text(percent)
-                    .font(.footnote.monospacedDigit())
-                    .frame(width: 44, alignment: .trailing)
+                HStack(spacing: 12) {
+                    Slider(value: $value, in: 0...1) { editing in
+                        if !editing { model.setOpacity(value) }
+                    }
+                    .tint(Palette.accent)
+                    .accessibilityLabel("Opacity")
+                    .accessibilityValue(percent)
+                    Text(percent)
+                        .font(.footnote.monospacedDigit())
+                        .frame(width: 44, alignment: .trailing)
+                }
+                .disabled(blend?.on == false)
+                .opacity(blend?.on == false ? 0.4 : 1)
             }
         }
         .onChange(of: model.clipState?.opacity) { _, opacity in
@@ -83,6 +125,21 @@ struct OpacityPanel: View {
     }
 
     private var percent: String { "\(Int((value * 100).rounded()))%" }
+}
+
+extension EditorModel {
+    /// The picture's blend mode and switch; nil for a clip that takes none.
+    func blend(_ clip: String) -> ClipBlend? {
+        (try? editor?.blend(clipId: clip)) ?? nil
+    }
+
+    func setBlend(_ clip: String, _ index: Int) {
+        edit { try $0.setBlend(clipId: clip, index: UInt32(index)) }
+    }
+
+    func setBlendOn(_ clip: String, _ on: Bool) {
+        edit { try $0.setBlendOn(clipId: clip, on: on) }
+    }
 }
 
 /// Fade the selected clip in and out. Each slider is sent when the finger
@@ -138,5 +195,20 @@ struct FadePanel: View {
                 .font(.footnote.monospacedDigit())
                 .frame(width: 40, alignment: .trailing)
         }
+    }
+}
+
+extension EditorModel {
+    func clipLinked(_ clip: String) -> Bool {
+        let _ = edits
+        return (try? editor?.clipLinked(clipId: clip)) ?? false
+    }
+
+    /// Link the selected clip, or unlink it when it is linked.
+    func toggleLink() {
+        guard let clip = selectedClip else { return }
+        let linked = clipLinked(clip)
+        edit { try $0.toggleLink(clipId: clip) }
+        if clipLinked(clip) != linked { say(linked ? "Unlinked" : "Linked") }
     }
 }

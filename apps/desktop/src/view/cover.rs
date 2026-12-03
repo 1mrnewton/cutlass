@@ -502,13 +502,23 @@ pub(super) fn card_picture(
     if pending {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
-    let file = file?;
-    let modified = std::fs::metadata(&file)
+    file_picture(shell, ctx, &file?)
+}
+
+/// The picture in `file` as a texture, read again when the file changes.
+/// At most one file is read a frame, so a run of new pictures comes in
+/// one by one.
+pub(super) fn file_picture(
+    shell: &Shell,
+    ctx: &egui::Context,
+    file: &Path,
+) -> Option<egui::TextureHandle> {
+    let modified = std::fs::metadata(file)
         .and_then(|metadata| metadata.modified())
         .ok()?
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos() as u64);
-    let id = egui::Id::unique(("cover texture", &file));
+    let id = egui::Id::unique(("cover texture", file));
     if let Some((kept, texture)) =
         ctx.data(|data| data.get_temp::<(u64, Option<egui::TextureHandle>)>(id))
         && kept == modified
@@ -522,7 +532,7 @@ pub(super) fn card_picture(
         return None;
     }
     ctx.data_mut(|data| data.insert_temp(read_this_pass, pass));
-    cover_texture(shell, ctx, &file, modified)
+    cover_texture(shell, ctx, file, modified)
 }
 
 #[cfg(test)]

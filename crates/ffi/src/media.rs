@@ -184,6 +184,23 @@ pub(crate) fn append_requests(
 }
 
 /// Every track, segment, and material id in the draft.
+/// New ids for `draft`: `prefix-1`, `prefix-2` and on, skipping every id
+/// it already holds.
+pub(crate) fn fresh_ids(draft: &Draft) -> impl FnMut(&str) -> String + use<> {
+    let mut taken = ids(draft);
+    let mut next = std::collections::HashMap::<String, u64>::new();
+    move |prefix: &str| {
+        let n = next.entry(prefix.to_owned()).or_insert(1);
+        loop {
+            let id = format!("{prefix}-{n}");
+            *n += 1;
+            if taken.insert(id.clone()) {
+                return id;
+            }
+        }
+    }
+}
+
 pub(crate) fn ids(draft: &Draft) -> HashSet<String> {
     let mut taken = HashSet::new();
     for track in &draft.tracks {

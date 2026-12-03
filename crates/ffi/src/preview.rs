@@ -5,8 +5,14 @@
 //! frame over as layers; [`cutlass_render`] draws them on the phone's GPU
 //! (Metal on Apple) and the canvas is read back for the shell to show.
 //! There is no CPU fallback: a phone without a GPU device gets an error.
+//! A shell that says how large it shows the picture gets it no larger than
+//! that, drawn shrunk on the GPU: a 4K canvas read back whole every frame
+//! is most of a phone's play time.
+//! Every preview in the process draws on the one renderer [`crate::gpu`]
+//! opens.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use cutlass_eval::{Fonts, ReaderFactory};
 use cutlass_playback::FrameCache;
@@ -30,18 +36,23 @@ struct Drawn {
     draft: String,
     revision: u64,
     time: Micros,
+    /// The box it was drawn for.
+    shown: Option<(u32, u32)>,
 }
 
 /// The readers, the open clips and the GPU behind [`crate::PhoneHost::frame`].
 pub struct Preview {
     readers: ReaderFactory,
     cache: FrameCache,
-    /// Opened on the first frame.
-    renderer: Option<Renderer>,
+    /// The process's renderer, taken on the first frame.
+    renderer: Option<Arc<Renderer>>,
     canvas: Option<Canvas>,
     last: Option<(Drawn, Picture)>,
     /// The last picture showed a clip early. See [`Preview::pending`].
     pending: bool,
+    /// The most pixels the shell shows the picture at, each way; `None`
+    /// draws the whole canvas.
+    shown: Option<(u32, u32)>,
 }
 
 impl Preview {
@@ -60,7 +71,15 @@ impl Preview {
             canvas: None,
             last: None,
             pending: false,
+            shown: None,
         }
+    }
+
+    /// Draw pictures no larger than `width` by `height` pixels, the box the
+    /// shell shows them in, keeping the canvas's shape; zero either way
+    /// draws the whole canvas.
+    pub fn show_at(&mut self, width: u32, height: u32) {
+        self.shown = (width > 0 && height > 0).then_some((width, height));
     }
 
     /// The readers playback mixes sound with.
@@ -69,13 +88,14 @@ impl Preview {
         &self.readers
     }
 
-    /// The GPU the preview draws on, opened now if no frame has been drawn.
+    /// The GPU the preview draws on, waiting for it to open if no frame
+    /// has been drawn.
     pub(crate) fn renderer(&mut self) -> Result<&Renderer, FfiError> {
         if self.renderer.is_none() {
-            self.renderer = Some(Renderer::headless().map_err(drawing)?);
+            self.renderer = Some(crate::gpu::renderer()?);
         }
         self.renderer
-            .as_ref()
+            .as_deref()
             .ok_or_else(|| drawing(RenderError::NoDevice("not opened".to_owned())))
     }
 
@@ -131,6 +151,7 @@ impl Preview {
             draft: session.draft().id.to_string(),
             revision: session.revision(),
             time,
+            shown: self.shown,
         };
         if let Some((drawn, picture)) = &self.last
             && *drawn == key
@@ -149,12 +170,12 @@ impl Preview {
             })?;
         let stale = self.cache.take_stale();
         if self.renderer.is_none() {
-            self.renderer = Some(Renderer::headless().map_err(drawing)?);
+            self.renderer = Some(crate::gpu::renderer()?);
         }
-        let Some(renderer) = self.renderer.as_ref() else {
+        let Some(renderer) = self.renderer.as_deref() else {
             return Err(drawing(RenderError::NoDevice("not opened".to_owned())));
         };
-        let size = (layers.width, layers.height);
+        let size = fitted((layers.width, layers.height), self.shown);
         if self
             .canvas
             .as_ref()
@@ -168,16 +189,37 @@ impl Preview {
                 height: size.1,
             }));
         };
-        renderer.draw_frame(canvas, &layers).map_err(drawing)?;
+        if size == (layers.width, layers.height) {
+            renderer.draw_frame(canvas, &layers).map_err(drawing)?;
+        } else {
+            renderer
+                .draw_frame_scaled(canvas, &layers)
+                .map_err(drawing)?;
+        }
         let picture = Picture {
             width: size.0,
             height: size.1,
             rgba: renderer.read(canvas).map_err(drawing)?,
         };
         self.pending = stale;
-        self.last = (!stale).then(|| (key, picture.clone()));
+        // Play never asks for the same time twice, so only a paused
+        // picture is worth its copy.
+        self.last = (!stale && patient).then(|| (key, picture.clone()));
         Ok(picture)
     }
+}
+
+/// `canvas` shrunk to fit inside `shown`, keeping its shape; never larger.
+fn fitted(canvas: (u32, u32), shown: Option<(u32, u32)>) -> (u32, u32) {
+    let Some((width, height)) = shown else {
+        return canvas;
+    };
+    let scale = (f64::from(width) / f64::from(canvas.0.max(1)))
+        .min(f64::from(height) / f64::from(canvas.1.max(1)));
+    if scale >= 1.0 {
+        return canvas;
+    }
+    cutlass_render::preview_size(canvas, scale)
 }
 
 fn drawing(error: RenderError) -> FfiError {
@@ -189,5 +231,28 @@ fn drawing(error: RenderError) -> FfiError {
 impl Default for Preview {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Preview;
+
+    #[test]
+    fn every_preview_in_the_process_draws_on_one_renderer() {
+        let mut first = Preview::new();
+        let mut second = Preview::new();
+        let (Ok(a), Ok(b)) = (first.renderer(), second.renderer()) else {
+            // No GPU on this machine: both previews got the same error.
+            assert!(first.renderer().is_err() && second.renderer().is_err());
+            return;
+        };
+        let (a, b) = (std::ptr::from_ref(a), std::ptr::from_ref(b));
+        assert_eq!(a, b);
+        assert!(first.renderer.is_some() && second.renderer.is_some());
+        drop(first);
+        // A preview let go leaves the renderer open for the next one.
+        let mut third = Preview::new();
+        assert_eq!(std::ptr::from_ref(third.renderer().unwrap()), b);
     }
 }

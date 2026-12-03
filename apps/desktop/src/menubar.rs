@@ -28,6 +28,7 @@ pub const OPEN: &str = "open";
 pub const SAVE: &str = "save";
 pub const SAVE_TEMPLATE: &str = "save_template";
 pub const IMPORT: &str = "import";
+pub const IMPORT_CAPTIONS: &str = "import_captions";
 pub const EXPORT: &str = "export";
 pub const PROJECTS: &str = "projects";
 pub const SETTINGS: &str = "settings";
@@ -47,6 +48,7 @@ pub const MENUS: &[Menu] = &[
             item(SAVE, "Save"),
             item(SAVE_TEMPLATE, "Save as template…"),
             item(IMPORT, "Import…"),
+            item(IMPORT_CAPTIONS, "Import captions…"),
             item(EXPORT, "Export…"),
             None,
             item(SETTINGS, "Settings…"),
@@ -128,6 +130,7 @@ pub fn is_window_command(id: &str) -> bool {
         SAVE,
         SAVE_TEMPLATE,
         IMPORT,
+        IMPORT_CAPTIONS,
         EXPORT,
         PROJECTS,
         SETTINGS,

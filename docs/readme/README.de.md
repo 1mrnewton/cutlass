@@ -41,6 +41,8 @@ Unter dem Editor sind die Codecs unsere eigenen. H.264, HEVC, AV1, ProRes, AAC, 
 | macOS, Apple Silicon | [Cutlass.dmg](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass.dmg) |
 | Windows, 64 Bit | [Cutlass-setup.exe](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass-setup.exe) |
 | Linux, x86_64 | [Cutlass-x86_64.AppImage](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass-x86_64.AppImage) |
+| iPhone, iPad | [App Store](https://apps.apple.com/app/id6835591495) |
+| Android | [Google Play](https://play.google.com/store/apps/details?id=com.scytheralpha.cutlassapp) |
 
 Zu jeder Datei liegt auf der [Releases](https://github.com/1mrnewton/cutlass/releases)-Seite eine `.sha256`-Prüfsumme. Nach der Installation sucht Cutlass selbst nach einer neueren Version: **Check for updates…** im Menü.
 
@@ -127,7 +129,7 @@ Cutlass ist jung. In der App ist eine Funktion, die gezeichnet, aber noch nicht 
 - **Tracking.** Text, Sticker und Masken, die einem Motiv folgen.
 - **Untertitel in mehr Sprachen.**
 - **Ein gehostetes Modell für den Assistenten.** Heute nutzt er ein lokales Modell.
-- **Smartphones.** Die Apps für iOS und Android liegen in [`apps`](../../apps) und teilen denselben Rust-Kern, aber der Desktop kommt zuerst.
+- **Smartphones.** Die Apps für iOS und Android liegen in [`apps`](../../apps) und teilen denselben Rust-Kern, können aber vorerst weniger als der Desktop.
 
 Ein Fehlerbericht mit der Datei, die ihn ausgelöst hat, ist das Nützlichste, was du schicken kannst. [Eröffne ein Issue](https://github.com/1mrnewton/cutlass/issues).
 

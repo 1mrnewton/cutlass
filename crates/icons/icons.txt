@@ -130,6 +130,21 @@ rename         Edit02Icon
 settings       Settings01Icon
 blend          BlendIcon
 mask           MaskIcon
+basic          Move01Icon
+layers         Layers01Icon
+layerFront     LayerBringToFrontIcon
+layerForward   LayerBringForwardIcon
+layerBackward  LayerSendBackwardIcon
+layerBack      LayerSendToBackIcon
+multiSelect    CheckmarkSquare02Icon
+deselectAll    CancelSquareIcon
+chromaKey      DropperIcon
+stabilize      CameraTripodIcon
+compound       GroupItemsIcon
+openCompound   Login03Icon
+ungroup        ArrowExpandIcon
+leaveCompound  Logout03Icon
 
+captionPresets TextFontIcon
 # Custom marks.
 blade          custom

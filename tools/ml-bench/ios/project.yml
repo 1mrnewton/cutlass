@@ -1,7 +1,9 @@
 # The iPhone app that runs ml-bench. Generate the Xcode project with:
 #     xcodegen --spec ios/project.yml
 # Build the Rust library first:
-#     cargo build --release --target aarch64-apple-ios --features ios --lib
+#     cargo build --release --target aarch64-apple-ios --lib
+# The app bundles no models: copy the speech weights into its Documents/
+# with `xcrun devicectl device copy to` (see the README).
 name: MLBench
 options:
   bundleIdPrefix: dev.cutlass
@@ -27,10 +29,3 @@ targets:
         LIBRARY_SEARCH_PATHS: $(PROJECT_DIR)/../target/aarch64-apple-ios/release
         OTHER_LDFLAGS: -lml_bench -framework Metal -framework QuartzCore -framework CoreGraphics -framework Foundation
         ENABLE_USER_SCRIPT_SANDBOXING: NO
-    postBuildScripts:
-      - name: Copy models
-        script: |
-          dest="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
-          for f in mobile_sam-tiny-vitt reference_landscape reference_portrait; do
-            cp "$PROJECT_DIR/../models/$f.safetensors" "$dest/"
-          done

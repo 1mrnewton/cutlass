@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 # Downloads Depth Anything V2 Small (Apache-2.0) as published for
-# transformers, checks its hash, converts it into the vision crate's .bpk,
-# and writes the reference its depth test checks burn against. Everything
-# lands in local-files/models/relight beside the repository, and the .bpk
-# is also copied into the desktop app's Models/relight folder, where a
-# release build looks for it. Set CUTLASS_MODELS to put it in another
+# transformers, checks its hash, installs it as the vision crate reads it
+# (depth_anything_v2_small.safetensors, the published file unchanged),
+# and writes the reference its depth test checks against. Everything
+# lands in local-files/models/relight beside the repository, and the
+# weights are also copied into the desktop app's Models/relight folder,
+# where a release build looks for them. Set CUTLASS_MODELS to put it in another
 # Models folder (a home the user chose), or to an empty string to skip the
 # copy.
 #
 # Only the Small model is Apache-2.0; Base, Large and Giant are
 # non-commercial and are not fetched.
 #
-# Needs curl, cargo, and uv (PyTorch runs in a throwaway environment).
+# Needs curl and uv (PyTorch runs in a throwaway environment).
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -39,7 +40,7 @@ if [ "$got" != "$want" ]; then
 fi
 mv "$work/model.safetensors" "$work/config.json" "$out/hf/"
 
-(cd "$repo" && cargo run -q -p cutlass-vision --example convert_depth -- "$out/hf/model.safetensors" "$out")
+cp "$out/hf/model.safetensors" "$out/depth_anything_v2_small.safetensors"
 (cd "$here" && uv run --no-project --with torch --with transformers --with numpy --with safetensors \
     python -I scripts/depth_reference.py "$out/hf" "$out/reference_frame.safetensors")
 
@@ -56,7 +57,7 @@ app_models() {
 models="$(app_models)"
 if [ -n "$models" ]; then
     mkdir -p "$models/relight"
-    cp "$out/depth_anything_v2_small.bpk" "$models/relight/depth_anything_v2_small.bpk.part"
-    mv "$models/relight/depth_anything_v2_small.bpk.part" "$models/relight/depth_anything_v2_small.bpk"
-    echo "installed $models/relight/depth_anything_v2_small.bpk"
+    cp "$out/depth_anything_v2_small.safetensors" "$models/relight/depth_anything_v2_small.safetensors.part"
+    mv "$models/relight/depth_anything_v2_small.safetensors.part" "$models/relight/depth_anything_v2_small.safetensors"
+    echo "installed $models/relight/depth_anything_v2_small.safetensors"
 fi

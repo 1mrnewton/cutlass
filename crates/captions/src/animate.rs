@@ -60,6 +60,56 @@ pub struct StyleCurves {
     /// The keys count from the start of each word's range rather than
     /// from the caption's clock, so a look can grow in as a word starts.
     pub from_word_start: bool,
+    /// An alternating offset over the curves, if any.
+    pub shake: Option<Shake>,
+    /// A scale pulse over the curves, if any.
+    pub pulse: Option<Pulse>,
+    /// A lift that travels across the letters, if any.
+    pub wave: Option<Wave>,
+}
+
+/// A lift that travels across the page's letters: each rises and falls by
+/// `amplitude` pixels each `period_ms`, the next letter `spacing_ms` later.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wave {
+    pub amplitude: f64,
+    pub period_ms: i64,
+    pub spacing_ms: i64,
+}
+
+impl Wave {
+    /// How far up the letter `index` letters into the page is at `millis`,
+    /// in pixels: up is negative, as a move is.
+    pub fn lift_at(&self, index: usize, millis: i64) -> Result<f64, CaptionError> {
+        if self.period_ms < 2 {
+            return Err(CaptionError::Period);
+        }
+        if !self.amplitude.is_finite() {
+            return Err(CaptionError::Measure);
+        }
+        let at = millis_at_index(index, self.spacing_ms, millis)?;
+        let phase = unit_ratio(
+            i128::from(at.rem_euclid(self.period_ms)),
+            i128::from(self.period_ms),
+        )?;
+        finite_value(-self.amplitude * (phase * std::f64::consts::TAU).sin())
+    }
+}
+
+/// An alternating offset: [`apply_shake`] with these settings. Position
+/// amplitudes are pixels, a rotation's is degrees.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shake {
+    pub axis: ShakeAxis,
+    pub amplitude: f64,
+    pub period_ms: i64,
+}
+
+/// A scale pulse: [`apply_pulse`] with these settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pulse {
+    pub amplitude: f64,
+    pub period_ms: i64,
 }
 
 /// Curves for unread, reading, read, and keyword text.
@@ -69,6 +119,9 @@ pub struct RangeStyles {
     pub reading: StyleCurves,
     pub read: StyleCurves,
     pub keyword: StyleCurves,
+    /// The other words on the line being spoken; none leaves them unread
+    /// and read.
+    pub line: Option<StyleCurves>,
 }
 
 /// Axis that receives a shake offset.
@@ -154,15 +207,18 @@ impl StyleCurves {
             scale_x: empty_channel(),
             scale_y: empty_channel(),
             from_word_start: false,
+            shake: None,
+            pulse: None,
+            wave: None,
         }
     }
 
-    /// Sample every curve at `millis`.
+    /// Sample every curve at `millis`, then its shake and pulse.
     ///
     /// Color identity is white. Background identity is clear. Position and
     /// rotation identity are 0. Scale identity is 1.
     pub fn sample(&self, millis: i64) -> Result<SampledStyle, CaptionError> {
-        Ok(SampledStyle {
+        let mut style = SampledStyle {
             color: sample_color(&self.color, millis, OPAQUE_WHITE)?,
             background: sample_color(&self.background, millis, CLEAR)?,
             position_x: self.position_x.sample(millis, 0.0)?,
@@ -170,7 +226,14 @@ impl StyleCurves {
             rotation: self.rotation.sample(millis, 0.0)?,
             scale_x: self.scale_x.sample(millis, 1.0)?,
             scale_y: self.scale_y.sample(millis, 1.0)?,
-        })
+        };
+        if let Some(shake) = self.shake {
+            style = apply_shake(style, shake.axis, shake.amplitude, shake.period_ms, millis)?;
+        }
+        if let Some(pulse) = self.pulse {
+            style = apply_pulse(style, pulse.amplitude, pulse.period_ms, millis)?;
+        }
+        Ok(style)
     }
 }
 
@@ -182,6 +245,7 @@ impl RangeStyles {
             reading: StyleCurves::identity(),
             read: StyleCurves::identity(),
             keyword: StyleCurves::identity(),
+            line: None,
         }
     }
 }
@@ -282,7 +346,7 @@ pub fn stagger(
 
 /// Place the selected glyphs at `millis`.
 ///
-/// Ranges are walked unread, reading, read, then keyword. One batch is
+/// Ranges are walked unread, line, reading, read, then keyword. One batch is
 /// emitted for each range that contains at least one glyph. A word that is
 /// not on this page, or a character span that does not fit that word, is
 /// skipped. Glyph `i` in a batch is sampled at `millis - i * stagger_shift_ms`.
@@ -297,14 +361,28 @@ pub fn batches(
     let mut out = Vec::new();
     let groups = [
         (RangeKind::Unread, &selection.unread, &styles.unread),
+        (
+            RangeKind::Line,
+            &selection.line,
+            styles.line.as_ref().unwrap_or(&styles.unread),
+        ),
         (RangeKind::Reading, &selection.reading, &styles.reading),
         (RangeKind::Read, &selection.read, &styles.read),
         (RangeKind::Keyword, &selection.keyword, &styles.keyword),
     ];
     for (kind, ranges, curves) in groups {
         for range in ranges {
-            if let Some(batch) = batch_for(letters, range, kind, curves, millis, stagger_shift_ms)?
+            if let Some(mut batch) =
+                batch_for(letters, range, kind, curves, millis, stagger_shift_ms)?
             {
+                // A keyword not yet said is as visible as the words not
+                // yet said, so a style that hides them hides it too.
+                if kind == RangeKind::Keyword && millis < range.start {
+                    let unread = styles.unread.sample(millis)?.color.alpha;
+                    for glyph in &mut batch.glyphs {
+                        glyph.style.color.alpha = finite_value(glyph.style.color.alpha * unread)?;
+                    }
+                }
                 out.push(batch);
             }
         }
@@ -455,9 +533,16 @@ fn batch_for(
         return Ok(None);
     };
     let millis = if curves.from_word_start {
-        millis
+        let local = millis
             .checked_sub(range.start)
-            .ok_or(CaptionError::Overflow)?
+            .ok_or(CaptionError::Overflow)?;
+        // A keyword shows before it is said: it rests as it settles, and
+        // enters when it is said.
+        if kind == RangeKind::Keyword && local < 0 {
+            SETTLED_MS
+        } else {
+            local
+        }
     } else {
         millis
     };
@@ -468,6 +553,10 @@ fn batch_for(
         Ok(Some(GlyphBatch { kind, glyphs }))
     }
 }
+
+/// Past every entrance: where a look that counts from its word's start
+/// has settled.
+const SETTLED_MS: i64 = 1 << 32;
 
 fn word_on_page(words: &[WordBytes], index: usize) -> Option<&WordBytes> {
     words.iter().find(|word| word.index == index)
@@ -539,14 +628,20 @@ fn place_glyphs(
     stagger_shift_ms: i64,
 ) -> Result<Vec<PlacedSample>, CaptionError> {
     let mut glyphs = Vec::new();
-    for letter in &letters.letters {
+    for (place, letter) in letters.letters.iter().enumerate() {
         if letter.source < start || letter.source >= end {
             continue;
         }
         let at = millis_at_index(glyphs.len(), stagger_shift_ms, millis)?;
+        let mut style = curves.sample(at)?;
+        // A wave runs by the letter's place on the page, so it travels
+        // across words and not only inside one.
+        if let Some(wave) = curves.wave {
+            style.position_y = finite_value(style.position_y + wave.lift_at(place, millis)?)?;
+        }
         glyphs.push(PlacedSample {
             glyph: letter.glyph.clone(),
-            style: curves.sample(at)?,
+            style,
         });
     }
     Ok(glyphs)
@@ -743,6 +838,107 @@ mod tests {
         Channel {
             keys: vec![Key { millis: 0, value }],
         }
+    }
+
+    #[test]
+    fn curves_carry_their_shake_and_pulse_into_each_sample() {
+        let mut curves = StyleCurves::identity();
+        curves.shake = Some(super::Shake {
+            axis: ShakeAxis::Rotation,
+            amplitude: 4.0,
+            period_ms: 100,
+        });
+        assert_eq!(curves.sample(10).unwrap().rotation, 4.0);
+        assert_eq!(curves.sample(60).unwrap().rotation, -4.0);
+        curves.shake = None;
+        curves.pulse = Some(super::Pulse {
+            amplitude: 0.2,
+            period_ms: 100,
+        });
+        assert_eq!(curves.sample(0).unwrap().scale_x, 1.0);
+        assert!((curves.sample(50).unwrap().scale_y - 1.2).abs() < 1e-9);
+        // A bad period is refused, not drawn.
+        curves.pulse = Some(super::Pulse {
+            amplitude: 0.2,
+            period_ms: 1,
+        });
+        assert_eq!(curves.sample(0), Err(CaptionError::Period));
+    }
+
+    #[test]
+    fn a_wave_lifts_each_letter_a_spacing_after_the_one_before() {
+        let wave = super::Wave {
+            amplitude: 10.0,
+            period_ms: 400,
+            spacing_ms: 100,
+        };
+        // A quarter period in, the first letter is at the top of its rise.
+        assert!((wave.lift_at(0, 100).unwrap() + 10.0).abs() < 1e-9);
+        // The next letter is a quarter behind: just starting up.
+        assert!(wave.lift_at(1, 100).unwrap().abs() < 1e-9);
+        // Two behind, it is at the bottom.
+        assert!((wave.lift_at(2, 100).unwrap() - 10.0).abs() < 1e-9);
+        // It repeats each period.
+        assert!((wave.lift_at(0, 500).unwrap() - wave.lift_at(0, 100).unwrap()).abs() < 1e-9);
+        let short = super::Wave {
+            period_ms: 1,
+            ..wave
+        };
+        assert_eq!(short.lift_at(0, 0), Err(CaptionError::Period));
+        let wild = super::Wave {
+            amplitude: f64::NAN,
+            ..wave
+        };
+        assert_eq!(wild.lift_at(0, 0), Err(CaptionError::Measure));
+    }
+
+    #[test]
+    fn a_keyword_not_yet_said_rests_settled_and_enters_when_said() {
+        let letters = two_words();
+        let mut curves = StyleCurves::identity();
+        curves.from_word_start = true;
+        curves.rotation = Channel {
+            keys: vec![
+                Key {
+                    millis: 0,
+                    value: -12.0,
+                },
+                Key {
+                    millis: 100,
+                    value: 0.0,
+                },
+            ],
+        };
+        let mut styles = RangeStyles::identity();
+        styles.keyword = curves;
+        let mut keyword = span(0, 0, 2);
+        keyword.start = 1_000;
+        keyword.end = 2_000;
+        let selection = picked(Vec::new(), Vec::new(), Vec::new(), vec![keyword]);
+        let turn_at = |millis: i64| {
+            batches(&letters, &selection, &styles, millis, 0).unwrap()[0].glyphs[0]
+                .style
+                .rotation
+        };
+        assert_eq!(turn_at(500), 0.0, "settled before it is said");
+        // Where the words not yet said are hidden, so is the keyword.
+        let mut hiding = styles.clone();
+        hiding.unread.color[3] = Channel {
+            keys: vec![Key {
+                millis: 0,
+                value: 0.0,
+            }],
+        };
+        let alpha_at = |millis: i64| {
+            batches(&letters, &selection, &hiding, millis, 0).unwrap()[0].glyphs[0]
+                .style
+                .color
+                .alpha
+        };
+        assert_eq!(alpha_at(500), 0.0);
+        assert_eq!(alpha_at(1_000), 1.0);
+        assert_eq!(turn_at(1_000), -12.0, "entering as it is said");
+        assert_eq!(turn_at(1_200), 0.0);
     }
 
     #[test]
@@ -1137,6 +1333,7 @@ mod tests {
         keyword: Vec<TextRange>,
     ) -> Selection {
         Selection {
+            line: Vec::new(),
             unread,
             reading,
             read,

@@ -41,6 +41,8 @@ Cutlass 是一款時間軸影片剪輯軟體。匯入影片、聲音和圖片，
 | macOS，Apple 晶片 | [Cutlass.dmg](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass.dmg) |
 | Windows，64 位元 | [Cutlass-setup.exe](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass-setup.exe) |
 | Linux，x86_64 | [Cutlass-x86_64.AppImage](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass-x86_64.AppImage) |
+| iPhone，iPad | [App Store](https://apps.apple.com/app/id6835591495) |
+| Android | [Google Play](https://play.google.com/store/apps/details?id=com.scytheralpha.cutlassapp) |
 
 在[發行版本](https://github.com/1mrnewton/cutlass/releases)頁面上，每個檔案旁邊都有一個 `.sha256` 檢查碼。安裝之後，Cutlass 會自己檢查新版本：選單裡的 **Check for updates…**。
 
@@ -127,7 +129,7 @@ Cutlass 還很年輕。在應用程式裡，畫出來但還沒做好的功能會
 - **追蹤。** 跟隨主體的文字、貼圖和遮罩。
 - **更多語言的字幕。**
 - **給助理用的託管模型。** 目前它使用本機模型。
-- **手機。** iOS 和 Android 應用程式在 [`apps`](../../apps) 裡，共用同一個 Rust 核心，但桌面版優先。
+- **手機。** iOS 和 Android 應用程式在 [`apps`](../../apps) 裡，共用同一個 Rust 核心，但目前功能比桌面版少。
 
 附上出問題的檔案的錯誤回報，是你能寄給我們最有用的東西。[提交 issue](https://github.com/1mrnewton/cutlass/issues)。
 

@@ -88,10 +88,11 @@ fn run(gone: std::ops::Range<i64>, stop_after: usize) -> Result<TrackPath, Track
     let mut calls = 0;
     track_frames(
         &times(),
-        &mut |time| Ok(frame(index(time), &gone)),
+        &mut |time| Ok((frame(index(time), &gone), None)),
         &same,
         box_at(10),
         TrackMode::Object,
+        None,
         &mut |_| {
             calls += 1;
             calls < stop_after
@@ -140,6 +141,76 @@ fn frames_where_the_target_hides_leave_a_gap_and_it_is_found_after() {
     }
 }
 
+/// A finder that knows where the square is: the frame's one pixel holds
+/// its number. It is sure of itself unless `unsure` holds the frame.
+struct Knowing {
+    unsure: std::ops::Range<i64>,
+}
+
+impl BoxFinder for Knowing {
+    fn start(&mut self, _: &RgbFrame, _: Guide) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn step(&mut self, frame: &RgbFrame) -> Result<Guide, String> {
+        let k = i64::from(frame.rgb[0]);
+        let (sx, sy) = square_at(k);
+        let (w, h) = (f64::from(W), f64::from(H));
+        Ok(Guide {
+            left: sx / w,
+            top: sy / h,
+            right: (sx + 40.0) / w,
+            bottom: (sy + 40.0) / h,
+            confidence: if self.unsure.contains(&k) { 0.05 } else { 0.95 },
+        })
+    }
+}
+
+fn run_guided(gone: std::ops::Range<i64>, unsure: std::ops::Range<i64>) -> TrackPath {
+    let make = || -> Box<dyn BoxFinder> {
+        Box::new(Knowing {
+            unsure: unsure.clone(),
+        })
+    };
+    track_frames(
+        &times(),
+        &mut |time| {
+            let k = index(time);
+            let rgb = RgbFrame {
+                width: 1,
+                height: 1,
+                rgb: vec![k as u8, 0, 0],
+            };
+            Ok((frame(k, &gone), Some(rgb)))
+        },
+        &same,
+        box_at(10),
+        TrackMode::Object,
+        Some(&make),
+        &mut |_| true,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_sure_finder_carries_the_box_through_frames_the_points_lose() {
+    let path = run_guided(14..18, 0..0);
+    assert_eq!(path.samples.len(), 31);
+    for sample in &path.samples {
+        let k = index(sample.time);
+        let off = pixels_off(sample.corners, box_at(k));
+        assert!(off < 3.0, "frame {k}: {off:.2} pixels off");
+    }
+}
+
+#[test]
+fn an_unsure_finder_leaves_the_gap() {
+    let path = run_guided(14..18, 14..18);
+    let frames: Vec<i64> = path.samples.iter().map(|s| index(s.time)).collect();
+    assert!(frames.iter().all(|k| !(14..18).contains(k)), "{frames:?}");
+    assert_eq!(frames.last(), Some(&30));
+}
+
 #[test]
 fn a_span_keeps_one_side_of_the_drawn_frame() {
     let only = |span| times().only(span);
@@ -171,10 +242,11 @@ fn a_bad_box_or_frame_is_an_error() {
     let flat = [(0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)];
     let result = track_frames(
         &times(),
-        &mut |time| Ok(frame(index(time), &(0..0))),
+        &mut |time| Ok((frame(index(time), &(0..0)), None)),
         &same,
         flat,
         TrackMode::Plane,
+        None,
         &mut |_| true,
     );
     assert!(matches!(result, Err(TrackError::Motion(_))));
@@ -188,6 +260,7 @@ fn a_bad_box_or_frame_is_an_error() {
         &same,
         box_at(10),
         TrackMode::Object,
+        None,
         &mut |_| true,
     );
     assert!(matches!(result, Err(TrackError::Frame { .. })));

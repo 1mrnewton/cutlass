@@ -54,6 +54,31 @@ pub fn value_keys(
     })
 }
 
+/// The key that sets `values` on the settings `names` of clip `segment_id`
+/// at `time`, when those settings are keyed: a change to a keyed setting
+/// keys it there, since its keys would play over a stored value. `None`
+/// when they are not keyed or `time` is off the clip.
+#[must_use]
+pub fn key_here(
+    draft: &Draft,
+    segment_id: &SegmentId,
+    time: Micros,
+    names: &[&str],
+    values: &[f64],
+) -> Option<Request> {
+    let keys = value_keys(draft, segment_id, time, names).filter(|keys| !keys.times.is_empty())?;
+    let offset = keys.offset_at(time)?;
+    Some(Request::KeyValues {
+        segment_id: segment_id.clone(),
+        offset,
+        values: names
+            .iter()
+            .map(|&name| name.to_owned())
+            .zip(values.iter().copied())
+            .collect(),
+    })
+}
+
 impl ClipKeys {
     fn of(draft: &Draft, segment_id: &SegmentId, time: Micros) -> Option<Self> {
         Self::of_where(draft, segment_id, time, &is_pose_key)

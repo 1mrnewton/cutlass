@@ -1275,6 +1275,153 @@ mod tests {
         }
     }
 
+    /// `source`, 16-bit stereo at `rate`, as FLAC in an MP4 from the box
+    /// writer, with the encoder's 34-byte STREAMINFO as the configuration.
+    /// The app exports FLAC only to `.flac` files, so `Mp4Mux` takes no FLAC.
+    fn flac_mp4(path: &std::path::Path, rate: u32, source: &[i16]) {
+        use cutlass_isobmff::Mux as _;
+
+        let samples: Vec<i32> = source.iter().map(|sample| i32::from(*sample)).collect();
+        let settings = cutlass_flac::Settings::level(5).expect("level");
+        let mut encoder = cutlass_flac::FlacEncoder::new(rate, 2, 16, settings).expect("encoder");
+        let mut frames = encoder.encode(&samples).expect("encode");
+        frames.extend(encoder.finish().expect("finish"));
+        let mut mux = cutlass_isobmff::IsoBmffMux::new(
+            std::fs::File::create(path).expect("create"),
+            cutlass_isobmff::MuxOptions {
+                brand: cutlass_isobmff::FileBrand::M4a,
+                ..Default::default()
+            },
+        );
+        let scale = cutlass_isobmff::Timescale(rate);
+        let mut params = cutlass_isobmff::StreamParams::audio(
+            cutlass_isobmff::CodecId::Flac,
+            scale,
+            rate,
+            2,
+            16,
+            cutlass_isobmff::SampleFormat::Unknown,
+        );
+        params.extradata = encoder.stream_info().to_bytes().to_vec();
+        let track = mux.add_stream(&params).expect("stream");
+        for frame in frames {
+            let pts = i64::try_from(frame.first_sample).expect("pts");
+            mux.write_packet(&cutlass_isobmff::Packet {
+                track_id: track,
+                payload: frame.data,
+                dts: pts,
+                pts,
+                duration: frame.samples,
+                timescale: scale,
+                keyframe: true,
+            })
+            .expect("write");
+        }
+        mux.finish_into().expect("finish");
+    }
+
+    /// Every sample the desktop readers play from a 16-bit FLAC track,
+    /// interleaved. The decoder gives `s / 32767`, which this undoes.
+    fn play_flac_s16(path: &std::path::Path) -> Vec<i16> {
+        let mut media = installed_readers().open(path).expect("open");
+        let mut out = Vec::new();
+        while let Some(ready) = media.pull_audio().expect("pull") {
+            let floats = ready.pcm.as_f32().expect("f32");
+            out.extend(floats.iter().map(|value| (value * 32_767.0).round() as i16));
+        }
+        out
+    }
+
+    /// A FLAC track in an MP4 opens at its own rate and plays exactly what
+    /// was encoded, from the start and after a seek. At 96 kHz the sample
+    /// entry's 16-bit rate field cannot hold the rate, so it comes from
+    /// STREAMINFO.
+    #[test]
+    fn a_flac_track_in_an_mp4_opens_seeks_and_decodes_exactly() {
+        for rate in [44_100_u32, 96_000] {
+            let path = std::env::temp_dir().join(format!(
+                "cutlass-readers-flac-mp4-{rate}-{}.m4a",
+                std::process::id()
+            ));
+            let source = test_signal(rate as usize * 3 / 2);
+            flac_mp4(&path, rate, &source);
+            let readers = installed_readers();
+            let info = readers.probe(&path).expect("probe");
+            assert_eq!(info.duration.map(|d| d.0), Some(1_500_000), "{rate}");
+            let mut media = readers.open(&path).expect("open");
+            let rates: Vec<u32> = media
+                .info()
+                .streams
+                .iter()
+                .filter_map(|stream| stream.sample_rate)
+                .collect();
+            assert_eq!(rates, [rate]);
+            let later = media
+                .audio_from(cutlass_model::Micros(1_000_000), 1_000)
+                .expect("seek");
+            let later: Vec<i16> = later
+                .as_f32()
+                .expect("f32")
+                .iter()
+                .map(|value| (value * 32_767.0).round() as i16)
+                .collect();
+            let start = rate as usize * 2;
+            assert_eq!(later, &source[start..start + 2_000], "{rate}");
+            assert_eq!(play_flac_s16(&path), source, "{rate}");
+            std::fs::remove_file(&path).expect("remove");
+        }
+    }
+
+    /// FFmpeg's FLAC in MP4 plays here sample for sample, at 44.1 kHz and
+    /// at 96 kHz, where FFmpeg writes 48000 in the sample entry. FFmpeg
+    /// plays this writer's file sample for sample too. Skipped without
+    /// FFmpeg.
+    #[test]
+    fn ffmpeg_flac_in_mp4_plays_here_and_ours_plays_in_ffmpeg() {
+        if !tool_exists("ffmpeg") {
+            eprintln!("skipped: ffmpeg is not on PATH");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "cutlass-readers-flac-oracle-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("dir");
+        for rate in [44_100_u32, 96_000] {
+            let source = test_signal(rate as usize);
+            let wav = dir.join("source.wav");
+            std::fs::write(&wav, s16_wav(rate, 2, &source)).expect("wav");
+            let theirs = dir.join(format!("theirs-{rate}.mp4"));
+            run_tool(
+                "ffmpeg",
+                &[
+                    "-v",
+                    "error",
+                    "-y",
+                    "-i",
+                    path_str(&wav),
+                    "-c:a",
+                    "flac",
+                    path_str(&theirs),
+                ],
+            );
+            let media = installed_readers().open(&theirs).expect("open");
+            let rates: Vec<u32> = media
+                .info()
+                .streams
+                .iter()
+                .filter_map(|stream| stream.sample_rate)
+                .collect();
+            assert_eq!(rates, [rate]);
+            assert_eq!(play_flac_s16(&theirs), source, "ffmpeg's at {rate}");
+
+            let ours = dir.join(format!("ours-{rate}.m4a"));
+            flac_mp4(&ours, rate, &source);
+            assert_eq!(ffmpeg_s16(&ours, &dir), source, "ours at {rate}");
+        }
+        std::fs::remove_dir_all(&dir).expect("remove");
+    }
+
     /// An ID3v2.3 tag of `body` bytes after its header: a title frame, then
     /// padding, as taggers leave room to grow.
     fn id3v2_tag(body: usize) -> Vec<u8> {
@@ -1380,8 +1527,19 @@ mod tests {
     /// The first picture of an AV1 file from `crates/codecs/av1/tests/mp4`,
     /// decoded by the Rust decoder: its coded format and its RGBA.
     fn av1_software_picture(name: &str) -> (cutlass_decode::PixelFormat, (u32, u32), Vec<u8>) {
+        software_picture("av1", name)
+    }
+
+    /// The first picture of `name` in `crates/codecs/<codec>/tests/mp4`,
+    /// decoded with hardware decode off: its coded format and its RGBA.
+    fn software_picture(
+        codec: &str,
+        name: &str,
+    ) -> (cutlass_decode::PixelFormat, (u32, u32), Vec<u8>) {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../crates/codecs/av1/tests/mp4")
+            .join("../../crates/codecs")
+            .join(codec)
+            .join("tests/mp4")
             .join(name);
         let software = cutlass_settings::Hardware {
             decode: false,
@@ -1428,6 +1586,28 @@ mod tests {
             assert!(rgba.chunks(4).all(|p| p[3] == 255), "{name}");
             // A picture, not one flat value.
             assert!(rgba.chunks(4).any(|p| p[..3] != rgba[..3]), "{name}");
+        }
+    }
+
+    #[test]
+    fn hevc_four_two_two_and_four_four_four_open_on_the_rust_decoder() {
+        use cutlass_decode::PixelFormat as P;
+        // x265 streams that FFmpeg wrote as MP4, studio swing BT.709: 0x4080C0
+        // above 0xC08040. Chroma rows read as 4:2:0 would paint the lower
+        // half in the upper half's color.
+        for (name, pixel) in [("yuv422-10.mp4", P::Yuv422p10), ("yuv444.mp4", P::Yuv444p)] {
+            let (got, size, rgba) = software_picture("hevc", name);
+            assert_eq!(got, pixel, "{name}");
+            assert_eq!(size, (128, 96), "{name}");
+            for (row, want) in [(12, [64i32, 128, 192]), (84, [192, 128, 64])] {
+                for (channel, want) in want.into_iter().enumerate() {
+                    let got = i32::from(rgba[4 * (row * 128 + 64) + channel]);
+                    assert!(
+                        (got - want).abs() <= 5,
+                        "{name} row {row} channel {channel}: {got}"
+                    );
+                }
+            }
         }
     }
 
@@ -2611,5 +2791,243 @@ mod tests {
         }])
         .expect("finish");
         mux.into_inner().into_inner()
+    }
+
+    /// The primaries, transfer, matrix and range of the first picture the
+    /// app's software decoders give for the file at `path`.
+    fn picture_colour(
+        path: &std::path::Path,
+    ) -> (
+        cutlass_decode::ColorPrimaries,
+        cutlass_decode::Transfer,
+        cutlass_decode::ColorMatrix,
+        cutlass_decode::ColorRange,
+    ) {
+        let software = cutlass_settings::Hardware {
+            decode: false,
+            encode: false,
+            ..cutlass_settings::Hardware::default()
+        };
+        let readers = super::readers_with(crate::register_codecs_with(&software).0);
+        let mut media = readers.open(path).expect("open");
+        let held = media
+            .decode_at(
+                cutlass_model::Micros(0),
+                &cutlass_model::TimeRange::new(0, 1_000_000),
+            )
+            .expect("picture");
+        let cutlass_engine::DecodedFrame::Coded {
+            primaries,
+            transfer,
+            matrix,
+            range,
+            ..
+        } = held.frame
+        else {
+            panic!("{}: not a coded picture", path.display());
+        };
+        (primaries, transfer, matrix, range)
+    }
+
+    /// What `ffprobe` reports for the first video stream of `path`:
+    /// primaries, transfer, matrix and range, by FFmpeg's names.
+    fn probed_colour(path: &std::path::Path) -> [String; 4] {
+        let out = std::process::Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=color_primaries,color_transfer,color_space,color_range",
+                "-of",
+                "default=nw=1",
+                path_str(path),
+            ])
+            .output()
+            .expect("ffprobe");
+        assert!(out.status.success(), "ffprobe {}", path.display());
+        let text = String::from_utf8_lossy(&out.stdout);
+        let field = |key: &str| {
+            text.lines()
+                .find_map(|line| line.strip_prefix(&format!("{key}=")))
+                .unwrap_or("unknown")
+                .to_owned()
+        };
+        [
+            field("color_primaries"),
+            field("color_transfer"),
+            field("color_space"),
+            field("color_range"),
+        ]
+    }
+
+    /// FFmpeg's names for the colours the tests below make.
+    fn ffmpeg_names(
+        colour: (
+            cutlass_decode::ColorPrimaries,
+            cutlass_decode::Transfer,
+            cutlass_decode::ColorMatrix,
+            cutlass_decode::ColorRange,
+        ),
+    ) -> [String; 4] {
+        use cutlass_decode::{ColorMatrix, ColorPrimaries, ColorRange, Transfer};
+        let primaries = match colour.0 {
+            ColorPrimaries::Bt2020 => "bt2020",
+            ColorPrimaries::Bt709 => "bt709",
+            _ => "unknown",
+        };
+        let transfer = match colour.1 {
+            Transfer::Pq => "smpte2084",
+            Transfer::Hlg => "arib-std-b67",
+            Transfer::Bt709 => "bt709",
+            _ => "unknown",
+        };
+        let matrix = match colour.2 {
+            ColorMatrix::Bt2020 => "bt2020nc",
+            ColorMatrix::Bt709 => "bt709",
+            _ => "unknown",
+        };
+        let range = match colour.3 {
+            ColorRange::Limited | ColorRange::Studio => "tv",
+            ColorRange::Full => "pc",
+            ColorRange::Unspecified => "unknown",
+        };
+        [primaries, transfer, matrix, range].map(str::to_owned)
+    }
+
+    /// An HDR VP9 WebM keeps its colour: the PQ transfer and BT.2020
+    /// primaries its Colour element states reach the picture (a VP9 header
+    /// names only the colour space, from which the transfer would be
+    /// BT.2020's SDR curve), as `ffprobe` reports them and as the same
+    /// stream copied into MP4 opens here. An H.264 MKV whose bitstream
+    /// states no colour takes its Colour element's primaries, transfer and
+    /// matrix. Skips, and says so,
+    /// without `ffmpeg`, `ffprobe`, `libvpx-vp9` or `libx264`.
+    #[test]
+    fn a_webm_keeps_the_colour_its_colour_element_states() {
+        use cutlass_decode::{ColorMatrix, ColorPrimaries, ColorRange, Transfer};
+        if !tool_exists("ffmpeg") || !tool_exists("ffprobe") {
+            eprintln!("skipped: ffmpeg or ffprobe is not on PATH");
+            return;
+        }
+        let dir =
+            std::env::temp_dir().join(format!("cutlass-readers-colour-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let ffmpeg = |args: &[&str]| {
+            std::process::Command::new("ffmpeg")
+                .args(["-hide_banner", "-loglevel", "error", "-y"])
+                .args(args)
+                .status()
+                .is_ok_and(|status| status.success())
+        };
+
+        // FFmpeg 9 takes the colour from the frames, so `setparams` tags
+        // them as well as the options naming it.
+        let webm = dir.join("hdr.webm");
+        if !ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=320x240:d=1",
+            "-vf",
+            "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv",
+            "-c:v",
+            "libvpx-vp9",
+            "-pix_fmt",
+            "yuv420p10le",
+            "-color_primaries",
+            "bt2020",
+            "-color_trc",
+            "smpte2084",
+            "-colorspace",
+            "bt2020nc",
+            "-color_range",
+            "tv",
+            path_str(&webm),
+        ]) {
+            eprintln!("skipped: ffmpeg could not write VP9 here");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        let hdr = (
+            ColorPrimaries::Bt2020,
+            Transfer::Pq,
+            ColorMatrix::Bt2020,
+            ColorRange::Limited,
+        );
+        let ours = picture_colour(&webm);
+        assert_eq!(ours, hdr);
+        assert_eq!(ffmpeg_names(ours), probed_colour(&webm));
+        let mp4 = dir.join("hdr.mp4");
+        assert!(ffmpeg(&[
+            "-i",
+            path_str(&webm),
+            "-c",
+            "copy",
+            path_str(&mp4)
+        ]));
+        assert_eq!(picture_colour(&mp4), ours);
+        assert_eq!(probed_colour(&mp4), probed_colour(&webm));
+
+        // An H.264 stream with no colour in its VUI, tagged by the
+        // container only.
+        let plain = dir.join("plain.mkv");
+        let tagged = dir.join("tagged.mkv");
+        if ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=320x240:d=1",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            path_str(&plain),
+        ]) {
+            assert!(ffmpeg(&[
+                "-i",
+                path_str(&plain),
+                "-c",
+                "copy",
+                "-color_primaries",
+                "bt2020",
+                "-color_trc",
+                "arib-std-b67",
+                "-colorspace",
+                "bt2020nc",
+                "-color_range",
+                "pc",
+                path_str(&tagged),
+            ]));
+            let untagged = picture_colour(&plain);
+            assert_eq!(untagged.0, ColorPrimaries::Unspecified);
+            assert_eq!(untagged.1, Transfer::Unspecified);
+            let ours = picture_colour(&tagged);
+            // The H.264 decoder infers limited range from a VUI that does
+            // not state one (H.264 E.2.1), so the container's full range
+            // does not overrule it; FFmpeg's decoder leaves the range
+            // unknown and reports the container's.
+            assert_eq!(
+                ours,
+                (
+                    ColorPrimaries::Bt2020,
+                    Transfer::Hlg,
+                    ColorMatrix::Bt2020,
+                    ColorRange::Limited
+                )
+            );
+            let [primaries, transfer, matrix, range] = probed_colour(&tagged);
+            assert_eq!(
+                ffmpeg_names(ours)[..3],
+                [primaries, transfer, matrix],
+                "{}",
+                tagged.display()
+            );
+            assert_eq!(range, "pc");
+        } else {
+            eprintln!("skipped the H.264 half: ffmpeg could not write H.264 here");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -34,7 +34,9 @@
     {
       "block": "bokeh",
       "params": {
-        "amount": 0.5,
+        "amount": 0.8,
+        "fill": 0.8,
+        "scene": 1,
         "time": {
           "clock": {
             "rate": 1

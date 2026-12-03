@@ -1,8 +1,9 @@
 //! Shared-mode AAudio output.
 //!
-//! The data callback walks the stored slice on AAudio's thread. It does not
-//! wait on the slice lock: a period that arrives while the slice is replaced
-//! is silence. Past the end of the slice, the rest of the buffer is silence.
+//! The data callback plays the held [`Stream`] on AAudio's thread: a scrub's
+//! slice, or the mixer's samples appended back to back, so playing sound is
+//! one unbroken stream. It waits for the stream's lock, which is held only
+//! for a copy. Past the end of what is held, the buffer is silence.
 //! An error callback only sets a flag. Pausing, stopping and closing happen
 //! on the thread that owns the queue.
 //!
@@ -16,8 +17,11 @@ use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
-use crate::slice::{QueueError, Slice, layout};
+use cutlass_audio_stream::Stream;
+
+use crate::preview::{QueueError, layout};
 
 const OK: i32 = 0;
 const DIRECTION_OUTPUT: i32 = 0;
@@ -67,43 +71,79 @@ unsafe extern "C" {
     fn AAudioStream_getSampleRate(stream: *mut c_void) -> i32;
     fn AAudioStream_getChannelCount(stream: *mut c_void) -> i32;
     fn AAudioStream_getFormat(stream: *mut c_void) -> i32;
+    fn AAudioStream_getFramesPerBurst(stream: *mut c_void) -> i32;
+    fn AAudioStream_getBufferSizeInFrames(stream: *mut c_void) -> i32;
 }
 
 type DataCallback = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, i32) -> i32;
 type ErrorCallback = unsafe extern "C" fn(*mut c_void, *mut c_void, i32);
 
 struct Shared {
-    slice: Slice,
+    stream: Stream,
     failed: AtomicBool,
     inside: AtomicUsize,
 }
 
-/// A shared-mode AAudio output. The callback walks the stored slice.
+/// A shared-mode AAudio output. The callback plays the held stream.
 pub struct OutputQueue {
     stream: *mut c_void,
     shared: Arc<Shared>,
     running: AtomicBool,
+    /// Frames AAudio takes in one callback.
+    burst: u64,
+    /// Frames AAudio holds in its own buffer before they are heard.
+    latency: u64,
+}
+
+/// Appends to a queue's stream from another thread, such as the mixer.
+#[derive(Clone)]
+pub struct StreamSink {
+    shared: Arc<Shared>,
+}
+
+impl StreamSink {
+    /// Play `sample` after what is held. See [`OutputQueue::append`].
+    pub fn append(&self, sample: &[u8]) -> Result<(), QueueError> {
+        Ok(self.shared.stream.append(sample)?)
+    }
+
+    /// Frames held that the device has not taken.
+    #[must_use]
+    pub fn buffered_frames(&self) -> usize {
+        self.shared.stream.buffered_frames()
+    }
+
+    /// Drop every held frame.
+    pub fn clear(&self) {
+        self.shared.stream.clear();
+    }
 }
 
 impl OutputQueue {
     /// Open the default shared-mode output at `rate` hertz and `channels`.
     pub fn open(rate: u32, channels: u16) -> Result<Self, QueueError> {
         let frame = layout(rate, channels)?;
-        let slice = Slice::new(frame)?;
-        if slice.stride() != frame {
-            return Err(QueueError::Format);
-        }
         let shared = Arc::new(Shared {
-            slice,
+            stream: Stream::new(frame)?,
             failed: AtomicBool::new(false),
             inside: AtomicUsize::new(0),
         });
         let user = Arc::as_ptr(&shared).cast_mut().cast::<c_void>();
         let stream = open_stream(user)?;
+        // SAFETY: `stream` is the non-null stream `open_stream` just opened
+        // and started; it stays open until Drop.
+        let (burst, size) = unsafe {
+            (
+                AAudioStream_getFramesPerBurst(stream),
+                AAudioStream_getBufferSizeInFrames(stream),
+            )
+        };
         Ok(Self {
             stream,
             shared,
             running: AtomicBool::new(true),
+            burst: u64::try_from(burst).unwrap_or(0),
+            latency: u64::try_from(size).unwrap_or(0),
         })
     }
 
@@ -138,9 +178,54 @@ impl OutputQueue {
         Ok(())
     }
 
-    /// Replace the slice the callback walks. An empty slice is silence.
+    /// Replace what the callback plays, for a scrub. An empty slice is
+    /// silence.
     pub fn set_sample(&self, sample: &[u8]) -> Result<(), QueueError> {
-        self.shared.slice.set_sample(sample)
+        Ok(self.shared.stream.set(sample)?)
+    }
+
+    /// Play `sample` after what is held, so a caller that keeps a little
+    /// ahead is heard as one unbroken stream.
+    pub fn append(&self, sample: &[u8]) -> Result<(), QueueError> {
+        Ok(self.shared.stream.append(sample)?)
+    }
+
+    /// Frames held that the device has not taken.
+    #[must_use]
+    pub fn buffered_frames(&self) -> usize {
+        self.shared.stream.buffered_frames()
+    }
+
+    /// Frames handed to the device since the queue opened, and when that
+    /// count last moved: the clock a player follows.
+    #[must_use]
+    pub fn played_frames(&self) -> (u64, Option<Instant>) {
+        self.shared.stream.played_frames()
+    }
+
+    /// Frames AAudio takes at once: how far the count jumps.
+    #[must_use]
+    pub fn buffer_frames(&self) -> u64 {
+        self.burst
+    }
+
+    /// Frames AAudio holds in its own buffer before they are heard.
+    #[must_use]
+    pub fn latency_frames(&self) -> u64 {
+        self.latency
+    }
+
+    /// Drop every held frame. The played count stays.
+    pub fn clear(&self) {
+        self.shared.stream.clear();
+    }
+
+    /// A handle another thread can append through while this queue plays.
+    #[must_use]
+    pub fn sink(&self) -> StreamSink {
+        StreamSink {
+            shared: Arc::clone(&self.shared),
+        }
     }
 }
 
@@ -244,7 +329,7 @@ fn terminal(state: i32) -> bool {
     state == STATE_STOPPED || state == STATE_CLOSED || state == STATE_DISCONNECTED
 }
 
-/// A callback that outlives `close` still has a live slice.
+/// A callback that outlives `close` still has a live stream.
 fn keep_alive(shared: Arc<Shared>) {
     static KEPT: Mutex<Vec<Arc<Shared>>> = Mutex::new(Vec::new());
     match KEPT.lock() {
@@ -277,19 +362,19 @@ fn write_frames(shared: &Shared, audio: *mut c_void, frames: i32) -> i32 {
     let Ok(count) = usize::try_from(frames) else {
         return STOP;
     };
-    let Some(bytes) = count.checked_mul(shared.slice.stride()) else {
+    let Some(bytes) = count.checked_mul(shared.stream.frame_bytes()) else {
         return STOP;
     };
     // SAFETY: AAudio passes a non-null buffer of `frames` frames for this
     // callback. `preview_format` checked the stream is stereo `f32`, 8 bytes
-    // a frame, and `layout` makes `stride` 8, so `bytes` is the buffer's
-    // length. `out` does not outlive the callback.
+    // a frame, and `layout` makes the stream's frame 8 bytes, so `bytes` is
+    // the buffer's length. `out` does not outlive the callback.
     let out = unsafe { std::slice::from_raw_parts_mut(audio.cast::<u8>(), bytes) };
     if shared.failed.load(Ordering::Acquire) {
         out.fill(0);
         return STOP;
     }
-    shared.slice.pull_now(out);
+    shared.stream.pull(out);
     CONTINUE
 }
 
@@ -312,6 +397,8 @@ mod tests {
     fn a_queue_opens_on_the_default_device() {
         let queue = OutputQueue::open(48_000, 2).expect("device");
         queue.set_sample(&[0_u8; 8]).expect("sample");
+        queue.append(&[0_u8; 8]).expect("append");
+        queue.sink().append(&[0_u8; 8]).expect("sink");
         queue.pause();
         queue.pause();
         queue.resume().expect("resume");

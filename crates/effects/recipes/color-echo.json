@@ -1,0 +1,21 @@
+{
+  "version": 4,
+  "id": "color-echo",
+  "name": "Color Echo",
+  "category": "Body",
+  "preview": "dancer",
+  "poster": 0.6,
+  "controls": [
+    {"id": "distance", "name": "Distance", "default": 0.04, "min": 0.01, "max": 0.12, "unit": "percent", "set": [[0, "distance"]]},
+    {"id": "strength", "name": "Strength", "default": 0.8, "min": 0, "max": 2, "unit": "percent", "set": [[0, "amount"]]},
+    {"id": "speed", "name": "Speed", "default": 1, "min": 0.25, "max": 3, "unit": "times", "speed": true}
+  ],
+  "passes": [
+    {
+      "block": "subject_echo",
+      "params": {
+        "time": {"clock": {"rate": 1}}
+      }
+    }
+  ]
+}

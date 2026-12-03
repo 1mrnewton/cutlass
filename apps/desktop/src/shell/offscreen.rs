@@ -210,7 +210,8 @@ pub(crate) mod tests {
         let mut effect = Segment::new("fx", "fx", TimeRange::new(0, 100_000));
         effect.render_index = 11_000;
         row.segments.push(effect);
-        draft.tracks.push(row);
+        // A new effect row opens at the top, over the clips it changes.
+        draft.tracks.insert(0, row);
         draft.duration = Micros(200_000);
         draft
     }
@@ -374,7 +375,7 @@ pub(crate) mod tests {
     fn a_draft_with_no_effect_clip_leaves_nothing_out_with_no_gpu() {
         let temp = Temp::new();
         let mut draft = vignette_draft();
-        draft.tracks.truncate(1);
+        draft.tracks.remove(0);
         let mut desktop = open(draft, &temp);
         desktop.draw_exports_offscreen(absent);
         export(&mut desktop, &temp.path.join("out.png"), CodecId::Png);

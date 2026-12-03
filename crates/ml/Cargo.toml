@@ -1,0 +1,14 @@
+[package]
+name = "cutlass-ml"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "The inference engine for the on-device models: a matrix multiply in floats and in bytes, and the operations around it."
+
+[dependencies]
+cutlass-simd = { path = "../simd", version = "0.8.0" }
+rayon = "1.12.0"
+
+[lints]
+workspace = true

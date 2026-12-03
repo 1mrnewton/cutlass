@@ -384,13 +384,38 @@ mod tests {
 
     #[test]
     fn a_placed_lottie_sticker_draws_the_same_frame_on_both_paths() {
+        sticker_on_both_paths("placed", |_| {});
+    }
+
+    /// In 3D, nearer the camera, tipped and turned, the GPU and the CPU
+    /// still draw the same frame.
+    #[test]
+    fn a_lottie_sticker_in_space_draws_the_same_frame_on_both_paths() {
+        let space = sticker_on_both_paths("space", |clip| {
+            clip.space.on = true;
+            clip.space.z = 0.2;
+            clip.space.rotation_x = 20.0;
+            clip.space.rotation_y = -35.0;
+        });
+        let flat = sticker_on_both_paths("flat", |_| {});
+        assert_eq!(space.len(), flat.len());
+        assert!(space.iter().zip(&flat).all(|(a, b)| a != b), "drawn flat");
+    }
+
+    /// A sticker placed by `pose`, drawn by the GPU and by the CPU at a few
+    /// times: both agree.
+    fn sticker_on_both_paths(label: &str, pose: impl Fn(&mut cutlass_model::Clip)) -> Vec<Vec<u8>> {
         use cutlass_eval::{Micros, OpenClips, ReaderFactory, Snapshot};
         use cutlass_model::{Draft, MaterialVideo, Segment, TimeRange, Track, TrackType};
         use cutlass_renderer_software::SoftwareDevice;
 
-        let Some(renderer) = renderer() else { return };
-        let folder =
-            std::env::temp_dir().join(format!("cutlass-render-lottie-{}", std::process::id()));
+        let Some(renderer) = renderer() else {
+            return Vec::new();
+        };
+        let folder = std::env::temp_dir().join(format!(
+            "cutlass-render-lottie-{label}-{}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&folder).expect("folder");
         let path = folder.join("sticker.json");
         std::fs::write(&path, STICKER).expect("write");
@@ -408,9 +433,11 @@ mod tests {
         segment.clip.scale = cutlass_model::Point::new(0.6, 0.6);
         segment.clip.transform = cutlass_model::Point::new(0.3, -0.2);
         segment.clip.alpha = 0.8;
+        pose(&mut segment.clip);
         row.segments.push(segment);
         draft.tracks.push(row);
         let media = ReaderFactory::new();
+        let mut frames = Vec::new();
         for time in [0, 700_000, 2_500_000] {
             let mut device = SoftwareDevice::new();
             let mut clips = OpenClips::new();
@@ -438,12 +465,14 @@ mod tests {
             let canvas = renderer.canvas(160, 90).expect("canvas");
             renderer.draw_frame(&canvas, &layers).expect("draw");
             agree(
-                &format!("placed sticker at {time}"),
+                &format!("{label} sticker at {time}"),
                 &renderer.read(&canvas).expect("read"),
                 &cpu.rgba,
             );
+            frames.push(cpu.rgba);
         }
         let _ = std::fs::remove_dir_all(folder);
+        frames
     }
 
     #[test]

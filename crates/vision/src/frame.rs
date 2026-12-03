@@ -1,9 +1,6 @@
 //! A frame resized the way SAM-family models read it: the longest side is
 //! [`MODEL_SIDE`], the other keeps the aspect, and the values stay 0 to 255.
 
-use image::imageops::{self, FilterType};
-use image::{ImageBuffer, Rgb};
-
 use crate::{Image, VisionError};
 
 /// The longest side the model reads.
@@ -45,10 +42,7 @@ pub(crate) fn resize(image: &Image<'_>) -> Result<Resized, VisionError> {
     let hwc = if (resized_width, resized_height) == (width, height) {
         image.rgb.iter().copied().map(f32::from).collect()
     } else {
-        let source: ImageBuffer<Rgb<u8>, &[u8]> =
-            ImageBuffer::from_raw(width, height, image.rgb).ok_or_else(refused)?;
-        imageops::resize(&source, resized_width, resized_height, FilterType::Triangle)
-            .into_raw()
+        crate::matte_net::triangle(image, resized_width as usize, resized_height as usize)
             .into_iter()
             .map(f32::from)
             .collect()

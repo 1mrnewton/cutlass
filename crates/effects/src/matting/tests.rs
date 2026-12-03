@@ -323,3 +323,18 @@ fn a_1080p_refine_and_stroke_stay_linear() {
     let _ = stroke_layer(&alpha, w, h, &Stroke::new(StrokeStyle::Paper));
     assert!(start.elapsed().as_secs_f64() < 8.0, "{:?}", start.elapsed());
 }
+
+#[test]
+fn the_running_minimum_stays_inside_its_window_at_the_ends() {
+    let line: Vec<u8> = (0..23_u32).map(|i| ((i * 37 + 11) % 251) as u8).collect();
+    for r in 0..12 {
+        let mut out = Vec::new();
+        running_min(&line, r, &mut out);
+        for (i, got) in out.iter().enumerate() {
+            let lo = i.saturating_sub(r);
+            let hi = (i + r).min(line.len() - 1);
+            let want = *line[lo..=hi].iter().min().unwrap();
+            assert_eq!(*got, want, "r {r} at {i}");
+        }
+    }
+}

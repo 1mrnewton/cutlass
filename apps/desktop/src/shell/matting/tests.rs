@@ -526,11 +526,12 @@ fn a_wider_trim_makes_the_matte_again_once() {
     let _ = std::fs::remove_dir_all(&temp);
 }
 
-/// A downloaded BiRefNet_lite file becomes the weights Auto removal loads,
-/// and the download is dropped. Uses the copy in `local-files`; run by hand.
+/// A downloaded BiRefNet_lite file is the weights Auto removal loads, kept
+/// where it landed, and an earlier version's converted file goes. Uses the
+/// copy in `local-files`; run by hand.
 #[test]
-#[ignore = "converts the real 178 MB weights"]
-fn downloaded_weights_are_converted_for_this_machine() {
+#[ignore = "copies and loads the real 178 MB weights"]
+fn downloaded_weights_are_loaded_as_published() {
     let published = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../../local-files/models/matting/hf/model.safetensors");
     if !published.is_file() {
@@ -541,8 +542,10 @@ fn downloaded_weights_are_converted_for_this_machine() {
     std::fs::create_dir_all(&folder).unwrap();
     let download = folder.join(AUTO_DOWNLOAD.file);
     std::fs::copy(&published, &download).unwrap();
+    std::fs::write(folder.join(AUTO_CONVERTED), b"old").unwrap();
     install_weights(&download, &folder, false).unwrap();
-    assert!(!download.exists(), "the download is dropped");
+    assert!(download.exists(), "the download is the weights");
+    assert!(!folder.join(AUTO_CONVERTED).exists(), "the old file goes");
     assert!(load_matter(&folder, Compute::Cpu).is_ok());
     let _ = std::fs::remove_dir_all(&folder);
 }
@@ -666,6 +669,55 @@ fn opening_a_project_takes_out_the_mattes_no_clip_draws_with() {
     std::fs::rename(temp.join("walk.mp4"), temp.join("away.mp4")).unwrap();
     let shell = reopen(shell);
     assert_eq!(count(), 2);
+    drop(shell);
+    let _ = std::fs::remove_dir_all(temp);
+}
+
+#[test]
+fn a_body_effect_asks_for_its_clips_subject_and_keeps_that_matte() {
+    let (mut shell, temp) = open("body");
+    let temp: &Path = &temp;
+    shell.select(Some("v".into()));
+    let card = format!("{}recipe/neon-outline", cutlass_editor::EFFECT_CARD_PREFIX);
+    shell.add_effect(&card).unwrap();
+    let effect = shell.selected().unwrap().clone();
+    // No Remove BG on the clip, yet its subject's matte is wanted: the one
+    // Auto removal would make.
+    let wanted = shell.missing_matte(temp);
+    if auto_model_here() {
+        let (ask, body) = wanted.expect("the subject's matte is wanted");
+        assert!(body, "its job is named for the person, not Remove BG");
+        let auto = matte_ask_with(
+            shell.draft().unwrap(),
+            Some(temp),
+            &"v".into(),
+            Matting::auto(),
+        )
+        .unwrap();
+        assert_eq!(ask.key(), auto.key());
+    } else {
+        assert!(wanted.is_none(), "no model, no job");
+    }
+    keep_matte(&shell, temp, &Matting::auto());
+    assert!(shell.missing_matte(temp).is_none());
+    shell.save().unwrap();
+    let folder = temp.join("Resources/video_matte");
+    let count = || std::fs::read_dir(&folder).unwrap().count();
+    let reopen = |shell: Shell| {
+        drop(shell);
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(temp).unwrap();
+        shell
+    };
+    let mut shell = reopen(shell);
+    assert_eq!(count(), 1, "the subject's matte stays");
+    // With the effect gone, nothing draws with it.
+    shell.select(Some(effect));
+    shell.delete_target().unwrap();
+    shell.save().unwrap();
+    let shell = reopen(shell);
+    assert_eq!(count(), 0);
     drop(shell);
     let _ = std::fs::remove_dir_all(temp);
 }

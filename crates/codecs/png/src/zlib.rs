@@ -96,26 +96,7 @@ pub(crate) fn inflate_with(
         block: 0,
         emit,
     };
-    loop {
-        let final_block = bits.get(1).ok_or(ZlibError::Truncated)?;
-        let kind = bits.get(2).ok_or(ZlibError::Truncated)?;
-        match kind {
-            0 => stored(&mut bits, &mut sink)?,
-            1 => {
-                let lit = fixed_lit()?;
-                let dist = fixed_dist()?;
-                huffman(&mut bits, &mut sink, &lit, &dist)?;
-            }
-            2 => {
-                let (lit, dist) = dynamic(&mut bits)?;
-                huffman(&mut bits, &mut sink, &lit, &dist)?;
-            }
-            _ => return Err(ZlibError::Malformed("deflate block")),
-        }
-        if final_block == 1 {
-            break;
-        }
-    }
+    blocks(&mut bits, &mut sink)?;
     let rest = bits.rest();
     if rest.len() < 4 {
         return Err(ZlibError::Truncated);
@@ -128,6 +109,64 @@ pub(crate) fn inflate_with(
         return Err(ZlibError::Malformed("adler32"));
     }
     Ok(())
+}
+
+/// Deflate's blocks (RFC 1951) from `bits` into `sink`, to the final one.
+fn blocks<F: FnMut(&[u8]) -> Result<(), ZlibError>>(
+    bits: &mut Bits<'_>,
+    sink: &mut Sink<F>,
+) -> Result<(), ZlibError> {
+    loop {
+        let final_block = bits.get(1).ok_or(ZlibError::Truncated)?;
+        let kind = bits.get(2).ok_or(ZlibError::Truncated)?;
+        match kind {
+            0 => stored(bits, sink)?,
+            1 => {
+                let lit = fixed_lit()?;
+                let dist = fixed_dist()?;
+                huffman(bits, sink, &lit, &dist)?;
+            }
+            2 => {
+                let (lit, dist) = dynamic(bits)?;
+                huffman(bits, sink, &lit, &dist)?;
+            }
+            _ => return Err(ZlibError::Malformed("deflate block")),
+        }
+        if final_block == 1 {
+            return Ok(());
+        }
+    }
+}
+
+/// Raw deflate, with no zlib header or trailer: a zip entry's data. At
+/// most `limit` bytes come out.
+pub(crate) fn inflate_raw(src: &[u8], limit: usize) -> Result<Vec<u8>, ZlibError> {
+    let mut out = Vec::new();
+    let mut bits = Bits {
+        data: src,
+        index: 0,
+        acc: 0,
+        bits: 0,
+    };
+    let window = 1 << 15;
+    let mut sink = Sink {
+        history: vec![0; window],
+        pos: 0,
+        written: 0,
+        window,
+        count: 0,
+        limit,
+        s1: 1,
+        s2: 0,
+        block: 0,
+        emit: |chunk: &[u8]| {
+            out.extend_from_slice(chunk);
+            Ok(())
+        },
+    };
+    blocks(&mut bits, &mut sink)?;
+    drop(sink);
+    Ok(out)
 }
 
 struct Sink<F> {
@@ -1244,7 +1283,19 @@ fn match_at(src: &[u8], index: usize, earlier: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{deflate, inflate};
+    #[test]
+    fn raw_deflate_is_the_stream_without_its_zlib_wrapper() {
+        let text: Vec<u8> = (0..20_000_u32)
+            .map(|i| ((i * 7) % 251 + i / 900) as u8)
+            .collect();
+        let wrapped = deflate(&text);
+        let raw = &wrapped[2..wrapped.len() - 4];
+        assert_eq!(inflate_raw(raw, text.len()).unwrap(), text);
+        assert!(inflate_raw(raw, text.len() - 1).is_err());
+        assert!(inflate_raw(&raw[..raw.len() / 2], text.len()).is_err());
+    }
+
+    use super::{deflate, inflate, inflate_raw};
     use std::io::Write;
     use std::process::{Command, Stdio};
 

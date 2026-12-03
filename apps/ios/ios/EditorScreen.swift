@@ -19,6 +19,8 @@ struct EditorScreen: View {
     @State private var pickingSound = false
     /// The Files picker for captions is open.
     @State private var pickingCaptions = false
+    /// The captions choices are showing.
+    @State private var choosingCaptions = false
     /// The picker for what replaces the selected clip is open.
     @State private var pickingReplace = false
     @State private var replacePicked: [PhotosPickerItem] = []
@@ -26,6 +28,25 @@ struct EditorScreen: View {
     /// The picker for a video whose sound comes in is open.
     @State private var pickingExtract = false
     @State private var extractPicked: [PhotosPickerItem] = []
+    /// The preview fills the screen.
+    @State private var fullScreen = false
+    /// The Cover sheet is open.
+    @State private var covering = false
+    /// The preview's height while the user has dragged the timeline's
+    /// grip; nil for the usual 16:10 box.
+    @State private var previewHeight: CGFloat? = EditorScreen.keptPreviewHeight
+    /// The preview's and the timeline's heights as laid out.
+    @State private var previewShown: CGFloat = 0
+    @State private var timelineShown: CGFloat = 0
+    /// The preview's height when the grip's drag began.
+    @State private var resizeFrom: CGFloat?
+    @Environment(\.displayScale) private var displayScale
+
+    /// The height last dragged to, kept while the app runs, so the next
+    /// project opens with it, as the desktop keeps its split.
+    private static var keptPreviewHeight: CGFloat?
+    private static let previewMin: CGFloat = 120
+    private static let timelineMin: CGFloat = 120
 
     /// The tool panel open over the tool bar.
     enum Panel: Equatable {
@@ -33,6 +54,8 @@ struct EditorScreen: View {
         case crop, opacity, fade, mask
         case filters, adjust, clipEffects
         case stickers, draw, transitions, shapeStyle
+        case basic, layers, effectSettings, chromaKey, stabilize, template, templateMark
+        case captionList, captionPresets
         /// Add text, or change the text clip with this id.
         case text(String?)
     }
@@ -60,16 +83,53 @@ struct EditorScreen: View {
             .overlay(alignment: .trailing) { exportButton }
             preview
             transport
-            TimelineStrip(model: model, picked: $picked) { _ in panel = .transitions }
+            CompoundStrip(model: model)
+            grip
+            TimelineStrip(
+                model: model, picked: $picked, openCut: { _ in panel = .transitions },
+                openCover: {
+                    model.pause()
+                    covering = true
+                },
+                addAudio: {
+                    model.selectedClip = nil
+                    openBar = .audio
+                },
+                addText: {
+                    model.selectedClip = nil
+                    panel = .text(nil)
+                })
                 .frame(maxHeight: .infinity)
                 .background(Color(white: 0.09))
+                .onGeometryChange(for: CGFloat.self, of: \.size.height) { timelineShown = $0 }
             bottom
         }
         .animation(.easeOut(duration: 0.2), value: panel)
         .animation(.easeOut(duration: 0.15), value: model.selectedClip == nil)
         .animation(.easeOut(duration: 0.15), value: openBar)
         .background(Color(white: 0.06))
-        .overlay(alignment: .top) { notice }
+        .overlay(alignment: .top) {
+            VStack(spacing: 0) {
+                SpeechBanner(model: model)
+                notice
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: model.speech?.stage)
+        .confirmationDialog("Captions", isPresented: $choosingCaptions, titleVisibility: .visible) {
+            Button("Auto captions") { model.autoCaptions() }
+            Button("Import captions") { pickingCaptions = true }
+        } message: {
+            Text("Hear the speech in a clip, or bring in an SRT or LRC file.")
+        }
+        .alert("Download the speech model?", isPresented: Binding(
+            get: { model.askSpeechModel },
+            set: { if !$0 { model.askSpeechModel = false } }
+        )) {
+            Button("Download") { model.acceptSpeechModel() }
+            Button("Not now", role: .cancel) { model.declineSpeechModel() }
+        } message: {
+            Text(model.speechQuestion)
+        }
         .onChange(of: picked) { _, items in importPicked(items) }
         .onChange(of: overlayPicked) { _, items in importOverlays(items) }
         .onChange(of: replacePicked) { _, items in importOne(items) { model.replaceSelected(with: $0) } }
@@ -130,6 +190,12 @@ struct EditorScreen: View {
         .sheet(isPresented: $exporting) {
             ExportSheet(model: model, name: name)
         }
+        .sheet(isPresented: $covering) {
+            CoverSheet(model: model) { covering = false }
+        }
+        .fullScreenCover(isPresented: $fullScreen) {
+            FullScreenPreview(model: model) { fullScreen = false }
+        }
     }
 
     /// Export, top right as in the reference phone editor.
@@ -173,9 +239,54 @@ struct EditorScreen: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .aspectRatio(16 / 10, contentMode: .fit)
+        .modifier(PreviewBox(height: previewHeight))
         // A box larger than the preview stays inside it.
         .clipped()
+        .onGeometryChange(for: CGSize.self, of: \.size) { size in
+            previewShown = size.height
+            model.showPreview(in: size, scale: displayScale)
+        }
+    }
+
+    /// The grip over the timeline: drag it up for a taller timeline, down
+    /// for a larger preview; a double tap puts the usual size back.
+    private var grip: some View {
+        Capsule()
+            .fill(Color(white: resizeFrom == nil ? 0.32 : 0.6))
+            .frame(width: 36, height: 4)
+            .frame(maxWidth: .infinity, minHeight: 14)
+            .background(Color(white: 0.09))
+            .contentShape(Rectangle().inset(by: -6))
+            .gesture(
+                DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                    .onChanged { drag in
+                        let from = resizeFrom ?? previewShown
+                        if resizeFrom == nil { resizeFrom = from }
+                        resizePreview(to: from + drag.translation.height)
+                    }
+                    .onEnded { _ in
+                        resizeFrom = nil
+                        Self.keptPreviewHeight = previewHeight
+                    })
+            .onTapGesture(count: 2) {
+                previewHeight = nil
+                Self.keptPreviewHeight = nil
+            }
+            .accessibilityElement()
+            .accessibilityLabel("Timeline height")
+            .accessibilityHint("Swipe up or down to resize; double tap for the usual size")
+            .accessibilityAdjustableAction { direction in
+                let step: CGFloat = direction == .increment ? -48 : 48
+                resizePreview(to: previewShown + step)
+                Self.keptPreviewHeight = previewHeight
+            }
+    }
+
+    /// Give the preview `height`, kept so neither it nor the timeline gets
+    /// smaller than its least; the rest goes to the timeline.
+    private func resizePreview(to height: CGFloat) {
+        let most = max(Self.previewMin, previewShown + timelineShown - Self.timelineMin)
+        previewHeight = min(max(height, Self.previewMin), most)
     }
 
     /// The clock on the left, play pinned to the middle so it never moves
@@ -184,6 +295,10 @@ struct EditorScreen: View {
     /// when the playhead is between two of its keyframes.
     private var transport: some View {
         HStack {
+            Button { fullScreen = true } label: { HugeIcon("fullScreen", size: 20) }
+                .disabled(!model.hasClips)
+                .accessibilityLabel("Full screen")
+                .padding(.trailing, 10)
             Text(clock(timeUs: model.playheadUs) + " / " + clock(timeUs: model.durationUs))
                 .font(.footnote.monospacedDigit())
                 .foregroundStyle(.white.opacity(0.7))
@@ -281,6 +396,40 @@ struct EditorScreen: View {
             MaskPanel(model: model) { self.panel = nil }
                 .id(clip)
                 .transition(.move(edge: .bottom))
+        } else if panel == .basic, let clip = model.selectedClip {
+            BasicPanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .layers, let clip = model.selectedClip {
+            LayersPanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .stabilize, let clip = model.selectedClip {
+            StabilizePanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .template, let clip = model.selectedClip {
+            TemplatePanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .captionList, let clip = model.selectedClip {
+            CaptionListPanel(model: model, clip: clip) { self.panel = nil }
+                .transition(.move(edge: .bottom))
+        } else if panel == .captionPresets, let clip = model.selectedClip {
+            CaptionPresetsPanel(model: model, clip: clip) { self.panel = nil }
+                .transition(.move(edge: .bottom))
+        } else if panel == .templateMark, let clip = model.selectedClip {
+            TemplateMarkPanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .chromaKey, let clip = model.selectedClip {
+            ChromaPanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .effectSettings, let clip = model.selectedClip {
+            EffectSettingsPanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
         } else if panel == .transitions, model.cut != nil {
             TransitionsPanel(model: model) { self.panel = nil }
                 .transition(.move(edge: .bottom))
@@ -297,14 +446,35 @@ struct EditorScreen: View {
                 case .opacity: OpacityPanel(model: model) { self.panel = nil }
                 case .fade: FadePanel(model: model, clip: clip) { self.panel = nil }
                 case .text, .effects, .ratio, .background, .graphs, .animations, .mask,
-                     .filters, .adjust, .clipEffects, .stickers, .draw, .transitions, .shapeStyle:
+                     .filters, .adjust, .clipEffects, .stickers, .draw, .transitions, .shapeStyle,
+                     .basic, .layers, .effectSettings, .chromaKey, .stabilize, .template,
+                     .templateMark, .captionList, .captionPresets:
                     EmptyView()
                 }
             }
             .transition(.move(edge: .bottom))
+        } else if let picked = model.picked {
+            ToolBarView(
+                tools: toolBar(bar: .picked).map { tool in
+                    var tool = tool
+                    if tool.kind == .deselectAll { tool.label += " (\(picked.count))" }
+                    return tool
+                },
+                back: { model.picked = nil },
+                tap: use
+            )
+            .id("picked")
         } else if let bar = model.selectionBar {
-            ToolBarView(tools: toolBar(bar: bar), back: { model.selectedClip = nil }, tap: use)
-                .id(bar)
+            let linked = model.selectedClip.map(model.clipLinked) ?? false
+            ToolBarView(
+                tools: toolBar(bar: bar).map { tool in
+                    var tool = tool
+                    if tool.kind == .unlink, linked { tool.label = "Unlink" }
+                    return tool
+                },
+                back: { model.selectedClip = nil }, tap: use
+            )
+            .id(bar)
         } else {
             ToolBarView(
                 tools: toolBar(bar: openBar),
@@ -331,7 +501,13 @@ struct EditorScreen: View {
         case .volume: panel = .volume
         case .speed: panel = .speed
         case .animations: panel = .animations
-        case .delete: model.deleteClip()
+        case .delete:
+            if model.picked != nil { model.deletePicked() } else { model.deleteClip() }
+        case .multiSelect: model.startPicking()
+        case .deselectAll: model.picked = nil
+        case .compound: model.compoundPicked()
+        case .openCompound: model.openCompound()
+        case .ungroup: model.ungroupSelected()
         case .addText: panel = .text(nil)
         case .editText: panel = .text(model.selectedClip)
         case .videoEffects: panel = .effects
@@ -341,7 +517,8 @@ struct EditorScreen: View {
         case .background:
             model.selectedClip = nil
             panel = .background
-        case .duplicate: model.duplicate()
+        case .duplicate:
+            if model.picked != nil { model.duplicatePicked() } else { model.duplicate() }
         case .crop: panel = .crop
         case .mask:
             model.pause()
@@ -357,6 +534,7 @@ struct EditorScreen: View {
             if model.selectedClip == nil { pickingExtract = true } else { model.extractOrRecoverAudio() }
         case .beats: model.toggleBeat()
         case .splice: model.toMain()
+        case .unlink: model.toggleLink()
         case .addOverlay: pickingOverlay = true
         case .importSound: pickingSound = true
         case .filters: panel = .filters
@@ -369,8 +547,17 @@ struct EditorScreen: View {
             model.pause()
             model.selectedClip = nil
             panel = .draw
-        case .captions: pickingCaptions = true
+        case .captions: choosingCaptions = true
         case .shapeStyle: panel = .shapeStyle
+        case .basic: panel = .basic
+        case .layers: panel = .layers
+        case .effectSettings: panel = .effectSettings
+        case .chromaKey: panel = .chromaKey
+        case .stabilize: panel = .stabilize
+        case .template: panel = .template
+        case .templateMark: panel = .templateMark
+        case .captionList: panel = .captionList
+        case .captionPresets: panel = .captionPresets
         case .replace:
             if model.selectionBar == .audioClip { pickingReplaceSound = true } else { pickingReplace = true }
         default: model.say("\(tool.label) is coming soon")
@@ -453,6 +640,19 @@ struct EditorScreen: View {
                 }
             }
             model.endImport()
+        }
+    }
+}
+
+/// The preview's box: the usual 16:10, or the height the grip set.
+private struct PreviewBox: ViewModifier {
+    let height: CGFloat?
+
+    func body(content: Content) -> some View {
+        if let height {
+            content.frame(height: height)
+        } else {
+            content.aspectRatio(16 / 10, contentMode: .fit)
         }
     }
 }

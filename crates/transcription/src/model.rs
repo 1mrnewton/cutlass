@@ -1,5 +1,4 @@
-use candle_core::{Device, Tensor};
-use candle_nn::{Linear, Module};
+use cutlass_ml::{Linear, Precision, relu};
 use safetensors::tensor::SafeTensors;
 
 use crate::features::{self, HOP_MS, N_MELS};
@@ -125,13 +124,9 @@ fn f32_tensor(tensors: &SafeTensors<'_>, name: &str) -> Result<LoadedTensor, Mod
     })
 }
 
-/// The acoustic head. Tensors live on `device`.
-///
-/// [`LocalRecognizer::cpu`] uses [`Device::Cpu`]. [`LocalRecognizer::on_device`]
-/// takes the same head on whatever device the caller built, so a later Apple
-/// build can pass a Metal device without a second model.
+/// The acoustic head: two linear layers with a ReLU between, on
+/// `cutlass-ml`.
 pub struct AcousticModel {
-    device: Device,
     hidden: Linear,
     output: Linear,
     n_mels: usize,
@@ -139,36 +134,34 @@ pub struct AcousticModel {
 }
 
 impl AcousticModel {
-    pub fn on_device(device: &Device, weights: &AcousticWeights) -> Result<Self, ModelError> {
+    pub fn new(weights: &AcousticWeights) -> Result<Self, ModelError> {
         weights.check()?;
-        let hidden_weight = Tensor::from_vec(
-            weights.hidden_weight.clone(),
-            (weights.hidden, weights.n_mels),
-            device,
-        )
-        .map_err(|_| ModelError::Device)?;
-        let hidden_bias = Tensor::from_vec(weights.hidden_bias.clone(), weights.hidden, device)
-            .map_err(|_| ModelError::Device)?;
-        let output_weight = Tensor::from_vec(
-            weights.output_weight.clone(),
-            (weights.vocab, weights.hidden),
-            device,
-        )
-        .map_err(|_| ModelError::Device)?;
-        let output_bias = Tensor::from_vec(weights.output_bias.clone(), weights.vocab, device)
-            .map_err(|_| ModelError::Device)?;
+        let layer = |weight: &[f32], bias: &[f32], outputs: usize, inputs: usize| {
+            Linear::new(
+                weight,
+                Some(bias.to_vec()),
+                outputs,
+                inputs,
+                Precision::Float,
+            )
+            .map_err(|_| ModelError::Shape)
+        };
         Ok(Self {
-            device: device.clone(),
-            hidden: Linear::new(hidden_weight, Some(hidden_bias)),
-            output: Linear::new(output_weight, Some(output_bias)),
+            hidden: layer(
+                &weights.hidden_weight,
+                &weights.hidden_bias,
+                weights.hidden,
+                weights.n_mels,
+            )?,
+            output: layer(
+                &weights.output_weight,
+                &weights.output_bias,
+                weights.vocab,
+                weights.hidden,
+            )?,
             n_mels: weights.n_mels,
             vocab: weights.vocab,
         })
-    }
-
-    #[must_use]
-    pub fn device(&self) -> &Device {
-        &self.device
     }
 
     #[must_use]
@@ -176,18 +169,22 @@ impl AcousticModel {
         self.vocab
     }
 
-    /// Frame logits. `mel` is `[frames, n_mels]` on this model's device.
-    pub fn logits(&self, mel: &Tensor) -> Result<Tensor, ModelError> {
-        let dims = mel.dims();
-        if dims.len() != 2 || dims[1] != self.n_mels {
+    /// Frame logits: `frames` rows of `n_mels` in, one row of
+    /// [`Self::vocab`] scores out per frame.
+    pub fn logits(&self, mel: &[f32], frames: usize) -> Result<Vec<Vec<f32>>, ModelError> {
+        if frames.checked_mul(self.n_mels) != Some(mel.len()) {
             return Err(ModelError::Shape);
         }
-        let hidden = self
+        let mut hidden = self
             .hidden
-            .forward(mel)
-            .and_then(|hidden| hidden.relu())
-            .map_err(|_| ModelError::Device)?;
-        self.output.forward(&hidden).map_err(|_| ModelError::Device)
+            .forward(mel, frames)
+            .map_err(|_| ModelError::Shape)?;
+        relu(&mut hidden);
+        let logits = self
+            .output
+            .forward(&hidden, frames)
+            .map_err(|_| ModelError::Shape)?;
+        Ok(logits.chunks(self.vocab).map(<[f32]>::to_vec).collect())
     }
 }
 
@@ -199,18 +196,10 @@ pub struct LocalRecognizer {
 
 impl LocalRecognizer {
     pub fn cpu(weights: AcousticWeights, vocab: Vec<String>) -> Result<Self, ModelError> {
-        Self::on_device(&Device::Cpu, weights, vocab)
-    }
-
-    pub fn on_device(
-        device: &Device,
-        weights: AcousticWeights,
-        vocab: Vec<String>,
-    ) -> Result<Self, ModelError> {
         if vocab.len() != weights.vocab || weights.n_mels != N_MELS {
             return Err(ModelError::Shape);
         }
-        let model = AcousticModel::on_device(device, &weights)?;
+        let model = AcousticModel::new(&weights)?;
         Ok(Self { model, vocab })
     }
 }
@@ -232,10 +221,10 @@ impl Recognizer for LocalRecognizer {
             return Ok(Vec::new());
         }
         let mel = features::log_mel(&pcm.samples).map_err(|_| RecognizeError::Model)?;
-        let mel = Tensor::from_vec(mel, (frames, N_MELS), self.model.device())
+        let rows = self
+            .model
+            .logits(&mel, frames)
             .map_err(|_| RecognizeError::Model)?;
-        let logits = self.model.logits(&mel).map_err(|_| RecognizeError::Model)?;
-        let rows = logits.to_vec2::<f32>().map_err(|_| RecognizeError::Model)?;
         let words = search::ctc(&rows, &self.vocab, HOP_MS).map_err(|_| RecognizeError::Search)?;
         if words.is_empty() {
             Ok(Vec::new())
@@ -252,15 +241,15 @@ pub enum ModelError {
     Shape,
     /// The weights could not be read.
     Weights,
-    /// A tensor could not be built on the device.
-    Device,
+    /// The GPU could not be opened for the model, failed its check, or
+    /// stopped while it ran.
+    Gpu,
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
-    use candle_core::Device;
     use cutlass_model::{Draft, MaterialText, TimeRange};
     use cutlass_session::Session;
     use safetensors::serialize;
@@ -286,11 +275,10 @@ mod tests {
 
     #[test]
     fn the_head_follows_the_first_mel_bin() {
-        let model = AcousticModel::on_device(&Device::Cpu, &tiny()).unwrap();
-        let loud = Tensor::from_vec(vec![3.0f32, 0.0], (1, 2), model.device()).unwrap();
-        let quiet = Tensor::from_vec(vec![-2.0f32, 0.0], (1, 2), model.device()).unwrap();
-        let loud = model.logits(&loud).unwrap().to_vec2::<f32>().unwrap();
-        let quiet = model.logits(&quiet).unwrap().to_vec2::<f32>().unwrap();
+        let model = AcousticModel::new(&tiny()).unwrap();
+        let loud = model.logits(&[3.0, 0.0], 1).unwrap();
+        let quiet = model.logits(&[-2.0, 0.0], 1).unwrap();
+        assert_eq!(model.logits(&[3.0, 0.0, 1.0], 1), Err(ModelError::Shape));
         assert_eq!(loud[0], [0.0f32, 3.0]);
         assert_eq!(quiet[0], [0.0f32, 0.0]);
     }

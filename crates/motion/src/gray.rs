@@ -89,8 +89,7 @@ impl Gray {
         }
         // Shrink by a whole factor, averaging each block, so no detail is
         // invented and every source pixel counts once.
-        let short = width.min(height);
-        let factor = short.div_ceil(GRAY_SIDE).max(1) as usize;
+        let factor = shrink(width, height) as usize;
         let (out_w, out_h) = (w / factor, h / factor);
         let mut data = vec![0.0_f32; out_w * out_h];
         let area = (factor * factor) as f32;
@@ -111,6 +110,14 @@ impl Gray {
         }
         Self::new(out_w as u32, out_h as u32, data)
     }
+}
+
+/// How many frame pixels a side of a grey copy's pixel takes, for a frame
+/// `width` by `height`: grey pixel `g` covers frame pixels `g * shrink`
+/// to `(g + 1) * shrink`.
+#[must_use]
+pub fn shrink(width: u32, height: u32) -> u32 {
+    width.min(height).div_ceil(GRAY_SIDE).max(1)
 }
 
 fn check_size(width: u32, height: u32) -> Result<(), MotionError> {

@@ -1,6 +1,6 @@
 """Run BiRefNet_lite under PyTorch, with the model code published beside its
 weights, on one frame at two sizes, and save what the vision crate's
-matting test checks burn against.
+matting test checks its CPU and GPU runs against.
 
     uv run --with torch --with torchvision --with transformers --with timm \
         --with kornia --with einops --with numpy --with safetensors \

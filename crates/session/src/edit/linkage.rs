@@ -41,6 +41,22 @@ pub fn link(draft: &mut Draft, owner: &SegmentId, dependent: &SegmentId) -> Resu
     Ok(())
 }
 
+/// Drop every pair `segment_id` is in, as owner or dependent. The clips
+/// stay where they are. A segment in no pair is refused.
+pub fn unlink(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditError> {
+    locate(draft, segment_id)?;
+    if !pairs(draft)
+        .iter()
+        .any(|pair| &pair.owner == segment_id || &pair.dependent == segment_id)
+    {
+        return Err(EditError::NotLinked);
+    }
+    drop_pairs_where(draft, |pair| {
+        &pair.owner == segment_id || &pair.dependent == segment_id
+    });
+    Ok(())
+}
+
 /// Remove one segment. Linkage then removes dependents in the same combo.
 pub fn remove(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditError> {
     remove_segment(draft, segment_id)
@@ -470,19 +486,39 @@ fn remove_segment(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditE
     let removed = draft.tracks[track_index].segments.remove(segment_index);
     super::mark::drop_unreferenced_time_marks(draft, &mark_ids);
     super::beat::drop_unreferenced_beats(draft, &beat_ids);
-    // A title's words and every attachment go with the last clip that
-    // names them. Pictures, sounds and compounds stay in the library.
-    let title = matches!(
-        draft.materials.get(removed.material_id.as_str()),
-        Some(MaterialRef::Text(_))
-    );
+    // Every attachment, and the clip's own material when it is not a
+    // library item, go with the last clip that names them: a title's
+    // words, an effect, a filter, a shape or a sticker, so its id is free
+    // again. Pictures, sounds and compounds stay in the library, as does
+    // a material in a pool this model does not know.
+    let own = clip_owned(&draft.materials, removed.material_id.as_str());
     let attached = removed.extra_material_refs.iter();
-    for id in attached.chain(title.then_some(&removed.material_id)) {
+    for id in attached.chain(own.then_some(&removed.material_id)) {
         if super::own::users(draft, id) == 0 {
             draft.materials.remove(id.as_str());
         }
     }
     Ok(())
+}
+
+/// Whether material `id` belongs to its clip alone, not to the library.
+fn clip_owned(materials: &cutlass_model::Materials, id: &str) -> bool {
+    match materials.get(id) {
+        Some(
+            MaterialRef::Text(_)
+            | MaterialRef::Effect(_)
+            | MaterialRef::VideoEffect(_)
+            | MaterialRef::Plugin(_)
+            | MaterialRef::Hsl(_)
+            | MaterialRef::Shape(_)
+            | MaterialRef::Color(_),
+        ) => true,
+        Some(MaterialRef::Other(_)) => materials
+            .stickers
+            .iter()
+            .any(|sticker| sticker.id.as_str() == id),
+        _ => false,
+    }
 }
 
 fn overlaps(
@@ -631,6 +667,56 @@ mod tests {
             owner: owner.into(),
             dependent: dependent.into(),
         }
+    }
+
+    #[test]
+    fn unlink_drops_the_pairs_of_an_owner_or_a_dependent_and_refuses_a_lone_clip() {
+        let (mut session, main, over) = open();
+        session
+            .apply(
+                0,
+                &[
+                    place(&main, "a", 0, 1_000_000),
+                    place(&over, "b", 0, 500_000),
+                    place(&over, "c", 500_000, 500_000),
+                ],
+            )
+            .unwrap();
+        let link = |dependent: &str| Request::Link {
+            owner: "a".into(),
+            dependent: dependent.into(),
+        };
+        session.apply(1, &[link("b"), link("c")]).unwrap();
+        session
+            .apply(
+                2,
+                &[Request::Unlink {
+                    segment_id: "c".into(),
+                }],
+            )
+            .unwrap();
+        assert_eq!(
+            session.draft().relationships[0].id_to_id,
+            vec![pair("a", "b")]
+        );
+        session
+            .apply(
+                3,
+                &[Request::Unlink {
+                    segment_id: "a".into(),
+                }],
+            )
+            .unwrap();
+        assert!(session.draft().relationships[0].id_to_id.is_empty());
+        let error = session
+            .apply(
+                4,
+                &[Request::Unlink {
+                    segment_id: "b".into(),
+                }],
+            )
+            .unwrap_err();
+        assert_eq!(error, EditError::NotLinked);
     }
 
     #[test]
@@ -1046,6 +1132,68 @@ mod tests {
         // With linkage off "b" stays, and no pair names the clip that went.
         assert_eq!(draft.tracks[1].segments.len(), 1);
         assert!(draft.relationships[0].id_to_id.is_empty());
+    }
+
+    #[test]
+    fn a_removed_effect_or_shape_clip_takes_its_material_and_frees_its_id() {
+        let (session, main, _) = open();
+        let mut draft = session.draft().clone();
+        draft.materials.videos.push(cutlass_model::MaterialVideo {
+            id: "media".into(),
+            ..cutlass_model::MaterialVideo::default()
+        });
+        let mut session = Session::open(draft);
+        let effect = Request::AddEffect {
+            track_id: "fx".into(),
+            segment_id: "glow".into(),
+            material_id: "glow-m".into(),
+            start: Micros(0),
+            duration: Micros(1_000_000),
+            effect_id: "recipe/blur".to_owned(),
+        };
+        let shape = Request::AddShape {
+            track_id: "shapes".into(),
+            segment_id: "disc".into(),
+            material_id: "disc-m".into(),
+            start: Micros(0),
+            duration: Micros(1_000_000),
+            kind: cutlass_model::ShapeKind::Circle,
+        };
+        session
+            .apply(
+                0,
+                &[
+                    place(&main, "a", 0, 1_000_000),
+                    effect.clone(),
+                    shape.clone(),
+                ],
+            )
+            .unwrap();
+        assert!(session.draft().materials.get("glow-m").is_some());
+        session
+            .apply(
+                1,
+                &[
+                    Request::Remove {
+                        segment_id: "glow".into(),
+                    },
+                    Request::Remove {
+                        segment_id: "disc".into(),
+                    },
+                ],
+            )
+            .unwrap();
+        let draft = session.draft();
+        assert!(draft.materials.get("glow-m").is_none());
+        assert!(draft.materials.get("disc-m").is_none());
+        // The picture stays in the library, and the ids can be used again.
+        assert!(draft.materials.get("media").is_some());
+        session.apply(2, &[effect, shape]).unwrap();
+        // Undo takes the new ones off, then brings the removed ones back.
+        session.undo().unwrap();
+        assert!(session.draft().materials.get("glow-m").is_none());
+        session.undo().unwrap();
+        assert!(session.draft().materials.get("glow-m").is_some());
     }
 
     #[test]

@@ -24,7 +24,10 @@ const LOGS: &str = "Logs";
 const SETTINGS: &str = "settings.json";
 const PRESETS: &str = "Presets";
 const TEXT_PRESETS: &str = "text.json";
+const COLOUR_PRESETS: &str = "colour.json";
+const EFFECT_PRESETS: &str = "Effects";
 const FONTS: &str = "Fonts";
+const STICKERS: &str = "Stickers";
 const ASSISTANT: &str = "Assistant";
 const NOTES: &str = "notes.md";
 
@@ -173,11 +176,32 @@ impl Home {
         self.root.join(PRESETS).join(TEXT_PRESETS)
     }
 
+    /// The colour work saved with the Adjust tab's "Save as preset". Its
+    /// folder is made when the first preset is saved.
+    #[must_use]
+    pub fn colour_presets_file(&self) -> PathBuf {
+        self.root.join(PRESETS).join(COLOUR_PRESETS)
+    }
+
+    /// The effects saved with a clip's "Save as preset", one recipe file
+    /// each. Its folder is made when the first is saved.
+    #[must_use]
+    pub fn effect_presets(&self) -> PathBuf {
+        self.root.join(PRESETS).join(EFFECT_PRESETS)
+    }
+
     /// Font files the person adds for their titles, beside the system's.
     /// The folder is not made here; one that is missing holds no fonts.
     #[must_use]
     pub fn fonts(&self) -> PathBuf {
         self.root.join(FONTS)
+    }
+
+    /// The stickers the person imports for every project, one file each.
+    /// The folder is made when the first is imported.
+    #[must_use]
+    pub fn stickers(&self) -> PathBuf {
+        self.root.join(STICKERS)
     }
 
     fn folders(&self) -> [PathBuf; 6] {
@@ -306,7 +330,13 @@ mod tests {
             home.text_presets_file(),
             root.join("Presets").join("text.json")
         );
+        assert_eq!(
+            home.colour_presets_file(),
+            root.join("Presets").join("colour.json")
+        );
+        assert_eq!(home.effect_presets(), root.join("Presets").join("Effects"));
         assert_eq!(home.fonts(), root.join("Fonts"));
+        assert_eq!(home.stickers(), root.join("Stickers"));
         assert_eq!(home.templates(), root.join("Templates"));
     }
 

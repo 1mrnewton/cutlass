@@ -8,6 +8,9 @@
 //! [`MAX_COMPOUND_DEPTH`], or a material with
 //! no inlined draft contributes no picture. A file path on the material is
 //! not opened, and `precompile_combination` does not replace the draft.
+//! A flat compound whose child has no camera row of its own is seen by the
+//! parent's camera: its clips in 3D keep their depth (see
+//! [`cutlass_model::lend_camera`]). A compound put in 3D is one card.
 //! Playback does not read `sub_draft_stack`.
 
 use cutlass_compositor::Device;
@@ -31,7 +34,7 @@ use crate::media::{
 pub(crate) const MAX_COMPOUND_DEPTH: usize = 32;
 
 pub(crate) struct NestedLayer {
-    pub(crate) render_index: i32,
+    pub(crate) paint_layer: i32,
     pub(crate) track_index: usize,
     pub(crate) segment_index: usize,
     pub(crate) placed: NestedPicture,
@@ -73,6 +76,15 @@ impl PictureSource for NestedPicture {
 }
 
 impl NestedPicture {
+    /// See [`crate::media::depth_row`]: the child frame as cropped.
+    pub(crate) fn depth_row(&self) -> Option<[f64; 3]> {
+        let picture = match &self.child {
+            Child::Cpu(bytes) => (bytes.width(), bytes.height()),
+            Child::Gpu(layers, crop) => gpu_crop(*crop, 1.0, (layers.width, layers.height))?.1,
+        };
+        crate::media::depth_row(self.transform, picture, (self.canvas_w, self.canvas_h))
+    }
+
     /// The compound as GPU layers: a color or image backdrop, if any, then
     /// the child frame placed like a picture, over a blurred copy of it when
     /// the backdrop is a blur. `None` for a child composed on the CPU, which
@@ -109,7 +121,7 @@ impl NestedPicture {
             crate::canvas::Backdrop::Blur(radius) => {
                 backdrop = Some(GpuBackdrop {
                     cover: Placement {
-                        to_picture: gpu_cover(picture, canvas)?,
+                        to_picture: gpu_cover(picture, canvas)?.into(),
                         opacity: 1.0,
                         ..placement
                     },
@@ -145,6 +157,7 @@ pub(crate) fn nest_layers<D: Device>(
     draft: &Draft,
     pass: &mut NestPass<'_, D>,
 ) -> Result<Vec<NestedLayer>, EvalError<D::Error>> {
+    let painted = crate::media::painted(draft, pass.time, (pass.width, pass.height));
     let mut layers = Vec::new();
     for (track_index, track) in draft.tracks.iter().enumerate() {
         if track.attribute.contains(TrackAttribute::HIDE) {
@@ -165,7 +178,7 @@ pub(crate) fn nest_layers<D: Device>(
                 continue;
             };
             layers.push(NestedLayer {
-                render_index: segment.render_index,
+                paint_layer: painted.at(track_index, segment_index),
                 track_index,
                 segment_index,
                 placed,
@@ -221,7 +234,13 @@ fn place_child<D: Device>(
     let Some((clip, uniform)) = cutlass_model::animated_at(draft, segment, time) else {
         return Ok(None);
     };
-    let Some(transform) = picture_transform(&clip, &uniform, pass.width, pass.height) else {
+    let Some(transform) = picture_transform(
+        &clip,
+        &uniform,
+        pass.width,
+        pass.height,
+        cutlass_model::camera_at(draft, time),
+    ) else {
         return Ok(None);
     };
     if transform.omitted() {
@@ -233,6 +252,15 @@ fn place_child<D: Device>(
     let Ok(mapped) = map_timeline(&map, time) else {
         return Ok(None);
     };
+    // A flat compound is a group of the parent's layers: its clips in 3D
+    // keep their depth under the parent's camera, unless it has its own.
+    // Put in 3D itself, it is one card the camera sees.
+    let lent = if segment.clip.space.on {
+        None
+    } else {
+        cutlass_model::lend_camera(draft, time, child, mapped)
+    };
+    let child = lent.as_ref().unwrap_or(child);
     let backdrop = backdrop_for(
         draft,
         segment,
@@ -411,6 +439,87 @@ mod tests {
         draft.tracks[0]
             .segments
             .push(Segment::new("solid", "solid", TimeRange::new(0, 2_000)));
+    }
+
+    /// A 32 by 32 draft with a red 12 px square in 3D at depth `z` on a
+    /// sticker row.
+    fn square_in_3d(id: &str, z: f64) -> Draft {
+        let mut draft = Draft::empty(id);
+        draft.canvas_config.width = 32;
+        draft.canvas_config.height = 32;
+        let mut square = cutlass_model::MaterialShape::preset(
+            "sq".into(),
+            cutlass_model::ShapeKind::Rectangle,
+            12.0,
+            12.0,
+        );
+        square.color = "#ff0000".to_owned();
+        draft.materials.shapes.push(square);
+        let mut row = cutlass_model::Track::main("stickers");
+        row.kind = cutlass_model::TrackType::Sticker;
+        let mut segment = Segment::new("shape", "sq", TimeRange::new(0, 1_000_000));
+        segment.clip.space.on = true;
+        segment.clip.space.z = z;
+        row.segments.push(segment);
+        draft.tracks.push(row);
+        draft
+    }
+
+    #[test]
+    fn a_flat_compound_keeps_its_clips_depth_under_the_parents_camera() {
+        let child = square_in_3d("child", -1.0);
+        let mut parent = compound(
+            "parent",
+            child.clone(),
+            TimeRange::new(0, 1_000_000),
+            TimeRange::new(0, 1_000_000),
+        );
+        parent.canvas_config.width = 32;
+        parent.canvas_config.height = 32;
+        let still = pixels(&parent, 500_000);
+        // A camera moved right and in on the parent.
+        let mut row = cutlass_model::Track::main("cameras");
+        row.kind = cutlass_model::TrackType::Camera;
+        let mut camera = Segment::new("cam", "cam", TimeRange::new(0, 1_000_000));
+        camera.clip.space.on = true;
+        camera.clip.space.z = -0.8;
+        camera.clip.transform.x = 0.4;
+        row.segments.push(camera);
+        parent.tracks.insert(0, row);
+        parent
+            .materials
+            .cameras
+            .push(cutlass_model::MaterialCamera {
+                id: "cam".into(),
+                ..cutlass_model::MaterialCamera::default()
+            });
+        let seen = pixels(&parent, 500_000);
+        assert_ne!(seen, still, "the camera moves what the compound shows");
+        // Just as the child drawn through that camera itself.
+        let through =
+            cutlass_model::lend_camera(&parent, Micros(500_000), &child, Micros(500_000)).unwrap();
+        assert_eq!(seen, pixels(&through, 500_000));
+        // Put in 3D, the compound is one card: its picture, flat, moved
+        // by the camera as a card on the canvas plane, without the
+        // square's own parallax.
+        let mut card = parent.clone();
+        card.tracks[1].segments[0].clip.space.on = true;
+        assert_ne!(pixels(&card, 500_000), seen);
+        // A child with a camera row of its own keeps seeing through it.
+        let mut own = child.clone();
+        own.tracks.insert(0, parent.tracks[0].clone());
+        own.tracks[0].segments[0].clip.transform.x = 0.0;
+        own.tracks[0].segments[0].clip.space.z = 0.0;
+        own.materials
+            .cameras
+            .push(parent.materials.cameras[0].clone());
+        let mut keeps = parent.clone();
+        assert!(matches!(
+            keeps.materials.get("nest"),
+            Some(MaterialRef::Draft(_))
+        ));
+        keeps.materials.drafts[0].draft = Some(Box::new(own));
+        assert_eq!(pixels(&keeps, 500_000), still);
     }
 
     #[test]

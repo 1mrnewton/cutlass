@@ -14,13 +14,7 @@ use cutlass_playback::FrameCache;
 use cutlass_renderer_software::SoftwareDevice;
 use cutlass_session::{Request, Session};
 
-use super::{Shell, ShellError, export_failure, write_replaced};
-
-/// The most rows a cover from disk keeps. A taller picture is shrunk.
-const COVER_ROWS: u32 = 1080;
-
-/// JPEG quality out of 100 for a cover from disk, as stills are written.
-const COVER_QUALITY: u8 = 92;
+use super::{Shell, ShellError, export_failure};
 
 /// The most rows the cover dialog's frame is drawn at.
 const FRAME_ROWS: u32 = 720;
@@ -102,8 +96,8 @@ impl Shell {
     /// The picture at `path` cut to the canvas as a cover from disk would
     /// be, at most `rows` rows, for the dialog to show before it is picked.
     pub fn cover_image_preview(&self, path: &Path, rows: u32) -> Result<Thumb, ShellError> {
-        let (width, height) = self.canvas_shape()?;
-        image_cover(&self.readers, path, (width, height), rows)
+        let canvas = self.canvas_shape()?;
+        cutlass_export::cover_image(&self.readers, path, canvas, rows).map_err(export_failure)
     }
 
     /// The picture file at `path` (a project's cover, say) upright and at
@@ -125,7 +119,6 @@ impl Shell {
         })?;
         let destination = root.join(COVER_FILE);
         let draft = self.session_draft()?.clone();
-        let canvas = self.canvas_shape()?;
         let readers = self.readers.clone();
         let encoders = self.encoders.clone();
         let fonts = Arc::clone(&self.face);
@@ -135,30 +128,20 @@ impl Shell {
         });
         self.start_job("Cover", move |progress| {
             progress.stage("Drawing the cover");
-            let written = match &cover {
-                Cover::Frame { time } => {
-                    let renderer =
-                        gpu.map(|(device, queue)| cutlass_render::Renderer::new(device, queue));
-                    cutlass_export::write_still(
-                        &cutlass_export::MovieSources {
-                            draft: &draft,
-                            root: Some(&root),
-                            readers: &readers,
-                            fonts: &*fonts,
-                            renderer: renderer.as_ref(),
-                            encoders: &encoders,
-                        },
-                        *time,
-                        cutlass_export::StillFormat::Jpeg,
-                        &destination,
-                    )
-                    .map(|_| ())
-                    .map_err(export_failure)
-                }
-                Cover::Image { path } => image_cover(&readers, Path::new(path), canvas, COVER_ROWS)
-                    .and_then(|picture| jpeg(&picture))
-                    .and_then(|bytes| write_replaced(&destination, &bytes)),
-            };
+            let renderer = gpu.map(|(device, queue)| cutlass_render::Renderer::new(device, queue));
+            let written = cutlass_export::write_cover(
+                &cutlass_export::MovieSources {
+                    draft: &draft,
+                    root: Some(&root),
+                    readers: &readers,
+                    fonts: &*fonts,
+                    renderer: renderer.as_ref(),
+                    encoders: &encoders,
+                },
+                &cover,
+                &destination,
+            )
+            .map_err(export_failure);
             Box::new(move |shell: &mut Shell| {
                 written?;
                 shell.cover_version = shell.cover_version.wrapping_add(1);
@@ -428,62 +411,6 @@ pub(super) fn on_black(width: u32, height: u32, mut rgba: Vec<u8>, rows: u32) ->
     shrink(width, height, &rgba, rows)
 }
 
-/// The picture at `path`, laid on black, cut to `canvas`'s shape from its
-/// middle and at most `rows` rows.
-fn image_cover(
-    readers: &cutlass_eval::ReaderFactory,
-    path: &Path,
-    canvas: (u32, u32),
-    rows: u32,
-) -> Result<Thumb, ShellError> {
-    let picture = cutlass_engine::frames_of(readers, path, &[Micros(0)], rows)
-        .map_err(|error| ShellError::Unavailable(format!("the picture did not open: {error}")))?
-        .into_iter()
-        .next()
-        .ok_or_else(|| ShellError::Unavailable("the picture did not open".to_owned()))?;
-    cut_to(&picture, canvas)
-        .ok_or_else(|| ShellError::Unavailable("the picture is empty".to_owned()))
-}
-
-/// The middle of `picture` in the shape of `canvas`, opaque. The samples
-/// are premultiplied, so on black each keeps its color.
-fn cut_to(picture: &Thumb, (canvas_w, canvas_h): (u32, u32)) -> Option<Thumb> {
-    let (width, height) = (picture.width, picture.height);
-    if width == 0 || height == 0 || canvas_w == 0 || canvas_h == 0 {
-        return None;
-    }
-    // Keep the whole height when the picture is wider than the canvas,
-    // else the whole width.
-    let (keep_w, keep_h) =
-        if u64::from(width) * u64::from(canvas_h) >= u64::from(height) * u64::from(canvas_w) {
-            let keep_w = u64::from(height) * u64::from(canvas_w) / u64::from(canvas_h);
-            (u32::try_from(keep_w).ok()?.max(1), height)
-        } else {
-            let keep_h = u64::from(width) * u64::from(canvas_h) / u64::from(canvas_w);
-            (width, u32::try_from(keep_h).ok()?.max(1))
-        };
-    let left = (width - keep_w) / 2;
-    let top = (height - keep_h) / 2;
-    let stride = width as usize * 4;
-    let mut rgba = Vec::with_capacity(keep_w as usize * keep_h as usize * 4);
-    for row in top..top + keep_h {
-        let start = row as usize * stride + left as usize * 4;
-        for pixel in picture
-            .rgba
-            .get(start..start + keep_w as usize * 4)?
-            .as_chunks::<4>()
-            .0
-        {
-            rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
-        }
-    }
-    Some(Thumb {
-        width: keep_w,
-        height: keep_h,
-        rgba,
-    })
-}
-
 /// `rgba`, `width` by `height`, averaged down to `rows` rows with its
 /// shape kept. A picture no taller is copied.
 pub(super) fn shrink(width: u32, height: u32, rgba: &[u8], rows: u32) -> Option<Thumb> {
@@ -534,37 +461,9 @@ pub(super) fn shrink(width: u32, height: u32, rgba: &[u8], rows: u32) -> Option<
     })
 }
 
-/// `picture` as a baseline JPEG file.
+/// `picture` as a JPEG file, as the shared cover is written.
 pub(super) fn jpeg(picture: &Thumb) -> Result<Vec<u8>, ShellError> {
-    let failed = |error: cutlass_decode::CodecError| {
-        ShellError::Unavailable(format!("the cover was not written: {error}"))
-    };
-    let mut planes = cutlass_jpeg::Planes::default();
-    planes
-        .from_rgb(
-            &picture.rgba,
-            4,
-            picture.width,
-            picture.height,
-            cutlass_jpeg::Sampling::Yuv420,
-        )
-        .map_err(failed)?;
-    let mut coefficients = cutlass_jpeg::Coefficients::new();
-    coefficients
-        .transform(&planes.source().map_err(failed)?)
-        .map_err(failed)?;
-    let mut bytes = Vec::new();
-    coefficients
-        .write(
-            &cutlass_jpeg::WriteSettings {
-                quality: COVER_QUALITY,
-                restart_interval: 0,
-                jfif: true,
-            },
-            &mut bytes,
-        )
-        .map_err(failed)?;
-    Ok(bytes)
+    cutlass_export::picture_jpeg(picture).map_err(export_failure)
 }
 
 #[cfg(test)]

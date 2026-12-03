@@ -246,6 +246,10 @@ pub struct MaterialVideoEffect {
     pub effect_mask: Option<Value>,
     #[serde(default)]
     pub covering_relation_change: Option<Value>,
+    /// The recipe of an effect the user saved themselves, carried in the
+    /// project so it renders where that preset was never saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutlass_recipe: Option<Value>,
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
 }

@@ -9,7 +9,8 @@
 //! opener. Off Windows every opener declines.
 //!
 //! [`OutputQueue`] is a shared-mode WASAPI stream. Playback calls that safe
-//! queue. This crate does not mix samples.
+//! queue, and a mixer thread streams into it through a [`StreamSink`]. This
+//! crate does not mix samples.
 
 #![deny(clippy::undocumented_unsafe_blocks)]
 
@@ -18,7 +19,7 @@ mod limits;
 mod mf;
 #[cfg(target_os = "windows")]
 use cutlass_decode::nal;
-mod slice;
+mod preview;
 
 #[cfg(not(target_os = "windows"))]
 mod off;
@@ -30,8 +31,8 @@ pub use mf::{
 };
 
 #[cfg(not(target_os = "windows"))]
-pub use off::OutputQueue;
+pub use off::{OutputQueue, StreamSink};
 #[cfg(target_os = "windows")]
-pub use wasapi::OutputQueue;
+pub use wasapi::{OutputQueue, StreamSink};
 
-pub use slice::QueueError;
+pub use preview::QueueError;

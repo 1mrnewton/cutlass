@@ -2,32 +2,37 @@
 //! image, Animation and Tracking.
 //!
 //! Vector image is the clip's Transform with the shape's own size first,
-//! then Fill, Stroke, Corner radius and Shadow, each switched on or off by
-//! its box. Each number row keys on its own; Tracking is the item's own, in
+//! then Fill, Stroke, Corner radius, Shadow and Soft edge, each switched on
+//! or off by its box. Each number row keys on its own; Tracking is the item's own, in
 //! `follow.rs`.
 
 use cutlass_model::{
-    MaterialShape, SHAPE_FILL, SHAPE_SHADOW, SHAPE_STROKE_WIDTH, ShapeKind, ShapeStyleKey as Key,
+    MaterialShape, SHAPE_FILL, SHAPE_SHADOW, SHAPE_STROKE_WIDTH, ShapeGradient, ShapeKind,
+    ShapeStyleKey as Key,
 };
-use egui::{ComboBox, RichText, Ui};
+use egui::{ComboBox, Ui};
 
 use crate::shell::{Inspection, KeyedSetting, Shell};
 
 use super::inspector::{
-    InspectorState, LATER, ROW_GAP, animation_tab, body, color_row, later_badge, opacity_slider,
-    pair_row, placement, row_label, section, send, setting_row, slider,
+    InspectorState, ROW_GAP, animation_tab, body, color_row, opacity_slider, pair_row, placement,
+    row_label, section, send, setting_row, slider, switch_row,
 };
 
 /// The stroke's looks, in the order `border_line_style` numbers them.
 const STROKE_STYLES: [&str; 3] = ["Solid", "Dashed", "Dotted"];
 
 /// Sections that start open, as in the reference.
-const SECTIONS: [&str; 4] = [
+const SECTIONS: [&str; 5] = [
     "shape-fill",
     "shape-stroke",
     "shape-corners",
     "shape-shadow",
+    "shape-soft",
 ];
+
+/// How soft an edge is when Soft edge is switched on, in canvas pixels.
+const SOFT_START: f64 = 40.0;
 
 pub(super) fn shape_panel(
     shell: &mut Shell,
@@ -51,7 +56,7 @@ pub(super) fn shape_panel(
             return;
         }
         2 => {
-            super::follow::follow_tab(shell, ui, state, super::follow::Tiles::Motion);
+            super::follow::follow_tab(shell, ui, state);
             return;
         }
         _ => {}
@@ -86,6 +91,41 @@ pub(super) fn shape_panel(
         corners(shell, ui, state, &shape);
     }
     shadow(shell, ui, state, &shape);
+    soft_edge(shell, ui, state, &shape);
+}
+
+/// How far the edge fades out: a soft circle is a glow.
+fn soft_edge(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &MaterialShape) {
+    let softness = shape.softness;
+    let on = softness > 0.0;
+    let header = section(ui, state, "shape-soft", "Soft edge", Some((on, true)), true);
+    if header.toggled {
+        let softness = if on { 0.0 } else { SOFT_START };
+        send(shell, |shell| shell.set_shape_softness(softness));
+    }
+    if header.reset && on {
+        send(shell, |shell| shell.set_shape_softness(SOFT_START));
+    }
+    if !header.open {
+        return;
+    }
+    body(ui, |ui| {
+        ui.add_enabled_ui(on, |ui| {
+            let changed = slider(
+                ui,
+                state,
+                "shape-softness",
+                "Softness",
+                softness.round(),
+                1.0..=cutlass_model::MAX_SHAPE_SOFTNESS,
+                |v| format!("{v:.0}"),
+            );
+            if let Some(value) = changed {
+                send(shell, |shell| shell.set_shape_softness(value));
+            }
+        });
+        ui.add_space(ROW_GAP);
+    });
 }
 
 /// The shape's width and height in canvas pixels; a line has a length.
@@ -147,8 +187,84 @@ fn fill(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &Mate
                 let color = shape.color.clone();
                 send(shell, |shell| shell.set_shape_fill(&color, value));
             }
+            gradient(shell, ui, state, shape);
         });
     });
+}
+
+/// The fill's kinds, in the order the Type list shows them.
+const FILL_KINDS: [&str; 3] = ["Solid", "Linear", "Radial"];
+
+/// The Type list, and for a gradient its end colour and, run in a line,
+/// its angle.
+fn gradient(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &MaterialShape) {
+    let kept = shape.fill_gradient.clone();
+    let current = match &kept {
+        None => 0,
+        Some(gradient) if gradient.radial => 2,
+        Some(_) => 1,
+    };
+    let mut picked = current;
+    ui.horizontal(|ui| {
+        row_label(ui, "Type");
+        ComboBox::from_id_salt("shape-fill-kind")
+            .width(ui.available_width())
+            .selected_text(FILL_KINDS[current])
+            .show_ui(ui, |ui| {
+                for (index, name) in FILL_KINDS.iter().enumerate() {
+                    ui.selectable_value(&mut picked, index, *name);
+                }
+            })
+            .response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Fill type"));
+    });
+    ui.add_space(ROW_GAP);
+    if picked != current {
+        let gradient = (picked > 0).then(|| {
+            // A new gradient runs top to bottom into white, or into black
+            // from a white fill, so it shows at once.
+            let start = kept.clone().unwrap_or_else(|| ShapeGradient {
+                radial: false,
+                end: if shape.color.eq_ignore_ascii_case("#FFFFFF") {
+                    "#000000".to_owned()
+                } else {
+                    "#FFFFFF".to_owned()
+                },
+                angle: 90.0,
+            });
+            ShapeGradient {
+                radial: picked == 2,
+                ..start
+            }
+        });
+        send(shell, |shell| shell.set_shape_gradient(gradient));
+        return;
+    }
+    let Some(gradient) = kept else {
+        return;
+    };
+    if let Some(end) = color_row(ui, state, "shape-fill-end", "End color", &gradient.end) {
+        let changed = ShapeGradient {
+            end,
+            ..gradient.clone()
+        };
+        send(shell, |shell| shell.set_shape_gradient(Some(changed)));
+    }
+    if !gradient.radial {
+        let moved = slider(
+            ui,
+            state,
+            "shape-fill-angle",
+            "Angle",
+            gradient.angle.round(),
+            0.0..=359.0,
+            |v| format!("{v:.0}°"),
+        );
+        if let Some(angle) = moved {
+            let changed = ShapeGradient { angle, ..gradient };
+            send(shell, |shell| shell.set_shape_gradient(Some(changed)));
+        }
+    }
 }
 
 fn stroke(
@@ -306,16 +422,71 @@ fn corners(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &M
                 send(shell, |shell| shell.set_shape_corners(vec![value]));
             }
         });
-        ui.add_enabled_ui(false, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Each corner").size(12.0));
-                later_badge(ui);
-            });
-        })
-        .response
-        .on_disabled_hover_text(LATER);
-        ui.add_space(ROW_GAP);
+        each_corner(shell, ui, state, shape, on, most);
     });
+}
+
+/// The state key that keeps Each corner open while the corners match.
+const EACH_CORNER: &str = "shape-each-corner";
+
+/// The Each corner switch, and when on a slider for every corner. It is on
+/// by itself while the corners differ; off, they all take the largest.
+fn each_corner(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    state: &mut InspectorState,
+    shape: &MaterialShape,
+    on: bool,
+    most: f64,
+) {
+    let radius = &shape.roundness;
+    let differ = radius.windows(2).any(|pair| pair[0] != pair[1]);
+    let each = differ || state.open.contains(EACH_CORNER);
+    if switch_row(ui, "Each corner", each, on && radius.len() > 1).clicked() {
+        if each {
+            state.open.remove(EACH_CORNER);
+            if differ {
+                let largest = radius.iter().copied().fold(0.0_f64, f64::max);
+                send(shell, |shell| shell.set_shape_corners(vec![largest]));
+            }
+        } else {
+            state.open.insert(EACH_CORNER.to_owned());
+        }
+    }
+    if !each || !on {
+        return;
+    }
+    let names = corner_names(shape.shape_kind(), radius.len());
+    for (index, name) in names.iter().enumerate() {
+        let stored = radius.get(index).copied().unwrap_or(0.0);
+        let key = format!("shape-corner-{index}");
+        let moved = slider(ui, state, &key, name, stored.round(), 0.0..=most, |v| {
+            format!("{v:.0}")
+        });
+        if let Some(value) = moved {
+            let mut all = radius.clone();
+            if let Some(slot) = all.get_mut(index) {
+                *slot = value;
+            }
+            send(shell, |shell| shell.set_shape_corners(all));
+        }
+    }
+}
+
+/// What each corner slider is called, in the outline's point order:
+/// clockwise from the top left.
+fn corner_names(kind: Option<ShapeKind>, count: usize) -> Vec<String> {
+    let named: &[&str] = match kind {
+        Some(ShapeKind::Rectangle | ShapeKind::Parallelogram | ShapeKind::Trapezoid) => {
+            &["Top left", "Top right", "Bottom right", "Bottom left"]
+        }
+        Some(ShapeKind::Triangle) => &["Top", "Bottom right", "Bottom left"],
+        _ => &[],
+    };
+    if named.len() == count {
+        return named.iter().map(|name| (*name).to_owned()).collect();
+    }
+    (1..=count).map(|n| format!("Corner {n}")).collect()
 }
 
 fn shadow(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &MaterialShape) {

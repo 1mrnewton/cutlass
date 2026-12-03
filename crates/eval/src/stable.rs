@@ -6,8 +6,10 @@
 //! measured path is kept under, so a shell looks for a kept path first and
 //! runs [`measure_camera`] only when there is none. The file is read
 //! forward once, frame by frame in the file's own time, so a trim, a split
-//! or a speed change on the timeline reuses the same path. Nothing here
-//! writes the draft or the disk.
+//! or a speed change on the timeline reuses the same path.
+//! [`camera_measured`] and [`steady_clip`] are the look and the job every
+//! shell runs: the second keeps the path in the project's folder. Nothing
+//! here writes the draft.
 
 use std::path::{Path, PathBuf};
 
@@ -56,6 +58,44 @@ pub struct StableAsk {
     pub range: TimeRange,
     /// Frames measured per second: the project's.
     pub rate: f64,
+}
+
+/// The name a measured path is kept under for `ask`.
+#[must_use]
+pub fn stable_key(ask: &StableAsk) -> cutlass_store::StableKey {
+    cutlass_store::StableKey {
+        source: ask.source.clone(),
+        start: ask.range.start,
+        duration: ask.range.duration,
+        rate: ask.rate,
+    }
+}
+
+/// Project `root` keeps a measured path for `ask`.
+#[must_use]
+pub fn camera_measured(root: &Path, ask: &StableAsk) -> bool {
+    cutlass_store::load_camera_path(root, &stable_key(ask)).is_some()
+}
+
+/// Measure `ask`'s camera as [`measure_camera`] does and keep the path in
+/// project `root`, where the preview and export find it.
+///
+/// # Errors
+///
+/// As [`measure_camera`], or [`StableError::Frame`] when the path could not
+/// be kept.
+pub fn steady_clip(
+    readers: &ReaderFactory,
+    ask: &StableAsk,
+    root: &Path,
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Result<(), StableError> {
+    let path = measure_camera(readers, ask, progress)?;
+    cutlass_store::save_camera_path(root, &stable_key(ask), &path).map_err(|error| {
+        StableError::Frame {
+            reason: format!("the measured path was not kept: {error}"),
+        }
+    })
 }
 
 /// What steadying clip `segment_id` measures. A relative file stays inside

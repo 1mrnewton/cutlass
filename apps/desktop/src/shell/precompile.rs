@@ -1,0 +1,233 @@
+//! Pre-process a compound or template clip: draw the draft inside it ahead
+//! into a movie, so the preview plays that one file for the clip instead
+//! of drawing every layer inside it each frame.
+//!
+//! A pre-processed clip is named by its inside as it was drawn: the file's
+//! key is a hash of the draft inside, so any change inside leaves it
+//! behind and an undo back to the same inside finds it again, as do later
+//! runs while the file stays in the cache. The movie keeps the clip's see-
+//! through parts, so what is under it still shows. The clip's sound still
+//! comes from the draft inside, and export never reads the file: an
+//! exported movie draws every layer as the project has it.
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use cutlass_codec::{CodecId, ContainerId};
+use cutlass_model::{Draft, FrameRate, MaterialRef, SegmentId, TimeRange, template_length};
+use cutlass_playback::FrameCache;
+use cutlass_session::Session;
+
+use super::{Shell, ShellError, export_failure, locate};
+
+/// The draft's id and revision a copy was made from, and the copy.
+type Made = (String, u64, Option<Rc<Session>>);
+
+/// The preview's copy of the open draft with each pre-processed clip
+/// playing its file, made again when the draft changes.
+#[derive(Default)]
+pub(crate) struct Precompiled {
+    /// The draft's id and revision the copy was made from, and the copy:
+    /// `None` when no clip in it has a file.
+    made: RefCell<Option<Made>>,
+    /// Pictures of the copy, apart from the timeline's.
+    pub(crate) cache: RefCell<FrameCache>,
+    /// Whether the clip picked at a revision has a file: the draft's id,
+    /// the revision, the clip and the answer.
+    picked: RefCell<Option<(String, u64, SegmentId, bool)>>,
+}
+
+impl Precompiled {
+    /// Make the copy again on the next frame.
+    pub(crate) fn forget(&self) {
+        self.made.borrow_mut().take();
+        self.picked.borrow_mut().take();
+        self.cache.borrow_mut().clear();
+    }
+}
+
+/// The file of a pre-processed clip whose inside has `key`, in `folder`.
+fn file_for(folder: &std::path::Path, key: u64) -> PathBuf {
+    folder.join(format!("compound-{key:016x}.webp"))
+}
+
+impl Shell {
+    /// Whether the selected clip is a compound or template clip that can
+    /// be pre-processed.
+    #[must_use]
+    pub fn precompile_enabled(&self) -> bool {
+        self.precompile_target().is_ok()
+    }
+
+    /// Whether the selected compound or template clip plays a file drawn
+    /// from its inside as it is now.
+    #[must_use]
+    pub fn precompiled_selected(&self) -> bool {
+        let Some(session) = self.session.as_ref() else {
+            return false;
+        };
+        let Ok((segment, inside)) = self.precompile_target() else {
+            return false;
+        };
+        let (id, revision) = (session.draft().id.to_string(), session.revision());
+        if let Some((seen, at, clip, answer)) = self.precompiled.picked.borrow().as_ref()
+            && *seen == id
+            && *at == revision
+            && *clip == segment
+        {
+            return *answer;
+        }
+        let answer = file_for(&self.renders_folder(), key_of(&inside)).is_file();
+        *self.precompiled.picked.borrow_mut() = Some((id, revision, segment, answer));
+        answer
+    }
+
+    /// The selected clip's segment and the draft inside it.
+    fn precompile_target(&self) -> Result<(SegmentId, Draft), ShellError> {
+        let draft = self.session_draft()?;
+        let id = self
+            .selected()
+            .ok_or_else(|| ShellError::Unavailable("pick a compound clip first".to_owned()))?;
+        let (segment, _) = locate(draft, id)
+            .ok_or_else(|| ShellError::Unavailable("pick a compound clip first".to_owned()))?;
+        match draft.materials.get(segment.material_id.as_str()) {
+            Some(MaterialRef::Draft(material)) => material
+                .draft
+                .as_deref()
+                .filter(|inside| template_length(inside).0 > 0)
+                .map(|inside| (segment.id.clone(), inside.clone()))
+                .ok_or_else(|| ShellError::Unavailable("the compound clip is empty".to_owned())),
+            _ => Err(ShellError::Unavailable(
+                "only a compound or template clip is pre-processed".to_owned(),
+            )),
+        }
+    }
+
+    /// Draw the selected compound or template clip's inside ahead as a job,
+    /// so the preview plays one file for it. A file already drawn for the
+    /// inside as it is is taken at once.
+    pub fn precompile_selected(&mut self) -> Result<(), ShellError> {
+        let (_, inside) = self.precompile_target()?;
+        let key = key_of(&inside);
+        let folder = self.renders_folder();
+        let path = file_for(&folder, key);
+        if path.is_file() {
+            self.precompiled.forget();
+            self.set_notice("Pre-processed".to_owned());
+            return Ok(());
+        }
+        let length = template_length(&inside);
+        let side = cutlass_export::render_side(
+            inside.canvas_config.width,
+            inside.canvas_config.height,
+            false,
+        );
+        let request = cutlass_export::ExportRequest {
+            range: TimeRange::new(0, length.0),
+            short_side: side,
+            codec: CodecId::Webp,
+            bitrate: 0,
+            frame_rate: inside.frame_rate().unwrap_or(FrameRate::FPS_30),
+            container: ContainerId::Still,
+            audio: None,
+            sidecar: None,
+            late_by: 0,
+            constant_rate: false,
+            prores: cutlass_export::ProresProfile::Standard,
+        };
+        cutlass_export::validate(&request).map_err(export_failure)?;
+        std::fs::create_dir_all(&folder).map_err(|error| ShellError::Io(error.to_string()))?;
+        let root = self.path.clone();
+        let readers = self.readers.clone();
+        let encoders = self.encoders.clone();
+        let fonts = Arc::clone(&self.face);
+        let gpu = self.gpu.as_ref().map(|preview| {
+            let renderer = preview.renderer();
+            (renderer.device().clone(), renderer.queue().clone())
+        });
+        self.start_job("Pre-process", move |progress| {
+            let renderer = gpu.map(|(device, queue)| cutlass_render::Renderer::new(device, queue));
+            progress.stage("Drawing the compound clip");
+            let mut report = |done: u64, total: u64| {
+                if total > 0 {
+                    #[allow(clippy::cast_precision_loss)]
+                    progress.fraction(done as f32 / total as f32);
+                }
+                !progress.cancelled()
+            };
+            let sources = cutlass_export::MovieSources {
+                draft: &inside,
+                root: root.as_deref(),
+                readers: &readers,
+                fonts: &*fonts,
+                renderer: renderer.as_ref(),
+                encoders: &encoders,
+            };
+            let written =
+                cutlass_export::write_animation(&sources, &request, false, &path, &mut report);
+            Box::new(move |shell: &mut Shell| {
+                written.map_err(export_failure)?;
+                shell.precompiled.forget();
+                shell.set_notice("Pre-processed".to_owned());
+                Ok(())
+            })
+        })
+    }
+
+    /// The session the preview draws for the open draft: a copy with each
+    /// pre-processed clip playing its file, or `None` when no clip has one
+    /// and the draft itself is drawn.
+    pub(crate) fn precompiled_session(&self) -> Option<Rc<Session>> {
+        let session = self.session.as_ref()?;
+        let draft = session.draft();
+        if draft.materials.drafts.is_empty() {
+            return None;
+        }
+        let id = draft.id.to_string();
+        let revision = session.revision();
+        if let Some((seen, at, made)) = self.precompiled.made.borrow().as_ref()
+            && *seen == id
+            && *at == revision
+        {
+            return made.clone();
+        }
+        let folder = self.renders_folder();
+        let mut copy = draft.clone();
+        let mut any = false;
+        for material in &mut copy.materials.drafts {
+            let Some(inside) = material.draft.as_deref() else {
+                continue;
+            };
+            let key = key_of(inside);
+            let path = file_for(&folder, key);
+            if !path.is_file() {
+                continue;
+            }
+            let length = template_length(inside);
+            let mut stand =
+                cutlass_export::stand_in(inside, &path, &TimeRange::new(0, length.0), key);
+            stand.id = format!("precompiled-{key:016x}").into();
+            material.draft = Some(Box::new(stand));
+            any = true;
+        }
+        let made = any.then(|| {
+            // Its own id per revision, so a picture drawn from one copy is
+            // never taken for another's.
+            copy.id = format!("{id}-precompiled-{revision}").into();
+            Rc::new(Session::open(copy))
+        });
+        self.precompiled.cache.borrow_mut().clear();
+        *self.precompiled.made.borrow_mut() = Some((id, revision, made.clone()));
+        made
+    }
+}
+
+/// The key a pre-processed file of `inside` is named by.
+fn key_of(inside: &Draft) -> u64 {
+    cutlass_export::render_key(inside)
+}
+
+#[cfg(test)]
+mod tests;

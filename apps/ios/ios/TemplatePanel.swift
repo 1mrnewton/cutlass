@@ -1,0 +1,243 @@
+import PhotosUI
+import SwiftUI
+
+extension EditorModel {
+    /// The clip as a template; nil for any other clip.
+    func templateView(_ clip: String) -> TemplateView? {
+        (try? editor?.templateView(clipId: clip)) ?? nil
+    }
+
+    func templatePoster(_ clip: String, _ slot: String) -> CGImage? {
+        ((try? editor?.templatePoster(clipId: clip, slotId: slot, side: 160)) ?? nil)?.image
+    }
+
+    func fillTemplateSlot(_ clip: String, _ slot: String, with url: URL) {
+        edit { try $0.fillTemplateSlot(clipId: clip, slotId: slot, path: url.path(percentEncoded: false)) }
+    }
+
+    func setTemplateText(_ clip: String, _ text: String, _ words: String) {
+        edit { try $0.setTemplateText(clipId: clip, textId: text, words: words) }
+    }
+
+    func setTemplateMusic(_ clip: String, with url: URL) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        edit { try $0.setTemplateMusic(clipId: clip, path: url.path(percentEncoded: false)) }
+    }
+
+    func setTemplateMusicVolume(_ clip: String, _ volume: Double) {
+        edit { try $0.setTemplateMusicVolume(clipId: clip, volume: volume) }
+    }
+
+    func setSlotSound(_ clip: String, _ slot: String, _ on: Bool) {
+        edit { try $0.setSlotSound(clipId: clip, slotId: slot, on: on) }
+    }
+
+    func addTemplatePlace(_ clip: String, after slot: String) {
+        edit { try $0.addTemplatePlace(clipId: clip, slotId: slot) }
+    }
+
+    func removeTemplatePlace(_ clip: String, _ slot: String) {
+        edit { try $0.removeTemplatePlace(clipId: clip, slotId: slot) }
+    }
+
+    func templateMark(_ clip: String) -> TemplateMarkKind {
+        (try? editor?.templateMark(clipId: clip)) ?? .none
+    }
+
+    func setTemplateMark(_ clip: String, _ mark: TemplateMarkKind) {
+        edit { try $0.setTemplateMark(clipId: clip, mark: mark) }
+    }
+}
+
+/// A template clip: its places to fill, each with its picture, then its
+/// words and its music. A tap on a place picks a photo or video for it;
+/// Rust builds every fill as one undo step, as on the desktop.
+struct TemplatePanel: View {
+    let model: EditorModel
+    let clip: String
+    let close: () -> Void
+
+    @State private var filling: String?
+    @State private var picking = false
+    @State private var picked: [PhotosPickerItem] = []
+    @State private var choosingMusic = false
+    @State private var words: [String: String] = [:]
+    @State private var volume = 1.0
+
+    var body: some View {
+        let _ = model.edits
+        let view = model.templateView(clip)
+        PanelFrame(title: view?.badge ?? "Template", close: close) {
+            if let view {
+                VStack(alignment: .leading, spacing: 12) {
+                    places(view)
+                    ForEach(view.texts, id: \.textId) { text in
+                        TextField(
+                            "Words",
+                            text: Binding(
+                                get: { words[text.textId] ?? text.words },
+                                set: { words[text.textId] = $0 }),
+                            onCommit: {
+                                if let typed = words[text.textId] {
+                                    model.setTemplateText(clip, text.textId, typed)
+                                }
+                            }
+                        )
+                        .textFieldStyle(.roundedBorder)
+                        .submitLabel(.done)
+                        .accessibilityLabel("Template words")
+                    }
+                    if view.hasMusic { music }
+                }
+                .onAppear { volume = view.musicVolume }
+            } else {
+                Text("Select a template clip").font(.footnote).foregroundStyle(Palette.muted)
+            }
+        }
+        .photosPicker(
+            isPresented: $picking, selection: $picked, maxSelectionCount: 1,
+            matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
+        .onChange(of: picked) { _, items in fill(items) }
+        .fileImporter(
+            isPresented: $choosingMusic, allowedContentTypes: [.audio], allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case let .success(urls): if let url = urls.first { model.setTemplateMusic(clip, with: url) }
+            case let .failure(error): model.show(error)
+            }
+        }
+    }
+
+    private func places(_ view: TemplateView) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(Array(view.places.enumerated()), id: \.element.slotId) { index, place in
+                    tile(place, index: index, flexible: view.flexible)
+                }
+            }
+            .padding(2)
+        }
+    }
+
+    private func tile(_ place: TemplatePlace, index: Int, flexible: Bool) -> some View {
+        VStack(spacing: 4) {
+            Button {
+                filling = place.slotId
+                picking = true
+            } label: {
+                Color(white: 0.18)
+                    .overlay {
+                        if let poster = model.templatePoster(clip, place.slotId) {
+                            Image(decorative: poster, scale: 1).resizable().scaledToFill()
+                        }
+                    }
+                    .overlay(alignment: .bottomLeading) {
+                        Text(ProjectCard.length(place.lengthUs))
+                            .font(.caption2.monospacedDigit())
+                            .padding(3)
+                            .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 3))
+                            .padding(3)
+                    }
+                    .frame(width: 64, height: 64)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .stroke(place.filled ? Palette.accent : .clear, lineWidth: 2))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Place \(index + 1), \(place.filled ? "replaced" : "to be replaced")")
+            .contextMenu {
+                if flexible {
+                    Button("Add a place after") { model.addTemplatePlace(clip, after: place.slotId) }
+                    Button("Take this place out", role: .destructive) {
+                        model.removeTemplatePlace(clip, place.slotId)
+                    }
+                }
+            }
+            if let sound = place.sound {
+                Button { model.setSlotSound(clip, place.slotId, !sound) } label: {
+                    HugeIcon(sound ? "volume" : "volumeOff", size: 16)
+                        .frame(width: 32, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(sound ? "Turn sound off" : "Turn sound on")
+            } else {
+                Color.clear.frame(height: 24)
+            }
+        }
+    }
+
+    private var music: some View {
+        HStack(spacing: 12) {
+            Button { choosingMusic = true } label: {
+                Text("Replace music")
+                    .font(.footnote.weight(.semibold))
+                    .padding(.horizontal, 10)
+                    .frame(height: 30)
+                    .background(Color(white: 0.2), in: RoundedRectangle(cornerRadius: 6))
+            }
+            .buttonStyle(.plain)
+            Slider(value: $volume, in: 0...2) { editing in
+                if !editing { model.setTemplateMusicVolume(clip, volume) }
+            }
+            .tint(Palette.accent)
+            .accessibilityLabel("Music volume")
+            Text("\(Int((volume * 100).rounded()))")
+                .font(.footnote.monospacedDigit())
+                .frame(width: 36, alignment: .trailing)
+        }
+    }
+
+    private func fill(_ items: [PhotosPickerItem]) {
+        guard let item = items.first, let slot = filling else { return }
+        picked = []
+        Task {
+            do {
+                let file = try await PickedFile.load(item)
+                model.fillTemplateSlot(clip, slot, with: file)
+                try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+            } catch {
+                model.show(error)
+            }
+        }
+    }
+}
+
+/// Template mark: whether a clip is a place to fill, words to change or
+/// the music to swap when its project is saved as a template.
+struct TemplateMarkPanel: View {
+    let model: EditorModel
+    let clip: String
+    let close: () -> Void
+
+    private static let marks: [(TemplateMarkKind, String)] = [
+        (.none, "None"), (.slot, "Replaceable"), (.text, "Editable text"), (.music, "Music"),
+    ]
+
+    var body: some View {
+        let _ = model.edits
+        let mark = model.templateMark(clip)
+        PanelFrame(title: "Template mark", close: close) {
+            HStack(spacing: 8) {
+                ForEach(Self.marks, id: \.1) { kind, label in
+                    Button { model.setTemplateMark(clip, kind) } label: {
+                        Text(label)
+                            .font(.footnote.weight(.medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .frame(maxWidth: .infinity, minHeight: 40)
+                            .background(
+                                mark == kind ? Palette.accent.opacity(0.25) : Color(white: 0.18),
+                                in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(mark == kind ? Palette.accent : .clear, lineWidth: 1.5))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(mark == kind ? .isSelected : [])
+                }
+            }
+        }
+    }
+}

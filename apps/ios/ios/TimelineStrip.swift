@@ -15,6 +15,12 @@ struct TimelineStrip: View {
     @Binding var picked: [PhotosPickerItem]
     /// A tap on the button between two main clips, with the clip before it.
     var openCut: (String) -> Void = { _ in }
+    /// A tap on Cover, left of the main row.
+    var openCover: () -> Void = {}
+    /// A tap on "+ Add audio" or "+ Add text", shown while no row holds
+    /// that kind.
+    var addAudio: () -> Void = {}
+    var addText: () -> Void = {}
     @State private var dragStart: Int64?
     @State private var pinchStart: Double?
     /// A clip off main being moved, and how far the finger has gone.
@@ -35,17 +41,20 @@ struct TimelineStrip: View {
     var body: some View {
         GeometryReader { geometry in
             let middle = geometry.size.width / 2
-            let origin = middle - x(model.playheadUs)
             let shown = geometry.size.height - rulerHeight - 6
             ZStack(alignment: .topLeading) {
                 Color.clear.contentShape(Rectangle())
-                ruler(origin: origin, width: geometry.size.width)
+                TimelineRuler(model: model, middle: middle, width: geometry.size.width)
+                    .frame(height: rulerHeight)
+                    .allowsHitTesting(false)
                 VStack(alignment: .leading, spacing: laneGap) {
                     ForEach(Array(model.lanes.enumerated()), id: \.offset) { index, lane in
                         // The held clip's row stays under the squares: it
                         // owns the gesture, which ends only while it is there.
                         let folded = lane.main && reordering != nil
-                        row(lane, index: index, origin: origin)
+                        PlayheadSlide(model: model, middle: middle) {
+                            row(lane, index: index)
+                        }
                             .opacity(folded ? 0 : 1)
                             .overlay(alignment: .topLeading) {
                                 if folded, let reordering {
@@ -54,6 +63,16 @@ struct TimelineStrip: View {
                                 }
                             }
                             .zIndex(movingIn(lane) ? 1 : 0)
+                    }
+                    if addRows > 0, !model.lanes.contains(where: { $0.kind == .audio }) {
+                        PlayheadSlide(model: model, middle: middle) {
+                            addRow("Add audio", icon: "audio", action: addAudio)
+                        }
+                    }
+                    if addRows > 0, !model.lanes.contains(where: { $0.kind == .text }) {
+                        PlayheadSlide(model: model, middle: middle) {
+                            addRow("Add text", icon: "text", action: addText)
+                        }
                     }
                 }
                 // The rows scroll up and down under the ruler, which stays.
@@ -82,7 +101,6 @@ struct TimelineStrip: View {
                 model.refreshStrip(halfWidth: middle)
                 showMain(shown: shown)
             }
-            .onChange(of: model.playheadUs) { model.refreshStrip(halfWidth: middle) }
             .onChange(of: model.pixelSize) { model.refreshStrip(halfWidth: middle) }
             .onChange(of: model.lanes) { before, _ in
                 model.refreshStrip(halfWidth: middle)
@@ -113,6 +131,14 @@ struct TimelineStrip: View {
     /// The rows' whole height, with a gap below the last.
     private var rowsHeight: CGFloat {
         model.lanes.reduce(0) { $0 + rowHeight($1) + laneGap }
+            + CGFloat(addRows) * (34 + laneGap)
+    }
+
+    /// How many "+ Add" rows show under the others.
+    private var addRows: Int {
+        guard model.hasClips else { return 0 }
+        return (model.lanes.contains { $0.kind == .audio } ? 0 : 1)
+            + (model.lanes.contains { $0.kind == .text } ? 0 : 1)
     }
 
     /// `offset` kept between the top row at the top and the last row at
@@ -135,74 +161,44 @@ struct TimelineStrip: View {
 
     // MARK: Ruler
 
-    /// A label on each major tick and a dot on each minor one, as Rust laid
-    /// them out for this zoom.
-    private func ruler(origin: CGFloat, width: CGFloat) -> some View {
-        Canvas { context, size in
-            // A dot is left out within 22 points of a label, or 14 of the
-            // dot before it.
-            let labels = model.ticks.filter(\.major).map { origin + x($0.timeUs) }
-            var last = -CGFloat.infinity
-            for tick in model.ticks {
-                let position = origin + x(tick.timeUs)
-                guard position > -40, position < width + 40 else { continue }
-                if !tick.major {
-                    if position - last < 14 { continue }
-                    if labels.contains(where: { abs($0 - position) < 22 }) { continue }
-                    last = position
-                }
-                if tick.major, let label = tick.label {
-                    context.draw(
-                        Text(label).font(.system(size: 10).monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.55)),
-                        at: CGPoint(x: position, y: size.height / 2)
-                    )
-                } else {
-                    let dot = Path(ellipseIn: CGRect(
-                        x: position - 1.5, y: size.height / 2 - 1.5, width: 3, height: 3))
-                    context.fill(dot, with: .color(.white.opacity(0.3)))
-                }
-            }
-        }
-        .frame(height: rulerHeight)
-        .allowsHitTesting(false)
-    }
-
     // MARK: Rows
 
-    private func row(_ lane: Lane, index: Int, origin: CGFloat) -> some View {
+    private func row(_ lane: Lane, index: Int) -> some View {
         let height = rowHeight(lane)
         return ZStack(alignment: .topLeading) {
             Color.clear.frame(height: height)
             ForEach(lane.clips, id: \.id) { clip in
-                clipView(clip, lane: lane, index: index, origin: origin, height: height)
+                clipView(clip, lane: lane, index: index, height: height)
             }
             if lane.main {
                 ForEach(model.cuts, id: \.outgoingId) { cut in
                     junction(cut)
-                        .offset(x: origin + x(cut.atUs) - 11, y: (height - 22) / 2)
+                        .offset(x: x(cut.atUs) - 11, y: (height - 22) / 2)
                 }
             }
             if lane.main && !lane.clips.isEmpty {
+                coverButton
+                    .offset(x: -96, y: (height - 40) / 2)
                 muteButton(lane)
-                    .offset(x: origin - 50, y: (height - 40) / 2)
+                    .offset(x: -50, y: (height - 40) / 2)
             }
             if lane.main && lane.clips.isEmpty {
                 Text("Tap + to add a photo or video")
                     .font(.footnote)
                     .foregroundStyle(.white.opacity(0.45))
                     .frame(height: height)
-                    .offset(x: origin + 12)
+                    .offset(x: 12)
             }
         }
         .frame(height: height)
     }
 
     private func clipView(
-        _ clip: Clip, lane: Lane, index: Int, origin: CGFloat, height: CGFloat
+        _ clip: Clip, lane: Lane, index: Int, height: CGFloat
     ) -> some View {
         let selected = model.selectedClip == clip.id
-        var left = origin + x(clip.startUs)
+        let picked = model.picked?.contains(clip.id) == true
+        var left = x(clip.startUs)
         var width = x(clip.durationUs)
         var shown = clip.durationUs
         if let trim = trimming, trim.id == clip.id {
@@ -217,7 +213,7 @@ struct TimelineStrip: View {
         }
         let moved = moving?.id == clip.id ? moving?.offset ?? .zero : .zero
         return ClipBlock(
-            clip: clip, kind: lane.kind, selected: selected, height: height,
+            clip: clip, kind: lane.kind, selected: selected || picked, height: height,
             tiles: model.films[clip.id] ?? [], thumbs: model.thumbs, wave: model.waves[clip.id],
             trimmedLeft: trimming?.id == clip.id && trimming?.startEdge == true
                 ? min(trimming?.dx ?? 0, x(clip.durationUs) - 4) : 0
@@ -274,7 +270,11 @@ struct TimelineStrip: View {
         .offset(x: left + 1 + moved.width, y: moved.height)
         .onTapGesture {
             model.stopCoast()
-            model.selectedClip = clip.id
+            if model.picked != nil {
+                model.togglePicked(clip.id)
+            } else {
+                model.selectedClip = clip.id
+            }
         }
         .gesture(lane.locked ? nil : (lane.main ? reorder(clip) : nil))
         .gesture(lane.locked || lane.main ? nil : move(clip, row: index))
@@ -321,6 +321,40 @@ struct TimelineStrip: View {
             .background(Color(white: 0.17), in: RoundedRectangle(cornerRadius: 6))
         }
         .accessibilityLabel(lane.muted ? "Unmute clip audio" : "Mute clip audio")
+    }
+
+    /// A row with nothing on it yet: a button that adds the first clip of
+    /// its kind, from time zero.
+    private func addRow(_ label: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                HugeIcon(icon, size: 16)
+                Text("+ " + label).font(.footnote)
+            }
+            .foregroundStyle(.white.opacity(0.75))
+            .padding(.horizontal, 12)
+            .frame(height: 34)
+            .background(Color(white: 0.15), in: RoundedRectangle(cornerRadius: 6))
+        }
+        .accessibilityLabel(label)
+    }
+
+    /// Cover, left of the sound switch: the cover when there is one.
+    private var coverButton: some View {
+        Button(action: openCover) {
+            ZStack {
+                if let image = model.coverImage {
+                    Image(uiImage: image).resizable().scaledToFill()
+                        .overlay(Color.black.opacity(0.35))
+                }
+                Text("Cover").font(.system(size: 10, weight: .semibold))
+            }
+            .foregroundStyle(.white.opacity(0.9))
+            .frame(width: 40, height: 40)
+            .background(Color(white: 0.17))
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+        }
+        .accessibilityLabel("Cover")
     }
 
     /// A white tab on one end of the selected clip. Dragging it trims that end.
@@ -663,5 +697,61 @@ struct KeyDiamond: View {
             .frame(width: Self.side / 1.414, height: Self.side / 1.414)
             .rotationEffect(.degrees(45))
             .frame(width: Self.side, height: Self.side)
+    }
+}
+
+/// Slides its rows so the playhead's time sits at `middle`. Only this and
+/// the ruler read the playhead, so play and a scrub move the rows without
+/// building them again each screen frame.
+private struct PlayheadSlide<Content: View>: View {
+    let model: EditorModel
+    let middle: CGFloat
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        content.offset(x: middle - CGFloat(Double(model.playheadUs) * model.pixelSize))
+    }
+}
+
+/// A label on each major tick and a dot on each minor one, as Rust laid
+/// them out for this zoom, slid with the playhead.
+private struct TimelineRuler: View {
+    let model: EditorModel
+    let middle: CGFloat
+    let width: CGFloat
+
+    var body: some View {
+        let origin = middle - x(model.playheadUs)
+        let ticks = model.ticks
+        Canvas { context, size in
+            // A dot is left out within 22 points of a label, or 14 of the
+            // dot before it.
+            let labels = ticks.filter(\.major).map { origin + x($0.timeUs) }
+            var last = -CGFloat.infinity
+            for tick in ticks {
+                let position = origin + x(tick.timeUs)
+                guard position > -40, position < width + 40 else { continue }
+                if !tick.major {
+                    if position - last < 14 { continue }
+                    if labels.contains(where: { abs($0 - position) < 22 }) { continue }
+                    last = position
+                }
+                if tick.major, let label = tick.label {
+                    context.draw(
+                        Text(label).font(.system(size: 10).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.55)),
+                        at: CGPoint(x: position, y: size.height / 2)
+                    )
+                } else {
+                    let dot = Path(ellipseIn: CGRect(
+                        x: position - 1.5, y: size.height / 2 - 1.5, width: 3, height: 3))
+                    context.fill(dot, with: .color(.white.opacity(0.3)))
+                }
+            }
+        }
+    }
+
+    private func x(_ time: Int64) -> CGFloat {
+        CGFloat(Double(time) * model.pixelSize)
     }
 }

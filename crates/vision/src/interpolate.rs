@@ -1,43 +1,44 @@
-//! Optical flow: RIFE (v4.26) on burn, which makes the frames between two
-//! frames of a clip.
+//! Optical flow: RIFE (v4.26) on cutlass-ml, which makes the frames
+//! between two frames of a clip.
 //!
 //! RIFE guesses how each pixel moved from one frame to the next (the
 //! flow), coarse to fine in five steps, and warps both frames to the moment
 //! asked for. A mask then picks, pixel by pixel, which warped frame to
 //! trust. A small encoder adds four channels of features to each frame
-//! first. About 4.5 million weights.
+//! first. About 4.5 million weights, read from `flownet.pkl` as RIFE
+//! publishes it.
 //!
 //! A frame is [`prepare`](Interpolator::prepare)d once: padded to the
 //! model's grid and encoded. Any number of in-between frames come from two
 //! prepared frames, and each frame serves the pair before it and the pair
 //! after, so a slowed clip encodes each frame once.
 //!
+//! A frame and its features are warped together, by one sample. The
+//! steps read their inputs in the order this code joins them, and the
+//! flow's scale for each step is folded into its weights; both are moved
+//! into the weights as they load, so the model does what RIFE does with
+//! fewer copies.
+//!
 //! The model runs in full precision on the GPU too. In half, a few pixels
-//! at moving edges came out tens of levels from PyTorch, for a sixth less
-//! time: a flow summed over five steps, and a sampling position near the
-//! edge of a 1280 pixel frame, need more than half precision holds.
+//! at moving edges came out tens of levels from PyTorch under burn: a flow
+//! summed over five steps, and a sampling position near the edge of a
+//! 1280 pixel frame, need more than half precision holds.
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
-use burn::module::{Module, Param};
-use burn::nn::conv::{Conv2d, Conv2dConfig, ConvTranspose2d, ConvTranspose2dConfig};
-use burn::nn::{PaddingConfig2d, PixelShuffle, PixelShuffleConfig};
-use burn::tensor::activation::{leaky_relu, sigmoid};
-use burn::tensor::module::interpolate;
-use burn::tensor::ops::{
-    GridSampleOptions, GridSamplePaddingMode, InterpolateMode, InterpolateOptions,
-};
-use burn::tensor::{Device, Tensor, TensorData};
-use burn_store::pytorch::PytorchReader;
-use burn_store::{BurnpackStore, ModuleSnapshot};
+use cutlass_ml::MlError;
+use cutlass_ml::graph::{Act, Backend, Binary, ConvSpec, Cpu, Outside, Post, Resize, Shape};
+use cutlass_ml_gpu::{Gpu, GpuGraph};
 
-use crate::device::{self, Compute};
+use crate::device::Compute;
+use crate::engine::{Half, Place, Source, model_error};
 use crate::enhance::to_byte;
-use crate::mobile_sam::load_weights;
 use crate::{Image, VisionError};
 
-/// The weights, in the folder passed to [`Interpolator::load`].
-pub const INTERPOLATE_WEIGHTS: &str = "rife_v4_26.bpk";
+/// The weights, in the folder passed to [`Interpolator::load`]: RIFE's
+/// `flownet.pkl` for v4.26, as published.
+pub const INTERPOLATE_WEIGHTS: &str = "flownet_v4.26.pkl";
 
 /// The longest side a frame may have.
 pub const INTERPOLATE_MAX_SIDE: u32 = 4096;
@@ -47,171 +48,393 @@ pub const INTERPOLATE_MAX_SIDE: u32 = 4096;
 const GRID: u32 = 64;
 
 /// The slope of every leaky ReLU.
-const SLOPE: f64 = 0.2;
+const SLOPE: f32 = 0.2;
 
 /// How much smaller each step sees the frame, coarse to fine.
-const SCALES: [u32; 5] = [16, 8, 4, 2, 1];
+const SCALES: [usize; 5] = [16, 8, 4, 2, 1];
 
-/// Each step's input channels and width.
+/// Each step's input channels as RIFE has them, and its width.
 const BLOCKS: [(usize, usize); 5] = [(15, 192), (28, 128), (28, 96), (28, 64), (28, 32)];
 
 /// Feature channels the encoder adds to a frame.
 const FEATURES: usize = 4;
+/// What a step makes: the flow both ways (4), the mask (1), features (8).
+const OUT: usize = 13;
 
-/// A convolution and its learned residual weight, RIFE's `ResConv`.
-#[derive(Module, Debug)]
-struct ResConv {
-    conv: Conv2d,
-    beta: Param<Tensor<4>>,
+/// Where each input channel of a step, as this code joins them, is in
+/// RIFE's order; `None` for one RIFE does not read. The first step reads
+/// frame 0 and its features, frame 1 and its features, and the moment;
+/// RIFE reads the two frames, then the two sets of features.
+fn first_inputs() -> Vec<Option<usize>> {
+    (0..3)
+        .chain(6..10)
+        .chain(3..6)
+        .chain(10..15)
+        .map(Some)
+        .collect()
 }
 
-impl ResConv {
-    fn new(width: usize, device: &Device) -> Self {
-        Self {
-            conv: conv3(width, width, 1, device),
-            beta: Param::from_tensor(Tensor::ones([1, width, 1, 1], device)),
-        }
-    }
-
-    fn forward(&self, x: Tensor<4>) -> Tensor<4> {
-        leaky_relu(self.conv.forward(x.clone()) * self.beta.val() + x, SLOPE)
-    }
+/// A later step reads both warped frames with their features, the
+/// moment, all the step before made (whose own flow RIFE does not read)
+/// and the flow summed so far, which RIFE reads last.
+fn later_inputs() -> Vec<Option<usize>> {
+    let mut map = first_inputs();
+    map.extend([None; 4]);
+    map.extend((15..28).map(Some));
+    map
 }
 
 /// One step of the flow, RIFE's `IFBlock`.
-#[derive(Module, Debug)]
-struct Block {
-    down0: Conv2d,
-    down1: Conv2d,
-    res: [ResConv; 8],
-    up: ConvTranspose2d,
-    #[module(skip)]
-    shuffle: PixelShuffle,
+struct Block<B: Backend> {
+    down0: B::Conv,
+    down1: B::Conv,
+    /// RIFE's `ResConv`: a convolution times a learned weight per channel,
+    /// plus its input, then the leaky ReLU, all as it stores.
+    res: Vec<B::Conv>,
+    up: B::Conv,
+    scale: usize,
 }
 
-/// What a step makes: the flow both ways, the mask and its features.
-struct Step {
-    flow: Tensor<4>,
-    mask: Tensor<4>,
-    features: Tensor<4>,
-}
-
-impl Block {
-    fn new(inputs: usize, width: usize, device: &Device) -> Self {
-        Self {
-            down0: conv3(inputs, width / 2, 2, device),
-            down1: conv3(width / 2, width, 2, device),
-            res: std::array::from_fn(|_| ResConv::new(width, device)),
-            up: ConvTranspose2dConfig::new([width, 4 * 13], [4, 4])
-                .with_stride([2, 2])
-                .with_padding([1, 1])
-                .init(device),
-            shuffle: PixelShuffleConfig::new(2).init(),
+impl<B: Backend> Block<B> {
+    fn new(
+        b: &mut B,
+        weights: &dyn Source,
+        index: usize,
+        (inputs, width): (usize, usize),
+        scale: usize,
+    ) -> Result<Self, MlError> {
+        let name = format!("block{index}");
+        let leaky = || Post::act(Act::Leaky(SLOPE));
+        // The flow comes in at full size and goes down with the rest, so
+        // its division by the scale moves into the weights reading it.
+        let map = if index == 0 {
+            first_inputs()
+        } else {
+            later_inputs()
+        };
+        let half = width / 2;
+        let weight = weights.get(&format!("{name}.conv0.0.0.weight"), &[half, inputs, 3, 3])?;
+        let mut down0 = vec![0.0_f32; half * map.len() * 9];
+        for o in 0..half {
+            for (new, old) in map.iter().enumerate() {
+                let Some(old) = *old else { continue };
+                let factor = if index > 0 && old >= 24 {
+                    1.0 / scale as f32
+                } else {
+                    1.0
+                };
+                for tap in 0..9 {
+                    let from = weight.get((o * inputs + old) * 9 + tap).copied();
+                    let to = down0.get_mut((o * map.len() + new) * 9 + tap);
+                    if let (Some(from), Some(to)) = (from, to) {
+                        *to = from * factor;
+                    }
+                }
+            }
         }
+        let bias = weights.get(&format!("{name}.conv0.0.0.bias"), &[half])?;
+        let spec = ConvSpec::square(map.len(), half, 3, 2, 1);
+        let down0 = b.conv_weights(spec, &down0, Some(bias), leaky())?;
+        let down1 = conv(
+            b,
+            weights,
+            &format!("{name}.conv0.1.0"),
+            half,
+            width,
+            2,
+            leaky(),
+        )?;
+        let mut res = Vec::with_capacity(8);
+        for j in 0..8 {
+            let at = format!("{name}.convblock.{j}");
+            let beta = weights.get(&format!("{at}.beta"), &[1, width, 1, 1])?;
+            let post = Post {
+                act: Act::Leaky(SLOPE),
+                slopes: None,
+                scale: Some(beta.to_vec()),
+            };
+            res.push(conv(
+                b,
+                weights,
+                &format!("{at}.conv"),
+                width,
+                width,
+                1,
+                post,
+            )?);
+        }
+        // The flow leaves the step times its scale: its sixteen channels
+        // before the shuffle are scaled as they are made.
+        let grown = 4 * OUT;
+        let mut weight = weights
+            .get(&format!("{name}.lastconv.0.weight"), &[width, grown, 4, 4])?
+            .to_vec();
+        let mut bias = weights
+            .get(&format!("{name}.lastconv.0.bias"), &[grown])?
+            .to_vec();
+        for (at, value) in weight.iter_mut().enumerate() {
+            if (at / 16) % grown < 16 {
+                *value *= scale as f32;
+            }
+        }
+        bias.iter_mut().take(16).for_each(|v| *v *= scale as f32);
+        let up = b.conv_weights(
+            transposed(width, grown),
+            &weight,
+            Some(&bias),
+            Post::default(),
+        )?;
+        Ok(Self {
+            down0,
+            down1,
+            res,
+            up,
+            scale,
+        })
     }
 
-    /// `x` at the full padded size, read `scale` times smaller.
-    fn forward(&self, x: Tensor<4>, flow: Option<Tensor<4>>, scale: u32) -> Step {
-        let [_, _, h, w] = x.dims();
-        let small = [h / scale as usize, w / scale as usize];
-        let mut x = resize(x, small);
-        if let Some(flow) = flow {
-            let flow = resize(flow, small) / f64::from(scale);
-            x = Tensor::cat(vec![x, flow], 1);
-        }
-        let mut feat = leaky_relu(
-            self.down1.forward(leaky_relu(self.down0.forward(x), SLOPE)),
-            SLOPE,
-        );
+    /// `x` at the full padded size, read `scale` times smaller, to the
+    /// flow, mask and features at the full size.
+    fn forward(&self, b: &mut B, x: &B::Tensor) -> Result<B::Tensor, MlError> {
+        let s = b.shape(x);
+        let x = if self.scale > 1 {
+            let mode = Resize::Bilinear {
+                align_corners: false,
+            };
+            b.resize(x, s.h / self.scale, s.w / self.scale, mode)?
+        } else {
+            x.clone()
+        };
+        let x = b.conv(&self.down0, &x, None)?;
+        let mut feat = b.conv(&self.down1, &x, None)?;
         for res in &self.res {
-            feat = res.forward(feat);
+            feat = b.conv(res, &feat, Some(&feat))?;
         }
-        let out = resize(self.shuffle.forward(self.up.forward(feat)), [h, w]);
-        Step {
-            flow: out.clone().slice([0..1, 0..4]) * f64::from(scale),
-            mask: out.clone().slice([0..1, 4..5]),
-            features: out.slice([0..1, 5..13]),
+        let out = b.conv(&self.up, &feat, None)?;
+        let out = shuffle(b, &out)?;
+        if self.scale > 1 {
+            let mode = Resize::Bilinear {
+                align_corners: false,
+            };
+            b.resize(&out, s.h, s.w, mode)
+        } else {
+            Ok(out)
         }
     }
 }
 
-/// The frame encoder, RIFE's `Head`.
-#[derive(Module, Debug)]
-struct Head {
-    cnn0: Conv2d,
-    cnn1: Conv2d,
-    cnn2: Conv2d,
-    cnn3: ConvTranspose2d,
+fn conv<B: Backend>(
+    b: &mut B,
+    weights: &dyn Source,
+    name: &str,
+    from: usize,
+    to: usize,
+    stride: usize,
+    post: Post,
+) -> Result<B::Conv, MlError> {
+    let weight = weights.get(&format!("{name}.weight"), &[to, from, 3, 3])?;
+    let bias = weights.get(&format!("{name}.bias"), &[to])?;
+    b.conv_weights(
+        ConvSpec::square(from, to, 3, stride, 1),
+        weight,
+        Some(bias),
+        post,
+    )
 }
 
-impl Head {
-    fn new(device: &Device) -> Self {
-        Self {
-            cnn0: conv3(3, 16, 2, device),
-            cnn1: conv3(16, 16, 1, device),
-            cnn2: conv3(16, 16, 1, device),
-            cnn3: ConvTranspose2dConfig::new([16, FEATURES], [4, 4])
-                .with_stride([2, 2])
-                .with_padding([1, 1])
-                .init(device),
-        }
+/// PyTorch's `ConvTranspose2d(from, to, 4, stride=2, padding=1)`.
+fn transposed(from: usize, to: usize) -> ConvSpec {
+    ConvSpec {
+        transposed: true,
+        ..ConvSpec::square(from, to, 4, 2, 1)
+    }
+}
+
+/// PyTorch's pixel shuffle by two, channels last.
+fn shuffle<B: Backend>(b: &mut B, x: &B::Tensor) -> Result<B::Tensor, MlError> {
+    let s = b.shape(x);
+    let c = s.c / 4;
+    let big = Shape::new(s.n, s.h * 2, s.w * 2, c);
+    b.permute(x, [s.n * s.h, s.w, c, 2, 2, 1], [0, 3, 1, 4, 2, 5], big)
+}
+
+/// The frame encoder, RIFE's `Head`. It clamps the frame to 0 to 1
+/// first, which a frame read from bytes already is.
+struct Head<B: Backend> {
+    convs: [B::Conv; 3],
+    up: B::Conv,
+}
+
+impl<B: Backend> Head<B> {
+    fn new(b: &mut B, weights: &dyn Source) -> Result<Self, MlError> {
+        let leaky = || Post::act(Act::Leaky(SLOPE));
+        let convs = [
+            conv(b, weights, "encode.cnn0", 3, 16, 2, leaky())?,
+            conv(b, weights, "encode.cnn1", 16, 16, 1, leaky())?,
+            conv(b, weights, "encode.cnn2", 16, 16, 1, leaky())?,
+        ];
+        let weight = weights.get("encode.cnn3.weight", &[16, FEATURES, 4, 4])?;
+        let bias = weights.get("encode.cnn3.bias", &[FEATURES])?;
+        let up = b.conv_weights(
+            transposed(16, FEATURES),
+            weight,
+            Some(bias),
+            Post::default(),
+        )?;
+        Ok(Self { convs, up })
     }
 
-    fn forward(&self, x: Tensor<4>) -> Tensor<4> {
-        let x = leaky_relu(self.cnn0.forward(x.clamp(0.0, 1.0)), SLOPE);
-        let x = leaky_relu(self.cnn1.forward(x), SLOPE);
-        let x = leaky_relu(self.cnn2.forward(x), SLOPE);
-        self.cnn3.forward(x)
+    fn forward(&self, b: &mut B, x: &B::Tensor) -> Result<B::Tensor, MlError> {
+        let mut x = x.clone();
+        for conv in &self.convs {
+            x = b.conv(conv, &x, None)?;
+        }
+        b.conv(&self.up, &x, None)
     }
 }
 
 /// RIFE v4.26's `IFNet` and its encoder.
-#[derive(Module, Debug)]
-struct Rife {
-    encode: Head,
-    blocks: [Block; 5],
+struct Rife<B: Backend> {
+    encode: Head<B>,
+    blocks: Vec<Block<B>>,
 }
 
-impl Rife {
-    fn new(device: &Device) -> Self {
-        Self {
-            encode: Head::new(device),
-            blocks: BLOCKS.map(|(inputs, width)| Block::new(inputs, width, device)),
+impl<B: Backend> Rife<B> {
+    fn new(b: &mut B, weights: &dyn Source) -> Result<Self, MlError> {
+        let mut blocks = Vec::with_capacity(BLOCKS.len());
+        for (index, (block, scale)) in BLOCKS.into_iter().zip(SCALES).enumerate() {
+            blocks.push(Block::new(b, weights, index, block, scale)?);
         }
+        Ok(Self {
+            encode: Head::new(b, weights)?,
+            blocks,
+        })
+    }
+
+    /// `rgb` (padded, channels last) and the same with its features.
+    fn prepare(&self, b: &mut B, rgb: &[f32], ph: usize, pw: usize) -> Result<Frame<B>, MlError> {
+        let image = b.tensor(rgb, Shape::image(ph, pw, 3))?;
+        let features = self.encode.forward(b, &image)?;
+        let both = b.concat(&[&image, &features])?;
+        Ok(Frame { image, both })
+    }
+
+    /// The frame `at` of the way from `a` to `b`, padded, channels last.
+    fn between(
+        &self,
+        b: &mut B,
+        a: &Frame<B>,
+        z: &Frame<B>,
+        at: f32,
+        grid: &Grid<B>,
+    ) -> Result<B::Tensor, MlError> {
+        let s = b.shape(&a.image);
+        let time = b.tensor(&vec![at; s.h * s.w], Shape::image(s.h, s.w, 1))?;
+        let mut flow: Option<B::Tensor> = None;
+        let mut out: Option<B::Tensor> = None;
+        for block in &self.blocks {
+            let x = match (&flow, &out) {
+                (Some(flow), Some(out)) => {
+                    let (g0, g1) = grid.at(b, flow)?;
+                    let w0 = b.grid_sample(&a.both, &g0, true, Outside::Border)?;
+                    let w1 = b.grid_sample(&z.both, &g1, true, Outside::Border)?;
+                    b.concat(&[&w0, &w1, &time, out, flow])?
+                }
+                _ => b.concat(&[&a.both, &z.both, &time])?,
+            };
+            let made = block.forward(b, &x)?;
+            let step = b.channels(&made, 0, 4)?;
+            flow = Some(match flow {
+                Some(flow) => b.binary(Binary::Add, &flow, &step)?,
+                None => step,
+            });
+            out = Some(made);
+        }
+        let (Some(flow), Some(out)) = (flow, out) else {
+            return Err(MlError::Shape);
+        };
+        let (g0, g1) = grid.at(b, &flow)?;
+        let w0 = b.grid_sample(&a.image, &g0, true, Outside::Border)?;
+        let w1 = b.grid_sample(&z.image, &g1, true, Outside::Border)?;
+        let mask = b.channels(&out, 4, 1)?;
+        let mask = b.unary(Act::Sigmoid, &mask)?;
+        let apart = b.binary(Binary::Sub, &w0, &w1)?;
+        let apart = b.binary(Binary::Mul, &apart, &mask)?;
+        b.binary(Binary::Add, &w1, &apart)
     }
 }
 
-fn conv3(from: usize, to: usize, stride: usize, device: &Device) -> Conv2d {
-    Conv2dConfig::new([from, to], [3, 3])
-        .with_stride([stride, stride])
-        .with_padding(PaddingConfig2d::Explicit(1, 1, 1, 1))
-        .init(device)
+/// A prepared frame on one backend: the frame, and it with its features.
+struct Frame<B: Backend> {
+    image: B::Tensor,
+    both: B::Tensor,
 }
 
-/// Bilinear, sampling at pixel centres, as PyTorch's `interpolate` without
-/// `align_corners`. The same size is left as it is.
-fn resize(x: Tensor<4>, size: [usize; 2]) -> Tensor<4> {
-    let [_, _, h, w] = x.dims();
-    if [h, w] == size {
-        return x;
+/// Each padded pixel's place from -1 to 1, twice (one for each frame's
+/// flow), and what turns a flow in pixels into the same units.
+struct Grid<B: Backend> {
+    places: B::Tensor,
+    per_pixel: B::Tensor,
+}
+
+impl<B: Backend> Grid<B> {
+    /// PyTorch's `linspace(-1, 1)` across and down.
+    fn new(b: &mut B, pw: usize, ph: usize) -> Result<Self, MlError> {
+        let at = |i: usize, n: usize| {
+            if n < 2 {
+                0.0
+            } else {
+                -1.0 + 2.0 * i as f32 / (n - 1) as f32
+            }
+        };
+        let mut places = Vec::with_capacity(4 * pw * ph);
+        for y in 0..ph {
+            for x in 0..pw {
+                let (gx, gy) = (at(x, pw), at(y, ph));
+                places.extend([gx, gy, gx, gy]);
+            }
+        }
+        let across = 1.0 / ((pw as f32 - 1.0) / 2.0).max(1.0);
+        let down = 1.0 / ((ph as f32 - 1.0) / 2.0).max(1.0);
+        Ok(Self {
+            places: b.tensor(&places, Shape::image(ph, pw, 4))?,
+            per_pixel: b.tensor(&[across, down, across, down], Shape::image(1, 1, 4))?,
+        })
     }
-    interpolate(
-        x,
-        InterpolateOptions::new(InterpolateMode::Bilinear)
-            .with_align_corners(false)
-            .with_output_size(size),
-    )
+
+    /// Where each pixel of the two frames reads, moved by `flow`.
+    fn at(&self, b: &mut B, flow: &B::Tensor) -> Result<(B::Tensor, B::Tensor), MlError> {
+        let moved = b.binary(Binary::Mul, flow, &self.per_pixel)?;
+        let at = b.binary(Binary::Add, &self.places, &moved)?;
+        Ok((b.channels(&at, 0, 2)?, b.channels(&at, 2, 2)?))
+    }
+}
+
+/// The last grid made, for frames of the size it was made for.
+type GridCache<B> = Mutex<Option<((usize, usize), Arc<Grid<B>>)>>;
+
+/// The model built for one processor, and the last grid it made.
+enum Net {
+    Cpu(Rife<Cpu>, GridCache<Cpu>),
+    Gpu {
+        gpu: Arc<Gpu>,
+        net: Rife<GpuGraph>,
+        grid: GridCache<GpuGraph>,
+    },
+}
+
+/// A prepared frame where it was made.
+enum Held {
+    Cpu(Frame<Cpu>),
+    Gpu(Frame<GpuGraph>),
 }
 
 /// One frame ready for the model: padded, with its features.
 pub struct Prepared {
     width: u32,
     height: u32,
-    image: Tensor<4>,
-    features: Tensor<4>,
-    /// Each padded pixel's place from -1 to 1, which a warp moves by the
-    /// flow.
-    grid: Tensor<4>,
+    padded: (usize, usize),
+    held: Held,
 }
 
 impl Prepared {
@@ -222,28 +445,49 @@ impl Prepared {
     }
 }
 
-/// The optical flow model, loaded on one device.
+/// The optical flow model, loaded on one processor.
 pub struct Interpolator {
-    device: Device,
-    model: Rife,
+    net: Net,
 }
 
 impl Interpolator {
     /// Loads [`INTERPOLATE_WEIGHTS`] from `weights`.
     pub fn load(weights: &Path, compute: Compute) -> Result<Self, VisionError> {
-        let device = device::device(compute)?;
-        let mut model = Rife::new(&device);
-        load_weights(&mut model, &weights.join(INTERPOLATE_WEIGHTS))?;
-        Ok(Self { device, model })
+        let path = weights.join(INTERPOLATE_WEIGHTS);
+        let refused = |message: String| VisionError::Weights {
+            path: path.clone(),
+            message,
+        };
+        if !path.is_file() {
+            return Err(refused("missing".into()));
+        }
+        let file = crate::engine::read_weights(&path, "module")
+            .map_err(|error| refused(error.to_string()))?;
+        Self::from(&file, compute).map_err(|error| match error {
+            VisionError::Model { message } => refused(message),
+            other => other,
+        })
     }
 
-    /// The model with random weights: the same work as the real one, for
-    /// timing and for tests that only check shapes.
-    #[cfg(test)]
-    pub(crate) fn untrained(compute: Compute) -> Result<Self, VisionError> {
-        let device = device::device(compute)?;
-        let model = Rife::new(&device);
-        Ok(Self { device, model })
+    /// The model from weights by name, built for `compute`, in full
+    /// precision.
+    pub(crate) fn from(weights: &dyn Source, compute: Compute) -> Result<Self, VisionError> {
+        let net = match Place::of(compute, Half::NONE)? {
+            Place::Cpu => Net::Cpu(
+                Rife::new(&mut Cpu, weights).map_err(model_error)?,
+                Mutex::new(None),
+            ),
+            Place::Gpu { gpu, .. } => {
+                let mut b = GpuGraph::new(Arc::clone(&gpu));
+                let net = Rife::new(&mut b, weights).map_err(model_error)?;
+                Net::Gpu {
+                    gpu,
+                    net,
+                    grid: Mutex::new(None),
+                }
+            }
+        };
+        Ok(Self { net })
     }
 
     /// `image` padded with black to the model's grid and encoded.
@@ -253,71 +497,37 @@ impl Interpolator {
             width.next_multiple_of(GRID) as usize,
             height.next_multiple_of(GRID) as usize,
         );
-        let plane = pw * ph;
-        let mut chw = vec![0.0_f32; plane * 3];
+        let mut rgb = vec![0.0_f32; pw * ph * 3];
+        let row = width as usize * 3;
         for y in 0..height as usize {
-            for x in 0..width as usize {
-                for channel in 0..3 {
-                    let byte = image
-                        .rgb
-                        .get((y * width as usize + x) * 3 + channel)
-                        .copied()
-                        .unwrap_or(0);
-                    if let Some(value) = chw.get_mut(channel * plane + y * pw + x) {
-                        *value = f32::from(byte) / 255.0;
-                    }
-                }
+            let (Some(from), Some(to)) = (
+                image.rgb.get(y * row..(y + 1) * row),
+                rgb.get_mut(y * pw * 3..y * pw * 3 + row),
+            ) else {
+                continue;
+            };
+            for (value, byte) in to.iter_mut().zip(from) {
+                *value = f32::from(*byte) / 255.0;
             }
         }
-        let image = Tensor::<4>::from_data(TensorData::new(chw, [1, 3, ph, pw]), &self.device);
-        let features = self.model.encode.forward(image.clone());
+        let held = match &self.net {
+            Net::Cpu(net, _) => {
+                Held::Cpu(net.prepare(&mut Cpu, &rgb, ph, pw).map_err(model_error)?)
+            }
+            Net::Gpu { gpu, net, .. } => {
+                let mut b = GpuGraph::new(Arc::clone(gpu));
+                let frame = net.prepare(&mut b, &rgb, ph, pw);
+                // Recorded work is only run when submitted.
+                b.flush();
+                Held::Gpu(frame.map_err(model_error)?)
+            }
+        };
         Ok(Prepared {
             width,
             height,
-            image,
-            features,
-            grid: self.grid(pw, ph),
+            padded: (pw, ph),
+            held,
         })
-    }
-
-    /// PyTorch's `linspace(-1, 1)` across and down, as two planes.
-    fn grid(&self, pw: usize, ph: usize) -> Tensor<4> {
-        let at = |i: usize, n: usize| {
-            if n < 2 {
-                0.0
-            } else {
-                -1.0 + 2.0 * i as f32 / (n - 1) as f32
-            }
-        };
-        let mut planes = Vec::with_capacity(2 * pw * ph);
-        planes.extend((0..ph).flat_map(|_| (0..pw).map(|x| at(x, pw))));
-        planes.extend((0..ph).flat_map(|y| (0..pw).map(move |_| at(y, ph))));
-        Tensor::<4>::from_data(TensorData::new(planes, [1, 2, ph, pw]), &self.device)
-    }
-
-    /// `input` moved by `flow`, two planes of pixels: each pixel reads the
-    /// place the flow points to, bilinearly, the edge held past the edge.
-    fn warp(&self, input: Tensor<4>, flow: Tensor<4>, grid: &Tensor<4>) -> Tensor<4> {
-        let [_, _, h, w] = flow.dims();
-        let across = flow.clone().slice([0..1, 0..1]) / ((w as f64 - 1.0) / 2.0).max(1.0);
-        let down = flow.slice([0..1, 1..2]) / ((h as f64 - 1.0) / 2.0).max(1.0);
-        // Each plane laid out as `[1, h, w, 1]` and joined on the last
-        // side: a new tensor in the order `grid_sample_2d` reads. burn's
-        // Metal kernel reads a permuted grid as if it were in order.
-        let plane = |at: Tensor<4>| at.reshape([1, h, w, 1]);
-        let at = Tensor::cat(
-            vec![
-                plane(grid.clone().slice([0..1, 0..1]) + across),
-                plane(grid.clone().slice([0..1, 1..2]) + down),
-            ],
-            3,
-        );
-        input.grid_sample_2d(
-            at,
-            GridSampleOptions::new(InterpolateMode::Bilinear)
-                .with_padding_mode(GridSamplePaddingMode::Border)
-                .with_align_corners(true),
-        )
     }
 
     /// The frame `at` of the way from `a` to `b`, 0 to 1, as RGB.
@@ -335,81 +545,58 @@ impl Interpolator {
                 message: format!("{at} is not a moment between two frames"),
             });
         }
-        let [_, _, ph, pw] = a.image.dims();
-        let time = Tensor::<4>::full([1, 1, ph, pw], at, &self.device);
-        let (img0, img1) = (a.image.clone(), b.image.clone());
-        let (f0, f1) = (a.features.clone(), b.features.clone());
-        let mut warped0 = img0.clone();
-        let mut warped1 = img1.clone();
-        let mut last: Option<Step> = None;
-        for (block, scale) in self.model.blocks.iter().zip(SCALES) {
-            let step = match last {
-                None => block.forward(
-                    Tensor::cat(
-                        vec![
-                            img0.clone(),
-                            img1.clone(),
-                            f0.clone(),
-                            f1.clone(),
-                            time.clone(),
-                        ],
-                        1,
-                    ),
-                    None,
-                    scale,
-                ),
-                Some(last) => {
-                    let wf0 = self.warp(f0.clone(), last.flow.clone().slice([0..1, 0..2]), &a.grid);
-                    let wf1 = self.warp(f1.clone(), last.flow.clone().slice([0..1, 2..4]), &a.grid);
-                    let input = Tensor::cat(
-                        vec![
-                            warped0,
-                            warped1,
-                            wf0,
-                            wf1,
-                            time.clone(),
-                            last.mask,
-                            last.features,
-                        ],
-                        1,
-                    );
-                    let step = block.forward(input, Some(last.flow.clone()), scale);
-                    Step {
-                        flow: last.flow + step.flow,
-                        ..step
-                    }
-                }
-            };
-            warped0 = self.warp(img0.clone(), step.flow.clone().slice([0..1, 0..2]), &a.grid);
-            warped1 = self.warp(img1.clone(), step.flow.clone().slice([0..1, 2..4]), &a.grid);
-            last = Some(step);
-        }
-        let mask = last
-            .map(|step| sigmoid(step.mask))
-            .ok_or_else(|| VisionError::Model {
-                message: "the model has no steps".into(),
-            })?;
-        let blended = warped0 * mask.clone() + warped1 * (mask.neg() + 1.0);
-        let values = crate::read_back(blended)?
-            .try_to_vec::<f32>()
-            .map_err(|error| VisionError::Model {
-                message: format!("{error:?}"),
-            })?;
-        let plane = pw * ph;
-        let mut rgb = Vec::with_capacity(a.width as usize * a.height as usize * 3);
+        let values = self.run(a, b, at).map_err(model_error)?;
+        let pw = a.padded.0;
+        let row = a.width as usize * 3;
+        let mut rgb = Vec::with_capacity(row * a.height as usize);
         for y in 0..a.height as usize {
-            for x in 0..a.width as usize {
-                for channel in 0..3 {
-                    let value = values
-                        .get(channel * plane + y * pw + x)
-                        .copied()
-                        .unwrap_or(0.0);
-                    rgb.push(to_byte(value));
-                }
-            }
+            let from = values.get(y * pw * 3..y * pw * 3 + row).unwrap_or(&[]);
+            rgb.extend(from.iter().map(|value| to_byte(*value)));
         }
+        rgb.resize(row * a.height as usize, 0);
         Ok(rgb)
     }
+
+    fn run(&self, a: &Prepared, z: &Prepared, at: f32) -> Result<Vec<f32>, MlError> {
+        let (pw, ph) = a.padded;
+        match (&self.net, &a.held, &z.held) {
+            (Net::Cpu(net, cache), Held::Cpu(a), Held::Cpu(z)) => {
+                let b = &mut Cpu;
+                let grid = cached(cache, (pw, ph), || Grid::new(b, pw, ph))?;
+                let out = net.between(b, a, z, at, &grid)?;
+                b.read(&out)
+            }
+            (Net::Gpu { gpu, net, grid }, Held::Gpu(a), Held::Gpu(z)) => {
+                let b = &mut GpuGraph::new(Arc::clone(gpu));
+                let grid = cached(grid, (pw, ph), || {
+                    let made = Grid::new(b, pw, ph);
+                    b.flush();
+                    made
+                })?;
+                let out = net.between(b, a, z, at, &grid)?;
+                b.read(&out)
+            }
+            // Frames prepared by another interpolator on another processor.
+            _ => Err(MlError::Device),
+        }
+    }
+}
+
+/// The grid for `size`, made once while frames keep that size.
+fn cached<B: Backend>(
+    cache: &GridCache<B>,
+    size: (usize, usize),
+    make: impl FnOnce() -> Result<Grid<B>, MlError>,
+) -> Result<Arc<Grid<B>>, MlError> {
+    let mut cache = cache.lock().map_err(|_| MlError::Device)?;
+    if let Some((made, grid)) = cache.as_ref()
+        && *made == size
+    {
+        return Ok(Arc::clone(grid));
+    }
+    let grid = Arc::new(make()?);
+    *cache = Some((size, Arc::clone(&grid)));
+    Ok(grid)
 }
 
 /// Refuses a frame the model cannot take, before any work.
@@ -431,94 +618,6 @@ fn check(image: &Image<'_>) -> Result<(u32, u32), VisionError> {
         });
     }
     Ok((width, height))
-}
-
-/// Reads RIFE v4.26's PyTorch `flownet.pkl`, keeps what makes frames (not
-/// the training-only teacher), and writes it as `.bpk` for
-/// [`Interpolator::load`]. Run once, offline.
-pub fn convert_rife(from: &Path, to: &Path) -> Result<(), VisionError> {
-    let refused = |path: &Path, message: String| VisionError::Weights {
-        path: path.to_path_buf(),
-        message,
-    };
-    if !from.is_file() {
-        return Err(refused(from, "missing".into()));
-    }
-    let reader = PytorchReader::new(from).map_err(|error| refused(from, error.to_string()))?;
-    let device = Device::flex();
-    let read = |name: &str, shape: &[usize]| -> Result<TensorData, VisionError> {
-        let tensor = reader
-            .get(&format!("module.{name}"))
-            .or_else(|| reader.get(name))
-            .ok_or_else(|| refused(from, format!("{name} is missing")))?;
-        if tensor.shape() != shape || tensor.dtype() != burn_store::pytorch_reader::DType::F32 {
-            return Err(refused(
-                from,
-                format!(
-                    "{name} is {:?} {:?}, not f32 {shape:?}",
-                    tensor.dtype(),
-                    tensor.shape()
-                ),
-            ));
-        }
-        let bytes = tensor
-            .read()
-            .map_err(|error| refused(from, error.to_string()))?;
-        let values: Vec<f32> = bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|b| f32::from_le_bytes(*b))
-            .collect();
-        Ok(TensorData::new(values, shape.to_vec()))
-    };
-    let conv = |conv: &mut Conv2d, name: &str| -> Result<(), VisionError> {
-        let shape = conv.weight.dims();
-        conv.weight = Param::from_tensor(Tensor::from_data(
-            read(&format!("{name}.weight"), &shape)?,
-            &device,
-        ));
-        conv.bias = Some(Param::from_tensor(Tensor::from_data(
-            read(&format!("{name}.bias"), &[shape[0]])?,
-            &device,
-        )));
-        Ok(())
-    };
-    let transposed = |conv: &mut ConvTranspose2d, name: &str| -> Result<(), VisionError> {
-        let shape = conv.weight.dims();
-        conv.weight = Param::from_tensor(Tensor::from_data(
-            read(&format!("{name}.weight"), &shape)?,
-            &device,
-        ));
-        conv.bias = Some(Param::from_tensor(Tensor::from_data(
-            read(&format!("{name}.bias"), &[shape[1]])?,
-            &device,
-        )));
-        Ok(())
-    };
-    let mut model = Rife::new(&device);
-    conv(&mut model.encode.cnn0, "encode.cnn0")?;
-    conv(&mut model.encode.cnn1, "encode.cnn1")?;
-    conv(&mut model.encode.cnn2, "encode.cnn2")?;
-    transposed(&mut model.encode.cnn3, "encode.cnn3")?;
-    for (index, block) in model.blocks.iter_mut().enumerate() {
-        let name = format!("block{index}");
-        conv(&mut block.down0, &format!("{name}.conv0.0.0"))?;
-        conv(&mut block.down1, &format!("{name}.conv0.1.0"))?;
-        for (j, res) in block.res.iter_mut().enumerate() {
-            conv(&mut res.conv, &format!("{name}.convblock.{j}.conv"))?;
-            let shape = res.beta.dims();
-            res.beta = Param::from_tensor(Tensor::from_data(
-                read(&format!("{name}.convblock.{j}.beta"), &shape)?,
-                &device,
-            ));
-        }
-        transposed(&mut block.up, &format!("{name}.lastconv.0"))?;
-    }
-    let mut out = BurnpackStore::from_file(to).overwrite(true);
-    model
-        .save_into(&mut out)
-        .map_err(|error| refused(to, error.to_string()))
 }
 
 #[cfg(test)]

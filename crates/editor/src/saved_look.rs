@@ -2,6 +2,8 @@
 //! the requests that give another text that look. Every shell keeps the
 //! same file, under the Cutlass folder's `Presets`.
 
+use std::path::PathBuf;
+
 use cutlass_model::{Draft, MaterialId, MaterialRef, Segment, SegmentId};
 use cutlass_session::{Request, TextPattern};
 use serde_json::{Map, Value, json};
@@ -370,6 +372,84 @@ fn read_look(look: &Map<String, Value>) -> Option<SavedLook> {
     })
 }
 
+/// The width a look's alignment lines up in when the text has no box of
+/// its own: the canvas across, or down for vertical text.
+#[must_use]
+pub fn look_line_width(draft: &Draft, look: &SavedLook) -> f64 {
+    f64::from(if look.alignment >= 3 {
+        draft.canvas_config.height
+    } else {
+        draft.canvas_config.width
+    })
+}
+
+/// The looks kept with "Save as preset", oldest first, and the file they
+/// are kept in under the Cutlass folder. Every shell keeps them here, so a
+/// look saved on one is on the shelf of every other on that machine.
+#[derive(Clone, Debug, Default)]
+pub struct LookShelf {
+    file: Option<PathBuf>,
+    looks: Vec<SavedLook>,
+}
+
+impl LookShelf {
+    /// The looks in `file`, kept there from now on. A file that is not
+    /// there yet holds none.
+    #[must_use]
+    pub fn open(file: PathBuf) -> Self {
+        let looks = std::fs::read(&file)
+            .map(|bytes| read_looks(&bytes))
+            .unwrap_or_default();
+        Self {
+            file: Some(file),
+            looks,
+        }
+    }
+
+    /// The looks, oldest first.
+    #[must_use]
+    pub fn looks(&self) -> &[SavedLook] {
+        &self.looks
+    }
+
+    /// Keep the look of text clip `segment_id`, named after how many there
+    /// are, and return its name. `Err` names why: the clip is not text, or
+    /// the file was not written.
+    pub fn keep(&mut self, draft: &Draft, segment_id: &SegmentId) -> Result<String, String> {
+        let name = format!("Preset {}", self.looks.len() + 1);
+        let look = draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| &segment.id == segment_id)
+            .and_then(|segment| saved_look(draft, segment, &name))
+            .ok_or_else(|| "a preset is saved from text".to_owned())?;
+        self.looks.push(look);
+        self.write()?;
+        Ok(name)
+    }
+
+    /// Forget look `index`.
+    pub fn forget(&mut self, index: usize) -> Result<(), String> {
+        if index >= self.looks.len() {
+            return Err("no such preset".to_owned());
+        }
+        self.looks.remove(index);
+        self.write()
+    }
+
+    fn write(&self) -> Result<(), String> {
+        let Some(file) = &self.file else {
+            return Ok(());
+        };
+        let failed = |error: std::io::Error| format!("the presets were not saved: {error}");
+        if let Some(parent) = file.parent() {
+            std::fs::create_dir_all(parent).map_err(failed)?;
+        }
+        std::fs::write(file, write_looks(&self.looks)).map_err(failed)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{SavedLook, read_looks, write_looks};
@@ -492,5 +572,33 @@ mod tests {
             assert!(!has(&requests, name), "{name}");
         }
         assert!(super::look_glow_request(&id, &old, "g".into()).is_none());
+    }
+    #[test]
+    fn a_shelf_keeps_its_looks_in_its_file() {
+        let folder = std::env::temp_dir().join(format!("look-shelf-{}", std::process::id()));
+        let file = folder.join("Presets").join("text.json");
+        let _ = std::fs::remove_dir_all(&folder);
+        let mut shelf = super::LookShelf::open(file.clone());
+        assert!(shelf.looks().is_empty());
+        let mut draft = cutlass_model::Draft::empty("D");
+        assert!(shelf.keep(&draft, &"nope".into()).is_err());
+        let mut text = cutlass_model::MaterialText::new("words");
+        text.content = "Hi".to_owned();
+        text.text_color = "#FFFFFF".to_owned();
+        text.font_size = 15.0;
+        draft.materials.texts.push(text);
+        draft.tracks[0].segments.push(cutlass_model::Segment::new(
+            "title",
+            "words",
+            cutlass_model::TimeRange::new(0, 1_000_000),
+        ));
+        let title = cutlass_model::SegmentId::new("title");
+        assert_eq!(shelf.keep(&draft, &title).as_deref(), Ok("Preset 1"));
+        let again = super::LookShelf::open(file.clone());
+        assert_eq!(again.looks(), shelf.looks());
+        shelf.forget(0).unwrap();
+        assert!(shelf.forget(0).is_err());
+        assert!(super::LookShelf::open(file).looks().is_empty());
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

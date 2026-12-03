@@ -35,6 +35,19 @@ const SCENE_FILES: [(&str, &[u8]); 15] = [
     ("picnic", include_bytes!("../previews/picnic.jpg")),
 ];
 
+/// The scenes with a person in them, whose subject body effect cards
+/// light. Each has its matte beside it, made by the `preview_mattes`
+/// example of the vision crate.
+pub const SUBJECT_SCENES: [&str; 3] = ["portrait", "dancer", "skater"];
+
+/// The mattes of [`SUBJECT_SCENES`]: one byte a pixel at the scene's size,
+/// 255 on the person.
+const SUBJECT_FILES: [(&str, &[u8]); 3] = [
+    ("portrait", include_bytes!("../previews/portrait.matte")),
+    ("dancer", include_bytes!("../previews/dancer.matte")),
+    ("skater", include_bytes!("../previews/skater.matte")),
+];
+
 /// The scene a recipe that names none is shown over.
 pub const DEFAULT_PREVIEW_SCENE: &str = "portrait";
 
@@ -74,6 +87,45 @@ pub fn preview_scene(name: &str) -> Option<&'static PreviewScene> {
                 .collect()
         })
         .get(name)
+}
+
+/// The person in scene `name`: the scene cut to its matte, as
+/// premultiplied RGBA at the scene's size, with the whole scene marked as
+/// its frame (see [`crate::SUBJECT_FRAME`]), made once and kept. `None`
+/// for a scene with no person in it.
+#[must_use]
+pub fn preview_subject(name: &str) -> Option<&'static [u8]> {
+    static SUBJECTS: OnceLock<HashMap<&'static str, Vec<u8>>> = OnceLock::new();
+    SUBJECTS
+        .get_or_init(|| {
+            SUBJECT_FILES
+                .iter()
+                .filter_map(|(name, matte)| {
+                    let scene = preview_scene(name)?;
+                    if matte.len() * 4 != scene.rgba.len() {
+                        return None;
+                    }
+                    let cut = scene
+                        .rgba
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(matte.iter())
+                        .flat_map(|([r, g, b, _], alpha)| {
+                            let keep = |value: u8| {
+                                ((u32::from(value) * u32::from(*alpha) + 127) / 255) as u8
+                            };
+                            // The whole scene is the clip's frame.
+                            let frame = (u32::from(255 - *alpha) * 2 + 127) / 255;
+                            [keep(*r), keep(*g), keep(*b), *alpha + frame as u8]
+                        })
+                        .collect();
+                    Some((*name, cut))
+                })
+                .collect()
+        })
+        .get(name)
+        .map(Vec::as_slice)
 }
 
 /// The effect's own time a preview playing for `elapsed` shows: held for
@@ -119,6 +171,45 @@ fn decode(bytes: &[u8]) -> Option<PreviewScene> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_person_scene_has_its_person_cut_out() {
+        for name in SUBJECT_SCENES {
+            let subject = preview_subject(name).unwrap_or_else(|| panic!("{name}'s subject"));
+            assert_eq!(subject.len(), 288 * 192 * 4, "{name}");
+            let kept = subject
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|pixel| pixel[3] > 127)
+                .count();
+            let share = kept as f32 / (288.0 * 192.0);
+            // A person, not the whole picture and not nothing.
+            assert!((0.05..0.6).contains(&share), "{name}: {share}");
+            // Premultiplied: no channel over its alpha.
+            assert!(
+                subject
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|pixel| pixel[..3].iter().all(|value| *value <= pixel[3]))
+            );
+        }
+        // The corner, far from anyone, is marked as the frame only.
+        assert_eq!(preview_subject("dancer").map(|subject| subject[3]), Some(2));
+        assert!(preview_subject("city").is_none());
+        // Every body effect's card is shown over a person.
+        for recipe in crate::bundled() {
+            if recipe.reads_subject() {
+                assert!(
+                    SUBJECT_SCENES.contains(&recipe.preview_scene()),
+                    "{} is shown over {}",
+                    recipe.id,
+                    recipe.preview_scene()
+                );
+            }
+        }
+    }
 
     #[test]
     fn every_scene_decodes_at_the_card_size() {

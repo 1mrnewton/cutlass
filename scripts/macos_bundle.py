@@ -2,8 +2,9 @@
 
 Usage: python3 scripts/macos_bundle.py path/to/cutlass out/dir
 
-It lays out `Cutlass.app` (the binary, Info.plist and the icon), signs it,
-checks it, and writes `Cutlass.dmg` beside it with an Applications link.
+It lays out `Cutlass.app` (the binary, Info.plist, the icon, and the models
+the app carries, from `bundled_models.py`, in `Contents/Resources/models`),
+signs it, checks it, and writes `Cutlass.dmg` beside it with an Applications link.
 
 Info.plist declares the documents the app opens: a project folder, and
 movies, sound and pictures to import. Finder sends them as an "open
@@ -26,6 +27,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+import bundled_models
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -107,6 +110,7 @@ def lay_out(binary: Path, app: Path, bundle_id: str) -> None:
         plistlib.dump(info_plist(bundle_id), file)
     (contents / "PkgInfo").write_text("APPL????")
     icns(ROOT / "apps" / "desktop" / "icons" / "macos.png", contents / "Resources" / "Cutlass.icns")
+    bundled_models.make(contents / "Resources" / "models")
 
 
 def sign(app: Path) -> None:
@@ -128,6 +132,11 @@ def check(app: Path) -> None:
     assert "public.folder" in kinds and "public.movie" in kinds, kinds
     assert os.access(app / "Contents" / "MacOS" / "cutlass", os.X_OK)
     assert (app / "Contents" / "Resources" / "Cutlass.icns").stat().st_size > 1000
+    humanseg = app / "Contents" / "Resources" / "models" / "humanseg" / bundled_models.HUMANSEG["file"]
+    assert humanseg.stat().st_size > 10_000_000, humanseg
+    track = app / "Contents" / "Resources" / "models" / bundled_models.NANOTRACK["folder"]
+    for part in bundled_models.NANOTRACK["files"]:
+        assert (track / part["file"]).stat().st_size > 100_000, track / part["file"]
     run("plutil", "-lint", str(app / "Contents" / "Info.plist"))
 
 

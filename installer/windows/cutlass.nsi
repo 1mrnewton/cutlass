@@ -69,6 +69,10 @@ Section "Cutlass"
   SetOutPath "$INSTDIR"
   File "${SOURCE}\cutlass.exe"
   File "${SOURCE}\cutlass.ico"
+  ; The models the app carries, as scripts/bundled_models.py lays them out.
+  ; An update replaces them whole.
+  RMDir /r "$INSTDIR\models"
+  File /r "${SOURCE}\models"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   CreateShortCut "$SMPROGRAMS\Cutlass.lnk" "$INSTDIR\cutlass.exe" "" "$INSTDIR\cutlass.ico"
@@ -112,6 +116,7 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\Cutlass.lnk"
   Delete "$INSTDIR\cutlass.exe"
   Delete "$INSTDIR\cutlass.ico"
+  RMDir /r "$INSTDIR\models"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "${UNINSTALL}"

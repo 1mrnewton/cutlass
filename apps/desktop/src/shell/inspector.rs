@@ -11,6 +11,8 @@ pub use cutlass_editor::{LetterCase, Panel, SILENT_DB, TextLook, gain_of_db, vol
 use cutlass_model::{MaterialEffect, MaterialId, MaterialRef, Micros, SegmentId, WordColumns};
 use cutlass_session::Request;
 
+use std::path::PathBuf;
+
 use super::{Shell, ShellError};
 
 /// A setting keyed on its own: a key on one never keys another.
@@ -65,6 +67,23 @@ pub enum KeyedSetting {
     MotionBlurLength,
     /// Motion blur's Blend.
     MotionBlurBlend,
+    /// Where a camera stands across and up.
+    CameraPosition,
+    /// How far toward the viewer a clip in 3D stands, or how far back a
+    /// camera does.
+    Depth,
+    /// How far a camera looks up.
+    CameraTilt,
+    /// How far a camera looks right.
+    CameraPan,
+    /// How far a camera spins.
+    CameraRoll,
+    /// A camera's lens.
+    CameraLens,
+    /// The depth a camera keeps sharp.
+    CameraFocus,
+    /// How soft a camera draws what is off its focus.
+    CameraBlur,
 }
 
 impl KeyedSetting {
@@ -117,6 +136,14 @@ impl KeyedSetting {
             Self::MotionBlurLength => &cutlass_model::MOTION_BLUR_LENGTH_KEYS,
             Self::MotionBlurBlend => &cutlass_model::MOTION_BLUR_BLEND_KEYS,
             Self::TextColor => &cutlass_model::TEXT_COLOR_KEYS,
+            Self::CameraPosition => &cutlass_model::POSITION_KEYS,
+            Self::Depth => &[cutlass_model::POSITION_Z_KEY],
+            Self::CameraTilt => &[cutlass_model::ROTATION_X_KEY],
+            Self::CameraPan => &[cutlass_model::ROTATION_Y_KEY],
+            Self::CameraRoll => &cutlass_model::ROTATION_KEYS,
+            Self::CameraLens => &[cutlass_model::CAMERA_LENS_KEY],
+            Self::CameraFocus => &[cutlass_model::CAMERA_FOCUS_KEY],
+            Self::CameraBlur => &[cutlass_model::CAMERA_BLUR_KEY],
         }
     }
 }
@@ -222,6 +249,12 @@ impl Shell {
             return Some(f64::from(keyed));
         }
         match draft.materials.get(segment.material_id.as_str())? {
+            // A recipe's controls set how strong it is.
+            MaterialRef::VideoEffect(effect)
+                if cutlass_effects::recipe(&effect.effect_id).is_some() =>
+            {
+                None
+            }
             MaterialRef::VideoEffect(effect) => Some(effect.value),
             MaterialRef::Effect(effect) if effect.kind != MaterialEffect::BLOOM => {
                 Some(effect.value.unwrap_or(MaterialEffect::MAPPING_VALUE))
@@ -253,51 +286,87 @@ impl Shell {
     /// recipe effect; empty when the recipe has no controls.
     #[must_use]
     pub fn effect_controls(&self) -> Option<Vec<(cutlass_effects::Control, f32)>> {
+        cutlass_editor::effect_controls(self.draft()?, self.selected()?, self.playhead)
+    }
+
+    /// Read the effects kept with "Save as preset" from `folder` and save
+    /// new ones there from now on. A folder that is not there holds none.
+    pub fn keep_effects_folder(&mut self, folder: PathBuf) {
+        // A file that is not a recipe of yours is left off the shelf, as a
+        // file that is not a sticker is.
+        let _refused = cutlass_effects::load_mine(&folder);
+        self.effects_folder = Some(folder);
+    }
+
+    /// The selected effect and the ones it runs with on its clip, bottom
+    /// first, as "Save as preset" keeps them: at the playhead when the
+    /// effect covers it, else at its start.
+    fn effect_preset_stack(
+        &self,
+    ) -> Option<
+        Vec<(
+            &'static cutlass_effects::Recipe,
+            std::collections::BTreeMap<String, f32>,
+        )>,
+    > {
         let draft = self.draft()?;
-        let segment = self.selected_segment()?;
-        let MaterialRef::VideoEffect(effect) = draft.materials.get(segment.material_id.as_str())?
-        else {
-            return None;
-        };
-        let recipe = cutlass_effects::bundled_recipe(&effect.effect_id)?;
-        // Keyed controls show where the playhead is.
-        let stored = cutlass_effects::keyed_controls(
-            recipe,
-            cutlass_effects::stored_controls(effect),
-            segment,
-            &draft.keyframe_graph_list,
-            self.playhead,
-        );
-        Some(
-            recipe
-                .controls
-                .iter()
-                .map(|control| {
-                    let value = stored
-                        .get(&control.id)
-                        .map_or(control.default, |value| control.clamp(*value));
-                    (control.clone(), value)
-                })
-                .collect(),
-        )
+        let segment = self.selected()?;
+        let time = cutlass_editor::effect_preset_time(draft, segment, self.playhead)?;
+        let stack = cutlass_eval::effect_stack(draft, segment, time);
+        (!stack.is_empty()).then_some(stack)
+    }
+
+    /// Whether the selection is an effect that can be kept as a preset.
+    #[must_use]
+    pub fn can_save_effect_preset(&self) -> bool {
+        self.effect_preset_stack().is_some()
+    }
+
+    /// How many effects "Save as preset" would keep together.
+    #[must_use]
+    pub fn effect_preset_size(&self) -> usize {
+        self.effect_preset_stack().map_or(0, |stack| stack.len())
+    }
+
+    /// Keep the selected effect, with the effects it runs with on its
+    /// clip and the values they are set to, as one effect of your own
+    /// named `name`, on the effects shelf for every project.
+    pub fn save_effect_preset(&mut self, name: &str) -> Result<(), ShellError> {
+        let folder = self
+            .effects_folder
+            .clone()
+            .ok_or_else(|| ShellError::Unavailable("there is no presets folder".to_owned()))?;
+        let stack = self.effect_preset_stack().ok_or_else(|| {
+            ShellError::Unavailable("pick an effect clip to keep as a preset".to_owned())
+        })?;
+        let recipe = cutlass_effects::merge_stack(name, &stack)
+            .map_err(|error| ShellError::Unavailable(error.to_string()))?;
+        cutlass_effects::save_mine(&folder, &recipe)
+            .map_err(|error| ShellError::Unavailable(error.to_string()))?;
+        self.set_notice(format!("Saved {} to Yours in Effects", recipe.name));
+        Ok(())
+    }
+
+    /// Take your own effect `card_id` off the effects shelf. The projects
+    /// it is used in keep it.
+    pub fn delete_effect_preset(&mut self, card_id: &str) -> Result<(), ShellError> {
+        let folder = self
+            .effects_folder
+            .clone()
+            .ok_or_else(|| ShellError::Unavailable("there is no presets folder".to_owned()))?;
+        let effect_id = cutlass_editor::effect_of_card(card_id)
+            .filter(|effect_id| cutlass_effects::is_mine(effect_id))
+            .ok_or_else(|| ShellError::Unavailable("the card is not your effect".to_owned()))?;
+        cutlass_effects::remove_mine(&folder, &effect_id)
+            .map_err(|error| ShellError::Unavailable(error.to_string()))
     }
 
     /// The keyed setting for the selected recipe effect's control `id`,
     /// when it can be keyed.
     #[must_use]
     pub fn effect_control_setting(&self, id: &str) -> Option<KeyedSetting> {
-        let draft = self.draft()?;
-        let segment = self.selected_segment()?;
-        let MaterialRef::VideoEffect(effect) = draft.materials.get(segment.material_id.as_str())?
-        else {
-            return None;
-        };
-        let recipe = cutlass_effects::bundled_recipe(&effect.effect_id)?;
-        let control = recipe
-            .controls
-            .iter()
-            .find(|control| control.id == id && control.keyable())?;
-        Some(KeyedSetting::EffectControl(control.keyframe.as_str()))
+        cutlass_editor::effect_control_key(self.draft()?, self.selected()?, id)
+            .map(KeyedSetting::EffectControl)
     }
 
     /// Store `value` for the selected effect's control `control`. A split
@@ -305,18 +374,21 @@ impl Shell {
     pub fn set_effect_control(&mut self, control: &str, value: f64) -> Result<(), ShellError> {
         let segment_id = self.selected_or_refuse()?;
         self.refuse_locked(&segment_id)?;
-        if let Some(setting) = self.effect_control_setting(control)
-            && let Some(key) = self.key_setting_here(setting, vec![value])
-        {
-            return self.apply(key);
-        }
         let material_id = MaterialId::new(self.fresh("effect"));
-        self.apply(Request::SetEffectControl {
-            segment_id,
-            material_id,
-            control: control.to_owned(),
-            value,
-        })
+        let request = self
+            .draft()
+            .and_then(|draft| {
+                cutlass_editor::effect_control_request(
+                    draft,
+                    &segment_id,
+                    self.playhead,
+                    control,
+                    value,
+                    material_id,
+                )
+            })
+            .ok_or_else(|| ShellError::Unavailable("the effect has no such setting".to_owned()))?;
+        self.apply(request)
     }
 
     /// Turn the selected picture to `degrees`, clockwise on the preview.
@@ -650,6 +722,14 @@ impl Shell {
                     "colour keys belong on a picture".to_owned()
                 }
                 KeyedSetting::TextColor => "a color key belongs on text".to_owned(),
+                KeyedSetting::CameraPosition
+                | KeyedSetting::Depth
+                | KeyedSetting::CameraTilt
+                | KeyedSetting::CameraPan
+                | KeyedSetting::CameraRoll
+                | KeyedSetting::CameraLens
+                | KeyedSetting::CameraFocus
+                | KeyedSetting::CameraBlur => "a camera key belongs on a camera".to_owned(),
             })
         })?;
         self.apply(Request::KeyValues {
@@ -765,6 +845,22 @@ impl Shell {
                 }
                 unit_rgb(&inspection.text_color).to_vec()
             }
+            // A clip in 3D keys its depth and tilts as a camera does.
+            KeyedSetting::Depth if self.camera().is_none() => vec![self.clip_space()?.z],
+            KeyedSetting::CameraTilt if self.camera().is_none() => {
+                vec![self.clip_space()?.tilt]
+            }
+            KeyedSetting::CameraPan if self.camera().is_none() => {
+                vec![self.clip_space()?.turn]
+            }
+            KeyedSetting::CameraPosition
+            | KeyedSetting::Depth
+            | KeyedSetting::CameraTilt
+            | KeyedSetting::CameraPan
+            | KeyedSetting::CameraRoll
+            | KeyedSetting::CameraLens
+            | KeyedSetting::CameraFocus
+            | KeyedSetting::CameraBlur => self.camera_values(setting)?,
         };
         Some(
             self.setting_names(setting)
@@ -1386,10 +1482,26 @@ impl Shell {
     }
 
     /// Rewrite the selected title's words in `case`. A rich title keeps its
-    /// ranges. Words already in that case are not an undo step.
+    /// ranges. A caption rewrites its timed words, each keeping its time, on
+    /// every main caption while "Apply to all main captions" is on. Words
+    /// already in that case are not an undo step.
     pub fn set_text_case(&mut self, case: LetterCase) -> Result<(), ShellError> {
         let segment_id = self.text_segment()?;
         self.refuse_locked(&segment_id)?;
+        let draft = self.session_draft()?;
+        if !cutlass_editor::caption_rows(draft, &segment_id).is_empty() {
+            let requests = cutlass_editor::caption_case_requests(
+                draft,
+                &segment_id,
+                case,
+                self.all_captions(),
+            )
+            .map_err(caption_miss)?;
+            if requests.is_empty() {
+                return Ok(());
+            }
+            return self.apply_requests(&requests);
+        }
         let words = self.text_words().unwrap_or_default();
         let content = case.apply(&words);
         if content == words {
@@ -1635,12 +1747,23 @@ impl Shell {
         if cutlass_editor::caption_rows(draft, &segment_id).is_empty() {
             return Err(caption_miss(cutlass_editor::CaptionListMiss::NotCaption));
         }
-        let requests = cutlass_editor::caption_preset_requests(
-            draft,
-            &segment_id,
-            preset,
-            self.all_captions(),
-        );
+        let all = self.all_captions();
+        // Every caption the preset reaches takes a glow of its own.
+        let reached = if all {
+            cutlass_editor::caption_rows(draft, &segment_id).len()
+        } else {
+            1
+        };
+        let mut glows: Vec<MaterialId> = (0..reached)
+            .map(|_| MaterialId::new(self.fresh("glow")))
+            .collect();
+        let draft = self.session_draft()?;
+        let requests =
+            cutlass_editor::caption_preset_requests(draft, &segment_id, preset, all, &mut || {
+                glows
+                    .pop()
+                    .unwrap_or_else(|| MaterialId::new("caption-glow"))
+            });
         self.apply_requests(&requests)
     }
 
@@ -1717,16 +1840,7 @@ impl Shell {
 }
 
 fn caption_miss(miss: cutlass_editor::CaptionListMiss) -> ShellError {
-    use cutlass_editor::CaptionListMiss as Miss;
-    ShellError::Unavailable(
-        match miss {
-            Miss::NotCaption => "that clip is not a caption",
-            Miss::Empty => "a caption needs a word; delete it instead",
-            Miss::TooLong => "that line is too long to match its words",
-            Miss::NoRoom => "there is no room after this caption",
-        }
-        .to_owned(),
-    )
+    ShellError::Unavailable(miss.reason().to_owned())
 }
 
 /// The red, green and blue of `#rrggbb`, each from 0 to 1, when it reads.
@@ -1947,16 +2061,14 @@ pub(super) mod tests {
     /// The video clips in drawing order, bottom first.
     fn stack(desktop: &Shell) -> Vec<String> {
         let draft = desktop.draft().unwrap();
+        let painted = cutlass_model::PaintLayers::of(draft);
         let mut keys = Vec::new();
         for (track, row) in draft.tracks.iter().enumerate() {
             if !matches!(row.kind, TrackType::Video) {
                 continue;
             }
             for (at, segment) in row.segments.iter().enumerate() {
-                keys.push((
-                    cutlass_model::paint_order(segment.render_index, track, at),
-                    segment.id.to_string(),
-                ));
+                keys.push((painted.order(track, at), segment.id.to_string()));
             }
         }
         keys.sort();
@@ -2511,15 +2623,20 @@ pub(super) mod tests {
     fn an_effect_or_filter_strength_is_one_step_and_a_title_has_none() {
         let temp = Temp::new();
         let mut desktop = every_kind(&temp);
+        // A recipe effect's controls set how strong it is.
         pick(&mut desktop, "fx");
-        assert_eq!(desktop.effect_strength(), Some(1.0));
+        assert_eq!(desktop.effect_strength(), None);
+        let before = desktop.draft().unwrap().clone();
+        assert!(desktop.set_effect_strength(0.4).is_err());
+        assert_eq!(desktop.draft().unwrap(), &before);
+
+        pick(&mut desktop, "look");
         let before = desktop.draft().unwrap().clone();
         desktop.set_effect_strength(0.4).unwrap();
         assert_eq!(desktop.effect_strength(), Some(0.4));
         desktop.undo().unwrap();
         assert_eq!(desktop.draft().unwrap(), &before);
 
-        pick(&mut desktop, "look");
         assert_eq!(desktop.effect_strength(), Some(0.5));
         desktop.set_effect_strength(0.9).unwrap();
         assert_eq!(desktop.effect_strength(), Some(0.9));
@@ -3121,6 +3238,25 @@ pub(super) mod tests {
             );
             assert!(seen.insert(picture.rgba), "{tile:?} draws its own");
         }
+    }
+
+    #[test]
+    fn a_caption_case_keeps_each_word_time_and_is_one_step() {
+        let temp = Temp::new();
+        let mut desktop = every_kind(&temp);
+        pick(&mut desktop, "subtitle");
+        let before = desktop.draft().unwrap().clone();
+        desktop.set_text_case(super::LetterCase::Upper).unwrap();
+        let inspection = desktop.inspection().unwrap();
+        assert_eq!(inspection.words.text, ["ONE", "TWO"]);
+        assert_eq!(inspection.words.start_time, [0, 500]);
+        assert_eq!(inspection.words.end_time, [400, 900]);
+        assert_eq!(inspection.text.as_deref(), Some("ONE TWO"));
+        let revision = desktop.revision();
+        desktop.set_text_case(super::LetterCase::Upper).unwrap();
+        assert_eq!(desktop.revision(), revision);
+        desktop.undo().unwrap();
+        assert_eq!(desktop.draft().unwrap(), &before);
     }
 
     #[test]

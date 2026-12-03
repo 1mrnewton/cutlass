@@ -1,5 +1,7 @@
 //! Vector kernels for the Rust codecs: the sample loops a decoder spends
-//! its time in, written with the CPU's vector instructions.
+//! its time in, written with the CPU's vector instructions. [`ml`] holds
+//! the matrix multiply's kernels for the on-device models, under the same
+//! rule.
 //!
 //! This is the one crate outside the platform crates that may write
 //! `unsafe`, and for kernels only in one shape. A kernel is a safe
@@ -38,6 +40,7 @@ mod neon;
 
 pub mod av1;
 pub mod hevc;
+pub mod ml;
 pub mod shared_rows;
 pub mod vp9;
 pub mod wide;

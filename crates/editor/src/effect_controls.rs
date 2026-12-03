@@ -1,0 +1,215 @@
+//! An effect clip's own controls, as every screen shows and sets them: the
+//! value each holds at a moment, keyed or stored, and the request that sets
+//! one. Also the moment "Save as preset" reads them at.
+
+use cutlass_effects::Control;
+use cutlass_model::{
+    Draft, MaterialId, MaterialRef, MaterialVideoEffect, Micros, Segment, SegmentId,
+};
+use cutlass_session::Request;
+
+use crate::key_here;
+
+fn segment<'a>(draft: &'a Draft, segment_id: &SegmentId) -> Option<&'a Segment> {
+    draft
+        .tracks
+        .iter()
+        .flat_map(|track| &track.segments)
+        .find(|segment| &segment.id == segment_id)
+}
+
+fn recipe_of<'a>(
+    draft: &'a Draft,
+    segment: &Segment,
+) -> Option<(&'static cutlass_effects::Recipe, &'a MaterialVideoEffect)> {
+    let MaterialRef::VideoEffect(effect) = draft.materials.get(segment.material_id.as_str())?
+    else {
+        return None;
+    };
+    Some((cutlass_effects::recipe(&effect.effect_id)?, effect))
+}
+
+/// The recipe effect `segment_id`'s own controls, each with the value it
+/// holds at `time`, keyed or stored, else its default. `None` when the
+/// clip is not a recipe effect; empty when the recipe has no controls.
+#[must_use]
+pub fn effect_controls(
+    draft: &Draft,
+    segment_id: &SegmentId,
+    time: Micros,
+) -> Option<Vec<(Control, f32)>> {
+    let segment = segment(draft, segment_id)?;
+    let (recipe, effect) = recipe_of(draft, segment)?;
+    let stored = cutlass_effects::keyed_controls(
+        recipe,
+        cutlass_effects::stored_controls(effect),
+        segment,
+        &draft.keyframe_graph_list,
+        time,
+    );
+    Some(
+        recipe
+            .controls
+            .iter()
+            .map(|control| {
+                let value = stored
+                    .get(&control.id)
+                    .map_or(control.default, |value| control.clamp(*value));
+                (control.clone(), value)
+            })
+            .collect(),
+    )
+}
+
+/// The key name the effect `segment_id`'s control `id` is keyed under,
+/// when it can be keyed.
+#[must_use]
+pub fn effect_control_key(draft: &Draft, segment_id: &SegmentId, id: &str) -> Option<&'static str> {
+    let (recipe, _) = recipe_of(draft, segment(draft, segment_id)?)?;
+    recipe
+        .controls
+        .iter()
+        .find(|control| control.id == id && control.keyable())
+        .map(|control| control.keyframe.as_str())
+}
+
+/// The request that sets the effect `segment_id`'s control `id` to
+/// `value` at `time`: a key there when the control is keyed, else the
+/// stored value, which a split clip's halves take apart under
+/// `material_id`. `None` when the clip is not a recipe effect with that
+/// control.
+#[must_use]
+pub fn effect_control_request(
+    draft: &Draft,
+    segment_id: &SegmentId,
+    time: Micros,
+    id: &str,
+    value: f64,
+    material_id: MaterialId,
+) -> Option<Request> {
+    let (recipe, _) = recipe_of(draft, segment(draft, segment_id)?)?;
+    recipe.controls.iter().find(|control| control.id == id)?;
+    if let Some(name) = effect_control_key(draft, segment_id, id)
+        && let Some(key) = key_here(draft, segment_id, time, &[name], &[value])
+    {
+        return Some(key);
+    }
+    Some(Request::SetEffectControl {
+        segment_id: segment_id.clone(),
+        material_id,
+        control: id.to_owned(),
+        value,
+    })
+}
+
+/// `value` of `control`, in the recipe's own terms, as a slider shows it:
+/// a part as a percent, a rate with an x, an angle in degrees.
+#[must_use]
+pub fn control_label(control: &Control, value: f32) -> String {
+    use cutlass_effects::ControlUnit;
+    let value = f64::from(value);
+    match control.unit {
+        ControlUnit::Times => format!("{value:.2}x"),
+        ControlUnit::Percent => format!("{:.0}%", value * 100.0),
+        ControlUnit::Degrees => format!("{value:.0}°"),
+        ControlUnit::Plain => format!("{value:.2}"),
+    }
+}
+
+/// The moment "Save as preset" reads clip `segment_id`'s effects at: `time`
+/// when the clip covers it, else its start.
+#[must_use]
+pub fn effect_preset_time(draft: &Draft, segment_id: &SegmentId, time: Micros) -> Option<Micros> {
+    let range = &segment(draft, segment_id)?.target;
+    Some(if range.start.0 <= time.0 && time.0 < range.end().0 {
+        time
+    } else {
+        range.start
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use cutlass_model::{Draft, MaterialId, Micros, SegmentId, TrackId};
+    use cutlass_session::{Request, Session};
+
+    use crate::{effect_control_request, effect_controls, effect_preset_time};
+
+    fn with_effect(effect_id: &str) -> (Session, SegmentId) {
+        let mut session = Session::open(Draft::empty("D"));
+        let segment_id = SegmentId::new("seg-fx");
+        session
+            .apply(
+                session.revision(),
+                &[Request::AddEffect {
+                    track_id: TrackId::new("track-fx"),
+                    segment_id: segment_id.clone(),
+                    material_id: MaterialId::new("mat-fx"),
+                    start: Micros(1_000_000),
+                    duration: Micros(2_000_000),
+                    effect_id: effect_id.to_owned(),
+                }],
+            )
+            .unwrap();
+        (session, segment_id)
+    }
+
+    #[test]
+    fn an_effect_shows_its_controls_and_one_is_set_as_one_request() {
+        let recipe = cutlass_effects::bundled()
+            .iter()
+            .find(|recipe| !recipe.controls.is_empty())
+            .unwrap();
+        let (mut session, clip) = with_effect(&recipe.effect_id());
+        let controls = effect_controls(session.draft(), &clip, Micros(1_500_000)).unwrap();
+        assert_eq!(controls.len(), recipe.controls.len());
+        let (control, value) = &controls[0];
+        assert_eq!(*value, control.default);
+
+        let wanted = f64::from(control.min + (control.max - control.min) / 3.0);
+        let request = effect_control_request(
+            session.draft(),
+            &clip,
+            Micros(1_500_000),
+            &control.id,
+            wanted,
+            MaterialId::new("mat-fx-2"),
+        )
+        .unwrap();
+        assert!(matches!(request, Request::SetEffectControl { .. }));
+        session.apply(session.revision(), &[request]).unwrap();
+        let controls = effect_controls(session.draft(), &clip, Micros(1_500_000)).unwrap();
+        assert!((f64::from(controls[0].1) - wanted).abs() < 1e-4);
+
+        assert!(
+            effect_control_request(
+                session.draft(),
+                &clip,
+                Micros(0),
+                "no_such_control",
+                1.0,
+                MaterialId::new("mat-fx-3"),
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn a_preset_is_read_at_the_playhead_on_the_clip_else_at_its_start() {
+        let recipe = &cutlass_effects::bundled()[0];
+        let (session, clip) = with_effect(&recipe.effect_id());
+        let draft = session.draft();
+        assert_eq!(
+            effect_preset_time(draft, &clip, Micros(2_000_000)),
+            Some(Micros(2_000_000))
+        );
+        assert_eq!(
+            effect_preset_time(draft, &clip, Micros(5_000_000)),
+            Some(Micros(1_000_000))
+        );
+        assert_eq!(
+            effect_preset_time(draft, &SegmentId::new("gone"), Micros(0)),
+            None
+        );
+    }
+}

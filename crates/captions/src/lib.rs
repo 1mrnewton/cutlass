@@ -20,8 +20,8 @@ use cutlass_model::{MaterialText, Micros, WordColumns};
 use cutlass_text::TextError;
 
 pub use animate::{
-    Channel, GlyphBatch, Key, PlacedSample, RangeStyles, Rgba, SampledStyle, ShakeAxis,
-    StyleCurves, apply_pulse, apply_shake, batches, local_domain, stagger,
+    Channel, GlyphBatch, Key, PlacedSample, Pulse, RangeStyles, Rgba, SampledStyle, Shake,
+    ShakeAxis, StyleCurves, Wave, apply_pulse, apply_shake, batches, local_domain, stagger,
 };
 pub use clock::{ClockPlace, WordClock, WordSpan, held_end, sample, word_millis, words};
 pub use page::{
@@ -29,11 +29,12 @@ pub use page::{
     map_letters, map_page, page_at, paginate,
 };
 pub use select::{
-    KeywordRange, REMATCH_LIMIT, RangeKind, Selection, SplitPiece, TextRange, rematch, select,
-    split_keyword,
+    KeywordRange, REMATCH_LIMIT, RangeKind, Selection, SplitPiece, TextRange, light_line, rematch,
+    select, split_keyword,
 };
 pub use style::{
-    CAPTION_STYLES, CaptionStyle, PLAIN_LIMITS, WordLook, caption_limits, caption_style,
+    CAPTION_STYLES, CaptionStyle, Enter, PLAIN_LIMITS, WordLook, WordShake, WordWave,
+    caption_limits, caption_style,
 };
 pub use subtitles::{Cue, LAST_LYRIC_MS, MAX_CUES, SubtitleError, parse_lrc, parse_srt};
 
@@ -128,6 +129,9 @@ pub struct CaptionQuery<'a> {
     pub styles: &'a RangeStyles,
     /// Milliseconds subtracted once per glyph index. Zero samples every glyph together.
     pub stagger_shift_ms: i64,
+    /// A spoken word stays spoken through the pause after it, until the
+    /// next word on its page starts.
+    pub hold_gaps: bool,
 }
 
 /// Sample words, pages, selectors, and curves at one timeline time.
@@ -141,7 +145,7 @@ pub fn sample_caption(query: &CaptionQuery<'_>) -> Result<CaptionFrame, CaptionE
     let pages = paginate(&spans, query.limits);
     // With limits, only the page under way is laid out and drawn.
     let paged = query.limits.words_per_line > 0 || query.limits.lines_per_page > 0;
-    let (letters, shown) = match page_at(&pages, clock.millis).filter(|_| paged) {
+    let (letters, mut shown) = match page_at(&pages, clock.millis).filter(|_| paged) {
         Some(page) => {
             let letters = map_page(
                 query.font,
@@ -168,13 +172,26 @@ pub fn sample_caption(query: &CaptionQuery<'_>) -> Result<CaptionFrame, CaptionE
             spans.clone(),
         ),
     };
+    // Held, each shown word's end moves up to the next shown word's start.
+    if query.hold_gaps {
+        let ends = shown
+            .iter()
+            .map(|word| held_end(&shown, word.index))
+            .collect::<Result<Vec<_>, _>>()?;
+        for (word, end) in shown.iter_mut().zip(ends) {
+            word.end = end;
+        }
+    }
     let keywords: Vec<KeywordRange> = query
         .keywords
         .iter()
         .filter(|keyword| shown.iter().any(|word| word.index == keyword.word))
         .cloned()
         .collect();
-    let selection = select(&shown, clock.millis, &keywords, columns)?;
+    let mut selection = select(&shown, clock.millis, &keywords, columns)?;
+    if query.styles.line.is_some() {
+        light_line(&mut selection, &pages);
+    }
     let batches = batches(
         &letters,
         &selection,
@@ -250,6 +267,7 @@ mod tests {
             keywords,
             styles,
             stagger_shift_ms: 0,
+            hold_gaps: false,
         }
     }
 
@@ -404,6 +422,157 @@ mod tests {
         assert_eq!(frame.selection.original.text, vec!["YES".to_owned()]);
         let _read_only = &draft;
         assert_eq!(_read_only, &before_draft);
+    }
+
+    #[test]
+    fn a_held_word_stays_spoken_through_the_pause_after_it() {
+        let mut text = material("");
+        put_words(&mut text.words, &[("AB", 0, 100), ("BA", 300, 400)]);
+        let styles = RangeStyles::identity();
+        // In the pause the first word is read, as it always was.
+        let open = sample_caption(&query(&text, 200_000, &[], &styles)).unwrap();
+        assert!(open.selection.reading.is_empty());
+        let mut held = query(&text, 200_000, &[], &styles);
+        held.hold_gaps = true;
+        let frame = sample_caption(&held).unwrap();
+        assert_eq!(frame.selection.reading.len(), 1);
+        assert_eq!(frame.selection.reading[0].word, 0);
+        assert_eq!(frame.selection.reading[0].end, 300);
+        assert_eq!(frame.selection.unread[0].word, 1);
+        // Once the next word starts it is the spoken one.
+        held.timeline = Micros(300_000);
+        let next = sample_caption(&held).unwrap();
+        assert_eq!(next.selection.reading[0].word, 1);
+        // The last word ends where it was said.
+        held.timeline = Micros(400_000);
+        assert!(sample_caption(&held).unwrap().selection.reading.is_empty());
+    }
+
+    #[test]
+    fn a_held_word_does_not_reach_into_the_next_page() {
+        let mut text = material("");
+        put_words(&mut text.words, &[("AB", 0, 100), ("BA", 500, 600)]);
+        let styles = RangeStyles::identity();
+        let mut held = query(&text, 300_000, &[], &styles);
+        held.hold_gaps = true;
+        held.limits = PageLimits {
+            words_per_line: 1,
+            lines_per_page: 1,
+        };
+        let frame = sample_caption(&held).unwrap();
+        assert_eq!(frame.letters.text, "AB");
+        assert!(frame.selection.reading.is_empty());
+    }
+
+    #[test]
+    fn a_lit_line_takes_its_words_off_unread_and_read() {
+        let mut text = material("");
+        put_words(
+            &mut text.words,
+            &[
+                ("AB", 0, 100),
+                ("BA", 100, 200),
+                ("AA", 200, 300),
+                ("BB", 300, 400),
+            ],
+        );
+        let mut styles = RangeStyles::identity();
+        styles.line = Some(crate::StyleCurves::identity());
+        let mut lit = query(&text, 150_000, &[], &styles);
+        lit.limits = PageLimits {
+            words_per_line: 2,
+            lines_per_page: 2,
+        };
+        // Spoken: BA. Its line also holds AB; the next line stays unread.
+        let frame = sample_caption(&lit).unwrap();
+        let words = |ranges: &[crate::TextRange]| -> Vec<usize> {
+            ranges.iter().map(|range| range.word).collect()
+        };
+        assert_eq!(words(&frame.selection.reading), [1]);
+        assert_eq!(words(&frame.selection.line), [0]);
+        assert!(frame.selection.read.is_empty());
+        assert_eq!(words(&frame.selection.unread), [2, 3]);
+        assert!(
+            frame
+                .batches
+                .iter()
+                .any(|batch| batch.kind == super::RangeKind::Line)
+        );
+        // On the second line, its other word is lit and the first line is read.
+        lit.timeline = Micros(250_000);
+        let second = sample_caption(&lit).unwrap();
+        assert_eq!(words(&second.selection.line), [3]);
+        assert_eq!(words(&second.selection.read), [0, 1]);
+        // Without a line look nothing is lit.
+        let plain_styles = RangeStyles::identity();
+        let mut plain = query(&text, 150_000, &[], &plain_styles);
+        plain.limits = lit.limits;
+        assert!(sample_caption(&plain).unwrap().selection.line.is_empty());
+        // In a pause no line is lit either.
+        lit.timeline = Micros(900_000);
+        assert!(sample_caption(&lit).unwrap().selection.line.is_empty());
+    }
+
+    #[test]
+    fn letters_enter_one_by_one_with_a_stagger_and_a_wave_crosses_the_page() {
+        use crate::{CaptionStyle, Enter, WordLook, WordWave};
+        let base = crate::caption_style("word-by-word").unwrap();
+        let reveal = CaptionStyle {
+            reading: WordLook {
+                enter: Some(Enter {
+                    alpha: 0.0,
+                    ..Enter::REST
+                }),
+                ..base.reading
+            },
+            ..*base
+        };
+        let mut text = material("");
+        put_words(&mut text.words, &[("ABAB", 0, 1_000)]);
+        let styles = reveal.styles(64.0);
+        let mut typed = query(&text, 60_000, &[], &styles);
+        typed.stagger_shift_ms = 40;
+        let frame = sample_caption(&typed).unwrap();
+        let alphas: Vec<f64> = frame.batches[0]
+            .glyphs
+            .iter()
+            .map(|glyph| glyph.style.color.alpha)
+            .collect();
+        // 60 ms in: the first letter half up, the second just begun, the
+        // last two not yet.
+        assert!(alphas[0] > alphas[1] && alphas[1] > 0.0, "{alphas:?}");
+        assert_eq!(&alphas[2..], [0.0, 0.0]);
+
+        let waving = CaptionStyle {
+            unread: WordLook {
+                wave: Some(WordWave {
+                    lift: 0.1,
+                    period_ms: 400,
+                    spacing_ms: 100,
+                }),
+                ..base.read
+            },
+            ..*base
+        };
+        let styles = waving.styles(100.0);
+        // While spoken the word takes the spoken look, which has no wave.
+        let early = sample_caption(&query(&text, 0, &[], &styles)).unwrap();
+        // Before the word starts each letter sits at its own place in the wave.
+        put_words(&mut text.current_words, &[("ABAB", 500, 1_000)]);
+        let frame = sample_caption(&query(&text, 100_000, &[], &styles)).unwrap();
+        let lifts: Vec<f64> = frame.batches[0]
+            .glyphs
+            .iter()
+            .map(|glyph| glyph.style.position_y)
+            .collect();
+        assert!((lifts[0] + 10.0).abs() < 1e-9, "{lifts:?}");
+        assert!(lifts[1].abs() < 1e-9 && (lifts[2] - 10.0).abs() < 1e-9);
+        assert!(
+            early.batches[0]
+                .glyphs
+                .iter()
+                .all(|glyph| glyph.style.position_y.abs() < 1e-9)
+        );
     }
 
     fn reading_red_of(frame: &CaptionFrame) -> f64 {

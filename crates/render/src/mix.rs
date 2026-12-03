@@ -5,30 +5,15 @@
 //! `blend`, the same arithmetic the CPU path runs.
 
 use crate::pool::Bind;
-use cutlass_effects::{BLEND_WGSL, BlendMode};
+use cutlass_effects::BLEND_WGSL;
 
 use crate::CANVAS_FORMAT;
 
-const SHADER: &str = r"
-@group(0) @binding(0) var top_picture: texture_2d<f32>;
-@group(0) @binding(1) var below_picture: texture_2d<f32>;
-@group(0) @binding(2) var<uniform> mode: vec4<u32>;
+const SHADER: &str = include_str!("../shaders/mix.wgsl");
 
-@vertex
-fn vs(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
-    let x = f32((index << 1u) & 2u) * 2.0 - 1.0;
-    let y = f32(index & 2u) * 2.0 - 1.0;
-    return vec4<f32>(x, y, 0.0, 1.0);
-}
-
-@fragment
-fn fs(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    let texel = vec2<i32>(position.xy);
-    let source = textureLoad(top_picture, texel, 0);
-    let backdrop = textureLoad(below_picture, texel, 0);
-    return blend(mode.x, source, backdrop);
-}
-";
+/// The mode that takes what the top picture covers away from the one
+/// below, past every [`cutlass_effects::BlendMode`]'s code.
+pub(crate) const ERASE: u32 = 255;
 
 /// Bytes in the uniform block: the mode, padded to sixteen.
 const PARAMS: u64 = 16;
@@ -41,7 +26,7 @@ pub(crate) struct Mix {
 
 impl Mix {
     pub(crate) fn new(device: &wgpu::Device, pool: std::sync::Arc<crate::pool::Pool>) -> Self {
-        let source = format!("{SHADER}\n{BLEND_WGSL}");
+        let source = format!("const ERASE: u32 = {ERASE}u;\n{SHADER}\n{BLEND_WGSL}");
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cutlass-render mix"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -110,7 +95,8 @@ impl Mix {
         }
     }
 
-    /// Write `top` mixed over `below` by `mode` into `out`.
+    /// Write `top` mixed over `below` by the [`cutlass_effects::BlendMode`] whose code is
+    /// `mode`, or [`ERASE`], into `out`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn run(
         &self,
@@ -120,10 +106,10 @@ impl Mix {
         top: &wgpu::TextureView,
         below: &wgpu::TextureView,
         out: &wgpu::TextureView,
-        mode: BlendMode,
+        mode: u32,
     ) {
         let mut bytes = [0u8; 16];
-        bytes[..4].copy_from_slice(&mode.code().to_le_bytes());
+        bytes[..4].copy_from_slice(&mode.to_le_bytes());
         let buffer = self
             .pool
             .uniform(device, queue, "cutlass-render mix mode", PARAMS, &bytes);

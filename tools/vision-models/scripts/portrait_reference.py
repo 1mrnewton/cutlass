@@ -1,5 +1,5 @@
 """Run MODNet under onnxruntime on one frame, and save what the vision
-crate's portrait test checks burn against.
+crate's portrait test checks against.
 
     uv run --with onnxruntime --with numpy --with safetensors \
         python -I scripts/portrait_reference.py model.onnx OUT.safetensors

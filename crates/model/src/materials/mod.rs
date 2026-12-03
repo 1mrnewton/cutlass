@@ -6,6 +6,7 @@ use crate::id::MaterialId;
 mod adjust;
 mod audio;
 mod beat;
+mod camera;
 mod caption;
 mod color;
 mod draft;
@@ -22,12 +23,16 @@ mod words;
 pub use adjust::{MaterialHsl, MaterialPictureAdjust};
 pub use audio::{MaterialAudio, MaterialAudioFade};
 pub use beat::{
-    VisibleBeat, beat_timeline_time, new_beats, segment_beats, set_user_beats, source_time_at,
-    track_holds_beats, user_beats, visible_beats,
+    BEAT_NEAR, VisibleBeat, beat_timeline_time, beats_to_mark, new_beats, segment_beats,
+    set_user_beats, source_time_at, track_holds_beats, user_beats, visible_beats,
+};
+pub use camera::{
+    CAMERA_FRAME_MM, CAMERA_LENS_MM, CAMERA_TYPE, MOST_BLADES, MaterialCamera, blades_read,
+    field_of_view, lens_for_view,
 };
 pub use caption::{CaptionTemplateInfo, Kept, SubtitleKeywords, TextRange, keywords_in_ranges};
 pub use color::{MaterialCanvas, MaterialColorConfig};
-pub use draft::MaterialDraft;
+pub use draft::{COMBINATION_KIND, MaterialDraft};
 pub use effect::{
     BloomParams, MAX_GLOW_LEAN, MaterialAnimations, MaterialEffect, MaterialPluginEffect,
     MaterialVideoEffect, StickerAnimation, segment_bloom,
@@ -42,12 +47,12 @@ pub use rich::{
 };
 pub use shape::{
     MaterialShape, SHAPE_ARROW, SHAPE_CONTOUR, SHAPE_FILL, SHAPE_LINE, SHAPE_LINE_WIDTH, SHAPE_PEN,
-    SHAPE_SHADOW, SHAPE_SIZE, SHAPE_STROKE_WIDTH, ShapeKind, ShapePoint,
+    SHAPE_SHADOW, SHAPE_SIZE, SHAPE_STROKE_WIDTH, ShapeGradient, ShapeKind, ShapePoint,
 };
 pub use speed::{
     ConstantSpeedError, CurveSpeed, MaterialSpeed, SpeedPoint, SpeedPreset,
     constant_target_duration, curve_speed_at, curve_speed_factor, curve_target_duration,
-    split_curve,
+    segment_speed_curve, split_curve,
 };
 pub use text::{
     Bubble, CAPTION_STYLE_KEYS, MAX_CURVE, MAX_FONT_AXES, MaterialText, TEXT_BOLD_WIDTH,
@@ -126,6 +131,10 @@ pub struct Materials {
     pub audio_pitch_shifts: Vec<RawMaterial>,
     #[serde(default)]
     pub video_trackings: Vec<RawMaterial>,
+    /// Camera tracking records, one per clip whose picture holds a subject
+    /// still ([`crate::LOCK_OBJECT`]).
+    #[serde(default)]
+    pub lock_objects: Vec<RawMaterial>,
     #[serde(default)]
     pub hsl: Vec<MaterialHsl>,
     #[serde(default)]
@@ -186,6 +195,10 @@ pub struct Materials {
     pub video_strokes: Vec<RawMaterial>,
     #[serde(default)]
     pub video_radius: Vec<RawMaterial>,
+    /// Camera clips' settings, a pool of this editor's own; not written
+    /// when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cameras: Vec<MaterialCamera>,
     /// Pool names this build has not listed.
     #[serde(flatten, default)]
     pub extra_pools: Map<String, Value>,
@@ -209,6 +222,7 @@ pub enum MaterialRef<'a> {
     VideoEffect(&'a MaterialVideoEffect),
     Shape(&'a MaterialShape),
     Color(&'a MaterialColorConfig),
+    Camera(&'a MaterialCamera),
     Other(&'a RawMaterial),
     /// An item in a pool this model does not list.
     Extra(&'a Value),
@@ -244,6 +258,7 @@ macro_rules! each_pool {
                 audio_pannings, MaterialRef::Other;
                 audio_pitch_shifts, MaterialRef::Other;
                 video_trackings, MaterialRef::Other;
+                lock_objects, MaterialRef::Other;
                 hsl, MaterialRef::Hsl;
                 color_curves, MaterialRef::Other;
                 hsl_curves, MaterialRef::Other;
@@ -273,7 +288,8 @@ macro_rules! each_pool {
                 multi_language_refs, MaterialRef::Other;
                 video_shadows, MaterialRef::Other;
                 video_strokes, MaterialRef::Other;
-                video_radius, MaterialRef::Other
+                video_radius, MaterialRef::Other;
+                cameras, MaterialRef::Camera
         )
     };
 }

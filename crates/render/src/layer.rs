@@ -16,7 +16,7 @@
 
 use cutlass_decode::Surface;
 use cutlass_effects::Step;
-use cutlass_gpu::{Affine, Placement, ToneCurve, YuvMatrix, YuvTone};
+use cutlass_gpu::{Affine, Placement, Projective, ToneCurve, YuvMatrix, YuvTone};
 
 use crate::pool::{Bind, Pool, TextureKey};
 use crate::{CANVAS_FORMAT, RenderError};
@@ -140,6 +140,15 @@ pub enum Layer<'a> {
     },
     /// An effect over everything drawn before it in the same list.
     Effect(&'a [Step], Option<&'a cutlass_effects::CanvasMasks>),
+    /// A body effect over everything drawn before it in the same list: its
+    /// steps read `subject`, layers drawn on a canvas the size of this one
+    /// whose alpha is the subject of the clip the effect is bound to,
+    /// shown only inside `mask` when it has one.
+    BodyEffect {
+        steps: &'a [Step],
+        subject: Vec<Layer<'a>>,
+        mask: Option<&'a cutlass_effects::CanvasMasks>,
+    },
     /// Colour work (a chroma key, grades, adjust sliders, a LUT) over
     /// everything drawn before it in the same list, shown only inside
     /// `mask` when it has one. `seed` moves the grain.
@@ -154,6 +163,10 @@ pub enum Layer<'a> {
     /// Everything drawn before it in the same list, kept only where a
     /// clip's selection is.
     Select(crate::Selected<'a>),
+    /// Everything drawn before it in the same list, softened as a clip off
+    /// the camera's focus is: each pixel the mean of a disc as wide as the
+    /// field says there, for the full canvas.
+    Defocus(cutlass_eval::DefocusField),
     /// Everything drawn before it in the same list, lit again from a depth
     /// picture stretched to the canvas. It reads the canvas at the size it
     /// is drawn, so it belongs on a [`Layer::Nested`] canvas, which is
@@ -169,6 +182,10 @@ pub enum Layer<'a> {
         mode: cutlass_effects::BlendMode,
         layers: Vec<Layer<'a>>,
     },
+    /// `layers` drawn on a canvas the size of this one, then taken away
+    /// from everything drawn before it in the same list where they cover
+    /// it.
+    Erase(Vec<Layer<'a>>),
     /// Moment `t` of a built-in transition from `outgoing` to `incoming`,
     /// both the size of the canvas, drawn as a picture over the whole
     /// canvas.
@@ -207,216 +224,10 @@ pub(crate) struct Uploaded {
     pub(crate) interleaved: bool,
 }
 
-const SHADER: &str = r"
-struct Params {
-    picture_x: vec4<f32>,
-    picture_y: vec4<f32>,
-    oriented_x: vec4<f32>,
-    oriented_y: vec4<f32>,
-    texture_x: vec4<f32>,
-    texture_y: vec4<f32>,
-    // Picture width and height, oriented width and height.
-    sizes: vec4<f32>,
-    // Texture width and height, opacity, kind: 0 rgba, 1 yuv, 2 yuv with
-    // Cb and Cr interleaved in one texture.
-    source: vec4<f32>,
-    // Tone after the matrix: source curve, destination curve (0 Rec.709,
-    // 1 HLG, 2 PQ), PQ reference nits, and 1 when it changes the sample.
-    tone: vec4<f32>,
-    // Linear gamut adaptation rows; w is 1 on the first row when there is
-    // one. On the second row w is the matrix of a yuv picture (0 BT.709,
-    // 1 BT.601, 2 BT.2020), and on the third 1 when its samples are full
-    // range.
-    adapt_r: vec4<f32>,
-    adapt_g: vec4<f32>,
-    adapt_b: vec4<f32>,
-};
-
-@group(0) @binding(0) var<uniform> params: Params;
-@group(0) @binding(1) var tex0: texture_2d<f32>;
-@group(0) @binding(2) var tex1: texture_2d<f32>;
-@group(0) @binding(3) var tex2: texture_2d<f32>;
-
-struct Out {
-    @builtin(position) position: vec4<f32>,
-};
-
-@vertex
-fn vs(@builtin(vertex_index) index: u32) -> Out {
-    // One triangle that covers the whole canvas.
-    let x = f32((index << 1u) & 2u) * 2.0 - 1.0;
-    let y = f32(index & 2u) * 2.0 - 1.0;
-    var out: Out;
-    out.position = vec4<f32>(x, y, 0.0, 1.0);
-    return out;
-}
-
-fn map(row_x: vec4<f32>, row_y: vec4<f32>, p: vec2<f32>) -> vec2<f32> {
-    let q = vec3<f32>(p, 1.0);
-    return vec2<f32>(dot(row_x.xyz, q), dot(row_y.xyz, q));
-}
-
-// The curves in the color crate's transfer module.
-const HLG_A: f32 = 0.17883277;
-const HLG_B: f32 = 0.28466892;
-const HLG_C: f32 = 0.55991073;
-const PQ_C1: f32 = 0.8359375;
-const PQ_C2: f32 = 18.8515625;
-const PQ_C3: f32 = 18.6875;
-const PQ_M1: f32 = 0.1593017578125;
-const PQ_M2: f32 = 78.84375;
-
-fn decode_curve(encoded: vec3<f32>, curve: f32, nits: f32) -> vec3<f32> {
-    let e = clamp(encoded, vec3<f32>(0.0), vec3<f32>(1.0));
-    if (curve < 0.5) {
-        return select(
-            pow((e + 0.099) / 1.099, vec3<f32>(1.0 / 0.45)),
-            e / 4.5,
-            e < vec3<f32>(0.081),
-        );
-    }
-    if (curve < 1.5) {
-        return select(
-            (exp((e - HLG_C) / HLG_A) + HLG_B) / 12.0,
-            e * e / 3.0,
-            e <= vec3<f32>(0.5),
-        );
-    }
-    let raised = pow(e, vec3<f32>(1.0 / PQ_M2));
-    let ratio = max(raised - PQ_C1, vec3<f32>(0.0)) / (PQ_C2 - PQ_C3 * raised);
-    let light = select(10000.0 * pow(ratio, vec3<f32>(1.0 / PQ_M1)), vec3<f32>(0.0), raised <= vec3<f32>(PQ_C1));
-    return clamp(light / nits, vec3<f32>(0.0), vec3<f32>(1.0));
-}
-
-fn encode_curve(linear: vec3<f32>, curve: f32, nits: f32) -> vec3<f32> {
-    let l = clamp(linear, vec3<f32>(0.0), vec3<f32>(1.0));
-    if (curve < 0.5) {
-        return select(1.099 * pow(l, vec3<f32>(0.45)) - 0.099, 4.5 * l, l < vec3<f32>(0.018));
-    }
-    if (curve < 1.5) {
-        return select(
-            HLG_A * log(max(12.0 * l - HLG_B, vec3<f32>(1.0e-6))) + HLG_C,
-            sqrt(3.0 * l),
-            l <= vec3<f32>(1.0 / 12.0),
-        );
-    }
-    let y = clamp(l * nits / 10000.0, vec3<f32>(0.0), vec3<f32>(1.0));
-    let ym = pow(y, vec3<f32>(PQ_M1));
-    let signal = pow((PQ_C1 + PQ_C2 * ym) / (1.0 + PQ_C3 * ym), vec3<f32>(PQ_M2));
-    return select(signal, vec3<f32>(0.0), l * nits <= vec3<f32>(0.0));
-}
-
-fn tone(rgb: vec3<f32>) -> vec3<f32> {
-    if (params.tone.w < 0.5) {
-        return rgb;
-    }
-    var linear = decode_curve(rgb, params.tone.x, params.tone.z);
-    if (params.adapt_r.w > 0.5) {
-        linear = clamp(
-            vec3<f32>(
-                dot(params.adapt_r.xyz, linear),
-                dot(params.adapt_g.xyz, linear),
-                dot(params.adapt_b.xyz, linear),
-            ),
-            vec3<f32>(0.0),
-            vec3<f32>(1.0),
-        );
-    }
-    return encode_curve(linear, params.tone.y, params.tone.z);
-}
-
-fn outside(p: vec2<f32>, size: vec2<f32>) -> bool {
-    return p.x < 0.0 || p.y < 0.0 || p.x >= size.x || p.y >= size.y;
-}
-
-// Picture pixel `index`, through the crop and the file turn to the
-// texture. A pixel the crop leaves outside the source is clear.
-fn picture_pixel(index: vec2<f32>) -> vec4<f32> {
-    let oriented = map(params.oriented_x, params.oriented_y, index + 0.5);
-    if (outside(oriented, params.sizes.zw)) {
-        return vec4<f32>(0.0);
-    }
-    let stored = map(params.texture_x, params.texture_y, floor(oriented) + 0.5);
-    let size = params.source.xy;
-    let texel = vec2<i32>(clamp(floor(stored), vec2<f32>(0.0), size - 1.0));
-    if (params.source.w < 0.5) {
-        return textureLoad(tex0, texel, 0);
-    }
-    let chroma = texel / 2;
-    // The range and the matrix the stream names, as the CPU conversion:
-    // studio swing is (Y - 16) / 219 and (C - 128) / 224, full range
-    // Y / 255 and (C - 128) / 255.
-    var y = textureLoad(tex0, texel, 0).r * 255.0;
-    var cbcr = vec2<f32>(textureLoad(tex1, chroma, 0).r, textureLoad(tex2, chroma, 0).r);
-    if (params.source.w > 1.5) {
-        cbcr = textureLoad(tex1, chroma, 0).rg;
-    }
-    var cb = cbcr.x * 255.0 - 128.0;
-    var cr = cbcr.y * 255.0 - 128.0;
-    if (params.adapt_b.w > 0.5) {
-        y = y / 255.0;
-        cb = cb / 255.0;
-        cr = cr / 255.0;
-    } else {
-        y = (y - 16.0) / 219.0;
-        cb = cb / 224.0;
-        cr = cr / 224.0;
-    }
-    var kr = 0.2126;
-    var kb = 0.0722;
-    if (params.adapt_g.w > 1.5) {
-        kr = 0.2627;
-        kb = 0.0593;
-    } else if (params.adapt_g.w > 0.5) {
-        kr = 0.299;
-        kb = 0.114;
-    }
-    let kg = 1.0 - kr - kb;
-    let rgb = tone(clamp(
-        vec3<f32>(
-            y + 2.0 * (1.0 - kr) * cr,
-            y - 2.0 * kb * (1.0 - kb) / kg * cb - 2.0 * kr * (1.0 - kr) / kg * cr,
-            y + 2.0 * (1.0 - kb) * cb,
-        ),
-        vec3<f32>(0.0),
-        vec3<f32>(1.0),
-    ));
-    // Each channel is stored as a byte, as the CPU picture holds it.
-    return vec4<f32>(round(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0) / 255.0, 1.0);
-}
-
-@fragment
-fn fs(in: Out) -> @location(0) vec4<f32> {
-    // `position.xy` is the canvas pixel center, and `picture` the matching
-    // point of the placed picture, where pixel i spans i to i + 1.
-    let picture = map(params.picture_x, params.picture_y, in.position.xy);
-    if (outside(picture, params.sizes.xy)) {
-        discard;
-    }
-    // Bilinear between the four nearest pixel centers, the edge pixel
-    // repeated past the edge.
-    let at = picture - 0.5;
-    let base = floor(at);
-    let weight = at - base;
-    let last = params.sizes.xy - 1.0;
-    let near = clamp(base, vec2<f32>(0.0), last);
-    let far = clamp(base + 1.0, vec2<f32>(0.0), last);
-    let top = mix(
-        picture_pixel(near),
-        picture_pixel(vec2<f32>(far.x, near.y)),
-        weight.x,
-    );
-    let bottom = mix(
-        picture_pixel(vec2<f32>(near.x, far.y)),
-        picture_pixel(far),
-        weight.x,
-    );
-    return mix(top, bottom, weight.y) * params.source.z;
-}
-";
+const SHADER: &str = include_str!("../shaders/layer.wgsl");
 
 /// Bytes in [`SHADER`]'s `Params`.
-const PARAMS: u64 = 12 * 16;
+const PARAMS: u64 = 13 * 16;
 
 pub(crate) struct Pipelines {
     pipeline: wgpu::RenderPipeline,
@@ -604,6 +415,15 @@ impl Pipelines {
                 0.0,
             ]
         };
+        let projective_row = |map: Projective, index: usize| {
+            let m = map.0;
+            [
+                m[index * 3] as f32,
+                m[index * 3 + 1] as f32,
+                m[index * 3 + 2] as f32,
+                0.0,
+            ]
+        };
         let tone = uploaded.tone;
         let curve = |curve| match curve {
             ToneCurve::Rec709 => 0.0,
@@ -616,9 +436,9 @@ impl Pipelines {
             let r = adapt[index];
             [r[0] as f32, r[1] as f32, r[2] as f32, flag]
         };
-        let values: [[f32; 4]; 12] = [
-            row(placement.to_picture, 0),
-            row(placement.to_picture, 1),
+        let values: [[f32; 4]; 13] = [
+            projective_row(placement.to_picture, 0),
+            projective_row(placement.to_picture, 1),
             row(placement.to_oriented, 0),
             row(placement.to_oriented, 1),
             row(placement.to_texture, 0),
@@ -655,6 +475,7 @@ impl Pipelines {
                 },
             ),
             adapt_row(2, if tone.full_range { 1.0 } else { 0.0 }),
+            projective_row(placement.to_picture, 2),
         ];
         let mut bytes = Vec::with_capacity(PARAMS as usize);
         for value in values.iter().flatten() {

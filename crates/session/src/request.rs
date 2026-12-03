@@ -31,6 +31,27 @@ pub struct SubtitleCue {
     pub words: WordColumns,
 }
 
+/// The speech model and the language a caption's words were heard with,
+/// recorded on the caption so hearing it again uses the same ones. An empty
+/// field records nothing.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HeardBy {
+    /// The model's id in the speech catalogue.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    /// The language code the words were heard in, such as `en`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub language: String,
+}
+
+impl HeardBy {
+    /// Serde's skip test: nothing recorded.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.model.is_empty() && self.language.is_empty()
+    }
+}
+
 /// Which edge of a segment a trim moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -79,6 +100,14 @@ pub enum Request {
         edge: TrimEdge,
         time: Micros,
     },
+    /// Play another stretch of the media in the same place: the clip keeps
+    /// its timeline start and length, and its source starts at
+    /// `source_start`. The source length, speed and keys stay. The
+    /// picture's own sound, when it is a clip of its own, slips with it.
+    Slip {
+        segment_id: SegmentId,
+        source_start: Micros,
+    },
     /// Replace the recognized words and the current words on one text material.
     ///
     /// Word times are milliseconds. The caption string becomes those words
@@ -105,6 +134,9 @@ pub enum Request {
         /// The font file the caption is set in, as `AddText`'s `face`.
         #[serde(default)]
         face: String,
+        /// The model and language that heard `words`. Boxed, as `span`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        heard: Option<Box<HeardBy>>,
     },
     /// Place subtitle cues as captions on a new text lane `track_id`.
     ///
@@ -135,6 +167,10 @@ pub enum Request {
         /// The font file a line takes when `like` has none.
         #[serde(default)]
         face: String,
+        /// The model and language that heard `lines`. Boxed, as
+        /// `AddCaption`'s `span`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        heard: Option<Box<HeardBy>>,
     },
     /// Place the picture's sound on an audio clip linked to `source_id`.
     ///
@@ -198,6 +234,9 @@ pub enum Request {
         owner: SegmentId,
         dependent: SegmentId,
     },
+    /// Drop every linkage pair `segment_id` is in, as owner or dependent.
+    /// A segment in no pair is refused.
+    Unlink { segment_id: SegmentId },
     /// Remove one segment. An owner takes its dependents with it when follow is on.
     Remove { segment_id: SegmentId },
     /// Store the reverse flag and the path on the video material. This does not seek.
@@ -263,6 +302,9 @@ pub enum Request {
     /// Store fade-in and fade-out durations. The segment volume stays.
     SetFade {
         segment_id: SegmentId,
+        /// The new fade record's id when the clip has none; left empty, one
+        /// is made from the clip's id.
+        #[serde(default)]
         fade_id: MaterialId,
         fade_in: Micros,
         fade_out: Micros,
@@ -509,6 +551,18 @@ pub enum Request {
         content: String,
         face: String,
     },
+    /// Place a new clip of one `color` (`#RRGGBB`) from `start` for
+    /// `duration` on picture row `track_id`, a video row made when it is
+    /// missing. Flat it fills the canvas; put in 3D it is a card the
+    /// canvas's size.
+    AddColor {
+        track_id: TrackId,
+        segment_id: SegmentId,
+        material_id: MaterialId,
+        start: Micros,
+        duration: Micros,
+        color: String,
+    },
     /// Place a new `kind` shape from `start` for `duration` on `track_id`,
     /// a sticker row made when it is missing.
     AddShape {
@@ -546,6 +600,12 @@ pub enum Request {
         color: String,
         opacity: f64,
     },
+    /// Fill the shape from its fill colour to `gradient`'s end colour, or
+    /// flat with `None`.
+    SetShapeGradient {
+        segment_id: SegmentId,
+        gradient: Option<cutlass_model::ShapeGradient>,
+    },
     /// Stroke the shape's outline `width` canvas pixels wide in `color` at
     /// `opacity`, solid (0), dashed (1) or dotted (2). A width of 0 takes
     /// the stroke off.
@@ -570,6 +630,12 @@ pub enum Request {
         distance: f64,
         angle: f64,
         opacity: f64,
+    },
+    /// Fade the shape's edge out over `softness` canvas pixels, 0 to 512;
+    /// a soft circle is a glow. 0 makes the edge hard again.
+    SetShapeSoftness {
+        segment_id: SegmentId,
+        softness: f64,
     },
     /// Place the bundled effect `effect_id`, such as `recipe/shake`, from
     /// `start` for `duration`. `track_id` is created as an effect row when
@@ -615,6 +681,75 @@ pub enum Request {
         start: Micros,
         duration: Micros,
     },
+    /// Put a camera from `start` for `duration` on `track_id`, a camera row
+    /// made at the top when it is missing, its lens `lens` mm on a 36 mm
+    /// frame (50 sees the canvas as it is). The top camera at a time sees
+    /// every clip in 3D. It stands where the default camera does: move it
+    /// with [`Request::SetPosition`], [`Request::SetSpace`] (depth, tilt
+    /// looking up, turn looking right) and [`Request::SetRotation`] (roll),
+    /// and key it like any clip; `KFTypeCameraLens` keys the lens.
+    ///
+    /// With `preset`, a Cutlass camera move (`cutlass-camera-push-in` and
+    /// the rest of [`cutlass_model::CAMERA_PRESETS`]) plays across it, and
+    /// the picture clips under it are put in 3D so it sees them. When
+    /// none of them is off the canvas plane yet, their rows are spread in
+    /// depth, the bottom row farthest, each sized and placed so the camera
+    /// at rest sees them as they were flat, and the camera draws the rows
+    /// behind the top one a little softer the farther back they are (a
+    /// blur of 0.3, focused on the canvas plane; see
+    /// [`Request::SetCameraFocus`]).
+    AddCamera {
+        track_id: TrackId,
+        segment_id: SegmentId,
+        material_id: MaterialId,
+        start: Micros,
+        duration: Micros,
+        lens: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preset: Option<String>,
+    },
+    /// Play a Cutlass camera move across the camera clip, or take it off
+    /// with `None`. The clips it sees are left as they are.
+    SetCameraPreset {
+        segment_id: SegmentId,
+        preset: Option<String>,
+    },
+    /// Set a camera clip's lens, in mm on a 36 mm frame.
+    SetCameraLens { segment_id: SegmentId, lens: f64 },
+    /// Set what a camera clip keeps sharp: `depth` in the scene in half
+    /// canvas widths toward the viewer, as a clip's depth is (0 is the
+    /// canvas plane), and `blur` from 0 (all sharp) to 1, how soft the
+    /// clips off that depth are drawn. `KFTypeCameraFocus` and
+    /// `KFTypeCameraBlur` key them.
+    SetCameraFocus {
+        segment_id: SegmentId,
+        depth: f64,
+        blur: f64,
+    },
+    /// Set the blades of a camera clip's iris, which shape what it draws
+    /// off its focus: 0 for a round opening, else 3 to 9, straight edges
+    /// with a corner at the top.
+    SetCameraBlades { segment_id: SegmentId, blades: u8 },
+    /// Draw the clip in 3D (`on`) or flat, with its depth `z` toward the
+    /// viewer in half canvas widths and its tilts in degrees: `rotation_x`
+    /// tips its top away, `rotation_y` turns its right edge away. On a
+    /// camera they are its depth, its tilt looking up and its turn looking
+    /// right, and it stays in 3D. Flat, the values are kept.
+    SetSpace {
+        segment_id: SegmentId,
+        on: bool,
+        z: f64,
+        rotation_x: f64,
+        rotation_y: f64,
+    },
+    /// Put the point a clip in 3D tilts and turns about `depth` toward the
+    /// viewer from the card, in half canvas widths: 0 is the card's own
+    /// pivot, and a negative depth a point behind it, round which a turn
+    /// swings the card as a carousel's cards go round. Not on a camera.
+    SetPivotDepth { segment_id: SegmentId, depth: f64 },
+    /// Leave a clip in 3D out while the camera sees its back (`hide`), or
+    /// draw its back mirrored as before. Not on a camera.
+    SetHideBack { segment_id: SegmentId, hide: bool },
     /// Put the bundled filter `filter_id`, such as `look/warm`, from `start`
     /// for `duration` on `track_id`, a filter row made when it is missing.
     /// It runs over every picture below it; its strength is set with
@@ -655,6 +790,42 @@ pub enum Request {
         x: f64,
         y: f64,
         luma: f64,
+    },
+    /// Give each clip of `to` the colour work of `from` in place of its
+    /// own: the Adjust sliders, HSL, curves, wheels and LUT, each copy
+    /// named from `material_ids` in turn (one a part a clip). Their own
+    /// colour keys come off. A clip on a locked row, or one that takes no
+    /// colour, is passed over.
+    ApplyGrade {
+        from: SegmentId,
+        to: Vec<SegmentId>,
+        material_ids: Vec<MaterialId>,
+    },
+    /// Give each clip of `to` the colour work `parts` (a colour preset's)
+    /// in place of its own, each copy named from `material_ids` in turn
+    /// (one a part a clip). Their own colour keys come off. A clip on a
+    /// locked row, or one that takes no colour, is passed over.
+    SetGrade {
+        to: Vec<SegmentId>,
+        parts: Vec<crate::GradePart>,
+        material_ids: Vec<MaterialId>,
+    },
+    /// Hold skin colours back from the clip's LUT, so faces stay natural,
+    /// or stop. The LUT is stored again as `material_id`.
+    SetLutSkin {
+        segment_id: SegmentId,
+        material_id: MaterialId,
+        protect: bool,
+    },
+    /// Correct the clip's colour cast and exposure: `measured` holds the
+    /// Adjust sliders by name at full intensity (`None` keeps what the
+    /// clip measured), played at `intensity` from 0 to 1; 0 takes it off.
+    /// The sliders themselves stay as they are.
+    SetColorCorrection {
+        segment_id: SegmentId,
+        material_id: MaterialId,
+        measured: Option<std::collections::BTreeMap<String, f64>>,
+        intensity: f64,
     },
     /// Put a LUT on the clip: `cube` is a `.cube` file's text, kept on the
     /// clip under `name`. `None` keeps the clip's table and sets its
@@ -747,6 +918,14 @@ pub enum Request {
         material_id: MaterialId,
         matting: Option<cutlass_effects::Matting>,
     },
+    /// AI remove: set what the video clip has taken out (picks followed
+    /// through the clip, and how far the hole grows), or take it off with
+    /// `None`. The filled frames are made by a job after.
+    SetRemoval {
+        segment_id: SegmentId,
+        material_id: MaterialId,
+        removal: Option<cutlass_effects::Removal>,
+    },
     /// Make `followers` (video, sticker or text clips) follow the video clip
     /// `target` along `path`, the target's corners on the canvas frame by
     /// frame. Each follower keeps its offset from the target at `anchor`,
@@ -763,7 +942,34 @@ pub enum Request {
         /// frame (-1 to 1, y up).
         #[serde(default)]
         masks: Vec<TrackedMask>,
+        /// Whether the followers grow with the target and keep their gap
+        /// to it in proportion; both when left out.
+        #[serde(default)]
+        with: cutlass_model::FollowWith,
     },
+    /// Camera tracking: move video clip `segment_id`'s own picture so the
+    /// subject along `path`, its corners on the canvas frame by frame as
+    /// the clip is drawn without camera tracking, holds still where it is
+    /// at `anchor`. `with` zooms to hide the picture's edges, keeps the
+    /// subject's size, and blurs a copy of the picture behind it (stored
+    /// as canvas `canvas_id` when the clip has none). The path is kept as
+    /// the `lock_object` record `lock_id`, which replaces any the clip had,
+    /// and the clip's Auto reframe goes, as the two cannot both move it.
+    LockObject {
+        segment_id: SegmentId,
+        lock_id: MaterialId,
+        anchor: Micros,
+        path: cutlass_model::TrackPath,
+        /// Half the clip's picture across and up on the canvas at scale 1,
+        /// in canvas halves: what Fit to canvas covers the canvas with.
+        picture: (f64, f64),
+        #[serde(default)]
+        with: cutlass_model::LockWith,
+        canvas_id: MaterialId,
+    },
+    /// Stop camera tracking on `segment_id`: the keys it wrote go, with
+    /// its record and the blurred backdrop it added.
+    Unlock { segment_id: SegmentId },
     /// Stop `segment_id` following the track it lists, and take off the
     /// keys the track wrote: its pose keys, or its mask's when its mask
     /// followed.
@@ -840,7 +1046,7 @@ pub enum Request {
     /// Ease the span that ends at the key `offset` from the clip's start
     /// along the Graphs panel curve named `graph`, or make it straight with
     /// `None`. Only the keys on `properties` are eased; none eases every
-    /// pose key, as before.
+    /// pose key there, or every key there when no pose key is.
     SetKeyframeGraph {
         segment_id: SegmentId,
         offset: Micros,
@@ -859,14 +1065,22 @@ pub enum Request {
     /// Change the picture's place, size, and turn at `offset` from the
     /// clip's start. Each part that changed is keyed there when it already
     /// has keys and stored, as the three requests above do, when it has
-    /// none. A part that did not change is left alone.
+    /// none. A part that did not change, or is `None`, is left alone. With
+    /// `key` each part given is keyed there whether or not it has keys yet
+    /// or changed, so two of them start an animation.
     KeyPose {
         segment_id: SegmentId,
         offset: Micros,
-        x: f64,
-        y: f64,
-        scale: f64,
-        rotation: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scale: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rotation: Option<f64>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        key: bool,
     },
     /// Add a material to the library. This does not place a segment.
     Import { medium: ImportedMedium },
@@ -968,7 +1182,12 @@ pub enum Request {
         canvas_id: MaterialId,
     },
     /// Store the project frame rate. `drop_frame` is a timecode label.
-    SetFrameRate { fps: f64, drop_frame: bool },
+    SetFrameRate {
+        fps: f64,
+        /// The drop-frame timecode label; off when left out.
+        #[serde(default)]
+        drop_frame: bool,
+    },
     /// Store the drop-frame timecode label. The frame rate stays.
     SetDropFrame { on: bool },
     /// Store the project color space. The preview is not retinted.
@@ -1118,4 +1337,12 @@ impl From<TrackedMaskForm> for TrackedMask {
             },
         }
     }
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
+const fn is_false(value: &bool) -> bool {
+    !*value
 }

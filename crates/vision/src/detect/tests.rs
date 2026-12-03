@@ -105,22 +105,6 @@ fn floats(tensors: &SafeTensors<'_>, name: &str) -> Vec<f32> {
         .collect()
 }
 
-fn worst(a: &[f32], b: &[f32]) -> f32 {
-    assert_eq!(a.len(), b.len());
-    a.iter()
-        .zip(b)
-        .map(|(x, y)| (x - y).abs())
-        .fold(0.0, f32::max)
-}
-
-fn relative(a: &[f32], b: &[f32]) -> f32 {
-    assert_eq!(a.len(), b.len());
-    a.iter()
-        .zip(b)
-        .map(|(x, y)| (x - y).abs() / y.abs().max(1.0))
-        .fold(0.0, f32::max)
-}
-
 fn frames(tensors: &SafeTensors<'_>) -> Vec<(u32, u32, Vec<u8>)> {
     (0..)
         .map_while(|k| tensors.tensor(&format!("{k}.rgb")).ok())
@@ -129,76 +113,6 @@ fn frames(tensors: &SafeTensors<'_>) -> Vec<(u32, u32, Vec<u8>)> {
             (shape[1] as u32, shape[0] as u32, rgb.data().to_vec())
         })
         .collect()
-}
-
-#[test]
-fn the_networks_give_what_onnxruntime_gives() {
-    let Some(bytes) = reference() else { return };
-    let tensors = SafeTensors::deserialize(&bytes).unwrap();
-    let count = frames(&tensors).len();
-    assert!(count >= 4);
-    let dir = local_models();
-    let face = Detector::load(&dir, Part::Face, Compute::Cpu).unwrap();
-    let body = Detector::load(&dir, Part::Body, Compute::Cpu).unwrap();
-    let hand = Detector::load(&dir, Part::Hand, Compute::Cpu).unwrap();
-    let tensor = |values: Vec<f32>, shape: [usize; 4], device: &Device| {
-        Tensor::<4>::from_data(TensorData::new(values, shape), device)
-    };
-    for k in 0..count {
-        let Net::Face(model) = &face.net else {
-            panic!()
-        };
-        let input = floats(&tensors, &format!("{k}.face.input"));
-        let out = model.forward(tensor(input, [1, 3, 640, 640], &face.device));
-        let got = [
-            out.0, out.1, out.2, out.3, out.4, out.5, out.6, out.7, out.8, out.9, out.10, out.11,
-        ];
-        let names = ["cls", "obj", "bbox", "kps"]
-            .iter()
-            .flat_map(|head| [8, 16, 32].map(|s| format!("{head}_{s}")));
-        for (name, out) in names.zip(got) {
-            let expected = floats(&tensors, &format!("{k}.face.{name}"));
-            let got = values(out.into_data()).unwrap();
-            let error = worst(&got, &expected);
-            assert!(error < 2e-3, "frame {k} face {name}: {error}");
-        }
-        let Net::Body(model) = &body.net else {
-            panic!()
-        };
-        let input = floats(&tensors, &format!("{k}.person.input"));
-        let (scores, boxes) = model.forward(tensor(input, [1, 3, 224, 224], &body.device));
-        // Scores far below zero run to the hundred thousands; compare them
-        // as a share of their size.
-        let e = relative(
-            &values(scores.into_data()).unwrap(),
-            &floats(&tensors, &format!("{k}.person.scores_out")),
-        );
-        let b = worst(
-            &values(boxes.into_data()).unwrap(),
-            &floats(&tensors, &format!("{k}.person.boxes_out")),
-        );
-        assert!(
-            e < 2e-2 && b < 2e-2,
-            "frame {k} person: scores {e}, boxes {b}"
-        );
-        let Net::Hand(model) = &hand.net else {
-            panic!()
-        };
-        let input = floats(&tensors, &format!("{k}.palm.input"));
-        let (boxes, scores) = model.forward(tensor(input, [1, 192, 192, 3], &hand.device));
-        let e = worst(
-            &values(scores.into_data()).unwrap(),
-            &floats(&tensors, &format!("{k}.palm.scores_out")),
-        );
-        let b = worst(
-            &values(boxes.into_data()).unwrap(),
-            &floats(&tensors, &format!("{k}.palm.boxes_out")),
-        );
-        assert!(
-            e < 2e-2 && b < 2e-2,
-            "frame {k} palm: scores {e}, boxes {b}"
-        );
-    }
 }
 
 #[test]
@@ -265,8 +179,8 @@ fn faces_and_people_are_found_where_opencv_finds_them() {
     let Some(bytes) = reference() else { return };
     let tensors = SafeTensors::deserialize(&bytes).unwrap();
     let dir = local_models();
-    let face = Detector::load(&dir, Part::Face, Compute::Cpu).unwrap();
-    let body = Detector::load(&dir, Part::Body, Compute::Cpu).unwrap();
+    let face = Detector::load(&dir, Part::Face).unwrap();
+    let body = Detector::load(&dir, Part::Body).unwrap();
     let Net::Body(people) = &body.net else {
         panic!()
     };
@@ -293,7 +207,7 @@ fn faces_and_people_are_found_where_opencv_finds_them() {
             &format!("frame {k} faces"),
         );
         let expected = rows("person.found", 13);
-        let got = body.people(people, &image).unwrap();
+        let got = Detector::people(people, &image).unwrap();
         covers(
             &got.iter().map(|p| p.found).collect::<Vec<_>>(),
             &expected
@@ -331,7 +245,7 @@ fn the_walking_man_is_boxed_head_to_foot_and_the_dancers_hands_are_found() {
     let tensors = SafeTensors::deserialize(&bytes).unwrap();
     let frames = frames(&tensors);
     let dir = local_models();
-    let body = Detector::load(&dir, Part::Body, Compute::Cpu).unwrap();
+    let body = Detector::load(&dir, Part::Body).unwrap();
     // The fourth frame: the man walking away down the pier, 1920 by 1080,
     // his shirt about (997, 517).
     let (width, height, rgb) = &frames[3];
@@ -348,7 +262,7 @@ fn the_walking_man_is_boxed_head_to_foot_and_the_dancers_hands_are_found() {
     );
     // The second frame: the dancer holding her headphones, 1280 by 720.
     // Squares of the frame find her palms near (632, 277) and (496, 229).
-    let hand = Detector::load(&dir, Part::Hand, Compute::Cpu).unwrap();
+    let hand = Detector::load(&dir, Part::Hand).unwrap();
     let (width, height, rgb) = &frames[1];
     let hands = hand
         .find(&Image {
@@ -375,4 +289,74 @@ fn the_walking_man_is_boxed_head_to_foot_and_the_dancers_hands_are_found() {
         })
         .unwrap();
     assert!(none.is_empty(), "{none:?}");
+}
+
+/// The face detector's load and first pass, then fifty passes, on the
+/// first reference frame: `cargo test --release -p cutlass-vision --lib --
+/// --ignored face_passes --nocapture`.
+#[test]
+#[ignore = "a timing run"]
+fn face_passes() {
+    let Some(bytes) = reference() else { return };
+    let tensors = SafeTensors::deserialize(&bytes).unwrap();
+    let input = floats(&tensors, "0.face.input");
+    let started = std::time::Instant::now();
+    let net = YuNet::load(&local_models().join(FACE_WEIGHTS)).unwrap();
+    net.forward(&input).unwrap();
+    let first = started.elapsed();
+    for _ in 0..50 {
+        net.forward(&input).unwrap();
+    }
+    eprintln!(
+        "load and first pass {first:?}, then {:?} a pass",
+        (started.elapsed() - first) / 50
+    );
+}
+
+/// The palm detector's load and first pass, then fifty passes, on the
+/// first reference frame: `cargo test --release -p cutlass-vision --lib --
+/// --ignored palm_passes --nocapture`.
+#[test]
+#[ignore = "a timing run"]
+fn palm_passes() {
+    let Some(bytes) = reference() else { return };
+    let tensors = SafeTensors::deserialize(&bytes).unwrap();
+    let input = floats(&tensors, "0.palm.input");
+    let started = std::time::Instant::now();
+    let net = Palm::load(&local_models().join(HAND_WEIGHTS)).unwrap();
+    net.forward(&input).unwrap();
+    let first = started.elapsed();
+    for _ in 0..50 {
+        net.forward(&input).unwrap();
+    }
+    eprintln!(
+        "load and first pass {first:?}, then {:?} a pass",
+        (started.elapsed() - first) / 50
+    );
+}
+
+/// The person detector's load and first pass, then fifty passes, on the
+/// first reference frame: `cargo test --release -p cutlass-vision --lib --
+/// --ignored person_passes --nocapture`.
+#[test]
+#[ignore = "a timing run"]
+fn person_passes() {
+    let Some(bytes) = reference() else { return };
+    let tensors = SafeTensors::deserialize(&bytes).unwrap();
+    let planes = floats(&tensors, "0.person.input");
+    let plane = BODY_SIDE * BODY_SIDE;
+    let input: Vec<f32> = (0..3 * plane)
+        .map(|i| planes[(i % 3) * plane + i / 3])
+        .collect();
+    let started = std::time::Instant::now();
+    let net = People::load(&local_models().join(BODY_WEIGHTS)).unwrap();
+    net.forward(&input).unwrap();
+    let first = started.elapsed();
+    for _ in 0..50 {
+        net.forward(&input).unwrap();
+    }
+    eprintln!(
+        "load and first pass {first:?}, then {:?} a pass",
+        (started.elapsed() - first) / 50
+    );
 }

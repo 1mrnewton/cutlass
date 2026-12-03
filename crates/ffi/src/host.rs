@@ -20,6 +20,12 @@ impl Commands {
         Self { session }
     }
 
+    /// Count this session's revisions from `revision`.
+    pub fn start_at(&mut self, revision: u64) {
+        let session = std::mem::replace(&mut self.session, Session::open(Draft::empty("")));
+        self.session = session.starting_at(revision);
+    }
+
     /// The open draft.
     #[must_use]
     pub fn draft(&self) -> &Draft {

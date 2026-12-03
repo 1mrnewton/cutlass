@@ -47,9 +47,11 @@ pub fn set_fade(
         }
         return Ok(());
     }
-    if fade_id.is_empty() {
-        return Err(EditError::MissingMaterial);
-    }
+    let fade_id = if fade_id.is_empty() {
+        unused_fade_id(draft, segment_id)
+    } else {
+        fade_id.clone()
+    };
     if draft.materials.get(fade_id.as_str()).is_some() {
         return Err(EditError::DuplicateMaterial);
     }
@@ -64,6 +66,18 @@ pub fn set_fade(
         .extra_material_refs
         .push(fade_id.clone());
     Ok(())
+}
+
+/// `<clip>-fade`, or `<clip>-fade-2` and on when that is taken.
+fn unused_fade_id(draft: &Draft, segment_id: &SegmentId) -> MaterialId {
+    let base = format!("{}-fade", segment_id.as_str());
+    let mut id = base.clone();
+    let mut next = 2_u32;
+    while draft.materials.get(&id).is_some() {
+        id = format!("{base}-{next}");
+        next = next.saturating_add(1);
+    }
+    MaterialId::new(id)
 }
 
 #[cfg(test)]
@@ -146,6 +160,37 @@ mod tests {
             session.draft().materials.audio_fades[0].fade_out_duration,
             Micros(50_000)
         );
+    }
+
+    #[test]
+    fn a_fade_sent_without_an_id_is_named_after_its_clip() {
+        let mut draft = crate::edit::test_draft("D");
+        draft.tracks[0].id = TrackId::new("main");
+        draft.materials.audio_fades.push(MaterialAudioFade {
+            id: MaterialId::new("a-fade"),
+            ..MaterialAudioFade::default()
+        });
+        let mut session = Session::open(draft);
+        let request: Request = serde_json::from_str(
+            r#"{"op":"set_fade","segment_id":"a","fade_in":100000,"fade_out":0}"#,
+        )
+        .unwrap();
+        session
+            .apply(
+                0,
+                &[
+                    Request::Place {
+                        track_id: TrackId::new("main"),
+                        segment: Box::new(Segment::new("a", "media", TimeRange::new(0, 1_000_000))),
+                    },
+                    request,
+                ],
+            )
+            .unwrap();
+        // "a-fade" is taken, so the next free name.
+        let refs = &session.draft().tracks[0].segments[0].extra_material_refs;
+        assert_eq!(refs.last().map(MaterialId::as_str), Some("a-fade-2"));
+        assert_eq!(session.draft().materials.audio_fades.len(), 2);
     }
 
     #[test]

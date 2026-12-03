@@ -180,6 +180,182 @@ pub(crate) fn cover_size(
     }
 }
 
+/// `picture`, the size of the canvas, softened as a clip off the camera's
+/// focus is, as the GPU path draws it: each pixel the even mean of a disc
+/// around it as wide as `field` says there, the round opening of a lens.
+/// The disc is summed a row at a time, each row's span from that row's
+/// running sums; a span's two end pixels weigh the sixteenths of a pixel
+/// its half width runs past them, and the sum is divided by the total
+/// weight with the remainder dropped. Past an edge the picture is read
+/// mirrored, the edge itself not repeated.
+pub(crate) fn defocused(picture: CpuBytes, field: crate::gpu::DefocusField) -> CpuBytes {
+    let (width, height) = (picture.width(), picture.height());
+    let (Ok(w), Ok(h)) = (usize::try_from(width), usize::try_from(height)) else {
+        return picture;
+    };
+    if w == 0 || h == 0 {
+        return picture;
+    }
+    let src = picture.rgba();
+    // Each row's running sums: entry i sums the row's first i pixels.
+    let stride = w + 1;
+    let mut sums = vec![[0_u32; 4]; h * stride];
+    for y in 0..h {
+        for x in 0..w {
+            let pixel = &src[(y * w + x) * 4..(y * w + x) * 4 + 4];
+            let mut next = sums[y * stride + x];
+            for channel in 0..4 {
+                next[channel] += u32::from(pixel[channel]);
+            }
+            sums[y * stride + x + 1] = next;
+        }
+    }
+    let (wide, high) = (w as i64, h as i64);
+    let iris = crate::gpu::Iris::of(field.blades);
+    // One output row: each pixel's disc, a row of it at a time.
+    let draw_row = |y: usize, out: &mut [u8]| {
+        // The spans of the last radius met, top row first, `None` for a
+        // row the iris misses; neighbours mostly share one.
+        let mut spans: Vec<Option<(u32, u32)>> = Vec::new();
+        let mut spans_for = 0_u32;
+        for x in 0..w {
+            let radius = field.sixteenths(x as u32, y as u32);
+            if radius == 0 {
+                out[x * 4..x * 4 + 4].copy_from_slice(&src[(y * w + x) * 4..(y * w + x) * 4 + 4]);
+                continue;
+            }
+            if radius != spans_for {
+                let rows = (radius / 16) as i32;
+                spans.clear();
+                // Each pixel gathers its disc, so a bright point spreads
+                // into the disc turned over: the iris is read upside down
+                // for the point's shape to have its corner at the top.
+                spans.extend((-rows..=rows).map(|dy| {
+                    match &iris {
+                        Some(iris) => iris
+                            .span(radius, 16 * dy)
+                            .map(|span| (span / 16, span % 16)),
+                        None => Some(disc_span(radius, dy.unsigned_abs())),
+                    }
+                }));
+                spans_for = radius;
+            }
+            let (xi, yi) = (x as i64, y as i64);
+            let mut total = [0_u32; 4];
+            let mut weight = 0_u32;
+            let rows = i64::from(radius / 16);
+            for dy in -rows..=rows {
+                let Some((whole, part)) = spans[(dy + rows) as usize] else {
+                    continue;
+                };
+                let row = mirrored(yi + dy, high) as usize;
+                let running = &sums[row * stride..(row + 1) * stride];
+                let reach = i64::from(whole);
+                let line = &src[row * w * 4..(row + 1) * w * 4];
+                let (first, last) = (xi - reach - 1, xi + reach + 1);
+                if first >= 0 && last < wide {
+                    // All inside the row: no mirror to read through.
+                    let (from, to) = ((first + 1) as usize, last as usize);
+                    let (first, last) = (first as usize * 4, last as usize * 4);
+                    for channel in 0..4 {
+                        let inside = running[to][channel] - running[from][channel];
+                        let ends =
+                            u32::from(line[first + channel]) + u32::from(line[last + channel]);
+                        total[channel] += 16 * inside + part * ends;
+                    }
+                } else {
+                    let to = mirrored_sum(running, xi + reach + 1, wide);
+                    let from = mirrored_sum(running, xi - reach, wide);
+                    let (first, last) = (
+                        mirrored(first, wide) as usize * 4,
+                        mirrored(last, wide) as usize * 4,
+                    );
+                    for channel in 0..4 {
+                        let inside = (to[channel] - from[channel]) as u32;
+                        let ends =
+                            u32::from(line[first + channel]) + u32::from(line[last + channel]);
+                        total[channel] += 16 * inside + part * ends;
+                    }
+                }
+                weight += 16 * (2 * whole + 1) + 2 * part;
+            }
+            for channel in 0..4 {
+                out[x * 4 + channel] = (total[channel] / weight) as u8;
+            }
+        }
+    };
+    let mut out = vec![0_u8; src.len()];
+    // Rows split across the cores, each band its own.
+    let bands = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let band = h.div_ceil(bands.max(1)).max(1);
+    std::thread::scope(|scope| {
+        for (index, chunk) in out.chunks_mut(band * w * 4).enumerate() {
+            let draw_row = &draw_row;
+            scope.spawn(move || {
+                for (offset, row) in chunk.chunks_mut(w * 4).enumerate() {
+                    draw_row(index * band + offset, row);
+                }
+            });
+        }
+    });
+    CpuBytes::new(width, height, out).unwrap_or(picture)
+}
+
+/// The half width, in whole pixels and sixteenths over, of the row `rows`
+/// pixels off the middle of a disc `radius` sixteenths of a pixel each
+/// way: the most sixteenths whose square, with the row's own, is within
+/// the radius's.
+pub(crate) fn disc_span(radius: u32, rows: u32) -> (u32, u32) {
+    let off = 16 * rows;
+    let span = (radius * radius).saturating_sub(off * off).isqrt();
+    (span / 16, span % 16)
+}
+
+/// The sum of a row's pixels at indices below `index`, the row read
+/// mirrored past either end, from its `running` sums (entry i the sum of
+/// the first i pixels); below 0 the pixels from `index` to -1 count
+/// against it. One stretch out and back, 2(w - 1) long, repeats.
+pub(crate) fn mirrored_sum(running: &[[u32; 4]], index: i64, w: i64) -> [i64; 4] {
+    let at = |i: i64| running[i as usize].map(i64::from);
+    if w <= 1 {
+        return at(1).map(|first| first * index);
+    }
+    let period = 2 * (w - 1);
+    let (turns, rest) = (index.div_euclid(period), index.rem_euclid(period));
+    let (all, last, first) = (at(w), at(w - 1), at(1));
+    let partial = if rest <= w {
+        at(rest)
+    } else {
+        at(2 * w - 1 - rest)
+    };
+    let mut sum = [0_i64; 4];
+    for channel in 0..4 {
+        let round = all[channel] + last[channel] - first[channel];
+        let partial = if rest <= w {
+            partial[channel]
+        } else {
+            all[channel] + last[channel] - partial[channel]
+        };
+        sum[channel] = turns * round + partial;
+    }
+    sum
+}
+
+/// Index `index` of a line `length` long, mirrored past either end without
+/// repeating the end itself.
+pub(crate) fn mirrored(index: i64, length: i64) -> i64 {
+    if length <= 1 {
+        return 0;
+    }
+    let period = 2 * (length - 1);
+    let folded = index.rem_euclid(period);
+    if folded < length {
+        folded
+    } else {
+        period - folded
+    }
+}
+
 /// Separable box blur. Samples past an edge repeat that edge.
 fn box_blur(pixels: &mut [u8], width: u32, height: u32, radius: u32) -> Option<()> {
     if radius == 0 {
@@ -351,6 +527,152 @@ mod tests {
 
     fn pixel(width: u32, height: u32, rgba: &[u8]) -> CpuBytes {
         CpuBytes::new(width, height, rgba.to_vec()).expect("bytes")
+    }
+
+    fn even(half: f32) -> crate::gpu::DefocusField {
+        crate::gpu::DefocusField {
+            base: half,
+            across: 0.0,
+            down: 0.0,
+            most: 100.0,
+            blades: 0,
+        }
+    }
+
+    #[test]
+    fn a_line_mirrors_past_either_end_without_its_end_twice() {
+        let at: Vec<i64> = (-3..8).map(|index| mirrored(index, 5)).collect();
+        assert_eq!(at, [3, 2, 1, 0, 1, 2, 3, 4, 3, 2, 1]);
+        assert_eq!(mirrored(-7, 1), 0);
+    }
+
+    #[test]
+    fn a_row_summed_mirrored_matches_reading_it_pixel_by_pixel() {
+        for w in [1_i64, 2, 3, 7] {
+            let row: Vec<u8> = (0..w).map(|i| (i * 37 % 251 + 3) as u8).collect();
+            let mut running = vec![[0_u32; 4]];
+            for &value in &row {
+                let last = running[running.len() - 1];
+                running.push(last.map(|sum| sum + u32::from(value)));
+            }
+            let read = |i: i64| i64::from(row[mirrored(i, w) as usize]);
+            for index in -30..30 {
+                let by_hand: i64 = if index >= 0 {
+                    (0..index).map(read).sum()
+                } else {
+                    -(index..0).map(read).sum::<i64>()
+                };
+                assert_eq!(mirrored_sum(&running, index, w)[0], by_hand, "{w} {index}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_point_off_the_focus_spreads_into_an_even_disc() {
+        // One bright pixel in the middle of a dark 31 by 31.
+        let mut dark = [0_u8, 0, 0, 255].repeat(31 * 31);
+        dark[(15 * 31 + 15) * 4..(15 * 31 + 15) * 4 + 3].copy_from_slice(&[255; 3]);
+        let point = CpuBytes::new(31, 31, dark).unwrap();
+        let disc = defocused(point, even(6.0));
+        let at = |x: i64, y: i64| disc.rgba()[((y * 31 + x) * 4) as usize];
+        let lit = at(15, 15);
+        assert!(lit > 0);
+        for y in 0..31 {
+            for x in 0..31 {
+                let away = (((x - 15) * (x - 15) + (y - 15) * (y - 15)) as f64).sqrt();
+                if away < 5.5 {
+                    // Even across the disc, a lens's bokeh, not brighter
+                    // in the middle as a Gaussian is.
+                    assert_eq!(at(x, y), lit, "{x} {y}");
+                } else if away > 6.5 {
+                    assert_eq!(at(x, y), 0, "{x} {y}");
+                }
+            }
+        }
+        // Opaque stays opaque.
+        assert!(disc.rgba().chunks(4).all(|pixel| pixel[3] == 255));
+    }
+
+    #[test]
+    fn a_bladed_iris_spreads_a_point_into_its_polygon_corner_up() {
+        let mut dark = [0_u8, 0, 0, 255].repeat(31 * 31);
+        dark[(15 * 31 + 15) * 4..(15 * 31 + 15) * 4 + 3].copy_from_slice(&[255; 3]);
+        let point = CpuBytes::new(31, 31, dark).unwrap();
+        let through = |blades: u8| {
+            let field = crate::gpu::DefocusField {
+                blades,
+                ..even(8.0)
+            };
+            let spread = defocused(point.clone(), field);
+            move |x: usize, y: usize| spread.rgba()[(y * 31 + x) * 4]
+        };
+        let round = through(0);
+        // Round, 7 px off is inside the radius of 8 every way.
+        for (x, y) in [(15, 8), (15, 22), (22, 15), (8, 15)] {
+            assert!(round(x, y) > 0, "{x} {y}");
+        }
+        // Five blades: a corner 8 px up, a flat edge 6.5 px down.
+        let five = through(5);
+        assert!(five(15, 8) > 0);
+        assert_eq!(five(15, 22), 0);
+        // Six: corners up and down, flat sides 6.9 px either way (the
+        // pixel 7 px out lit only by the sixteenths past 6).
+        let six = through(6);
+        assert!(six(15, 8) > 0 && six(15, 22) > 0);
+        assert_eq!((six(23, 15), six(7, 15)), (0, 0));
+        assert!(six(21, 15) > 0 && six(9, 15) > 0);
+    }
+
+    #[test]
+    fn an_iris_row_is_the_most_sixteenths_inside_every_edge() {
+        use crate::gpu::Iris;
+        assert_eq!(Iris::of(0), None);
+        assert_eq!(Iris::of(2), None);
+        assert_eq!(Iris::of(10), None);
+        // A square on its corner: |up| + |across| within the radius.
+        let four = Iris::of(4).unwrap();
+        for up in [-160_i32, -100, -1, 0, 37, 160] {
+            let by_hand = 160 - up.unsigned_abs();
+            let span = four.span(160, up).unwrap();
+            assert!(span.abs_diff(by_hand) <= 1, "{up} {span}");
+        }
+        assert_eq!(four.span(160, 170), None);
+        assert_eq!(four.span(160, -170), None);
+        // A hexagon's flat sides are its apothem out.
+        let six = Iris::of(6).unwrap();
+        assert_eq!(six.span(160, 0), Some(138));
+        // A triangle's flat edge is half the radius down: past it, nothing.
+        let three = Iris::of(3).unwrap();
+        assert!(three.span(160, -80).is_some());
+        assert_eq!(three.span(160, -81), None);
+        assert_eq!(three.span(160, 160), Some(0));
+    }
+
+    #[test]
+    fn a_defocus_disc_reads_mirrored_edges_and_weighs_its_part_pixel() {
+        // A bright first pixel on a dark row of 20, its five disc rows
+        // all mirrored onto that one row, each reading the edge pixel
+        // once (not again past the edge, as repeating it would).
+        let mut row = vec![0_u8; 20 * 4];
+        row[..4].copy_from_slice(&[255, 255, 255, 255]);
+        let line = CpuBytes::new(20, 1, row.clone()).unwrap();
+        // A radius of 2: rows of half widths 2, 1 and 11/16 twice, and 0
+        // twice, weighing 80 + 2·70 + 2·16 in all.
+        assert_eq!(disc_span(32, 1), (1, 11));
+        let lit = 5 * 16 * 255 / (80 + 2 * 70 + 2 * 16);
+        assert_eq!(
+            &defocused(line.clone(), even(2.0)).rgba()[..4],
+            &[lit as u8; 4]
+        );
+        // Two and a half: half widths 2 and 8/16, 2 and 4/16 twice, 1 and
+        // 8/16 twice, the part pixels past them dark.
+        let lit = 5 * 16 * 255 / (96 + 2 * 88 + 2 * 64);
+        assert_eq!(defocused(line.clone(), even(2.5)).rgba()[0], lit as u8);
+        // A flat picture stays as it is, edges and all.
+        let flat = CpuBytes::new(6, 4, [90_u8, 40, 200, 255].repeat(24)).unwrap();
+        assert_eq!(defocused(flat.clone(), even(3.3)).rgba(), flat.rgba());
+        // Under a sixteenth of a pixel, nothing moves.
+        assert_eq!(defocused(line.clone(), even(0.02)).rgba(), line.rgba());
     }
 
     #[test]

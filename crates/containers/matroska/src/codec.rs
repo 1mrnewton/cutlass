@@ -19,6 +19,7 @@
 
 use cutlass_codec::{CodecId, FrameSize, StreamCodec, StreamParams, UnknownCodec};
 
+use crate::colour::stream_color;
 use crate::error::{Error, Result};
 use crate::limits::MAX_CODEC_ID;
 use crate::meta::{Encoding, TrackEntry, TrackKind};
@@ -146,15 +147,20 @@ fn unknown(tag: &[u8]) -> Result<StreamCodec> {
 
 /// Stream parameters from the track's Video or Audio element. A picture
 /// with no size, or sound with no rate or channels, is kept as an opaque
-/// stream rather than dropped.
+/// stream rather than dropped. A video track's Colour is its stream's
+/// colour, whatever the codec.
 fn params_for(track: &TrackEntry, codec: StreamCodec, extradata: Vec<u8>) -> StreamParams {
     match track.kind {
         TrackKind::Video => {
             let width = u32::try_from(track.pixel_width).unwrap_or(0);
             let height = u32::try_from(track.pixel_height).unwrap_or(0);
-            match FrameSize::try_new(width, height) {
+            let params = match FrameSize::try_new(width, height) {
                 Ok(size) => StreamParams::video(codec, size, extradata),
                 Err(_) => StreamParams::opaque(codec, extradata),
+            };
+            match &track.colour {
+                Some(colour) => params.with_color(stream_color(colour)),
+                None => params,
             }
         }
         TrackKind::Audio => {
@@ -566,49 +572,10 @@ pub fn written(codec: CodecId, extradata: &[u8], webm: bool) -> Result<Written> 
 /// an MPEG-4 ES descriptor (ISO/IEC 14496-1, 7.2.6.5), as some encoders hand
 /// it over, is unwrapped to the DecoderSpecificInfo inside.
 pub fn aac_config(config: &[u8]) -> Result<Vec<u8>> {
-    if config.first() != Some(&0x03) {
-        return Ok(config.to_vec());
-    }
-    let short = || Error::malformed("short MPEG-4 ES descriptor");
-    let mut at = 0;
-    while at < config.len() {
-        let tag = config[at];
-        at += 1;
-        let mut length = 0_usize;
-        for _ in 0..4 {
-            let byte = *config.get(at).ok_or_else(short)?;
-            at += 1;
-            length = (length << 7) | usize::from(byte & 0x7F);
-            if byte & 0x80 == 0 {
-                break;
-            }
-        }
-        match tag {
-            // ES_Descriptor: ES_ID, then flags that say which fields follow.
-            0x03 => {
-                let flags = *config.get(at + 2).ok_or_else(short)?;
-                at += 3;
-                if flags & 0x80 != 0 {
-                    at += 2;
-                }
-                if flags & 0x40 != 0 {
-                    let url = usize::from(*config.get(at).ok_or_else(short)?);
-                    at += 1 + url;
-                }
-                if flags & 0x20 != 0 {
-                    at += 2;
-                }
-            }
-            // DecoderConfigDescriptor: 13 fixed bytes, then its children.
-            0x04 => at += 13,
-            0x05 => {
-                let end = at.checked_add(length).ok_or_else(short)?;
-                return config.get(at..end).map(<[u8]>::to_vec).ok_or_else(short);
-            }
-            _ => at = at.checked_add(length).ok_or_else(short)?,
-        }
-    }
-    Err(Error::malformed("ES descriptor has no DecoderSpecificInfo"))
+    cutlass_container::bare_aac_config(config).map_err(|error| match error {
+        cutlass_container::MuxError::Rejected { message } => Error::malformed(message),
+        other => Error::malformed(other.to_string()),
+    })
 }
 
 /// The `OpusHead` `A_OPUS` stores. An `OpusHead` stays as it is; a `dOps`
@@ -697,6 +664,7 @@ mod tests {
             display_width: None,
             display_height: None,
             alpha_mode: 0,
+            colour: None,
             sampling_frequency: 44_100.0,
             output_sampling_frequency: None,
             channels: 2,

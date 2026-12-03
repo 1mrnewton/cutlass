@@ -1,4 +1,4 @@
-//! Auto beats: Beat This!'s small model on burn, which hears where the
+//! Auto beats: Beat This!'s small model on cutlass-ml, which hears where the
 //! beats of a piece of music fall.
 //!
 //! The sound is read as a spectrogram: [`FRAMES_A_SECOND`] frames a
@@ -21,21 +21,21 @@
 
 use std::path::Path;
 
-use burn::module::{Module, Param};
-use burn::nn::conv::{Conv2d, Conv2dConfig};
-use burn::nn::{BatchNorm, BatchNormConfig, Linear, LinearConfig, PaddingConfig2d};
-use burn::tensor::activation::{gelu, sigmoid, softmax};
-use burn::tensor::{Device, Tensor, TensorData};
-use burn_store::{BurnpackStore, ModuleSnapshot, PyTorchToBurnAdapter, SafetensorsStore};
+use std::sync::Arc;
+
+use cutlass_ml::MlError;
+use cutlass_ml::graph::{Act, Backend, Binary, ConvSpec, Cpu, Post, Shape};
+use cutlass_ml_gpu::{Gpu, GpuGraph};
 use rustfft::FftPlanner;
 use rustfft::num_complex::Complex;
 
 use crate::VisionError;
-use crate::device::{self, Compute};
-use crate::mobile_sam::load_weights;
+use crate::device::Compute;
+use crate::engine::{Half, Place, Source, model_error};
 
-/// The weights, in the folder passed to [`BeatModel::load`].
-pub const BEATS_WEIGHTS: &str = "beat_this_small.bpk";
+/// The weights, in the folder passed to [`BeatModel::load`]: the small
+/// model's Lightning checkpoint as Beat This! publishes it.
+pub const BEATS_WEIGHTS: &str = "small0.ckpt";
 
 /// The sample rate the model hears at, in Hz. The sound is mono.
 pub const BEATS_RATE: u32 = 22_050;
@@ -81,329 +81,453 @@ const MAX_SCORES: usize = 1 << 24;
 /// The frames each way a beat must be the surest of.
 const REACH: usize = 3;
 
-/// Scales each place's values to the same length, then by a learned gain.
-#[derive(Module, Debug)]
-struct Rms {
-    gamma: Param<Tensor<1>>,
+/// A sequence map: `rows` rows of `places` places, `dim` values each, as
+/// a `(1, rows, places, dim)` map.
+fn seq(rows: usize, places: usize, dim: usize) -> Shape {
+    Shape::new(1, rows, places, dim)
 }
 
-impl Rms {
-    fn new(dim: usize, device: &Device) -> Self {
-        Self {
-            gamma: Param::from_tensor(Tensor::ones([dim], device)),
+/// A batch norm's `(scale, shift)` per channel, PyTorch's epsilon.
+fn norm(weights: &dyn Source, name: &str, count: usize) -> Result<(Vec<f32>, Vec<f32>), MlError> {
+    let part = |what: &str| weights.get(&format!("{name}.{what}"), &[count]);
+    let (gamma, beta) = (part("weight")?, part("bias")?);
+    let (mean, var) = (part("running_mean")?, part("running_var")?);
+    let mut scale = Vec::with_capacity(count);
+    let mut shift = Vec::with_capacity(count);
+    for i in 0..count {
+        let at = |values: &[f32], or: f32| values.get(i).copied().unwrap_or(or);
+        let s = at(gamma, 1.0) / (at(var, 1.0) + 1e-5).sqrt();
+        scale.push(s);
+        shift.push(at(beta, 0.0) - at(mean, 0.0) * s);
+    }
+    Ok((scale, shift))
+}
+
+/// A linear layer as a 1x1 convolution over a sequence map, `from` to
+/// `to` wide, with a bias or not. `gain`, an
+/// RMS norm's learned gain, multiplies each input as it is read, and
+/// `rows` the first outputs: both are folded into the weights.
+fn linear<B: Backend>(
+    b: &mut B,
+    weights: &dyn Source,
+    name: &str,
+    (from, to, bias): (usize, usize, bool),
+    gain: Option<&[f32]>,
+    rows: Option<(usize, f32)>,
+    act: Act,
+) -> Result<B::Conv, MlError> {
+    let mut weight = weights
+        .get(&format!("{name}.weight"), &[to, from])?
+        .to_vec();
+    let mut bias = if bias {
+        Some(weights.get(&format!("{name}.bias"), &[to])?.to_vec())
+    } else {
+        None
+    };
+    if let Some(gain) = gain {
+        // The RMS norm scales by the root of its width, then the gain.
+        let root = (from as f32).sqrt();
+        for row in weight.chunks_mut(from) {
+            for (w, g) in row.iter_mut().zip(gain) {
+                *w *= g * root;
+            }
         }
     }
-
-    fn forward(&self, x: Tensor<3>) -> Tensor<3> {
-        let [_, _, dim] = x.dims();
-        let length = x.clone().powi_scalar(2).sum_dim(2).sqrt().clamp_min(1e-12);
-        x / length * (dim as f64).sqrt() * self.gamma.val().reshape([1, 1, dim])
+    if let Some((count, by)) = rows {
+        weight.iter_mut().take(count * from).for_each(|w| *w *= by);
+        if let Some(bias) = &mut bias {
+            bias.iter_mut().take(count).for_each(|v| *v *= by);
+        }
     }
+    let spec = ConvSpec::square(from, to, 1, 1, 0);
+    b.conv_weights(spec, &weight, bias.as_deref(), Post::act(act))
 }
 
 /// The rotary turn of every place in a row: how attention knows where a
 /// place is. Each pair of a head's values is turned by an angle that grows
 /// with the place, a different rate for each pair.
-struct Turns {
-    cos: Tensor<4>,
-    sin: Tensor<4>,
+struct Turns<B: Backend> {
+    cos: B::Tensor,
+    sin: B::Tensor,
 }
 
-impl Turns {
-    fn new(places: usize, device: &Device) -> Self {
-        let mut cos = Vec::with_capacity(places * HEAD);
-        let mut sin = Vec::with_capacity(places * HEAD);
-        // In single precision throughout, as the model was taught.
-        let rates: Vec<f32> = (0..HEAD / 2)
-            .map(|pair| 1.0 / 10_000_f32.powf((2 * pair) as f32 / HEAD as f32))
-            .collect();
+/// The rate each pair turns at, in single precision as the model was
+/// taught.
+fn rates() -> Vec<f32> {
+    (0..HEAD / 2)
+        .map(|pair| 1.0 / 10_000_f32.powf((2 * pair) as f32 / HEAD as f32))
+        .collect()
+}
+
+impl<B: Backend> Turns<B> {
+    fn new(b: &mut B, places: usize) -> Result<Self, MlError> {
+        let rates = rates();
+        let mut cos = Vec::with_capacity(places * HEAD / 2);
+        let mut sin = Vec::with_capacity(places * HEAD / 2);
         for place in 0..places {
             for rate in &rates {
                 let angle = place as f32 * rate;
-                cos.extend([angle.cos(); 2]);
-                sin.extend([angle.sin(); 2]);
+                cos.push(angle.cos());
+                sin.push(angle.sin());
             }
         }
-        let shape = [1, 1, places, HEAD];
-        Self {
-            cos: Tensor::from_data(TensorData::new(cos, shape), device),
-            sin: Tensor::from_data(TensorData::new(sin, shape), device),
-        }
-    }
-
-    /// `x` (rows, heads, places, [`HEAD`]) with every place turned.
-    fn turn(&self, x: Tensor<4>) -> Tensor<4> {
-        let [rows, heads, places, _] = x.dims();
-        let pairs = x.clone().reshape([rows, heads, places, HEAD / 2, 2]);
-        let first = pairs.clone().narrow(4, 0, 1);
-        let second = pairs.narrow(4, 1, 1);
-        let crossed =
-            Tensor::cat(vec![second.neg(), first], 4).reshape([rows, heads, places, HEAD]);
-        x * self.cos.clone() + crossed * self.sin.clone()
+        let shape = Shape::new(1, 1, places, HEAD / 2);
+        Ok(Self {
+            cos: b.tensor(&cos, shape)?,
+            sin: b.tensor(&sin, shape)?,
+        })
     }
 }
 
-/// Self-attention along a row, each head's answer scaled by a gate.
-#[derive(Module, Debug)]
-struct Attention {
-    norm: Rms,
-    to_qkv: Linear,
-    to_gates: Linear,
-    to_out: Linear,
+/// Self-attention along a row, each head's answer scaled by a gate, added
+/// to what it read.
+struct Attention<B: Backend> {
+    to_qkv: B::Conv,
+    to_gates: B::Conv,
+    to_out: B::Conv,
+    dim: usize,
 }
 
-impl Attention {
-    fn new(dim: usize, device: &Device) -> Self {
-        Self {
-            norm: Rms::new(dim, device),
-            to_qkv: LinearConfig::new(dim, 3 * dim)
-                .with_bias(false)
-                .init(device),
-            to_gates: LinearConfig::new(dim, dim / HEAD).init(device),
-            to_out: LinearConfig::new(dim, dim).with_bias(false).init(device),
-        }
-    }
-
-    /// What each place of `x` (rows, places, width) takes from the others
-    /// in its row.
-    fn forward(&self, x: Tensor<3>, turns: &Turns) -> Tensor<3> {
-        let [rows, places, dim] = x.dims();
+impl<B: Backend> Attention<B> {
+    fn new(b: &mut B, weights: &dyn Source, name: &str, dim: usize) -> Result<Self, MlError> {
         let heads = dim / HEAD;
-        let x = self.norm.forward(x);
-        let qkv = self
-            .to_qkv
-            .forward(x.clone())
-            .reshape([rows, places, 3, heads, HEAD]);
-        let part = |index: usize| -> Tensor<4> {
-            qkv.clone()
-                .slice([0..rows, 0..places, index..index + 1])
-                .reshape([rows, places, heads, HEAD])
-                .swap_dims(1, 2)
+        let freqs = weights.get(&format!("{name}.rotary_embed.freqs"), &[HEAD / 2])?;
+        // The model works its rates out itself; a checkpoint that turns
+        // at others is not this model.
+        if freqs
+            .iter()
+            .zip(rates())
+            .any(|(have, want)| (have - want).abs() > 1e-6 * want)
+        {
+            return Err(MlError::File);
+        }
+        let gain = weights.get(&format!("{name}.norm.gamma"), &[dim])?.to_vec();
+        // The scores' division by the root of a head's width moves into
+        // the queries.
+        let q = Some((dim, 1.0 / (HEAD as f32).sqrt()));
+        let to_qkv = linear(
+            b,
+            weights,
+            &format!("{name}.to_qkv"),
+            (dim, 3 * dim, false),
+            Some(&gain),
+            q,
+            Act::None,
+        )?;
+        let to_gates = linear(
+            b,
+            weights,
+            &format!("{name}.to_gates"),
+            (dim, heads, true),
+            Some(&gain),
+            None,
+            Act::Sigmoid,
+        )?;
+        let to_out = linear(
+            b,
+            weights,
+            &format!("{name}.to_out.0"),
+            (dim, dim, false),
+            None,
+            None,
+            Act::None,
+        )?;
+        Ok(Self {
+            to_qkv,
+            to_gates,
+            to_out,
+            dim,
+        })
+    }
+
+    /// `x` (a sequence map) and what each place takes from the others in
+    /// its row.
+    fn forward(&self, b: &mut B, x: &B::Tensor, turns: &Turns<B>) -> Result<B::Tensor, MlError> {
+        let s = b.shape(x);
+        let (rows, places, dim) = (s.h, s.w, self.dim);
+        let heads = dim / HEAD;
+        let normed = b.l2_normalize(x, 1e-12)?;
+        let qkv = b.conv(&self.to_qkv, &normed, None)?;
+        let gates = b.conv(&self.to_gates, &normed, None)?;
+        let by_head = Shape::new(rows, heads, places, HEAD);
+        let part = |b: &mut B, index: usize| -> Result<B::Tensor, MlError> {
+            let one = b.channels(&qkv, index * dim, dim)?;
+            b.permute(
+                &one,
+                [rows, places, heads, HEAD, 1, 1],
+                [0, 2, 1, 3, 4, 5],
+                by_head,
+            )
         };
-        let q = turns.turn(part(0));
-        let k = turns.turn(part(1));
-        let v = part(2);
-        let scores = q.matmul(k.swap_dims(2, 3)) / (HEAD as f64).sqrt();
-        let mixed = softmax(scores, 3).matmul(v);
-        let gates = sigmoid(self.to_gates.forward(x))
-            .swap_dims(1, 2)
-            .reshape([rows, heads, places, 1]);
-        let out = (mixed * gates).swap_dims(1, 2).reshape([rows, places, dim]);
-        self.to_out.forward(out)
+        let q = part(b, 0)?;
+        let k = part(b, 1)?;
+        let v = part(b, 2)?;
+        let q = b.rotary(&q, &turns.cos, &turns.sin)?;
+        let k = b.rotary(&k, &turns.cos, &turns.sin)?;
+        let scores = b.matmul(&q, &k, true)?;
+        let scores = b.softmax(&scores)?;
+        let mixed = b.matmul(&scores, &v, false)?;
+        let gates = b.permute(
+            &gates,
+            [rows, places, heads, 1, 1, 1],
+            [0, 2, 1, 3, 4, 5],
+            Shape::new(rows, heads, places, 1),
+        )?;
+        let mixed = b.binary(Binary::Mul, &mixed, &gates)?;
+        let out = b.permute(
+            &mixed,
+            [rows, heads, places, HEAD, 1, 1],
+            [0, 2, 1, 3, 4, 5],
+            seq(rows, places, dim),
+        )?;
+        b.conv(&self.to_out, &out, Some(x))
     }
 
     /// [`Self::forward`], a few rows at a time when all of them at once
     /// would hold more than [`MAX_SCORES`] scores: half a minute of frames
     /// attending to each other, for every band, is hundreds of megabytes.
-    fn attend(&self, x: Tensor<3>, turns: &Turns) -> Tensor<3> {
-        let [rows, places, dim] = x.dims();
-        let a_row = (dim / HEAD) * places * places;
+    fn attend(&self, b: &mut B, x: &B::Tensor, turns: &Turns<B>) -> Result<B::Tensor, MlError> {
+        let s = b.shape(x);
+        let (rows, places) = (s.h, s.w);
+        let a_row = (self.dim / HEAD) * places * places;
         let group = (MAX_SCORES / a_row.max(1)).max(1);
         if rows <= group {
-            return self.forward(x, turns);
+            return self.forward(b, x, turns);
         }
         let mut parts = Vec::with_capacity(rows.div_ceil(group));
         let mut from = 0;
         while from < rows {
             let to = (from + group).min(rows);
-            parts.push(self.forward(x.clone().narrow(0, from, to - from), turns));
+            let rows = b.crop(x, from, 0, to - from, places)?;
+            let done = self.forward(b, &rows, turns)?;
+            // Rows follow each other in memory: joined end to end, they
+            // are the map again.
+            let len = b.shape(&done).len()?;
+            parts.push(b.reshape(&done, Shape::new(1, 1, 1, len))?);
             from = to;
         }
-        Tensor::cat(parts, 0)
+        let parts: Vec<&B::Tensor> = parts.iter().collect();
+        let joined = b.concat(&parts)?;
+        b.reshape(&joined, s)
+    }
+}
+
+/// An RMS norm, a GELU layer four times as wide and back, added to what
+/// it read.
+struct FeedForward<B: Backend> {
+    inner: B::Conv,
+    out: B::Conv,
+}
+
+impl<B: Backend> FeedForward<B> {
+    fn new(b: &mut B, weights: &dyn Source, name: &str, dim: usize) -> Result<Self, MlError> {
+        let gain = weights
+            .get(&format!("{name}.net.0.gamma"), &[dim])?
+            .to_vec();
+        Ok(Self {
+            inner: linear(
+                b,
+                weights,
+                &format!("{name}.net.1"),
+                (dim, 4 * dim, true),
+                Some(&gain),
+                None,
+                Act::Gelu,
+            )?,
+            out: linear(
+                b,
+                weights,
+                &format!("{name}.net.4"),
+                (4 * dim, dim, true),
+                None,
+                None,
+                Act::None,
+            )?,
+        })
+    }
+
+    fn forward(&self, b: &mut B, x: &B::Tensor) -> Result<B::Tensor, MlError> {
+        let normed = b.l2_normalize(x, 1e-12)?;
+        let inner = b.conv(&self.inner, &normed, None)?;
+        b.conv(&self.out, &inner, Some(x))
     }
 }
 
 /// A beat logit and a downbeat logit for every frame.
 type Logits = (Vec<f32>, Vec<f32>);
 
-#[derive(Module, Debug)]
-struct FeedForward {
-    norm: Rms,
-    inner: Linear,
-    out: Linear,
-}
-
-impl FeedForward {
-    fn new(dim: usize, device: &Device) -> Self {
-        Self {
-            norm: Rms::new(dim, device),
-            inner: LinearConfig::new(dim, 4 * dim).init(device),
-            out: LinearConfig::new(4 * dim, dim).init(device),
-        }
+/// A convolution over bands and frames that keeps the frames, its batch
+/// norm folded in, then GELU.
+fn band_conv<B: Backend>(
+    b: &mut B,
+    weights: &dyn Source,
+    name: &str,
+    norm_name: &str,
+    (from, to): (usize, usize),
+    bands: usize,
+) -> Result<B::Conv, MlError> {
+    let mut weight = weights
+        .get(&format!("{name}.weight"), &[to, from, bands, 3])?
+        .to_vec();
+    let (scale, shift) = norm(weights, norm_name, to)?;
+    let each = from * bands * 3;
+    for (row, s) in weight.chunks_mut(each).zip(&scale) {
+        row.iter_mut().for_each(|w| *w *= s);
     }
-
-    fn forward(&self, x: Tensor<3>) -> Tensor<3> {
-        self.out
-            .forward(gelu(self.inner.forward(self.norm.forward(x))))
-    }
+    let spec = ConvSpec {
+        kernel: (bands, 3),
+        stride: (bands, 1),
+        pads: [0, 1, 0, 1],
+        ..ConvSpec::square(from, to, 1, 1, 0)
+    };
+    b.conv_weights(spec, &weight, Some(&shift), Post::act(Act::Gelu))
 }
 
 /// Attention across the bands of each frame, then across the frames of
 /// each band.
-#[derive(Module, Debug)]
-struct Partial {
-    attn_f: Attention,
-    ff_f: FeedForward,
-    attn_t: Attention,
-    ff_t: FeedForward,
-}
-
-impl Partial {
-    fn new(dim: usize, device: &Device) -> Self {
-        Self {
-            attn_f: Attention::new(dim, device),
-            ff_f: FeedForward::new(dim, device),
-            attn_t: Attention::new(dim, device),
-            ff_t: FeedForward::new(dim, device),
-        }
-    }
-
-    /// `x` is (1, channels, bands, frames), and so is the answer.
-    fn forward(&self, x: Tensor<4>, bands: &Turns, frames: &Turns) -> Tensor<4> {
-        let [batch, dim, f, t] = x.dims();
-        let x = x.permute([0, 3, 2, 1]).reshape([batch * t, f, dim]);
-        let x = x.clone() + self.attn_f.attend(x, bands);
-        let x = x.clone() + self.ff_f.forward(x);
-        let x = x
-            .reshape([batch, t, f, dim])
-            .permute([0, 2, 1, 3])
-            .reshape([batch * f, t, dim]);
-        let x = x.clone() + self.attn_t.attend(x, frames);
-        let x = x.clone() + self.ff_t.forward(x);
-        x.reshape([batch, f, t, dim]).permute([0, 3, 1, 2])
-    }
-}
-
-/// A convolution over bands and frames that keeps the frames.
-fn conv(input: usize, output: usize, bands: usize, device: &Device) -> Conv2d {
-    Conv2dConfig::new([input, output], [bands, 3])
-        .with_stride([bands, 1])
-        .with_padding(PaddingConfig2d::Explicit(0, 1, 0, 1))
-        .with_bias(false)
-        .init(device)
+struct Partial<B: Backend> {
+    attn_f: Attention<B>,
+    ff_f: FeedForward<B>,
+    attn_t: Attention<B>,
+    ff_t: FeedForward<B>,
 }
 
 /// One front end block: attention, then half the bands at twice the
 /// channels.
-#[derive(Module, Debug)]
-struct Block {
-    partial: Partial,
-    conv2d: Conv2d,
-    norm: BatchNorm,
+struct Block<B: Backend> {
+    partial: Partial<B>,
+    conv: B::Conv,
 }
 
-impl Block {
-    fn new(dim: usize, device: &Device) -> Self {
-        Self {
-            partial: Partial::new(dim, device),
-            conv2d: conv(dim, 2 * dim, 2, device),
-            norm: BatchNormConfig::new(2 * dim).init(device),
-        }
+impl<B: Backend> Block<B> {
+    fn new(b: &mut B, weights: &dyn Source, index: usize) -> Result<Self, MlError> {
+        let dim = STEM << index;
+        let name = format!("frontend.blocks.{index}");
+        let p = format!("{name}.partial");
+        Ok(Self {
+            partial: Partial {
+                attn_f: Attention::new(b, weights, &format!("{p}.attnF"), dim)?,
+                ff_f: FeedForward::new(b, weights, &format!("{p}.ffF"), dim)?,
+                attn_t: Attention::new(b, weights, &format!("{p}.attnT"), dim)?,
+                ff_t: FeedForward::new(b, weights, &format!("{p}.ffT"), dim)?,
+            },
+            conv: band_conv(
+                b,
+                weights,
+                &format!("{name}.conv2d"),
+                &format!("{name}.norm"),
+                (dim, 2 * dim),
+                2,
+            )?,
+        })
     }
 
-    fn forward(&self, x: Tensor<4>, bands: &Turns, frames: &Turns) -> Tensor<4> {
-        let x = self.partial.forward(x, bands, frames);
-        gelu(self.norm.forward(self.conv2d.forward(x)))
+    /// `x` is `(1, bands, frames, channels)`.
+    fn forward(&self, b: &mut B, x: &B::Tensor, frames: &Turns<B>) -> Result<B::Tensor, MlError> {
+        let s = b.shape(x);
+        let (f, t, c) = (s.h, s.w, s.c);
+        let bands = Turns::new(b, f)?;
+        let p = &self.partial;
+        let x = b.permute(x, [f, t, c, 1, 1, 1], [1, 0, 2, 3, 4, 5], seq(t, f, c))?;
+        let x = p.attn_f.attend(b, &x, &bands)?;
+        let x = p.ff_f.forward(b, &x)?;
+        let x = b.permute(&x, [t, f, c, 1, 1, 1], [1, 0, 2, 3, 4, 5], seq(f, t, c))?;
+        let x = p.attn_t.attend(b, &x, frames)?;
+        let x = p.ff_t.forward(b, &x)?;
+        b.conv(&self.conv, &x, None)
     }
 }
 
-/// Evens out each band's level, then joins every four bands.
-#[derive(Module, Debug)]
-struct Stem {
-    bn1d: BatchNorm,
-    conv2d: Conv2d,
-    bn2d: BatchNorm,
+/// Beat This!'s small model, the stem's first batch norm aside: that one
+/// is applied to the spectrogram before it is sent.
+struct BeatThis<B: Backend> {
+    stem: B::Conv,
+    blocks: Vec<Block<B>>,
+    linear: B::Conv,
+    layers: Vec<(Attention<B>, FeedForward<B>)>,
+    head: B::Conv,
 }
 
-#[derive(Module, Debug)]
-struct Frontend {
-    stem: Stem,
-    blocks: Vec<Block>,
-    linear: Linear,
-}
-
-#[derive(Module, Debug)]
-struct Layer {
-    attn: Attention,
-    ff: FeedForward,
-}
-
-#[derive(Module, Debug)]
-struct Transformer {
-    layers: Vec<Layer>,
-    norm: Rms,
-}
-
-#[derive(Module, Debug)]
-struct Head {
-    linear: Linear,
-}
-
-#[derive(Module, Debug)]
-struct BeatThis {
-    frontend: Frontend,
-    transformer: Transformer,
-    head: Head,
-}
-
-impl BeatThis {
-    fn new(device: &Device) -> Self {
+impl<B: Backend> BeatThis<B> {
+    fn new(b: &mut B, weights: &dyn Source) -> Result<Self, MlError> {
         // The bands left after the stem and the blocks: 128 / 4 / 2 / 2 / 2.
         let bands = (BANDS / 4) >> BLOCKS;
         let channels = STEM << BLOCKS;
-        Self {
-            frontend: Frontend {
-                stem: Stem {
-                    bn1d: BatchNormConfig::new(BANDS).init(device),
-                    conv2d: conv(1, STEM, 4, device),
-                    bn2d: BatchNormConfig::new(STEM).init(device),
-                },
-                blocks: (0..BLOCKS)
-                    .map(|block| Block::new(STEM << block, device))
-                    .collect(),
-                linear: LinearConfig::new(channels * bands, WIDTH).init(device),
-            },
-            transformer: Transformer {
-                layers: (0..LAYERS)
-                    .map(|_| Layer {
-                        attn: Attention::new(WIDTH, device),
-                        ff: FeedForward::new(WIDTH, device),
-                    })
-                    .collect(),
-                norm: Rms::new(WIDTH, device),
-            },
-            head: Head {
-                linear: LinearConfig::new(WIDTH, 2).init(device),
-            },
+        let stem = band_conv(
+            b,
+            weights,
+            "frontend.stem.conv2d",
+            "frontend.stem.bn2d",
+            (1, STEM),
+            4,
+        )?;
+        let blocks = (0..BLOCKS)
+            .map(|index| Block::new(b, weights, index))
+            .collect::<Result<_, _>>()?;
+        let front = linear(
+            b,
+            weights,
+            "frontend.linear",
+            (channels * bands, WIDTH, true),
+            None,
+            None,
+            Act::None,
+        )?;
+        let mut layers = Vec::with_capacity(LAYERS);
+        for index in 0..LAYERS {
+            let at = format!("transformer_blocks.layers.{index}");
+            layers.push((
+                Attention::new(b, weights, &format!("{at}.0"), WIDTH)?,
+                FeedForward::new(b, weights, &format!("{at}.1"), WIDTH)?,
+            ));
         }
+        let gain = weights
+            .get("transformer_blocks.norm.gamma", &[WIDTH])?
+            .to_vec();
+        let head = linear(
+            b,
+            weights,
+            "task_heads.beat_downbeat_lin",
+            (WIDTH, 2, true),
+            Some(&gain),
+            None,
+            Act::None,
+        )?;
+        Ok(Self {
+            stem,
+            blocks,
+            linear: front,
+            layers,
+            head,
+        })
     }
 
-    /// `spect` is (1, frames, [`BANDS`]). The answer is (1, frames, 2):
-    /// how sure of a beat that is not a downbeat, and of a downbeat.
-    fn forward(&self, spect: Tensor<3>) -> Tensor<3> {
-        let device = spect.device();
-        let [batch, frames, bands] = spect.dims();
-        let over_frames = Turns::new(frames, &device);
-        let stem = &self.frontend.stem;
-        let x = stem
-            .bn1d
-            .forward(spect.swap_dims(1, 2))
-            .reshape([batch, 1, bands, frames]);
-        let mut x = gelu(stem.bn2d.forward(stem.conv2d.forward(x)));
-        for block in &self.frontend.blocks {
-            let [_, _, bands, _] = x.dims();
-            x = block.forward(x, &Turns::new(bands, &device), &over_frames);
+    /// `bands` is the spectrogram after the first batch norm, band by band,
+    /// `frames` to a band. The answer is a pair a frame: how sure of a
+    /// beat that is not a downbeat, and of a downbeat.
+    fn forward(&self, b: &mut B, bands: &[f32], frames: usize) -> Result<Vec<f32>, MlError> {
+        let over_frames = Turns::new(b, frames)?;
+        let x = b.tensor(bands, Shape::new(1, BANDS, frames, 1))?;
+        let mut x = b.conv(&self.stem, &x, None)?;
+        for block in &self.blocks {
+            x = block.forward(b, &x, &over_frames)?;
         }
-        let [_, channels, bands, _] = x.dims();
-        let x = x
-            .permute([0, 3, 1, 2])
-            .reshape([batch, frames, channels * bands]);
-        let mut x = self.frontend.linear.forward(x);
-        for layer in &self.transformer.layers {
-            x = layer.attn.attend(x.clone(), &over_frames) + x;
-            x = layer.ff.forward(x.clone()) + x;
+        let s = b.shape(&x);
+        // Each frame's channels, each with its bands: PyTorch's order.
+        let x = b.permute(
+            &x,
+            [s.h, s.w, s.c, 1, 1, 1],
+            [1, 2, 0, 3, 4, 5],
+            seq(1, frames, s.c * s.h),
+        )?;
+        let mut x = b.conv(&self.linear, &x, None)?;
+        for (attn, ff) in &self.layers {
+            x = attn.attend(b, &x, &over_frames)?;
+            x = ff.forward(b, &x)?;
         }
-        self.head.linear.forward(self.transformer.norm.forward(x))
+        let x = b.l2_normalize(&x, 1e-12)?;
+        let out = b.conv(&self.head, &x, None)?;
+        b.read(&out)
     }
 }
 
@@ -415,28 +539,54 @@ pub struct Beats {
     pub downbeats: Vec<i64>,
 }
 
-/// The beat model, loaded on one device.
+/// The model built for one processor.
+enum Net {
+    Cpu(BeatThis<Cpu>),
+    Gpu {
+        gpu: Arc<Gpu>,
+        net: BeatThis<GpuGraph>,
+    },
+}
+
+/// The beat model, loaded on one processor.
 pub struct BeatModel {
-    device: Device,
-    model: BeatThis,
+    net: Net,
+    /// The stem's first batch norm: a scale and a shift for each band.
+    bands: (Vec<f32>, Vec<f32>),
 }
 
 impl BeatModel {
     /// Loads [`BEATS_WEIGHTS`] from the folder `weights`.
     pub fn load(weights: &Path, compute: Compute) -> Result<Self, VisionError> {
-        let device = device::device(compute)?;
-        let mut model = BeatThis::new(&device);
-        load_weights(&mut model, &weights.join(BEATS_WEIGHTS))?;
-        Ok(Self { device, model })
+        let path = weights.join(BEATS_WEIGHTS);
+        let refused = |message: String| VisionError::Weights {
+            path: path.clone(),
+            message,
+        };
+        if !path.is_file() {
+            return Err(refused("missing".into()));
+        }
+        let file = crate::engine::read_weights(&path, "state_dict.model")
+            .map_err(|error| refused(error.to_string()))?;
+        Self::from(&file, compute).map_err(|error| match error {
+            VisionError::Model { message } => refused(message),
+            other => other,
+        })
     }
 
-    /// The model with random weights: the same work as the real one, for
-    /// timing and for tests that only check shapes.
-    #[cfg(test)]
-    pub(crate) fn untrained(compute: Compute) -> Result<Self, VisionError> {
-        let device = device::device(compute)?;
-        let model = BeatThis::new(&device);
-        Ok(Self { device, model })
+    /// The model from weights by name, built for `compute`, in full
+    /// precision.
+    pub(crate) fn from(weights: &dyn Source, compute: Compute) -> Result<Self, VisionError> {
+        let bands = norm(weights, "frontend.stem.bn1d", BANDS).map_err(model_error)?;
+        let net = match Place::of(compute, Half::NONE)? {
+            Place::Cpu => Net::Cpu(BeatThis::new(&mut Cpu, weights).map_err(model_error)?),
+            Place::Gpu { gpu, .. } => {
+                let mut b = GpuGraph::new(Arc::clone(&gpu));
+                let net = BeatThis::new(&mut b, weights).map_err(model_error)?;
+                Net::Gpu { gpu, net }
+            }
+        };
+        Ok(Self { net, bands })
     }
 
     /// The beats of `samples`: mono, at [`BEATS_RATE`], from
@@ -457,6 +607,31 @@ impl BeatModel {
         Ok(Some(beats_of(&beat, &downbeat)))
     }
 
+    /// The model's answers for a stretch of `length` frames of `padded`
+    /// (frame after frame).
+    fn read(&self, padded: &[f32], length: usize) -> Result<Vec<f32>, MlError> {
+        // Band by band, through the first batch norm, silence included.
+        let (scale, shift) = &self.bands;
+        let mut bands = vec![0.0_f32; length * BANDS];
+        for (frame, values) in padded.chunks(BANDS).enumerate() {
+            for (band, value) in values.iter().enumerate() {
+                if let (Some(to), Some(s), Some(t)) = (
+                    bands.get_mut(band * length + frame),
+                    scale.get(band),
+                    shift.get(band),
+                ) {
+                    *to = value * s + t;
+                }
+            }
+        }
+        match &self.net {
+            Net::Cpu(net) => net.forward(&mut Cpu, &bands, length),
+            Net::Gpu { gpu, net } => {
+                net.forward(&mut GpuGraph::new(Arc::clone(gpu)), &bands, length)
+            }
+        }
+    }
+
     /// For every frame of `spect`, how sure the model is of a beat and of
     /// a downbeat, as logits: above zero is more likely than not.
     fn answers(
@@ -475,14 +650,7 @@ impl BeatModel {
             let mut padded = vec![0.0_f32; length * BANDS];
             padded[stretch.left * BANDS..(stretch.left + stretch.to - stretch.from) * BANDS]
                 .copy_from_slice(&spect[stretch.from * BANDS..stretch.to * BANDS]);
-            let input =
-                Tensor::<3>::from_data(TensorData::new(padded, [1, length, BANDS]), &self.device);
-            let answer = crate::read_back(self.model.forward(input))?
-                .convert::<f32>()
-                .try_into_vec::<f32>()
-                .map_err(|error| VisionError::Model {
-                    message: format!("{error:?}"),
-                })?;
+            let answer = self.read(&padded, length).map_err(model_error)?;
             if answer.len() != length * 2 {
                 return Err(VisionError::Model {
                     message: format!("{} answers for a stretch of {length} frames", answer.len()),
@@ -490,6 +658,7 @@ impl BeatModel {
             }
             read.push(answer);
         }
+
         let mut beat = vec![SILENT; frames];
         let mut downbeat = vec![SILENT; frames];
         // Last first, so where two stretches overlap the earlier one's
@@ -732,38 +901,6 @@ pub(crate) fn spectrogram(samples: &[f32]) -> Result<Vec<f32>, VisionError> {
         }
     }
     Ok(spect)
-}
-
-/// Reads Beat This!'s small weights as
-/// `tools/vision-models/scripts/beats_weights.py` saves them, and writes
-/// them to `to` as `.bpk` for [`BeatModel::load`]. Run once, offline.
-pub fn convert_beat_this(from: &Path, to: &Path) -> Result<(), VisionError> {
-    let refused = |path: &Path, message: String| VisionError::Weights {
-        path: path.to_path_buf(),
-        message,
-    };
-    if !from.is_file() {
-        return Err(refused(from, "missing".into()));
-    }
-    let device = Device::flex();
-    let mut model = BeatThis::new(&device);
-    let mut store = SafetensorsStore::from_file(from).with_from_adapter(PyTorchToBurnAdapter);
-    let applied = model
-        .load_from(&mut store)
-        .map_err(|error| refused(from, error.to_string()))?;
-    if !applied.errors.is_empty() || !applied.missing.is_empty() || !applied.unused.is_empty() {
-        return Err(refused(
-            from,
-            format!(
-                "{:?} failed, {:?} are missing and {:?} are not the model's",
-                applied.errors, applied.missing, applied.unused
-            ),
-        ));
-    }
-    let mut out = BurnpackStore::from_file(to).overwrite(true);
-    model
-        .save_into(&mut out)
-        .map_err(|error| refused(to, error.to_string()))
 }
 
 #[cfg(test)]

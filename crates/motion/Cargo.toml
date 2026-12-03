@@ -6,5 +6,8 @@ publish.workspace = true
 license.workspace = true
 description = "Follows a target through frames: pyramidal Lucas-Kanade and a RANSAC fit, pure Rust."
 
+[dev-dependencies]
+cutlass-jpeg = { path = "../codecs/jpeg", version = "0.8.0" }
+
 [lints]
 workspace = true

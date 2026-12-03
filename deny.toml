@@ -11,16 +11,6 @@ all-features = true
 unmaintained = "all"
 unsound = "all"
 ignore = [
-    { id = "RUSTSEC-2024-0436", reason = "gemm and tokenizers still depend on paste, and the advisory has no upgrade." },
-    { id = "RUSTSEC-2026-0367", reason = "candle-core reads and writes zip entries for npy. It does not call extract, which is the vulnerable API. Transcription loads safetensors." },
-    { id = "RUSTSEC-2026-0368", reason = "candle-core reads and writes zip entries for npy. It does not call extract, which is the vulnerable API. Transcription loads safetensors." },
-    { id = "RUSTSEC-2026-0369", reason = "candle-core reads and writes zip entries for npy. It does not call extract, which is the vulnerable API. Transcription loads safetensors." },
-    { id = "RUSTSEC-2026-0429", reason = "candle-core reads and writes zip entries for npy. It does not call extract, which is the vulnerable API. Transcription loads safetensors." },
-    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained with no fixed release. It comes only through turso_core and turso_ext, which still depend on it; there is no open vulnerability." },
-    { id = "RUSTSEC-2026-0545", reason = "Only the aes-crypto feature is affected. candle-core builds zip with no features and never decrypts entries." },
-    { id = "RUSTSEC-2026-0546", reason = "Only ZipArchive::extract is affected. candle-core does not call extract. zip 8.x has no fix and candle-core requires ^8.6." },
-    { id = "RUSTSEC-2026-0547", reason = "Only the legacy-zip feature is affected. candle-core builds zip with default-features = false and nothing enables legacy-zip. zip 8.x has no fix and candle-core requires ^8.6." },
-    { id = "RUSTSEC-2026-0548", reason = "Only ZipStreamReader and read_zipfile_from_stream are affected. candle-core uses ZipArchive and ZipWriter only. Transcription loads safetensors." },
     { id = "RUSTSEC-2026-0249", reason = "rhai still depends on smartstring, which is unmaintained but has no open vulnerability. The sandbox runs Rhai in a child process with limits." },
 ]
 
@@ -30,7 +20,7 @@ allow = [
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",
     "BSD-3-Clause",
-    # xxhash-rust, under burn's cubecl-common.
+    # clipboard-win and its error-code, under arboard (Windows' clipboard).
     "BSL-1.0",
     # tiny-keccak, under egui's ahash.
     "CC0-1.0",
@@ -46,27 +36,15 @@ allow = [
     "Zlib",
 ]
 
-# turso_core's cfg_block names a license file, not an expression. The file
-# is the Apache 2.0 license.
-[[licenses.clarify]]
-crate = "cfg_block"
-expression = "Apache-2.0"
-license-files = []
-
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
 deny = [
     # ring, rustls's crypto for HTTPS downloads, builds its C and assembly
-    # with cc. burn's kernel cache (cutlass-vision on the desktop) stores compiled
-    # GPU kernels in turso, whose aegis and simsimd build C with cc. Nothing
-    # else may.
-    { crate = "cc", wrappers = ["ring", "aegis", "simsimd"] },
+    # with cc. Nothing else may.
+    { crate = "cc", wrappers = ["ring"] },
     "cmake",
-    # turso_sdk_kit and turso_sync_sdk_kit list bindgen as a build
-    # dependency and never call it: the first's build script only writes a
-    # Windows version resource, and the second has none.
-    { crate = "bindgen", wrappers = ["turso_sdk_kit", "turso_sync_sdk_kit"] },
+    "bindgen",
     "nasm-rs",
     "ffmpeg-sys",
     "ffmpeg-sys-next",
@@ -76,5 +54,5 @@ deny = [
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-allow-git = ["https://github.com/huggingface/candle"]
+allow-git = []
 required-git-spec = "rev"

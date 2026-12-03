@@ -38,17 +38,16 @@ use cutlass_playback::{
     AudioHost, FilmCell, FrameCache, PLAY_FRAMES, Program, Transport, film_cells, media_file,
 };
 use cutlass_renderer_software::SoftwareDevice;
-use cutlass_session::{EditError, ImportedMedium, Request, Session, TrimEdge};
+use cutlass_session::{EditError, HeardBy, ImportedMedium, Request, Session, TrimEdge};
 use cutlass_settings::{SeekDuringPlayback, Settings};
 use cutlass_storage::Home;
 use cutlass_store::{Folder, Hold, StoreError};
-use cutlass_transcription::{
-    HeardClip, HeardMiss, ParakeetUnified, Pcm, PcmSource, PrepareError, RecognizeError,
-    Recognizer, caption_requests, columns, fit, words_on_timeline,
-};
+use cutlass_transcription::{HeardClip, HeardMiss, PcmSource, Recognizer, caption_requests};
 
 mod assistant;
 mod beats;
+mod bundled;
+mod camera;
 mod compound;
 mod cover;
 mod effect_preview;
@@ -61,6 +60,7 @@ mod inspector;
 mod listen;
 mod masks;
 mod offscreen;
+
 #[cfg(test)]
 pub(crate) use offscreen::tests::{
     absent, movie_middle_and_corner, still_middle_and_corner, vignette_draft,
@@ -68,33 +68,42 @@ pub(crate) use offscreen::tests::{
 pub use offscreen::{LeftOut, OpenRenderer};
 mod proxy;
 pub use proxy::ProxyState;
+pub use scene::ClipSpace;
 mod transition;
-pub use template::{SlotView, TemplateAsk, TemplateClip, TemplateText, template_card_id};
+pub use cutlass_editor::{SlotView, TemplateClip, TemplateText};
+pub use template::{TemplateAsk, template_card_id};
 pub use transition::TransitionDrop;
 mod matting;
+mod precompile;
 mod reframe;
 mod relight;
+mod removal;
 mod render;
+mod scene;
 mod select;
 mod shape;
+mod slip;
 mod sound;
 mod speech_model;
 mod stable;
+mod subject;
+pub use subject::install as find_subjects_live;
 mod sync;
 mod template;
 mod thumbnail;
 mod update;
 
 pub use assistant::AgentRun;
-pub(crate) use assistant::log_tool_call;
-pub use speech_model::SPEECH_MODEL_QUESTION;
+pub(crate) use assistant::{log_tool_call, loudness_text};
 pub use update::RUNNING_VERSION;
 
+pub use camera::CameraSettings;
 pub use inspector::{KeyedSetting, LetterCase, Panel, SILENT_DB, TextLook, gain_of_db, volume_db};
 pub use masks::{MaskDraw, MaskFocus, MaskRow};
 pub use matting::{
     Painting, PickRow, Trail, auto_model_here, follow_model_here, matte_model_question,
 };
+pub use removal::{PickFor, inpaint_model_here, remove_model_question, remove_models_here};
 
 use crate::face::FaceTable;
 use crate::tokens;
@@ -247,6 +256,9 @@ impl std::fmt::Display for ShellError {
             }
             Self::Edit(EditError::EffectStrength) => {
                 formatter.write_str("the strength must be from zero to one")
+            }
+            Self::Edit(EditError::RecipeStrength) => {
+                formatter.write_str("this effect's controls set how strong it is")
             }
             Self::Edit(EditError::CanvasColor) => {
                 formatter.write_str("the canvas color is not a hex color")
@@ -420,6 +432,10 @@ pub struct Inspection {
     pub grade: cutlass_effects::Grade,
     /// The clip's LUT: its name and strength.
     pub lut: Option<(String, f32)>,
+    /// Whether the clip's LUT holds skin colours back.
+    pub lut_skin: bool,
+    /// The clip's colour correction's intensity, when it has one.
+    pub correction: Option<f32>,
     /// The clip's chroma key.
     pub chroma: Option<cutlass_effects::Chroma>,
     /// The clip's mask.
@@ -772,14 +788,47 @@ const PREROLL: Micros = Micros(1_000_000);
 /// Card ids on the sticker shelf: this prefix, then the sticker's id.
 pub const STICKER_CARD_PREFIX: &str = "sticker:";
 
-/// The sticker shelf's `card_id`.
-fn shelf_sticker(card_id: &str) -> Result<&'static cutlass_stickers::Sticker, ShellError> {
-    card_id
-        .strip_prefix(STICKER_CARD_PREFIX)
-        .and_then(cutlass_stickers::sticker)
-        .ok_or_else(|| {
-            ShellError::Unavailable("the sticker is not on the sticker shelf".to_owned())
-        })
+/// Card ids for your own stickers, in the shelf's Yours group: this
+/// prefix, then the file's name in the Cutlass folder's stickers.
+pub const OWN_STICKER_CARD_PREFIX: &str = "own-sticker:";
+
+/// Whether `card_id` is a sticker card, from the catalog or your own.
+pub fn is_sticker_card(card_id: &str) -> bool {
+    card_id.starts_with(STICKER_CARD_PREFIX) || card_id.starts_with(OWN_STICKER_CARD_PREFIX)
+}
+
+/// The card id of your own sticker `sticker`.
+pub fn own_sticker_card(sticker: &cutlass_stickers::OwnSticker) -> String {
+    format!("{OWN_STICKER_CARD_PREFIX}{}", sticker.file_name())
+}
+
+/// A sticker a card places: one from the catalog, or one of your own.
+enum ShelfSticker {
+    Catalog(&'static cutlass_stickers::Sticker),
+    Own(cutlass_stickers::OwnSticker),
+}
+
+impl ShelfSticker {
+    fn length(&self) -> Micros {
+        match self {
+            Self::Catalog(sticker) => sticker_length(sticker),
+            Self::Own(sticker) => cutlass_editor::sticker_length(sticker.seconds()),
+        }
+    }
+
+    fn write_into(&self, project: &Path) -> Result<String, String> {
+        match self {
+            Self::Catalog(sticker) => sticker.write_into(project),
+            Self::Own(sticker) => sticker.write_into(project),
+        }
+    }
+
+    fn size(&self) -> Result<(u32, u32), String> {
+        match self {
+            Self::Catalog(sticker) => sticker.size(),
+            Self::Own(sticker) => sticker.size(),
+        }
+    }
 }
 
 /// How long `sticker` lasts when it is placed, as
@@ -802,6 +851,7 @@ pub struct Shell {
     mask_draw: Option<MaskDraw>,
     /// Stretches of the timeline drawn ahead, which the preview plays.
     renders: render::Renders,
+    precompiled: precompile::Precompiled,
     proxies: proxy::Proxies,
     /// The lanes as last built, with the revision they were built at.
     lanes_cache: RefCell<Option<(u64, Arc<[LaneView]>)>>,
@@ -811,16 +861,26 @@ pub struct Shell {
     settings: Settings,
     /// Where the settings are saved, and the generation on disk.
     settings_file: Option<(PathBuf, u64)>,
-    /// Where the looks saved with "Save as preset" are kept, and the looks.
-    presets_file: Option<PathBuf>,
+    /// The looks saved with "Save as preset", and their file.
+    saved_looks: cutlass_editor::LookShelf,
+    /// Where the colour presets are kept, and the ones read from it.
+    grades_file: Option<PathBuf>,
+    saved_grades: Vec<cutlass_editor::SavedGrade>,
+    /// Where your own stickers are kept, and the ones found there.
+    stickers_folder: Option<PathBuf>,
+    own_stickers: Vec<cutlass_stickers::OwnSticker>,
+    /// Where the effects kept with "Save as preset" are, one recipe file
+    /// each.
+    effects_folder: Option<PathBuf>,
     /// The assistant's notes, when this shell has a file for them.
     notes_file: Option<PathBuf>,
-    saved_looks: Vec<cutlass_editor::SavedLook>,
     /// Files dropped on the window, imported one job after another.
     waiting_imports: std::collections::VecDeque<PathBuf>,
     session: Option<Session>,
     /// The levels above an open compound clip, the project first.
     outer: Vec<compound::Outer>,
+    /// The open inside seen through the camera above it.
+    lent: compound::Lent,
     /// The template clip whose slot strip the person hid.
     template_strip_hidden: Option<SegmentId>,
     /// A file the window should ask for, for a template clip.
@@ -864,6 +924,9 @@ pub struct Shell {
     gap_menu: Option<GapMenu>,
     /// Auto snap. A new window starts on. The draft does not store it.
     snapping: bool,
+    /// The keys held during the drag under way: Shift keeps it on one axis
+    /// and the primary key lets go of snapping while held.
+    drag_keys: cutlass_editor::DragKeys,
     /// The split tool cuts a clip at the pointer instead of moving it.
     blade: bool,
     /// Clips on a speed curve draw it on their bar.
@@ -894,6 +957,8 @@ pub struct Shell {
     /// says whether it takes the other's place.
     asked_transition: Option<Request>,
     clip_drag: Option<ClipDrag>,
+    /// An Option-drag slipping a clip's media under it.
+    slip_drag: Option<slip::SlipDrag>,
     /// A clip whose drag Escape called off; its release does nothing.
     escaped_drag: Option<SegmentId>,
     pending_trim: Option<PendingTrim>,
@@ -911,7 +976,7 @@ pub struct Shell {
     all_captions: bool,
     next_id: u64,
     /// The local speech model, loaded on the first transcript that can hear a clip.
-    speech: RefCell<Option<ParakeetUnified>>,
+    speech: RefCell<Option<cutlass_speech::model::Speech>>,
     /// The selection model, loaded on the first click-to-select.
     vision: Option<select::VisionModel>,
     /// The face, body and hand detectors loaded so far.
@@ -921,6 +986,9 @@ pub struct Shell {
     /// Brush strokes being painted for Custom removal, while the preview
     /// takes drags.
     painting: Option<Painting>,
+    /// Whether picks and strokes on the preview go to Remove BG or to AI
+    /// remove.
+    pick_for: PickFor,
     /// The draft revision mattes were last looked for at, so a trim or an
     /// edit from the assistant that leaves a clip without its matte starts
     /// one, once.
@@ -932,11 +1000,16 @@ pub struct Shell {
     tracking: Option<follow::Tracking>,
     /// A shape being drawn with the pen, while the preview takes presses.
     pen: Option<cutlass_editor::PenPath>,
+    /// Whether the brush is up: each drag on the preview draws a line.
+    drawing: bool,
+    /// The brush's colour and width, kept between uses.
+    brush: shape::Brush,
     /// What each speech job heard, by id, for the assistant's tools.
     heard: std::collections::HashMap<String, Result<String, String>>,
     hearings: u64,
-    /// A transcript or hearing found no speech model; the window offers it.
-    wants_speech_model: bool,
+    /// The speech model a transcript or hearing found missing; the window
+    /// offers its download.
+    wants_speech_model: Option<&'static cutlass_speech::model::SpeechModel>,
     /// The update check, the offer, and the restart after an install.
     updates: update::Updates,
     /// The MCP servers the assistant has started, kept for its next calls.
@@ -976,6 +1049,9 @@ pub struct Shell {
     /// A clip with Optical flow on whose speed changed while the pointer
     /// was held: its copy for the new speed starts once it is let go.
     refill: Option<SegmentId>,
+    /// The cameras as they were when the held edit began, looked at again
+    /// once it is let go.
+    cover_from: Option<cutlass_editor::CameraShots>,
     /// A move, scale or turn on the preview in flight.
     stage: Option<StageLive>,
     /// Timeline thumbnails, once the window starts them.
@@ -1026,17 +1102,23 @@ impl Shell {
             mask_page_seen: false,
             mask_draw: None,
             renders: render::Renders::new(Self::home().renders()),
+            precompiled: precompile::Precompiled::default(),
             proxies: proxy::Proxies::new(proxy::home_folder()),
             lanes_cache: RefCell::new(None),
             bars_cache: RefCell::new(None),
             settings,
             settings_file: None,
-            presets_file: None,
+            saved_looks: cutlass_editor::LookShelf::default(),
+            grades_file: None,
+            saved_grades: Vec::new(),
+            stickers_folder: None,
+            effects_folder: None,
+            own_stickers: Vec::new(),
             notes_file: None,
-            saved_looks: Vec::new(),
             waiting_imports: std::collections::VecDeque::new(),
             session: None,
             outer: Vec::new(),
+            lent: compound::Lent::default(),
             template_strip_hidden: None,
             template_ask: None,
             folder: None,
@@ -1063,6 +1145,7 @@ impl Shell {
             clip_menu: None,
             gap_menu: None,
             snapping: true,
+            drag_keys: cutlass_editor::DragKeys::default(),
             blade: false,
             speed_curves: false,
             selected_marker: None,
@@ -1076,6 +1159,7 @@ impl Shell {
             selected_transition: None,
             asked_transition: None,
             clip_drag: None,
+            slip_drag: None,
             escaped_drag: None,
             pending_trim: None,
             pending_moves: Vec::new(),
@@ -1091,13 +1175,16 @@ impl Shell {
             detectors: Vec::new(),
             picking: None,
             painting: None,
+            pick_for: PickFor::Matting,
             matte_swept: None,
             matte_failed: std::collections::HashSet::new(),
             tracking: None,
             pen: None,
+            drawing: false,
+            brush: shape::Brush::default(),
             heard: std::collections::HashMap::new(),
             hearings: 0,
-            wants_speech_model: false,
+            wants_speech_model: None,
             updates: update::Updates::default(),
             mcp_servers: crate::mcp_servers::McpServers::default(),
             agent_speech_jobs: std::collections::BTreeMap::new(),
@@ -1117,6 +1204,7 @@ impl Shell {
             holding: false,
             held_edit: None,
             refill: None,
+            cover_from: None,
             stage: None,
             thumbnails: None,
             film_asks: Vec::new(),
@@ -1268,10 +1356,20 @@ impl Shell {
     /// frame, with the key it is stored under. Asked for when the frame
     /// ends while missing.
     pub fn file_poster(&mut self, path: &Path) -> Option<(ThumbKey, Option<Arc<Thumb>>)> {
+        self.file_frame(path, Micros(0))
+    }
+
+    /// The frame of the file at `path` at `time` in it, as
+    /// [`Self::file_poster`] gives the first.
+    pub fn file_frame(
+        &mut self,
+        path: &Path,
+        time: Micros,
+    ) -> Option<(ThumbKey, Option<Arc<Thumb>>)> {
         let thumbnails = self.thumbnails.as_ref()?;
         let key = ThumbKey {
             path: path.to_path_buf(),
-            time: Micros(0),
+            time,
         };
         let thumb = thumbnails.get(&key);
         if thumb.is_none() {
@@ -1350,10 +1448,105 @@ impl Shell {
     /// Read and save the looks kept with "Save as preset" at `path` from
     /// now on. A file that is not there yet holds none.
     pub fn keep_presets_file(&mut self, path: PathBuf) {
-        self.saved_looks = std::fs::read(&path)
-            .map(|bytes| cutlass_editor::read_looks(&bytes))
+        self.saved_looks = cutlass_editor::LookShelf::open(path);
+    }
+
+    /// Read and save the colour presets at `path` from now on. A file that
+    /// is not there yet holds none.
+    pub fn keep_grades_file(&mut self, path: PathBuf) {
+        self.saved_grades = std::fs::read(&path)
+            .map(|bytes| cutlass_editor::read_grades(&bytes))
             .unwrap_or_default();
-        self.presets_file = Some(path);
+        self.grades_file = Some(path);
+    }
+
+    /// The colour presets, oldest first.
+    #[must_use]
+    pub fn saved_grades(&self) -> &[cutlass_editor::SavedGrade] {
+        &self.saved_grades
+    }
+
+    /// Whether the selected clip has colour work to keep as a preset.
+    #[must_use]
+    pub fn can_save_grade(&self) -> bool {
+        let (Ok(segment_id), Some(draft)) = (self.adjust_segment(), self.draft()) else {
+            return false;
+        };
+        !cutlass_session::grade_parts(draft, &segment_id).is_empty()
+    }
+
+    /// Keep the selected clip's colour work as a preset, named after how
+    /// many there are, for every project.
+    pub fn save_grade_preset(&mut self) -> Result<(), ShellError> {
+        let segment_id = self.adjust_segment()?;
+        let name = format!("Preset {}", self.saved_grades.len() + 1);
+        let grade = cutlass_editor::saved_grade(self.session_draft()?, &segment_id, &name)
+            .ok_or_else(|| {
+                ShellError::Unavailable("the clip has no colour work to keep".to_owned())
+            })?;
+        self.saved_grades.push(grade);
+        self.write_grades()?;
+        self.set_notice(format!("Saved {name}"));
+        Ok(())
+    }
+
+    /// Whether the clip menu's Save preset has something to keep: a
+    /// title's or caption's look, or a picture's colour work.
+    #[must_use]
+    pub fn can_save_preset(&self) -> bool {
+        self.text_segment().is_ok() || self.can_save_grade()
+    }
+
+    /// The clip menu's Save preset: a title's or caption's look goes with
+    /// the text presets, a picture's colour work with the colour ones.
+    pub fn save_preset(&mut self) -> Result<(), ShellError> {
+        if self.text_segment().is_ok() {
+            self.save_text_preset()?;
+            let name = self
+                .saved_looks
+                .looks()
+                .last()
+                .map(|look| look.name.clone())
+                .unwrap_or_default();
+            self.set_notice(format!("Saved {name}"));
+            return Ok(());
+        }
+        self.save_grade_preset()
+    }
+
+    /// Forget colour preset `index`.
+    pub fn delete_grade_preset(&mut self, index: usize) -> Result<(), ShellError> {
+        if index >= self.saved_grades.len() {
+            return Err(ShellError::Unavailable("no such preset".to_owned()));
+        }
+        self.saved_grades.remove(index);
+        self.write_grades()
+    }
+
+    /// Give the selected clip colour preset `index`'s colour work in place
+    /// of its own, as one undo step.
+    pub fn set_grade_preset(&mut self, index: usize) -> Result<(), ShellError> {
+        let segment_id = self.adjust_segment()?;
+        self.refuse_locked(&segment_id)?;
+        let Some(grade) = self.saved_grades.get(index).cloned() else {
+            return Err(ShellError::Unavailable("no such preset".to_owned()));
+        };
+        let request =
+            cutlass_editor::grade_request(&grade, &[segment_id], &mut |prefix| self.fresh(prefix));
+        self.apply(request)
+    }
+
+    fn write_grades(&self) -> Result<(), ShellError> {
+        let Some(path) = &self.grades_file else {
+            return Ok(());
+        };
+        let failed = |error: std::io::Error| {
+            ShellError::Unavailable(format!("the presets were not saved: {error}"))
+        };
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(failed)?;
+        }
+        std::fs::write(path, cutlass_editor::write_grades(&self.saved_grades)).map_err(failed)
     }
 
     /// Keep the assistant's notes at `path` from now on.
@@ -1432,33 +1625,29 @@ impl Shell {
     /// The looks saved with "Save as preset", oldest first.
     #[must_use]
     pub fn saved_looks(&self) -> &[cutlass_editor::SavedLook] {
-        &self.saved_looks
+        self.saved_looks.looks()
     }
 
     /// Save the selected title's or caption's look as a preset, named
     /// after how many there are. It is kept for every project.
     pub fn save_text_preset(&mut self) -> Result<(), ShellError> {
         let segment_id = self.text_segment()?;
-        let name = format!("Preset {}", self.saved_looks.len() + 1);
-        let look = self
-            .session_draft()
-            .ok()
-            .and_then(|draft| {
-                let (segment, _) = locate(draft, &segment_id)?;
-                cutlass_editor::saved_look(draft, segment, &name)
-            })
-            .ok_or_else(|| ShellError::Unavailable("a preset is saved from text".to_owned()))?;
-        self.saved_looks.push(look);
-        self.write_presets()
+        let draft = self
+            .session
+            .as_ref()
+            .map(Session::draft)
+            .ok_or(ShellError::NoProject)?;
+        self.saved_looks
+            .keep(draft, &segment_id)
+            .map(|_| ())
+            .map_err(ShellError::Unavailable)
     }
 
     /// Forget saved preset `index`.
     pub fn delete_text_preset(&mut self, index: usize) -> Result<(), ShellError> {
-        if index >= self.saved_looks.len() {
-            return Err(ShellError::Unavailable("no such preset".to_owned()));
-        }
-        self.saved_looks.remove(index);
-        self.write_presets()
+        self.saved_looks
+            .forget(index)
+            .map_err(ShellError::Unavailable)
     }
 
     /// Give the selected title or caption saved preset `index`'s look, in
@@ -1467,18 +1656,13 @@ impl Shell {
     pub fn set_saved_preset(&mut self, index: usize) -> Result<(), ShellError> {
         let segment_id = self.text_segment()?;
         self.refuse_locked(&segment_id)?;
-        let Some(look) = self.saved_looks.get(index) else {
+        let Some(look) = self.saved_looks.looks().get(index).cloned() else {
             return Err(ShellError::Unavailable("no such preset".to_owned()));
         };
         let face = self.face.name().to_owned();
-        let line_width = self.draft().map_or(0.0, |draft| {
-            f64::from(if look.alignment >= 3 {
-                draft.canvas_config.height
-            } else {
-                draft.canvas_config.width
-            })
-        });
-        let look = look.clone();
+        let line_width = self
+            .draft()
+            .map_or(0.0, |draft| cutlass_editor::look_line_width(draft, &look));
         let mut requests = cutlass_editor::look_requests(&segment_id, &look, &face, line_width);
         // Each clip the look reaches glows with a glow of its own.
         for clip in self.styled_clips(segment_id) {
@@ -1499,19 +1683,6 @@ impl Shell {
             _ => requests,
         };
         self.apply_requests(&every)
-    }
-
-    fn write_presets(&self) -> Result<(), ShellError> {
-        let Some(path) = &self.presets_file else {
-            return Ok(());
-        };
-        let failed = |error: std::io::Error| {
-            ShellError::Unavailable(format!("the presets were not saved: {error}"))
-        };
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(failed)?;
-        }
-        std::fs::write(path, cutlass_editor::write_looks(&self.saved_looks)).map_err(failed)
     }
 
     /// Write the settings, when they have a file. Another window's write
@@ -1754,6 +1925,7 @@ impl Shell {
                     self.session.as_ref().map_or(0, Session::revision)
                 );
                 self.prune_mattes();
+                self.prune_removed();
             }
             Err(error) => cutlass_logger::error!("open project {}: {error}", path.display()),
         }
@@ -2807,13 +2979,28 @@ impl Shell {
     pub fn preview_texture(&mut self) -> Result<Option<(egui::TextureId, [u32; 2])>, ShellError> {
         let time = self.sample_time().0;
         let main = self.session.as_ref().ok_or(ShellError::NoProject)?;
-        // A render standing for this stretch plays in its place.
+        // A render standing for this stretch plays in its place; else
+        // pre-processed clips play their files.
         let key = self.render_key_if_any();
-        let (session, preview_cache, revision) =
-            match key.and_then(|key| self.renders.at(key, Micros(time))) {
-                Some(render) => (&render.session, &self.renders.cache, None),
-                None => (main, &self.preview_cache, Some(main.revision())),
-            };
+        let render = key.and_then(|key| self.renders.at(key, Micros(time)));
+        let precompiled = render
+            .is_none()
+            .then(|| self.precompiled_session())
+            .flatten();
+        let (session, preview_cache, revision) = match (render, &precompiled) {
+            (Some(render), _) => (&render.session, &self.renders.cache, None),
+            (None, Some(copy)) => (&**copy, &self.precompiled.cache, Some(main.revision())),
+            (None, None) => (main, &self.preview_cache, Some(main.revision())),
+        };
+        // Inside a compound clip, the camera above sees its clips.
+        let lent = render
+            .is_none()
+            .then(|| self.lent_session(session, Micros(time)))
+            .flatten();
+        let (session, preview_cache) = match &lent {
+            Some(copy) => (&**copy, &self.lent.cache),
+            None => (session, preview_cache),
+        };
         let readers = self.proxies.preview(&self.readers);
         let Some(gpu) = self.gpu.as_mut() else {
             return Ok(None);
@@ -2908,9 +3095,23 @@ impl Shell {
     pub fn preview_bytes(&self) -> Result<Picture, ShellError> {
         let main = self.session.as_ref().ok_or(ShellError::NoProject)?;
         let time = self.sample_time();
-        let (session, cache, revision) = match self.rendered_at(time) {
-            Some(render) => (&render.session, &self.renders.cache, None),
-            None => (main, &self.preview_cache, Some(main.revision())),
+        let render = self.rendered_at(time);
+        let precompiled = render
+            .is_none()
+            .then(|| self.precompiled_session())
+            .flatten();
+        let (session, cache, revision) = match (render, &precompiled) {
+            (Some(render), _) => (&render.session, &self.renders.cache, None),
+            (None, Some(copy)) => (&**copy, &self.precompiled.cache, Some(main.revision())),
+            (None, None) => (main, &self.preview_cache, Some(main.revision())),
+        };
+        let lent = render
+            .is_none()
+            .then(|| self.lent_session(session, time))
+            .flatten();
+        let (session, cache) = match &lent {
+            Some(copy) => (&**copy, &self.lent.cache),
+            None => (session, cache),
         };
         let mut device = SoftwareDevice::new();
         let root = self.path.clone();
@@ -3238,6 +3439,15 @@ impl Shell {
             .map_or((0.0, 0.0), |drag| (drag.grab_x, drag.grab_y))
     }
 
+    /// Where the pointer pressed for the drag of clip `id`, in points.
+    #[must_use]
+    pub fn clip_press(&self, id: &SegmentId) -> Option<(f32, f32)> {
+        self.clip_drag
+            .as_ref()
+            .filter(|drag| &drag.id == id)
+            .map(|drag| (drag.press_x, drag.press_y))
+    }
+
     /// A body drag that stayed on the press is a click, not a move.
     #[must_use]
     pub fn clip_drag_moved(&self, x: f32, y: f32) -> bool {
@@ -3486,8 +3696,12 @@ impl Shell {
     }
 
     /// Escape during a drag: the clip goes back and the release that follows
-    /// does nothing. The draft is not written.
+    /// does nothing. The draft is not written, except to put back the media
+    /// a slip moved.
     pub fn escape_clip_drag(&mut self) {
+        if let Err(error) = self.escape_slip() {
+            cutlass_logger::warn!("the slip could not go back: {error}");
+        }
         self.escaped_drag = self.clip_drag.take().map(|drag| drag.id);
         self.pending_trim = None;
         self.pending_moves.clear();
@@ -3735,9 +3949,11 @@ impl Shell {
                 (TrackType::Adjust, EFFECT_LENGTH)
             } else if material_id.starts_with(cutlass_editor::FILTER_CARD_PREFIX) {
                 (TrackType::Filter, EFFECT_LENGTH)
-            } else if material_id.starts_with(STICKER_CARD_PREFIX) {
-                let sticker = shelf_sticker(material_id).ok()?;
-                (TrackType::Sticker, sticker_length(sticker))
+            } else if let Some(preset) = cutlass_editor::camera_of_card(material_id) {
+                (TrackType::Camera, preset.duration)
+            } else if is_sticker_card(material_id) {
+                let sticker = self.shelf_sticker(material_id).ok()?;
+                (TrackType::Sticker, sticker.length())
             } else if cutlass_editor::shape_of_card(material_id).is_some() {
                 (TrackType::Sticker, STICKER_LENGTH)
             } else {
@@ -3814,7 +4030,9 @@ impl Shell {
             self.drop_adjustment(x, y)
         } else if material_id.starts_with(cutlass_editor::FILTER_CARD_PREFIX) {
             self.drop_filter(material_id, x, y)
-        } else if material_id.starts_with(STICKER_CARD_PREFIX) {
+        } else if material_id.starts_with(cutlass_editor::CAMERA_CARD_PREFIX) {
+            self.drop_camera(material_id, x, y)
+        } else if is_sticker_card(material_id) {
             self.drop_sticker(material_id, x, y)
         } else if material_id.starts_with(cutlass_editor::SHAPE_CARD_PREFIX) {
             self.drop_shape(material_id, x, y)
@@ -3841,9 +4059,11 @@ impl Shell {
             self.place_adjustment(track_id, start)
         } else if material_id.starts_with(cutlass_editor::FILTER_CARD_PREFIX) {
             self.place_filter(material_id, track_id, start)
-        } else if material_id.starts_with(STICKER_CARD_PREFIX) {
-            let sticker = shelf_sticker(material_id)?;
-            self.place_sticker(sticker, duration, Some(track_id), start)
+        } else if material_id.starts_with(cutlass_editor::CAMERA_CARD_PREFIX) {
+            self.place_camera(material_id, track_id, start)
+        } else if is_sticker_card(material_id) {
+            let sticker = self.shelf_sticker(material_id)?;
+            self.place_sticker(&sticker, duration, Some(track_id), start)
         } else if material_id.starts_with(cutlass_editor::SHAPE_CARD_PREFIX) {
             self.place_shape(material_id, track_id, start)
         } else if let Some(folder) = material_id.strip_prefix(cutlass_editor::TEMPLATE_CARD_PREFIX)
@@ -3856,6 +4076,7 @@ impl Shell {
                 .iter()
                 .all(|track| track.segments.is_empty());
             self.place_medium(material_id, track_id, start, duration, None, first_clip)
+                .map(drop)
         }
     }
 
@@ -3939,6 +4160,7 @@ impl Shell {
             }
         };
         self.place_medium(material_id, track_id, start, duration, lane, first_clip)
+            .map(drop)
     }
 
     /// Add a library item at the end of its lane: main for a picture, else the
@@ -3988,24 +4210,308 @@ impl Shell {
         duration: Micros,
         lane: Option<TrackType>,
         first_clip: bool,
-    ) -> Result<(), ShellError> {
+    ) -> Result<SegmentId, ShellError> {
+        let segment_id = self.put_medium(
+            material_id,
+            (track_id, lane),
+            TimeRange::new(start.0, duration.0),
+            false,
+        )?;
+        self.reveal = Some(segment_id.clone());
+        self.select(Some(segment_id.clone()));
+        if first_clip {
+            let _ = self.zoom_fit();
+        }
+        Ok(segment_id)
+    }
+
+    /// Write one clip of `material_id` over `span` on the row, opening the
+    /// lane first when it names a kind; with `fold`, into the last undo
+    /// step instead of a new one.
+    fn put_medium(
+        &mut self,
+        material_id: &str,
+        (track_id, lane): (TrackId, Option<TrackType>),
+        span: TimeRange,
+        fold: bool,
+    ) -> Result<SegmentId, ShellError> {
         let place = MediaPlace {
             track_id,
             segment_id: SegmentId::new(self.fresh("seg")),
             material_id: material_id.to_owned(),
-            start,
-            duration,
+            start: span.start,
+            duration: span.duration,
             new_lane: lane,
         };
         let requests = media_requests(self.session_draft()?, &place, self.linkage_enabled());
-        let segment_id = place.segment_id;
-        self.apply_requests(&requests)?;
-        self.reveal = Some(segment_id.clone());
-        self.select(Some(segment_id));
+        if fold {
+            let session = self.session.as_mut().ok_or(ShellError::NoProject)?;
+            let revision = session.revision();
+            let next = session
+                .fold(revision, &requests)
+                .map_err(ShellError::Edit)?;
+            cutlass_logger::info!(
+                "edit {} folded: revision {revision} to {next}",
+                request_names(&requests)
+            );
+        } else {
+            self.apply_requests(&requests)?;
+        }
+        Ok(place.segment_id)
+    }
+
+    /// Whether library card `id` is an imported file, which can be carried
+    /// with others picked.
+    #[must_use]
+    pub fn is_media(&self, id: &str) -> bool {
+        self.draft()
+            .is_some_and(|draft| material_span(draft, id).is_some())
+    }
+
+    /// Where several library files dropped at `x`, `y` land, on the scale
+    /// and gap rules of [`Self::library_landing`]: the span the first
+    /// file's kind takes end to end. `None` when it would miss or a file is
+    /// not media.
+    #[must_use]
+    pub fn media_landing(
+        &self,
+        material_ids: &[String],
+        x: f64,
+        y: f64,
+        gap: Option<usize>,
+    ) -> Option<LibraryLanding> {
+        let (runs, _) = self.media_runs(material_ids).ok()?;
+        let (kind, files) = runs.first()?;
+        let duration = run_length(files);
+        let gesture = DropGesture {
+            kind: kind.clone(),
+            duration,
+            pointer: Pointer {
+                x: self.time_zero_x(x),
+                y,
+            },
+            scale: self.scale(),
+            playhead: self.playhead,
+            snap_threshold: self.snap_threshold(),
+        };
+        let outcome = drop_gesture(self.draft()?, &gesture).ok()?;
+        let start = match &outcome {
+            DropOutcome::Place { start, .. } | DropOutcome::NewLane { start, .. } => *start,
+            DropOutcome::Miss => return None,
+        };
+        if let Some(boundary) = gap
+            && self.gap_lane_index(kind, boundary).is_some()
+        {
+            return Some(LibraryLanding::NewLane {
+                row: boundary,
+                kind: kind.clone(),
+                start,
+                duration,
+            });
+        }
+        Some(match outcome {
+            DropOutcome::Place { track_id, .. } => LibraryLanding::Row {
+                track_id,
+                start,
+                duration,
+            },
+            _ => self.new_lane_landing(kind.clone(), start, duration),
+        })
+    }
+
+    /// Place several library files at once, as one undo step, dropped at
+    /// `x`, `y` as [`Self::drop_library`] takes one, the first file the one
+    /// the pointer carried. The first file's kind goes end to end where
+    /// [`Self::media_landing`] says; any other kind (sound under pictures)
+    /// end to end from the same time on a row of its kind with room, or a
+    /// new one. Each keeps its order, and the clips made are picked.
+    ///
+    /// The first drop on an empty timeline is placed by the empty ruler's
+    /// scale. Fitting the lanes to it then would move it from under the
+    /// pointer, so the lanes keep that scale unless what landed starts at
+    /// zero, where a fit leaves it in place.
+    pub fn drop_media(
+        &mut self,
+        material_ids: &[String],
+        x: f64,
+        y: f64,
+        gap: Option<usize>,
+    ) -> Result<(), ShellError> {
+        let unfitted = !self.fitted && self.cut_duration().0 == 0;
+        let (pixel_size, view_origin) = (self.pixel_size, self.view_origin);
+        self.drop_media_here(material_ids, x, y, gap)?;
+        if unfitted && self.first_start().is_some_and(|start| start.0 > 0) {
+            self.pixel_size = pixel_size;
+            self.view_origin = view_origin;
+            self.fitted = true;
+        }
+        Ok(())
+    }
+
+    /// When the earliest clip of the cut starts.
+    fn first_start(&self) -> Option<Micros> {
+        self.draft()?
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .map(|segment| segment.target.start)
+            .min()
+    }
+
+    fn drop_media_here(
+        &mut self,
+        material_ids: &[String],
+        x: f64,
+        y: f64,
+        gap: Option<usize>,
+    ) -> Result<(), ShellError> {
+        if let [one] = material_ids {
+            return self.drop_library(one, x, y, gap);
+        }
+        let missed = || ShellError::Unavailable("the drag missed the lanes".to_owned());
+        let landing = self
+            .media_landing(material_ids, x, y, gap)
+            .ok_or_else(missed)?;
+        let (runs, first_clip) = self.media_runs(material_ids)?;
+        match landing {
+            LibraryLanding::Row {
+                track_id, start, ..
+            } => self.place_runs(runs, Some((track_id, None)), start, first_clip),
+            LibraryLanding::NewLane { kind, start, .. } => {
+                let track_id = TrackId::new(self.fresh("track"));
+                let opened = gap.and_then(|boundary| self.gap_lane_index(&kind, boundary));
+                let Some(index) = opened else {
+                    return self.place_runs(runs, Some((track_id, Some(kind))), start, first_clip);
+                };
+                // In a gap the lane opens there, in the same undo step.
+                self.gap_lane = Some(Request::InsertTrackAt {
+                    track_id: track_id.clone(),
+                    kind,
+                    index,
+                });
+                let placed = self.place_runs(runs, Some((track_id, None)), start, first_clip);
+                self.gap_lane = None;
+                placed
+            }
+        }
+    }
+
+    /// Add several library files at once, as one undo step: each kind end
+    /// to end where [`Self::add_medium`] puts one, after the last clip of
+    /// its row. The clips made are picked.
+    pub fn add_media(&mut self, material_ids: &[String]) -> Result<(), ShellError> {
+        if let [one] = material_ids {
+            return self.add_medium(one);
+        }
+        let (runs, first_clip) = self.media_runs(material_ids)?;
+        let mut made = Vec::new();
+        let mut fold = false;
+        let mut first_start = None;
+        for (kind, files) in runs {
+            let Append { lane, start } = append_placement(self.session_draft()?, kind);
+            let mut row = match lane {
+                AppendLane::Track(track_id) => (track_id, None),
+                AppendLane::New(kind) => (TrackId::new(self.fresh("track")), Some(kind)),
+            };
+            first_start.get_or_insert(start);
+            let mut at = start;
+            for (id, duration) in files {
+                made.push(self.put_medium(
+                    &id,
+                    row.clone(),
+                    TimeRange::new(at.0, duration.0),
+                    fold,
+                )?);
+                fold = true;
+                row.1 = None;
+                at = Micros(at.0.saturating_add(duration.0));
+            }
+        }
+        self.picked_made(made, first_clip);
+        if let Some(start) = first_start {
+            self.seek(start);
+        }
+        Ok(())
+    }
+
+    /// The files by kind, the first file's kind first, each with its
+    /// length, and whether the timeline was empty before.
+    #[allow(clippy::type_complexity)]
+    fn media_runs(
+        &self,
+        material_ids: &[String],
+    ) -> Result<(Vec<(TrackType, Vec<(String, Micros)>)>, bool), ShellError> {
+        let draft = self.session_draft()?;
+        let mut runs: Vec<(TrackType, Vec<(String, Micros)>)> = Vec::new();
+        for id in material_ids {
+            let (kind, duration) = material_span(draft, id).ok_or_else(|| {
+                ShellError::Unavailable("the media is not in the library".to_owned())
+            })?;
+            if duration.0 <= 0 {
+                continue;
+            }
+            match runs.iter_mut().find(|(run, _)| *run == kind) {
+                Some((_, files)) => files.push((id.clone(), duration)),
+                None => runs.push((kind, vec![(id.clone(), duration)])),
+            }
+        }
+        if runs.is_empty() {
+            return Err(ShellError::Unavailable(
+                "the media has no duration".to_owned(),
+            ));
+        }
+        let first_clip = draft.tracks.iter().all(|track| track.segments.is_empty());
+        Ok((runs, first_clip))
+    }
+
+    /// Lay each run end to end from `start`: the first on `lead` when it
+    /// is given, every other on a row of its kind with room from `start`,
+    /// or a new one.
+    fn place_runs(
+        &mut self,
+        runs: Vec<(TrackType, Vec<(String, Micros)>)>,
+        lead: Option<(TrackId, Option<TrackType>)>,
+        start: Micros,
+        first_clip: bool,
+    ) -> Result<(), ShellError> {
+        let mut made = Vec::new();
+        let mut fold = false;
+        let mut lead = lead;
+        for (kind, files) in runs {
+            let mut row = match lead.take() {
+                Some(row) => row,
+                None => {
+                    let length = run_length(&files);
+                    match free_row(self.session_draft()?, kind.clone(), start, length) {
+                        Some(track_id) => (track_id, None),
+                        None => (TrackId::new(self.fresh("track")), Some(kind)),
+                    }
+                }
+            };
+            let mut at = start;
+            for (id, duration) in files {
+                made.push(self.put_medium(
+                    &id,
+                    row.clone(),
+                    TimeRange::new(at.0, duration.0),
+                    fold,
+                )?);
+                fold = true;
+                row.1 = None;
+                at = Micros(at.0.saturating_add(duration.0));
+            }
+        }
+        self.picked_made(made, first_clip);
+        Ok(())
+    }
+
+    /// Pick the clips just made and bring the first into view.
+    fn picked_made(&mut self, made: Vec<SegmentId>, first_clip: bool) {
+        self.reveal = made.first().cloned();
+        self.select_box(made, false);
         if first_clip {
             let _ = self.zoom_fit();
         }
-        Ok(())
     }
 
     /// Add the text shelf's `card_id` at the playhead, on the first text row
@@ -4068,17 +4574,17 @@ impl Shell {
     /// Add the sticker shelf's `card_id` at the playhead, on the first
     /// sticker row with room, else on a new one. The new sticker is picked.
     pub fn add_sticker(&mut self, card_id: &str) -> Result<(), ShellError> {
-        let sticker = shelf_sticker(card_id)?;
-        let length = sticker_length(sticker);
+        let sticker = self.shelf_sticker(card_id)?;
+        let length = sticker.length();
         let start = self.playhead;
         let track_id = free_row(self.session_draft()?, TrackType::Sticker, start, length);
-        self.place_sticker(sticker, length, track_id, start)
+        self.place_sticker(&sticker, length, track_id, start)
     }
 
     /// Place the sticker shelf's `card_id` where it was dropped on the lanes.
     pub fn drop_sticker(&mut self, card_id: &str, x: f64, y: f64) -> Result<(), ShellError> {
-        let sticker = shelf_sticker(card_id)?;
-        let length = sticker_length(sticker);
+        let sticker = self.shelf_sticker(card_id)?;
+        let length = sticker.length();
         let x = self.time_zero_x(x);
         let outcome = {
             let gesture = DropGesture {
@@ -4097,9 +4603,9 @@ impl Shell {
                 "the drag missed the lanes".to_owned(),
             )),
             DropOutcome::Place { track_id, start } => {
-                self.place_sticker(sticker, length, Some(track_id), start)
+                self.place_sticker(&sticker, length, Some(track_id), start)
             }
-            DropOutcome::NewLane { start, .. } => self.place_sticker(sticker, length, None, start),
+            DropOutcome::NewLane { start, .. } => self.place_sticker(&sticker, length, None, start),
         }
     }
 
@@ -4109,7 +4615,7 @@ impl Shell {
     /// adding it, the row, the clip and its size are one undo step.
     fn place_sticker(
         &mut self,
-        sticker: &cutlass_stickers::Sticker,
+        sticker: &ShelfSticker,
         length: Micros,
         track_id: Option<TrackId>,
         start: Micros,
@@ -4139,6 +4645,84 @@ impl Shell {
         self.apply_requests(&requests)?;
         self.select(Some(place.segment_id));
         Ok(())
+    }
+
+    /// The sticker card `card_id` places.
+    fn shelf_sticker(&self, card_id: &str) -> Result<ShelfSticker, ShellError> {
+        if let Some(sticker) = card_id
+            .strip_prefix(STICKER_CARD_PREFIX)
+            .and_then(cutlass_stickers::sticker)
+        {
+            return Ok(ShelfSticker::Catalog(sticker));
+        }
+        card_id
+            .strip_prefix(OWN_STICKER_CARD_PREFIX)
+            .and_then(|file_name| {
+                cutlass_stickers::own_sticker(self.stickers_folder.as_deref()?, file_name)
+            })
+            .map(ShelfSticker::Own)
+            .ok_or_else(|| {
+                ShellError::Unavailable("the sticker is not on the sticker shelf".to_owned())
+            })
+    }
+
+    /// Keep your own stickers in `folder` from now on. A folder that is
+    /// not there yet holds none.
+    pub fn keep_stickers_folder(&mut self, folder: PathBuf) {
+        self.own_stickers = cutlass_stickers::own_stickers(&folder);
+        self.stickers_folder = Some(folder);
+    }
+
+    /// Your own stickers, by name.
+    #[must_use]
+    pub fn own_stickers(&self) -> &[cutlass_stickers::OwnSticker] {
+        &self.own_stickers
+    }
+
+    /// Import the files at `paths` as your own stickers, for every
+    /// project. A file that does not read is passed over and the notice
+    /// says why.
+    pub fn import_own_stickers(&mut self, paths: &[PathBuf]) -> Result<(), ShellError> {
+        let folder = self
+            .stickers_folder
+            .clone()
+            .ok_or_else(|| ShellError::Unavailable("there is no stickers folder".to_owned()))?;
+        let mut added = 0_usize;
+        let mut refused = None;
+        for path in paths {
+            match cutlass_stickers::import_own(&folder, path) {
+                Ok(_) => added += 1,
+                Err(why) => {
+                    let name = path
+                        .file_name()
+                        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+                    refused.get_or_insert(format!("{name} was not added: {why}"));
+                }
+            }
+        }
+        self.own_stickers = cutlass_stickers::own_stickers(&folder);
+        match (added, refused) {
+            (0, Some(why)) => return Err(ShellError::Unavailable(why)),
+            (_, Some(why)) => self.set_notice(why),
+            (1, None) => self.set_notice("Added 1 sticker to Yours".to_owned()),
+            (count, None) => self.set_notice(format!("Added {count} stickers to Yours")),
+        }
+        Ok(())
+    }
+
+    /// Delete your own sticker `card_id` from the stickers folder. The
+    /// projects it is placed in keep their copy.
+    pub fn delete_own_sticker(&mut self, card_id: &str) -> Result<(), ShellError> {
+        let folder = self
+            .stickers_folder
+            .clone()
+            .ok_or_else(|| ShellError::Unavailable("there is no stickers folder".to_owned()))?;
+        let file_name = card_id
+            .strip_prefix(OWN_STICKER_CARD_PREFIX)
+            .ok_or_else(|| ShellError::Unavailable("the card is not your sticker".to_owned()))?;
+        let removed = cutlass_stickers::remove_own(&folder, file_name);
+        self.own_stickers = cutlass_stickers::own_stickers(&folder);
+        removed.map_err(ShellError::Unavailable)
     }
 
     /// Add the shape shelf's `card_id` at the playhead, on the first sticker
@@ -4184,9 +4768,30 @@ impl Shell {
         Ok(())
     }
 
+    /// Draw the preview again from its files: a job that just landed, such
+    /// as a matte or a depth map, makes the same revision and time draw
+    /// differently, so neither the stored frames nor the shown canvas is
+    /// current.
+    pub(crate) fn redraw_preview(&mut self) {
+        self.preview_cache.borrow_mut().clear();
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.forget();
+        }
+    }
+
     /// Add the effects shelf's `card_id` at the playhead, on the first effect
     /// row with room, else on a new one. It runs over every picture below.
+    ///
+    /// A body effect reads a clip's subject, so it goes over one clip
+    /// alone: the selected picture clip, else the one under the playhead.
+    /// With neither, it goes on a row of its own like any effect, and
+    /// lights the people in the clips under it.
     pub fn add_effect(&mut self, card_id: &str) -> Result<(), ShellError> {
+        if is_body_card(card_id)
+            && let Some((clip, start, duration)) = self.body_target()?
+        {
+            return self.effect_onto(card_id, clip, start, duration);
+        }
         let start = self.playhead;
         let track_id = free_row(
             self.session_draft()?,
@@ -4240,6 +4845,40 @@ impl Shell {
         self.place_effect(card_id, track_id, start, EFFECT_LENGTH, None)
     }
 
+    /// The picture clip a body effect goes over and its span: the last
+    /// selected one, else the one under the playhead, else none.
+    fn body_target(&self) -> Result<Option<(SegmentId, Micros, Micros)>, ShellError> {
+        let draft = self.session_draft()?;
+        let picked = self
+            .selection
+            .iter()
+            .rev()
+            .find(|id| effect_target(draft, id).is_some())
+            .cloned();
+        let time = self.playhead;
+        let under = || {
+            cutlass_editor::clip_under(draft, &[], time)
+                .filter(|id| effect_target(draft, id).is_some())
+                .or_else(|| {
+                    draft
+                        .tracks
+                        .iter()
+                        .flat_map(|track| &track.segments)
+                        .find(|segment| {
+                            let start = segment.target.start.0;
+                            let end = start.saturating_add(segment.target.duration.0);
+                            (start..end).contains(&time.0)
+                                && effect_target(draft, &segment.id).is_some()
+                        })
+                        .map(|segment| segment.id.clone())
+                })
+        };
+        Ok(picked.or_else(under).and_then(|clip| {
+            let (start, duration) = effect_target(draft, &clip)?;
+            Some((clip, start, duration))
+        }))
+    }
+
     /// Place the effects shelf's `card_id` over the picture clip `clip`
     /// alone, for the clip's span from `start`.
     pub(crate) fn effect_onto(
@@ -4280,6 +4919,79 @@ impl Shell {
         )
         .unwrap_or_else(|| TrackId::new(self.fresh("track")));
         self.place_filter(card_id, track_id, start)
+    }
+
+    /// Add the camera shelf's `card_id` at the playhead, on the first
+    /// camera row with room, else on a new one at the top. On a flat
+    /// scene its rows are spread in depth first, so the move shows.
+    pub fn add_camera(&mut self, card_id: &str) -> Result<(), ShellError> {
+        let preset = cutlass_editor::camera_of_card(card_id)
+            .ok_or(ShellError::Edit(EditError::CameraPreset))?;
+        let start = self.playhead;
+        let track_id = free_row(
+            self.session_draft()?,
+            TrackType::Camera,
+            start,
+            preset.duration,
+        )
+        .unwrap_or_else(|| TrackId::new(self.fresh("track")));
+        self.place_camera(card_id, track_id, start)
+    }
+
+    /// Place the camera shelf's `card_id` where it was dropped on the lanes.
+    pub fn drop_camera(&mut self, card_id: &str, x: f64, y: f64) -> Result<(), ShellError> {
+        let preset = cutlass_editor::camera_of_card(card_id)
+            .ok_or(ShellError::Edit(EditError::CameraPreset))?;
+        let (track_id, start) = self.layer_drop_for(TrackType::Camera, preset.duration, x, y)?;
+        self.place_camera(card_id, track_id, start)
+    }
+
+    fn place_camera(
+        &mut self,
+        card_id: &str,
+        track_id: TrackId,
+        start: Micros,
+    ) -> Result<(), ShellError> {
+        let segment_id = SegmentId::new(self.fresh("seg"));
+        let material_id = MaterialId::new(self.fresh("camera"));
+        let request = cutlass_editor::camera_request(
+            card_id,
+            track_id,
+            segment_id.clone(),
+            material_id,
+            start,
+        )
+        .ok_or(ShellError::Edit(EditError::CameraPreset))?;
+        self.apply(request)?;
+        self.select(Some(segment_id));
+        Ok(())
+    }
+
+    /// Grow each picture filling the frame just enough that no camera
+    /// changed since `before` shows its edges, in the undo step that changed
+    /// the camera. A refused growth leaves the edit as it was made.
+    fn cover_cameras(&mut self, before: &cutlass_editor::CameraShots) {
+        let Some(draft) = self.draft() else {
+            return;
+        };
+        let sizes = FaceSizes {
+            draft,
+            fonts: &*self.face,
+        };
+        let covers = cutlass_editor::camera_covers(before, draft, &sizes);
+        if covers.is_empty() {
+            return;
+        }
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        match session.fold(session.revision(), &covers) {
+            Ok(next) => cutlass_logger::info!(
+                "{} picture(s) grown to fill the camera's view, revision {next}",
+                covers.len()
+            ),
+            Err(error) => cutlass_logger::warn!("growing pictures for a camera refused: {error}"),
+        }
     }
 
     /// Place the filters shelf's `card_id` where it was dropped on the lanes.
@@ -4323,11 +5035,23 @@ impl Shell {
         x: f64,
         y: f64,
     ) -> Result<(TrackId, Micros), ShellError> {
+        self.layer_drop_for(kind, EFFECT_LENGTH, x, y)
+    }
+
+    /// Where a layer `duration` long dropped at `x`, `y` lands: a row of
+    /// `kind` with room under the pointer, else a new one.
+    fn layer_drop_for(
+        &mut self,
+        kind: TrackType,
+        duration: Micros,
+        x: f64,
+        y: f64,
+    ) -> Result<(TrackId, Micros), ShellError> {
         let x = self.time_zero_x(x);
         let outcome = {
             let gesture = DropGesture {
                 kind,
-                duration: EFFECT_LENGTH,
+                duration,
                 pointer: Pointer { x, y },
                 scale: self.scale(),
                 playhead: self.playhead,
@@ -4562,8 +5286,19 @@ impl Shell {
         self.snapping = !self.snapping;
     }
 
+    /// The keys held now, which the next drag step reads. The window sets
+    /// them every frame.
+    pub fn set_drag_keys(&mut self, keys: cutlass_editor::DragKeys) {
+        self.drag_keys = keys;
+    }
+
+    #[must_use]
+    pub fn drag_keys(&self) -> cutlass_editor::DragKeys {
+        self.drag_keys
+    }
+
     fn snap_threshold(&self) -> Micros {
-        if self.snapping {
+        if self.snapping && !self.drag_keys.no_snap {
             snap_window(self.pixel_size)
         } else {
             Micros(-1)
@@ -4857,6 +5592,10 @@ impl Shell {
                 self.playhead,
             ),
             // A keyed LUT intensity and chroma key show where the playhead is.
+            lut_skin: cutlass_effects::segment_lut(draft, segment)
+                .is_some_and(|lut| lut.protect_skin),
+            correction: cutlass_effects::segment_correction(draft, segment)
+                .map(|correction| correction.intensity),
             lut: cutlass_effects::segment_lut(draft, segment).map(|lut| {
                 let strength = cutlass_effects::keyed_unit(
                     segment,
@@ -5312,6 +6051,43 @@ impl Shell {
         self.apply_requests(&requests)
     }
 
+    /// Give every movie or compound clip on the selected clip's row the
+    /// selected clip's canvas colour, as one undo step. Clips on a locked
+    /// row stay as they are.
+    pub fn apply_letterbox_to_all(&mut self) -> Result<(), ShellError> {
+        let from = self.letterbox_segment()?;
+        let draft = self.session_draft()?;
+        let color = self
+            .inspection()
+            .map(|inspection| inspection.letterbox)
+            .unwrap_or_default();
+        let targets: Vec<SegmentId> = row_of(draft, &from)
+            .filter(|track| !bit(track.attribute, TrackAttribute::LOCK))
+            .into_iter()
+            .flat_map(|track| &track.segments)
+            .filter(|segment| {
+                matches!(
+                    draft.materials.get(segment.material_id.as_str()),
+                    Some(MaterialRef::Video(_) | MaterialRef::Draft(_))
+                )
+            })
+            .map(|segment| segment.id.clone())
+            .collect();
+        let mut requests = Vec::with_capacity(targets.len());
+        for segment_id in targets {
+            let canvas_id = MaterialId::new(self.fresh("canvas"));
+            requests.push(Request::SetLetterbox {
+                segment_id,
+                color: color.clone(),
+                canvas_id,
+            });
+        }
+        let count = requests.len();
+        self.apply_requests(&requests)?;
+        self.set_notice(clips_took(count, "the canvas colour"));
+        Ok(())
+    }
+
     fn letterbox_segment(&self) -> Result<SegmentId, ShellError> {
         let Some(segment_id) = self.selected().cloned() else {
             return Err(if self.session.is_none() {
@@ -5359,10 +6135,26 @@ impl Shell {
     /// runs as a job; the caption lands when it finishes, unless the clip
     /// changed meanwhile.
     pub fn transcribe(&mut self) -> Result<(), ShellError> {
+        let choice = self.speech_choice();
+        self.transcribe_as(choice.0, choice.1)
+    }
+
+    /// [`Self::transcribe`] with speech model `model`, told `language`, or
+    /// with `None` left to tell it: one caption's choice, whatever the
+    /// settings say. A language the model does not hear is left out.
+    pub fn transcribe_as(
+        &mut self,
+        model: &'static cutlass_speech::model::SpeechModel,
+        language: Option<String>,
+    ) -> Result<(), ShellError> {
         let clip = self.selected_speech()?;
-        self.hear_job("Transcribe", clip, |shell, clip, words| {
-            shell.write_caption(clip, words)
-        })
+        let language = language.filter(|code| model.multilingual() && model.hears(code));
+        self.hear_job(
+            "Transcribe",
+            clip,
+            (model, language),
+            |shell, clip, words, heard| shell.write_caption(clip, words, &heard),
+        )
     }
 
     /// The selected caption was heard from a clip still on the timeline, so
@@ -5374,51 +6166,76 @@ impl Shell {
 
     /// Hear the clip the selected caption was heard from again and give the
     /// caption the new words, keeping its look. One undo restores the old
-    /// words. The local speech model runs as a job.
+    /// words. The local speech model runs as a job: the model and language
+    /// the caption records, else the ones the settings choose.
     pub fn rerun_caption(&mut self) -> Result<(), ShellError> {
         let (caption, clip) = self.rerun_target()?;
-        self.hear_job("Re-run captions", clip, move |shell, clip, words| {
-            shell.write_rerun(&caption, clip, &words)
-        })
+        let choice = self.rerun_choice(&caption);
+        self.hear_job(
+            "Re-run captions",
+            clip,
+            choice,
+            move |shell, clip, words, heard| shell.write_rerun(&caption, clip, &words, &heard),
+        )
     }
 
-    /// Hear `clip` with the local speech model as a job, then `land` the
-    /// words, unless the clip changed meanwhile.
+    /// The speech model and language caption `caption` records hearing
+    /// its words with; the settings' choice for what it does not record, or
+    /// records with a model this build does not know.
+    fn rerun_choice(
+        &self,
+        caption: &SegmentId,
+    ) -> (&'static cutlass_speech::model::SpeechModel, Option<String>) {
+        let chosen = self.speech_choice();
+        let Some(text) = self.session_draft().ok().and_then(|draft| {
+            let (segment, _) = placed(draft, caption)?;
+            match draft.materials.get(segment.material_id.as_str()) {
+                Some(MaterialRef::Text(text)) => Some(text.clone()),
+                _ => None,
+            }
+        }) else {
+            return chosen;
+        };
+        let Some(model) = cutlass_speech::model::find(&text.speech_model) else {
+            return chosen;
+        };
+        let language = text
+            .language
+            .get()
+            .filter(|code| model.multilingual() && model.hears(code))
+            .cloned();
+        (model, language)
+    }
+
+    /// Hear `clip` as a job with `choice`, the speech model and the
+    /// language to tell it, then `land` the words and what heard them,
+    /// unless the clip changed meanwhile.
     fn hear_job(
         &mut self,
         label: &str,
         clip: HeardClip,
-        land: impl FnOnce(&mut Shell, &HeardClip, WordColumns) -> Result<(), ShellError>
+        choice: (&'static cutlass_speech::model::SpeechModel, Option<String>),
+        land: impl FnOnce(&mut Shell, &HeardClip, WordColumns, HeardBy) -> Result<(), ShellError>
         + Send
         + 'static,
     ) -> Result<(), ShellError> {
         // The draft keeps a copied file's path inside the project folder.
         let file = self.sound_file(&clip.path)?;
         self.refuse_busy()?;
-        let loaded = self.speech.borrow_mut().take();
-        if loaded.is_none() && !speech_model::speech_model_here() {
-            self.wants_speech_model = true;
-            return Err(ShellError::Unavailable(
-                "the speech model is not on this machine".to_owned(),
-            ));
-        }
+        let (model, language) = choice;
+        let loaded = self.take_speech(model)?;
         let readers = self.readers.clone();
         self.start_job(label, move |progress| {
-            let recognizer = match loaded {
-                Some(recognizer) => Ok(recognizer),
-                None => {
-                    progress.stage("Loading the speech model");
-                    load_speech()
-                }
-            };
+            let recognizer = load_speech(loaded, model, language.as_deref(), progress);
             let (recognizer, words) = match recognizer {
                 Ok(recognizer) => {
                     progress.stage("Listening");
                     let words = heard_words(
                         &recognizer,
-                        &mut sound::MediaSource::new(&readers, &file),
+                        &mut cutlass_speech::MediaSource::new(&readers, &file),
                         &clip,
-                    );
+                    )
+                    .map(|words| (words, heard_by(&recognizer)));
                     (Some(recognizer), words)
                 }
                 Err(error) => (None, Err(error)),
@@ -5427,9 +6244,9 @@ impl Shell {
                 if recognizer.is_some() {
                     shell.speech.replace(recognizer);
                 }
-                let words = words?;
+                let (words, heard) = words?;
                 shell.still_heard(&clip)?;
-                land(shell, &clip, words)
+                land(shell, &clip, words, heard)
             })
         })
     }
@@ -5448,6 +6265,7 @@ impl Shell {
         caption: &SegmentId,
         clip: &HeardClip,
         words: &WordColumns,
+        heard: &HeardBy,
     ) -> Result<(), ShellError> {
         let face = self.face.name().to_owned();
         let mut ids = FreshIds::new(self.session_draft()?, self.next_id);
@@ -5458,6 +6276,7 @@ impl Shell {
             clip,
             words,
             &face,
+            heard,
             &mut fresh,
         )
         .map_err(heard_error);
@@ -5491,11 +6310,7 @@ impl Shell {
     /// speed, so the words still line up with it.
     fn still_heard(&self, heard: &HeardClip) -> Result<(), ShellError> {
         let now = self.heard_clip(&heard.source_id)?;
-        if now.range != heard.range
-            || now.target.duration != heard.target.duration
-            || now.reverse != heard.reverse
-            || now.path != heard.path
-        {
+        if !cutlass_speech::same_sound(heard, &now) {
             return Err(ShellError::Unavailable(
                 "the clip changed while it was heard".to_owned(),
             ));
@@ -5653,9 +6468,20 @@ impl Shell {
         recognizer: &dyn Recognizer,
         source: &mut dyn PcmSource,
     ) -> Result<(), ShellError> {
+        self.transcribe_heard_with(recognizer, source, &HeardBy::default())
+    }
+
+    /// [`Self::transcribe_with`], recording `heard` on the caption.
+    #[cfg(test)]
+    fn transcribe_heard_with(
+        &mut self,
+        recognizer: &dyn Recognizer,
+        source: &mut dyn PcmSource,
+        heard: &HeardBy,
+    ) -> Result<(), ShellError> {
         let clip = self.selected_speech()?;
         let words = heard_words(recognizer, source, &clip)?;
-        self.write_caption(&clip, words)
+        self.write_caption(&clip, words, heard)
     }
 
     /// Hear the selected caption's clip again with `recognizer`. Tests pass
@@ -5668,7 +6494,7 @@ impl Shell {
     ) -> Result<(), ShellError> {
         let (caption, clip) = self.rerun_target()?;
         let words = heard_words(recognizer, source, &clip)?;
-        self.write_rerun(&caption, &clip, &words)
+        self.write_rerun(&caption, &clip, &words, &HeardBy::default())
     }
 
     fn selected_speech(&self) -> Result<HeardClip, ShellError> {
@@ -5688,14 +6514,20 @@ impl Shell {
         cutlass_transcription::heard_clip(self.session_draft()?, segment_id).map_err(heard_error)
     }
 
-    fn write_caption(&mut self, clip: &HeardClip, words: WordColumns) -> Result<(), ShellError> {
+    fn write_caption(
+        &mut self,
+        clip: &HeardClip,
+        words: WordColumns,
+        heard: &HeardBy,
+    ) -> Result<(), ShellError> {
         let mut ids = FreshIds::new(self.session_draft()?, self.next_id);
         let mut fresh = |prefix: &str| ids.make(prefix);
         // One caption clip per line, back to back, as one undo step.
         // Captions are set in the shell's face, as a new title is.
         let face = self.face.name().to_owned();
-        let requests = caption_requests(self.session_draft()?, clip, words, &face, &mut fresh)
-            .map_err(heard_error);
+        let requests =
+            caption_requests(self.session_draft()?, clip, words, &face, heard, &mut fresh)
+                .map_err(heard_error);
         let next_id = ids.next;
         self.next_id = next_id;
         self.apply_requests(&requests?)
@@ -6103,7 +6935,8 @@ impl Shell {
     /// playhead. Hidden and locked rows and clear clips are passed over.
     #[must_use]
     pub fn stage_pick(&self, x: f64, y: f64) -> Option<SegmentId> {
-        let draft = self.draft()?;
+        let seen = self.seen_draft()?;
+        let draft = &*seen;
         let sizes = FaceSizes {
             draft,
             fonts: &*self.face,
@@ -6111,11 +6944,17 @@ impl Shell {
         cutlass_editor::stage_pick(draft, self.playhead, (x, y), &sizes)
     }
 
+    /// The fonts titles are drawn with.
+    pub(crate) fn face(&self) -> Arc<FaceTable> {
+        Arc::clone(&self.face)
+    }
+
     /// Where picture or title `segment_id` sits on the canvas at the
     /// playhead, in canvas pixels with y down. Other clips have none.
     #[must_use]
     pub fn stage_box(&self, segment_id: &SegmentId) -> Option<cutlass_editor::StageBox> {
-        let draft = self.draft()?;
+        let seen = self.seen_draft()?;
+        let draft = &*seen;
         let sizes = FaceSizes {
             draft,
             fonts: &*self.face,
@@ -6128,8 +6967,9 @@ impl Shell {
     /// playhead. A gesture still open is ended first.
     pub fn stage_begin(&mut self, segment_id: &SegmentId) -> Result<(), ShellError> {
         self.stage = None;
-        let draft = self.session_draft()?;
         self.refuse_locked(segment_id)?;
+        let seen = self.seen_draft().ok_or(ShellError::NoProject)?;
+        let draft = &*seen;
         let sizes = FaceSizes {
             draft,
             fonts: &*self.face,
@@ -6165,7 +7005,9 @@ impl Shell {
             .stage
             .as_ref()
             .ok_or_else(|| ShellError::Unavailable("no preview gesture is open".to_owned()))?;
-        let step = live.gesture.step(shift_x, shift_y, pinch, turn);
+        let step = live
+            .gesture
+            .step_held(shift_x, shift_y, pinch, turn, self.drag_keys);
         if step.pose == live.last {
             if let Some(live) = self.stage.as_mut() {
                 live.guides = step.guides;
@@ -6302,10 +7144,11 @@ impl Shell {
         Some(Request::KeyPose {
             segment_id: segment_id.clone(),
             offset,
-            x: pose.x,
-            y: pose.y,
-            scale: pose.scale,
-            rotation: pose.rotation,
+            x: Some(pose.x),
+            y: Some(pose.y),
+            scale: Some(pose.scale),
+            rotation: Some(pose.rotation),
+            key: false,
         })
     }
 
@@ -6314,16 +7157,9 @@ impl Shell {
     pub fn set_blend(&mut self, mode: cutlass_effects::BlendMode) -> Result<(), ShellError> {
         let segment_id = self.picture_segment("a blend belongs on a picture")?;
         self.refuse_locked(&segment_id)?;
-        let material_id = if mode == cutlass_effects::BlendMode::SourceOver {
-            MaterialId::new("")
-        } else {
-            MaterialId::new(self.fresh("mix"))
-        };
-        self.apply(Request::SetBlend {
-            segment_id,
-            material_id,
-            mode: mode.package_id().to_owned(),
-        })
+        let request =
+            cutlass_editor::blend_request(&segment_id, mode, || MaterialId::new(self.fresh("mix")));
+        self.apply(request)
     }
 
     /// Turn the selected picture's Blend switch on or off. Off, it is drawn
@@ -6360,30 +7196,14 @@ impl Shell {
         let segment_id = self.adjust_segment()?;
         self.refuse_locked(&segment_id)?;
         let material_id = MaterialId::new(self.fresh("hsl"));
-        let now = self.inspection().map(|inspection| inspection.grade);
-        let [hue, saturation, lightness] = values;
-        let mut requests = vec![Request::SetHsl {
-            segment_id,
-            material_id,
+        let requests = cutlass_editor::hsl_requests(
+            self.session_draft()?,
+            &segment_id,
+            self.playhead,
             color,
-            hue,
-            saturation,
-            lightness,
-        }];
-        // A keyed slider plays its keys, so a change to one keys it here.
-        for (part, value) in (0_u8..).zip(values) {
-            let was = now
-                .as_ref()
-                .and_then(|grade| grade.hsl.get(usize::from(color)))
-                .and_then(|values| values.get(usize::from(part)))
-                .map(|was| f64::from(*was));
-            if was.is_some_and(|was| (was - value).abs() > 1e-6)
-                && let Some(key) =
-                    self.key_setting_here(KeyedSetting::Hsl(color, part), vec![value])
-            {
-                requests.push(key);
-            }
-        }
+            values,
+            material_id,
+        );
         self.apply_requests(&requests)
     }
 
@@ -6396,15 +7216,12 @@ impl Shell {
         let segment_id = self.adjust_segment()?;
         self.refuse_locked(&segment_id)?;
         let material_id = MaterialId::new(self.fresh("curves"));
-        self.apply(Request::SetCurve {
-            segment_id,
+        self.apply(cutlass_editor::curve_request(
+            &segment_id,
+            channel,
+            points,
             material_id,
-            channel: channel.key().to_owned(),
-            points: points
-                .iter()
-                .map(|(x, y)| [f64::from(*x), f64::from(*y)])
-                .collect(),
-        })
+        ))
     }
 
     /// Put the `.cube` file at `path` on the selected picture at full
@@ -6436,6 +7253,47 @@ impl Shell {
             cube: Some(text),
             strength: 1.0,
         })
+    }
+
+    /// Bring in the SRT or LRC file at `path`, by its extension, as
+    /// captions on a new subtitle lane: one undo step. The captions are set
+    /// in the face a new title gets. A file that does not read is refused
+    /// with why, and the draft is left as it was.
+    pub fn import_captions(&mut self, path: &Path) -> Result<(), ShellError> {
+        const LARGEST: u64 = 8 * 1024 * 1024;
+        let unreadable = |reason: String| {
+            ShellError::Unavailable(format!("the captions could not be read: {reason}"))
+        };
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let format = cutlass_editor::SubtitleFormat::of_file(&name)
+            .ok_or_else(|| unreadable(format!("{name} is not an SRT or LRC file")))?;
+        let size = std::fs::metadata(path)
+            .map_err(|error| unreadable(error.to_string()))?
+            .len();
+        if size > LARGEST {
+            return Err(unreadable("it is larger than 8 MB".to_owned()));
+        }
+        let bytes = std::fs::read(path).map_err(|error| unreadable(error.to_string()))?;
+        // Subtitle files are often saved with a byte order mark.
+        let text = String::from_utf8_lossy(&bytes);
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        let face = self.face.name().to_owned();
+        let request =
+            cutlass_editor::subtitle_request(text, format, &face, &mut |prefix| self.fresh(prefix))
+                .map_err(|miss| unreadable(miss.to_string()))?;
+        let count = match &request {
+            Request::AddSubtitles { cues, .. } => cues.len(),
+            _ => 0,
+        };
+        self.apply(request)?;
+        self.set_notice(format!(
+            "Added {count} caption{} from {name}",
+            if count == 1 { "" } else { "s" }
+        ));
+        Ok(())
     }
 
     /// Soften the selected picture's key edge by `feather` and pull it in
@@ -6485,58 +7343,15 @@ impl Shell {
         let segment_id = self.picture_segment("a chroma key belongs on a picture")?;
         self.refuse_locked(&segment_id)?;
         let material_id = MaterialId::new(self.fresh("chroma"));
-        let was = self.inspection().and_then(|inspection| inspection.chroma);
-        let mut requests = vec![Request::SetChroma {
-            segment_id: segment_id.clone(),
+        let draft = self.draft().ok_or(ShellError::NoProject)?;
+        let requests = cutlass_editor::chroma_requests(
+            draft,
+            &segment_id,
+            self.playhead,
+            color,
+            [strength, shadow, feather, clean_up],
             material_id,
-            color: color.to_owned(),
-            strength,
-            shadow,
-            feather,
-            clean_up,
-        }];
-        let names = [KeyedSetting::ChromaStrength, KeyedSetting::ChromaShadow];
-        if color.is_empty() {
-            // Taking the key off takes its keys with it.
-            if let Some(segment) = self.selected_segment()
-                && names
-                    .iter()
-                    .any(|setting| cutlass_model::has_keys(segment, setting.names()))
-            {
-                requests.push(Request::SetKeyframes {
-                    segment_id,
-                    keyframes: segment
-                        .common_keyframes
-                        .iter()
-                        .filter(|group| {
-                            !names.iter().any(|setting| {
-                                setting.names().contains(&group.property_type.as_str())
-                            })
-                        })
-                        .cloned()
-                        .collect(),
-                });
-            }
-        } else {
-            // Each keyed part that changed is keyed here.
-            let parts = [
-                (
-                    KeyedSetting::ChromaStrength,
-                    strength,
-                    was.map(|was| was.strength),
-                ),
-                (
-                    KeyedSetting::ChromaShadow,
-                    shadow,
-                    was.map(|was| was.shadow),
-                ),
-            ];
-            for (setting, value, before) in parts {
-                if before.is_none_or(|before| (f64::from(before) - value).abs() > 1e-6) {
-                    requests.extend(self.key_setting_here(setting, vec![value]));
-                }
-            }
-        }
+        );
         self.apply_requests(&requests)
     }
 
@@ -6577,6 +7392,19 @@ impl Shell {
         })
     }
 
+    /// Hold skin colours back from the selected picture's LUT, so faces
+    /// stay natural, or stop. One undo step.
+    pub fn set_lut_skin(&mut self, protect: bool) -> Result<(), ShellError> {
+        let segment_id = self.adjust_segment()?;
+        self.refuse_locked(&segment_id)?;
+        let material_id = MaterialId::new(self.fresh("lut"));
+        self.apply(Request::SetLutSkin {
+            segment_id,
+            material_id,
+            protect,
+        })
+    }
+
     /// Take the LUT off the selected picture.
     pub fn remove_lut(&mut self) -> Result<(), ShellError> {
         let segment_id = self.adjust_segment()?;
@@ -6599,38 +7427,56 @@ impl Shell {
         let segment_id = self.adjust_segment()?;
         self.refuse_locked(&segment_id)?;
         let material_id = MaterialId::new(self.fresh("wheels"));
-        let setting = setting.held();
-        let now = self
-            .inspection()
-            .map(|inspection| inspection.grade.wheel(wheel));
-        let mut requests = vec![Request::SetWheel {
-            segment_id,
+        let requests = cutlass_editor::wheel_requests(
+            self.session_draft()?,
+            &segment_id,
+            self.playhead,
+            wheel,
+            setting,
             material_id,
-            wheel: wheel.key().to_owned(),
-            x: f64::from(setting.x),
-            y: f64::from(setting.y),
-            luma: f64::from(setting.luma),
-        }];
-        // A keyed puck or ring plays its keys, so a change to one keys it here.
-        if let Some(now) = now {
-            if (now.x, now.y) != (setting.x, setting.y)
-                && let Some(key) = self.key_setting_here(
-                    KeyedSetting::WheelPuck(wheel),
-                    vec![f64::from(setting.x), f64::from(setting.y)],
-                )
-            {
-                requests.push(key);
-            }
-            if now.luma != setting.luma
-                && let Some(key) = self.key_setting_here(
-                    KeyedSetting::WheelLuma(wheel),
-                    vec![f64::from(setting.luma)],
-                )
-            {
-                requests.push(key);
-            }
-        }
+        );
         self.apply_requests(&requests)
+    }
+
+    /// Give every clip on the selected picture's row its colour work in
+    /// place of their own: the Adjust sliders, HSL, curves, wheels and LUT,
+    /// as one undo step. Clips on a locked row stay.
+    pub fn apply_grade_to_all(&mut self) -> Result<(), ShellError> {
+        let from = self.adjust_segment()?;
+        let draft = self.session_draft()?;
+        let Some(track) = row_of(draft, &from) else {
+            return Err(ShellError::Unavailable(
+                "the clip is not on the timeline".to_owned(),
+            ));
+        };
+        if bit(track.attribute, TrackAttribute::LOCK) {
+            return Err(ShellError::Locked);
+        }
+        let to: Vec<SegmentId> = track
+            .segments
+            .iter()
+            .map(|segment| segment.id.clone())
+            .filter(|id| id != &from)
+            .collect();
+        if to.is_empty() {
+            return Err(ShellError::Unavailable(
+                "no other clip is on this row".to_owned(),
+            ));
+        }
+        // One name a part a clip; the clip lists no more parts than this.
+        let parts =
+            placed(draft, &from).map_or(0, |(segment, _)| segment.extra_material_refs.len());
+        let material_ids: Vec<MaterialId> = (0..parts * to.len())
+            .map(|_| MaterialId::new(self.fresh("grade")))
+            .collect();
+        let count = to.len();
+        self.apply(Request::ApplyGrade {
+            from,
+            to,
+            material_ids,
+        })?;
+        self.set_notice(clips_took(count, "this clip's colour"));
+        Ok(())
     }
 
     /// Put every adjust slider on the selected picture back to zero, as one
@@ -6682,6 +7528,59 @@ impl Shell {
         let own = self.drawn_alone(&segment_id)?;
         let adjust = cutlass_effects::auto_adjust(&own);
         self.set_auto_keys(&segment_id, &adjust)
+    }
+
+    /// Switch Color correction on the selected picture: on, its picture at
+    /// the playhead, drawn alone without its colour work, is measured for
+    /// its colour cast and exposure, and the correction plays at 80%; off,
+    /// it comes away. The Adjust sliders stay. One undo step.
+    pub fn toggle_color_correction(&mut self) -> Result<(), ShellError> {
+        let segment_id = self.picture_segment("color correction looks at a picture")?;
+        self.refuse_locked(&segment_id)?;
+        let on = self
+            .inspection()
+            .is_some_and(|inspection| inspection.correction.is_some());
+        let material_id = MaterialId::new(self.fresh("correction"));
+        if on {
+            return self.apply(Request::SetColorCorrection {
+                segment_id,
+                material_id,
+                measured: None,
+                intensity: 0.0,
+            });
+        }
+        let own = self.drawn_alone(&segment_id)?;
+        let adjust = cutlass_effects::auto_adjust(&own);
+        let measured = cutlass_effects::AdjustKey::ALL
+            .into_iter()
+            .filter(|key| adjust.get(*key) != 0.0)
+            .map(|key| (key.kind().to_owned(), f64::from(adjust.get(key))))
+            .collect();
+        self.apply(Request::SetColorCorrection {
+            segment_id,
+            material_id,
+            measured: Some(measured),
+            intensity: cutlass_effects::CORRECTION_START,
+        })?;
+        if adjust.is_identity() {
+            self.set_notice("The picture needs no correction");
+        }
+        Ok(())
+    }
+
+    /// Play the selected picture's colour correction at `intensity`, from
+    /// 0 to 1, keeping what it measured.
+    pub fn set_correction_intensity(&mut self, intensity: f64) -> Result<(), ShellError> {
+        let segment_id = self.picture_segment("color correction looks at a picture")?;
+        self.refuse_locked(&segment_id)?;
+        let material_id = MaterialId::new(self.fresh("correction"));
+        // Zero would take it off; the switch does that.
+        self.apply(Request::SetColorCorrection {
+            segment_id,
+            material_id,
+            measured: None,
+            intensity: intensity.clamp(0.01, 1.0),
+        })
     }
 
     /// Bring the selected picture's look toward `reference`'s, each drawn
@@ -7741,6 +8640,30 @@ impl Shell {
         self.run_export(plan)
     }
 
+    /// The loudness and peaks of the whole cut's mix, as a movie or sound
+    /// export in the default format (48 kHz stereo) carries it, read before
+    /// the file clips it at full scale. Nothing is written.
+    pub fn measure_mix(&mut self) -> Result<cutlass_export::Levels, ShellError> {
+        let draft = self.session_draft()?.clone();
+        let range = self.export_range(&draft, ExportSpan::Whole)?;
+        let request = cutlass_export::ExportRequest {
+            range,
+            short_side: 0,
+            codec: CodecId::Aac,
+            bitrate: 0,
+            frame_rate: draft.frame_rate().unwrap_or(FrameRate::FPS_30),
+            container: cutlass_codec::ContainerId::Isobmff,
+            audio: Some(SoundFormat::default().export()),
+            sidecar: None,
+            late_by: 0,
+            constant_rate: false,
+            prores: ProresProfile::Standard,
+        };
+        let root = self.path.clone();
+        let audio = cutlass_export::file_audio(&self.readers, &draft, root.as_deref());
+        cutlass_export::measure_sound(&draft, &request, audio, None).map_err(export_failure)
+    }
+
     fn export_png(&mut self, request: ExportRequest) -> Result<(), ShellError> {
         if !SHORT_SIDES.contains(&request.short_side) {
             return Err(ShellError::Unavailable(
@@ -7927,75 +8850,6 @@ impl Shell {
                 "the short side is not one of the steps".to_owned(),
             ));
         }
-        let mov = is_mov(&request.path);
-        if request.codec == CodecId::Prores && !mov {
-            return Err(ShellError::Unavailable(
-                "ProRes is written in a MOV".to_owned(),
-            ));
-        }
-        if request.codec == CodecId::Mjpeg && !mov {
-            return Err(ShellError::Unavailable(
-                "Motion JPEG is written in a MOV".to_owned(),
-            ));
-        }
-        if request.codec == CodecId::Vp8 && mov {
-            return Err(ShellError::Unavailable(
-                "VP8 is written in an MP4".to_owned(),
-            ));
-        }
-        // A `.webm` name asks for WebM, which holds a subset of codecs.
-        let webm = is_webm(&request.path);
-        if request.codec == CodecId::Vp9 && !webm {
-            return Err(ShellError::Unavailable(
-                "VP9 is written in a WebM".to_owned(),
-            ));
-        }
-        if webm && !matches!(request.codec, CodecId::Vp8 | CodecId::Vp9 | CodecId::Av1) {
-            return Err(ShellError::Unavailable(
-                "a WebM holds VP8, VP9 or AV1 pictures".to_owned(),
-            ));
-        }
-        if webm && request.sound && !matches!(request.audio.codec, CodecId::Opus | CodecId::Vorbis)
-        {
-            return Err(ShellError::Unavailable(
-                "WebM sound is Opus or Vorbis".to_owned(),
-            ));
-        }
-        if request.codec == CodecId::Av1 && mov {
-            return Err(ShellError::Unavailable(
-                "AV1 is written in an MP4".to_owned(),
-            ));
-        }
-        if request.codec == CodecId::Mpeg2 && mov {
-            return Err(ShellError::Unavailable(
-                "MPEG-2 is written in an MP4".to_owned(),
-            ));
-        }
-        if request.sound && request.audio.codec == CodecId::Pcm && !mov {
-            return Err(ShellError::Unavailable(
-                "PCM sound is written in a MOV".to_owned(),
-            ));
-        }
-        if request.sound && request.audio.codec == CodecId::Flac {
-            return Err(ShellError::Unavailable(
-                "FLAC sound is written alone, in a FLAC file".to_owned(),
-            ));
-        }
-        if request.sound && request.audio.codec == CodecId::Mp3 {
-            return Err(ShellError::Unavailable(
-                "MP3 sound is written alone, without a picture".to_owned(),
-            ));
-        }
-        if request.sound && request.audio.codec == CodecId::Opus && !webm {
-            return Err(ShellError::Unavailable(
-                "Opus sound is written alone, in an Opus file".to_owned(),
-            ));
-        }
-        if request.sound && request.audio.codec == CodecId::Vorbis && !webm {
-            return Err(ShellError::Unavailable(
-                "Vorbis sound is written alone, in an Ogg file".to_owned(),
-            ));
-        }
         let bitrate = match request.bitrate {
             Some(0) => {
                 return Err(ShellError::Unavailable(
@@ -8038,16 +8892,24 @@ impl Shell {
         ) {
             return Err(ShellError::ExportUnavailable);
         }
+        // The destination's extension names the file; each holds its own
+        // codecs, by the table every shell shares.
+        let format = cutlass_export::MovieFormat::of_path(&request.path).ok_or_else(|| {
+            ShellError::Unavailable(
+                "a movie is written as MP4, MOV, MKV, WebM, AVI or TS".to_owned(),
+            )
+        })?;
+        if let Some(why) =
+            format.refusal(request.codec, request.sound.then_some(request.audio.codec))
+        {
+            return Err(ShellError::Unavailable(why));
+        }
         let movie = cutlass_export::ExportRequest {
             short_side,
             bitrate,
             audio: request.sound.then(|| request.audio.export()),
             sidecar: captions,
-            container: if webm {
-                cutlass_codec::ContainerId::Matroska
-            } else {
-                base.container
-            },
+            container: format.container(),
             ..base.clone()
         };
         cutlass_export::validate(&movie).map_err(export_failure)?;
@@ -8516,6 +9378,12 @@ impl Shell {
         let kind = requests
             .first()
             .map(|request| (std::mem::discriminant(request), self.selected().cloned()));
+        // The cameras as they were, to see what the edit changed of them. A
+        // held edit is looked at once it is let go, from where it began.
+        let cameras = match (self.holding, &self.cover_from) {
+            (true, Some(_)) => None,
+            _ => self.draft().map(cutlass_editor::camera_shots),
+        };
         let session = self.session.as_mut().ok_or(ShellError::NoProject)?;
         let revision = session.revision();
         let joins = self.holding
@@ -8557,6 +9425,11 @@ impl Shell {
         } else {
             None
         };
+        match cameras {
+            Some(cameras) if self.holding => self.cover_from = Some(cameras),
+            Some(cameras) => self.cover_cameras(&cameras),
+            None => {}
+        }
         Ok(())
     }
 
@@ -8567,6 +9440,9 @@ impl Shell {
         self.holding = holding;
         if !holding {
             self.held_edit = None;
+            if let Some(cameras) = self.cover_from.take() {
+                self.cover_cameras(&cameras);
+            }
             if let Some(segment_id) = self.refill.take() {
                 self.refill_copy(&segment_id);
             }
@@ -8890,19 +9766,6 @@ impl ExportOutput {
     }
 }
 
-/// A `.mov` name writes a QuickTime movie.
-fn is_mov(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("mov"))
-}
-
-fn is_webm(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("webm"))
-}
-
 fn playhead_frame(rate: FrameRate, playhead: Micros) -> Result<TimeRange, ShellError> {
     let index = rate
         .frame_index(Micros(playhead.0.max(0)))
@@ -9052,18 +9915,7 @@ fn bit(attribute: TrackAttribute, flag: i32) -> bool {
 }
 
 fn heard_error(miss: HeardMiss) -> ShellError {
-    ShellError::Unavailable(
-        match miss {
-            HeardMiss::UnknownSegment => "the clip is not on the timeline",
-            HeardMiss::NotHeard => "a transcript belongs on a picture or a sound",
-            HeardMiss::NoSound => "the clip has no sound",
-            HeardMiss::NothingHeard => "nothing was heard",
-            HeardMiss::BadClock => "a word clock does not fit the clip",
-            HeardMiss::NoSource => "this caption was not heard from a clip on the timeline",
-            HeardMiss::NotCaption => "that clip is not a caption",
-        }
-        .to_owned(),
-    )
+    ShellError::Unavailable(cutlass_speech::miss_message(miss).to_owned())
 }
 
 fn clipboard_error(miss: ClipboardMiss) -> ShellError {
@@ -9081,6 +9933,13 @@ fn draft_has_linkage(draft: &Draft) -> bool {
 }
 
 /// Twelve pixels, in microseconds. A bad pixel size snaps to nothing.
+/// How long a run of files lasts end to end.
+fn run_length(files: &[(String, Micros)]) -> Micros {
+    Micros(files.iter().fold(0_i64, |total, (_, duration)| {
+        total.saturating_add(duration.0)
+    }))
+}
+
 fn snap_window(pixel_size: f64) -> Micros {
     const PIXELS: f64 = 12.0;
     if !pixel_size.is_finite() || pixel_size <= 0.0 {
@@ -9213,72 +10072,55 @@ pub struct SelectionMix {
 /// What a finished job does on the window thread.
 pub(crate) type Landing = Box<dyn FnOnce(&mut Shell) -> Result<(), ShellError> + Send>;
 
-/// Load the speech model; slow, so a job does it.
-fn load_speech() -> Result<ParakeetUnified, ShellError> {
-    ParakeetUnified::cpu(&speech_model::speech_model_dir())
-        .map_err(|_| ShellError::Unavailable("the speech model could not be loaded".to_owned()))
+/// Load `model` and tell it `language`; slow, so a job does it.
+fn load_speech(
+    loaded: Option<cutlass_speech::model::Speech>,
+    model: &'static cutlass_speech::model::SpeechModel,
+    language: Option<&str>,
+    progress: &crate::jobs::Progress,
+) -> Result<cutlass_speech::model::Speech, ShellError> {
+    let mut speech = match loaded {
+        Some(speech) => speech,
+        None => {
+            progress.stage("Loading the speech model");
+            speech_model::load_speech_model(model).map_err(|_| {
+                ShellError::Unavailable("the speech model could not be loaded".to_owned())
+            })?
+        }
+    };
+    speech.set_language(language);
+    Ok(speech)
 }
 
+/// The model `speech` is and the language it last heard in, for a caption
+/// to record.
+fn heard_by(speech: &cutlass_speech::model::Speech) -> HeardBy {
+    HeardBy {
+        model: speech.model().id.to_owned(),
+        language: speech.heard_language().unwrap_or_default(),
+    }
+}
+
+/// The words of `clip`, heard through the shared speech crate.
 fn heard_words(
     recognizer: &dyn Recognizer,
     source: &mut dyn PcmSource,
     clip: &HeardClip,
 ) -> Result<WordColumns, ShellError> {
-    heard_words_or_silence(recognizer, source, clip)?
-        .ok_or_else(|| prepare_message(PrepareError::NoAudio))
+    cutlass_speech::hear(recognizer, source, clip).map_err(hear_message)
 }
 
-/// [`heard_words`], with `None` for a clip whose file has no sound in it:
-/// that clip was heard, and says nothing. Any other miss is a clip that
-/// may have words and could not be heard.
+/// [`heard_words`], with `None` for a clip whose file has no sound in it.
 fn heard_words_or_silence(
     recognizer: &dyn Recognizer,
     source: &mut dyn PcmSource,
     clip: &HeardClip,
 ) -> Result<Option<WordColumns>, ShellError> {
-    let pcm = match source.read(&clip.range) {
-        Ok(pcm) => pcm,
-        Err(PrepareError::NoAudio) => return Ok(None),
-        Err(error) => return Err(prepare_message(error)),
-    };
-    let words = words_of(recognizer, pcm, clip)?;
-    Ok(Some(words))
+    cutlass_speech::hear_or_silence(recognizer, source, clip).map_err(hear_message)
 }
 
-/// The words in `pcm`, the sound of `clip`, on the timeline clock.
-fn words_of(
-    recognizer: &dyn Recognizer,
-    pcm: Pcm,
-    clip: &HeardClip,
-) -> Result<WordColumns, ShellError> {
-    let pcm = fit(pcm, recognizer.sample_rate()).map_err(prepare_message)?;
-    let utterances = recognizer.recognize(&pcm).map_err(recognize_message)?;
-    let words = columns(&utterances)
-        .map_err(|_| ShellError::Unavailable("a word clock does not fit the clip".to_owned()))?;
-    words_on_timeline(words, clip).map_err(heard_error)
-}
-
-fn prepare_message(error: PrepareError) -> ShellError {
-    let message = match error {
-        PrepareError::Open => "the clip has no sound to hear",
-        PrepareError::Decode => "the clip's sound could not be read",
-        PrepareError::Range
-        | PrepareError::SampleRate
-        | PrepareError::Samples
-        | PrepareError::TooLong
-        | PrepareError::NoAudio => "the clip has no sound",
-    };
-    ShellError::Unavailable(message.to_owned())
-}
-
-fn recognize_message(error: RecognizeError) -> ShellError {
-    let message = match error {
-        RecognizeError::Model | RecognizeError::Search => {
-            "the speech model could not hear the clip"
-        }
-        RecognizeError::SampleRate { .. } | RecognizeError::WordTime => "the clip has no sound",
-    };
-    ShellError::Unavailable(message.to_owned())
+fn hear_message(error: cutlass_speech::HearError) -> ShellError {
+    ShellError::Unavailable(error.to_string())
 }
 
 fn placed<'a>(draft: &'a Draft, id: &SegmentId) -> Option<(&'a Segment, &'a TrackType)> {
@@ -9386,15 +10228,7 @@ fn next_face(names: &[String], current: &str) -> Option<String> {
 /// The speed curve `segment` runs on: its curve material's points, when it
 /// has two or more.
 fn speed_curve(draft: &Draft, segment: &Segment) -> Option<Vec<cutlass_model::SpeedPoint>> {
-    segment.extra_material_refs.iter().find_map(|material_id| {
-        let speed = draft
-            .materials
-            .speeds
-            .iter()
-            .find(|speed| &speed.id == material_id)?;
-        let points = &speed.curve_speed.as_ref()?.speed_points;
-        (speed.mode == cutlass_model::SpeedMode::Curve && points.len() >= 2).then(|| points.clone())
-    })
+    cutlass_model::segment_speed_curve(&draft.materials.speeds, segment)
 }
 
 fn letterbox_color(draft: &Draft, segment: &Segment) -> String {
@@ -9458,6 +10292,20 @@ fn clockwise_quarter(degrees: f64) -> f64 {
     (current - 90.0).rem_euclid(360.0)
 }
 
+/// "3 clips took this clip's colour", for an Apply to all.
+fn clips_took(count: usize, what: &str) -> String {
+    let clips = if count == 1 { "clip" } else { "clips" };
+    format!("{count} {clips} took {what}")
+}
+
+/// The row clip `id` is on.
+fn row_of<'a>(draft: &'a Draft, id: &SegmentId) -> Option<&'a cutlass_model::Track> {
+    draft
+        .tracks
+        .iter()
+        .find(|track| track.segments.iter().any(|segment| &segment.id == id))
+}
+
 fn locate<'a>(draft: &'a Draft, id: &SegmentId) -> Option<(&'a Segment, bool)> {
     for track in &draft.tracks {
         if let Some(segment) = track.segments.iter().find(|segment| &segment.id == id) {
@@ -9475,6 +10323,10 @@ fn clip_name(draft: &Draft, segment: &Segment) -> String {
         Some(MaterialRef::Text(text)) if !text.content.is_empty() => text.content.clone(),
         Some(MaterialRef::Draft(compound)) if !compound.name.is_empty() => compound.name.clone(),
         Some(MaterialRef::Shape(shape)) if !shape.name.is_empty() => shape.name.clone(),
+        // A camera is named for its move.
+        Some(MaterialRef::Camera(camera)) => cutlass_model::camera_preset(&camera.preset)
+            .map_or("Camera", |preset| preset.name)
+            .to_owned(),
         _ => segment.id.as_str().to_owned(),
     }
 }
@@ -9489,6 +10341,13 @@ fn material_label(draft: &Draft, id: &MaterialId) -> (String, Option<String>, Wo
             text.words.clone(),
         ),
         Some(MaterialRef::Color(color)) => (color.solid_color.clone(), None, Default::default()),
+        Some(MaterialRef::Camera(camera)) => (
+            cutlass_model::camera_preset(&camera.preset)
+                .map_or("Camera", |preset| preset.name)
+                .to_owned(),
+            None,
+            Default::default(),
+        ),
         _ => (id.as_str().to_owned(), None, Default::default()),
     }
 }
@@ -9540,6 +10399,19 @@ impl cutlass_editor::TextSizes for FaceSizes<'_> {
         let (width, height) = cutlass_eval::text_size_at(self.draft, self.fonts, segment, time)?;
         Some((f64::from(width), f64::from(height)))
     }
+}
+
+/// What the assistant's and the MCP server's draft tools add to a combo:
+/// each camera it adds or changes keeps the pictures filling the frame
+/// filling it, as the desktop's own edits do.
+pub(crate) fn camera_follow_up(face: Arc<FaceTable>) -> cutlass_agent::FollowUp {
+    cutlass_agent::FollowUp::new(move |before, after| {
+        let sizes = FaceSizes {
+            draft: after,
+            fonts: &*face,
+        };
+        cutlass_editor::camera_covers(&cutlass_editor::camera_shots(before), after, &sizes)
+    })
 }
 
 /// A file copied into the project for an import, removed unless the import
@@ -9776,6 +10648,15 @@ fn notice_file(file: &str) -> String {
         Some(at) => file[at..].to_owned(),
         None => file,
     }
+}
+
+/// Whether the effects shelf's `card_id` is a body effect: one that reads
+/// the subject of the clip it goes over.
+#[must_use]
+pub(crate) fn is_body_card(card_id: &str) -> bool {
+    effect_of_card(card_id)
+        .and_then(|id| cutlass_effects::recipe(&id))
+        .is_some_and(|recipe| recipe.reads_subject())
 }
 
 #[cfg(test)]
@@ -10320,6 +11201,176 @@ mod tests {
 
     #[test]
     #[ignore = "decodes seconds of a real movie; slow in a debug build"]
+    fn camera_tracking_holds_a_shirt_still_on_a_real_movie() {
+        let movie = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../local-files/16929689_1920_1080_30fps.mp4");
+        if !movie.is_file() {
+            eprintln!("skipped: the movie is missing");
+            return;
+        }
+        let temp = Temp::new();
+        let mut draft = crate::open_movie::movie_draft(&movie, 1920, 1080, false).unwrap();
+        draft.tracks[0].segments[0].target = TimeRange::new(0, 4_000_000);
+        draft.tracks[0].segments[0].source_range = Some(TimeRange::new(0, 4_000_000));
+        draft.materials.videos[0].duration = Micros(4_000_000);
+        draft.duration = Micros(4_000_000);
+        let id = draft.tracks[0].segments[0].id.clone();
+        let material = draft.tracks[0].segments[0].material_id.clone();
+        let mut sticker = Segment::new("follower", material.as_str(), TimeRange::new(0, 4_000_000));
+        sticker.uniform_scale.value = 0.25;
+        // On the shirt's middle, so how far it moves is the shirt's own
+        // walk, not its gap to the shirt growing or shrinking.
+        sticker.clip.transform.x = (997.5 - 960.0) / 960.0;
+        sticker.clip.transform.y = (540.0 - 517.5) / 540.0;
+        sticker.render_index = TrackType::Sticker.render_floor().unwrap_or(0);
+        let mut lane = Track::main("stickers");
+        lane.kind = TrackType::Sticker;
+        lane.segments.push(sticker);
+        // Above the movie: the first row is the top one.
+        draft.tracks.insert(0, lane);
+        Folder::new(draft).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let wait = |desktop: &mut Shell, what: &str| {
+            let started = std::time::Instant::now();
+            let until = started + std::time::Duration::from_secs(900);
+            while desktop.poll_job() && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            eprintln!(
+                "{what} in {:.1}s; notice {:?}",
+                started.elapsed().as_secs_f64(),
+                desktop.notice()
+            );
+        };
+        let shirt = ((915.0, 435.0), (1080.0, 600.0));
+        // How far a sticker following the shirt moves from 1 s to 3.9 s.
+        let drift = |desktop: &mut Shell, what: &str, shirt: ((f64, f64), (f64, f64))| {
+            desktop.select(Some("follower".into()));
+            desktop.seek(Micros(1_000_000));
+            desktop.start_following().unwrap();
+            desktop.set_track_box(shirt.0, shirt.1).unwrap();
+            desktop.run_tracking().unwrap();
+            wait(desktop, what);
+            let draft = desktop.draft().unwrap();
+            let follower = &draft.tracks[0].segments[0];
+            let at = |t: i64| {
+                let (clip, uniform) =
+                    cutlass_model::clip_at(follower, &draft.keyframe_graph_list, Micros(t))
+                        .unwrap();
+                (clip.transform.x, clip.transform.y, uniform.value)
+            };
+            // The furthest it gets from where it was at 1 s, and its size
+            // at the end against its size then.
+            let first = at(1_000_000);
+            let moved = (1_000_000..=3_900_000)
+                .step_by(100_000)
+                .map(|t| {
+                    let p = at(t);
+                    (p.0 - first.0).hypot(p.1 - first.1)
+                })
+                .fold(0.0, f64::max);
+            let grew = at(3_900_000).2 / first.2;
+            desktop.stop_following().unwrap();
+            (moved, grew)
+        };
+        let (free, free_size) = drift(&mut desktop, "followed on the plain movie", shirt);
+
+        desktop.select(Some(id.clone()));
+        desktop.seek(Micros(1_000_000));
+        desktop.start_camera_tracking().unwrap();
+        desktop
+            .set_camera_with(cutlass_model::LockWith {
+                fit: true,
+                keep_size: true,
+                blur: true,
+            })
+            .unwrap();
+        desktop.set_track_box(shirt.0, shirt.1).unwrap();
+        desktop.run_tracking().unwrap();
+        wait(&mut desktop, "camera tracked");
+        assert!(desktop.camera_lock().is_some(), "{:?}", desktop.notice());
+        let draft = desktop.draft().unwrap();
+        let record = &draft.materials.lock_objects[0];
+        eprintln!(
+            "zoom {:?}, {} keys",
+            record.fields["zoom"],
+            cutlass_model::key_offsets(&draft.tracks[1].segments[0]).len()
+        );
+        assert!(
+            draft
+                .materials
+                .canvases
+                .iter()
+                .any(|c| c.kind == "canvas_blur")
+        );
+
+        // The subject as the locked clip draws it: its middle in the
+        // picture, where the clip's own keys put it on the canvas. The
+        // movie sat at the middle at a scale of one when it was tracked.
+        let path = super::follow::record_path(record).expect("the lock keeps its path");
+        let movie = &draft.tracks[1].segments[0];
+        let shown = |sample: &cutlass_model::TrackSample| {
+            let (clip, uniform) =
+                cutlass_model::clip_at(movie, &draft.keyframe_graph_list, sample.time).unwrap();
+            let scale = if uniform.on {
+                uniform.value
+            } else {
+                clip.scale.x
+            };
+            let middle = sample
+                .corners
+                .iter()
+                .fold((0.0, 0.0), |s, c| (s.0 + c.0 / 4.0, s.1 + c.1 / 4.0));
+            (
+                clip.transform.x + scale * middle.0,
+                clip.transform.y + scale * middle.1,
+            )
+        };
+        let span: Vec<_> = path
+            .samples
+            .iter()
+            .filter(|s| (1_000_000..=3_900_000).contains(&s.time.0))
+            .collect();
+        let start = shown(span[0]);
+        let off = span
+            .iter()
+            .map(|s| {
+                let p = shown(s);
+                (p.0 - start.0).hypot(p.1 - start.1)
+            })
+            .fold(0.0, f64::max);
+        eprintln!("through the clip's keys the subject strays {off:.4} at most");
+        assert!(off < 0.01, "the keys hold the subject: {off}");
+
+        // The same patch of shirt boxed again where the lock shows it, as
+        // big as the zoom draws it, so the tracker starts from what it
+        // started from on the plain movie.
+        let zoom = record.fields["zoom"].as_f64().unwrap();
+        let middle = (960.0 + start.0 * 960.0, 540.0 - start.1 * 540.0);
+        let half = 82.5 * zoom;
+        let boxed = (
+            (middle.0 - half, middle.1 - half),
+            (middle.0 + half, middle.1 + half),
+        );
+        let (held, held_size) = drift(&mut desktop, "followed on the camera-tracked movie", boxed);
+        eprintln!(
+            "the shirt moves {free:.3} and scales {free_size:.2} on the plain movie, {held:.3} and {held_size:.2} held"
+        );
+        assert!(free > 0.03, "the shirt walks on the plain movie: {free}");
+        assert!(
+            held < free / 3.0,
+            "camera tracking holds it: {held} against {free}"
+        );
+        assert!(free_size < 0.8, "the shirt walks away: {free_size}");
+        assert!(
+            (held_size - 1.0).abs() < 0.1,
+            "Lock object size keeps it: {held_size}"
+        );
+    }
+
+    #[test]
+    #[ignore = "decodes seconds of a real movie; slow in a debug build"]
     fn a_sticker_and_a_mask_follow_a_shirt_set_up_from_the_follower_on_a_real_movie() {
         let movie = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../../local-files/16929689_1920_1080_30fps.mp4");
@@ -10343,7 +11394,8 @@ mod tests {
         let mut lane = Track::main("stickers");
         lane.kind = TrackType::Sticker;
         lane.segments.push(sticker);
-        draft.tracks.push(lane);
+        // Above the movie: the first row is the top one.
+        draft.tracks.insert(0, lane);
         Folder::new(draft).save(&temp.path).unwrap();
         let mut desktop = shell();
         desktop.open_folder(&temp.path).unwrap();
@@ -10374,9 +11426,9 @@ mod tests {
         assert_eq!(following.target, id);
         assert!(!following.by_mask);
         let draft = desktop.draft().unwrap();
-        let follower = &draft.tracks[1].segments[0];
+        let follower = &draft.tracks[0].segments[0];
         let pose = |draft: &Draft, t: i64| {
-            let follower = &draft.tracks[1].segments[0];
+            let follower = &draft.tracks[0].segments[0];
             let (clip, uniform) =
                 cutlass_model::clip_at(follower, &draft.keyframe_graph_list, Micros(t)).unwrap();
             (clip.transform.x, clip.transform.y, uniform.value)
@@ -10422,7 +11474,7 @@ mod tests {
         wait(&mut desktop, "mask tracked");
         assert!(desktop.following().is_some_and(|f| f.by_mask));
         let draft = desktop.draft().unwrap();
-        let clip = &draft.tracks[0].segments[0];
+        let clip = &draft.tracks[1].segments[0];
         let mask = cutlass_effects::segment_mask(draft, clip).expect("a box mask");
         let (m0, m1) = (
             mask.at(clip, &draft.keyframe_graph_list, Micros(1_000_000)),
@@ -11051,9 +12103,7 @@ mod tests {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../local-files");
         let sound = root.join("Expo - You Don't Need a Mac to Build iOS Apps Anymore.m4a");
         if !sound.is_file()
-            || !super::speech_model::speech_model_dir()
-                .join(super::speech_model::SPEECH.file)
-                .is_file()
+            || !super::speech_model::speech_model_here(&cutlass_speech::model::PARAKEET)
         {
             cutlass_transcription::weights_missing("the sound or the speech model");
             eprintln!("skipped: the sound or the speech model is missing");
@@ -12329,6 +13379,89 @@ mod tests {
     }
 
     #[test]
+    fn several_files_drop_or_add_end_to_end_in_one_undo_step() {
+        let temp = Temp::new();
+        empty_project(&temp.path);
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let fixtures =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates/engine/fixtures");
+        desktop.import_file(&fixtures.join("pattern.png")).unwrap();
+        desktop.import_file(&fixtures.join("pattern.jpg")).unwrap();
+        let sound = temp.path.join("tone.wav");
+        write_wav(&sound);
+        desktop.import_file(&sound).unwrap();
+        let draft = desktop.draft().unwrap();
+        let png = draft.materials.videos[0].id.as_str().to_owned();
+        let jpg = draft.materials.videos[1].id.as_str().to_owned();
+        let tone = draft.materials.audios[0].id.as_str().to_owned();
+        let lengths = (
+            draft.materials.videos[0].duration,
+            draft.materials.videos[1].duration,
+        );
+        desktop.pixel_size = 0.001;
+        // The jpg was grabbed, so it leads; the sound goes under, from the
+        // same time.
+        let carried = [jpg.clone(), tone.clone(), png.clone()];
+        let y = crate::tokens::LANE_HEIGHT / 2.0;
+        let landing = desktop.media_landing(&carried, 0.0, y, None).unwrap();
+        assert!(
+            matches!(landing, crate::shell::LibraryLanding::Row { duration, .. } if duration.0 == lengths.1.0 + lengths.0.0),
+            "{landing:?}"
+        );
+        desktop.drop_media(&carried, 0.0, y, None).unwrap();
+        let draft = desktop.draft().unwrap();
+        let main = draft.tracks.iter().find(|track| track.is_main()).unwrap();
+        let on_main: Vec<_> = main
+            .segments
+            .iter()
+            .map(|clip| (clip.material_id.as_str().to_owned(), clip.target.start.0))
+            .collect();
+        assert_eq!(on_main, [(jpg.clone(), 0), (png.clone(), lengths.1.0)]);
+        let audio = draft
+            .tracks
+            .iter()
+            .find(|track| track.kind == TrackType::Audio)
+            .expect("a sound row");
+        assert_eq!(audio.segments.len(), 1);
+        assert_eq!(audio.segments[0].material_id.as_str(), tone);
+        assert_eq!(audio.segments[0].target.start, Micros(0));
+        assert_eq!(desktop.selection().len(), 3, "the clips made are picked");
+        desktop.undo().unwrap();
+        assert!(
+            desktop
+                .draft()
+                .unwrap()
+                .tracks
+                .iter()
+                .all(|track| track.segments.is_empty()),
+            "one undo takes them all"
+        );
+        // The plus puts them after what is there, each kind on its row.
+        desktop.drop_medium(&png, 0.0, y).unwrap();
+        desktop.add_media(&[jpg.clone(), png.clone()]).unwrap();
+        let draft = desktop.draft().unwrap();
+        let main = draft.tracks.iter().find(|track| track.is_main()).unwrap();
+        let starts: Vec<_> = main
+            .segments
+            .iter()
+            .map(|clip| clip.target.start.0)
+            .collect();
+        assert_eq!(starts, [0, lengths.0.0, lengths.0.0 + lengths.1.0]);
+        assert_eq!(desktop.selection().len(), 2);
+        desktop.undo().unwrap();
+        let draft = desktop.draft().unwrap();
+        assert_eq!(
+            draft
+                .tracks
+                .iter()
+                .map(|track| track.segments.len())
+                .sum::<usize>(),
+            1
+        );
+    }
+
+    #[test]
     fn a_linked_import_points_at_the_file_and_copies_nothing() {
         let temp = Temp::new();
         empty_project(&temp.path);
@@ -13162,6 +14295,90 @@ mod tests {
     }
 
     #[test]
+    fn a_job_that_lands_draws_the_preview_again() {
+        let instance = eframe::wgpu::Instance::new(
+            eframe::wgpu::InstanceDescriptor::new_without_display_handle(),
+        );
+        let Ok(state) = pollster::block_on(eframe::egui_wgpu::RenderState::create(
+            &eframe::egui_wgpu::WgpuConfiguration::default(),
+            &instance,
+            None,
+            eframe::egui_wgpu::RendererOptions::default(),
+        )) else {
+            eprintln!("skipped: no GPU");
+            return;
+        };
+        let temp = Temp::new();
+        Folder::new(Draft::empty("draft")).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.attach_gpu(&state);
+        desktop.add_shape("shape:Rectangle").unwrap();
+        desktop.preview_texture().unwrap().expect("a frame");
+        assert!(desktop.gpu.as_ref().unwrap().holds_a_frame());
+        // A matte, depth map or the like landed: the same key is stale.
+        desktop.redraw_preview();
+        assert!(!desktop.gpu.as_ref().unwrap().holds_a_frame());
+        desktop.preview_texture().unwrap().expect("drawn again");
+        assert!(desktop.gpu.as_ref().unwrap().holds_a_frame());
+    }
+
+    #[test]
+    fn a_body_effect_follows_the_selected_clip_else_the_one_under_the_playhead_else_its_own_row() {
+        let temp = Temp::new();
+        touching_cut(&temp.path);
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.pixel_size = 0.001;
+        let card = format!("{}recipe/neon-outline", cutlass_editor::EFFECT_CARD_PREFIX);
+        assert!(crate::shell::is_body_card(&card));
+        assert!(!crate::shell::is_body_card(
+            &cutlass_editor::effect_cards()[0].id
+        ));
+        let bound_to = |desktop: &Shell| {
+            let draft = desktop.draft().unwrap();
+            let id = desktop.selected().unwrap();
+            let segment = draft
+                .tracks
+                .iter()
+                .filter(|track| track.kind == TrackType::Effect)
+                .flat_map(|track| &track.segments)
+                .find(|segment| &segment.id == id)
+                .unwrap();
+            (segment.bound_clip(), segment.target.clone())
+        };
+        desktop.select(None);
+        desktop.seek(Micros(1_500_000));
+        desktop.add_effect(&card).unwrap();
+        assert_eq!(
+            bound_to(&desktop),
+            (
+                Some(SegmentId::new("right")),
+                TimeRange::new(1_000_000, 1_000_000)
+            )
+        );
+        // A picked clip wins over the playhead.
+        desktop.select(Some(SegmentId::new("left")));
+        desktop.add_effect(&card).unwrap();
+        assert_eq!(bound_to(&desktop).0, Some(SegmentId::new("left")));
+        // Dropped off every clip, it goes where it landed, on a row of
+        // its own, and lights whoever is under it.
+        desktop.select(None);
+        let main_row = crate::tokens::LANE_HEIGHT / 2.0;
+        desktop
+            .drop_effect(&card, lane_time(&desktop, 3_000_000.0), main_row)
+            .unwrap();
+        assert_eq!(bound_to(&desktop).0, None);
+        // With nothing picked and nothing under the playhead, the same.
+        desktop.select(None);
+        desktop.seek(Micros(9_000_000));
+        let playhead = desktop.playhead;
+        desktop.add_effect(&card).unwrap();
+        let (bound, span) = bound_to(&desktop);
+        assert_eq!((bound, span.start), (None, playhead));
+    }
+
+    #[test]
     fn an_effect_dropped_on_a_clip_is_drawn_on_that_clip_and_not_on_a_row() {
         let temp = Temp::new();
         touching_cut(&temp.path);
@@ -13212,6 +14429,72 @@ mod tests {
             .unwrap();
         assert_eq!(row.clips.len(), 1);
         assert!(row.clips.iter().all(|clip| clip.id != effect));
+    }
+
+    #[test]
+    fn a_clips_effects_save_as_one_preset_of_your_own_that_drops_like_any_effect() {
+        let temp = Temp::new();
+        touching_cut(&temp.path);
+        let folder = temp.path.join("Presets").join("Effects");
+        let mut desktop = shell();
+        desktop.keep_effects_folder(folder.clone());
+        desktop.open_folder(&temp.path).unwrap();
+        let right = SegmentId::new("right");
+        let span = (Micros(1_000_000), Micros(1_000_000));
+        let card = |id: &str| format!("{}recipe/{id}", cutlass_editor::EFFECT_CARD_PREFIX);
+        // Nothing picked, or a picture, is no effect to keep.
+        desktop.select(Some(right.clone()));
+        assert!(!desktop.can_save_effect_preset());
+        for id in ["fractal-clouds", "flow-warp"] {
+            desktop
+                .effect_onto(&card(id), right.clone(), span.0, span.1)
+                .unwrap();
+        }
+        // The last one added is picked.
+        assert!(desktop.can_save_effect_preset());
+        assert_eq!(desktop.effect_preset_size(), 2);
+        desktop.save_effect_preset("Cloud Flow Test").unwrap();
+        let saved: Vec<_> = std::fs::read_dir(&folder)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(saved.len(), 1, "{saved:?}");
+        assert!(saved[0].starts_with("my-cloud-flow-test-"), "{saved:?}");
+        let mine = cutlass_editor::effect_cards()
+            .into_iter()
+            .find(|card| card.name == "Cloud Flow Test")
+            .expect("on the shelf");
+        assert_eq!(mine.category, cutlass_effects::MINE_CATEGORY);
+
+        // It drops on a clip like any effect, and the project carries it.
+        desktop
+            .effect_onto(
+                &mine.id,
+                SegmentId::new("left"),
+                Micros(0),
+                Micros(1_000_000),
+            )
+            .unwrap();
+        let draft = desktop.draft().unwrap();
+        let carried = draft
+            .materials
+            .video_effects
+            .iter()
+            .find(|effect| effect.effect_id == mine.effect_id)
+            .expect("placed");
+        assert!(carried.cutlass_recipe.is_some());
+
+        // Deleted, it leaves the shelf and the folder; the clip still has it.
+        desktop.delete_effect_preset(&mine.id).unwrap();
+        assert!(
+            cutlass_editor::effect_cards()
+                .iter()
+                .all(|card| card.id != mine.id)
+        );
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+        assert!(cutlass_effects::recipe(&mine.effect_id).is_some());
+        assert!(desktop.delete_effect_preset(&card("shake")).is_err());
     }
 
     #[test]
@@ -13329,6 +14612,112 @@ mod tests {
         assert_eq!(desktop.marks().mark_out, Some(Micros(2_000_000)));
         desktop.select(None);
         assert!(desktop.toggle_active().is_err());
+    }
+
+    /// An 8 by 8 GIF of a red frame then a blue one, a tenth of a second
+    /// each.
+    fn red_blue_gif() -> Vec<u8> {
+        use cutlass_encode::{
+            CodecId, CodecParams, CpuFrame, Encoder, FrameInput, FrameTime, PixelFormat,
+        };
+        let frame = |color: [u8; 3], pts: i64| {
+            let bytes: Vec<u8> = (0..64)
+                .flat_map(|_| [color[0], color[1], color[2], 255])
+                .collect();
+            let time = FrameTime::new(pts, 1, 10).unwrap();
+            FrameInput::Cpu(CpuFrame::new(8, 8, PixelFormat::Rgba8, bytes, time).unwrap())
+        };
+        let mut encoder =
+            cutlass_gif::GifEncoder::open(&CodecParams::video(CodecId::Gif, 8, 8)).unwrap();
+        let mut packets = encoder.push_frame(&frame([220, 20, 20], 0)).unwrap();
+        packets.extend(encoder.push_frame(&frame([20, 20, 220], 1)).unwrap());
+        packets.extend(encoder.drain().unwrap());
+        packets
+            .iter()
+            .flat_map(|packet| packet.data.clone())
+            .collect()
+    }
+
+    #[test]
+    fn your_own_sticker_is_imported_once_for_every_project_and_plays() {
+        let temp = Temp::new();
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 64;
+        draft.canvas_config.height = 64;
+        let project = temp.path.join("Project");
+        Folder::new(draft).save(&project).unwrap();
+        let folder = temp.path.join("Stickers");
+        let gif = temp.path.join("Wave.gif");
+        std::fs::write(&gif, red_blue_gif()).unwrap();
+        let broken = temp.path.join("broken.png");
+        std::fs::write(&broken, b"no picture").unwrap();
+
+        let mut desktop = shell();
+        desktop.keep_stickers_folder(folder.clone());
+        assert!(desktop.own_stickers().is_empty());
+        // A file that does not read is passed over and named.
+        desktop
+            .import_own_stickers(&[gif.clone(), broken.clone()])
+            .unwrap();
+        assert_eq!(
+            desktop.notice(),
+            "broken.png was not added: the sticker is not a PNG"
+        );
+        assert!(desktop.import_own_stickers(&[broken]).is_err());
+        let names: Vec<&str> = desktop
+            .own_stickers()
+            .iter()
+            .map(|sticker| sticker.name.as_str())
+            .collect();
+        assert_eq!(names, ["Wave"]);
+        assert!(folder.join("Wave.gif").is_file());
+        let card = super::own_sticker_card(&desktop.own_stickers()[0]);
+        assert_eq!(card, "own-sticker:Wave.gif");
+
+        // Another shell, another day: the sticker is still there.
+        let mut desktop = shell();
+        desktop.keep_stickers_folder(folder.clone());
+        assert_eq!(desktop.own_stickers().len(), 1);
+        desktop.open_folder(&project).unwrap();
+        desktop.pixel_size = 0.001;
+        desktop.add_sticker(&card).unwrap();
+        let draft = desktop.draft().unwrap();
+        assert_eq!(draft.materials.videos.len(), 1);
+        assert_eq!(draft.materials.videos[0].kind, "sticker");
+        let stored = draft.materials.videos[0].path.clone();
+        assert!(stored.contains("own-sticker-"), "{stored}");
+        let picked = desktop.selected().cloned().unwrap();
+        let segment = draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| segment.id == picked)
+            .unwrap();
+        // A fifth of a second, played round fifteen times.
+        assert_eq!(segment.target, TimeRange::new(0, 3_000_000));
+
+        let middle = |desktop: &Shell| {
+            let picture = desktop.preview_bytes().unwrap();
+            let at = ((picture.height / 2) * picture.width + picture.width / 2) as usize * 4;
+            [picture.rgba[at], picture.rgba[at + 1], picture.rgba[at + 2]]
+        };
+        let red = middle(&desktop);
+        assert!(red[0] > 150 && red[2] < 100, "{red:?}");
+        desktop.seek(Micros(150_000));
+        let blue = middle(&desktop);
+        assert!(blue[2] > 150 && blue[0] < 100, "{blue:?}");
+        desktop.seek(Micros(250_000));
+        let again = middle(&desktop);
+        assert!(
+            again[0] > 150 && again[2] < 100,
+            "it plays round: {again:?}"
+        );
+
+        // Deleted from Yours, the project keeps its copy.
+        desktop.delete_own_sticker(&card).unwrap();
+        assert!(desktop.own_stickers().is_empty());
+        assert!(project.join(&stored).is_file());
+        assert!(desktop.add_sticker(&card).is_err());
     }
 
     #[test]
@@ -13515,6 +14904,40 @@ mod tests {
             .max()
             .unwrap();
         assert!(off <= 2, "{off}");
+        // After the clip, nothing.
+        assert_eq!(digest(&seen(length + 10_000)), clear);
+    }
+
+    #[test]
+    fn an_animated_picture_sticker_plays_a_whole_round() {
+        let temp = Temp::new();
+        let mut desktop = sticker_project(&temp);
+        let sticker = cutlass_stickers::sticker("cutlass-anim-fire").unwrap();
+        let clear = digest(&desktop.preview_bytes().unwrap().rgba);
+        desktop.add_sticker("sticker:cutlass-anim-fire").unwrap();
+        let file = temp.path.join("Resources/sticker-cutlass-anim-fire.webp");
+        assert_eq!(std::fs::read(&file).unwrap(), sticker.bytes().unwrap());
+        let material = desktop.draft().unwrap().materials.videos[0].clone();
+        assert_eq!((material.width, material.height), (512, 512));
+        // One round is 22 frames of 100 ms; one whole round fits in three
+        // seconds.
+        let round = 2.2;
+        assert!((sticker.seconds().unwrap() - round).abs() < 1e-9);
+        let segment = picked_segment(&desktop);
+        let length = 2_200_000;
+        assert_eq!(segment.target, TimeRange::new(0, length));
+
+        let mut seen = |time: i64| {
+            desktop.seek(Micros(time));
+            desktop.preview_bytes().unwrap().rgba
+        };
+        let early = seen(50_000);
+        let later = seen(1_050_000);
+        assert_ne!(digest(&early), digest(&later), "the flame moves");
+        assert_ne!(digest(&early), clear);
+        // Its last frame shows to the end of the clip.
+        let last = seen(length - 50_000);
+        assert_ne!(digest(&last), clear);
         // After the clip, nothing.
         assert_eq!(digest(&seen(length + 10_000)), clear);
     }
@@ -15513,7 +16936,7 @@ mod tests {
         desktop.set_position(0.5, 0.0).unwrap();
         desktop.set_scale(2.0).unwrap();
         desktop.seek(Micros(1_000_000));
-        let curve = cutlass_editor::key_graphs()[0].name.clone();
+        let curve = "Ease In".to_owned();
         desktop
             .ease_setting_keys(KeyedSetting::Position, Some(curve.clone()))
             .unwrap();
@@ -15635,7 +17058,7 @@ mod tests {
         assert_eq!(desktop.playhead(), Micros(0));
 
         desktop.seek(Micros(1_000_000));
-        let curve = cutlass_editor::key_graphs()[0].name.clone();
+        let curve = "Ease In".to_owned();
         desktop.ease_keyframes(Some(curve.clone())).unwrap();
         assert_eq!(desktop.keys().unwrap().graph, Some(curve));
         desktop.undo().unwrap();
@@ -15800,6 +17223,94 @@ mod tests {
                 .abs()
                 < 1e-6
         );
+    }
+
+    #[test]
+    fn color_correction_corrects_the_picture_and_leaves_the_sliders() {
+        use cutlass_effects::AdjustKey;
+        let temp = Temp::new();
+        let png = temp.path.join("dark.png");
+        image::RgbaImage::from_fn(8, 4, |x, _| {
+            let lift = u8::try_from(x * 4).unwrap();
+            image::Rgba([0x20 + lift, 0x30 + lift, 0x60 + lift, 0xFF])
+        })
+        .save(&png)
+        .unwrap();
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 8;
+        draft.canvas_config.height = 4;
+        let mut photo = MaterialVideo::new("photo");
+        photo.kind = "photo".to_owned();
+        photo.path = png.display().to_string();
+        photo.width = 8;
+        photo.height = 4;
+        draft.materials.videos.push(photo);
+        let mut segment = Segment::new("color", "photo", TimeRange::new(0, 1_000_000));
+        segment.source_range = Some(TimeRange::new(0, 1_000_000));
+        draft.tracks[0].segments.push(segment);
+        Folder::new(draft).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.select(Some(SegmentId::new("color")));
+        let before = desktop.preview_bytes().unwrap();
+        desktop.toggle_color_correction().unwrap();
+        let inspection = desktop.inspection().unwrap();
+        assert_eq!(inspection.correction, Some(0.8));
+        assert!(inspection.adjust.is_identity(), "the sliders stay");
+        let corrected = desktop.preview_bytes().unwrap();
+        let light = |bytes: &[u8]| bytes.iter().map(|byte| u32::from(*byte)).sum::<u32>();
+        assert!(
+            light(&corrected.rgba) > light(&before.rgba),
+            "a dark picture is lifted"
+        );
+        desktop.set_correction_intensity(0.3).unwrap();
+        let softer = desktop.preview_bytes().unwrap();
+        assert!(light(&softer.rgba) < light(&corrected.rgba));
+        assert!((desktop.inspection().unwrap().correction.unwrap() - 0.3).abs() < 1e-6);
+        // Off takes it away, and one undo brings it back.
+        desktop.toggle_color_correction().unwrap();
+        assert_eq!(desktop.inspection().unwrap().correction, None);
+        assert_eq!(desktop.preview_bytes().unwrap().rgba, before.rgba);
+        desktop.undo().unwrap();
+        assert!(desktop.inspection().unwrap().correction.is_some());
+        desktop.set_adjust(AdjustKey::Exposure, 0.2).unwrap();
+        assert!(
+            (desktop
+                .inspection()
+                .unwrap()
+                .adjust
+                .get(AdjustKey::Exposure)
+                - 0.2)
+                .abs()
+                < 1e-6
+        );
+    }
+
+    #[test]
+    fn protect_skin_tone_is_switched_on_a_clips_lut() {
+        let (mut desktop, temp) = three_stills();
+        assert!(
+            desktop.set_lut_skin(true).is_err(),
+            "no LUT to protect from"
+        );
+        let cube = temp.path.join("swap.cube");
+        std::fs::write(
+            &cube,
+            "LUT_3D_SIZE 2\n0 0 0\n0 1 0\n1 0 0\n1 1 0\n0 0 1\n0 1 1\n1 0 1\n1 1 1\n",
+        )
+        .unwrap();
+        desktop.load_lut(&cube).unwrap();
+        assert!(!desktop.inspection().unwrap().lut_skin);
+        desktop.set_lut_skin(true).unwrap();
+        assert!(desktop.inspection().unwrap().lut_skin);
+        desktop.set_lut_strength(0.5).unwrap();
+        assert!(
+            desktop.inspection().unwrap().lut_skin,
+            "a strength keeps it"
+        );
+        desktop.undo().unwrap();
+        desktop.undo().unwrap();
+        assert!(!desktop.inspection().unwrap().lut_skin);
     }
 
     #[test]
@@ -15996,6 +17507,613 @@ mod tests {
     }
 
     #[test]
+    fn a_camera_move_from_its_card_spreads_the_scene_and_plays() {
+        let temp = Temp::new();
+        let mut draft = Draft::empty("draft");
+        let mut video = MaterialVideo::new("picture");
+        video.path = "clip.mp4".to_owned();
+        draft.materials.videos.push(video);
+        draft.tracks[0].segments.push(Segment::new(
+            "picture",
+            "picture",
+            TimeRange::new(0, 5_000_000),
+        ));
+        Folder::new(draft).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let before = desktop.draft().unwrap().clone();
+        assert!(desktop.add_camera("camera:cutlass-camera-spin").is_err());
+        let (card, preset) = cutlass_editor::camera_cards()
+            .into_iter()
+            .find(|(_, preset)| preset.id == "cutlass-camera-orbit-left")
+            .unwrap();
+        desktop.add_camera(&card).unwrap();
+        let camera = desktop.selected().cloned().unwrap();
+        let draft = desktop.draft().unwrap();
+        let (segment, kind) = super::placed(draft, &camera).unwrap();
+        assert_eq!(*kind, TrackType::Camera);
+        assert_eq!(segment.target.duration, preset.duration);
+        assert_eq!(draft.materials.cameras[0].preset, preset.id);
+        assert_eq!(super::clip_name(draft, segment), "Orbit Left");
+        assert_eq!(desktop.inspection().unwrap().material, "Orbit Left");
+        // The flat picture went into 3D so the camera sees it.
+        let picture = draft.tracks.iter().flat_map(|track| &track.segments);
+        assert!(
+            picture
+                .filter(|segment| segment.id.as_str() == "picture")
+                .all(|segment| segment.clip.space.on)
+        );
+        desktop.undo().unwrap();
+        assert_eq!(
+            desktop.draft().unwrap().tracks,
+            before.tracks,
+            "one undo step"
+        );
+
+        // Dropped on the lanes: a camera lane of its own, for its length.
+        let x = lane_time(&desktop, 1_000_000.0);
+        let top_row = crate::tokens::LANE_HEIGHT / 2.0;
+        desktop.drop_library(&card, x, top_row, Some(0)).unwrap();
+        let draft = desktop.draft().unwrap();
+        let row = draft
+            .tracks
+            .iter()
+            .find(|track| track.kind == TrackType::Camera)
+            .unwrap();
+        assert_eq!(row.segments.len(), 1);
+        assert_eq!(row.segments[0].target.duration, preset.duration);
+    }
+
+    /// A project with one photo and a Push In camera over it, the camera
+    /// picked and the playhead at 1 s.
+    fn camera_desktop(temp: &Temp) -> Shell {
+        let mut draft = Draft::empty("draft");
+        let mut video = MaterialVideo::new("picture");
+        video.path = "clip.mp4".to_owned();
+        draft.materials.videos.push(video);
+        draft.tracks[0].segments.push(Segment::new(
+            "picture",
+            "picture",
+            TimeRange::new(0, 5_000_000),
+        ));
+        Folder::new(draft).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.add_camera("camera:cutlass-camera-push-in").unwrap();
+        desktop.seek(Micros(1_000_000));
+        desktop
+    }
+
+    /// A backdrop filling the frame under a card, opened with no camera,
+    /// and how large the backdrop is drawn.
+    fn cover_desktop(temp: &Temp) -> Shell {
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 1920;
+        draft.canvas_config.height = 1080;
+        let mut video = MaterialVideo::new("wide");
+        video.path = "clip.mp4".to_owned();
+        (video.width, video.height) = (1920, 1080);
+        draft.materials.videos.push(video);
+        let clip = |id: &str| {
+            let mut segment = Segment::new(id, "wide", TimeRange::new(0, 5_000_000));
+            segment.source_range = Some(TimeRange::new(0, 5_000_000));
+            segment
+        };
+        draft.tracks[0].segments.push(clip("back"));
+        let mut over = Track::main("over");
+        over.flag = cutlass_model::TrackFlag::SubVideo;
+        let mut card = clip("card");
+        card.uniform_scale.value = 0.4;
+        card.clip.scale.x = 0.4;
+        card.clip.scale.y = 0.4;
+        over.segments.push(card);
+        draft.tracks.insert(0, over);
+        Folder::new(draft).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop
+    }
+
+    #[test]
+    fn a_card_is_put_in_3d_tipped_turned_and_keyed_from_its_own_panel() {
+        let temp = Temp::new();
+        let mut desktop = cover_desktop(&temp);
+        let card = SegmentId::new("card");
+        desktop.select(Some(card.clone()));
+        desktop.seek(Micros(1_000_000));
+        let flat = desktop.clip_space().expect("a picture has a 3D pose");
+        assert!(!flat.on);
+        let stored = |desktop: &Shell| {
+            desktop
+                .draft()
+                .unwrap()
+                .tracks
+                .iter()
+                .flat_map(|track| &track.segments)
+                .find(|segment| segment.id == card)
+                .unwrap()
+                .clip
+                .space
+                .clone()
+        };
+        // On, then tipped, turned and stood nearer, each one undo step.
+        desktop.set_clip_in_3d(true).unwrap();
+        desktop.set_clip_tilt(30.0).unwrap();
+        desktop.set_clip_turn(-20.0).unwrap();
+        desktop.set_clip_depth(0.25).unwrap();
+        let space = stored(&desktop);
+        assert!(space.on);
+        assert_eq!(
+            (space.z, space.rotation_x, space.rotation_y),
+            (0.25, 30.0, -20.0)
+        );
+        desktop.undo().unwrap();
+        assert_eq!(stored(&desktop).z, 0.0);
+        desktop.redo().unwrap();
+        // Off keeps the numbers for when it is on again.
+        desktop.set_clip_in_3d(false).unwrap();
+        assert!(!stored(&desktop).on);
+        assert_eq!(stored(&desktop).rotation_x, 30.0);
+        desktop.set_clip_in_3d(true).unwrap();
+        // Keyed tilt: a key here, another later; between them, halfway.
+        desktop
+            .toggle_setting_key(super::KeyedSetting::CameraTilt)
+            .unwrap();
+        desktop.seek(Micros(3_000_000));
+        desktop.set_clip_tilt(70.0).unwrap();
+        assert!(desktop.setting_keyed(super::KeyedSetting::CameraTilt));
+        desktop.seek(Micros(2_000_000));
+        let halfway = desktop.clip_space().unwrap().tilt;
+        assert!((halfway - 50.0).abs() < 1e-6, "{halfway}");
+        // The stored tilt is untouched by the keyed edit.
+        assert_eq!(stored(&desktop).rotation_x, 30.0);
+        // Turning about a point behind it, one undo step.
+        desktop.set_clip_pivot_depth(-0.5).unwrap();
+        assert_eq!(stored(&desktop).pivot_z, -0.5);
+        assert_eq!(desktop.clip_space().unwrap().pivot_depth, -0.5);
+        assert!(desktop.set_clip_pivot_depth(f64::NAN).is_err());
+        // Its back hidden, then shown again, each one undo step.
+        desktop.set_clip_hide_back(true).unwrap();
+        assert!(stored(&desktop).hide_back && desktop.clip_space().unwrap().hide_back);
+        desktop.undo().unwrap();
+        assert!(!stored(&desktop).hide_back);
+        desktop.redo().unwrap();
+        // Reset: back on the canvas plane facing on and turning about its
+        // own pivot, the tilt keyed back to 0 here, one undo step; still
+        // in 3D.
+        desktop.reset_clip_space().unwrap();
+        let now = desktop.clip_space().unwrap();
+        assert!(now.on);
+        assert_eq!(
+            (now.z, now.tilt, now.turn, now.pivot_depth),
+            (0.0, 0.0, 0.0, 0.0)
+        );
+        desktop.undo().unwrap();
+        assert!((desktop.clip_space().unwrap().tilt - 50.0).abs() < 1e-6);
+        assert_eq!(stored(&desktop).pivot_z, -0.5);
+        // A camera has its own panel, not this one.
+        desktop.add_camera("camera:cutlass-camera-push-in").unwrap();
+        assert_eq!(desktop.clip_space(), None);
+        assert!(desktop.set_clip_tilt(10.0).is_err());
+    }
+
+    fn backdrop_scale(desktop: &Shell) -> f64 {
+        desktop
+            .draft()
+            .unwrap()
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| segment.id.as_str() == "back")
+            .unwrap()
+            .uniform_scale
+            .value
+    }
+
+    #[test]
+    fn a_wider_move_grows_the_backdrop_in_the_same_undo_step() {
+        let temp = Temp::new();
+        let mut desktop = cover_desktop(&temp);
+        let back = backdrop_scale;
+        // Push In spreads the scene and needs no more.
+        desktop.add_camera("camera:cutlass-camera-push-in").unwrap();
+        let spread = back(&desktop);
+        assert!(spread > 1.0);
+        // Orbit Right would show the backdrop's edges: it grows.
+        desktop
+            .set_camera_move(Some("cutlass-camera-orbit-right"))
+            .unwrap();
+        let grown = back(&desktop);
+        assert!(grown > spread * 1.01, "{spread} {grown}");
+        // Back to Push In: nothing shrinks.
+        desktop
+            .set_camera_move(Some("cutlass-camera-push-in"))
+            .unwrap();
+        assert_eq!(back(&desktop), grown);
+        // One undo takes the move change; one more, the orbit and its
+        // growth together.
+        desktop.undo().unwrap();
+        assert_eq!(back(&desktop), grown);
+        desktop.undo().unwrap();
+        assert_eq!(back(&desktop), spread);
+        assert_eq!(
+            desktop.camera().map(|camera| camera.preset),
+            Some("cutlass-camera-push-in".to_owned())
+        );
+    }
+
+    #[test]
+    fn moving_the_camera_grows_the_backdrop_once_a_drag_is_let_go() {
+        let temp = Temp::new();
+        let mut desktop = cover_desktop(&temp);
+        desktop.add_camera("camera:cutlass-camera-push-in").unwrap();
+        let spread = backdrop_scale(&desktop);
+        // Standing off to the side shows an edge: the backdrop grows, and
+        // one undo takes both.
+        desktop.set_camera_place(0.3, 0.0).unwrap();
+        let aside = backdrop_scale(&desktop);
+        assert!(aside > spread * 1.01, "{spread} {aside}");
+        desktop.undo().unwrap();
+        assert_eq!(backdrop_scale(&desktop), spread);
+        desktop.redo().unwrap();
+        // A held drag out to the far side and back is looked at once let
+        // go, from where it ended: nothing more is needed.
+        desktop.hold_edits(true);
+        desktop.set_camera_place(0.6, 0.0).unwrap();
+        desktop.set_camera_place(0.2, 0.0).unwrap();
+        assert_eq!(backdrop_scale(&desktop), aside);
+        desktop.hold_edits(false);
+        assert_eq!(backdrop_scale(&desktop), aside);
+        // Let go far out, it grows, in the drag's undo step.
+        desktop.hold_edits(true);
+        desktop.set_camera_place(0.6, 0.0).unwrap();
+        desktop.hold_edits(false);
+        let far = backdrop_scale(&desktop);
+        assert!(far > aside * 1.01, "{aside} {far}");
+        desktop.undo().unwrap();
+        assert_eq!(backdrop_scale(&desktop), aside);
+        // A key counts as the camera changing too: turned at 3 s, keyed
+        // straight at 1 s, it shows an edge as it turns.
+        desktop.seek(Micros(1_000_000));
+        desktop
+            .toggle_setting_key(super::KeyedSetting::CameraPan)
+            .unwrap();
+        assert_eq!(backdrop_scale(&desktop), aside);
+        desktop.seek(Micros(3_000_000));
+        desktop.set_camera_pan(8.0).unwrap();
+        let turned = backdrop_scale(&desktop);
+        assert!(turned > aside * 1.01, "{aside} {turned}");
+    }
+
+    #[test]
+    fn a_cameras_own_keys_show_on_the_timeline_and_ease_along_a_curve() {
+        let temp = Temp::new();
+        let mut desktop = camera_desktop(&temp);
+        let camera = desktop.selected().cloned().unwrap();
+        // Depth keyed at 1 s as it is, then at 3 s half a width back.
+        desktop
+            .toggle_setting_key(super::KeyedSetting::Depth)
+            .unwrap();
+        desktop.seek(Micros(3_000_000));
+        desktop.set_camera_depth(0.5).unwrap();
+        // The keys are on the camera's clip on the timeline.
+        assert_eq!(
+            desktop.clip_key_times(&camera),
+            vec![Micros(1_000_000), Micros(3_000_000)]
+        );
+        // A quarter of the way between, straight: a quarter there.
+        desktop.seek(Micros(1_500_000));
+        let straight = desktop.camera().unwrap().pose.z;
+        assert!((straight - 0.125).abs() < 1e-9, "{straight}");
+        let keys = desktop.setting_keys(super::KeyedSetting::Depth).unwrap();
+        assert_eq!(keys.span, Some(Micros(3_000_000)));
+        assert_eq!(keys.graph, None);
+        // Eased in: not a quarter there yet, and the span names its curve.
+        let curve = "Ease In".to_owned();
+        desktop
+            .ease_setting_keys(super::KeyedSetting::Depth, Some(curve.clone()))
+            .unwrap();
+        let eased = desktop.camera().unwrap().pose.z;
+        assert!((eased - straight).abs() > 0.01, "{eased}");
+        assert_eq!(
+            desktop
+                .setting_keys(super::KeyedSetting::Depth)
+                .unwrap()
+                .graph,
+            Some(curve)
+        );
+        // The lens eases on its own the same way.
+        desktop.seek(Micros(1_000_000));
+        desktop
+            .toggle_setting_key(super::KeyedSetting::CameraLens)
+            .unwrap();
+        desktop.seek(Micros(3_000_000));
+        desktop.set_camera_lens(100.0).unwrap();
+        desktop.seek(Micros(2_000_000));
+        assert!((desktop.camera().unwrap().pose.lens - 75.0).abs() < 1e-9);
+        // One undo puts the depth back to straight.
+        desktop.undo().unwrap();
+        desktop.undo().unwrap();
+        desktop.undo().unwrap();
+        desktop.seek(Micros(1_500_000));
+        assert!((desktop.camera().unwrap().pose.z - straight).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_camera_inspector_reads_and_sets_the_cameras_own_pose() {
+        let temp = Temp::new();
+        let mut desktop = camera_desktop(&temp);
+        assert_eq!(desktop.panel(), Some(cutlass_editor::Panel::Camera));
+        let camera = desktop.camera().unwrap();
+        assert_eq!(camera.preset, "cutlass-camera-push-in");
+        // The pose leaves the move out: at 1 s Push In has moved the
+        // camera, the pose has not.
+        assert_eq!(camera.pose, cutlass_model::CameraAt::DEFAULT);
+        desktop.set_camera_lens(35.0).unwrap();
+        desktop.set_camera_place(0.25, -0.5).unwrap();
+        desktop.set_camera_depth(0.4).unwrap();
+        desktop.set_camera_tilt(5.0).unwrap();
+        desktop.set_camera_pan(-12.0).unwrap();
+        desktop.set_camera_roll(3.0).unwrap();
+        let pose = desktop.camera().unwrap().pose;
+        assert_eq!(
+            (
+                pose.lens, pose.x, pose.y, pose.z, pose.tilt, pose.pan, pose.roll
+            ),
+            (35.0, 0.25, -0.5, 0.4, 5.0, -12.0, 3.0)
+        );
+        desktop
+            .set_camera_move(Some("cutlass-camera-orbit-right"))
+            .unwrap();
+        assert_eq!(
+            desktop.camera().unwrap().preset,
+            "cutlass-camera-orbit-right"
+        );
+        desktop.set_camera_move(None).unwrap();
+        assert_eq!(desktop.camera().unwrap().preset, "");
+        assert!(
+            desktop
+                .set_camera_move(Some("cutlass-camera-spin"))
+                .is_err()
+        );
+        assert!(desktop.set_camera_lens(0.0).is_err());
+        // Each reset is one undo step.
+        desktop.reset_camera_position().unwrap();
+        desktop.reset_camera_turn().unwrap();
+        let pose = desktop.camera().unwrap().pose;
+        assert_eq!(
+            (
+                pose.x, pose.y, pose.z, pose.tilt, pose.pan, pose.roll, pose.lens
+            ),
+            (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 35.0)
+        );
+        desktop.undo().unwrap();
+        assert_eq!(desktop.camera().unwrap().pose.pan, -12.0);
+        assert_eq!(desktop.camera().unwrap().pose.z, 0.0);
+        desktop.undo().unwrap();
+        assert_eq!(desktop.camera().unwrap().pose.z, 0.4);
+        // Not a camera: the camera edits are refused.
+        desktop.select(Some(SegmentId::new("picture")));
+        assert!(desktop.camera().is_none());
+        assert!(desktop.set_camera_depth(1.0).is_err());
+    }
+
+    #[test]
+    fn the_camera_inspector_sets_and_keys_what_the_camera_keeps_sharp() {
+        let temp = Temp::new();
+        let mut desktop = camera_desktop(&temp);
+        let focus = |desktop: &Shell| desktop.camera().unwrap().focus;
+        desktop.set_camera_blur(0.5).unwrap();
+        desktop.set_camera_focus(-0.4).unwrap();
+        assert_eq!(
+            focus(&desktop),
+            cutlass_model::CameraFocus {
+                depth: -0.4,
+                blur: 0.5
+            }
+        );
+        assert!(desktop.set_camera_blur(1.5).is_err());
+        // Keyed, a pull of focus: halfway between two keys, halfway there.
+        desktop
+            .toggle_setting_key(super::KeyedSetting::CameraFocus)
+            .unwrap();
+        desktop.seek(Micros(3_000_000));
+        desktop.set_camera_focus(-1.2).unwrap();
+        desktop.seek(Micros(2_000_000));
+        assert!((focus(&desktop).depth + 0.8).abs() < 1e-9);
+        assert_eq!(focus(&desktop).blur, 0.5, "the blur, not keyed, kept");
+        // The reset is one step: the key here back to the canvas plane, and
+        // everything sharp.
+        desktop.reset_camera_focus().unwrap();
+        assert_eq!(
+            focus(&desktop),
+            cutlass_model::CameraFocus {
+                depth: 0.0,
+                blur: 0.0
+            }
+        );
+        desktop.undo().unwrap();
+        assert!((focus(&desktop).depth + 0.8).abs() < 1e-9);
+        assert_eq!(focus(&desktop).blur, 0.5);
+        // The iris shapes it: six blades, a count no iris has refused, and
+        // the reset back to round in the same step.
+        desktop.set_camera_blades(6).unwrap();
+        assert_eq!(desktop.camera().unwrap().blades, 6);
+        assert!(desktop.set_camera_blades(2).is_err());
+        assert_eq!(desktop.camera().unwrap().blades, 6);
+        desktop.reset_camera_focus().unwrap();
+        assert_eq!(desktop.camera().unwrap().blades, 0);
+        assert_eq!(focus(&desktop).blur, 0.0);
+        desktop.undo().unwrap();
+        assert_eq!(desktop.camera().unwrap().blades, 6);
+    }
+
+    #[test]
+    fn a_mask_on_a_picture_in_3d_has_its_handles_where_the_camera_shows_it() {
+        let temp = Temp::new();
+        let mut desktop = camera_desktop(&temp);
+        let picture = SegmentId::new("picture");
+        assert!(desktop.space_place(&picture).is_some(), "in 3D");
+        desktop.select(Some(picture));
+        desktop
+            .add_mask(
+                false,
+                cutlass_effects::Mask::new(cutlass_effects::MaskShape::Rectangle),
+                None,
+            )
+            .unwrap();
+        let mask = desktop.focused_mask().expect("in hand");
+        let frame = desktop.mask_frame().expect("a frame in 3D");
+        let frame = cutlass_editor::ClipFrame(frame);
+        let handles = cutlass_editor::mask_handles(&mask, &frame).expect("handles");
+        // Its middle is the picture's own middle where it is drawn.
+        let middle = frame.clip(handles.middle.0, handles.middle.1).unwrap();
+        assert!(middle.0.abs() < 1e-6 && middle.1.abs() < 1e-6, "{middle:?}");
+    }
+
+    #[test]
+    fn the_scene_map_moves_a_clip_and_the_camera_in_depth_one_step_a_drag() {
+        let temp = Temp::new();
+        let mut desktop = camera_desktop(&temp);
+        let camera = desktop.selected().cloned().unwrap();
+        let picture = SegmentId::new("picture");
+        // The camera put the flat picture in 3D; the map shows both.
+        let map = desktop.scene_map(cutlass_editor::MapView::Top).unwrap();
+        assert_eq!(map.camera.segment_id.as_ref(), Some(&camera));
+        let start = desktop.space_place(&picture).unwrap();
+        let before = desktop.draft().unwrap().clone();
+        // A drag: three moves while held, one undo step.
+        desktop.hold_edits(true);
+        for step in 1..=3 {
+            let by = f64::from(step) * 0.1;
+            desktop
+                .place_in_space(&picture, start[0] + by, start[1] - by)
+                .unwrap();
+        }
+        desktop.hold_edits(false);
+        assert_eq!(desktop.selected(), Some(&picture), "the press picks it");
+        let moved = desktop.space_place(&picture).unwrap();
+        assert!((moved[0] - start[0] - 0.3).abs() < 1e-9);
+        assert!((moved[1] - start[1] + 0.3).abs() < 1e-9);
+        desktop.undo().unwrap();
+        assert_eq!(
+            desktop.draft().unwrap().tracks,
+            before.tracks,
+            "one undo step"
+        );
+        // The camera moves by its own pose; its height stays.
+        desktop.select(Some(camera.clone()));
+        desktop.set_camera_place(0.0, 0.2).unwrap();
+        desktop.place_in_space(&camera, -0.4, 0.6).unwrap();
+        let pose = desktop.camera().unwrap().pose;
+        assert_eq!((pose.x, pose.y, pose.z), (-0.4, 0.2, 0.6));
+        assert_eq!(desktop.space_place(&camera), Some([-0.4, 0.6]));
+        // A flat clip is not in the scene.
+        desktop.undo().unwrap();
+        desktop.undo().unwrap();
+        desktop.undo().unwrap();
+        assert!(desktop.space_place(&picture).is_none());
+        assert!(desktop.place_in_space(&picture, 0.0, 0.0).is_err());
+    }
+
+    #[test]
+    fn from_the_side_the_map_moves_a_clip_and_the_camera_up_and_in_depth() {
+        use cutlass_editor::MapView;
+        let temp = Temp::new();
+        let mut desktop = camera_desktop(&temp);
+        let camera = desktop.selected().cloned().unwrap();
+        let picture = SegmentId::new("picture");
+        let map = desktop.scene_map(MapView::Side).unwrap();
+        assert_eq!(map.view, MapView::Side);
+        assert_eq!(map.camera.segment_id.as_ref(), Some(&camera));
+        let (width, height) = cutlass_editor::canvas_size(desktop.draft().unwrap());
+        let tall = height / width;
+        // From the side a clip stands at its depth and up the canvas.
+        let top = desktop.space_place(&picture).unwrap();
+        let start = desktop.scene_place(&picture, MapView::Side).unwrap();
+        assert!((start[0] - top[1]).abs() < 1e-12);
+        // Up the map by a tenth of a half width, and nearer by 0.2.
+        desktop
+            .place_in_scene(&picture, MapView::Side, [start[0] + 0.2, start[1] - 0.1])
+            .unwrap();
+        let segment = desktop.selected_segment().unwrap();
+        assert_eq!(segment.id, picture, "the press picks it");
+        assert!((segment.clip.space.z - start[0] - 0.2).abs() < 1e-9);
+        // Stored in half canvas heights: up 0.1 half widths is 0.1 / tall.
+        assert!((segment.clip.transform.y - (-start[1] + 0.1) / tall).abs() < 1e-9);
+        // Across is kept.
+        assert!((desktop.space_place(&picture).unwrap()[0] - top[0]).abs() < 1e-12);
+        // One undo step.
+        desktop.undo().unwrap();
+        assert_eq!(desktop.scene_place(&picture, MapView::Side), Some(start));
+        // The camera rises by its own pose; across stays.
+        desktop.select(Some(camera.clone()));
+        desktop.set_camera_place(0.3, 0.0).unwrap();
+        desktop
+            .place_in_scene(&camera, MapView::Side, [0.5, -0.45])
+            .unwrap();
+        let pose = desktop.camera().unwrap().pose;
+        assert!((pose.x - 0.3).abs() < 1e-12 && (pose.z - 0.5).abs() < 1e-12);
+        assert!((pose.y - 0.45 / tall).abs() < 1e-9, "{}", pose.y);
+    }
+
+    #[test]
+    fn a_keyed_depth_on_a_clip_is_keyed_from_the_map() {
+        let temp = Temp::new();
+        let mut desktop = camera_desktop(&temp);
+        let picture = SegmentId::new("picture");
+        desktop.select(Some(picture.clone()));
+        desktop
+            .toggle_setting_key(super::KeyedSetting::Depth)
+            .unwrap();
+        desktop.seek(Micros(3_000_000));
+        let start = desktop.space_place(&picture).unwrap();
+        desktop
+            .place_in_space(&picture, start[0], start[1] - 0.5)
+            .unwrap();
+        assert!((desktop.space_place(&picture).unwrap()[1] - (start[1] - 0.5)).abs() < 1e-9);
+        desktop.seek(Micros(1_000_000));
+        assert!((desktop.space_place(&picture).unwrap()[1] - start[1]).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_keyed_camera_value_is_keyed_where_the_playhead_is() {
+        let temp = Temp::new();
+        let mut desktop = camera_desktop(&temp);
+        // Key the depth at 1 s, then at 3 s set it: a second key, the first
+        // kept.
+        desktop
+            .toggle_setting_key(super::KeyedSetting::Depth)
+            .unwrap();
+        desktop.seek(Micros(3_000_000));
+        desktop.set_camera_depth(-0.6).unwrap();
+        assert_eq!(desktop.camera().unwrap().pose.z, -0.6);
+        desktop.seek(Micros(1_000_000));
+        assert_eq!(desktop.camera().unwrap().pose.z, 0.0);
+        let keys = desktop.setting_keys(super::KeyedSetting::Depth).unwrap();
+        assert_eq!(keys.times.len(), 2);
+        // Only the depth is keyed; the lens and tilt still set the clip.
+        assert!(
+            desktop
+                .setting_keys(super::KeyedSetting::CameraLens)
+                .is_none_or(|keys| keys.times.is_empty())
+        );
+        desktop.set_camera_tilt(7.0).unwrap();
+        desktop.seek(Micros(3_000_000));
+        assert_eq!(desktop.camera().unwrap().pose.tilt, 7.0);
+        // The lens keys too, and reads between its keys.
+        desktop.seek(Micros(1_000_000));
+        desktop
+            .toggle_setting_key(super::KeyedSetting::CameraLens)
+            .unwrap();
+        desktop.seek(Micros(3_000_000));
+        desktop.set_camera_lens(100.0).unwrap();
+        desktop.seek(Micros(2_000_000));
+        let lens = desktop.camera().unwrap().pose.lens;
+        assert!(lens > 50.0 && lens < 100.0, "{lens}");
+    }
+
+    #[test]
     fn hsl_and_wheels_are_set_on_a_picture() {
         use cutlass_effects::{Wheel, WheelSetting};
         let temp = Temp::new();
@@ -16082,6 +18200,75 @@ mod tests {
         assert!((grade.hsl[3][1] - 0.4).abs() < 1e-6);
         assert!((grade.hsl[3][0] - 0.5).abs() < 1e-6);
         assert!((grade.wheel(Wheel::Gain).luma - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_subtitle_file_becomes_captions_on_a_new_lane_in_one_undo_step() {
+        let temp = Temp::new();
+        Folder::new(Draft::empty("draft")).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let lanes = desktop.draft().unwrap().tracks.len();
+        // A byte order mark and Windows line ends, as many tools write.
+        let srt = temp.path.join("Talk.SRT");
+        std::fs::write(
+            &srt,
+            "\u{feff}1\r\n00:00:01,000 --> 00:00:02,000\r\nHello\r\n\r\n2\r\n00:00:03,000 --> 00:00:04,500\r\nBye now\r\n",
+        )
+        .unwrap();
+        desktop.import_captions(&srt).unwrap();
+        let draft = desktop.draft().unwrap();
+        assert_eq!(draft.tracks.len(), lanes + 1);
+        let lane = draft
+            .tracks
+            .iter()
+            .find(|track| track.flag == cutlass_model::TrackFlag::TextSubtitle)
+            .expect("subtitle lane");
+        let targets: Vec<_> = lane.segments.iter().map(|s| s.target.clone()).collect();
+        assert_eq!(
+            targets,
+            [
+                TimeRange::new(1_000_000, 1_000_000),
+                TimeRange::new(3_000_000, 1_500_000)
+            ]
+        );
+        let texts: Vec<_> = draft
+            .materials
+            .texts
+            .iter()
+            .map(|text| text.content.as_str())
+            .collect();
+        assert_eq!(texts, ["Hello", "Bye now"]);
+        assert_eq!(desktop.notice(), "Added 2 captions from Talk.SRT");
+        // Timed lyrics too, each line until the next.
+        let lrc = temp.path.join("song.lrc");
+        std::fs::write(&lrc, "[ti:Song]\n[00:00.50]la\n[00:02.00]di\n").unwrap();
+        desktop.import_captions(&lrc).unwrap();
+        assert_eq!(desktop.draft().unwrap().tracks.len(), lanes + 2);
+        desktop.undo().unwrap();
+        desktop.undo().unwrap();
+        assert_eq!(desktop.draft().unwrap().tracks.len(), lanes);
+        assert!(desktop.draft().unwrap().materials.texts.is_empty());
+    }
+
+    #[test]
+    fn a_subtitle_file_that_does_not_read_is_refused_and_changes_nothing() {
+        let temp = Temp::new();
+        Folder::new(Draft::empty("draft")).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let before = desktop.draft().unwrap().clone();
+        let text = temp.path.join("notes.txt");
+        std::fs::write(&text, "00:00:01,000 --> 00:00:02,000\nx\n").unwrap();
+        let refused = desktop.import_captions(&text).unwrap_err().to_string();
+        assert!(refused.contains("not an SRT or LRC file"), "{refused}");
+        let broken = temp.path.join("broken.srt");
+        std::fs::write(&broken, "1\nhello\n").unwrap();
+        let refused = desktop.import_captions(&broken).unwrap_err().to_string();
+        assert!(refused.contains("could not be read"), "{refused}");
+        let missing = temp.path.join("gone.srt");
+        assert!(desktop.import_captions(&missing).is_err());
+        assert_eq!(desktop.draft().unwrap(), &before);
     }
 
     #[test]
@@ -16775,6 +18962,114 @@ mod tests {
             .unwrap();
         desktop.cycle_frame_rate().unwrap();
         assert_eq!(desktop.frame_rate_label(), "59.94 fps");
+    }
+
+    /// Three stills on the main row and a fourth on a locked row, with the
+    /// first selected.
+    fn three_stills() -> (Shell, Temp) {
+        let temp = Temp::new();
+        let picture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/engine/fixtures/pattern.png");
+        let mut draft = Draft::empty("draft");
+        let mut video = MaterialVideo::new("still");
+        video.path = picture.display().to_string();
+        video.duration = Micros(1_000_000);
+        draft.materials.videos.push(video);
+        for (index, id) in ["a", "b", "c"].into_iter().enumerate() {
+            let start = i64::try_from(index).unwrap() * 1_000_000;
+            let mut segment = Segment::new(id, "still", TimeRange::new(start, 1_000_000));
+            segment.source_range = Some(TimeRange::new(0, 1_000_000));
+            draft.tracks[0].segments.push(segment);
+        }
+        let mut locked = Track::main("locked");
+        locked.kind = TrackType::Video;
+        locked.attribute = TrackAttribute(TrackAttribute::LOCK);
+        let mut held = Segment::new("l", "still", TimeRange::new(0, 1_000_000));
+        held.source_range = Some(TimeRange::new(0, 1_000_000));
+        locked.segments.push(held);
+        draft.tracks.push(locked);
+        Folder::new(draft).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.select(Some(SegmentId::new("a")));
+        (desktop, temp)
+    }
+
+    #[test]
+    fn apply_to_all_gives_the_row_one_clips_colour_in_one_undo_step() {
+        use cutlass_effects::{AdjustKey, segment_adjust};
+        let (mut desktop, _temp) = three_stills();
+        let contrast = |desktop: &Shell, id: &str| {
+            let draft = desktop.draft().unwrap();
+            let (segment, _) = super::placed(draft, &SegmentId::new(id)).unwrap();
+            segment_adjust(draft, segment).get(AdjustKey::Contrast)
+        };
+        desktop.set_adjust(AdjustKey::Contrast, 0.5).unwrap();
+        desktop.set_hsl(2, [0.25, 0.0, 0.0]).unwrap();
+        desktop.select(Some(SegmentId::new("b")));
+        desktop.set_adjust(AdjustKey::Saturation, 0.3).unwrap();
+        desktop.select(Some(SegmentId::new("a")));
+        desktop.apply_grade_to_all().unwrap();
+        assert_eq!(desktop.notice(), "2 clips took this clip's colour");
+        for id in ["b", "c"] {
+            assert!((contrast(&desktop, id) - 0.5).abs() < 1e-6, "{id}");
+        }
+        let draft = desktop.draft().unwrap();
+        let (b, _) = super::placed(draft, &SegmentId::new("b")).unwrap();
+        assert!(segment_adjust(draft, b).get(AdjustKey::Saturation).abs() < 1e-6);
+        assert!((cutlass_effects::segment_grade(draft, b).hsl[2][0] - 0.25).abs() < 1e-6);
+        assert!(contrast(&desktop, "l").abs() < 1e-6, "a locked row stays");
+        desktop.undo().unwrap();
+        assert!(contrast(&desktop, "c").abs() < 1e-6);
+        let draft = desktop.draft().unwrap();
+        let (b, _) = super::placed(draft, &SegmentId::new("b")).unwrap();
+        assert!((segment_adjust(draft, b).get(AdjustKey::Saturation) - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn apply_to_all_gives_the_row_one_clips_canvas_colour() {
+        let (mut desktop, _temp) = three_stills();
+        desktop.set_letterbox("#FF0000").unwrap();
+        desktop.apply_letterbox_to_all().unwrap();
+        for id in ["b", "c"] {
+            desktop.select(Some(SegmentId::new(id)));
+            assert_eq!(desktop.inspection().unwrap().letterbox, "#FF0000", "{id}");
+        }
+        desktop.undo().unwrap();
+        assert_eq!(desktop.inspection().unwrap().letterbox, "");
+    }
+
+    #[test]
+    fn a_colour_preset_is_kept_for_every_project_and_given_to_a_clip() {
+        use cutlass_effects::{AdjustKey, segment_adjust};
+        let (mut desktop, temp) = three_stills();
+        let file = temp.path.join("Presets").join("colour.json");
+        desktop.keep_grades_file(file.clone());
+        assert!(
+            !desktop.can_save_grade(),
+            "a clip with no colour has none to keep"
+        );
+        assert!(desktop.save_grade_preset().is_err());
+        desktop.set_adjust(AdjustKey::Contrast, 0.5).unwrap();
+        assert!(desktop.can_save_grade() && desktop.can_save_preset());
+        desktop.save_preset().unwrap();
+        assert_eq!(desktop.notice(), "Saved Preset 1");
+        assert!(file.exists());
+
+        // Another window reads it, and gives a clip its colour.
+        let (mut other, _other_temp) = three_stills();
+        other.keep_grades_file(file.clone());
+        assert_eq!(other.saved_grades().len(), 1);
+        other.select(Some(SegmentId::new("c")));
+        other.set_grade_preset(0).unwrap();
+        let draft = other.draft().unwrap();
+        let (c, _) = super::placed(draft, &SegmentId::new("c")).unwrap();
+        assert!((segment_adjust(draft, c).get(AdjustKey::Contrast) - 0.5).abs() < 1e-6);
+        assert!(other.set_grade_preset(3).is_err());
+        other.delete_grade_preset(0).unwrap();
+        let mut again = shell();
+        again.keep_grades_file(file);
+        assert!(again.saved_grades().is_empty());
     }
 
     #[test]
@@ -17587,7 +19882,7 @@ mod tests {
         });
         assert_eq!(
             mp4.unwrap_err().to_string(),
-            "Motion JPEG is written in a MOV"
+            "Motion JPEG is written in a MOV, an MKV or an AVI"
         );
 
         let destination = temp.path.join("mjpeg.mov");
@@ -17755,6 +20050,68 @@ mod tests {
     /// VP8 exports through the Rust encoder into an MP4 that the desktop's
     /// own readers open and decode back to the clip's colour; a MOV is
     /// refused.
+    /// H.264 with AAC goes in an MKV, an AVI or a TS too, by the name's
+    /// extension, and the desktop's own readers open each one and decode
+    /// the clip's colour. A name no movie file has is refused.
+    #[test]
+    fn an_export_lands_an_mkv_an_avi_and_a_ts_that_play_back() {
+        let temp = Temp::new();
+        movie_project(&temp.path);
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let odd = desktop.export(ExportRequest {
+            path: temp.path.join("cut.flv"),
+            short_side: 480,
+            ..ExportRequest::default()
+        });
+        assert_eq!(
+            odd.unwrap_err().to_string(),
+            "a movie is written as MP4, MOV, MKV, WebM, AVI or TS"
+        );
+        // Hardware off, so the Rust decoder hands back the picture's bytes.
+        let software = cutlass_settings::Hardware {
+            decode: false,
+            encode: false,
+            ..cutlass_settings::Hardware::default()
+        };
+        let readers = crate::readers::readers_with(crate::register_codecs_with(&software).0);
+        for name in ["cut.mkv", "cut.avi", "cut.ts"] {
+            let destination = temp.path.join(name);
+            desktop
+                .export(ExportRequest {
+                    path: destination.clone(),
+                    short_side: 480,
+                    codec: CodecId::H264,
+                    ..ExportRequest::default()
+                })
+                .unwrap();
+            land_job(&mut desktop);
+            assert_eq!(desktop.notice(), format!("Exported {name}"));
+            let mut media = readers.open(&destination).unwrap();
+            assert_eq!(
+                (media.info().width, media.info().height),
+                (Some(960), Some(480)),
+                "{name}"
+            );
+            let codecs: Vec<&str> = media
+                .info()
+                .streams
+                .iter()
+                .map(|stream| stream.codec.as_str())
+                .collect();
+            assert_eq!(codecs.len(), 2, "{name}: {codecs:?}");
+            let held = media
+                .decode_at(Micros(1_000_000), &TimeRange::new(0, 2_000_000))
+                .unwrap();
+            let cutlass_engine::DecodedFrame::Coded { width, bytes, .. } = held.frame else {
+                panic!("{name}: a coded picture");
+            };
+            assert_eq!(width, 960, "{name}");
+            let y = &bytes[..960 * 480];
+            assert!(y.iter().all(|&s| s.abs_diff(97) <= 6), "{name}");
+        }
+    }
+
     #[test]
     fn a_vp8_export_lands_an_mp4_that_plays_back() {
         let temp = Temp::new();
@@ -17768,7 +20125,10 @@ mod tests {
             codec: CodecId::Vp8,
             ..ExportRequest::default()
         });
-        assert_eq!(mov.unwrap_err().to_string(), "VP8 is written in an MP4");
+        assert_eq!(
+            mov.unwrap_err().to_string(),
+            "VP8 is written in an MP4, an MKV, a WebM or an AVI"
+        );
 
         let destination = temp.path.join("vp8.mp4");
         desktop
@@ -17859,7 +20219,7 @@ mod tests {
                     CodecId::Vp9,
                     super::SoundFormat::default()
                 ),
-                "VP9 is written in a WebM"
+                "VP9 is written in an MKV, a WebM or an AVI"
             );
         }
         assert_eq!(
@@ -17869,15 +20229,15 @@ mod tests {
                 CodecId::Vp9,
                 super::SoundFormat::default()
             ),
-            "WebM sound is Opus or Vorbis"
+            "a WebM holds Opus or Vorbis sound, not AAC"
         );
         assert_eq!(
             refused(&mut desktop, "h264.webm", CodecId::H264, opus),
-            "a WebM holds VP8, VP9 or AV1 pictures"
+            "H.264 is written in an MP4, a MOV, an MKV, an AVI or a TS"
         );
         assert_eq!(
             refused(&mut desktop, "vp8.mp4", CodecId::Vp8, opus),
-            "Opus sound is written alone, in an Opus file"
+            "an MP4 holds AAC, ALAC, AC-3 or E-AC-3 sound, not Opus"
         );
         assert!(desktop.job().is_none());
 
@@ -17979,7 +20339,10 @@ mod tests {
             codec: CodecId::Av1,
             ..ExportRequest::default()
         });
-        assert_eq!(mov.unwrap_err().to_string(), "AV1 is written in an MP4");
+        assert_eq!(
+            mov.unwrap_err().to_string(),
+            "AV1 is written in an MP4, an MKV, a WebM or an AVI"
+        );
 
         let destination = temp.path.join("av1.mp4");
         desktop
@@ -18121,7 +20484,10 @@ mod tests {
             codec: CodecId::Mpeg2,
             ..ExportRequest::default()
         });
-        assert_eq!(mov.unwrap_err().to_string(), "MPEG-2 is written in an MP4");
+        assert_eq!(
+            mov.unwrap_err().to_string(),
+            "MPEG-2 is written in an MP4, an MKV, an AVI or a TS"
+        );
 
         let destination = temp.path.join("mpeg2.mp4");
         desktop
@@ -18231,7 +20597,7 @@ mod tests {
         });
         assert_eq!(
             pcm_mp4.unwrap_err().to_string(),
-            "PCM sound is written in a MOV"
+            "an MP4 holds AAC, ALAC, AC-3 or E-AC-3 sound, not PCM"
         );
         let prores_mp4 = desktop.export(ExportRequest {
             path: temp.path.join("prores.mp4"),
@@ -18241,7 +20607,7 @@ mod tests {
         });
         assert_eq!(
             prores_mp4.unwrap_err().to_string(),
-            "ProRes is written in a MOV"
+            "ProRes is written in a MOV or an MKV"
         );
         if desktop.encodes(CodecId::Prores) {
             let prores = temp.path.join("prores.mov");
@@ -18325,7 +20691,7 @@ mod tests {
         });
         assert_eq!(
             flac_movie.unwrap_err().to_string(),
-            "FLAC sound is written alone, in a FLAC file"
+            "a MOV holds AAC, ALAC, AC-3, E-AC-3 or PCM sound, not FLAC"
         );
 
         // MP3 is sound alone: the same samples as the WAV once the LAME
@@ -18375,7 +20741,7 @@ mod tests {
         });
         assert_eq!(
             mp3_movie.unwrap_err().to_string(),
-            "MP3 sound is written alone, without a picture"
+            "an MP4 holds AAC, ALAC, AC-3 or E-AC-3 sound, not MP3"
         );
 
         // Opus alone is an Ogg file the readers open again, at 48 kHz
@@ -18414,7 +20780,7 @@ mod tests {
         });
         assert_eq!(
             opus_movie.unwrap_err().to_string(),
-            "Opus sound is written alone, in an Opus file"
+            "an MP4 holds AAC, ALAC, AC-3 or E-AC-3 sound, not Opus"
         );
         let vorbis_movie = desktop.export(ExportRequest {
             path: temp.path.join("vorbis.mp4"),
@@ -18427,7 +20793,7 @@ mod tests {
         });
         assert_eq!(
             vorbis_movie.unwrap_err().to_string(),
-            "Vorbis sound is written alone, in an Ogg file"
+            "an MP4 holds AAC, ALAC, AC-3 or E-AC-3 sound, not Vorbis"
         );
 
         // Vorbis alone is an Ogg file the probe reads and the shell imports
@@ -18682,7 +21048,8 @@ mod tests {
         let mut effect = Segment::new("fx", "fx", TimeRange::new(0, 1_000_000));
         effect.render_index = 11_000;
         row.segments.push(effect);
-        draft.tracks.push(row);
+        // A new effect row opens at the top, over the clips it changes.
+        draft.tracks.insert(0, row);
         Folder::new(draft).save(&temp.path).unwrap();
         let mut desktop = shell();
         desktop.open_folder(&temp.path).unwrap();
@@ -19031,6 +21398,30 @@ mod tests {
             super::LibraryLanding::Row { ref track_id, duration, .. }
                 if *track_id == text_lane && duration == cutlass_editor::TITLE_LENGTH
         ));
+    }
+
+    #[test]
+    fn the_first_drop_on_an_empty_timeline_stays_under_the_pointer() {
+        let temp = Temp::new();
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 2;
+        draft.canvas_config.height = 1;
+        Folder::new(draft).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.prepare_lane(1200.0);
+        let empty = desktop.pixel_size();
+        let row = crate::tokens::LANE_HEIGHT / 2.0;
+        let shape = vec!["shape:Rectangle".to_owned()];
+        desktop.drop_media(&shape, 40.0, row, None).unwrap();
+        // The next frame lays the lanes out again; they keep their scale.
+        desktop.prepare_lane(1200.0);
+        assert_eq!(desktop.pixel_size(), empty);
+        let start = desktop.first_start().unwrap();
+        assert!(start.0 > 0);
+        let x = start.0 as f64 * desktop.pixel_size()
+            - desktop.view_origin().0 as f64 * desktop.pixel_size();
+        assert!((x - 40.0).abs() < 2.0, "landed at {x} px");
     }
 
     #[test]
@@ -20643,7 +23034,14 @@ mod tests {
                 },
             ],
         };
-        desktop.transcribe_with(&heard, &mut tone).unwrap();
+        let whisper = &cutlass_speech::model::WHISPER;
+        let french = cutlass_session::HeardBy {
+            model: whisper.id.to_owned(),
+            language: "fr".to_owned(),
+        };
+        desktop
+            .transcribe_heard_with(&heard, &mut tone, &french)
+            .unwrap();
         let draft = desktop.draft().unwrap();
         let caption_track = draft
             .tracks
@@ -20665,6 +23063,9 @@ mod tests {
         assert_eq!(material.words.start_time, [0, 400]);
         assert_eq!(material.words.end_time, [400, 900]);
         assert_eq!(material.current_words.text, ["hi", "there"]);
+        // The caption records what heard it.
+        assert_eq!(material.speech_model, whisper.id);
+        assert_eq!(material.language.get().map(String::as_str), Some("fr"));
         let pair = draft
             .relationships
             .iter()
@@ -20676,8 +23077,14 @@ mod tests {
             .expect("pair");
         assert_eq!(pair.dependent, caption_track.segments[0].id);
 
-        // Re-run captions hears the clip again and keeps the caption's look.
+        // Re-run captions hears the clip again with what heard it, whatever
+        // the settings choose, and keeps the caption's look.
         let heard_caption = caption_track.segments[0].id.clone();
+        assert_eq!(desktop.speech_choice().0, &cutlass_speech::model::PARAKEET);
+        assert_eq!(
+            desktop.rerun_choice(&heard_caption),
+            (whisper, Some("fr".to_owned()))
+        );
         desktop.select(Some(heard_caption.clone()));
         assert!(desktop.rerun_caption_enabled());
         desktop.set_caption_style("pop").unwrap();
@@ -20689,6 +23096,9 @@ mod tests {
             }],
         };
         desktop.rerun_caption_with(&again, &mut tone).unwrap();
+        // A caption that records no model hears with the settings' choice.
+        let unrecorded = desktop.selected().cloned().unwrap();
+        assert_eq!(desktop.rerun_choice(&unrecorded), desktop.speech_choice());
         let rerun = |desktop: &Shell, content: &str| {
             desktop
                 .draft()
@@ -21601,6 +24011,41 @@ mod tests {
     }
 
     #[test]
+    fn holding_the_primary_key_lets_go_of_snapping_for_that_drag_only() {
+        let temp = Temp::new();
+        trim_project(&temp.path);
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let id = desktop.draft().unwrap().tracks[0].segments[0].id.clone();
+        let y = crate::tokens::LANE_HEIGHT / 2.0;
+        desktop.seek(Micros(1_500_000));
+        let held = cutlass_editor::DragKeys {
+            no_snap: true,
+            ..cutlass_editor::DragKeys::default()
+        };
+        desktop.set_drag_keys(held);
+        desktop.preview_move(id.clone(), lane_time(&desktop, 1_501_000.0), y);
+        assert_eq!(
+            desktop.move_preview().expect("the drag is showing").start,
+            Micros(1_501_000)
+        );
+        assert!(desktop.snap_line().is_none());
+        desktop.preview_edge(id.clone(), TrimEdge::End, lane_time(&desktop, 1_501_000.0));
+        assert_eq!(
+            desktop.preview_span(&id).expect("the edge is showing").1,
+            Micros(1_501_000)
+        );
+        // Let go of the key and the switch, still on, snaps again.
+        desktop.set_drag_keys(cutlass_editor::DragKeys::default());
+        assert!(desktop.snap_enabled());
+        desktop.preview_move(id.clone(), lane_time(&desktop, 1_501_000.0), y);
+        assert_eq!(
+            desktop.move_preview().expect("the drag is showing").start,
+            Micros(1_500_000)
+        );
+    }
+
+    #[test]
     fn dragging_a_clip_follows_the_pointer_and_snaps_without_writing() {
         let temp = Temp::new();
         trim_project(&temp.path);
@@ -22338,6 +24783,28 @@ mod tests {
         let (_, y, _, rotation) = pose(&desktop, "over");
         assert_eq!((y, rotation), (0.0, 270.0));
         assert!(desktop.stage_guides().is_none());
+    }
+
+    #[test]
+    fn a_preview_drag_with_shift_keeps_one_axis_and_the_primary_key_no_snap() {
+        let temp = Temp::new();
+        let mut desktop = stage_project(&temp);
+        desktop.stage_begin(&SegmentId::new("over")).unwrap();
+        desktop.hold_edits(true);
+        desktop.set_drag_keys(cutlass_editor::DragKeys {
+            lock_axis: true,
+            no_snap: true,
+        });
+        // Mostly across, so the small move down is dropped; near the middle
+        // line it is not pulled onto it.
+        let step = desktop.stage_move(300.0, 40.0, 1.0, 87.0).unwrap();
+        assert!(!step.guides.horizontal && !step.guides.vertical);
+        desktop.hold_edits(false);
+        desktop.stage_end();
+        desktop.set_drag_keys(cutlass_editor::DragKeys::default());
+        let (_, y, _, rotation) = pose(&desktop, "over");
+        assert_eq!(y, 0.0, "it stayed on its line across");
+        assert!((rotation - 273.0).abs() < 1e-9, "{rotation}");
     }
 
     #[test]

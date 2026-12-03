@@ -27,12 +27,14 @@
 //! [`find_subjects`] finds what stands out nearest for Auto reframe.
 //!
 //! The sixth is finding a face, a body or a hand for tracking to start from:
-//! [`Detector`] runs YuNet or MediaPipe's person or palm detector.
+//! [`Detector`] runs YuNet (on `cutlass-ml`) or MediaPipe's person or palm
+//! detector.
 //!
 //! The seventh is Remove BG: a [`Matter`] takes the background off a frame
 //! as a soft [`Matte`], and a [`Follower`] carries what the user picked
 //! through a clip: [`Portrait`] and [`Matting`] are the first, and
-//! [`FollowModel`] the second.
+//! [`FollowModel`] the second. [`HumanSeg`] is a [`Matter`] too, small
+//! enough to find the people in every frame as a clip plays.
 //!
 //! One model hears instead of sees. Auto beats: [`BeatModel`] finds where
 //! the beats of a piece of music fall, from its samples.
@@ -40,66 +42,84 @@
 #![forbid(unsafe_code)]
 
 mod beats;
+mod convs;
 mod deflicker;
 mod denoise;
 mod depth;
 mod detect;
 mod device;
+mod engine;
 mod enhance;
 mod enhance_job;
 mod follow;
 mod frame;
-mod generated;
 mod gpu_check;
+mod humanseg;
+mod inpaint;
 mod interpolate;
 mod job;
+mod lama;
+#[cfg(test)]
+mod made_up;
 mod mask;
 mod matte;
 mod matte_frame;
 mod matte_job;
+mod matte_net;
 mod matting;
 mod mobile_sam;
+mod nanotrack;
+mod palm;
+mod person;
 mod portrait;
 mod reframe_job;
 mod relight_job;
+mod remove_job;
+#[cfg(test)]
+mod timed;
+mod yunet;
 
 use std::fmt;
 use std::path::PathBuf;
 
 pub use beats::{
     BEATS_MAX_SAMPLES, BEATS_MIN_SAMPLES, BEATS_RATE, BEATS_WEIGHTS, BeatModel, Beats,
-    FRAMES_A_SECOND, convert_beat_this,
+    FRAMES_A_SECOND,
 };
 pub use deflicker::{DEFLICKER_REACH, Deflicker, mean_brightness};
 pub use denoise::{
     DENOISE_MAX_SIDE, DENOISE_WEIGHTS, DenoiseStream, Denoiser, MAX_NOISE, MIN_NOISE,
-    convert_fastdvdnet,
 };
-pub use depth::{
-    DEPTH_MAX_SIDE, DEPTH_SIDE, DEPTH_WEIGHTS, DepthMap, DepthModel, convert_depth_anything,
-};
+pub use depth::{DEPTH_MAX_SIDE, DEPTH_SIDE, DEPTH_WEIGHTS, DepthMap, DepthModel};
 pub use detect::{BODY_WEIGHTS, Detector, FACE_WEIGHTS, Found, HAND_WEIGHTS, Part};
-pub use device::{Compute, gpu_available, gpu_trusted, keep_kernels_in, trust_gpu};
-pub use enhance::{ENHANCE_MAX_SIDE, ENHANCE_WEIGHTS, Enhanced, Enhancer, SCALE, convert_pytorch};
+pub use device::{Compute, gpu_available, gpu_trusted, trust_gpu};
+pub use enhance::{ENHANCE_MAX_SIDE, ENHANCE_WEIGHTS, Enhanced, Enhancer, SCALE};
 pub use enhance_job::{CopyModels, EnhanceJobError, enhance_clip, enhanced_size, noise_for_level};
-pub use follow::{FOLLOW_MODEL, FOLLOW_SIDE, FOLLOW_WEIGHTS, FollowModel, convert_sam2};
+pub use follow::{FOLLOW_MODEL, FOLLOW_SIDE, FOLLOW_WEIGHTS, FollowModel, check_follow_weights};
 pub use frame::MAX_SIDE;
 pub use gpu_check::{GpuCheck, check_gpu};
-pub use interpolate::{
-    INTERPOLATE_MAX_SIDE, INTERPOLATE_WEIGHTS, Interpolator, Prepared, convert_rife,
+pub use humanseg::{
+    HUMANSEG_CREDIT, HUMANSEG_MODEL, HUMANSEG_SIDE, HUMANSEG_WEIGHTS, HumanSeg, ModelCredit,
 };
+pub use inpaint::{
+    INPAINT_MAX_SIDE, INPAINT_SIDE, INPAINT_SOURCE, INPAINT_WEIGHTS, Inpainter, prepare_inpaint,
+};
+pub use interpolate::{INTERPOLATE_MAX_SIDE, INTERPOLATE_WEIGHTS, Interpolator, Prepared};
 pub use job::{JobError, SelectJob};
 pub use mask::Mask;
 pub use matte::{Follower, Matte, Matter, Prompt};
 pub use matte_frame::MATTE_MAX_SIDE;
 pub use matte_job::{MATTE_SIDE, follow_clip, matte_clip, matte_size};
-pub use matting::{
-    MATTING_MODEL, MATTING_MULTIPLE, MATTING_SIDE, MATTING_WEIGHTS, Matting, convert_birefnet,
+pub use matting::{MATTING_MODEL, MATTING_MULTIPLE, MATTING_SIDE, MATTING_WEIGHTS, Matting};
+pub use mobile_sam::{MOBILE_SAM_WEIGHTS, MobileSam};
+pub use nanotrack::{
+    Answer, BoxTracker, Boxed, EXEMPLAR, Frame, INSTANCE, NANOTRACK_CREDIT, NanoFinder, NanoTrack,
+    OUTPUT, TRACK_BACKBONE, TRACK_HEAD, Template,
 };
-pub use mobile_sam::{DECODER_WEIGHTS, ENCODER_WEIGHTS, MobileSam};
-pub use portrait::{PORTRAIT_MODEL, PORTRAIT_SIDE, PORTRAIT_WEIGHTS, Portrait, convert_modnet};
+pub use portrait::{PORTRAIT_MODEL, PORTRAIT_SIDE, PORTRAIT_WEIGHTS, Portrait};
 pub use reframe_job::{REFRAME_SIDE, find_subjects, subject_of};
 pub use relight_job::{RELIGHT_SIDE, relight_clip};
+pub use remove_job::remove_clip;
 
 /// The most clicks one selection takes.
 pub const MAX_CLICKS: usize = 32;
@@ -147,8 +167,6 @@ pub enum VisionError {
     Weights { path: PathBuf, message: String },
     /// This build has no GPU path for the model.
     NoGpu,
-    /// The kernel cache folder could not be made.
-    Cache { path: PathBuf, message: String },
     /// The model returned something other than the shapes it was built for.
     Model { message: String },
     /// A sound shorter than [`BEATS_MIN_SAMPLES`], longer than
@@ -171,9 +189,6 @@ impl fmt::Display for VisionError {
             Self::NoFrame => f.write_str("no frame has been encoded"),
             Self::Weights { path, message } => write!(f, "{}: {message}", path.display()),
             Self::NoGpu => f.write_str("this build has no GPU path for the vision models"),
-            Self::Cache { path, message } => {
-                write!(f, "kernel cache {}: {message}", path.display())
-            }
             Self::Model { message } => write!(f, "model: {message}"),
             Self::Sound { samples } => write!(
                 f,
@@ -184,17 +199,6 @@ impl fmt::Display for VisionError {
 }
 
 impl std::error::Error for VisionError {}
-
-/// `x`'s values read back from its device. A failure the device met while
-/// computing them (out of memory, a lost device) is an error here, where
-/// burn's own `into_data` panics.
-pub(crate) fn read_back<const D: usize>(
-    x: burn::tensor::Tensor<D>,
-) -> Result<burn::tensor::TensorData, VisionError> {
-    x.try_into_data().map_err(|error| VisionError::Model {
-        message: format!("the device could not finish: {error}"),
-    })
-}
 
 /// Refuses clicks the model cannot take, before they reach it.
 pub(crate) fn check_clicks(clicks: &[Click], width: u32, height: u32) -> Result<(), VisionError> {

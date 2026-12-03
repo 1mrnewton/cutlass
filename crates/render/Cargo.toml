@@ -16,6 +16,7 @@ wgpu = "30.0.1"
 pollster = "1.0"
 
 [dev-dependencies]
+naga = { version = "30.0.1", features = ["wgsl-in"] }
 cutlass-decode = { path = "../decode", version = "0.8.0" }
 cutlass-encode = { path = "../encode", version = "0.8.0" }
 cutlass-h264 = { path = "../codecs/h264", version = "0.8.0" }

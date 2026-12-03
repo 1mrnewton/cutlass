@@ -9,13 +9,14 @@
 //! next opener. Off Android every opener declines.
 //!
 //! [`OutputQueue`] is a shared-mode AAudio stream. Playback calls that safe
-//! queue. This crate does not mix samples.
+//! queue, and a mixer thread streams into it through a [`StreamSink`]. This
+//! crate does not mix samples.
 
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 mod media;
 mod planes;
-mod slice;
+mod preview;
 
 #[cfg(target_os = "android")]
 mod aaudio;
@@ -23,11 +24,11 @@ mod aaudio;
 mod off;
 
 #[cfg(target_os = "android")]
-pub use aaudio::OutputQueue;
+pub use aaudio::{OutputQueue, StreamSink};
 #[cfg(not(target_os = "android"))]
-pub use off::OutputQueue;
+pub use off::{OutputQueue, StreamSink};
 
-pub use slice::QueueError;
+pub use preview::QueueError;
 
 pub use media::{
     register_decoders, register_decoders_with, register_encoders, register_encoders_with,

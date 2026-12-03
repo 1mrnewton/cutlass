@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Ui, Vec2};
 
-use cutlass_model::{SlotTakes, TemplateMark};
+use cutlass_model::{SlotFit, SlotTakes, TemplateMark};
 use cutlass_store::ListedTemplate;
 
 use crate::shell::{
@@ -23,14 +23,20 @@ use super::inspector::{InspectorState, body, label_row, note, section, send, sli
 pub(super) enum MarkKind {
     /// A photo or video: it can be a slot.
     Picture,
+    /// A sticker: it can be a slot for stickers.
+    Sticker,
     /// A title: its words can be editable.
     Text,
     /// A sound: it can be the music.
     Sound,
 }
 
+/// How many groups the Fill together menu offers.
+const GROUPS: u32 = 6;
+
 /// The Template section: whether the clip is part of the template, and
-/// for a slot, what it takes.
+/// for a slot, what it takes, which slots it is filled with, how new
+/// media sits in it, whether that media plays its sound, and its cover.
 pub(super) fn template_section(
     shell: &mut Shell,
     ui: &mut Ui,
@@ -44,6 +50,7 @@ pub(super) fn template_section(
     let mark = shell.template_mark();
     let (label, on_mark) = match kind {
         MarkKind::Picture => ("Template slot", TemplateMark::slot(SlotTakes::Either)),
+        MarkKind::Sticker => ("Template slot", TemplateMark::slot(SlotTakes::Sticker)),
         MarkKind::Text => ("Editable in template", TemplateMark::Text),
         MarkKind::Sound => ("Template music", TemplateMark::Music),
     };
@@ -57,30 +64,99 @@ pub(super) fn template_section(
         return;
     }
     body(ui, |ui| match (kind, mark) {
-        (MarkKind::Picture, Some(TemplateMark::Slot { takes, .. })) => {
-            let mut picked = None;
-            label_row(ui, "Takes", |ui| {
-                egui::ComboBox::from_id_salt("template-takes")
-                    .selected_text(takes_label(takes))
+        (
+            MarkKind::Picture | MarkKind::Sticker,
+            Some(
+                mark @ TemplateMark::Slot {
+                    takes,
+                    group,
+                    fit,
+                    muted,
+                    cover,
+                    ..
+                },
+            ),
+        ) => {
+            let mut next = None;
+            if kind == MarkKind::Picture {
+                label_row(ui, "Takes", |ui| {
+                    egui::ComboBox::from_id_salt("template-takes")
+                        .selected_text(takes_label(takes))
+                        .show_ui(ui, |ui| {
+                            for choice in [SlotTakes::Either, SlotTakes::Video, SlotTakes::Photo] {
+                                if ui
+                                    .add(
+                                        ui::Choice::new(choice == takes, takes_label(choice))
+                                            .wide(),
+                                    )
+                                    .clicked()
+                                {
+                                    next = Some(slot_with(mark, |slot| slot.takes = choice));
+                                }
+                            }
+                        });
+                });
+            }
+            label_row(ui, "Fill together", |ui| {
+                egui::ComboBox::from_id_salt("template-group")
+                    .selected_text(group_label(group))
                     .show_ui(ui, |ui| {
-                        for choice in [SlotTakes::Either, SlotTakes::Video, SlotTakes::Photo] {
+                        for choice in 0..=GROUPS {
                             if ui
-                                .add(ui::Choice::new(choice == takes, takes_label(choice)).wide())
+                                .add(ui::Choice::new(choice == group, group_label(choice)).wide())
                                 .clicked()
                             {
-                                picked = Some(choice);
+                                next = Some(slot_with(mark, |slot| slot.group = choice));
                             }
                         }
                     });
             });
-            if let Some(choice) = picked.filter(|choice| *choice != takes) {
-                send(shell, move |shell| {
-                    shell.set_template_mark(Some(TemplateMark::slot(choice)))
+            label_row(ui, "New media", |ui| {
+                ui::Segmented::show(ui, |ui| {
+                    for (choice, name) in [(SlotFit::Fill, "Fill"), (SlotFit::Fit, "Fit")] {
+                        if ui.add(ui::Choice::new(fit == choice, name)).clicked() && fit != choice {
+                            next = Some(slot_with(mark, |slot| slot.fit = choice));
+                        }
+                    }
                 });
+            });
+            if kind == MarkKind::Picture && takes != SlotTakes::Photo {
+                let response = super::inspector::switch_row(ui, "Plays its sound", !muted, true);
+                if response.clicked() {
+                    next = Some(slot_with(mark, |slot| slot.muted = !muted));
+                }
             }
-            note(ui, "Someone using the template puts their own media here.");
+            label_row(ui, "Cover", |ui| {
+                let at = cover.map_or_else(|| "First frame".to_owned(), |at| length_label(at.0));
+                ui.label(
+                    RichText::new(at)
+                        .size(tokens::TYPE_SIZE)
+                        .color(tokens::TEXT),
+                );
+                if ui
+                    .add(ui::Button::new("Use playhead").text_size(12.0))
+                    .on_hover_text("Show the frame under the playhead for this slot")
+                    .clicked()
+                {
+                    send(shell, Shell::set_slot_cover_here);
+                }
+                if cover.is_some() && ui.add(ui::Button::ghost("Reset").text_size(12.0)).clicked() {
+                    next = Some(slot_with(mark, |slot| slot.cover = None));
+                }
+            });
+            if let Some(next) = next.filter(|next| *next != mark) {
+                send(shell, move |shell| shell.set_template_mark(Some(next)));
+            }
+            note(
+                ui,
+                if kind == MarkKind::Sticker {
+                    "Someone using the template puts a sticker or a picture of theirs here."
+                } else {
+                    "Someone using the template puts their own media here."
+                },
+            );
         }
-        (MarkKind::Picture, _) => {
+        (MarkKind::Picture | MarkKind::Sticker, _) => {
             note(
                 ui,
                 "Mark this clip so a template can take other media here.",
@@ -98,11 +174,62 @@ pub(super) fn template_section(
     });
 }
 
+/// A slot mark's fields, to change one at a time.
+struct SlotFields {
+    takes: SlotTakes,
+    group: u32,
+    fit: SlotFit,
+    muted: bool,
+    cover: Option<cutlass_model::Micros>,
+}
+
+/// `mark` with `change` made to its slot fields; any other mark as it is.
+fn slot_with(mark: TemplateMark, change: impl FnOnce(&mut SlotFields)) -> TemplateMark {
+    let TemplateMark::Slot {
+        takes,
+        filled,
+        group,
+        fit,
+        muted,
+        cover,
+        shape,
+    } = mark
+    else {
+        return mark;
+    };
+    let mut fields = SlotFields {
+        takes,
+        group,
+        fit,
+        muted,
+        cover,
+    };
+    change(&mut fields);
+    TemplateMark::Slot {
+        takes: fields.takes,
+        filled,
+        group: fields.group,
+        fit: fields.fit,
+        muted: fields.muted,
+        cover: fields.cover,
+        shape,
+    }
+}
+
 const fn takes_label(takes: SlotTakes) -> &'static str {
     match takes {
         SlotTakes::Either => "Photo or video",
         SlotTakes::Video => "Video only",
         SlotTakes::Photo => "Photo only",
+        SlotTakes::Sticker => "Sticker or picture",
+    }
+}
+
+fn group_label(group: u32) -> String {
+    if group == 0 {
+        "On its own".to_owned()
+    } else {
+        format!("Group {group}")
     }
 }
 
@@ -125,11 +252,32 @@ pub(crate) struct TemplateView {
     pub(super) pending: Option<TemplateAsk>,
     listed: Vec<ListedTemplate>,
     listed_at: Option<Instant>,
+    /// The template whose package file the save picker is asking for.
+    pub(super) exporting: Option<PathBuf>,
+    /// A file picker the Templates tab asked for this frame.
+    asks: Option<FileAsk>,
+}
+
+/// A file picker the Templates tab wants opened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum FileAsk {
+    /// Where to write this template's package, named for it.
+    Export { template: PathBuf, name: String },
+    /// A package file to add.
+    Install,
 }
 
 pub(super) struct SaveSheet {
     name: String,
     category: String,
+    rules: cutlass_model::TemplateRules,
+    /// Whether every slot's new media plays its sound: `None` keeps each
+    /// slot as it is marked.
+    sound: Option<bool>,
+    /// The playhead when the sheet came up, and whether the card shows the
+    /// frame there instead of the first.
+    playhead: cutlass_model::Micros,
+    cover_here: bool,
 }
 
 impl TemplateView {
@@ -146,6 +294,11 @@ impl TemplateView {
         &self.listed
     }
 
+    /// Read the folder again on the next frame.
+    pub(super) fn refresh(&mut self) {
+        self.listed_at = None;
+    }
+
     pub(super) fn open_save(&mut self, shell: &Shell) {
         self.save = Some(SaveSheet {
             name: shell
@@ -153,6 +306,10 @@ impl TemplateView {
                 .map(|draft| draft.name.clone())
                 .unwrap_or_default(),
             category: String::new(),
+            rules: cutlass_model::TemplateRules::default(),
+            sound: None,
+            playhead: shell.playhead(),
+            cover_here: shell.playhead().0 > 0,
         });
     }
 }
@@ -190,6 +347,10 @@ pub(super) fn templates_page(
     projects: &Path,
 ) -> bool {
     view.listed(projects);
+    if ui.add(ui::Button::new("Add from file…")).clicked() {
+        view.asks = Some(FileAsk::Install);
+    }
+    ui.add_space(16.0);
     if view.listed.is_empty() {
         ui.label(
             RichText::new(
@@ -202,15 +363,30 @@ pub(super) fn templates_page(
         return false;
     }
     let mut chosen = None;
+    let mut asks = None;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(16.0, 16.0);
         for template in &view.listed {
             let meta = template_meta(template);
-            if super::card(ui, shell, &template.path, &template.name, &meta) {
+            let moving = Shell::template_preview(&template.path);
+            let card = super::card(ui, shell, &template.path, &template.name, &meta, &moving);
+            if card.clicked() {
                 chosen = Some(template.path.clone());
             }
+            card.context_menu(|ui| {
+                if ui.button("Export…").clicked() {
+                    asks = Some(FileAsk::Export {
+                        template: template.path.clone(),
+                        name: template.name.clone(),
+                    });
+                    ui.close();
+                }
+            });
         }
     });
+    if asks.is_some() {
+        view.asks = asks;
+    }
     let Some(template) = chosen else {
         return false;
     };
@@ -223,17 +399,46 @@ pub(super) fn templates_page(
     }
 }
 
-/// "9:16 · 15.0 s · 3 clips".
+/// Open the picker the Templates tab asked for, if any.
+pub(super) fn ask_template_files(
+    view: &mut TemplateView,
+    dialogs: &mut crate::dialogs::Dialogs,
+    parent: Option<&eframe::Frame>,
+) {
+    match view.asks.take() {
+        Some(FileAsk::Export { template, name }) => {
+            view.exporting = Some(template);
+            dialogs.export_template(parent, &name);
+        }
+        Some(FileAsk::Install) => dialogs.install_template(parent),
+        None => {}
+    }
+}
+
+/// "9:16 · 15.0 s · 3 clips · video, text".
 pub(super) fn template_meta(template: &ListedTemplate) -> String {
     let shape = shape_label(template.width, template.height);
-    let clips = if template.slots == 1 {
-        "1 clip".to_owned()
-    } else {
-        format!("{} clips", template.slots)
-    };
     #[allow(clippy::cast_precision_loss)]
     let seconds = template.duration.0 as f64 / 1_000_000.0;
-    format!("{shape} · {seconds:.1} s · {clips}")
+    format!(
+        "{shape} · {seconds:.1} s · {}",
+        asks_label(template.slots, &template.summary)
+    )
+}
+
+/// "3 clips · video, text".
+fn asks_label(places: usize, summary: &cutlass_store::TemplateSummary) -> String {
+    let clips = if places == 1 {
+        "1 clip".to_owned()
+    } else {
+        format!("{places} clips")
+    };
+    let kinds = summary.kinds();
+    if kinds.is_empty() {
+        clips
+    } else {
+        format!("{clips} · {}", kinds.join(", "))
+    }
 }
 
 fn shape_label(width: i32, height: i32) -> String {
@@ -260,32 +465,75 @@ pub(super) fn save_sheet(shell: &mut Shell, ui: &mut Ui, view: &mut TemplateView
         return;
     }
     let slots = shell.template_slots().len();
+    let summary = shell.template_summary();
+    let places = cutlass_model::template_places(&shell.template_slots()).len();
     let ((), end) = widgets::sheet(ui, "Save as template", 480.0, "Save", |ui| {
         widgets::form_section(ui, "Template");
         widgets::form_row(ui, "Name", |ui| {
-            widgets::text_box(ui, &mut sheet.name);
+            widgets::text_box(ui, "Name", &mut sheet.name);
         });
         widgets::form_row(ui, "Category", |ui| {
-            widgets::text_box(ui, &mut sheet.category);
+            widgets::text_box(ui, "Category", &mut sheet.category);
         });
         ui.add_space(8.0);
         let line = match slots {
             0 => "Mark at least one clip as a template slot in the inspector first.".to_owned(),
-            1 => "1 clip is a slot. The rest stays as you made it.".to_owned(),
-            n => format!("{n} clips are slots. The rest stays as you made it."),
+            _ => format!(
+                "Asks for {}. The rest stays as you made it.",
+                asks_label(places, &summary)
+            ),
         };
         ui.label(
             RichText::new(line)
                 .size(tokens::TYPE_SIZE)
                 .color(tokens::MUTED),
         );
+        if sheet.playhead.0 > 0 {
+            ui.add_space(8.0);
+            ui::switch_row(
+                ui,
+                &format!(
+                    "Card shows the frame at the playhead ({})",
+                    length_label(sheet.playhead.0)
+                ),
+                &mut sheet.cover_here,
+            );
+        }
+        widgets::form_section(ui, "People using it");
+        let rules = &mut sheet.rules;
+        ui::switch_row(ui, "Can add or remove clips", &mut rules.flexible);
+        let mut sound = sheet.sound.unwrap_or(true);
+        if ui::switch_row(ui, "New clips play their own sound", &mut sound).changed() {
+            sheet.sound = Some(sound);
+        }
+        ui::switch_row(
+            ui,
+            "Freeze frames follow new media",
+            &mut rules.freezes_follow,
+        );
+        ui::switch_row(
+            ui,
+            "Tracked stickers and text follow new media",
+            &mut rules.tracks_follow,
+        );
     });
     match end {
         SheetEnd::Open => {}
         SheetEnd::Cancel => view.save = None,
         SheetEnd::Confirm => {
-            let (name, category) = (sheet.name.clone(), sheet.category.clone());
-            match shell.save_as_template(&templates_root(projects), &name, &category) {
+            let name = sheet.name.clone();
+            let save = cutlass_store::TemplateSave {
+                name: name.clone(),
+                category: sheet.category.clone(),
+                rules: sheet.rules,
+                sound: sheet.sound,
+                cover: if sheet.cover_here {
+                    sheet.playhead
+                } else {
+                    cutlass_model::Micros(0)
+                },
+            };
+            match shell.save_as_template_with(&templates_root(projects), &save) {
                 Ok(_) => {
                     shell.set_notice(format!("Saved the template {}", name.trim()));
                     view.save = None;
@@ -404,7 +652,7 @@ fn slot_tile(shell: &mut Shell, ui: &mut Ui, index: usize, slot: &SlotView) -> b
     let poster = slot
         .file
         .as_deref()
-        .and_then(|file| shell.file_poster(file))
+        .and_then(|file| shell.file_frame(file, slot.poster_at))
         .and_then(|(key, thumb)| Some((key, thumb?)));
     if let Some((key, thumb)) = poster {
         let texture = super::with_film_textures(ui.ctx(), |textures| {
@@ -438,6 +686,16 @@ fn slot_tile(shell: &mut Shell, ui: &mut Ui, index: usize, slot: &SlotView) -> b
         FontId::proportional(10.0),
         Color32::WHITE,
     );
+    if slot.slots > 1 {
+        // A group: how many clips this one pick fills.
+        painter.text(
+            plate.right_center() - Vec2::new(4.0, 0.0),
+            Align2::RIGHT_CENTER,
+            format!("×{}", slot.slots),
+            FontId::proportional(10.0),
+            Color32::WHITE,
+        );
+    }
     if response.hovered() {
         painter.rect_stroke(
             rect,
@@ -447,21 +705,36 @@ fn slot_tile(shell: &mut Shell, ui: &mut Ui, index: usize, slot: &SlotView) -> b
         );
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let needs = match slot.slot.takes {
-        SlotTakes::Video => format!("a video of {} or more", length_label(slot.slot.needs.0)),
-        SlotTakes::Photo => "a photo".to_owned(),
-        SlotTakes::Either => format!(
-            "a photo, or a video of {} or more",
-            length_label(slot.slot.needs.0)
-        ),
+    let needs = needs_label(&slot.slot);
+    let together = if slot.slots > 1 {
+        format!(" (fills {} clips)", slot.slots)
+    } else {
+        String::new()
     };
     response
-        .on_hover_text(format!("Clip {}: replace with {needs}", index + 1))
+        .on_hover_text(format!(
+            "Clip {}: replace with {needs}{together}",
+            index + 1
+        ))
         .clicked()
 }
 
-/// The template clip's panel: its clips to replace, how loud it and its
-/// music play, and a box for each text the author left editable.
+/// What a slot takes, as its tip says it.
+fn needs_label(slot: &cutlass_model::TemplateSlot) -> String {
+    match slot.takes {
+        SlotTakes::Video => format!("a video of {} or more", length_label(slot.needs.0)),
+        SlotTakes::Photo => "a photo".to_owned(),
+        SlotTakes::Either => format!(
+            "a photo, or a video of {} or more",
+            length_label(slot.needs.0)
+        ),
+        SlotTakes::Sticker => "a sticker or a picture".to_owned(),
+    }
+}
+
+/// The template clip's panel: its clips to replace, each with its
+/// framing and sound once filled, how loud it and its music play, and a
+/// box for each text the author left editable.
 pub(super) fn template_panel(
     shell: &mut Shell,
     ui: &mut Ui,
@@ -492,6 +765,25 @@ pub(super) fn template_panel(
                     .clicked()
             {
                 shell.show_template_strip();
+            }
+            // Drawn ahead, the preview plays one file for the clip.
+            if shell.precompiled_selected() {
+                note(ui, "Pre-processed: the preview plays it from one file.");
+            } else if ui
+                .add(ui::Button::new("Pre-process").text_size(12.0))
+                .on_hover_text("Draw it ahead so the preview plays it smoothly")
+                .clicked()
+            {
+                send(shell, Shell::precompile_selected);
+            }
+        });
+    }
+    if !template.slots.is_empty()
+        && section(ui, state, "template-places", "Clips", None, false).open
+    {
+        body(ui, |ui| {
+            for (index, place) in template.slots.iter().enumerate() {
+                place_rows(shell, ui, state, template, index, place);
             }
         });
     }
@@ -578,6 +870,129 @@ pub(super) fn template_panel(
                 }
                 ui.add_space(6.0);
             }
+        });
+    }
+}
+
+/// One place's rows in the Clips section: its name and what it takes, a
+/// button to replace it (a sticker slot also offers the shelf), its sound
+/// switch, and sliders that move what its box shows.
+fn place_rows(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    state: &mut InspectorState,
+    template: &TemplateClip,
+    index: usize,
+    place: &SlotView,
+) {
+    let clip = template.segment_id.clone();
+    let slot = place.slot.segment_id.clone();
+    let mut title = format!("Clip {}", index + 1);
+    if place.slots > 1 {
+        title.push_str(&format!(" · fills {} clips", place.slots));
+    }
+    if !place.slot.filled {
+        title.push_str(" · sample");
+    }
+    ui.label(
+        RichText::new(title)
+            .size(tokens::TYPE_SIZE - 1.0)
+            .color(tokens::MUTED),
+    );
+    ui.horizontal(|ui| {
+        if ui
+            .add(ui::Button::new("Replace…").text_size(12.0))
+            .on_hover_text(format!("Replace with {}", needs_label(&place.slot)))
+            .clicked()
+        {
+            shell.ask_template_file(TemplateAsk {
+                clip: clip.clone(),
+                slot: Some(slot.clone()),
+            });
+        }
+        if place.slot.takes == SlotTakes::Sticker {
+            sticker_menu(shell, ui, &clip, &slot);
+        }
+        if template.flexible {
+            if ui
+                .add(ui::Button::new("Add after").text_size(12.0))
+                .on_hover_text("Add one more clip after this one")
+                .clicked()
+            {
+                let (clip, slot) = (clip.clone(), slot.clone());
+                send(shell, move |shell| shell.add_template_place(&clip, &slot));
+            }
+            if template.slots.len() > 1
+                && ui
+                    .add(ui::Button::new("Remove").text_size(12.0))
+                    .on_hover_text("Take this clip out")
+                    .clicked()
+            {
+                let (clip, slot) = (clip.clone(), slot.clone());
+                send(shell, move |shell| {
+                    shell.remove_template_place(&clip, &slot)
+                });
+            }
+        }
+    });
+    if let Some(on) = place.sound {
+        let response = super::inspector::switch_row(ui, "Sound", on, true);
+        if response.clicked() {
+            let (clip, slot) = (clip.clone(), slot.clone());
+            send(shell, move |shell| shell.set_slot_sound(&clip, &slot, !on));
+        }
+    }
+    if let Some(framing) = place.framing {
+        for (axis, name, room, value) in [
+            (0, "Across", framing.room.0, framing.at.0),
+            (1, "Down", framing.room.1, framing.at.1),
+        ] {
+            if !room {
+                continue;
+            }
+            let key = format!("template-frame {} {axis}", slot.as_str());
+            let shown = |value: f64| format!("{:.0}%", value * 100.0);
+            let moved = slider(ui, state, &key, name, value * 100.0, 0.0..=100.0, shown);
+            if let Some(value) = moved {
+                let at = if axis == 0 {
+                    (value / 100.0, framing.at.1)
+                } else {
+                    (framing.at.0, value / 100.0)
+                };
+                let (clip, slot) = (clip.clone(), slot.clone());
+                send(shell, move |shell| shell.set_slot_framing(&clip, &slot, at));
+            }
+        }
+    }
+    ui.add_space(6.0);
+}
+
+/// The shelf's stickers in a menu: a pick fills the sticker slot.
+fn sticker_menu(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    clip: &cutlass_model::SegmentId,
+    slot: &cutlass_model::SegmentId,
+) {
+    let mut picked = None;
+    ui.menu_button(RichText::new("Sticker…").size(12.0), |ui| {
+        ui.set_max_height(320.0);
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for sticker in cutlass_stickers::STICKERS {
+                if ui
+                    .add(ui::Choice::new(false, sticker.name).wide())
+                    .clicked()
+                {
+                    picked = Some(sticker.id);
+                    ui.close();
+                }
+            }
+        });
+    });
+    if let Some(id) = picked {
+        let (clip, slot) = (clip.clone(), slot.clone());
+        send(shell, move |shell| {
+            shell.fill_template_slot_sticker(&clip, &slot, id)
         });
     }
 }
@@ -736,7 +1151,10 @@ mod tests {
         view.projects_root = Some(projects.clone());
         let listed = view.template.listed(&projects).to_vec();
         assert_eq!(listed.len(), 1);
-        assert_eq!(super::template_meta(&listed[0]), "16:9 · 1.0 s · 1 clip");
+        assert_eq!(
+            super::template_meta(&listed[0]),
+            "16:9 · 1.0 s · 1 clip · photo"
+        );
         let card = crate::shell::template_card_id(&template);
         assert!(card.starts_with(cutlass_editor::TEMPLATE_CARD_PREFIX));
         shell.add_template(&card).unwrap();
@@ -764,6 +1182,144 @@ mod tests {
     /// clip, the strip of slots over it and the template's panel. Run by
     /// hand with `--ignored`; with `CUTLASS_RENDER_DIR` set the window
     /// pictures are kept there.
+    /// Draw `shell` and `view` with the real renderer, and keep the picture
+    /// as `name` under `CUTLASS_RENDER_DIR` when it is set.
+    fn drawn(
+        shell: Shell,
+        view: ViewState,
+        name: &str,
+    ) -> egui_kittest::Harness<'static, (Shell, ViewState)> {
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1600.0, 1000.0))
+            .wgpu()
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, view),
+            );
+        for _ in 0..30 {
+            harness.run_steps(4);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let image = loop {
+            match harness.render() {
+                Ok(image) => break image,
+                Err(error)
+                    if error.contains("timed out") && std::time::Instant::now() < deadline => {}
+                Err(error) => panic!("the renderer draws the window: {error:?}"),
+            }
+        };
+        if let Some(dir) = std::env::var_os("CUTLASS_RENDER_DIR").map(std::path::PathBuf::from) {
+            std::fs::create_dir_all(&dir).unwrap();
+            image.save(dir.join(name)).unwrap();
+        }
+        harness
+    }
+
+    #[test]
+    #[ignore = "draws the window with the real renderer"]
+    fn a_flexible_template_its_save_sheet_and_its_card_draw() {
+        use egui_kittest::kittest::Queryable;
+        let temp = Temp::new();
+        let projects = temp.path.join("Projects");
+        let project = projects.join("Trip");
+        let pattern = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/engine/fixtures/pattern.png");
+        std::fs::create_dir_all(project.join("Resources")).unwrap();
+        std::fs::copy(&pattern, project.join("Resources/pattern.png")).unwrap();
+        let mut draft = Draft::empty("trip");
+        draft.name = "Trip".to_owned();
+        let mut photo = MaterialVideo::new("p");
+        photo.kind = MetaType::Photo.as_str().to_owned();
+        photo.path = "Resources/pattern.png".to_owned();
+        photo.width = 64;
+        photo.height = 64;
+        draft.materials.videos.push(photo);
+        for (index, start) in [0, 1_500_000].into_iter().enumerate() {
+            let mut segment =
+                Segment::new(format!("s{index}"), "p", TimeRange::new(start, 1_500_000));
+            segment.source_range = Some(TimeRange::new(0, 1_500_000));
+            segment.template_mark = Some(TemplateMark::slot(SlotTakes::Either));
+            draft.tracks[0].segments.push(segment);
+        }
+        cutlass_store::Folder::new(draft).save(&project).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&project).unwrap();
+
+        // The Save sheet with its switches.
+        let mut view = ViewState::new();
+        view.projects_root = Some(projects.clone());
+        view.template.open_save(&shell);
+        let harness = drawn(shell, view, "template-save-sheet.png");
+        for label in [
+            "Can add or remove clips",
+            "New clips play their own sound",
+            "Freeze frames follow new media",
+            "Tracked stickers and text follow new media",
+        ] {
+            assert!(
+                harness.query_all_by_label(label).next().is_some(),
+                "{label}"
+            );
+        }
+        let (mut shell, _) = harness.into_state();
+
+        // A flexible template in use: each clip offers Add after and Remove,
+        // and the panel offers Pre-process.
+        let template = shell
+            .save_as_template_with(
+                &templates_root(&projects),
+                &cutlass_store::TemplateSave {
+                    name: "Two shots".to_owned(),
+                    rules: cutlass_model::TemplateRules {
+                        flexible: true,
+                        ..cutlass_model::TemplateRules::default()
+                    },
+                    ..cutlass_store::TemplateSave::default()
+                },
+            )
+            .unwrap();
+        shell.use_template(&template, &projects).unwrap();
+        let clip = shell.selected().cloned().unwrap();
+        let first = shell.template_clip(&clip).unwrap().slots[0]
+            .slot
+            .segment_id
+            .clone();
+        shell.add_template_place(&clip, &first).unwrap();
+        shell.start_thumbnails(|| {});
+        let mut view = ViewState::new();
+        view.projects_root = Some(projects.clone());
+        let harness = drawn(shell, view, "template-flexible.png");
+        assert!(harness.query_all_by_label("Pre-process").next().is_some());
+        // Unfolded, the Clips section lists each clip with its buttons.
+        let (shell, mut view) = harness.into_state();
+        view.inspector.open.insert("template-places".to_owned());
+        let harness = drawn(shell, view, "template-flexible-clips.png");
+        assert_eq!(harness.query_all_by_label("Add after").count(), 3);
+        assert_eq!(harness.query_all_by_label("Remove").count(), 3);
+
+        // The gallery: the card with what it asks for, and Add from file.
+        let (decoders, encoders) = crate::register_codecs();
+        let home = Shell::new(decoders, encoders, Settings::default());
+        let mut view = ViewState::new();
+        view.projects_root = Some(projects);
+        view.template.tab = HomeTab::Templates;
+        let harness = drawn(home, view, "template-gallery.png");
+        assert!(
+            harness
+                .query_all_by_label("Add from file…")
+                .next()
+                .is_some()
+        );
+        // The card's words are painted; what it says is the listing's.
+        let listed = Shell::list_templates(&templates_root(&temp.path.join("Projects")));
+        assert_eq!(
+            super::template_meta(&listed[0]),
+            "16:9 · 3.0 s · 2 clips · photo"
+        );
+    }
+
     #[test]
     #[ignore = "draws the window with the real renderer"]
     fn a_template_clip_draws_its_badge_strip_and_panel() {

@@ -1,5 +1,11 @@
 //! `cutlass mcp /path/to/project`: the agent tools on stdio, with no window.
 //!
+//! `cutlass mcp` alone serves the projects Cutlass keeps, where the window
+//! keeps them: no project is open until the client lists them and opens
+//! one, or makes one (`project_list`, `project_open`, `project_new`), and
+//! the client may open another later. A folder named on the command line
+//! stays the one project served.
+//!
 //! The project opens and stays held while the client is connected. Each
 //! change the client makes is saved at once, so a crash loses nothing, and
 //! the lock is let go when stdin closes or the process is told to stop: a
@@ -32,8 +38,9 @@ use std::time::{Duration, Instant};
 
 use cutlass_agent::{
     ApprovalAction, Approver, Catalog, DraftTools, Export, Forward, LocalSandbox, McpClient,
-    McpServer, Media, MediaInfo, Packages, Player, ProcessExecutor, Registry, SettingsTool,
-    SkillLibrary, Speech, Switched, ToolCall, ToolOutcome, ToolSink, TrackAsk, Tracking, Wake,
+    McpServer, Media, MediaInfo, PROJECT_TOOLS, Packages, Player, ProcessExecutor, Registry,
+    SettingsTool, SkillLibrary, Speech, Switched, ToolCall, ToolOutcome, ToolSink, TrackAsk,
+    Tracking, Wake,
 };
 
 use crate::mcp_servers::McpServers;
@@ -45,6 +52,7 @@ pub fn run(path: Option<&Path>) -> Result<(), String> {
     let stdout = std::io::stdout();
     serve_with(
         path,
+        &Shell::projects_directory(),
         &Shell::settings_path(),
         std::io::BufReader::new(std::io::stdin()),
         stdout.lock(),
@@ -95,30 +103,35 @@ enum Event {
     Socket,
 }
 
-/// Serve `path`, reading messages from `input` and writing answers to
-/// `output`, a line each.
+/// Serve `path`, or with none the projects Cutlass keeps, reading messages
+/// from `input` and writing answers to `output`, a line each.
 pub fn serve(
     path: Option<&Path>,
     input: impl BufRead + Send + 'static,
     output: impl Write,
 ) -> Result<(), String> {
-    serve_with(path, &Shell::settings_path(), input, output, |_| {})
+    serve_with(
+        path,
+        &Shell::projects_directory(),
+        &Shell::settings_path(),
+        input,
+        output,
+        |_| {},
+    )
 }
 
-/// [`serve`], with the user's settings read from and written to
-/// `settings`. `stopper` is handed what ends the loop from outside, before
-/// the project opens, so a signal that comes while it opens closes it too.
+/// [`serve`], with Cutlass's projects kept in `projects` and the user's
+/// settings read from and written to `settings`. `stopper` is handed what
+/// ends the loop from outside, before the project opens, so a signal that
+/// comes while it opens closes it too.
 fn serve_with(
     path: Option<&Path>,
+    projects: &Path,
     settings: &Path,
     input: impl BufRead + Send + 'static,
     mut output: impl Write,
     stopper: impl FnOnce(Stop),
 ) -> Result<(), String> {
-    let Some(path) = path else {
-        return Err("name the project folder: cutlass mcp /path/to/project".to_owned());
-    };
-    let path = &project_root(path);
     let (events, waiting) = channel();
     stopper(Stop(events.clone()));
     let socket = events.clone();
@@ -126,14 +139,20 @@ fn serve_with(
         let _ = socket.send(Event::Socket);
     });
     let mut host = Host {
-        path: path.to_path_buf(),
+        path: path.map(project_root),
+        projects: path.is_none().then(|| projects.to_path_buf()),
         settings: settings.to_path_buf(),
         place: Place::Unset,
         let_go: None,
         wake,
     };
-    host.attach()?;
-    let mut server = McpServer::new(Logged(host), "cutlass", env!("CARGO_PKG_VERSION"));
+    let mut server = if host.path.is_some() {
+        host.attach()?;
+        McpServer::new(Logged(host), "cutlass", env!("CARGO_PKG_VERSION"))
+    } else {
+        cutlass_logger::info!("mcp: serving the projects in {}", projects.display());
+        McpServer::new(Logged(host), "cutlass", env!("CARGO_PKG_VERSION")).with_projects()
+    };
     std::thread::Builder::new()
         .name("mcp client".to_owned())
         .spawn(move || read_lines(input, &events))
@@ -252,9 +271,10 @@ impl Own {
             settings.settings(),
             crate::sandbox::local_sandbox(crate::sandbox::this_program(), Some(path)),
         );
+        let follow_up = crate::shell::camera_follow_up(shell.face());
         let shell = Rc::new(RefCell::new(shell));
         let registry = Registry::new(
-            DraftTools::new(session),
+            DraftTools::new(session).with_follow_up(follow_up),
             settings,
             Headless(Rc::clone(&shell)),
             Probe,
@@ -364,7 +384,12 @@ enum Place {
 
 /// The tools of one project, wherever it is held now.
 struct Host {
-    path: PathBuf,
+    /// The project served; none until the client opens one, when this host
+    /// serves Cutlass's projects.
+    path: Option<PathBuf>,
+    /// Where Cutlass keeps its projects, when this host serves them rather
+    /// than one folder named on the command line.
+    projects: Option<PathBuf>,
     /// The user's settings file.
     settings: PathBuf,
     place: Place,
@@ -390,9 +415,12 @@ impl Host {
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
-        match Own::open(&self.path, &self.settings, &self.wake) {
+        let Some(path) = self.path.clone() else {
+            return Err(NO_PROJECT.to_owned());
+        };
+        match Own::open(&path, &self.settings, &self.wake) {
             Ok(own) => {
-                cutlass_logger::info!("mcp: serving {}", self.path.display());
+                cutlass_logger::info!("mcp: serving {}", path.display());
                 self.place = Place::Own(Box::new(own));
                 Ok(())
             }
@@ -403,14 +431,17 @@ impl Host {
 
     /// Send the calls to the app that holds the project.
     fn forward(&mut self) -> Result<(), String> {
-        let Some((address, token)) = cutlass_store::held_address(&self.path) else {
+        let Some(path) = self.path.clone() else {
+            return Err(NO_PROJECT.to_owned());
+        };
+        let Some((address, token)) = cutlass_store::held_address(&path) else {
             return Err(format!(
                 "{} is open in another Cutlass that does not take calls; close it there first",
-                self.path.display()
+                path.display()
             ));
         };
         let forward = Forward::connect(&address, &token)?;
-        cutlass_logger::info!("mcp: forwarding {} to {address}", self.path.display());
+        cutlass_logger::info!("mcp: forwarding {} to {address}", path.display());
         self.place = Place::Forward(forward);
         Ok(())
     }
@@ -453,7 +484,7 @@ impl Host {
             self.let_go = Some(Instant::now());
             cutlass_logger::info!(
                 "mcp: let {} go to the Cutlass window that asked for it",
-                self.path.display()
+                self.path.as_deref().unwrap_or(Path::new("")).display()
             );
             forwarded.answer(ToolOutcome {
                 content: "let go".to_owned(),
@@ -472,6 +503,32 @@ impl Host {
 
 impl ToolSink for Host {
     fn run_tool(&mut self, call: &ToolCall) -> ToolOutcome {
+        if let Some(root) = self.projects.clone()
+            && PROJECT_TOOLS.contains(&call.name.as_str())
+        {
+            return match self.project_tool(&root, call) {
+                Ok(content) => ToolOutcome {
+                    content,
+                    is_error: false,
+                    picture: None,
+                },
+                Err(error) => failed(error),
+            };
+        }
+        // The catalog is what Cutlass ships, the same for every project,
+        // so it answers before one is open.
+        if call.name == "catalog.search"
+            && matches!(self.place, Place::Unset)
+            && self.path.is_none()
+        {
+            return ToolOutcome {
+                content: cutlass_agent::catalog_answer(&cutlass_editor::catalog_search(
+                    &call.arguments,
+                )),
+                is_error: false,
+                picture: None,
+            };
+        }
         if matches!(self.place, Place::Unset)
             && let Err(error) = self.attach()
         {
@@ -496,6 +553,188 @@ impl ToolSink for Host {
             },
             Place::Unset => failed("the project is not open".to_owned()),
         }
+    }
+}
+
+/// What a call that needs a project hears before one is open.
+const NO_PROJECT: &str = "no project is open yet: project_list names Cutlass's projects, \
+    project_open opens one and project_new makes one";
+
+impl Host {
+    /// Run one of [`PROJECT_TOOLS`] on the projects kept in `root`.
+    fn project_tool(&mut self, root: &Path, call: &ToolCall) -> Result<String, String> {
+        let input = call.arguments.trim();
+        match call.name.as_str() {
+            "project.list" => Ok(self.list(root, input)),
+            "project.new" => {
+                // A second project of a name already used would make the
+                // name ambiguous; the one there is opened instead.
+                if let Some(taken) = Shell::list_projects(root)
+                    .iter()
+                    .find(|project| project.name.to_lowercase() == input.to_lowercase())
+                    .filter(|_| !input.is_empty())
+                {
+                    return Err(format!(
+                        "a project is already called \"{}\" ({}); project_open opens it, or give \
+                         project_new another name",
+                        taken.name,
+                        project_id(&taken.path)
+                    ));
+                }
+                let path = Shell::create_project(root).map_err(|error| error.to_string())?;
+                if !input.is_empty() {
+                    cutlass_store::rename_project(&path, input)
+                        .map_err(|error| error.to_string())?;
+                }
+                self.open(&path)
+            }
+            "project.delete" => self.delete(root, input),
+            _ => {
+                let path = find_project(root, input)?;
+                self.open(&path)
+            }
+        }
+    }
+
+    /// The projects in `root` whose names hold every word of `words`, a
+    /// line each, newest first.
+    fn list(&self, root: &Path, words: &str) -> String {
+        let words: Vec<String> = words.split_whitespace().map(str::to_lowercase).collect();
+        let lines: Vec<String> = Shell::list_projects(root)
+            .into_iter()
+            .filter(|project| {
+                let name = project.name.to_lowercase();
+                words.iter().all(|word| name.contains(word))
+            })
+            .map(|project| {
+                let id = project_id(&project.path);
+                let seconds = project.duration.0 as f64 / 1_000_000.0;
+                let mut line = format!(
+                    "{id}: \"{}\", {seconds:.1} s, saved {}",
+                    project.name,
+                    ago(project.modified)
+                );
+                if self.path.as_deref() == Some(project.path.as_path()) {
+                    line.push_str(", open here");
+                } else if cutlass_store::held_address(&project.path).is_some() {
+                    line.push_str(", open in the Cutlass window");
+                }
+                line
+            })
+            .collect();
+        if lines.is_empty() {
+            if words.is_empty() {
+                return "no projects yet; project_new makes one".to_owned();
+            }
+            return "no project's name holds those words".to_owned();
+        }
+        lines.join("\n")
+    }
+
+    /// Delete the project in `root` that `asked` names, unless it is open
+    /// here or another Cutlass holds it.
+    fn delete(&self, root: &Path, asked: &str) -> Result<String, String> {
+        let path = find_project(root, asked)?;
+        let id = project_id(&path);
+        if self.path.as_deref() == Some(path.as_path()) {
+            return Err(format!(
+                "{id} is the project open here; open another one first, then delete it"
+            ));
+        }
+        let name = cutlass_store::listed_project(&path)
+            .map(|project| project.name)
+            .unwrap_or_default();
+        // Taking the hold proves no other Cutlass has it open; it is let go
+        // before the folder goes.
+        drop(cutlass_store::hold(&path).map_err(|_| {
+            format!("\"{name}\" ({id}) is open in another Cutlass; close it there first")
+        })?);
+        cutlass_store::delete_project(&path).map_err(|error| error.to_string())?;
+        Ok(format!("deleted \"{name}\" ({id})"))
+    }
+
+    /// Save and let go the project open here, then open `path` in its
+    /// place.
+    fn open(&mut self, path: &Path) -> Result<String, String> {
+        if let Place::Own(own) = &mut self.place {
+            own.settle()?;
+        }
+        self.place = Place::Unset;
+        self.let_go = None;
+        self.path = Some(path.to_path_buf());
+        if let Err(error) = self.attach() {
+            self.path = None;
+            return Err(error);
+        }
+        let name = cutlass_store::listed_project(path)
+            .map(|project| project.name)
+            .unwrap_or_default();
+        let id = project_id(path);
+        Ok(match self.place {
+            Place::Forward(_) => format!(
+                "opened \"{name}\" ({id}); the Cutlass window has it open, so calls go to the \
+                 window. Read it with draft_query."
+            ),
+            _ => format!("opened \"{name}\" ({id}). Read it with draft_query."),
+        })
+    }
+}
+
+/// A project's id: its folder's name under the projects folder.
+fn project_id(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// The project in `root` that `asked` names: by its id, else by its exact
+/// name, else by its name in any case. A name two projects share is
+/// refused with their ids.
+fn find_project(root: &Path, asked: &str) -> Result<PathBuf, String> {
+    if asked.is_empty() {
+        return Err("name the project: its id or its name, from project_list".to_owned());
+    }
+    let projects = Shell::list_projects(root);
+    if let Some(project) = projects.iter().find(|p| project_id(&p.path) == asked) {
+        return Ok(project.path.clone());
+    }
+    let exact: Vec<_> = projects.iter().filter(|p| p.name == asked).collect();
+    let named = if exact.is_empty() {
+        projects
+            .iter()
+            .filter(|p| p.name.to_lowercase() == asked.to_lowercase())
+            .collect()
+    } else {
+        exact
+    };
+    match named.as_slice() {
+        [one] => Ok(one.path.clone()),
+        [] => Err(format!(
+            "no project is called \"{asked}\"; project_list names them"
+        )),
+        several => Err(format!(
+            "{} projects are called \"{asked}\"; open one by its id: {}",
+            several.len(),
+            several
+                .iter()
+                .map(|p| project_id(&p.path))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+/// How long ago `time` was, in words.
+fn ago(time: std::time::SystemTime) -> String {
+    let Ok(since) = time.elapsed() else {
+        return "just now".to_owned();
+    };
+    let minutes = since.as_secs() / 60;
+    match minutes {
+        0 => "just now".to_owned(),
+        1..60 => format!("{minutes} min ago"),
+        60..1440 => format!("{} h ago", minutes / 60),
+        _ => format!("{} days ago", minutes / 1440),
     }
 }
 
@@ -569,10 +808,10 @@ fn settle(shell: &mut Shell) {
 const NO_SCREEN: &str = "cutlass mcp has no screen to play on; seek moves the playhead that a .png export draws, and the Cutlass window plays";
 
 impl Speech for Headless {
-    fn start(&mut self, start_us: i64, duration_us: i64) -> Result<String, String> {
+    fn start(&mut self, ask: &cutlass_agent::HearAsk) -> Result<String, String> {
         self.0
             .borrow_mut()
-            .start_hearing(start_us, duration_us)
+            .start_hearing(ask.start_us, ask.duration_us, &ask.model, &ask.language)
             .map_err(|error| error.to_string())
     }
 
@@ -580,6 +819,14 @@ impl Speech for Headless {
         self.0
             .borrow_mut()
             .hearing(job_id)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Hears the clip before it answers, as a track or an export runs.
+    fn beats(&mut self, segment_id: &cutlass_model::SegmentId) -> Result<Vec<i64>, String> {
+        self.0
+            .borrow()
+            .find_clip_beats(segment_id)
             .map_err(|error| error.to_string())
     }
 }
@@ -663,6 +910,14 @@ impl Export for Headless {
             Some((id, state)) if id == job_id => state,
             _ => Err(format!("no export {job_id}; export.start names its job")),
         }
+    }
+
+    /// Measures the whole project's mix before it answers.
+    fn measure(&mut self) -> Result<String, String> {
+        let mut shell = self.0.borrow_mut();
+        settle(&mut shell);
+        let levels = shell.measure_mix().map_err(|error| error.to_string())?;
+        Ok(crate::shell::loudness_text(&levels))
     }
 }
 
@@ -772,6 +1027,96 @@ mod tests {
             .iter()
             .map(|message| format!("{message}\n"))
             .collect()
+    }
+
+    #[test]
+    fn a_camera_over_mcp_keeps_the_backdrop_filling_the_frame() {
+        let project = Project::new("camera-cover");
+        // A backdrop filling the frame, a card over it.
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft.tracks[0].id = cutlass_model::TrackId::new("main");
+        draft.canvas_config.width = 1920;
+        draft.canvas_config.height = 1080;
+        let mut video = cutlass_model::MaterialVideo::new("wide");
+        video.path = "clip.mp4".to_owned();
+        (video.width, video.height) = (1920, 1080);
+        draft.materials.videos.push(video);
+        let clip = |id: &str| {
+            let mut segment = cutlass_model::Segment::new(
+                id,
+                "wide",
+                cutlass_model::TimeRange::new(0, 4_000_000),
+            );
+            segment.source_range = Some(cutlass_model::TimeRange::new(0, 4_000_000));
+            segment
+        };
+        draft.tracks[0].segments.push(clip("back"));
+        let mut over = cutlass_model::Track::main("over");
+        over.flag = cutlass_model::TrackFlag::SubVideo;
+        let mut card = clip("card");
+        card.uniform_scale.value = 0.4;
+        card.clip.scale.x = 0.4;
+        card.clip.scale.y = 0.4;
+        over.segments.push(card);
+        draft.tracks.insert(0, over);
+        cutlass_store::Folder::new(draft).save(&project.0).unwrap();
+        // Push In spreads the scene; Orbit Right, picked in the same
+        // combo, would show the backdrop's edges.
+        let (client, heard, host) = typed_host(&project.0);
+        client
+            .send(
+                format!(
+                    "{}\n",
+                    json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})
+                )
+                .into_bytes(),
+            )
+            .unwrap();
+        heard.answer(1, || {});
+        let opened_at = read_revision(&client, &heard, 2, || {});
+        // Push In spreads the scene; Orbit Right, picked in the same
+        // combo, would show the backdrop's edges.
+        let combo = json!({
+            "expected_revision": opened_at,
+            "requests": [{
+                "op": "add_camera",
+                "track_id": "cam",
+                "segment_id": "camera",
+                "material_id": "camera-1",
+                "start": 0,
+                "duration": 4_000_000,
+                "lens": 50.0,
+                "preset": "cutlass-camera-push-in",
+            }, {
+                "op": "set_camera_preset",
+                "segment_id": "camera",
+                "preset": "cutlass-camera-orbit-right",
+            }],
+        });
+        client.send(call_line(3, "draft_apply", combo)).unwrap();
+        // The growth rides in the combo's own undo step.
+        let answer = heard.answer(3, || {});
+        assert_eq!(
+            said(&answer),
+            format!("revision={} committed=true", opened_at + 2),
+            "{answer}"
+        );
+        drop(client);
+        host.join().unwrap().unwrap();
+        let opened = cutlass_store::open(&project.0).unwrap();
+        let back = opened
+            .folder
+            .draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| segment.id.as_str() == "back")
+            .unwrap()
+            .uniform_scale
+            .value;
+        // Spread alone makes it this much larger; the orbit needs more.
+        let spread = 1.0 + 0.4 / cutlass_model::CAMERA_REACH;
+        assert!(back > spread * 1.01, "{spread} {back}");
     }
 
     #[test]
@@ -1117,13 +1462,221 @@ mod tests {
     }
 
     #[test]
-    fn a_held_project_or_no_path_is_refused() {
+    fn a_held_project_is_refused() {
         let project = Project::new("held");
         let _hold = cutlass_store::hold(&project.0).unwrap();
         let error = serve(Some(&project.0), std::io::empty(), Vec::new()).unwrap_err();
         assert!(error.contains("does not take calls"), "{error}");
-        let error = serve(None, std::io::empty(), Vec::new()).unwrap_err();
-        assert!(error.contains("cutlass mcp /path/to/project"), "{error}");
+    }
+
+    /// The answers to `messages` from a host with no folder named, on the
+    /// projects kept in `home`.
+    fn served_projects(home: &std::path::Path, messages: &[Value]) -> Vec<Value> {
+        let mut output = Vec::new();
+        super::serve_with(
+            None,
+            &home.join("Projects"),
+            &home.join("settings.json"),
+            std::io::Cursor::new(lines(messages).into_bytes()),
+            &mut output,
+            |_| {},
+        )
+        .unwrap();
+        String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn call(id: u64, name: &str, input: &str) -> Value {
+        json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":name,"arguments":{"input":input}}})
+    }
+
+    fn text(answer: &Value) -> &str {
+        answer["result"]["content"][0]["text"].as_str().unwrap()
+    }
+
+    #[test]
+    fn a_project_is_deleted_unless_it_is_open_here_or_held_elsewhere() {
+        let home = Project::new("delete-home");
+        let _ = std::fs::remove_dir_all(&home.0);
+        let made = served_projects(
+            &home.0,
+            &[
+                call(1, "project_new", "Gone"),
+                call(2, "project_new", "Held"),
+                call(3, "project_new", "Here"),
+            ],
+        );
+        // "opened \"Held\" (Project 2). ..." names its folder.
+        let held_id = text(&made[1])
+            .split_once('(')
+            .and_then(|(_, rest)| rest.split_once(')'))
+            .map(|(id, _)| id.to_owned())
+            .unwrap();
+        let _other = cutlass_store::hold(&home.0.join("Projects").join(&held_id)).unwrap();
+        let answers = served_projects(
+            &home.0,
+            &[
+                call(1, "project_open", "Here"),
+                call(2, "project_delete", "Here"),
+                call(3, "project_delete", "Held"),
+                call(4, "project_delete", "gone"),
+                call(5, "project_list", ""),
+                call(6, "project_delete", "Gone"),
+            ],
+        );
+        assert_eq!(answers[1]["result"]["isError"], true);
+        assert!(text(&answers[1]).contains("open here"), "{}", answers[1]);
+        assert_eq!(answers[2]["result"]["isError"], true);
+        assert!(
+            text(&answers[2]).contains("open in another Cutlass"),
+            "{}",
+            answers[2]
+        );
+        assert_eq!(answers[3]["result"]["isError"], false, "{}", answers[3]);
+        assert!(
+            text(&answers[3]).starts_with("deleted \"Gone\""),
+            "{}",
+            answers[3]
+        );
+        let listed = text(&answers[4]);
+        assert_eq!(listed.lines().count(), 2, "{listed}");
+        assert!(!listed.contains("\"Gone\""), "{listed}");
+        assert_eq!(answers[5]["result"]["isError"], true);
+        assert!(
+            text(&answers[5]).contains("no project is called"),
+            "{}",
+            answers[5]
+        );
+    }
+
+    #[test]
+    fn the_catalog_answers_before_a_project_is_open() {
+        let home = Project::new("catalog-home");
+        let _ = std::fs::remove_dir_all(&home.0);
+        let answers = served_projects(
+            &home.0,
+            &[
+                call(1, "catalog_search", "dissolve"),
+                call(2, "draft_query", "project"),
+            ],
+        );
+        assert_eq!(answers[0]["result"]["isError"], false, "{}", answers[0]);
+        assert!(
+            text(&answers[0]).contains("transition cutlass-dissolve Dissolve"),
+            "{}",
+            answers[0]
+        );
+        // Calls that read a project still need one.
+        assert_eq!(answers[1]["result"]["isError"], true);
+    }
+
+    #[test]
+    fn with_no_folder_the_client_makes_lists_and_opens_cutlass_projects() {
+        let home = Project::new("home");
+        let _ = std::fs::remove_dir_all(&home.0);
+        let answers = served_projects(
+            &home.0,
+            &[
+                json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+                call(2, "draft_query", "project"),
+                call(3, "project_list", ""),
+                call(4, "project_new", "Intro"),
+                call(5, "project_new", "Outro"),
+                call(6, "draft_query", "project"),
+                call(7, "project_list", ""),
+                call(8, "project_open", "intro"),
+                call(9, "project_list", "out"),
+                call(10, "project_open", "Nowhere"),
+                call(11, "project_new", "outro"),
+            ],
+        );
+        let names: Vec<&str> = answers[0]["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        for tool in ["project_list", "project_new", "project_open", "draft_query"] {
+            assert!(names.contains(&tool), "{names:?}");
+        }
+        // Nothing is open until the client opens something.
+        assert_eq!(answers[1]["result"]["isError"], true);
+        assert!(
+            text(&answers[1]).contains("no project is open"),
+            "{}",
+            answers[1]
+        );
+        assert_eq!(text(&answers[2]), "no projects yet; project_new makes one");
+        // Each new project is made where Cutlass keeps them, and opened.
+        assert!(
+            text(&answers[3]).starts_with("opened \"Intro\""),
+            "{}",
+            answers[3]
+        );
+        assert!(
+            text(&answers[4]).starts_with("opened \"Outro\""),
+            "{}",
+            answers[4]
+        );
+        assert_eq!(answers[5]["result"]["isError"], false, "{}", answers[5]);
+        let listed = text(&answers[6]);
+        assert_eq!(listed.lines().count(), 2, "{listed}");
+        assert!(
+            listed
+                .lines()
+                .any(|line| line.contains("\"Outro\"") && line.ends_with("open here")),
+            "{listed}"
+        );
+        // A name in another case opens it; the one before is let go.
+        assert!(
+            text(&answers[7]).starts_with("opened \"Intro\""),
+            "{}",
+            answers[7]
+        );
+        let outro = text(&answers[8]);
+        assert_eq!(outro.lines().count(), 1, "{outro}");
+        assert!(!outro.contains("open here"), "{outro}");
+        assert_eq!(answers[9]["result"]["isError"], true);
+        assert!(
+            text(&answers[9]).contains("no project is called"),
+            "{}",
+            answers[9]
+        );
+        // A name already used, in any case, makes nothing and names the one
+        // there.
+        assert_eq!(answers[10]["result"]["isError"], true);
+        assert!(
+            text(&answers[10]).starts_with("a project is already called \"Outro\" (Project"),
+            "{}",
+            answers[10]
+        );
+        let made = std::fs::read_dir(home.0.join("Projects")).unwrap().count();
+        assert_eq!(made, 2);
+    }
+
+    #[test]
+    fn a_folder_named_on_the_command_line_has_no_project_tools() {
+        let project = Project::new("named");
+        let mut output = Vec::new();
+        serve(
+            Some(&project.0),
+            std::io::Cursor::new(
+                lines(&[json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})]).into_bytes(),
+            ),
+            &mut output,
+        )
+        .unwrap();
+        let answer: Value = serde_json::from_slice(&output).unwrap();
+        let tools = answer["result"]["tools"].as_array().unwrap();
+        assert!(
+            tools
+                .iter()
+                .all(|tool| !tool["name"].as_str().unwrap().starts_with("project_"))
+        );
     }
 
     #[test]
@@ -1273,6 +1826,7 @@ mod tests {
         let host = std::thread::spawn(move || {
             super::serve_with(
                 Some(&path),
+                &crate::shell::Shell::projects_directory(),
                 &settings,
                 std::io::BufReader::new(Typed(typed, Vec::new())),
                 output,
@@ -1336,6 +1890,7 @@ mod tests {
         let host = std::thread::spawn(move || {
             super::serve_with(
                 Some(&path),
+                &crate::shell::Shell::projects_directory(),
                 &crate::shell::Shell::settings_path(),
                 std::io::BufReader::new(Typed(typed, Vec::new())),
                 output,

@@ -553,17 +553,17 @@ impl PackageStore for Store {
     }
 }
 
-/// An effect segment running `package` over everything below it.
-fn global(draft: &mut Draft, id: &str, package: &str, render_index: i32) {
+/// An effect segment running `package` over everything below it, on a row
+/// of its own at `row` from the top: rows are drawn bottom first.
+fn global(draft: &mut Draft, id: &str, package: &str, row: usize) {
     let mut effect = MaterialEffect::new(id);
     effect.effect_id = package.to_owned();
     draft.materials.effects.push(effect);
-    let mut segment = Segment::new(id, id, TimeRange::new(0, 1_000_000));
-    segment.render_index = render_index;
+    let segment = Segment::new(id, id, TimeRange::new(0, 1_000_000));
     let mut track = Track::main(id);
     track.kind = TrackType::Effect;
     track.segments.push(segment);
-    draft.tracks.push(track);
+    draft.tracks.insert(row, track);
 }
 
 /// `package` on the orange clip itself.
@@ -610,7 +610,7 @@ fn effect_packages_over_the_clips_below_match() {
         (cutlass_effects::PIXELATE, &edged),
     ] {
         let mut draft = base.clone();
-        global(&mut draft, "fx", package, 11_000);
+        global(&mut draft, "fx", package, 0);
         let sources = packaged(&renderer, &store, package, &draft);
         assert!(
             matches!(sources.last(), Some(GpuSource::Package(_))),
@@ -619,9 +619,8 @@ fn effect_packages_over_the_clips_below_match() {
     }
     // Two, with a clip drawn between them.
     let mut draft = scene();
-    orange(&mut draft).render_index = 12_000;
-    global(&mut draft, "first", cutlass_effects::PIXELATE, 11_000);
-    global(&mut draft, "second", cutlass_effects::INVERT, 13_000);
+    global(&mut draft, "first", cutlass_effects::PIXELATE, 1);
+    global(&mut draft, "second", cutlass_effects::INVERT, 0);
     packaged(&renderer, &store, "pixelate under, invert over", &draft);
 }
 
@@ -677,7 +676,7 @@ fn a_package_the_store_does_not_have_leaves_the_picture() {
     let Some(renderer) = renderer() else { return };
     let store = Store::new("none");
     let mut draft = scene();
-    global(&mut draft, "fx", "not-published", 11_000);
+    global(&mut draft, "fx", "not-published", 0);
     on_clip(&mut draft, "mul", "not-published-either");
     let (gpu, cpu, sources) = both_with(&renderer, &draft, 300_000, &store);
     assert_eq!(cpu, both_with(&renderer, &scene(), 300_000, &store).1);
@@ -741,4 +740,145 @@ fn a_compound_over_a_blurred_copy_of_itself_matches() {
             .any(|source| matches!(source, GpuSource::Nested(_))),
         "{sources:?}"
     );
+}
+
+/// The scene with a camera over it keeping the canvas plane sharp at full
+/// blur, and the orange clip, cut to a hard-edged square so it has an edge
+/// to soften, in 3D `z` half widths toward the viewer.
+fn focused(z: f64) -> Draft {
+    let mut draft = apply(
+        scene(),
+        &[
+            Request::SetMask {
+                segment_id: clip(),
+                material_id: "mask".into(),
+                mask: Some(Mask::new(MaskShape::Rectangle)),
+            },
+            Request::AddCamera {
+                track_id: "cameras".into(),
+                segment_id: "camera".into(),
+                material_id: "lens".into(),
+                start: Micros(0),
+                duration: Micros(1_000_000),
+                lens: cutlass_model::CAMERA_LENS_MM,
+                preset: None,
+            },
+            Request::SetCameraFocus {
+                segment_id: "camera".into(),
+                depth: 0.0,
+                blur: 1.0,
+            },
+        ],
+    );
+    let space = &mut orange(&mut draft).clip.space;
+    space.on = true;
+    space.z = z;
+    draft
+}
+
+#[test]
+fn a_clip_off_the_cameras_focus_is_as_soft_on_both_paths() {
+    let Some(renderer) = renderer() else {
+        return;
+    };
+    let defocused = |sources: &[GpuSource]| {
+        sources.iter().any(|source| match source {
+            GpuSource::Nested(child) | GpuSource::Blend { layers: child, .. } => child
+                .layers
+                .iter()
+                .any(|layer| matches!(layer.source, GpuSource::Defocus(_))),
+            _ => false,
+        })
+    };
+    // At the focus, the orange clip is as sharp as with no blur.
+    let at_focus = focused(0.0);
+    let (gpu, cpu, sources) = both(&renderer, &at_focus, 0);
+    let mut sharp = at_focus.clone();
+    sharp.materials.cameras[0].blur = 0.0;
+    assert_eq!(cpu, both(&renderer, &sharp, 0).1, "sharp at its focus");
+    agree("at the focus", &gpu, &cpu);
+    assert!(!defocused(&sources));
+    // Behind it, softened alike; the blue clip, flat, stays sharp.
+    let behind = focused(-1.6);
+    let plain = {
+        let mut sharp = behind.clone();
+        sharp.materials.cameras[0].blur = 0.0;
+        both(&renderer, &sharp, 0).1
+    };
+    let (gpu, cpu, sources) = both(&renderer, &behind, 0);
+    assert_ne!(cpu, plain, "softened");
+    agree("behind the focus", &gpu, &cpu);
+    assert!(defocused(&sources), "{sources:?}");
+    // Over the canvas's top edge, its turned edge crossing it, the blur
+    // reads the picture mirrored there on both paths.
+    let mut edge = behind.clone();
+    orange(&mut edge).clip.transform.y = 0.85;
+    let (gpu, cpu, sources) = both(&renderer, &edge, 0);
+    agree("over the edge", &gpu, &cpu);
+    assert!(defocused(&sources), "{sources:?}");
+    // Tipped back at the focus: sharp across its middle, softer up and
+    // down it, alike on both paths.
+    let mut tipped = focused(0.0);
+    orange(&mut tipped).clip.space.rotation_x = 55.0;
+    let (gpu, cpu, sources) = both(&renderer, &tipped, 0);
+    agree("tipped", &gpu, &cpu);
+    assert!(defocused(&sources), "{sources:?}");
+    let mut sharp = tipped.clone();
+    sharp.materials.cameras[0].blur = 0.0;
+    assert_ne!(cpu, both(&renderer, &sharp, 0).1, "tipped is softened");
+    // A small card far behind, a highlight spread into a wide disc of
+    // many rows, alike on both paths.
+    let mut highlight = focused(-6.0);
+    let small = &mut orange(&mut highlight).clip.scale;
+    (small.x, small.y) = (0.08, 0.08);
+    let (gpu, cpu, sources) = both(&renderer, &highlight, 0);
+    agree("a highlight far behind", &gpu, &cpu);
+    assert!(defocused(&sources), "{sources:?}");
+    // Through irises of five and six blades, the highlight spreads into
+    // their shapes alike on both paths, unlike the round one.
+    let round = cpu;
+    for blades in [5, 6] {
+        let mut bladed = highlight.clone();
+        bladed.materials.cameras[0].blades = blades;
+        let (gpu, cpu, sources) = both(&renderer, &bladed, 0);
+        agree(&format!("{blades} blades"), &gpu, &cpu);
+        assert!(defocused(&sources), "{sources:?}");
+        assert_ne!(cpu, round, "{blades} blades shape it");
+    }
+    // Softened before it mixes with what is below.
+    let screened = apply(
+        behind,
+        &[Request::SetBlend {
+            segment_id: clip(),
+            material_id: "mix".into(),
+            mode: "blend-screen".to_owned(),
+        }],
+    );
+    let (gpu, cpu, sources) = both(&renderer, &screened, 0);
+    agree("softened and screened", &gpu, &cpu);
+    assert!(defocused(&sources), "{sources:?}");
+}
+
+#[test]
+fn a_colour_clip_in_3d_is_a_card_on_both_paths() {
+    let Some(renderer) = renderer() else {
+        return;
+    };
+    let mut draft = scene();
+    let flat = both(&renderer, &draft, 0).1;
+    // Flat, the colour fills the canvas whatever its transform.
+    let corner = |rgba: &[u8]| rgba[..3].to_vec();
+    assert_eq!(corner(&flat), [0xE0, 0x8A, 0x2C]);
+    let space = &mut orange(&mut draft).clip.space;
+    space.on = true;
+    space.z = -0.3;
+    space.rotation_x = 20.0;
+    space.rotation_y = -30.0;
+    let (gpu, cpu, _) = both(&renderer, &draft, 0);
+    agree("a colour card", &gpu, &cpu);
+    // In 3D it is a card the canvas's size, shrunk and moved: the blue
+    // clip under it shows at the corner, and orange where the card is.
+    assert_eq!(corner(&cpu), [0x2A, 0x5F, 0xB0]);
+    let middle = ((HEIGHT / 2 * WIDTH + WIDTH / 2 + WIDTH / 10) * 4) as usize;
+    assert_eq!(&cpu[middle..middle + 3], [0xE0, 0x8A, 0x2C]);
 }

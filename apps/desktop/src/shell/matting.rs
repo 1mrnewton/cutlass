@@ -12,18 +12,24 @@
 use std::path::{Path, PathBuf};
 
 use cutlass_effects::{Brush, Matting, MattingMode, Pick, PickClick, Stroke, segment_matting};
-use cutlass_eval::{MatteAsk, matte_ask, matte_ask_with};
+use cutlass_eval::{MatteAsk, matte_ask, matte_ask_with, subject_ask, subject_matting};
 use cutlass_model::{MaterialId, MaterialRef, Micros, SegmentId};
 use cutlass_session::Request;
 use cutlass_store::find_matte;
 use cutlass_vision::{Compute, EnhanceJobError, Follower, Matter, follow_clip, matte_clip};
 
 use super::enhance::model_dir;
-use super::speech_model::{ModelFile, fetch_model};
+use cutlass_download::ModelFile;
+
+use super::speech_model::fetch_model;
 use super::{Landing, Shell, ShellError};
 
 /// The job's label, which the inspector looks for to show its progress.
 pub(crate) const MATTE_JOB: &str = "Remove BG";
+
+/// The label of the job that finds the person a body effect lights, for a
+/// clip that does not remove its own background.
+pub(crate) const SUBJECT_JOB: &str = "Finding the person";
 
 /// The model download's label.
 const MODEL_JOB: &str = "Download the Remove BG model";
@@ -43,10 +49,10 @@ pub(super) const FOLLOW_WEIGHTS: &str = cutlass_vision::FOLLOW_WEIGHTS;
 pub(super) const AUTO_SIDE: u32 = cutlass_vision::MATTING_SIDE;
 
 /// Auto removal's model as BiRefNet_lite's authors publish it (MIT),
-/// pinned to a revision and its SHA-256; converted on this machine.
+/// pinned to a revision and its SHA-256; loaded as it comes.
 pub(super) const AUTO_DOWNLOAD: ModelFile = ModelFile {
     folder: AUTO_FOLDER,
-    file: "birefnet_lite.safetensors",
+    file: AUTO_WEIGHTS,
     url: "https://huggingface.co/ZhengPeng7/BiRefNet_lite/resolve/\
           aa62cd87eafb9cc43056d08ef3615a14628b831d/model.safetensors",
     sha256: "4417d89795250e698c3cb0ae8df15743810065f646f48a694fdfa7ca052d0815",
@@ -54,10 +60,11 @@ pub(super) const AUTO_DOWNLOAD: ModelFile = ModelFile {
 };
 
 /// Custom removal's follower as Meta publishes it (Apache-2.0), pinned the
-/// same way.
+/// same way; it lands under its published name and is renamed to
+/// [`FOLLOW_WEIGHTS`] once the model has read it.
 pub(super) const FOLLOW_DOWNLOAD: ModelFile = ModelFile {
     folder: FOLLOW_FOLDER,
-    file: "sam2.1_hiera_tiny.safetensors",
+    file: "model.safetensors",
     url: "https://huggingface.co/facebook/sam2.1-hiera-tiny/resolve/\
           de431c4043854a71d8101e17995dfe596bf101a5/model.safetensors",
     sha256: "48c14467e5cf9e51870511feb72c89688e82dd74523142c0538b663e193ac2a7",
@@ -77,16 +84,28 @@ pub fn matte_model_question(custom: bool) -> &'static str {
     }
 }
 
-/// Turn the downloaded `published` weights into the `.bpk` the model loads,
-/// in `folder`, and drop the download.
-fn install_weights(published: &Path, folder: &Path, custom: bool) -> Result<(), String> {
-    let converted = if custom {
-        cutlass_vision::convert_sam2(published, &folder.join(FOLLOW_WEIGHTS))
-    } else {
-        cutlass_vision::convert_birefnet(published, &folder.join(AUTO_WEIGHTS))
-    };
-    converted.map_err(|error| error.to_string())?;
-    let _ = std::fs::remove_file(published);
+/// Auto removal's weights as earlier versions converted them, dropped once
+/// the published file is in.
+const AUTO_CONVERTED: &str = "birefnet_lite.bpk";
+
+/// The follower's weights as earlier versions converted them, dropped the
+/// same way.
+const FOLLOW_CONVERTED: &str = "sam2.1_hiera_tiny.bpk";
+
+/// Make the downloaded `published` weights the ones the model loads, in
+/// `folder`. Both models load their weights as they are published, so
+/// only the old converted file goes. Auto removal's stay where they
+/// landed; the follower's are read through once and then renamed to
+/// [`FOLLOW_WEIGHTS`], so a file that does not read is never taken for
+/// the model.
+pub(super) fn install_weights(published: &Path, folder: &Path, custom: bool) -> Result<(), String> {
+    if !custom {
+        let _ = std::fs::remove_file(folder.join(AUTO_CONVERTED));
+        return Ok(());
+    }
+    cutlass_vision::check_follow_weights(published).map_err(|error| error.to_string())?;
+    std::fs::rename(published, folder.join(FOLLOW_WEIGHTS)).map_err(|error| error.to_string())?;
+    let _ = std::fs::remove_file(folder.join(FOLLOW_CONVERTED));
     Ok(())
 }
 
@@ -102,7 +121,10 @@ fn load_matter(dir: &Path, compute: Compute) -> Result<Box<dyn Matter + Send>, S
 }
 
 /// Custom removal's follower, SAM 2.1 tiny, loaded from `dir`.
-fn load_follower(dir: &Path, compute: Compute) -> Result<Box<dyn Follower + Send>, String> {
+pub(super) fn load_follower(
+    dir: &Path,
+    compute: Compute,
+) -> Result<Box<dyn Follower + Send>, String> {
     let model =
         cutlass_vision::FollowModel::load(dir, compute).map_err(|error| error.to_string())?;
     Ok(Box::new(model))
@@ -112,14 +134,18 @@ fn load_follower(dir: &Path, compute: Compute) -> Result<Box<dyn Follower + Send
 /// `keep`. `false` when that cannot be told for some clip.
 fn used_mattes(draft: &cutlass_model::Draft, root: &Path, keep: &mut Vec<PathBuf>) -> bool {
     for segment in draft.tracks.iter().flat_map(|track| &track.segments) {
-        let Some(matting) = segment_matting(draft, segment) else {
-            continue;
+        // Remove BG's matte, else the one a body effect finds the subject
+        // with.
+        let asked = match segment_matting(draft, segment) {
+            Some(matting) if !matting.ready() => continue,
+            Some(_) => matte_ask(draft, Some(root), &segment.id),
+            None if subject_matting(draft, segment).is_some() => {
+                subject_ask(draft, Some(root), &segment.id)
+            }
+            None => continue,
         };
-        if !matting.ready() {
-            continue;
-        }
         // A file that is gone may not even name a matte: keep them all.
-        let Ok(ask) = matte_ask(draft, Some(root), &segment.id) else {
+        let Ok(ask) = asked else {
             return false;
         };
         if !ask.source.is_file() {
@@ -213,7 +239,7 @@ pub fn follow_model_here() -> bool {
 impl Shell {
     /// The selected clip, when it is a movie or a photo that can be cut
     /// out.
-    fn matting_segment(&self) -> Result<SegmentId, ShellError> {
+    pub(super) fn matting_segment(&self) -> Result<SegmentId, ShellError> {
         let refusal = "only a video or photo clip can have its background removed";
         let segment_id = self.picture_segment(refusal)?;
         let draft = self.session_draft()?;
@@ -427,12 +453,12 @@ impl Shell {
         {
             return Ok(());
         }
-        self.start_matte(root, ask)
+        self.start_matte(root, ask, false)
     }
 
     /// Download Remove BG's model, Custom removal's follower when `custom`,
-    /// as a job: fetched, checked, and converted for this machine. Ask the
-    /// user first ([`matte_model_question`]).
+    /// as a job: fetched, checked, and the follower converted for this
+    /// machine. Ask the user first ([`matte_model_question`]).
     pub fn download_matte_model(&mut self, custom: bool) -> Result<(), ShellError> {
         let here = if custom {
             follow_model_here()
@@ -483,25 +509,29 @@ impl Shell {
             return;
         }
         self.matte_swept = Some(revision);
-        let Some(ask) = self.missing_matte(&root) else {
+        let Some((ask, body)) = self.missing_matte(&root) else {
+            self.sweep_removed(root);
             return;
         };
         let tried = failure_key(&ask);
-        if let Err(error) = self.start_matte(root, ask) {
+        if let Err(error) = self.start_matte(root, ask, body) {
             self.matte_failed.insert(tried);
-            cutlass_logger::warn!("{MATTE_JOB}: {error}");
+            cutlass_logger::warn!("{}: {error}", if body { SUBJECT_JOB } else { MATTE_JOB });
         }
     }
 
-    /// The first clip's matte the project lacks whose model is here.
-    fn missing_matte(&self, root: &Path) -> Option<MatteAsk> {
+    /// The first clip's matte the project lacks whose model is here, and
+    /// whether it is only for a body effect's subject.
+    fn missing_matte(&self, root: &Path) -> Option<(MatteAsk, bool)> {
         let draft = self.draft()?;
         draft
             .tracks
             .iter()
             .flat_map(|track| &track.segments)
             .filter_map(|segment| {
-                let matting = segment_matting(draft, segment)?;
+                // Remove BG's matte, else the subject a body effect reads.
+                let own = segment_matting(draft, segment);
+                let matting = own.clone().or_else(|| subject_matting(draft, segment))?;
                 let here = match matting.mode {
                     MattingMode::Auto => auto_model_here(),
                     MattingMode::Custom => follow_model_here(),
@@ -509,9 +539,20 @@ impl Shell {
                 if !here {
                     return None;
                 }
-                matte_ask(draft, Some(root), &segment.id).ok()
+                if own.is_some() {
+                    matte_ask(draft, Some(root), &segment.id)
+                        .ok()
+                        .map(|ask| (ask, false))
+                } else if super::subject::live() {
+                    // Found as each frame is drawn.
+                    None
+                } else {
+                    subject_ask(draft, Some(root), &segment.id)
+                        .ok()
+                        .map(|ask| (ask, true))
+                }
             })
-            .find(|ask| {
+            .find(|(ask, _)| {
                 find_matte(root, &ask.key(), &ask.range).is_none()
                     && !self.matte_failed.contains(&failure_key(ask))
             })
@@ -519,7 +560,10 @@ impl Shell {
 
     /// Make `ask`'s matte on a job, which redraws the preview when it
     /// lands. The GPU is used when this build has one; the CPU is slower.
-    fn start_matte(&mut self, root: PathBuf, ask: MatteAsk) -> Result<(), ShellError> {
+    /// A `body` matte is only the person a body effect lights, and its job
+    /// says so.
+    fn start_matte(&mut self, root: PathBuf, ask: MatteAsk, body: bool) -> Result<(), ShellError> {
+        let label = if body { SUBJECT_JOB } else { MATTE_JOB };
         let custom = ask.matting.mode == MattingMode::Custom;
         let (folder, weights) = if custom {
             (FOLLOW_FOLDER, FOLLOW_WEIGHTS)
@@ -534,14 +578,10 @@ impl Shell {
         }
         let readers = self.readers.clone();
         let encoders = self.encoders.clone();
-        let kernels = Shell::home().cache().join("kernels");
         let tried = failure_key(&ask);
-        self.start_job(MATTE_JOB, move |progress| {
+        self.start_job(label, move |progress| {
             progress.stage("Loading the model");
             let compute = crate::gpu_trust::compute();
-            if let Err(error) = cutlass_vision::keep_kernels_in(&kernels) {
-                cutlass_logger::warn!("kernel cache: {error}");
-            }
             let mut tell = |done: f32| {
                 progress.fraction(done);
                 !progress.cancelled()
@@ -574,24 +614,26 @@ impl Shell {
             };
             let landing: Landing = Box::new(move |shell: &mut Shell| match made {
                 Ok(()) => {
-                    shell.preview_cache.borrow_mut().clear();
+                    shell.redraw_preview();
                     Ok(())
                 }
                 Err(None) => Ok(()),
                 Err(Some(reason)) => {
-                    cutlass_logger::error!("{MATTE_JOB}: {reason}");
+                    cutlass_logger::error!("{label}: {reason}");
                     shell.matte_failed.insert(tried);
-                    Err(ShellError::Unavailable(format!(
-                        "the background could not be removed: {reason}"
-                    )))
+                    Err(ShellError::Unavailable(if body {
+                        format!("the person could not be found: {reason}")
+                    } else {
+                        format!("the background could not be removed: {reason}")
+                    }))
                 }
             });
             landing
         })
     }
 
-    /// Add `pick` to the selected clip's Custom removal, replacing one on
-    /// the same frame, and follow the picks through the clip. `before` goes
+    /// Add `pick` to the selected clip's Custom removal, or to its AI remove
+    /// while picks go there, merged with one on the same frame, and follow the picks through the clip. `before` goes
     /// in the same undo step.
     fn add_pick(
         &mut self,
@@ -599,6 +641,9 @@ impl Shell {
         pick: Pick,
         before: Vec<Request>,
     ) -> Result<(), ShellError> {
+        if self.pick_for == super::PickFor::Removal {
+            return self.add_removal_pick(segment_id, pick, before);
+        }
         let draft = self.session_draft()?;
         let now = super::placed(draft, &segment_id)
             .and_then(|(segment, _)| segment_matting(draft, segment));
@@ -762,6 +807,8 @@ impl Shell {
         };
         self.picking = None;
         self.pen = None;
+        self.drawing = false;
+        self.pick_for = super::PickFor::Matting;
         self.painting = Some(Painting {
             segment_id,
             time,
@@ -943,7 +990,7 @@ fn unit_of_clip((u, v): (f64, f64)) -> (f64, f64) {
 
 /// Put `pick` among `picks` in source time order. A pick on a frame that
 /// already has one adds its clicks and strokes to it.
-fn merge_pick(picks: &mut Vec<Pick>, pick: Pick) {
+pub(super) fn merge_pick(picks: &mut Vec<Pick>, pick: Pick) {
     match picks.binary_search_by_key(&pick.frame, |kept| kept.frame) {
         Ok(at) => {
             let kept = &mut picks[at];
@@ -957,7 +1004,7 @@ fn merge_pick(picks: &mut Vec<Pick>, pick: Pick) {
     }
 }
 
-fn stopped_or(error: EnhanceJobError) -> Option<String> {
+pub(super) fn stopped_or(error: EnhanceJobError) -> Option<String> {
     match error {
         EnhanceJobError::Stopped => None,
         error => Some(error.to_string()),

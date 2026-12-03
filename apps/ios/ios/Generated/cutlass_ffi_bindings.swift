@@ -1047,7 +1047,9 @@ public protocol EditorProtocol: AnyObject, Sendable {
     
     /**
      * Move the playhead to `time_us`, held inside the project. Playing
-     * goes on from there.
+     * goes on from there. It does not wait for the editor: a scrub sends
+     * one each screen frame and must not stand behind a picture being
+     * drawn. Calls after it still see the playhead moved, in order.
      */
     func seek(timeUs: Int64) throws 
     
@@ -2724,7 +2726,9 @@ open func save()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift
     
     /**
      * Move the playhead to `time_us`, held inside the project. Playing
-     * goes on from there.
+     * goes on from there. It does not wait for the editor: a scrub sends
+     * one each screen frame and must not stand behind a picture being
+     * drawn. Calls after it still see the playhead moved, in order.
      */
 open func seek(timeUs: Int64)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
@@ -14848,7 +14852,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_save() != 50350) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_seek() != 51490) {
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_seek() != 47374) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_adjust() != 27641) {

@@ -2562,9 +2562,11 @@ impl Editor {
     }
 
     /// Move the playhead to `time_us`, held inside the project. Playing
-    /// goes on from there.
+    /// goes on from there. It does not wait for the editor: a scrub sends
+    /// one each screen frame and must not stand behind a picture being
+    /// drawn. Calls after it still see the playhead moved, in order.
     pub fn seek(&self, time_us: i64) -> Result<(), EditorError> {
-        self.run(move |host| host.seek(Micros(time_us)))
+        self.post(move |host| host.seek(Micros(time_us)))
     }
 
     /// Move a playing playhead by `elapsed_us` with the heard sound and
@@ -3146,6 +3148,16 @@ impl Editor {
     }
 
     /// Run `job` on the host's thread and wait for its answer.
+    /// Send `job` to the editor's thread without waiting for it. Jobs run
+    /// in the order they are sent, so a later call sees what it did.
+    fn post(&self, job: impl FnOnce(&mut PhoneHost) + Send + 'static) -> Result<(), EditorError> {
+        self.jobs
+            .as_ref()
+            .ok_or_else(closed)?
+            .send(Box::new(job))
+            .map_err(|_| closed())
+    }
+
     fn run<T: Send + 'static>(
         &self,
         job: impl FnOnce(&mut PhoneHost) -> T + Send + 'static,

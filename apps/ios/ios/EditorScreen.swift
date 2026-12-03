@@ -32,6 +32,20 @@ struct EditorScreen: View {
     @State private var fullScreen = false
     /// The Cover sheet is open.
     @State private var covering = false
+    /// The preview's height while the user has dragged the timeline's
+    /// grip; nil for the usual 16:10 box.
+    @State private var previewHeight: CGFloat? = EditorScreen.keptPreviewHeight
+    /// The preview's and the timeline's heights as laid out.
+    @State private var previewShown: CGFloat = 0
+    @State private var timelineShown: CGFloat = 0
+    /// The preview's height when the grip's drag began.
+    @State private var resizeFrom: CGFloat?
+
+    /// The height last dragged to, kept while the app runs, so the next
+    /// project opens with it, as the desktop keeps its split.
+    private static var keptPreviewHeight: CGFloat?
+    private static let previewMin: CGFloat = 120
+    private static let timelineMin: CGFloat = 120
 
     /// The tool panel open over the tool bar.
     enum Panel: Equatable {
@@ -69,6 +83,7 @@ struct EditorScreen: View {
             preview
             transport
             CompoundStrip(model: model)
+            grip
             TimelineStrip(
                 model: model, picked: $picked, openCut: { _ in panel = .transitions },
                 openCover: {
@@ -85,6 +100,7 @@ struct EditorScreen: View {
                 })
                 .frame(maxHeight: .infinity)
                 .background(Color(white: 0.09))
+                .onGeometryChange(for: CGFloat.self, of: \.size.height) { timelineShown = $0 }
             bottom
         }
         .animation(.easeOut(duration: 0.2), value: panel)
@@ -222,9 +238,51 @@ struct EditorScreen: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .aspectRatio(16 / 10, contentMode: .fit)
+        .modifier(PreviewBox(height: previewHeight))
         // A box larger than the preview stays inside it.
         .clipped()
+        .onGeometryChange(for: CGFloat.self, of: \.size.height) { previewShown = $0 }
+    }
+
+    /// The grip over the timeline: drag it up for a taller timeline, down
+    /// for a larger preview; a double tap puts the usual size back.
+    private var grip: some View {
+        Capsule()
+            .fill(Color(white: resizeFrom == nil ? 0.32 : 0.6))
+            .frame(width: 36, height: 4)
+            .frame(maxWidth: .infinity, minHeight: 14)
+            .background(Color(white: 0.09))
+            .contentShape(Rectangle().inset(by: -6))
+            .gesture(
+                DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                    .onChanged { drag in
+                        let from = resizeFrom ?? previewShown
+                        if resizeFrom == nil { resizeFrom = from }
+                        resizePreview(to: from + drag.translation.height)
+                    }
+                    .onEnded { _ in
+                        resizeFrom = nil
+                        Self.keptPreviewHeight = previewHeight
+                    })
+            .onTapGesture(count: 2) {
+                previewHeight = nil
+                Self.keptPreviewHeight = nil
+            }
+            .accessibilityElement()
+            .accessibilityLabel("Timeline height")
+            .accessibilityHint("Swipe up or down to resize; double tap for the usual size")
+            .accessibilityAdjustableAction { direction in
+                let step: CGFloat = direction == .increment ? -48 : 48
+                resizePreview(to: previewShown + step)
+                Self.keptPreviewHeight = previewHeight
+            }
+    }
+
+    /// Give the preview `height`, kept so neither it nor the timeline gets
+    /// smaller than its least; the rest goes to the timeline.
+    private func resizePreview(to height: CGFloat) {
+        let most = max(Self.previewMin, previewShown + timelineShown - Self.timelineMin)
+        previewHeight = min(max(height, Self.previewMin), most)
     }
 
     /// The clock on the left, play pinned to the middle so it never moves
@@ -578,6 +636,19 @@ struct EditorScreen: View {
                 }
             }
             model.endImport()
+        }
+    }
+}
+
+/// The preview's box: the usual 16:10, or the height the grip set.
+private struct PreviewBox: ViewModifier {
+    let height: CGFloat?
+
+    func body(content: Content) -> some View {
+        if let height {
+            content.frame(height: height)
+        } else {
+            content.aspectRatio(16 / 10, contentMode: .fit)
         }
     }
 }

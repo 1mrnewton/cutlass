@@ -7214,58 +7214,15 @@ impl Shell {
         let segment_id = self.picture_segment("a chroma key belongs on a picture")?;
         self.refuse_locked(&segment_id)?;
         let material_id = MaterialId::new(self.fresh("chroma"));
-        let was = self.inspection().and_then(|inspection| inspection.chroma);
-        let mut requests = vec![Request::SetChroma {
-            segment_id: segment_id.clone(),
+        let draft = self.draft().ok_or(ShellError::NoProject)?;
+        let requests = cutlass_editor::chroma_requests(
+            draft,
+            &segment_id,
+            self.playhead,
+            color,
+            [strength, shadow, feather, clean_up],
             material_id,
-            color: color.to_owned(),
-            strength,
-            shadow,
-            feather,
-            clean_up,
-        }];
-        let names = [KeyedSetting::ChromaStrength, KeyedSetting::ChromaShadow];
-        if color.is_empty() {
-            // Taking the key off takes its keys with it.
-            if let Some(segment) = self.selected_segment()
-                && names
-                    .iter()
-                    .any(|setting| cutlass_model::has_keys(segment, setting.names()))
-            {
-                requests.push(Request::SetKeyframes {
-                    segment_id,
-                    keyframes: segment
-                        .common_keyframes
-                        .iter()
-                        .filter(|group| {
-                            !names.iter().any(|setting| {
-                                setting.names().contains(&group.property_type.as_str())
-                            })
-                        })
-                        .cloned()
-                        .collect(),
-                });
-            }
-        } else {
-            // Each keyed part that changed is keyed here.
-            let parts = [
-                (
-                    KeyedSetting::ChromaStrength,
-                    strength,
-                    was.map(|was| was.strength),
-                ),
-                (
-                    KeyedSetting::ChromaShadow,
-                    shadow,
-                    was.map(|was| was.shadow),
-                ),
-            ];
-            for (setting, value, before) in parts {
-                if before.is_none_or(|before| (f64::from(before) - value).abs() > 1e-6) {
-                    requests.extend(self.key_setting_here(setting, vec![value]));
-                }
-            }
-        }
+        );
         self.apply_requests(&requests)
     }
 

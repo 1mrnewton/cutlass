@@ -14,6 +14,7 @@ mod caption_presets;
 mod caption_replace;
 mod caption_words;
 mod catalog;
+mod chroma_edit;
 mod clip_link;
 mod clip_rules;
 mod clipboard;
@@ -81,6 +82,7 @@ pub use caption_words::{
     LINE_BREAK, breaks_before, cased_words, join_words, retype_word, toggle_line_break,
 };
 pub use catalog::{catalog_entries, catalog_search, is_bundled};
+pub use chroma_edit::{chroma_requests, clip_chroma};
 pub use clip_link::{clip_linked, link_requests};
 pub use clip_rules::{can_turn, magnet_request};
 pub use clipboard::{ClipboardMiss, CopiedClip, copy_clips, paste_requests, rehome};

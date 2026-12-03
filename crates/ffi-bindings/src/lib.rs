@@ -20,6 +20,7 @@ use cutlass_ffi::{Micros, SegmentId};
 uniffi::setup_scaffolding!();
 
 mod speed;
+mod text_catalog;
 
 /// Why a call left the project as it was.
 #[derive(Debug, uniffi::Error)]

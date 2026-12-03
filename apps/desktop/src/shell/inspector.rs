@@ -261,33 +261,7 @@ impl Shell {
     /// recipe effect; empty when the recipe has no controls.
     #[must_use]
     pub fn effect_controls(&self) -> Option<Vec<(cutlass_effects::Control, f32)>> {
-        let draft = self.draft()?;
-        let segment = self.selected_segment()?;
-        let MaterialRef::VideoEffect(effect) = draft.materials.get(segment.material_id.as_str())?
-        else {
-            return None;
-        };
-        let recipe = cutlass_effects::recipe(&effect.effect_id)?;
-        // Keyed controls show where the playhead is.
-        let stored = cutlass_effects::keyed_controls(
-            recipe,
-            cutlass_effects::stored_controls(effect),
-            segment,
-            &draft.keyframe_graph_list,
-            self.playhead,
-        );
-        Some(
-            recipe
-                .controls
-                .iter()
-                .map(|control| {
-                    let value = stored
-                        .get(&control.id)
-                        .map_or(control.default, |value| control.clamp(*value));
-                    (control.clone(), value)
-                })
-                .collect(),
-        )
+        cutlass_editor::effect_controls(self.draft()?, self.selected()?, self.playhead)
     }
 
     /// Read the effects kept with "Save as preset" from `folder` and save
@@ -311,14 +285,9 @@ impl Shell {
         )>,
     > {
         let draft = self.draft()?;
-        let segment = self.selected_segment()?;
-        let range = &segment.target;
-        let time = if range.start.0 <= self.playhead.0 && self.playhead.0 < range.end().0 {
-            self.playhead
-        } else {
-            range.start
-        };
-        let stack = cutlass_eval::effect_stack(draft, &segment.id, time);
+        let segment = self.selected()?;
+        let time = cutlass_editor::effect_preset_time(draft, segment, self.playhead)?;
+        let stack = cutlass_eval::effect_stack(draft, segment, time);
         (!stack.is_empty()).then_some(stack)
     }
 
@@ -371,18 +340,8 @@ impl Shell {
     /// when it can be keyed.
     #[must_use]
     pub fn effect_control_setting(&self, id: &str) -> Option<KeyedSetting> {
-        let draft = self.draft()?;
-        let segment = self.selected_segment()?;
-        let MaterialRef::VideoEffect(effect) = draft.materials.get(segment.material_id.as_str())?
-        else {
-            return None;
-        };
-        let recipe = cutlass_effects::recipe(&effect.effect_id)?;
-        let control = recipe
-            .controls
-            .iter()
-            .find(|control| control.id == id && control.keyable())?;
-        Some(KeyedSetting::EffectControl(control.keyframe.as_str()))
+        cutlass_editor::effect_control_key(self.draft()?, self.selected()?, id)
+            .map(KeyedSetting::EffectControl)
     }
 
     /// Store `value` for the selected effect's control `control`. A split
@@ -390,18 +349,21 @@ impl Shell {
     pub fn set_effect_control(&mut self, control: &str, value: f64) -> Result<(), ShellError> {
         let segment_id = self.selected_or_refuse()?;
         self.refuse_locked(&segment_id)?;
-        if let Some(setting) = self.effect_control_setting(control)
-            && let Some(key) = self.key_setting_here(setting, vec![value])
-        {
-            return self.apply(key);
-        }
         let material_id = MaterialId::new(self.fresh("effect"));
-        self.apply(Request::SetEffectControl {
-            segment_id,
-            material_id,
-            control: control.to_owned(),
-            value,
-        })
+        let request = self
+            .draft()
+            .and_then(|draft| {
+                cutlass_editor::effect_control_request(
+                    draft,
+                    &segment_id,
+                    self.playhead,
+                    control,
+                    value,
+                    material_id,
+                )
+            })
+            .ok_or_else(|| ShellError::Unavailable("the effect has no such setting".to_owned()))?;
+        self.apply(request)
     }
 
     /// Turn the selected picture to `degrees`, clockwise on the preview.

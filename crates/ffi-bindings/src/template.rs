@@ -116,6 +116,24 @@ impl Editor {
         })
     }
 
+    /// The picture of the place `slot_id`, `side` pixels on its long
+    /// side; nil when its file cannot be read.
+    pub fn template_poster(
+        &self,
+        clip_id: String,
+        slot_id: String,
+        side: u32,
+    ) -> Result<Option<crate::Frame>, EditorError> {
+        self.run(move |host| {
+            host.template_poster(&SegmentId::new(clip_id), &SegmentId::new(slot_id), side)
+                .map(|picture| crate::Frame {
+                    width: picture.width,
+                    height: picture.height,
+                    rgba: picture.rgba,
+                })
+        })
+    }
+
     /// How the clip is marked for its project's template.
     pub fn template_mark(&self, clip_id: String) -> Result<TemplateMarkKind, EditorError> {
         self.run(

@@ -50,6 +50,30 @@ impl PhoneHost {
         })
     }
 
+    /// The picture of place `slot` of template clip `clip`: the frame
+    /// that stands for it, no more than `side` pixels on its long side.
+    #[must_use]
+    pub fn template_poster(
+        &self,
+        clip: &SegmentId,
+        slot: &SegmentId,
+        side: u32,
+    ) -> Option<crate::preview::Picture> {
+        let view = self.template_view(clip)?;
+        let place = view
+            .slots
+            .iter()
+            .find(|place| &place.slot.segment_id == slot)?;
+        let file = place.file.as_ref()?;
+        let (width, height, rgba) =
+            cutlass_eval::media_poster(self.preview.readers(), file, place.poster_at, side)?;
+        Some(crate::preview::Picture {
+            width,
+            height,
+            rgba,
+        })
+    }
+
     /// What clip `segment_id` says on the timeline when it is a template.
     #[must_use]
     pub fn template_badge(&self, segment_id: &SegmentId) -> Option<String> {
@@ -391,6 +415,12 @@ mod tests {
         );
 
         let slot = view.slots[0].slot.segment_id.clone();
+        let poster = host.template_poster(&clip, &slot, 8).unwrap();
+        assert_eq!(poster.width.max(poster.height), 8);
+        assert_eq!(
+            poster.rgba.len(),
+            (poster.width * poster.height * 4) as usize
+        );
         host.fill_template_slot(&clip, &slot, &fixture("pattern.jpg"))
             .unwrap();
         let view = host.template_view(&clip).unwrap();

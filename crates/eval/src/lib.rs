@@ -60,6 +60,7 @@ pub use frame::{
 };
 pub use freeze::{
     FREEZE_DURATION, FREEZE_EDGE, FreezeMiss, FreezePoint, FrozenImage, freeze_image, freeze_point,
+    media_poster,
 };
 pub use gpu::{FrameLayers, GpuBackdrop, GpuLayer, GpuSource, SelectionCut, YuvSamples};
 pub use heard::{ClipAsk, Heard};

@@ -76,9 +76,9 @@ pub use materials::{
     VideoStable, VisibleBeat, VisibleMark, WordColumns, beat_timeline_time, beats_to_mark,
     blend_extents, blend_window, clip_mark_time, constant_target_duration, curve_speed_at,
     curve_speed_factor, curve_target_duration, keywords_in_ranges, new_beats, new_time_mark,
-    read_font_axes, referenced_time_marks, segment_beats, segment_bloom, segment_time_mark,
-    segment_speed_curve, set_time_mark_items, set_user_beats, source_time_at, split_curve, time_mark_items,
-    track_holds_beats, user_beats, visible_beats, visible_marks, write_font_axes,
+    read_font_axes, referenced_time_marks, segment_beats, segment_bloom, segment_speed_curve,
+    segment_time_mark, set_time_mark_items, set_user_beats, source_time_at, split_curve,
+    time_mark_items, track_holds_beats, user_beats, visible_beats, visible_marks, write_font_axes,
 };
 pub use meta::MetaType;
 pub use paint::{PaintLayers, PaintOrder, is_free_picture, paint_order};

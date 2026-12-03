@@ -438,9 +438,54 @@ pub fn curve_speed_at(points: &[SpeedPoint], x: f64) -> f64 {
     points.last().map_or(1.0, |last| last.y)
 }
 
+/// The speed curve `segment` runs on, from its speed material: `None` when
+/// it plays at a constant speed or the curve has fewer than two points.
+#[must_use]
+pub fn segment_speed_curve(
+    speeds: &[MaterialSpeed],
+    segment: &crate::Segment,
+) -> Option<Vec<SpeedPoint>> {
+    segment.extra_material_refs.iter().find_map(|material_id| {
+        let speed = speeds.iter().find(|speed| &speed.id == material_id)?;
+        let points = &speed.curve_speed.as_ref()?.speed_points;
+        (speed.mode == SpeedMode::Curve && points.len() >= 2).then(|| points.clone())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_segment_reads_its_curve_only_in_curve_mode() {
+        let point = |x: f64, y: f64| SpeedPoint {
+            x,
+            y,
+            rest: Map::new(),
+        };
+        let mut segment = crate::Segment::new("s", "m", crate::TimeRange::new(0, 1_000_000));
+        segment.extra_material_refs.push(MaterialId::new("speed-1"));
+        let mut speed = MaterialSpeed {
+            id: MaterialId::new("speed-1"),
+            kind: "speed".to_owned(),
+            mode: SpeedMode::Curve,
+            speed: 1.0,
+            curve_speed: Some(CurveSpeed {
+                speed_points: vec![point(0.0, 1.0), point(1.0, 2.0)],
+                ..CurveSpeed::default()
+            }),
+            rest: Map::new(),
+        };
+        let read = segment_speed_curve(std::slice::from_ref(&speed), &segment).unwrap();
+        assert_eq!(read.len(), 2);
+        assert_eq!(read[1].y, 2.0);
+        speed.mode = SpeedMode::Normal;
+        assert!(segment_speed_curve(std::slice::from_ref(&speed), &segment).is_none());
+        speed.mode = SpeedMode::Curve;
+        speed.curve_speed.as_mut().unwrap().speed_points.truncate(1);
+        assert!(segment_speed_curve(std::slice::from_ref(&speed), &segment).is_none());
+        assert!(segment_speed_curve(&[], &segment).is_none());
+    }
 
     #[test]
     fn a_split_curve_keeps_each_halfs_length_and_the_speed_at_the_cut() {

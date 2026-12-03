@@ -17,7 +17,7 @@ use crate::shell::{
     Inspection, KeyedSetting, LetterCase, Panel, SILENT_DB, Shell, ShellError, TextLook, volume_db,
 };
 use crate::{icons, tokens, ui};
-use cutlass_model::{ANIMATION_PRESETS, AnimType, Micros, Motion};
+use cutlass_model::{AnimType, Micros};
 
 use super::ViewState;
 
@@ -794,20 +794,9 @@ fn control_slider(
     let range = f64::from(control.min) * scale..=f64::from(control.max) * scale;
     let key = format!("control {}", control.id);
     let shown = (f64::from(value) * scale * 100.0).round() / 100.0;
-    let moved = slider(
-        ui,
-        state,
-        &key,
-        &control.name,
-        shown,
-        range,
-        |v| match control.unit {
-            ControlUnit::Times => format!("{v:.2}x"),
-            ControlUnit::Percent => format!("{v:.0}%"),
-            ControlUnit::Degrees => format!("{v:.0}°"),
-            ControlUnit::Plain => format!("{v:.2}"),
-        },
-    )?;
+    let moved = slider(ui, state, &key, &control.name, shown, range, |v| {
+        cutlass_editor::control_label(control, (v / scale) as f32)
+    })?;
     Some((moved / scale * 100.0).round() / 100.0)
 }
 
@@ -1799,10 +1788,7 @@ fn animation_side(
     ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(6.0);
-        let presets = ANIMATION_PRESETS
-            .iter()
-            .filter(|preset| preset.kind == kind)
-            .filter(|preset| letters || !matches!(preset.motion, Motion::Letters(_)));
+        let presets = cutlass_editor::animation_choices(kind, letters).into_iter();
         let tiles = std::iter::once(("None", None)).chain(
             presets.map(|preset| (preset.name, Some((preset.resource_id, preset.duration)))),
         );

@@ -24,10 +24,20 @@ pub enum Bar {
     FilterClip,
     /// An adjustment layer.
     AdjustClip,
-    /// Any other clip: an effect or a sticker.
+    /// Any other clip: an effect.
     OtherClip,
+    /// A sticker.
+    StickerClip,
     /// A shape or a pen drawing on a sticker row.
     ShapeClip,
+    /// A template: one closed clip whose places the person fills.
+    TemplateClip,
+    /// A compound clip: clips put together to play as one.
+    CompoundClip,
+    /// A caption: a title on a caption lane, with its list and presets.
+    CaptionClip,
+    /// Clips picked with Multi-select, acted on together.
+    Picked,
     Audio,
     Text,
     Effects,
@@ -75,6 +85,29 @@ pub enum ToolId {
     VideoEffects,
     ShapeStyle,
     Mask,
+    /// Place, size and turn by number.
+    Basic,
+    /// Up or down among the clips it overlaps.
+    Layers,
+    /// Pick more clips to act on together.
+    MultiSelect,
+    /// Leave Multi-select with nothing picked.
+    DeselectAll,
+    /// An effect clip's own sliders and Save as preset.
+    EffectSettings,
+    /// Key a colour out of a picture.
+    ChromaKey,
+    /// Steady a shaky video.
+    Stabilize,
+    Template,
+    TemplateMark,
+    Compound,
+    OpenCompound,
+    Ungroup,
+    /// Every caption on the lane as a list to edit, add to and search.
+    CaptionList,
+    /// Looks that style a caption, or every main caption, at once.
+    CaptionPresets,
 }
 
 /// A tool as a bar shows it.
@@ -132,16 +165,21 @@ const MAIN_CLIP: &[Tool] = &[
     ready(T::Duplicate, "Duplicate"),
     ready(T::Crop, "Crop"),
     ready(T::Mask, "Mask"),
+    ready(T::ChromaKey, "Chroma key"),
     ready(T::Mirror, "Mirror"),
     ready(T::Rotate, "Rotate"),
     ready(T::Opacity, "Opacity"),
     ready(T::Fade, "Fade"),
     ready(T::Reverse, "Reverse"),
+    ready(T::Stabilize, "Stabilize"),
     ready(T::Freeze, "Freeze"),
     ready(T::ExtractAudio, "Extract audio"),
     ready(T::Filters, "Filters"),
     ready(T::Adjust, "Adjust"),
     ready(T::Replace, "Replace"),
+    ready(T::Unlink, "Link"),
+    ready(T::MultiSelect, "Multi-select"),
+    ready(T::TemplateMark, "Template mark"),
 ];
 
 const OVERLAY_CLIP: &[Tool] = &[
@@ -150,19 +188,26 @@ const OVERLAY_CLIP: &[Tool] = &[
     ready(T::Speed, "Speed"),
     ready(T::Splice, "To main"),
     ready(T::Animations, "Animations"),
+    ready(T::Basic, "Basic"),
+    ready(T::Layers, "Layers"),
     ready(T::Effects, "Effects"),
     ready(T::Delete, "Delete"),
     ready(T::Duplicate, "Duplicate"),
     ready(T::Crop, "Crop"),
     ready(T::Mask, "Mask"),
+    ready(T::ChromaKey, "Chroma key"),
     ready(T::Mirror, "Mirror"),
     ready(T::Rotate, "Rotate"),
     ready(T::Opacity, "Opacity"),
     ready(T::Fade, "Fade"),
     ready(T::Reverse, "Reverse"),
+    ready(T::Stabilize, "Stabilize"),
     ready(T::Filters, "Filters"),
     ready(T::Adjust, "Adjust"),
     ready(T::Replace, "Replace"),
+    ready(T::Unlink, "Link"),
+    ready(T::MultiSelect, "Multi-select"),
+    ready(T::TemplateMark, "Template mark"),
 ];
 
 const AUDIO_CLIP: &[Tool] = &[
@@ -175,14 +220,35 @@ const AUDIO_CLIP: &[Tool] = &[
     ready(T::Beats, "Beats"),
     ready(T::Reverse, "Reverse"),
     ready(T::Replace, "Replace"),
+    ready(T::Unlink, "Link"),
+    ready(T::MultiSelect, "Multi-select"),
+    ready(T::TemplateMark, "Template mark"),
 ];
 
 const TEXT_CLIP: &[Tool] = &[
     ready(T::EditText, "Edit"),
     ready(T::Split, "Split"),
     ready(T::Animations, "Animations"),
+    ready(T::Basic, "Basic"),
+    ready(T::Layers, "Layers"),
     ready(T::Delete, "Delete"),
     ready(T::Duplicate, "Duplicate"),
+    ready(T::Unlink, "Link"),
+    ready(T::MultiSelect, "Multi-select"),
+    ready(T::TemplateMark, "Template mark"),
+];
+
+const CAPTION_CLIP: &[Tool] = &[
+    ready(T::EditText, "Edit"),
+    ready(T::CaptionList, "Captions"),
+    ready(T::CaptionPresets, "Presets"),
+    ready(T::Split, "Split"),
+    ready(T::Animations, "Animations"),
+    ready(T::Basic, "Basic"),
+    ready(T::Layers, "Layers"),
+    ready(T::Delete, "Delete"),
+    ready(T::Duplicate, "Duplicate"),
+    ready(T::MultiSelect, "Multi-select"),
 ];
 
 const FILTER_CLIP: &[Tool] = &[
@@ -190,6 +256,7 @@ const FILTER_CLIP: &[Tool] = &[
     ready(T::Split, "Split"),
     ready(T::Delete, "Delete"),
     ready(T::Duplicate, "Duplicate"),
+    ready(T::MultiSelect, "Multi-select"),
 ];
 
 const ADJUST_CLIP: &[Tool] = &[
@@ -197,19 +264,76 @@ const ADJUST_CLIP: &[Tool] = &[
     ready(T::Split, "Split"),
     ready(T::Delete, "Delete"),
     ready(T::Duplicate, "Duplicate"),
+    ready(T::MultiSelect, "Multi-select"),
 ];
 
 const OTHER_CLIP: &[Tool] = &[
+    ready(T::EffectSettings, "Settings"),
     ready(T::Split, "Split"),
     ready(T::Delete, "Delete"),
     ready(T::Duplicate, "Duplicate"),
+    ready(T::MultiSelect, "Multi-select"),
+];
+
+const STICKER_CLIP: &[Tool] = &[
+    ready(T::Split, "Split"),
+    ready(T::Animations, "Animations"),
+    ready(T::Basic, "Basic"),
+    ready(T::Layers, "Layers"),
+    ready(T::Delete, "Delete"),
+    ready(T::Duplicate, "Duplicate"),
+    ready(T::Unlink, "Link"),
+    ready(T::MultiSelect, "Multi-select"),
+];
+
+const TEMPLATE_CLIP: &[Tool] = &[
+    ready(T::Template, "Template"),
+    ready(T::Split, "Split"),
+    ready(T::Volume, "Volume"),
+    ready(T::Speed, "Speed"),
+    ready(T::Animations, "Animations"),
+    ready(T::Effects, "Effects"),
+    ready(T::Filters, "Filters"),
+    ready(T::Adjust, "Adjust"),
+    ready(T::Opacity, "Opacity"),
+    ready(T::Fade, "Fade"),
+    ready(T::Delete, "Delete"),
+    ready(T::Duplicate, "Duplicate"),
+    ready(T::MultiSelect, "Multi-select"),
+];
+
+const COMPOUND_CLIP: &[Tool] = &[
+    ready(T::OpenCompound, "Edit inside"),
+    ready(T::Ungroup, "Ungroup"),
+    ready(T::Split, "Split"),
+    ready(T::Volume, "Volume"),
+    ready(T::Speed, "Speed"),
+    ready(T::Animations, "Animations"),
+    ready(T::Effects, "Effects"),
+    ready(T::Filters, "Filters"),
+    ready(T::Adjust, "Adjust"),
+    ready(T::Opacity, "Opacity"),
+    ready(T::Fade, "Fade"),
+    ready(T::Delete, "Delete"),
+    ready(T::Duplicate, "Duplicate"),
+    ready(T::MultiSelect, "Multi-select"),
 ];
 
 const SHAPE_CLIP: &[Tool] = &[
     ready(T::ShapeStyle, "Style"),
     ready(T::Split, "Split"),
+    ready(T::Basic, "Basic"),
+    ready(T::Layers, "Layers"),
     ready(T::Delete, "Delete"),
     ready(T::Duplicate, "Duplicate"),
+    ready(T::MultiSelect, "Multi-select"),
+];
+
+const PICKED: &[Tool] = &[
+    ready(T::DeselectAll, "Deselect all"),
+    ready(T::Delete, "Delete"),
+    ready(T::Duplicate, "Duplicate"),
+    ready(T::Compound, "Compound clip"),
 ];
 
 const AUDIO: &[Tool] = &[
@@ -240,7 +364,12 @@ pub fn tools(bar: Bar) -> &'static [Tool] {
         Bar::FilterClip => FILTER_CLIP,
         Bar::AdjustClip => ADJUST_CLIP,
         Bar::OtherClip => OTHER_CLIP,
+        Bar::StickerClip => STICKER_CLIP,
         Bar::ShapeClip => SHAPE_CLIP,
+        Bar::TemplateClip => TEMPLATE_CLIP,
+        Bar::CompoundClip => COMPOUND_CLIP,
+        Bar::CaptionClip => CAPTION_CLIP,
+        Bar::Picked => PICKED,
         Bar::Audio => AUDIO,
         Bar::Text => TEXT,
         Bar::Effects => EFFECTS,
@@ -259,6 +388,7 @@ pub fn clip_bar(kind: TrackType, main: bool) -> Bar {
         TrackType::Text => Bar::TextClip,
         TrackType::Filter => Bar::FilterClip,
         TrackType::Adjust => Bar::AdjustClip,
+        TrackType::Sticker => Bar::StickerClip,
         _ => Bar::OtherClip,
     }
 }
@@ -269,7 +399,7 @@ mod tests {
 
     use super::*;
 
-    const BARS: [Bar; 13] = [
+    const BARS: [Bar; 18] = [
         Bar::Root,
         Bar::MainClip,
         Bar::OverlayClip,
@@ -278,7 +408,12 @@ mod tests {
         Bar::FilterClip,
         Bar::AdjustClip,
         Bar::OtherClip,
+        Bar::StickerClip,
         Bar::ShapeClip,
+        Bar::TemplateClip,
+        Bar::CompoundClip,
+        Bar::CaptionClip,
+        Bar::Picked,
         Bar::Audio,
         Bar::Text,
         Bar::Effects,
@@ -320,6 +455,9 @@ mod tests {
             Bar::AdjustClip,
             Bar::OtherClip,
             Bar::ShapeClip,
+            Bar::TemplateClip,
+            Bar::CompoundClip,
+            Bar::CaptionClip,
         ] {
             for id in [ToolId::Split, ToolId::Delete] {
                 assert!(

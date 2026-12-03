@@ -7,64 +7,21 @@
 
 use std::path::{Path, PathBuf};
 
+use cutlass_editor::TemplateClip;
 use cutlass_editor::{
-    Append, AppendLane, DropGesture, DropOutcome, MediaPlace, Pointer, SlotFraming,
-    TEMPLATE_CARD_PREFIX, TemplateFill, append_placement, drop_gesture, slot_framing,
-    slot_framing_request, slot_sound_requests, template_add_place_requests,
-    template_clip_fill_requests, template_clip_requests, template_inside_requests,
-    template_remove_place_requests,
+    Append, AppendLane, DropGesture, DropOutcome, MediaPlace, Pointer, TEMPLATE_CARD_PREFIX,
+    TemplateFill, append_placement, drop_gesture, slot_framing_request, slot_sound_requests,
+    template_add_place_requests, template_clip_fill_requests, template_clip_requests,
+    template_inside_requests, template_remove_place_requests,
 };
 use cutlass_model::{
-    Draft, MaterialAudio, MaterialRef, MaterialVideo, Medium, Micros, SegmentId, TemplateMark,
-    TemplateSlot, TrackId, TrackType, template_clip, template_music, template_places,
-    template_slots, template_texts, template_unfilled,
+    MaterialAudio, MaterialVideo, Micros, SegmentId, TemplateMark, TemplateSlot, TrackId,
+    TrackType, template_clip, template_slots,
 };
 use cutlass_session::{ImportedMedium, Request};
 use cutlass_store::ListedTemplate;
 
 use super::{Shell, ShellError, locate, place_in_project, probe};
-
-/// One editable text of a template, with its words now.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TemplateText {
-    pub segment_id: SegmentId,
-    pub words: String,
-}
-
-/// One place of a template clip a person fills: a slot, or a group of
-/// slots filled together, shown as its first slot.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SlotView {
-    pub slot: TemplateSlot,
-    /// How many slots this place fills: 1, or its group's size.
-    pub slots: usize,
-    /// The media in the slot: the sample, or what the person put there.
-    pub file: Option<PathBuf>,
-    /// The material in the slot, for its thumbnail.
-    pub material_id: String,
-    /// The time in its file of the frame that stands for it: the cover
-    /// the author chose while it holds its sample, else its first frame.
-    pub poster_at: Micros,
-    /// Where its crop sits, for a filled slot that fills its box.
-    pub framing: Option<SlotFraming>,
-    /// Whether its video plays its sound; `None` for a still or sticker.
-    pub sound: Option<bool>,
-}
-
-/// A template clip on the timeline, as the window shows it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct TemplateClip {
-    pub segment_id: SegmentId,
-    pub name: String,
-    pub slots: Vec<SlotView>,
-    /// How many slots still hold their sample.
-    pub unfilled: usize,
-    pub texts: Vec<TemplateText>,
-    /// The music the person may swap, with its volume, if one is marked.
-    pub music: Option<(SegmentId, f64)>,
-    /// Whether its author lets people add and remove its clips.
-    pub flexible: bool,
-}
 
 /// A file the window should ask the person for: media for the slot
 /// `slot` of the template clip `clip`, or a sound for its music.
@@ -93,19 +50,6 @@ pub fn template_card_id(folder: &Path) -> String {
 pub(super) fn card_length(card_id: &str) -> Option<Micros> {
     let folder = card_folder(card_id).ok()?;
     cutlass_store::listed_template(&folder).map(|listed| listed.duration)
-}
-
-fn words_of(draft: &Draft, segment_id: &SegmentId) -> String {
-    locate(draft, segment_id)
-        .and_then(
-            |(segment, _)| match draft.materials.get(segment.material_id.as_str()) {
-                Some(MaterialRef::Text(text)) => {
-                    Some(text.words().unwrap_or_default().into_owned())
-                }
-                _ => None,
-            },
-        )
-        .unwrap_or_default()
 }
 
 impl Shell {
@@ -381,66 +325,8 @@ impl Shell {
     /// The clip `segment_id` as a template, or `None` for any other clip.
     #[must_use]
     pub fn template_clip(&self, segment_id: &SegmentId) -> Option<TemplateClip> {
-        let draft = self.draft()?;
-        let (material, inside) = template_clip(draft, segment_id)?;
-        let slots = template_places(&template_slots(inside))
-            .into_iter()
-            .filter_map(|place| {
-                let count = place.len();
-                let slot = place.into_iter().next()?;
-                let (segment, _) = locate(inside, &slot.segment_id)?;
-                let material_id = segment.material_id.as_str().to_owned();
-                let video = match inside.materials.get(&material_id) {
-                    Some(MaterialRef::Video(video)) => Some(video),
-                    _ => None,
-                };
-                let file = video.and_then(|video| self.media_file(Some(video.path.as_str())));
-                let source = segment
-                    .source_range
-                    .as_ref()
-                    .map_or(0, |range| range.start.0);
-                #[allow(clippy::cast_possible_truncation)]
-                let cover = (slot.cover.0 as f64 * segment.speed.max(0.0)) as i64;
-                let poster_at = if slot.filled
-                    || video.is_some_and(|video| Medium::of(video) != Medium::Video)
-                {
-                    Micros(0)
-                } else {
-                    Micros(source + cover)
-                };
-                let sound = video
-                    .filter(|video| Medium::of(video) == Medium::Video)
-                    .map(|_| segment.volume > 0.0);
-                Some(SlotView {
-                    framing: slot_framing(inside, &slot.segment_id),
-                    slot,
-                    slots: count,
-                    file,
-                    material_id,
-                    poster_at,
-                    sound,
-                })
-            })
-            .collect();
-        let texts = template_texts(inside)
-            .into_iter()
-            .map(|segment_id| TemplateText {
-                words: words_of(inside, &segment_id),
-                segment_id,
-            })
-            .collect();
-        let music = template_music(inside).map(|segment_id| {
-            let volume = locate(inside, &segment_id).map_or(1.0, |(segment, _)| segment.volume);
-            (segment_id, volume)
-        });
-        Some(TemplateClip {
-            segment_id: segment_id.clone(),
-            name: material.name.clone(),
-            slots,
-            unfilled: template_unfilled(inside),
-            texts,
-            music,
-            flexible: material.template_rules.flexible,
+        cutlass_editor::template_view(self.draft()?, segment_id, &|stored| {
+            self.media_file(Some(stored))
         })
     }
 
@@ -448,14 +334,7 @@ impl Shell {
     /// template: how many of its clips are still to be replaced.
     #[must_use]
     pub fn template_badge(&self, segment_id: &SegmentId) -> Option<String> {
-        let (_, inside) = template_clip(self.draft()?, segment_id)?;
-        let slots = template_slots(inside).len();
-        Some(match template_unfilled(inside) {
-            0 if slots == 0 => "Template".to_owned(),
-            0 => "All clips replaced".to_owned(),
-            1 => "1 clip to be replaced".to_owned(),
-            left => format!("{left} clips to be replaced"),
-        })
+        cutlass_editor::template_badge(self.draft()?, segment_id)
     }
 
     /// Whether the slot strip shows over the template clip `segment_id`:
@@ -770,68 +649,13 @@ impl Shell {
         requests: &mut [Request],
         copied: &mut Vec<PathBuf>,
     ) -> Result<(), ShellError> {
-        let Some((material, old)) = template_clip(self.session_draft()?, clip) else {
-            return Ok(());
-        };
-        if !material.template_rules.freezes_follow {
-            return Ok(());
-        }
-        let Some(Request::SetInside { inside, .. }) = requests
-            .iter_mut()
-            .rev()
-            .find(|request| matches!(request, Request::SetInside { .. }))
-        else {
-            return Ok(());
-        };
-        // Each slot whose media changed: its old material and its new one.
-        let swapped: Vec<(String, MaterialVideo)> = template_slots(old)
-            .into_iter()
-            .filter_map(|slot| {
-                let (was, _) = locate(old, &slot.segment_id)?;
-                let (now, _) = locate(inside, &slot.segment_id)?;
-                if was.material_id == now.material_id {
-                    return None;
-                }
-                let Some(MaterialRef::Video(video)) =
-                    inside.materials.get(now.material_id.as_str())
-                else {
-                    return None;
-                };
-                Some((was.material_id.as_str().to_owned(), video.clone()))
-            })
-            .collect();
-        if swapped.is_empty() {
-            return Ok(());
-        }
-        for still in &mut inside.materials.videos {
-            let Some(freeze) = still.freeze.as_ref() else {
-                continue;
-            };
-            let Some((_, source)) = swapped
-                .iter()
-                .find(|(was, _)| *was == freeze.source_material_id)
-            else {
-                continue;
-            };
-            let timestamp = if Medium::of(source) == Medium::Video {
-                Micros(freeze.timestamp.0.clamp(0, (source.duration.0 - 1).max(0)))
-            } else {
-                Micros(0)
-            };
-            let follows = cutlass_model::FreezeInfo {
-                source_material_id: source.id.as_str().to_owned(),
-                source_material_path: source.path.clone(),
-                reverse_material_path: String::new(),
-                timestamp,
-                rest: freeze.rest.clone(),
-            };
-            let name = SegmentId::new(still.id.as_str());
-            let (image, file) = self.save_freeze_image(&name, &follows)?;
+        let follows =
+            cutlass_editor::template_freeze_follows(self.session_draft()?, clip, requests);
+        for follow in follows {
+            let name = SegmentId::new(follow.still.as_str());
+            let (image, file) = self.save_freeze_image(&name, &follow.freeze)?;
             copied.push(file);
-            still.path = image.path;
-            still.width = image.width;
-            still.height = image.height;
-            still.freeze = Some(follows);
+            cutlass_editor::follow_freeze(requests, follow, image);
         }
         Ok(())
     }

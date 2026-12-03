@@ -450,6 +450,71 @@ pub fn keyed_pose(draft: &Draft, segment_id: &SegmentId, time: Micros) -> Option
     Some((offset, pose_of(segment, &draft.keyframe_graph_list, time)))
 }
 
+/// The clip's placement at `time`: keyed there when it keys its pose,
+/// else the stored one. `None` for a clip no row holds.
+#[must_use]
+pub fn clip_pose(draft: &Draft, segment_id: &SegmentId, time: Micros) -> Option<Pose> {
+    let segment = draft
+        .tracks
+        .iter()
+        .flat_map(|track| &track.segments)
+        .find(|segment| segment.id == *segment_id)?;
+    Some(pose_of(segment, &draft.keyframe_graph_list, time))
+}
+
+/// The requests that change the clip's placement by `edit` at `time`, as
+/// one undo step: on a clip that keys its pose with `time` on it, a key
+/// there, as a stage drag makes; elsewhere the stored position, scale and
+/// rotation that changed. Empty when nothing changed; `None` for a clip no
+/// row holds.
+#[must_use]
+pub fn pose_requests(
+    draft: &Draft,
+    segment_id: &SegmentId,
+    time: Micros,
+    edit: impl FnOnce(&mut Pose),
+) -> Option<Vec<Request>> {
+    if let Some((offset, mut pose)) = keyed_pose(draft, segment_id, time) {
+        let before = pose;
+        edit(&mut pose);
+        if pose == before {
+            return Some(Vec::new());
+        }
+        return Some(vec![Request::KeyPose {
+            segment_id: segment_id.clone(),
+            offset,
+            x: pose.x,
+            y: pose.y,
+            scale: pose.scale,
+            rotation: pose.rotation,
+        }]);
+    }
+    let before = clip_pose(draft, segment_id, time)?;
+    let mut pose = before;
+    edit(&mut pose);
+    let mut requests = Vec::new();
+    if (pose.x, pose.y) != (before.x, before.y) {
+        requests.push(Request::SetPosition {
+            segment_id: segment_id.clone(),
+            x: pose.x,
+            y: pose.y,
+        });
+    }
+    if pose.scale != before.scale {
+        requests.push(Request::SetScale {
+            segment_id: segment_id.clone(),
+            scale: pose.scale,
+        });
+    }
+    if pose.rotation != before.rotation {
+        requests.push(Request::SetRotation {
+            segment_id: segment_id.clone(),
+            degrees: pose.rotation,
+        });
+    }
+    Some(requests)
+}
+
 fn key_at(segment: &Segment, time: Micros) -> Option<Micros> {
     let offset = time.0.checked_sub(segment.target.start.0)?;
     let on = (0..=segment.target.duration.0).contains(&offset);
@@ -701,6 +766,31 @@ mod tests {
         assert!(near(pose.x, 0.5), "x {}", pose.x);
         // Off the clip there is nothing to key.
         assert_eq!(keyed_pose(&draft, &main, Micros(11)), None);
+    }
+
+    #[test]
+    fn a_pose_edit_stores_what_changed_or_keys_a_keyed_clip() {
+        let mut draft = draft();
+        let main = SegmentId::new("main");
+        let pose = clip_pose(&draft, &main, Micros(5)).unwrap();
+        assert_eq!((pose.x, pose.y, pose.scale), (0.0, 0.0, 1.0));
+        assert_eq!(
+            pose_requests(&draft, &main, Micros(5), |_| {}),
+            Some(Vec::new())
+        );
+        let stored = pose_requests(&draft, &main, Micros(5), |pose| pose.scale = 2.0).unwrap();
+        assert!(matches!(
+            stored.as_slice(),
+            [Request::SetScale { scale, .. }] if *scale == 2.0
+        ));
+        let segment = &mut draft.tracks[1].segments[0];
+        cutlass_model::put_key(segment, "KFTypePositionX", Micros(0), 0.0);
+        let keyed = pose_requests(&draft, &main, Micros(5), |pose| pose.rotation = 30.0).unwrap();
+        assert!(matches!(
+            keyed.as_slice(),
+            [Request::KeyPose { offset, rotation, .. }] if *offset == Micros(5) && *rotation == 30.0
+        ));
+        assert!(pose_requests(&draft, &SegmentId::new("gone"), Micros(5), |_| {}).is_none());
     }
 
     #[test]

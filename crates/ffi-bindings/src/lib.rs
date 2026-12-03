@@ -19,6 +19,19 @@ use cutlass_ffi::{Micros, SegmentId};
 
 uniffi::setup_scaffolding!();
 
+mod blend;
+mod captions;
+mod chroma;
+mod compound;
+mod cover;
+mod effect;
+mod grade;
+mod place;
+mod speed;
+mod stable;
+mod template;
+mod text_catalog;
+
 /// Why a call left the project as it was.
 #[derive(Debug, uniffi::Error)]
 #[uniffi(flat_error)]
@@ -266,18 +279,12 @@ pub fn clock(time_us: i64) -> String {
     cutlass_ffi::clock(Micros(time_us))
 }
 
-/// The effects that ship in the app, in picker order.
+/// Every effect the app can run, in picker order: the ones it ships, then
+/// your own.
 #[uniffi::export]
 #[must_use]
 pub fn effect_choices() -> Vec<EffectChoice> {
-    cutlass_ffi::phone_effects()
-        .into_iter()
-        .map(|effect| EffectChoice {
-            id: effect.id,
-            name: effect.name,
-            preview: effect.preview,
-        })
-        .collect()
+    effect::effect_choices_in(String::new(), String::new())
 }
 
 /// Every transition the app ships, in shelf order.
@@ -343,7 +350,15 @@ pub struct StickerChoice {
 #[uniffi::export]
 #[must_use]
 pub fn sticker_choices() -> Vec<StickerChoice> {
-    cutlass_ffi::phone_stickers()
+    sticker_choices_in(String::new(), String::new())
+}
+
+/// The shipped stickers of set `set` (every set, when empty) whose name or
+/// tags hold `query`, in shelf order.
+#[uniffi::export]
+#[must_use]
+pub fn sticker_choices_in(query: String, set: String) -> Vec<StickerChoice> {
+    cutlass_ffi::phone_stickers_in(&query, &set)
         .into_iter()
         .map(|sticker| StickerChoice {
             id: sticker.id,
@@ -351,6 +366,24 @@ pub fn sticker_choices() -> Vec<StickerChoice> {
             animated: sticker.animated,
         })
         .collect()
+}
+
+/// The shipped sticker sets, in shelf order: the shelf's categories.
+#[uniffi::export]
+#[must_use]
+pub fn sticker_sets() -> Vec<String> {
+    cutlass_ffi::sticker_sets()
+}
+
+/// A sticker of your own on the shelf's Yours. `file_name` is what
+/// `add_own_sticker` takes; a picture's tile is drawn from `path`, a
+/// Lottie one's from `own_sticker_poster`.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct OwnStickerChoice {
+    pub file_name: String,
+    pub name: String,
+    pub path: String,
+    pub lottie: bool,
 }
 
 /// Sticker `sticker_id` `side` pixels square for its shelf tile; an
@@ -648,8 +681,13 @@ pub struct ClipAnimations {
     pub in_us: i64,
     pub out_id: String,
     pub out_us: i64,
+    /// The loop, which plays the whole clip a round each `loop_us`.
+    pub loop_id: String,
+    pub loop_us: i64,
     /// The clip's length, which the two share.
     pub length_us: i64,
+    /// A title: it takes a loop and the animations that move its letters.
+    pub title: bool,
 }
 
 impl From<cutlass_ffi::PhoneAnimations> for ClipAnimations {
@@ -661,12 +699,16 @@ impl From<cutlass_ffi::PhoneAnimations> for ClipAnimations {
         };
         let (in_id, in_us) = side(animations.enter);
         let (out_id, out_us) = side(animations.leave);
+        let (loop_id, loop_us) = side(animations.looped);
         Self {
             in_id,
             in_us,
             out_id,
             out_us,
+            loop_id,
+            loop_us,
             length_us: animations.length.0,
+            title: animations.title,
         }
     }
 }
@@ -680,6 +722,41 @@ pub struct AnimationPreset {
     pub id: String,
     /// The length a new one starts with.
     pub duration_us: i64,
+}
+
+/// A side of the Animation panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum AnimationSide {
+    In,
+    Out,
+    /// Plays the whole clip, a round at a time; a title's only.
+    Loop,
+}
+
+impl From<AnimationSide> for cutlass_ffi::AnimationSide {
+    fn from(side: AnimationSide) -> Self {
+        match side {
+            AnimationSide::In => Self::In,
+            AnimationSide::Out => Self::Out,
+            AnimationSide::Loop => Self::Loop,
+        }
+    }
+}
+
+/// What `side` offers a clip, in order after None; a `title` also takes
+/// the animations that move its letters, and alone takes a loop.
+#[uniffi::export]
+#[must_use]
+pub fn animation_choices(side: AnimationSide, title: bool) -> Vec<AnimationPreset> {
+    cutlass_ffi::animation_choices(side.into(), title)
+        .into_iter()
+        .map(|preset| AnimationPreset {
+            name: preset.name,
+            enter: preset.enter,
+            id: preset.resource_id,
+            duration_us: preset.duration.0,
+        })
+        .collect()
 }
 
 /// The Animations panel's presets, in its order after None.
@@ -854,12 +931,17 @@ impl From<cutlass_ffi::PhoneStage> for Stage {
 }
 
 /// An effect the picker shows. `id` is what `add_effect` takes; `preview`
-/// is the file name of its looping preview video in the app bundle.
+/// is the file name of its looping preview video in the app bundle, empty
+/// for your own.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct EffectChoice {
     pub id: String,
     pub name: String,
     pub preview: String,
+    /// Its shelf category; "Yours" for your own.
+    pub category: String,
+    /// Saved with "Save as preset"; it can be deleted.
+    pub mine: bool,
 }
 
 /// A transition the shelf shows. `id` is what `set_transition` takes;
@@ -1222,10 +1304,16 @@ pub enum ToolBar {
     AdjustClip,
     OtherClip,
     ShapeClip,
+    TemplateClip,
+    CompoundClip,
+    CaptionClip,
     Audio,
     Text,
     Effects,
     Overlay,
+    StickerClip,
+    /// Clips picked with Multi-select.
+    Picked,
 }
 
 /// One tool. Each shell maps it to its own icon.
@@ -1269,6 +1357,21 @@ pub enum ToolKind {
     VideoEffects,
     ShapeStyle,
     Mask,
+    Basic,
+    Layers,
+    MultiSelect,
+    /// An effect clip's own sliders and Save as preset.
+    EffectSettings,
+    ChromaKey,
+    Stabilize,
+    Template,
+    TemplateMark,
+    Compound,
+    OpenCompound,
+    Ungroup,
+    CaptionList,
+    CaptionPresets,
+    DeselectAll,
 }
 
 /// A tool as a bar shows it. `ready` says it works on the phone today;
@@ -1307,7 +1410,12 @@ fn bar_in(bar: ToolBar) -> cutlass_ffi::Bar {
         ToolBar::FilterClip => Bar::FilterClip,
         ToolBar::AdjustClip => Bar::AdjustClip,
         ToolBar::OtherClip => Bar::OtherClip,
+        ToolBar::StickerClip => Bar::StickerClip,
         ToolBar::ShapeClip => Bar::ShapeClip,
+        ToolBar::TemplateClip => Bar::TemplateClip,
+        ToolBar::CompoundClip => Bar::CompoundClip,
+        ToolBar::CaptionClip => Bar::CaptionClip,
+        ToolBar::Picked => Bar::Picked,
         ToolBar::Audio => Bar::Audio,
         ToolBar::Text => Bar::Text,
         ToolBar::Effects => Bar::Effects,
@@ -1326,7 +1434,12 @@ fn bar_out(bar: cutlass_ffi::Bar) -> ToolBar {
         Bar::FilterClip => ToolBar::FilterClip,
         Bar::AdjustClip => ToolBar::AdjustClip,
         Bar::OtherClip => ToolBar::OtherClip,
+        Bar::StickerClip => ToolBar::StickerClip,
         Bar::ShapeClip => ToolBar::ShapeClip,
+        Bar::TemplateClip => ToolBar::TemplateClip,
+        Bar::CompoundClip => ToolBar::CompoundClip,
+        Bar::CaptionClip => ToolBar::CaptionClip,
+        Bar::Picked => ToolBar::Picked,
         Bar::Audio => ToolBar::Audio,
         Bar::Text => ToolBar::Text,
         Bar::Effects => ToolBar::Effects,
@@ -1375,6 +1488,20 @@ fn tool_kind(id: cutlass_ffi::ToolId) -> ToolKind {
         T::VideoEffects => ToolKind::VideoEffects,
         T::ShapeStyle => ToolKind::ShapeStyle,
         T::Mask => ToolKind::Mask,
+        T::Basic => ToolKind::Basic,
+        T::Layers => ToolKind::Layers,
+        T::MultiSelect => ToolKind::MultiSelect,
+        T::EffectSettings => ToolKind::EffectSettings,
+        T::ChromaKey => ToolKind::ChromaKey,
+        T::Stabilize => ToolKind::Stabilize,
+        T::Template => ToolKind::Template,
+        T::TemplateMark => ToolKind::TemplateMark,
+        T::Compound => ToolKind::Compound,
+        T::OpenCompound => ToolKind::OpenCompound,
+        T::Ungroup => ToolKind::Ungroup,
+        T::CaptionList => ToolKind::CaptionList,
+        T::CaptionPresets => ToolKind::CaptionPresets,
+        T::DeselectAll => ToolKind::DeselectAll,
     }
 }
 
@@ -1737,6 +1864,8 @@ impl Editor {
         let project = PathBuf::from(project);
         project_in(&home, &project)?;
         let cache = home.cache();
+        let looks = home.text_presets_file();
+        let effect_presets = home.effect_presets();
         let speech_home = home.clone();
         let (jobs, inbox) = mpsc::channel::<Job>();
         let (opened, answer) = mpsc::sync_channel(1);
@@ -1753,6 +1882,8 @@ impl Editor {
                 let mut host = match host {
                     Ok(mut host) => {
                         host.open_audio(device_audio());
+                        host.keep_looks_file(looks);
+                        host.keep_effects_folder(effect_presets);
                         let _ = opened.send(Ok(()));
                         host
                     }
@@ -2037,6 +2168,52 @@ impl Editor {
             .map_err(EditorError::from)
     }
 
+    /// Your own stickers, kept in the Cutlass folder for every project.
+    #[must_use]
+    pub fn own_stickers(&self) -> Vec<OwnStickerChoice> {
+        cutlass_ffi::phone_own_stickers(&self.home.stickers())
+            .into_iter()
+            .map(|sticker| OwnStickerChoice {
+                file_name: sticker.file_name,
+                name: sticker.name,
+                path: sticker.path,
+                lottie: sticker.lottie,
+            })
+            .collect()
+    }
+
+    /// Keep the file at `path` as your own sticker. Returns its name.
+    pub fn import_own_sticker(&self, path: String) -> Result<String, EditorError> {
+        cutlass_ffi::import_own_sticker(&self.home.stickers(), Path::new(&path))
+            .map_err(EditorError::from)
+    }
+
+    /// Delete your own sticker `file_name`. Projects keep their copy.
+    pub fn remove_own_sticker(&self, file_name: String) -> Result<(), EditorError> {
+        cutlass_ffi::remove_own_sticker(&self.home.stickers(), &file_name)
+            .map_err(EditorError::from)
+    }
+
+    /// Your own Lottie sticker `file_name`, `side` pixels square.
+    #[must_use]
+    pub fn own_sticker_poster(&self, file_name: String, side: u32) -> Option<Frame> {
+        let picture = cutlass_ffi::own_sticker_poster(&self.home.stickers(), &file_name, side)?;
+        Some(Frame {
+            width: picture.width,
+            height: picture.height,
+            rgba: picture.rgba,
+        })
+    }
+
+    /// Put your own sticker `file_name` at `at_us` as `add_sticker` puts a
+    /// shipped one. One undo step. Returns the clip's id.
+    pub fn add_own_sticker(&self, file_name: String, at_us: i64) -> Result<String, EditorError> {
+        let folder = self.home.stickers();
+        self.run(move |host| host.add_own_sticker(&folder, &file_name, Micros(at_us)))?
+            .map(|id| id.as_str().to_owned())
+            .map_err(EditorError::from)
+    }
+
     /// Put shape `shape_id` at `at_us` on the first sticker row with room,
     /// else a new one. One undo step. Returns the clip's id.
     pub fn add_shape(&self, shape_id: String, at_us: i64) -> Result<String, EditorError> {
@@ -2298,6 +2475,22 @@ impl Editor {
             .map_err(EditorError::from)
     }
 
+    /// Remove the clips picked with Multi-select. One undo step.
+    pub fn remove_clips(&self, clip_ids: Vec<String>) -> Result<(), EditorError> {
+        let ids: Vec<SegmentId> = clip_ids.into_iter().map(SegmentId::new).collect();
+        self.run(move |host| host.remove_clips(&ids))?
+            .map_err(EditorError::from)
+    }
+
+    /// Copy the picked clips to just after the last of them, keeping the
+    /// gaps between them. One undo step. Returns the copies.
+    pub fn duplicate_clips(&self, clip_ids: Vec<String>) -> Result<Vec<String>, EditorError> {
+        let ids: Vec<SegmentId> = clip_ids.into_iter().map(SegmentId::new).collect();
+        self.run(move |host| host.duplicate_clips(&ids))?
+            .map(|copies| copies.iter().map(|id| id.as_str().to_owned()).collect())
+            .map_err(EditorError::from)
+    }
+
     /// Hold the video's frame at `at_us` as a still there. Returns the still.
     pub fn freeze(&self, clip_id: String, at_us: i64) -> Result<String, EditorError> {
         self.run(move |host| host.freeze(&SegmentId::new(clip_id), Micros(at_us)))?
@@ -2519,6 +2712,27 @@ impl Editor {
         let id = (!id.is_empty()).then_some(id);
         self.run(move |host| {
             host.set_animation(&SegmentId::new(clip_id), enter, id, Micros(duration_us))
+        })?
+        .map_err(EditorError::from)
+    }
+
+    /// Give the clip `side`'s animation `id`, `duration_us` long (a loop's
+    /// is one round), or clear that side with an empty id. One undo step.
+    pub fn set_animation_on(
+        &self,
+        clip_id: String,
+        side: AnimationSide,
+        id: String,
+        duration_us: i64,
+    ) -> Result<(), EditorError> {
+        let id = (!id.is_empty()).then_some(id);
+        self.run(move |host| {
+            host.set_animation_on(
+                &SegmentId::new(clip_id),
+                side.into(),
+                id,
+                Micros(duration_us),
+            )
         })?
         .map_err(EditorError::from)
     }
@@ -3317,7 +3531,12 @@ mod tests {
             ToolBar::FilterClip,
             ToolBar::AdjustClip,
             ToolBar::OtherClip,
+            ToolBar::StickerClip,
             ToolBar::ShapeClip,
+            ToolBar::TemplateClip,
+            ToolBar::CompoundClip,
+            ToolBar::CaptionClip,
+            ToolBar::Picked,
             ToolBar::Audio,
             ToolBar::Text,
             ToolBar::Effects,

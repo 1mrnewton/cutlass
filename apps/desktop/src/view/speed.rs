@@ -7,7 +7,11 @@
 
 use egui::{Color32, CornerRadius, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2, pos2};
 
-use cutlass_model::{SpeedPoint, SpeedPreset, curve_speed_at};
+use cutlass_editor::{
+    EVEN_CURVE as EVEN, add_curve_point, curve_height as height_of, curve_speed_of_height,
+    drag_curve_point, remove_curve_point,
+};
+use cutlass_model::{SpeedPoint, SpeedPreset};
 
 use crate::shell::{Inspection, Shell};
 use crate::{tokens, ui};
@@ -16,13 +20,6 @@ use super::inspector::{InspectorState, body, note, pages, send, slider, switch_r
 
 const GRID: Color32 = Color32::from_rgb(0x3a, 0x3a, 0x3a);
 const LINE: Color32 = Color32::from_rgb(0x2a, 0xd4, 0xe0);
-/// The slowest and fastest a curve point runs.
-const SLOWEST: f64 = 0.1;
-const FASTEST: f64 = 10.0;
-/// The most points a curve holds.
-const MOST_POINTS: usize = 10;
-/// What Custom starts from: even speed, with points to drag.
-const EVEN: [(f64, f64); 5] = [(0.0, 1.0), (0.25, 1.0), (0.5, 1.0), (0.75, 1.0), (1.0, 1.0)];
 
 /// The tab: Normal for a constant speed, Curve for a curve.
 pub(super) fn speed_tab(
@@ -192,16 +189,6 @@ fn curve_page(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspec
     });
 }
 
-/// Where a speed sits up the graph, 0 at the slowest and 1 at the fastest,
-/// on a log scale so 1× is in the middle.
-fn height_of(speed: f64) -> f64 {
-    (speed.clamp(SLOWEST, FASTEST).log10() + 1.0) / 2.0
-}
-
-fn speed_of(height: f64) -> f64 {
-    10_f64.powf(height.clamp(0.0, 1.0) * 2.0 - 1.0)
-}
-
 /// The curve to drag. Answers the points to send once a change is done.
 fn curve_graph(
     ui: &mut Ui,
@@ -225,10 +212,9 @@ fn curve_graph(
     if response.double_clicked()
         && let Some(pos) = response.interact_pointer_pos()
         && let Some(index) = near(&points, pos)
-        && index > 0
-        && index + 1 < points.len()
+        && let Some(removed) = remove_curve_point(&points, index)
     {
-        points.remove(index);
+        points = removed;
         state.speed_drag = None;
         done = true;
     } else if response.drag_started()
@@ -246,28 +232,17 @@ fn curve_graph(
         // The ends stay at the clip's ends; a point stays between its
         // neighbours.
         let (x, y) = frame.curve(pos);
-        let x = if index == 0 {
-            0.0
-        } else if index + 1 == points.len() {
-            1.0
-        } else {
-            x.clamp(points[index - 1].0 + 0.01, points[index + 1].0 - 0.01)
-        };
-        points[index] = (x, y);
+        if let Some(moved) = drag_curve_point(&points, index, x, y) {
+            points = moved;
+        }
         state.speed_drag = Some((index, points.clone()));
     } else if response.clicked()
         && let Some(pos) = response.interact_pointer_pos()
         && near(&points, pos).is_none()
-        && points.len() < MOST_POINTS
+        && let Some(added) = add_curve_point(&points, frame.curve(pos).0)
     {
-        let (x, _) = frame.curve(pos);
-        if x > 0.0 && x < 1.0 {
-            let shared: Vec<SpeedPoint> =
-                points.iter().map(|&(x, y)| SpeedPoint::new(x, y)).collect();
-            points.push((x, curve_speed_at(&shared, x)));
-            points.sort_by(|a, b| a.0.total_cmp(&b.0));
-            done = true;
-        }
+        points = added;
+        done = true;
     }
     if response.drag_stopped() && state.speed_drag.take().is_some() {
         done = true;
@@ -293,8 +268,7 @@ impl Frame {
     fn curve(&self, pos: Pos2) -> (f64, f64) {
         let x = f64::from((pos.x - self.rect.min.x) / self.rect.width()).clamp(0.0, 1.0);
         let up = f64::from((self.rect.max.y - pos.y) / self.rect.height());
-        let speed = (speed_of(up) * 10.0).round() / 10.0;
-        (x, speed.clamp(SLOWEST, FASTEST))
+        (x, curve_speed_of_height(up))
     }
 }
 

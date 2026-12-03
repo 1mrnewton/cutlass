@@ -17,7 +17,8 @@ mod draw;
 mod own;
 
 pub use own::{
-    MAX_OWN_BYTES, OWN_EXTENSIONS, OwnSticker, import_own, own_sticker, own_stickers, remove_own,
+    MAX_OWN_BYTES, OWN_EXTENSIONS, OwnSticker, import_own, own_name_of_stored, own_sticker,
+    own_stickers, remove_own,
 };
 
 use std::collections::HashMap;
@@ -298,6 +299,28 @@ pub fn search(query: &str) -> Vec<&'static Sticker> {
                 || sticker.name.to_lowercase().contains(&query)
                 || sticker.tags.contains(&query)
         })
+        .collect()
+}
+
+/// The sets the catalog holds, in its order: the shelf's categories.
+#[must_use]
+pub fn sets() -> Vec<&'static str> {
+    let mut sets: Vec<&'static str> = Vec::new();
+    for sticker in STICKERS {
+        if !sets.contains(&sticker.set) {
+            sets.push(sticker.set);
+        }
+    }
+    sets
+}
+
+/// The stickers of `set` (every set, when empty) whose name or tags hold
+/// `query`, ignoring case.
+#[must_use]
+pub fn search_in(query: &str, set: &str) -> Vec<&'static Sticker> {
+    search(query)
+        .into_iter()
+        .filter(|sticker| set.is_empty() || sticker.set == set)
         .collect()
 }
 
@@ -656,5 +679,24 @@ mod tests {
         // The open sets are about 1.6 MB and the animated pictures about
         // 2.9 MB, each a 512 pixel loop of some 22 frames.
         assert!(total < 6 * 1024 * 1024, "{total} bytes");
+    }
+
+    #[test]
+    fn the_shelf_files_its_stickers_by_set_and_finds_them() {
+        let sets = sets();
+        assert_eq!(sets[0], "Cutlass");
+        assert!(sets.len() >= 2);
+        for set in &sets {
+            let filed = search_in("", set);
+            assert!(!filed.is_empty(), "{set}");
+            assert!(filed.iter().all(|sticker| sticker.set == *set));
+        }
+        assert_eq!(search_in("", "").len(), STICKERS.len());
+        assert!(
+            search_in("heart", "Cutlass")
+                .iter()
+                .any(|s| s.id == "heart")
+        );
+        assert!(search_in("zzzz", "").is_empty());
     }
 }

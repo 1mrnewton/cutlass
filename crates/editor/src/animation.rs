@@ -1,6 +1,9 @@
 //! A clip's in and out animations, as the Animation panels show them.
 
-use cutlass_model::{AnimType, Draft, animation_preset, segment_animations};
+use cutlass_model::{
+    ANIMATION_PRESETS, AnimType, AnimationPreset, Draft, Motion, TrackType, animation_preset,
+    segment_animations,
+};
 use cutlass_session::{Micros, SegmentId};
 
 use crate::stage::{TextSizes, stage_box};
@@ -20,6 +23,26 @@ pub struct ClipAnimations {
     pub leave: Option<ClipAnimation>,
     pub looped: Option<ClipAnimation>,
     pub length: Micros,
+    /// A title: it takes a loop and the animations that move its letters.
+    pub title: bool,
+}
+
+/// What one side of the Animation panel offers a clip, in order after
+/// None: the presets of `kind`, those that move a title's letters only on
+/// a `title`, and a loop only on a title, as the panel shows Combo for a
+/// picture instead.
+#[must_use]
+pub fn animation_choices(kind: AnimType, title: bool) -> Vec<&'static AnimationPreset> {
+    if !matches!(kind, AnimType::In | AnimType::Out | AnimType::Loop)
+        || (kind == AnimType::Loop && !title)
+    {
+        return Vec::new();
+    }
+    ANIMATION_PRESETS
+        .iter()
+        .filter(|preset| preset.kind == kind)
+        .filter(|preset| title || !matches!(preset.motion, Motion::Letters(_)))
+        .collect()
 }
 
 /// The animations the panel can show for `segment_id`, or `None` when the
@@ -31,11 +54,13 @@ pub fn clip_animations(
     segment_id: &SegmentId,
     sizes: &dyn TextSizes,
 ) -> Option<ClipAnimations> {
-    let segment = draft
-        .tracks
-        .iter()
-        .flat_map(|track| track.segments.iter())
-        .find(|segment| &segment.id == segment_id)?;
+    let (segment, title) = draft.tracks.iter().find_map(|track| {
+        track
+            .segments
+            .iter()
+            .find(|segment| &segment.id == segment_id)
+            .map(|segment| (segment, track.kind == TrackType::Text))
+    })?;
     stage_box(draft, segment_id, segment.target.start, sizes)?;
     let side = |kind: AnimType| {
         segment_animations(draft, segment)?
@@ -54,5 +79,29 @@ pub fn clip_animations(
         leave: side(AnimType::Out),
         looped: side(AnimType::Loop),
         length: segment.target.duration,
+        title,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_title_alone_gets_loops_and_letters() {
+        let letters = |presets: &[&AnimationPreset]| {
+            presets
+                .iter()
+                .any(|preset| matches!(preset.motion, Motion::Letters(_)))
+        };
+        let picture_in = animation_choices(AnimType::In, false);
+        let title_in = animation_choices(AnimType::In, true);
+        assert!(!picture_in.is_empty() && !letters(&picture_in));
+        assert!(letters(&title_in) && title_in.len() > picture_in.len());
+        assert!(animation_choices(AnimType::Loop, false).is_empty());
+        let loops = animation_choices(AnimType::Loop, true);
+        assert!(!loops.is_empty());
+        assert!(loops.iter().all(|preset| preset.kind == AnimType::Loop));
+        assert!(animation_choices(AnimType::Caption, true).is_empty());
+    }
 }

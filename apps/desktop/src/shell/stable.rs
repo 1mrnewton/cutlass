@@ -4,24 +4,14 @@
 //! preview draws the clip steadied as soon as it lands. Changing the level
 //! of a measured clip plans again without measuring.
 
-use cutlass_eval::{StableAsk, StableError, measure_camera, stable_ask};
-use cutlass_model::{MaterialRef, SegmentId, VideoStable};
+use cutlass_eval::{StableError, camera_measured, stable_ask, steady_clip};
+use cutlass_model::{MaterialRef, SegmentId};
 use cutlass_session::Request;
-use cutlass_store::{StableKey, load_camera_path, save_camera_path};
 
 use super::{Landing, Shell, ShellError};
 
 /// The job's label, which the inspector looks for to show its progress.
 pub(crate) const STABILIZE_JOB: &str = "Stabilize";
-
-fn key(ask: &StableAsk) -> StableKey {
-    StableKey {
-        source: ask.source.clone(),
-        start: ask.range.start,
-        duration: ask.range.duration,
-        rate: ask.rate,
-    }
-}
 
 impl Shell {
     /// The selected clip, when it is a movie that can be steadied.
@@ -56,21 +46,17 @@ impl Shell {
             })?;
             let ask = stable_ask(self.session_draft()?, Some(&root), &segment_id)
                 .map_err(|error| ShellError::Unavailable(error.to_string()))?;
-            if load_camera_path(&root, &key(&ask)).is_none() {
+            if !camera_measured(&root, &ask) {
                 let readers = self.readers.clone();
                 self.start_job(STABILIZE_JOB, move |progress| {
                     progress.stage("Processing");
-                    let measured = measure_camera(&readers, &ask, &mut |done| {
+                    let measured = steady_clip(&readers, &ask, &root, &mut |done| {
                         progress.fraction(done);
                         !progress.cancelled()
                     })
                     .map_err(|error| match error {
                         StableError::Stopped => None,
                         error => Some(error.to_string()),
-                    })
-                    .and_then(|path| {
-                        save_camera_path(&root, &key(&ask), &path)
-                            .map_err(|error| Some(error.to_string()))
                     });
                     let landing: Landing = Box::new(move |shell: &mut Shell| match measured {
                         Ok(()) => {
@@ -95,21 +81,10 @@ impl Shell {
     /// The selected clip's level, 0 when it is not steadied.
     #[must_use]
     pub fn stable_level(&self) -> i64 {
-        let Some(draft) = self.draft() else {
-            return 0;
-        };
-        let Some(segment_id) = self.selected() else {
-            return 0;
-        };
-        super::placed(draft, segment_id)
-            .and_then(
-                |(segment, _)| match draft.materials.get(segment.material_id.as_str()) {
-                    Some(MaterialRef::Video(video)) => video.stable.as_ref(),
-                    _ => None,
-                },
-            )
-            .filter(|stable| stable.is_on())
-            .map_or(0, |stable: &VideoStable| stable.level)
+        self.draft()
+            .zip(self.selected())
+            .and_then(|(draft, segment_id)| cutlass_editor::stable_level(draft, segment_id))
+            .unwrap_or(0)
     }
 
     /// How far the steadying job is, 0 to 1, while one runs.

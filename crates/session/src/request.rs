@@ -234,6 +234,9 @@ pub enum Request {
         owner: SegmentId,
         dependent: SegmentId,
     },
+    /// Drop every linkage pair `segment_id` is in, as owner or dependent.
+    /// A segment in no pair is refused.
+    Unlink { segment_id: SegmentId },
     /// Remove one segment. An owner takes its dependents with it when follow is on.
     Remove { segment_id: SegmentId },
     /// Store the reverse flag and the path on the video material. This does not seek.

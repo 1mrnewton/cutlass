@@ -1,6 +1,8 @@
 import AVFAudio
 import CoreGraphics
 import Foundation
+import UIKit
+import ImageIO
 import Observation
 import os
 
@@ -23,6 +25,8 @@ final class EditorModel {
         didSet { if playheadUs != oldValue, selectedClip != nil { refreshStage() } }
     }
     private(set) var picture: CGImage?
+    /// The project's cover picture, read again after each edit.
+    private(set) var coverImage: UIImage?
     private(set) var canvasAspect: CGFloat = 16 / 9
     /// The canvas ratios, Original first, as Rust sizes them for this project.
     private(set) var ratios: [CanvasRatio] = []
@@ -35,6 +39,9 @@ final class EditorModel {
     var selectedClip: String? {
         didSet { if selectedClip != oldValue { refreshStage(now: true) } }
     }
+    /// The clips picked with Multi-select, in the order picked; nil when
+    /// not picking. A tap on a clip adds or drops it.
+    var picked: [String]?
     /// The selected picture clip's box on the canvas, as the picture on
     /// screen shows it. Text and sound have none.
     private(set) var stage: Stage?
@@ -47,8 +54,6 @@ final class EditorModel {
     /// The selected clip's in and out animations. Clips that take none
     /// have nil.
     private(set) var animations: ClipAnimations?
-    /// The Animations panel's presets; they never change.
-    let animationList = animationPresets()
     /// How the selected clip stands at the playhead, for its clip tools.
     private(set) var clipState: ClipState?
     /// Whether clips on other rows move and go with the main clip under them.
@@ -75,6 +80,18 @@ final class EditorModel {
     var penPoints: [CGPoint] = []
     /// The Mask panel's shapes; they never change.
     let maskShapeList = maskShapes()
+    /// What hearing speech is doing now, for its banner; nil when nothing is.
+    var speech: SpeechWork?
+    /// The speech model is not on the phone: ask before its download.
+    var askSpeechModel = false
+    /// The clip that waits for the speech model's download.
+    var speechClip: String?
+    /// Hears the speech work under way, and keeps its Stop.
+    var speechListener: SpeechListener?
+    /// A clip being measured for Stabilize: its id and how far it is.
+    var steadying: (clip: String, fraction: Double)?
+    /// Hears the Stabilize job under way, and keeps its Stop.
+    var steadyListener: JobListener?
     /// Filter tile pictures by filter id, drawn by Rust once each.
     private(set) var posters: [String: CGImage] = [:]
 
@@ -101,7 +118,7 @@ final class EditorModel {
     private(set) var fonts: [Font] = []
     /// The Rust editor once open. Hidden while an export holds its thread,
     /// so nothing here waits on it.
-    private var editor: Editor? { exporting ? nil : opened }
+    var editor: Editor? { exporting ? nil : opened }
     private var opened: Editor?
     private(set) var exporting = false
     private var drawing = false
@@ -167,7 +184,7 @@ final class EditorModel {
         return try? editor.clipBar(clipId: id)
     }
 
-    private var clipUnderPlayhead: Clip? {
+    var clipUnderPlayhead: Clip? {
         lanes.first(where: \.main)?.clips.first { $0.covers(playheadUs) }
     }
 
@@ -473,6 +490,31 @@ final class EditorModel {
         try? editor?.text(clipId: clip)
     }
 
+    /// Start Multi-select with the selected clip picked.
+    func startPicking() {
+        picked = selectedClip.map { [$0] } ?? []
+        selectedClip = nil
+    }
+
+    /// Add `clip` to the picked clips, or drop it when it is there.
+    func togglePicked(_ clip: String) {
+        guard var list = picked else { return }
+        if let at = list.firstIndex(of: clip) { list.remove(at: at) } else { list.append(clip) }
+        picked = list
+    }
+
+    func deletePicked() {
+        guard let list = picked, !list.isEmpty else { return say("Pick clips to delete") }
+        edit { try $0.removeClips(clipIds: list) }
+        picked = nil
+    }
+
+    /// Copy the picked clips after the last of them, and pick the copies.
+    func duplicatePicked() {
+        guard let list = picked, !list.isEmpty else { return say("Pick clips to duplicate") }
+        edit { picked = try $0.duplicateClips(clipIds: list) }
+    }
+
     func deleteClip() {
         guard let clip = deleteTarget else {
             say("Select a clip to delete")
@@ -669,6 +711,66 @@ final class EditorModel {
         edit { selectedClip = try $0.addSticker(stickerId: id, atUs: at) }
     }
 
+    /// Your own stickers, kept for every project.
+    func ownStickers() -> [OwnStickerChoice] {
+        editor?.ownStickers() ?? []
+    }
+
+    /// Keep the picked files as your own stickers; one that does not read
+    /// says why.
+    func importOwnStickers(_ urls: [URL]) {
+        guard let editor else { return }
+        var added = 0
+        for url in urls {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            do {
+                _ = try editor.importOwnSticker(path: url.path(percentEncoded: false))
+                added += 1
+            } catch {
+                show(error)
+            }
+        }
+        if added > 0 { say(added == 1 ? "Added 1 sticker to Yours" : "Added \(added) stickers to Yours") }
+    }
+
+    func removeOwnSticker(_ fileName: String) {
+        do { try editor?.removeOwnSticker(fileName: fileName) } catch { show(error) }
+    }
+
+    /// Put one of your own stickers at the playhead and select it.
+    func addOwnSticker(_ fileName: String) {
+        let at = playheadUs
+        edit { selectedClip = try $0.addOwnSticker(fileName: fileName, atUs: at) }
+    }
+
+    /// The tile of one of your own stickers: a picture's first frame as
+    /// the system reads it, a Lottie one's pose drawn by Rust.
+    func ownStickerPoster(_ sticker: OwnStickerChoice) -> CGImage? {
+        let key = "own-sticker:" + sticker.path
+        if let image = posters[key] { return image }
+        guard let editor, !drawingPosters.contains(key) else { return nil }
+        drawingPosters.insert(key)
+        Task.detached(priority: .utility) {
+            let image: CGImage?
+            if sticker.lottie {
+                image = editor.ownStickerPoster(fileName: sticker.fileName, side: 128)?.image
+            } else {
+                let url = URL(fileURLWithPath: sticker.path) as CFURL
+                image = CGImageSourceCreateWithURL(url, nil).flatMap {
+                    CGImageSourceCreateThumbnailAtIndex($0, 0, [
+                        kCGImageSourceCreateThumbnailFromImageAlways: true,
+                        kCGImageSourceThumbnailMaxPixelSize: 128,
+                    ] as CFDictionary)
+                }
+            }
+            await MainActor.run {
+                if let image { self.posters[key] = image }
+            }
+        }
+        return nil
+    }
+
     /// Put a shape at the playhead and select it.
     func addShape(_ id: String) {
         let at = playheadUs
@@ -710,6 +812,22 @@ final class EditorModel {
                 await MainActor.run {
                     if let image { self.posters[key] = image }
                 }
+            }
+        }
+        return nil
+    }
+
+    /// A tile of the text panel's Effects or Bubble page, drawn once off
+    /// the main thread by Rust: a short text in its look.
+    func textTile(_ catalog: TextCatalog, _ id: String) -> CGImage? {
+        let key = "text:\(catalog):" + id
+        if let image = posters[key] { return image }
+        guard let editor, !drawingPosters.contains(key) else { return nil }
+        drawingPosters.insert(key)
+        Task.detached(priority: .utility) {
+            let image = (try? editor.textCatalogTile(catalog: catalog, id: id))?.image
+            await MainActor.run {
+                if let image { self.posters[key] = image }
             }
         }
         return nil
@@ -953,10 +1071,10 @@ final class EditorModel {
 
     /// Give the selected clip the in (`enter`) or out animation `id`, or
     /// clear that side with an empty id, as one undo step.
-    func setAnimation(enter: Bool, id: String, durationUs: Int64) {
+    func setAnimation(side: AnimationSide, id: String, durationUs: Int64) {
         guard let clip = selectedClip else { return }
         pause()
-        edit { try $0.setAnimation(clipId: clip, enter: enter, id: id, durationUs: durationUs) }
+        edit { try $0.setAnimationOn(clipId: clip, side: side, id: id, durationUs: durationUs) }
     }
 
     /// Put a main clip at `place` in the main row's order.
@@ -984,7 +1102,7 @@ final class EditorModel {
 
     /// Run one edit, save the project, and redraw. A refusal shows its reason
     /// and leaves the project as it was.
-    private func edit(save: Bool = true, _ change: (Editor) throws -> Void) {
+    func edit(save: Bool = true, _ change: (Editor) throws -> Void) {
         guard let editor else { return }
         do {
             try change(editor)
@@ -995,7 +1113,7 @@ final class EditorModel {
         reload()
     }
 
-    private func reload() {
+    func reload() {
         guard let editor else { return }
         edits += 1
         do {
@@ -1005,6 +1123,7 @@ final class EditorModel {
             ratios = try editor.ratios()
             background = try editor.background()
             linkage = try editor.linkageEnabled()
+            coverImage = try editor.coverFile().flatMap { UIImage(contentsOfFile: $0) }
         } catch {
             show(error)
         }

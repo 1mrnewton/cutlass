@@ -44,7 +44,7 @@ impl StillFormat {
 }
 
 /// JPEG quality out of 100.
-const JPEG_QUALITY: u8 = 92;
+pub(crate) const JPEG_QUALITY: u8 = 92;
 
 /// The short side, in pixels, of a picture drawn to be looked at; a
 /// smaller canvas is not made larger.
@@ -145,7 +145,12 @@ fn look_size(width: u32, height: u32) -> (u32, u32) {
 }
 
 /// `rgba` as a JPEG file at `quality` out of 100.
-fn jpeg(width: u32, height: u32, rgba: &[u8], quality: u8) -> Result<Vec<u8>, ExportError> {
+pub(crate) fn jpeg(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    quality: u8,
+) -> Result<Vec<u8>, ExportError> {
     // The encoder panics on a buffer that is not the picture's size.
     let samples = u64::from(width) * u64::from(height) * 4;
     if u64::try_from(rgba.len()).ok() != Some(samples) {
@@ -221,7 +226,7 @@ fn webp(
 
 /// `bytes` into `path`, on the disk before the call returns, so a crash
 /// after the rename cannot leave an empty picture.
-fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     let mut file = fs::File::create(path)?;
     file.write_all(bytes)?;

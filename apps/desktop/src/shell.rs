@@ -68,7 +68,8 @@ pub use offscreen::{LeftOut, OpenRenderer};
 mod proxy;
 pub use proxy::ProxyState;
 mod transition;
-pub use template::{SlotView, TemplateAsk, TemplateClip, TemplateText, template_card_id};
+pub use cutlass_editor::{SlotView, TemplateClip, TemplateText};
+pub use template::{TemplateAsk, template_card_id};
 pub use transition::TransitionDrop;
 mod matting;
 mod precompile;
@@ -856,8 +857,8 @@ pub struct Shell {
     settings: Settings,
     /// Where the settings are saved, and the generation on disk.
     settings_file: Option<(PathBuf, u64)>,
-    /// Where the looks saved with "Save as preset" are kept, and the looks.
-    presets_file: Option<PathBuf>,
+    /// The looks saved with "Save as preset", and their file.
+    saved_looks: cutlass_editor::LookShelf,
     /// Where the colour presets are kept, and the ones read from it.
     grades_file: Option<PathBuf>,
     saved_grades: Vec<cutlass_editor::SavedGrade>,
@@ -869,7 +870,6 @@ pub struct Shell {
     effects_folder: Option<PathBuf>,
     /// The assistant's notes, when this shell has a file for them.
     notes_file: Option<PathBuf>,
-    saved_looks: Vec<cutlass_editor::SavedLook>,
     /// Files dropped on the window, imported one job after another.
     waiting_imports: std::collections::VecDeque<PathBuf>,
     session: Option<Session>,
@@ -1099,14 +1099,13 @@ impl Shell {
             bars_cache: RefCell::new(None),
             settings,
             settings_file: None,
-            presets_file: None,
+            saved_looks: cutlass_editor::LookShelf::default(),
             grades_file: None,
             saved_grades: Vec::new(),
             stickers_folder: None,
             effects_folder: None,
             own_stickers: Vec::new(),
             notes_file: None,
-            saved_looks: Vec::new(),
             waiting_imports: std::collections::VecDeque::new(),
             session: None,
             outer: Vec::new(),
@@ -1438,10 +1437,7 @@ impl Shell {
     /// Read and save the looks kept with "Save as preset" at `path` from
     /// now on. A file that is not there yet holds none.
     pub fn keep_presets_file(&mut self, path: PathBuf) {
-        self.saved_looks = std::fs::read(&path)
-            .map(|bytes| cutlass_editor::read_looks(&bytes))
-            .unwrap_or_default();
-        self.presets_file = Some(path);
+        self.saved_looks = cutlass_editor::LookShelf::open(path);
     }
 
     /// Read and save the colour presets at `path` from now on. A file that
@@ -1497,6 +1493,7 @@ impl Shell {
             self.save_text_preset()?;
             let name = self
                 .saved_looks
+                .looks()
                 .last()
                 .map(|look| look.name.clone())
                 .unwrap_or_default();
@@ -1617,33 +1614,29 @@ impl Shell {
     /// The looks saved with "Save as preset", oldest first.
     #[must_use]
     pub fn saved_looks(&self) -> &[cutlass_editor::SavedLook] {
-        &self.saved_looks
+        self.saved_looks.looks()
     }
 
     /// Save the selected title's or caption's look as a preset, named
     /// after how many there are. It is kept for every project.
     pub fn save_text_preset(&mut self) -> Result<(), ShellError> {
         let segment_id = self.text_segment()?;
-        let name = format!("Preset {}", self.saved_looks.len() + 1);
-        let look = self
-            .session_draft()
-            .ok()
-            .and_then(|draft| {
-                let (segment, _) = locate(draft, &segment_id)?;
-                cutlass_editor::saved_look(draft, segment, &name)
-            })
-            .ok_or_else(|| ShellError::Unavailable("a preset is saved from text".to_owned()))?;
-        self.saved_looks.push(look);
-        self.write_presets()
+        let draft = self
+            .session
+            .as_ref()
+            .map(Session::draft)
+            .ok_or(ShellError::NoProject)?;
+        self.saved_looks
+            .keep(draft, &segment_id)
+            .map(|_| ())
+            .map_err(ShellError::Unavailable)
     }
 
     /// Forget saved preset `index`.
     pub fn delete_text_preset(&mut self, index: usize) -> Result<(), ShellError> {
-        if index >= self.saved_looks.len() {
-            return Err(ShellError::Unavailable("no such preset".to_owned()));
-        }
-        self.saved_looks.remove(index);
-        self.write_presets()
+        self.saved_looks
+            .forget(index)
+            .map_err(ShellError::Unavailable)
     }
 
     /// Give the selected title or caption saved preset `index`'s look, in
@@ -1652,18 +1645,13 @@ impl Shell {
     pub fn set_saved_preset(&mut self, index: usize) -> Result<(), ShellError> {
         let segment_id = self.text_segment()?;
         self.refuse_locked(&segment_id)?;
-        let Some(look) = self.saved_looks.get(index) else {
+        let Some(look) = self.saved_looks.looks().get(index).cloned() else {
             return Err(ShellError::Unavailable("no such preset".to_owned()));
         };
         let face = self.face.name().to_owned();
-        let line_width = self.draft().map_or(0.0, |draft| {
-            f64::from(if look.alignment >= 3 {
-                draft.canvas_config.height
-            } else {
-                draft.canvas_config.width
-            })
-        });
-        let look = look.clone();
+        let line_width = self
+            .draft()
+            .map_or(0.0, |draft| cutlass_editor::look_line_width(draft, &look));
         let mut requests = cutlass_editor::look_requests(&segment_id, &look, &face, line_width);
         // Each clip the look reaches glows with a glow of its own.
         for clip in self.styled_clips(segment_id) {
@@ -1684,19 +1672,6 @@ impl Shell {
             _ => requests,
         };
         self.apply_requests(&every)
-    }
-
-    fn write_presets(&self) -> Result<(), ShellError> {
-        let Some(path) = &self.presets_file else {
-            return Ok(());
-        };
-        let failed = |error: std::io::Error| {
-            ShellError::Unavailable(format!("the presets were not saved: {error}"))
-        };
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(failed)?;
-        }
-        std::fs::write(path, cutlass_editor::write_looks(&self.saved_looks)).map_err(failed)
     }
 
     /// Write the settings, when they have a file. Another window's write
@@ -7054,16 +7029,9 @@ impl Shell {
     pub fn set_blend(&mut self, mode: cutlass_effects::BlendMode) -> Result<(), ShellError> {
         let segment_id = self.picture_segment("a blend belongs on a picture")?;
         self.refuse_locked(&segment_id)?;
-        let material_id = if mode == cutlass_effects::BlendMode::SourceOver {
-            MaterialId::new("")
-        } else {
-            MaterialId::new(self.fresh("mix"))
-        };
-        self.apply(Request::SetBlend {
-            segment_id,
-            material_id,
-            mode: mode.package_id().to_owned(),
-        })
+        let request =
+            cutlass_editor::blend_request(&segment_id, mode, || MaterialId::new(self.fresh("mix")));
+        self.apply(request)
     }
 
     /// Turn the selected picture's Blend switch on or off. Off, it is drawn
@@ -7100,30 +7068,14 @@ impl Shell {
         let segment_id = self.adjust_segment()?;
         self.refuse_locked(&segment_id)?;
         let material_id = MaterialId::new(self.fresh("hsl"));
-        let now = self.inspection().map(|inspection| inspection.grade);
-        let [hue, saturation, lightness] = values;
-        let mut requests = vec![Request::SetHsl {
-            segment_id,
-            material_id,
+        let requests = cutlass_editor::hsl_requests(
+            self.session_draft()?,
+            &segment_id,
+            self.playhead,
             color,
-            hue,
-            saturation,
-            lightness,
-        }];
-        // A keyed slider plays its keys, so a change to one keys it here.
-        for (part, value) in (0_u8..).zip(values) {
-            let was = now
-                .as_ref()
-                .and_then(|grade| grade.hsl.get(usize::from(color)))
-                .and_then(|values| values.get(usize::from(part)))
-                .map(|was| f64::from(*was));
-            if was.is_some_and(|was| (was - value).abs() > 1e-6)
-                && let Some(key) =
-                    self.key_setting_here(KeyedSetting::Hsl(color, part), vec![value])
-            {
-                requests.push(key);
-            }
-        }
+            values,
+            material_id,
+        );
         self.apply_requests(&requests)
     }
 
@@ -7136,15 +7088,12 @@ impl Shell {
         let segment_id = self.adjust_segment()?;
         self.refuse_locked(&segment_id)?;
         let material_id = MaterialId::new(self.fresh("curves"));
-        self.apply(Request::SetCurve {
-            segment_id,
+        self.apply(cutlass_editor::curve_request(
+            &segment_id,
+            channel,
+            points,
             material_id,
-            channel: channel.key().to_owned(),
-            points: points
-                .iter()
-                .map(|(x, y)| [f64::from(*x), f64::from(*y)])
-                .collect(),
-        })
+        ))
     }
 
     /// Put the `.cube` file at `path` on the selected picture at full
@@ -7266,58 +7215,15 @@ impl Shell {
         let segment_id = self.picture_segment("a chroma key belongs on a picture")?;
         self.refuse_locked(&segment_id)?;
         let material_id = MaterialId::new(self.fresh("chroma"));
-        let was = self.inspection().and_then(|inspection| inspection.chroma);
-        let mut requests = vec![Request::SetChroma {
-            segment_id: segment_id.clone(),
+        let draft = self.draft().ok_or(ShellError::NoProject)?;
+        let requests = cutlass_editor::chroma_requests(
+            draft,
+            &segment_id,
+            self.playhead,
+            color,
+            [strength, shadow, feather, clean_up],
             material_id,
-            color: color.to_owned(),
-            strength,
-            shadow,
-            feather,
-            clean_up,
-        }];
-        let names = [KeyedSetting::ChromaStrength, KeyedSetting::ChromaShadow];
-        if color.is_empty() {
-            // Taking the key off takes its keys with it.
-            if let Some(segment) = self.selected_segment()
-                && names
-                    .iter()
-                    .any(|setting| cutlass_model::has_keys(segment, setting.names()))
-            {
-                requests.push(Request::SetKeyframes {
-                    segment_id,
-                    keyframes: segment
-                        .common_keyframes
-                        .iter()
-                        .filter(|group| {
-                            !names.iter().any(|setting| {
-                                setting.names().contains(&group.property_type.as_str())
-                            })
-                        })
-                        .cloned()
-                        .collect(),
-                });
-            }
-        } else {
-            // Each keyed part that changed is keyed here.
-            let parts = [
-                (
-                    KeyedSetting::ChromaStrength,
-                    strength,
-                    was.map(|was| was.strength),
-                ),
-                (
-                    KeyedSetting::ChromaShadow,
-                    shadow,
-                    was.map(|was| was.shadow),
-                ),
-            ];
-            for (setting, value, before) in parts {
-                if before.is_none_or(|before| (f64::from(before) - value).abs() > 1e-6) {
-                    requests.extend(self.key_setting_here(setting, vec![value]));
-                }
-            }
-        }
+        );
         self.apply_requests(&requests)
     }
 
@@ -7393,37 +7299,14 @@ impl Shell {
         let segment_id = self.adjust_segment()?;
         self.refuse_locked(&segment_id)?;
         let material_id = MaterialId::new(self.fresh("wheels"));
-        let setting = setting.held();
-        let now = self
-            .inspection()
-            .map(|inspection| inspection.grade.wheel(wheel));
-        let mut requests = vec![Request::SetWheel {
-            segment_id,
+        let requests = cutlass_editor::wheel_requests(
+            self.session_draft()?,
+            &segment_id,
+            self.playhead,
+            wheel,
+            setting,
             material_id,
-            wheel: wheel.key().to_owned(),
-            x: f64::from(setting.x),
-            y: f64::from(setting.y),
-            luma: f64::from(setting.luma),
-        }];
-        // A keyed puck or ring plays its keys, so a change to one keys it here.
-        if let Some(now) = now {
-            if (now.x, now.y) != (setting.x, setting.y)
-                && let Some(key) = self.key_setting_here(
-                    KeyedSetting::WheelPuck(wheel),
-                    vec![f64::from(setting.x), f64::from(setting.y)],
-                )
-            {
-                requests.push(key);
-            }
-            if now.luma != setting.luma
-                && let Some(key) = self.key_setting_here(
-                    KeyedSetting::WheelLuma(wheel),
-                    vec![f64::from(setting.luma)],
-                )
-            {
-                requests.push(key);
-            }
-        }
+        );
         self.apply_requests(&requests)
     }
 
@@ -10203,15 +10086,7 @@ fn next_face(names: &[String], current: &str) -> Option<String> {
 /// The speed curve `segment` runs on: its curve material's points, when it
 /// has two or more.
 fn speed_curve(draft: &Draft, segment: &Segment) -> Option<Vec<cutlass_model::SpeedPoint>> {
-    segment.extra_material_refs.iter().find_map(|material_id| {
-        let speed = draft
-            .materials
-            .speeds
-            .iter()
-            .find(|speed| &speed.id == material_id)?;
-        let points = &speed.curve_speed.as_ref()?.speed_points;
-        (speed.mode == cutlass_model::SpeedMode::Curve && points.len() >= 2).then(|| points.clone())
-    })
+    cutlass_model::segment_speed_curve(&draft.materials.speeds, segment)
 }
 
 fn letterbox_color(draft: &Draft, segment: &Segment) -> String {

@@ -15,6 +15,12 @@ struct TimelineStrip: View {
     @Binding var picked: [PhotosPickerItem]
     /// A tap on the button between two main clips, with the clip before it.
     var openCut: (String) -> Void = { _ in }
+    /// A tap on Cover, left of the main row.
+    var openCover: () -> Void = {}
+    /// A tap on "+ Add audio" or "+ Add text", shown while no row holds
+    /// that kind.
+    var addAudio: () -> Void = {}
+    var addText: () -> Void = {}
     @State private var dragStart: Int64?
     @State private var pinchStart: Double?
     /// A clip off main being moved, and how far the finger has gone.
@@ -54,6 +60,14 @@ struct TimelineStrip: View {
                                 }
                             }
                             .zIndex(movingIn(lane) ? 1 : 0)
+                    }
+                    if addRows > 0, !model.lanes.contains(where: { $0.kind == .audio }) {
+                        addRow("Add audio", icon: "audio", action: addAudio)
+                            .offset(x: origin)
+                    }
+                    if addRows > 0, !model.lanes.contains(where: { $0.kind == .text }) {
+                        addRow("Add text", icon: "text", action: addText)
+                            .offset(x: origin)
                     }
                 }
                 // The rows scroll up and down under the ruler, which stays.
@@ -113,6 +127,14 @@ struct TimelineStrip: View {
     /// The rows' whole height, with a gap below the last.
     private var rowsHeight: CGFloat {
         model.lanes.reduce(0) { $0 + rowHeight($1) + laneGap }
+            + CGFloat(addRows) * (34 + laneGap)
+    }
+
+    /// How many "+ Add" rows show under the others.
+    private var addRows: Int {
+        guard model.hasClips else { return 0 }
+        return (model.lanes.contains { $0.kind == .audio } ? 0 : 1)
+            + (model.lanes.contains { $0.kind == .text } ? 0 : 1)
     }
 
     /// `offset` kept between the top row at the top and the last row at
@@ -184,6 +206,8 @@ struct TimelineStrip: View {
                 }
             }
             if lane.main && !lane.clips.isEmpty {
+                coverButton
+                    .offset(x: origin - 96, y: (height - 40) / 2)
                 muteButton(lane)
                     .offset(x: origin - 50, y: (height - 40) / 2)
             }
@@ -202,6 +226,7 @@ struct TimelineStrip: View {
         _ clip: Clip, lane: Lane, index: Int, origin: CGFloat, height: CGFloat
     ) -> some View {
         let selected = model.selectedClip == clip.id
+        let picked = model.picked?.contains(clip.id) == true
         var left = origin + x(clip.startUs)
         var width = x(clip.durationUs)
         var shown = clip.durationUs
@@ -217,7 +242,7 @@ struct TimelineStrip: View {
         }
         let moved = moving?.id == clip.id ? moving?.offset ?? .zero : .zero
         return ClipBlock(
-            clip: clip, kind: lane.kind, selected: selected, height: height,
+            clip: clip, kind: lane.kind, selected: selected || picked, height: height,
             tiles: model.films[clip.id] ?? [], thumbs: model.thumbs, wave: model.waves[clip.id],
             trimmedLeft: trimming?.id == clip.id && trimming?.startEdge == true
                 ? min(trimming?.dx ?? 0, x(clip.durationUs) - 4) : 0
@@ -274,7 +299,11 @@ struct TimelineStrip: View {
         .offset(x: left + 1 + moved.width, y: moved.height)
         .onTapGesture {
             model.stopCoast()
-            model.selectedClip = clip.id
+            if model.picked != nil {
+                model.togglePicked(clip.id)
+            } else {
+                model.selectedClip = clip.id
+            }
         }
         .gesture(lane.locked ? nil : (lane.main ? reorder(clip) : nil))
         .gesture(lane.locked || lane.main ? nil : move(clip, row: index))
@@ -321,6 +350,40 @@ struct TimelineStrip: View {
             .background(Color(white: 0.17), in: RoundedRectangle(cornerRadius: 6))
         }
         .accessibilityLabel(lane.muted ? "Unmute clip audio" : "Mute clip audio")
+    }
+
+    /// A row with nothing on it yet: a button that adds the first clip of
+    /// its kind, from time zero.
+    private func addRow(_ label: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                HugeIcon(icon, size: 16)
+                Text("+ " + label).font(.footnote)
+            }
+            .foregroundStyle(.white.opacity(0.75))
+            .padding(.horizontal, 12)
+            .frame(height: 34)
+            .background(Color(white: 0.15), in: RoundedRectangle(cornerRadius: 6))
+        }
+        .accessibilityLabel(label)
+    }
+
+    /// Cover, left of the sound switch: the cover when there is one.
+    private var coverButton: some View {
+        Button(action: openCover) {
+            ZStack {
+                if let image = model.coverImage {
+                    Image(uiImage: image).resizable().scaledToFill()
+                        .overlay(Color.black.opacity(0.35))
+                }
+                Text("Cover").font(.system(size: 10, weight: .semibold))
+            }
+            .foregroundStyle(.white.opacity(0.9))
+            .frame(width: 40, height: 40)
+            .background(Color(white: 0.17))
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+        }
+        .accessibilityLabel("Cover")
     }
 
     /// A white tab on one end of the selected clip. Dragging it trims that end.

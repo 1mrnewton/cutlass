@@ -8,24 +8,30 @@
 mod act;
 mod animation;
 mod append;
+mod blend_edit;
 mod caption_list;
 mod caption_presets;
 mod caption_replace;
 mod caption_words;
 mod catalog;
+mod chroma_edit;
+mod clip_link;
 mod clip_rules;
 mod clipboard;
 mod compound_text;
 mod controls;
 mod drag_keys;
+mod effect_controls;
 mod effect_shelf;
 mod filmstrip;
 mod fling;
 mod freeze;
 mod fresh_ids;
 mod gesture;
+mod grade_edit;
 mod group_move;
 mod hit;
+mod inside;
 mod inspector;
 mod keys;
 mod lane;
@@ -41,12 +47,16 @@ mod saved_grade;
 mod saved_look;
 mod shape_shelf;
 mod snap;
+mod speed_graph;
+mod stable_level;
 mod stage;
 mod sticker_place;
 mod subtitles;
 mod sync;
 mod template_fill;
+mod template_freeze;
 mod template_places;
+mod template_view;
 mod text_catalog;
 mod text_effect;
 mod title;
@@ -57,8 +67,9 @@ mod view_zoom;
 mod zoom;
 
 pub use act::{can_cut_at, clip_under, delete_side, frame_margin};
-pub use animation::{ClipAnimation, ClipAnimations, clip_animations};
+pub use animation::{ClipAnimation, ClipAnimations, animation_choices, clip_animations};
 pub use append::{Append, AppendLane, append_placement, free_row, material_span};
+pub use blend_edit::{blend_request, clip_blend};
 pub use caption_list::{
     CaptionListMiss, CaptionRow, NEW_CAPTION_GAP, NEW_CAPTION_LENGTH, NEW_CAPTION_TEXT, Paragraph,
     add_after_requests, caption_case_requests, caption_paragraphs, caption_rows,
@@ -75,11 +86,16 @@ pub use caption_words::{
     LINE_BREAK, breaks_before, cased_words, join_words, retype_word, toggle_line_break,
 };
 pub use catalog::{catalog_entries, catalog_search, is_bundled};
+pub use chroma_edit::{chroma_requests, clip_chroma};
+pub use clip_link::{clip_linked, link_requests};
 pub use clip_rules::{can_turn, magnet_request};
 pub use clipboard::{ClipboardMiss, CopiedClip, copy_clips, paste_requests, rehome};
 pub use compound_text::{CompoundText, compound_text_request, compound_texts};
 pub use controls::{MAX_VOLUME, SPEED_MARKS, speed_at, speed_position, volume_at, volume_position};
 pub use drag_keys::DragKeys;
+pub use effect_controls::{
+    control_label, effect_control_key, effect_control_request, effect_controls, effect_preset_time,
+};
 pub use effect_shelf::{
     ADJUSTMENT_CARD, ClipEffect, EFFECT_CARD_PREFIX, EFFECT_LENGTH, EffectCard, EffectPlace,
     FILTER_CARD_PREFIX, carries_clip_effects, effect_cards, effect_categories, effect_of_card,
@@ -96,8 +112,13 @@ pub use gesture::{
     DropGesture, DropOutcome, GestureError, GestureOutcome, MoveGesture, Placement, TrimGesture,
     TrimPlan, drop_gesture, move_gesture, placement, trim_gesture,
 };
+pub use grade_edit::{
+    clip_grade, curve_request, grade_add_point, grade_curve_points, grade_move_point,
+    grade_remove_point, hsl_requests, wheel_requests,
+};
 pub use group_move::{ClipMove, MovePlan, NewLane, move_requests, plan_move, plan_move_between};
 pub use hit::{BadScale, Hit, Pointer, TimelineScale, hit_test};
+pub use inside::with_inside;
 pub use inspector::{
     BACKGROUND_ALPHA_START, BACKGROUND_ROUND_START, CURVE_START, GLOW_RANGE_START,
     GLOW_STRENGTH_START, LetterCase, OUTLINE_START, Panel, RAYS_RANGE_START, RAYS_STRENGTH_START,
@@ -106,8 +127,8 @@ pub use inspector::{
     stored_position, text_look, text_look_at, volume_db,
 };
 pub use keys::{
-    ClipKeys, KeyGraph, clip_keys, key_graphs, move_key, move_keys, remove_key, remove_keys,
-    value_keys,
+    ClipKeys, KeyGraph, clip_keys, key_graphs, key_here, move_key, move_keys, remove_key,
+    remove_keys, value_keys,
 };
 pub use lane::{Lane, lane_category, lanes, lanes_for};
 pub use library::{
@@ -134,15 +155,20 @@ pub use ripple::{close_gap, gap_at, ripple_delete};
 pub use ruler::{RulerStep, Tick, clock, ruler_step, ruler_ticks, zoom_ceiling};
 pub use saved_grade::{SavedGrade, grade_request, read_grades, saved_grade, write_grades};
 pub use saved_look::{
-    SavedBox, SavedGlow, SavedLook, look_glow_request, look_requests, read_looks, saved_look,
-    write_looks,
+    LookShelf, SavedBox, SavedGlow, SavedLook, look_glow_request, look_line_width, look_requests,
+    read_looks, saved_look, write_looks,
 };
 pub use shape_shelf::{DRAW_CARD, PEN_CARD, SHAPE_CARD_PREFIX, shape_cards, shape_of_card};
 pub use snap::{SnapKind, SnapTarget, snap, snap_span, transition_middle};
+pub use speed_graph::{
+    EVEN_CURVE, FASTEST_CURVE_SPEED, MOST_CURVE_POINTS, SLOWEST_CURVE_SPEED, add_curve_point,
+    curve_height, curve_point_near, curve_speed_of_height, drag_curve_point, remove_curve_point,
+};
+pub use stable_level::stable_level;
 pub use stage::{
     MAX_SCALE, MIN_SCALE, NoText, Pose, SCALE_REACH, SNAP_REACH, StageAlign, StageBox,
-    StageGesture, StageGuides, StageStep, TURN_REACH, TextSizes, canvas_size, keyed_pose,
-    stage_align, stage_box, stage_gesture, stage_pick,
+    StageGesture, StageGuides, StageStep, TURN_REACH, TextSizes, canvas_size, clip_pose,
+    keyed_pose, pose_requests, stage_align, stage_box, stage_gesture, stage_pick,
 };
 pub use sticker_place::{
     STICKER_LENGTH, STICKER_SCALE, StickerFile, StickerPlace, sticker_length, sticker_requests,
@@ -154,9 +180,11 @@ pub use template_fill::{
     slot_framing_request, slot_sound_requests, template_clip_fill_requests, template_clip_requests,
     template_fill_requests, template_inside_requests,
 };
+pub use template_freeze::{FreezeFollow, follow_freeze, template_freeze_follows};
 pub use template_places::{
     template_add_place_requests, template_flexible, template_remove_place_requests,
 };
+pub use template_view::{SlotView, TemplateClip, TemplateText, template_badge, template_view};
 pub use text_catalog::{
     BUBBLE_CATEGORIES, BUBBLE_LOOKS, BubbleLook, CatalogTile, TILE_SIDE, bubble_look_of,
     bubble_look_requests, catalog_shows, tile_session,

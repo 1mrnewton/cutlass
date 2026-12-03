@@ -11,6 +11,7 @@ struct FullScreenPreview: View {
     @State private var controls = true
     /// The bar's time while a finger is on it.
     @State private var dragging: Double?
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         ZStack {
@@ -46,6 +47,10 @@ struct FullScreenPreview: View {
         .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { controls.toggle() } }
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
+        .onGeometryChange(for: CGSize.self, of: \.size) { size in
+            model.showPreview(in: size, scale: displayScale, full: true)
+        }
+        .onDisappear { model.showPreview(in: nil, scale: displayScale, full: true) }
     }
 
     private var bar: some View {

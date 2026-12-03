@@ -40,6 +40,7 @@ struct EditorScreen: View {
     @State private var timelineShown: CGFloat = 0
     /// The preview's height when the grip's drag began.
     @State private var resizeFrom: CGFloat?
+    @Environment(\.displayScale) private var displayScale
 
     /// The height last dragged to, kept while the app runs, so the next
     /// project opens with it, as the desktop keeps its split.
@@ -241,7 +242,10 @@ struct EditorScreen: View {
         .modifier(PreviewBox(height: previewHeight))
         // A box larger than the preview stays inside it.
         .clipped()
-        .onGeometryChange(for: CGFloat.self, of: \.size.height) { previewShown = $0 }
+        .onGeometryChange(for: CGSize.self, of: \.size) { size in
+            previewShown = size.height
+            model.showPreview(in: size, scale: displayScale)
+        }
     }
 
     /// The grip over the timeline: drag it up for a taller timeline, down

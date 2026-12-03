@@ -2578,6 +2578,13 @@ impl Editor {
         self.run(|host| host.is_playing())
     }
 
+    /// Draw pictures no larger than `width` by `height` pixels, the box
+    /// the preview shows them in, in screen pixels; zero draws the whole
+    /// canvas. A phone shows a 4K canvas in a box a tenth its size.
+    pub fn show_preview_at(&self, width: u32, height: u32) -> Result<(), EditorError> {
+        self.run(move |host| host.show_preview_at(width, height))
+    }
+
     /// The picture at `time_us`. The first one waits for the GPU to open,
     /// on the calling thread, so the editor answers other calls meanwhile.
     pub fn frame(&self, time_us: i64) -> Result<Frame, EditorError> {

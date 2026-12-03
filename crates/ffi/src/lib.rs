@@ -770,6 +770,12 @@ impl PhoneHost {
         }
     }
 
+    /// Draw pictures no larger than `width` by `height` pixels, the box
+    /// the shell shows them in; zero draws the whole canvas.
+    pub fn show_preview_at(&mut self, width: u32, height: u32) {
+        self.preview.show_at(width, height);
+    }
+
     /// Whether the last picture showed a clip at an earlier time than asked
     /// for, because play did not wait for it.
     #[must_use]
@@ -3975,7 +3981,8 @@ mod tests {
     }
 
     #[test]
-    fn the_frame_shows_the_imported_picture_and_a_negative_time_is_refused() {
+    fn the_frame_shows_the_imported_picture_no_larger_than_its_box_and_a_negative_time_is_refused()
+    {
         let temp = Temp::new();
         let roots = Roots::new(&temp);
         let mut host = roots.create();
@@ -4002,6 +4009,25 @@ mod tests {
             host.frame(Micros(-1)),
             Err(FfiError::Frame { .. })
         ));
+
+        // A smaller box draws the picture shrunk, keeping its shape; a box
+        // larger than the canvas draws it whole.
+        host.apply(
+            host.revision(),
+            &[Request::SetCanvasSize {
+                width: 32,
+                height: 16,
+                ratio: "2:1".to_owned(),
+            }],
+        )
+        .unwrap();
+        host.show_preview_at(8, 8);
+        let small = host.frame(Micros(500_000)).unwrap();
+        assert_eq!((small.width, small.height), (8, 4));
+        assert_eq!(small.rgba.len(), 8 * 4 * 4);
+        host.show_preview_at(100, 100);
+        let whole = host.frame(Micros(500_000)).unwrap();
+        assert_eq!((whole.width, whole.height), (32, 16));
     }
 
     #[test]

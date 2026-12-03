@@ -5,6 +5,9 @@
 //! frame over as layers; [`cutlass_render`] draws them on the phone's GPU
 //! (Metal on Apple) and the canvas is read back for the shell to show.
 //! There is no CPU fallback: a phone without a GPU device gets an error.
+//! A shell that says how large it shows the picture gets it no larger than
+//! that, drawn shrunk on the GPU: a 4K canvas read back whole every frame
+//! is most of a phone's play time.
 //! Every preview in the process draws on the one renderer [`crate::gpu`]
 //! opens.
 
@@ -33,6 +36,8 @@ struct Drawn {
     draft: String,
     revision: u64,
     time: Micros,
+    /// The box it was drawn for.
+    shown: Option<(u32, u32)>,
 }
 
 /// The readers, the open clips and the GPU behind [`crate::PhoneHost::frame`].
@@ -45,6 +50,9 @@ pub struct Preview {
     last: Option<(Drawn, Picture)>,
     /// The last picture showed a clip early. See [`Preview::pending`].
     pending: bool,
+    /// The most pixels the shell shows the picture at, each way; `None`
+    /// draws the whole canvas.
+    shown: Option<(u32, u32)>,
 }
 
 impl Preview {
@@ -63,7 +71,15 @@ impl Preview {
             canvas: None,
             last: None,
             pending: false,
+            shown: None,
         }
+    }
+
+    /// Draw pictures no larger than `width` by `height` pixels, the box the
+    /// shell shows them in, keeping the canvas's shape; zero either way
+    /// draws the whole canvas.
+    pub fn show_at(&mut self, width: u32, height: u32) {
+        self.shown = (width > 0 && height > 0).then_some((width, height));
     }
 
     /// The readers playback mixes sound with.
@@ -135,6 +151,7 @@ impl Preview {
             draft: session.draft().id.to_string(),
             revision: session.revision(),
             time,
+            shown: self.shown,
         };
         if let Some((drawn, picture)) = &self.last
             && *drawn == key
@@ -158,7 +175,7 @@ impl Preview {
         let Some(renderer) = self.renderer.as_deref() else {
             return Err(drawing(RenderError::NoDevice("not opened".to_owned())));
         };
-        let size = (layers.width, layers.height);
+        let size = fitted((layers.width, layers.height), self.shown);
         if self
             .canvas
             .as_ref()
@@ -172,16 +189,37 @@ impl Preview {
                 height: size.1,
             }));
         };
-        renderer.draw_frame(canvas, &layers).map_err(drawing)?;
+        if size == (layers.width, layers.height) {
+            renderer.draw_frame(canvas, &layers).map_err(drawing)?;
+        } else {
+            renderer
+                .draw_frame_scaled(canvas, &layers)
+                .map_err(drawing)?;
+        }
         let picture = Picture {
             width: size.0,
             height: size.1,
             rgba: renderer.read(canvas).map_err(drawing)?,
         };
         self.pending = stale;
-        self.last = (!stale).then(|| (key, picture.clone()));
+        // Play never asks for the same time twice, so only a paused
+        // picture is worth its copy.
+        self.last = (!stale && patient).then(|| (key, picture.clone()));
         Ok(picture)
     }
+}
+
+/// `canvas` shrunk to fit inside `shown`, keeping its shape; never larger.
+fn fitted(canvas: (u32, u32), shown: Option<(u32, u32)>) -> (u32, u32) {
+    let Some((width, height)) = shown else {
+        return canvas;
+    };
+    let scale = (f64::from(width) / f64::from(canvas.0.max(1)))
+        .min(f64::from(height) / f64::from(canvas.1.max(1)));
+    if scale >= 1.0 {
+        return canvas;
+    }
+    cutlass_render::preview_size(canvas, scale)
 }
 
 fn drawing(error: RenderError) -> FfiError {

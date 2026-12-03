@@ -123,6 +123,12 @@ final class EditorModel {
     private(set) var exporting = false
     private var drawing = false
     private var waiting: Int64?
+    /// The preview's box and the full screen's, in screen pixels: Rust
+    /// draws pictures no larger than the one showing.
+    private var inlineBox: (width: UInt32, height: UInt32) = (0, 0)
+    private var fullBox: (width: UInt32, height: UInt32)?
+    /// The box Rust was last told, so it is told only of a change.
+    private var toldBox: (width: UInt32, height: UInt32) = (0, 0)
     private var playback: Task<Void, Never>?
     /// The strip sliding on after a swipe.
     private var coasting: Task<Void, Never>?
@@ -1216,13 +1222,33 @@ final class EditorModel {
 
     // MARK: Picture
 
+    /// The preview shows pictures `size` points large at `scale` pixels a
+    /// point; `full` for the full screen, nil when it closes.
+    func showPreview(in size: CGSize?, scale: CGFloat, full: Bool = false) {
+        let pixels = size.map { size in
+            (width: UInt32(max(0, (size.width * scale).rounded())),
+             height: UInt32(max(0, (size.height * scale).rounded())))
+        }
+        if full {
+            fullBox = pixels
+        } else if let pixels {
+            inlineBox = pixels
+        }
+        let shown = fullBox ?? inlineBox
+        if shown != toldBox { draw() }
+    }
+
     private func draw() {
         waiting = playheadUs
         guard !drawing, let editor, let time = waiting else { return }
         waiting = nil
         drawing = true
         let box = placed
+        let shown = fullBox ?? inlineBox
+        let resize = shown != toldBox ? shown : nil
+        toldBox = shown
         Task.detached(priority: .userInitiated) {
+            if let resize { try? editor.showPreviewAt(width: resize.width, height: resize.height) }
             let result = Result { try editor.frame(timeUs: time) }
             await MainActor.run {
                 switch result {

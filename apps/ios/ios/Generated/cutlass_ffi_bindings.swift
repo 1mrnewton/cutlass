@@ -1183,6 +1183,13 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func shapeStyle(clipId: String) throws  -> ShapeStyle?
     
     /**
+     * Draw pictures no larger than `width` by `height` pixels, the box
+     * the preview shows them in, in screen pixels; zero draws the whole
+     * canvas. A phone shows a 4K canvas in a box a tenth its size.
+     */
+    func showPreviewAt(width: UInt32, height: UInt32) throws 
+    
+    /**
      * Cut a clip at `at_us`. Returns the right piece's id.
      */
     func split(clipId: String, atUs: Int64) throws  -> String
@@ -3052,6 +3059,21 @@ open func shapeStyle(clipId: String)throws  -> ShapeStyle?  {
         FfiConverterString.lower(clipId),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * Draw pictures no larger than `width` by `height` pixels, the box
+     * the preview shows them in, in screen pixels; zero draws the whole
+     * canvas. A phone shows a 4K canvas in a box a tenth its size.
+     */
+open func showPreviewAt(width: UInt32, height: UInt32)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_show_preview_at(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt32.lower(width),
+        FfiConverterUInt32.lower(height),uniffiCallStatus
+    )
+}
 }
     
     /**
@@ -14896,6 +14918,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_shape_style() != 58512) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_show_preview_at() != 60770) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_split() != 36702) {

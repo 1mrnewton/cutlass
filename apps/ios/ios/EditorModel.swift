@@ -47,8 +47,6 @@ final class EditorModel {
     /// The selected clip's in and out animations. Clips that take none
     /// have nil.
     private(set) var animations: ClipAnimations?
-    /// The Animations panel's presets; they never change.
-    let animationList = animationPresets()
     /// How the selected clip stands at the playhead, for its clip tools.
     private(set) var clipState: ClipState?
     /// Whether clips on other rows move and go with the main clip under them.
@@ -961,10 +959,10 @@ final class EditorModel {
 
     /// Give the selected clip the in (`enter`) or out animation `id`, or
     /// clear that side with an empty id, as one undo step.
-    func setAnimation(enter: Bool, id: String, durationUs: Int64) {
+    func setAnimation(side: AnimationSide, id: String, durationUs: Int64) {
         guard let clip = selectedClip else { return }
         pause()
-        edit { try $0.setAnimation(clipId: clip, enter: enter, id: id, durationUs: durationUs) }
+        edit { try $0.setAnimationOn(clipId: clip, side: side, id: id, durationUs: durationUs) }
     }
 
     /// Put a main clip at `place` in the main row's order.

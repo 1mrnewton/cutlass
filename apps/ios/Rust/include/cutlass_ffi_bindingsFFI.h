@@ -603,6 +603,11 @@ void uniffi_cutlass_ffi_bindings_fn_method_editor_set_adjust(uint64_t ptr, RustB
 void uniffi_cutlass_ffi_bindings_fn_method_editor_set_animation(uint64_t ptr, RustBuffer clip_id, int8_t enter, RustBuffer id, int64_t duration_us, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_ANIMATION_ON
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_ANIMATION_ON
+void uniffi_cutlass_ffi_bindings_fn_method_editor_set_animation_on(uint64_t ptr, RustBuffer clip_id, RustBuffer side, RustBuffer id, int64_t duration_us, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_BACKGROUND
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_BACKGROUND
 void uniffi_cutlass_ffi_bindings_fn_method_editor_set_background(uint64_t ptr, RustBuffer background, RustCallStatus *_Nonnull out_status
@@ -901,6 +906,11 @@ void uniffi_cutlass_ffi_bindings_fn_method_speechprogress_stage(uint64_t ptr, Ru
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_SPEECHPROGRESS_FRACTION
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_SPEECHPROGRESS_FRACTION
 int8_t uniffi_cutlass_ffi_bindings_fn_method_speechprogress_fraction(uint64_t ptr, float done, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_ANIMATION_CHOICES
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_ANIMATION_CHOICES
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_animation_choices(RustBuffer side, int8_t title, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_ANIMATION_PRESETS
@@ -1438,6 +1448,12 @@ void ffi_cutlass_ffi_bindings_rust_future_free_void(uint64_t handle
 #ifndef UNIFFI_FFIDEF_FFI_CUTLASS_FFI_BINDINGS_RUST_FUTURE_COMPLETE_VOID
 #define UNIFFI_FFIDEF_FFI_CUTLASS_FFI_BINDINGS_RUST_FUTURE_COMPLETE_VOID
 void ffi_cutlass_ffi_bindings_rust_future_complete_void(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_ANIMATION_CHOICES
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_ANIMATION_CHOICES
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_animation_choices(void
+    
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_ANIMATION_PRESETS
@@ -2109,6 +2125,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_set_adjust(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_ANIMATION
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_ANIMATION
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_set_animation(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_ANIMATION_ON
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_ANIMATION_ON
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_set_animation_on(void
     
 );
 #endif

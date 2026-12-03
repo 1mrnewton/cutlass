@@ -1011,6 +1011,12 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func setAnimation(clipId: String, enter: Bool, id: String, durationUs: Int64) throws 
     
     /**
+     * Give the clip `side`'s animation `id`, `duration_us` long (a loop's
+     * is one round), or clear that side with an empty id. One undo step.
+     */
+    func setAnimationOn(clipId: String, side: AnimationSide, id: String, durationUs: Int64) throws 
+    
+    /**
      * Fill the canvas around the main pictures, as one undo step.
      */
     func setBackground(background: Background) throws 
@@ -2243,6 +2249,22 @@ open func setAnimation(clipId: String, enter: Bool, id: String, durationUs: Int6
             self.uniffiCloneHandle(),
         FfiConverterString.lower(clipId),
         FfiConverterBool.lower(enter),
+        FfiConverterString.lower(id),
+        FfiConverterInt64.lower(durationUs),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Give the clip `side`'s animation `id`, `duration_us` long (a loop's
+     * is one round), or clear that side with an empty id. One undo step.
+     */
+open func setAnimationOn(clipId: String, side: AnimationSide, id: String, durationUs: Int64)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_animation_on(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterTypeAnimationSide_lower(side),
         FfiConverterString.lower(id),
         FfiConverterInt64.lower(durationUs),uniffiCallStatus
     )
@@ -3845,21 +3867,39 @@ public struct ClipAnimations: Equatable, Hashable {
     public var outId: String
     public var outUs: Int64
     /**
+     * The loop, which plays the whole clip a round each `loop_us`.
+     */
+    public var loopId: String
+    public var loopUs: Int64
+    /**
      * The clip's length, which the two share.
      */
     public var lengthUs: Int64
+    /**
+     * A title: it takes a loop and the animations that move its letters.
+     */
+    public var title: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(inId: String, inUs: Int64, outId: String, outUs: Int64, 
         /**
+         * The loop, which plays the whole clip a round each `loop_us`.
+         */loopId: String, loopUs: Int64, 
+        /**
          * The clip's length, which the two share.
-         */lengthUs: Int64) {
+         */lengthUs: Int64, 
+        /**
+         * A title: it takes a loop and the animations that move its letters.
+         */title: Bool) {
         self.inId = inId
         self.inUs = inUs
         self.outId = outId
         self.outUs = outUs
+        self.loopId = loopId
+        self.loopUs = loopUs
         self.lengthUs = lengthUs
+        self.title = title
     }
 
     
@@ -3882,7 +3922,10 @@ public struct FfiConverterTypeClipAnimations: FfiConverterRustBuffer {
                 inUs: FfiConverterInt64.read(from: &buf), 
                 outId: FfiConverterString.read(from: &buf), 
                 outUs: FfiConverterInt64.read(from: &buf), 
-                lengthUs: FfiConverterInt64.read(from: &buf)
+                loopId: FfiConverterString.read(from: &buf), 
+                loopUs: FfiConverterInt64.read(from: &buf), 
+                lengthUs: FfiConverterInt64.read(from: &buf), 
+                title: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -3891,7 +3934,10 @@ public struct FfiConverterTypeClipAnimations: FfiConverterRustBuffer {
         FfiConverterInt64.write(value.inUs, into: &buf)
         FfiConverterString.write(value.outId, into: &buf)
         FfiConverterInt64.write(value.outUs, into: &buf)
+        FfiConverterString.write(value.loopId, into: &buf)
+        FfiConverterInt64.write(value.loopUs, into: &buf)
         FfiConverterInt64.write(value.lengthUs, into: &buf)
+        FfiConverterBool.write(value.title, into: &buf)
     }
 }
 
@@ -6912,6 +6958,85 @@ public func FfiConverterTypeWave_lower(_ value: Wave) -> RustBuffer {
 
 
 /**
+ * A side of the Animation panel.
+ */
+
+public enum AnimationSide: Equatable, Hashable {
+    
+    case `in`
+    case out
+    /**
+     * Plays the whole clip, a round at a time; a title's only.
+     */
+    case loop
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension AnimationSide: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAnimationSide: FfiConverterRustBuffer {
+    typealias SwiftType = AnimationSide
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AnimationSide {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .`in`
+        
+        case 2: return .out
+        
+        case 3: return .loop
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AnimationSide, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .`in`:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .out:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .loop:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAnimationSide_lift(_ buf: RustBuffer) throws -> AnimationSide {
+    return try FfiConverterTypeAnimationSide.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAnimationSide_lower(_ value: AnimationSide) -> RustBuffer {
+    return FfiConverterTypeAnimationSide.lower(value)
+}
+
+
+
+/**
  * What fills the canvas around the main pictures.
  */
 
@@ -9311,6 +9436,19 @@ fileprivate struct FfiConverterSequenceTypeWave: FfiConverterRustBuffer {
     }
 }
 /**
+ * What `side` offers a clip, in order after None; a `title` also takes
+ * the animations that move its letters, and alone takes a loop.
+ */
+public func animationChoices(side: AnimationSide, title: Bool) -> [AnimationPreset]  {
+    return try!  FfiConverterSequenceTypeAnimationPreset.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_animation_choices(
+        FfiConverterTypeAnimationSide_lower(side),
+        FfiConverterBool.lower(title),uniffiCallStatus
+    )
+})
+}
+/**
  * The Animations panel's presets, in its order after None.
  */
 public func animationPresets() -> [AnimationPreset]  {
@@ -9914,6 +10052,9 @@ private let initializationResult: InitializationResult = {
     if bindings_contract_version != scaffolding_contract_version {
         return InitializationResult.contractVersionMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_animation_choices() != 54270) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_func_animation_presets() != 32729) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -10248,6 +10389,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_animation() != 15913) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_animation_on() != 60433) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_background() != 52021) {

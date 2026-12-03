@@ -77,6 +77,7 @@ pub fn remove_beat(
 ///
 /// A source range keeps the stored source time. Without one, a beat is an
 /// offset from zero, and the right piece measures it from its new start.
+/// A clip played backward has its late beats on the left piece.
 /// A material shared with another clip stays on the left piece.
 pub(super) fn split_beats(
     draft: &mut Draft,
@@ -104,27 +105,39 @@ pub(super) fn split_beats(
     let beats = user_beats(&draft.materials.beats[index]);
     let mut stay = Vec::new();
     let mut moved = Vec::new();
-    let cut = right
+    let backward = left.reverse;
+    let (early, late) = if backward {
+        (&*right, &*left)
+    } else {
+        (&*left, &*right)
+    };
+    let cut = late
         .source_range
         .as_ref()
         .map(|range| range.start.0)
-        .filter(|_| left.source_range.is_some());
+        .filter(|_| early.source_range.is_some());
+    let early = early.target.duration.0;
     for beat in beats {
         if let Some(cut) = cut {
-            if beat < cut {
+            if (beat < cut) != backward {
                 stay.push(beat);
             } else {
                 moved.push(beat);
             }
             continue;
         }
-        if beat < left.target.duration.0 {
-            stay.push(beat);
+        let (near, far) = if backward {
+            (&mut moved, &mut stay)
+        } else {
+            (&mut stay, &mut moved)
+        };
+        if beat < early {
+            near.push(beat);
             continue;
         }
-        match beat.checked_sub(left.target.duration.0) {
-            Some(next) => moved.push(next),
-            None => stay.push(beat),
+        match beat.checked_sub(early) {
+            Some(next) => far.push(next),
+            None => near.push(beat),
         }
     }
     right.extra_material_refs.retain(|id| id != &material_id);
@@ -391,6 +404,41 @@ mod tests {
             session.apply(session.revision(), &[remove(200_000)]),
             Err(EditError::LockedTrack)
         );
+    }
+
+    #[test]
+    fn a_reversed_split_keeps_every_beat_at_its_time() {
+        for source in [Some(TimeRange::new(0, 1_000_000)), None] {
+            let mut draft = open().draft().clone();
+            draft.tracks[1].segments[0].reverse = true;
+            draft.tracks[1].segments[0].source_range = source;
+            let mut session = Session::open(draft);
+            session
+                .apply(0, &[beat(200_000, "beats"), beat(700_000, "unused")])
+                .unwrap();
+            let times = |session: &Session| {
+                let mut times: Vec<i64> = cutlass_model::visible_beats(session.draft())
+                    .iter()
+                    .map(|beat| beat.time.0)
+                    .collect();
+                times.sort_unstable();
+                times
+            };
+            let before = times(&session);
+            assert_eq!(before.len(), 2);
+            session
+                .apply(
+                    1,
+                    &[Request::Split {
+                        segment_id: SegmentId::new("clip"),
+                        at: Micros(session.draft().tracks[1].segments[0].target.start.0 + 500_000),
+                        right_id: SegmentId::new("right"),
+                    }],
+                )
+                .unwrap();
+            assert_eq!(times(&session), before);
+            assert_eq!(session.draft().materials.beats.len(), 2);
+        }
     }
 
     #[test]

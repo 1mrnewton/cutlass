@@ -102,6 +102,7 @@ extension ToolKind {
         case .multiSelect: "multiSelect"
         case .deselectAll: "deselectAll"
         case .effectSettings: "settings"
+        case .chromaKey: "eraser"
         }
     }
 }

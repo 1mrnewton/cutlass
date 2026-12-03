@@ -20,6 +20,7 @@ use cutlass_ffi::{Micros, SegmentId};
 uniffi::setup_scaffolding!();
 
 mod blend;
+mod chroma;
 mod cover;
 mod effect;
 mod grade;
@@ -1354,6 +1355,7 @@ pub enum ToolKind {
     MultiSelect,
     /// An effect clip's own sliders and Save as preset.
     EffectSettings,
+    ChromaKey,
     DeselectAll,
 }
 
@@ -1469,6 +1471,7 @@ fn tool_kind(id: cutlass_ffi::ToolId) -> ToolKind {
         T::Layers => ToolKind::Layers,
         T::MultiSelect => ToolKind::MultiSelect,
         T::EffectSettings => ToolKind::EffectSettings,
+        T::ChromaKey => ToolKind::ChromaKey,
         T::DeselectAll => ToolKind::DeselectAll,
     }
 }

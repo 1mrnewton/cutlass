@@ -13,6 +13,7 @@ mod animate;
 mod blend;
 mod cache;
 mod canvas;
+mod chroma;
 mod clip;
 mod codecs;
 mod cover;
@@ -53,6 +54,7 @@ pub use canvas::{
     BACKGROUND_BLURS, BACKGROUND_COLORS, PhoneBackground, PhoneRatio, phone_background,
     phone_ratios,
 };
+pub use chroma::PhoneChroma;
 pub use clip::{CROP_RATIOS, PhoneClipState, clip_state, clockwise_quarter, crop_for};
 pub use codecs::{decoders, readers};
 pub use cover::PhoneCover;

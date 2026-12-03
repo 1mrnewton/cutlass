@@ -89,6 +89,8 @@ pub enum ToolId {
     DeselectAll,
     /// An effect clip's own sliders and Save as preset.
     EffectSettings,
+    /// Key a colour out of a picture.
+    ChromaKey,
 }
 
 /// A tool as a bar shows it.
@@ -146,6 +148,7 @@ const MAIN_CLIP: &[Tool] = &[
     ready(T::Duplicate, "Duplicate"),
     ready(T::Crop, "Crop"),
     ready(T::Mask, "Mask"),
+    ready(T::ChromaKey, "Chroma key"),
     ready(T::Mirror, "Mirror"),
     ready(T::Rotate, "Rotate"),
     ready(T::Opacity, "Opacity"),
@@ -173,6 +176,7 @@ const OVERLAY_CLIP: &[Tool] = &[
     ready(T::Duplicate, "Duplicate"),
     ready(T::Crop, "Crop"),
     ready(T::Mask, "Mask"),
+    ready(T::ChromaKey, "Chroma key"),
     ready(T::Mirror, "Mirror"),
     ready(T::Rotate, "Rotate"),
     ready(T::Opacity, "Opacity"),

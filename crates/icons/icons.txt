@@ -130,6 +130,12 @@ rename         Edit02Icon
 settings       Settings01Icon
 blend          BlendIcon
 mask           MaskIcon
+basic          Move01Icon
+layers         Layers01Icon
+layerFront     LayerBringToFrontIcon
+layerForward   LayerBringForwardIcon
+layerBackward  LayerSendBackwardIcon
+layerBack      LayerSendToBackIcon
 
 # Custom marks.
 blade          custom

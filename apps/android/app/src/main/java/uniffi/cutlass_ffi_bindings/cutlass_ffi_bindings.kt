@@ -2361,7 +2361,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_ruler() and 0xFFFF) != 61631) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_save() and 0xFFFF) != 50350) {
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_save() and 0xFFFF) != 64031) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_seek() and 0xFFFF) != 47374) {
@@ -3670,7 +3670,9 @@ public interface EditorInterface {
     fun `ruler`(`pixelSize`: kotlin.Double, `fromUs`: kotlin.Long, `toUs`: kotlin.Long): List<Tick>
     
     /**
-     * Write the draft into the project folder.
+     * Write the draft into the project folder, on a thread of its own:
+     * the call does not wait for the disk. A write that failed is answered
+     * by the next save. Closing the project waits for the last write.
      */
     fun `save`()
     
@@ -5724,7 +5726,9 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
 
     
     /**
-     * Write the draft into the project folder.
+     * Write the draft into the project folder, on a thread of its own:
+     * the call does not wait for the disk. A write that failed is answered
+     * by the next save. Closing the project waits for the last write.
      */
     @Throws(EditorException::class)override fun `save`()
         = 

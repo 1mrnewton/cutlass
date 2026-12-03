@@ -46,6 +46,7 @@ mod text;
 mod text_catalog;
 mod timeline;
 mod transition;
+mod writer;
 
 pub use about::{PHONE_LICENSE, PhoneNotice, notice_text, phone_notices};
 pub use animate::{
@@ -133,6 +134,7 @@ pub use timeline::{Drag, PhoneClip, PhoneLane, phone_lanes};
 pub use transition::{
     PhoneCut, PhoneTransition, phone_cuts, phone_transition_categories, phone_transitions,
 };
+pub use writer::settle_all as settle_saves;
 
 use std::path::{Path, PathBuf};
 
@@ -288,6 +290,19 @@ impl PhoneHost {
     pub fn save(&mut self) -> Result<(), FfiError> {
         self.project.set_draft(self.root_draft()?);
         self.project.save()
+    }
+
+    /// [`Self::save`] without waiting for the disk: the folder is written on
+    /// its own thread, so an edit does not stall the screen. Answers an
+    /// earlier such save that failed. Closing the host waits for the write.
+    pub fn save_soon(&mut self) -> Result<(), FfiError> {
+        self.project.set_draft(self.root_draft()?);
+        self.project.save_soon()
+    }
+
+    /// Wait until every save is on the disk.
+    pub fn settle(&self) -> Result<(), FfiError> {
+        self.project.settle()
     }
 
     /// A path inside the project folder. A path that leaves it is refused.

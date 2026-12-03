@@ -1804,6 +1804,8 @@ fn device_audio() -> cutlass_ffi::AudioHost {
 }
 
 fn open_home(root: &str) -> Result<Home, EditorError> {
+    // A project closed a moment ago may still be writing.
+    cutlass_ffi::settle_saves();
     Home::open(root).map_err(|error| EditorError::from(FfiError::from(error)))
 }
 
@@ -3180,9 +3182,11 @@ impl Editor {
             .map_err(EditorError::from)
     }
 
-    /// Write the draft into the project folder.
+    /// Write the draft into the project folder, on a thread of its own:
+    /// the call does not wait for the disk. A write that failed is answered
+    /// by the next save. Closing the project waits for the last write.
     pub fn save(&self) -> Result<(), EditorError> {
-        self.run(PhoneHost::save)?.map_err(EditorError::from)
+        self.run(PhoneHost::save_soon)?.map_err(EditorError::from)
     }
 }
 

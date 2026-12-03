@@ -1048,7 +1048,9 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func ruler(pixelSize: Double, fromUs: Int64, toUs: Int64) throws  -> [Tick]
     
     /**
-     * Write the draft into the project folder.
+     * Write the draft into the project folder, on a thread of its own:
+     * the call does not wait for the disk. A write that failed is answered
+     * by the next save. Closing the project waits for the last write.
      */
     func save() throws 
     
@@ -2744,7 +2746,9 @@ open func ruler(pixelSize: Double, fromUs: Int64, toUs: Int64)throws  -> [Tick] 
 }
     
     /**
-     * Write the draft into the project folder.
+     * Write the draft into the project folder, on a thread of its own:
+     * the call does not wait for the disk. A write that failed is answered
+     * by the next save. Closing the project waits for the last write.
      */
 open func save()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
@@ -14974,7 +14978,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_ruler() != 61631) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_save() != 50350) {
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_save() != 64031) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_seek() != 47374) {

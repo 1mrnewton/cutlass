@@ -721,6 +721,22 @@ final class EditorModel {
         return nil
     }
 
+    /// A tile of the text panel's Effects or Bubble page, drawn once off
+    /// the main thread by Rust: a short text in its look.
+    func textTile(_ catalog: TextCatalog, _ id: String) -> CGImage? {
+        let key = "text:\(catalog):" + id
+        if let image = posters[key] { return image }
+        guard let editor, !drawingPosters.contains(key) else { return nil }
+        drawingPosters.insert(key)
+        Task.detached(priority: .utility) {
+            let image = (try? editor.textCatalogTile(catalog: catalog, id: id))?.image
+            await MainActor.run {
+                if let image { self.posters[key] = image }
+            }
+        }
+        return nil
+    }
+
     // MARK: Transitions
 
     let transitionList = transitionChoices()

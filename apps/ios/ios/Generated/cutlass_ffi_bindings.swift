@@ -1307,6 +1307,29 @@ public protocol EditorProtocol: AnyObject, Sendable {
      */
     func speedLength(clipId: String, curve: [CurvePoint]) throws  -> Int64
     
+    /**
+     * Give the title the tile `id` of `catalog`, or take every effect off
+     * with "none". One undo step.
+     */
+    func setTextCatalog(clipId: String, catalog: TextCatalog, id: String) throws 
+    
+    /**
+     * Give the title preset look `index` of `text_preset_looks`. One undo
+     * step.
+     */
+    func setTextPreset(clipId: String, index: UInt32) throws 
+    
+    /**
+     * The picture on the tile `id` of `catalog`: a short text in its look.
+     */
+    func textCatalogTile(catalog: TextCatalog, id: String) throws  -> Frame
+    
+    /**
+     * The tile of `catalog` the title wears: "none" for no effect, empty
+     * for a look no tile is, nil for a clip that is not a title.
+     */
+    func wornTextCatalog(clipId: String, catalog: TextCatalog) throws  -> String?
+    
 }
 /**
  * One open project.
@@ -2990,6 +3013,64 @@ open func speedLength(clipId: String, curve: [CurvePoint])throws  -> Int64  {
 })
 }
     
+    /**
+     * Give the title the tile `id` of `catalog`, or take every effect off
+     * with "none". One undo step.
+     */
+open func setTextCatalog(clipId: String, catalog: TextCatalog, id: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_text_catalog(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterTypeTextCatalog_lower(catalog),
+        FfiConverterString.lower(id),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Give the title preset look `index` of `text_preset_looks`. One undo
+     * step.
+     */
+open func setTextPreset(clipId: String, index: UInt32)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_text_preset(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterUInt32.lower(index),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The picture on the tile `id` of `catalog`: a short text in its look.
+     */
+open func textCatalogTile(catalog: TextCatalog, id: String)throws  -> Frame  {
+    return try  FfiConverterTypeFrame_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_text_catalog_tile(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeTextCatalog_lower(catalog),
+        FfiConverterString.lower(id),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The tile of `catalog` the title wears: "none" for no effect, empty
+     * for a look no tile is, nil for a clip that is not a title.
+     */
+open func wornTextCatalog(clipId: String, catalog: TextCatalog)throws  -> String?  {
+    return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_worn_text_catalog(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterTypeTextCatalog_lower(catalog),uniffiCallStatus
+    )
+})
+}
+    
 
     
 }
@@ -3759,6 +3840,67 @@ public func FfiConverterTypeCanvasRatio_lift(_ buf: RustBuffer) throws -> Canvas
 #endif
 public func FfiConverterTypeCanvasRatio_lower(_ value: CanvasRatio) -> RustBuffer {
     return FfiConverterTypeCanvasRatio.lower(value)
+}
+
+
+/**
+ * One tile on a catalog page.
+ */
+public struct CatalogItem: Equatable, Hashable {
+    public var id: String
+    public var name: String
+    public var categories: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String, categories: [String]) {
+        self.id = id
+        self.name = name
+        self.categories = categories
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CatalogItem: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCatalogItem: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CatalogItem {
+        return
+            try CatalogItem(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                categories: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CatalogItem, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterSequenceString.write(value.categories, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCatalogItem_lift(_ buf: RustBuffer) throws -> CatalogItem {
+    return try FfiConverterTypeCatalogItem.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCatalogItem_lower(_ value: CatalogItem) -> RustBuffer {
+    return FfiConverterTypeCatalogItem.lower(value)
 }
 
 
@@ -6362,6 +6504,76 @@ public func FfiConverterTypeTextPattern_lower(_ value: TextPattern) -> RustBuffe
 
 
 /**
+ * A preset look: its letters' color and, each empty when off, its
+ * outline, box and shadow.
+ */
+public struct TextPresetLook: Equatable, Hashable {
+    public var name: String
+    public var color: String
+    public var outline: String
+    public var plate: String
+    public var shadow: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(name: String, color: String, outline: String, plate: String, shadow: String) {
+        self.name = name
+        self.color = color
+        self.outline = outline
+        self.plate = plate
+        self.shadow = shadow
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TextPresetLook: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTextPresetLook: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TextPresetLook {
+        return
+            try TextPresetLook(
+                name: FfiConverterString.read(from: &buf), 
+                color: FfiConverterString.read(from: &buf), 
+                outline: FfiConverterString.read(from: &buf), 
+                plate: FfiConverterString.read(from: &buf), 
+                shadow: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TextPresetLook, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.color, into: &buf)
+        FfiConverterString.write(value.outline, into: &buf)
+        FfiConverterString.write(value.plate, into: &buf)
+        FfiConverterString.write(value.shadow, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTextPresetLook_lift(_ buf: RustBuffer) throws -> TextPresetLook {
+    return try FfiConverterTypeTextPresetLook.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTextPresetLook_lower(_ value: TextPresetLook) -> RustBuffer {
+    return FfiConverterTypeTextPresetLook.lower(value)
+}
+
+
+/**
  * How a title looks. A part with an empty color is off. Widths and
  * distances are in ems and hundredths of an em; the rest are 0 to 1.
  */
@@ -7594,6 +7806,81 @@ public func FfiConverterTypeSpeechStage_lift(_ buf: RustBuffer) throws -> Speech
 #endif
 public func FfiConverterTypeSpeechStage_lower(_ value: SpeechStage) -> RustBuffer {
     return FfiConverterTypeSpeechStage.lower(value)
+}
+
+
+
+/**
+ * A catalog page of the text panel.
+ */
+
+public enum TextCatalog: Equatable, Hashable {
+    
+    /**
+     * Looks that set the outline, shadow and glow together.
+     */
+    case effects
+    /**
+     * A shaped box behind the letters.
+     */
+    case bubbles
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension TextCatalog: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTextCatalog: FfiConverterRustBuffer {
+    typealias SwiftType = TextCatalog
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TextCatalog {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .effects
+        
+        case 2: return .bubbles
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: TextCatalog, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .effects:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .bubbles:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTextCatalog_lift(_ buf: RustBuffer) throws -> TextCatalog {
+    return try FfiConverterTypeTextCatalog.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTextCatalog_lower(_ value: TextCatalog) -> RustBuffer {
+    return FfiConverterTypeTextCatalog.lower(value)
 }
 
 
@@ -8864,6 +9151,31 @@ fileprivate struct FfiConverterSequenceTypeCanvasRatio: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeCatalogItem: FfiConverterRustBuffer {
+    typealias SwiftType = [CatalogItem]
+
+    public static func write(_ value: [CatalogItem], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeCatalogItem.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [CatalogItem] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [CatalogItem]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeCatalogItem.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeClip: FfiConverterRustBuffer {
     typealias SwiftType = [Clip]
 
@@ -9306,6 +9618,31 @@ fileprivate struct FfiConverterSequenceTypeTemplateSummary: FfiConverterRustBuff
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeTemplateSummary.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeTextPresetLook: FfiConverterRustBuffer {
+    typealias SwiftType = [TextPresetLook]
+
+    public static func write(_ value: [TextPresetLook], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeTextPresetLook.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [TextPresetLook] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [TextPresetLook]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeTextPresetLook.read(from: &buf))
         }
         return seq
     }
@@ -10036,6 +10373,42 @@ public func speedCurvePresets() -> [SpeedCurvePreset]  {
     )
 })
 }
+/**
+ * `catalog`'s tiles in order after None, those in `category` (any, when
+ * empty) whose name or category every word of `query` starts.
+ */
+public func textCatalog(catalog: TextCatalog, query: String, category: String) -> [CatalogItem]  {
+    return try!  FfiConverterSequenceTypeCatalogItem.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_text_catalog(
+        FfiConverterTypeTextCatalog_lower(catalog),
+        FfiConverterString.lower(query),
+        FfiConverterString.lower(category),uniffiCallStatus
+    )
+})
+}
+/**
+ * `catalog`'s categories, in its order.
+ */
+public func textCatalogCategories(catalog: TextCatalog) -> [String]  {
+    return try!  FfiConverterSequenceString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_text_catalog_categories(
+        FfiConverterTypeTextCatalog_lower(catalog),uniffiCallStatus
+    )
+})
+}
+/**
+ * The preset looks, in order; the first, None, is white letters with
+ * every part off.
+ */
+public func textPresetLooks() -> [TextPresetLook]  {
+    return try!  FfiConverterSequenceTypeTextPresetLook.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_text_preset_looks(uniffiCallStatus
+    )
+})
+}
 
 private enum InitializationResult {
     case ok
@@ -10206,6 +10579,15 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_speed_curve_presets() != 47976) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_text_catalog() != 12606) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_text_catalog_categories() != 61022) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_text_preset_looks() != 25231) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_add_adjustment() != 38275) {
@@ -10545,6 +10927,18 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_speed_length() != 51301) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_text_catalog() != 63641) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_text_preset() != 43775) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_text_catalog_tile() != 11892) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_worn_text_catalog() != 32420) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_exportprogress_progress() != 11274) {

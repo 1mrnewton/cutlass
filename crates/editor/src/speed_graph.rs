@@ -1,0 +1,160 @@
+//! The rules of a speed curve's graph, for every shell that draws one: the
+//! scale its points sit on, what Custom starts from, and how a point is
+//! dragged, added or taken away.
+//!
+//! A point is `(x, y)`: `x` the share of the clip's source, 0 to 1, and `y`
+//! the speed there. The first point stays at 0 and the last at 1.
+
+use cutlass_model::{SpeedPoint, curve_speed_at};
+
+/// The slowest and fastest a curve point runs.
+pub const SLOWEST_CURVE_SPEED: f64 = 0.1;
+pub const FASTEST_CURVE_SPEED: f64 = 10.0;
+/// The most points a curve holds.
+pub const MOST_CURVE_POINTS: usize = 10;
+/// What Custom starts from: even speed, with points to drag.
+pub const EVEN_CURVE: [(f64, f64); 5] =
+    [(0.0, 1.0), (0.25, 1.0), (0.5, 1.0), (0.75, 1.0), (1.0, 1.0)];
+/// The closest two points come, as a share of the clip.
+const GAP: f64 = 0.01;
+
+/// Where `speed` sits up the graph, 0 at the slowest and 1 at the fastest,
+/// on a log scale so 1× is in the middle.
+#[must_use]
+pub fn curve_height(speed: f64) -> f64 {
+    (speed
+        .clamp(SLOWEST_CURVE_SPEED, FASTEST_CURVE_SPEED)
+        .log10()
+        + 1.0)
+        / 2.0
+}
+
+/// The speed at `height` up the graph, rounded to a tenth.
+#[must_use]
+pub fn curve_speed_of_height(height: f64) -> f64 {
+    let speed = 10_f64.powf(height.clamp(0.0, 1.0) * 2.0 - 1.0);
+    ((speed * 10.0).round() / 10.0).clamp(SLOWEST_CURVE_SPEED, FASTEST_CURVE_SPEED)
+}
+
+/// Move point `index` to `(x, y)`. The ends keep their `x`; a point between
+/// stays between its neighbours; the speed stays on the scale. `None` when
+/// there is no such point.
+#[must_use]
+pub fn drag_curve_point(
+    points: &[(f64, f64)],
+    index: usize,
+    x: f64,
+    y: f64,
+) -> Option<Vec<(f64, f64)>> {
+    if index >= points.len() {
+        return None;
+    }
+    let x = if index == 0 {
+        0.0
+    } else if index + 1 == points.len() {
+        1.0
+    } else {
+        x.clamp(points[index - 1].0 + GAP, points[index + 1].0 - GAP)
+    };
+    let mut moved = points.to_vec();
+    moved[index] = (x, y.clamp(SLOWEST_CURVE_SPEED, FASTEST_CURVE_SPEED));
+    Some(moved)
+}
+
+/// Add a point at `x` on the line the curve draws, so the clip plays as
+/// before. `None` at an end, on top of a point, or when the curve is full.
+#[must_use]
+pub fn add_curve_point(points: &[(f64, f64)], x: f64) -> Option<Vec<(f64, f64)>> {
+    if points.len() >= MOST_CURVE_POINTS
+        || x <= 0.0
+        || x >= 1.0
+        || points.iter().any(|point| (point.0 - x).abs() < GAP)
+    {
+        return None;
+    }
+    let shared: Vec<SpeedPoint> = points.iter().map(|&(x, y)| SpeedPoint::new(x, y)).collect();
+    let mut added = points.to_vec();
+    added.push((x, curve_speed_at(&shared, x)));
+    added.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Some(added)
+}
+
+/// Take point `index` away. `None` for an end, or a curve left with fewer
+/// than two points.
+#[must_use]
+pub fn remove_curve_point(points: &[(f64, f64)], index: usize) -> Option<Vec<(f64, f64)>> {
+    if index == 0 || index + 1 >= points.len() {
+        return None;
+    }
+    let mut removed = points.to_vec();
+    removed.remove(index);
+    Some(removed)
+}
+
+/// The point within `reach` of `x` (a share of the clip), if any: the one
+/// a finger at the playhead is on.
+#[must_use]
+pub fn curve_point_near(points: &[(f64, f64)], x: f64, reach: f64) -> Option<usize> {
+    points
+        .iter()
+        .enumerate()
+        .filter(|(_, point)| (point.0 - x).abs() <= reach)
+        .min_by(|a, b| (a.1.0 - x).abs().total_cmp(&(b.1.0 - x).abs()))
+        .map(|(index, _)| index)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_times_sits_in_the_middle_and_reads_back() {
+        assert!((curve_height(1.0) - 0.5).abs() < 1e-9);
+        assert!(curve_height(0.1).abs() < 1e-9);
+        assert!((curve_height(100.0) - 1.0).abs() < 1e-9);
+        assert!((curve_speed_of_height(curve_height(2.0)) - 2.0).abs() < 1e-9);
+        assert_eq!(curve_speed_of_height(-3.0), SLOWEST_CURVE_SPEED);
+        assert_eq!(curve_speed_of_height(4.0), FASTEST_CURVE_SPEED);
+    }
+
+    #[test]
+    fn ends_stay_put_and_middles_stay_between() {
+        let even = EVEN_CURVE.to_vec();
+        let moved = drag_curve_point(&even, 0, 0.4, 3.0).unwrap();
+        assert_eq!(moved[0], (0.0, 3.0));
+        let moved = drag_curve_point(&even, 4, 0.2, 50.0).unwrap();
+        assert_eq!(moved[4], (1.0, FASTEST_CURVE_SPEED));
+        let moved = drag_curve_point(&even, 2, 0.9, 0.01).unwrap();
+        assert!((moved[2].0 - 0.74).abs() < 1e-9);
+        assert_eq!(moved[2].1, SLOWEST_CURVE_SPEED);
+        assert!(drag_curve_point(&even, 5, 0.5, 1.0).is_none());
+    }
+
+    #[test]
+    fn a_point_adds_on_the_line_and_only_a_middle_one_comes_off() {
+        let line = vec![(0.0, 1.0), (1.0, 3.0)];
+        let added = add_curve_point(&line, 0.5).unwrap();
+        assert_eq!(added.len(), 3);
+        assert!((added[1].1 - 2.0).abs() < 1e-9, "{added:?}");
+        assert!(add_curve_point(&line, 0.0).is_none());
+        assert!(add_curve_point(&line, 1.0).is_none());
+        assert!(add_curve_point(&added, 0.505).is_none());
+        let full: Vec<(f64, f64)> = (0..MOST_CURVE_POINTS)
+            .map(|i| (i as f64 / (MOST_CURVE_POINTS - 1) as f64, 1.0))
+            .collect();
+        assert!(add_curve_point(&full, 0.05).is_none());
+
+        assert!(remove_curve_point(&added, 0).is_none());
+        assert!(remove_curve_point(&added, 2).is_none());
+        assert_eq!(remove_curve_point(&added, 1).unwrap(), line);
+        assert!(remove_curve_point(&line, 1).is_none());
+    }
+
+    #[test]
+    fn the_nearest_point_within_reach_is_found() {
+        let even = EVEN_CURVE.to_vec();
+        assert_eq!(curve_point_near(&even, 0.26, 0.05), Some(1));
+        assert_eq!(curve_point_near(&even, 0.4, 0.05), None);
+        assert_eq!(curve_point_near(&even, 1.0, 0.0), Some(4));
+    }
+}

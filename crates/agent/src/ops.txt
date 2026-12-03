@@ -61,6 +61,9 @@ split: Cut a clip in two at a timeline time in microseconds strictly inside it; 
 link: Link dependent to owner, so the dependent follows the owner when it moves, is cut or is removed (e.g. a caption or extracted sound to its clip); a dependent has one owner, and an owner cannot itself be a dependent.
 {"op":"link","owner":"b","dependent":"title-1"}
 
+unlink: Undo every link a clip is in, as owner or as dependent, leaving the clips where they are; a clip with no link is refused.
+{"op":"unlink","segment_id":"title-1"}
+
 remove: Take a clip off the timeline; its linked dependents go with it, and on main with the magnet on the clips after it close the gap. A lane other than main that this leaves empty goes too, so add it again (insert_track) before placing on it. The clip's own materials go with the last clip using them (an effect, filter, shape, sticker or title, and attachments such as a fade), so their ids are free again; imported pictures, sounds and compounds stay in the library.
 {"op":"remove","segment_id":"a"}
 

@@ -282,6 +282,7 @@ mod tests {
     const PRELUDES: &[(&str, &[&str])] = &[
         ("recover_audio", &["extract_audio"]),
         ("remove_transition", &["set_transition"]),
+        ("unlink", &["link"]),
         ("untrack", &["track"]),
         ("unlock", &["lock_object"]),
         ("unkey_values", &["key_values"]),

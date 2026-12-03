@@ -1275,6 +1275,8 @@ pub enum ToolBar {
     Effects,
     Overlay,
     StickerClip,
+    /// Clips picked with Multi-select.
+    Picked,
 }
 
 /// One tool. Each shell maps it to its own icon.
@@ -1320,6 +1322,8 @@ pub enum ToolKind {
     Mask,
     Basic,
     Layers,
+    MultiSelect,
+    DeselectAll,
 }
 
 /// A tool as a bar shows it. `ready` says it works on the phone today;
@@ -1360,6 +1364,7 @@ fn bar_in(bar: ToolBar) -> cutlass_ffi::Bar {
         ToolBar::OtherClip => Bar::OtherClip,
         ToolBar::StickerClip => Bar::StickerClip,
         ToolBar::ShapeClip => Bar::ShapeClip,
+        ToolBar::Picked => Bar::Picked,
         ToolBar::Audio => Bar::Audio,
         ToolBar::Text => Bar::Text,
         ToolBar::Effects => Bar::Effects,
@@ -1380,6 +1385,7 @@ fn bar_out(bar: cutlass_ffi::Bar) -> ToolBar {
         Bar::OtherClip => ToolBar::OtherClip,
         Bar::StickerClip => ToolBar::StickerClip,
         Bar::ShapeClip => ToolBar::ShapeClip,
+        Bar::Picked => ToolBar::Picked,
         Bar::Audio => ToolBar::Audio,
         Bar::Text => ToolBar::Text,
         Bar::Effects => ToolBar::Effects,
@@ -1430,6 +1436,8 @@ fn tool_kind(id: cutlass_ffi::ToolId) -> ToolKind {
         T::Mask => ToolKind::Mask,
         T::Basic => ToolKind::Basic,
         T::Layers => ToolKind::Layers,
+        T::MultiSelect => ToolKind::MultiSelect,
+        T::DeselectAll => ToolKind::DeselectAll,
     }
 }
 
@@ -2352,6 +2360,22 @@ impl Editor {
     pub fn duplicate(&self, clip_id: String) -> Result<String, EditorError> {
         self.run(move |host| host.duplicate(&SegmentId::new(clip_id)))?
             .map(|id| id.as_str().to_owned())
+            .map_err(EditorError::from)
+    }
+
+    /// Remove the clips picked with Multi-select. One undo step.
+    pub fn remove_clips(&self, clip_ids: Vec<String>) -> Result<(), EditorError> {
+        let ids: Vec<SegmentId> = clip_ids.into_iter().map(SegmentId::new).collect();
+        self.run(move |host| host.remove_clips(&ids))?
+            .map_err(EditorError::from)
+    }
+
+    /// Copy the picked clips to just after the last of them, keeping the
+    /// gaps between them. One undo step. Returns the copies.
+    pub fn duplicate_clips(&self, clip_ids: Vec<String>) -> Result<Vec<String>, EditorError> {
+        let ids: Vec<SegmentId> = clip_ids.into_iter().map(SegmentId::new).collect();
+        self.run(move |host| host.duplicate_clips(&ids))?
+            .map(|copies| copies.iter().map(|id| id.as_str().to_owned()).collect())
             .map_err(EditorError::from)
     }
 
@@ -3397,6 +3421,7 @@ mod tests {
             ToolBar::OtherClip,
             ToolBar::StickerClip,
             ToolBar::ShapeClip,
+            ToolBar::Picked,
             ToolBar::Audio,
             ToolBar::Text,
             ToolBar::Effects,

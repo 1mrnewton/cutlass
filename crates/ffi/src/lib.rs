@@ -1600,6 +1600,56 @@ impl PhoneHost {
         Ok(copy)
     }
 
+    /// Remove the clips picked with Multi-select as one undo step. A clip
+    /// already gone is passed over; a locked one refuses them all.
+    pub fn remove_clips(&mut self, segment_ids: &[SegmentId]) -> Result<(), FfiError> {
+        let draft = self.draft();
+        let mut requests = Vec::new();
+        for id in segment_ids {
+            if clip::locate(draft, id).is_none() {
+                continue;
+            }
+            clip::unlocked(draft, id)?;
+            requests.push(Request::Remove {
+                segment_id: id.clone(),
+            });
+        }
+        if requests.is_empty() {
+            return Err(FfiError::Refused {
+                reason: "nothing is picked".to_owned(),
+            });
+        }
+        self.apply(self.revision(), &requests)?;
+        Ok(())
+    }
+
+    /// Copy the clips picked with Multi-select to just after the last of
+    /// them ends, keeping the gaps between them, as one undo step, as a
+    /// paste there does. Returns the copies.
+    pub fn duplicate_clips(
+        &mut self,
+        segment_ids: &[SegmentId],
+    ) -> Result<Vec<SegmentId>, FfiError> {
+        let draft = self.draft();
+        let refused = || FfiError::Refused {
+            reason: "the clips cannot be copied".to_owned(),
+        };
+        let mut end = None;
+        for id in segment_ids {
+            let (segment, _) = clip::unlocked(draft, id)?;
+            let stop = segment.target.end();
+            end = Some(end.map_or(stop, |at: Micros| at.max(stop)));
+        }
+        let at = end.ok_or_else(refused)?;
+        let copies = cutlass_editor::copy_clips(draft, segment_ids).map_err(|_| refused())?;
+        let mut ids = cutlass_editor::FreshIds::new(draft, 0);
+        let mut fresh = |prefix: &str| ids.make(prefix);
+        let (requests, pasted) = cutlass_editor::paste_requests(draft, &copies, at, &mut fresh)
+            .map_err(|_| refused())?;
+        self.apply(self.revision(), &requests)?;
+        Ok(pasted)
+    }
+
     /// Hold the frame of the video under `at` as a still for three seconds
     /// there, splitting the clip around it, as one undo step. The still is
     /// saved as a picture in the project and its clip returned.
@@ -1886,6 +1936,36 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.path);
         }
+    }
+
+    #[test]
+    fn picked_titles_go_together_and_copy_together_each_one_step() {
+        use crate::clip;
+        use cutlass_session::SegmentId;
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let a = host.add_text("A", "", Micros(0)).unwrap();
+        let b = host.add_text("B", "", Micros(500_000)).unwrap();
+        let revision = host.revision();
+        let copies = host.duplicate_clips(&[a.clone(), b.clone()]).unwrap();
+        assert_eq!(copies.len(), 2);
+        assert_eq!(host.revision(), revision + 1);
+        let ends = |host: &PhoneHost, id: &SegmentId| {
+            let (segment, _) = clip::locate(host.draft(), id).unwrap();
+            (segment.target.start, segment.target.end())
+        };
+        let last = ends(&host, &a).1.max(ends(&host, &b).1);
+        assert!(copies.iter().all(|copy| ends(&host, copy).0 >= last));
+
+        host.remove_clips(&[a.clone(), b.clone(), SegmentId::new("gone")])
+            .unwrap();
+        assert_eq!(host.revision(), revision + 2);
+        assert!(clip::locate(host.draft(), &a).is_none());
+        assert!(clip::locate(host.draft(), &b).is_none());
+        assert!(host.remove_clips(&[a]).is_err());
+        host.undo().unwrap();
+        assert!(clip::locate(host.draft(), &b).is_some());
     }
 
     #[test]

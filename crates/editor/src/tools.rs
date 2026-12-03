@@ -30,6 +30,8 @@ pub enum Bar {
     StickerClip,
     /// A shape or a pen drawing on a sticker row.
     ShapeClip,
+    /// Clips picked with Multi-select, acted on together.
+    Picked,
     Audio,
     Text,
     Effects,
@@ -81,6 +83,10 @@ pub enum ToolId {
     Basic,
     /// Up or down among the clips it overlaps.
     Layers,
+    /// Pick more clips to act on together.
+    MultiSelect,
+    /// Leave Multi-select with nothing picked.
+    DeselectAll,
 }
 
 /// A tool as a bar shows it.
@@ -148,6 +154,7 @@ const MAIN_CLIP: &[Tool] = &[
     ready(T::Filters, "Filters"),
     ready(T::Adjust, "Adjust"),
     ready(T::Replace, "Replace"),
+    ready(T::MultiSelect, "Multi-select"),
 ];
 
 const OVERLAY_CLIP: &[Tool] = &[
@@ -171,6 +178,7 @@ const OVERLAY_CLIP: &[Tool] = &[
     ready(T::Filters, "Filters"),
     ready(T::Adjust, "Adjust"),
     ready(T::Replace, "Replace"),
+    ready(T::MultiSelect, "Multi-select"),
 ];
 
 const AUDIO_CLIP: &[Tool] = &[
@@ -183,6 +191,7 @@ const AUDIO_CLIP: &[Tool] = &[
     ready(T::Beats, "Beats"),
     ready(T::Reverse, "Reverse"),
     ready(T::Replace, "Replace"),
+    ready(T::MultiSelect, "Multi-select"),
 ];
 
 const TEXT_CLIP: &[Tool] = &[
@@ -193,6 +202,7 @@ const TEXT_CLIP: &[Tool] = &[
     ready(T::Layers, "Layers"),
     ready(T::Delete, "Delete"),
     ready(T::Duplicate, "Duplicate"),
+    ready(T::MultiSelect, "Multi-select"),
 ];
 
 const FILTER_CLIP: &[Tool] = &[
@@ -200,6 +210,7 @@ const FILTER_CLIP: &[Tool] = &[
     ready(T::Split, "Split"),
     ready(T::Delete, "Delete"),
     ready(T::Duplicate, "Duplicate"),
+    ready(T::MultiSelect, "Multi-select"),
 ];
 
 const ADJUST_CLIP: &[Tool] = &[
@@ -207,12 +218,14 @@ const ADJUST_CLIP: &[Tool] = &[
     ready(T::Split, "Split"),
     ready(T::Delete, "Delete"),
     ready(T::Duplicate, "Duplicate"),
+    ready(T::MultiSelect, "Multi-select"),
 ];
 
 const OTHER_CLIP: &[Tool] = &[
     ready(T::Split, "Split"),
     ready(T::Delete, "Delete"),
     ready(T::Duplicate, "Duplicate"),
+    ready(T::MultiSelect, "Multi-select"),
 ];
 
 const STICKER_CLIP: &[Tool] = &[
@@ -222,6 +235,7 @@ const STICKER_CLIP: &[Tool] = &[
     ready(T::Layers, "Layers"),
     ready(T::Delete, "Delete"),
     ready(T::Duplicate, "Duplicate"),
+    ready(T::MultiSelect, "Multi-select"),
 ];
 
 const SHAPE_CLIP: &[Tool] = &[
@@ -229,6 +243,13 @@ const SHAPE_CLIP: &[Tool] = &[
     ready(T::Split, "Split"),
     ready(T::Basic, "Basic"),
     ready(T::Layers, "Layers"),
+    ready(T::Delete, "Delete"),
+    ready(T::Duplicate, "Duplicate"),
+    ready(T::MultiSelect, "Multi-select"),
+];
+
+const PICKED: &[Tool] = &[
+    ready(T::DeselectAll, "Deselect all"),
     ready(T::Delete, "Delete"),
     ready(T::Duplicate, "Duplicate"),
 ];
@@ -263,6 +284,7 @@ pub fn tools(bar: Bar) -> &'static [Tool] {
         Bar::OtherClip => OTHER_CLIP,
         Bar::StickerClip => STICKER_CLIP,
         Bar::ShapeClip => SHAPE_CLIP,
+        Bar::Picked => PICKED,
         Bar::Audio => AUDIO,
         Bar::Text => TEXT,
         Bar::Effects => EFFECTS,
@@ -292,7 +314,7 @@ mod tests {
 
     use super::*;
 
-    const BARS: [Bar; 14] = [
+    const BARS: [Bar; 15] = [
         Bar::Root,
         Bar::MainClip,
         Bar::OverlayClip,
@@ -303,6 +325,7 @@ mod tests {
         Bar::OtherClip,
         Bar::StickerClip,
         Bar::ShapeClip,
+        Bar::Picked,
         Bar::Audio,
         Bar::Text,
         Bar::Effects,

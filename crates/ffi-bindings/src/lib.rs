@@ -19,6 +19,7 @@ use cutlass_ffi::{Micros, SegmentId};
 
 uniffi::setup_scaffolding!();
 
+mod effect;
 mod place;
 mod speed;
 mod text_catalog;
@@ -270,18 +271,12 @@ pub fn clock(time_us: i64) -> String {
     cutlass_ffi::clock(Micros(time_us))
 }
 
-/// The effects that ship in the app, in picker order.
+/// Every effect the app can run, in picker order: the ones it ships, then
+/// your own.
 #[uniffi::export]
 #[must_use]
 pub fn effect_choices() -> Vec<EffectChoice> {
-    cutlass_ffi::phone_effects()
-        .into_iter()
-        .map(|effect| EffectChoice {
-            id: effect.id,
-            name: effect.name,
-            preview: effect.preview,
-        })
-        .collect()
+    effect::effect_choices_in(String::new(), String::new())
 }
 
 /// Every transition the app ships, in shelf order.
@@ -928,12 +923,17 @@ impl From<cutlass_ffi::PhoneStage> for Stage {
 }
 
 /// An effect the picker shows. `id` is what `add_effect` takes; `preview`
-/// is the file name of its looping preview video in the app bundle.
+/// is the file name of its looping preview video in the app bundle, empty
+/// for your own.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct EffectChoice {
     pub id: String,
     pub name: String,
     pub preview: String,
+    /// Its shelf category; "Yours" for your own.
+    pub category: String,
+    /// Saved with "Save as preset"; it can be deleted.
+    pub mine: bool,
 }
 
 /// A transition the shelf shows. `id` is what `set_transition` takes;
@@ -1827,6 +1827,7 @@ impl Editor {
         project_in(&home, &project)?;
         let cache = home.cache();
         let looks = home.text_presets_file();
+        let effect_presets = home.effect_presets();
         let speech_home = home.clone();
         let (jobs, inbox) = mpsc::channel::<Job>();
         let (opened, answer) = mpsc::sync_channel(1);
@@ -1844,6 +1845,7 @@ impl Editor {
                     Ok(mut host) => {
                         host.open_audio(device_audio());
                         host.keep_looks_file(looks);
+                        host.keep_effects_folder(effect_presets);
                         let _ = opened.send(Ok(()));
                         host
                     }

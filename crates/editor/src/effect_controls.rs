@@ -108,6 +108,20 @@ pub fn effect_control_request(
     })
 }
 
+/// `value` of `control`, in the recipe's own terms, as a slider shows it:
+/// a part as a percent, a rate with an x, an angle in degrees.
+#[must_use]
+pub fn control_label(control: &Control, value: f32) -> String {
+    use cutlass_effects::ControlUnit;
+    let value = f64::from(value);
+    match control.unit {
+        ControlUnit::Times => format!("{value:.2}x"),
+        ControlUnit::Percent => format!("{:.0}%", value * 100.0),
+        ControlUnit::Degrees => format!("{value:.0}°"),
+        ControlUnit::Plain => format!("{value:.2}"),
+    }
+}
+
 /// The moment "Save as preset" reads clip `segment_id`'s effects at: `time`
 /// when the clip covers it, else its start.
 #[must_use]

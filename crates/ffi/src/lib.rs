@@ -69,7 +69,10 @@ pub use cutlass_store::{
     duplicate_project, list_projects, list_templates, rename_project, save_as_template,
     use_template,
 };
-pub use effect::{NEW_EFFECT_LENGTH, PhoneEffect, phone_effects};
+pub use effect::{
+    NEW_EFFECT_LENGTH, PhoneEffect, PhoneEffectControl, phone_effect_categories, phone_effects,
+    phone_effects_in,
+};
 pub use error::FfiError;
 pub use export::{
     PHONE_EXPORT_RATES, PHONE_EXPORT_SIDES, PhoneExport, PhoneExportOptions, PhoneQuality, encoders,
@@ -172,6 +175,8 @@ pub struct PhoneHost {
     styling: Option<(SegmentId, u64)>,
     /// The text looks saved with "Save as preset".
     looks: cutlass_editor::LookShelf,
+    /// Where the effects saved with "Save as preset" are kept.
+    effects_folder: Option<PathBuf>,
 }
 
 impl PhoneHost {
@@ -216,6 +221,7 @@ impl PhoneHost {
             typing: None,
             styling: None,
             looks: cutlass_editor::LookShelf::default(),
+            effects_folder: None,
         })
     }
 

@@ -794,20 +794,9 @@ fn control_slider(
     let range = f64::from(control.min) * scale..=f64::from(control.max) * scale;
     let key = format!("control {}", control.id);
     let shown = (f64::from(value) * scale * 100.0).round() / 100.0;
-    let moved = slider(
-        ui,
-        state,
-        &key,
-        &control.name,
-        shown,
-        range,
-        |v| match control.unit {
-            ControlUnit::Times => format!("{v:.2}x"),
-            ControlUnit::Percent => format!("{v:.0}%"),
-            ControlUnit::Degrees => format!("{v:.0}°"),
-            ControlUnit::Plain => format!("{v:.2}"),
-        },
-    )?;
+    let moved = slider(ui, state, &key, &control.name, shown, range, |v| {
+        cutlass_editor::control_label(control, (v / scale) as f32)
+    })?;
     Some((moved / scale * 100.0).round() / 100.0)
 }
 

@@ -35,6 +35,9 @@ final class EditorModel {
     var selectedClip: String? {
         didSet { if selectedClip != oldValue { refreshStage(now: true) } }
     }
+    /// The clips picked with Multi-select, in the order picked; nil when
+    /// not picking. A tap on a clip adds or drops it.
+    var picked: [String]?
     /// The selected picture clip's box on the canvas, as the picture on
     /// screen shows it. Text and sound have none.
     private(set) var stage: Stage?
@@ -477,6 +480,31 @@ final class EditorModel {
     /// What `clip` says, or nil when it is not a text clip.
     func text(of clip: String) -> TextInfo? {
         try? editor?.text(clipId: clip)
+    }
+
+    /// Start Multi-select with the selected clip picked.
+    func startPicking() {
+        picked = selectedClip.map { [$0] } ?? []
+        selectedClip = nil
+    }
+
+    /// Add `clip` to the picked clips, or drop it when it is there.
+    func togglePicked(_ clip: String) {
+        guard var list = picked else { return }
+        if let at = list.firstIndex(of: clip) { list.remove(at: at) } else { list.append(clip) }
+        picked = list
+    }
+
+    func deletePicked() {
+        guard let list = picked, !list.isEmpty else { return say("Pick clips to delete") }
+        edit { try $0.removeClips(clipIds: list) }
+        picked = nil
+    }
+
+    /// Copy the picked clips after the last of them, and pick the copies.
+    func duplicatePicked() {
+        guard let list = picked, !list.isEmpty else { return say("Pick clips to duplicate") }
+        edit { picked = try $0.duplicateClips(clipIds: list) }
     }
 
     func deleteClip() {

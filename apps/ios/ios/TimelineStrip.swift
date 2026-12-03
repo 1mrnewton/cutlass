@@ -202,6 +202,7 @@ struct TimelineStrip: View {
         _ clip: Clip, lane: Lane, index: Int, origin: CGFloat, height: CGFloat
     ) -> some View {
         let selected = model.selectedClip == clip.id
+        let picked = model.picked?.contains(clip.id) == true
         var left = origin + x(clip.startUs)
         var width = x(clip.durationUs)
         var shown = clip.durationUs
@@ -217,7 +218,7 @@ struct TimelineStrip: View {
         }
         let moved = moving?.id == clip.id ? moving?.offset ?? .zero : .zero
         return ClipBlock(
-            clip: clip, kind: lane.kind, selected: selected, height: height,
+            clip: clip, kind: lane.kind, selected: selected || picked, height: height,
             tiles: model.films[clip.id] ?? [], thumbs: model.thumbs, wave: model.waves[clip.id],
             trimmedLeft: trimming?.id == clip.id && trimming?.startEdge == true
                 ? min(trimming?.dx ?? 0, x(clip.durationUs) - 4) : 0
@@ -274,7 +275,11 @@ struct TimelineStrip: View {
         .offset(x: left + 1 + moved.width, y: moved.height)
         .onTapGesture {
             model.stopCoast()
-            model.selectedClip = clip.id
+            if model.picked != nil {
+                model.togglePicked(clip.id)
+            } else {
+                model.selectedClip = clip.id
+            }
         }
         .gesture(lane.locked ? nil : (lane.main ? reorder(clip) : nil))
         .gesture(lane.locked || lane.main ? nil : move(clip, row: index))

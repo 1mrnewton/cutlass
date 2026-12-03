@@ -335,6 +335,17 @@ struct EditorScreen: View {
                 }
             }
             .transition(.move(edge: .bottom))
+        } else if let picked = model.picked {
+            ToolBarView(
+                tools: toolBar(bar: .picked).map { tool in
+                    var tool = tool
+                    if tool.kind == .deselectAll { tool.label += " (\(picked.count))" }
+                    return tool
+                },
+                back: { model.picked = nil },
+                tap: use
+            )
+            .id("picked")
         } else if let bar = model.selectionBar {
             ToolBarView(tools: toolBar(bar: bar), back: { model.selectedClip = nil }, tap: use)
                 .id(bar)
@@ -364,7 +375,10 @@ struct EditorScreen: View {
         case .volume: panel = .volume
         case .speed: panel = .speed
         case .animations: panel = .animations
-        case .delete: model.deleteClip()
+        case .delete:
+            if model.picked != nil { model.deletePicked() } else { model.deleteClip() }
+        case .multiSelect: model.startPicking()
+        case .deselectAll: model.picked = nil
         case .addText: panel = .text(nil)
         case .editText: panel = .text(model.selectedClip)
         case .videoEffects: panel = .effects
@@ -374,7 +388,8 @@ struct EditorScreen: View {
         case .background:
             model.selectedClip = nil
             panel = .background
-        case .duplicate: model.duplicate()
+        case .duplicate:
+            if model.picked != nil { model.duplicatePicked() } else { model.duplicate() }
         case .crop: panel = .crop
         case .mask:
             model.pause()

@@ -98,6 +98,8 @@ extension ToolKind {
         case .shapeStyle: "shapes"
         case .basic: "basic"
         case .layers: "layers"
+        case .multiSelect: "multiSelect"
+        case .deselectAll: "deselectAll"
         }
     }
 }

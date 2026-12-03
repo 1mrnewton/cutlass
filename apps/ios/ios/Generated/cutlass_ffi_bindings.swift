@@ -782,6 +782,12 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func duplicate(clipId: String) throws  -> String
     
     /**
+     * Copy the picked clips to just after the last of them, keeping the
+     * gaps between them. One undo step. Returns the copies.
+     */
+    func duplicateClips(clipIds: [String]) throws  -> [String]
+    
+    /**
      * The end of the last clip, in microseconds.
      */
     func durationUs() throws  -> Int64
@@ -957,6 +963,11 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func redo() throws 
     
     func remove(clipId: String) throws 
+    
+    /**
+     * Remove the clips picked with Multi-select. One undo step.
+     */
+    func removeClips(clipIds: [String]) throws 
     
     /**
      * Take the mask at `index` off. One undo step.
@@ -1739,6 +1750,20 @@ open func duplicate(clipId: String)throws  -> String  {
 }
     
     /**
+     * Copy the picked clips to just after the last of them, keeping the
+     * gaps between them. One undo step. Returns the copies.
+     */
+open func duplicateClips(clipIds: [String])throws  -> [String]  {
+    return try  FfiConverterSequenceString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_duplicate_clips(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(clipIds),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The end of the last clip, in microseconds.
      */
 open func durationUs()throws  -> Int64  {
@@ -2186,6 +2211,18 @@ open func remove(clipId: String)throws   {try rustCallWithError(FfiConverterType
     uniffi_cutlass_ffi_bindings_fn_method_editor_remove(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Remove the clips picked with Multi-select. One undo step.
+     */
+open func removeClips(clipIds: [String])throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_remove_clips(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(clipIds),uniffiCallStatus
     )
 }
 }
@@ -8446,6 +8483,10 @@ public enum ToolBar: Equatable, Hashable {
     case effects
     case overlay
     case stickerClip
+    /**
+     * Clips picked with Multi-select.
+     */
+    case picked
 
 
 
@@ -8494,6 +8535,8 @@ public struct FfiConverterTypeToolBar: FfiConverterRustBuffer {
         case 13: return .overlay
         
         case 14: return .stickerClip
+        
+        case 15: return .picked
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -8557,6 +8600,10 @@ public struct FfiConverterTypeToolBar: FfiConverterRustBuffer {
         
         case .stickerClip:
             writeInt(&buf, Int32(14))
+        
+        
+        case .picked:
+            writeInt(&buf, Int32(15))
         
         }
     }
@@ -8625,6 +8672,8 @@ public enum ToolKind: Equatable, Hashable {
     case mask
     case basic
     case layers
+    case multiSelect
+    case deselectAll
 
 
 
@@ -8725,6 +8774,10 @@ public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
         case 39: return .basic
         
         case 40: return .layers
+        
+        case 41: return .multiSelect
+        
+        case 42: return .deselectAll
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -8892,6 +8945,14 @@ public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
         
         case .layers:
             writeInt(&buf, Int32(40))
+        
+        
+        case .multiSelect:
+            writeInt(&buf, Int32(41))
+        
+        
+        case .deselectAll:
+            writeInt(&buf, Int32(42))
         
         }
     }
@@ -11085,6 +11146,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_duplicate() != 16850) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_duplicate_clips() != 54192) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_duration_us() != 41273) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -11179,6 +11243,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_remove() != 65039) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_remove_clips() != 11307) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_remove_mask() != 59234) {

@@ -321,6 +321,13 @@ mod tests {
         };
         let (full, half) = differences(&gpu).unwrap();
         eprintln!("GPU apart from the CPU: {full} in f32, {half:?} in f16");
+        if gpu.largest() * size_of::<f32>() < LARGEST {
+            // A GPU that cannot bind the models' largest buffer, as Mesa's
+            // software Vulkan on CI cannot, fails the check: the models run
+            // on the CPU there.
+            assert!(check_gpu().is_err());
+            return;
+        }
         let passed = check_gpu().unwrap();
         assert_eq!(passed.half, cfg!(target_os = "macos") && half.is_some());
     }

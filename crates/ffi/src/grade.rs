@@ -46,6 +46,63 @@ pub fn hsl_colors() -> Vec<String> {
     HSL_COLORS.iter().map(|&name| name.to_owned()).collect()
 }
 
+fn narrow(points: &[(f64, f64)]) -> Vec<(f32, f32)> {
+    points
+        .iter()
+        .filter(|(x, y)| x.is_finite() && y.is_finite())
+        .map(|&(x, y)| (x as f32, y as f32))
+        .collect()
+}
+
+fn widen(points: &[(f32, f32)]) -> Vec<(f64, f64)> {
+    points
+        .iter()
+        .map(|&(x, y)| (f64::from(x), f64::from(y)))
+        .collect()
+}
+
+/// The shape `points` draw, as [`PhoneCurve::shape`]: for drawing a curve
+/// while a point is dragged.
+#[must_use]
+pub fn curve_shape(points: &[(f64, f64)]) -> Vec<f64> {
+    shape(&narrow(points))
+}
+
+/// A stored curve's points as the editor shows them: the straight line's
+/// ends when it has fewer than two.
+#[must_use]
+pub fn grade_curve_points(stored: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    widen(&cutlass_editor::grade_curve_points(&narrow(stored)))
+}
+
+/// `points` with `point` added in x order, and where it went; `None` when
+/// the curve is full.
+#[must_use]
+pub fn grade_add_point(
+    points: &[(f64, f64)],
+    point: (f64, f64),
+) -> Option<(Vec<(f64, f64)>, usize)> {
+    let mut points = narrow(points);
+    let at = cutlass_editor::grade_add_point(&mut points, (point.0 as f32, point.1 as f32))?;
+    Some((widen(&points), at))
+}
+
+/// `points` with point `at` moved to `point`, kept between its neighbours.
+#[must_use]
+pub fn grade_move_point(points: &[(f64, f64)], at: usize, point: (f64, f64)) -> Vec<(f64, f64)> {
+    let mut points = narrow(points);
+    cutlass_editor::grade_move_point(&mut points, at, (point.0 as f32, point.1 as f32));
+    widen(&points)
+}
+
+/// `points` without point `at`, keeping at least two.
+#[must_use]
+pub fn grade_remove_point(points: &[(f64, f64)], at: usize) -> Vec<(f64, f64)> {
+    let mut points = narrow(points);
+    cutlass_editor::grade_remove_point(&mut points, at);
+    widen(&points)
+}
+
 fn refused(reason: &str) -> FfiError {
     FfiError::Refused {
         reason: reason.to_owned(),
@@ -149,11 +206,7 @@ impl PhoneHost {
         let channel = *CurveChannel::ALL
             .get(usize::from(channel))
             .ok_or_else(|| refused("there is no such curve"))?;
-        let points: Vec<(f32, f32)> = points
-            .iter()
-            .filter(|(x, y)| x.is_finite() && y.is_finite())
-            .map(|&(x, y)| (x as f32, y as f32))
-            .collect();
+        let points = narrow(points);
         let mut ids = cutlass_editor::FreshIds::new(self.draft(), 0);
         let request = cutlass_editor::curve_request(
             segment_id,

@@ -140,3 +140,75 @@ pub fn wheel_requests(
     }
     requests
 }
+
+/// A stored curve's points as an editor shows them: the straight line's
+/// two ends when it has fewer than two.
+#[must_use]
+pub fn grade_curve_points(stored: &[(f32, f32)]) -> Vec<(f32, f32)> {
+    if stored.len() < 2 {
+        vec![(0.0, 0.0), (1.0, 1.0)]
+    } else {
+        stored.to_vec()
+    }
+}
+
+/// Add `point`, held to 0 to 1, to `points` in x order and give where it
+/// went; `None` when the curve holds as many as it can.
+pub fn grade_add_point(points: &mut Vec<(f32, f32)>, point: (f32, f32)) -> Option<usize> {
+    if points.len() >= cutlass_effects::MAX_CURVE_POINTS {
+        return None;
+    }
+    let point = (point.0.clamp(0.0, 1.0), point.1.clamp(0.0, 1.0));
+    let at = points.partition_point(|other| other.0 < point.0);
+    points.insert(at, point);
+    Some(at)
+}
+
+/// Move point `at` to `point`, held to 0 to 1 and kept between its
+/// neighbours.
+pub fn grade_move_point(points: &mut [(f32, f32)], at: usize, point: (f32, f32)) {
+    if at >= points.len() {
+        return;
+    }
+    let low = if at == 0 {
+        0.0
+    } else {
+        points[at - 1].0 + 0.01
+    };
+    let high = if at + 1 == points.len() {
+        1.0
+    } else {
+        points[at + 1].0 - 0.01
+    };
+    points[at] = (point.0.clamp(low, high.max(low)), point.1.clamp(0.0, 1.0));
+}
+
+/// Take point `at` off, keeping at least two. Whether it went.
+pub fn grade_remove_point(points: &mut Vec<(f32, f32)>, at: usize) -> bool {
+    if points.len() <= 2 || at >= points.len() {
+        return false;
+    }
+    points.remove(at);
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{grade_add_point, grade_curve_points, grade_move_point, grade_remove_point};
+
+    #[test]
+    fn a_curve_point_is_added_in_order_kept_between_neighbours_and_removed_to_two() {
+        let mut points = grade_curve_points(&[]);
+        assert_eq!(points, [(0.0, 0.0), (1.0, 1.0)]);
+        assert_eq!(grade_add_point(&mut points, (0.5, 1.4)), Some(1));
+        assert_eq!(points[1], (0.5, 1.0));
+        grade_move_point(&mut points, 1, (2.0, 0.3));
+        assert_eq!(points[1], (0.99, 0.3));
+        grade_move_point(&mut points, 0, (0.5, 0.2));
+        assert!(points[0].0 <= points[1].0 - 0.01 + 1e-6);
+        assert!(grade_remove_point(&mut points, 1));
+        assert!(!grade_remove_point(&mut points, 0));
+        while grade_add_point(&mut points, (0.3, 0.3)).is_some() {}
+        assert_eq!(points.len(), cutlass_effects::MAX_CURVE_POINTS);
+    }
+}

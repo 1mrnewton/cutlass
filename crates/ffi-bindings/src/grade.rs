@@ -51,6 +51,73 @@ pub fn hsl_color_names() -> Vec<String> {
     cutlass_ffi::hsl_colors()
 }
 
+/// A curve's points and the point a change is about.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct CurveEdit {
+    pub points: Vec<CurvePoint>,
+    pub index: u32,
+}
+
+fn pairs(points: &[CurvePoint]) -> Vec<(f64, f64)> {
+    points.iter().map(|point| (point.x, point.y)).collect()
+}
+
+fn records(points: Vec<(f64, f64)>) -> Vec<CurvePoint> {
+    points
+        .into_iter()
+        .map(|(x, y)| CurvePoint { x, y })
+        .collect()
+}
+
+/// The shape `points` draw at even steps from 0 to 1, as `GradeCurve`'s:
+/// for drawing a curve while a point is dragged.
+#[uniffi::export]
+#[must_use]
+pub fn curve_shape(points: Vec<CurvePoint>) -> Vec<f64> {
+    cutlass_ffi::curve_shape(&pairs(&points))
+}
+
+/// A stored curve's points as the editor shows them: the straight line's
+/// ends when it has fewer than two.
+#[uniffi::export]
+#[must_use]
+pub fn grade_curve_points(points: Vec<CurvePoint>) -> Vec<CurvePoint> {
+    records(cutlass_ffi::grade_curve_points(&pairs(&points)))
+}
+
+/// `points` with a point at `x`, `y` added in x order, and where it went;
+/// nil when the curve is full.
+#[uniffi::export]
+#[must_use]
+pub fn grade_add_point(points: Vec<CurvePoint>, x: f64, y: f64) -> Option<CurveEdit> {
+    cutlass_ffi::grade_add_point(&pairs(&points), (x, y)).map(|(points, index)| CurveEdit {
+        points: records(points),
+        index: u32::try_from(index).unwrap_or(u32::MAX),
+    })
+}
+
+/// `points` with point `index` moved to `x`, `y`, kept between its
+/// neighbours.
+#[uniffi::export]
+#[must_use]
+pub fn grade_move_point(points: Vec<CurvePoint>, index: u32, x: f64, y: f64) -> Vec<CurvePoint> {
+    records(cutlass_ffi::grade_move_point(
+        &pairs(&points),
+        index as usize,
+        (x, y),
+    ))
+}
+
+/// `points` without point `index`, keeping at least two.
+#[uniffi::export]
+#[must_use]
+pub fn grade_remove_point(points: Vec<CurvePoint>, index: u32) -> Vec<CurvePoint> {
+    records(cutlass_ffi::grade_remove_point(
+        &pairs(&points),
+        index as usize,
+    ))
+}
+
 #[uniffi::export]
 impl Editor {
     /// The picture's grade at `at_us`; nil for a clip that takes none.

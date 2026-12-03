@@ -135,8 +135,8 @@ pub use ripple::{close_gap, gap_at, ripple_delete};
 pub use ruler::{RulerStep, Tick, clock, ruler_step, ruler_ticks, zoom_ceiling};
 pub use saved_grade::{SavedGrade, grade_request, read_grades, saved_grade, write_grades};
 pub use saved_look::{
-    SavedBox, SavedGlow, SavedLook, look_glow_request, look_requests, read_looks, saved_look,
-    write_looks,
+    LookShelf, SavedBox, SavedGlow, SavedLook, look_glow_request, look_line_width, look_requests,
+    read_looks, saved_look, write_looks,
 };
 pub use shape_shelf::{DRAW_CARD, PEN_CARD, SHAPE_CARD_PREFIX, shape_cards, shape_of_card};
 pub use snap::{SnapKind, SnapTarget, snap, snap_span, transition_middle};

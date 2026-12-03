@@ -579,6 +579,11 @@ void uniffi_cutlass_ffi_bindings_fn_method_editor_pause(uint64_t ptr, RustCallSt
 void uniffi_cutlass_ffi_bindings_fn_method_editor_play(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_PLAY_STEP
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_PLAY_STEP
+RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_play_step(uint64_t ptr, int64_t elapsed_us, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_RATIOS
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_RATIOS
 RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_ratios(uint64_t ptr, RustCallStatus *_Nonnull out_status
@@ -2678,6 +2683,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_pause(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_PLAY
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_PLAY
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_play(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_PLAY_STEP
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_PLAY_STEP
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_play_step(void
     
 );
 #endif

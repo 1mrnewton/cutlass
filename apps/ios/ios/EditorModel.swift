@@ -272,29 +272,54 @@ final class EditorModel {
                 }
                 return
             }
+            // Each step is aimed at a fixed beat, so the time a step takes
+            // does not add to the wait before the next; a step that ran late
+            // starts the next at once rather than bunching several up.
+            let beat = Duration.microseconds(16_667)
             var last = ContinuousClock.now
+            var next = last
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(16))
+                next = max(next + beat, ContinuousClock.now)
+                try? await Task.sleep(until: next, clock: .continuous)
                 let now = ContinuousClock.now
                 let elapsed = (now - last).components
                 last = now
                 let micros = elapsed.seconds * 1_000_000 + elapsed.attoseconds / 1_000_000_000_000
-                guard let time = try? editor.tick(elapsedUs: micros),
-                      let playing = try? editor.isPlaying()
-                else {
+                let resize = await MainActor.run { self?.boxToTell() } ?? nil
+                if let resize { try? editor.showPreviewAt(width: resize.width, height: resize.height) }
+                guard let step = try? editor.playStep(elapsedUs: micros) else {
                     await MainActor.run { self?.stopped() }
                     return
                 }
+                let image = step.frame?.image
+                let aspect = step.frame.map { CGFloat($0.width) / CGFloat(max($0.height, 1)) }
                 let going = await MainActor.run { () -> Bool in
                     guard let self, self.isPlaying else { return false }
-                    self.playheadUs = time
-                    self.draw()
-                    if !playing { self.stopped() }
-                    return playing
+                    self.playheadUs = step.timeUs
+                    if let image, let aspect, !self.drawing {
+                        self.picture = image
+                        if self.canvasAspect != aspect { self.canvasAspect = aspect }
+                        if self.placed.clip == self.selectedClip, self.stage != self.placed.stage {
+                            self.stage = self.placed.stage
+                        }
+                    }
+                    if !step.playing {
+                        self.stopped()
+                        self.draw()
+                    }
+                    return step.playing
                 }
                 if !going { return }
             }
         }
+    }
+
+    /// The preview box not yet told to Rust, marked told.
+    private func boxToTell() -> (width: UInt32, height: UInt32)? {
+        let shown = fullBox ?? inlineBox
+        guard shown != toldBox else { return nil }
+        toldBox = shown
+        return shown
     }
 
     func pause() {
@@ -1371,7 +1396,7 @@ final class EditorModel {
                 case let .failure(error):
                     self.show(error)
                 }
-                if box.clip == self.selectedClip { self.stage = box.stage }
+                if box.clip == self.selectedClip, self.stage != box.stage { self.stage = box.stage }
                 self.drawing = false
                 if self.waiting != nil { self.draw() }
             }

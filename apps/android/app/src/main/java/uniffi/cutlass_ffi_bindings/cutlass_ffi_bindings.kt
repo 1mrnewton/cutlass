@@ -991,6 +991,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_play(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_play_step(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_ratios(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_recover_audio(
@@ -1404,6 +1406,8 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_play(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_play_step(`ptr`: Long,`elapsedUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_ratios(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_recover_audio(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2319,6 +2323,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_play() and 0xFFFF) != 7672) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_play_step() and 0xFFFF) != 48222) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_ratios() and 0xFFFF) != 56006) {
@@ -3601,6 +3608,13 @@ public interface EditorInterface {
      * Play from the playhead with sound. An empty project does not play.
      */
     fun `play`()
+    
+    /**
+     * Move a playing playhead by `elapsed_us` and draw the picture there,
+     * in one call: play asks once per screen frame, and three calls in a
+     * row would each wait their turn behind the picture before.
+     */
+    fun `playStep`(`elapsedUs`: kotlin.Long): PlayStep
     
     /**
      * The canvas ratios, Original first.
@@ -5495,6 +5509,26 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
 }
     }
     
+    
+
+    
+    /**
+     * Move a playing playhead by `elapsed_us` and draw the picture there,
+     * in one call: play asks once per screen frame, and three calls in a
+     * row would each wait their turn behind the picture before.
+     */
+    @Throws(EditorException::class)override fun `playStep`(`elapsedUs`: kotlin.Long): PlayStep {
+            return FfiConverterTypePlayStep.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_play_step(
+        it,
+        
+        FfiConverterLong.lower(`elapsedUs`),_status)
+}
+    }
+    )
+    }
     
 
     
@@ -11443,6 +11477,59 @@ public object FfiConverterTypeOwnStickerChoice: FfiConverterRustBuffer<OwnSticke
             FfiConverterString.write(value.`name`, buf)
             FfiConverterString.write(value.`path`, buf)
             FfiConverterBoolean.write(value.`lottie`, buf)
+    }
+}
+
+
+
+/**
+ * One screen frame of play: where the playhead went, whether play goes
+ * on, and the picture there.
+ */
+data class PlayStep (
+    var `timeUs`: kotlin.Long
+    , 
+    /**
+     * False once play stopped at the end of the cut.
+     */
+    var `playing`: kotlin.Boolean
+    , 
+    /**
+     * None when the picture could not be drawn; play goes on.
+     */
+    var `frame`: Frame?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePlayStep: FfiConverterRustBuffer<PlayStep> {
+    override fun read(buf: ByteBuffer): PlayStep {
+        return PlayStep(
+            FfiConverterLong.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalTypeFrame.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: PlayStep) = (
+            FfiConverterLong.allocationSize(value.`timeUs`) +
+            FfiConverterBoolean.allocationSize(value.`playing`) +
+            FfiConverterOptionalTypeFrame.allocationSize(value.`frame`)
+    )
+
+    override fun write(value: PlayStep, buf: ByteBuffer) {
+            FfiConverterLong.write(value.`timeUs`, buf)
+            FfiConverterBoolean.write(value.`playing`, buf)
+            FfiConverterOptionalTypeFrame.write(value.`frame`, buf)
     }
 }
 

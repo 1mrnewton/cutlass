@@ -65,6 +65,17 @@ pub struct Frame {
     pub rgba: Vec<u8>,
 }
 
+/// One screen frame of play: where the playhead went, whether play goes
+/// on, and the picture there.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct PlayStep {
+    pub time_us: i64,
+    /// False once play stopped at the end of the cut.
+    pub playing: bool,
+    /// None when the picture could not be drawn; play goes on.
+    pub frame: Option<Frame>,
+}
+
 /// One clip on a row.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct Clip {
@@ -2573,6 +2584,26 @@ impl Editor {
     /// return it. Call once per screen frame while playing.
     pub fn tick(&self, elapsed_us: i64) -> Result<i64, EditorError> {
         self.run(move |host| host.tick(elapsed_us).0)
+    }
+
+    /// Move a playing playhead by `elapsed_us` and draw the picture there,
+    /// in one call: play asks once per screen frame, and three calls in a
+    /// row would each wait their turn behind the picture before.
+    pub fn play_step(&self, elapsed_us: i64) -> Result<PlayStep, EditorError> {
+        cutlass_ffi::wait_for_gpu();
+        self.run(move |host| {
+            let time = host.tick(elapsed_us);
+            let frame = host.frame(time).ok().map(|picture| Frame {
+                width: picture.width,
+                height: picture.height,
+                rgba: picture.rgba,
+            });
+            PlayStep {
+                time_us: time.0,
+                playing: host.is_playing(),
+                frame,
+            }
+        })
     }
 
     /// Play stopped at the end, or was never started.

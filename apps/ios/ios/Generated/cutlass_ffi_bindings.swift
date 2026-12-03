@@ -988,6 +988,13 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func play() throws 
     
     /**
+     * Move a playing playhead by `elapsed_us` and draw the picture there,
+     * in one call: play asks once per screen frame, and three calls in a
+     * row would each wait their turn behind the picture before.
+     */
+    func playStep(elapsedUs: Int64) throws  -> PlayStep
+    
+    /**
      * The canvas ratios, Original first.
      */
     func ratios() throws  -> [CanvasRatio]
@@ -2583,6 +2590,21 @@ open func play()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * Move a playing playhead by `elapsed_us` and draw the picture there,
+     * in one call: play asks once per screen frame, and three calls in a
+     * row would each wait their turn behind the picture before.
+     */
+open func playStep(elapsedUs: Int64)throws  -> PlayStep  {
+    return try  FfiConverterTypePlayStep_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_play_step(
+            self.uniffiCloneHandle(),
+        FfiConverterInt64.lower(elapsedUs),uniffiCallStatus
+    )
+})
 }
     
     /**
@@ -8203,6 +8225,80 @@ public func FfiConverterTypeOwnStickerChoice_lift(_ buf: RustBuffer) throws -> O
 #endif
 public func FfiConverterTypeOwnStickerChoice_lower(_ value: OwnStickerChoice) -> RustBuffer {
     return FfiConverterTypeOwnStickerChoice.lower(value)
+}
+
+
+/**
+ * One screen frame of play: where the playhead went, whether play goes
+ * on, and the picture there.
+ */
+public struct PlayStep: Equatable, Hashable {
+    public var timeUs: Int64
+    /**
+     * False once play stopped at the end of the cut.
+     */
+    public var playing: Bool
+    /**
+     * None when the picture could not be drawn; play goes on.
+     */
+    public var frame: Frame?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(timeUs: Int64, 
+        /**
+         * False once play stopped at the end of the cut.
+         */playing: Bool, 
+        /**
+         * None when the picture could not be drawn; play goes on.
+         */frame: Frame?) {
+        self.timeUs = timeUs
+        self.playing = playing
+        self.frame = frame
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PlayStep: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePlayStep: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PlayStep {
+        return
+            try PlayStep(
+                timeUs: FfiConverterInt64.read(from: &buf), 
+                playing: FfiConverterBool.read(from: &buf), 
+                frame: FfiConverterOptionTypeFrame.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PlayStep, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.timeUs, into: &buf)
+        FfiConverterBool.write(value.playing, into: &buf)
+        FfiConverterOptionTypeFrame.write(value.frame, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePlayStep_lift(_ buf: RustBuffer) throws -> PlayStep {
+    return try FfiConverterTypePlayStep.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePlayStep_lower(_ value: PlayStep) -> RustBuffer {
+    return FfiConverterTypePlayStep.lower(value)
 }
 
 
@@ -14840,6 +14936,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_play() != 7672) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_play_step() != 48222) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_ratios() != 56006) {

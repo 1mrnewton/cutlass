@@ -20,6 +20,7 @@ use cutlass_ffi::{Micros, SegmentId};
 uniffi::setup_scaffolding!();
 
 mod effect;
+mod grade;
 mod place;
 mod speed;
 mod text_catalog;

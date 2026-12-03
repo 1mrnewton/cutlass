@@ -18,6 +18,7 @@ mod effect;
 mod error;
 mod export;
 mod gpu;
+mod grade;
 mod host;
 mod keys;
 mod layer;
@@ -78,6 +79,7 @@ pub use export::{
     PHONE_EXPORT_RATES, PHONE_EXPORT_SIDES, PhoneExport, PhoneExportOptions, PhoneQuality, encoders,
 };
 pub use gpu::{wait_for_gpu, warm_up_gpu};
+pub use grade::{CURVE_SAMPLES, PhoneCurve, PhoneGrade, PhoneWheel, hsl_colors};
 pub use host::Commands;
 pub use keys::{PhoneGraph, PhoneKeys, graphs};
 pub use layer::{

@@ -247,7 +247,8 @@ mod tests {
         let effect = shipped
             .iter()
             .find(|effect| {
-                cutlass_effects::recipe(&effect.id).is_some_and(|recipe| !recipe.controls.is_empty())
+                cutlass_effects::recipe(&effect.id)
+                    .is_some_and(|recipe| !recipe.controls.is_empty())
             })
             .unwrap();
         assert!(!effect.mine && !effect.preview.is_empty());

@@ -62,7 +62,7 @@ pub use cutlass_model::PatternChange;
 pub use cutlass_model::TrackType;
 pub use cutlass_playback::AudioHost;
 pub use cutlass_probe::{ProbeError, Probed};
-pub use cutlass_session::{Micros, SegmentId, TrackId};
+pub use cutlass_session::{Arrange, Micros, SegmentId, TrackId};
 pub use cutlass_storage::Home;
 pub use cutlass_store::{
     ListedProject, ListedTemplate, create_project, delete_project, delete_template,

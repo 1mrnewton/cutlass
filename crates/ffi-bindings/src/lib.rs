@@ -19,6 +19,7 @@ use cutlass_ffi::{Micros, SegmentId};
 
 uniffi::setup_scaffolding!();
 
+mod place;
 mod speed;
 mod text_catalog;
 
@@ -1273,6 +1274,7 @@ pub enum ToolBar {
     Text,
     Effects,
     Overlay,
+    StickerClip,
 }
 
 /// One tool. Each shell maps it to its own icon.
@@ -1316,6 +1318,8 @@ pub enum ToolKind {
     VideoEffects,
     ShapeStyle,
     Mask,
+    Basic,
+    Layers,
 }
 
 /// A tool as a bar shows it. `ready` says it works on the phone today;
@@ -1354,6 +1358,7 @@ fn bar_in(bar: ToolBar) -> cutlass_ffi::Bar {
         ToolBar::FilterClip => Bar::FilterClip,
         ToolBar::AdjustClip => Bar::AdjustClip,
         ToolBar::OtherClip => Bar::OtherClip,
+        ToolBar::StickerClip => Bar::StickerClip,
         ToolBar::ShapeClip => Bar::ShapeClip,
         ToolBar::Audio => Bar::Audio,
         ToolBar::Text => Bar::Text,
@@ -1373,6 +1378,7 @@ fn bar_out(bar: cutlass_ffi::Bar) -> ToolBar {
         Bar::FilterClip => ToolBar::FilterClip,
         Bar::AdjustClip => ToolBar::AdjustClip,
         Bar::OtherClip => ToolBar::OtherClip,
+        Bar::StickerClip => ToolBar::StickerClip,
         Bar::ShapeClip => ToolBar::ShapeClip,
         Bar::Audio => ToolBar::Audio,
         Bar::Text => ToolBar::Text,
@@ -1422,6 +1428,8 @@ fn tool_kind(id: cutlass_ffi::ToolId) -> ToolKind {
         T::VideoEffects => ToolKind::VideoEffects,
         T::ShapeStyle => ToolKind::ShapeStyle,
         T::Mask => ToolKind::Mask,
+        T::Basic => ToolKind::Basic,
+        T::Layers => ToolKind::Layers,
     }
 }
 
@@ -3385,6 +3393,7 @@ mod tests {
             ToolBar::FilterClip,
             ToolBar::AdjustClip,
             ToolBar::OtherClip,
+            ToolBar::StickerClip,
             ToolBar::ShapeClip,
             ToolBar::Audio,
             ToolBar::Text,

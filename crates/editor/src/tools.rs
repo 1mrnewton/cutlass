@@ -24,8 +24,10 @@ pub enum Bar {
     FilterClip,
     /// An adjustment layer.
     AdjustClip,
-    /// Any other clip: an effect or a sticker.
+    /// Any other clip: an effect.
     OtherClip,
+    /// A sticker.
+    StickerClip,
     /// A shape or a pen drawing on a sticker row.
     ShapeClip,
     Audio,
@@ -75,6 +77,10 @@ pub enum ToolId {
     VideoEffects,
     ShapeStyle,
     Mask,
+    /// Place, size and turn by number.
+    Basic,
+    /// Up or down among the clips it overlaps.
+    Layers,
 }
 
 /// A tool as a bar shows it.
@@ -150,6 +156,8 @@ const OVERLAY_CLIP: &[Tool] = &[
     ready(T::Speed, "Speed"),
     ready(T::Splice, "To main"),
     ready(T::Animations, "Animations"),
+    ready(T::Basic, "Basic"),
+    ready(T::Layers, "Layers"),
     ready(T::Effects, "Effects"),
     ready(T::Delete, "Delete"),
     ready(T::Duplicate, "Duplicate"),
@@ -181,6 +189,8 @@ const TEXT_CLIP: &[Tool] = &[
     ready(T::EditText, "Edit"),
     ready(T::Split, "Split"),
     ready(T::Animations, "Animations"),
+    ready(T::Basic, "Basic"),
+    ready(T::Layers, "Layers"),
     ready(T::Delete, "Delete"),
     ready(T::Duplicate, "Duplicate"),
 ];
@@ -205,9 +215,20 @@ const OTHER_CLIP: &[Tool] = &[
     ready(T::Duplicate, "Duplicate"),
 ];
 
+const STICKER_CLIP: &[Tool] = &[
+    ready(T::Split, "Split"),
+    ready(T::Animations, "Animations"),
+    ready(T::Basic, "Basic"),
+    ready(T::Layers, "Layers"),
+    ready(T::Delete, "Delete"),
+    ready(T::Duplicate, "Duplicate"),
+];
+
 const SHAPE_CLIP: &[Tool] = &[
     ready(T::ShapeStyle, "Style"),
     ready(T::Split, "Split"),
+    ready(T::Basic, "Basic"),
+    ready(T::Layers, "Layers"),
     ready(T::Delete, "Delete"),
     ready(T::Duplicate, "Duplicate"),
 ];
@@ -240,6 +261,7 @@ pub fn tools(bar: Bar) -> &'static [Tool] {
         Bar::FilterClip => FILTER_CLIP,
         Bar::AdjustClip => ADJUST_CLIP,
         Bar::OtherClip => OTHER_CLIP,
+        Bar::StickerClip => STICKER_CLIP,
         Bar::ShapeClip => SHAPE_CLIP,
         Bar::Audio => AUDIO,
         Bar::Text => TEXT,
@@ -259,6 +281,7 @@ pub fn clip_bar(kind: TrackType, main: bool) -> Bar {
         TrackType::Text => Bar::TextClip,
         TrackType::Filter => Bar::FilterClip,
         TrackType::Adjust => Bar::AdjustClip,
+        TrackType::Sticker => Bar::StickerClip,
         _ => Bar::OtherClip,
     }
 }
@@ -269,7 +292,7 @@ mod tests {
 
     use super::*;
 
-    const BARS: [Bar; 13] = [
+    const BARS: [Bar; 14] = [
         Bar::Root,
         Bar::MainClip,
         Bar::OverlayClip,
@@ -278,6 +301,7 @@ mod tests {
         Bar::FilterClip,
         Bar::AdjustClip,
         Bar::OtherClip,
+        Bar::StickerClip,
         Bar::ShapeClip,
         Bar::Audio,
         Bar::Text,

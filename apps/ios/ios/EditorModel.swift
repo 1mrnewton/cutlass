@@ -918,17 +918,17 @@ final class EditorModel {
     }
 
     /// Place the clip being moved. Rust snaps it and keeps one undo step.
+    /// The move is sent without waiting; its box is read off the main
+    /// thread and shows with the picture drawn after it.
     func moveStage(shift: CGSize, pinch: Double, turn: Double) {
         guard let editor else { return }
         do {
-            let moved = try editor.stageMove(
-                shiftX: shift.width, shiftY: shift.height, pinch: pinch, turn: turn
-            )
-            placed = (selectedClip, moved)
+            try editor.stageDrag(shiftX: shift.width, shiftY: shift.height, pinch: pinch, turn: turn)
         } catch {
             show(error)
             return
         }
+        refreshAtPlayhead()
         draw()
     }
 

@@ -779,6 +779,11 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_stage(uint64_t ptr, Rust
 void uniffi_cutlass_ffi_bindings_fn_method_editor_stage_begin(uint64_t ptr, RustBuffer clip_id, int64_t at_us, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_STAGE_DRAG
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_STAGE_DRAG
+void uniffi_cutlass_ffi_bindings_fn_method_editor_stage_drag(uint64_t ptr, double shift_x, double shift_y, double pinch, double turn, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_STAGE_END
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_STAGE_END
 void uniffi_cutlass_ffi_bindings_fn_method_editor_stage_end(uint64_t ptr, RustCallStatus *_Nonnull out_status
@@ -2913,6 +2918,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_stage(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_STAGE_BEGIN
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_STAGE_BEGIN
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_stage_begin(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_STAGE_DRAG
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_STAGE_DRAG
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_stage_drag(void
     
 );
 #endif

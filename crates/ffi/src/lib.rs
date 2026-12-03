@@ -567,8 +567,16 @@ impl PhoneHost {
 
     /// The box of the picture clip `segment_id` on the canvas at `time`,
     /// where its keyframes put it. A clip that is not a picture has none.
+    /// While a preview gesture moves it, the box the last step put it in,
+    /// with the guides it snapped to.
     #[must_use]
     pub fn stage(&self, segment_id: &SegmentId, time: Micros) -> Option<PhoneStage> {
+        if let Some(live) = &self.live
+            && live.gesture.segment_id() == segment_id
+            && let Some(moved) = &live.moved
+        {
+            return Some(moved.clone());
+        }
         let stage = cutlass_editor::stage_box(self.draft(), segment_id, time, &self.sizes())?;
         let canvas = cutlass_editor::canvas_size(self.draft());
         Some(PhoneStage::new(
@@ -596,6 +604,7 @@ impl PhoneHost {
         self.live = Some(stage::Live {
             gesture,
             applied: None,
+            moved: None,
         });
         Ok(())
     }
@@ -618,12 +627,19 @@ impl PhoneHost {
         let stage = PhoneStage::new(self.draft(), canvas, &step.stage, step.guides);
         let revision = self.revision();
         let joins = match live.applied {
-            Some((_, pose)) if pose == step.pose => return Ok(stage),
-            Some((applied, _)) => applied == revision,
-            None if live.gesture.start() == step.pose => return Ok(stage),
-            None => false,
+            Some((_, pose)) if pose == step.pose => None,
+            Some((applied, _)) => Some(applied == revision),
+            None if live.gesture.start() == step.pose => None,
+            None => Some(false),
         };
-        let requests = self.every_caption(&live.gesture.requests(step.pose));
+        let requests = joins.map(|_| live.gesture.requests(step.pose));
+        if let Some(live) = self.live.as_mut() {
+            live.moved = Some(stage.clone());
+        }
+        let (Some(joins), Some(requests)) = (joins, requests) else {
+            return Ok(stage);
+        };
+        let requests = self.every_caption(&requests);
         let revision = if joins {
             self.commands.fold(revision, &requests)?
         } else {
@@ -2386,6 +2402,9 @@ mod tests {
         assert_eq!(host.revision(), steps);
         host.stage_move(100.0, 0.0, 1.0, 0.0).unwrap();
         let moved = host.stage_move(200.0, 0.0, 0.5, 30.0).unwrap();
+        // While the gesture is open the box read is the one the last step
+        // gave, guides and all, for a shell that does not wait for it.
+        assert_eq!(host.stage(&clip, Micros(0)).as_ref(), Some(&moved));
         host.stage_end();
         assert!(host.revision() > steps);
         assert_eq!(

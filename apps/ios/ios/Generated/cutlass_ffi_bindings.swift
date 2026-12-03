@@ -1209,6 +1209,14 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func stageBegin(clipId: String, atUs: Int64) throws 
     
     /**
+     * [`Self::stage_move`] without waiting for the editor: a finger on
+     * the preview sends one each screen frame, and none should stand
+     * behind a picture being drawn. Read the box with [`Self::stage`]; a
+     * later call, ending the gesture among them, runs after it.
+     */
+    func stageDrag(shiftX: Double, shiftY: Double, pinch: Double, turn: Double) throws 
+    
+    /**
      * End the preview gesture.
      */
     func stageEnd() throws 
@@ -3119,6 +3127,24 @@ open func stageBegin(clipId: String, atUs: Int64)throws   {try rustCallWithError
             self.uniffiCloneHandle(),
         FfiConverterString.lower(clipId),
         FfiConverterInt64.lower(atUs),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * [`Self::stage_move`] without waiting for the editor: a finger on
+     * the preview sends one each screen frame, and none should stand
+     * behind a picture being drawn. Read the box with [`Self::stage`]; a
+     * later call, ending the gesture among them, runs after it.
+     */
+open func stageDrag(shiftX: Double, shiftY: Double, pinch: Double, turn: Double)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_stage_drag(
+            self.uniffiCloneHandle(),
+        FfiConverterDouble.lower(shiftX),
+        FfiConverterDouble.lower(shiftY),
+        FfiConverterDouble.lower(pinch),
+        FfiConverterDouble.lower(turn),uniffiCallStatus
     )
 }
 }
@@ -14934,6 +14960,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_stage_begin() != 38884) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_stage_drag() != 10948) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_stage_end() != 7216) {

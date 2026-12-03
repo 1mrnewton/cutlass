@@ -72,4 +72,6 @@ impl TextSizes for Sizes<'_> {
 pub(crate) struct Live {
     pub(crate) gesture: StageGesture,
     pub(crate) applied: Option<(u64, Pose)>,
+    /// The box the last step put the clip in, with its snap guides.
+    pub(crate) moved: Option<PhoneStage>,
 }

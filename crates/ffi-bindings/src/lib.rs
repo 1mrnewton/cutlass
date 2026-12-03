@@ -2768,6 +2768,23 @@ impl Editor {
             .map_err(EditorError::from)
     }
 
+    /// [`Self::stage_move`] without waiting for the editor: a finger on
+    /// the preview sends one each screen frame, and none should stand
+    /// behind a picture being drawn. Read the box with [`Self::stage`]; a
+    /// later call, ending the gesture among them, runs after it.
+    pub fn stage_drag(
+        &self,
+        shift_x: f64,
+        shift_y: f64,
+        pinch: f64,
+        turn: f64,
+    ) -> Result<(), EditorError> {
+        self.post(move |host| {
+            // A gesture already ended has nothing to move.
+            let _ = host.stage_move(shift_x, shift_y, pinch, turn);
+        })
+    }
+
     /// End the preview gesture.
     pub fn stage_end(&self) -> Result<(), EditorError> {
         self.run(PhoneHost::stage_end)

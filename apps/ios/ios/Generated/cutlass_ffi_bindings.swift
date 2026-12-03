@@ -1275,6 +1275,32 @@ public protocol EditorProtocol: AnyObject, Sendable {
      */
     func zoom(pixelSize: Double, factor: Double, laneWidth: Double) throws  -> Double
     
+    /**
+     * Let the pitch follow the speed, or keep it. One undo step.
+     */
+    func setChangePitch(clipId: String, on: Bool) throws 
+    
+    /**
+     * Run the clip on `curve`, or at a constant 1× for an empty one. One
+     * undo step.
+     */
+    func setSpeedCurve(clipId: String, curve: [CurvePoint]) throws 
+    
+    /**
+     * Run the clip on the preset `id`. One undo step.
+     */
+    func setSpeedPreset(clipId: String, id: String) throws 
+    
+    /**
+     * How the clip plays; `None` for a clip that has no speed.
+     */
+    func speed(clipId: String) throws  -> ClipSpeed?
+    
+    /**
+     * How long the clip would run on `curve`, or at 1× for an empty one.
+     */
+    func speedLength(clipId: String, curve: [CurvePoint]) throws  -> Int64
+    
 }
 /**
  * One open project.
@@ -2875,6 +2901,73 @@ open func zoom(pixelSize: Double, factor: Double, laneWidth: Double)throws  -> D
 })
 }
     
+    /**
+     * Let the pitch follow the speed, or keep it. One undo step.
+     */
+open func setChangePitch(clipId: String, on: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_change_pitch(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterBool.lower(on),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Run the clip on `curve`, or at a constant 1× for an empty one. One
+     * undo step.
+     */
+open func setSpeedCurve(clipId: String, curve: [CurvePoint])throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_speed_curve(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterSequenceTypeCurvePoint.lower(curve),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Run the clip on the preset `id`. One undo step.
+     */
+open func setSpeedPreset(clipId: String, id: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_speed_preset(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterString.lower(id),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * How the clip plays; `None` for a clip that has no speed.
+     */
+open func speed(clipId: String)throws  -> ClipSpeed?  {
+    return try  FfiConverterOptionTypeClipSpeed.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_speed(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * How long the clip would run on `curve`, or at 1× for an empty one.
+     */
+open func speedLength(clipId: String, curve: [CurvePoint])throws  -> Int64  {
+    return try  FfiConverterInt64.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_speed_length(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterSequenceTypeCurvePoint.lower(curve),uniffiCallStatus
+    )
+})
+}
+    
 
     
 }
@@ -3993,6 +4086,107 @@ public func FfiConverterTypeClipMask_lower(_ value: ClipMask) -> RustBuffer {
 
 
 /**
+ * How a clip plays its source.
+ */
+public struct ClipSpeed: Equatable, Hashable {
+    /**
+     * Its constant speed; 1 while it runs on a curve.
+     */
+    public var speed: Double
+    /**
+     * The curve it runs on, empty at a constant speed.
+     */
+    public var curve: [CurvePoint]
+    /**
+     * The preset id the curve is, empty for none or a curve of its own.
+     */
+    public var preset: String
+    public var changePitch: Bool
+    public var sourceUs: Int64
+    public var lengthUs: Int64
+    /**
+     * Only a video takes a curve.
+     */
+    public var takesCurve: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Its constant speed; 1 while it runs on a curve.
+         */speed: Double, 
+        /**
+         * The curve it runs on, empty at a constant speed.
+         */curve: [CurvePoint], 
+        /**
+         * The preset id the curve is, empty for none or a curve of its own.
+         */preset: String, changePitch: Bool, sourceUs: Int64, lengthUs: Int64, 
+        /**
+         * Only a video takes a curve.
+         */takesCurve: Bool) {
+        self.speed = speed
+        self.curve = curve
+        self.preset = preset
+        self.changePitch = changePitch
+        self.sourceUs = sourceUs
+        self.lengthUs = lengthUs
+        self.takesCurve = takesCurve
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ClipSpeed: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeClipSpeed: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ClipSpeed {
+        return
+            try ClipSpeed(
+                speed: FfiConverterDouble.read(from: &buf), 
+                curve: FfiConverterSequenceTypeCurvePoint.read(from: &buf), 
+                preset: FfiConverterString.read(from: &buf), 
+                changePitch: FfiConverterBool.read(from: &buf), 
+                sourceUs: FfiConverterInt64.read(from: &buf), 
+                lengthUs: FfiConverterInt64.read(from: &buf), 
+                takesCurve: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ClipSpeed, into buf: inout [UInt8]) {
+        FfiConverterDouble.write(value.speed, into: &buf)
+        FfiConverterSequenceTypeCurvePoint.write(value.curve, into: &buf)
+        FfiConverterString.write(value.preset, into: &buf)
+        FfiConverterBool.write(value.changePitch, into: &buf)
+        FfiConverterInt64.write(value.sourceUs, into: &buf)
+        FfiConverterInt64.write(value.lengthUs, into: &buf)
+        FfiConverterBool.write(value.takesCurve, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeClipSpeed_lift(_ buf: RustBuffer) throws -> ClipSpeed {
+    return try FfiConverterTypeClipSpeed.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeClipSpeed_lower(_ value: ClipSpeed) -> RustBuffer {
+    return FfiConverterTypeClipSpeed.lower(value)
+}
+
+
+/**
  * How a selected clip stands, and which clip tools can change it.
  */
 public struct ClipState: Equatable, Hashable {
@@ -4156,6 +4350,64 @@ public func FfiConverterTypeClipState_lift(_ buf: RustBuffer) throws -> ClipStat
 #endif
 public func FfiConverterTypeClipState_lower(_ value: ClipState) -> RustBuffer {
     return FfiConverterTypeClipState.lower(value)
+}
+
+
+/**
+ * A point of a speed curve: `x` the share of the clip, 0 to 1, and `y`
+ * the speed there.
+ */
+public struct CurvePoint: Equatable, Hashable {
+    public var x: Double
+    public var y: Double
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(x: Double, y: Double) {
+        self.x = x
+        self.y = y
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CurvePoint: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCurvePoint: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CurvePoint {
+        return
+            try CurvePoint(
+                x: FfiConverterDouble.read(from: &buf), 
+                y: FfiConverterDouble.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CurvePoint, into buf: inout [UInt8]) {
+        FfiConverterDouble.write(value.x, into: &buf)
+        FfiConverterDouble.write(value.y, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCurvePoint_lift(_ buf: RustBuffer) throws -> CurvePoint {
+    return try FfiConverterTypeCurvePoint.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCurvePoint_lower(_ value: CurvePoint) -> RustBuffer {
+    return FfiConverterTypeCurvePoint.lower(value)
 }
 
 
@@ -5619,6 +5871,67 @@ public func FfiConverterTypeShapeStyleRanges_lift(_ buf: RustBuffer) throws -> S
 #endif
 public func FfiConverterTypeShapeStyleRanges_lower(_ value: ShapeStyleRanges) -> RustBuffer {
     return FfiConverterTypeShapeStyleRanges.lower(value)
+}
+
+
+/**
+ * A curve the Curve tab offers.
+ */
+public struct SpeedCurvePreset: Equatable, Hashable {
+    public var id: String
+    public var label: String
+    public var points: [CurvePoint]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, label: String, points: [CurvePoint]) {
+        self.id = id
+        self.label = label
+        self.points = points
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SpeedCurvePreset: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSpeedCurvePreset: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SpeedCurvePreset {
+        return
+            try SpeedCurvePreset(
+                id: FfiConverterString.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                points: FfiConverterSequenceTypeCurvePoint.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SpeedCurvePreset, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterSequenceTypeCurvePoint.write(value.points, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSpeedCurvePreset_lift(_ buf: RustBuffer) throws -> SpeedCurvePreset {
+    return try FfiConverterTypeSpeedCurvePreset.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSpeedCurvePreset_lower(_ value: SpeedCurvePreset) -> RustBuffer {
+    return FfiConverterTypeSpeedCurvePreset.lower(value)
 }
 
 
@@ -7793,6 +8106,30 @@ public func FfiConverterTypeToolKind_lower(_ value: ToolKind) -> RustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionUInt32: FfiConverterRustBuffer {
+    typealias SwiftType = UInt32?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterUInt32.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterUInt32.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionBool: FfiConverterRustBuffer {
     typealias SwiftType = Bool?
 
@@ -7881,6 +8218,30 @@ fileprivate struct FfiConverterOptionTypeClipFilter: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeClipFilter.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeClipSpeed: FfiConverterRustBuffer {
+    typealias SwiftType = ClipSpeed?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeClipSpeed.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeClipSpeed.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -8121,6 +8482,30 @@ fileprivate struct FfiConverterOptionSequenceTypeAdjustSlider: FfiConverterRustB
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterSequenceTypeAdjustSlider.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionSequenceTypeCurvePoint: FfiConverterRustBuffer {
+    typealias SwiftType = [CurvePoint]?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterSequenceTypeCurvePoint.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterSequenceTypeCurvePoint.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -8396,6 +8781,31 @@ fileprivate struct FfiConverterSequenceTypeClipMask: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeClipMask.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeCurvePoint: FfiConverterRustBuffer {
+    typealias SwiftType = [CurvePoint]
+
+    public static func write(_ value: [CurvePoint], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeCurvePoint.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [CurvePoint] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [CurvePoint]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeCurvePoint.read(from: &buf))
         }
         return seq
     }
@@ -8696,6 +9106,31 @@ fileprivate struct FfiConverterSequenceTypeShapeChoice: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeShapeChoice.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeSpeedCurvePreset: FfiConverterRustBuffer {
+    typealias SwiftType = [SpeedCurvePreset]
+
+    public static func write(_ value: [SpeedCurvePreset], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSpeedCurvePreset.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SpeedCurvePreset] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SpeedCurvePreset]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSpeedCurvePreset.read(from: &buf))
         }
         return seq
     }
@@ -9366,6 +9801,103 @@ public func volumePosition(volume: Double) -> Double  {
     )
 })
 }
+/**
+ * The curve with a point added at `x` on its line. `None` at an end, on a
+ * point, or when the curve is full.
+ */
+public func addCurvePoint(points: [CurvePoint], x: Double) -> [CurvePoint]?  {
+    return try!  FfiConverterOptionSequenceTypeCurvePoint.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_add_curve_point(
+        FfiConverterSequenceTypeCurvePoint.lower(points),
+        FfiConverterDouble.lower(x),uniffiCallStatus
+    )
+})
+}
+/**
+ * Where `speed` sits up the curve graph, 0 to 1, 1× in the middle.
+ */
+public func curveHeight(speed: Double) -> Double  {
+    return try!  FfiConverterDouble.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_curve_height(
+        FfiConverterDouble.lower(speed),uniffiCallStatus
+    )
+})
+}
+/**
+ * The point within `reach` of `x`, a share of the clip.
+ */
+public func curvePointNear(points: [CurvePoint], x: Double, reach: Double) -> UInt32?  {
+    return try!  FfiConverterOptionUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_curve_point_near(
+        FfiConverterSequenceTypeCurvePoint.lower(points),
+        FfiConverterDouble.lower(x),
+        FfiConverterDouble.lower(reach),uniffiCallStatus
+    )
+})
+}
+/**
+ * The speed at `height` up the curve graph, rounded to a tenth.
+ */
+public func curveSpeedOfHeight(height: Double) -> Double  {
+    return try!  FfiConverterDouble.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_curve_speed_of_height(
+        FfiConverterDouble.lower(height),uniffiCallStatus
+    )
+})
+}
+/**
+ * The curve with point `index` moved to `(x, y)`: the ends keep their
+ * place, a middle point stays between its neighbours. `None` for no such
+ * point.
+ */
+public func dragCurvePoint(points: [CurvePoint], index: UInt32, x: Double, y: Double) -> [CurvePoint]?  {
+    return try!  FfiConverterOptionSequenceTypeCurvePoint.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_drag_curve_point(
+        FfiConverterSequenceTypeCurvePoint.lower(points),
+        FfiConverterUInt32.lower(index),
+        FfiConverterDouble.lower(x),
+        FfiConverterDouble.lower(y),uniffiCallStatus
+    )
+})
+}
+/**
+ * What Custom starts from.
+ */
+public func evenSpeedCurve() -> [CurvePoint]  {
+    return try!  FfiConverterSequenceTypeCurvePoint.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_even_speed_curve(uniffiCallStatus
+    )
+})
+}
+/**
+ * The curve without point `index`. `None` for an end or a curve that
+ * would keep fewer than two points.
+ */
+public func removeCurvePoint(points: [CurvePoint], index: UInt32) -> [CurvePoint]?  {
+    return try!  FfiConverterOptionSequenceTypeCurvePoint.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_remove_curve_point(
+        FfiConverterSequenceTypeCurvePoint.lower(points),
+        FfiConverterUInt32.lower(index),uniffiCallStatus
+    )
+})
+}
+/**
+ * The Curve tab's presets, in order.
+ */
+public func speedCurvePresets() -> [SpeedCurvePreset]  {
+    return try!  FfiConverterSequenceTypeSpeedCurvePreset.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_speed_curve_presets(uniffiCallStatus
+    )
+})
+}
 
 private enum InitializationResult {
     case ok
@@ -9509,6 +10041,30 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_volume_position() != 27181) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_add_curve_point() != 15719) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_curve_height() != 44343) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_curve_point_near() != 3656) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_curve_speed_of_height() != 9236) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_drag_curve_point() != 64214) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_even_speed_curve() != 61842) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_remove_curve_point() != 29508) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_speed_curve_presets() != 47976) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_add_adjustment() != 38275) {
@@ -9830,6 +10386,21 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_zoom() != 36237) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_change_pitch() != 5180) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_speed_curve() != 25356) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_speed_preset() != 65503) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_speed() != 41458) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_speed_length() != 51301) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_exportprogress_progress() != 11274) {

@@ -267,7 +267,13 @@ fn cut_to(
         if let Some(source) = piece.source_range.as_mut() {
             #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
             let scaled = |micros: i64| (micros as f64 * child.speed).round() as i64;
-            source.start = Micros(source.start.0 + scaled(left - start));
+            // A clip played backward meets its source's end first.
+            let before = if child.plays_backward(&draft.materials) {
+                finish - right
+            } else {
+                left - start
+            };
+            source.start = Micros(source.start.0 + scaled(before));
             source.duration = Micros(scaled(right - left));
         }
     }
@@ -625,6 +631,37 @@ mod tests {
         // The same materials come back without copies.
         assert_eq!(draft.materials.videos.len(), 2);
         assert_eq!(draft.materials.audios.len(), 1);
+    }
+
+    #[test]
+    fn a_reversed_piece_cut_by_its_compound_keeps_what_it_showed() {
+        let mut session = session();
+        session.apply(0, &[create()]).unwrap();
+        // Show 1s to 4s of the inside, whose first clip plays backward.
+        let mut draft = session.draft().clone();
+        let inside = draft.materials.drafts[0].draft.as_deref_mut().unwrap();
+        inside.tracks[0].segments[0].reverse = true;
+        let whole = inside.tracks[0].segments[0].source_range.clone().unwrap();
+        let nest = &mut draft.tracks[0].segments[0];
+        nest.source_range = Some(TimeRange::new(1_000_000, 3_000_000));
+        nest.target = TimeRange::new(0, 3_000_000);
+        draft.tracks[0].segments[1].target.start = Micros(3_000_000);
+        let mut session = Session::open(draft);
+        session
+            .apply(
+                0,
+                &[Request::Ungroup {
+                    segment_id: "nest".into(),
+                }],
+            )
+            .unwrap();
+        // Its first second, the end of its source, is what was cut.
+        let a = &session.draft().tracks[0].segments[0];
+        assert_eq!(a.target, TimeRange::new(0, 1_000_000));
+        assert_eq!(
+            a.source_range,
+            Some(TimeRange::new(whole.start.0, 1_000_000))
+        );
     }
 
     #[test]

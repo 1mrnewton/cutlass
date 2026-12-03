@@ -19,6 +19,8 @@ use cutlass_ffi::{Micros, SegmentId};
 
 uniffi::setup_scaffolding!();
 
+mod speed;
+
 /// Why a call left the project as it was.
 #[derive(Debug, uniffi::Error)]
 #[uniffi(flat_error)]

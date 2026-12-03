@@ -29,6 +29,7 @@ mod preview;
 mod project;
 mod shape;
 mod speech;
+mod speed;
 mod stage;
 mod strip;
 mod text;
@@ -45,8 +46,9 @@ pub use canvas::{
 pub use clip::{CROP_RATIOS, PhoneClipState, clip_state, clockwise_quarter, crop_for};
 pub use codecs::{decoders, readers};
 pub use cutlass_editor::{
-    Bar, Tool, ToolId, clock, fling_start, fling_step, speed_at, speed_position, tools, volume_at,
-    volume_position,
+    Bar, EVEN_CURVE, Tool, ToolId, add_curve_point, clock, curve_height, curve_point_near,
+    curve_speed_of_height, drag_curve_point, fling_start, fling_step, remove_curve_point, speed_at,
+    speed_position, tools, volume_at, volume_position,
 };
 pub use cutlass_effects::{bundled_look, look_poster};
 pub use cutlass_export::video_bitrate;
@@ -83,6 +85,7 @@ pub use speech::{
     PhoneHearing, SPEECH_MODEL_QUESTION, download_speech_model, load_speech_model,
     speech_model_ready,
 };
+pub use speed::{PhoneSpeed, PhoneSpeedPreset, speed_presets};
 pub use stage::PhoneStage;
 pub use strip::{PhoneFilm, PhoneTick, PhoneTile, PhoneWave, Strip};
 pub use text::{

@@ -838,6 +838,21 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_waves(uint64_t ptr, int6
 double uniffi_cutlass_ffi_bindings_fn_method_editor_zoom(uint64_t ptr, double pixel_size, double factor, double lane_width, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_ARRANGE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_ARRANGE
+void uniffi_cutlass_ffi_bindings_fn_method_editor_arrange(uint64_t ptr, RustBuffer clip_id, RustBuffer step, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_PLACE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_PLACE
+RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_place(uint64_t ptr, RustBuffer clip_id, int64_t at_us, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_PLACE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_PLACE
+void uniffi_cutlass_ffi_bindings_fn_method_editor_set_place(uint64_t ptr, RustBuffer clip_id, int64_t at_us, RustBuffer change, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_CHANGE_PITCH
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_CHANGE_PITCH
 void uniffi_cutlass_ffi_bindings_fn_method_editor_set_change_pitch(uint64_t ptr, RustBuffer clip_id, int8_t on, RustCallStatus *_Nonnull out_status
@@ -1166,6 +1181,12 @@ double uniffi_cutlass_ffi_bindings_fn_func_volume_at(double position, RustCallSt
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_VOLUME_POSITION
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_VOLUME_POSITION
 double uniffi_cutlass_ffi_bindings_fn_func_volume_position(double volume, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_PLACE_SCALE_RANGE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_PLACE_SCALE_RANGE
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_place_scale_range(RustCallStatus *_Nonnull out_status
+    
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_ADD_CURVE_POINT
@@ -1747,6 +1768,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_volume_at(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_VOLUME_POSITION
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_VOLUME_POSITION
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_volume_position(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_PLACE_SCALE_RANGE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_PLACE_SCALE_RANGE
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_place_scale_range(void
     
 );
 #endif
@@ -2461,6 +2488,24 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_waves(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_ZOOM
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_ZOOM
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_zoom(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_ARRANGE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_ARRANGE
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_arrange(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_PLACE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_PLACE
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_place(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_PLACE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_PLACE
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_set_place(void
     
 );
 #endif

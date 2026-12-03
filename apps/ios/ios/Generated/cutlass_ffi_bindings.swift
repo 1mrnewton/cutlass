@@ -1282,6 +1282,23 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func zoom(pixelSize: Double, factor: Double, laneWidth: Double) throws  -> Double
     
     /**
+     * Move the clip up or down among those it overlaps. One undo step.
+     */
+    func arrange(clipId: String, step: LayerStep) throws 
+    
+    /**
+     * Where the picture or title sits at `at_us`; nil for a clip with no
+     * place on the canvas.
+     */
+    func place(clipId: String, atUs: Int64) throws  -> ClipPlace?
+    
+    /**
+     * Change the placement as one undo step, keyed at `at_us` on a clip
+     * that keys its pose.
+     */
+    func setPlace(clipId: String, atUs: Int64, change: PlaceChange) throws 
+    
+    /**
      * Let the pitch follow the speed, or keep it. One undo step.
      */
     func setChangePitch(clipId: String, on: Bool) throws 
@@ -2947,6 +2964,49 @@ open func zoom(pixelSize: Double, factor: Double, laneWidth: Double)throws  -> D
 }
     
     /**
+     * Move the clip up or down among those it overlaps. One undo step.
+     */
+open func arrange(clipId: String, step: LayerStep)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_arrange(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterTypeLayerStep_lower(step),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Where the picture or title sits at `at_us`; nil for a clip with no
+     * place on the canvas.
+     */
+open func place(clipId: String, atUs: Int64)throws  -> ClipPlace?  {
+    return try  FfiConverterOptionTypeClipPlace.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_place(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterInt64.lower(atUs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Change the placement as one undo step, keyed at `at_us` on a clip
+     * that keys its pose.
+     */
+open func setPlace(clipId: String, atUs: Int64, change: PlaceChange)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_place(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterInt64.lower(atUs),
+        FfiConverterTypePlaceChange_lower(change),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * Let the pitch follow the speed, or keep it. One undo step.
      */
 open func setChangePitch(clipId: String, on: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
@@ -4270,6 +4330,72 @@ public func FfiConverterTypeClipMask_lift(_ buf: RustBuffer) throws -> ClipMask 
 #endif
 public func FfiConverterTypeClipMask_lower(_ value: ClipMask) -> RustBuffer {
     return FfiConverterTypeClipMask.lower(value)
+}
+
+
+/**
+ * A clip's placement: canvas pixels from the middle, right and down; its
+ * size, 1 fitted; and its turn, degrees counter-clockwise.
+ */
+public struct ClipPlace: Equatable, Hashable {
+    public var x: Double
+    public var y: Double
+    public var scale: Double
+    public var rotation: Double
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(x: Double, y: Double, scale: Double, rotation: Double) {
+        self.x = x
+        self.y = y
+        self.scale = scale
+        self.rotation = rotation
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ClipPlace: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeClipPlace: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ClipPlace {
+        return
+            try ClipPlace(
+                x: FfiConverterDouble.read(from: &buf), 
+                y: FfiConverterDouble.read(from: &buf), 
+                scale: FfiConverterDouble.read(from: &buf), 
+                rotation: FfiConverterDouble.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ClipPlace, into buf: inout [UInt8]) {
+        FfiConverterDouble.write(value.x, into: &buf)
+        FfiConverterDouble.write(value.y, into: &buf)
+        FfiConverterDouble.write(value.scale, into: &buf)
+        FfiConverterDouble.write(value.rotation, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeClipPlace_lift(_ buf: RustBuffer) throws -> ClipPlace {
+    return try FfiConverterTypeClipPlace.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeClipPlace_lower(_ value: ClipPlace) -> RustBuffer {
+    return FfiConverterTypeClipPlace.lower(value)
 }
 
 
@@ -7614,6 +7740,185 @@ public func FfiConverterTypeLaneKind_lower(_ value: LaneKind) -> RustBuffer {
 
 
 /**
+ * Where Layers moves a clip among those it overlaps.
+ */
+
+public enum LayerStep: Equatable, Hashable {
+    
+    case forward
+    case backward
+    case front
+    case back
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LayerStep: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLayerStep: FfiConverterRustBuffer {
+    typealias SwiftType = LayerStep
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LayerStep {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .forward
+        
+        case 2: return .backward
+        
+        case 3: return .front
+        
+        case 4: return .back
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LayerStep, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .forward:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .backward:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .front:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .back:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLayerStep_lift(_ buf: RustBuffer) throws -> LayerStep {
+    return try FfiConverterTypeLayerStep.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLayerStep_lower(_ value: LayerStep) -> RustBuffer {
+    return FfiConverterTypeLayerStep.lower(value)
+}
+
+
+
+/**
+ * One change on the Basic page.
+ */
+
+public enum PlaceChange: Equatable, Hashable {
+    
+    case position(x: Double, y: Double
+    )
+    case scale(scale: Double
+    )
+    case rotation(degrees: Double
+    )
+    /**
+     * Back in the middle, fitted and upright.
+     */
+    case reset
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension PlaceChange: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePlaceChange: FfiConverterRustBuffer {
+    typealias SwiftType = PlaceChange
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PlaceChange {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .position(x: try FfiConverterDouble.read(from: &buf), y: try FfiConverterDouble.read(from: &buf)
+        )
+        
+        case 2: return .scale(scale: try FfiConverterDouble.read(from: &buf)
+        )
+        
+        case 3: return .rotation(degrees: try FfiConverterDouble.read(from: &buf)
+        )
+        
+        case 4: return .reset
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PlaceChange, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .position(x,y):
+            writeInt(&buf, Int32(1))
+            FfiConverterDouble.write(x, into: &buf)
+            FfiConverterDouble.write(y, into: &buf)
+            
+        
+        case let .scale(scale):
+            writeInt(&buf, Int32(2))
+            FfiConverterDouble.write(scale, into: &buf)
+            
+        
+        case let .rotation(degrees):
+            writeInt(&buf, Int32(3))
+            FfiConverterDouble.write(degrees, into: &buf)
+            
+        
+        case .reset:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePlaceChange_lift(_ buf: RustBuffer) throws -> PlaceChange {
+    return try FfiConverterTypePlaceChange.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePlaceChange_lower(_ value: PlaceChange) -> RustBuffer {
+    return FfiConverterTypePlaceChange.lower(value)
+}
+
+
+
+/**
  * One change to a shape's look. See [`ShapeStyle`] for the units.
  */
 
@@ -8068,6 +8373,7 @@ public enum ToolBar: Equatable, Hashable {
     case text
     case effects
     case overlay
+    case stickerClip
 
 
 
@@ -8114,6 +8420,8 @@ public struct FfiConverterTypeToolBar: FfiConverterRustBuffer {
         case 12: return .effects
         
         case 13: return .overlay
+        
+        case 14: return .stickerClip
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -8173,6 +8481,10 @@ public struct FfiConverterTypeToolBar: FfiConverterRustBuffer {
         
         case .overlay:
             writeInt(&buf, Int32(13))
+        
+        
+        case .stickerClip:
+            writeInt(&buf, Int32(14))
         
         }
     }
@@ -8239,6 +8551,8 @@ public enum ToolKind: Equatable, Hashable {
     case videoEffects
     case shapeStyle
     case mask
+    case basic
+    case layers
 
 
 
@@ -8335,6 +8649,10 @@ public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
         case 37: return .shapeStyle
         
         case 38: return .mask
+        
+        case 39: return .basic
+        
+        case 40: return .layers
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -8495,6 +8813,14 @@ public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
         case .mask:
             writeInt(&buf, Int32(38))
         
+        
+        case .basic:
+            writeInt(&buf, Int32(39))
+        
+        
+        case .layers:
+            writeInt(&buf, Int32(40))
+        
         }
     }
 }
@@ -8630,6 +8956,30 @@ fileprivate struct FfiConverterOptionTypeClipFilter: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeClipFilter.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeClipPlace: FfiConverterRustBuffer {
+    typealias SwiftType = ClipPlace?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeClipPlace.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeClipPlace.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -10277,6 +10627,16 @@ public func volumePosition(volume: Double) -> Double  {
 })
 }
 /**
+ * The smallest and largest scale the Basic page sets.
+ */
+public func placeScaleRange() -> [Double]  {
+    return try!  FfiConverterSequenceDouble.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_place_scale_range(uniffiCallStatus
+    )
+})
+}
+/**
  * The curve with a point added at `x` on its line. `None` at an end, on a
  * point, or when the curve is full.
  */
@@ -10555,6 +10915,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_volume_position() != 27181) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_place_scale_range() != 28328) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_add_curve_point() != 15719) {
@@ -10912,6 +11275,15 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_zoom() != 36237) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_arrange() != 45982) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_place() != 21645) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_place() != 60262) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_change_pitch() != 5180) {

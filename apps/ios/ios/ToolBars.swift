@@ -96,6 +96,8 @@ extension ToolKind {
         case .draw: "draw"
         case .videoEffects: "plugin"
         case .shapeStyle: "shapes"
+        case .basic: "basic"
+        case .layers: "layers"
         }
     }
 }

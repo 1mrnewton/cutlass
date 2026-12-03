@@ -1376,6 +1376,53 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func setChroma(clipId: String, atUs: Int64, chroma: ClipChroma) throws 
     
     /**
+     * Leave the open compound clip, keeping what changed inside as one
+     * undo step. Returns the compound clip, to select again.
+     */
+    func closeCompound() throws  -> String
+    
+    /**
+     * How many compound clips deep the editor is: 0 on the project.
+     */
+    func compoundDepth() throws  -> UInt32
+    
+    /**
+     * The titles inside the compound clip, first first.
+     */
+    func compoundTexts(clipId: String) throws  -> [CompoundWords]
+    
+    /**
+     * Put the picked clips together as one compound clip. Returns it.
+     */
+    func createCompound(clipIds: [String]) throws  -> String
+    
+    /**
+     * Whether the clip is a compound clip.
+     */
+    func isCompound(clipId: String) throws  -> Bool
+    
+    /**
+     * Edit inside the compound clip: every call works on its inside until
+     * [`Self::close_compound`].
+     */
+    func openCompound(clipId: String) throws 
+    
+    /**
+     * Where the playhead is, in microseconds.
+     */
+    func playheadUs() throws  -> Int64
+    
+    /**
+     * Set the words of the title `text_id` inside the compound clip.
+     */
+    func setCompoundText(clipId: String, textId: String, words: String) throws 
+    
+    /**
+     * Put the compound clip's clips back on the timeline in its place.
+     */
+    func ungroup(clipId: String) throws 
+    
+    /**
      * Take the cover away. One undo step.
      */
     func clearCover() throws 
@@ -3415,6 +3462,121 @@ open func setChroma(clipId: String, atUs: Int64, chroma: ClipChroma)throws   {tr
         FfiConverterString.lower(clipId),
         FfiConverterInt64.lower(atUs),
         FfiConverterTypeClipChroma_lower(chroma),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Leave the open compound clip, keeping what changed inside as one
+     * undo step. Returns the compound clip, to select again.
+     */
+open func closeCompound()throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_close_compound(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * How many compound clips deep the editor is: 0 on the project.
+     */
+open func compoundDepth()throws  -> UInt32  {
+    return try  FfiConverterUInt32.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_compound_depth(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The titles inside the compound clip, first first.
+     */
+open func compoundTexts(clipId: String)throws  -> [CompoundWords]  {
+    return try  FfiConverterSequenceTypeCompoundWords.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_compound_texts(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Put the picked clips together as one compound clip. Returns it.
+     */
+open func createCompound(clipIds: [String])throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_create_compound(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(clipIds),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Whether the clip is a compound clip.
+     */
+open func isCompound(clipId: String)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_is_compound(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Edit inside the compound clip: every call works on its inside until
+     * [`Self::close_compound`].
+     */
+open func openCompound(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_open_compound(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Where the playhead is, in microseconds.
+     */
+open func playheadUs()throws  -> Int64  {
+    return try  FfiConverterInt64.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_playhead_us(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Set the words of the title `text_id` inside the compound clip.
+     */
+open func setCompoundText(clipId: String, textId: String, words: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_compound_text(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterString.lower(textId),
+        FfiConverterString.lower(words),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Put the compound clip's clips back on the timeline in its place.
+     */
+open func ungroup(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_ungroup(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
     )
 }
 }
@@ -5945,6 +6107,63 @@ public func FfiConverterTypeClipState_lift(_ buf: RustBuffer) throws -> ClipStat
 #endif
 public func FfiConverterTypeClipState_lower(_ value: ClipState) -> RustBuffer {
     return FfiConverterTypeClipState.lower(value)
+}
+
+
+/**
+ * A title inside a compound clip.
+ */
+public struct CompoundWords: Equatable, Hashable {
+    public var textId: String
+    public var words: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(textId: String, words: String) {
+        self.textId = textId
+        self.words = words
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CompoundWords: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCompoundWords: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CompoundWords {
+        return
+            try CompoundWords(
+                textId: FfiConverterString.read(from: &buf), 
+                words: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CompoundWords, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.textId, into: &buf)
+        FfiConverterString.write(value.words, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCompoundWords_lift(_ buf: RustBuffer) throws -> CompoundWords {
+    return try FfiConverterTypeCompoundWords.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCompoundWords_lower(_ value: CompoundWords) -> RustBuffer {
+    return FfiConverterTypeCompoundWords.lower(value)
 }
 
 
@@ -10620,6 +10839,7 @@ public enum ToolBar: Equatable, Hashable {
     case otherClip
     case shapeClip
     case templateClip
+    case compoundClip
     case audio
     case text
     case effects
@@ -10670,17 +10890,19 @@ public struct FfiConverterTypeToolBar: FfiConverterRustBuffer {
         
         case 10: return .templateClip
         
-        case 11: return .audio
+        case 11: return .compoundClip
         
-        case 12: return .text
+        case 12: return .audio
         
-        case 13: return .effects
+        case 13: return .text
         
-        case 14: return .overlay
+        case 14: return .effects
         
-        case 15: return .stickerClip
+        case 15: return .overlay
         
-        case 16: return .picked
+        case 16: return .stickerClip
+        
+        case 17: return .picked
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -10730,28 +10952,32 @@ public struct FfiConverterTypeToolBar: FfiConverterRustBuffer {
             writeInt(&buf, Int32(10))
         
         
-        case .audio:
+        case .compoundClip:
             writeInt(&buf, Int32(11))
         
         
-        case .text:
+        case .audio:
             writeInt(&buf, Int32(12))
         
         
-        case .effects:
+        case .text:
             writeInt(&buf, Int32(13))
         
         
-        case .overlay:
+        case .effects:
             writeInt(&buf, Int32(14))
         
         
-        case .stickerClip:
+        case .overlay:
             writeInt(&buf, Int32(15))
         
         
-        case .picked:
+        case .stickerClip:
             writeInt(&buf, Int32(16))
+        
+        
+        case .picked:
+            writeInt(&buf, Int32(17))
         
         }
     }
@@ -10829,6 +11055,9 @@ public enum ToolKind: Equatable, Hashable {
     case stabilize
     case template
     case templateMark
+    case compound
+    case openCompound
+    case ungroup
     case deselectAll
 
 
@@ -10943,7 +11172,13 @@ public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
         
         case 46: return .templateMark
         
-        case 47: return .deselectAll
+        case 47: return .compound
+        
+        case 48: return .openCompound
+        
+        case 49: return .ungroup
+        
+        case 50: return .deselectAll
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -11137,8 +11372,20 @@ public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
             writeInt(&buf, Int32(46))
         
         
-        case .deselectAll:
+        case .compound:
             writeInt(&buf, Int32(47))
+        
+        
+        case .openCompound:
+            writeInt(&buf, Int32(48))
+        
+        
+        case .ungroup:
+            writeInt(&buf, Int32(49))
+        
+        
+        case .deselectAll:
+            writeInt(&buf, Int32(50))
         
         }
     }
@@ -12079,6 +12326,31 @@ fileprivate struct FfiConverterSequenceTypeClipMask: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeClipMask.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeCompoundWords: FfiConverterRustBuffer {
+    typealias SwiftType = [CompoundWords]
+
+    public static func write(_ value: [CompoundWords], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeCompoundWords.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [CompoundWords] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [CompoundWords]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeCompoundWords.read(from: &buf))
         }
         return seq
     }
@@ -14193,6 +14465,33 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_chroma() != 20471) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_close_compound() != 63410) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_compound_depth() != 33398) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_compound_texts() != 64272) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_create_compound() != 10749) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_is_compound() != 36236) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_open_compound() != 57900) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_playhead_us() != 65511) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_compound_text() != 49464) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_ungroup() != 22249) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_clear_cover() != 49425) {

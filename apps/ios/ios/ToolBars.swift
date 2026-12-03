@@ -106,6 +106,9 @@ extension ToolKind {
         case .stabilize: "stabilize"
         case .template: "templates"
         case .templateMark: "templates"
+        case .compound: "compound"
+        case .openCompound: "openCompound"
+        case .ungroup: "ungroup"
         }
     }
 }

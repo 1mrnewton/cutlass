@@ -140,6 +140,10 @@ multiSelect    CheckmarkSquare02Icon
 deselectAll    CancelSquareIcon
 chromaKey      DropperIcon
 stabilize      CameraTripodIcon
+compound       GroupItemsIcon
+openCompound   Login03Icon
+ungroup        ArrowExpandIcon
+leaveCompound  Logout03Icon
 
 # Custom marks.
 blade          custom

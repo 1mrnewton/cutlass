@@ -67,6 +67,7 @@ struct EditorScreen: View {
             .overlay(alignment: .trailing) { exportButton }
             preview
             transport
+            CompoundStrip(model: model)
             TimelineStrip(
                 model: model, picked: $picked, openCut: { _ in panel = .transitions },
                 openCover: {
@@ -435,6 +436,9 @@ struct EditorScreen: View {
             if model.picked != nil { model.deletePicked() } else { model.deleteClip() }
         case .multiSelect: model.startPicking()
         case .deselectAll: model.picked = nil
+        case .compound: model.compoundPicked()
+        case .openCompound: model.openCompound()
+        case .ungroup: model.ungroupSelected()
         case .addText: panel = .text(nil)
         case .editText: panel = .text(model.selectedClip)
         case .videoEffects: panel = .effects

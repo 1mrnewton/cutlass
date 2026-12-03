@@ -19,6 +19,11 @@ impl Editor {
         self.run(move |host| host.is_compound(&SegmentId::new(clip_id)))
     }
 
+    /// Where the playhead is, in microseconds.
+    pub fn playhead_us(&self) -> Result<i64, EditorError> {
+        self.run(|host| host.playhead().0)
+    }
+
     /// How many compound clips deep the editor is: 0 on the project.
     pub fn compound_depth(&self) -> Result<u32, EditorError> {
         self.run(|host| u32::try_from(host.compound_depth()).unwrap_or(u32::MAX))

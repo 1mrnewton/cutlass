@@ -10,6 +10,24 @@ use cutlass_session::Request;
 
 use super::{KeyedSetting, STICKER_LENGTH, Shell, ShellError, placed};
 
+/// The brush freehand lines are drawn with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Brush {
+    /// `#RRGGBB`.
+    pub color: String,
+    /// Canvas pixels.
+    pub width: f64,
+}
+
+impl Default for Brush {
+    fn default() -> Self {
+        Self {
+            color: cutlass_editor::STROKE_COLORS[0].to_owned(),
+            width: cutlass_editor::STROKE_WIDTHS.2,
+        }
+    }
+}
+
 impl Shell {
     /// The shape being drawn with the pen, while the preview takes presses.
     #[must_use]
@@ -22,14 +40,76 @@ impl Shell {
         self.pen.as_mut()
     }
 
-    /// Pick up the pen: presses on the preview draw a new shape. Picking
-    /// and tracking stop.
+    /// Pick up the pen: presses on the preview draw a new shape. Picking,
+    /// tracking and the brush stop.
     pub fn start_pen(&mut self) -> Result<(), ShellError> {
         self.session_draft()?;
         self.picking = None;
         self.tracking = None;
+        self.drawing = false;
         self.pen = Some(PenPath::new());
         Ok(())
+    }
+
+    /// Whether the brush is up, so a drag on the preview draws a line.
+    #[must_use]
+    pub fn drawing(&self) -> bool {
+        self.drawing
+    }
+
+    /// The brush's colour and width.
+    #[must_use]
+    pub fn brush(&self) -> &Brush {
+        &self.brush
+    }
+
+    /// Pick up the brush: each drag on the preview becomes a smooth line
+    /// at the playhead. The pen, picking and tracking stop.
+    pub fn start_drawing(&mut self) -> Result<(), ShellError> {
+        self.session_draft()?;
+        self.picking = None;
+        self.tracking = None;
+        self.pen = None;
+        self.drawing = true;
+        Ok(())
+    }
+
+    /// Put the brush down.
+    pub fn stop_drawing(&mut self) {
+        self.drawing = false;
+    }
+
+    /// Draw the next lines in `color` (`#RRGGBB`).
+    pub fn set_brush_color(&mut self, color: &str) {
+        color.clone_into(&mut self.brush.color);
+    }
+
+    /// Draw the next lines `width` canvas pixels wide, within
+    /// [`cutlass_editor::STROKE_WIDTHS`].
+    pub fn set_brush_width(&mut self, width: f64) {
+        let (thinnest, thickest, _) = cutlass_editor::STROKE_WIDTHS;
+        if width.is_finite() {
+            self.brush.width = width.clamp(thinnest, thickest);
+        }
+    }
+
+    /// Put a stroke through `trace`, canvas pixels from the top left, y
+    /// down, at the playhead as a line in the brush's colour and width, on
+    /// the first sticker row with room: one undo step. The new line is not
+    /// selected, so the next drag draws again. A stroke that goes nowhere
+    /// places nothing.
+    pub fn draw_stroke(&mut self, trace: &[[f64; 2]]) -> Result<(), ShellError> {
+        let draft = self.session_draft()?.clone();
+        let (color, width) = (self.brush.color.clone(), self.brush.width);
+        let at = self.playhead;
+        let Some((requests, _)) =
+            cutlass_editor::stroke_requests(&draft, trace, at, &color, width, &mut |prefix| {
+                self.fresh(prefix)
+            })
+        else {
+            return Ok(());
+        };
+        self.apply_requests(&requests)
     }
 
     /// Put the pen down, dropping a path not yet finished.
@@ -145,6 +225,19 @@ impl Shell {
         self.apply_requests(&requests)
     }
 
+    /// Run the selected shape's fill from its colour to a second one, or
+    /// make it flat again with `None`. One undo step.
+    pub fn set_shape_gradient(
+        &mut self,
+        gradient: Option<cutlass_model::ShapeGradient>,
+    ) -> Result<(), ShellError> {
+        let segment_id = self.shape_segment()?;
+        self.apply_requests(&[Request::SetShapeGradient {
+            segment_id,
+            gradient,
+        }])
+    }
+
     /// Switch the fill on, grey and opaque, or off.
     pub fn toggle_shape_fill(&mut self) -> Result<(), ShellError> {
         let shape = self.shape().ok_or_else(not_shape)?;
@@ -205,6 +298,16 @@ impl Shell {
         let corners = Request::SetShapeCorners { segment_id, radius };
         let requests = self.with_shape_keys(corners, &[(Key::Corners, vec![most])]);
         self.apply_requests(&requests)
+    }
+
+    /// Fade the selected shape's edge out over `softness` canvas pixels;
+    /// 0 makes it hard again.
+    pub fn set_shape_softness(&mut self, softness: f64) -> Result<(), ShellError> {
+        let segment_id = self.shape_segment()?;
+        self.apply_requests(&[Request::SetShapeSoftness {
+            segment_id,
+            softness,
+        }])
     }
 
     /// Cast the selected shape's shadow. An opacity of 0 takes it off.

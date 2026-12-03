@@ -1,0 +1,16 @@
+[package]
+name = "cutlass-speech"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "The speech model on a device, a clip's sound, and a clip heard into words."
+
+[dependencies]
+cutlass-download = { path = "../download", version = "0.8.0", features = ["http"] }
+cutlass-engine = { path = "../engine", version = "0.8.0" }
+cutlass-model = { path = "../model", version = "0.8.0" }
+cutlass-transcription = { path = "../transcription", version = "0.8.0" }
+
+[lints]
+workspace = true

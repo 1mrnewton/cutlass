@@ -72,6 +72,23 @@ fn layers_of(frame: &FrameLayers) -> Result<Vec<Layer<'_>>, RenderError> {
                     .map(|backdrop| (backdrop.cover, backdrop.radius)),
             },
             GpuSource::Effect(steps, mask) => Layer::Effect(steps, mask.as_ref()),
+            GpuSource::BodyEffect {
+                steps,
+                subject,
+                mask,
+            } => {
+                if (subject.width, subject.height) != (frame.width, frame.height) {
+                    return Err(RenderError::Size {
+                        width: subject.width,
+                        height: subject.height,
+                    });
+                }
+                Layer::BodyEffect {
+                    steps,
+                    subject: layers_of(subject)?,
+                    mask: mask.as_ref(),
+                }
+            }
             GpuSource::Colour { colour, seed, mask } => Layer::Colour {
                 colour,
                 seed: *seed,
@@ -86,6 +103,7 @@ fn layers_of(frame: &FrameLayers) -> Result<Vec<Layer<'_>>, RenderError> {
                 frame: cut.frame,
             }),
             GpuSource::Package(pass) => Layer::Package(pass),
+            GpuSource::Defocus(field) => Layer::Defocus(*field),
             GpuSource::Relight { depth, lighting } => Layer::Relight(crate::Relit {
                 depth: Rgba {
                     width: depth.width(),
@@ -109,6 +127,15 @@ fn layers_of(frame: &FrameLayers) -> Result<Vec<Layer<'_>>, RenderError> {
                     mode: *mode,
                     layers: layers_of(layers)?,
                 }
+            }
+            GpuSource::Erase(layers) => {
+                if (layers.width, layers.height) != (frame.width, frame.height) {
+                    return Err(RenderError::Size {
+                        width: layers.width,
+                        height: layers.height,
+                    });
+                }
+                Layer::Erase(layers_of(layers)?)
             }
             GpuSource::Transition {
                 kind,
@@ -169,6 +196,45 @@ mod tests {
             source: GpuSource::Rgba(CpuBytes::new(width, height, rgba).expect("bytes")),
             placement: Placement::canvas(width, height),
             backdrop: None,
+        }
+    }
+
+    #[test]
+    fn an_erase_takes_away_what_its_layers_cover() {
+        let Some(renderer) = renderer() else {
+            return;
+        };
+        // Clear on the left half, opaque on the right, half clear in the
+        // last column.
+        let mut cover = Vec::new();
+        for _ in 0..2 {
+            cover.extend([[0, 0, 0, 0], [0, 0, 0, 0], [9, 9, 9, 255], [4, 4, 4, 128]]);
+        }
+        let frame = FrameLayers {
+            width: 4,
+            height: 2,
+            layers: vec![
+                picture_layer(4, 2, pixels()),
+                GpuLayer {
+                    source: GpuSource::Erase(Box::new(FrameLayers {
+                        width: 4,
+                        height: 2,
+                        layers: vec![picture_layer(4, 2, cover.concat())],
+                    })),
+                    placement: Placement::canvas(4, 2),
+                    backdrop: None,
+                },
+            ],
+        };
+        let canvas = renderer.canvas(4, 2).expect("canvas");
+        renderer.draw_frame(&canvas, &frame).expect("draw");
+        let drawn = renderer.read(&canvas).expect("read");
+        let at = |x: usize, y: usize| &drawn[(y * 4 + x) * 4..(y * 4 + x) * 4 + 4];
+        let before = pixels();
+        for y in 0..2 {
+            assert_eq!(at(0, y), &before[y * 16..y * 16 + 4], "left stays");
+            assert_eq!(at(2, y), [0, 0, 0, 0], "covered is gone");
+            assert!(at(3, y)[3].abs_diff(127) <= 1, "half covered is half gone");
         }
     }
 
@@ -251,10 +317,11 @@ mod tests {
         let Some(renderer) = renderer() else {
             return;
         };
-        let invert = cutlass_effects::Step::new(
-            cutlass_effects::Block::Invert,
-            [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-        );
+        let invert = cutlass_effects::Step::new(cutlass_effects::Block::Invert, {
+            let mut values = [0.0; cutlass_effects::MAX_VALUES];
+            values[0] = 1.0;
+            values
+        });
         let frame = FrameLayers {
             width: 4,
             height: 2,
@@ -282,21 +349,22 @@ mod tests {
             return;
         };
         let (width, height) = (48u32, 32u32);
-        let invert = cutlass_effects::Step::new(
-            cutlass_effects::Block::Invert,
-            [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-        );
+        let invert = cutlass_effects::Step::new(cutlass_effects::Block::Invert, {
+            let mut values = [0.0; cutlass_effects::MAX_VALUES];
+            values[0] = 1.0;
+            values
+        });
         let grey: Vec<u8> = [200, 200, 200, 255].repeat((width * height) as usize);
         // Canvas pixels to the frame a full-canvas layer has: -1 to 1 across,
         // 1 at the top to -1 at the bottom.
-        let frame = [
+        let frame = cutlass_effects::flat_frame([
             2.0 / width as f32,
             0.0,
             -1.0,
             0.0,
             -2.0 / height as f32,
             1.0,
-        ];
+        ]);
         for (index, shape) in cutlass_effects::MaskShape::ALL.into_iter().enumerate() {
             let mask = cutlass_effects::CanvasMask {
                 mask: cutlass_effects::Mask {

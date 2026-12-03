@@ -10,8 +10,8 @@
 
 use cutlass_effects::{COLOR_MASK, MASK, Mask, MaskShape};
 use cutlass_model::{
-    Draft, MASK_KEYS, MaterialId, MaterialRef, Micros, POSE_KEYS, RawMaterial, Segment, SegmentId,
-    TrackPath, TrackType, VIDEO_TRACKING, clip_at, mask_key, put_key,
+    Draft, FollowWith, MASK_KEYS, MaterialId, MaterialRef, Micros, POSE_KEYS, RawMaterial, Segment,
+    SegmentId, TrackPath, TrackType, VIDEO_TRACKING, clip_at, mask_key, put_key,
 };
 
 use crate::TrackedMask;
@@ -29,23 +29,36 @@ const MAX_REACH: f64 = 1_000.0;
 /// 0.004 canvas halves for place (about two pixels on a 1080p canvas),
 /// half a degree, half a percent of scale. A real track jitters by about
 /// that much from frame to frame, so a tighter path keys every frame.
-const PLACE_TOLERANCE: f64 = 0.004;
+pub(super) const PLACE_TOLERANCE: f64 = 0.004;
 const TURN_TOLERANCE: f64 = 0.5;
-const SCALE_TOLERANCE: f64 = 0.005;
+pub(super) const SCALE_TOLERANCE: f64 = 0.005;
+
+/// One `Track` request's parts.
+pub struct TrackAsk<'a> {
+    pub target: &'a SegmentId,
+    pub followers: &'a [SegmentId],
+    pub masks: &'a [TrackedMask],
+    pub tracking_id: &'a MaterialId,
+    pub anchor: Micros,
+    pub path: &'a TrackPath,
+    pub with: FollowWith,
+}
 
 /// Make `followers` follow `target` along `path`, each keeping its offset
-/// from the target at `anchor`, and keep the path as the `video_tracking`
-/// record `tracking_id`. Each of `masks` is a clip's mask that follows
-/// instead, with the path in that clip's own frame.
-pub fn track(
-    draft: &mut Draft,
-    target: &SegmentId,
-    followers: &[SegmentId],
-    masks: &[TrackedMask],
-    tracking_id: &MaterialId,
-    anchor: Micros,
-    path: &TrackPath,
-) -> Result<(), EditError> {
+/// from the target at `anchor` (grown with it as `with` says), and keep the
+/// path as the `video_tracking` record `tracking_id`. Each of `masks` is a
+/// clip's mask that follows instead, with the path in that clip's own
+/// frame.
+pub fn track(draft: &mut Draft, ask: &TrackAsk<'_>) -> Result<(), EditError> {
+    let TrackAsk {
+        target,
+        followers,
+        masks,
+        tracking_id,
+        anchor,
+        path,
+        with,
+    } = *ask;
     check_path(path)?;
     for tracked in masks {
         check_path(&tracked.path)?;
@@ -135,7 +148,7 @@ pub fn track(
     let graphs = draft.keyframe_graph_list.clone();
     for &(t, s) in &placed {
         let segment = &mut draft.tracks[t].segments[s];
-        follow(segment, &graphs, path, &poses, anchor_index, canvas)?;
+        follow(segment, &graphs, path, &poses, anchor_index, canvas, with)?;
         list_record(segment, &draft.materials.video_trackings, tracking_id);
     }
     let mut followed = Vec::with_capacity(masks.len());
@@ -147,10 +160,14 @@ pub fn track(
         list_record(segment, &draft.materials.video_trackings, tracking_id);
         followed.push((&tracked.segment_id, record_id));
     }
-    draft
-        .materials
-        .video_trackings
-        .push(record(tracking_id, target, anchor, path, &followed));
+    draft.materials.video_trackings.push(record(
+        tracking_id,
+        target,
+        anchor,
+        path,
+        &followed,
+        with,
+    ));
     // A record no clip lists any more goes.
     let listed: Vec<MaterialId> = draft
         .tracks
@@ -360,7 +377,7 @@ fn key_rows(
     Ok(())
 }
 
-fn check_path(path: &TrackPath) -> Result<(), EditError> {
+pub(super) fn check_path(path: &TrackPath) -> Result<(), EditError> {
     let samples = &path.samples;
     if samples.len() < 2 || samples.len() > MAX_TRACK_SAMPLES {
         return Err(EditError::Track);
@@ -379,14 +396,14 @@ fn check_path(path: &TrackPath) -> Result<(), EditError> {
     Ok(())
 }
 
-fn span(path: &TrackPath) -> (Micros, Micros) {
+pub(super) fn span(path: &TrackPath) -> (Micros, Micros) {
     let first = path.samples.first().map_or(Micros(0), |s| s.time);
     let last = path.samples.last().map_or(Micros(0), |s| s.time);
     (first, last)
 }
 
 /// The sample whose time is nearest `time`.
-fn nearest(path: &TrackPath, time: Micros) -> usize {
+pub(super) fn nearest(path: &TrackPath, time: Micros) -> usize {
     path.samples
         .iter()
         .enumerate()
@@ -396,15 +413,15 @@ fn nearest(path: &TrackPath, time: Micros) -> usize {
 
 /// The target's pose in one frame, in canvas pixels with y up.
 #[derive(Clone, Copy, Debug)]
-struct Pose {
-    middle: (f64, f64),
+pub(super) struct Pose {
+    pub(super) middle: (f64, f64),
     /// Radians, counterclockwise, unwrapped so neighbours never jump a turn.
-    turn: f64,
-    size: f64,
+    pub(super) turn: f64,
+    pub(super) size: f64,
 }
 
 /// The target's pose in each frame, or `None` when a target has no size.
-fn target_poses(path: &TrackPath, canvas: (f64, f64)) -> Option<Vec<Pose>> {
+pub(super) fn target_poses(path: &TrackPath, canvas: (f64, f64)) -> Option<Vec<Pose>> {
     let (hw, hh) = (canvas.0 / 2.0, canvas.1 / 2.0);
     let mut poses: Vec<Pose> = Vec::with_capacity(path.samples.len());
     for sample in &path.samples {
@@ -440,7 +457,9 @@ fn target_poses(path: &TrackPath, canvas: (f64, f64)) -> Option<Vec<Pose>> {
 }
 
 /// Key `segment`'s pose along the path, keeping its offset from the target
-/// at `anchor`. Pose keys inside the tracked span are replaced.
+/// at `anchor`. Pose keys inside the tracked span are replaced. With
+/// `with.scale` off the follower keeps its own size; with `with.distance`
+/// off its gap to the target keeps its length as the target grows.
 fn follow(
     segment: &mut Segment,
     graphs: &[cutlass_model::KeyframeGraph],
@@ -448,6 +467,7 @@ fn follow(
     poses: &[Pose],
     anchor: usize,
     canvas: (f64, f64),
+    with: FollowWith,
 ) -> Result<(), EditError> {
     let (hw, hh) = (canvas.0 / 2.0, canvas.1 / 2.0);
     let start = segment.target.start;
@@ -474,11 +494,13 @@ fn follow(
             continue;
         }
         let k = pose.size / at.size;
+        let grow = if with.scale { k } else { 1.0 };
+        let reach = if with.distance { k } else { 1.0 };
         let turn = pose.turn - at.turn;
         let (sin, cos) = turn.sin_cos();
         let moved = (
-            pose.middle.0 + k * (cos * offset.0 - sin * offset.1),
-            pose.middle.1 + k * (sin * offset.0 + cos * offset.1),
+            pose.middle.0 + reach * (cos * offset.0 - sin * offset.1),
+            pose.middle.1 + reach * (sin * offset.0 + cos * offset.1),
         );
         rows.push((
             sample.time.0 - start.0,
@@ -486,8 +508,8 @@ fn follow(
                 moved.0 / hw,
                 moved.1 / hh,
                 clip.rotation + turn.to_degrees(),
-                scale_x * k,
-                scale_y * k,
+                scale_x * grow,
+                scale_y * grow,
             ],
         ));
     }
@@ -548,7 +570,7 @@ fn follow(
 /// The indices Douglas-Peucker keeps of `points` (time, value), so the
 /// straight lines between them stay within `tolerance` of every point.
 /// The first and last are always kept.
-fn thin(points: &[(f64, f64)], tolerance: f64) -> Vec<usize> {
+pub(super) fn thin(points: &[(f64, f64)], tolerance: f64) -> Vec<usize> {
     let Some(last) = points.len().checked_sub(1) else {
         return Vec::new();
     };
@@ -593,25 +615,14 @@ fn record(
     anchor: Micros,
     path: &TrackPath,
     masks: &[(&SegmentId, MaterialId)],
+    with: FollowWith,
 ) -> RawMaterial {
     let (first, last) = span(path);
-    let points: Vec<Value> = path
-        .samples
-        .iter()
-        .map(|sample| {
-            let mut row = vec![json!(sample.time.0)];
-            for (x, y) in sample.corners {
-                row.push(json!(x));
-                row.push(json!(y));
-            }
-            Value::Array(row)
-        })
-        .collect();
     let mut fields = Map::new();
     fields.insert("tracker_type".into(), json!(path.mode.tracker_type()));
     fields.insert("enable_video_tracking".into(), json!(true));
-    fields.insert("enable_scale".into(), json!(true));
-    fields.insert("enable_relative_distance".into(), json!(true));
+    fields.insert("enable_scale".into(), json!(with.scale));
+    fields.insert("enable_relative_distance".into(), json!(with.distance));
     fields.insert(
         "tracking_time_range".into(),
         json!({ "start": first.0, "duration": last.0 - first.0 }),
@@ -633,12 +644,30 @@ fn record(
             .collect();
         fields.insert("mask_records".into(), json!(records));
     }
-    fields.insert("path".into(), Value::Array(points));
+    fields.insert("path".into(), path_rows(path));
     RawMaterial {
         id: id.clone(),
         kind: VIDEO_TRACKING.to_owned(),
         fields,
     }
+}
+
+/// A path as a record keeps it: a row a frame of the time and the four
+/// corners' x and y.
+pub(super) fn path_rows(path: &TrackPath) -> Value {
+    Value::Array(
+        path.samples
+            .iter()
+            .map(|sample| {
+                let mut row = vec![json!(sample.time.0)];
+                for (x, y) in sample.corners {
+                    row.push(json!(x));
+                    row.push(json!(y));
+                }
+                Value::Array(row)
+            })
+            .collect(),
+    )
 }
 
 /// The key names of clip `id`'s masks that follow `record`, each by the

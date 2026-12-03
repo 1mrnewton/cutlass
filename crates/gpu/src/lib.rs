@@ -13,7 +13,7 @@
 mod placement;
 mod tone;
 
-pub use placement::{Affine, Placement};
+pub use placement::{Affine, Placement, Projective};
 pub use tone::{ToneCurve, YuvMatrix, YuvTone};
 
 /// The longest edge a framebuffer or a drawn picture may have.

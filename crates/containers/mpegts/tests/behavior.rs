@@ -1060,3 +1060,56 @@ fn audio_frames_share_pes_packets() {
     let mut demux = open(&bytes);
     assert_eq!(track(&drain(&mut demux), 1), track(&shifted(&units), 1));
 }
+
+/// AudioToolbox hands its AAC configuration over as an MPEG-4 ES
+/// descriptor, on the first packet. The stream it writes is the one a bare
+/// AudioSpecificConfig writes.
+#[test]
+fn an_aac_config_in_an_es_descriptor_writes_what_a_bare_one_does() {
+    // AAC LC, 48 kHz, stereo: the bytes the Mac's encoder sends.
+    let es = [
+        0x03, 0x80, 0x80, 0x80, 0x22, 0x00, 0x00, 0x00, 0x04, 0x80, 0x80, 0x80, 0x14, 0x40, 0x14,
+        0x00, 0x18, 0x00, 0x00, 0x02, 0xee, 0x00, 0x00, 0x02, 0xee, 0x00, 0x05, 0x80, 0x80, 0x80,
+        0x02, 0x11, 0x90, 0x06, 0x80, 0x80, 0x80, 0x01, 0x02,
+    ];
+    let write = |config: &[u8]| {
+        let mut mux = TsMux::new(Vec::new());
+        let track = mux
+            .add_stream(NewStream {
+                params: StreamParams::try_audio(
+                    StreamCodec::Known(CodecId::Aac),
+                    48_000,
+                    2,
+                    Vec::new(),
+                )
+                .unwrap(),
+                timescale: Timescale::new(48_000),
+                language: None,
+            })
+            .unwrap();
+        mux.set_config(track, config).unwrap();
+        for index in 0..4_i64 {
+            let packet = Packet::try_new(
+                track.get(),
+                vec![0x21; 50],
+                Timestamp::try_new(Some(index * 1024), Some(index * 1024), Some(1024)).unwrap(),
+                Timescale::new(48_000),
+                true,
+            )
+            .unwrap();
+            mux.write_packet(&packet).unwrap();
+        }
+        let durations: [TrackDuration; 0] = [];
+        mux.finish(&durations).unwrap();
+        mux.into_inner()
+    };
+    let wrapped = write(&es);
+    assert_eq!(wrapped, write(&[0x11, 0x90]));
+    let mut demux = open(&wrapped);
+    let mut count = 0;
+    while let Some(packet) = demux.read_packet().unwrap() {
+        assert_eq!(packet.bytes(), &[0x21; 50]);
+        count += 1;
+    }
+    assert_eq!(count, 4);
+}

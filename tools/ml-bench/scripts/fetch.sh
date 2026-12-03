@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Downloads the MobileSAM files the bench needs into models/, checks each
-# against its hash, and cuts the decoder down to its low-res masks.
+# Downloads MobileSAM's ONNX files into models/, checks each against its
+# hash, and cuts the decoder down to its low-res masks. The bench itself no
+# longer runs MobileSAM; `tools/vision-models` reads these files.
 #
 # Needs curl, and Python 3 with the onnx package for the cut:
 #     python3 -m pip install onnx
@@ -13,7 +14,6 @@ mkdir -p "$models"
 
 # Pinned revisions, so the bytes never change under the hashes.
 acly="https://huggingface.co/Acly/MobileSAM/resolve/0d3b403339b4674a82493d5e97964dd78089ddc8"
-candle="https://huggingface.co/lmz/candle-sam/resolve/8b4cb7c743f3b3cb8afd212a86ae15b1bbfdac97"
 
 sha256() {
     if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1
@@ -42,8 +42,6 @@ fetch "$acly/mobile_sam_image_encoder.onnx" mobile_sam_image_encoder.onnx \
     580f5fb648ea1062c0aabc26217aed56921985f03f0cbbd852bba81d760cc749
 fetch "$acly/sam_mask_decoder_multi.onnx" sam_mask_decoder_multi.onnx \
     8976b90a87ba50a6a72217a5ff994f7d25ce16f2229fcc1ed259e1294c622ffe
-fetch "$candle/mobile_sam-tiny-vitt.safetensors" mobile_sam-tiny-vitt.safetensors \
-    5ad43a841b57cc798e2837e251c15aa9f602868a1780d195459383d117784cf7
 
 trim=(python3 -I)
 if command -v uv >/dev/null; then trim=(uv run --quiet --no-project --with onnx python -I); fi

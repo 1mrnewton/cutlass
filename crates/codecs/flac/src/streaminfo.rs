@@ -92,7 +92,7 @@ impl StreamInfo {
 
     /// Reads codec configuration: empty is `None`; a 34-byte body; or a
     /// STREAMINFO block header and the body behind either the `fLaC`
-    /// marker or the version 0 and flags of an MP4 `dfLa` box body. Any
+    /// marker or the version 0 and zero flags of an MP4 `dfLa` box body. Any
     /// further metadata blocks after it are ignored.
     pub fn from_extra(extra: &[u8]) -> Result<Option<Self>, CodecError> {
         if extra.is_empty() {
@@ -102,7 +102,10 @@ impl StreamInfo {
             return Self::parse(extra).map(Some);
         }
         // Both forms put the first block header at byte 4.
-        if extra.len() >= 8 + STREAMINFO_LEN && (extra.starts_with(b"fLaC") || extra[0] == 0) {
+        // Both forms put the first block header at byte 4; a `dfLa` body's
+        // version and flags are all zero.
+        let marked = extra.starts_with(b"fLaC") || extra.starts_with(&[0; 4]);
+        if marked && extra.len() >= 8 + STREAMINFO_LEN {
             let kind = extra[4] & 0x7F;
             let len = u32::from_be_bytes([0, extra[5], extra[6], extra[7]]);
             if kind != 0 || len != 34 {
@@ -188,6 +191,29 @@ mod tests {
         marked[4] = 0x84;
         assert!(StreamInfo::from_extra(&marked).is_err());
         assert!(StreamInfo::from_extra(&body[..STREAMINFO_LEN - 1]).is_err());
+    }
+
+    /// An MP4 `fLaC` entry's `dfLa` body: version 0 and no flags, then the
+    /// blocks. FFmpeg writes STREAMINFO and then a VORBIS_COMMENT.
+    #[test]
+    fn a_dfla_body_is_read() {
+        let body = sample().to_bytes();
+        let mut dfla = vec![0, 0, 0, 0, 0x00, 0, 0, 34];
+        dfla.extend_from_slice(&body);
+        dfla.extend_from_slice(&[0x84, 0, 0, 8]);
+        dfla.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(StreamInfo::from_extra(&dfla).expect("dfLa"), Some(sample()));
+        assert_eq!(
+            StreamInfo::from_extra(&dfla[..8 + STREAMINFO_LEN]).expect("last block"),
+            Some(sample())
+        );
+        // A later version, flags, or another block first are refused.
+        for (at, value) in [(0, 1), (3, 1), (4, 0x84)] {
+            let mut other = dfla.clone();
+            other[at] = value;
+            assert!(StreamInfo::from_extra(&other).is_err(), "byte {at}");
+        }
+        assert!(StreamInfo::from_extra(&dfla[..8 + STREAMINFO_LEN - 1]).is_err());
     }
 
     #[test]

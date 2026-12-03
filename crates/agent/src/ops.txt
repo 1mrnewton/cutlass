@@ -1,11 +1,14 @@
 place: Insert a whole segment on a track; its material must already be in the library (see import) and suit the lane (a picture on a video lane, a sound on an audio lane). The segment needs id, material_id and target_timerange {start, duration} in microseconds on the timeline; source_timerange {start, duration} (optional, microseconds) is the part of the media used; speed and volume default to 1. On main with the magnet on, clips pack from 0 in start order with no gaps; another lane refuses an overlap.
 {"op":"place","track_id":"main","segment":{"id":"c","material_id":"m-c","target_timerange":{"start":8000000,"duration":3000000},"source_timerange":{"start":0,"duration":3000000}}}
 
-move: Move a clip to a timeline start (microseconds) on a lane of its kind, the same lane or another, keeping its length; on main with the magnet on the lane packs again, another lane refuses an overlap.
+move: Move a clip to a timeline start (microseconds) on a lane of its kind, the same lane or another, keeping its length; on main with the magnet on the lane packs again, another lane refuses an overlap. A lane other than main that the move leaves empty goes.
 {"op":"move","segment_id":"music-1","track_id":"music","start":1000000}
 
 trim: Move one edge (start or end) of a clip to a timeline time in microseconds; the other edge stays, and the media must reach that far.
 {"op":"trim","segment_id":"a","edge":"start","time":500000}
+
+slip: Play another part of a video or sound clip's media in the same place: the clip keeps its timeline start and length, and its media starts at source_start (microseconds into the file), which must leave the clip's whole length inside the media. Keys, speed and effects stay; the picture's sound slips with it when it was extracted to its own clip. A still, a title or an effect has nothing to slip.
+{"op":"slip","segment_id":"a","source_start":2000000}
 
 set_words: Replace the words of a caption's text material (its material_id from draft.query). words is three parallel arrays; start_time and end_time are milliseconds from the caption's start, text the words; the caption reads the words joined by spaces, and a word "\n" breaks the line.
 {"op":"set_words","material_id":"cap-1-text","words":{"start_time":[0,400],"end_time":[400,900],"text":["Hello","again"]}}
@@ -40,7 +43,7 @@ set_curve_speed: Give a clip a speed curve; points have x from 0 to 1 across the
 set_change_pitch: on true lets the pitch rise and fall with the speed; false keeps the pitch as the speed changes.
 {"op":"set_change_pitch","segment_id":"a","on":true}
 
-set_transition: Put a transition on the cut after segment_id (the outgoing clip), replacing one it has; it is stored without checking that a clip starts where segment_id ends. Important transition fields are id (new material id), type "transition", name, effect_id "cutlass-<key>" with key one of dissolve, dip, dip-white, wipe-left, wipe-right, wipe-up, wipe-down, slide-left, slide-right, slide-up, slide-down, push-left, push-right, push-up, push-down, zoom-in, zoom-out, spin, blur, glitch, duration in microseconds (0 a hard cut), and is_overlap (true centers it on the cut, false ends it at the cut).
+set_transition: Put a transition on the cut after segment_id (the outgoing clip), replacing one it has; it is stored without checking that a clip starts where segment_id ends. Important transition fields are id (new material id), type "transition", name, effect_id "cutlass-<key>" with key one of dissolve, dip, dip-white, wipe-left, wipe-right, wipe-up, wipe-down, slide-left, slide-right, slide-up, slide-down, push-left, push-right, push-up, push-down, zoom-in, zoom-out, spin, blur, glitch, or one of the many more catalog.search "transition" lists (crash-zoom, tunnel-zoom, checker-wipe, flash and others), duration in microseconds (0 a hard cut), and is_overlap (true centers it on the cut, false ends it at the cut). It blends only the two clips on that row; to carry a whole scene (its backdrop, titles and shapes) through it, create_compound each scene first, one after another, so the scenes sit side by side on one row, and set the transition on the first scene.
 {"op":"set_transition","segment_id":"a","transition":{"id":"tr-1","type":"transition","name":"Dissolve","effect_id":"cutlass-dissolve","duration":500000,"is_overlap":true}}
 
 set_group: Put clips in one group so they move together (group_id any new name), or take them out of their groups with an empty group_id.
@@ -58,7 +61,10 @@ split: Cut a clip in two at a timeline time in microseconds strictly inside it; 
 link: Link dependent to owner, so the dependent follows the owner when it moves, is cut or is removed (e.g. a caption or extracted sound to its clip); a dependent has one owner, and an owner cannot itself be a dependent.
 {"op":"link","owner":"b","dependent":"title-1"}
 
-remove: Take a clip off the timeline; its linked dependents go with it, and on main with the magnet on the clips after it close the gap.
+unlink: Undo every link a clip is in, as owner or as dependent, leaving the clips where they are; a clip with no link is refused.
+{"op":"unlink","segment_id":"title-1"}
+
+remove: Take a clip off the timeline; its linked dependents go with it, and on main with the magnet on the clips after it close the gap. A lane other than main that this leaves empty goes too, so add it again (insert_track) before placing on it. The clip's own materials go with the last clip using them (an effect, filter, shape, sticker or title, and attachments such as a fade), so their ids are free again; imported pictures, sounds and compounds stay in the library.
 {"op":"remove","segment_id":"a"}
 
 set_reverse: Play a clip backwards (reverse true) or forwards; path is a reversed copy's file to play instead, empty to play the clip's own file backwards.
@@ -100,7 +106,7 @@ set_opacity: Set how solid a clip is drawn, 0 to 1; 1 is solid, 0 is clear.
 set_volume: Set a clip's gain, 0 or more; 1 is as recorded, 0 is silent, above 1 louder.
 {"op":"set_volume","segment_id":"a","volume":0.5}
 
-set_fade: Fade a clip's sound in and out over fade_in and fade_out microseconds (0 for none, negative refused); fade_id names the new fade material when the clip has none.
+set_fade: Fade a clip's sound in and out over fade_in and fade_out microseconds (0 for none, negative refused); fade_id (optional) names the new fade material when the clip has none, else it is <clip id>-fade.
 {"op":"set_fade","segment_id":"a","fade_id":"a-fade","fade_in":500000,"fade_out":1000000}
 
 set_crop: Crop a clip's picture to a quad; each corner (upper_left, upper_right, lower_left, lower_right) has _x and _y as fractions 0 to 1 of the picture as the file shows it upright, 0 0 the top left, y down; all zero is no crop.
@@ -133,7 +139,7 @@ set_motion_blur: Blur a video clip along its motion (on true) or stop (false); b
 set_text_content: Replace what a text clip says; a caption's word timings stay as stored.
 {"op":"set_text_content","segment_id":"title-1","content":"Summer trip 2026"}
 
-set_text_size: Set a text clip's size in canvas pixels, above 0 up to 512 (new text is 80); face is a font file name used only when the text has none, may be empty.
+set_text_size: Set a text clip's size in canvas pixels, above 0 up to 512 (new text is 80; for bigger, such as a digit filling the screen, add set_scale on top); face is a font file name used only when the text has none, may be empty.
 {"op":"set_text_size","segment_id":"title-1","size":48.0,"face":""}
 
 set_text_color: Set a text clip's color as "#rrggbb", empty for white; face as in set_text_size.
@@ -188,10 +194,10 @@ set_text_background_box: Lay out a text's background box, on or off: lines true 
 set_text_bubble: Shape a title's background as bubble pill, speech, thought, burst or banner, or empty for a plain box; a title with no background gets a white one and white letters turn black.
 {"op":"set_text_bubble","segment_id":"title-1","bubble":"speech"}
 
-set_caption_style: Draw a caption in style classic, karaoke, highlight, pop, word-by-word, one-word, neon, bold-box, fade or rise, or empty for plain.
+set_caption_style: Draw a caption in style classic, karaoke, highlight, pop, word-by-word, one-word, neon, bold-box, fade, rise, tilt, line-sweep, pill, wave, letters, keyword-punch, jelly, slam, drop or focus, or empty for plain.
 {"op":"set_caption_style","segment_id":"cap-1","style":"karaoke"}
 
-set_caption_template: Record which caption template a caption uses, by resource_id (such as cutlass-caption-karaoke) and name, or empty resource_id to clear the record; it does not change the look by itself.
+set_caption_template: Record which caption preset a caption uses, by resource_id (such as cutlass-caption-karaoke) and name, or empty resource_id to clear the record; it does not change the look by itself.
 {"op":"set_caption_template","segment_id":"cap-1","resource_id":"cutlass-caption-karaoke","name":"Karaoke"}
 
 set_caption_keyword: Mark word number word (from 0) of a caption as a keyword drawn in the style's spoken look (on true), or unmark it; a word the caption does not have is refused.
@@ -203,6 +209,9 @@ set_caption_stagger: Start each letter of a caption word millis milliseconds aft
 add_text: Place a new white text clip at size 80 saying content (not blank) from start for duration (microseconds) on text lane track_id, made when missing, with new ids segment_id and material_id; face is a font file name with no folder, such as Inter[opsz,wght].ttf, and must not be empty.
 {"op":"add_text","track_id":"text-1","segment_id":"title-2","material_id":"title-2-text","start":3000000,"duration":3000000,"content":"Day two","face":"Inter[opsz,wght].ttf"}
 
+add_color: Place a new clip of one color (#RRGGBB) from start for duration (microseconds) on picture lane track_id, a video lane made when missing, with new ids segment_id and material_id. Flat it fills the canvas whatever its transform (a backdrop); put in 3D with set_space it is a card the canvas's size at scale 1 that moves, turns and recedes as the camera sees it.
+{"op":"add_color","track_id":"backdrop","segment_id":"color-1","material_id":"color-1-color","start":0,"duration":3000000,"color":"#1a2433"}
+
 add_shape: Place a new 320 by 320 pixel shape from start for duration (microseconds) on sticker lane track_id, made when missing, with new ids segment_id and material_id; kind is rectangle, circle, triangle, parallelogram, trapezoid, line or arrow.
 {"op":"add_shape","track_id":"shapes","segment_id":"shape-2","material_id":"shape-2-shape","start":3000000,"duration":3000000,"kind":"circle"}
 
@@ -212,8 +221,23 @@ draw_shape: Place a pen-drawn shape through 2 to 1024 points from start for dura
 set_shape_size: Make a shape width by height canvas pixels, each 1 to 8192 (a line keeps no height); its points stretch, its scale stays.
 {"op":"set_shape_size","segment_id":"shape-1","width":400.0,"height":300.0}
 
+apply_grade: Give each clip of to the colour work of from in place of its own: its Adjust sliders, HSL, curves, wheels and LUT, each copy named from material_ids in turn (one fresh id per part per clip, so a clip with 3 parts onto 2 clips needs 6). The other clips' own colour keys come off; a colour mask stays with its clip. Clips on locked rows are passed over.
+{"op":"apply_grade","from":"a","to":["b","c"],"material_ids":["g1","g2"]}
+
+set_grade: Give each clip of to the colour work parts in place of its own, as a saved colour preset does: parts are materials, each {"Hsl":{...}}, {"Raw":{...}} (type color_curves or primary_color_wheels) or {"Effect":{...}} (an Adjust slider's type or lut), and material_ids names each copy, one per part per clip. Prefer apply_grade to copy a clip's colour; an empty parts list takes every clip's colour work off.
+{"op":"set_grade","to":["a"],"parts":[{"Effect":{"id":"x","type":"contrast","value":0.3}}],"material_ids":["g1"]}
+
+set_lut_skin: Hold skin colours back from a clip's LUT so faces stay natural (protect true), or stop (false); the clip must have a LUT (set_lut), and material_id is a fresh id the LUT is stored again under.
+{"op":"set_lut_skin","segment_id":"a","material_id":"a-lut-skin","protect":true}
+
+set_color_correction: Correct a clip's colour cast and exposure without moving its Adjust sliders: measured holds slider values by name (exposure, contrast, temperature, tint, saturation and the rest, each in its slider's range) at full strength, added to the sliders at intensity 0 to 1; measured null keeps the clip's measurement and changes the intensity; intensity 0 takes it off. The app measures it from the picture when the user switches it on.
+{"op":"set_color_correction","segment_id":"a","material_id":"a-correction","measured":{"exposure":0.2,"temperature":-0.3},"intensity":0.8}
+
 set_shape_fill: Fill a shape with color "#rrggbb" at opacity 0 to 1; an empty color removes the fill.
 {"op":"set_shape_fill","segment_id":"shape-1","color":"#ff3366","opacity":1.0}
+
+set_shape_gradient: Run a shape's fill from its fill color to gradient.end "#rrggbb": linear along angle degrees clockwise from left to right (0 left to right, 90 top to bottom), or radial (radial true) from the middle out; gradient null makes the fill flat again.
+{"op":"set_shape_gradient","segment_id":"shape-1","gradient":{"radial":false,"end":"#ffffff","angle":90.0}}
 
 set_shape_stroke: Outline a shape width canvas pixels wide (0 to 256) in color "#rrggbb" (empty keeps its color) at opacity 0 to 1; style 0 solid, 1 dashed, 2 dotted; width 0 removes it.
 {"op":"set_shape_stroke","segment_id":"shape-1","color":"#ffffff","width":6.0,"opacity":1.0,"style":0}
@@ -224,10 +248,13 @@ set_shape_corners: Round a shape's corners by radius in canvas pixels, one value
 set_shape_shadow: Cast a shape shadow in color "#rrggbb" (empty keeps its color), distance 0 to 1024 canvas pixels away at angle degrees clockwise from the right (0 right, 90 down, 45 down and right), at opacity 0 to 1; opacity 0 removes it.
 {"op":"set_shape_shadow","segment_id":"shape-1","color":"#000000","distance":10.0,"angle":45.0,"opacity":0.5}
 
-add_effect: Place the bundled effect effect_id, "recipe/<name>" such as recipe/shake, recipe/vhs or recipe/zoom-pulse, from start for duration (microseconds) on effect lane track_id, made when missing, with new ids segment_id and material_id; it runs over every picture below it.
+set_shape_softness: Fade a shape's edge out over softness canvas pixels, 0 to 512, blurring its fill, stroke and shadow alike; 0 makes the edge hard again. A filled circle with a large softness is a soft glow: add blend-screen with set_blend for light.
+{"op":"set_shape_softness","segment_id":"shape-1","softness":120.0}
+
+add_effect: Place the bundled effect effect_id, "recipe/<name>" such as recipe/shake, recipe/vhs or recipe/zoom-pulse, from start for duration (microseconds) on effect lane track_id, made when missing, with new ids segment_id and material_id; it runs over every row under its lane, pictures, titles and shapes alike (the top row is drawn last), and bind_effect narrows it to one clip.
 {"op":"add_effect","track_id":"fx","segment_id":"fx-2","material_id":"fx-2-effect","start":2000000,"duration":2000000,"effect_id":"recipe/vhs"}
 
-bind_effect: Make the effect clip segment_id run only over clip, a clip on a video, sticker or text lane (a picture, a shape, a title or a compound clip of them), or null to run over every picture below again; an effect that is not bound never reaches text or stickers, which are drawn above it, so bind it to blur or glow a title.
+bind_effect: Make the effect clip segment_id run only over clip, a clip on a video, sticker or text lane (a picture, a shape, a title or a compound clip of them), or null to run over every picture below again; an effect that is not bound changes every row under its own lane, titles and shapes too, and none above it, so bind it to touch one title alone (a blur or glow on it, say).
 {"op":"bind_effect","segment_id":"fx-1","clip":"a"}
 
 set_blend: Blend a clip with the picture below by mode blend-multiply, blend-screen, blend-overlay, blend-add, blend-darken, blend-lighten, blend-color-burn, blend-color-dodge, blend-hard-light, blend-soft-light, blend-difference or blend-exclusion; empty or blend-source-over removes it; material_id names the new blend material; refused on audio, effect and filter lanes.
@@ -236,8 +263,35 @@ set_blend: Blend a clip with the picture below by mode blend-multiply, blend-scr
 set_blend_on: Turn a clip's Blend switch on or off; off draws it solid and mixed normally, keeping its opacity and blend mode for when it is on again.
 {"op":"set_blend_on","segment_id":"a","on":false}
 
+set_template_mark: Mark a clip for a project template, or take its mark off with mark null. {"role":"slot","takes":"either"|"video"|"photo"} on a photo or video clip makes it a slot someone using the template fills with their own media; {"role":"text"} on a text clip lets them change its words; {"role":"music"} on a sound clip lets them swap it, and moves the music mark off any other clip. A mark that does not fit the clip is refused.
+{"op":"set_template_mark","segment_id":"a","mark":{"role":"slot","takes":"either"}}
+
 add_adjustment: Place an adjustment layer from start for duration (microseconds) on adjust lane track_id, made when missing, with new ids segment_id and material_id; set its sliders with set_adjust; it acts on every picture below.
 {"op":"add_adjustment","track_id":"adjust-1","segment_id":"adj-2","material_id":"adj-2-adjust","start":5000000,"duration":3000000}
+
+add_camera: Place a camera from start for duration (microseconds) on camera lane track_id, made at the top when missing, with new ids segment_id and material_id and lens in mm on a 36 mm frame (50 sees the canvas as it is; lower is wider, higher zooms in). The camera on the top lane at a time sees every clip in 3D (set_space); flat clips ignore it. preset (optional) plays a ready camera move across the clip, stretched to its length: cutlass-camera-push-in, cutlass-camera-pull-out, cutlass-camera-orbit-left, cutlass-camera-orbit-right, cutlass-camera-tilt-reveal, cutlass-camera-fly-through, cutlass-camera-dolly-zoom. With a preset, when none of the picture clips under the camera is off the canvas plane yet, they are put in 3D and their lanes spread in depth in track order (the top lane at the canvas plane, each lower lane 0.4 half widths farther, closer together past five lanes so the bottom one is at most 1.6 back) and sized so the first frame looks as it did flat, the camera then drawing the lanes behind the top one a little softer the farther back (blur 0.3, focus 0; change it with set_camera_focus); this is the easy way to get parallax. When some already are (placed with set_space), the scene is left as it is and its flat clips stay flat, drawn where their rows put them (a flat backdrop stays behind everything). A text or sticker lane opened with insert_track sits above every video lane, so the spread puts its titles in front of all the pictures; to have a title among picture layers (between the hills and the foreground, say), open its lane between theirs with insert_track_at before adding the camera. Without one the camera starts where the default stands, 2.78 half canvas widths in front of the canvas's middle (the distance at which a 50 mm lens sees the canvas as it is); move it with set_position (x across in half canvas widths, y up in half canvas heights, as a clip's position), set_space on the camera (z toward the viewer from where the default stands, in half canvas widths: 0 is the default's distance, 1 one half width farther back, -1 nearer; rotation_x tilts it to look up, rotation_y pans it to look right) and set_rotation (roll), and key it like any clip. To look down on a scene from above, raise y and tilt down (negative rotation_x) by about atan(y × 0.5625 / 2.78) on a 16:9 canvas so the middle stays in frame.
+{"op":"add_camera","track_id":"camera-1","segment_id":"cam-1","material_id":"cam-1-camera","start":0,"duration":5000000,"lens":50.0,"preset":"cutlass-camera-push-in"}
+
+set_camera_preset: Play a ready camera move across a camera clip (ids as in add_camera), or null to take it off; it adds to the camera's own pose and keys. The clips it sees are left as they are.
+{"op":"set_camera_preset","segment_id":"cam-1","preset":"cutlass-camera-orbit-left"}
+
+set_camera_lens: Set a camera clip's lens in mm on a 36 mm frame; key it with key_values and KFTypeCameraLens.
+{"op":"set_camera_lens","segment_id":"cam-1","lens":35.0}
+
+set_camera_focus: Set what a camera clip keeps sharp, a depth of field: depth in the scene in half canvas widths toward the viewer as set_space's z is (0 the canvas plane, so a clip at that depth is sharp), and blur from 0 (all sharp) to 1, how soft the 3D clips off that depth are drawn, the more the farther. Key them with key_values and KFTypeCameraFocus, KFTypeCameraBlur to pull focus.
+{"op":"set_camera_focus","segment_id":"cam-1","depth":-0.4,"blur":0.3}
+
+set_camera_blades: Set the blades of a camera clip's iris, which shape what it draws off its focus (set_camera_focus): 0 for a round opening, else 3 to 9 for straight-edged shapes with a corner at the top (6 a hexagon).
+{"op":"set_camera_blades","segment_id":"cam-1","blades":6}
+
+set_space: Draw a clip in 3D (on true) or flat, with z its depth toward the viewer in half canvas widths, rotation_x degrees tipping its top away and rotation_y degrees turning its right edge away; a camera sees it, and at z 0 with no tilt the default camera shows it as flat. On a camera clip these are where it stands and looks (z measured from where the default camera stands, not from the canvas), and on must stay true. Key them with key_values: KFTypePositionZ, KFTypeRotationX, KFTypeRotationY.
+{"op":"set_space","segment_id":"a","on":true,"z":-0.5,"rotation_x":0.0,"rotation_y":35.0}
+
+set_pivot_depth: Set the point a clip in 3D tilts and turns about to depth half canvas widths toward the viewer from the card (0, the default, is the clip's own pivot; negative is behind it); not on a camera. With the point behind the card, keying rotation_y swings the card round it, facing out, as a carousel's card goes round its middle: a card set_space at z r with set_pivot_depth -r, keyed KFTypeRotationY 0 then 360, circles a point at depth 0 once; give each card of a ring its own start turn (360 × i / n). Its tilt swings it over or under the point the same way. The card's place with no turn is unchanged, and the depth is not keyed.
+{"op":"set_pivot_depth","segment_id":"a","depth":-0.8}
+
+set_hide_back: Leave a clip in 3D out while the camera sees its back (hide true), or draw its back mirrored as it is by default (false); not on a camera. Use it for anything that turns past a quarter: the far side of a carousel or a word reel is hidden instead of showing through mirrored, and a card flipped to its back disappears, so two cards back to back make a card with two faces.
+{"op":"set_hide_back","segment_id":"a","hide":true}
 
 add_filter: Place the bundled filter filter_id, "look/<name>" such as look/warm or look/cinema, at full strength from start for duration (microseconds) on filter lane track_id, made when missing, with new ids segment_id and material_id; it acts on every picture below; strength via set_effect_strength.
 {"op":"add_filter","track_id":"filters","segment_id":"filter-2","material_id":"filter-2-look","start":5000000,"duration":3000000,"filter_id":"look/cinema"}
@@ -257,7 +311,7 @@ set_lut: Put a LUT on a clip at strength 0 to 1; cube is the text of a 3D .cube 
 set_chroma: Key a color "#rrggbb" out of a clip on a video or sticker lane with strength and shadow 0 to 1, and optionally feather (softer edge) and clean_up (edge pulled in) 0 to 1; an empty color removes it.
 {"op":"set_chroma","segment_id":"a","material_id":"a-chroma","color":"#00ff00","strength":0.5,"shadow":0.2}
 
-set_mask: Set a clip's first mask on a video or sticker lane, or null to remove it; shape linear, mirror, circle, rectangle, heart or star; x and y -1 to 1 across the clip with y up (-2 to 2 allowed), width and height as parts of the clip's size (0 to 4), rotation -360 to 360 degrees counter-clockwise, feather and round 0 to 1, invert, and mode add, subtract or intersect (optional, add) for how it joins the masks before it.
+set_mask: Set a clip's first mask on a video or sticker lane, or null to remove it; material_id names a new mask record, and a clip that already has a mask keeps its record's id (its keys hang on it), so the new id is then unused; shape linear, mirror, circle, rectangle, heart or star; x and y -1 to 1 across the clip with y up (-2 to 2 allowed), width and height as parts of the clip's size (0 to 4; a shape's size is its outline), rotation -360 to 360 degrees counter-clockwise, feather and round 0 to 1 (feather softens the edge by a quarter of its value of the clip's size on each side, and a mask cannot draw past the clip, so keep the soft edge inside it), invert, and mode add, subtract or intersect (optional, add) for how it joins the masks before it.
 {"op":"set_mask","segment_id":"a","material_id":"a-mask","mask":{"shape":"circle","x":0.0,"y":0.0,"width":0.5,"height":0.5,"rotation":0.0,"feather":0.2,"round":0.0,"invert":false}}
 
 add_mask: Put a mask (fields as in set_mask) at the end of a clip's masks, up to eight; masks join in order, each adding to, taking from (subtract) or keeping only where it meets (intersect) what the ones before it keep; color true adds to the masks on the clip's color work instead. A pen or brush mask (box 1 by 1 for the whole clip) is drawn from art in its box, -1 to 1 each way, y up: {"kind":"pen","points":[{"at":[x,y],"handle_in":[0,0],"handle_out":[0,0],"round":0},...]} (three or more points, closed), or {"kind":"brush","strokes":[{"points":[[x,y],...],"size":0.1,"erase":false}]} (size a part of the box's width of 2). Text masks are made in the app.
@@ -275,14 +329,23 @@ move_mask: Move the clip's mask at from to place to; color as in add_mask.
 set_matting: Remove BG on a video clip, or null to remove: mode auto (a model finds the person or object) or custom (picks say what to keep and are followed through the clip); feather and clean_up 0 to 1 soften and pull in the edge; stroke null or an outline with style paper, glow, hand_drawn, straight, solid, offset or dotted, color "#rrggbb", size, spacing and texture 0 to 1; picks (custom only, in time order) each a source frame in microseconds with clicks (x, y 0 to 1 over the frame with y down, keep) and brushes (points, radius as a share of the short side, keep, smart). The cut-out is made by a job after and shows when it finishes.
 {"op":"set_matting","segment_id":"a","material_id":"a-matting","matting":{"mode":"auto","feather":0.2,"clean_up":0.0,"stroke":{"style":"glow","color":"#7fd3ff","size":0.35,"spacing":0.0,"texture":0.0},"picks":[]}}
 
+set_removal: AI remove on a video clip, or null to take it off: picks (in time order) say what to remove, each a source frame in microseconds with clicks (x, y 0 to 1 over the frame with y down, keep true to add what is under it to the hole, false to take it out) and brushes (points, radius as a share of the short side, keep, smart), followed through the clip by the same model as Remove BG's custom picks; grow 0 to 1 widens the hole (up to 3% of the short side) so soft edges and shadows go too. The filled frames are made by a job after and show when it finishes.
+{"op":"set_removal","segment_id":"a","material_id":"a-removal","removal":{"picks":[{"frame":0,"clicks":[{"x":0.62,"y":0.4,"keep":true}],"brushes":[]}],"grow":0.3}}
+
 set_selection: Cut a video clip down to an object selection, or null to remove; width and height of the frame in pixels, runs alternating counts of unselected and selected pixels row by row starting unselected (summing to width times height), frame the source time in microseconds, invert. Normally made by the select tool, not by hand.
 {"op":"set_selection","segment_id":"a","material_id":"a-selection","selection":{"width":4,"height":2,"runs":[1,2,2,2,1],"frame":0,"invert":false}}
 
-track: Make followers (video, sticker or text clips) follow the video clip target along path; path mode object or plane, samples (two or more, times rising) each a timeline time in microseconds inside the target and the target's four corners [x, y] top-left, top-right, bottom-right, bottom-left in canvas units (0 the middle, 1 half the canvas, y up); anchor is the time the box was drawn, between the first and last sample; tracking_id names the record; masks (optional) lists [clip, path] pairs whose mask follows instead, the path in that clip's own frame. Normally made by the tracking tool.
+track: Make followers (video, sticker or text clips) follow the video clip target along path; with (optional) {"scale":bool,"distance":bool}, both true when left out: scale false keeps the followers' own size as the target grows, distance false keeps their gap to it; path mode object or plane, samples (two or more, times rising) each a timeline time in microseconds inside the target and the target's four corners [x, y] top-left, top-right, bottom-right, bottom-left in canvas units (0 the middle, 1 half the canvas, y up); anchor is the time the box was drawn, between the first and last sample; tracking_id names the record; masks (optional) lists [clip, path] pairs whose mask follows instead, the path in that clip's own frame. Normally made by the tracking tool.
 {"op":"track","target":"a","followers":["title-1"],"tracking_id":"a-tracking","anchor":0,"path":{"mode":"object","samples":[{"time":0,"corners":[[-0.2,0.2],[0.2,0.2],[0.2,-0.2],[-0.2,-0.2]]},{"time":40000,"corners":[[-0.18,0.2],[0.22,0.2],[0.22,-0.2],[-0.18,-0.2]]}]}}
 
 untrack: Stop a clip following its track and remove the keys the track wrote; refused when the clip follows no track.
 {"op":"untrack","segment_id":"title-1"}
+
+lock_object: Camera tracking: move video clip segment_id's own picture so the subject along path (as in track, its corners on the canvas as the clip is drawn without camera tracking) holds still where it is at anchor; picture is half the clip's picture [across, up] on the canvas at scale 1 in canvas halves ([1,1] for a picture that fills the canvas); with (optional) {"fit":bool,"keep_size":bool,"blur":bool}: fit zooms just enough that the picture's edges never show, keep_size scales against the subject so it keeps its size, blur puts a blurred copy behind (stored as canvas canvas_id); left out, only blur is on; lock_id names the record and replaces any lock the clip had; the clip's auto reframe goes. Normally made by the camera tracking tool.
+{"op":"lock_object","segment_id":"a","lock_id":"a-lock","anchor":0,"picture":[1.0,1.0],"canvas_id":"a-lock-canvas","path":{"mode":"object","samples":[{"time":0,"corners":[[-0.2,0.2],[0.2,0.2],[0.2,-0.2],[-0.2,-0.2]]},{"time":40000,"corners":[[-0.18,0.2],[0.22,0.2],[0.22,-0.2],[-0.18,-0.2]]}]},"with":{"fit":true,"keep_size":false,"blur":true}}
+
+unlock: Stop camera tracking on a clip: the keys it wrote, its record and the blurred copy it added go; refused when the clip has none.
+{"op":"unlock","segment_id":"a"}
 
 set_color_mask: Limit a clip's color work, or an adjustment layer or effect clip, to a mask (fields as in set_mask), or null to remove the limit.
 {"op":"set_color_mask","segment_id":"adj-1","material_id":"adj-1-color-mask","mask":{"shape":"rectangle","x":0.0,"y":0.0,"width":0.6,"height":0.6,"rotation":0.0,"feather":0.3,"round":0.1,"invert":false}}
@@ -290,7 +353,7 @@ set_color_mask: Limit a clip's color work, or an adjustment layer or effect clip
 set_adjust: Set adjust slider key to value -1 to 1 (fade, sharpen and particle 0 to 1); keys exposure, brightness, contrast, saturation, light_sensation, highlight, shadow, white, black, temperature, tone, hue, fade, clear, sharpen, vignetting, particle; 0 removes it; material_id names a new slider material; refused on audio and effect lanes.
 {"op":"set_adjust","segment_id":"a","material_id":"a-temperature","key":"temperature","value":0.3}
 
-set_effect_strength: Set the strength 0 to 1 of the effect, filter or adjustment clip; material_id names a copy only if another clip shares the material.
+set_effect_strength: Set the strength 0 to 1 of the filter, adjustment or non-recipe effect clip; material_id names a copy only if another clip shares the material. A recipe effect ("recipe/<name>") is refused: set its controls, such as intensity, with set_effect_control.
 {"op":"set_effect_strength","segment_id":"filter-1","material_id":"filter-1-look-2","value":0.6}
 
 set_effect_control: Set a recipe effect clip's control (such as speed or intensity) to value inside that control's range; material_id names a copy only if another clip shares the material.
@@ -302,7 +365,7 @@ set_keyframes: Replace all of a clip's keyframe groups; each has property_type (
 add_keyframe: Key a clip's pose (position, scale, rotation, opacity) as it is now at offset microseconds from the clip's start (0 to its length); properties (optional) keys only those, from KFTypePositionX, KFTypePositionY, KFTypeScaleX, KFTypeScaleY, KFTypeRotation, KFTypeAlpha.
 {"op":"add_keyframe","segment_id":"a","offset":0,"properties":["KFTypeAlpha"]}
 
-key_values: Key named settings at offset microseconds from the clip's start, each as [name, value] in the setting's own units, such as KFTypeVolume (1 as recorded) or KFTypeCommonMaskFeather (0 to 1).
+key_values: Key named settings at offset microseconds from the clip's start, each as [name, value] in the setting's own units, such as KFTypeVolume (1 as recorded), KFTypeCommonMaskFeather (0 to 1), a clip in 3D's KFTypePositionZ, KFTypeRotationX or KFTypeRotationY, or a camera's KFTypeCameraLens (mm), KFTypeCameraFocus (depth) or KFTypeCameraBlur (0 to 1).
 {"op":"key_values","segment_id":"a","offset":2000000,"values":[["KFTypeVolume",0.2]]}
 
 unkey_values: Remove the keys on the named settings at offset microseconds from the clip's start; refused when none is there.
@@ -311,19 +374,20 @@ unkey_values: Remove the keys on the named settings at offset microseconds from 
 remove_keyframe: Remove the pose keys at offset microseconds from the clip's start; refused when none is there.
 {"op":"remove_keyframe","segment_id":"a","offset":0}
 
-set_keyframe_graph: Ease the span ending at the key at offset (microseconds from the clip's start; there must be an earlier key) along graph, a curve name such as Ease In, Ease Out, Ease, Quad Ease, Cubic Ease, Bounce 1, or null for straight; properties (optional) limits it to those keys, else every pose key.
+set_keyframe_graph: Ease the span ending at the key at offset (microseconds from the clip's start; there must be an earlier key) along graph, one of the curve names Linear, Ease In, Quad In, Cubic In, Ease Out, Quad Out, Cubic Out, Ease (in and out), Quad Ease, Cubic Ease, Circular Ease, Rebound In, Rebound Out, Flow 1 to Flow 7 or Bounce 1 to Bounce 6, or null for straight; properties (optional) limits it to those keys, else every pose key there, or every key there (a mask's, a camera's depth) when no pose key is.
 {"op":"set_keyframe_graph","segment_id":"a","offset":1000000,"graph":"Ease Out"}
 
-set_animation: Give a clip an in, out or loop animation (kind in, out, loop, or caption for a text clip) by resource id such as cutlass-anim-in-zoom-in, cutlass-anim-out-slide-down or cutlass-anim-loop-float, lasting duration microseconds (held to at least 100000 and what the clip has room for), or null to clear that side; catalog.search "animation" lists the ids as animation-in, animation-out or animation-loop, and kind must match the one listed; an id listed (text only), such as cutlass-anim-in-pop or cutlass-anim-in-typewriter, moves letters and is refused on a shape, sticker or video clip.
+set_animation: Give a clip an in, out or loop animation (kind in, out, loop, or caption for a text clip) by resource id such as cutlass-anim-in-zoom-in, cutlass-anim-out-slide-down or cutlass-anim-loop-float, lasting duration microseconds (held to at least 100000 and what the clip has room for), or null to clear that side; catalog.search "animation" lists the ids as animation-in, animation-out or animation-loop, and kind must match the one listed (Fade In and Fade Out keep plain numbers for ids, 7649736866270350613 and 6798320902548230669, so drafts from other editors play); an id listed (text only), such as cutlass-anim-in-pop or cutlass-anim-in-typewriter, moves letters and is refused on a shape, sticker or video clip.
 {"op":"set_animation","segment_id":"title-1","kind":"in","animation":"cutlass-anim-in-zoom-in","duration":500000}
 
-key_pose: Change a clip's pose at offset microseconds from its start; x and y as in set_position, scale as in set_scale, rotation in degrees counter-clockwise; parts that already have keys are keyed, others are stored, unchanged parts are left alone.
+key_pose: Change a clip's pose at offset microseconds from its start; x and y as in set_position, scale as in set_scale, rotation in degrees counter-clockwise; each part is optional, so name only the ones that change (a part left out keeps what the clip plays at that time); parts that already have keys are keyed, others are stored, unchanged parts are left alone. key true keys every part given at that offset whether or not it has keys yet (or changed), so two key_pose with key true, at the start and end of a move, animate it.
 {"op":"key_pose","segment_id":"a","offset":1000000,"x":0.2,"y":0.0,"scale":1.2,"rotation":0.0}
+{"op":"key_pose","segment_id":"a","offset":0,"scale":0.2,"key":true}
 
 import: Add a media file to the draft's library without placing it (then use place); the id must be new. medium is video (also pictures, type "video" or "photo") with id, type, path, width, height, duration in microseconds and has_audio, or audio with id, type such as "music", path, duration.
 {"op":"import","medium":{"video":{"id":"m-d","type":"video","path":"/Users/me/Movies/beach.mp4","width":1920,"height":1080,"duration":8000000,"has_audio":true}}}
 
-create_compound: Make clips one compound clip segment_id playing a draft of its own, stored as material material_id; it goes on the top-most lane of those clips (the first in draft.query's track order), from the first clip's start to the last one's end.
+create_compound: Make clips one compound clip segment_id playing a draft of its own, stored as material material_id; it goes on the top video row among those clips; when none is on a video row, on the nearest video overlay free over that time with nothing drawn between, else on a new video row in their place; it runs from the first clip's start to the last one's end. Inside, the rows keep their order, so it draws as the clips did. ungroup puts the clips back.
 {"op":"create_compound","segment_ids":["a","b"],"segment_id":"compound-1","material_id":"compound-1-draft"}
 
 ungroup: Put the clips inside the compound clip segment_id back on the timeline in its place; refused when the compound plays at another speed.
@@ -338,10 +402,10 @@ replace_media: Play material_id (already in the library) in clip segment_id in p
 link_media: Point a material at its file at path after the media moved; width and height in pixels, duration in microseconds, long enough for its clips; a reversed copy is forgotten.
 {"op":"link_media","material_id":"m-a","path":"/Users/me/Movies/beach.mp4","width":1920,"height":1080,"duration":8000000}
 
-insert_track: Add an empty lane with a new id; kind video, audio, text, sticker, effect, filter, adjust or mixed; video and mixed lanes go on top of the video lanes, audio just below the main track, the rest on the top row. On one layer the top row is drawn on top, so a new lane shows over the ones already there.
+insert_track: Add an empty lane with a new id; kind video, audio, text, sticker, effect, filter, adjust or mixed; video and mixed lanes go on top of the video lanes (under any text, sticker or effect lane), audio just below the main track, the rest on the top row. Rows are drawn bottom first, whatever their kind, so the top row shows on top and a new lane shows over the ones already there (use insert_track_at to open one lower, such as a title lane under a shape lane); an effect, filter or adjustment changes only the rows under its own. An empty lane stays until the project is opened again, which drops every empty lane but main; an edit that empties a lane drops it at once.
 {"op":"insert_track","track_id":"overlay-1","kind":"video"}
 
-insert_track_at: Add an empty lane of kind at index in the track order (0 is the top row); audio must go under the main track, the rest above it; an index outside the kind's block is refused.
+insert_track_at: Add an empty lane of kind at index in the track order (0 is the top row); audio must go under the main track, and every other kind anywhere above it, among lanes of any kind: a text lane opened under a sticker lane puts its titles under those shapes (two doors opening on a word, say), and a video lane opened over a text lane covers its titles. An index on the wrong side of main is refused.
 {"op":"insert_track_at","track_id":"text-2","kind":"text","index":0}
 
 remove_track: Remove a lane and its clips, and their linked clips on other lanes; the main track and locked lanes are refused.
@@ -356,7 +420,7 @@ add_time_mark: Add a marker with color "#rrggbb"; segment_id null puts it on the
 remove_time_mark: Remove a marker at start: the ruler time with segment_id null, or with a clip id the marker's offset from that clip's start (not the timeline time); microseconds.
 {"op":"remove_time_mark","segment_id":null,"start":2000000}
 
-add_beat: Add a beat to a clip on an audio lane at source, its time in the audio file in microseconds, inside the part the clip plays; material_id names the beats material when the clip has none.
+add_beat: Add a beat to a clip on an audio lane at source, its time in the audio file in microseconds, inside the part the clip plays; material_id names the beats material when the clip has none. The beats.mark tool finds a clip's beats with Auto beats and marks them all.
 {"op":"add_beat","segment_id":"music-1","source":1500000,"material_id":"music-1-beats"}
 
 remove_beat: Remove the beat at source microseconds in the audio file.
@@ -377,7 +441,7 @@ set_letterbox: Fill the canvas around a fitted video or compound clip with color
 set_letterbox_blur: Fill the canvas behind a video or compound clip with a blurred copy of it, blur 0 to 1 as a fraction of the short side, or null to remove the backdrop; canvas_id names the new canvas material when the clip has none.
 {"op":"set_letterbox_blur","segment_id":"a","blur":0.5,"canvas_id":"a-canvas"}
 
-set_frame_rate: Set the project frame rate, a whole number such as 24, 25, 30 or 60, or 23.976, 29.97 or 59.94; drop_frame is only the timecode label.
+set_frame_rate: Set the project frame rate, a whole number such as 24, 25, 30 or 60, or 23.976, 29.97 or 59.94; drop_frame (optional, false) is only the timecode label.
 {"op":"set_frame_rate","fps":29.97,"drop_frame":true}
 
 set_drop_frame: Turn the drop-frame timecode label on or off; the frame rate stays.

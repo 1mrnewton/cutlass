@@ -5,26 +5,34 @@
 //! `decode` replace it when they can return PCM for a range.
 //!
 //! Speech stays local. [`ParakeetUnified`] is that path: log-mel frames, a
-//! FastConformer on a device handle, then RNN-T. The transcript keeps
-//! punctuation and capitals. [`Parakeet`] is the CTC checkpoint. This build
-//! passes the CPU device. A later Apple build can pass a Metal device
-//! through the same handle. [`LocalRecognizer`] is the small head the job
-//! tests use. A remote submit-and-query recognizer is another implementor
+//! FastConformer on `cutlass-ml`, then RNN-T. The transcript keeps
+//! punctuation and capitals. It runs on the CPU, with the encoder's
+//! weights as bytes unless a caller asks for floats ([`Precision`]).
+//! [`Parakeet`] is the CTC checkpoint on the same encoder.
+//! [`LocalRecognizer`] is the small head the job tests use. The weights are
+//! read by this crate's own code: safetensors for those two, and the
+//! PyTorch checkpoint inside the `.nemo` archive for the unified model. A remote submit-and-query recognizer is another implementor
 //! of [`Recognizer`] and is not built while that switch is off.
 
 #![forbid(unsafe_code)]
 
 mod captions;
+mod checkpoint;
+mod conformer;
+mod conformer_gpu;
 mod features;
 mod file;
 mod job;
 mod lines;
 mod model;
+mod onset;
+mod packed;
 mod parakeet;
 mod prepare;
 mod search;
 mod timestamp;
 mod unified;
+mod whisper;
 
 /// Set in a tagged run, the tests that need the real speech weights fail
 /// when the weights are missing instead of skipping.
@@ -48,6 +56,7 @@ pub use captions::{
     HeardClip, HeardMiss, caption_requests, caption_row, caption_source, heard_clip,
     rerun_requests, words_on_timeline,
 };
+pub use cutlass_ml::Precision;
 pub use file::FileSource;
 pub use job::{Job, JobError};
 pub use lines::{
@@ -56,7 +65,8 @@ pub use lines::{
 pub use model::{AcousticModel, AcousticWeights, LocalRecognizer, ModelError};
 pub use parakeet::Parakeet;
 pub use prepare::{Pcm, PcmSource, PrepareError, fit};
-pub use unified::ParakeetUnified;
+pub use unified::{ParakeetUnified, Stages};
+pub use whisper::{Whisper, WhisperStages};
 pub use words::{RecognizedWord, Utterance, WordError, columns};
 
 /// The speech setting. Remote recognition stays unwired.

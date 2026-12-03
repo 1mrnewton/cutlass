@@ -2,7 +2,8 @@
 
 Usage: python3 scripts/windows_installer.py path/to/cutlass.exe out/Cutlass-x86_64-setup.exe
 
-It stages the binary and the icon, runs makensis on
+It stages the binary, the icon and the models the app carries
+(`bundled_models.py`, into `models` beside the program), runs makensis on
 `installer/windows/cutlass.nsi` (`MAKENSIS` names it; default `makensis`
 on the PATH), and checks the installer was written. The installer is for
 the current user and needs no administrator. It is for the processor the
@@ -20,6 +21,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+import bundled_models
 
 ROOT = Path(__file__).resolve().parent.parent
 TIMESTAMP = "http://timestamp.digicert.com"
@@ -78,6 +81,7 @@ def main() -> None:
         stage = Path(scratch)
         shutil.copy2(binary, stage / "cutlass.exe")
         shutil.copy2(ROOT / "apps" / "desktop" / "icons" / "windows.ico", stage / "cutlass.ico")
+        bundled_models.make(stage / "models")
         sign(stage / "cutlass.exe")
         subprocess.run(
             [tool, "-V2", f"-DVERSION={version()}", f"-DARCH={built_for}", f"-DSOURCE={stage}",

@@ -1,0 +1,74 @@
+{
+  "version": 5,
+  "id": "smoke-reveal",
+  "name": "Smoke Reveal",
+  "category": "Reveal",
+  "preview": "dancer",
+  "poster": 0.7,
+  "controls": [
+    {
+      "id": "speed",
+      "name": "Speed",
+      "default": 1,
+      "min": 0.25,
+      "max": 3,
+      "unit": "times",
+      "speed": true
+    },
+    {
+      "id": "soft",
+      "name": "Edge",
+      "default": 0.12,
+      "min": 0,
+      "max": 0.5,
+      "unit": "percent",
+      "set": [
+        [
+          0,
+          "soft"
+        ]
+      ]
+    },
+    {
+      "id": "size",
+      "name": "Size",
+      "default": 1,
+      "min": 0.25,
+      "max": 3,
+      "unit": "times",
+      "scale": [
+        [
+          0,
+          "size"
+        ]
+      ]
+    }
+  ],
+  "passes": [
+    {
+      "block": "dissolve",
+      "params": {
+        "progress": {
+          "keys": [
+            [
+              0,
+              1
+            ],
+            [
+              1.4,
+              0
+            ]
+          ]
+        },
+        "kind": 3,
+        "size": 0.5,
+        "soft": 0.12,
+        "time": {
+          "clock": {
+            "rate": 0.5
+          }
+        }
+      }
+    }
+  ]
+}

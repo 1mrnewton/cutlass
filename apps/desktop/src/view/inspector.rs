@@ -17,7 +17,7 @@ use crate::shell::{
     Inspection, KeyedSetting, LetterCase, Panel, SILENT_DB, Shell, ShellError, TextLook, volume_db,
 };
 use crate::{icons, tokens, ui};
-use cutlass_model::{ANIMATION_PRESETS, AnimType, Micros, Motion};
+use cutlass_model::{AnimType, Micros};
 
 use super::ViewState;
 
@@ -50,7 +50,7 @@ pub(super) struct InspectorState {
     /// Typed text in a number or word field while it has focus.
     pub(super) fields: HashMap<String, String>,
     /// A slider or color being dragged; it is sent when the pointer lets go.
-    live: HashMap<String, f64>,
+    pub(super) live: HashMap<String, f64>,
     colors: HashMap<String, Color32>,
     /// A tab, page, and section a menu row asked for, opened on the next
     /// frame the panel draws.
@@ -67,7 +67,7 @@ pub(super) struct InspectorState {
     pub(super) chips: HashMap<&'static str, usize>,
     /// The LUT file picker was asked for; the view opens it.
     pub(super) wants_lut: bool,
-    /// The pictures drawn for the Templates, Bubble and Effects tiles, by
+    /// The pictures drawn for the Presets, Bubble and Effects tiles, by
     /// item id. They outlast a pick of another clip.
     pub(super) tiles: HashMap<String, egui::TextureHandle>,
     /// The pose part the Graphs row eases.
@@ -102,9 +102,9 @@ impl InspectorState {
 fn tab_labels(panel: Panel) -> &'static [&'static str] {
     match panel {
         // AI stylize, a generative tab, waits for the next version.
-        Panel::Main { .. } | Panel::Overlay { .. } => {
-            &["Video", "Audio", "Speed", "Animation", "Adjust"]
-        }
+        Panel::Main { .. } => &["Video", "Audio", "Speed", "Animation", "Adjust"],
+        // A picture over the main row can follow what moves under it.
+        Panel::Overlay { .. } => &["Video", "Audio", "Speed", "Animation", "Adjust", "Tracking"],
         // A caption's tabs lead with its list. Text to speech and AI
         // avatars, both generative, wait for the next version.
         Panel::Caption => &["Captions", "Text", "Animation", "Tracking"],
@@ -115,8 +115,19 @@ fn tab_labels(panel: Panel) -> &'static [&'static str] {
         Panel::Effect => &["Effect"],
         Panel::Filter => &["Filter"],
         Panel::Adjust => &["Adjust"],
+        Panel::Camera => &["Camera"],
         Panel::Other => &["Clip"],
     }
+}
+
+/// A compound clip holding titles: a Text tab leads the video tabs.
+const COMPOUND_TEXT_TABS: &[&str] = &["Text", "Video", "Audio", "Speed", "Animation", "Adjust"];
+
+/// The selected clip is a compound clip with titles inside, so its tabs
+/// lead with Text.
+fn leads_with_text(shell: &Shell, panel: Panel) -> bool {
+    matches!(panel, Panel::Main { .. } | Panel::Overlay { .. })
+        && !shell.compound_texts().is_empty()
 }
 
 /// The picked clip's tabs, in the inspector's header, which stays put
@@ -125,6 +136,7 @@ fn tab_labels(panel: Panel) -> &'static [&'static str] {
 /// another tab starts it on its first page.
 pub(super) fn clip_tabs(shell: &Shell, ui: &mut Ui, view: &mut ViewState, inspection: &Inspection) {
     let panel = shell.panel().unwrap_or(Panel::Other);
+    let text_first = leads_with_text(shell, panel);
     let state = &mut view.inspector;
     let pending = state.pending.take();
     if state.clip != inspection.segment_id.as_str() {
@@ -139,9 +151,17 @@ pub(super) fn clip_tabs(shell: &Shell, ui: &mut Ui, view: &mut ViewState, inspec
                 "color-match",
                 "lut",
                 "adjust",
+                "template-clips",
+                "template-volume",
+                "template-text",
             ]
             .into_iter()
             .chain(matches!(panel, Panel::Text | Panel::Caption).then_some("blend"))
+            .chain(
+                super::camera::SECTIONS
+                    .into_iter()
+                    .filter(|_| panel == Panel::Camera),
+            )
             .map(str::to_owned)
             .collect(),
             tiles: std::mem::take(&mut state.tiles),
@@ -150,15 +170,25 @@ pub(super) fn clip_tabs(shell: &Shell, ui: &mut Ui, view: &mut ViewState, inspec
     }
     if let Some(focus) = pending {
         // A caption's Captions tab comes before the text tabs a menu names.
-        state.tab = focus.tab + usize::from(panel == Panel::Caption);
+        // So does a compound clip's Text tab before the video tabs.
+        state.tab = focus.tab + usize::from(panel == Panel::Caption || text_first);
         state.page = focus.page;
         if let Some(section) = focus.section {
             state.open.insert(section.to_owned());
         }
     }
     let tab = state.tab;
+    // A template is one closed clip with a panel of its own.
+    let labels: &[&str] = if shell.selected_template().is_some() {
+        state.tab = 0;
+        &["Template"]
+    } else if text_first {
+        COMPOUND_TEXT_TABS
+    } else {
+        tab_labels(panel)
+    };
     ui.add_enabled_ui(!inspection.locked, |ui| {
-        tabs(ui, tab_labels(panel), &mut state.tab);
+        tabs(ui, labels, &mut state.tab);
     });
     if tab != state.tab {
         state.page = 0;
@@ -177,9 +207,23 @@ pub(super) fn clip_panel(
     if inspection.locked {
         note(ui, "This clip's row is locked.");
     }
+    if let Some(template) = shell.selected_template() {
+        ui.add_enabled_ui(!inspection.locked, |ui| {
+            super::template::template_panel(shell, ui, state, inspection, &template);
+        });
+        return;
+    }
+    let text_first = leads_with_text(shell, panel);
     ui.add_enabled_ui(!inspection.locked, |ui| match panel {
+        Panel::Main { .. } | Panel::Overlay { .. } if text_first && state.tab == 0 => {
+            compound_text_tab(shell, ui, state, inspection);
+        }
         Panel::Main { still } | Panel::Overlay { still } => {
+            // The video tabs count from after a compound clip's Text tab.
+            let shift = usize::from(text_first);
+            state.tab -= shift;
             video_panel(shell, ui, state, inspection, still);
+            state.tab += shift;
         }
         Panel::Text | Panel::Caption => {
             text_panel(shell, ui, state, inspection, panel == Panel::Caption);
@@ -190,6 +234,7 @@ pub(super) fn clip_panel(
         Panel::Effect => effect_panel(shell, ui, state, inspection, false),
         Panel::Filter => effect_panel(shell, ui, state, inspection, true),
         Panel::Adjust => adjust_panel(shell, ui, state, inspection),
+        Panel::Camera => super::camera::camera_panel(shell, ui, state),
         Panel::Other => note(ui, &inspection.material),
     });
 }
@@ -282,10 +327,16 @@ fn video_panel(
             super::relight::relight(shell, ui, state);
             super::reframe::auto_reframe(shell, ui, state);
             super::motion_blur::motion_blur(shell, ui, state);
-            // The generative AI rows (AI remove, AI expand, AI remix, Lip
-            // sync, AI movement) wait for the next version.
-            later_row(ui, "Camera tracking");
+            if !still {
+                super::ai_remove::ai_remove(shell, ui, state);
+            }
+            // The other generative AI rows (AI expand, AI remix, Lip sync,
+            // AI movement) wait for the next version.
+            if !still {
+                super::follow::camera_tracking(shell, ui, state);
+            }
             canvas(shell, ui, state, inspection);
+            super::template::template_section(shell, ui, state, super::template::MarkKind::Picture);
         }
         1 => {
             pages(ui, &["Basic", "Voice changer"], &mut state.page);
@@ -311,7 +362,46 @@ fn video_panel(
         2 if still => note(ui, "A photo has no speed."),
         2 => super::speed::speed_tab(shell, ui, state, inspection),
         3 => animation_tab(shell, ui, state, &["In", "Out", "Combo"], VIDEO_MOTIONS),
+        5 => super::follow::follow_tab(shell, ui, state),
         _ => adjust_tab(shell, ui, state, inspection),
+    }
+}
+
+/// A compound clip's Text tab: the words of each title inside it, in the
+/// order they play, each changed in place as one undo step.
+fn compound_text_tab(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    state: &mut InspectorState,
+    inspection: &Inspection,
+) {
+    for (index, text) in shell.compound_texts().into_iter().enumerate() {
+        let name = format!("Text {}", index + 1);
+        ui.label(
+            RichText::new(&name)
+                .size(tokens::TYPE_SIZE - 1.0)
+                .color(tokens::MUTED),
+        );
+        let key = format!("compound-text {}", text.segment_id.as_str());
+        let typed = state.fields.entry(key).or_default();
+        let response = ui::Field::multiline(typed, 2)
+            .id_salt(("compound-text", text.segment_id.as_str()))
+            .name(name)
+            .show(ui)
+            .response;
+        if super::commits(ui, &response) && *typed != text.words {
+            let (clip, id, words) = (
+                inspection.segment_id.clone(),
+                text.segment_id.clone(),
+                typed.clone(),
+            );
+            send(shell, move |shell| {
+                shell.set_compound_text(&clip, &id, &words)
+            });
+        } else if !response.has_focus() {
+            text.words.clone_into(typed);
+        }
+        ui.add_space(6.0);
     }
 }
 
@@ -326,9 +416,9 @@ fn text_panel(
     match labels.get(state.tab).copied().unwrap_or_default() {
         "Captions" => caption_list(shell, ui, state),
         "Text" => {
-            // A caption has its templates before its bubble.
+            // A caption has its presets before its bubble.
             let names: &[&str] = if caption {
-                &["Basic", "Templates", "Bubble", "Effects"]
+                &["Basic", "Presets", "Bubble", "Effects"]
             } else {
                 &["Basic", "Bubble", "Effects"]
             };
@@ -351,8 +441,8 @@ fn text_panel(
                         send(shell, Shell::save_text_preset);
                     }
                 }
-                "Templates" => {
-                    caption_templates(shell, ui, state);
+                "Presets" => {
+                    caption_presets(shell, ui, state);
                     if !inspection.words.text.is_empty() {
                         ui.add_space(12.0);
                         ui.label(RichText::new("Word styles").size(12.0).color(tokens::MUTED));
@@ -364,7 +454,7 @@ fn text_panel(
             }
         }
         "Animation" => animation_tab(shell, ui, state, &["In", "Out", "Loop"], TEXT_MOTIONS),
-        _ => super::follow::follow_tab(shell, ui, state, super::follow::Tiles::Subjects),
+        _ => super::follow::follow_tab(shell, ui, state),
     }
 }
 
@@ -550,7 +640,7 @@ fn sticker_panel(
     inspection: &Inspection,
 ) {
     if state.tab == 2 {
-        super::follow::follow_tab(shell, ui, state, super::follow::Tiles::Subjects);
+        super::follow::follow_tab(shell, ui, state);
         return;
     }
     if state.tab == 1 {
@@ -569,6 +659,7 @@ fn sticker_panel(
     }
     position_size(shell, ui, state, inspection, "Rotate");
     body(ui, |ui| opacity_slider(shell, ui, state, inspection));
+    super::template::template_section(shell, ui, state, super::template::MarkKind::Sticker);
 }
 
 fn effect_panel(
@@ -649,6 +740,51 @@ fn recipe_pages(
             }
         }
     });
+    effect_preset_row(shell, ui, state);
+}
+
+/// A name and "Save as preset": the effect, with the effects it runs
+/// with on its clip and the values set now, kept as one effect of your
+/// own on the effects shelf.
+fn effect_preset_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
+    let together = shell.effect_preset_size();
+    if together == 0 {
+        return;
+    }
+    ui.add_space(8.0);
+    let default = shell.effect_name().unwrap_or_default();
+    let name = state
+        .fields
+        .entry("effect preset name".to_owned())
+        .or_insert_with(|| default.clone());
+    let mut save = false;
+    ui.horizontal(|ui| {
+        let field = ui.add(
+            egui::TextEdit::singleline(name)
+                .hint_text("Preset name")
+                .desired_width(140.0),
+        );
+        if field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+            save = true;
+        }
+        let tip = if together > 1 {
+            format!("Keep the {together} effects on this clip, as set now, as one effect in Yours")
+        } else {
+            "Keep this effect, as set now, in Yours on the effects shelf".to_owned()
+        };
+        if ui
+            .add(ui::Button::new("Save as preset").text_size(12.0).tip(&tip))
+            .clicked()
+        {
+            save = true;
+        }
+    });
+    if save {
+        let name = name.trim().to_owned();
+        let name = if name.is_empty() { default } else { name };
+        state.fields.remove("effect preset name");
+        send(shell, move |shell| shell.save_effect_preset(&name));
+    }
 }
 
 /// One recipe control as a slider, shown in its unit. Returns the value to
@@ -668,20 +804,9 @@ fn control_slider(
     let range = f64::from(control.min) * scale..=f64::from(control.max) * scale;
     let key = format!("control {}", control.id);
     let shown = (f64::from(value) * scale * 100.0).round() / 100.0;
-    let moved = slider(
-        ui,
-        state,
-        &key,
-        &control.name,
-        shown,
-        range,
-        |v| match control.unit {
-            ControlUnit::Times => format!("{v:.2}x"),
-            ControlUnit::Percent => format!("{v:.0}%"),
-            ControlUnit::Degrees => format!("{v:.0}°"),
-            ControlUnit::Plain => format!("{v:.2}"),
-        },
-    )?;
+    let moved = slider(ui, state, &key, &control.name, shown, range, |v| {
+        cutlass_editor::control_label(control, (v / scale) as f32)
+    })?;
     Some((moved / scale * 100.0).round() / 100.0)
 }
 
@@ -729,9 +854,22 @@ fn transform(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspect
     placement(shell, ui, state, inspection, "Transform", None, false);
 }
 
-/// The clip's place on the canvas. With `size`, a shape's own size comes
-/// first, in canvas pixels.
+/// The clip's place on the canvas, then its 3D section. With `size`, a
+/// shape's own size comes first, in canvas pixels.
 pub(super) fn placement(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    state: &mut InspectorState,
+    inspection: &Inspection,
+    title: &str,
+    rotate_label: Option<&str>,
+    size: bool,
+) {
+    flat_placement(shell, ui, state, inspection, title, rotate_label, size);
+    super::space::space_section(shell, ui, state);
+}
+
+fn flat_placement(
     shell: &mut Shell,
     ui: &mut Ui,
     state: &mut InspectorState,
@@ -827,7 +965,7 @@ pub(super) fn placement(
             send(shell, |shell| shell.set_rotation(value));
         }
         if keys.is_some() {
-            ease_rows(shell, ui, state);
+            ease_rows(shell, ui, state, &EASED_PARTS);
         }
         if rotate_label == Some("Rotate") {
             use cutlass_editor::StageAlign;
@@ -1233,7 +1371,13 @@ fn canvas(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspection
             if let Some(color) = picked {
                 send(shell, |shell| shell.set_letterbox(&color));
             }
-            later_button(ui, "Apply to all");
+            ui.add_space(6.0);
+            let button = ui::Button::new("Apply to all")
+                .text_size(12.0)
+                .tip("Give every movie clip on this row this canvas colour");
+            if ui.add(button).clicked() {
+                send(shell, Shell::apply_letterbox_to_all);
+            }
         });
     }
 }
@@ -1550,18 +1694,25 @@ fn key_buttons(ui: &mut Ui, keys: &cutlass_editor::ClipKeys, playhead: Micros) -
 /// each curve drawn in its tile, the one easing the span outlined. A
 /// press answers the curve to ease along, or `None` inside for none.
 /// The pose parts the Graphs row can ease, and their names on its chips.
-const EASED_PARTS: [(KeyedSetting, &str); 4] = [
+pub(super) const EASED_PARTS: [(KeyedSetting, &str); 4] = [
     (KeyedSetting::Position, "Position"),
     (KeyedSetting::Scale, "Scale"),
     (KeyedSetting::Rotation, "Rotate"),
     (KeyedSetting::Opacity, "Opacity"),
 ];
 
-/// A chip for each pose part with keys on both sides of the playhead, and
-/// the Graphs row for the one picked: a curve eases that part's keys only.
-fn ease_rows(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
-    let parts: Vec<(KeyedSetting, &str, cutlass_editor::ClipKeys)> = EASED_PARTS
-        .into_iter()
+/// A chip for each of `eased` (a setting and its chip's name) with keys
+/// on both sides of the playhead, and the Graphs row for the one picked: a
+/// curve eases that setting's keys only.
+pub(super) fn ease_rows(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    state: &mut InspectorState,
+    eased: &[(KeyedSetting, &'static str)],
+) {
+    let parts: Vec<(KeyedSetting, &str, cutlass_editor::ClipKeys)> = eased
+        .iter()
+        .copied()
         .filter_map(|(part, name)| {
             let keys = shell.setting_keys(part)?;
             keys.span.is_some().then_some((part, name, keys))
@@ -1667,10 +1818,7 @@ fn animation_side(
     ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(6.0);
-        let presets = ANIMATION_PRESETS
-            .iter()
-            .filter(|preset| preset.kind == kind)
-            .filter(|preset| letters || !matches!(preset.motion, Motion::Letters(_)));
+        let presets = cutlass_editor::animation_choices(kind, letters).into_iter();
         let tiles = std::iter::once(("None", None)).chain(
             presets.map(|preset| (preset.name, Some((preset.resource_id, preset.duration)))),
         );
@@ -1728,17 +1876,122 @@ fn adjust_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspec
     }
     auto_adjust(shell, ui, state);
     color_match(shell, ui, state);
-    super::audio::later_section(
+    color_correction(shell, ui, state, inspection);
+    lut_section(shell, ui, state, inspection);
+    adjust_sliders(shell, ui, state, inspection);
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        let button = ui::Button::new("Apply to all")
+            .text_size(12.0)
+            .tip("Give every clip on this row this clip's colour, in place of its own");
+        if ui.add(button).clicked() {
+            send(shell, Shell::apply_grade_to_all);
+        }
+        let keep = ui::Button::new("Save as preset")
+            .text_size(12.0)
+            .tip("Keep this clip's colour for every project");
+        if ui.add_enabled(shell.can_save_grade(), keep).clicked() {
+            send(shell, Shell::save_grade_preset);
+        }
+    });
+    grade_presets(shell, ui);
+}
+
+/// The colour presets kept with "Save as preset": a click gives the clip
+/// one, and a right click forgets it.
+fn grade_presets(shell: &mut Shell, ui: &mut Ui) {
+    if shell.saved_grades().is_empty() {
+        return;
+    }
+    ui.add_space(8.0);
+    ui.label(
+        RichText::new("Your presets")
+            .size(12.0)
+            .color(tokens::MUTED),
+    );
+    ui.add_space(4.0);
+    let names: Vec<String> = shell
+        .saved_grades()
+        .iter()
+        .map(|grade| grade.name.clone())
+        .collect();
+    let mut picked = None;
+    let mut forget = None;
+    ui.horizontal_wrapped(|ui| {
+        for (index, name) in names.iter().enumerate() {
+            let response = ui.add(
+                ui::Button::new(name)
+                    .text_size(12.0)
+                    .tip("Give this clip the preset's colour. Right-click to delete it"),
+            );
+            if response.clicked() {
+                picked = Some(index);
+            }
+            response.context_menu(|ui| {
+                if ui.button("Delete").clicked() {
+                    forget = Some(index);
+                    ui.close();
+                }
+            });
+        }
+    });
+    if let Some(index) = picked {
+        send(shell, |shell| shell.set_grade_preset(index));
+    }
+    if let Some(index) = forget {
+        send(shell, |shell| shell.delete_grade_preset(index));
+    }
+}
+
+/// Color correction: the switch measures the picture's colour cast and
+/// exposure and corrects them, leaving the sliders; Intensity says how
+/// much of the correction plays.
+fn color_correction(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    state: &mut InspectorState,
+    inspection: &Inspection,
+) {
+    let on = inspection.correction.is_some();
+    let header = section(
         ui,
         state,
         "color-correction",
         "Color correction",
-        Some("Correct the colour cast and exposure for you."),
-        Some(&mut |ui: &mut Ui| super::audio::later_slider(ui, "Intensity", 80.0)),
+        Some((on, true)),
+        false,
     );
-    lut_section(shell, ui, state, inspection);
-    adjust_sliders(shell, ui, state, inspection);
-    footer(ui, &["Apply to all", "Save as preset"]);
+    if header.toggled {
+        send(shell, Shell::toggle_color_correction);
+    }
+    if !header.open {
+        return;
+    }
+    body(ui, |ui| {
+        ui.label(
+            RichText::new("Correct the colour cast and exposure for you.")
+                .size(12.0)
+                .color(tokens::MUTED),
+        );
+        ui.add_space(ROW_GAP);
+        let shown = f64::from(inspection.correction.unwrap_or(0.8)) * 100.0;
+        let moved = ui
+            .add_enabled_ui(on, |ui| {
+                slider(
+                    ui,
+                    state,
+                    "correction-intensity",
+                    "Intensity",
+                    shown.round(),
+                    1.0..=100.0,
+                    |v| format!("{v:.0}%"),
+                )
+            })
+            .inner;
+        if let Some(value) = moved {
+            send(shell, |shell| shell.set_correction_intensity(value / 100.0));
+        }
+    });
 }
 
 /// Auto adjust: Apply evens out the clip's exposure, contrast and colour
@@ -1899,26 +2152,30 @@ fn lut_section(
                 send(shell, |shell| shell.set_lut_strength(value / 100.0));
             }
         }
-        ui.add_enabled_ui(false, |ui| {
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
+        let has_lut = inspection.lut.is_some();
+        let protect = inspection.lut_skin;
+        let clicked = ui
+            .add_enabled_ui(has_lut, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
                         ui.label(RichText::new("Protect skin tone").size(12.0));
-                        later_badge(ui);
+                        ui.label(
+                            RichText::new("Keep skin tones natural under the LUT.")
+                                .size(11.0)
+                                .color(tokens::MUTED),
+                        );
                     });
-                    ui.label(
-                        RichText::new("Keep skin tones natural under the LUT.")
-                            .size(11.0)
-                            .color(tokens::MUTED),
-                    );
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    check_box(ui, false, "Protect skin tone");
-                });
-            });
-        })
-        .response
-        .on_disabled_hover_text(LATER);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        check_box(ui, protect, "Protect skin tone").clicked()
+                    })
+                    .inner
+                })
+                .inner
+            })
+            .inner;
+        if clicked {
+            send(shell, |shell| shell.set_lut_skin(!protect));
+        }
     });
 }
 
@@ -2125,6 +2382,9 @@ fn text_basic(
     blend(shell, ui, state, inspection, false);
     if let Some(look) = shell.text_look() {
         text_parts(shell, ui, state, &look);
+    }
+    if !caption {
+        super::template::template_section(shell, ui, state, super::template::MarkKind::Text);
     }
 }
 
@@ -3496,16 +3756,6 @@ fn later_button(ui: &mut Ui, label: &str) {
     ui.add_enabled(false, ui::Button::new(label).text_size(12.0).tip(LATER));
 }
 
-fn footer(ui: &mut Ui, labels: &[&str]) {
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        for label in labels {
-            ui.add_enabled(false, ui::Button::new(*label).text_size(12.0))
-                .on_disabled_hover_text(LATER);
-        }
-    });
-}
-
 /// "Apply to all main captions", on a caption of the main row.
 fn all_captions_box(shell: &mut Shell, ui: &mut Ui) {
     if !shell.on_main_captions() {
@@ -3747,35 +3997,35 @@ fn catalog_tile(
     response
 }
 
-/// The Templates page: each caption template, the caption's own outlined.
+/// The Presets page: each caption preset, the caption's own outlined.
 /// A pick styles every main caption while "Apply to all main captions" is
 /// on, as one undo step.
-fn caption_templates(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
-    let items: Vec<CatalogItem> = cutlass_editor::CAPTION_TEMPLATES
+fn caption_presets(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
+    let items: Vec<CatalogItem> = cutlass_editor::CAPTION_PRESETS
         .iter()
-        .map(|template| CatalogItem {
-            id: template.id,
-            name: template.name,
-            categories: template.categories,
-            tile: cutlass_editor::CatalogTile::Template(template),
+        .map(|preset| CatalogItem {
+            id: preset.id,
+            name: preset.name,
+            categories: preset.categories,
+            tile: cutlass_editor::CatalogTile::Preset(preset),
         })
         .collect();
-    let worn = shell.caption_template();
+    let worn = shell.caption_preset();
     let picked = catalog_page(
         shell,
         ui,
         state,
         &CatalogPage {
-            name: "templates",
-            search: Some("Search text templates"),
-            categories: cutlass_editor::TEMPLATE_CATEGORIES,
+            name: "presets",
+            search: Some("Search caption presets"),
+            categories: cutlass_editor::PRESET_CATEGORIES,
         },
         &items,
         Some(worn.as_deref().unwrap_or_default()),
     );
     match picked {
-        Some("") => send(shell, Shell::clear_caption_template),
-        Some(id) => send(shell, |shell| shell.set_caption_template(id)),
+        Some("") => send(shell, Shell::clear_caption_preset),
+        Some(id) => send(shell, |shell| shell.set_caption_preset(id)),
         None => {}
     }
 }

@@ -237,16 +237,35 @@ fn a_lut_matches_the_cpu_at_any_strength() {
         }
     }
     let lut = Lut::parse_cube(&text).expect("cube");
-    for strength in [1.0, 0.4] {
+    // The scene's warm, middling colours read as skin, so the skin case
+    // tests the held-back mix and not only the plain one.
+    let skin = scene(42, 30)
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| pixel[3] == 255)
+        .filter(|pixel| {
+            let colour = [0, 1, 2].map(|index| f32::from(pixel[index]) / 255.0);
+            cutlass_effects::skin_weight(colour) > 0.5
+        })
+        .count();
+    assert!(skin > 4, "{skin} skin pixels");
+    for (strength, protect_skin) in [(1.0, false), (0.4, false), (1.0, true)] {
         let colour = Colour {
             lut: Some(ClipLut {
                 name: "swap".into(),
                 lut: lut.clone(),
                 strength,
+                protect_skin,
             }),
             ..Colour::default()
         };
-        check(&renderer, &format!("lut {strength}"), &colour, 2);
+        check(
+            &renderer,
+            &format!("lut {strength} skin {protect_skin}"),
+            &colour,
+            2,
+        );
     }
 }
 
@@ -265,6 +284,7 @@ fn all_of_it_at_once_matches_the_cpu() {
             name: "id".into(),
             lut: Lut::identity(9),
             strength: 0.7,
+            protect_skin: true,
         }),
         ..Colour::default()
     };
@@ -288,14 +308,14 @@ fn colour_inside_a_mask_matches_the_cpu_limit() {
     let bytes = scene(size.0, size.1);
     let mut colour = Colour::default();
     colour.adjust.set(AdjustKey::Exposure, 0.8);
-    let frame = [
+    let frame = cutlass_effects::flat_frame([
         2.0 / size.0 as f32,
         0.0,
         -1.0,
         0.0,
         -2.0 / size.1 as f32,
         1.0,
-    ];
+    ]);
     let mask = CanvasMask {
         mask: Mask {
             feather: 0.4,
@@ -305,8 +325,7 @@ fn colour_inside_a_mask_matches_the_cpu_limit() {
     };
     let mut expected = on_cpu(&bytes, size, &colour, 0);
     mask.mask.limit(&bytes, &mut expected, size.0, |x, y| {
-        let [a, b, c, d, e, f] = frame;
-        Some((a * x + b * y + c, d * x + e * y + f))
+        cutlass_effects::frame_point(frame, x, y)
     });
     let got = on_gpu(&renderer, &bytes, size, &colour, 0, Some(&mask));
     matches("masked", &got, &expected, 2);
@@ -319,14 +338,14 @@ fn colour_inside_a_stack_of_masks_matches_the_cpu_limit() {
     let bytes = scene(size.0, size.1);
     let mut colour = Colour::default();
     colour.adjust.set(AdjustKey::Exposure, 0.8);
-    let frame = [
+    let frame = cutlass_effects::flat_frame([
         2.0 / size.0 as f32,
         0.0,
         -1.0,
         0.0,
         -2.0 / size.1 as f32,
         1.0,
-    ];
+    ]);
     let side = 17_u32;
     let alpha: Vec<u8> = (0..side * side)
         .map(|index| if index % side < side / 2 { 255 } else { 40 })
@@ -354,8 +373,7 @@ fn colour_inside_a_stack_of_masks_matches_the_cpu_limit() {
     ];
     let mut expected = on_cpu(&bytes, size, &colour, 0);
     cutlass_effects::limit_drawn(&masks, &bytes, &mut expected, size.0, |x, y| {
-        let [a, b, c, d, e, f] = frame;
-        Some((a * x + b * y + c, d * x + e * y + f))
+        cutlass_effects::frame_point(frame, x, y)
     });
     let stack = cutlass_effects::CanvasMasks { masks, frame };
     let canvas = renderer.canvas(size.0, size.1).expect("canvas");

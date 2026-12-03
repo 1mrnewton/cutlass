@@ -43,6 +43,8 @@ Cutlass محرر فيديو بخط زمني. أحضر اللقطات والصو�
 | macOS، معالجات Apple silicon | [Cutlass.dmg](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass.dmg) |
 | Windows، 64 بت | [Cutlass-setup.exe](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass-setup.exe) |
 | Linux، x86_64 | [Cutlass-x86_64.AppImage](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass-x86_64.AppImage) |
+| iPhone، iPad | [App Store](https://apps.apple.com/app/id6835591495) |
+| Android | [Google Play](https://play.google.com/store/apps/details?id=com.scytheralpha.cutlassapp) |
 
 بجانب كل ملف مجموع تحقق `.sha256` في صفحة [الإصدارات](https://github.com/1mrnewton/cutlass/releases). بعد التثبيت، يتحقق Cutlass بنفسه من وجود إصدار أحدث: **Check for updates…** في القائمة.
 
@@ -129,7 +131,7 @@ Cutlass ما زال فتيًّا. في التطبيق، الميزة المرس�
 - **التتبع.** نصوص وملصقات وأقنعة تتبع عنصرًا في الصورة.
 - **الترجمة النصية بلغات أكثر.**
 - **نموذج مستضاف للمساعد.** يستخدم اليوم نموذجًا محليًا.
-- **الهواتف.** تطبيقا iOS و Android موجودان في [`apps`](../../apps) ويتشاركان نواة Rust نفسها، لكن سطح المكتب يأتي أولًا.
+- **الهواتف.** تطبيقا iOS و Android موجودان في [`apps`](../../apps) ويتشاركان نواة Rust نفسها، لكنهما يقدّمان حاليًا أقل مما يقدّمه سطح المكتب.
 
 بلاغ عن خلل مع الملف الذي سبّبه هو أنفع ما يمكنك إرساله. [افتح بلاغًا](https://github.com/1mrnewton/cutlass/issues).
 

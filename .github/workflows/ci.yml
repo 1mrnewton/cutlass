@@ -279,8 +279,10 @@ jobs:
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+      # Through cargo-ndk, which points the C compiler at the NDK: ring,
+      # under cutlass-download, builds C for the target.
       - name: Clippy for Android
-        run: cargo clippy -p cutlass-platform-android -p cutlass-ffi -p cutlass-ffi-bindings --target aarch64-linux-android --no-deps -- -D warnings
+        run: cargo ndk -t arm64-v8a -P 28 clippy -p cutlass-platform-android -p cutlass-ffi -p cutlass-ffi-bindings --no-deps -- -D warnings
       - name: Rust library and bindings
         run: |
           apps/android/build-rust.sh
@@ -343,7 +345,7 @@ jobs:
             echo run=false >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          pattern='^(\.github/workflows/|installer/|apps/desktop/icons/|apps/desktop/Cargo\.toml$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|scripts/(pgo|pgo_profile|macos_bundle|windows_installer|appimage|smoke)\.py$|scripts/pgo_rustc\.rs$|tools/h264-pgo/|crates/codecs/h264(-kernels)?/)'
+          pattern='^(\.github/workflows/|installer/|apps/desktop/icons/|apps/desktop/Cargo\.toml$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|scripts/(pgo|pgo_profile|macos_bundle|windows_installer|appimage|smoke|bundled_models)\.py$|tools/vision-models/scripts/humanseg_weights\.py$|scripts/pgo_rustc\.rs$|tools/h264-pgo/|crates/codecs/h264(-kernels)?/)'
           matched=$(git diff --name-only HEAD^1 HEAD | grep -E "$pattern" || true)
           if [ -n "$matched" ]; then
             echo run=true >> "$GITHUB_OUTPUT"

@@ -81,6 +81,12 @@ pub const SWITCH_TRACK: Color32 = Color32::from_rgb(0x44, 0x44, 0x44);
 pub const SWITCH_TRACK_HOVER: Color32 = Color32::from_rgb(0x50, 0x50, 0x50);
 /// A slider's rail behind the filled part.
 pub const SLIDER_TRACK: Color32 = Color32::from_rgb(0x3a, 0x3a, 0x3a);
+/// The guides a drag shows: the line where a new lane opens and the
+/// line a clip snaps to. The accent, thin.
+pub const GUIDE: Color32 = EXPORT;
+pub const GUIDE_WIDTH: f32 = 1.0;
+/// Where a dragged clip will land: a faint slot, no edge.
+pub const LANDING: Color32 = Color32::from_rgba_premultiplied(0x1c, 0x1c, 0x1c, 0x1c);
 /// The ruler's band between the in and out marks.
 pub const MARKED: Color32 = Color32::from_rgba_premultiplied(0x00, 0x32, 0x36, 0x40);
 
@@ -216,14 +222,17 @@ pub const MAIN_CLIP_HEIGHT: f32 = 56.0;
 pub const PICTURE_CLIP_HEIGHT: f32 = 36.0;
 /// An audio clip: a header row over its waveform.
 pub const AUDIO_CLIP_HEIGHT: f32 = 46.0;
-/// Any other clip.
-pub const CLIP_HEIGHT: f32 = 28.0;
+/// Any other clip: text, stickers, effects, filters, adjustments. They
+/// stack tight, so many fit over the main track.
+pub const CLIP_HEIGHT: f32 = 22.0;
 /// The gap above and below a main-track clip inside its lane row.
 pub const MAIN_CLIP_INSET: f32 = 10.0;
 /// The gap above and below an overlay picture clip.
 pub const PICTURE_CLIP_INSET: f32 = 3.0;
-/// The gap above and below any other clip.
+/// The gap above and below an audio clip.
 pub const CLIP_INSET: f32 = 6.0;
+/// The gap above and below any other clip.
+pub const THIN_CLIP_INSET: f32 = 2.0;
 /// The level meter's column at the timeline's right edge.
 pub const METER_WIDTH: f32 = 40.0;
 /// The meter's bars: quiet, loud (from -12 dB), and near full scale (from

@@ -26,7 +26,7 @@ use crate::gpu::{GpuLayer, GpuSource};
 use crate::media::{gpu_place, picture_transform, place_with};
 
 pub(crate) struct TextLayer {
-    pub(crate) render_index: i32,
+    pub(crate) paint_layer: i32,
     pub(crate) track_index: usize,
     pub(crate) segment_index: usize,
     pub(crate) placed: PlacedText,
@@ -53,6 +53,26 @@ impl PictureSource for PlacedText {
 }
 
 impl PlacedText {
+    /// `raster` placed on a canvas `canvas` wide and tall by `transform`.
+    pub(crate) const fn new(
+        raster: CpuBytes,
+        canvas: (u32, u32),
+        transform: crate::media::PictureTransform,
+    ) -> Self {
+        Self {
+            raster,
+            width: canvas.0,
+            height: canvas.1,
+            transform,
+        }
+    }
+
+    /// See [`crate::media::depth_row`].
+    pub(crate) fn depth_row(&self) -> Option<[f64; 3]> {
+        let size = (self.raster.width(), self.raster.height());
+        crate::media::depth_row(self.transform, size, (self.width, self.height))
+    }
+
     /// The raster as a GPU layer, placed as [`PictureSource::sample`] places
     /// it, so the canvas-sized picture is never built.
     pub(crate) fn gpu(&self) -> Option<Vec<GpuLayer>> {
@@ -114,6 +134,7 @@ pub(crate) fn text_layers(
     time: Micros,
     kept: KeptText<'_>,
 ) -> Vec<TextLayer> {
+    let painted = crate::media::painted(draft, time, (width, height));
     let KeptText {
         titles: rasters,
         captions,
@@ -161,35 +182,81 @@ pub(crate) fn text_layers(
             let Some((clip, uniform)) = cutlass_model::animated_at(draft, segment, time) else {
                 continue;
             };
-            let Some(transform) = picture_transform(&clip, &uniform, width, height)
-                .map(crate::media::PictureTransform::native)
-            else {
+            let Some(transform) = picture_transform(
+                &clip,
+                &uniform,
+                width,
+                height,
+                cutlass_model::camera_at(draft, time),
+            )
+            .map(crate::media::PictureTransform::native) else {
                 continue;
             };
             if transform.omitted() {
                 continue;
             }
             let (raster, transform) = if words_present(material) {
-                let wanted = density(&clip, &uniform, material.font_size);
+                let mut wanted = density(&clip, &uniform, material.font_size);
+                let most = most_density(material.font_size);
+                // A caption in 3D is drawn as large as its camera shows
+                // it, sized by its last picture, else by a first one.
+                let in_3d = transform.depth().is_some();
+                let stretched = |wanted: f64, drawn: f64, bytes: &CpuBytes| {
+                    let base = |edge: u32| {
+                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                        let edge = (f64::from(edge) / drawn.max(1.0)).round().max(1.0) as u32;
+                        edge
+                    };
+                    let base = (base(bytes.width()), base(bytes.height()));
+                    let stretch = crate::media::camera_stretch(transform, base, (width, height));
+                    crate::media::stretched_density(wanted, stretch, most)
+                };
+                if in_3d && let Some((_, drawn, bytes)) = captions.get(&segment.id) {
+                    wanted = stretched(wanted, *drawn, bytes);
+                }
+                let glow = glow(draft, segment, time);
                 // A caption whose style is keyed is another picture at
                 // every frame, and is not kept.
-                let Some((drawn, bytes)) = caption_picture(
-                    Faces { fonts, face },
-                    &Shown {
-                        material,
-                        glow: glow(draft, segment, time).as_ref(),
-                        segment,
-                        time,
-                        density: wanted,
-                        canvas_width: f64::from(width),
-                    },
-                    keyed.is_none().then_some(&mut *captions),
-                ) else {
+                let mut draw = |density: f64| {
+                    caption_picture(
+                        Faces { fonts, face },
+                        &Shown {
+                            material,
+                            glow: glow.as_ref(),
+                            segment,
+                            time,
+                            density,
+                            canvas_width: f64::from(width),
+                        },
+                        keyed.is_none().then_some(&mut *captions),
+                    )
+                };
+                let Some((mut drawn, mut bytes)) = draw(wanted) else {
                     continue;
                 };
+                if in_3d {
+                    let better = stretched(wanted, drawn, &bytes);
+                    if better > wanted
+                        && let Some(again) = draw(better)
+                    {
+                        (drawn, bytes) = again;
+                    }
+                }
                 (bytes, transform.dense(drawn))
             } else {
-                let wanted = density(&clip, &uniform, material.font_size);
+                let mut wanted = density(&clip, &uniform, material.font_size);
+                // A title in 3D is drawn as large as its camera shows it.
+                if transform.depth().is_some() {
+                    let stretch =
+                        title_size(draft, fonts, segment, material, time).and_then(|base| {
+                            crate::media::camera_stretch(transform, base, (width, height))
+                        });
+                    wanted = crate::media::stretched_density(
+                        wanted,
+                        stretch,
+                        most_density(material.font_size),
+                    );
+                }
                 let glow = glow(draft, segment, time);
                 // Letters on the move are drawn for each frame and not kept.
                 let steps = cutlass_model::letters_at(draft, segment, time);
@@ -224,7 +291,7 @@ pub(crate) fn text_layers(
                 (bytes, transform.dense(drawn))
             };
             layers.push(TextLayer {
-                render_index: segment.render_index,
+                paint_layer: painted.at(track_index, segment_index),
                 track_index,
                 segment_index,
                 placed: PlacedText {
@@ -323,11 +390,17 @@ fn density(clip: &Clip, uniform: &UniformScale, font_size: f64) -> f64 {
     if !scale.is_finite() || scale <= 1.0 {
         return 1.0;
     }
-    let mut most = MAX_DENSITY;
+    ((scale * 4.0).ceil() / 4.0).min(most_density(font_size))
+}
+
+/// The most density a title with this face size is drawn at:
+/// [`MAX_DENSITY`], with the face kept to [`MAX_FACE_PX`].
+fn most_density(font_size: f64) -> f64 {
     if font_size.is_finite() && font_size > 0.0 {
-        most = most.min((MAX_FACE_PX / font_size).max(1.0));
+        MAX_DENSITY.min((MAX_FACE_PX / font_size).max(1.0))
+    } else {
+        MAX_DENSITY
     }
-    ((scale * 4.0).ceil() / 4.0).min(most)
 }
 
 /// The size a title's text picture is drawn at, before placement: tight
@@ -554,6 +627,7 @@ fn caption_picture(
         keywords: &caption_keywords(material),
         styles: &styles,
         stagger_shift_ms: material.caption_stagger_ms.max(0),
+        hold_gaps: style.is_some_and(|style| style.hold),
     });
     let frame = logged("caption", segment, frame)?;
     let looks = caption_looks(&frame, logged("caption", segment, text_fill(material))?)?;
@@ -625,7 +699,13 @@ fn caption_key(
             continue;
         };
         source.hash(&mut hasher);
-        for value in [look.pose.alpha, look.pose.dx, look.pose.dy, look.pose.scale] {
+        for value in [
+            look.pose.alpha,
+            look.pose.dx,
+            look.pose.dy,
+            look.pose.scale,
+            look.pose.turn,
+        ] {
             value.to_bits().hash(&mut hasher);
         }
         (look.ink, look.back).hash(&mut hasher);
@@ -683,7 +763,19 @@ fn caption_looks(
         let look = (|| {
             let shift_x = shift_px(sample.style.position_x)?;
             let shift_y = shift_px(sample.style.position_y)?;
-            let fill = ink_color(base, sample.style.color)?;
+            // A look's opacity fades the whole letter, its outline and
+            // shadow with it, so a hidden word leaves no ghost.
+            let opacity = sample.style.color.alpha;
+            if !(0.0..=1.0).contains(&opacity) {
+                return None;
+            }
+            let fill = ink_color(
+                base,
+                Rgba {
+                    alpha: 1.0,
+                    ..sample.style.color
+                },
+            )?;
             let back = back_color(sample.style.background)?;
             #[allow(clippy::cast_possible_truncation)]
             let scale = sample.style.scale_x as f32;
@@ -694,13 +786,24 @@ fn caption_looks(
                 .get(&sample.glyph.source)
                 .and_then(|word| spans.get(word))
                 .map_or(sample.glyph.x, |(left, right)| (left + right) / 2.0);
-            let dx = shift_x + (sample.glyph.x - middle) * (scale - 1.0);
+            // A word sizes and turns about its middle: each letter turns
+            // about its own, and is carried round the word's.
+            let turn = sample.style.rotation;
+            if !turn.is_finite() {
+                return None;
+            }
+            #[allow(clippy::cast_possible_truncation)]
+            let (sin, cos) = (turn.to_radians() as f32).sin_cos();
+            let along = sample.glyph.x - middle;
+            let dx = shift_x + along * (scale * cos - 1.0);
+            let dy = shift_y + along * scale * sin;
             Some(GlyphLook {
                 pose: LetterPose {
-                    alpha: 1.0,
+                    alpha: opacity,
                     dx: f64::from(dx / font_size),
-                    dy: f64::from(shift_y / font_size),
+                    dy: f64::from(dy / font_size),
                     scale: f64::from(scale),
+                    turn,
                 },
                 ink: (fill != base).then_some(fill),
                 back,
@@ -735,8 +838,14 @@ fn shift_px(value: f64) -> Option<f32> {
 }
 
 fn ink_color(base: [u8; 4], color: Rgba) -> Option<[u8; 4]> {
-    if is_one(color.red) && is_one(color.green) && is_one(color.blue) && is_one(color.alpha) {
-        return Some(base);
+    // White keeps the caption's own color, at the share of its opacity
+    // the look asks for.
+    if is_one(color.red) && is_one(color.green) && is_one(color.blue) {
+        if is_one(color.alpha) {
+            return Some(base);
+        }
+        let alpha = unit_byte(color.alpha * f64::from(base[3]) / 255.0)?;
+        return Some([base[0], base[1], base[2], alpha]);
     }
     Some([
         unit_byte(color.red)?,
@@ -1078,6 +1187,24 @@ mod tests {
     }
 
     #[test]
+    fn a_title_in_3d_brought_close_to_the_camera_is_drawn_at_its_shown_size() {
+        let flat = text_segment("A", false);
+        let mut near = flat.clone();
+        // Halfway to the default camera, 100/36 half widths off: twice
+        // as large.
+        let space = &mut near.tracks[0].segments[0].clip.space;
+        space.on = true;
+        space.z = 50.0 / 36.0;
+        let (flat_w, flat_h) = inked_span(&pixels(&flat, 0), 256);
+        let (near_w, near_h) = inked_span(&pixels(&near, 0), 256);
+        assert!(near_w.abs_diff(flat_w * 2) <= 4, "{near_w} {flat_w}");
+        assert!(near_h.abs_diff(flat_h * 2) <= 4, "{near_h} {flat_h}");
+        // Drawn large, the soft edge grows only with the outline.
+        let (before, after) = (soft_edge(&pixels(&flat, 0)), soft_edge(&pixels(&near, 0)));
+        assert!(after < before * 3, "{before} {after}");
+    }
+
+    #[test]
     fn a_title_reports_the_size_it_is_drawn_at() {
         let draft = text_segment("A", false);
         let segment = &draft.tracks[0].segments[0];
@@ -1201,7 +1328,7 @@ mod tests {
     }
 
     #[test]
-    fn a_text_layer_paints_above_a_lower_index() {
+    fn a_text_paints_over_the_rows_below_it_and_under_the_rows_above() {
         let mut draft = text_segment("A", false);
         draft
             .materials
@@ -1212,15 +1339,16 @@ mod tests {
                 solid_color: "0xFFFF0000".to_owned(),
                 ..cutlass_model::MaterialColorConfig::default()
             });
-        draft.tracks[0]
-            .segments
+        let mut row = cutlass_model::Track::main("solid");
+        row.segments
             .push(Segment::new("solid", "solid", TimeRange::new(0, 1_000_000)));
+        draft.tracks.push(row);
         let shown = pixels(&draft, 0);
         assert!(ink(&shown));
         assert!(shown.chunks(4).any(|pixel| pixel == [255, 0, 0, 255]));
 
-        draft.tracks[0].segments[0].render_index = 0;
-        draft.tracks[0].segments[1].render_index = 2;
+        let row = draft.tracks.pop().expect("the solid row");
+        draft.tracks.insert(0, row);
         let covered = pixels(&draft, 0);
         assert!(!ink(&covered));
         assert!(covered.chunks(4).all(|pixel| pixel == [255, 0, 0, 255]));
@@ -1336,6 +1464,37 @@ mod tests {
             super::text_size_at(&faceless, &OneFont, &segment, Micros(0)),
             None
         );
+    }
+
+    #[test]
+    fn a_caption_in_3d_brought_close_to_the_camera_is_drawn_at_its_shown_size() {
+        let mut draft = text_segment("", false);
+        draft.materials.texts[0].words = words(&[("A", 0, 1_000_000)]);
+        let mut captions = std::collections::HashMap::new();
+        let drawn = |draft: &Draft, captions: &mut std::collections::HashMap<_, _>| {
+            let layers = super::text_layers(
+                draft,
+                &OneFont,
+                256,
+                256,
+                Micros(0),
+                super::KeptText {
+                    titles: &mut std::collections::HashMap::new(),
+                    captions,
+                },
+            );
+            layers[0].placed.raster.width()
+        };
+        let flat = drawn(&draft, &mut std::collections::HashMap::new());
+        // Halfway to the default camera: twice as large, and drawn so on
+        // its first frame and from what is kept after.
+        let space = &mut draft.tracks[0].segments[0].clip.space;
+        space.on = true;
+        space.z = 50.0 / 36.0;
+        for _ in 0..2 {
+            let near = drawn(&draft, &mut captions);
+            assert!(near.abs_diff(flat * 2) <= 4, "{near} {flat}");
+        }
     }
 
     #[test]
@@ -1487,6 +1646,135 @@ mod tests {
         // An unknown style draws the words plain.
         draft.materials.texts[0].caption_style = "loud".to_owned();
         assert_eq!(pixels(&draft, 100_000), plain);
+    }
+
+    #[test]
+    fn a_turned_caption_word_turns_about_its_middle() {
+        use cutlass_captions::{CaptionQuery, Channel, Key, PageLimits, RangeStyles};
+        let mut text = MaterialText::new("caption");
+        text.font_size = 64.0;
+        text.words = words(&[("AAA", 0, 1_000), ("B", 1_000, 2_000)]);
+        let mut styles = RangeStyles::identity();
+        styles.reading.rotation = Channel {
+            keys: vec![Key {
+                millis: 0,
+                value: 90.0,
+            }],
+        };
+        let frame = cutlass_captions::sample_caption(&CaptionQuery {
+            material: &text,
+            font: FONT,
+            faces: cutlass_captions::Faces::NONE,
+            timeline: Micros(500_000),
+            placed_at: Micros(0),
+            limits: PageLimits {
+                words_per_line: 0,
+                lines_per_page: 0,
+            },
+            keywords: &[],
+            styles: &styles,
+            stagger_shift_ms: 0,
+            hold_gaps: false,
+        })
+        .unwrap();
+        let looks = super::caption_looks(&frame, [255, 255, 255, 255]).unwrap();
+        let pose = |source: usize| looks[&source].pose;
+        // The spoken word's three letters each turn a quarter, and its
+        // first and last swing round its middle letter onto one column.
+        assert!((0..3).all(|source| pose(source).turn == 90.0));
+        assert!(pose(1).dx.abs() < 1e-6 && pose(1).dy.abs() < 1e-6);
+        assert!(pose(0).dy < 0.0 && pose(2).dy > 0.0);
+        let across = |source: usize| f64::from(frame.letters.letters[source].glyph.x) / 64.0;
+        let x = |source: usize| across(source) + pose(source).dx;
+        assert!((x(0) - x(1)).abs() < 1e-3 && (x(2) - x(1)).abs() < 1e-3);
+        // The word not yet spoken stands upright.
+        assert_eq!(pose(4).turn, 0.0);
+    }
+
+    #[test]
+    fn every_caption_style_draws_its_words_and_settles_once_said() {
+        let mut draft = text_segment("", false);
+        draft.materials.texts[0].font_size = 32.0;
+        draft.materials.texts[0].words = words(&[("AB", 0, 400), ("BA", 400, 800)]);
+        draft.materials.texts[0].caption_keywords = vec![1];
+        for style in cutlass_captions::CAPTION_STYLES.iter() {
+            draft.materials.texts[0].caption_style = style.key.to_owned();
+            // Each style draws while a word is said and after.
+            for time in [50_000, 300_000, 900_000] {
+                let drawn = pixels(&draft, time)
+                    .chunks(4)
+                    .filter(|pixel| pixel[3] > 40)
+                    .count();
+                assert!(drawn > 50, "{} at {time}: {drawn}", style.key);
+            }
+        }
+    }
+
+    #[test]
+    fn a_hidden_caption_word_leaves_no_outline() {
+        let mut draft = text_segment("", false);
+        draft.materials.texts[0].font_size = 32.0;
+        draft.materials.texts[0].caption_style = "word-by-word".to_owned();
+        draft.materials.texts[0].border_color = "#FF0000".to_owned();
+        draft.materials.texts[0].border_alpha = 1.0;
+        draft.materials.texts[0].border_width = 0.08;
+        draft.materials.texts[0].words = words(&[
+            ("AB", 0, 200),
+            ("BA", 200, 400),
+            ("AA", 400, 600),
+            ("BB", 600, 800),
+        ]);
+        let red = |rgba: &[u8]| {
+            rgba.chunks(4)
+                .filter(|pixel| pixel[0] > 200 && pixel[1] < 60 && pixel[3] > 200)
+                .count()
+        };
+        // One word of four shown: about a quarter of the outline.
+        let first = red(&pixels(&draft, 100_000));
+        let all = red(&pixels(&draft, 700_000));
+        assert!(first > 0 && first * 2 < all, "{first} {all}");
+    }
+
+    #[test]
+    fn a_dimmed_caption_word_keeps_the_caption_color() {
+        let mut draft = text_segment("", false);
+        draft.materials.texts[0].font_size = 32.0;
+        draft.materials.texts[0].text_color = "#FF0000".to_owned();
+        // Neon draws the words not being spoken at seven tenths.
+        draft.materials.texts[0].caption_style = "neon".to_owned();
+        draft.materials.texts[0].words = words(&[("AB", 0, 200), ("BA", 200, 400)]);
+        let rgba = pixels(&draft, 100_000);
+        let white = rgba
+            .chunks(4)
+            .any(|pixel| pixel[0] > 200 && pixel[1] > 200 && pixel[2] > 200);
+        assert!(!white, "no word is drawn white");
+        let dim_red = rgba
+            .chunks(4)
+            .any(|pixel| pixel[0] > 100 && pixel[1] < 30 && (150..220).contains(&pixel[3]));
+        assert!(dim_red, "the unread word is the caption's red, dimmed");
+    }
+
+    #[test]
+    fn a_styled_caption_holds_its_spoken_box_through_a_pause() {
+        let mut draft = text_segment("", false);
+        draft.materials.texts[0].font_size = 32.0;
+        draft.materials.texts[0].caption_style = "highlight".to_owned();
+        // A pause from 200 to 600 milliseconds between the words.
+        draft.materials.texts[0].words = words(&[("AB", 0, 200), ("BA", 600, 800)]);
+        let yellow = |rgba: &[u8]| {
+            rgba.chunks(4)
+                .filter(|pixel| {
+                    pixel[0] > 200 && pixel[1] > 180 && pixel[2] < 120 && pixel[3] == 255
+                })
+                .count()
+        };
+        let spoken = pixels(&draft, 100_000);
+        let paused = pixels(&draft, 400_000);
+        assert!(yellow(&spoken) > 0);
+        assert_eq!(paused, spoken, "the box stays on the first word");
+        // Plain captions keep the old way: nothing is lit in the pause.
+        draft.materials.texts[0].caption_style = String::new();
+        assert_eq!(yellow(&pixels(&draft, 400_000)), 0);
     }
 
     #[test]

@@ -16,6 +16,8 @@ cutlass-storage = { path = "../storage", version = "0.8.0" }
 cutlass-playback = { path = "../playback", version = "0.8.0" }
 cutlass-logger = { path = "../logger", version = "0.8.0" }
 cutlass-model = { path = "../model", version = "0.8.0" }
+cutlass-speech = { path = "../speech", version = "0.8.0" }
+cutlass-transcription = { path = "../transcription", version = "0.8.0" }
 cutlass-editor = { path = "../editor", version = "0.8.0" }
 cutlass-fonts = { path = "../fonts", version = "0.8.0" }
 cutlass-stickers = { path = "../stickers", version = "0.8.0" }
@@ -51,6 +53,7 @@ cutlass-h264 = { path = "../codecs/h264", version = "0.8.0" }
 cutlass-hevc = { path = "../codecs/hevc", version = "0.8.0" }
 cutlass-av1 = { path = "../codecs/av1", version = "0.8.0" }
 cutlass-vp8 = { path = "../codecs/vp8", version = "0.8.0" }
+cutlass-vp9 = { path = "../codecs/vp9", version = "0.8.0" }
 cutlass-mpeg2 = { path = "../codecs/mpeg2", version = "0.8.0" }
 cutlass-mpeg4 = { path = "../codecs/mpeg4", version = "0.8.0" }
 cutlass-pcm = { path = "../codecs/pcm", version = "0.8.0" }

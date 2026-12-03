@@ -2,9 +2,12 @@ mod adjust;
 mod animation;
 mod beat;
 mod blend;
+mod camera;
+pub use camera::SPREAD_BLUR;
 mod canvas;
 mod chroma;
 mod color;
+mod correction;
 mod crop;
 mod effect;
 mod enhance;
@@ -19,6 +22,7 @@ mod keyframe;
 mod lane;
 mod layer;
 mod linkage;
+mod lock;
 mod lut;
 mod magnet;
 mod mark;
@@ -36,9 +40,12 @@ mod replace;
 mod reverse;
 mod rotate;
 mod shape;
+mod slip;
+mod solid;
 mod speed;
 mod split;
 mod stable;
+mod template;
 mod text;
 mod track;
 mod transition;
@@ -53,7 +60,9 @@ use cutlass_model::{
 use crate::request::Request;
 
 pub use canvas::{CANVAS_SHAPES, CanvasShape, canvas_for, follow_first_picture, ratio_request};
+pub use grade::{GradePart, grade_parts};
 pub use group::ClipAttributes;
+pub use lock::{LOCK_BLUR, MAX_FIT_ZOOM, unlocked};
 pub use move_segment::move_segment;
 pub use place::place;
 pub use text::{
@@ -108,6 +117,8 @@ pub enum EditError {
     TransitionWindow,
     /// The dependent already has an owner, or it is an owner itself.
     AlreadyLinked,
+    /// The segment is in no linkage pair.
+    NotLinked,
     /// A marker is already stored at that time.
     DuplicateMark,
     /// A beat is already stored at that source time.
@@ -130,12 +141,47 @@ pub enum EditError {
     AlreadyExtracted,
     /// Recover audio on a picture that still has its own sound.
     SoundNotSeparate,
+    /// A template mark does not fit the clip: a slot on something other
+    /// than a photo or video, a slot that takes only a video on a photo or
+    /// the other way round, editable text on a clip that is not text, or
+    /// music on a clip that is not a sound.
+    TemplateMark,
+    /// A project template is one closed clip: it is not ungrouped.
+    ClosedTemplate,
     /// A track with this id is already on the draft, or this type cannot be a lane.
     TrackKind,
+    /// A colour clip's colour is not `#RRGGBB`.
+    SolidColor,
+    /// The named row holds another kind of clip than the one being put
+    /// there: `row` is its kind, `wants` the kind the clip goes on.
+    RowKind {
+        row: &'static str,
+        wants: &'static str,
+    },
+    /// A new lane's id is already a row's: `row` is that row's kind, and
+    /// `main` says it is the main row.
+    TrackUsed {
+        row: &'static str,
+        main: bool,
+    },
+    /// The index is outside the block a new lane of its kind opens in:
+    /// audio under the main track, every other kind above it.
+    LaneIndex,
     /// The main track cannot be removed.
     MainTrack,
     /// The rotation is not a finite number of degrees.
     Angle,
+    /// A clip's depth or tilt is not a finite number.
+    Space,
+    /// A camera's lens is not a finite length above 0 mm.
+    Lens,
+    /// A camera's focus is not a finite depth, or its blur is not from 0
+    /// to 1.
+    Focus,
+    /// A camera's iris is not round (0) or 3 to 9 blades.
+    Blades,
+    /// The camera move is not one Cutlass ships.
+    CameraPreset,
     /// The pivot is not a finite number, or is further from the picture's
     /// middle than [`rotate::PIVOT_REACH`] half sizes.
     Pivot,
@@ -221,6 +267,9 @@ pub enum EditError {
     /// The effect has no control by that name, or the value is not a
     /// number in its range.
     EffectControl,
+    /// A recipe effect has no strength of its own: its controls, such as
+    /// intensity, set how strong it is.
+    RecipeStrength,
     /// The canvas color is not empty and not a color the preview paints.
     CanvasColor,
     /// A canvas side is outside 1 through 7680.
@@ -240,6 +289,9 @@ pub enum EditError {
     /// A clip would end past [`MAX_TIMELINE`], or its length or start
     /// does not fit a time at all.
     TooLong,
+    /// A slip moves which part of the media a clip plays: a still, a
+    /// title, an effect or any clip without a source range has none.
+    NothingToSlip,
 }
 
 /// The latest time a clip may end: 24 hours, in microseconds. Past it a
@@ -277,10 +329,12 @@ impl std::fmt::Display for EditError {
             Self::DuplicateMaterial => "the material id is already used",
             Self::TransitionWindow => "the time falls inside a transition",
             Self::AlreadyLinked => "the dependent already has an owner, or is an owner itself",
+            Self::NotLinked => "the clip is not linked",
             Self::DuplicateMark => "a marker is already at that time",
             Self::DuplicateBeat => "a beat is already at that time",
             Self::NotAudio => "the clip is not on an audio track",
             Self::NotVideo => "the clip is not a video clip",
+            Self::NothingToSlip => "the clip plays no stretch of video or sound to slip",
             Self::FlowRate => "the frame rate is not 30, 50 or 60",
             Self::Relight => "a relight preset, strength, color or angle is not one it stores",
             Self::Reframe => "a reframe ratio, stability or speed is not one it offers",
@@ -288,9 +342,39 @@ impl std::fmt::Display for EditError {
             Self::NoSound => "the clip has no sound, or its file path is empty",
             Self::AlreadyExtracted => "the clip's sound is already its own clip",
             Self::SoundNotSeparate => "the clip still has its own sound",
+            Self::TemplateMark => "that template mark does not fit this kind of clip",
+            Self::ClosedTemplate => "a template stays one clip and is not ungrouped",
             Self::TrackKind => "the track id is already used, or that kind cannot be a track",
+            Self::SolidColor => "a colour clip's colour is #RRGGBB",
+            Self::RowKind { row, wants } => {
+                return write!(
+                    formatter,
+                    "that row is a {row} row; this clip goes on a {wants} row (name a new row id and one is made)"
+                );
+            }
+            Self::TrackUsed { row, main } => {
+                return if *main {
+                    write!(
+                        formatter,
+                        "that id is the main row's ({row}, there in every project); place on it, or give the new lane another id"
+                    )
+                } else {
+                    write!(
+                        formatter,
+                        "that id is already a row's ({row}); place on it, or give the new lane another id"
+                    )
+                };
+            }
+            Self::LaneIndex => {
+                "the index is outside where that kind of lane goes: audio lanes go under the main track, every other kind above it"
+            }
             Self::MainTrack => "the main track cannot be removed",
             Self::Angle => "the rotation is not a finite number of degrees",
+            Self::Space => "the depth or a tilt is not a finite number",
+            Self::Lens => "the lens is not a finite length above 0 mm",
+            Self::Focus => "the focus is not a finite depth, or the blur is not from 0 to 1",
+            Self::Blades => "the iris is not round (0) or 3 to 9 blades",
+            Self::CameraPreset => "that camera move is not one Cutlass ships",
             Self::Pivot => {
                 "the pivot is not a finite number, or is more than 8 half sizes from the middle"
             }
@@ -330,7 +414,9 @@ impl std::fmt::Display for EditError {
             Self::TextStyle => "an outline, shadow or background amount is out of its range",
             Self::TextEmpty => "the text is blank",
             Self::NotShape => "the clip is not a shape",
-            Self::ShapeStyle => "a shape size, stroke, corner or shadow amount is out of its range",
+            Self::ShapeStyle => {
+                "a shape size, stroke, corner, shadow or softness amount is out of its range"
+            }
             Self::UnknownEffect => "that effect, filter or transition id is not one Cutlass ships",
             Self::Lut => "the text is not a 3D .cube table, or the clip has no LUT to change",
             Self::Mask => "a mask number is out of its range",
@@ -351,6 +437,9 @@ impl std::fmt::Display for EditError {
             Self::EffectStrength => "the strength is outside 0 to 1",
             Self::EffectControl => {
                 "the effect has no control by that name, or the value is out of its range"
+            }
+            Self::RecipeStrength => {
+                "a recipe effect has no strength; set its controls, such as intensity, with set_effect_control"
             }
             Self::CanvasColor => "the canvas color is not written #rrggbb",
             Self::CanvasSize => "a canvas side is outside 1 to 7680",
@@ -389,6 +478,10 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             edge,
             time,
         } => trim(draft, segment_id, *edge, *time),
+        Request::Slip {
+            segment_id,
+            source_start,
+        } => slip::slip(draft, segment_id, *source_start),
         Request::SetWords { material_id, words } => set_words(draft, material_id, words.clone()),
         Request::AddCaption {
             source_id,
@@ -398,6 +491,7 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             words,
             span,
             face,
+            heard,
         } => words::add_caption(
             draft,
             &words::NewCaption {
@@ -407,6 +501,7 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
                 material_id,
                 span: span.as_deref(),
                 face,
+                heard: heard.as_deref(),
             },
             words.clone(),
         ),
@@ -421,7 +516,8 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             like,
             lines,
             face,
-        } => words::recaption_clip(draft, source_id, like, lines, face),
+            heard,
+        } => words::recaption_clip(draft, source_id, like, lines, face, heard.as_deref()),
         Request::ExtractAudio {
             source_id,
             track_id,
@@ -456,6 +552,7 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             right_id,
         } => split::split(draft, segment_id, *at, right_id),
         Request::Link { owner, dependent } => linkage::link(draft, owner, dependent),
+        Request::Unlink { segment_id } => linkage::unlink(draft, segment_id),
         Request::Remove { segment_id } => linkage::remove(draft, segment_id),
         Request::SetReverse {
             segment_id,
@@ -723,6 +820,21 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             content,
             face,
         ),
+        Request::AddColor {
+            track_id,
+            segment_id,
+            material_id,
+            start,
+            duration,
+            color,
+        } => solid::add_color(
+            draft,
+            track_id,
+            segment_id,
+            material_id,
+            TimeRange::new(start.0, duration.0),
+            color,
+        ),
         Request::AddShape {
             track_id,
             segment_id,
@@ -764,6 +876,10 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             color,
             opacity,
         } => shape::set_shape_fill(draft, segment_id, color, *opacity),
+        Request::SetShapeGradient {
+            segment_id,
+            gradient,
+        } => shape::set_shape_gradient(draft, segment_id, gradient.as_ref()),
         Request::SetShapeStroke {
             segment_id,
             color,
@@ -781,6 +897,10 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             angle,
             opacity,
         } => shape::set_shape_shadow(draft, segment_id, color, [*distance, *angle, *opacity]),
+        Request::SetShapeSoftness {
+            segment_id,
+            softness,
+        } => shape::set_shape_softness(draft, segment_id, *softness),
         Request::AddEffect {
             track_id,
             segment_id,
@@ -805,6 +925,9 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             mode,
         } => blend::set_blend(draft, segment_id, material_id, mode),
         Request::SetBlendOn { segment_id, on } => blend::set_blend_on(draft, segment_id, *on),
+        Request::SetTemplateMark { segment_id, mark } => {
+            template::set_template_mark(draft, segment_id, *mark)
+        }
         Request::AddAdjustment {
             track_id,
             segment_id,
@@ -818,6 +941,50 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             material_id,
             TimeRange::new(start.0, duration.0),
         ),
+        Request::AddCamera {
+            track_id,
+            segment_id,
+            material_id,
+            start,
+            duration,
+            lens,
+            preset,
+        } => camera::add_camera(
+            draft,
+            track_id,
+            segment_id,
+            material_id,
+            TimeRange::new(start.0, duration.0),
+            *lens,
+            preset.as_deref(),
+        ),
+        Request::SetCameraPreset { segment_id, preset } => {
+            camera::set_camera_preset(draft, segment_id, preset.as_deref())
+        }
+        Request::SetCameraLens { segment_id, lens } => {
+            camera::set_camera_lens(draft, segment_id, *lens)
+        }
+        Request::SetCameraFocus {
+            segment_id,
+            depth,
+            blur,
+        } => camera::set_camera_focus(draft, segment_id, *depth, *blur),
+        Request::SetCameraBlades { segment_id, blades } => {
+            camera::set_camera_blades(draft, segment_id, *blades)
+        }
+        Request::SetSpace {
+            segment_id,
+            on,
+            z,
+            rotation_x,
+            rotation_y,
+        } => camera::set_space(draft, segment_id, *on, *z, *rotation_x, *rotation_y),
+        Request::SetPivotDepth { segment_id, depth } => {
+            camera::set_pivot_depth(draft, segment_id, *depth)
+        }
+        Request::SetHideBack { segment_id, hide } => {
+            camera::set_hide_back(draft, segment_id, *hide)
+        }
         Request::AddFilter {
             track_id,
             segment_id,
@@ -861,6 +1028,33 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             y,
             luma,
         } => grade::set_wheel(draft, segment_id, material_id, wheel, [*x, *y, *luma]),
+        Request::ApplyGrade {
+            from,
+            to,
+            material_ids,
+        } => grade::apply_grade(draft, from, to, material_ids),
+        Request::SetGrade {
+            to,
+            parts,
+            material_ids,
+        } => grade::set_grade(draft, to, parts, material_ids),
+        Request::SetLutSkin {
+            segment_id,
+            material_id,
+            protect,
+        } => lut::set_lut_skin(draft, segment_id, material_id, *protect),
+        Request::SetColorCorrection {
+            segment_id,
+            material_id,
+            measured,
+            intensity,
+        } => correction::set_color_correction(
+            draft,
+            segment_id,
+            material_id,
+            measured.as_ref(),
+            *intensity,
+        ),
         Request::SetLut {
             segment_id,
             material_id,
@@ -939,6 +1133,11 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             material_id,
             matting,
         } => mask::set_matting(draft, segment_id, material_id, matting.as_ref()),
+        Request::SetRemoval {
+            segment_id,
+            material_id,
+            removal,
+        } => mask::set_removal(draft, segment_id, material_id, removal.as_ref()),
         Request::Track {
             target,
             followers,
@@ -946,8 +1145,41 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             anchor,
             path,
             masks,
-        } => follow::track(draft, target, followers, masks, tracking_id, *anchor, path),
+            with,
+        } => follow::track(
+            draft,
+            &follow::TrackAsk {
+                target,
+                followers,
+                masks,
+                tracking_id,
+                anchor: *anchor,
+                path,
+                with: *with,
+            },
+        ),
         Request::Untrack { segment_id } => follow::untrack(draft, segment_id),
+        Request::LockObject {
+            segment_id,
+            lock_id,
+            anchor,
+            path,
+            picture,
+            with,
+            canvas_id,
+        } => lock::lock(
+            draft,
+            &lock::LockAsk {
+                segment_id,
+                lock_id,
+                anchor: *anchor,
+                path,
+                picture: *picture,
+                with: *with,
+                canvas_id,
+            },
+        ),
+        Request::Unlock { segment_id } => lock::unlock(draft, segment_id),
         Request::SetColorMask {
             segment_id,
             material_id,
@@ -1011,15 +1243,17 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             y,
             scale,
             rotation,
+            key,
         } => keyframe::key_pose(
             draft,
             segment_id,
             *offset,
-            keyframe::Pose {
+            keyframe::PoseChange {
                 x: *x,
                 y: *y,
                 scale: *scale,
                 rotation: *rotation,
+                key: *key,
             },
         ),
         Request::Import { medium } => import::import(draft, medium.clone()),

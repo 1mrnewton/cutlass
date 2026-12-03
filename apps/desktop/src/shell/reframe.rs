@@ -90,13 +90,9 @@ impl Shell {
             )));
         }
         let readers = self.readers.clone();
-        let kernels = Shell::home().cache().join("kernels");
         self.start_job(REFRAME_JOB, move |progress| {
             progress.stage("Loading the model");
             let compute = crate::gpu_trust::compute();
-            if let Err(error) = cutlass_vision::keep_kernels_in(&kernels) {
-                cutlass_logger::warn!("kernel cache: {error}");
-            }
             let found = DepthModel::load(&dir, compute)
                 .map_err(|error| Some(error.to_string()))
                 .and_then(|model| {
@@ -116,7 +112,7 @@ impl Shell {
                 });
             let landing: Landing = Box::new(move |shell: &mut Shell| match found {
                 Ok(()) => {
-                    shell.preview_cache.borrow_mut().clear();
+                    shell.redraw_preview();
                     Ok(())
                 }
                 Err(None) => Ok(()),

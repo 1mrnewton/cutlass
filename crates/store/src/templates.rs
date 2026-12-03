@@ -1,0 +1,890 @@
+//! Project templates: a finished project with some clips marked as slots,
+//! saved so it can be used again with other media.
+//!
+//! A template is a project folder plus `cutlass_template.json`, which
+//! names it and files it under a category. The slots, editable texts and
+//! music are the marks on the draft's clips, so nothing else has to agree
+//! with the timeline. The sample media stays in the folder, so a template
+//! previews exactly as it was made. Using one puts it in a project as a
+//! single closed clip, with its files copied into the project; the
+//! template itself is never changed.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use cutlass_model::{
+    Draft, MaterialId, Medium, Micros, SegmentId, TemplateMark, TemplateRules, template_length,
+    template_material, template_music, template_places, template_segment, template_slots,
+    template_texts,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::folder::read_existing;
+use crate::json::parse_struct;
+use crate::projects::{copy_tree, unix_millis};
+use crate::{Folder, StoreError};
+
+/// The file that makes a project folder a template.
+pub const TEMPLATE_FILE: &str = "cutlass_template.json";
+
+/// Bumped only when the template file's meaning changes.
+pub const TEMPLATE_FORMAT_VERSION: u32 = 1;
+
+/// What `cutlass_template.json` holds.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TemplateInfo {
+    pub format_version: u32,
+    pub name: String,
+    /// Where the gallery files it, such as "Travel"; empty when unfiled.
+    #[serde(default)]
+    pub category: String,
+    /// What a person may change beyond the marks.
+    #[serde(default, skip_serializing_if = "TemplateRules::is_default")]
+    pub rules: TemplateRules,
+    /// The time its card picture is drawn at.
+    #[serde(default, skip_serializing_if = "is_start")]
+    pub cover: Micros,
+    /// Keys this build does not name.
+    #[serde(flatten, default)]
+    pub rest: Map<String, Value>,
+}
+
+/// Whether `time` is the start, the cover a template gets unless its
+/// author picks another.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_start(time: &Micros) -> bool {
+    time.0 == 0
+}
+
+/// The folder in a template that holds its card's moving preview: a few
+/// frames across it, as `00.jpg`, `01.jpg` and on.
+pub const TEMPLATE_PREVIEW_DIR: &str = "preview";
+
+/// One template in the gallery.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedTemplate {
+    pub path: PathBuf,
+    pub name: String,
+    pub category: String,
+    pub duration: Micros,
+    /// How many places a person fills: a group of slots counts once.
+    pub slots: usize,
+    /// What it asks for, as the card says it.
+    pub summary: TemplateSummary,
+    pub width: i32,
+    pub height: i32,
+    /// The time its card picture is drawn at.
+    pub cover: Micros,
+    /// When the template was saved: its file's time.
+    pub modified: SystemTime,
+}
+
+/// What a template asks a person for: its places by kind, its editable
+/// texts and whether its music may be swapped.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TemplateSummary {
+    pub videos: usize,
+    pub photos: usize,
+    pub stickers: usize,
+    pub texts: usize,
+    pub music: bool,
+}
+
+impl TemplateSummary {
+    /// What `draft`'s marks ask for. A place that takes a photo or a video
+    /// counts as a video unless its sample is a photo.
+    #[must_use]
+    pub fn of(draft: &Draft) -> Self {
+        let mut summary = Self {
+            texts: template_texts(draft).len(),
+            music: template_music(draft).is_some(),
+            ..Self::default()
+        };
+        for place in template_places(&template_slots(draft)) {
+            match (place[0].takes, place[0].sample) {
+                (cutlass_model::SlotTakes::Sticker, _) | (_, Medium::Sticker) => {
+                    summary.stickers += 1;
+                }
+                (cutlass_model::SlotTakes::Photo, _)
+                | (cutlass_model::SlotTakes::Either, Medium::Photo) => summary.photos += 1,
+                _ => summary.videos += 1,
+            }
+        }
+        summary
+    }
+
+    /// The kinds it asks for, as words: "video, photo, text, music".
+    #[must_use]
+    pub fn kinds(&self) -> Vec<&'static str> {
+        [
+            (self.videos > 0, "video"),
+            (self.photos > 0, "photo"),
+            (self.stickers > 0, "sticker"),
+            (self.texts > 0, "text"),
+            (self.music, "music"),
+        ]
+        .into_iter()
+        .filter_map(|(on, word)| on.then_some(word))
+        .collect()
+    }
+}
+
+/// How a project is saved as a template: its name and category, the
+/// rules a person using it keeps to, and whether every slot's new media
+/// plays its own sound (`None` leaves each slot as marked).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TemplateSave {
+    pub name: String,
+    pub category: String,
+    pub rules: TemplateRules,
+    pub sound: Option<bool>,
+    /// The time its card picture is drawn at.
+    pub cover: Micros,
+}
+
+/// Save the project at `project` as a template under `root`, named `name`
+/// and filed under `category`, and return the template's folder. As
+/// [`save_as_template_with`] with the default rules.
+pub fn save_as_template(
+    project: &Path,
+    root: &Path,
+    name: &str,
+    category: &str,
+) -> Result<PathBuf, StoreError> {
+    save_as_template_with(
+        project,
+        root,
+        &TemplateSave {
+            name: name.to_owned(),
+            category: category.to_owned(),
+            ..TemplateSave::default()
+        },
+    )
+}
+
+/// Save the project at `project` as a template under `root` as `save`
+/// says, and return the template's folder.
+///
+/// A project with no slots is refused: there would be nothing to fill. A
+/// linked file outside the project, at any depth of compound clips, is
+/// copied into the template's `Resources`, so the template carries every
+/// file it plays. On any failure nothing is left under `root`.
+pub fn save_as_template_with(
+    project: &Path,
+    root: &Path,
+    save: &TemplateSave,
+) -> Result<PathBuf, StoreError> {
+    let (name, category) = (save.name.as_str(), save.category.as_str());
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(StoreError::EmptyName);
+    }
+    let folder = Folder::read(project)?;
+    if template_slots(&folder.draft).is_empty() {
+        return Err(StoreError::NoSlots);
+    }
+    fs::create_dir_all(root).map_err(|error| io(root, &error))?;
+    let target = free_folder(root, name)?;
+    let made = (|| {
+        copy_tree(project, &target)?;
+        let mut copied = Folder::read(&target)?;
+        carry_linked_media(&mut copied, &target)?;
+        if let Some(sound) = save.sound {
+            set_slot_sound(&mut copied.draft, sound);
+        }
+        name.clone_into(&mut copied.draft.name);
+        copied.draft.update_time = unix_millis();
+        copied.save(&target)?;
+        write_info(
+            &target,
+            &TemplateInfo {
+                format_version: TEMPLATE_FORMAT_VERSION,
+                name: name.to_owned(),
+                category: category.trim().to_owned(),
+                rules: save.rules,
+                cover: save.cover,
+                rest: Map::new(),
+            },
+        )
+    })();
+    if let Err(error) = made {
+        let _ = fs::remove_dir_all(&target);
+        return Err(error);
+    }
+    Ok(target)
+}
+
+/// The gallery card for the template at `path`, or `None` when the folder
+/// holds no template, or its template file is newer than this build.
+#[must_use]
+pub fn listed_template(path: &Path) -> Option<ListedTemplate> {
+    let info = read_info(path).ok()?;
+    let folder = Folder::read(path).ok()?;
+    let modified = fs::metadata(path.join(TEMPLATE_FILE))
+        .and_then(|metadata| metadata.modified())
+        .unwrap_or(UNIX_EPOCH);
+    // What it plays, whether or not the file's length was kept up to date.
+    let duration = folder.draft.duration.max(template_length(&folder.draft));
+    Some(ListedTemplate {
+        path: path.to_path_buf(),
+        name: info.name,
+        category: info.category,
+        duration,
+        slots: template_places(&template_slots(&folder.draft)).len(),
+        summary: TemplateSummary::of(&folder.draft),
+        width: folder.draft.canvas_config.width,
+        height: folder.draft.canvas_config.height,
+        cover: info.cover.clamp(Micros(0), duration.max(Micros(0))),
+        modified,
+    })
+}
+
+/// The templates under `root`, newest first. A folder that is not a
+/// template is skipped, and a missing root lists nothing.
+#[must_use]
+pub fn list_templates(root: &Path) -> Vec<ListedTemplate> {
+    let Ok(entries) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut templates: Vec<ListedTemplate> = entries
+        .flatten()
+        .filter_map(|entry| listed_template(&entry.path()))
+        .collect();
+    templates.sort_by(|left, right| {
+        right
+            .modified
+            .cmp(&left.modified)
+            .then_with(|| left.name.cmp(&right.name))
+    });
+    templates
+}
+
+/// A template read for a project: what its clip plays.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TemplateInside {
+    pub name: String,
+    pub rules: TemplateRules,
+    /// The template's draft, with every file it plays pointing into the
+    /// project's `Resources`.
+    pub draft: Draft,
+    /// The files copied into the project, so a caller that does not place
+    /// the template after all can take them back out.
+    pub copied: Vec<PathBuf>,
+}
+
+/// Read the template at `template` for the project at `project`: copy the
+/// files it plays into the project's `Resources` and return its draft
+/// pointing at the copies. The template itself is never changed. On any
+/// failure the copies made so far are removed.
+pub fn template_inside(template: &Path, project: &Path) -> Result<TemplateInside, StoreError> {
+    let info = read_info(template)?;
+    let mut draft = Folder::read(template)?.draft;
+    let resources = project.join(crate::folder::RESOURCES_DIR);
+    let mut copied: Vec<PathBuf> = Vec::new();
+    let carried = (|| {
+        let mut carried: Vec<(String, String)> = Vec::new();
+        for path in media_paths(&mut draft) {
+            if path.is_empty() || Path::new(path.as_str()).is_absolute() {
+                continue;
+            }
+            if let Some((_, stored)) = carried.iter().find(|(from, _)| from == path) {
+                path.clone_from(stored);
+                continue;
+            }
+            let source = template.join(path.as_str());
+            let Some(file_name) = source.file_name().filter(|_| source.is_file()) else {
+                return Err(StoreError::MissingMedia { path: source });
+            };
+            fs::create_dir_all(&resources).map_err(|error| io(&resources, &error))?;
+            let copy = free_file(&resources, &file_name.to_string_lossy());
+            fs::copy(&source, &copy).map_err(|error| io(&copy, &error))?;
+            let stored = copy.file_name().map_or_else(String::new, |name| {
+                format!(
+                    "{}/{}",
+                    crate::folder::RESOURCES_DIR,
+                    name.to_string_lossy()
+                )
+            });
+            copied.push(copy);
+            carried.push((path.clone(), stored.clone()));
+            *path = stored;
+        }
+        Ok(())
+    })();
+    if let Err(error) = carried {
+        for file in copied {
+            let _ = fs::remove_file(file);
+        }
+        return Err(error);
+    }
+    Ok(TemplateInside {
+        name: info.name,
+        rules: info.rules,
+        draft,
+        copied,
+    })
+}
+
+/// Start a new project under `projects` from the template at `template`,
+/// and return its folder. The project is named after the template, takes
+/// its canvas and frame rate, and holds one thing: the template as a
+/// single closed clip at the start of the main row.
+pub fn use_template(template: &Path, projects: &Path) -> Result<PathBuf, StoreError> {
+    let info = read_info(template)?;
+    fs::create_dir_all(projects).map_err(|error| io(projects, &error))?;
+    let target = free_folder(projects, &info.name)?;
+    let made = (|| {
+        fs::create_dir_all(&target).map_err(|error| io(&target, &error))?;
+        let inside = template_inside(template, &target)?;
+        let now = unix_millis();
+        let mut draft = Draft::empty(format!("project-{now}"));
+        draft.name.clone_from(&info.name);
+        draft.create_time = now;
+        draft.update_time = now;
+        draft.fps = inside.draft.fps;
+        draft.canvas_config = inside.draft.canvas_config.clone();
+        let material = template_material(
+            MaterialId::new("template-1"),
+            &info.name,
+            inside.draft,
+            inside.rules,
+        );
+        let segment = template_segment(SegmentId::new("template-clip-1"), &material, Micros(0))
+            .ok_or(StoreError::NoSlots)?;
+        draft.duration = segment.target.duration;
+        draft.materials.drafts.push(material);
+        let row = draft.tracks.first_mut().ok_or(StoreError::NoSlots)?;
+        row.segments.push(segment);
+        let mut folder = Folder::new(draft);
+        folder.set_linkage_enabled(true);
+        folder.save(&target)
+    })();
+    if let Err(error) = made {
+        let _ = fs::remove_dir_all(&target);
+        return Err(error);
+    }
+    Ok(target)
+}
+
+/// Delete the template at `path`. A folder that is not a template is
+/// refused, so nothing else is removed.
+pub fn delete_template(path: &Path) -> Result<(), StoreError> {
+    read_info(path)?;
+    fs::remove_dir_all(path).map_err(|error| io(path, &error))
+}
+
+/// Mark every slot of `draft` that takes moving video to play the new
+/// media's own sound, or to leave it silent.
+fn set_slot_sound(draft: &mut Draft, sound: bool) {
+    for segment in draft
+        .tracks
+        .iter_mut()
+        .flat_map(|track| &mut track.segments)
+    {
+        if let Some(TemplateMark::Slot { muted, .. }) = segment.template_mark.as_mut() {
+            *muted = !sound;
+        }
+    }
+}
+
+/// Every video and sound file path `draft` plays, at any depth of
+/// compound clips.
+fn media_paths(draft: &mut Draft) -> Vec<&mut String> {
+    let materials = &mut draft.materials;
+    let mut paths: Vec<&mut String> = materials
+        .videos
+        .iter_mut()
+        .map(|video| &mut video.path)
+        .chain(materials.audios.iter_mut().map(|audio| &mut audio.path))
+        .collect();
+    for compound in &mut materials.drafts {
+        if let Some(inner) = compound.draft.as_deref_mut() {
+            paths.extend(media_paths(inner));
+        }
+    }
+    paths
+}
+
+fn read_info(path: &Path) -> Result<TemplateInfo, StoreError> {
+    let file = path.join(TEMPLATE_FILE);
+    let info: TemplateInfo = parse_struct(&read_existing(&file)?, &file)?;
+    if info.format_version > TEMPLATE_FORMAT_VERSION {
+        return Err(StoreError::Json {
+            path: file,
+            message: format!(
+                "template format {} is newer than this build",
+                info.format_version
+            ),
+        });
+    }
+    Ok(info)
+}
+
+fn write_info(path: &Path, info: &TemplateInfo) -> Result<(), StoreError> {
+    let file = path.join(TEMPLATE_FILE);
+    let bytes = serde_json::to_vec_pretty(info).map_err(|error| StoreError::Json {
+        path: file.clone(),
+        message: error.to_string(),
+    })?;
+    crate::atomic::write_atomic(&file, &bytes).map_err(|error| io(&file, &error))
+}
+
+/// Copy every video or sound the draft plays from outside the folder into
+/// its `Resources`, and point the material at the copy.
+fn carry_linked_media(folder: &mut Folder, target: &Path) -> Result<(), StoreError> {
+    let resources = target.join(crate::folder::RESOURCES_DIR);
+    let mut carried: Vec<(String, String)> = Vec::new();
+    for path in media_paths(&mut folder.draft) {
+        if let Some((_, stored)) = carried.iter().find(|(from, _)| from == path) {
+            path.clone_from(stored);
+            continue;
+        }
+        let source = PathBuf::from(path.as_str());
+        if path.is_empty() || !source.is_absolute() {
+            continue;
+        }
+        if !source.is_file() {
+            return Err(StoreError::MissingMedia { path: source });
+        }
+        let Some(file_name) = source.file_name() else {
+            return Err(StoreError::MissingMedia { path: source });
+        };
+        fs::create_dir_all(&resources).map_err(|error| io(&resources, &error))?;
+        let copy = free_file(&resources, &file_name.to_string_lossy());
+        fs::copy(&source, &copy).map_err(|error| io(&copy, &error))?;
+        let stored = copy
+            .file_name()
+            .map(|name| {
+                format!(
+                    "{}/{}",
+                    crate::folder::RESOURCES_DIR,
+                    name.to_string_lossy()
+                )
+            })
+            .ok_or_else(|| StoreError::MissingMedia { path: copy.clone() })?;
+        carried.push((path.clone(), stored.clone()));
+        *path = stored;
+    }
+    Ok(())
+}
+
+/// The first free folder under `root` for `name`: the name made safe for
+/// a folder, then "… 2", "… 3", ….
+pub(crate) fn free_folder(root: &Path, name: &str) -> Result<PathBuf, StoreError> {
+    let stem: String = name
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let stem = stem.trim().trim_start_matches('.').trim();
+    let stem = if stem.is_empty() { "Template" } else { stem };
+    (1..100_000)
+        .map(|index| {
+            if index == 1 {
+                root.join(stem)
+            } else {
+                root.join(format!("{stem} {index}"))
+            }
+        })
+        .find(|path| !path.exists())
+        .ok_or_else(|| StoreError::Io {
+            path: root.to_path_buf(),
+            message: "no free name for the folder".to_owned(),
+        })
+}
+
+fn free_file(folder: &Path, name: &str) -> PathBuf {
+    let path = Path::new(name);
+    let stem = path.file_stem().map_or_else(
+        || "media".to_owned(),
+        |stem| stem.to_string_lossy().into_owned(),
+    );
+    let extension = path
+        .extension()
+        .map(|extension| format!(".{}", extension.to_string_lossy()))
+        .unwrap_or_default();
+    let mut candidate = folder.join(name);
+    let mut index = 2;
+    while candidate.exists() {
+        candidate = folder.join(format!("{stem} {index}{extension}"));
+        index += 1;
+    }
+    candidate
+}
+
+fn io(path: &Path, error: &std::io::Error) -> StoreError {
+    StoreError::Io {
+        path: path.to_path_buf(),
+        message: error.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use cutlass_model::{
+        Draft, MaterialVideo, MetaType, Micros, Segment, SlotTakes, TemplateMark, TemplateRules,
+        TimeRange, template_clip, template_slots,
+    };
+
+    use super::{
+        TEMPLATE_FILE, TemplateSave, delete_template, list_templates, listed_template,
+        save_as_template, save_as_template_with, template_inside, use_template,
+    };
+    use crate::{Folder, StoreError};
+
+    struct Temp {
+        path: PathBuf,
+    }
+
+    impl Temp {
+        fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "cutlass-store-templates-{}-{n}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).unwrap();
+            Self { path }
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    /// A project with one video clip in `Resources`, marked as a slot when
+    /// `slot` is set, and one clip playing `linked` from outside when given.
+    fn project(root: &Path, slot: bool, linked: Option<&Path>) -> PathBuf {
+        let path = root.join("Trip");
+        fs::create_dir_all(path.join("Resources")).unwrap();
+        fs::write(path.join("Resources").join("beach.mp4"), b"sample").unwrap();
+        let mut draft = Draft::empty("trip");
+        draft.name = "Trip".to_owned();
+        draft.duration = Micros(4_000_000);
+        let mut video = MaterialVideo::new("v");
+        video.kind = MetaType::Video.as_str().to_owned();
+        video.path = "Resources/beach.mp4".to_owned();
+        draft.materials.videos.push(video);
+        let mut segment = Segment::new("a", "v", TimeRange::new(0, 2_000_000));
+        if slot {
+            segment.template_mark = Some(TemplateMark::slot(SlotTakes::Either));
+        }
+        draft.tracks[0].segments.push(segment);
+        if let Some(linked) = linked {
+            let mut outside = MaterialVideo::new("w");
+            outside.kind = MetaType::Video.as_str().to_owned();
+            outside.path = linked.to_string_lossy().into_owned();
+            draft.materials.videos.push(outside);
+            draft.tracks[0].segments.push(Segment::new(
+                "b",
+                "w",
+                TimeRange::new(2_000_000, 2_000_000),
+            ));
+        }
+        Folder::new(draft).save(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_project_saves_as_a_template_with_its_media_and_lists() {
+        let temp = Temp::new();
+        let project = project(&temp.path, true, None);
+        let root = temp.path.join("Templates");
+        let template = save_as_template(&project, &root, "  Beach day ", "Travel").unwrap();
+        assert_eq!(template, root.join("Beach day"));
+        assert!(template.join(TEMPLATE_FILE).is_file());
+        assert_eq!(
+            fs::read(template.join("Resources").join("beach.mp4")).unwrap(),
+            b"sample"
+        );
+        let listed = list_templates(&root);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "Beach day");
+        assert_eq!(listed[0].category, "Travel");
+        assert_eq!(listed[0].slots, 1);
+        assert_eq!(listed[0].duration, Micros(4_000_000));
+        // The project itself is left as it was.
+        assert_eq!(Folder::read(&project).unwrap().draft.name, "Trip");
+        assert!(!project.join(TEMPLATE_FILE).exists());
+    }
+
+    #[test]
+    fn a_project_without_slots_or_a_name_is_refused_and_leaves_nothing() {
+        let temp = Temp::new();
+        let root = temp.path.join("Templates");
+        let plain = project(&temp.path, false, None);
+        assert!(matches!(
+            save_as_template(&plain, &root, "Plain", ""),
+            Err(StoreError::NoSlots)
+        ));
+        assert!(matches!(
+            save_as_template(&plain, &root, "   ", ""),
+            Err(StoreError::EmptyName)
+        ));
+        assert!(list_templates(&root).is_empty());
+        assert!(fs::read_dir(&root).map_or(true, |mut entries| entries.next().is_none()));
+    }
+
+    #[test]
+    fn a_linked_file_is_carried_into_the_template_and_a_missing_one_is_refused() {
+        let temp = Temp::new();
+        let outside = temp.path.join("elsewhere.mp4");
+        fs::write(&outside, b"linked").unwrap();
+        let project = project(&temp.path, true, Some(&outside));
+        let root = temp.path.join("Templates");
+        let template = save_as_template(&project, &root, "Linked", "").unwrap();
+        let draft = Folder::read(&template).unwrap().draft;
+        let linked = draft
+            .materials
+            .videos
+            .iter()
+            .find(|video| video.id.as_str() == "w")
+            .unwrap();
+        assert_eq!(linked.path, "Resources/elsewhere.mp4");
+        assert_eq!(fs::read(template.join(&linked.path)).unwrap(), b"linked");
+
+        fs::remove_file(&outside).unwrap();
+        let refused = save_as_template(&project, &root, "Broken", "");
+        assert!(matches!(refused, Err(StoreError::MissingMedia { path }) if path == outside));
+        assert!(!root.join("Broken").exists());
+    }
+
+    #[test]
+    fn files_inside_a_compound_clip_are_carried_both_ways() {
+        let temp = Temp::new();
+        let outside = temp.path.join("nested.mp4");
+        fs::write(&outside, b"nested").unwrap();
+        let path = project(&temp.path, true, None);
+        let mut folder = Folder::read(&path).unwrap();
+        let mut inner = Draft::empty("inner");
+        let mut video = MaterialVideo::new("n");
+        video.kind = MetaType::Video.as_str().to_owned();
+        video.path = outside.to_string_lossy().into_owned();
+        inner.materials.videos.push(video);
+        inner.tracks[0]
+            .segments
+            .push(Segment::new("n1", "n", TimeRange::new(0, 1_000_000)));
+        folder
+            .draft
+            .materials
+            .drafts
+            .push(cutlass_model::MaterialDraft::compound(
+                "compound".into(),
+                "Inner",
+                inner,
+            ));
+        folder.draft.tracks[0].segments.push(Segment::new(
+            "c",
+            "compound",
+            TimeRange::new(2_000_000, 1_000_000),
+        ));
+        folder.save(&path).unwrap();
+        let root = temp.path.join("Templates");
+        let template = save_as_template(&path, &root, "Nested", "").unwrap();
+        fs::remove_file(&outside).unwrap();
+        let nested_path = |draft: &Draft| {
+            draft.materials.drafts[0]
+                .draft
+                .as_ref()
+                .unwrap()
+                .materials
+                .videos[0]
+                .path
+                .clone()
+        };
+        let saved = Folder::read(&template).unwrap().draft;
+        assert_eq!(nested_path(&saved), "Resources/nested.mp4");
+        assert_eq!(
+            fs::read(template.join("Resources/nested.mp4")).unwrap(),
+            b"nested"
+        );
+        // Read for another project, the nested file is copied there too.
+        let other = temp.path.join("Other");
+        fs::create_dir_all(&other).unwrap();
+        let inside = template_inside(&template, &other).unwrap();
+        let stored = nested_path(&inside.draft);
+        assert_eq!(fs::read(other.join(&stored)).unwrap(), b"nested");
+    }
+
+    #[test]
+    fn the_rules_and_what_a_template_asks_for_are_kept() {
+        let temp = Temp::new();
+        let project = project(&temp.path, true, None);
+        let root = temp.path.join("Templates");
+        let rules = TemplateRules {
+            flexible: true,
+            freezes_follow: false,
+            tracks_follow: true,
+        };
+        let template = save_as_template_with(
+            &project,
+            &root,
+            &TemplateSave {
+                name: "Ruled".to_owned(),
+                category: String::new(),
+                rules,
+                sound: Some(false),
+                cover: Micros(500_000),
+            },
+        )
+        .unwrap();
+        let listed = listed_template(&template).unwrap();
+        assert_eq!(listed.cover, Micros(500_000).min(listed.duration));
+        assert_eq!(listed.slots, 1);
+        assert_eq!(listed.summary.videos, 1);
+        assert_eq!(listed.summary.kinds(), ["video"]);
+        let inside = template_inside(&template, &temp.path.join("Other")).unwrap();
+        assert_eq!(inside.rules, rules);
+        assert!(matches!(
+            inside.draft.tracks[0].segments[0].template_mark,
+            Some(TemplateMark::Slot { muted: true, .. })
+        ));
+        // A new project from it keeps the rules on its template clip.
+        let made = use_template(&template, &temp.path.join("Projects")).unwrap();
+        let draft = Folder::read(&made).unwrap().draft;
+        assert_eq!(draft.materials.drafts[0].template_rules, rules);
+    }
+
+    #[test]
+    fn a_name_that_names_a_path_stays_inside_the_root() {
+        let temp = Temp::new();
+        let project = project(&temp.path, true, None);
+        let root = temp.path.join("Templates");
+        let template = save_as_template(&project, &root, "../../escape/me", "").unwrap();
+        assert_eq!(template.parent(), Some(root.as_path()));
+        let again = save_as_template(&project, &root, "../../escape/me", "").unwrap();
+        assert_ne!(again, template);
+        assert_eq!(again.parent(), Some(root.as_path()));
+    }
+
+    #[test]
+    fn using_a_template_makes_a_project_with_one_closed_template_clip() {
+        let temp = Temp::new();
+        let project = project(&temp.path, true, None);
+        let root = temp.path.join("Templates");
+        let template = save_as_template(&project, &root, "Beach day", "").unwrap();
+        let projects = temp.path.join("Projects");
+        let first = use_template(&template, &projects).unwrap();
+        let second = use_template(&template, &projects).unwrap();
+        assert_ne!(first, second);
+        for made in [&first, &second] {
+            assert!(!made.join(TEMPLATE_FILE).exists());
+            let draft = Folder::read(made).unwrap().draft;
+            assert_eq!(draft.name, "Beach day");
+            let clips: Vec<_> = draft.tracks.iter().flat_map(|t| &t.segments).collect();
+            assert_eq!(clips.len(), 1, "only the template clip");
+            assert_eq!(clips[0].target, TimeRange::new(0, 2_000_000));
+            assert!(draft.materials.videos.is_empty());
+            let (material, inside) = template_clip(&draft, &clips[0].id).unwrap();
+            assert!(material.template);
+            assert_eq!(template_slots(inside).len(), 1);
+            assert_eq!(inside.materials.videos[0].path, "Resources/beach.mp4");
+            assert!(made.join("Resources").join("beach.mp4").is_file());
+        }
+        assert!(listed_template(&template).is_some());
+    }
+
+    #[test]
+    fn a_template_read_for_a_project_copies_its_files_beside_what_is_there() {
+        let temp = Temp::new();
+        let project = project(&temp.path, true, None);
+        let root = temp.path.join("Templates");
+        let template = save_as_template(&project, &root, "Beach day", "").unwrap();
+        // The project already has a file of that name: the copy sits beside it.
+        let inside = template_inside(&template, &project).unwrap();
+        assert_eq!(inside.name, "Beach day");
+        assert_eq!(
+            inside.draft.materials.videos[0].path,
+            "Resources/beach 2.mp4"
+        );
+        assert_eq!(
+            inside.copied,
+            [project.join("Resources").join("beach 2.mp4")]
+        );
+        assert!(inside.copied[0].is_file());
+        // A template whose file is gone is refused and leaves nothing.
+        fs::remove_file(template.join("Resources").join("beach.mp4")).unwrap();
+        let other = temp.path.join("Other");
+        fs::create_dir_all(&other).unwrap();
+        assert!(matches!(
+            template_inside(&template, &other),
+            Err(StoreError::MissingMedia { .. })
+        ));
+        assert!(!other.join("Resources").join("beach.mp4").exists());
+    }
+
+    #[test]
+    fn an_oversized_template_file_is_refused_and_the_template_kept() {
+        let temp = Temp::new();
+        let root = temp.path.join("templates");
+        let project = project(&temp.path, true, None);
+        let template = save_as_template(&project, &root, "Beach day", "Travel").unwrap();
+        fs::File::create(template.join(TEMPLATE_FILE))
+            .unwrap()
+            .set_len(crate::json::MAX_FILE_BYTES + 1)
+            .unwrap();
+        assert!(listed_template(&template).is_none());
+        let error = delete_template(&template).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                StoreError::TooLarge { limit: crate::JsonLimit::File, ref path }
+                    if path.ends_with(TEMPLATE_FILE)
+            ),
+            "{error}"
+        );
+        assert!(template.is_dir());
+    }
+
+    #[test]
+    fn a_folder_that_is_not_a_template_is_not_listed_used_or_deleted() {
+        let temp = Temp::new();
+        let plain = project(&temp.path, true, None);
+        assert!(listed_template(&plain).is_none());
+        assert!(use_template(&plain, &temp.path.join("Projects")).is_err());
+        assert!(delete_template(&plain).is_err());
+        assert!(plain.is_dir());
+        assert!(list_templates(&temp.path.join("missing")).is_empty());
+    }
+
+    #[test]
+    fn a_newer_or_broken_template_file_is_skipped() {
+        let temp = Temp::new();
+        let project = project(&temp.path, true, None);
+        let root = temp.path.join("Templates");
+        let template = save_as_template(&project, &root, "T", "").unwrap();
+        fs::write(
+            template.join(TEMPLATE_FILE),
+            br#"{"format_version": 99, "name": "T"}"#,
+        )
+        .unwrap();
+        assert!(listed_template(&template).is_none());
+        fs::write(template.join(TEMPLATE_FILE), b"{not json").unwrap();
+        assert!(list_templates(&root).is_empty());
+    }
+
+    #[test]
+    fn deleting_a_template_removes_its_folder() {
+        let temp = Temp::new();
+        let project = project(&temp.path, true, None);
+        let root = temp.path.join("Templates");
+        let template = save_as_template(&project, &root, "T", "").unwrap();
+        delete_template(&template).unwrap();
+        assert!(!template.exists());
+        assert!(project.is_dir());
+    }
+}

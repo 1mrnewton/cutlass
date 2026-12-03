@@ -10,80 +10,131 @@
 
 mod about;
 mod animate;
+mod blend;
 mod cache;
 mod canvas;
+mod captions;
+mod chroma;
 mod clip;
 mod codecs;
+mod compound;
+mod cover;
 mod effect;
 mod error;
 mod export;
+mod gpu;
+mod grade;
 mod host;
 mod keys;
 mod layer;
+mod link;
 mod look;
 mod mask;
 mod media;
+mod place;
 mod player;
 mod preview;
 mod project;
 mod shape;
+mod speech;
+mod speed;
+mod stable;
 mod stage;
 mod strip;
+mod template;
 mod text;
+mod text_catalog;
 mod timeline;
 mod transition;
+mod writer;
 
 pub use about::{PHONE_LICENSE, PhoneNotice, notice_text, phone_notices};
-pub use animate::{PhoneAnimation, PhoneAnimationPreset, PhoneAnimations, animation_presets};
+pub use animate::{
+    AnimationSide, PhoneAnimation, PhoneAnimationPreset, PhoneAnimations, animation_choices,
+    animation_presets,
+};
+pub use blend::{PhoneBlend, blend_modes};
 pub use cache::ResourceCache;
 pub use canvas::{
     BACKGROUND_BLURS, BACKGROUND_COLORS, PhoneBackground, PhoneRatio, phone_background,
     phone_ratios,
 };
+pub use chroma::PhoneChroma;
 pub use clip::{CROP_RATIOS, PhoneClipState, clip_state, clockwise_quarter, crop_for};
 pub use codecs::{decoders, readers};
+pub use compound::PhoneCompoundText;
+pub use cover::PhoneCover;
 pub use cutlass_editor::{
-    Bar, Tool, ToolId, clock, fling_start, fling_step, speed_at, speed_position, tools, volume_at,
-    volume_position,
+    Bar, CAPTION_PRESETS, CaptionRow, EVEN_CURVE, LetterCase, PRESET_CATEGORIES, Tool, ToolId,
+    add_curve_point, clock, curve_height, curve_point_near, curve_speed_of_height,
+    drag_curve_point, fling_start, fling_step, remove_curve_point, speed_at, speed_position, tools,
+    volume_at, volume_position,
 };
 pub use cutlass_effects::{bundled_look, look_poster};
 pub use cutlass_export::video_bitrate;
 pub use cutlass_logger::InitError as LogError;
-pub use cutlass_model::PatternChange;
 pub use cutlass_model::TrackType;
+pub use cutlass_model::{PatternChange, SlotTakes};
 pub use cutlass_playback::AudioHost;
 pub use cutlass_probe::{ProbeError, Probed};
-pub use cutlass_session::{Micros, SegmentId, TrackId};
+pub use cutlass_session::{Arrange, Micros, SegmentId, TrackId};
 pub use cutlass_storage::Home;
 pub use cutlass_store::{
-    ListedProject, create_project, delete_project, duplicate_project, list_projects, rename_project,
+    ListedProject, ListedTemplate, create_project, delete_project, delete_template,
+    duplicate_project, list_projects, list_templates, rename_project, save_as_template,
+    use_template,
 };
-pub use effect::{NEW_EFFECT_LENGTH, PhoneEffect, phone_effects};
+pub use effect::{
+    NEW_EFFECT_LENGTH, PhoneEffect, PhoneEffectControl, phone_effect_categories, phone_effects,
+    phone_effects_in,
+};
 pub use error::FfiError;
 pub use export::{
     PHONE_EXPORT_RATES, PHONE_EXPORT_SIDES, PhoneExport, PhoneExportOptions, PhoneQuality, encoders,
 };
+pub use gpu::{wait_for_gpu, warm_up_gpu};
+pub use grade::{
+    CURVE_SAMPLES, PhoneCurve, PhoneGrade, PhoneWheel, curve_shape, grade_add_point,
+    grade_curve_points, grade_move_point, grade_remove_point, hsl_colors,
+};
 pub use host::Commands;
 pub use keys::{PhoneGraph, PhoneKeys, graphs};
-pub use layer::{PhoneShape, PhoneSticker, phone_shapes, phone_stickers, sticker_poster};
+pub use layer::{
+    PhoneOwnSticker, PhoneShape, PhoneSticker, import_own_sticker, own_sticker_poster,
+    phone_own_stickers, phone_shapes, phone_stickers, phone_stickers_in, remove_own_sticker,
+    sticker_poster, sticker_sets,
+};
 pub use look::{
     PhoneAdjust, PhoneClipFilter, PhoneFilter, adjust_sliders, clip_filter, phone_filters,
 };
 pub use mask::{PhoneBrush, PhoneMask, PhoneMaskHandles, PhoneMaskShape, mask_shapes};
+pub use place::{LARGEST_SCALE, PhonePlace, PlaceChange, SMALLEST_SCALE};
 pub use player::PhonePlayer;
 pub use preview::{Picture, Preview};
 pub use project::Project;
 pub use shape::{PhoneShapeStyle, SHAPE_STYLE_RANGES, ShapeStyleChange, ShapeStyleRanges};
+pub use speech::{
+    PhoneHearing, SPEECH_MODEL_QUESTION, download_speech_model, load_speech_model,
+    speech_model_ready,
+};
+pub use speed::{PhoneSpeed, PhoneSpeedPreset, speed_presets};
+pub use stable::PhoneSteadying;
 pub use stage::PhoneStage;
 pub use strip::{PhoneFilm, PhoneTick, PhoneTile, PhoneWave, Strip};
+pub use template::PhoneTemplateMark;
 pub use text::{
     NEW_TEXT_LENGTH, PhoneFont, PhoneFontAxis, PhonePattern, PhoneText, PhoneTextStyle,
     TEXT_COLORS, TEXT_STYLE_RANGES, TextStyleChange, TextStyleRanges,
+};
+pub use text_catalog::{
+    PhoneCatalogItem, PhoneTextPreset, TextCatalog, text_catalog, text_catalog_categories,
+    text_presets,
 };
 pub use timeline::{Drag, PhoneClip, PhoneLane, phone_lanes};
 pub use transition::{
     PhoneCut, PhoneTransition, phone_cuts, phone_transition_categories, phone_transitions,
 };
+pub use writer::settle_all as settle_saves;
 
 use std::path::{Path, PathBuf};
 
@@ -144,6 +195,16 @@ pub struct PhoneHost {
     typing: Option<(SegmentId, u64)>,
     /// The title a slider is restyling, and the revision of its last change.
     styling: Option<(SegmentId, u64)>,
+    /// The text looks saved with "Save as preset".
+    looks: cutlass_editor::LookShelf,
+    /// Where the effects saved with "Save as preset" are kept.
+    effects_folder: Option<PathBuf>,
+    /// The compound clips opened to edit inside, outermost first.
+    outer: Vec<compound::Outer>,
+    /// A caption's look and place changes reach every caption on its lane.
+    all_captions: bool,
+    /// How many times a compound clip was opened.
+    visits: u64,
 }
 
 impl PhoneHost {
@@ -187,6 +248,11 @@ impl PhoneHost {
             mask_live: None,
             typing: None,
             styling: None,
+            looks: cutlass_editor::LookShelf::default(),
+            effects_folder: None,
+            outer: Vec::new(),
+            all_captions: true,
+            visits: 0,
         })
     }
 
@@ -222,8 +288,21 @@ impl PhoneHost {
 
     /// Write the session draft into the project folder.
     pub fn save(&mut self) -> Result<(), FfiError> {
-        self.project.set_draft(self.commands.draft().clone());
+        self.project.set_draft(self.root_draft()?);
         self.project.save()
+    }
+
+    /// [`Self::save`] without waiting for the disk: the folder is written on
+    /// its own thread, so an edit does not stall the screen. Answers an
+    /// earlier such save that failed. Closing the host waits for the write.
+    pub fn save_soon(&mut self) -> Result<(), FfiError> {
+        self.project.set_draft(self.root_draft()?);
+        self.project.save_soon()
+    }
+
+    /// Wait until every save is on the disk.
+    pub fn settle(&self) -> Result<(), FfiError> {
+        self.project.settle()
     }
 
     /// A path inside the project folder. A path that leaves it is refused.
@@ -238,12 +317,18 @@ impl PhoneHost {
 
     /// Restore the draft from before the last apply. The revision advances.
     pub fn undo(&mut self) -> Result<u64, FfiError> {
-        self.commands.undo()
+        let cover = self.draft().cover.clone();
+        let revision = self.commands.undo()?;
+        self.follow_cover(cover);
+        Ok(revision)
     }
 
     /// Reapply the draft that undo removed. The revision advances again.
     pub fn redo(&mut self) -> Result<u64, FfiError> {
-        self.commands.redo()
+        let cover = self.draft().cover.clone();
+        let revision = self.commands.redo()?;
+        self.follow_cover(cover);
+        Ok(revision)
     }
 
     /// Snapshot the open draft.
@@ -497,8 +582,16 @@ impl PhoneHost {
 
     /// The box of the picture clip `segment_id` on the canvas at `time`,
     /// where its keyframes put it. A clip that is not a picture has none.
+    /// While a preview gesture moves it, the box the last step put it in,
+    /// with the guides it snapped to.
     #[must_use]
     pub fn stage(&self, segment_id: &SegmentId, time: Micros) -> Option<PhoneStage> {
+        if let Some(live) = &self.live
+            && live.gesture.segment_id() == segment_id
+            && let Some(moved) = &live.moved
+        {
+            return Some(moved.clone());
+        }
         let stage = cutlass_editor::stage_box(self.draft(), segment_id, time, &self.sizes())?;
         let canvas = cutlass_editor::canvas_size(self.draft());
         Some(PhoneStage::new(
@@ -526,6 +619,7 @@ impl PhoneHost {
         self.live = Some(stage::Live {
             gesture,
             applied: None,
+            moved: None,
         });
         Ok(())
     }
@@ -548,12 +642,19 @@ impl PhoneHost {
         let stage = PhoneStage::new(self.draft(), canvas, &step.stage, step.guides);
         let revision = self.revision();
         let joins = match live.applied {
-            Some((_, pose)) if pose == step.pose => return Ok(stage),
-            Some((applied, _)) => applied == revision,
-            None if live.gesture.start() == step.pose => return Ok(stage),
-            None => false,
+            Some((_, pose)) if pose == step.pose => None,
+            Some((applied, _)) => Some(applied == revision),
+            None if live.gesture.start() == step.pose => None,
+            None => Some(false),
         };
-        let requests = live.gesture.requests(step.pose);
+        let requests = joins.map(|_| live.gesture.requests(step.pose));
+        if let Some(live) = self.live.as_mut() {
+            live.moved = Some(stage.clone());
+        }
+        let (Some(joins), Some(requests)) = (joins, requests) else {
+            return Ok(stage);
+        };
+        let requests = self.every_caption(&requests);
         let revision = if joins {
             self.commands.fold(revision, &requests)?
         } else {
@@ -636,16 +737,35 @@ impl PhoneHost {
         resource_id: Option<String>,
         duration: Micros,
     ) -> Result<(), FfiError> {
-        if self.animations(segment_id).is_none() {
+        let side = if enter {
+            AnimationSide::In
+        } else {
+            AnimationSide::Out
+        };
+        self.set_animation_on(segment_id, side, resource_id, duration)
+    }
+
+    /// Give the clip `side`'s animation `resource_id`, `duration` long (a
+    /// loop's is one round), or clear that side with `None`. One undo step.
+    /// A loop goes on a title only.
+    pub fn set_animation_on(
+        &mut self,
+        segment_id: &SegmentId,
+        side: AnimationSide,
+        resource_id: Option<String>,
+        duration: Micros,
+    ) -> Result<(), FfiError> {
+        let Some(animations) = self.animations(segment_id) else {
             return Err(FfiError::Refused {
                 reason: "only a picture or title takes animations".to_owned(),
             });
-        }
-        let kind = if enter {
-            cutlass_model::AnimType::In
-        } else {
-            cutlass_model::AnimType::Out
         };
+        if side == AnimationSide::Loop && !animations.title {
+            return Err(FfiError::Refused {
+                reason: "a loop goes on a title".to_owned(),
+            });
+        }
+        let kind = side.kind();
         self.apply(
             self.revision(),
             &[Request::SetAnimation {
@@ -671,7 +791,17 @@ impl PhoneHost {
     /// clip still decoding shows its picture before, the late one is
     /// dropped, and the next tick asks for the newest time. Ask again after
     /// [`Self::pause`] while [`Self::frame_pending`] is true.
+    ///
+    /// A clip covers its start up to its end, so the cut's end itself shows
+    /// the last included microsecond, as the desktop does: play stopped
+    /// there, or a playhead held there, shows the last picture, not black.
     pub fn frame(&mut self, time: Micros) -> Result<Picture, FfiError> {
+        let end = self.draft().duration.0;
+        let time = if end > 0 && time.0 == end {
+            Micros(end - 1)
+        } else {
+            time
+        };
         let session = self.commands.session();
         let root = self.project.root();
         if self.player.is_playing() {
@@ -679,6 +809,12 @@ impl PhoneHost {
         } else {
             self.preview.frame(session, root, &self.faces, time)
         }
+    }
+
+    /// Draw pictures no larger than `width` by `height` pixels, the box
+    /// the shell shows them in; zero draws the whole canvas.
+    pub fn show_preview_at(&mut self, width: u32, height: u32) {
+        self.preview.show_at(width, height);
     }
 
     /// Whether the last picture showed a clip at an earlier time than asked
@@ -710,6 +846,8 @@ impl PhoneHost {
         progress: &mut dyn FnMut(u64, u64) -> bool,
     ) -> Result<PhoneExport, FfiError> {
         self.pause();
+        // The whole project is the movie, not an inside open for editing.
+        self.close_all_compounds()?;
         let draft = self.commands.draft();
         let readers = self.preview.readers().clone();
         let root = self.project.root().to_path_buf();
@@ -1001,6 +1139,27 @@ impl PhoneHost {
         Ok(segment_id)
     }
 
+    /// Put your own sticker `file_name` from `folder`, the Cutlass
+    /// folder's stickers, at `at` as [`Self::add_sticker`] does a shipped
+    /// one.
+    pub fn add_own_sticker(
+        &mut self,
+        folder: &Path,
+        file_name: &str,
+        at: Micros,
+    ) -> Result<SegmentId, FfiError> {
+        let (requests, segment_id) = layer::own_sticker_at_requests(
+            self.draft(),
+            self.root(),
+            folder,
+            file_name,
+            at,
+            self.linkage().enabled,
+        )?;
+        self.apply(self.revision(), &requests)?;
+        Ok(segment_id)
+    }
+
     /// Put shape `card_id` at `at` on the first sticker row with room,
     /// else on a new one, as one undo step.
     pub fn add_shape(&mut self, card_id: &str, at: Micros) -> Result<SegmentId, FfiError> {
@@ -1020,8 +1179,7 @@ impl PhoneHost {
         color: &str,
         width: f64,
     ) -> Result<SegmentId, FfiError> {
-        let (mut requests, segment_id) = layer::stroke_request(self.draft(), trace, at)?;
-        requests.push(shape::pen_request(&segment_id, color, width));
+        let (requests, segment_id) = layer::stroke_request(self.draft(), trace, at, color, width)?;
         self.apply(self.revision(), &requests)?;
         Ok(segment_id)
     }
@@ -1125,18 +1283,7 @@ impl PhoneHost {
         let refused = |reason: String| FfiError::Refused { reason };
         let format = cutlass_editor::SubtitleFormat::of_file(file_name)
             .ok_or_else(|| refused(format!("{file_name} is not a subtitle file")))?;
-        let mut taken = media::ids(self.draft());
-        let mut next = std::collections::HashMap::<String, u64>::new();
-        let mut fresh = |prefix: &str| {
-            let n = next.entry(prefix.to_owned()).or_insert(1);
-            loop {
-                let id = format!("{prefix}-{n}");
-                *n += 1;
-                if taken.insert(id.clone()) {
-                    return id;
-                }
-            }
-        };
+        let mut fresh = media::fresh_ids(self.draft());
         // Captions are set in the first face, as a new title is.
         let face = self.faces.name().to_owned();
         let request = cutlass_editor::subtitle_request(text, format, &face, &mut fresh)
@@ -1163,13 +1310,11 @@ impl PhoneHost {
 
     /// Set `segment_id` in `face`, as one undo step.
     pub fn set_text_font(&mut self, segment_id: &SegmentId, face: &str) -> Result<(), FfiError> {
-        self.apply(
-            self.revision(),
-            &[Request::SetTextFont {
-                segment_id: segment_id.clone(),
-                face: face.to_owned(),
-            }],
-        )?;
+        let requests = self.every_caption(&[Request::SetTextFont {
+            segment_id: segment_id.clone(),
+            face: face.to_owned(),
+        }]);
+        self.apply(self.revision(), &requests)?;
         Ok(())
     }
 
@@ -1194,6 +1339,7 @@ impl PhoneHost {
         requests: &[Request],
         live: bool,
     ) -> Result<(), FfiError> {
+        let requests = &self.every_caption(requests);
         let revision = self.revision();
         let joins = self
             .styling
@@ -1231,6 +1377,12 @@ impl PhoneHost {
                 .then(|| {
                     if self.shape_style(segment_id).is_some() {
                         Bar::ShapeClip
+                    } else if cutlass_model::template_clip(self.draft(), segment_id).is_some() {
+                        Bar::TemplateClip
+                    } else if !self.caption_rows(segment_id).is_empty() {
+                        Bar::CaptionClip
+                    } else if self.is_compound(segment_id) {
+                        Bar::CompoundClip
                     } else {
                         cutlass_editor::clip_bar(lane.kind, lane.main)
                     }
@@ -1568,6 +1720,56 @@ impl PhoneHost {
         Ok(copy)
     }
 
+    /// Remove the clips picked with Multi-select as one undo step. A clip
+    /// already gone is passed over; a locked one refuses them all.
+    pub fn remove_clips(&mut self, segment_ids: &[SegmentId]) -> Result<(), FfiError> {
+        let draft = self.draft();
+        let mut requests = Vec::new();
+        for id in segment_ids {
+            if clip::locate(draft, id).is_none() {
+                continue;
+            }
+            clip::unlocked(draft, id)?;
+            requests.push(Request::Remove {
+                segment_id: id.clone(),
+            });
+        }
+        if requests.is_empty() {
+            return Err(FfiError::Refused {
+                reason: "nothing is picked".to_owned(),
+            });
+        }
+        self.apply(self.revision(), &requests)?;
+        Ok(())
+    }
+
+    /// Copy the clips picked with Multi-select to just after the last of
+    /// them ends, keeping the gaps between them, as one undo step, as a
+    /// paste there does. Returns the copies.
+    pub fn duplicate_clips(
+        &mut self,
+        segment_ids: &[SegmentId],
+    ) -> Result<Vec<SegmentId>, FfiError> {
+        let draft = self.draft();
+        let refused = || FfiError::Refused {
+            reason: "the clips cannot be copied".to_owned(),
+        };
+        let mut end = None;
+        for id in segment_ids {
+            let (segment, _) = clip::unlocked(draft, id)?;
+            let stop = segment.target.end();
+            end = Some(end.map_or(stop, |at: Micros| at.max(stop)));
+        }
+        let at = end.ok_or_else(refused)?;
+        let copies = cutlass_editor::copy_clips(draft, segment_ids).map_err(|_| refused())?;
+        let mut ids = cutlass_editor::FreshIds::new(draft, 0);
+        let mut fresh = |prefix: &str| ids.make(prefix);
+        let (requests, pasted) = cutlass_editor::paste_requests(draft, &copies, at, &mut fresh)
+            .map_err(|_| refused())?;
+        self.apply(self.revision(), &requests)?;
+        Ok(pasted)
+    }
+
     /// Hold the frame of the video under `at` as a still for three seconds
     /// there, splitting the clip around it, as one undo step. The still is
     /// saved as a picture in the project and its clip returned.
@@ -1632,7 +1834,7 @@ impl PhoneHost {
 
     /// The file a stored media path names: inside the project when it is
     /// relative, as it is when absolute.
-    fn media_file(&self, stored: &str) -> Result<PathBuf, FfiError> {
+    pub(crate) fn media_file(&self, stored: &str) -> Result<PathBuf, FfiError> {
         if stored.is_empty() {
             return Err(FfiError::Refused {
                 reason: "the clip has no file".to_owned(),
@@ -1831,7 +2033,9 @@ mod tests {
     use cutlass_storage::StorageError;
 
     use super::PhoneHost;
-    use crate::{FfiError, PhoneAnimation, animation_presets, start_log};
+    use crate::{
+        AnimationSide, FfiError, PhoneAnimation, animation_choices, animation_presets, start_log,
+    };
 
     pub(crate) struct Temp {
         pub(crate) path: PathBuf,
@@ -1852,6 +2056,73 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.path);
         }
+    }
+
+    #[test]
+    fn picked_titles_go_together_and_copy_together_each_one_step() {
+        use crate::clip;
+        use cutlass_session::SegmentId;
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let a = host.add_text("A", "", Micros(0)).unwrap();
+        let b = host.add_text("B", "", Micros(500_000)).unwrap();
+        let revision = host.revision();
+        let copies = host.duplicate_clips(&[a.clone(), b.clone()]).unwrap();
+        assert_eq!(copies.len(), 2);
+        assert_eq!(host.revision(), revision + 1);
+        let ends = |host: &PhoneHost, id: &SegmentId| {
+            let (segment, _) = clip::locate(host.draft(), id).unwrap();
+            (segment.target.start, segment.target.end())
+        };
+        let last = ends(&host, &a).1.max(ends(&host, &b).1);
+        assert!(copies.iter().all(|copy| ends(&host, copy).0 >= last));
+
+        host.remove_clips(&[a.clone(), b.clone(), SegmentId::new("gone")])
+            .unwrap();
+        assert_eq!(host.revision(), revision + 2);
+        assert!(clip::locate(host.draft(), &a).is_none());
+        assert!(clip::locate(host.draft(), &b).is_none());
+        assert!(host.remove_clips(&[a]).is_err());
+        host.undo().unwrap();
+        assert!(clip::locate(host.draft(), &b).is_some());
+    }
+
+    #[test]
+    fn your_own_sticker_is_kept_placed_and_deleted() {
+        use crate::{
+            import_own_sticker, phone_own_stickers, phone_stickers, phone_stickers_in,
+            remove_own_sticker, sticker_sets,
+        };
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let folder = temp.path.join("Stickers");
+        assert!(phone_own_stickers(&folder).is_empty());
+        let name = import_own_sticker(&folder, &fixture("pattern.png")).unwrap();
+        assert_eq!(name, "pattern");
+        let own = phone_own_stickers(&folder);
+        assert_eq!(own.len(), 1);
+        assert!(!own[0].lottie);
+        let clip = host
+            .add_own_sticker(&folder, &own[0].file_name, Micros(0))
+            .unwrap();
+        assert_eq!(host.clip_bar(&clip), Some(crate::Bar::StickerClip));
+        let named = host
+            .lanes()
+            .into_iter()
+            .flat_map(|lane| lane.clips)
+            .find(|placed| placed.id == clip)
+            .map(|placed| placed.name);
+        assert_eq!(named.as_deref(), Some("pattern"));
+        remove_own_sticker(&folder, &own[0].file_name).unwrap();
+        assert!(phone_own_stickers(&folder).is_empty());
+        assert!(
+            host.add_own_sticker(&folder, "pattern.png", Micros(0))
+                .is_err()
+        );
+        assert!(!sticker_sets().is_empty());
+        assert!(phone_stickers_in("", &sticker_sets()[0]).len() < phone_stickers().len());
     }
 
     #[test]
@@ -2156,6 +2427,9 @@ mod tests {
         assert_eq!(host.revision(), steps);
         host.stage_move(100.0, 0.0, 1.0, 0.0).unwrap();
         let moved = host.stage_move(200.0, 0.0, 0.5, 30.0).unwrap();
+        // While the gesture is open the box read is the one the last step
+        // gave, guides and all, for a shell that does not wait for it.
+        assert_eq!(host.stage(&clip, Micros(0)).as_ref(), Some(&moved));
         host.stage_end();
         assert!(host.revision() > steps);
         assert_eq!(
@@ -2252,6 +2526,51 @@ mod tests {
         assert_eq!(host.animations(&clip).unwrap().leave, None);
         host.undo().unwrap();
         assert!(host.animations(&clip).unwrap().leave.is_some());
+    }
+
+    #[test]
+    fn a_title_alone_takes_a_loop_and_letter_animations() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let id = host
+            .import_probed(&fixture("pattern.png"), still(2_000_000))
+            .unwrap();
+        let picture = host.append(&id).unwrap();
+        assert!(!host.animations(&picture).unwrap().title);
+        assert!(animation_choices(AnimationSide::Loop, false).is_empty());
+        let pulse = animation_choices(AnimationSide::Loop, true)
+            .into_iter()
+            .next()
+            .unwrap();
+        assert!(
+            host.set_animation_on(
+                &picture,
+                AnimationSide::Loop,
+                Some(pulse.resource_id.clone()),
+                pulse.duration
+            )
+            .is_err()
+        );
+        assert!(
+            animation_choices(AnimationSide::In, true).len()
+                > animation_choices(AnimationSide::In, false).len()
+        );
+
+        let title = host.add_text("Hi", "", Micros(0)).unwrap();
+        assert!(host.animations(&title).unwrap().title);
+        host.set_animation_on(
+            &title,
+            AnimationSide::Loop,
+            Some(pulse.resource_id.clone()),
+            pulse.duration,
+        )
+        .unwrap();
+        let looped = host.animations(&title).unwrap().looped.unwrap();
+        assert_eq!(looped.resource_id, pulse.resource_id);
+        host.set_animation_on(&title, AnimationSide::Loop, None, Micros(0))
+            .unwrap();
+        assert!(host.animations(&title).unwrap().looped.is_none());
     }
 
     #[test]
@@ -3029,7 +3348,7 @@ mod tests {
     }
 
     /// A mono 16-bit wave file: `seconds` of a loud tone.
-    fn tone(path: &Path, seconds: u32) {
+    pub(crate) fn tone(path: &Path, seconds: u32) {
         let frames = 48_000 * seconds;
         let mut bytes = Vec::new();
         let data = frames * 2;
@@ -3706,7 +4025,8 @@ mod tests {
     }
 
     #[test]
-    fn the_frame_shows_the_imported_picture_and_a_negative_time_is_refused() {
+    fn the_frame_shows_the_imported_picture_no_larger_than_its_box_and_a_negative_time_is_refused()
+    {
         let temp = Temp::new();
         let roots = Roots::new(&temp);
         let mut host = roots.create();
@@ -3729,10 +4049,33 @@ mod tests {
         assert_eq!((shown.width, shown.height), (16, 16));
         assert_eq!(shown.rgba.len(), 16 * 16 * 4);
         assert_ne!(shown.rgba, empty.rgba);
+        // The cut's end shows its last picture; past it, the canvas alone.
+        let end = host.draft().duration;
+        assert_eq!(host.frame(end).unwrap().rgba, shown.rgba);
+        assert_eq!(host.frame(Micros(end.0 + 1)).unwrap().rgba, empty.rgba);
         assert!(matches!(
             host.frame(Micros(-1)),
             Err(FfiError::Frame { .. })
         ));
+
+        // A smaller box draws the picture shrunk, keeping its shape; a box
+        // larger than the canvas draws it whole.
+        host.apply(
+            host.revision(),
+            &[Request::SetCanvasSize {
+                width: 32,
+                height: 16,
+                ratio: "2:1".to_owned(),
+            }],
+        )
+        .unwrap();
+        host.show_preview_at(8, 8);
+        let small = host.frame(Micros(500_000)).unwrap();
+        assert_eq!((small.width, small.height), (8, 4));
+        assert_eq!(small.rgba.len(), 8 * 4 * 4);
+        host.show_preview_at(100, 100);
+        let whole = host.frame(Micros(500_000)).unwrap();
+        assert_eq!((whole.width, whole.height), (32, 16));
     }
 
     #[test]

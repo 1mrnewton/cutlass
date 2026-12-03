@@ -1,0 +1,271 @@
+//! Compound clips on a phone: make one from picked clips, put its clips
+//! back, change the titles inside it, and open it to edit what is inside.
+//!
+//! An open compound clip swaps the host's session for one on its inside
+//! draft; the project's session waits underneath, as on the desktop. Back
+//! stores the inside on the compound clip as one undo step, and a save
+//! while inside writes the whole project with the inside as it is now.
+
+use cutlass_model::{Draft, MaterialId, MaterialRef, Micros, SegmentId};
+use cutlass_session::Request;
+
+use crate::host::Commands;
+use crate::{FfiError, PhoneHost, clip};
+
+/// A level the host went into: the session it left, the compound clip it
+/// opened, and where the playhead was.
+pub(crate) struct Outer {
+    commands: Commands,
+    segment_id: SegmentId,
+    material_id: MaterialId,
+    /// The inside as it was opened, so Back stores it only when it moved.
+    opened: Draft,
+    playhead: Micros,
+}
+
+/// A title inside a compound clip, with its words now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PhoneCompoundText {
+    pub segment_id: SegmentId,
+    pub words: String,
+}
+
+fn refused(reason: &str) -> FfiError {
+    FfiError::Refused {
+        reason: reason.to_owned(),
+    }
+}
+
+/// Each visit inside starts its revisions this far past the last, so a
+/// picture drawn for one visit is never taken for another's.
+const VISIT_SPAN: u64 = 1 << 40;
+
+impl PhoneHost {
+    /// Clip `segment_id` plays a compound draft that is not a template:
+    /// its material and inside.
+    fn compound_of(&self, segment_id: &SegmentId) -> Option<(MaterialId, Draft)> {
+        let (segment, _) = clip::locate(self.draft(), segment_id)?;
+        match self.draft().materials.get(segment.material_id.as_str())? {
+            MaterialRef::Draft(material) if !material.template => {
+                Some((material.id.clone(), material.draft.as_deref()?.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether clip `segment_id` is a compound clip.
+    #[must_use]
+    pub fn is_compound(&self, segment_id: &SegmentId) -> bool {
+        self.compound_of(segment_id).is_some()
+    }
+
+    /// How many compound clips deep the host is: 0 on the project.
+    #[must_use]
+    pub fn compound_depth(&self) -> usize {
+        self.outer.len()
+    }
+
+    /// Make clips `segment_ids` one compound clip, and return its id. One
+    /// undo step.
+    pub fn create_compound(&mut self, segment_ids: &[SegmentId]) -> Result<SegmentId, FfiError> {
+        if segment_ids.is_empty() {
+            return Err(refused("pick the clips to put together"));
+        }
+        for id in segment_ids {
+            clip::unlocked(self.draft(), id)?;
+        }
+        let mut ids = cutlass_editor::FreshIds::new(self.draft(), 0);
+        let segment_id = SegmentId::new(ids.make("compound"));
+        let material_id = MaterialId::new(ids.make("inside"));
+        self.apply(
+            self.revision(),
+            &[Request::CreateCompound {
+                segment_ids: segment_ids.to_vec(),
+                segment_id: segment_id.clone(),
+                material_id,
+            }],
+        )?;
+        Ok(segment_id)
+    }
+
+    /// Put compound clip `segment_id`'s clips back on the timeline in its
+    /// place. One undo step.
+    pub fn ungroup(&mut self, segment_id: &SegmentId) -> Result<(), FfiError> {
+        if !self.is_compound(segment_id) {
+            return Err(refused("pick a compound clip"));
+        }
+        clip::unlocked(self.draft(), segment_id)?;
+        self.apply(
+            self.revision(),
+            &[Request::Ungroup {
+                segment_id: segment_id.clone(),
+            }],
+        )?;
+        Ok(())
+    }
+
+    /// The titles inside compound clip `segment_id`, first first.
+    #[must_use]
+    pub fn compound_texts(&self, segment_id: &SegmentId) -> Vec<PhoneCompoundText> {
+        cutlass_editor::compound_texts(self.draft(), segment_id)
+            .into_iter()
+            .map(|text| PhoneCompoundText {
+                segment_id: text.segment_id,
+                words: text.words,
+            })
+            .collect()
+    }
+
+    /// Set the words of title `text` inside compound clip `clip`. One undo
+    /// step; the same words change nothing.
+    pub fn set_compound_text(
+        &mut self,
+        clip: &SegmentId,
+        text: &SegmentId,
+        words: &str,
+    ) -> Result<(), FfiError> {
+        clip::unlocked(self.draft(), clip)?;
+        if let Some(request) =
+            cutlass_editor::compound_text_request(self.draft(), clip, text, words)
+        {
+            self.apply(self.revision(), &[request])?;
+        }
+        Ok(())
+    }
+
+    /// Edit the inside of compound clip `segment_id`: the host's draft is
+    /// its inside until [`Self::close_compound`]. The project is saved first.
+    pub fn open_compound(&mut self, segment_id: &SegmentId) -> Result<(), FfiError> {
+        let (material_id, inside) = self
+            .compound_of(segment_id)
+            .ok_or_else(|| refused("pick a compound clip"))?;
+        self.save()?;
+        self.pause();
+        self.visits += 1;
+        let start = self.visits.saturating_mul(VISIT_SPAN);
+        let mut opened = Commands::open(inside.clone(), self.commands.linkage());
+        opened.start_at(start);
+        let playhead = self.playhead();
+        let outer = std::mem::replace(&mut self.commands, opened);
+        self.outer.push(Outer {
+            commands: outer,
+            segment_id: segment_id.clone(),
+            material_id,
+            opened: inside,
+            playhead,
+        });
+        self.left_draft(Micros(0));
+        Ok(())
+    }
+
+    /// Leave the open compound clip, storing what changed inside on it as
+    /// one undo step. Returns the compound clip, to select again.
+    pub fn close_compound(&mut self) -> Result<SegmentId, FfiError> {
+        let outer = self
+            .outer
+            .pop()
+            .ok_or_else(|| refused("no compound clip is open"))?;
+        self.pause();
+        let inner = std::mem::replace(&mut self.commands, outer.commands);
+        let inside = inner.draft().clone();
+        self.left_draft(outer.playhead);
+        if inside != outer.opened {
+            self.apply(
+                self.revision(),
+                &[Request::SetInside {
+                    material_id: outer.material_id,
+                    inside: Box::new(inside),
+                }],
+            )?;
+        }
+        Ok(outer.segment_id)
+    }
+
+    /// Leave every open compound clip, as Back from each would.
+    pub fn close_all_compounds(&mut self) -> Result<(), FfiError> {
+        while !self.outer.is_empty() {
+            self.close_compound()?;
+        }
+        Ok(())
+    }
+
+    /// The project's draft with every open inside stored in place: what a
+    /// save writes.
+    pub(crate) fn root_draft(&self) -> Result<Draft, FfiError> {
+        let mut draft = self.commands.draft().clone();
+        for outer in self.outer.iter().rev() {
+            draft = cutlass_editor::with_inside(outer.commands.draft(), &outer.material_id, draft)
+                .ok_or_else(|| refused("the compound clip is gone"))?;
+        }
+        Ok(draft)
+    }
+
+    /// The host shows another draft now: what a gesture held for the last
+    /// one goes, and the playhead moves to `playhead`.
+    fn left_draft(&mut self, playhead: Micros) {
+        self.live = None;
+        self.mask_live = None;
+        self.typing = None;
+        self.styling = None;
+        self.seek(playhead);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cutlass_model::{MaterialRef, SegmentId};
+
+    use crate::tests::{Roots, Temp, fixture, still};
+
+    #[test]
+    fn picked_clips_become_one_compound_that_opens_edits_and_ungroups() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let id = host
+            .import_probed(&fixture("pattern.png"), still(2_000_000))
+            .unwrap();
+        let a = host.append(&id).unwrap();
+        let b = host.append(&id).unwrap();
+        let compound = host.create_compound(&[a, b]).unwrap();
+        assert!(host.is_compound(&compound));
+        assert_eq!(host.clip_bar(&compound), Some(crate::Bar::CompoundClip));
+        assert_eq!(host.draft().tracks[0].segments.len(), 1);
+        assert_eq!(host.draft().duration.0, 4_000_000);
+        assert_eq!(host.compound_texts(&compound), Vec::new());
+
+        host.open_compound(&compound).unwrap();
+        assert_eq!(host.compound_depth(), 1);
+        assert_eq!(host.draft().tracks[0].segments.len(), 2);
+        let first = host.draft().tracks[0].segments[0].id.clone();
+        host.remove(&first).unwrap();
+        // A save while inside writes the whole project with the inside now.
+        host.save().unwrap();
+        let saved = cutlass_store::open(host.root()).unwrap().folder.draft;
+        assert_eq!(saved.tracks[0].segments.len(), 1);
+        let Some(MaterialRef::Draft(stored)) = saved
+            .materials
+            .get(saved.tracks[0].segments[0].material_id.as_str())
+        else {
+            panic!("not a compound");
+        };
+        assert_eq!(stored.draft.as_ref().unwrap().tracks[0].segments.len(), 1);
+        let back = host.close_compound().unwrap();
+        assert_eq!(back, compound);
+        assert_eq!(host.compound_depth(), 0);
+        let Some(MaterialRef::Draft(material)) = host
+            .draft()
+            .materials
+            .get(host.draft().tracks[0].segments[0].material_id.as_str())
+        else {
+            panic!("not a compound");
+        };
+        assert_eq!(material.draft.as_ref().unwrap().tracks[0].segments.len(), 1);
+        host.undo().unwrap();
+
+        host.ungroup(&compound).unwrap();
+        assert_eq!(host.draft().tracks[0].segments.len(), 2);
+        assert!(host.ungroup(&SegmentId::new("nope")).is_err());
+        assert!(host.close_compound().is_err());
+    }
+}

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -25,6 +25,67 @@ fn frame(width: u32, height: u32, k: u32) -> Vec<u8> {
 
 fn clip(frames: u32, width: u32, height: u32) -> Vec<Vec<u8>> {
     (0..frames).map(|k| frame(width, height, k)).collect()
+}
+
+type Made = HashMap<String, (Vec<usize>, Vec<f32>)>;
+
+/// Weights as PyTorch starts a convolution, uniform within one over the
+/// root of its inputs, and batch norms that have seen some data.
+fn untrained() -> Made {
+    let mut seed = 7u64;
+    let mut uniform = |count: usize, low: f32, high: f32| -> Vec<f32> {
+        (0..count)
+            .map(|_| {
+                seed = seed
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                low + (high - low) * ((seed >> 40) as f32 / (1u64 << 24) as f32)
+            })
+            .collect()
+    };
+    let mut weights = Made::new();
+    for stage in ["temp1", "temp2"] {
+        for layer in &LAYERS {
+            let inputs = layer.from / layer.groups * 9;
+            let bound = 1.0 / (inputs as f32).sqrt();
+            let shape = vec![layer.to, layer.from / layer.groups, 3, 3];
+            let count = shape.iter().product();
+            weights.insert(
+                format!("{stage}.{}.weight", layer.path),
+                (shape, uniform(count, -bound, bound)),
+            );
+            if let Some(norm) = layer.norm {
+                for (what, low, high) in [
+                    ("weight", 0.8, 1.2),
+                    ("bias", -0.1, 0.1),
+                    ("running_mean", -0.1, 0.1),
+                    ("running_var", 0.5, 1.5),
+                ] {
+                    weights.insert(
+                        format!("{stage}.{norm}.{what}"),
+                        (vec![layer.to], uniform(layer.to, low, high)),
+                    );
+                }
+            }
+        }
+    }
+    weights
+}
+
+impl Denoiser {
+    /// The model with made-up weights: the same work as the real one, for
+    /// timing and for tests that only check shapes and tiles.
+    pub(crate) fn untrained(compute: Compute) -> Result<Self, VisionError> {
+        Self::from(&untrained(), compute)
+    }
+}
+
+fn gpu_or_skip() -> bool {
+    let has = Gpu::shared().is_ok();
+    if !has {
+        eprintln!("skipped: no GPU");
+    }
+    has
 }
 
 fn scratch(name: &str) -> PathBuf {
@@ -73,43 +134,53 @@ impl Denoiser {
     /// Frame `t` with nothing kept from the frames before: both stages run
     /// fresh on the whole frame, as FastDVDnet's own loop does.
     fn fresh(&self, clip: &[Vec<u8>], width: u32, height: u32, t: usize) -> Vec<u8> {
+        let Net::Cpu(net) = &self.net else {
+            panic!("fresh runs on the CPU");
+        };
+        let b = &mut Cpu;
         let stream = self.stream(clip.len(), width, height, 25.0).unwrap();
-        let padded = (width.next_multiple_of(GRID), height.next_multiple_of(GRID));
+        let p = (width.next_multiple_of(GRID), height.next_multiple_of(GRID));
         let whole = Rect {
             left: 0,
             top: 0,
             width,
             height,
         };
-        let input = |k: usize| {
+        let (pw, ph) = (p.0 as usize, p.1 as usize);
+        let mut input = |k: usize| {
             let image = Image {
                 width,
                 height,
                 rgb: &clip[stream.window(k)],
             };
-            self.input(planes(&image, whole, padded), 3, padded)
+            b.tensor(&padded(&image, whole, p), Shape::image(ph, pw, 3))
+                .unwrap()
         };
-        let noise = || self.noise(25.0 / 255.0, padded);
-        let first: Vec<_> = (t..t + 3)
-            .map(|run| {
-                self.model
-                    .temp1
-                    .forward([input(run), input(run + 1), input(run + 2)], noise())
+        let frames: Vec<_> = (t..t + 5).map(&mut input).collect();
+        let level = Cpu
+            .tensor(&vec![25.0 / 255.0; pw * ph], Shape::image(ph, pw, 1))
+            .unwrap();
+        let first: Vec<_> = (0..3)
+            .map(|r| {
+                net.temp1
+                    .forward(
+                        &mut Cpu,
+                        [&frames[r], &frames[r + 1], &frames[r + 2]],
+                        &level,
+                    )
+                    .unwrap()
             })
             .collect();
-        let [a, b, c]: [Tensor<4>; 3] = first.try_into().unwrap();
-        let out = self
-            .model
+        let out = net
             .temp2
-            .forward([a, b, c], noise())
-            .cast(FloatDType::F32);
-        let values = out.into_data().try_to_vec::<f32>().unwrap();
-        let plane = (padded.0 * padded.1) as usize;
+            .forward(&mut Cpu, [&first[0], &first[1], &first[2]], &level)
+            .unwrap();
+        let values = Cpu.read(&out).unwrap();
         let mut rgb = Vec::new();
         for y in 0..height as usize {
             for x in 0..width as usize {
                 for channel in 0..3 {
-                    rgb.push(to_byte(values[channel * plane + y * padded.0 as usize + x]));
+                    rgb.push(to_byte(values[(y * pw + x) * 3 + channel]));
                 }
             }
         }
@@ -186,14 +257,30 @@ fn each_frame_is_read_about_once() {
 }
 
 #[test]
-fn half_precision_makes_the_same_frames_a_byte_or_two_apart() {
-    let full = Denoiser::untrained(Compute::Cpu).unwrap();
-    let half = Denoiser::at(full.device.clone(), full.model.clone(), FloatDType::F16);
-    let (w, h) = (20, 12);
-    let frames = clip(3, w, h);
-    let (a, _) = run(&full, &frames, w, h);
-    let (b, _) = run(&half, &frames, w, h);
-    assert!(worst(&a, &b) <= 2, "{}", worst(&a, &b));
+fn the_gpu_makes_the_frames_the_cpu_makes() {
+    if !gpu_or_skip() {
+        return;
+    }
+    let weights = untrained();
+    let cpu = Denoiser::from(&weights, Compute::Cpu).unwrap();
+    let (w, h) = (70, 46);
+    let frames = clip(4, w, h);
+    let (want, _) = run(&cpu, &frames, w, h);
+    assert_varied(&want[1]);
+    for half in [Half::NONE, Half::ALL] {
+        let place = Place::Gpu {
+            gpu: Gpu::shared().unwrap(),
+            half,
+        };
+        let gpu = Denoiser::built(&weights, place).unwrap();
+        let (got, _) = run(&gpu, &frames, w, h);
+        let allowed = if half == Half::ALL { 2 } else { 1 };
+        assert!(
+            worst(&want, &got) <= allowed,
+            "{half:?}: {}",
+            worst(&want, &got)
+        );
+    }
 }
 
 #[test]
@@ -238,18 +325,6 @@ fn a_frame_of_the_wrong_size_or_a_failed_read_stops_the_stream() {
 }
 
 #[test]
-fn saved_weights_load_back_into_the_same_model() {
-    let dir = scratch("round-trip");
-    let saved = Denoiser::untrained(Compute::Cpu).unwrap();
-    let mut store = BurnpackStore::from_file(dir.join(DENOISE_WEIGHTS)).overwrite(true);
-    saved.model.save_into(&mut store).unwrap();
-    let loaded = Denoiser::load(&dir, Compute::Cpu).unwrap();
-    let frames = clip(3, 6, 6);
-    assert_eq!(run(&saved, &frames, 6, 6).0, run(&loaded, &frames, 6, 6).0);
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
 fn missing_or_damaged_weights_are_an_error_and_not_a_panic() {
     let dir = scratch("bad");
     let Err(VisionError::Weights { path, message }) = Denoiser::load(&dir, Compute::Cpu) else {
@@ -257,23 +332,28 @@ fn missing_or_damaged_weights_are_an_error_and_not_a_panic() {
     };
     assert_eq!(path, dir.join(DENOISE_WEIGHTS));
     assert_eq!(message, "missing");
-    std::fs::write(dir.join(DENOISE_WEIGHTS), b"not a burnpack").unwrap();
+    std::fs::write(dir.join(DENOISE_WEIGHTS), b"not a pickle").unwrap();
     assert!(matches!(
         Denoiser::load(&dir, Compute::Cpu),
         Err(VisionError::Weights { .. })
     ));
-    let pth = dir.join("model.pth");
-    assert!(matches!(
-        convert_fastdvdnet(&pth, &dir.join("out.bpk")),
-        Err(VisionError::Weights { .. })
-    ));
-    std::fs::write(&pth, b"not a pickle").unwrap();
-    assert!(matches!(
-        convert_fastdvdnet(&pth, &dir.join("out.bpk")),
-        Err(VisionError::Weights { .. })
-    ));
-    assert!(!dir.join("out.bpk").exists());
+    let mut short = untrained();
+    short.remove("temp2.outc.convblock.3.weight");
+    assert!(Denoiser::from(&short, Compute::Cpu).is_err());
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn names_saved_from_a_multi_gpu_run_load_too() {
+    let plain = untrained();
+    let module: Made = plain
+        .iter()
+        .map(|(name, value)| (format!("module.{name}"), value.clone()))
+        .collect();
+    let frames = clip(3, 6, 6);
+    let a = Denoiser::from(&plain, Compute::Cpu).unwrap();
+    let b = Denoiser::from(&module, Compute::Cpu).unwrap();
+    assert_eq!(run(&a, &frames, 6, 6).0, run(&b, &frames, 6, 6).0);
 }
 
 #[test]
@@ -290,8 +370,8 @@ fn padding_mirrors_the_last_rows_and_columns() {
         width: 5,
         height: 3,
     };
-    let chw = planes(&image, whole, (8, 4));
-    let red = |x: usize, y: usize| (chw[y * 8 + x] * 255.0).round() as u8;
+    let hwc = padded(&image, whole, (8, 4));
+    let red = |x: usize, y: usize| (hwc[(y * 8 + x) * 3] * 255.0).round() as u8;
     // Columns 5, 6, 7 mirror 3, 2, 1; row 3 mirrors row 1.
     for (padded, from) in [(5, 3), (6, 2), (7, 1)] {
         assert_eq!(red(padded, 0), rgb[from * 3]);

@@ -19,6 +19,19 @@ use cutlass_ffi::{Micros, SegmentId};
 
 uniffi::setup_scaffolding!();
 
+mod blend;
+mod captions;
+mod chroma;
+mod compound;
+mod cover;
+mod effect;
+mod grade;
+mod place;
+mod speed;
+mod stable;
+mod template;
+mod text_catalog;
+
 /// Why a call left the project as it was.
 #[derive(Debug, uniffi::Error)]
 #[uniffi(flat_error)]
@@ -50,6 +63,17 @@ pub struct Frame {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+}
+
+/// One screen frame of play: where the playhead went, whether play goes
+/// on, and the picture there.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct PlayStep {
+    pub time_us: i64,
+    /// False once play stopped at the end of the cut.
+    pub playing: bool,
+    /// None when the picture could not be drawn; play goes on.
+    pub frame: Option<Frame>,
 }
 
 /// One clip on a row.
@@ -266,18 +290,12 @@ pub fn clock(time_us: i64) -> String {
     cutlass_ffi::clock(Micros(time_us))
 }
 
-/// The effects that ship in the app, in picker order.
+/// Every effect the app can run, in picker order: the ones it ships, then
+/// your own.
 #[uniffi::export]
 #[must_use]
 pub fn effect_choices() -> Vec<EffectChoice> {
-    cutlass_ffi::phone_effects()
-        .into_iter()
-        .map(|effect| EffectChoice {
-            id: effect.id,
-            name: effect.name,
-            preview: effect.preview,
-        })
-        .collect()
+    effect::effect_choices_in(String::new(), String::new())
 }
 
 /// Every transition the app ships, in shelf order.
@@ -343,7 +361,15 @@ pub struct StickerChoice {
 #[uniffi::export]
 #[must_use]
 pub fn sticker_choices() -> Vec<StickerChoice> {
-    cutlass_ffi::phone_stickers()
+    sticker_choices_in(String::new(), String::new())
+}
+
+/// The shipped stickers of set `set` (every set, when empty) whose name or
+/// tags hold `query`, in shelf order.
+#[uniffi::export]
+#[must_use]
+pub fn sticker_choices_in(query: String, set: String) -> Vec<StickerChoice> {
+    cutlass_ffi::phone_stickers_in(&query, &set)
         .into_iter()
         .map(|sticker| StickerChoice {
             id: sticker.id,
@@ -351,6 +377,24 @@ pub fn sticker_choices() -> Vec<StickerChoice> {
             animated: sticker.animated,
         })
         .collect()
+}
+
+/// The shipped sticker sets, in shelf order: the shelf's categories.
+#[uniffi::export]
+#[must_use]
+pub fn sticker_sets() -> Vec<String> {
+    cutlass_ffi::sticker_sets()
+}
+
+/// A sticker of your own on the shelf's Yours. `file_name` is what
+/// `add_own_sticker` takes; a picture's tile is drawn from `path`, a
+/// Lottie one's from `own_sticker_poster`.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct OwnStickerChoice {
+    pub file_name: String,
+    pub name: String,
+    pub path: String,
+    pub lottie: bool,
 }
 
 /// Sticker `sticker_id` `side` pixels square for its shelf tile; an
@@ -648,8 +692,13 @@ pub struct ClipAnimations {
     pub in_us: i64,
     pub out_id: String,
     pub out_us: i64,
+    /// The loop, which plays the whole clip a round each `loop_us`.
+    pub loop_id: String,
+    pub loop_us: i64,
     /// The clip's length, which the two share.
     pub length_us: i64,
+    /// A title: it takes a loop and the animations that move its letters.
+    pub title: bool,
 }
 
 impl From<cutlass_ffi::PhoneAnimations> for ClipAnimations {
@@ -661,12 +710,16 @@ impl From<cutlass_ffi::PhoneAnimations> for ClipAnimations {
         };
         let (in_id, in_us) = side(animations.enter);
         let (out_id, out_us) = side(animations.leave);
+        let (loop_id, loop_us) = side(animations.looped);
         Self {
             in_id,
             in_us,
             out_id,
             out_us,
+            loop_id,
+            loop_us,
             length_us: animations.length.0,
+            title: animations.title,
         }
     }
 }
@@ -680,6 +733,41 @@ pub struct AnimationPreset {
     pub id: String,
     /// The length a new one starts with.
     pub duration_us: i64,
+}
+
+/// A side of the Animation panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum AnimationSide {
+    In,
+    Out,
+    /// Plays the whole clip, a round at a time; a title's only.
+    Loop,
+}
+
+impl From<AnimationSide> for cutlass_ffi::AnimationSide {
+    fn from(side: AnimationSide) -> Self {
+        match side {
+            AnimationSide::In => Self::In,
+            AnimationSide::Out => Self::Out,
+            AnimationSide::Loop => Self::Loop,
+        }
+    }
+}
+
+/// What `side` offers a clip, in order after None; a `title` also takes
+/// the animations that move its letters, and alone takes a loop.
+#[uniffi::export]
+#[must_use]
+pub fn animation_choices(side: AnimationSide, title: bool) -> Vec<AnimationPreset> {
+    cutlass_ffi::animation_choices(side.into(), title)
+        .into_iter()
+        .map(|preset| AnimationPreset {
+            name: preset.name,
+            enter: preset.enter,
+            id: preset.resource_id,
+            duration_us: preset.duration.0,
+        })
+        .collect()
 }
 
 /// The Animations panel's presets, in its order after None.
@@ -854,12 +942,17 @@ impl From<cutlass_ffi::PhoneStage> for Stage {
 }
 
 /// An effect the picker shows. `id` is what `add_effect` takes; `preview`
-/// is the file name of its looping preview video in the app bundle.
+/// is the file name of its looping preview video in the app bundle, empty
+/// for your own.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct EffectChoice {
     pub id: String,
     pub name: String,
     pub preview: String,
+    /// Its shelf category; "Yours" for your own.
+    pub category: String,
+    /// Saved with "Save as preset"; it can be deleted.
+    pub mine: bool,
 }
 
 /// A transition the shelf shows. `id` is what `set_transition` takes;
@@ -1222,10 +1315,16 @@ pub enum ToolBar {
     AdjustClip,
     OtherClip,
     ShapeClip,
+    TemplateClip,
+    CompoundClip,
+    CaptionClip,
     Audio,
     Text,
     Effects,
     Overlay,
+    StickerClip,
+    /// Clips picked with Multi-select.
+    Picked,
 }
 
 /// One tool. Each shell maps it to its own icon.
@@ -1269,6 +1368,21 @@ pub enum ToolKind {
     VideoEffects,
     ShapeStyle,
     Mask,
+    Basic,
+    Layers,
+    MultiSelect,
+    /// An effect clip's own sliders and Save as preset.
+    EffectSettings,
+    ChromaKey,
+    Stabilize,
+    Template,
+    TemplateMark,
+    Compound,
+    OpenCompound,
+    Ungroup,
+    CaptionList,
+    CaptionPresets,
+    DeselectAll,
 }
 
 /// A tool as a bar shows it. `ready` says it works on the phone today;
@@ -1307,7 +1421,12 @@ fn bar_in(bar: ToolBar) -> cutlass_ffi::Bar {
         ToolBar::FilterClip => Bar::FilterClip,
         ToolBar::AdjustClip => Bar::AdjustClip,
         ToolBar::OtherClip => Bar::OtherClip,
+        ToolBar::StickerClip => Bar::StickerClip,
         ToolBar::ShapeClip => Bar::ShapeClip,
+        ToolBar::TemplateClip => Bar::TemplateClip,
+        ToolBar::CompoundClip => Bar::CompoundClip,
+        ToolBar::CaptionClip => Bar::CaptionClip,
+        ToolBar::Picked => Bar::Picked,
         ToolBar::Audio => Bar::Audio,
         ToolBar::Text => Bar::Text,
         ToolBar::Effects => Bar::Effects,
@@ -1326,7 +1445,12 @@ fn bar_out(bar: cutlass_ffi::Bar) -> ToolBar {
         Bar::FilterClip => ToolBar::FilterClip,
         Bar::AdjustClip => ToolBar::AdjustClip,
         Bar::OtherClip => ToolBar::OtherClip,
+        Bar::StickerClip => ToolBar::StickerClip,
         Bar::ShapeClip => ToolBar::ShapeClip,
+        Bar::TemplateClip => ToolBar::TemplateClip,
+        Bar::CompoundClip => ToolBar::CompoundClip,
+        Bar::CaptionClip => ToolBar::CaptionClip,
+        Bar::Picked => ToolBar::Picked,
         Bar::Audio => ToolBar::Audio,
         Bar::Text => ToolBar::Text,
         Bar::Effects => ToolBar::Effects,
@@ -1375,6 +1499,20 @@ fn tool_kind(id: cutlass_ffi::ToolId) -> ToolKind {
         T::VideoEffects => ToolKind::VideoEffects,
         T::ShapeStyle => ToolKind::ShapeStyle,
         T::Mask => ToolKind::Mask,
+        T::Basic => ToolKind::Basic,
+        T::Layers => ToolKind::Layers,
+        T::MultiSelect => ToolKind::MultiSelect,
+        T::EffectSettings => ToolKind::EffectSettings,
+        T::ChromaKey => ToolKind::ChromaKey,
+        T::Stabilize => ToolKind::Stabilize,
+        T::Template => ToolKind::Template,
+        T::TemplateMark => ToolKind::TemplateMark,
+        T::Compound => ToolKind::Compound,
+        T::OpenCompound => ToolKind::OpenCompound,
+        T::Ungroup => ToolKind::Ungroup,
+        T::CaptionList => ToolKind::CaptionList,
+        T::CaptionPresets => ToolKind::CaptionPresets,
+        T::DeselectAll => ToolKind::DeselectAll,
     }
 }
 
@@ -1394,12 +1532,73 @@ pub struct ProjectSummary {
 /// projects, the cache, the downloads, the proxies, the models, and the
 /// logs. A phone passes a folder in its app container, once at launch.
 /// Calling it again with the same root changes nothing.
+///
+/// It also starts opening the GPU on a thread of its own, which takes
+/// seconds on a phone, so a project's first picture waits less for it.
 #[uniffi::export]
 pub fn start(root: String) -> Result<(), EditorError> {
     let home = open_home(&root)?;
     cutlass_ffi::start_log(&home.logs()).map_err(|error| EditorError::Failed {
         message: error.to_string(),
     })?;
+    cutlass_ffi::warm_up_gpu();
+    Ok(())
+}
+
+/// A step of getting or using the speech model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum SpeechStage {
+    Downloading,
+    /// The download is in; Cutlass writes its own smaller file from it.
+    Preparing,
+    Loading,
+    Listening,
+}
+
+/// Hears the speech model's download or a transcript. `fraction` is how
+/// much of the download is in, 0 to 1; returning false stops it, and the
+/// next download goes on from what came in.
+#[uniffi::export(with_foreign)]
+pub trait SpeechProgress: Send + Sync {
+    fn stage(&self, stage: SpeechStage);
+    fn fraction(&self, done: f32) -> bool;
+}
+
+/// The speech model is in the Cutlass folder at `root`.
+#[uniffi::export]
+#[must_use]
+pub fn speech_model_ready(root: String) -> bool {
+    Home::at(root).is_ok_and(|home| cutlass_ffi::speech_model_ready(&home))
+}
+
+/// What to ask before the speech model downloads.
+#[uniffi::export]
+#[must_use]
+pub fn speech_model_question() -> String {
+    cutlass_ffi::SPEECH_MODEL_QUESTION.to_owned()
+}
+
+/// Download the speech model into the Cutlass folder at `root` and prepare
+/// it. Slow: 2.5 GB, then packing it into the smaller bytes file; call it off
+/// the main thread. Stopped, it keeps what came in for the next try.
+#[uniffi::export]
+pub fn download_speech_model(
+    root: String,
+    progress: Arc<dyn SpeechProgress>,
+) -> Result<(), EditorError> {
+    let home = open_home(&root)?;
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    progress.stage(SpeechStage::Downloading);
+    cutlass_ffi::download_speech_model(
+        &home,
+        &|| stop.load(std::sync::atomic::Ordering::Relaxed),
+        &|done| {
+            if !progress.fraction(done) {
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        },
+        &|| progress.stage(SpeechStage::Preparing),
+    )?;
     Ok(())
 }
 
@@ -1470,6 +1669,93 @@ pub fn delete_project(root: String, project: String) -> Result<(), EditorError> 
     cutlass_ffi::delete_project(&project).map_err(|error| EditorError::from(FfiError::from(error)))
 }
 
+/// One project template in the gallery. `modified_ms` is milliseconds
+/// since 1970.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct TemplateSummary {
+    pub path: String,
+    pub name: String,
+    pub category: String,
+    pub duration_us: i64,
+    /// How many photos or videos it takes.
+    pub slots: u32,
+    pub width: i32,
+    pub height: i32,
+    pub modified_ms: i64,
+}
+
+/// The templates the user saved in the Cutlass folder at `root`, newest
+/// first. A missing root lists nothing.
+#[uniffi::export]
+#[must_use]
+pub fn list_templates(root: String) -> Vec<TemplateSummary> {
+    let Ok(home) = Home::at(root) else {
+        return Vec::new();
+    };
+    cutlass_ffi::list_templates(&home.templates())
+        .into_iter()
+        .map(|template| TemplateSummary {
+            path: template.path.display().to_string(),
+            name: template.name,
+            category: template.category,
+            duration_us: template.duration.0,
+            slots: u32::try_from(template.slots).unwrap_or(u32::MAX),
+            width: template.width,
+            height: template.height,
+            modified_ms: millis(template.modified),
+        })
+        .collect()
+}
+
+/// Save project `project` in the Cutlass folder at `root` as a template
+/// named `name` under `category`, and return the template's folder. A
+/// project with no clip marked as a slot is refused.
+#[uniffi::export]
+pub fn save_as_template(
+    root: String,
+    project: String,
+    name: String,
+    category: String,
+) -> Result<String, EditorError> {
+    let home = open_home(&root)?;
+    let project = PathBuf::from(project);
+    project_in(&home, &project)?;
+    cutlass_ffi::save_as_template(&project, &home.templates(), &name, &category)
+        .map(|path| path.display().to_string())
+        .map_err(|error| EditorError::from(FfiError::from(error)))
+}
+
+/// Start a new project from template `template` in the Cutlass folder at
+/// `root`, and return the new project's folder. The project holds one
+/// thing: the template as a single closed clip, which is never opened or
+/// ungrouped. The template is not changed.
+#[uniffi::export]
+pub fn use_template(root: String, template: String) -> Result<String, EditorError> {
+    let home = open_home(&root)?;
+    let template = PathBuf::from(template);
+    inside(&home.templates(), &template, "template")?;
+    cutlass_ffi::use_template(&template, &home.projects())
+        .map(|path| path.display().to_string())
+        .map_err(|error| EditorError::from(FfiError::from(error)))
+}
+
+/// Delete template `template` in the Cutlass folder at `root`. A folder
+/// that holds no template is refused.
+#[uniffi::export]
+pub fn delete_template(root: String, template: String) -> Result<(), EditorError> {
+    let home = open_home(&root)?;
+    let template = PathBuf::from(template);
+    inside(&home.templates(), &template, "template")?;
+    cutlass_ffi::delete_template(&template)
+        .map_err(|error| EditorError::from(FfiError::from(error)))
+}
+
+fn millis(time: std::time::SystemTime) -> i64 {
+    time.duration_since(UNIX_EPOCH).map_or(0, |since| {
+        i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+    })
+}
+
 /// One line on the About page: a sticker set or a crate the app is built
 /// from.
 #[derive(Clone, Debug, uniffi::Record)]
@@ -1518,13 +1804,20 @@ fn device_audio() -> cutlass_ffi::AudioHost {
 }
 
 fn open_home(root: &str) -> Result<Home, EditorError> {
+    // A project closed a moment ago may still be writing.
+    cutlass_ffi::settle_saves();
     Home::open(root).map_err(|error| EditorError::from(FfiError::from(error)))
 }
 
 /// A project folder must sit directly in the root's projects folder,
 /// named plainly: no `.` or `..` in the path.
 fn project_in(home: &Home, project: &Path) -> Result<(), EditorError> {
-    let plain = project.components().all(|part| {
+    inside(&home.projects(), project, "project")
+}
+
+/// `path` must sit directly in `folder`, named plainly: no `.` or `..`.
+fn inside(folder: &Path, path: &Path, what: &str) -> Result<(), EditorError> {
+    let plain = path.components().all(|part| {
         matches!(
             part,
             std::path::Component::Normal(_)
@@ -1532,14 +1825,11 @@ fn project_in(home: &Home, project: &Path) -> Result<(), EditorError> {
                 | std::path::Component::Prefix(_)
         )
     });
-    if plain && project.parent() == Some(home.projects().as_path()) {
+    if plain && path.parent() == Some(folder) {
         Ok(())
     } else {
         Err(EditorError::Failed {
-            message: format!(
-                "{} is not a project in the Cutlass folder",
-                project.display()
-            ),
+            message: format!("{} is not a {what} in the Cutlass folder", path.display()),
         })
     }
 }
@@ -1547,14 +1837,17 @@ fn project_in(home: &Home, project: &Path) -> Result<(), EditorError> {
 /// One open project.
 ///
 /// Its host lives on a thread of its own. Dropping the editor ends that
-/// thread and waits for it, so the host, its GPU device and its sound are
-/// gone when the drop returns: a process that exits just after cannot tear
-/// down the GPU driver while the host is still closing its device on it.
+/// thread and waits for it, so the host and its sound are gone when the
+/// drop returns. The GPU is the process's, opened once for every project,
+/// and is never closed: a process that exits cannot tear down the GPU
+/// driver while a host is still closing a device on it.
 #[derive(uniffi::Object)]
 pub struct Editor {
     /// `None` only while the editor is dropped.
     jobs: Option<Sender<Job>>,
     host: Option<JoinHandle<()>>,
+    /// The Cutlass folder the project is in, where the speech model is.
+    home: Home,
 }
 
 impl Drop for Editor {
@@ -1584,6 +1877,9 @@ impl Editor {
         let project = PathBuf::from(project);
         project_in(&home, &project)?;
         let cache = home.cache();
+        let looks = home.text_presets_file();
+        let effect_presets = home.effect_presets();
+        let speech_home = home.clone();
         let (jobs, inbox) = mpsc::channel::<Job>();
         let (opened, answer) = mpsc::sync_channel(1);
         let host = std::thread::Builder::new()
@@ -1599,6 +1895,8 @@ impl Editor {
                 let mut host = match host {
                     Ok(mut host) => {
                         host.open_audio(device_audio());
+                        host.keep_looks_file(looks);
+                        host.keep_effects_folder(effect_presets);
                         let _ = opened.send(Ok(()));
                         host
                     }
@@ -1619,7 +1917,32 @@ impl Editor {
         Ok(Arc::new(Self {
             jobs: Some(jobs),
             host: Some(host),
+            home: speech_home,
         }))
+    }
+
+    /// Hear clip `clip_id` with the speech model and place its words as
+    /// caption clips lined up with it: one undo step. Slow (about a third
+    /// of the clip's length on a mid-range phone): call it off the main
+    /// thread. The editor answers other calls meanwhile, and a clip
+    /// changed while it was heard is refused. `progress` hears each stage;
+    /// [`SpeechProgress::fraction`] is not called. The model is let go
+    /// afterwards, so its 0.7 GB is not held while the phone edits.
+    pub fn transcribe(
+        &self,
+        clip_id: String,
+        progress: Arc<dyn SpeechProgress>,
+    ) -> Result<(), EditorError> {
+        let segment = SegmentId::new(clip_id);
+        let hearing = self.run(move |host| host.hearing(&segment))??;
+        progress.stage(SpeechStage::Loading);
+        let model = cutlass_ffi::load_speech_model(&self.home)?;
+        progress.stage(SpeechStage::Listening);
+        let words = hearing.hear(&model);
+        drop(model);
+        let words = words?;
+        self.run(move |host| host.land_caption(&hearing, words))??;
+        Ok(())
     }
 
     /// Read a picked file, copy it into the project, and add it to the
@@ -1854,6 +2177,52 @@ impl Editor {
     /// room, else a new one. One undo step. Returns the clip's id.
     pub fn add_sticker(&self, sticker_id: String, at_us: i64) -> Result<String, EditorError> {
         self.run(move |host| host.add_sticker(&sticker_id, Micros(at_us)))?
+            .map(|id| id.as_str().to_owned())
+            .map_err(EditorError::from)
+    }
+
+    /// Your own stickers, kept in the Cutlass folder for every project.
+    #[must_use]
+    pub fn own_stickers(&self) -> Vec<OwnStickerChoice> {
+        cutlass_ffi::phone_own_stickers(&self.home.stickers())
+            .into_iter()
+            .map(|sticker| OwnStickerChoice {
+                file_name: sticker.file_name,
+                name: sticker.name,
+                path: sticker.path,
+                lottie: sticker.lottie,
+            })
+            .collect()
+    }
+
+    /// Keep the file at `path` as your own sticker. Returns its name.
+    pub fn import_own_sticker(&self, path: String) -> Result<String, EditorError> {
+        cutlass_ffi::import_own_sticker(&self.home.stickers(), Path::new(&path))
+            .map_err(EditorError::from)
+    }
+
+    /// Delete your own sticker `file_name`. Projects keep their copy.
+    pub fn remove_own_sticker(&self, file_name: String) -> Result<(), EditorError> {
+        cutlass_ffi::remove_own_sticker(&self.home.stickers(), &file_name)
+            .map_err(EditorError::from)
+    }
+
+    /// Your own Lottie sticker `file_name`, `side` pixels square.
+    #[must_use]
+    pub fn own_sticker_poster(&self, file_name: String, side: u32) -> Option<Frame> {
+        let picture = cutlass_ffi::own_sticker_poster(&self.home.stickers(), &file_name, side)?;
+        Some(Frame {
+            width: picture.width,
+            height: picture.height,
+            rgba: picture.rgba,
+        })
+    }
+
+    /// Put your own sticker `file_name` at `at_us` as `add_sticker` puts a
+    /// shipped one. One undo step. Returns the clip's id.
+    pub fn add_own_sticker(&self, file_name: String, at_us: i64) -> Result<String, EditorError> {
+        let folder = self.home.stickers();
+        self.run(move |host| host.add_own_sticker(&folder, &file_name, Micros(at_us)))?
             .map(|id| id.as_str().to_owned())
             .map_err(EditorError::from)
     }
@@ -2119,6 +2488,22 @@ impl Editor {
             .map_err(EditorError::from)
     }
 
+    /// Remove the clips picked with Multi-select. One undo step.
+    pub fn remove_clips(&self, clip_ids: Vec<String>) -> Result<(), EditorError> {
+        let ids: Vec<SegmentId> = clip_ids.into_iter().map(SegmentId::new).collect();
+        self.run(move |host| host.remove_clips(&ids))?
+            .map_err(EditorError::from)
+    }
+
+    /// Copy the picked clips to just after the last of them, keeping the
+    /// gaps between them. One undo step. Returns the copies.
+    pub fn duplicate_clips(&self, clip_ids: Vec<String>) -> Result<Vec<String>, EditorError> {
+        let ids: Vec<SegmentId> = clip_ids.into_iter().map(SegmentId::new).collect();
+        self.run(move |host| host.duplicate_clips(&ids))?
+            .map(|copies| copies.iter().map(|id| id.as_str().to_owned()).collect())
+            .map_err(EditorError::from)
+    }
+
     /// Hold the video's frame at `at_us` as a still there. Returns the still.
     pub fn freeze(&self, clip_id: String, at_us: i64) -> Result<String, EditorError> {
         self.run(move |host| host.freeze(&SegmentId::new(clip_id), Micros(at_us)))?
@@ -2190,9 +2575,11 @@ impl Editor {
     }
 
     /// Move the playhead to `time_us`, held inside the project. Playing
-    /// goes on from there.
+    /// goes on from there. It does not wait for the editor: a scrub sends
+    /// one each screen frame and must not stand behind a picture being
+    /// drawn. Calls after it still see the playhead moved, in order.
     pub fn seek(&self, time_us: i64) -> Result<(), EditorError> {
-        self.run(move |host| host.seek(Micros(time_us)))
+        self.post(move |host| host.seek(Micros(time_us)))
     }
 
     /// Move a playing playhead by `elapsed_us` with the heard sound and
@@ -2201,13 +2588,42 @@ impl Editor {
         self.run(move |host| host.tick(elapsed_us).0)
     }
 
+    /// Move a playing playhead by `elapsed_us` and draw the picture there,
+    /// in one call: play asks once per screen frame, and three calls in a
+    /// row would each wait their turn behind the picture before.
+    pub fn play_step(&self, elapsed_us: i64) -> Result<PlayStep, EditorError> {
+        cutlass_ffi::wait_for_gpu();
+        self.run(move |host| {
+            let time = host.tick(elapsed_us);
+            let frame = host.frame(time).ok().map(|picture| Frame {
+                width: picture.width,
+                height: picture.height,
+                rgba: picture.rgba,
+            });
+            PlayStep {
+                time_us: time.0,
+                playing: host.is_playing(),
+                frame,
+            }
+        })
+    }
+
     /// Play stopped at the end, or was never started.
     pub fn is_playing(&self) -> Result<bool, EditorError> {
         self.run(|host| host.is_playing())
     }
 
-    /// The picture at `time_us`.
+    /// Draw pictures no larger than `width` by `height` pixels, the box
+    /// the preview shows them in, in screen pixels; zero draws the whole
+    /// canvas. A phone shows a 4K canvas in a box a tenth its size.
+    pub fn show_preview_at(&self, width: u32, height: u32) -> Result<(), EditorError> {
+        self.run(move |host| host.show_preview_at(width, height))
+    }
+
+    /// The picture at `time_us`. The first one waits for the GPU to open,
+    /// on the calling thread, so the editor answers other calls meanwhile.
     pub fn frame(&self, time_us: i64) -> Result<Frame, EditorError> {
+        cutlass_ffi::wait_for_gpu();
         let picture = self
             .run(move |host| host.frame(Micros(time_us)))?
             .map_err(EditorError::from)?;
@@ -2342,6 +2758,27 @@ impl Editor {
         .map_err(EditorError::from)
     }
 
+    /// Give the clip `side`'s animation `id`, `duration_us` long (a loop's
+    /// is one round), or clear that side with an empty id. One undo step.
+    pub fn set_animation_on(
+        &self,
+        clip_id: String,
+        side: AnimationSide,
+        id: String,
+        duration_us: i64,
+    ) -> Result<(), EditorError> {
+        let id = (!id.is_empty()).then_some(id);
+        self.run(move |host| {
+            host.set_animation_on(
+                &SegmentId::new(clip_id),
+                side.into(),
+                id,
+                Micros(duration_us),
+            )
+        })?
+        .map_err(EditorError::from)
+    }
+
     /// The keyframe button: remove the keyframe under `at_us`, else key the
     /// clip there. One undo step.
     pub fn toggle_keyframe(&self, clip_id: String, at_us: i64) -> Result<(), EditorError> {
@@ -2362,6 +2799,23 @@ impl Editor {
         self.run(move |host| host.stage_move(shift_x, shift_y, pinch, turn))?
             .map(Stage::from)
             .map_err(EditorError::from)
+    }
+
+    /// [`Self::stage_move`] without waiting for the editor: a finger on
+    /// the preview sends one each screen frame, and none should stand
+    /// behind a picture being drawn. Read the box with [`Self::stage`]; a
+    /// later call, ending the gesture among them, runs after it.
+    pub fn stage_drag(
+        &self,
+        shift_x: f64,
+        shift_y: f64,
+        pinch: f64,
+        turn: f64,
+    ) -> Result<(), EditorError> {
+        self.post(move |host| {
+            // A gesture already ended has nothing to move.
+            let _ = host.stage_move(shift_x, shift_y, pinch, turn);
+        })
     }
 
     /// End the preview gesture.
@@ -2699,6 +3153,7 @@ impl Editor {
         options: ExportOptions,
         progress: Arc<dyn ExportProgress>,
     ) -> Result<Exported, EditorError> {
+        cutlass_ffi::wait_for_gpu();
         let exported = self.run(move |host| {
             host.export_with(&PathBuf::from(path), options.into(), &mut |done, total| {
                 progress.progress(done, total)
@@ -2727,9 +3182,11 @@ impl Editor {
             .map_err(EditorError::from)
     }
 
-    /// Write the draft into the project folder.
+    /// Write the draft into the project folder, on a thread of its own:
+    /// the call does not wait for the disk. A write that failed is answered
+    /// by the next save. Closing the project waits for the last write.
     pub fn save(&self) -> Result<(), EditorError> {
-        self.run(PhoneHost::save)?.map_err(EditorError::from)
+        self.run(PhoneHost::save_soon)?.map_err(EditorError::from)
     }
 }
 
@@ -2743,6 +3200,16 @@ impl Editor {
     }
 
     /// Run `job` on the host's thread and wait for its answer.
+    /// Send `job` to the editor's thread without waiting for it. Jobs run
+    /// in the order they are sent, so a later call sees what it did.
+    fn post(&self, job: impl FnOnce(&mut PhoneHost) + Send + 'static) -> Result<(), EditorError> {
+        self.jobs
+            .as_ref()
+            .ok_or_else(closed)?
+            .send(Box::new(job))
+            .map_err(|_| closed())
+    }
+
     fn run<T: Send + 'static>(
         &self,
         job: impl FnOnce(&mut PhoneHost) -> T + Send + 'static,
@@ -2786,8 +3253,8 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     use super::{
-        Editor, LaneKind, create_project, delete_project, duplicate_project, list_projects,
-        rename_project, start,
+        Editor, LaneKind, create_project, delete_project, delete_template, duplicate_project,
+        list_projects, list_templates, rename_project, save_as_template, start, use_template,
     };
 
     struct Temp(PathBuf);
@@ -3135,7 +3602,12 @@ mod tests {
             ToolBar::FilterClip,
             ToolBar::AdjustClip,
             ToolBar::OtherClip,
+            ToolBar::StickerClip,
             ToolBar::ShapeClip,
+            ToolBar::TemplateClip,
+            ToolBar::CompoundClip,
+            ToolBar::CaptionClip,
+            ToolBar::Picked,
             ToolBar::Audio,
             ToolBar::Text,
             ToolBar::Effects,
@@ -3298,6 +3770,46 @@ mod tests {
             );
         }
         assert!(temp.0.join("Cutlass/Projects").is_dir());
+    }
+
+    #[test]
+    fn a_project_without_slots_is_not_saved_as_a_template() {
+        let temp = Temp::new();
+        let root = temp.root();
+        assert!(list_templates(root.clone()).is_empty());
+        let made = create_project(root.clone()).unwrap();
+        let Err(error) = save_as_template(root.clone(), made, "Trip".to_owned(), String::new())
+        else {
+            panic!("a project with no slot was saved");
+        };
+        assert!(error.to_string().contains("slot"), "{error}");
+        assert!(list_templates(root).is_empty());
+        assert!(!temp.0.join("Cutlass/Templates/Trip").exists());
+    }
+
+    #[test]
+    fn a_template_outside_the_templates_folder_is_refused() {
+        let temp = Temp::new();
+        let root = temp.root();
+        let project = create_project(root.clone()).unwrap();
+        let templates = format!("{root}/Templates");
+        for outside in [
+            project.clone(),
+            root.clone(),
+            format!("{templates}/.."),
+            format!("{templates}/./x"),
+        ] {
+            assert!(
+                use_template(root.clone(), outside.clone()).is_err(),
+                "{outside}"
+            );
+            assert!(
+                delete_template(root.clone(), outside.clone()).is_err(),
+                "{outside}"
+            );
+        }
+        assert!(std::path::Path::new(&project).is_dir());
+        assert_eq!(list_projects(root).len(), 1);
     }
 
     #[test]

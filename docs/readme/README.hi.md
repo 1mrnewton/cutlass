@@ -41,6 +41,8 @@ Cutlass एक टाइमलाइन वीडियो एडिटर ह�
 | macOS, Apple silicon | [Cutlass.dmg](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass.dmg) |
 | Windows, 64-बिट | [Cutlass-setup.exe](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass-setup.exe) |
 | Linux, x86_64 | [Cutlass-x86_64.AppImage](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass-x86_64.AppImage) |
+| iPhone, iPad | [App Store](https://apps.apple.com/app/id6835591495) |
+| Android | [Google Play](https://play.google.com/store/apps/details?id=com.scytheralpha.cutlassapp) |
 
 [रिलीज़](https://github.com/1mrnewton/cutlass/releases) पेज पर हर फ़ाइल के साथ एक `.sha256` चेकसम रखा है। इंस्टॉल होने के बाद Cutlass नई रिलीज़ खुद जाँचता है: मेनू में **Check for updates…**।
 
@@ -127,7 +129,7 @@ Cutlass अभी नया है। ऐप में जो फ़ीचर �
 - **ट्रैकिंग।** टेक्स्ट, स्टिकर और मास्क जो किसी विषय के पीछे चलें।
 - **और भाषाओं में कैप्शन।**
 - **असिस्टेंट के लिए होस्ट किया हुआ मॉडल।** आज यह लोकल मॉडल इस्तेमाल करता है।
-- **फ़ोन।** iOS और Android ऐप [`apps`](../../apps) में हैं और वही Rust कोर साझा करते हैं, पर डेस्कटॉप पहले आता है।
+- **फ़ोन।** iOS और Android ऐप [`apps`](../../apps) में हैं और वही Rust कोर साझा करते हैं, पर अभी वे डेस्कटॉप से कम काम करते हैं।
 
 जिस फ़ाइल से गड़बड़ हुई, उसके साथ भेजी गई बग रिपोर्ट सबसे काम की चीज़ है जो आप भेज सकते हैं। [एक issue खोलिए](https://github.com/1mrnewton/cutlass/issues)।
 

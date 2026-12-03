@@ -100,7 +100,7 @@ fn put_shape(
     }
     if let Some(track) = draft.tracks.iter().find(|track| &track.id == track_id) {
         if !matches!(track.kind, TrackType::Sticker) {
-            return Err(EditError::TrackKind);
+            return Err(super::track::wrong_row(&track.kind, &TrackType::Sticker));
         }
         ensure_unlocked(track.attribute)?;
     } else {
@@ -151,6 +151,32 @@ pub fn set_shape_fill(
     let shape = &mut draft.materials.shapes[index];
     shape.color = color.to_owned();
     shape.global_alpha = opacity;
+    Ok(())
+}
+
+/// Run the fill from its colour to `gradient`'s end, or make it flat with
+/// `None`. The end must be a colour and the angle a number.
+pub fn set_shape_gradient(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    gradient: Option<&cutlass_model::ShapeGradient>,
+) -> Result<(), EditError> {
+    let index = own_shape(draft, segment_id)?;
+    let gradient = match gradient {
+        Some(gradient) => {
+            let end = shape_color(&gradient.end)?;
+            if end.is_empty() || !gradient.angle.is_finite() {
+                return Err(EditError::ShapeStyle);
+            }
+            Some(cutlass_model::ShapeGradient {
+                radial: gradient.radial,
+                end: end.to_owned(),
+                angle: gradient.angle.rem_euclid(360.0),
+            })
+        }
+        None => None,
+    };
+    draft.materials.shapes[index].fill_gradient = gradient;
     Ok(())
 }
 
@@ -230,6 +256,20 @@ pub fn set_shape_shadow(
     shape.shadow_distance = distance;
     shape.shadow_angle = angle;
     shape.shadow_alpha = opacity;
+    Ok(())
+}
+
+/// Fade the edge out over `softness` canvas pixels; 0 makes it hard.
+pub fn set_shape_softness(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    softness: f64,
+) -> Result<(), EditError> {
+    let index = own_shape(draft, segment_id)?;
+    if !(0.0..=cutlass_model::MAX_SHAPE_SOFTNESS).contains(&softness) {
+        return Err(EditError::ShapeStyle);
+    }
+    draft.materials.shapes[index].softness = softness;
     Ok(())
 }
 
@@ -345,6 +385,52 @@ mod tests {
     }
 
     #[test]
+    fn a_gradient_is_stored_with_its_angle_in_a_turn_and_none_makes_it_flat() {
+        let mut draft = placed(ShapeKind::Rectangle);
+        let seg = SegmentId::new("seg");
+        let gradient = cutlass_model::ShapeGradient {
+            radial: false,
+            end: "#FF0000".to_owned(),
+            angle: -90.0,
+        };
+        set_shape_gradient(&mut draft, &seg, Some(&gradient)).unwrap();
+        let stored = draft.materials.shapes[0].fill_gradient.clone().unwrap();
+        assert!((stored.angle - 270.0).abs() < f64::EPSILON);
+        assert!(!stored.end.is_empty());
+        for wrong in [
+            cutlass_model::ShapeGradient {
+                end: String::new(),
+                ..gradient.clone()
+            },
+            cutlass_model::ShapeGradient {
+                angle: f64::NAN,
+                ..gradient.clone()
+            },
+        ] {
+            assert!(set_shape_gradient(&mut draft, &seg, Some(&wrong)).is_err());
+        }
+        assert!(draft.materials.shapes[0].fill_gradient.is_some());
+        set_shape_gradient(&mut draft, &seg, None).unwrap();
+        assert_eq!(draft.materials.shapes[0].fill_gradient, None);
+    }
+
+    #[test]
+    fn softness_is_stored_in_range_and_zero_makes_the_edge_hard() {
+        let mut draft = placed(ShapeKind::Circle);
+        let seg = SegmentId::new("seg");
+        set_shape_softness(&mut draft, &seg, 120.0).unwrap();
+        assert!((draft.materials.shapes[0].softness - 120.0).abs() < f64::EPSILON);
+        for wrong in [-1.0, 513.0, f64::NAN] {
+            assert_eq!(
+                set_shape_softness(&mut draft, &seg, wrong),
+                Err(EditError::ShapeStyle)
+            );
+        }
+        set_shape_softness(&mut draft, &seg, 0.0).unwrap();
+        assert!(draft.materials.shapes[0].softness.abs() < f64::EPSILON);
+    }
+
+    #[test]
     fn a_shape_goes_on_a_sticker_row_and_takes_its_style() {
         let mut draft = placed(ShapeKind::Rectangle);
         let row = draft
@@ -430,7 +516,17 @@ mod tests {
                 TimeRange::new(0, 1_000_000),
                 ShapeKind::Circle,
             ),
-            Err(EditError::TrackKind)
+            Err(EditError::RowKind {
+                row: "video",
+                wants: "sticker"
+            })
         );
+        // The refusal says where the shape goes.
+        let said = EditError::RowKind {
+            row: "video",
+            wants: "sticker",
+        }
+        .to_string();
+        assert!(said.contains("goes on a sticker row"), "{said}");
     }
 }

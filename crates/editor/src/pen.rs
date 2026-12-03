@@ -11,7 +11,22 @@
 //! measures them. [`PenPath::finish`] turns them into the shape's own
 //! frame for a [`cutlass_session::Request::DrawShape`].
 
-use cutlass_model::ShapePoint;
+use cutlass_model::{
+    Draft, MaterialId, Micros, SHAPE_LINE_WIDTH, SegmentId, ShapePoint, TrackId, TrackType,
+};
+use cutlass_session::Request;
+
+use crate::{STICKER_LENGTH, free_row};
+
+/// A freehand stroke's width in canvas pixels: thinnest, thickest and the
+/// width a pen starts at.
+pub const STROKE_WIDTHS: (f64, f64, f64) = (2.0, 40.0, SHAPE_LINE_WIDTH);
+
+/// The colours the draw tools offer, as `#RRGGBB`, white first.
+pub const STROKE_COLORS: [&str; 12] = [
+    "#FFFFFF", "#000000", "#808080", "#E5484D", "#F76B15", "#FFC53D", "#46A758", "#12A594",
+    "#0090FF", "#6E56CF", "#D6409F", "#8D6E63",
+];
 
 /// How far, in canvas pixels, a drag has to go before it pulls handles
 /// rather than leaving a corner.
@@ -231,6 +246,54 @@ pub fn freehand(trace: &[[f64; 2]], canvas: (i32, i32)) -> Option<Vec<ShapePoint
     path.finish(canvas).map(|(points, _)| points)
 }
 
+/// The requests that put a freehand stroke through `trace`, canvas pixels
+/// from the top left, y down, at `at` as a smooth line on the first sticker
+/// row with room (a new row when none has), `color` (`#RRGGBB`) and `width`
+/// canvas pixels wide within [`STROKE_WIDTHS`], with the new clip's id.
+/// `fresh` makes an unused id from a prefix. None for a stroke that does
+/// not go anywhere.
+pub fn stroke_requests(
+    draft: &Draft,
+    trace: &[[f64; 2]],
+    at: Micros,
+    color: &str,
+    width: f64,
+    fresh: &mut dyn FnMut(&str) -> String,
+) -> Option<(Vec<Request>, SegmentId)> {
+    let canvas = (draft.canvas_config.width, draft.canvas_config.height);
+    let points = freehand(trace, canvas)?;
+    let start = Micros(at.0.max(0));
+    // A shape opens its sticker row itself when the row is new.
+    let track_id = free_row(draft, TrackType::Sticker, start, STICKER_LENGTH)
+        .unwrap_or_else(|| TrackId::new(fresh("track")));
+    let segment_id = SegmentId::new(fresh("seg"));
+    let (thinnest, thickest, _) = STROKE_WIDTHS;
+    let width = if width.is_finite() {
+        width.clamp(thinnest, thickest)
+    } else {
+        STROKE_WIDTHS.2
+    };
+    let requests = vec![
+        Request::DrawShape {
+            track_id,
+            segment_id: segment_id.clone(),
+            material_id: MaterialId::new(fresh("shape")),
+            start,
+            duration: STICKER_LENGTH,
+            points,
+            closed: false,
+        },
+        Request::SetShapeStroke {
+            segment_id: segment_id.clone(),
+            color: color.to_owned(),
+            width,
+            opacity: 1.0,
+            style: 0,
+        },
+    ];
+    Some((requests, segment_id))
+}
+
 /// Mark the points between `from` and `to` to drop where they sit within
 /// [`FREEHAND_TOLERANCE`] of the line between them (Ramer-Douglas-Peucker).
 fn thin(trace: &[[f64; 2]], from: usize, to: usize, kept: &mut [bool]) {
@@ -278,6 +341,49 @@ fn distance(a: [f64; 2], b: [f64; 2]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stroke_lands_as_an_open_line_on_a_sticker_row_in_its_colour_and_width() {
+        use cutlass_model::{MaterialRef, TrackFlag};
+        use cutlass_session::Session;
+
+        let mut draft = Draft::empty("D");
+        draft.canvas_config.width = 400;
+        draft.canvas_config.height = 200;
+        let mut next = 0;
+        let mut fresh = |prefix: &str| {
+            next += 1;
+            format!("{prefix}-{next}")
+        };
+        let trace: Vec<[f64; 2]> = (0..=20).map(|x| [f64::from(x) * 10.0, 50.0]).collect();
+        let (requests, segment_id) =
+            stroke_requests(&draft, &trace, Micros(-5), "#E5484D", 400.0, &mut fresh).unwrap();
+        let mut session = Session::open(draft.clone());
+        session.apply(0, &requests).unwrap();
+        let after = session.draft();
+        let row = after
+            .tracks
+            .iter()
+            .find(|track| track.kind == TrackType::Sticker)
+            .expect("a sticker row");
+        assert_eq!(row.flag, TrackFlag::None);
+        let clip = &row.segments[0];
+        assert_eq!(clip.id, segment_id);
+        // Before zero is at zero.
+        assert_eq!(clip.target.start, Micros(0));
+        assert_eq!(clip.target.duration, STICKER_LENGTH);
+        let Some(MaterialRef::Shape(shape)) = after.materials.get(clip.material_id.as_str()) else {
+            panic!("a shape");
+        };
+        assert_eq!(shape.border_color, "#E5484D");
+        // Wider than the thickest is the thickest.
+        assert!((shape.border_width - STROKE_WIDTHS.1).abs() < 1e-9);
+        // A stroke that goes nowhere places nothing.
+        assert!(
+            stroke_requests(&draft, &[[5.0, 5.0]], Micros(0), "#FFFFFF", 8.0, &mut fresh).is_none()
+        );
+        assert!(STROKE_COLORS.iter().all(|color| color.len() == 7));
+    }
 
     #[test]
     fn a_freehand_stroke_keeps_the_points_that_shape_it_and_runs_smoothly() {

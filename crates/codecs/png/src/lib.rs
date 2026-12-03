@@ -24,6 +24,14 @@ mod zlib;
 mod tests;
 
 pub use decode::PngDecoder;
+
+/// Raw deflate (RFC 1951, no zlib header or trailer) inflated, as a zip
+/// entry stores it: `None` when it is cut short, malformed or would come
+/// out larger than `limit` bytes.
+#[must_use]
+pub fn inflate_raw(src: &[u8], limit: usize) -> Option<Vec<u8>> {
+    zlib::inflate_raw(src, limit).ok()
+}
 pub use encode::PngEncoder;
 
 use cutlass_decode::{CodecError, CodecId, CodecParams, DecodeFactory, Decoder};

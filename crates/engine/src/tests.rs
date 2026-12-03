@@ -362,6 +362,8 @@ fn export_returns_the_still_and_playback_does_not_decode() {
         panic!("cpu picture");
     };
     assert_eq!(again.rgba(), bytes.rgba());
+    // The still is made into a picture once and shared after that.
+    assert!(std::ptr::eq(again.rgba(), bytes.rgba()));
     assert_eq!(export.decodes(), 1);
     assert!(matches!(export.sample(Micros(0)), Sample::Ready(_)));
 
@@ -1372,23 +1374,7 @@ impl Decoder for Ramp {
                 what: "marked packet",
             });
         }
-        let samples = (0..RAMP_FRAMES)
-            .map(|index| ramp_at(packet.pts + index))
-            .collect();
-        let pcm = cutlass_codec::access::Pcm::from_f32(
-            48_000,
-            cutlass_codec::access::ChannelLayout::mono(),
-            samples,
-        )
-        .map_err(|_| CodecError::Limit { what: "pcm" })?;
-        Ok(vec![Output::Audio(cutlass_decode::AudioOutput {
-            pcm,
-            pts: packet.pts,
-            timescale: packet.timescale,
-            skip_leading: 0,
-            skip_trailing: 0,
-            concealed: false,
-        })])
+        Ok(vec![ramp_buffer(packet.pts, packet.timescale)?])
     }
 
     fn drain(&mut self) -> Result<Vec<Output>, CodecError> {
@@ -1400,6 +1386,63 @@ impl Decoder for Ramp {
 
 fn ramp_at(tick: i64) -> f32 {
     tick as f32 / 100_000.0
+}
+
+/// One packet's worth of the ramp from stream tick `pts`.
+fn ramp_buffer(pts: i64, timescale: u32) -> Result<Output, CodecError> {
+    let samples = (0..RAMP_FRAMES).map(|index| ramp_at(pts + index)).collect();
+    let pcm = cutlass_codec::access::Pcm::from_f32(
+        48_000,
+        cutlass_codec::access::ChannelLayout::mono(),
+        samples,
+    )
+    .map_err(|_| CodecError::Limit { what: "pcm" })?;
+    Ok(Output::Audio(cutlass_decode::AudioOutput {
+        pcm,
+        pts,
+        timescale,
+        skip_leading: 0,
+        skip_trailing: 0,
+        concealed: false,
+    }))
+}
+
+/// A ramp decoder that answers each packet with the one before it, as
+/// Media Foundation's AAC decoder holds one frame back. A drain gives the
+/// held packet and then one packet past it, as the Rust AAC decoder flushes
+/// its overlap after the last frame.
+struct Lagging(Option<(i64, u32)>);
+
+impl Decoder for Lagging {
+    fn codec(&self) -> CodecId {
+        CodecId::Pcm
+    }
+
+    fn push(&mut self, packet: &Packet) -> Result<Vec<Output>, CodecError> {
+        self.0
+            .replace((packet.pts, packet.timescale))
+            .map(|(pts, timescale)| ramp_buffer(pts, timescale))
+            .into_iter()
+            .collect()
+    }
+
+    fn drain(&mut self) -> Result<Vec<Output>, CodecError> {
+        let Some((pts, timescale)) = self.0.take() else {
+            return Ok(Vec::new());
+        };
+        Ok(vec![
+            ramp_buffer(pts, timescale)?,
+            ramp_buffer(pts + RAMP_FRAMES, timescale)?,
+        ])
+    }
+
+    fn reset(&mut self) {
+        self.0 = None;
+    }
+}
+
+fn open_lagging_decoder(_params: &CodecParams) -> Result<Box<dyn Decoder>, CodecError> {
+    Ok(Box::new(Lagging(None)))
 }
 
 fn open_ramp_decoder(_params: &CodecParams) -> Result<Box<dyn Decoder>, CodecError> {
@@ -1502,6 +1545,233 @@ fn a_refused_audio_packet_is_silence_and_later_sound_keeps_its_time() {
     let mut media = readers.open(&fixture("pattern.jpg")).expect("open");
     let later = media.audio_from(Micros(70_000), 960).expect("seek");
     assert_eq!(later.as_f32().expect("f32"), &ramp_expected(3_360, 960)[..]);
+}
+
+/// Ten ramp packets at 48 kHz around 3800 valid samples: 600 of priming
+/// before them, stated as the stream's edit and trim, and `padding` after.
+fn primed(indexed: bool, padding: Option<u64>) -> Result<Box<dyn Demux>, OpenError> {
+    let bad = |message: &str| OpenError::Source {
+        message: message.to_owned(),
+    };
+    let scale = Timescale::new(48_000);
+    let params = StreamParams::try_audio(StreamCodec::Known(CodecId::Pcm), 48_000, 1, Vec::new())
+        .map_err(|_| bad("params"))?;
+    let edit = cutlass_container::Edit::try_new(Some(600), 3_800, 1, 1).map_err(|_| bad("edit"))?;
+    let stream = Stream::new(
+        TrackId::new(1),
+        params,
+        scale,
+        None,
+        vec![edit],
+        Trim::new(Some(600), padding),
+    );
+    let mut packets = Vec::new();
+    for index in 0..10_i64 {
+        let pts = index * RAMP_FRAMES;
+        let timestamp =
+            Timestamp::try_new(Some(pts), Some(pts), Some(RAMP_FRAMES)).map_err(|_| bad("time"))?;
+        packets.push(
+            FilePacket::try_new(1, vec![0], timestamp, scale, true).map_err(|_| bad("packet"))?,
+        );
+    }
+    Ok(Box::new(Scripted {
+        streams: vec![stream],
+        packets,
+        cursor: 0,
+        cancelled: false,
+        lands: true,
+        indexed,
+    }))
+}
+
+fn open_primed(_path: &Path) -> Result<Box<dyn Demux>, OpenError> {
+    primed(true, Some(400))
+}
+
+fn open_primed_unindexed(_path: &Path) -> Result<Box<dyn Demux>, OpenError> {
+    primed(false, Some(400))
+}
+
+fn open_primed_unpadded(_path: &Path) -> Result<Box<dyn Demux>, OpenError> {
+    primed(true, None)
+}
+
+fn ramp(from: i64, to: i64) -> Vec<f32> {
+    (from..to).map(ramp_at).collect()
+}
+
+fn primed_readers(
+    open: fn(&Path) -> Result<Box<dyn Demux>, OpenError>,
+    decoder: fn(&CodecParams) -> Result<Box<dyn Decoder>, CodecError>,
+) -> ReaderFactory {
+    let mut readers = ReaderFactory::new();
+    readers.register_container(probe_script, open);
+    readers.decoders_mut().register(CodecId::Pcm, decoder);
+    readers
+}
+
+/// A decoder that returns the padding after the last valid sample, as the
+/// AAC one does, is cut there: the first sample heard is the first valid
+/// one and the last is the last valid one, in one window, in joined
+/// windows, after a seek, and in the stated duration.
+#[test]
+fn sound_starts_after_the_priming_and_ends_before_the_stated_padding() {
+    let readers = primed_readers(open_primed, open_ramp_decoder);
+    let path = fixture("pattern.jpg");
+    let scale = Timescale::new(48_000);
+
+    let mut media = readers.open(&path).expect("open");
+    assert_eq!(
+        media.info().duration,
+        Some(ticks_to_micros(3_800, scale).expect("micros"))
+    );
+    let whole = media.audio_from(Micros(0), 7_200).expect("window");
+    assert_eq!(whole.as_f32().expect("f32"), &ramp(600, 4_400)[..]);
+
+    let mut media = readers.open(&path).expect("open");
+    let mut joined = Vec::new();
+    for window in 0..8_i64 {
+        let pcm = media
+            .audio_from(Micros(window * 10_000), 480)
+            .expect("window");
+        joined.extend_from_slice(pcm.as_f32().expect("f32"));
+    }
+    assert_eq!(joined, ramp(600, 4_400));
+
+    // Sample 3696 of the valid ones: 104 are left.
+    let mut media = readers.open(&path).expect("open");
+    let tail = media.audio_from(Micros(77_000), 480).expect("seek");
+    assert_eq!(tail.as_f32().expect("f32"), &ramp(4_296, 4_400)[..]);
+
+    // Read packet by packet, the priming is the caller's to drop. The
+    // padding is still not handed out.
+    let mut media = readers.open(&path).expect("open");
+    let mut pulled = Vec::new();
+    while let Some(ready) = media.pull_audio().expect("pull") {
+        pulled.extend_from_slice(ready.pcm.as_f32().expect("f32"));
+    }
+    assert_eq!(pulled, ramp(0, 4_400));
+}
+
+/// The cut needs both the stated padding and an indexed end to count it
+/// back from. Without either the stream plays to its last packet.
+#[test]
+fn sound_with_no_stated_padding_or_no_index_plays_to_its_last_packet() {
+    let path = fixture("pattern.jpg");
+    for open in [open_primed_unindexed, open_primed_unpadded] {
+        let readers = primed_readers(open, open_ramp_decoder);
+        let mut media = readers.open(&path).expect("open");
+        assert_eq!(
+            media.info().duration,
+            Some(ticks_to_micros(4_200, Timescale::new(48_000)).expect("micros"))
+        );
+        let whole = media.audio_from(Micros(0), 7_200).expect("window");
+        assert_eq!(whole.as_f32().expect("f32"), &ramp(600, 4_800)[..]);
+    }
+}
+
+/// A decoder that holds the last packet's sound back, as Media
+/// Foundation's AAC decoder does, gives it up at the end of the stream: the
+/// last packet is heard in one window, packet by packet, in joined windows
+/// and after a seek, and the stated padding is still cut from it. What the
+/// drain flushes past the last packet is not heard.
+#[test]
+fn a_decoder_that_holds_the_last_packet_back_gives_it_up_at_the_end() {
+    let path = fixture("pattern.jpg");
+    let readers = primed_readers(open_primed_unpadded, open_lagging_decoder);
+    let mut media = readers.open(&path).expect("open");
+    let whole = media.audio_from(Micros(0), 7_200).expect("window");
+    assert_eq!(whole.as_f32().expect("f32"), &ramp(600, 4_800)[..]);
+    // A seek back after the drain decodes again from the start.
+    let again = media.audio_from(Micros(0), 480).expect("seek back");
+    assert_eq!(again.as_f32().expect("f32"), &ramp(600, 1_080)[..]);
+
+    let mut media = readers.open(&path).expect("open");
+    let mut pulled = Vec::new();
+    while let Some(ready) = media.pull_audio().expect("pull") {
+        pulled.extend_from_slice(ready.pcm.as_f32().expect("f32"));
+    }
+    assert_eq!(pulled, ramp(0, 4_800));
+
+    let readers = primed_readers(open_primed, open_lagging_decoder);
+    let mut media = readers.open(&path).expect("open");
+    let mut joined = Vec::new();
+    for window in 0..8_i64 {
+        let pcm = media
+            .audio_from(Micros(window * 10_000), 480)
+            .expect("window");
+        joined.extend_from_slice(pcm.as_f32().expect("f32"));
+    }
+    assert_eq!(joined, ramp(600, 4_400));
+    let mut media = readers.open(&path).expect("open");
+    let tail = media.audio_from(Micros(77_000), 480).expect("seek");
+    assert_eq!(tail.as_f32().expect("f32"), &ramp(4_296, 4_400)[..]);
+}
+
+/// A decoder whose first packet after open or a reset comes out wrong, as
+/// a transform codec's does with no packet before it to overlap.
+struct Cold(bool);
+
+impl Decoder for Cold {
+    fn codec(&self) -> CodecId {
+        CodecId::Pcm
+    }
+
+    fn push(&mut self, packet: &Packet) -> Result<Vec<Output>, CodecError> {
+        let cold = std::mem::take(&mut self.0);
+        let samples = (0..RAMP_FRAMES)
+            .map(|index| {
+                if cold {
+                    9.0
+                } else {
+                    ramp_at(packet.pts + index)
+                }
+            })
+            .collect();
+        let pcm = cutlass_codec::access::Pcm::from_f32(
+            48_000,
+            cutlass_codec::access::ChannelLayout::mono(),
+            samples,
+        )
+        .map_err(|_| CodecError::Limit { what: "pcm" })?;
+        Ok(vec![Output::Audio(cutlass_decode::AudioOutput {
+            pcm,
+            pts: packet.pts,
+            timescale: packet.timescale,
+            skip_leading: 0,
+            skip_trailing: 0,
+            concealed: false,
+        })])
+    }
+
+    fn drain(&mut self) -> Result<Vec<Output>, CodecError> {
+        Ok(Vec::new())
+    }
+
+    fn reset(&mut self) {
+        self.0 = true;
+    }
+}
+
+fn open_cold_decoder(_params: &CodecParams) -> Result<Box<dyn Decoder>, CodecError> {
+    Ok(Box::new(Cold(true)))
+}
+
+/// A read at the stream's start decodes the priming packets before it, so
+/// the decoder is warm for the first valid sample. The priming straddles
+/// packet 1: a seek to the packet that holds the first valid sample would
+/// hand out that packet cold.
+#[test]
+fn the_priming_packets_warm_the_decoder_for_the_first_sample() {
+    let readers = primed_readers(open_primed, open_cold_decoder);
+    let path = fixture("pattern.jpg");
+    let mut media = readers.open(&path).expect("open");
+    let head = media.audio_from(Micros(0), 960).expect("head");
+    assert_eq!(head.as_f32().expect("f32"), &ramp(600, 1_560)[..]);
+    // A seek inside the pre-roll's reach of the start does the same.
+    let mut media = readers.open(&path).expect("open");
+    let near = media.audio_from(Micros(1_000), 480).expect("near");
+    assert_eq!(near.as_f32().expect("f32"), &ramp(648, 1_128)[..]);
 }
 
 /// A 16-bit WAVEFORMATEXTENSIBLE file with `channels` interleaved channels

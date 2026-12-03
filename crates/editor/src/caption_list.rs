@@ -41,6 +41,19 @@ pub enum CaptionListMiss {
     NoRoom,
 }
 
+impl CaptionListMiss {
+    /// Why, in the words every shell shows.
+    #[must_use]
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::NotCaption => "that clip is not a caption",
+            Self::Empty => "a caption needs a word; delete it instead",
+            Self::TooLong => "that line is too long to match its words",
+            Self::NoRoom => "there is no room after this caption",
+        }
+    }
+}
+
 fn lane_of<'a>(draft: &'a Draft, segment_id: &SegmentId) -> Option<&'a Track> {
     draft.tracks.iter().find(|track| {
         track
@@ -180,6 +193,38 @@ pub fn caption_text_request(
     }
     let words = rematched(&words, text, target.duration.0 / 1_000)?;
     Ok(Some(Request::SetWords { material_id, words }))
+}
+
+/// The requests that rewrite caption `segment_id`'s words in `case`, each
+/// word keeping its time; with `all`, every caption on its lane. Like any
+/// caption word edit, the recognized words take the new case too. A
+/// caption already in that case asks for nothing.
+pub fn caption_case_requests(
+    draft: &Draft,
+    segment_id: &SegmentId,
+    case: crate::LetterCase,
+    all: bool,
+) -> Result<Vec<Request>, CaptionListMiss> {
+    let clips: Vec<SegmentId> = if all {
+        caption_rows(draft, segment_id)
+            .into_iter()
+            .map(|row| row.segment_id)
+            .collect()
+    } else {
+        vec![segment_id.clone()]
+    };
+    let mut requests = Vec::new();
+    for clip in &clips {
+        let (material_id, words, _) = caption_words(draft, clip)?;
+        let cased = crate::cased_words(&words, case);
+        if cased != words {
+            requests.push(Request::SetWords {
+                material_id,
+                words: cased,
+            });
+        }
+    }
+    Ok(requests)
 }
 
 /// The requests that add a caption after `segment_id`, looking like it.
@@ -619,6 +664,40 @@ mod tests {
         assert_eq!(rows_matching(&rows, ""), [0, 1, 2]);
         assert!(rows_matching(&rows, "zzz").is_empty());
         assert!(caption_rows(session.draft(), &SegmentId::new("nobody")).is_empty());
+    }
+
+    #[test]
+    fn a_case_rewrites_one_caption_or_the_lane_and_keeps_the_times() {
+        let mut session = session();
+        let id = first(&session);
+        let before = session.draft().texts_words(&id);
+        let one =
+            caption_case_requests(session.draft(), &id, crate::LetterCase::Upper, false).unwrap();
+        assert_eq!(one.len(), 1);
+        session.apply(1, &one).unwrap();
+        let after = session.draft().texts_words(&id);
+        assert_eq!(after.text, ["ONE", "TWO"]);
+        assert_eq!(after.start_time, before.start_time);
+        assert_eq!(after.end_time, before.end_time);
+        let rows = caption_rows(session.draft(), &id);
+        assert_eq!(ids(&rows), ["ONE TWO", "three", "four five"]);
+        // The lane at once; the caption already in case asks for nothing.
+        let all =
+            caption_case_requests(session.draft(), &id, crate::LetterCase::Upper, true).unwrap();
+        assert_eq!(all.len(), 2);
+        session.apply(session.revision(), &all).unwrap();
+        let rows = caption_rows(session.draft(), &id);
+        assert_eq!(ids(&rows), ["ONE TWO", "THREE", "FOUR FIVE"]);
+        // A clip that is not a caption is refused.
+        assert_eq!(
+            caption_case_requests(
+                session.draft(),
+                &SegmentId::new("nobody"),
+                crate::LetterCase::Upper,
+                false
+            ),
+            Err(CaptionListMiss::NotCaption)
+        );
     }
 
     #[test]

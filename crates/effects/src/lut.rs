@@ -246,6 +246,30 @@ pub struct ClipLut {
     pub name: String,
     pub lut: Lut,
     pub strength: f32,
+    /// Skin colours are held back from the table, so faces stay natural.
+    pub protect_skin: bool,
+}
+
+/// The key on a LUT material's params that holds Protect skin tone.
+pub const PROTECT_SKIN: &str = "protect_skin";
+
+/// How much `colour` (straight, 0 to 1) reads as skin, from 0 to 1: its
+/// blue and red difference inside the box skin falls in, Cb 77 to 120 and
+/// Cr 137 to 173 out of 255, fading out over 6 steps past each edge.
+/// Greys, with both at the middle, are outside it. The WGSL's
+/// `colour_skin` is the same sum.
+#[must_use]
+pub fn skin_weight(colour: [f32; 3]) -> f32 {
+    let [r, g, b] = colour;
+    let cb = (0.5 - 0.168_736 * r - 0.331_264 * g + 0.5 * b) * 255.0;
+    let cr = (0.5 + 0.5 * r - 0.418_688 * g - 0.081_312 * b) * 255.0;
+    let inside = |value: f32, low: f32, high: f32| {
+        let feather = 6.0;
+        ((value - (low - feather)) / feather)
+            .min(((high + feather) - value) / feather)
+            .clamp(0.0, 1.0)
+    };
+    inside(cb, 77.0, 120.0) * inside(cr, 137.0, 173.0)
 }
 
 impl ClipLut {
@@ -262,8 +286,13 @@ impl ClipLut {
             }
             let colour = [0, 1, 2].map(|index| (f32::from(pixel[index]) / 255.0 / alpha).min(1.0));
             let mapped = self.lut.sample(colour);
+            let mix = if self.protect_skin {
+                strength * (1.0 - skin_weight(colour))
+            } else {
+                strength
+            };
             for index in 0..3 {
-                let value = colour[index] + (mapped[index] - colour[index]) * strength;
+                let value = colour[index] + (mapped[index] - colour[index]) * mix;
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let byte = (value.clamp(0.0, 1.0) * alpha * 255.0).round() as u8;
                 pixel[index] = byte;
@@ -285,10 +314,16 @@ pub fn segment_lut(draft: &Draft, segment: &Segment) -> Option<ClipLut> {
         let lut = Lut::from_params(effect.adjust_params.as_ref()?)?;
         #[allow(clippy::cast_possible_truncation)]
         let strength = effect.value.unwrap_or(1.0) as f32;
+        let params = effect.adjust_params.as_ref();
+        let protect_skin = params
+            .and_then(|params| params.get(PROTECT_SKIN))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         Some(ClipLut {
             name: effect.name.clone(),
             lut,
             strength,
+            protect_skin,
         })
     })
 }
@@ -365,6 +400,7 @@ mod tests {
             name: "invert".to_owned(),
             lut: kept,
             strength: 0.5,
+            protect_skin: false,
         };
         let mut pixel = vec![255, 0, 0, 255];
         half.apply(&mut pixel);
@@ -377,5 +413,46 @@ mod tests {
             (27..=29).contains(&pixel[0]) && pixel[1] == 128,
             "{pixel:?}"
         );
+    }
+
+    #[test]
+    fn protect_skin_tone_holds_a_face_back_from_the_table_and_not_the_rest() {
+        use super::skin_weight;
+        // A light and a darker skin, then grey, sky blue and grass green.
+        let skin = [[0.93, 0.76, 0.65], [0.55, 0.36, 0.26]];
+        for colour in skin {
+            assert!(
+                skin_weight(colour) > 0.99,
+                "{colour:?}: {}",
+                skin_weight(colour)
+            );
+        }
+        for colour in [
+            [0.5, 0.5, 0.5],
+            [0.3, 0.55, 0.9],
+            [0.2, 0.6, 0.2],
+            [1.0, 1.0, 1.0],
+        ] {
+            assert!(
+                skin_weight(colour) < 0.01,
+                "{colour:?}: {}",
+                skin_weight(colour)
+            );
+        }
+        let mut lut = ClipLut {
+            name: "invert".to_owned(),
+            lut: Lut::parse_cube(&invert_cube(9)).unwrap(),
+            strength: 1.0,
+            protect_skin: true,
+        };
+        let face = [237_u8, 194, 166, 255];
+        let mut pixels = [face, [128, 128, 128, 255]].concat();
+        lut.apply(&mut pixels);
+        assert_eq!(&pixels[..4], &face, "the face stays");
+        assert_eq!(&pixels[4..7], &[127, 127, 127], "grey is inverted");
+        lut.protect_skin = false;
+        let mut pixels = face.to_vec();
+        lut.apply(&mut pixels);
+        assert_ne!(&pixels[..3], &face[..3]);
     }
 }

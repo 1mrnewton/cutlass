@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Downloads FastDVDnet's weights for clipped noise, checks their hash,
-# converts them into the vision crate's .bpk, and writes the PyTorch
-# reference its denoise test checks burn against. Everything lands in
-# local-files/models/denoise beside the repository, and the .bpk is also
-# copied into the desktop app's Models/denoise folder, where a release
-# build looks for it. Set CUTLASS_MODELS to put it in another Models
-# folder (a home the user chose), or to an empty string to skip the copy.
+# keeps them as published (the vision crate reads them directly),
+# and writes the PyTorch reference its denoise test checks against.
+# Everything lands in local-files/models/denoise beside the repository,
+# and the weights are also copied into the desktop app's Models/denoise
+# folder, where a release build looks for them. Set CUTLASS_MODELS to
+# put them in another Models folder (a home the user chose), or to an
+# empty string to skip the copy.
 #
-# Needs curl, cargo, and uv (PyTorch runs in a throwaway environment).
+# Needs curl and uv (PyTorch runs in a throwaway environment).
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -34,7 +35,7 @@ if [ "$got" != "$want" ]; then
     exit 1
 fi
 
-(cd "$repo" && cargo run -q -p cutlass-vision --example convert_denoise -- "$pth" "$out")
+cp "$pth" "$out/model_clipped_noise.pth"
 (cd "$here" && uv run --no-project --with torch --with numpy --with safetensors \
     python -I scripts/denoise_reference.py "$pth" "$out/reference_clip.safetensors")
 
@@ -51,7 +52,7 @@ app_models() {
 models="$(app_models)"
 if [ -n "$models" ]; then
     mkdir -p "$models/denoise"
-    cp "$out/fastdvdnet_clipped.bpk" "$models/denoise/fastdvdnet_clipped.bpk.part"
-    mv "$models/denoise/fastdvdnet_clipped.bpk.part" "$models/denoise/fastdvdnet_clipped.bpk"
-    echo "installed $models/denoise/fastdvdnet_clipped.bpk"
+    cp "$out/model_clipped_noise.pth" "$models/denoise/model_clipped_noise.pth.part"
+    mv "$models/denoise/model_clipped_noise.pth.part" "$models/denoise/model_clipped_noise.pth"
+    echo "installed $models/denoise/model_clipped_noise.pth"
 fi

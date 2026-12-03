@@ -420,13 +420,9 @@ impl Shell {
         }
         let readers = self.readers.clone();
         let encoders = self.encoders.clone();
-        let kernels = Shell::home().cache().join("kernels");
         self.start_job(label, move |progress| {
             if models {
                 progress.stage("Loading the model");
-                if let Err(error) = cutlass_vision::keep_kernels_in(&kernels) {
-                    cutlass_logger::warn!("kernel cache: {error}");
-                }
             }
             let trusted = !models || crate::gpu_trust::compute() == Compute::Gpu;
             let loaded = (|| {
@@ -474,7 +470,7 @@ impl Shell {
                 });
             let landing: Landing = Box::new(move |shell: &mut Shell| match made {
                 Ok(()) => {
-                    shell.preview_cache.borrow_mut().clear();
+                    shell.redraw_preview();
                     Ok(())
                 }
                 Err(None) => Ok(()),

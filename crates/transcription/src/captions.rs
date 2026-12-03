@@ -5,7 +5,7 @@ use cutlass_model::{
     AnimType, Draft, MaterialId, MaterialRef, Micros, SegmentId, TimeRange, TrackAttribute,
     TrackId, TrackType, WordColumns, segment_animations,
 };
-use cutlass_session::{Request, SubtitleCue};
+use cutlass_session::{HeardBy, Request, SubtitleCue};
 
 use crate::lines::heard_lines;
 
@@ -117,14 +117,15 @@ pub fn caption_row(draft: &Draft, range: &TimeRange) -> Option<TrackId> {
 
 /// The requests that write `words` (already on the timeline clock) as
 /// captions under `clip`, one clip per line of [`heard_lines`], back to back
-/// on a free text row or a new one, each linked to `clip` and set in
-/// `face`. Applied together
+/// on a free text row or a new one, each linked to `clip`, set in `face`
+/// and recording the model and language that `heard` them. Applied together
 /// they are one undo step. `fresh` makes an unused id from a prefix.
 pub fn caption_requests(
     draft: &Draft,
     clip: &HeardClip,
     words: WordColumns,
     face: &str,
+    heard: &HeardBy,
     fresh: &mut dyn FnMut(&str) -> String,
 ) -> Result<Vec<Request>, HeardMiss> {
     let lines = lines_on_clip(clip, &words)?;
@@ -140,8 +141,14 @@ pub fn caption_requests(
             words,
             span: Some(Box::new(span)),
             face: face.to_owned(),
+            heard: recorded(heard),
         })
         .collect())
+}
+
+/// `heard` for a request: nothing when it records nothing.
+fn recorded(heard: &HeardBy) -> Option<Box<HeardBy>> {
+    (!heard.is_empty()).then(|| Box::new(heard.clone()))
 }
 
 /// `words` split into lines, each with its place on the timeline.
@@ -191,7 +198,8 @@ pub fn caption_source(draft: &Draft, caption_id: &SegmentId) -> Result<SegmentId
 /// The requests that give the clip caption `caption_id` was heard from new
 /// captions from `words` heard again, split into lines as Transcribe splits
 /// them. Every caption linked to the clip on that lane comes off; the lines
-/// take `caption_id`'s look and its animations. One undo step. `fresh`
+/// take `caption_id`'s look and its animations, and record the model and
+/// language that `heard` them. One undo step. `fresh`
 /// makes an unused id from a prefix.
 pub fn rerun_requests(
     draft: &Draft,
@@ -199,6 +207,7 @@ pub fn rerun_requests(
     clip: &HeardClip,
     words: &WordColumns,
     face: &str,
+    heard: &HeardBy,
     fresh: &mut dyn FnMut(&str) -> String,
 ) -> Result<Vec<Request>, HeardMiss> {
     let segment = draft
@@ -251,6 +260,7 @@ pub fn rerun_requests(
         like: caption_id.clone(),
         lines,
         face: face.to_owned(),
+        heard: recorded(heard),
     });
     for id in ids {
         for (kind, animation, duration) in &animations {
@@ -351,7 +361,15 @@ mod tests {
             next += 1;
             format!("{prefix}-{next}")
         };
-        let requests = caption_requests(&draft, &clip, words(), "sample.ttf", &mut fresh).unwrap();
+        let requests = caption_requests(
+            &draft,
+            &clip,
+            words(),
+            "sample.ttf",
+            &HeardBy::default(),
+            &mut fresh,
+        )
+        .unwrap();
         let Some(Request::AddCaption { track_id, .. }) = requests.first().cloned() else {
             panic!("a caption request");
         };
@@ -416,8 +434,15 @@ mod tests {
             next += 1;
             format!("{prefix}-{next}")
         };
-        let requests =
-            caption_requests(session.draft(), &clip, talk(), "sample.ttf", &mut fresh).unwrap();
+        let requests = caption_requests(
+            session.draft(),
+            &clip,
+            talk(),
+            "sample.ttf",
+            &HeardBy::default(),
+            &mut fresh,
+        )
+        .unwrap();
         (session, clip, requests)
     }
 
@@ -528,6 +553,10 @@ mod tests {
             &clip,
             &again,
             "sample.ttf",
+            &HeardBy {
+                model: "whisper-large-v3-turbo".to_owned(),
+                language: "en".to_owned(),
+            },
             &mut fresh,
         )
         .unwrap();
@@ -543,7 +572,9 @@ mod tests {
                 .materials
                 .texts
                 .iter()
-                .all(|text| text.caption_style == "pop")
+                .all(|text| text.caption_style == "pop"
+                    && text.speech_model == "whisper-large-v3-turbo"
+                    && text.language.get().map(String::as_str) == Some("en"))
         );
         let subtitles = draft
             .tracks
@@ -574,6 +605,7 @@ mod tests {
                 &clip,
                 &words(),
                 "sample.ttf",
+                &HeardBy::default(),
                 &mut fresh
             ),
             Err(HeardMiss::UnknownSegment)
@@ -585,6 +617,7 @@ mod tests {
                 &clip,
                 &words(),
                 "sample.ttf",
+                &HeardBy::default(),
                 &mut fresh
             ),
             Err(HeardMiss::NotCaption)
@@ -595,6 +628,7 @@ mod tests {
                 &clip,
                 WordColumns::default(),
                 "sample.ttf",
+                &HeardBy::default(),
                 &mut fresh
             ),
             Err(HeardMiss::NothingHeard)

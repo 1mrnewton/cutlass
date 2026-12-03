@@ -41,6 +41,8 @@ Cutlass는 타임라인 동영상 편집기입니다. 영상, 소리, 사진을 
 | macOS, Apple 실리콘 | [Cutlass.dmg](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass.dmg) |
 | Windows, 64비트 | [Cutlass-setup.exe](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass-setup.exe) |
 | Linux, x86_64 | [Cutlass-x86_64.AppImage](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass-x86_64.AppImage) |
+| iPhone, iPad | [App Store](https://apps.apple.com/app/id6835591495) |
+| Android | [Google Play](https://play.google.com/store/apps/details?id=com.scytheralpha.cutlassapp) |
 
 [릴리스](https://github.com/1mrnewton/cutlass/releases) 페이지에는 모든 파일 옆에 `.sha256` 체크섬이 있습니다. 설치한 뒤에는 Cutlass가 새 릴리스를 스스로 확인합니다. 메뉴의 **Check for updates…** 입니다.
 
@@ -127,7 +129,7 @@ Cutlass는 아직 젊은 프로젝트입니다. 앱에서 그려져 있지만 �
 - **추적.** 대상을 따라가는 텍스트, 스티커, 마스크.
 - **더 많은 언어의 자막.**
 - **어시스턴트를 위한 호스팅 모델.** 지금은 로컬 모델을 씁니다.
-- **휴대폰.** iOS와 Android 앱은 [`apps`](../../apps) 에 있고 같은 Rust 코어를 공유하지만, 데스크톱이 먼저입니다.
+- **휴대폰.** iOS와 Android 앱은 [`apps`](../../apps) 에 있고 같은 Rust 코어를 공유하지만, 아직은 데스크톱보다 할 수 있는 일이 적습니다.
 
 문제를 일으킨 파일이 함께 있는 버그 보고가 보내 주실 수 있는 것 중 가장 도움이 됩니다. [이슈 열기](https://github.com/1mrnewton/cutlass/issues).
 

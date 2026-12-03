@@ -3,7 +3,11 @@
 //! An effect layer applies to everything drawn below it. Each step reads
 //! the picture so far and writes a new one of the same size; two textures
 //! take turns. Colours stay premultiplied between steps; a step that works
-//! on colour divides by alpha first and multiplies again after. Sampling is
+//! on colour divides by alpha first and multiplies again after. Light a
+//! block adds is never weighed by the picture's coverage: past a clip's
+//! edge it is light of its own, which the conversions keep as bright as it
+//! is over black and which becomes coverage when it leaves the chain, so a
+//! glow bound to a shape or title shows its halo. Sampling is
 //! linear and mirrors at the edges, so a shaken or turned frame shows a
 //! reflection at its border instead of a hole. A blur runs as two steps,
 //! across and then down.
@@ -26,6 +30,8 @@
 //! then holds, and the chain goes on in a new texture. The picture as it
 //! entered the effect is always kept, as the canvas bytes it came in.
 
+use crate::body::BODY;
+use crate::drawn::{DRAWN, MATTES, NOISE};
 use crate::pool::{Bind, TextureKey};
 use cutlass_effects::{Block, MAX_SAVED, MAX_VALUES, Step};
 
@@ -71,7 +77,11 @@ pub(crate) const fn space(block: Block) -> Option<Space> {
         | Block::Stretch
         | Block::Blocks
         | Block::Kaleido
-        | Block::Fringe => None,
+        | Block::Fringe
+        | Block::BandTear
+        | Block::Displace
+        | Block::Polar
+        | Block::Offset => None,
         // Colour tuned by eye, and light whose thresholds and strengths
         // were tuned on encoded values.
         Block::Grade
@@ -91,7 +101,33 @@ pub(crate) const fn space(block: Block) -> Option<Space> {
         | Block::Halftone
         | Block::Prints
         | Block::Rays
-        | Block::Place => Some(Space::Display),
+        | Block::Place
+        | Block::Leak
+        | Block::Burn
+        | Block::Bokeh
+        | Block::Flare
+        | Block::Motes
+        | Block::Embers
+        | Block::Snow
+        | Block::Rain
+        | Block::Sparks
+        | Block::Fog
+        | Block::Smoke
+        | Block::FilmGrain
+        | Block::FilmDamage
+        | Block::Grime
+        | Block::Flicker
+        | Block::Tape
+        | Block::Paper
+        | Block::Crumple
+        | Block::BurnAway
+        | Block::SubjectOutline
+        | Block::SubjectAura
+        | Block::SubjectFlames
+        | Block::SubjectSparks
+        | Block::SubjectEcho
+        | Block::Fractal
+        | Block::Dissolve => Some(Space::Display),
     }
 }
 
@@ -117,962 +153,118 @@ fn spaces(steps: &[Step]) -> Vec<Space> {
 
 /// The passes between the canvas's bytes, encoded values and light: the
 /// picture read texel for texel and converted as a whole.
-const LIGHT: &str = r"
-// Linear light from a Rec. 709 encoded value, and back. Past 1 the power
-// segment carries on, so a highlight past white keeps its place.
-fn to_light(encoded: vec3<f32>) -> vec3<f32> {
-    let e = max(encoded, vec3<f32>(0.0));
-    return select(pow((e + 0.099) / 1.099, vec3<f32>(1.0 / 0.45)), e / 4.5, e < vec3<f32>(0.081));
-}
-
-fn to_encoded(light: vec3<f32>) -> vec3<f32> {
-    let l = max(light, vec3<f32>(0.0));
-    return select(1.099 * pow(l, vec3<f32>(0.45)) - 0.099, 4.5 * l, l < vec3<f32>(0.018));
-}
-
-// A premultiplied colour from one side to the other, alpha untouched.
-fn light_of(c: vec4<f32>) -> vec4<f32> {
-    if (c.a <= 0.0) {
-        return vec4<f32>(0.0);
-    }
-    return vec4<f32>(to_light(c.rgb / c.a) * c.a, c.a);
-}
-
-fn encoded_of(c: vec4<f32>) -> vec4<f32> {
-    if (c.a <= 0.0) {
-        return vec4<f32>(0.0);
-    }
-    return vec4<f32>(to_encoded(c.rgb / c.a) * c.a, c.a);
-}
-
-// What the canvas can hold: alpha from 0 to 1, no channel above it.
-fn held(c: vec4<f32>) -> vec4<f32> {
-    let a = clamp(c.a, 0.0, 1.0);
-    return vec4<f32>(clamp(c.rgb, vec3<f32>(0.0), vec3<f32>(a)), a);
-}
-";
-
-const CONVERT: &str = r"
-@group(0) @binding(0) var picture: texture_2d<f32>;
-
-struct Out {
-    @builtin(position) position: vec4<f32>,
-};
-
-@vertex
-fn vs(@builtin(vertex_index) index: u32) -> Out {
-    let x = f32((index << 1u) & 2u) * 2.0 - 1.0;
-    let y = f32(index & 2u) * 2.0 - 1.0;
-    var out: Out;
-    out.position = vec4<f32>(x, y, 0.0, 1.0);
-    return out;
-}
-
-fn here(in: Out) -> vec4<f32> {
-    return textureLoad(picture, vec2<i32>(in.position.xy), 0);
-}
-
-@fragment
-fn fs_decode(in: Out) -> @location(0) vec4<f32> {
-    return light_of(here(in));
-}
-
-@fragment
-fn fs_encode(in: Out) -> @location(0) vec4<f32> {
-    return encoded_of(here(in));
-}
-
-@fragment
-fn fs_encode_out(in: Out) -> @location(0) vec4<f32> {
-    return encoded_of(held(here(in)));
-}
-
-@fragment
-fn fs_copy_out(in: Out) -> @location(0) vec4<f32> {
-    return held(here(in));
-}
-";
-
-const SHADER: &str = r"
-struct Effect {
-    // The kernel: a block's code, or one of a block's own draws past
-    // them; then a small number it reads, such as a blur's direction (0
-    // across, 1 down).
-    code: vec2<u32>,
-    // The size of the picture this draw writes, in pixels.
-    size: vec2<f32>,
-    a: vec4<f32>,
-    b: vec4<f32>,
-    c: vec4<f32>,
-};
-
-@group(0) @binding(0) var source: texture_2d<f32>;
-@group(0) @binding(1) var linear_sampler: sampler;
-@group(0) @binding(2) var<uniform> fx: Effect;
-// A second picture a draw may read: a working picture of its block's, or
-// the picture again when the draw reads one only.
-@group(0) @binding(3) var other: texture_2d<f32>;
-
-struct Out {
-    @builtin(position) position: vec4<f32>,
-};
-
-@vertex
-fn vs(@builtin(vertex_index) index: u32) -> Out {
-    let x = f32((index << 1u) & 2u) * 2.0 - 1.0;
-    let y = f32(index & 2u) * 2.0 - 1.0;
-    var out: Out;
-    out.position = vec4<f32>(x, y, 0.0, 1.0);
-    return out;
-}
-
-// The picture so far at `uv`, already in the values the block works on.
-fn fetch(uv: vec2<f32>) -> vec4<f32> {
-    return textureSampleLevel(source, linear_sampler, uv, 0.0);
-}
-
-fn pcg(value: u32) -> u32 {
-    let state = value * 747796405u + 2891336453u;
-    let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
-    return (word >> 22u) ^ word;
-}
-
-// A number in [0, 1] from three whole numbers.
-fn rand(a: u32, b: u32, seed: u32) -> f32 {
-    return f32(pcg(a ^ pcg(b ^ pcg(seed)))) / 4294967295.0;
-}
-
-fn straight(c: vec4<f32>) -> vec3<f32> {
-    if (c.a <= 0.0) {
-        return vec3<f32>(0.0);
-    }
-    return c.rgb / c.a;
-}
-
-fn premultiplied(rgb: vec3<f32>, alpha: f32) -> vec4<f32> {
-    return vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * alpha, alpha);
-}
-
-fn transform(uv: vec2<f32>) -> vec4<f32> {
-    let scale = fx.a.x;
-    let turn = radians(fx.a.w);
-    let d = (uv - vec2<f32>(0.5) - fx.a.yz) * fx.size;
-    let c = cos(turn);
-    let s = sin(turn);
-    let back = vec2<f32>(c * d.x + s * d.y, -s * d.x + c * d.y) / scale;
-    return fetch(back / fx.size + vec2<f32>(0.5));
-}
-
-fn rgb_split(uv: vec2<f32>) -> vec4<f32> {
-    let shift = fx.a.xy;
-    let red = fetch(uv + shift);
-    let middle = fetch(uv);
-    let blue = fetch(uv - shift);
-    return vec4<f32>(red.r, middle.g, blue.b, max(middle.a, max(red.a, blue.a)));
-}
-
-fn slices(uv: vec2<f32>) -> vec4<f32> {
-    let count = max(floor(fx.a.x), 1.0);
-    let band = u32(floor(uv.y * count));
-    let seed = u32(fx.a.z);
-    if (rand(band, 1u, seed) < 0.5) {
-        return fetch(uv);
-    }
-    let shift = (rand(band, 2u, seed) * 2.0 - 1.0) * fx.a.y;
-    return fetch(uv + vec2<f32>(shift, 0.0));
-}
-
-// A Gaussian along one direction (`fx.code.y` 0 across, 1 down) of
-// `fx.a.x` texels of the picture read, which is the size of the one
-// written. Two texels a fetch: a pair of weights is one bilinear sample
-// placed between them by their ratio.
-fn gauss(uv: vec2<f32>) -> vec4<f32> {
-    let sigma = fx.a.x;
-    if (sigma < 0.2) {
-        return fetch(uv);
-    }
-    var direction = vec2<f32>(1.0 / fx.size.x, 0.0);
-    if (fx.code.y == 1u) {
-        direction = vec2<f32>(0.0, 1.0 / fx.size.y);
-    }
-    let reach = min(i32(ceil(sigma * 3.0)), 24);
-    let spread = 2.0 * sigma * sigma;
-    var sum = fetch(uv);
-    var total = 1.0;
-    for (var k = 1; k <= reach; k = k + 2) {
-        let near = f32(k);
-        let wa = exp(-near * near / spread);
-        let wb = select(0.0, exp(-(near + 1.0) * (near + 1.0) / spread), k + 1 <= reach);
-        let pair = wa + wb;
-        let offset = direction * (near + wb / pair);
-        sum = sum + (fetch(uv + offset) + fetch(uv - offset)) * pair;
-        total = total + 2.0 * pair;
-    }
-    return sum / total;
-}
-
-// Half the size through a 1 3 3 1 filter each way: four bilinear samples
-// three quarters of a texel either side of the texel's middle. Unlike the
-// plain mean of the two by two under it, the filter keeps a thin line
-// where it was, so a blur drawn small does not move it.
-fn halve(uv: vec2<f32>) -> vec4<f32> {
-    let d = 0.75 / vec2<f32>(textureDimensions(source));
-    return (fetch(uv + vec2<f32>(-d.x, -d.y)) + fetch(uv + vec2<f32>(d.x, -d.y))
-        + fetch(uv + vec2<f32>(-d.x, d.y)) + fetch(uv + vec2<f32>(d.x, d.y))) * 0.25;
-}
-
-// `picture`, smaller than the one drawn, at `uv` through a cubic B-spline:
-// four bilinear samples, so no seam of its texels shows when it is
-// brought up to size.
-fn bspline(picture: texture_2d<f32>, uv: vec2<f32>) -> vec4<f32> {
-    let dims = vec2<f32>(textureDimensions(picture));
-    let p = uv * dims - vec2<f32>(0.5);
-    let i = floor(p);
-    let f = p - i;
-    let f2 = f * f;
-    let f3 = f2 * f;
-    let w0 = (vec2<f32>(1.0) - 3.0 * f + 3.0 * f2 - f3) / 6.0;
-    let w1 = (vec2<f32>(4.0) - 6.0 * f2 + 3.0 * f3) / 6.0;
-    let w2 = (vec2<f32>(1.0) + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0;
-    let w3 = f3 / 6.0;
-    let g0 = w0 + w1;
-    let g1 = w2 + w3;
-    let low = (i - vec2<f32>(1.0) + w1 / g0 + vec2<f32>(0.5)) / dims;
-    let high = (i + vec2<f32>(1.0) + w3 / g1 + vec2<f32>(0.5)) / dims;
-    return (textureSampleLevel(picture, linear_sampler, vec2<f32>(low.x, low.y), 0.0) * g0.x
-        + textureSampleLevel(picture, linear_sampler, vec2<f32>(high.x, low.y), 0.0) * g1.x) * g0.y
-        + (textureSampleLevel(picture, linear_sampler, vec2<f32>(low.x, high.y), 0.0) * g0.x
-        + textureSampleLevel(picture, linear_sampler, vec2<f32>(high.x, high.y), 0.0) * g1.x) * g1.y;
-}
-
-// The picture read, smaller than the one drawn, brought up to its size.
-fn smooth_up(uv: vec2<f32>) -> vec4<f32> {
-    return bspline(source, uv);
-}
-
-// How much of a colour in light spreads as glow: the part of its
-// brightest channel above `threshold`, eased in over `knee` either side
-// of it, the colour's hue kept.
-fn bright_part(c: vec4<f32>, threshold: f32, knee: f32) -> vec4<f32> {
-    let top = max(c.r, max(c.g, c.b));
-    let soft = clamp(top - threshold + knee, 0.0, 2.0 * knee);
-    let eased = soft * soft / (4.0 * knee + 0.00001);
-    let over = max(eased, top - threshold);
-    return vec4<f32>(c.rgb * (over / max(top, 0.00001)), 0.0);
-}
-
-// The glow's first picture: the picture's bright part, `fx.code.y` times
-// smaller, each of four samples thresholded before they are averaged so a
-// lone bright pixel does not flicker as it moves.
-fn glow_bright(uv: vec2<f32>) -> vec4<f32> {
-    let step = 0.25 * f32(fx.code.y) / vec2<f32>(textureDimensions(source));
-    var sum = vec4<f32>(0.0);
-    for (var k = 0u; k < 4u; k = k + 1u) {
-        let corner = vec2<f32>(f32(k & 1u), f32(k >> 1u)) * 2.0 - vec2<f32>(1.0);
-        sum = sum + bright_part(fetch(uv + corner * step), fx.a.x, fx.a.y);
-    }
-    return sum * 0.25;
-}
-
-// One level of the glow on its way back up: the coarser levels, brought
-// up and weighed by `fx.a.y`, and this level's own, weighed by `fx.a.x`.
-fn glow_up(uv: vec2<f32>) -> vec4<f32> {
-    return bspline(source, uv) * fx.a.y + textureSampleLevel(other, linear_sampler, uv, 0.0) * fx.a.x;
-}
-
-// The glow laid over the picture: its levels, brought up to size, scaled
-// by `fx.a.x` and tinted by `fx.a.yzw`. Light is added; nothing is
-// clipped until the picture leaves the chain.
-fn glow_add(uv: vec2<f32>) -> vec4<f32> {
-    let c = fetch(uv);
-    let glow = bspline(other, uv).rgb * fx.a.x * fx.a.yzw;
-    return vec4<f32>(c.rgb + glow * c.a, c.a);
-}
-
-// A kept picture, `other`, over the picture so far, both in light; code.y
-// 1 says the kept picture holds encoded values. a.x is the mode: 0 adds,
-// 1 screens, 2 multiplies, 3 keeps the lighter, 4 is the kept picture
-// itself. a.y mixes from the picture so far to the mode's result.
-fn blend(uv: vec2<f32>) -> vec4<f32> {
-    let c = fetch(uv);
-    var o = textureSampleLevel(other, linear_sampler, uv, 0.0);
-    if (fx.code.y == 1u) {
-        o = light_of(o);
-    }
-    var r = o;
-    switch (u32(round(fx.a.x))) {
-        case 0u: { r = vec4<f32>(c.rgb + o.rgb, c.a); }
-        case 1u: {
-            // Screen, which past white is an add.
-            let lit = clamp(c.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-            r = vec4<f32>(c.rgb + o.rgb * (1.0 - lit), c.a);
-        }
-        case 2u: {
-            // Where the kept picture is clear the picture so far stays.
-            let top = o.rgb / max(o.a, 1e-6);
-            r = vec4<f32>(c.rgb * mix(vec3<f32>(1.0), top, o.a), c.a);
-        }
-        case 3u: { r = vec4<f32>(max(c.rgb, o.rgb), c.a); }
-        default: {}
-    }
-    return mix(c, r, fx.a.y);
-}
-
-fn grade(uv: vec2<f32>) -> vec4<f32> {
-    let c = fetch(uv);
-    var rgb = straight(c) + vec3<f32>(fx.a.x);
-    rgb = (rgb - vec3<f32>(0.5)) * fx.a.y + vec3<f32>(0.5);
-    let luma = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-    rgb = mix(vec3<f32>(luma), rgb, fx.a.z);
-    return premultiplied(rgb, c.a);
-}
-
-fn flash(uv: vec2<f32>) -> vec4<f32> {
-    return mix(fetch(uv), vec4<f32>(fx.a.yzw, 1.0), fx.a.x);
-}
-
-fn vignette(uv: vec2<f32>) -> vec4<f32> {
-    let c = fetch(uv);
-    let d = length(uv - vec2<f32>(0.5)) * 1.4142;
-    let dark = smoothstep(fx.a.y, fx.a.y + 0.5, d) * fx.a.x;
-    return vec4<f32>(c.rgb * (1.0 - dark), c.a);
-}
-
-fn noise(uv: vec2<f32>) -> vec4<f32> {
-    let c = fetch(uv);
-    let pixel = vec2<u32>(uv * fx.size);
-    let grain = (rand(pixel.x, pixel.y, u32(fx.a.y)) - 0.5) * fx.a.x;
-    return vec4<f32>(clamp(c.rgb + vec3<f32>(grain * c.a), vec3<f32>(0.0), vec3<f32>(c.a)), c.a);
-}
-
-fn scanlines(uv: vec2<f32>) -> vec4<f32> {
-    let c = fetch(uv);
-    let line = u32(floor(uv.y * fx.a.y));
-    if ((line & 1u) == 1u) {
-        return vec4<f32>(c.rgb * (1.0 - fx.a.x), c.a);
-    }
-    return c;
-}
-
-fn mirror(uv: vec2<f32>) -> vec4<f32> {
-    var p = uv;
-    let side = u32(fx.a.x);
-    if (side == 0u && p.x > 0.5) {
-        p.x = 1.0 - p.x;
-    } else if (side == 1u && p.x < 0.5) {
-        p.x = 1.0 - p.x;
-    } else if (side == 2u && p.y > 0.5) {
-        p.y = 1.0 - p.y;
-    } else if (side == 3u && p.y < 0.5) {
-        p.y = 1.0 - p.y;
-    }
-    return fetch(p);
-}
-
-fn pixelate(uv: vec2<f32>) -> vec4<f32> {
-    let cell = fx.a.x * min(fx.size.x, fx.size.y);
-    if (cell < 1.0) {
-        return fetch(uv);
-    }
-    let pixel = (floor(uv * fx.size / cell) + vec2<f32>(0.5)) * cell;
-    return fetch(pixel / fx.size);
-}
-
-fn invert(uv: vec2<f32>) -> vec4<f32> {
-    let c = fetch(uv);
-    let rgb = straight(c);
-    return premultiplied(mix(rgb, vec3<f32>(1.0) - rgb, fx.a.x), c.a);
-}
-
-// From the middle of the frame (or a point moved from it) to `uv`, in
-// shorter sides; and back.
-fn from_point(uv: vec2<f32>, point: vec2<f32>) -> vec2<f32> {
-    return (uv - vec2<f32>(0.5) - point) * fx.size / min(fx.size.x, fx.size.y);
-}
-
-fn to_uv(p: vec2<f32>, point: vec2<f32>) -> vec2<f32> {
-    return p * min(fx.size.x, fx.size.y) / fx.size + vec2<f32>(0.5) + point;
-}
-
-fn luma(rgb: vec3<f32>) -> f32 {
-    return dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-}
-
-fn zoom_blur(uv: vec2<f32>) -> vec4<f32> {
-    let centre = vec2<f32>(0.5) + fx.a.yz;
-    let toward = (centre - uv) * fx.a.x;
-    var sum = vec4<f32>(0.0);
-    for (var k = 0; k < 32; k = k + 1) {
-        sum = sum + fetch(uv + toward * (f32(k) / 31.0));
-    }
-    return sum / 32.0;
-}
-
-fn motion_blur(uv: vec2<f32>) -> vec4<f32> {
-    let turn = radians(fx.a.y);
-    let reach = fx.a.x * min(fx.size.x, fx.size.y);
-    let step = vec2<f32>(cos(turn), -sin(turn)) * reach / fx.size / 16.0;
-    var sum = vec4<f32>(0.0);
-    for (var k = -16; k <= 16; k = k + 1) {
-        sum = sum + fetch(uv + step * f32(k));
-    }
-    return sum / 33.0;
-}
-
-fn swirl(uv: vec2<f32>) -> vec4<f32> {
-    let point = fx.a.zw;
-    let p = from_point(uv, point);
-    let r = length(p);
-    let radius = max(fx.a.y, 0.0001);
-    if (r >= radius) {
-        return fetch(uv);
-    }
-    let falloff = 1.0 - r / radius;
-    let turn = radians(fx.a.x) * falloff * falloff;
-    let c = cos(turn);
-    let s = sin(turn);
-    return fetch(to_uv(vec2<f32>(c * p.x - s * p.y, s * p.x + c * p.y), point));
-}
-
-fn ripple(uv: vec2<f32>) -> vec4<f32> {
-    let p = from_point(uv, vec2<f32>(0.0));
-    let kind = u32(fx.a.w + 0.5);
-    let wave = 6.2831853;
-    var q = p;
-    if (kind == 0u) {
-        q.x = p.x + fx.a.x * sin(wave * (p.y / fx.a.y - fx.a.z));
-    } else if (kind == 1u) {
-        q.y = p.y + fx.a.x * sin(wave * (p.x / fx.a.y - fx.a.z));
-    } else {
-        let r = length(p);
-        if (r > 0.0) {
-            q = p + p / r * fx.a.x * sin(wave * (r / fx.a.y - fx.a.z));
-        }
-    }
-    return fetch(to_uv(q, vec2<f32>(0.0)));
-}
-
-fn bulge(uv: vec2<f32>) -> vec4<f32> {
-    let point = fx.a.zw;
-    let p = from_point(uv, point);
-    let n = length(p) / max(fx.a.y, 0.0001);
-    if (n >= 1.0) {
-        return fetch(uv);
-    }
-    let pull = 1.0 - fx.a.x * (1.0 - n * n);
-    return fetch(to_uv(p * pull, point));
-}
-
-fn light_leak(uv: vec2<f32>) -> vec4<f32> {
-    let c = fetch(uv);
-    let p = from_point(uv, fx.a.yz);
-    let d = length(p) / max(fx.a.w, 0.0001);
-    let light = fx.b.xyz * fx.a.x * exp(-d * d * 2.0);
-    // Screen: light only ever brightens.
-    let rgb = vec3<f32>(1.0) - (vec3<f32>(1.0) - straight(c)) * (vec3<f32>(1.0) - light);
-    return premultiplied(rgb, c.a);
-}
-
-fn hue(uv: vec2<f32>) -> vec4<f32> {
-    let c = fetch(uv);
-    let rgb = straight(c);
-    // Turn about the grey axis, keeping brightness.
-    let turn = radians(fx.a.x);
-    let k = vec3<f32>(0.57735);
-    let cs = cos(turn);
-    let turned = rgb * cs + cross(k, rgb) * sin(turn) + k * dot(k, rgb) * (1.0 - cs);
-    return premultiplied(turned, c.a);
-}
-
-fn tile(uv: vec2<f32>) -> vec4<f32> {
-    let count = max(floor(fx.a.xy + vec2<f32>(0.5)), vec2<f32>(1.0));
-    return fetch(fract(uv * count));
-}
-
-fn posterize(uv: vec2<f32>) -> vec4<f32> {
-    let c = fetch(uv);
-    let steps = max(floor(fx.a.x + 0.5), 2.0) - 1.0;
-    return premultiplied(floor(straight(c) * steps + vec3<f32>(0.5)) / steps, c.a);
-}
-
-fn edges(uv: vec2<f32>) -> vec4<f32> {
-    let c = fetch(uv);
-    let px = 1.0 / fx.size;
-    let tl = luma(fetch(uv + vec2<f32>(-px.x, -px.y)).rgb);
-    let t = luma(fetch(uv + vec2<f32>(0.0, -px.y)).rgb);
-    let tr = luma(fetch(uv + vec2<f32>(px.x, -px.y)).rgb);
-    let l = luma(fetch(uv + vec2<f32>(-px.x, 0.0)).rgb);
-    let r = luma(fetch(uv + vec2<f32>(px.x, 0.0)).rgb);
-    let bl = luma(fetch(uv + vec2<f32>(-px.x, px.y)).rgb);
-    let b = luma(fetch(uv + vec2<f32>(0.0, px.y)).rgb);
-    let br = luma(fetch(uv + vec2<f32>(px.x, px.y)).rgb);
-    let gx = tr + 2.0 * r + br - tl - 2.0 * l - bl;
-    let gy = bl + 2.0 * b + br - tl - 2.0 * t - tr;
-    let line = clamp(length(vec2<f32>(gx, gy)) * 2.0, 0.0, 1.0);
-    let rgb = straight(c);
-    let inked = rgb * (1.0 - line * fx.a.x);
-    // Alone, each outline keeps the colour under it, lit up.
-    let alone = min(rgb * 1.5 + vec3<f32>(0.2), vec3<f32>(1.0)) * line;
-    return premultiplied(mix(inked, alone, fx.a.y), c.a);
-}
-
-fn gradient_map(uv: vec2<f32>) -> vec4<f32> {
-    let c = fetch(uv);
-    let rgb = straight(c);
-    let level = clamp(luma(rgb), 0.0, 1.0);
-    let palette = u32(fx.a.y + 0.5);
-    var mapped = mix(vec3<f32>(fx.a.z, fx.a.w, fx.b.x), fx.b.yzw, level);
-    if (palette == 1u) {
-        var heat = array<vec3<f32>, 6>(
-            vec3<f32>(0.0, 0.0, 0.0),
-            vec3<f32>(0.1, 0.1, 0.8),
-            vec3<f32>(0.8, 0.1, 0.6),
-            vec3<f32>(1.0, 0.5, 0.0),
-            vec3<f32>(1.0, 0.95, 0.2),
-            vec3<f32>(1.0, 1.0, 1.0),
-        );
-        let at = level * 5.0;
-        let index = min(u32(floor(at)), 4u);
-        mapped = mix(heat[index], heat[index + 1u], at - f32(index));
-    } else if (palette == 2u) {
-        let hue = level * 0.85;
-        mapped = clamp(
-            abs(fract(vec3<f32>(hue) + vec3<f32>(1.0, 0.6666667, 0.3333333)) * 6.0 - vec3<f32>(3.0))
-                - vec3<f32>(1.0),
-            vec3<f32>(0.0),
-            vec3<f32>(1.0),
-        );
-    }
-    return premultiplied(mix(rgb, mapped, fx.a.x), c.a);
-}
-
-fn grid(uv: vec2<f32>) -> vec4<f32> {
-    let count = max(floor(fx.a.xy + vec2<f32>(0.5)), vec2<f32>(1.0));
-    let local = fract(uv * count);
-    // Each cell shows the middle of the frame at the cell's own shape.
-    let cell = fx.size / count;
-    let fill = max(cell.x / fx.size.x, cell.y / fx.size.y);
-    let region = cell / (fill * fx.size) / max(fx.a.z, 1.0);
-    return fetch(vec2<f32>(0.5) + (local - vec2<f32>(0.5)) * region);
-}
-
-fn spotlight(uv: vec2<f32>) -> vec4<f32> {
-    let c = fetch(uv);
-    let d = length(from_point(uv, fx.a.yz));
-    let lit = 1.0 - smoothstep(fx.a.w, fx.a.w + fx.b.x + 0.0001, d);
-    return vec4<f32>(c.rgb * (1.0 - fx.a.x * (1.0 - lit)), c.a);
-}
-
-fn reveal(uv: vec2<f32>) -> vec4<f32> {
-    let c = fetch(uv);
-    let progress = fx.a.x;
-    if (progress >= 1.0) {
-        return c;
-    }
-    let kind = u32(fx.a.y + 0.5);
-    let turn = radians(fx.a.z);
-    let along = vec2<f32>(cos(turn), -sin(turn));
-    // How far through the run this pixel is, 0 to 1.
-    var run = 0.0;
-    let p = from_point(uv, vec2<f32>(0.0));
-    let half = fx.size / min(fx.size.x, fx.size.y) * 0.5;
-    if (kind == 1u) {
-        run = length(p) / length(half);
-    } else if (kind == 3u) {
-        let reach = (abs(along.x) + abs(along.y)) * 0.5;
-        run = abs(dot(uv - vec2<f32>(0.5), along)) / reach;
-    } else if (kind == 4u) {
-        // Clockwise from straight up, then on from `angle`.
-        let round = atan2(p.x, -p.y) / 6.2831853 - fx.a.z / 360.0;
-        run = fract(round + 1.0);
-    } else if (kind == 5u) {
-        run = (abs(p.x) + abs(p.y)) / (half.x + half.y);
-    } else if (kind == 6u) {
-        let count = max(floor(fx.b.x + 0.5), 1.0);
-        let at = uv * fx.size / (min(fx.size.x, fx.size.y) / count);
-        let cell = floor(at);
-        let odd = f32((u32(cell.x) + u32(cell.y)) & 1u);
-        run = odd * 0.5 + fract(at.x) * 0.5;
-    } else if (kind == 7u) {
-        let grain = vec2<u32>(uv * fx.size / 3.0);
-        run = rand(grain.x, grain.y, 7u);
-    } else {
-        let reach = (abs(along.x) + abs(along.y)) * 0.5;
-        run = dot(uv - vec2<f32>(0.5), along) / reach * 0.5 + 0.5;
-        if (kind == 2u) {
-            run = fract(run * max(floor(fx.b.x + 0.5), 1.0));
-        }
-    }
-    let soft = fx.a.w;
-    let shown = 1.0 - smoothstep(progress * (1.0 + soft) - soft, progress * (1.0 + soft), run);
-    return vec4<f32>(c.rgb * shown, c.a);
-}
-
-fn blocks(uv: vec2<f32>) -> vec4<f32> {
-    let tall = max(fx.a.y * min(fx.size.x, fx.size.y), 2.0);
-    let cell = floor(uv * fx.size / vec2<f32>(tall * 2.5, tall));
-    let cx = u32(cell.x + 1000.0);
-    let cy = u32(cell.y + 1000.0);
-    let seed = u32(fx.a.w);
-    if (rand(cx, cy, seed) >= fx.a.x) {
-        return fetch(uv);
-    }
-    let push = vec2<f32>(rand(cx, cy, seed + 1u), rand(cx, cy, seed + 2u)) * 2.0 - vec2<f32>(1.0);
-    let c = fetch(uv + push * fx.a.z * vec2<f32>(1.0, 0.3));
-    if (rand(cx, cy, seed + 3u) < fx.b.x) {
-        return vec4<f32>(c.b, c.r, c.g, c.a);
-    }
-    return c;
-}
-
-fn rays(uv: vec2<f32>) -> vec4<f32> {
-    let base = fetch(uv);
-    let toward = (vec2<f32>(0.5) + fx.a.yz - uv) * fx.a.w;
-    var light = vec3<f32>(0.0);
-    for (var k = 0; k < 40; k = k + 1) {
-        let t = f32(k) / 39.0;
-        let c = fetch(uv + toward * t);
-        light = light + max(straight(c) - vec3<f32>(fx.b.x), vec3<f32>(0.0)) * c.a * (1.0 - t);
-    }
-    let rgb = base.rgb + light / 10.0 * fx.a.x;
-    return vec4<f32>(min(rgb, vec3<f32>(base.a)), base.a);
-}
-
-fn focus(uv: vec2<f32>) -> vec4<f32> {
-    let kind = u32(fx.a.y + 0.5);
-    let p = from_point(uv, vec2<f32>(0.0));
-    let sharp = fx.a.z * 0.5;
-    var weight = 0.0;
-    if (kind == 0u) {
-        weight = smoothstep(sharp, sharp + 0.25, abs(uv.y - 0.5 - fx.a.w));
-    } else {
-        weight = smoothstep(sharp, sharp + 0.4, length(p));
-    }
-    var sum = vec4<f32>(0.0);
-    if (kind == 2u) {
-        // Taps along an arc around the middle.
-        let spin = radians(fx.b.x) * weight * min(fx.a.x * 10.0, 1.0);
-        for (var k = -16; k <= 16; k = k + 1) {
-            let a = spin * f32(k) / 16.0;
-            let q = vec2<f32>(p.x * cos(a) - p.y * sin(a), p.x * sin(a) + p.y * cos(a));
-            sum = sum + fetch(to_uv(q, vec2<f32>(0.0)));
-        }
-        return sum / 33.0;
-    }
-    let reach = fx.a.x * weight * min(fx.size.x, fx.size.y) / fx.size;
-    for (var k = 0; k < 48; k = k + 1) {
-        let r = sqrt((f32(k) + 0.5) / 48.0);
-        let turn = f32(k) * 2.3999632;
-        sum = sum + fetch(uv + vec2<f32>(cos(turn), sin(turn)) * r * reach);
-    }
-    return sum / 48.0;
-}
-
-fn place(uv: vec2<f32>) -> vec4<f32> {
-    let short = min(fx.size.x, fx.size.y);
-    // Behind the card: clear, or a soft, dim copy of the picture.
-    var behind = vec4<f32>(0.0);
-    if (fx.c.y > 0.0) {
-        let reach = fx.c.y * short / fx.size;
-        var sum = vec4<f32>(0.0);
-        for (var k = 0; k < 48; k = k + 1) {
-            let r = sqrt((f32(k) + 0.5) / 48.0);
-            let turn = f32(k) * 2.3999632;
-            sum = sum + fetch(uv + vec2<f32>(cos(turn), sin(turn)) * r * reach);
-        }
-        behind = sum / 48.0;
-        behind = vec4<f32>(behind.rgb * (1.0 - fx.c.z), behind.a);
-    }
-    // Pixels from the placed middle, turned back and scaled back.
-    let d = (uv - vec2<f32>(0.5) - fx.a.yz) * fx.size;
-    let turn = radians(-fx.a.w);
-    let r = vec2<f32>(d.x * cos(turn) - d.y * sin(turn), d.x * sin(turn) + d.y * cos(turn));
-    let scale = fx.a.x * fx.b.xy;
-    if (scale.x <= 0.0001 || scale.y <= 0.0001) {
-        return behind;
-    }
-    let back = r / scale / fx.size + vec2<f32>(0.5);
-    let edge = fx.b.w * short * fx.a.x;
-    let foot = fx.c.x * short * fx.a.x;
-    if (edge <= 0.0 && foot <= 0.0 && fx.c.w <= 0.0) {
-        if (any(back < vec2<f32>(0.0)) || any(back > vec2<f32>(1.0))) {
-            return behind;
-        }
-        let card = fetch(back) * fx.b.z;
-        return card + behind * (1.0 - card.a);
-    }
-    // A print: the picture on white paper, the bottom edge `foot` deeper.
-    let half = scale * fx.size * 0.5;
-    let paper_middle = vec2<f32>(0.0, foot * 0.5);
-    let paper_half = half + vec2<f32>(edge, edge + foot * 0.5);
-    if (fx.c.w > 0.0) {
-        // A soft shadow below and to the right, as light from above left
-        // casts it.
-        let soft = max(fx.c.w * short * fx.a.x, 1.0);
-        let fall = vec2<f32>(0.3, 0.6) * soft;
-        let distance = rounded_box(r - paper_middle - fall, paper_half, 0.0);
-        let shade = (1.0 - smoothstep(-soft, soft, distance)) * 0.45 * fx.b.z;
-        behind = vec4<f32>(behind.rgb * (1.0 - shade), shade + behind.a * (1.0 - shade));
-    }
-    let paper = 1.0 - smoothstep(-0.5, 0.5, rounded_box(r - paper_middle, paper_half, 0.0));
-    let photo = 1.0 - smoothstep(-0.5, 0.5, rounded_box(r, half, 0.0));
-    let picture = fetch(clamp(back, vec2<f32>(0.0), vec2<f32>(1.0)));
-    let white = vec4<f32>(0.97, 0.97, 0.96, 1.0);
-    let card = mix(white, picture, photo) * paper * fx.b.z;
-    return card + behind * (1.0 - card.a);
-}
-
-fn stretch(uv: vec2<f32>) -> vec4<f32> {
-    let scale = max(fx.a.xy, vec2<f32>(0.0001));
-    let back = (uv - vec2<f32>(0.5)) / scale + vec2<f32>(0.5);
-    let outside = any(back < vec2<f32>(0.0)) || any(back > vec2<f32>(1.0));
-    if (outside && fx.a.z >= 0.5) {
-        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    }
-    return fetch(back);
-}
-
-fn dust(uv: vec2<f32>) -> vec4<f32> {
-    let c = fetch(uv);
-    var rgb = straight(c);
-    let seed = u32(fx.a.z);
-    let p = from_point(uv, vec2<f32>(0.0)) + vec2<f32>(4.0);
-    let room = max(fx.a.w, 0.001);
-    let cell = floor(p / room);
-    let cx = u32(cell.x);
-    let cy = u32(cell.y);
-    if (rand(cx, cy, seed) < fx.a.x * 0.35) {
-        let middle = (cell + vec2<f32>(rand(cx, cy, seed + 1u), rand(cx, cy, seed + 2u))) * room;
-        let radius = room * (0.08 + 0.25 * rand(cx, cy, seed + 3u));
-        let speck = 1.0 - smoothstep(radius * 0.6, radius, length(p - middle));
-        let light = rand(cx, cy, seed + 4u) < 0.3;
-        if (light) {
-            rgb = mix(rgb, vec3<f32>(0.95), speck * 0.8);
-        } else {
-            rgb = mix(rgb, vec3<f32>(0.05), speck * 0.85);
-        }
-    }
-    for (var k = 0u; k < 3u; k = k + 1u) {
-        if (rand(k, 7u, seed) < fx.a.y) {
-            let x = rand(k, 8u, seed) + 0.01 * sin(uv.y * 9.0 + f32(k));
-            let width = 1.2 / fx.size.x;
-            let line = 1.0 - smoothstep(0.0, width, abs(uv.x - x));
-            rgb = mix(rgb, vec3<f32>(0.1), line * 0.6);
-        }
-    }
-    return premultiplied(rgb, c.a);
-}
-
-fn kaleido(uv: vec2<f32>) -> vec4<f32> {
-    let count = floor(fx.a.x + 0.5);
-    if (count < 2.0) {
-        return fetch(uv);
-    }
-    let point = fx.a.zw;
-    let p = from_point(uv, point);
-    let turn = radians(fx.a.y);
-    let wedge = 6.2831853 / count;
-    var angle = atan2(p.y, p.x) - turn;
-    angle = angle - floor(angle / wedge) * wedge;
-    if (angle > wedge * 0.5) {
-        angle = wedge - angle;
-    }
-    angle = angle + turn;
-    let r = length(p);
-    return fetch(to_uv(vec2<f32>(cos(angle), sin(angle)) * r, point));
-}
-
-fn fringe(uv: vec2<f32>) -> vec4<f32> {
-    let centre = vec2<f32>(0.5) + fx.a.yz;
-    let out = centre + (uv - centre) * (1.0 - fx.a.x);
-    let inside = centre + (uv - centre) * (1.0 + fx.a.x);
-    let middle = fetch(uv);
-    let red = fetch(out);
-    let blue = fetch(inside);
-    return vec4<f32>(red.r, middle.g, blue.b, max(middle.a, max(red.a, blue.a)));
-}
-
-fn halftone(uv: vec2<f32>) -> vec4<f32> {
-    let c = fetch(uv);
-    let short = min(fx.size.x, fx.size.y);
-    let cell = fx.a.x * short;
-    if (cell < 2.0) {
-        return c;
-    }
-    // A grid turned 45 degrees, as printers turn theirs.
-    let pixel = uv * fx.size;
-    let k = 0.70710678;
-    let turned = vec2<f32>(k * pixel.x - k * pixel.y, k * pixel.x + k * pixel.y);
-    let middle_turned = (floor(turned / cell) + vec2<f32>(0.5)) * cell;
-    let middle = vec2<f32>(k * middle_turned.x + k * middle_turned.y, -k * middle_turned.x + k * middle_turned.y);
-    let sample = straight(fetch(middle / fx.size));
-    let radius = sqrt(1.0 - clamp(luma(sample), 0.0, 1.0)) * cell * 0.7;
-    // A dot under a pixel wide fades out rather than leaving half a pixel.
-    let dot_cover = (1.0 - smoothstep(radius - 0.75, radius + 0.75, length(turned - middle_turned)))
-        * min(radius / 0.75, 1.0);
-    let ink = mix(vec3<f32>(0.05), sample, fx.a.z);
-    let printed = mix(vec3<f32>(0.97), ink, dot_cover);
-    return premultiplied(mix(straight(c), printed, fx.a.y), c.a);
-}
-
-// How far `p` is outside a rectangle `half` each way with corners rounded
-// by `round`; negative inside.
-fn rounded_box(p: vec2<f32>, half: vec2<f32>, round: f32) -> f32 {
-    let q = abs(p) - half + vec2<f32>(round);
-    return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - round;
-}
-
-fn prints(uv: vec2<f32>) -> vec4<f32> {
-    let count = min(u32(fx.a.x + 0.5), 4u);
-    let input = fetch(uv);
-    if (count == 0u) {
-        return input;
-    }
-    let short = min(fx.size.x, fx.size.y);
-    // Behind: a soft, pale copy of the picture.
-    var back = input;
-    if (fx.b.z > 0.0) {
-        let reach = fx.b.z * short / fx.size;
-        var sum = vec4<f32>(0.0);
-        for (var k = 0; k < 48; k = k + 1) {
-            let r = sqrt((f32(k) + 0.5) / 48.0);
-            let turn = f32(k) * 2.3999632;
-            sum = sum + fetch(uv + vec2<f32>(cos(turn), sin(turn)) * r * reach);
-        }
-        back = sum / 48.0;
-    }
-    var rgb = mix(straight(back), vec3<f32>(1.0), fx.b.w);
-    let p = from_point(uv, vec2<f32>(0.0));
-    let frame_half = fx.size / short * 0.5;
-    let pixel = 1.0 / short;
-    var places = array<vec2<f32>, 4>(
-        vec2<f32>(0.02, -0.06),
-        vec2<f32>(0.26, -0.1),
-        vec2<f32>(-0.22, 0.1),
-        vec2<f32>(0.1, 0.16),
-    );
-    var leans = array<f32, 4>(-1.0, 0.7, -0.45, 0.9);
-    // Where each print flies in from, in shorter sides from its place,
-    // and how far it is turned as it sets off.
-    var starts = array<vec2<f32>, 4>(
-        vec2<f32>(0.15, 1.3),
-        vec2<f32>(1.5, 0.35),
-        vec2<f32>(-1.5, -0.3),
-        vec2<f32>(0.9, -1.3),
-    );
-    var spins = array<f32, 4>(-8.0, 28.0, -32.0, 20.0);
-    let border = fx.b.y;
-    // Back to front, each print over what is behind it.
-    for (var i = 0u; i < count; i = i + 1u) {
-        let flight = clamp(fx.c.x - 0.6 * f32(i), 0.0, 1.0);
-        if (flight <= 0.0) {
-            continue;
-        }
-        // Fast at first, slowing as it lands.
-        let left = pow(1.0 - flight, 3.0);
-        let half = frame_half * fx.a.y * (1.0 - 0.2 * f32(i)) * (1.0 + 0.15 * left);
-        let turn = radians(fx.a.w + fx.b.x * leans[i] + spins[i] * left);
-        let c = cos(turn);
-        let s = sin(turn);
-        let d = p - places[i] * fx.a.z - starts[i] * left;
-        let local = vec2<f32>(c * d.x + s * d.y, -s * d.x + c * d.y);
-        let edge = half + vec2<f32>(border);
-        // A soft shadow below and to the right.
-        let fall = d - vec2<f32>(0.01, 0.016);
-        let shadow_local = vec2<f32>(c * fall.x + s * fall.y, -s * fall.x + c * fall.y);
-        let shadow = 1.0 - smoothstep(-0.01, 0.05, rounded_box(shadow_local, edge, border * 0.4));
-        rgb = rgb * (1.0 - shadow * 0.35);
-        let card = 1.0 - smoothstep(-pixel, pixel, rounded_box(local, edge, border * 0.4));
-        let photo = 1.0 - smoothstep(-pixel, pixel, rounded_box(local, half, border * 1.2));
-        let picture = straight(fetch(local / half * 0.5 + vec2<f32>(0.5)));
-        let face = mix(vec3<f32>(0.96, 0.96, 0.95), picture, photo);
-        rgb = mix(rgb, face, card);
-    }
-    return premultiplied(rgb, max(input.a, back.a));
-}
-
-@fragment
-fn fs(in: Out) -> @location(0) vec4<f32> {
-    return kernel(in.position.xy / fx.size);
-}
-
-// The chain's last draw, straight into the canvas format: from encoded
-// values, or from light.
-@fragment
-fn fs_last_encoded(in: Out) -> @location(0) vec4<f32> {
-    return held(kernel(in.position.xy / fx.size));
-}
-
-@fragment
-fn fs_last_light(in: Out) -> @location(0) vec4<f32> {
-    return encoded_of(held(kernel(in.position.xy / fx.size)));
-}
-
-// A step's last draw when the next step wants the other values.
-@fragment
-fn fs_into_encoded(in: Out) -> @location(0) vec4<f32> {
-    return encoded_of(kernel(in.position.xy / fx.size));
-}
-
-@fragment
-fn fs_into_light(in: Out) -> @location(0) vec4<f32> {
-    return light_of(kernel(in.position.xy / fx.size));
-}
-
-fn kernel(uv: vec2<f32>) -> vec4<f32> {
-    switch (fx.code.x) {
-        case 0u: { return transform(uv); }
-        case 1u: { return rgb_split(uv); }
-        case 2u: { return slices(uv); }
-        // 3, the blur, is drawn by its plan: GAUSS, HALVE and SMOOTH_UP.
-        case 4u: { return grade(uv); }
-        case 5u: { return flash(uv); }
-        case 6u: { return vignette(uv); }
-        case 7u: { return noise(uv); }
-        case 8u: { return scanlines(uv); }
-        case 9u: { return mirror(uv); }
-        case 10u: { return pixelate(uv); }
-        case 11u: { return invert(uv); }
-        case 12u: { return zoom_blur(uv); }
-        case 13u: { return motion_blur(uv); }
-        case 14u: { return swirl(uv); }
-        case 15u: { return ripple(uv); }
-        case 16u: { return bulge(uv); }
-        // 17, the glow, is drawn by its plan: GLOW_BRIGHT, HALVE, GLOW_UP
-        // and GLOW_ADD.
-        case 18u: { return light_leak(uv); }
-        case 19u: { return hue(uv); }
-        case 20u: { return tile(uv); }
-        case 21u: { return posterize(uv); }
-        case 22u: { return edges(uv); }
-        case 23u: { return gradient_map(uv); }
-        case 24u: { return grid(uv); }
-        case 25u: { return spotlight(uv); }
-        case 26u: { return reveal(uv); }
-        case 27u: { return stretch(uv); }
-        case 28u: { return dust(uv); }
-        case 29u: { return kaleido(uv); }
-        case 30u: { return fringe(uv); }
-        case 31u: { return halftone(uv); }
-        case 32u: { return prints(uv); }
-        case 33u: { return blocks(uv); }
-        case 34u: { return rays(uv); }
-        case 35u: { return focus(uv); }
-        case 36u: { return place(uv); }
-        case 37u: { return blend(uv); }
-        case 100u: { return gauss(uv); }
-        case 101u: { return halve(uv); }
-        case 102u: { return smooth_up(uv); }
-        case 103u: { return glow_bright(uv); }
-        case 104u: { return glow_up(uv); }
-        case 105u: { return glow_add(uv); }
-        default: { return fetch(uv); }
-    }
-}
-";
+const LIGHT: &str = include_str!("../shaders/effects/light.wgsl");
+
+const CONVERT: &str = include_str!("../shaders/effects/convert.wgsl");
+
+/// The effect shader: its bindings, the helpers its kernels share, each
+/// effect's kernel from `shaders/effects/<kind>/`, the entry points and the
+/// `kernel` switch, in that order.
+const SHADER: &str = concat!(
+    "\n",
+    include_str!("../shaders/effects/base/bindings.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/base/helpers.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/shape/transform.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/distort/rgb_split.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/distort/slices.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/blur/gauss.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/blur/resize.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/glow/glow.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/base/blend.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/colour/grade.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/colour/flash.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/lighting/vignette.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/texture/noise.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/texture/scanlines.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/shape/mirror.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/distort/pixelate.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/colour/invert.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/base/points.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/blur/zoom_blur.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/blur/motion_blur.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/distort/swirl.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/distort/ripple.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/distort/bulge.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/lighting/light_leak.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/colour/hue.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/shape/tile.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/colour/posterize.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/texture/edges.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/colour/gradient_map.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/shape/grid.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/lighting/spotlight.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/shape/reveal.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/distort/blocks.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/lighting/rays.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/blur/focus.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/blur/disc.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/shape/place.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/shape/stretch.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/texture/dust.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/shape/kaleido.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/distort/fringe.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/texture/halftone.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/texture/prints.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/noise/fractal.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/noise/displace.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/noise/dissolve.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/distort/polar.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/distort/offset.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/base/entry.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/kernel.wgsl"),
+);
 
 /// Bytes in one draw's uniform block.
-const PARAMS: u64 = 64;
+const PARAMS: u64 = 16 + 4 * MAX_VALUES as u64;
 
 /// A picture one draw of a block reads or writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1102,7 +294,7 @@ pub(crate) struct Draw {
     pub(crate) other: Option<Picture>,
     /// The picture drawn.
     pub(crate) write: Picture,
-    /// The kernel's twelve values.
+    /// The kernel's values, four to each of `a`, `b`, `c` and `d`.
     pub(crate) values: [f32; MAX_VALUES],
 }
 
@@ -1124,6 +316,10 @@ pub(crate) fn shrunk_size(size: (u32, u32), shrink: u32) -> (u32, u32) {
         size.1.div_ceil(shrink).max(1),
     )
 }
+
+/// The `arg` a draw of a block that may read a kept picture gets when its
+/// step names none.
+const NO_PICTURE: u32 = 2;
 
 /// The kernels past the blocks' own codes.
 const GAUSS: u32 = 100;
@@ -1162,11 +358,19 @@ pub(crate) fn plan(step: &Step, size: (u32, u32)) -> Plan {
             blur_plan(step.values[0] * short)
         }
         Block::Glow => glow_plan(&step.values, size),
+        Block::Focus => focus_plan(step, size),
         _ => Plan {
             work: Vec::new(),
             draws: vec![Draw {
                 kernel: step.block.code(),
-                arg: 0,
+                // A block that may read a picture and names none is told
+                // so; one that reads one is told what values it holds
+                // when the draw runs.
+                arg: if step.block.reads_picture() && step.with.is_none() {
+                    NO_PICTURE
+                } else {
+                    0
+                },
                 read: Picture::Current,
                 other: step.with.map(Picture::Kept),
                 write: Picture::Current,
@@ -1337,18 +541,73 @@ fn blur_plan(reach: f32) -> Plan {
     Plan { work, draws }
 }
 
+/// The widest a focus blur's taps reach on the picture they read, in its
+/// texels: 48 taps over a disc this wide sit about a texel and a half
+/// apart.
+const FOCUS_TEXELS: f32 = 6.0;
+
+/// A focus blur: a spin, or one too narrow to need it, in one draw; a
+/// wide one also reads the picture halved until its widest reach is a
+/// few texels of it, its `shrink` handed to the draw.
+fn focus_plan(step: &Step, size: (u32, u32)) -> Plan {
+    let one = Plan {
+        work: Vec::new(),
+        draws: vec![Draw {
+            kernel: step.block.code(),
+            arg: 0,
+            read: Picture::Current,
+            other: None,
+            write: Picture::Current,
+            values: step.values,
+        }],
+    };
+    let reach = step.values[0] * size.0.min(size.1) as f32;
+    if step.values[1].round() >= 2.0 || !reach.is_finite() || reach <= FOCUS_TEXELS {
+        return one;
+    }
+    let mut shrink = 1;
+    while shrink < MAX_SHRINK && reach / shrink as f32 > FOCUS_TEXELS {
+        shrink *= 2;
+    }
+    let mut work = Vec::new();
+    let mut draws = Vec::new();
+    let mut read = Picture::Current;
+    let mut level = 1;
+    while level < shrink {
+        level *= 2;
+        work.push(level);
+        let write = Picture::Work(work.len() - 1);
+        draws.push(kernel(HALVE, 0, read, write, &[]));
+        read = write;
+    }
+    let mut values = step.values;
+    values[5] = shrink as f32;
+    draws.push(Draw {
+        kernel: step.block.code(),
+        arg: 0,
+        read: Picture::Current,
+        other: Some(read),
+        write: Picture::Current,
+        values,
+    });
+    Plan { work, draws }
+}
+
 pub(crate) struct Effects {
-    pipeline: wgpu::RenderPipeline,
-    /// The chain's last draw, into the canvas format: from encoded values
-    /// as they are, or from light.
-    last_encoded: wgpu::RenderPipeline,
-    last_light: wgpu::RenderPipeline,
-    /// A step's last draw, converting for the step after it: into encoded
-    /// values from light, and into light from encoded values.
-    draw_into_encoded: wgpu::RenderPipeline,
-    draw_into_light: wgpu::RenderPipeline,
+    device: wgpu::Device,
+    /// The effect shader, its kernels apart, to build each kernel's own.
+    kernels: Kernels,
+    /// Each kernel's pipeline for each stage, built on first use: a shader
+    /// with every kernel in it took about 5 s a pipeline to build on a
+    /// Galaxy Note10+, and one with only the kernel drawn takes about 10 ms.
+    built: std::sync::Mutex<
+        std::collections::HashMap<(u32, Stage), std::sync::Arc<wgpu::RenderPipeline>>,
+    >,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    /// A clear picture one pixel wide, bound as the subject when a chain
+    /// has none.
+    no_subject: wgpu::TextureView,
     /// The whole picture between encoded values and light, into a half
     /// float picture: `into_light` from the canvas or from encoded values,
     /// `into_encoded` from light.
@@ -1359,6 +618,127 @@ pub(crate) struct Effects {
     out_of_encoded: wgpu::RenderPipeline,
     convert_layout: wgpu::BindGroupLayout,
     pool: std::sync::Arc<crate::pool::Pool>,
+}
+
+/// Which draw of a chain a kernel's pipeline is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Stage {
+    /// Into a light picture for the next draw.
+    Plain,
+    /// The chain's last draw, into the canvas format, from encoded values
+    /// as they are.
+    LastEncoded,
+    /// The chain's last draw, into the canvas format, from light.
+    LastLight,
+    /// A step's last draw, into encoded values from light.
+    IntoEncoded,
+    /// A step's last draw, into light from encoded values.
+    IntoLight,
+}
+
+impl Stage {
+    #[cfg(test)]
+    const ALL: [Self; 5] = [
+        Self::Plain,
+        Self::LastEncoded,
+        Self::LastLight,
+        Self::IntoEncoded,
+        Self::IntoLight,
+    ];
+
+    fn entry(self) -> &'static str {
+        match self {
+            Self::Plain => "fs",
+            Self::LastEncoded => "fs_last_encoded",
+            Self::LastLight => "fs_last_light",
+            Self::IntoEncoded => "fs_into_encoded",
+            Self::IntoLight => "fs_into_light",
+        }
+    }
+
+    fn format(self) -> wgpu::TextureFormat {
+        match self {
+            Self::LastEncoded | Self::LastLight => CANVAS_FORMAT,
+            Self::Plain | Self::IntoEncoded | Self::IntoLight => LIGHT_FORMAT,
+        }
+    }
+}
+
+/// The opening of the shader's `kernel` function, which switches on the
+/// draw's kernel code with one `case N: { return ...; }` line each.
+const KERNEL_FN: &str = "fn kernel(uv: vec2<f32>) -> vec4<f32> {";
+
+/// The effect shader with its `kernel` switch taken apart, so a pipeline
+/// can be built from a shader whose `kernel` returns one case only.
+struct Kernels {
+    /// The shader before and after the `kernel` function.
+    head: String,
+    tail: String,
+    /// Each case's code and what it returns.
+    cases: std::collections::HashMap<u32, String>,
+    /// What a code with no case returns.
+    default: String,
+    /// The whole shader, for when the switch could not be taken apart.
+    whole: String,
+}
+
+impl Kernels {
+    fn new(whole: String) -> Self {
+        let split = whole.find(KERNEL_FN).and_then(|start| {
+            let length = whole[start..].find("\n}\n")? + 3;
+            Some((start, start + length))
+        });
+        let mut cases = std::collections::HashMap::new();
+        let mut default = None;
+        if let Some((start, end)) = split {
+            for line in whole[start..end].lines() {
+                let line = line.trim();
+                let Some(returned) = line
+                    .split_once("{ return ")
+                    .and_then(|(_, rest)| rest.strip_suffix("; }"))
+                else {
+                    continue;
+                };
+                if line.starts_with("default:") {
+                    default = Some(returned.to_owned());
+                } else if let Some(code) = line
+                    .strip_prefix("case ")
+                    .and_then(|rest| rest.split_once("u:"))
+                    .and_then(|(code, _)| code.parse::<u32>().ok())
+                {
+                    cases.insert(code, returned.to_owned());
+                }
+            }
+        }
+        match (split, default) {
+            (Some((start, end)), Some(default)) if !cases.is_empty() => Self {
+                head: whole[..start].to_owned(),
+                tail: whole[end..].to_owned(),
+                cases,
+                default,
+                whole,
+            },
+            _ => Self {
+                head: String::new(),
+                tail: String::new(),
+                cases,
+                default: String::new(),
+                whole,
+            },
+        }
+    }
+
+    /// The shader whose `kernel` runs `code` only.
+    fn source(&self, code: u32) -> String {
+        if self.default.is_empty() {
+            return self.whole.clone();
+        }
+        let returned = self.cases.get(&code).unwrap_or(&self.default);
+        format!(
+            "{}{KERNEL_FN}\n    return {returned};\n}}\n{}",
+            self.head, self.tail
+        )
+    }
 }
 
 /// A full-screen pipeline over `layout` drawing `entry` of `module` into
@@ -1403,6 +783,34 @@ fn full_screen(
     })
 }
 
+/// The bind group layout every effect pipeline draws with.
+fn effect_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("cutlass-render effect"),
+        entries: &[
+            texture_entry(0, true),
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: wgpu::BufferSize::new(PARAMS),
+                },
+                count: None,
+            },
+            texture_entry(3, true),
+            texture_entry(4, true),
+        ],
+    })
+}
+
 fn texture_entry(binding: u32, filterable: bool) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
@@ -1417,74 +825,36 @@ fn texture_entry(binding: u32, filterable: bool) -> wgpu::BindGroupLayoutEntry {
 }
 
 impl Effects {
-    pub(crate) fn new(device: &wgpu::Device, pool: std::sync::Arc<crate::pool::Pool>) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("cutlass-render effect"),
-            source: wgpu::ShaderSource::Wgsl(format!("{LIGHT}{SHADER}").into()),
-        });
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("cutlass-render effect"),
-            entries: &[
-                texture_entry(0, true),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: wgpu::BufferSize::new(PARAMS),
-                    },
-                    count: None,
-                },
-                texture_entry(3, true),
-            ],
-        });
-        let pipeline = full_screen(
-            device,
+    /// `kernel`'s pipeline for `stage`, built now if no draw has used it.
+    fn pipeline(&self, kernel: u32, stage: Stage) -> std::sync::Arc<wgpu::RenderPipeline> {
+        let mut built = match self.built.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(pipeline) = built.get(&(kernel, stage)) {
+            return std::sync::Arc::clone(pipeline);
+        }
+        let module = self
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("cutlass-render effect"),
+                source: wgpu::ShaderSource::Wgsl(self.kernels.source(kernel).into()),
+            });
+        let pipeline = std::sync::Arc::new(full_screen(
+            &self.device,
             "cutlass-render effect",
             &module,
-            &layout,
-            "fs",
-            LIGHT_FORMAT,
-        );
-        let last_encoded = full_screen(
-            device,
-            "cutlass-render effect last",
-            &module,
-            &layout,
-            "fs_last_encoded",
-            CANVAS_FORMAT,
-        );
-        let last_light = full_screen(
-            device,
-            "cutlass-render effect last from light",
-            &module,
-            &layout,
-            "fs_last_light",
-            CANVAS_FORMAT,
-        );
-        let draw_into_encoded = full_screen(
-            device,
-            "cutlass-render effect into encoded",
-            &module,
-            &layout,
-            "fs_into_encoded",
-            LIGHT_FORMAT,
-        );
-        let draw_into_light = full_screen(
-            device,
-            "cutlass-render effect into light",
-            &module,
-            &layout,
-            "fs_into_light",
-            LIGHT_FORMAT,
-        );
+            &self.layout,
+            stage.entry(),
+            stage.format(),
+        ));
+        built.insert((kernel, stage), std::sync::Arc::clone(&pipeline));
+        pipeline
+    }
+
+    pub(crate) fn new(device: &wgpu::Device, pool: std::sync::Arc<crate::pool::Pool>) -> Self {
+        let kernels = Kernels::new(format!("{LIGHT}{SHADER}{NOISE}{MATTES}{DRAWN}{BODY}"));
+        let layout = effect_layout(device);
         let convert = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cutlass-render effect light"),
             source: wgpu::ShaderSource::Wgsl(format!("{LIGHT}{CONVERT}").into()),
@@ -1524,13 +894,29 @@ impl Effects {
             min_filter: wgpu::FilterMode::Linear,
             ..wgpu::SamplerDescriptor::default()
         });
+        // A new texture starts clear.
+        let no_subject = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("cutlass-render effect no subject"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
         Self {
+            device: device.clone(),
+            kernels,
+            built: std::sync::Mutex::new(std::collections::HashMap::new()),
             pool,
-            pipeline,
-            last_encoded,
-            last_light,
-            draw_into_encoded,
-            draw_into_light,
+            no_subject,
             layout,
             sampler,
             into_light,
@@ -1553,13 +939,40 @@ impl Effects {
         size: (u32, u32),
         steps: &[Step],
     ) -> wgpu::TextureView {
+        self.run_with(device, queue, encoder, input, size, steps, None)
+    }
+
+    /// [`Self::run`] with `subject`, a `size` picture whose alpha is the
+    /// subject of the clip the steps are bound to, for the blocks that
+    /// read it. With none they leave the picture as it is.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn run_with(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        input: &wgpu::TextureView,
+        size: (u32, u32),
+        steps: &[Step],
+        subject: Option<&wgpu::TextureView>,
+    ) -> wgpu::TextureView {
+        let subject = subject.unwrap_or(&self.no_subject);
         if steps.is_empty() {
             return input.clone();
         }
         let mut to = self.light(device, size);
         // The pictures kept for a blend, each with the values it holds;
         // the first is the input, as the canvas bytes it is.
-        let mut kept: [Option<(wgpu::TextureView, Space)>; MAX_SAVED + 1] = Default::default();
+        // A joined stack of effects keeps more than one recipe's worth.
+        let slots = steps
+            .iter()
+            .flat_map(|step| [step.save, step.with])
+            .flatten()
+            .map(usize::from)
+            .max()
+            .unwrap_or(0)
+            .max(MAX_SAVED);
+        let mut kept: Vec<Option<(wgpu::TextureView, Space)>> = vec![None; slots + 1];
         kept[0] = Some((input.clone(), Space::Display));
         // The canvas holds encoded values: a first step that wants them
         // reads the input itself, and one that wants light reads it
@@ -1636,20 +1049,22 @@ impl Effects {
                     _ if last => (&output, size),
                     _ => (&to, size),
                 };
-                let pipeline = match (last, current, next) {
-                    (true, Space::Display, _) => &self.last_encoded,
-                    (true, Space::Light, _) => &self.last_light,
-                    (false, _, Some(Space::Display)) => &self.draw_into_encoded,
-                    (false, _, Some(Space::Light)) => &self.draw_into_light,
-                    (false, _, None) => &self.pipeline,
+                let stage = match (last, current, next) {
+                    (true, Space::Display, _) => Stage::LastEncoded,
+                    (true, Space::Light, _) => Stage::LastLight,
+                    (false, _, Some(Space::Display)) => Stage::IntoEncoded,
+                    (false, _, Some(Space::Light)) => Stage::IntoLight,
+                    (false, _, None) => Stage::Plain,
                 };
+                let pipeline = self.pipeline(draw.kernel, stage);
                 self.pass(
                     device,
                     queue,
                     encoder,
-                    pipeline,
+                    &pipeline,
                     read,
                     other,
+                    subject,
                     target,
                     target_size,
                     &draw,
@@ -1758,6 +1173,7 @@ impl Effects {
         pipeline: &wgpu::RenderPipeline,
         read: &wgpu::TextureView,
         other: &wgpu::TextureView,
+        subject: &wgpu::TextureView,
         to: &wgpu::TextureView,
         size: (u32, u32),
         draw: &Draw,
@@ -1787,6 +1203,7 @@ impl Effects {
                 (1, Bind::Sampler(&self.sampler)),
                 (2, Bind::Buffer(&buffer)),
                 (3, Bind::View(other)),
+                (4, Bind::View(subject)),
             ],
         );
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1812,6 +1229,9 @@ impl Effects {
 }
 
 #[cfg(test)]
+mod noise_tests;
+
+#[cfg(test)]
 mod tests {
     use cutlass_effects::{Block, MAX_VALUES, Step, bundled};
     use cutlass_gpu::Placement;
@@ -1819,7 +1239,7 @@ mod tests {
 
     use crate::{Layer, Renderer, Rgba};
 
-    fn renderer() -> Option<Renderer> {
+    pub(super) fn renderer() -> Option<Renderer> {
         let renderer = Renderer::for_test().expect("a GPU is required");
         if renderer.is_none() {
             eprintln!("skipped: no GPU");
@@ -1827,7 +1247,80 @@ mod tests {
         renderer
     }
 
-    fn step(block: Block, set: &[(usize, f32)]) -> Step {
+    fn whole_shader() -> String {
+        format!(
+            "{}{}{}{}{}{}",
+            super::LIGHT,
+            super::SHADER,
+            crate::drawn::NOISE,
+            crate::drawn::MATTES,
+            crate::drawn::DRAWN,
+            crate::body::BODY
+        )
+    }
+
+    #[test]
+    fn each_kernel_gets_a_shader_that_runs_its_own_case_only() {
+        let kernels = super::Kernels::new(whole_shader());
+        assert!(kernels.cases.len() > 60, "{} cases", kernels.cases.len());
+        assert_eq!(kernels.default, "fetch(uv)");
+        let grade = kernels.source(4);
+        assert!(
+            grade.contains("fn kernel(uv: vec2<f32>) -> vec4<f32> {\n    return grade(uv);\n}")
+        );
+        assert!(!grade.contains("switch (fx.code.x)"));
+        assert!(kernels.source(9_999).contains("    return fetch(uv);\n}"));
+        // Every kernel's shader is still valid WGSL: the cut keeps whole
+        // functions.
+        let mut validator = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        );
+        for code in kernels.cases.keys().copied().chain([9_999]) {
+            let module = naga::front::wgsl::parse_str(&kernels.source(code));
+            let module = module.unwrap_or_else(|error| panic!("kernel {code}: {error}"));
+            if let Err(error) = validator.validate(&module) {
+                panic!("kernel {code}: {error:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_shader_whose_switch_cannot_be_read_is_used_whole() {
+        let kernels = super::Kernels::new("fn other() {}\n".to_owned());
+        assert_eq!(kernels.source(4), "fn other() {}\n");
+    }
+
+    /// How long one kernel's five pipelines take to build on this GPU,
+    /// against the shader with every kernel. Run by hand on a phone.
+    #[test]
+    #[ignore = "times shader builds on this GPU"]
+    fn effect_pipeline_build_times() {
+        let Some(renderer) = renderer() else { return };
+        let device = renderer.device();
+        let layout = super::effect_layout(device);
+        let kernels = super::Kernels::new(whole_shader());
+        for (label, source) in [("one", kernels.source(4)), ("all", whole_shader())] {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+            for stage in super::Stage::ALL {
+                let started = std::time::Instant::now();
+                let _ = super::full_screen(
+                    device,
+                    "time",
+                    &module,
+                    &layout,
+                    stage.entry(),
+                    stage.format(),
+                );
+                eprintln!("{label} {stage:?} {:?}", started.elapsed());
+            }
+        }
+    }
+
+    pub(super) fn step(block: Block, set: &[(usize, f32)]) -> Step {
         let mut values = [0.0; MAX_VALUES];
         for (slot, param) in values.iter_mut().zip(block.params()) {
             *slot = param.default;
@@ -1843,7 +1336,12 @@ mod tests {
         255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
     ];
 
-    fn draw(renderer: &Renderer, bytes: &[u8], size: (u32, u32), steps: &[Step]) -> Vec<u8> {
+    pub(super) fn draw(
+        renderer: &Renderer,
+        bytes: &[u8],
+        size: (u32, u32),
+        steps: &[Step],
+    ) -> Vec<u8> {
         let canvas = renderer.canvas(size.0, size.1).expect("canvas");
         let picture = Rgba {
             width: size.0,
@@ -1906,8 +1404,260 @@ mod tests {
             step(Block::Rays, &[]),
             step(Block::Focus, &[]),
             step(Block::Place, &[]),
+            step(Block::Leak, &[]),
+            step(Block::Burn, &[]),
+            step(Block::Bokeh, &[]),
+            step(Block::Flare, &[]),
+            step(Block::Motes, &[]),
+            step(Block::Embers, &[]),
+            step(Block::Snow, &[]),
+            step(Block::Rain, &[]),
+            step(Block::Sparks, &[]),
+            step(Block::Fog, &[]),
+            step(Block::Smoke, &[]),
+            step(Block::FilmGrain, &[]),
+            step(Block::FilmDamage, &[]),
+            step(Block::Grime, &[]),
+            step(Block::Flicker, &[]),
+            step(Block::Tape, &[]),
+            step(Block::BandTear, &[]),
+            step(Block::Paper, &[]),
+            step(Block::Crumple, &[]),
+            step(Block::BurnAway, &[]),
         ];
         close(&draw(&renderer, &ROW, (4, 1), &resting), &ROW);
+    }
+
+    /// A flat mid grey picture, opaque.
+    pub(super) fn grey(size: (u32, u32)) -> Vec<u8> {
+        [128, 128, 128, 255].repeat((size.0 * size.1) as usize)
+    }
+
+    pub(super) fn mean(bytes: &[u8]) -> f64 {
+        let colour = bytes.chunks(4).flat_map(|pixel| &pixel[..3]);
+        colour.map(|byte| f64::from(*byte)).sum::<f64>() / (bytes.len() / 4 * 3) as f64
+    }
+
+    /// Blocks that draw light over the picture, each with the values that
+    /// turn it on: `amount` first, then a `time` for the ones that move.
+    const LIGHTS: &[(Block, &[(usize, f32)])] = &[
+        (Block::Leak, &[(0, 1.5), (1, 1.3)]),
+        (Block::Burn, &[(0, 1.0), (1, 0.4), (2, 1.3)]),
+        (Block::Bokeh, &[(0, 1.0), (1, 1.3)]),
+        (Block::Flare, &[(0, 1.0), (1, 0.5), (2, 1.3)]),
+        (Block::Motes, &[(0, 2.0), (1, 1.3)]),
+        (Block::Embers, &[(0, 2.0), (1, 1.3)]),
+        (Block::Snow, &[(0, 1.0), (1, 1.3)]),
+        (Block::Rain, &[(0, 2.0), (1, 1.3)]),
+        (Block::Sparks, &[(0, 2.0), (1, 0.02)]),
+        (Block::Fog, &[(0, 1.0), (1, 1.3)]),
+        (Block::Smoke, &[(0, 1.0), (1, 1.3)]),
+    ];
+
+    #[test]
+    fn drawn_light_only_brightens_and_draws_the_same_each_time() {
+        let Some(renderer) = renderer() else { return };
+        let size = (64, 36);
+        let flat = grey(size);
+        for (block, set) in LIGHTS {
+            let lit = draw(&renderer, &flat, size, &[step(*block, set)]);
+            assert!(
+                lit.chunks(4)
+                    .all(|pixel| pixel[..3].iter().all(|byte| *byte >= 127) && pixel[3] == 255),
+                "{block:?} darkened a pixel"
+            );
+            assert!(mean(&lit) > 128.2, "{block:?} drew nothing: {}", mean(&lit));
+            let again = draw(&renderer, &flat, size, &[step(*block, set)]);
+            assert_eq!(lit, again, "{block:?}");
+        }
+    }
+
+    /// Discs that take the scene's light are its colour where it is lit
+    /// and nothing over black, where tinted discs light black too.
+    #[test]
+    fn scene_bokeh_takes_the_light_under_each_disc() {
+        let Some(renderer) = renderer() else { return };
+        let size = (128_u32, 72_u32);
+        let picture: Vec<u8> = (0..size.0 * size.1)
+            .flat_map(|at| {
+                if at % size.0 < size.0 / 2 {
+                    [0, 0, 0, 255]
+                } else {
+                    [255, 40, 40, 255]
+                }
+            })
+            .collect();
+        // Per channel, how much the left quarter and the right half rose.
+        let rise = |out: &[u8]| {
+            let mut left = [0.0_f64; 3];
+            let mut right = [0.0_f64; 3];
+            for (at, (pixel, before)) in out.chunks(4).zip(picture.chunks(4)).enumerate() {
+                let x = at as u32 % size.0;
+                for channel in 0..3 {
+                    let up = f64::from(pixel[channel]) - f64::from(before[channel]);
+                    if x < size.0 / 4 {
+                        left[channel] += up;
+                    } else if x >= size.0 / 2 {
+                        right[channel] += up;
+                    }
+                }
+            }
+            let (quarter, half) = (
+                f64::from(size.0 * size.1 / 4),
+                f64::from(size.0 * size.1 / 2),
+            );
+            (left.map(|sum| sum / quarter), right.map(|sum| sum / half))
+        };
+        let lit = |scene: f32| {
+            draw(
+                &renderer,
+                &picture,
+                size,
+                &[step(Block::Bokeh, &[(0, 1.0), (1, 1.3), (9, scene)])],
+            )
+        };
+        let (left, _) = rise(&lit(0.0));
+        assert!(left[0] > 1.0, "tinted discs light black: {left:?}");
+        let (left, right) = rise(&lit(1.0));
+        assert!(
+            left.iter().all(|up| *up < 0.05),
+            "black stays black: {left:?}"
+        );
+        assert!(right[1] > 0.3, "red discs on red: {right:?}");
+        assert!(right[2] < right[1] + 0.05, "{right:?}");
+    }
+
+    #[test]
+    fn drawn_light_is_as_bright_at_twice_the_size_and_on_a_tall_frame() {
+        let Some(renderer) = renderer() else { return };
+        for (block, set) in LIGHTS {
+            let small = draw(&renderer, &grey((64, 36)), (64, 36), &[step(*block, set)]);
+            let large = draw(&renderer, &grey((128, 72)), (128, 72), &[step(*block, set)]);
+            let (small, large) = (mean(&small), mean(&large));
+            assert!((small - large).abs() < 4.0, "{block:?}: {small} vs {large}");
+            let tall = draw(&renderer, &grey((36, 64)), (36, 64), &[step(*block, set)]);
+            assert!(
+                mean(&tall) > 128.2,
+                "{block:?} drew nothing on a tall frame: {}",
+                mean(&tall)
+            );
+        }
+    }
+
+    #[test]
+    fn film_marks_light_or_shade_the_picture_as_named_and_draw_the_same_each_time() {
+        let Some(renderer) = renderer() else { return };
+        let size = (480, 270);
+        let flat = grey(size);
+        let run = |block: Block, set: &[(usize, f32)]| {
+            let once = draw(&renderer, &flat, size, &[step(block, set)]);
+            let again = draw(&renderer, &flat, size, &[step(block, set)]);
+            assert_eq!(once, again, "{block:?}");
+            assert!(once.chunks(4).all(|pixel| pixel[3] == 255), "{block:?}");
+            once
+        };
+        // Grain goes both ways and leaves the picture as bright as it was.
+        let grain = run(Block::FilmGrain, &[(0, 0.3), (1, 1.3)]);
+        assert!(grain.chunks(4).any(|pixel| pixel[0] > 134));
+        assert!(grain.chunks(4).any(|pixel| pixel[0] < 122));
+        assert!((mean(&grain) - 128.0).abs() < 2.0, "{}", mean(&grain));
+        // Bright dirt only lifts, dark dirt and flicker only lower.
+        let damage = run(Block::FilmDamage, &[(0, 2.0), (1, 1.3), (3, 2.0)]);
+        assert!(damage.chunks(4).all(|pixel| pixel[0] >= 127));
+        assert!(damage.chunks(4).any(|pixel| pixel[0] > 180));
+        for (block, set) in [
+            (Block::Grime, &[(0, 1.0), (1, 1.3)][..]),
+            (Block::Flicker, &[(0, 0.5), (1, 1.3), (4, 1.0)][..]),
+            (Block::Paper, &[(0, 1.0), (7, 1.0)][..]),
+            (Block::Crumple, &[(0, 1.0)][..]),
+        ] {
+            let shaded = run(block, set);
+            assert!(
+                shaded
+                    .chunks(4)
+                    .all(|pixel| pixel[..3].iter().all(|byte| *byte <= 129)),
+                "{block:?} lit a pixel"
+            );
+            assert!(mean(&shaded) < 127.0, "{block:?}: {}", mean(&shaded));
+        }
+        // Tape shades the picture with its scan lines and lights it with
+        // its static.
+        let tape = run(Block::Tape, &[(0, 1.0), (1, 1.3), (7, 3.0)]);
+        assert!(mean(&tape) < 127.0, "{}", mean(&tape));
+        assert!(tape.chunks(4).any(|pixel| pixel[0] > 160));
+    }
+
+    #[test]
+    fn a_torn_print_keeps_its_middle_and_loses_bites_from_its_edge() {
+        let Some(renderer) = renderer() else { return };
+        let size = (240, 240);
+        let flat = grey(size);
+        let print = |torn: f32| {
+            let set = [(0, 0.5), (7, 0.05), (12, torn)];
+            draw(&renderer, &flat, size, &[step(Block::Place, &set)])
+        };
+        let (cut, torn) = (print(0.0), print(1.0));
+        assert_eq!(torn, print(1.0));
+        let alpha = |frame: &[u8], x: usize, y: usize| frame[4 * (y * 240 + x) + 3];
+        // The middle is whole either way.
+        assert_eq!((alpha(&cut, 120, 120), alpha(&torn, 120, 120)), (255, 255));
+        // The cut print's edge is a straight line; the torn one's is not,
+        // so along a row just inside the cut edge some of it is gone and
+        // along a row just outside some of it is there.
+        let covered =
+            |frame: &[u8], y: usize| (60..180).filter(|x| alpha(frame, *x, y) > 128).count();
+        assert_eq!((covered(&cut, 56), covered(&cut, 52)), (120, 0));
+        let (inside, outside) = (covered(&torn, 56), covered(&torn, 52));
+        assert!(inside < 120 || outside > 0, "{inside} {outside}");
+        assert!(inside + outside > 20, "{inside} {outside}");
+    }
+
+    #[test]
+    fn the_drawn_reveals_show_nothing_then_part_then_all_of_the_picture() {
+        let Some(renderer) = renderer() else { return };
+        let size = (96, 64);
+        let flat = grey(size);
+        for kind in [8.0, 9.0, 10.0] {
+            let reveal = |progress: f32| {
+                let set = [(0, progress), (1, kind), (4, 3.0)];
+                draw(&renderer, &flat, size, &[step(Block::Reveal, &set)])
+            };
+            assert!(mean(&reveal(0.0)) < 1.0, "kind {kind} starts shown");
+            assert_eq!(reveal(1.0), flat, "kind {kind}");
+            let half = reveal(0.5);
+            assert_eq!(half, reveal(0.5), "kind {kind}");
+            assert!(
+                mean(&half) > 10.0 && mean(&half) < 118.0,
+                "kind {kind} at half: {}",
+                mean(&half)
+            );
+        }
+    }
+
+    #[test]
+    fn a_burn_chars_then_removes_the_picture_and_leaves_it_clear_or_black() {
+        let Some(renderer) = renderer() else { return };
+        let size = (96, 64);
+        let flat = grey(size);
+        let burn = |progress: f32, clear: f32| {
+            let set = [(0, progress), (5, clear)];
+            draw(&renderer, &flat, size, &[step(Block::BurnAway, &set)])
+        };
+        let alphas = |frame: &[u8]| frame.chunks(4).map(|pixel| pixel[3]).collect::<Vec<u8>>();
+        // All of it is gone at the end: clear, or black.
+        assert!(burn(1.0, 1.0).iter().all(|byte| *byte == 0));
+        let black = burn(1.0, 0.0);
+        assert!(black.chunks(4).all(|pixel| pixel == [0, 0, 0, 255]));
+        // Half way, some is gone, some is whole, some is charred darker
+        // than the picture and the rim glows redder than it.
+        let half = burn(0.5, 1.0);
+        assert_eq!(half, burn(0.5, 1.0));
+        let alpha = alphas(&half);
+        assert!(alpha.contains(&0) && alpha.contains(&255));
+        let whole = half.chunks(4).filter(|pixel| pixel[3] == 255);
+        assert!(whole.clone().any(|pixel| pixel[..3] == [128, 128, 128]));
+        assert!(whole.clone().any(|pixel| pixel[0] < 40 && pixel[2] < 40));
+        assert!(whole.clone().any(|pixel| pixel[0] > 200 && pixel[2] < 120));
     }
 
     #[test]
@@ -2154,6 +1904,39 @@ mod tests {
     }
 
     #[test]
+    fn light_past_a_clear_edge_shows_as_it_does_over_black() {
+        let Some(renderer) = renderer() else { return };
+        let size = (32u32, 32u32);
+        // A white patch in the middle, on black or on nothing.
+        let patch = |around: [u8; 4]| -> Vec<u8> {
+            (0..size.0 * size.1)
+                .flat_map(|index| {
+                    let (x, y) = (index % size.0, index / size.0);
+                    if (12..20).contains(&x) && (12..20).contains(&y) {
+                        [255, 255, 255, 255]
+                    } else {
+                        around
+                    }
+                })
+                .collect()
+        };
+        let glow = step(Block::Glow, &[(0, 3.0), (1, 0.2)]);
+        // A colour block after it reads the halo through the change of
+        // values, and leaves grey grey.
+        let grade = step(Block::Grade, &[(1, 1.0), (2, 1.0)]);
+        let at = ((16 * size.0 + 22) * 4) as usize;
+        for steps in [vec![glow], vec![glow, grade]] {
+            let on_black = draw(&renderer, &patch([0, 0, 0, 255]), size, &steps);
+            let on_clear = draw(&renderer, &patch([0, 0, 0, 0]), size, &steps);
+            let (black, clear) = (&on_black[at..at + 4], &on_clear[at..at + 4]);
+            assert!(black[0] > 10, "{black:?}");
+            // Premultiplied, so over black it is the same light.
+            close(&clear[..3], &black[..3]);
+            assert!(clear[3] >= clear[0] && clear[3] > 0, "{clear:?}");
+        }
+    }
+
+    #[test]
     fn a_glow_takes_its_tint() {
         let Some(renderer) = renderer() else { return };
         let size = (16u32, 16u32);
@@ -2352,7 +2135,7 @@ mod tests {
         let canvas = renderer.canvas(4, 1).expect("canvas");
         let blue = [0, 0, 255, 255];
         let mut place = Placement::canvas(1, 1);
-        place.to_picture = cutlass_gpu::Affine([1.0, 0.0, -3.0, 0.0, 1.0, 0.0]);
+        place.to_picture = cutlass_gpu::Affine([1.0, 0.0, -3.0, 0.0, 1.0, 0.0]).into();
         let steps = [step(Block::Invert, &[])];
         renderer
             .draw(
@@ -2444,6 +2227,7 @@ mod tests {
             step(Block::Kaleido, &[(0, 6.0), (1, 30.0)]),
             step(Block::Fringe, &[(0, 0.1)]),
             step(Block::Stretch, &[(0, 1.5), (1, 0.7)]),
+            step(Block::BandTear, &[(0, 2.0), (1, 0.5), (2, 1.3), (6, 1.0)]),
         ] {
             close(&draw(&renderer, &flat, size, &[moved]), &flat);
         }
@@ -2911,6 +2695,66 @@ mod tests {
     }
 
     #[test]
+    fn a_wide_focus_blur_fades_a_line_smoothly_instead_of_in_copies() {
+        let Some(renderer) = renderer() else { return };
+        let size = (160u32, 160u32);
+        let line: Vec<u8> = (0..size.0 * size.1)
+            .flat_map(|index| {
+                let x = index % size.0;
+                if (79..81).contains(&x) {
+                    [255, 255, 255, 255]
+                } else {
+                    [0, 0, 0, 255]
+                }
+            })
+            .collect();
+        // A tilt-shift with no sharp band, 24 pixels wide each way: the
+        // bottom row is blurred all the way.
+        let blurred = draw(
+            &renderer,
+            &line,
+            size,
+            &[step(Block::Focus, &[(0, 0.15), (1, 0.0), (2, 0.0)])],
+        );
+        let row = size.1 - 4;
+        let at = |x: u32| i32::from(blurred[4 * (row * size.0 + x) as usize]);
+        // From the line outward it only grows darker, a pixel or two of
+        // rounding aside, and the line's light reaches out its full width.
+        for x in 81..110 {
+            assert!(
+                at(x + 1) <= at(x) + 2,
+                "brighter again at {}: {} then {}",
+                x + 1,
+                at(x),
+                at(x + 1)
+            );
+        }
+        assert!(at(96) > 0, "the blur reaches 16 pixels out");
+        assert!(at(110) < 8, "and fades out past its width");
+        // Where the band's edge eases the blur in, every width it passes
+        // through is as smooth: rows from the middle down blur from
+        // nothing up to 32 pixels each way.
+        let ramp = draw(
+            &renderer,
+            &line,
+            size,
+            &[step(Block::Focus, &[(0, 0.2), (1, 0.0), (2, 0.0)])],
+        );
+        for row in (82..size.1).step_by(2) {
+            let at = |x: u32| i32::from(ramp[4 * (row * size.0 + x) as usize]);
+            for x in 81..118 {
+                assert!(
+                    at(x + 1) <= at(x) + 2,
+                    "row {row}: brighter again at {}: {} then {}",
+                    x + 1,
+                    at(x),
+                    at(x + 1)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_spotlight_halftone_and_dust_mark_the_picture_as_named() {
         let Some(renderer) = renderer() else { return };
         let size = (16u32, 16u32);
@@ -3126,7 +2970,12 @@ mod tests {
                 assert_eq!(got.len(), scene.len(), "{}", recipe.id);
                 changed |= got != scene;
             }
-            assert!(changed, "{} never changed the picture", recipe.id);
+            // With no subject, a body effect leaves the picture as it is.
+            if recipe.reads_subject() {
+                assert!(!changed, "{} changed a picture with no subject", recipe.id);
+            } else {
+                assert!(changed, "{} never changed the picture", recipe.id);
+            }
         }
     }
 }

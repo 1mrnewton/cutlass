@@ -1,13 +1,37 @@
 //! WASAPI is not available on this host.
 
 use std::mem::size_of_val;
+use std::time::Instant;
+
+use cutlass_audio_stream::Stream;
 
 use crate::format::float_stereo;
-use crate::slice::{QueueError, Slice, layout};
+use crate::preview::{QueueError, layout};
 
 /// A WASAPI output. This host cannot open one.
 pub struct OutputQueue {
-    slice: Slice,
+    stream: Stream,
+}
+
+/// Appends to a queue's stream from another thread. This host has none.
+#[derive(Clone)]
+pub struct StreamSink;
+
+impl StreamSink {
+    /// Play `sample` after what is held. This host has no device.
+    pub fn append(&self, sample: &[u8]) -> Result<(), QueueError> {
+        let _ = sample;
+        Err(QueueError::NoDevice)
+    }
+
+    /// Frames held that the device has not taken.
+    #[must_use]
+    pub fn buffered_frames(&self) -> usize {
+        0
+    }
+
+    /// Drop every held frame.
+    pub fn clear(&self) {}
 }
 
 impl OutputQueue {
@@ -21,21 +45,58 @@ impl OutputQueue {
         if size_of_val(&format) != 40 {
             return Err(QueueError::Format);
         }
-        let slice = Slice::new(frame)?;
-        if slice.stride() != frame {
-            return Err(QueueError::Format);
-        }
+        let _stream = Stream::new(frame)?;
         Err(QueueError::NoDevice)
     }
 
-    /// Replace the slice the callback walks.
+    /// Replace what the render thread plays.
     pub fn set_sample(&self, sample: &[u8]) -> Result<(), QueueError> {
-        self.slice.set_sample(sample)
+        Ok(self.stream.set(sample)?)
+    }
+
+    /// Play `sample` after what is held.
+    pub fn append(&self, sample: &[u8]) -> Result<(), QueueError> {
+        Ok(self.stream.append(sample)?)
+    }
+
+    /// Frames held that the device has not taken.
+    #[must_use]
+    pub fn buffered_frames(&self) -> usize {
+        self.stream.buffered_frames()
+    }
+
+    /// Frames handed to the device, and when that count last moved.
+    #[must_use]
+    pub fn played_frames(&self) -> (u64, Option<Instant>) {
+        self.stream.played_frames()
+    }
+
+    /// Frames the device takes at once. This host has none.
+    #[must_use]
+    pub fn buffer_frames(&self) -> u64 {
+        0
+    }
+
+    /// Frames the device holds before they are heard. This host has none.
+    #[must_use]
+    pub fn latency_frames(&self) -> u64 {
+        0
+    }
+
+    /// Drop every held frame.
+    pub fn clear(&self) {
+        self.stream.clear();
+    }
+
+    /// A handle another thread can append through. This host has none.
+    #[must_use]
+    pub fn sink(&self) -> StreamSink {
+        StreamSink
     }
 
     /// Copy the next frames into `out`.
     pub fn fill(&self, out: &mut [u8]) -> usize {
-        self.slice.pull(out)
+        self.stream.pull(out)
     }
 }
 
@@ -54,5 +115,6 @@ mod tests {
             OutputQueue::open(48_000, 2),
             Err(QueueError::NoDevice)
         ));
+        assert_eq!(StreamSink.append(&[0_u8; 8]), Err(QueueError::NoDevice));
     }
 }

@@ -100,6 +100,75 @@ pub fn freeze_point(
     })
 }
 
+/// The frame of the file at `path` at source time `at`, upright.
+fn held_frame(media: &ReaderFactory, path: &Path, at: Micros) -> Option<cutlass_picture::CpuBytes> {
+    let mut opened = media.open(path).ok()?;
+    let display = opened.info().display;
+    let length = opened
+        .info()
+        .duration
+        .map_or(i64::MAX / 2, |end| end.0.max(1));
+    let held = opened.decode_at(at, &TimeRange::new(0, length)).ok()?;
+    let Picture::Cpu(bytes) = decoded_picture(&held.frame).ok()? else {
+        return None;
+    };
+    orient(bytes, display)
+}
+
+/// A small picture of a file: its frame at `at`, upright, as RGBA no more
+/// than `side` pixels on its long side, sampled down by averaging. What a
+/// place of a template shows. `None` when the file cannot be read there.
+#[must_use]
+pub fn media_poster(
+    media: &ReaderFactory,
+    path: &Path,
+    at: Micros,
+    side: u32,
+) -> Option<(u32, u32, Vec<u8>)> {
+    let bytes = held_frame(media, path, at)?;
+    let (width, height) = (bytes.width(), bytes.height());
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let long = width.max(height);
+    let side = side.clamp(1, long);
+    let (out_w, out_h) = (
+        (u64::from(width) * u64::from(side) / u64::from(long)).max(1),
+        (u64::from(height) * u64::from(side) / u64::from(long)).max(1),
+    );
+    let rgba = bytes.rgba();
+    let stride = usize::try_from(width).ok()? * 4;
+    let mut out = Vec::with_capacity(usize::try_from(out_w * out_h * 4).ok()?);
+    for y in 0..out_h {
+        let (y0, y1) = (
+            y * u64::from(height) / out_h,
+            ((y + 1) * u64::from(height) / out_h).max(y * u64::from(height) / out_h + 1),
+        );
+        for x in 0..out_w {
+            let (x0, x1) = (
+                x * u64::from(width) / out_w,
+                ((x + 1) * u64::from(width) / out_w).max(x * u64::from(width) / out_w + 1),
+            );
+            let mut sum = [0_u64; 4];
+            for row in y0..y1 {
+                for column in x0..x1 {
+                    let at =
+                        usize::try_from(row).ok()? * stride + usize::try_from(column).ok()? * 4;
+                    for (channel, total) in sum.iter_mut().enumerate() {
+                        *total += u64::from(*rgba.get(at + channel)?);
+                    }
+                }
+            }
+            let count = (y1 - y0) * (x1 - x0);
+            out.extend(
+                sum.iter()
+                    .map(|total| u8::try_from(total / count).unwrap_or(u8::MAX)),
+            );
+        }
+    }
+    Some((u32::try_from(out_w).ok()?, u32::try_from(out_h).ok()?, out))
+}
+
 /// A held frame saved as a PNG, upright as the file asks it to be shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FrozenImage {
@@ -118,17 +187,7 @@ pub fn freeze_image(
     path: &Path,
     at: Micros,
 ) -> Option<FrozenImage> {
-    let mut opened = media.open(path).ok()?;
-    let display = opened.info().display;
-    let length = opened
-        .info()
-        .duration
-        .map_or(i64::MAX / 2, |end| end.0.max(1));
-    let held = opened.decode_at(at, &TimeRange::new(0, length)).ok()?;
-    let Picture::Cpu(bytes) = decoded_picture(&held.frame).ok()? else {
-        return None;
-    };
-    let bytes = orient(bytes, display)?;
+    let bytes = held_frame(media, path, at)?;
     let (width, height) = (bytes.width(), bytes.height());
     let samples = bytes.rgba().iter().copied().map(u16::from).collect();
     let image = StillImage::from_samples(width, height, ColorType::Rgba, BitDepth::Eight, samples)

@@ -1,4 +1,5 @@
 use std::fs::{self, File};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use cutlass_container::{Demux, Input, OpenError, Probe, ProbeResult};
@@ -361,4 +362,367 @@ fn a_photo_is_cut_by_one_matte_picture_wherever_it_is_trimmed() {
     );
     let cut = draw(&draft, &temp.0, 3_200_000);
     assert_eq!(alpha_at(&cut, 1, 8), 0, "trimmed, it is still cut");
+}
+
+/// `draft` with `effect` on an effect row bound to its clip.
+fn bound(mut draft: Draft, effect: &str) -> Draft {
+    draft
+        .materials
+        .video_effects
+        .push(cutlass_model::MaterialVideoEffect {
+            id: "fx".into(),
+            effect_id: effect.to_owned(),
+            ..cutlass_model::MaterialVideoEffect::default()
+        });
+    let mut row = cutlass_model::Track::main("effects");
+    row.kind = TrackType::Effect;
+    let mut mark = Segment::new("fx", "fx", TimeRange::new(2_000_000, 1_000_000));
+    mark.bind_to(Some(&"v".into()));
+    row.segments.push(mark);
+    draft.tracks.push(row);
+    draft
+}
+
+#[test]
+fn only_a_bound_body_effect_asks_for_the_subject() {
+    let (temp, plain) = project(None);
+    let root = Some(temp.0.as_path());
+    let clip = plain.tracks[0].segments[0].clone();
+    assert!(subject_matting(&plain, &clip).is_none());
+    assert!(subject_ask(&plain, root, &"v".into()).is_err());
+    // A plain effect bound to the clip does not read a subject.
+    let graded = bound(plain.clone(), "recipe/film-grain");
+    assert!(!crate::effect::body_bound(&graded, &"v".into()));
+    assert!(subject_ask(&graded, root, &"v".into()).is_err());
+    // A body effect does, and asks for the matte Remove BG's Auto would.
+    let lit = bound(plain, "recipe/neon-outline");
+    assert!(crate::effect::body_bound(&lit, &"v".into()));
+    let ask = subject_ask(&lit, root, &"v".into()).unwrap();
+    let (temp, auto) = project(Some(&Matting::auto()));
+    let removed = matte_ask(&auto, Some(&temp.0), &"v".into()).unwrap();
+    assert_eq!(ask.key().model, removed.key().model);
+    assert_eq!(ask.key().picks, removed.key().picks);
+    assert_eq!(ask.range, removed.range);
+    // Hidden, it asks for nothing.
+    let mut hidden = lit;
+    hidden.tracks[1].segments[0].visible = false;
+    assert!(subject_ask(&hidden, root, &"v".into()).is_err());
+}
+
+#[test]
+fn a_removed_clip_finds_its_subject_with_its_own_picks_and_no_outline() {
+    let custom = Matting {
+        mode: MattingMode::Custom,
+        picks: vec![Pick {
+            frame: Micros(1_200_000),
+            clicks: vec![PickClick {
+                x: 0.5,
+                y: 0.5,
+                keep: true,
+            }],
+            brushes: Vec::new(),
+        }],
+        stroke: Some(Stroke::new(StrokeStyle::Solid)),
+        ..Matting::auto()
+    };
+    let (temp, draft) = project(Some(&custom));
+    let draft = bound(draft, "recipe/golden-aura");
+    let clip = draft.tracks[0].segments[0].clone();
+    let matting = subject_matting(&draft, &clip).unwrap();
+    assert!(matting.stroke.is_none());
+    assert_eq!(matting.picks, custom.picks);
+    let ask = subject_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
+    assert_eq!(ask.key().model, MATTE_FOLLOW_MODEL);
+    assert_eq!(ask.key().picks, custom.picks_key());
+}
+
+#[test]
+fn a_body_effect_leaves_its_clip_uncut_and_finds_the_subject_once_made() {
+    let (temp, plain) = project(None);
+    let draft = bound(plain.clone(), "recipe/neon-outline");
+    assert!(subject_video(&draft, Some(&temp.0), &"v".into()).is_none());
+    let ask = subject_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
+    let file = matte_file(&temp.0, &ask.key(), &TimeRange::new(500_000, 2_500_000)).unwrap();
+    fs::write(&file, grey_png(8, 8, &[255; 64])).unwrap();
+    let (path, _) = subject_video(&draft, Some(&temp.0), &"v".into()).unwrap();
+    assert_eq!(path, file);
+    // The subject matte does not cut the clip: the CPU frame drops the
+    // recipe and draws the clip whole, as with no effect.
+    let left = draw(&draft, &temp.0, 2_500_000);
+    assert_eq!(alpha_at(&left, 1, 8), 255);
+    assert_eq!(left, draw(&plain, &temp.0, 2_500_000));
+}
+
+/// `layers`, one line a layer, nested ones indented.
+fn shape(layers: &[GpuLayer], depth: usize, out: &mut Vec<String>) {
+    for layer in layers {
+        let pad = "  ".repeat(depth);
+        match &layer.source {
+            GpuSource::BodyEffect { subject, .. } => {
+                out.push(format!("{pad}body"));
+                shape(&subject.layers, depth + 1, out);
+            }
+            GpuSource::Nested(child) => {
+                out.push(format!("{pad}nested"));
+                shape(&child.layers, depth + 1, out);
+            }
+            GpuSource::Effect(..) => out.push(format!("{pad}effect")),
+            GpuSource::Yuv { .. } => out.push(format!("{pad}yuv")),
+            GpuSource::Rgba(_) => out.push(format!("{pad}rgba")),
+            GpuSource::Select(_) => out.push(format!("{pad}select")),
+            GpuSource::Erase(child) => {
+                out.push(format!("{pad}erase"));
+                shape(&child.layers, depth + 1, out);
+            }
+            _ => out.push(format!("{pad}other")),
+        }
+    }
+}
+
+/// `draft`'s GPU layers at `at`, as [`shape`] lists them.
+fn gpu_shape(draft: &Draft, root: &Path, at: i64) -> Vec<String> {
+    let layers = crate::layers_in(
+        &Snapshot::new(draft),
+        Micros(at),
+        &mut SoftwareDevice::new(),
+        &stills(),
+        &mut OpenClips::new(),
+        0,
+        Some(root),
+    )
+    .unwrap();
+    let mut out = Vec::new();
+    shape(&layers.layers, 0, &mut out);
+    out
+}
+
+/// `draft` with `effect` on a lane of its own over its clip's time, the
+/// top row.
+fn free(mut draft: Draft, effect: &str) -> Draft {
+    draft = bound(draft, effect);
+    let row = draft.tracks.pop().expect("the effect row");
+    draft.tracks.insert(0, row);
+    let mark = &mut draft.tracks[0].segments[0];
+    mark.bind_to(None);
+    mark.render_index = TrackType::Effect.render_floor().unwrap_or(0);
+    draft
+}
+
+#[test]
+fn a_body_effect_on_its_own_lane_lights_the_clips_under_it() {
+    let (temp, plain) = project(None);
+    let draft = free(plain.clone(), "recipe/neon-outline");
+    // It wants the clip's subject though it is bound to nothing.
+    assert!(crate::effect::body_bound(&draft, &"v".into()));
+    // Until the matte is made it is a plain effect, which leaves the
+    // picture as it is.
+    assert_eq!(gpu_shape(&draft, &temp.0, 2_500_000), ["rgba", "effect"]);
+    let ask = subject_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
+    let file = matte_file(&temp.0, &ask.key(), &TimeRange::new(500_000, 2_500_000)).unwrap();
+    fs::write(&file, grey_png(8, 8, &[255; 64])).unwrap();
+    // Then it reads the clip's subject on a canvas of its own: the photo
+    // cut down to its matte, then its frame marked faintly.
+    assert_eq!(
+        gpu_shape(&draft, &temp.0, 2_500_000),
+        ["rgba", "body", "  nested", "    rgba", "    rgba"]
+    );
+    // Over another time it wants no subject.
+    let mut later = free(plain, "recipe/neon-outline");
+    later.tracks[0].segments[0].target = TimeRange::new(4_000_000, 1_000_000);
+    assert!(!crate::effect::body_bound(&later, &"v".into()));
+    // Nor drawn under the clip, where it cannot light it.
+    let mut under = draft.clone();
+    let row = under.tracks.remove(0);
+    under.tracks.push(row);
+    assert!(!crate::effect::body_bound(&under, &"v".into()));
+}
+
+#[test]
+fn a_clip_over_the_people_hides_them_from_a_body_effect_on_its_own_lane() {
+    let (temp, plain) = project(None);
+    let mut draft = free(plain, "recipe/neon-outline");
+    let ask = subject_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
+    let file = matte_file(&temp.0, &ask.key(), &TimeRange::new(500_000, 2_500_000)).unwrap();
+    fs::write(&file, grey_png(8, 8, &[255; 64])).unwrap();
+    // A colour clip on the row above the photo, under the effect.
+    draft
+        .materials
+        .material_colors
+        .push(cutlass_model::MaterialColorConfig {
+            id: "grey".into(),
+            is_color_clip: true,
+            solid_color: "0xFF606060".to_owned(),
+            ..cutlass_model::MaterialColorConfig::default()
+        });
+    let mut row = cutlass_model::Track::main("over");
+    row.segments.push(Segment::new(
+        "cover",
+        "grey",
+        TimeRange::new(2_000_000, 1_000_000),
+    ));
+    draft.tracks.insert(1, row);
+    let shape = gpu_shape(&draft, &temp.0, 2_500_000);
+    // The photo's subject, then what the colour clip covers taken away.
+    let body = shape
+        .iter()
+        .position(|line| line == "body")
+        .expect("in the shape");
+    let erase = shape
+        .iter()
+        .position(|line| line == "  erase")
+        .expect("in the shape");
+    assert!(body < erase, "{shape:?}");
+    let nested = shape
+        .iter()
+        .position(|line| line == "  nested")
+        .expect("in the shape");
+    assert!(nested < erase, "{shape:?}");
+    // With no clip over it, nothing is taken away.
+    draft.tracks.remove(0);
+    assert!(
+        !gpu_shape(&draft, &temp.0, 2_500_000)
+            .iter()
+            .any(|line| line.contains("erase"))
+    );
+}
+
+#[test]
+fn a_body_effect_bound_to_a_photo_reads_its_subject() {
+    let (temp, plain) = project(None);
+    let draft = bound(plain, "recipe/neon-outline");
+    let ask = subject_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
+    let file = matte_file(&temp.0, &ask.key(), &TimeRange::new(500_000, 2_500_000)).unwrap();
+    fs::write(&file, grey_png(8, 8, &[255; 64])).unwrap();
+    let shape = gpu_shape(&draft, &temp.0, 2_500_000);
+    assert!(shape.contains(&"  body".to_owned()), "{shape:?}");
+}
+
+/// A finder that says every pixel is a person, or none is, and counts the
+/// frames it reads.
+struct Finder {
+    person: Option<u8>,
+    ready: bool,
+    read: std::sync::Mutex<Vec<(u32, u32)>>,
+}
+
+impl crate::SubjectFinder for Finder {
+    fn find(&self, width: u32, height: u32, rgb: &[u8]) -> Option<Vec<u8>> {
+        assert_eq!(rgb.len(), width as usize * height as usize * 3);
+        self.read.lock().unwrap().push((width, height));
+        self.person
+            .map(|v| vec![v; width as usize * height as usize])
+    }
+
+    fn ready(&self) -> bool {
+        self.ready
+    }
+}
+
+/// `draft`'s GPU layers at each of `times` drawn with `finder`, as
+/// [`shape`] lists them.
+fn live_shapes(
+    draft: &Draft,
+    root: &Path,
+    times: &[i64],
+    finder: &Arc<Finder>,
+) -> Vec<Vec<String>> {
+    let mut clips = OpenClips::new();
+    clips.set_subject_finder(Some(finder.clone()));
+    times
+        .iter()
+        .map(|&at| {
+            let layers = crate::layers_in(
+                &Snapshot::new(draft),
+                Micros(at),
+                &mut SoftwareDevice::new(),
+                &stills(),
+                &mut clips,
+                0,
+                Some(root),
+            )
+            .unwrap();
+            let mut out = Vec::new();
+            shape(&layers.layers, 0, &mut out);
+            out
+        })
+        .collect()
+}
+
+#[test]
+fn a_finder_lights_a_body_effect_with_no_matte_made_reading_each_picture_once() {
+    let (temp, plain) = project(None);
+    let draft = free(plain, "recipe/neon-outline");
+    assert!(subject_video(&draft, Some(&temp.0), &"v".into()).is_none());
+    let finder = Arc::new(Finder {
+        person: Some(255),
+        ready: true,
+        read: std::sync::Mutex::new(Vec::new()),
+    });
+    // Two draws of the one photo picture: it is read once, at its size.
+    let shapes = live_shapes(&draft, &temp.0, &[2_500_000, 2_600_000], &finder);
+    for shape in &shapes {
+        assert_eq!(shape, &["rgba", "body", "  nested", "    rgba", "    rgba"]);
+    }
+    assert_eq!(*finder.read.lock().unwrap(), [(16, 16)]);
+    // A finder that cannot tell leaves the effect plain, as with no matte.
+    let blind = Arc::new(Finder {
+        person: None,
+        ready: true,
+        read: std::sync::Mutex::new(Vec::new()),
+    });
+    let shapes = live_shapes(&draft, &temp.0, &[2_500_000], &blind);
+    assert_eq!(shapes[0], ["rgba", "effect"]);
+    // A clip with Remove BG of its own still reads its own matte.
+    let (temp, removed) = project(Some(&Matting::auto()));
+    let draft = free(removed, "recipe/neon-outline");
+    keep_matte(&temp, &draft);
+    let shapes = live_shapes(&draft, &temp.0, &[2_500_000], &finder);
+    assert!(shapes[0].contains(&"body".to_owned()), "{:?}", shapes[0]);
+    assert_eq!(
+        finder.read.lock().unwrap().len(),
+        1,
+        "its own matte, not the finder"
+    );
+}
+
+#[test]
+fn the_preview_draws_on_while_the_finder_loads_and_export_waits_for_it() {
+    let (temp, plain) = project(None);
+    let draft = free(plain, "recipe/neon-outline");
+    let loading = Arc::new(Finder {
+        person: Some(255),
+        ready: false,
+        read: std::sync::Mutex::new(Vec::new()),
+    });
+    let draw = |clips: &mut OpenClips| {
+        let layers = crate::layers_in(
+            &Snapshot::new(&draft),
+            Micros(2_500_000),
+            &mut SoftwareDevice::new(),
+            &stills(),
+            clips,
+            0,
+            Some(&temp.0),
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        shape(&layers.layers, 0, &mut out);
+        out
+    };
+    let mut clips = OpenClips::new();
+    clips.set_subject_finder(Some(loading.clone()));
+    clips.set_patient(false);
+    // The preview draws the effect plain, asks to be drawn again, and has
+    // not waited on the finder.
+    assert_eq!(draw(&mut clips), ["rgba", "effect"]);
+    assert!(clips.take_stale());
+    assert!(!clips.take_stale());
+    assert!(loading.read.lock().unwrap().is_empty());
+    // Export asks the finder, which waits for its model.
+    clips.set_patient(true);
+    assert_eq!(
+        draw(&mut clips),
+        ["rgba", "body", "  nested", "    rgba", "    rgba"]
+    );
+    assert_eq!(loading.read.lock().unwrap().len(), 1);
 }

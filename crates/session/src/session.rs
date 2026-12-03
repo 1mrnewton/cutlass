@@ -17,6 +17,8 @@ impl Session {
     /// Revision starts at 0. The first apply must send 0.
     #[must_use]
     pub fn open(draft: Draft) -> Self {
+        // The user effects it carries run by their ids from now on.
+        cutlass_effects::register_draft(&draft);
         Self {
             draft,
             revision: 0,

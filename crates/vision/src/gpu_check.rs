@@ -1,7 +1,7 @@
 //! Whether this machine's GPU gives the vision models' answers.
 //!
 //! A GPU path can be built and still be wrong on one machine: burn's
-//! kernels gave wrong masks on an iPhone, and a phone's Vulkan driver
+//! kernels once gave wrong masks on an iPhone, and a phone's Vulkan driver
 //! aborted the process (see `tools/ml-bench/README.md`). So before the
 //! models use a GPU, [`check_gpu`] runs a small network made of the layers
 //! they use (convolutions, a deformable one, attention, norms, resizing,
@@ -12,20 +12,15 @@
 //! check in a process of its own and trusts the GPU only when that process
 //! says it passed.
 
-use burn::module::{Module, ModuleMapper, Param};
-use burn::nn::conv::{
-    Conv2d, Conv2dConfig, ConvTranspose2d, ConvTranspose2dConfig, DeformConv2d, DeformConv2dConfig,
-};
-use burn::nn::{LayerNorm, LayerNormConfig, Linear, LinearConfig, PaddingConfig2d};
-use burn::tensor::activation::{gelu, relu, sigmoid, softmax};
-use burn::tensor::module::interpolate;
-use burn::tensor::ops::{
-    GridSampleOptions, GridSamplePaddingMode, InterpolateMode, InterpolateOptions,
-};
-use burn::tensor::{DType, Device, FloatDType, Tensor, TensorData};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use cutlass_ml::MlError;
+use cutlass_ml::graph::{Act, Backend, ConvSpec, Cpu, Outside, Post, Resize, Shape};
+use cutlass_ml_gpu::{Gpu, GpuGraph};
 
 use crate::VisionError;
-use crate::device::{self, Compute};
+use crate::engine::{Source, model_error};
 
 /// The check's picture: three channels, this many pixels a side.
 const SIDE: usize = 32;
@@ -64,8 +59,12 @@ pub struct GpuCheck {
 /// A broken driver can abort the process instead of returning: run this in
 /// a process of its own.
 pub fn check_gpu() -> Result<GpuCheck, VisionError> {
-    holds_largest()?;
-    let (full, half) = differences()?;
+    if !crate::gpu_available() {
+        return Err(VisionError::NoGpu);
+    }
+    let gpu = Gpu::shared().map_err(|_| VisionError::NoGpu)?;
+    holds_largest(&gpu)?;
+    let (full, half) = differences(&gpu)?;
     if full > F32_WORST {
         return Err(VisionError::Model {
             message: format!("the GPU's answers differ from the CPU's by up to {full}"),
@@ -77,44 +76,37 @@ pub fn check_gpu() -> Result<GpuCheck, VisionError> {
 }
 
 /// Whether the GPU holds a buffer as large as the models' largest, and
-/// sums it right.
-fn holds_largest() -> Result<(), VisionError> {
-    let gpu = device::device(Compute::Gpu)?;
+/// reads it right: the mean of each of its 4096 parts is 1.
+fn holds_largest(gpu: &Arc<Gpu>) -> Result<(), VisionError> {
+    let side = 8192;
     let count = LARGEST / size_of::<f32>();
-    let ones = Tensor::<1>::from_data(TensorData::new(vec![1.0_f32; count], [count]), &gpu);
-    let total = crate::read_back(ones.sum())
-        .and_then(|data| {
-            data.try_into_vec::<f32>()
-                .map_err(|error| VisionError::Model {
-                    message: format!("{error:?}"),
-                })
-        })
-        .map_err(|error| VisionError::Model {
-            message: format!(
-                "the GPU cannot hold the models' {} MiB buffers: {error}",
-                LARGEST >> 20
-            ),
-        })?;
-    // A sum this long in 32-bit floats is exact to well within a part in
-    // a thousand.
-    let summed = total.first().copied().unwrap_or(0.0);
-    if (summed - count as f32).abs() > count as f32 * 1e-3 {
-        return Err(VisionError::Model {
-            message: format!("the GPU summed {count} ones to {summed}"),
-        });
+    let failed = |error: String| VisionError::Model {
+        message: format!(
+            "the GPU cannot hold the models' {} MiB buffers: {error}",
+            LARGEST >> 20
+        ),
+    };
+    let b = &mut GpuGraph::new(Arc::clone(gpu));
+    let means = b
+        .tensor(&vec![1.0_f32; count], Shape::image(side, count / side, 1))
+        .and_then(|ones| b.mean_pool(&ones, 64, 64))
+        .and_then(|means| b.read(&means))
+        .map_err(|error| failed(error.to_string()))?;
+    if means.len() != 64 * 64 || means.iter().any(|mean| (mean - 1.0).abs() > 1e-3) {
+        return Err(failed("its parts did not read back as they were".into()));
     }
     Ok(())
 }
 
 /// How far the GPU's answers are from the CPU's in 32-bit floats, and in
 /// 16-bit ones where the GPU has them and they run.
-fn differences() -> Result<(f32, Option<f32>), VisionError> {
-    let gpu = device::device(Compute::Gpu)?;
-    let cpu = device::device(Compute::Cpu)?;
-    let want = run(&cpu, FloatDType::F32)?;
-    let full = worst(&want, &run(&gpu, FloatDType::F32)?)?;
-    let half = if gpu.supports_dtype(DType::F16) {
-        run(&gpu, FloatDType::F16)
+fn differences(gpu: &Arc<Gpu>) -> Result<(f32, Option<f32>), VisionError> {
+    let weights = made_up_weights();
+    let want = run(&mut Cpu, &weights)?;
+    let full = worst(&want, &run(&mut GpuGraph::new(Arc::clone(gpu)), &weights)?)?;
+    let mut half = GpuGraph::half(Arc::clone(gpu));
+    let half = if half.half_precision() {
+        run(&mut half, &weights)
             .and_then(|halved| worst(&want, &halved))
             .ok()
     } else {
@@ -143,118 +135,42 @@ fn worst(a: &[f32], b: &[f32]) -> Result<f32, VisionError> {
     Ok(worst)
 }
 
-#[derive(Module, Debug)]
-struct Net {
-    stem: Conv2d,
-    widen: Conv2d,
-    wide: Conv2d,
-    narrow: Conv2d,
-    offset: Conv2d,
-    modulator: Conv2d,
-    deform: DeformConv2d,
-    norm: LayerNorm,
-    query: Linear,
-    key: Linear,
-    value: Linear,
-    up: ConvTranspose2d,
-}
+type Made = HashMap<String, (Vec<usize>, Vec<f32>)>;
 
-impl Net {
-    fn new(device: &Device) -> Self {
-        let same = PaddingConfig2d::Explicit(1, 1, 1, 1);
-        let conv = |input, output| {
-            Conv2dConfig::new([input, output], [3, 3])
-                .with_padding(same.clone())
-                .init(device)
-        };
-        let linear = || LinearConfig::new(WIDTH, WIDTH).init(device);
-        Self {
-            stem: conv(3, WIDTH),
-            widen: conv(WIDTH, WIDE),
-            wide: conv(WIDE, WIDE),
-            narrow: conv(WIDE, WIDTH),
-            offset: conv(WIDTH, 18),
-            modulator: conv(WIDTH, 9),
-            deform: DeformConv2dConfig::new([WIDTH, WIDTH], [3, 3])
-                .with_padding(same.clone())
-                .init(device),
-            norm: LayerNormConfig::new(WIDTH).init(device),
-            query: linear(),
-            key: linear(),
-            value: linear(),
-            up: ConvTranspose2dConfig::new([WIDTH, 4], [2, 2])
-                .with_stride([2, 2])
-                .init(device),
-        }
-    }
+/// The check network's layers and their shapes, PyTorch's layout.
+const LAYERS: [(&str, [usize; 4]); 12] = [
+    ("stem", [WIDTH, 3, 3, 3]),
+    ("widen", [WIDE, WIDTH, 3, 3]),
+    ("wide", [WIDE, WIDE, 3, 3]),
+    ("narrow", [WIDTH, WIDE, 3, 3]),
+    ("offset", [18, WIDTH, 3, 3]),
+    ("modulator", [9, WIDTH, 3, 3]),
+    ("deform", [WIDTH, WIDTH, 3, 3]),
+    ("norm", [WIDTH, 1, 1, 1]),
+    ("query", [WIDTH, WIDTH, 1, 1]),
+    ("key", [WIDTH, WIDTH, 1, 1]),
+    ("value", [WIDTH, WIDTH, 1, 1]),
+    // A transposed convolution's weight is inputs first.
+    ("up", [WIDTH, 4, 2, 2]),
+];
 
-    fn forward(&self, x: Tensor<4>) -> Tensor<4> {
-        let x = relu(self.stem.forward(x));
-        let wide = relu(self.wide.forward(relu(self.widen.forward(x))));
-        let x = relu(self.narrow.forward(wide));
-        let offset = self.offset.forward(x.clone()) * 0.5;
-        let modulator = sigmoid(self.modulator.forward(x.clone()));
-        let x = self.deform.forward(x, offset, Some(modulator));
-        // Channels last for the norm, as a vision transformer has them.
-        let x = gelu(self.norm.forward(x.permute([0, 2, 3, 1]))).permute([0, 3, 1, 2]);
-        let pooled = interpolate(
-            x,
-            InterpolateOptions::new(InterpolateMode::Bilinear).with_output_size([TOKENS, TOKENS]),
+/// Every weight a fixed made-up value, the same on any processor.
+fn made_up_weights() -> Made {
+    let mut seed = 1;
+    let mut made = Made::new();
+    for (name, shape) in LAYERS {
+        let outputs = if name == "up" { shape[1] } else { shape[0] };
+        let count = shape.iter().product();
+        made.insert(
+            format!("{name}.weight"),
+            (shape.to_vec(), made_up(&mut seed, count, 0.3)),
         );
-        let tokens = pooled
-            .permute([0, 2, 3, 1])
-            .reshape([1, TOKENS * TOKENS, WIDTH]);
-        let scores = self
-            .query
-            .forward(tokens.clone())
-            .matmul(self.key.forward(tokens.clone()).swap_dims(1, 2))
-            / (WIDTH as f64).sqrt();
-        let mixed = softmax(scores, 2).matmul(self.value.forward(tokens));
-        let grid = mixed
-            .reshape([1, TOKENS, TOKENS, WIDTH])
-            .permute([0, 3, 1, 2]);
-        let up = sigmoid(self.up.forward(grid));
-        // Warp by a grid laid out as Optical flow's is: each plane on its
-        // own, joined on the last side.
-        let [_, _, h, w] = up.dims();
-        let plane = |at: Tensor<4>| (at * 2.0 - 1.0).reshape([1, h, w, 1]);
-        let at = Tensor::cat(
-            vec![
-                plane(up.clone().slice([0..1, 0..1])),
-                plane(up.clone().slice([0..1, 1..2])),
-            ],
-            3,
+        made.insert(
+            format!("{name}.bias"),
+            (vec![outputs], made_up(&mut seed, outputs, 0.3)),
         );
-        let warped = up.grid_sample_2d(
-            at,
-            GridSampleOptions::new(InterpolateMode::Bilinear)
-                .with_padding_mode(GridSamplePaddingMode::Border)
-                .with_align_corners(true),
-        );
-        interpolate(
-            warped,
-            InterpolateOptions::new(InterpolateMode::Bilinear).with_output_size([SIDE, SIDE]),
-        )
     }
-}
-
-/// Gives every weight a fixed made-up value, the same on any device, and
-/// casts it to `float`.
-struct Fill {
-    next: u32,
-    float: FloatDType,
-}
-
-impl ModuleMapper for Fill {
-    fn map_float<const D: usize>(&mut self, param: Param<Tensor<D>>) -> Param<Tensor<D>> {
-        let float = self.float;
-        let seed = &mut self.next;
-        param.map(|tensor| {
-            let shape = tensor.shape();
-            let values = made_up(seed, shape.num_elements(), 0.3);
-            Tensor::<D>::from_data(TensorData::new(values, shape), &tensor.device()).cast(float)
-        })
-    }
+    made
 }
 
 /// `count` values in `-scale..scale` from a small fixed generator, carried
@@ -268,18 +184,112 @@ fn made_up(seed: &mut u32, count: usize, scale: f32) -> Vec<f32> {
         .collect()
 }
 
-/// The check network's answer on `device` in `float`, as 32-bit floats.
-fn run(device: &Device, float: FloatDType) -> Result<Vec<f32>, VisionError> {
-    let net = Net::new(device).map(&mut Fill { next: 1, float });
+/// A small network of the layers the models use: convolutions (one 64
+/// channels wide), a deformable one, a layer norm, GELU, a resize,
+/// attention, a transposed convolution and a warp by a sampled grid.
+fn forward<B: Backend>(
+    b: &mut B,
+    weights: &dyn Source,
+    picture: &[f32],
+) -> Result<Vec<f32>, MlError> {
+    let conv = |b: &mut B, name: &str, act: Act, by: f32| -> Result<B::Conv, MlError> {
+        let (_, shape) = LAYERS
+            .iter()
+            .find(|(layer, _)| *layer == name)
+            .ok_or(MlError::Shape)?;
+        let [to, from, k, _] = *shape;
+        let mut weight = weights.get(&format!("{name}.weight"), shape)?.to_vec();
+        let mut bias = weights.get(&format!("{name}.bias"), &[to])?.to_vec();
+        weight
+            .iter_mut()
+            .chain(bias.iter_mut())
+            .for_each(|v| *v *= by);
+        b.conv_weights(
+            ConvSpec::square(from, to, k, 1, k / 2),
+            &weight,
+            Some(&bias),
+            Post::act(act),
+        )
+    };
+    let stem = conv(b, "stem", Act::Relu, 1.0)?;
+    let widen = conv(b, "widen", Act::Relu, 1.0)?;
+    let wide = conv(b, "wide", Act::Relu, 1.0)?;
+    let narrow = conv(b, "narrow", Act::Relu, 1.0)?;
+    let offset = conv(b, "offset", Act::None, 0.5)?;
+    let modulator = conv(b, "modulator", Act::Sigmoid, 1.0)?;
+    let deform = conv(b, "deform", Act::None, 1.0)?;
+    // The scores' division by the root of the width, in the queries.
+    let query = conv(b, "query", Act::None, 1.0 / (WIDTH as f32).sqrt())?;
+    let key = conv(b, "key", Act::None, 1.0)?;
+    let value = conv(b, "value", Act::None, 1.0)?;
+    let up_weight = weights.get("up.weight", &[WIDTH, 4, 2, 2])?;
+    let up_bias = weights.get("up.bias", &[4])?;
+    let up_spec = ConvSpec {
+        transposed: true,
+        ..ConvSpec::square(WIDTH, 4, 2, 2, 0)
+    };
+    let up = b.conv_weights(up_spec, up_weight, Some(up_bias), Post::act(Act::Sigmoid))?;
+    let gamma = b.tensor(
+        weights.get("norm.weight", &[WIDTH, 1, 1, 1])?,
+        Shape::image(1, 1, WIDTH),
+    )?;
+    let beta = b.tensor(
+        weights.get("norm.bias", &[WIDTH])?,
+        Shape::image(1, 1, WIDTH),
+    )?;
+
+    let x = b.tensor(picture, Shape::image(SIDE, SIDE, 3))?;
+    let x = b.conv(&stem, &x, None)?;
+    let x = b.conv(&widen, &x, None)?;
+    let x = b.conv(&wide, &x, None)?;
+    let x = b.conv(&narrow, &x, None)?;
+    let offsets = b.conv(&offset, &x, None)?;
+    let mask = b.conv(&modulator, &x, None)?;
+    let x = b.deform(&deform, &x, &offsets, &mask)?;
+    let x = b.layer_norm(&x, &gamma, &beta, 1e-5)?;
+    let x = b.unary(Act::Gelu, &x)?;
+    let pooled = b.resize(
+        &x,
+        TOKENS,
+        TOKENS,
+        Resize::Bilinear {
+            align_corners: false,
+        },
+    )?;
+    let q = b.conv(&query, &pooled, None)?;
+    let k = b.conv(&key, &pooled, None)?;
+    let v = b.conv(&value, &pooled, None)?;
+    let rows = Shape::new(1, 1, TOKENS * TOKENS, WIDTH);
+    let (q, k, v) = (
+        b.reshape(&q, rows)?,
+        b.reshape(&k, rows)?,
+        b.reshape(&v, rows)?,
+    );
+    let scores = b.matmul(&q, &k, true)?;
+    let scores = b.softmax(&scores)?;
+    let mixed = b.matmul(&scores, &v, false)?;
+    let grid = b.reshape(&mixed, Shape::image(TOKENS, TOKENS, WIDTH))?;
+    let up = b.conv(&up, &grid, None)?;
+    // Warp by a grid made from the map itself, -1 to 1.
+    let at = b.channels(&up, 0, 2)?;
+    let at = b.unary(Act::Affine(2.0, -1.0), &at)?;
+    let warped = b.grid_sample(&up, &at, true, Outside::Border)?;
+    let out = b.resize(
+        &warped,
+        SIDE,
+        SIDE,
+        Resize::Bilinear {
+            align_corners: false,
+        },
+    )?;
+    b.read(&out)
+}
+
+/// The check network's answer on `b`.
+fn run<B: Backend>(b: &mut B, weights: &dyn Source) -> Result<Vec<f32>, VisionError> {
     let mut seed = 7;
     let picture = made_up(&mut seed, 3 * SIDE * SIDE, 1.0);
-    let input =
-        Tensor::<4>::from_data(TensorData::new(picture, [1, 3, SIDE, SIDE]), device).cast(float);
-    crate::read_back(net.forward(input).cast(FloatDType::F32))?
-        .try_into_vec::<f32>()
-        .map_err(|error| VisionError::Model {
-            message: format!("the check's answer did not read: {error:?}"),
-        })
+    forward(b, weights, &picture).map_err(model_error)
 }
 
 #[cfg(test)]
@@ -288,10 +298,10 @@ mod tests {
 
     #[test]
     fn the_check_network_gives_the_same_answer_twice_on_the_cpu() {
-        let cpu = device::device(Compute::Cpu).unwrap();
-        let first = run(&cpu, FloatDType::F32).unwrap();
+        let weights = made_up_weights();
+        let first = run(&mut Cpu, &weights).unwrap();
         assert_eq!(first.len(), 4 * SIDE * SIDE);
-        assert_eq!(worst(&first, &run(&cpu, FloatDType::F32).unwrap()), Ok(0.0));
+        assert_eq!(worst(&first, &run(&mut Cpu, &weights).unwrap()), Ok(0.0));
         assert!(first.iter().any(|value| (value - first[0]).abs() > 1e-3));
     }
 
@@ -304,11 +314,21 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs a GPU and its kernel warm-up"]
     fn this_machines_gpu_passes() {
-        let (full, half) = differences().unwrap();
+        let Ok(gpu) = Gpu::shared() else {
+            eprintln!("skipped: no GPU");
+            return;
+        };
+        let (full, half) = differences(&gpu).unwrap();
         eprintln!("GPU apart from the CPU: {full} in f32, {half:?} in f16");
+        if gpu.largest() * size_of::<f32>() < LARGEST {
+            // A GPU that cannot bind the models' largest buffer, as Mesa's
+            // software Vulkan on CI cannot, fails the check: the models run
+            // on the CPU there.
+            assert!(check_gpu().is_err());
+            return;
+        }
         let passed = check_gpu().unwrap();
-        eprintln!("GPU passed the check; 16-bit floats too: {}", passed.half);
+        assert_eq!(passed.half, cfg!(target_os = "macos") && half.is_some());
     }
 }

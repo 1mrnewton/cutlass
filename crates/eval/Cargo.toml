@@ -26,6 +26,7 @@ cutlass-encode = { path = "../encode", version = "0.8.0" }
 cutlass-logger = { path = "../logger", version = "0.8.0" }
 
 [dev-dependencies]
+cutlass-editor = { path = "../editor", version = "0.8.0" }
 cutlass-session = { path = "../session", version = "0.8.0" }
 cutlass-container = { path = "../container", version = "0.8.0" }
 cutlass-pcm = { path = "../codecs/pcm", version = "0.8.0" }

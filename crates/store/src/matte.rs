@@ -72,10 +72,20 @@ pub fn find_matte(
 /// again when needed, so a project does not keep one for every trim and
 /// pick it has had.
 pub fn remove_mattes_but(project: &Path, keep: &[PathBuf]) -> Result<usize, StoreError> {
+    remove_made_but(project, MATTE_DIR, keep)
+}
+
+/// Remove every video in `folder` of the project's resources but those in
+/// `keep`, and any a job left half written; how many went.
+pub(crate) fn remove_made_but(
+    project: &Path,
+    folder: &str,
+    keep: &[PathBuf],
+) -> Result<usize, StoreError> {
     let project = project
         .canonicalize()
         .map_err(|error| io_error(project, error))?;
-    let folder = project.join(RESOURCES_DIR).join(MATTE_DIR);
+    let folder = project.join(RESOURCES_DIR).join(folder);
     let entries = match std::fs::read_dir(&folder) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),

@@ -12,8 +12,8 @@
 //! position is the shape's centre.
 
 use cutlass_lottie::{
-    Bounds, Edge, Fill, FillRule, Group, Item, LineCap, LineJoin, Outline, Paint, Pen, Scene,
-    fill_edges, stroke_edges,
+    Bounds, Edge, Fill, FillRule, Gradient, GradientKind, Group, Item, LineCap, LineJoin, Outline,
+    Paint, Pen, Scene, Stop, fill_edges, stroke_edges,
 };
 use cutlass_model::{MaterialShape, SHAPE_ARROW, SHAPE_LINE};
 
@@ -52,19 +52,7 @@ pub fn shape_scene(material: &MaterialShape, density: f64) -> Option<(Scene, f64
         .flatten()
         .filter(|_| material.shadow_distance.is_finite() && material.shadow_angle.is_finite());
 
-    // Room round the shape: half the stroke (a miter can reach farther),
-    // the arrow head, the shadow's fall, and a pixel for smoothing.
-    let reach = width / 2.0 * MITER_LIMIT;
-    let reach = reach.max(head.map_or(0.0, |(_, half)| half));
-    let fall = if shadow.is_some() {
-        material.shadow_distance.max(0.0)
-    } else {
-        0.0
-    };
-    let margin = reach + fall + 1.0;
-    let (low, high) = extent(&points);
-    let half_w = low[0].abs().max(high[0].abs()) + margin;
-    let half_h = low[1].abs().max(high[1].abs()) + margin;
+    let (half_w, half_h) = picture_half(material, &points, width, head, shadow.is_some());
     let longest = 2.0 * half_w.max(half_h);
     if !(longest.is_finite() && longest > 0.0) {
         return None;
@@ -168,7 +156,25 @@ pub fn shape_scene(material: &MaterialShape, density: f64) -> Option<(Scene, f64
     }
     let (fill_part, stroke_part) = shape_edges([0.0, 0.0]);
     if let Some(color) = fill {
-        items.extend(solid(fill_part, color, pw, ph));
+        let gradient = material.fill_gradient.as_ref().and_then(|gradient| {
+            let end = rgba(&gradient.end, material.global_alpha)?;
+            let (low, high) = extent(&points);
+            let corner = |at: [f64; 2]| {
+                let [x, y] = to_picture(at, [0.0, 0.0]);
+                [x as f32, y as f32]
+            };
+            Some(fill_gradient(
+                gradient,
+                corner([low[0], high[1]]),
+                corner([high[0], low[1]]),
+                color,
+                end,
+            ))
+        });
+        match gradient {
+            Some(paint) => items.extend(painted(fill_part, paint, pw, ph)),
+            None => items.extend(solid(fill_part, color, pw, ph)),
+        }
     }
     if let Some(color) = stroke_paint {
         items.extend(solid(stroke_part, color, pw, ph));
@@ -184,6 +190,105 @@ pub fn shape_scene(material: &MaterialShape, density: f64) -> Option<(Scene, f64
         },
         density,
     ))
+}
+
+/// `material` drawn `density` picture pixels per canvas pixel as
+/// premultiplied RGBA bytes: its width, height, bytes, and the density it
+/// was drawn at (see [`shape_scene`]). A soft shape's picture is blurred
+/// by its softness, in the room [`shape_picture_half`] leaves for it.
+#[must_use]
+pub fn shape_picture(material: &MaterialShape, density: f64) -> Option<(u32, u32, Vec<u8>, f64)> {
+    let (scene, drawn) = shape_scene(material, density)?;
+    let mut bytes = cutlass_lottie::rasterize(&scene);
+    let radius = softness(material) * drawn;
+    if radius >= 0.5 {
+        soften(
+            &mut bytes,
+            scene.width as usize,
+            scene.height as usize,
+            radius as f32,
+        );
+    }
+    Some((scene.width, scene.height, bytes, drawn))
+}
+
+/// The shape's softness in canvas pixels, 0 when it has none.
+fn softness(material: &MaterialShape) -> f64 {
+    if material.softness.is_finite() {
+        material
+            .softness
+            .clamp(0.0, cutlass_model::MAX_SHAPE_SOFTNESS)
+    } else {
+        0.0
+    }
+}
+
+/// Blur each premultiplied channel of `bytes` by `radius` picture pixels,
+/// as a title's glow and a mask's feather are blurred.
+fn soften(bytes: &mut [u8], width: usize, height: usize, radius: f32) {
+    for channel in 0..4 {
+        let plane: Vec<f32> = bytes
+            .iter()
+            .skip(channel)
+            .step_by(4)
+            .map(|&value| f32::from(value) / 255.0)
+            .collect();
+        let blurred = cutlass_picture::blur_mask(&plane, width, height, radius);
+        for (out, value) in bytes.iter_mut().skip(channel).step_by(4).zip(blurred) {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let byte = (value * 255.0).round().clamp(0.0, 255.0) as u8;
+            *out = byte;
+        }
+    }
+}
+
+/// Half the width and half the height, in canvas pixels, of the picture
+/// `material` is drawn into at scale 1: its outline with room for the
+/// stroke, the arrow head and the shadow. The shape sits at its middle.
+/// `None` for a shape with fewer than two points.
+#[must_use]
+pub fn shape_picture_half(material: &MaterialShape) -> Option<(f64, f64)> {
+    let points = material.points();
+    if points.len() < 2 {
+        return None;
+    }
+    let width = if material.border_width > 0.0 && material.border_width.is_finite() {
+        material.border_width
+    } else {
+        0.0
+    };
+    let head = (material.shape_type == SHAPE_ARROW).then(|| arrow_head(width));
+    let shadow = material.shadow_alpha > 0.0
+        && rgba(&material.shadow_color, 1.0).is_some()
+        && material.shadow_distance.is_finite()
+        && material.shadow_angle.is_finite();
+    Some(picture_half(material, &points, width, head, shadow))
+}
+
+/// Half the picture's width and height: the outline's reach from the
+/// middle, half the stroke (a miter can reach farther), the arrow head,
+/// the shadow's fall, three spreads of the softness's blur, and a pixel
+/// for smoothing.
+fn picture_half(
+    material: &MaterialShape,
+    points: &[cutlass_model::ShapePoint],
+    width: f64,
+    head: Option<(f64, f64)>,
+    shadow: bool,
+) -> (f64, f64) {
+    let reach = width / 2.0 * MITER_LIMIT;
+    let reach = reach.max(head.map_or(0.0, |(_, half)| half));
+    let fall = if shadow {
+        material.shadow_distance.max(0.0)
+    } else {
+        0.0
+    };
+    let margin = reach + fall + 1.5 * softness(material) + 1.0;
+    let (low, high) = extent(points);
+    (
+        low[0].abs().max(high[0].abs()) + margin,
+        low[1].abs().max(high[1].abs()) + margin,
+    )
 }
 
 /// The lowest and highest x and y of the points and their handles.
@@ -322,13 +427,77 @@ fn polygon(corners: &[[f64; 2]]) -> Vec<Edge> {
 }
 
 fn solid(edges: Vec<Edge>, color: [f32; 4], width: u32, height: u32) -> Option<Item> {
+    painted(edges, Paint::Solid(color), width, height)
+}
+
+fn painted(edges: Vec<Edge>, paint: Paint, width: u32, height: u32) -> Option<Item> {
     let bounds = Bounds::of(&edges, width, height)?;
     Some(Item::Fill(Fill {
         edges,
         rule: FillRule::NonZero,
-        paint: Paint::Solid(color),
+        paint,
         bounds,
     }))
+}
+
+/// The fill's gradient over the outline's box, `top_left` to
+/// `bottom_right` in picture pixels: from `start` to `end`. A linear one
+/// crosses the box at its angle, clockwise from left to right, so each end
+/// colour just touches the box's farthest corner that way. A radial one
+/// grows from the box's middle out to its corners.
+fn fill_gradient(
+    gradient: &cutlass_model::ShapeGradient,
+    top_left: [f32; 2],
+    bottom_right: [f32; 2],
+    start: [f32; 4],
+    end: [f32; 4],
+) -> Paint {
+    let middle = [
+        (top_left[0] + bottom_right[0]) / 2.0,
+        (top_left[1] + bottom_right[1]) / 2.0,
+    ];
+    let half = [
+        ((bottom_right[0] - top_left[0]) / 2.0).abs(),
+        ((bottom_right[1] - top_left[1]) / 2.0).abs(),
+    ];
+    let stops = vec![
+        Stop {
+            offset: 0.0,
+            color: start,
+        },
+        Stop {
+            offset: 1.0,
+            color: end,
+        },
+    ];
+    let (kind, from, to, radius) = if gradient.radial {
+        let radius = half[0].hypot(half[1]).max(0.5);
+        (GradientKind::Radial, middle, middle, radius)
+    } else {
+        // Picture pixels run y down, so clockwise is a positive angle.
+        let radians = gradient.angle.to_radians() as f32;
+        let direction = [radians.cos(), radians.sin()];
+        let reach = (direction[0].abs() * half[0] + direction[1].abs() * half[1]).max(0.5);
+        let from = [
+            middle[0] - direction[0] * reach,
+            middle[1] - direction[1] * reach,
+        ];
+        let to = [
+            middle[0] + direction[0] * reach,
+            middle[1] + direction[1] * reach,
+        ];
+        (GradientKind::Linear, from, to, 0.0)
+    };
+    Paint::Gradient(Gradient {
+        kind,
+        to_gradient: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        start: from,
+        end: to,
+        focal: from,
+        radius,
+        stops,
+        opacity: 1.0,
+    })
 }
 
 /// `#rrggbb` or `#rrggbbaa` as a straight color, its alpha times `opacity`.
@@ -401,6 +570,47 @@ mod tests {
     }
 
     #[test]
+    fn a_soft_circle_fades_out_past_its_edge_with_room_left_for_it() {
+        let mut disc = MaterialShape::preset(
+            cutlass_model::MaterialId::new("disc"),
+            ShapeKind::Circle,
+            200.0,
+            200.0,
+        );
+        disc.color = "#ffffff".to_owned();
+        disc.global_alpha = 1.0;
+        let hard = drawn(&disc);
+        disc.softness = 60.0;
+        let (width, height, bytes, density) = shape_picture(&disc, 1.0).expect("a picture");
+        let soft = (width, height, bytes);
+        assert!((density - 1.0).abs() < f64::EPSILON);
+        // Room for three spreads of the blur round the 200 px circle.
+        assert!(soft.0 >= hard.0 + 170, "{} vs {}", soft.0, hard.0);
+        let middle = |picture: &(u32, u32, Vec<u8>), from_edge: i32| {
+            let x = u32::try_from(i32::try_from(picture.0 / 2).unwrap() + 100 + from_edge).unwrap();
+            pixel(picture, x, picture.1 / 2)[3]
+        };
+        // The hard edge is solid to its last pixels; the soft one is about
+        // half at the edge,
+        // still solid well inside and fading to nothing well outside.
+        assert!(middle(&hard, -2) > 250);
+        assert!(
+            (100..=160).contains(&middle(&soft, 0)),
+            "{}",
+            middle(&soft, 0)
+        );
+        assert!(middle(&soft, -80) > 240);
+        assert!(middle(&soft, 30) > 10);
+        assert!(middle(&soft, 85) < 4);
+        // Premultiplied: colour never runs ahead of cover.
+        assert!(soft.2.as_chunks::<4>().0.iter().all(|px| px[0] <= px[3]));
+        // No softness draws what the scene draws.
+        disc.softness = 0.0;
+        let (_, _, again, _) = shape_picture(&disc, 1.0).expect("a picture");
+        assert_eq!(again, hard.2);
+    }
+
+    #[test]
     fn a_square_fills_grey_to_its_edge_and_no_further() {
         let square = MaterialShape::preset("s".into(), ShapeKind::Rectangle, 40.0, 40.0);
         let picture = drawn(&square);
@@ -408,6 +618,55 @@ mod tests {
         assert_eq!((picture.0, picture.1), (42, 42));
         assert_eq!(pixel(&picture, 21, 21), [0xa6, 0xa6, 0xa6, 255]);
         assert_eq!(pixel(&picture, 0, 0)[3], 0);
+    }
+
+    #[test]
+    fn a_gradient_fill_runs_from_the_fill_colour_to_its_end() {
+        let mut square = MaterialShape::preset("s".into(), ShapeKind::Rectangle, 100.0, 40.0);
+        square.color = "#ff0000".to_owned();
+        square.global_alpha = 1.0;
+        square.fill_gradient = Some(cutlass_model::ShapeGradient {
+            radial: false,
+            end: "#0000ff".to_owned(),
+            angle: 0.0,
+        });
+        let picture = drawn(&square);
+        // 100 by 40 with a pixel of room: left red, right blue, purple between.
+        let (left, middle, right) = (
+            pixel(&picture, 2, 21),
+            pixel(&picture, 51, 21),
+            pixel(&picture, 99, 21),
+        );
+        assert!(left[0] > 240 && left[2] < 15, "{left:?}");
+        assert!(right[2] > 240 && right[0] < 15, "{right:?}");
+        assert!(
+            middle[0].abs_diff(middle[2]) < 12 && middle[0] > 100,
+            "{middle:?}"
+        );
+        // Turned a quarter clockwise it runs top to bottom.
+        square.fill_gradient.as_mut().unwrap().angle = 90.0;
+        let turned = drawn(&square);
+        assert!(
+            pixel(&turned, 51, 2)[0] > 230,
+            "{:?}",
+            pixel(&turned, 51, 2)
+        );
+        assert!(
+            pixel(&turned, 51, 39)[2] > 230,
+            "{:?}",
+            pixel(&turned, 51, 39)
+        );
+        // A radial one is the fill colour in the middle and the end colour
+        // out at the corners.
+        square.fill_gradient.as_mut().unwrap().radial = true;
+        let round = drawn(&square);
+        let centre = pixel(&round, 51, 21);
+        let corner = pixel(&round, 1, 1);
+        assert!(centre[0] > 240 && centre[2] < 15, "{centre:?}");
+        assert!(corner[2] > corner[0], "{corner:?}");
+        // Without a gradient the fill is flat.
+        square.fill_gradient = None;
+        assert_eq!(pixel(&drawn(&square), 2, 21), [255, 0, 0, 255]);
     }
 
     #[test]

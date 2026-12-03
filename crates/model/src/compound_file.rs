@@ -1,0 +1,296 @@
+//! A compound clip as the reference editor stores it in a project file.
+//!
+//! In memory a compound clip's `material_id` names its draft material. The
+//! reference editor's file names a video material there instead (type
+//! `video`, the inside canvas's size, the inside draft's length, an empty
+//! path, the clip's name as `material_name`, and the crop), and lists the
+//! draft material in the clip's `extra_material_refs`. [`compounds_to_file`]
+//! writes that layout and [`compounds_from_file`] reads it back, at any
+//! depth. A file in the in-memory layout, as earlier builds wrote, reads
+//! unchanged.
+
+use serde_json::Value;
+
+use crate::draft::Draft;
+use crate::id::MaterialId;
+use crate::materials::{Crop, MaterialRef, MaterialVideo};
+
+/// The crop quad the reference editor writes for the whole picture.
+const WHOLE: Crop = Crop {
+    upper_left_x: 0.0,
+    upper_left_y: 0.0,
+    upper_right_x: 1.0,
+    upper_right_y: 0.0,
+    lower_left_x: 0.0,
+    lower_left_y: 1.0,
+    lower_right_x: 1.0,
+    lower_right_y: 1.0,
+};
+
+/// The size a compound's picture has: the inside canvas, or 1920×1080
+/// when that has no size, as the reference editor stores it.
+fn picture_size(inside: Option<&Draft>) -> (i32, i32) {
+    inside
+        .map(|inside| &inside.canvas_config)
+        .filter(|config| config.width > 0 && config.height > 0)
+        .map_or((1920, 1080), |config| (config.width, config.height))
+}
+
+/// `draft` laid out as the reference editor stores compound clips. Each
+/// draft material a clip plays gets one video material, shared by every
+/// clip of it; the draft's crop moves onto that video.
+#[must_use]
+pub fn compounds_to_file(draft: &Draft) -> Draft {
+    let mut draft = draft.clone();
+    to_file(&mut draft);
+    draft
+}
+
+fn to_file(draft: &mut Draft) {
+    for material in &mut draft.materials.drafts {
+        if let Some(inside) = material.draft.as_deref_mut() {
+            to_file(inside);
+        }
+    }
+    let played: Vec<MaterialId> = draft
+        .tracks
+        .iter()
+        .flat_map(|track| &track.segments)
+        .filter_map(
+            |segment| match draft.materials.get(segment.material_id.as_str()) {
+                Some(MaterialRef::Draft(material)) if material.draft.is_some() => {
+                    Some(material.id.clone())
+                }
+                _ => None,
+            },
+        )
+        .collect();
+    let mut made: Vec<(MaterialId, MaterialId)> = Vec::new();
+    for id in played {
+        if made.iter().any(|(draft_id, _)| *draft_id == id) {
+            continue;
+        }
+        let mut video_id = MaterialId::new(format!("{id}-video"));
+        while draft.materials.get(video_id.as_str()).is_some() {
+            video_id = MaterialId::new(format!("{video_id}-video"));
+        }
+        let Some(material) = draft.materials.drafts.iter_mut().find(|m| m.id == id) else {
+            continue;
+        };
+        let inside = material.draft.as_deref();
+        let (width, height) = picture_size(inside);
+        let mut video = MaterialVideo::new(video_id.clone());
+        video.kind = "video".to_owned();
+        video.width = width;
+        video.height = height;
+        video.duration = inside.map(|inside| inside.duration).unwrap_or_default();
+        video.crop = if material.crop == Crop::default() {
+            WHOLE
+        } else {
+            material.crop
+        };
+        video.crop_ratio = "free".to_owned();
+        video.crop_scale = 1.0;
+        video.rest.insert(
+            "material_name".to_owned(),
+            Value::String(material.name.clone()),
+        );
+        material.crop = Crop::default();
+        draft.materials.videos.push(video);
+        made.push((id, video_id));
+    }
+    for segment in draft
+        .tracks
+        .iter_mut()
+        .flat_map(|track| &mut track.segments)
+    {
+        let Some((draft_id, video_id)) = made
+            .iter()
+            .find(|(draft_id, _)| *draft_id == segment.material_id)
+        else {
+            continue;
+        };
+        segment.material_id = video_id.clone();
+        segment.extra_material_refs.retain(|id| id != draft_id);
+        segment.extra_material_refs.insert(0, draft_id.clone());
+    }
+}
+
+/// Read compound clips stored as the reference editor stores them back
+/// into the in-memory layout: a clip whose material is a video and whose
+/// extra materials hold a draft with a draft inside plays that draft. The
+/// video's crop and name move onto the draft, and a video no clip uses any
+/// more is dropped.
+pub fn compounds_from_file(draft: &mut Draft) {
+    for material in &mut draft.materials.drafts {
+        if let Some(inside) = material.draft.as_deref_mut() {
+            compounds_from_file(inside);
+        }
+    }
+    let mut moved: Vec<(MaterialId, MaterialId)> = Vec::new();
+    for segment in draft
+        .tracks
+        .iter_mut()
+        .flat_map(|track| &mut track.segments)
+    {
+        if !matches!(
+            draft.materials.get(segment.material_id.as_str()),
+            Some(MaterialRef::Video(_))
+        ) {
+            continue;
+        }
+        let Some(at) = segment.extra_material_refs.iter().position(|id| {
+            matches!(
+                draft.materials.get(id.as_str()),
+                Some(MaterialRef::Draft(material)) if material.draft.is_some()
+            )
+        }) else {
+            continue;
+        };
+        let draft_id = segment.extra_material_refs.remove(at);
+        let video_id = std::mem::replace(&mut segment.material_id, draft_id.clone());
+        if !moved.contains(&(draft_id.clone(), video_id.clone())) {
+            moved.push((draft_id, video_id));
+        }
+    }
+    for (draft_id, video_id) in &moved {
+        let Some(video) = draft.materials.videos.iter().find(|v| v.id == *video_id) else {
+            continue;
+        };
+        let crop = video.crop;
+        let name = video
+            .rest
+            .get("material_name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        if let Some(material) = draft
+            .materials
+            .drafts
+            .iter_mut()
+            .find(|m| m.id == *draft_id)
+        {
+            if crop != WHOLE && crop != Crop::default() {
+                material.crop = crop;
+            }
+            if material.name.is_empty() {
+                material.name = name;
+            }
+        }
+    }
+    let used = |draft: &Draft, id: &MaterialId| {
+        draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .any(|segment| segment.material_id == *id || segment.extra_material_refs.contains(id))
+    };
+    let dropped: Vec<MaterialId> = moved
+        .iter()
+        .map(|(_, video_id)| video_id.clone())
+        .filter(|video_id| !used(draft, video_id))
+        .collect();
+    draft
+        .materials
+        .videos
+        .retain(|video| !dropped.contains(&video.id));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::materials::MaterialDraft;
+    use crate::segment::Segment;
+    use crate::time::TimeRange;
+
+    fn with_compound() -> Draft {
+        let mut inside = Draft::empty("inside");
+        inside.canvas_config.width = 1080;
+        inside.canvas_config.height = 1920;
+        inside.duration = crate::time::Micros(4_000_000);
+        let mut draft = Draft::empty("D");
+        draft.materials.drafts.push(MaterialDraft::compound(
+            "nest".into(),
+            "Compound clip1",
+            inside,
+        ));
+        for (id, start) in [("a", 0), ("b", 4_000_000)] {
+            let mut segment = Segment::new(id, "nest", TimeRange::new(start, 4_000_000));
+            segment.extra_material_refs.push("speed".into());
+            draft.tracks[0].segments.push(segment);
+        }
+        draft
+    }
+
+    #[test]
+    fn a_compound_is_written_as_a_video_that_names_its_draft() {
+        let mut draft = with_compound();
+        draft.materials.drafts[0].crop = Crop {
+            upper_right_x: 0.5,
+            lower_right_x: 0.5,
+            lower_left_y: 1.0,
+            lower_right_y: 1.0,
+            ..Crop::default()
+        };
+        let file = compounds_to_file(&draft);
+        assert_eq!(file.materials.videos.len(), 1);
+        let video = &file.materials.videos[0];
+        assert_eq!(video.id.as_str(), "nest-video");
+        assert_eq!(video.kind, "video");
+        assert_eq!((video.width, video.height), (1080, 1920));
+        assert_eq!(video.duration.0, 4_000_000);
+        assert!(video.path.is_empty());
+        assert_eq!(video.crop.upper_right_x, 0.5);
+        assert_eq!(video.rest["material_name"], "Compound clip1");
+        assert_eq!(file.materials.drafts[0].crop, Crop::default());
+        for segment in &file.tracks[0].segments {
+            assert_eq!(segment.material_id.as_str(), "nest-video");
+            let refs: Vec<&str> = segment
+                .extra_material_refs
+                .iter()
+                .map(MaterialId::as_str)
+                .collect();
+            assert_eq!(refs, ["nest", "speed"]);
+        }
+        // Reading it back gives the draft as it was.
+        let mut back = file;
+        compounds_from_file(&mut back);
+        assert_eq!(back, draft);
+    }
+
+    #[test]
+    fn a_whole_picture_and_an_inside_with_no_canvas_are_written_as_the_reference_does() {
+        let mut draft = with_compound();
+        let inside = draft.materials.drafts[0].draft.as_deref_mut().unwrap();
+        inside.canvas_config.width = 0;
+        let file = compounds_to_file(&draft);
+        let video = &file.materials.videos[0];
+        assert_eq!((video.width, video.height), (1920, 1080));
+        assert_eq!(video.crop, WHOLE);
+        let mut back = file;
+        compounds_from_file(&mut back);
+        assert_eq!(back, draft);
+    }
+
+    #[test]
+    fn a_draft_in_the_memory_layout_reads_unchanged() {
+        let draft = with_compound();
+        let mut read = draft.clone();
+        compounds_from_file(&mut read);
+        assert_eq!(read, draft);
+    }
+
+    #[test]
+    fn a_reference_compound_takes_its_name_from_the_video() {
+        let mut file = compounds_to_file(&with_compound());
+        file.materials.drafts[0].name.clear();
+        file.materials.videos[0].rest.insert(
+            "material_name".to_owned(),
+            Value::String("Compound clip7".to_owned()),
+        );
+        compounds_from_file(&mut file);
+        assert_eq!(file.materials.drafts[0].name, "Compound clip7");
+        assert!(file.materials.videos.is_empty());
+        assert_eq!(file.tracks[0].segments[0].material_id.as_str(), "nest");
+    }
+}

@@ -1,0 +1,25 @@
+{
+  "version": 4,
+  "id": "neon-outline",
+  "name": "Neon Outline",
+  "category": "Body",
+  "preview": "dancer",
+  "poster": 1,
+  "controls": [
+    {"id": "width", "name": "Width", "default": 0.008, "min": 0.002, "max": 0.03, "unit": "percent", "set": [[0, "width"]]},
+    {"id": "glow", "name": "Glow", "default": 0.9, "min": 0, "max": 2, "unit": "percent", "set": [[0, "glow"]]},
+    {"id": "speed", "name": "Speed", "default": 1, "min": 0.25, "max": 3, "unit": "times", "speed": true}
+  ],
+  "passes": [
+    {
+      "block": "subject_outline",
+      "params": {
+        "time": {"clock": {"rate": 1}},
+        "pulse": 0.35,
+        "red": 0.25,
+        "green": 0.95,
+        "blue": 1
+      }
+    }
+  ]
+}

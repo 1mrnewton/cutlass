@@ -2,8 +2,9 @@
 
 Usage: python3 scripts/appimage.py path/to/cutlass out/Cutlass.AppImage
 
-It lays out an AppDir (the binary, a launcher, the desktop entry and the
-icon), checks it, and hands it to appimagetool, which the `APPIMAGETOOL`
+It lays out an AppDir (the binary, a launcher, the desktop entry, the
+icon, and the models the app carries, from `bundled_models.py`, in
+`usr/share/cutlass/models`), checks it, and hands it to appimagetool, which the `APPIMAGETOOL`
 variable names (default `appimagetool` on the PATH). The machine's
 architecture is the AppImage's.
 
@@ -20,6 +21,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+import bundled_models
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -65,12 +68,15 @@ def lay_out(binary: Path, app_dir: Path) -> None:
     applications = app_dir / "usr" / "share" / "applications"
     applications.mkdir(parents=True)
     shutil.copy2(app_dir / "cutlass.desktop", applications / "cutlass.desktop")
+    bundled_models.make(app_dir / "usr" / "share" / "cutlass" / "models")
     check(app_dir)
 
 
 def check(app_dir: Path) -> None:
     """What appimagetool and desktop menus need is there and runs."""
-    for name in ["AppRun", "cutlass.desktop", "cutlass.png", "usr/bin/cutlass"]:
+    for name in ["AppRun", "cutlass.desktop", "cutlass.png", "usr/bin/cutlass",
+                 f"usr/share/cutlass/models/humanseg/{bundled_models.HUMANSEG['file']}",
+                 *(f"usr/share/cutlass/models/track/{part['file']}" for part in bundled_models.NANOTRACK["files"])]:
         assert (app_dir / name).is_file(), f"{name} is missing from the AppDir"
     for name in ["AppRun", "usr/bin/cutlass"]:
         assert os.access(app_dir / name, os.X_OK), f"{name} is not executable"

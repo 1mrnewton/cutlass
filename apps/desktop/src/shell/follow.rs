@@ -5,14 +5,72 @@
 //! drawing the box again on it: the clip is tracked away from the track's
 //! anchor from there, and the new path replaces the old one on that side.
 
-use cutlass_eval::{TrackAsk, TrackError, TrackSpan, track_clip};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use cutlass_eval::{Finders, TrackAsk, TrackError, TrackSpan, track_clip};
 use cutlass_model::{
-    Draft, MaterialId, MaterialRef, Micros, RawMaterial, SegmentId, TrackAttribute, TrackMode,
-    TrackPath, TrackSample, TrackType, VIDEO_TRACKING,
+    Draft, FollowWith, LockWith, MaterialId, MaterialRef, Micros, RawMaterial, SegmentId,
+    TrackAttribute, TrackMode, TrackPath, TrackSample, TrackType, VIDEO_TRACKING,
 };
 use cutlass_session::Request;
 
 use super::{Landing, Shell, ShellError};
+
+/// The box tracker's folder in `Models`.
+pub(crate) const TRACK_FOLDER: &str = "track";
+
+/// The folder holding the box tracker: the `Models` folder's, the
+/// package's, or in a debug build the checkout's `local-files` copy.
+fn track_model_dir() -> Option<PathBuf> {
+    let installed = Shell::home().models().join(TRACK_FOLDER);
+    let bundled = super::bundled::bundled_folder(TRACK_FOLDER);
+    #[cfg(debug_assertions)]
+    let checkout = Some(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../local-files/models")
+            .join(TRACK_FOLDER),
+    );
+    #[cfg(not(debug_assertions))]
+    let checkout = None;
+    [Some(installed), bundled, checkout]
+        .into_iter()
+        .flatten()
+        .find(|dir| {
+            dir.join(cutlass_vision::TRACK_BACKBONE).is_file()
+                && dir.join(cutlass_vision::TRACK_HEAD).is_file()
+        })
+}
+
+/// The box tracker's network, loaded the first time a job finds its files
+/// and shared by every job after; `None` while the files are missing, when
+/// tracking is the points' alone.
+fn box_tracker() -> Option<Arc<cutlass_vision::NanoTrack>> {
+    static NET: Mutex<Option<Arc<cutlass_vision::NanoTrack>>> = Mutex::new(None);
+    let mut net = NET.lock().ok()?;
+    if net.is_none() {
+        let folder = track_model_dir()?;
+        match cutlass_vision::NanoTrack::load(&folder) {
+            Ok(loaded) => *net = Some(Arc::new(loaded)),
+            Err(error) => {
+                cutlass_logger::warn!("the box tracker did not load: {error}");
+                return None;
+            }
+        }
+    }
+    net.clone()
+}
+
+/// Runs `track` with the box tracker to steer the points when its files
+/// are here.
+fn with_box_tracker<T>(track: impl FnOnce(Option<Finders<'_>>) -> T) -> T {
+    match box_tracker() {
+        Some(net) => track(Some(&|| {
+            Box::new(cutlass_vision::NanoFinder::new(Arc::clone(&net)))
+        })),
+        None => track(None),
+    }
+}
 
 /// The smallest box side, in canvas pixels.
 const MIN_BOX: f64 = 8.0;
@@ -38,6 +96,21 @@ pub struct Tracking {
     /// What a detector found the box around, when one did; `None` for a
     /// box drawn or clicked by hand.
     pub found: Option<cutlass_vision::Part>,
+    /// Whether the followers grow with the target, and their gap to it.
+    pub with: FollowWith,
+    /// Camera tracking's choices when this track moves the clip's own
+    /// picture to hold the subject still, rather than moving followers.
+    pub camera: Option<LockWith>,
+}
+
+/// A track inside a template run again on a slot's new media: the ask,
+/// and what follows the old track.
+struct Retrack {
+    ask: TrackAsk,
+    followers: Vec<SegmentId>,
+    masks: Vec<SegmentId>,
+    tracking_id: MaterialId,
+    with: FollowWith,
 }
 
 /// A track a new box fixes: its anchor and its path in canvas units.
@@ -113,11 +186,17 @@ impl Shell {
         self.track_target().is_ok()
     }
 
+    /// Why the selected clip cannot be tracked now, when it cannot.
+    pub fn track_enabled_reason(&self) -> Option<ShellError> {
+        self.track_target().err()
+    }
+
     /// Start setting up a track on the selected clip, at the playhead.
     pub fn start_tracking(&mut self) -> Result<(), ShellError> {
         let segment_id = self.track_target()?;
         self.picking = None;
         self.pen = None;
+        self.drawing = false;
         self.tracking = Some(Tracking {
             segment_id,
             time: self.playhead(),
@@ -128,6 +207,8 @@ impl Shell {
             fixing: None,
             direction: TrackSpan::Both,
             found: None,
+            with: FollowWith::default(),
+            camera: None,
         });
         Ok(())
     }
@@ -222,6 +303,8 @@ impl Shell {
             fixing: Some(Fixing { anchor, path }),
             direction: TrackSpan::Both,
             found: None,
+            with: record_with(record),
+            camera: None,
         })
     }
 
@@ -321,10 +404,12 @@ impl Shell {
         follower_choices(draft, &tracking.segment_id)
     }
 
-    /// Whether the track is ready to run: a box and a follower or a mask.
+    /// Whether the track is ready to run: a box, and a follower or a mask
+    /// unless it is camera tracking.
     pub fn track_ready(&self) -> bool {
         self.tracking.as_ref().is_some_and(|t| {
-            t.canvas_box.is_some() && !(t.followers.is_empty() && t.masks.is_empty())
+            t.canvas_box.is_some()
+                && (t.camera.is_some() || !(t.followers.is_empty() && t.masks.is_empty()))
         })
     }
 
@@ -368,6 +453,21 @@ impl Shell {
             ));
         }
         let fps = draft.fps;
+        let with = tracking.with;
+        if let Some(lock) = tracking.camera {
+            self.camera_job(
+                TrackAsk {
+                    segment_id: tracking.segment_id,
+                    at: tracking.time,
+                    corners,
+                    mode: tracking.mode,
+                    span: tracking.direction,
+                },
+                lock,
+            )?;
+            self.tracking = None;
+            return Ok(());
+        }
         let target = tracking.segment_id;
         let followers = tracking.followers;
         let masks = tracking.masks;
@@ -383,6 +483,7 @@ impl Shell {
                 followers,
                 masks,
                 None,
+                with,
             )?,
             Some(fixing) => {
                 let span = fix_span(tracking.time, fixing.anchor, fps);
@@ -397,6 +498,7 @@ impl Shell {
                     followers,
                     masks,
                     Some(fixing),
+                    with,
                 )?;
             }
         }
@@ -440,7 +542,7 @@ impl Shell {
             mode,
             span: TrackSpan::Both,
         };
-        self.track_job(ask, followers, masks, None)
+        self.track_job(ask, followers, masks, None, FollowWith::default())
     }
 
     /// Run `ask` as a job and land it as one `Track` request; when it
@@ -451,6 +553,7 @@ impl Shell {
         followers: Vec<SegmentId>,
         masks: Vec<SegmentId>,
         fixing: Option<Fixing>,
+        with: FollowWith,
     ) -> Result<(), ShellError> {
         let target = ask.segment_id.clone();
         if followers.is_empty() && masks.is_empty() {
@@ -470,9 +573,18 @@ impl Shell {
         let tracking_id = MaterialId::new(self.fresh("tracking"));
         self.start_job("Track", move |progress| {
             progress.stage("Tracking");
-            let path = track_clip(&readers, &draft, root.as_deref(), &ask, &mut |done| {
-                progress.fraction(done);
-                !progress.cancelled()
+            let path = with_box_tracker(|finders| {
+                track_clip(
+                    &readers,
+                    &draft,
+                    root.as_deref(),
+                    &ask,
+                    finders,
+                    &mut |done| {
+                        progress.fraction(done);
+                        !progress.cancelled()
+                    },
+                )
             });
             let landing: Landing = Box::new(move |shell: &mut Shell| {
                 let path = match path {
@@ -512,7 +624,192 @@ impl Shell {
                     anchor,
                     path,
                     masks,
+                    with,
                 })
+            });
+            landing
+        })
+    }
+
+    /// When the template clip `clip` lets tracked stickers and texts follow
+    /// new media, track each of the slots `filled` again that a track inside
+    /// it was made on: the box the old track had at its anchor is followed
+    /// through the new video as a job, and what followed the old track
+    /// follows the new one. It lands as one undo step after the fill. A
+    /// slot filled with a photo keeps its old track.
+    pub(super) fn follow_template_tracks(
+        &mut self,
+        clip: &SegmentId,
+        filled: &[SegmentId],
+    ) -> Result<(), ShellError> {
+        let draft = self.session_draft()?;
+        let Some((material, inside)) = cutlass_model::template_clip(draft, clip) else {
+            return Ok(());
+        };
+        if !material.template_rules.tracks_follow {
+            return Ok(());
+        }
+        let canvas = canvas_size(inside);
+        let mut taken: Vec<String> = Vec::new();
+        let mut retracks = Vec::new();
+        for record in &inside.materials.video_trackings {
+            let target = record.fields.get("segment_id").and_then(|v| v.as_str());
+            let Some(target) = target.map(SegmentId::new) else {
+                continue;
+            };
+            if record.kind != VIDEO_TRACKING || !filled.contains(&target) {
+                continue;
+            }
+            let Some((segment, kind)) = super::placed(inside, &target) else {
+                continue;
+            };
+            let video = matches!(
+                inside.materials.get(segment.material_id.as_str()),
+                Some(MaterialRef::Video(video)) if video.kind != "photo"
+            );
+            if *kind != TrackType::Video || !video {
+                continue;
+            }
+            let Some(path) = record_path(record) else {
+                continue;
+            };
+            let anchor = record
+                .fields
+                .get("anchor")
+                .and_then(|v| v.as_i64())
+                .map_or_else(
+                    || path.samples.first().map_or(Micros(0), |s| s.time),
+                    Micros,
+                );
+            let Some(drawn) = pixels(&path, canvas).at(anchor) else {
+                continue;
+            };
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let size = (canvas.0 as u32, canvas.1 as u32);
+            let mut corners = [(0.0, 0.0); 4];
+            let mut on_clip = true;
+            for (corner, (px, py)) in corners.iter_mut().zip(drawn) {
+                match cutlass_eval::clip_point(inside, segment, anchor, size, px, py) {
+                    Some(point) => *corner = point,
+                    None => on_clip = false,
+                }
+            }
+            if !on_clip {
+                continue;
+            }
+            let masks: Vec<SegmentId> = record
+                .fields
+                .get("masks")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str())
+                .map(SegmentId::new)
+                .collect();
+            let followers: Vec<SegmentId> = inside
+                .tracks
+                .iter()
+                .flat_map(|track| &track.segments)
+                .filter(|other| {
+                    other.extra_material_refs.contains(&record.id) && !masks.contains(&other.id)
+                })
+                .map(|other| other.id.clone())
+                .collect();
+            if followers.is_empty() && masks.is_empty() {
+                continue;
+            }
+            let fresh = (1..)
+                .map(|n| format!("{}.follows-{n}", record.id.as_str()))
+                .find(|id| inside.materials.get(id).is_none() && !taken.contains(id))
+                .unwrap_or_default();
+            taken.push(fresh.clone());
+            retracks.push(Retrack {
+                ask: TrackAsk {
+                    segment_id: target,
+                    at: anchor,
+                    corners,
+                    mode: path.mode,
+                    span: TrackSpan::Both,
+                },
+                followers,
+                masks,
+                tracking_id: MaterialId::new(fresh),
+                with: record_with(record),
+            });
+        }
+        if retracks.is_empty() {
+            return Ok(());
+        }
+        let session = self.session.as_ref().ok_or(ShellError::NoProject)?;
+        let revision = session.revision();
+        let inside = inside.clone();
+        let readers = self.readers.clone();
+        let root = self.path.clone();
+        let clip = clip.clone();
+        self.start_job("Track", move |progress| {
+            progress.stage("Following the new media");
+            let count = retracks.len();
+            let mut paths = Vec::with_capacity(count);
+            with_box_tracker(|finders| {
+                for (index, retrack) in retracks.iter().enumerate() {
+                    #[allow(clippy::cast_precision_loss)]
+                    let share = |done: f32| (index as f32 + done) / count as f32;
+                    let path = track_clip(
+                        &readers,
+                        &inside,
+                        root.as_deref(),
+                        &retrack.ask,
+                        finders,
+                        &mut |done| {
+                            progress.fraction(share(done));
+                            !progress.cancelled()
+                        },
+                    );
+                    let stopped = matches!(path, Err(TrackError::Stopped));
+                    paths.push(path);
+                    if stopped {
+                        break;
+                    }
+                }
+            });
+            let landing: Landing = Box::new(move |shell: &mut Shell| {
+                if shell.revision() != Some(revision) {
+                    return Err(ShellError::Unavailable(
+                        "the project changed while the new media was tracked".to_owned(),
+                    ));
+                }
+                let draft = shell.session_draft()?;
+                let Some((_, inside)) = cutlass_model::template_clip(draft, &clip) else {
+                    return Ok(());
+                };
+                let mut changes = Vec::new();
+                for (retrack, path) in retracks.into_iter().zip(paths) {
+                    let path = match path {
+                        Ok(path) => path,
+                        Err(TrackError::Stopped) => return Ok(()),
+                        Err(error) => {
+                            cutlass_logger::warn!("a template track did not follow: {error}");
+                            continue;
+                        }
+                    };
+                    let masks = retrack
+                        .masks
+                        .into_iter()
+                        .filter_map(|id| clip_path(inside, &id, &path).map(|own| (id, own).into()))
+                        .collect();
+                    changes.push(Request::Track {
+                        target: retrack.ask.segment_id,
+                        followers: retrack.followers,
+                        tracking_id: retrack.tracking_id,
+                        anchor: retrack.ask.at,
+                        path,
+                        masks,
+                        with: retrack.with,
+                    });
+                }
+                let requests = cutlass_editor::template_inside_requests(draft, &clip, &changes)
+                    .map_err(|error| ShellError::Unavailable(error.to_string()))?;
+                shell.apply_requests(&requests)
             });
             landing
         })
@@ -579,9 +876,18 @@ impl Shell {
         let landed = id.clone();
         self.start_job("Track", move |progress| {
             progress.stage("Tracking");
-            let path = track_clip(&readers, &draft, root.as_deref(), &job_ask, &mut |done| {
-                progress.fraction(done);
-                !progress.cancelled()
+            let path = with_box_tracker(|finders| {
+                track_clip(
+                    &readers,
+                    &draft,
+                    root.as_deref(),
+                    &job_ask,
+                    finders,
+                    &mut |done| {
+                        progress.fraction(done);
+                        !progress.cancelled()
+                    },
+                )
             })
             .map_err(|error| error.to_string());
             let landing: Landing = Box::new(move |shell: &mut Shell| {
@@ -713,16 +1019,33 @@ impl Shell {
         self.refuse_locked(&follower)?;
         self.picking = None;
         self.pen = None;
+        self.drawing = false;
+        let canvas = canvas_size(self.session_draft()?);
+        // Where the item sits, or the canvas's middle when it has no box.
+        let stage = self
+            .stage_box(&follower)
+            .unwrap_or(cutlass_editor::StageBox {
+                segment_id: follower.clone(),
+                center_x: canvas.0 / 2.0,
+                center_y: canvas.1 / 2.0,
+                width: f64::NAN,
+                height: f64::NAN,
+                turn: 0.0,
+                seen: None,
+            });
+        let canvas_box = Some(first_box(&stage, canvas));
         self.tracking = Some(Tracking {
             segment_id: target,
             time: self.playhead(),
             mode: TrackMode::Object,
-            canvas_box: None,
+            canvas_box,
             followers: vec![follower],
             masks: Vec::new(),
             fixing: None,
             direction: TrackSpan::Both,
             found: None,
+            with: FollowWith::default(),
+            camera: None,
         });
         Ok(())
     }
@@ -733,6 +1056,7 @@ impl Shell {
         let target = self.track_target()?;
         self.picking = None;
         self.pen = None;
+        self.drawing = false;
         self.tracking = Some(Tracking {
             segment_id: target.clone(),
             time: self.playhead(),
@@ -743,6 +1067,8 @@ impl Shell {
             fixing: None,
             direction: TrackSpan::Both,
             found: None,
+            with: FollowWith::default(),
+            camera: None,
         });
         Ok(())
     }
@@ -772,8 +1098,79 @@ impl Shell {
         let tracking = self.record_setup(target, &record)?;
         self.picking = None;
         self.pen = None;
+        self.drawing = false;
         self.tracking = Some(tracking);
         Ok(())
+    }
+
+    /// What the selected item takes from its target: the choices of the
+    /// track being set up for it, else those it follows with, else both.
+    pub fn follow_with(&self) -> FollowWith {
+        let Some(id) = self.selected() else {
+            return FollowWith::default();
+        };
+        if let Some(tracking) = self.tracking.as_ref()
+            && tracking.followers.contains(id)
+        {
+            return tracking.with;
+        }
+        self.session_draft()
+            .ok()
+            .and_then(|draft| followed_record(draft, id))
+            .map_or_else(FollowWith::default, record_with)
+    }
+
+    /// Change what the selected item takes from its target. A track being
+    /// set up keeps it for its run; an item that already follows is keyed
+    /// again along the same path, in one undo step, without tracking again.
+    pub fn set_follow_with(&mut self, with: FollowWith) -> Result<(), ShellError> {
+        let id = self.selected().cloned().ok_or_else(nothing_selected)?;
+        if let Some(tracking) = self.tracking.as_mut()
+            && tracking.followers.contains(&id)
+        {
+            tracking.with = with;
+            return Ok(());
+        }
+        self.refuse_locked(&id)?;
+        let draft = self.session_draft()?;
+        let record = followed_record(draft, &id)
+            .ok_or_else(|| ShellError::Unavailable("the item follows no track".to_owned()))?;
+        let by_mask = record
+            .fields
+            .get("masks")
+            .and_then(|v| v.as_array())
+            .is_some_and(|ids| ids.iter().any(|v| v.as_str() == Some(id.as_str())));
+        if by_mask {
+            return Err(ShellError::Unavailable(
+                "a mask that follows keeps the target's size".to_owned(),
+            ));
+        }
+        let unreadable = || ShellError::Unavailable("the item's track is unreadable".to_owned());
+        let path = record_path(record).ok_or_else(unreadable)?;
+        let target = record
+            .fields
+            .get("segment_id")
+            .and_then(|v| v.as_str())
+            .map(SegmentId::new)
+            .ok_or_else(unreadable)?;
+        let anchor = record
+            .fields
+            .get("anchor")
+            .and_then(|v| v.as_i64())
+            .map_or_else(
+                || path.samples.first().map_or(Micros(0), |s| s.time),
+                Micros,
+            );
+        let tracking_id = MaterialId::new(self.fresh("tracking"));
+        self.apply(Request::Track {
+            target,
+            followers: vec![id],
+            tracking_id,
+            anchor,
+            path,
+            masks: Vec::new(),
+            with,
+        })
     }
 
     /// Stop the selected clip following its track, in one undo step.
@@ -790,6 +1187,32 @@ impl Shell {
     }
 }
 
+/// The box a new motion track starts with, where the item sits: a square
+/// a side as long as the item's shorter side, kept between an eighth and a
+/// third of the canvas's short side and inside the canvas, so it can be
+/// dragged onto the subject.
+fn first_box(stage: &cutlass_editor::StageBox, canvas: (f64, f64)) -> ((f64, f64), (f64, f64)) {
+    let short = canvas.0.min(canvas.1);
+    let own = stage.width.abs().min(stage.height.abs());
+    let side = if own.is_finite() {
+        own.clamp(short / 8.0, short / 3.0)
+    } else {
+        short / 5.0
+    };
+    let centre = |at: f64, side: f64| if at.is_finite() { at } else { side / 2.0 };
+    let stage_x = centre(stage.center_x, canvas.0);
+    let stage_y = centre(stage.center_y, canvas.1);
+    let half = side / 2.0;
+    let middle = (
+        stage_x.clamp(half, (canvas.0 - half).max(half)),
+        stage_y.clamp(half, (canvas.1 - half).max(half)),
+    );
+    (
+        (middle.0 - half, middle.1 - half),
+        (middle.0 + half, middle.1 + half),
+    )
+}
+
 fn nothing_selected() -> ShellError {
     ShellError::Unavailable("select a text, sticker or shape".to_owned())
 }
@@ -804,13 +1227,11 @@ fn followed_record<'a>(draft: &'a Draft, id: &SegmentId) -> Option<&'a RawMateri
         .find(|raw| raw.kind == VIDEO_TRACKING && segment.extra_material_refs.contains(&raw.id))
 }
 
-/// The video clip drawn nearest below clip `id` at `time`: clips are drawn
-/// in order of render index, then row with the top row on top, then place
-/// on the row ([`cutlass_model::paint_order`]).
+/// The video clip drawn nearest below clip `id` at `time`, in the order
+/// clips are drawn ([`cutlass_model::PaintLayers`]).
 fn video_below(draft: &Draft, id: &SegmentId, time: Micros) -> Result<SegmentId, ShellError> {
-    let key = |t: usize, s: usize| {
-        cutlass_model::paint_order(draft.tracks[t].segments[s].render_index, t, s)
-    };
+    let painted = cutlass_model::PaintLayers::of(draft);
+    let key = |t: usize, s: usize| painted.order(t, s);
     let mut own = None;
     for (t, track) in draft.tracks.iter().enumerate() {
         if let Some(s) = track.segments.iter().position(|segment| &segment.id == id) {
@@ -901,8 +1322,24 @@ fn joined(old: &TrackPath, new: TrackPath, at: Micros, span: TrackSpan) -> Track
     }
 }
 
+/// What a `video_tracking` record's followers take from the target: both
+/// when it does not say.
+fn record_with(record: &RawMaterial) -> FollowWith {
+    let on = |key: &str| {
+        record
+            .fields
+            .get(key)
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true)
+    };
+    FollowWith {
+        scale: on("enable_scale"),
+        distance: on("enable_relative_distance"),
+    }
+}
+
 /// A `video_tracking` record's path, in canvas units.
-fn record_path(record: &RawMaterial) -> Option<TrackPath> {
+pub(super) fn record_path(record: &RawMaterial) -> Option<TrackPath> {
     let mode = match record.fields.get("tracker_type").and_then(|v| v.as_i64()) {
         Some(1) => TrackMode::Plane,
         _ => TrackMode::Object,
@@ -1010,6 +1447,8 @@ fn follower_choices(draft: &Draft, target: &SegmentId) -> Vec<FollowerChoice> {
         })
         .collect()
 }
+
+mod camera;
 
 #[cfg(test)]
 mod tests;

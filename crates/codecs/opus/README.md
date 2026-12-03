@@ -1,6 +1,6 @@
 # cutlass-opus
 
-`cutlass-opus` decodes and encodes Opus (RFC 6716 as updated by RFC 8251). It is safe Rust: the crate has `#![forbid(unsafe_code)]` and depends only on `cutlass-decode` and `cutlass-encode`. One packet is one Opus packet. Ogg framing is in `cutlass-ogg` and MP4 framing in `cutlass-isobmff`.
+`cutlass-opus` decodes and encodes Opus (RFC 6716 as updated by RFC 8251). It is safe Rust: the crate has `#![forbid(unsafe_code)]` and depends only on `cutlass-decode` and `cutlass-encode`. One packet is one Opus packet. Ogg framing is in `cutlass-ogg`, MP4 framing in `cutlass-isobmff`, and WebM and Matroska framing in `cutlass-matroska`.
 
 The desktop app registers the decoder and the encoder, ahead of the platform codecs, so Opus decodes and encodes the same on every platform.
 
@@ -124,7 +124,6 @@ To run it again: `cargo build --release -p media-bench`, then `python3 scripts/b
 - Nothing outside this crate calls `conceal`, `conceal_output`, or `decode_fec`.
 - The CELT pitch concealment is an older libopus design than 1.6.1's, and it fades faster: 12 dB or more a 20 ms frame, where libopus fades 2 to 4 dB.
 - The decoder copies its whole stream state before every packet, so that a failed packet can be undone. The encoder does the same on every push.
-- Opus in WebM does not open in Cutlass: the Matroska container is not built.
 - The app's export writes Opus alone, in an `.opus` file. A movie with Opus sound is refused.
 
 ## Specifications

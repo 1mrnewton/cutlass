@@ -1,0 +1,10 @@
+[package]
+name = "cutlass-audio-stream"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "The held sound a device callback plays: replaced for a scrub, appended for one unbroken stream, with the count of frames played."
+
+[lints]
+workspace = true

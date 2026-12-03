@@ -1,8 +1,7 @@
+use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
-
-use burn::nn::Initializer;
 
 use super::*;
 
@@ -28,6 +27,125 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+type Made = HashMap<String, (Vec<usize>, Vec<f32>)>;
+
+/// Weights as PyTorch starts them: each convolution's uniform within one
+/// over the root of its inputs, each slope 0.25.
+fn untrained() -> Made {
+    let mut seed = 1u64;
+    let mut uniform = |count: usize, bound: f32| -> Vec<f32> {
+        (0..count)
+            .map(|_| {
+                seed = seed
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                ((seed >> 40) as f32 / (1u64 << 24) as f32).mul_add(2.0, -1.0) * bound
+            })
+            .collect()
+    };
+    let mut weights = Made::new();
+    let grown = (SCALE * SCALE) as usize;
+    let shapes = std::iter::once((3, FEATURES))
+        .chain(std::iter::repeat_n((FEATURES, FEATURES), BODY))
+        .chain(std::iter::once((FEATURES, 3 * grown)));
+    for (i, (inputs, outputs)) in shapes.enumerate() {
+        let bound = 1.0 / ((inputs * 9) as f32).sqrt();
+        weights.insert(
+            format!("body.{}.weight", 2 * i),
+            (
+                vec![outputs, inputs, 3, 3],
+                uniform(outputs * inputs * 9, bound),
+            ),
+        );
+        weights.insert(
+            format!("body.{}.bias", 2 * i),
+            (vec![outputs], uniform(outputs, bound)),
+        );
+        if i <= BODY {
+            weights.insert(
+                format!("body.{}.weight", 2 * i + 1),
+                (vec![outputs], vec![0.25; outputs]),
+            );
+        }
+    }
+    weights
+}
+
+fn gpu_or_skip() -> bool {
+    let has = cutlass_ml_gpu::Gpu::shared().is_ok();
+    if !has {
+        eprintln!("skipped: no GPU");
+    }
+    has
+}
+
+#[test]
+fn a_frame_comes_out_four_times_larger() {
+    let enhancer = Enhancer::from(&untrained(), Compute::Cpu).unwrap();
+    let rgb = frame(9, 5);
+    let out = enhancer.enhance(&image(9, 5, &rgb)).unwrap();
+    assert_eq!((out.width, out.height), (36, 20));
+    assert_eq!(out.rgb.len(), 36 * 20 * 3);
+}
+
+#[test]
+fn with_nothing_learned_the_frame_is_grown_by_nearest_neighbour() {
+    // The last convolution at zero leaves only the grown frame, which
+    // checks the shuffle puts each colour's sixteen copies in its block.
+    let mut weights = untrained();
+    let last = 2 * (BODY + 1);
+    for name in [format!("body.{last}.weight"), format!("body.{last}.bias")] {
+        let entry = weights.get_mut(&name).unwrap();
+        entry.1.fill(0.0);
+    }
+    let enhancer = Enhancer::from(&weights, Compute::Cpu).unwrap();
+    let (w, h) = (7, 4);
+    let rgb = frame(w, h);
+    let out = enhancer.enhance(&image(w, h, &rgb)).unwrap();
+    for y in 0..h * SCALE {
+        for x in 0..w * SCALE {
+            let from = (((y / SCALE) * w + x / SCALE) * 3) as usize;
+            let to = ((y * w * SCALE + x) * 3) as usize;
+            assert_eq!(&out.rgb[to..to + 3], &rgb[from..from + 3], "({x}, {y})");
+        }
+    }
+}
+
+#[test]
+fn the_gpu_makes_the_cpu_frame_a_level_or_two_apart_at_most() {
+    if !gpu_or_skip() {
+        return;
+    }
+    let weights = untrained();
+    let cpu = Enhancer::from(&weights, Compute::Cpu).unwrap();
+    let gpu = Enhancer::from(&weights, Compute::Gpu).unwrap();
+    let rgb = frame(40, 24);
+    let a = cpu.enhance(&image(40, 24, &rgb)).unwrap();
+    let b = gpu.enhance(&image(40, 24, &rgb)).unwrap();
+    let worst = a.rgb.iter().zip(&b.rgb).map(|(x, y)| x.abs_diff(*y)).max();
+    // Half precision on a GPU trusted with it, which a Mac is.
+    assert!(worst <= Some(2), "{worst:?}");
+}
+
+#[test]
+fn tiles_make_the_frame_the_model_makes_in_one_go() {
+    let enhancer = Enhancer::from(&untrained(), Compute::Cpu).unwrap();
+    let (w, h) = (45, 30);
+    let rgb = frame(w, h);
+    let source = image(w, h, &rgb);
+    let whole = enhancer.enhance_in(&source, 64);
+    let tiled = enhancer.enhance_in(&source, 8);
+    let worst = whole
+        .rgb
+        .iter()
+        .zip(&tiled.rgb)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap();
+    // Sums run in another order in another tile, so a byte may round apart.
+    assert!(worst <= 1, "tiles differ by {worst}");
+}
+
 impl Enhancer {
     /// `image` read in tiles `tile` pixels wide.
     fn enhance_in(&self, image: &Image<'_>, tile: u32) -> Enhanced {
@@ -51,71 +169,6 @@ impl Enhancer {
             rgb,
         }
     }
-}
-
-#[test]
-fn a_frame_comes_out_four_times_larger() {
-    let enhancer = Enhancer::untrained(Compute::Cpu).unwrap();
-    let rgb = frame(9, 5);
-    let out = enhancer.enhance(&image(9, 5, &rgb)).unwrap();
-    assert_eq!((out.width, out.height), (36, 20));
-    assert_eq!(out.rgb.len(), 36 * 20 * 3);
-}
-
-#[test]
-fn with_nothing_learned_the_frame_is_grown_by_nearest_neighbour() {
-    // The last convolution at zero leaves only the grown frame, which
-    // checks the shuffle puts each colour's sixteen copies in its block.
-    let mut enhancer = Enhancer::untrained(Compute::Cpu).unwrap();
-    let grown = (SCALE * SCALE) as usize;
-    if let Some(last) = enhancer.model.body.last_mut() {
-        *last = Step::Conv(
-            Conv2dConfig::new([FEATURES, 3 * grown], [3, 3])
-                .with_padding(PaddingConfig2d::Explicit(1, 1, 1, 1))
-                .with_initializer(Initializer::Zeros)
-                .init(&enhancer.device),
-        );
-    }
-    let (w, h) = (7, 4);
-    let rgb = frame(w, h);
-    let out = enhancer.enhance(&image(w, h, &rgb)).unwrap();
-    for y in 0..h * SCALE {
-        for x in 0..w * SCALE {
-            let from = (((y / SCALE) * w + x / SCALE) * 3) as usize;
-            let to = ((y * w * SCALE + x) * 3) as usize;
-            assert_eq!(&out.rgb[to..to + 3], &rgb[from..from + 3], "({x}, {y})");
-        }
-    }
-}
-
-#[test]
-fn half_precision_makes_the_same_frame_a_byte_apart_at_most() {
-    let full = Enhancer::untrained(Compute::Cpu).unwrap();
-    let half = Enhancer::at(full.device.clone(), full.model.clone(), FloatDType::F16);
-    let rgb = frame(20, 12);
-    let a = full.enhance(&image(20, 12, &rgb)).unwrap();
-    let b = half.enhance(&image(20, 12, &rgb)).unwrap();
-    let worst = a.rgb.iter().zip(&b.rgb).map(|(x, y)| x.abs_diff(*y)).max();
-    assert!(worst <= Some(1), "{worst:?}");
-}
-
-#[test]
-fn tiles_make_the_frame_the_model_makes_in_one_go() {
-    let enhancer = Enhancer::untrained(Compute::Cpu).unwrap();
-    let (w, h) = (45, 30);
-    let rgb = frame(w, h);
-    let source = image(w, h, &rgb);
-    let whole = enhancer.enhance_in(&source, 64);
-    let tiled = enhancer.enhance_in(&source, 8);
-    let worst = whole
-        .rgb
-        .iter()
-        .zip(&tiled.rgb)
-        .map(|(a, b)| a.abs_diff(*b))
-        .max()
-        .unwrap();
-    // Sums run in another order in another tile, so a byte may round apart.
-    assert!(worst <= 1, "tiles differ by {worst}");
 }
 
 #[test]
@@ -152,32 +205,25 @@ fn a_tile_reads_its_neighbours_reach_and_stops_at_the_edge() {
     );
     // Every convolution reads one pixel around, so the reach is one per
     // convolution: the first, the body, and the last.
-    let convs = Srvgg::new(&Device::flex())
-        .body
-        .iter()
-        .filter(|step| matches!(step, Step::Conv(_)))
-        .count();
-    assert_eq!(REACH as usize, convs);
+    let Net::Cpu(net) = Enhancer::from(&untrained(), Compute::Cpu).unwrap().net else {
+        panic!("not on the CPU");
+    };
+    assert_eq!(REACH as usize, net.convs.len());
 }
 
 #[test]
 fn a_frame_the_model_cannot_take_is_refused_before_any_work() {
-    let enhancer = Enhancer::untrained(Compute::Cpu).unwrap();
+    let enhancer = Enhancer::from(&untrained(), Compute::Cpu).unwrap();
     let rgb = frame(4, 4);
     let big = ENHANCE_MAX_SIDE + 1;
     for (width, height, bytes) in [
         (0, 4, &rgb[..0]),
         (4, 0, &rgb[..0]),
         (4, 4, &rgb[..47]),
-        (4, 4, &rgb[..]),
         (big, 1, &rgb[..]),
         (1, big, &rgb[..]),
         (u32::MAX, u32::MAX, &rgb[..]),
     ] {
-        let wrong = (width, height) != (4, 4) || bytes.len() != 48;
-        if !wrong {
-            continue;
-        }
         assert!(
             matches!(
                 enhancer.enhance(&image(width, height, bytes)),
@@ -191,44 +237,22 @@ fn a_frame_the_model_cannot_take_is_refused_before_any_work() {
 }
 
 #[test]
-fn saved_weights_load_back_into_the_same_model() {
-    let dir = scratch("round-trip");
-    let saved = Enhancer::untrained(Compute::Cpu).unwrap();
-    let mut store = BurnpackStore::from_file(dir.join(ENHANCE_WEIGHTS)).overwrite(true);
-    saved.model.save_into(&mut store).unwrap();
-    let loaded = Enhancer::load(&dir, Compute::Cpu).unwrap();
-    let rgb = frame(6, 6);
-    assert_eq!(
-        saved.enhance(&image(6, 6, &rgb)).unwrap(),
-        loaded.enhance(&image(6, 6, &rgb)).unwrap()
-    );
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
-fn missing_or_damaged_weights_are_an_error_and_not_a_panic() {
+fn missing_damaged_or_foreign_weights_are_an_error_and_not_a_panic() {
     let dir = scratch("bad");
     let Err(VisionError::Weights { path, message }) = Enhancer::load(&dir, Compute::Cpu) else {
         panic!("loaded without weights");
     };
     assert_eq!(path, dir.join(ENHANCE_WEIGHTS));
     assert_eq!(message, "missing");
-    std::fs::write(dir.join(ENHANCE_WEIGHTS), b"not a burnpack").unwrap();
+    std::fs::write(dir.join(ENHANCE_WEIGHTS), b"not a checkpoint").unwrap();
     assert!(matches!(
         Enhancer::load(&dir, Compute::Cpu),
         Err(VisionError::Weights { .. })
     ));
-    let pth = dir.join("model.pth");
-    assert!(matches!(
-        convert_pytorch(&pth, &dir.join("out.bpk")),
-        Err(VisionError::Weights { .. })
-    ));
-    std::fs::write(&pth, b"not a pickle").unwrap();
-    assert!(matches!(
-        convert_pytorch(&pth, &dir.join("out.bpk")),
-        Err(VisionError::Weights { .. })
-    ));
-    assert!(!dir.join("out.bpk").exists());
+    // A weight of the wrong shape.
+    let mut weights = untrained();
+    weights.get_mut("body.4.weight").unwrap().0 = vec![64, 64, 1, 9];
+    assert!(Enhancer::from(&weights, Compute::Cpu).is_err());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -246,22 +270,22 @@ fn bytes_round_and_stay_in_range() {
 /// How long one 720p frame takes, written to stderr: run with
 /// `cargo test -p cutlass-vision --release enhance_720p -- --ignored --nocapture`.
 fn time_720p(compute: Compute) {
-    let enhancer = Enhancer::untrained(compute).unwrap();
+    let start = Instant::now();
+    let enhancer = Enhancer::from(&untrained(), compute).unwrap();
     let (w, h) = (1280, 720);
     let rgb = frame(w, h);
     let source = image(w, h, &rgb);
-    // The first frame compiles and tunes the GPU kernels.
-    let start = Instant::now();
     enhancer.enhance(&source).unwrap();
     let first = start.elapsed();
-    let runs = 3;
+    let runs = 5;
     let start = Instant::now();
     for _ in 0..runs {
         enhancer.enhance(&source).unwrap();
     }
     let each = start.elapsed() / runs;
     let _ = std::io::stderr().write_all(
-        format!("enhance 720p on {compute:?}: first {first:?}, then {each:?} a frame\n").as_bytes(),
+        format!("enhance 720p on {compute:?}: load and first {first:?}, then {each:?} a frame\n")
+            .as_bytes(),
     );
 }
 
@@ -324,11 +348,19 @@ fn the_real_weights_make_what_pytorch_makes() {
 }
 
 #[test]
-#[ignore = "needs a GPU"]
 fn the_real_weights_in_half_precision_stay_close_to_pytorch() {
-    // Trusted as the editor trusts a GPU that passed the check.
-    crate::trust_gpu(crate::check_gpu().ok());
+    if !gpu_or_skip() {
+        return;
+    }
     if let Some(worst) = worst_against_pytorch(Compute::Gpu) {
         assert!(worst <= 2, "{worst} levels from PyTorch");
+    }
+}
+
+impl Enhancer {
+    /// The model with made-up weights: the same work as the real one, for
+    /// timing and for tests that only check shapes and tiles.
+    pub(crate) fn untrained(compute: Compute) -> Result<Self, VisionError> {
+        Self::from(&untrained(), compute)
     }
 }

@@ -499,11 +499,34 @@ struct Committed {
 /// The most request ids kept; past it the oldest are forgotten together.
 const REMEMBERED_LIMIT: usize = 1024;
 
+/// What the app adds to a committed combo, in the same undo step: given
+/// the draft before the combo and after it, the requests that follow (a
+/// camera's backdrop grown to fill its move, say). The rules
+/// that work these out live above this crate, so the app hands them in.
+pub struct FollowUp(Box<FollowUpFn>);
+
+/// The rule a [`FollowUp`] runs.
+type FollowUpFn = dyn Fn(&Draft, &Draft) -> Vec<Request>;
+
+impl FollowUp {
+    #[must_use]
+    pub fn new(follow: impl Fn(&Draft, &Draft) -> Vec<Request> + 'static) -> Self {
+        Self(Box::new(follow))
+    }
+}
+
+impl fmt::Debug for FollowUp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("FollowUp")
+    }
+}
+
 /// Draft queries and combos for one open session.
 #[derive(Debug)]
 pub struct DraftTools {
     session: Session,
     idempotent: HashMap<String, Committed>,
+    follow_up: Option<FollowUp>,
 }
 
 impl DraftTools {
@@ -513,7 +536,15 @@ impl DraftTools {
         Self {
             session,
             idempotent: HashMap::new(),
+            follow_up: None,
         }
+    }
+
+    /// These tools with `follow_up` adding to each combo they commit.
+    #[must_use]
+    pub fn with_follow_up(mut self, follow_up: FollowUp) -> Self {
+        self.follow_up = Some(follow_up);
+        self
     }
 
     /// The session these tools read and write.
@@ -603,18 +634,40 @@ impl DraftTools {
         mode: ApplyMode,
     ) -> Result<ApplyResult, DraftError> {
         match mode {
-            ApplyMode::DryRun => preview(&self.session, expected, requests),
+            ApplyMode::DryRun => {
+                preview(&self.session, expected, requests, self.follow_up.as_ref())
+            }
             ApplyMode::Commit => self.commit(expected, requests),
         }
     }
 
     fn commit(&mut self, expected: u64, requests: &[Request]) -> Result<ApplyResult, DraftError> {
+        // Only a follow-up needs the draft as it was.
+        let before = self
+            .follow_up
+            .as_ref()
+            .map(|_| self.session.draft().clone());
         let outcome = self.session.apply(expected, requests);
         match outcome {
-            Ok(revision) => Ok(ApplyResult {
-                revision,
-                committed: !requests.is_empty(),
-            }),
+            Ok(mut revision) => {
+                let more = match (&self.follow_up, &before) {
+                    (Some(follow), Some(before)) if !requests.is_empty() => {
+                        (follow.0)(before, self.session.draft())
+                    }
+                    _ => Vec::new(),
+                };
+                // The follow-up rides in the combo's undo step; should it
+                // be refused, the combo stands as asked.
+                if !more.is_empty()
+                    && let Ok(next) = self.session.fold(revision, &more)
+                {
+                    revision = next;
+                }
+                Ok(ApplyResult {
+                    revision,
+                    committed: !requests.is_empty(),
+                })
+            }
             Err(error) => Err(explain(&self.session, expected, requests, error)),
         }
     }
@@ -627,6 +680,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::Place { .. } => "place",
         Request::Move { .. } => "move",
         Request::Trim { .. } => "trim",
+        Request::Slip { .. } => "slip",
         Request::SetWords { .. } => "set_words",
         Request::AddCaption { .. } => "add_caption",
         Request::RecaptionClip { .. } => "recaption_clip",
@@ -645,6 +699,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::PasteAttributes { .. } => "paste_attributes",
         Request::Split { .. } => "split",
         Request::Link { .. } => "link",
+        Request::Unlink { .. } => "unlink",
         Request::Remove { .. } => "remove",
         Request::SetReverse { .. } => "set_reverse",
         Request::SetFreeze { .. } => "set_freeze",
@@ -692,19 +747,35 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetCaptionStagger { .. } => "set_caption_stagger",
         Request::SetTextGlow { .. } => "set_text_glow",
         Request::AddText { .. } => "add_text",
+        Request::AddColor { .. } => "add_color",
         Request::AddShape { .. } => "add_shape",
         Request::DrawShape { .. } => "draw_shape",
         Request::SetShapeSize { .. } => "set_shape_size",
         Request::SetShapeFill { .. } => "set_shape_fill",
+        Request::SetShapeGradient { .. } => "set_shape_gradient",
         Request::SetShapeStroke { .. } => "set_shape_stroke",
         Request::SetShapeCorners { .. } => "set_shape_corners",
+        Request::ApplyGrade { .. } => "apply_grade",
+        Request::SetGrade { .. } => "set_grade",
+        Request::SetLutSkin { .. } => "set_lut_skin",
+        Request::SetColorCorrection { .. } => "set_color_correction",
         Request::SetShapeShadow { .. } => "set_shape_shadow",
+        Request::SetShapeSoftness { .. } => "set_shape_softness",
         Request::AddEffect { .. } => "add_effect",
         Request::BindEffect { .. } => "bind_effect",
         Request::SetBlend { .. } => "set_blend",
         Request::SetBlendOn { .. } => "set_blend_on",
+        Request::SetTemplateMark { .. } => "set_template_mark",
         Request::SetAdjust { .. } => "set_adjust",
         Request::AddAdjustment { .. } => "add_adjustment",
+        Request::AddCamera { .. } => "add_camera",
+        Request::SetCameraLens { .. } => "set_camera_lens",
+        Request::SetCameraFocus { .. } => "set_camera_focus",
+        Request::SetCameraBlades { .. } => "set_camera_blades",
+        Request::SetCameraPreset { .. } => "set_camera_preset",
+        Request::SetSpace { .. } => "set_space",
+        Request::SetPivotDepth { .. } => "set_pivot_depth",
+        Request::SetHideBack { .. } => "set_hide_back",
         Request::AddFilter { .. } => "add_filter",
         Request::SetHsl { .. } => "set_hsl",
         Request::SetCurve { .. } => "set_curve",
@@ -718,8 +789,11 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::MoveMask { .. } => "move_mask",
         Request::SetSelection { .. } => "set_selection",
         Request::SetMatting { .. } => "set_matting",
+        Request::SetRemoval { .. } => "set_removal",
         Request::Track { .. } => "track",
         Request::Untrack { .. } => "untrack",
+        Request::LockObject { .. } => "lock_object",
+        Request::Unlock { .. } => "unlock",
         Request::SetColorMask { .. } => "set_color_mask",
         Request::SetEffectStrength { .. } => "set_effect_strength",
         Request::SetEffectControl { .. } => "set_effect_control",
@@ -1175,10 +1249,21 @@ fn preview(
     session: &Session,
     expected: u64,
     requests: &[Request],
+    follow_up: Option<&FollowUp>,
 ) -> Result<ApplyResult, DraftError> {
     let outcome = {
         let mut clone = session.clone();
-        clone.apply(expected, requests)
+        clone.apply(expected, requests).map(|revision| {
+            let more = match follow_up {
+                Some(follow) if !requests.is_empty() => (follow.0)(session.draft(), clone.draft()),
+                _ => Vec::new(),
+            };
+            if more.is_empty() {
+                revision
+            } else {
+                clone.fold(revision, &more).unwrap_or(revision)
+            }
+        })
     };
     match outcome {
         Ok(revision) => Ok(ApplyResult {
@@ -1589,6 +1674,61 @@ mod tests {
             requests,
             mode,
         }
+    }
+
+    #[test]
+    fn a_follow_up_rides_in_the_combos_undo_step_and_its_dry_run() {
+        let (tools, track) = open_tools();
+        // A clip the combo placed is made half clear after it.
+        let mut tools = tools.with_follow_up(super::FollowUp::new(|before, after| {
+            let had = |id: &SegmentId| {
+                before
+                    .tracks
+                    .iter()
+                    .flat_map(|track| &track.segments)
+                    .any(|segment| segment.id == *id)
+            };
+            after
+                .tracks
+                .iter()
+                .flat_map(|track| &track.segments)
+                .filter(|segment| !had(&segment.id))
+                .map(|segment| Request::SetOpacity {
+                    segment_id: segment.id.clone(),
+                    opacity: 0.5,
+                })
+                .collect()
+        }));
+        let opacity = |tools: &DraftTools| {
+            tools.session().draft().tracks[0]
+                .segments
+                .first()
+                .map(|segment| segment.clip.alpha)
+        };
+        let dry = tools
+            .apply(apply_input(
+                None,
+                0,
+                vec![place(&track, "a", 0, 10)],
+                ApplyMode::DryRun,
+            ))
+            .unwrap();
+        assert_eq!(opacity(&tools), None);
+        let done = tools
+            .apply(apply_input(
+                None,
+                0,
+                vec![place(&track, "a", 0, 10)],
+                ApplyMode::Commit,
+            ))
+            .unwrap();
+        assert!(done.committed);
+        assert_eq!(dry.revision, done.revision);
+        assert_eq!(tools.session().revision(), done.revision);
+        assert_eq!(opacity(&tools), Some(0.5));
+        // One undo takes the clip and what followed it.
+        tools.undo().unwrap();
+        assert_eq!(opacity(&tools), None);
     }
 
     #[test]

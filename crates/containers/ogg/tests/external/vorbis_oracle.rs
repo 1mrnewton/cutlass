@@ -29,7 +29,8 @@ use cutlass_ogg::{OggMux, VorbisComment};
 use crate::oracle::{duration, open, pts, read_all};
 use crate::support::{
     environment, ffmpeg, ffmpeg_decoded_samples, ffmpeg_payload, ffprobe_packets, ffprobe_stream,
-    gstreamer_decoded_samples, gstreamer_on_path, gstreamer_packets, pick, scratch, sha256_hex,
+    gstreamer_decoded_samples, gstreamer_on_path, gstreamer_packets, pick, pick_codec, scratch,
+    sha256_hex,
 };
 
 /// How a file's granules relate to its samples.
@@ -166,7 +167,7 @@ fn produce(root: &Path, dir: &Path) -> Vec<Produced> {
         add("ffmpeg-copy-cut", cut, Granules::Exact);
     }
     add("ffmpeg-native-q4", native, Granules::Exact);
-    if let Some(webm) = pick(root, &[".webm"]) {
+    if let Some(webm) = pick_codec(root, &[".webm"], "vorbis") {
         let out = dir.join("webm-copy.ogg");
         ffmpeg(&[
             "-i",

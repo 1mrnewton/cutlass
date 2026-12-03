@@ -6,13 +6,7 @@
 //! as the model was trained, and the answer is scaled back to the frame's
 //! size with half-pixel centres and kept as bytes.
 
-use burn::tensor::module::interpolate;
-use burn::tensor::ops::{InterpolateMode, InterpolateOptions};
-use burn::tensor::{Device, Tensor, TensorData};
-use image::imageops::{self, FilterType};
-use image::{ImageBuffer, Rgb};
-
-use crate::{Image, Matte, VisionError};
+use crate::{Image, VisionError};
 
 /// The longest side a frame given to a matter may have. The matte comes
 /// back at the frame's size, so this bounds what one call holds.
@@ -60,84 +54,16 @@ pub(crate) fn read_size(
     (fit(width), fit(height))
 }
 
-/// `image` scaled to `size` and normalized channel by channel, as a
-/// `[1, 3, height, width]` tensor on `device`.
-pub(crate) fn input(
+/// `image` scaled to `size` and normalized channel by channel, channels
+/// last: a model on cutlass-ml's input.
+pub(crate) fn pixels(
     image: &Image<'_>,
     size: (u32, u32),
     mean: [f32; 3],
     spread: [f32; 3],
-    device: &Device,
-) -> Result<Tensor<4>, VisionError> {
-    let refused = || VisionError::Image {
-        width: image.width,
-        height: image.height,
-        bytes: image.rgb.len(),
-    };
-    let (width, height) = size;
-    let scaled;
-    let rgb = if (width, height) == (image.width, image.height) {
-        image.rgb
-    } else {
-        let source: ImageBuffer<Rgb<u8>, &[u8]> =
-            ImageBuffer::from_raw(image.width, image.height, image.rgb).ok_or_else(refused)?;
-        scaled = imageops::resize(&source, width, height, FilterType::Triangle).into_raw();
-        &scaled
-    };
-    let plane = width as usize * height as usize;
-    let mut chw = vec![0.0_f32; 3 * plane];
-    for (index, pixel) in rgb.as_chunks::<3>().0.iter().enumerate() {
-        for (c, byte) in pixel.iter().enumerate() {
-            chw[c * plane + index] = (f32::from(*byte) / 255.0 - mean[c]) / spread[c];
-        }
-    }
-    Ok(Tensor::<4>::from_data(
-        TensorData::new(chw, [1, 3, height as usize, width as usize]),
-        device,
-    ))
-}
-
-/// `x` resized bilinearly to `size` with half-pixel centres, as PyTorch's
-/// `interpolate(..., align_corners=False)`.
-pub(crate) fn resize(x: Tensor<4>, size: [usize; 2]) -> Tensor<4> {
-    let [_, _, h, w] = x.dims();
-    if [h, w] == size {
-        return x;
-    }
-    interpolate(
-        x,
-        InterpolateOptions::new(InterpolateMode::Bilinear)
-            .with_align_corners(false)
-            .with_output_size(size),
-    )
-}
-
-/// Reads a tensor back as `f32`s.
-pub(crate) fn values<const D: usize>(x: Tensor<D>) -> Result<Vec<f32>, VisionError> {
-    crate::read_back(x)?
-        .convert::<f32>()
-        .try_into_vec::<f32>()
-        .map_err(|error| VisionError::Model {
-            message: format!("{error:?}"),
-        })
-}
-
-/// A `[1, 1, h, w]` share kept, 0 to 1, as a matte at `width` by `height`.
-pub(crate) fn to_matte(kept: Tensor<4>, width: u32, height: u32) -> Result<Matte, VisionError> {
-    let [batch, channels, _, _] = kept.dims();
-    if [batch, channels] != [1, 1] {
-        return Err(VisionError::Model {
-            message: format!("a matte of shape {:?}", kept.dims()),
-        });
-    }
-    let kept = resize(kept, [height as usize, width as usize])
-        .clamp(0.0, 1.0)
-        .mul_scalar(255.0)
-        .round();
-    let alpha = values(kept)?.into_iter().map(|v| v as u8).collect();
-    Matte::new(width, height, alpha).ok_or_else(|| VisionError::Model {
-        message: "a matte of another size than the frame".into(),
-    })
+) -> Result<Vec<f32>, VisionError> {
+    check(image)?;
+    crate::matte_net::input(image, size, mean, spread)
 }
 
 /// Real frames for timing and for looking at a matter's mattes, which no
@@ -253,33 +179,36 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_is_normalized_and_a_share_comes_back_as_bytes() {
-        let device = Device::flex();
+    fn a_frame_is_normalized() {
         let rgb = [0, 255, 51, 255, 0, 51];
         let image = Image {
             width: 2,
             height: 1,
             rgb: &rgb,
         };
-        let x = input(&image, (2, 1), [0.5; 3], [0.5; 3], &device).unwrap();
-        assert_eq!(x.dims(), [1, 3, 1, 2]);
-        let got = values(x).unwrap();
-        let want = [-1.0, 1.0, 1.0, -1.0, -0.6, -0.6];
+        let got = pixels(&image, (2, 1), [0.5; 3], [0.5; 3]).unwrap();
+        let want = [-1.0, 1.0, -0.6, 1.0, -1.0, -0.6];
         assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6));
-        let kept = Tensor::<4>::from_data(TensorData::new(vec![0.0, 1.0], [1, 1, 1, 2]), &device);
-        let matte = to_matte(kept, 4, 1).unwrap();
-        assert_eq!(matte.alpha, [0, 64, 191, 255]);
-        let flat = Tensor::<4>::from_data(TensorData::new(vec![0.2_f32], [1, 1, 1, 1]), &device);
-        assert_eq!(to_matte(flat, 3, 2).unwrap().alpha, [51; 6]);
     }
 
     #[test]
-    fn a_matte_of_two_channels_is_refused() {
-        let device = Device::flex();
-        let two = Tensor::<4>::zeros([1, 2, 2, 2], &device);
-        assert!(matches!(
-            to_matte(two, 2, 2),
-            Err(VisionError::Model { .. })
-        ));
+    fn a_frame_is_scaled_before_it_is_normalized() {
+        let rgb: Vec<u8> = (0..5 * 3 * 3).map(|v| (v * 37 % 256) as u8).collect();
+        let image = Image {
+            width: 5,
+            height: 3,
+            rgb: &rgb,
+        };
+        let (mean, spread) = ([0.4, 0.5, 0.6], [0.2, 0.3, 0.25]);
+        let same = pixels(&image, (5, 3), mean, spread).unwrap();
+        for (at, value) in same.iter().enumerate() {
+            let c = at % 3;
+            let want = (f32::from(rgb[at]) / 255.0 - mean[c]) / spread[c];
+            assert!((value - want).abs() < 1e-6);
+        }
+        assert_eq!(
+            pixels(&image, (4, 2), mean, spread).unwrap().len(),
+            4 * 2 * 3
+        );
     }
 }

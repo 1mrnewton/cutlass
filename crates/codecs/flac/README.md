@@ -115,4 +115,5 @@ To run it again: `cargo build --release -p media-bench`, then `python3 scripts/b
 ## Specifications
 
 - RFC 9639, Free Lossless Audio Codec (FLAC).
+- Encapsulation of FLAC in ISO Base Media File Format (Xiph.Org), for the `dfLa` box body.
 - RFC 1321, the MD5 Message-Digest Algorithm, for the STREAMINFO signature.

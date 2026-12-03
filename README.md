@@ -40,6 +40,8 @@ Under the editor, the codecs are our own. H.264, HEVC, AV1, ProRes, AAC, Opus an
 | macOS, Apple silicon | [Cutlass.dmg](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass.dmg) |
 | Windows, 64-bit | [Cutlass-setup.exe](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass-setup.exe) |
 | Linux, x86_64 | [Cutlass-x86_64.AppImage](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass-x86_64.AppImage) |
+| iPhone, iPad | [App Store](https://apps.apple.com/app/id6835591495) |
+| Android | [Google Play](https://play.google.com/store/apps/details?id=com.scytheralpha.cutlassapp) |
 
 Every file has a `.sha256` checksum beside it on the [releases](https://github.com/1mrnewton/cutlass/releases) page. Once installed, Cutlass checks for a newer release itself: **Check for updates…** in the menu.
 
@@ -75,7 +77,7 @@ Say what you want, and the assistant edits the open project with the same reques
 - **It asks first.** Anything that would send data off the machine waits for you to allow it.
 - **It looks at its work.** The assistant can ask for the frame at a time as a small picture, so it checks where a title sits or whether an effect shows instead of guessing. The model needs to take pictures; one that does not is told there was a picture and carries on.
 - **It has skills.** Captions, removing pauses, motion graphics, a product demo and project setup ship with the app, and it can call tools from the MCP servers you add.
-- **Other agents can drive Cutlass too.** `cutlass mcp /path/to/project` serves the same tools over stdio with no window, so Claude or any MCP client can read and edit a project.
+- **Other agents can drive Cutlass too.** `cutlass mcp` serves the same tools over stdio with no window, so Claude or any MCP client can list, make, open and edit your Cutlass projects. `cutlass mcp /path/to/project` serves one project folder instead.
 
 ## Formats
 
@@ -122,7 +124,7 @@ Cutlass is young. In the app, a feature that is drawn but not built is dimmed an
 - **Tracking.** Text, stickers and masks that follow a subject.
 - **Captions in more languages.**
 - **A hosted model for the assistant.** It uses a local model today.
-- **Phones.** The iOS and Android apps are in [`apps`](apps) and share the same Rust core, but the desktop comes first.
+- **Phones.** The iOS and Android apps are in [`apps`](apps) and share the same Rust core, but they do less than the desktop for now.
 
 A bug report with the file that caused it is the most useful thing you can send. [Open an issue](https://github.com/1mrnewton/cutlass/issues).
 

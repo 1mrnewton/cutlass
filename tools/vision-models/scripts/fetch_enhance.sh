@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Downloads Real-ESRGAN's realesr-general-x4v3 weights, checks their hash,
-# converts them into the vision crate's .bpk, and writes the PyTorch
-# reference its enhance test checks burn against. Everything lands in
-# local-files/models/enhance beside the repository, and the .bpk is also
-# copied into the desktop app's Models/enhance folder, where a release
-# build looks for it. Set CUTLASS_MODELS to put it in another Models
-# folder (a home the user chose), or to an empty string to skip the copy.
+# keeps them as published (the vision crate reads them directly),
+# and writes the PyTorch reference its enhance test checks against.
+# Everything lands in local-files/models/enhance beside the repository,
+# and the weights are also copied into the desktop app's Models/enhance
+# folder, where a release build looks for them. Set CUTLASS_MODELS to
+# put them in another Models folder (a home the user chose), or to an
+# empty string to skip the copy.
 #
-# Needs curl, cargo, and uv (PyTorch runs in a throwaway environment).
+# Needs curl and uv (PyTorch runs in a throwaway environment).
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -33,7 +34,7 @@ if [ "$got" != "$want" ]; then
     exit 1
 fi
 
-(cd "$repo" && cargo run -q -p cutlass-vision --example convert_enhance -- "$pth" "$out")
+cp "$pth" "$out/realesr-general-x4v3.pth"
 (cd "$here" && uv run --no-project --with torch --with numpy --with safetensors --with pillow \
     python -I scripts/enhance_reference.py "$pth" "$out/reference_pattern.safetensors")
 
@@ -50,7 +51,7 @@ app_models() {
 models="$(app_models)"
 if [ -n "$models" ]; then
     mkdir -p "$models/enhance"
-    cp "$out/realesr_general_x4v3.bpk" "$models/enhance/realesr_general_x4v3.bpk.part"
-    mv "$models/enhance/realesr_general_x4v3.bpk.part" "$models/enhance/realesr_general_x4v3.bpk"
-    echo "installed $models/enhance/realesr_general_x4v3.bpk"
+    cp "$out/realesr-general-x4v3.pth" "$models/enhance/realesr-general-x4v3.pth.part"
+    mv "$models/enhance/realesr-general-x4v3.pth.part" "$models/enhance/realesr-general-x4v3.pth"
+    echo "installed $models/enhance/realesr-general-x4v3.pth"
 fi

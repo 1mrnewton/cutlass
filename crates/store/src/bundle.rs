@@ -1,0 +1,562 @@
+//! A template as one file to share: `.cutlassb`.
+//!
+//! The file is an uncompressed tar archive (ustar). Its first member is
+//! `bundle.json`, which says what the bundle holds and which format it
+//! is; every other member sits under `template/` and is a file of the
+//! template's folder. Media is already compressed, so the archive is not.
+//!
+//! Unpacking trusts nothing in the file: only regular files and folders
+//! are taken, each name must be a plain relative path under `template/`
+//! with no `..`, and the whole folder is unpacked aside and checked to be
+//! a template before it is moved into place, so a bad bundle leaves
+//! nothing behind.
+
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::StoreError;
+use crate::templates::{free_folder, listed_template};
+
+/// A shared template's file extension.
+pub const BUNDLE_EXTENSION: &str = "cutlassb";
+
+/// Bumped only when the bundle's layout changes.
+pub const BUNDLE_FORMAT_VERSION: u32 = 1;
+
+const MANIFEST: &str = "bundle.json";
+const FOLDER: &str = "template/";
+const BLOCK: usize = 512;
+
+/// What `bundle.json` says.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleInfo {
+    pub format_version: u32,
+    /// What the bundle holds; `template` is the one kind.
+    pub kind: String,
+    pub name: String,
+}
+
+/// Write the template at `template` as one bundle file at `file`. The
+/// file is written aside and moved into place, so a failure leaves no
+/// half file.
+pub fn export_template(template: &Path, file: &Path) -> Result<(), StoreError> {
+    let listed = listed_template(template).ok_or_else(|| StoreError::Io {
+        path: template.to_path_buf(),
+        message: "the folder is not a template".to_owned(),
+    })?;
+    let mut members: Vec<(String, PathBuf)> = Vec::new();
+    collect(template, template, &mut members)?;
+    members.sort();
+    let aside = file.with_extension(format!("{BUNDLE_EXTENSION}.part"));
+    let written = (|| {
+        let mut out = fs::File::create(&aside).map_err(|error| io(&aside, &error))?;
+        let info = BundleInfo {
+            format_version: BUNDLE_FORMAT_VERSION,
+            kind: "template".to_owned(),
+            name: listed.name,
+        };
+        let manifest = serde_json::to_vec_pretty(&info).map_err(|error| StoreError::Json {
+            path: file.to_path_buf(),
+            message: error.to_string(),
+        })?;
+        write_member(
+            &mut out,
+            MANIFEST,
+            &mut manifest.as_slice(),
+            manifest.len() as u64,
+        )
+        .map_err(|error| io(&aside, &error))?;
+        for (name, path) in &members {
+            let size = fs::metadata(path).map_err(|error| io(path, &error))?.len();
+            let mut source = fs::File::open(path).map_err(|error| io(path, &error))?;
+            write_member(&mut out, &format!("{FOLDER}{name}"), &mut source, size)
+                .map_err(|error| io(path, &error))?;
+        }
+        out.write_all(&[0; BLOCK * 2])
+            .map_err(|error| io(&aside, &error))?;
+        out.sync_all().map_err(|error| io(&aside, &error))?;
+        fs::rename(&aside, file).map_err(|error| io(file, &error))
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&aside);
+    }
+    written
+}
+
+/// Unpack the bundle at `file` into `root` as a new template folder, and
+/// return the folder. A bundle that is not a template, names a path
+/// outside its folder, holds a link, or is cut short is refused, and
+/// nothing is left under `root`.
+pub fn install_bundle(file: &Path, root: &Path) -> Result<PathBuf, StoreError> {
+    let refused = |message: &str| StoreError::Io {
+        path: file.to_path_buf(),
+        message: message.to_owned(),
+    };
+    fs::create_dir_all(root).map_err(|error| io(root, &error))?;
+    let aside = (0..1000)
+        .map(|index| root.join(format!(".installing-{}-{index}", std::process::id())))
+        .find(|path| !path.exists())
+        .ok_or_else(|| refused("no free folder to unpack into"))?;
+    let unpacked = (|| {
+        let mut input = fs::File::open(file).map_err(|error| io(file, &error))?;
+        let mut info: Option<BundleInfo> = None;
+        let mut first = true;
+        loop {
+            let mut header = [0_u8; BLOCK];
+            read_full(&mut input, &mut header).map_err(|_| refused("the bundle is cut short"))?;
+            if header.iter().all(|byte| *byte == 0) {
+                break;
+            }
+            let member = parse_header(&header).ok_or_else(|| refused("the bundle is damaged"))?;
+            let padded = member.size.div_ceil(BLOCK as u64) * BLOCK as u64;
+            if first {
+                if member.name != MANIFEST || member.size > 64 * 1024 {
+                    return Err(refused("the bundle does not start with bundle.json"));
+                }
+                let mut bytes = vec![0_u8; usize::try_from(padded).unwrap_or(0)];
+                read_full(&mut input, &mut bytes)
+                    .map_err(|_| refused("the bundle is cut short"))?;
+                bytes.truncate(usize::try_from(member.size).unwrap_or(0));
+                let read: BundleInfo = serde_json::from_slice(&bytes)
+                    .map_err(|_| refused("the bundle's bundle.json does not read"))?;
+                if read.kind != "template" {
+                    return Err(refused("the bundle does not hold a template"));
+                }
+                if read.format_version > BUNDLE_FORMAT_VERSION {
+                    return Err(refused("the bundle is newer than this build"));
+                }
+                info = Some(read);
+                first = false;
+                continue;
+            }
+            let relative = member
+                .name
+                .strip_prefix(FOLDER)
+                .and_then(safe_relative)
+                .ok_or_else(|| refused("the bundle names a file outside its template"))?;
+            let target = aside.join(&relative);
+            match member.kind {
+                Kind::Folder => {
+                    fs::create_dir_all(&target).map_err(|error| io(&target, &error))?;
+                    skip(&mut input, padded).map_err(|_| refused("the bundle is cut short"))?;
+                }
+                Kind::File => {
+                    if let Some(parent) = target.parent() {
+                        fs::create_dir_all(parent).map_err(|error| io(parent, &error))?;
+                    }
+                    let mut out = fs::File::create(&target).map_err(|error| io(&target, &error))?;
+                    let copied = std::io::copy(&mut (&mut input).take(member.size), &mut out)
+                        .map_err(|error| io(&target, &error))?;
+                    if copied != member.size {
+                        return Err(refused("the bundle is cut short"));
+                    }
+                    skip(&mut input, padded - member.size)
+                        .map_err(|_| refused("the bundle is cut short"))?;
+                }
+            }
+        }
+        let info = info.ok_or_else(|| refused("the bundle is empty"))?;
+        let listed = listed_template(&aside)
+            .ok_or_else(|| refused("the bundle's folder is not a template"))?;
+        let name = if listed.name.trim().is_empty() {
+            info.name
+        } else {
+            listed.name
+        };
+        let target = free_folder(root, &name)?;
+        fs::rename(&aside, &target).map_err(|error| io(&target, &error))?;
+        Ok(target)
+    })();
+    if unpacked.is_err() {
+        let _ = fs::remove_dir_all(&aside);
+    }
+    unpacked
+}
+
+/// Whether `path` names a shared template file by its extension.
+#[must_use]
+pub fn is_bundle(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case(BUNDLE_EXTENSION))
+}
+
+/// Every regular file under `folder`, as its path relative to `base` with
+/// `/` between parts. A link is refused, so a bundle never carries a file
+/// from elsewhere.
+fn collect(base: &Path, folder: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<(), StoreError> {
+    let entries = fs::read_dir(folder).map_err(|error| io(folder, &error))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| io(folder, &error))?;
+        let path = entry.path();
+        let kind = entry.file_type().map_err(|error| io(&path, &error))?;
+        if kind.is_symlink() {
+            return Err(StoreError::Io {
+                path,
+                message: "a template holds a link; it cannot be shared".to_owned(),
+            });
+        }
+        if kind.is_dir() {
+            collect(base, &path, out)?;
+        } else if kind.is_file() {
+            let relative = path.strip_prefix(base).unwrap_or(&path);
+            let name = relative
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            out.push((name, path));
+        }
+    }
+    Ok(())
+}
+
+/// `name` as a relative path of plain parts, or `None`.
+fn safe_relative(name: &str) -> Option<PathBuf> {
+    let name = name.trim_end_matches('/');
+    if name.is_empty() || name.contains('\\') || name.contains('\0') {
+        return None;
+    }
+    let path = Path::new(name);
+    path.components()
+        .all(|part| matches!(part, Component::Normal(_)))
+        .then(|| path.to_path_buf())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    File,
+    Folder,
+}
+
+struct Member {
+    name: String,
+    size: u64,
+    kind: Kind,
+}
+
+/// One ustar header's name, size and kind. A link, device or any other
+/// kind is refused, as is a header whose checksum does not add up.
+fn parse_header(header: &[u8; BLOCK]) -> Option<Member> {
+    let stored = octal(&header[148..156])?;
+    let sum: u64 = header
+        .iter()
+        .enumerate()
+        .map(|(at, byte)| {
+            if (148..156).contains(&at) {
+                u64::from(b' ')
+            } else {
+                u64::from(*byte)
+            }
+        })
+        .sum();
+    if sum != stored {
+        return None;
+    }
+    let text = |bytes: &[u8]| {
+        let end = bytes
+            .iter()
+            .position(|byte| *byte == 0)
+            .unwrap_or(bytes.len());
+        std::str::from_utf8(&bytes[..end]).ok().map(str::to_owned)
+    };
+    let mut name = text(&header[0..100])?;
+    if &header[257..262] == b"ustar" {
+        let prefix = text(&header[345..500])?;
+        if !prefix.is_empty() {
+            name = format!("{prefix}/{name}");
+        }
+    }
+    let kind = match header[156] {
+        b'0' | 0 => Kind::File,
+        b'5' => Kind::Folder,
+        _ => return None,
+    };
+    Some(Member {
+        name,
+        size: octal(&header[124..136])?,
+        kind,
+    })
+}
+
+fn octal(field: &[u8]) -> Option<u64> {
+    let text = std::str::from_utf8(field).ok()?;
+    let digits = text.trim_matches(|c: char| c == '\0' || c == ' ');
+    if digits.is_empty() {
+        return Some(0);
+    }
+    u64::from_str_radix(digits, 8).ok()
+}
+
+/// Write one regular file member: its header, `size` bytes from `data`,
+/// and the padding to a whole block.
+fn write_member(
+    out: &mut impl Write,
+    name: &str,
+    data: &mut impl Read,
+    size: u64,
+) -> std::io::Result<()> {
+    let mut header = [0_u8; BLOCK];
+    let (prefix, rest) = split_name(name).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("the file name {name} is too long to share"),
+        )
+    })?;
+    header[..rest.len()].copy_from_slice(rest.as_bytes());
+    header[100..108].copy_from_slice(b"0000644\0");
+    header[108..116].copy_from_slice(b"0000000\0");
+    header[116..124].copy_from_slice(b"0000000\0");
+    let size_field = format!("{size:011o}\0");
+    if size_field.len() != 12 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "a file is too large to share",
+        ));
+    }
+    header[124..136].copy_from_slice(size_field.as_bytes());
+    header[136..148].copy_from_slice(b"00000000000\0");
+    header[156] = b'0';
+    header[257..263].copy_from_slice(b"ustar\0");
+    header[263..265].copy_from_slice(b"00");
+    header[345..345 + prefix.len()].copy_from_slice(prefix.as_bytes());
+    header[148..156].copy_from_slice(b"        ");
+    let sum: u64 = header.iter().map(|byte| u64::from(*byte)).sum();
+    header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    out.write_all(&header)?;
+    let copied = std::io::copy(&mut data.take(size), out)?;
+    if copied != size {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "a file changed while it was shared",
+        ));
+    }
+    let pad = (BLOCK as u64 - size % BLOCK as u64) % BLOCK as u64;
+    out.write_all(&vec![0_u8; usize::try_from(pad).unwrap_or(0)])
+}
+
+/// `name` split into a ustar prefix (up to 155 bytes) and name (up to
+/// 100), at a `/`.
+fn split_name(name: &str) -> Option<(&str, &str)> {
+    if name.len() <= 100 {
+        return Some(("", name));
+    }
+    name.match_indices('/')
+        .map(|(at, _)| (&name[..at], &name[at + 1..]))
+        .find(|(prefix, rest)| prefix.len() <= 155 && rest.len() <= 100 && !rest.is_empty())
+}
+
+fn read_full(input: &mut impl Read, buffer: &mut [u8]) -> std::io::Result<()> {
+    input.read_exact(buffer)
+}
+
+fn skip(input: &mut impl Read, count: u64) -> std::io::Result<()> {
+    let skipped = std::io::copy(&mut input.take(count), &mut std::io::sink())?;
+    if skipped == count {
+        Ok(())
+    } else {
+        Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof))
+    }
+}
+
+fn io(path: &Path, error: &std::io::Error) -> StoreError {
+    StoreError::Io {
+        path: path.to_path_buf(),
+        message: error.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use cutlass_model::{
+        Draft, MaterialVideo, MetaType, Segment, SlotTakes, TemplateMark, TimeRange,
+    };
+
+    use super::{BLOCK, export_template, install_bundle, is_bundle, write_member};
+    use crate::Folder;
+    use crate::templates::{list_templates, save_as_template};
+
+    struct Temp {
+        path: PathBuf,
+    }
+
+    impl Temp {
+        fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "cutlass-bundle-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self { path }
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn template(temp: &Temp) -> PathBuf {
+        let project = temp.path.join("Trip");
+        fs::create_dir_all(project.join("Resources")).unwrap();
+        fs::write(project.join("Resources/beach.mp4"), vec![7_u8; 1300]).unwrap();
+        let mut draft = Draft::empty("trip");
+        let mut video = MaterialVideo::new("v");
+        video.kind = MetaType::Video.as_str().to_owned();
+        video.path = "Resources/beach.mp4".to_owned();
+        draft.materials.videos.push(video);
+        let mut segment = Segment::new("a", "v", TimeRange::new(0, 2_000_000));
+        segment.template_mark = Some(TemplateMark::slot(SlotTakes::Either));
+        draft.tracks[0].segments.push(segment);
+        Folder::new(draft).save(&project).unwrap();
+        save_as_template(
+            &project,
+            &temp.path.join("Templates"),
+            "Beach day",
+            "Travel",
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_template_goes_out_as_one_file_and_comes_back_whole() {
+        let temp = Temp::new();
+        let made = template(&temp);
+        let file = temp.path.join("Beach day.cutlassb");
+        assert!(is_bundle(&file) && !is_bundle(&temp.path.join("a.zip")));
+        export_template(&made, &file).unwrap();
+        let other = temp.path.join("Elsewhere");
+        let installed = install_bundle(&file, &other).unwrap();
+        assert_eq!(installed, other.join("Beach day"));
+        assert_eq!(
+            fs::read(installed.join("Resources/beach.mp4")).unwrap(),
+            vec![7_u8; 1300]
+        );
+        let listed = list_templates(&other);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "Beach day");
+        assert_eq!(listed[0].category, "Travel");
+        // Installed again, it takes a free name beside the first.
+        let again = install_bundle(&file, &other).unwrap();
+        assert_eq!(again, other.join("Beach day 2"));
+        // Nothing is left aside.
+        let names: Vec<String> = fs::read_dir(&other)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(names.iter().all(|name| !name.starts_with('.')), "{names:?}");
+    }
+
+    /// A bundle of `bundle.json` and then `members`, each a name and its
+    /// bytes.
+    fn bundle(path: &Path, manifest: &str, members: &[(&str, &[u8])]) {
+        let mut out = Vec::new();
+        write_member(
+            &mut out,
+            "bundle.json",
+            &mut manifest.as_bytes(),
+            manifest.len() as u64,
+        )
+        .unwrap();
+        for (name, bytes) in members {
+            write_member(&mut out, name, &mut &bytes[..], bytes.len() as u64).unwrap();
+        }
+        out.extend([0_u8; BLOCK * 2]);
+        fs::write(path, out).unwrap();
+    }
+
+    #[test]
+    fn a_hostile_or_broken_bundle_is_refused_and_leaves_nothing() {
+        let temp = Temp::new();
+        let root = temp.path.join("Templates");
+        let good = r#"{"format_version":1,"kind":"template","name":"X"}"#;
+        // A case's name, its `bundle.json`, and its members.
+        type Case<'a> = (&'a str, String, Vec<(&'a str, &'a [u8])>);
+        let cases: Vec<Case<'_>> = vec![
+            (
+                "climbs",
+                good.to_owned(),
+                vec![("template/../../evil.txt", b"x")],
+            ),
+            ("absolute", good.to_owned(), vec![("/etc/evil.txt", b"x")]),
+            (
+                "outside",
+                good.to_owned(),
+                vec![("elsewhere/file.txt", b"x")],
+            ),
+            (
+                "not a template",
+                good.to_owned(),
+                vec![("template/readme.txt", b"x")],
+            ),
+            (
+                "another kind",
+                r#"{"format_version":1,"kind":"preset","name":"X"}"#.to_owned(),
+                vec![],
+            ),
+            (
+                "newer",
+                r#"{"format_version":99,"kind":"template","name":"X"}"#.to_owned(),
+                vec![],
+            ),
+        ];
+        for (what, manifest, members) in cases {
+            let file = temp.path.join(format!("{what}.cutlassb"));
+            bundle(&file, &manifest, &members);
+            assert!(install_bundle(&file, &root).is_err(), "{what}");
+        }
+        assert!(!temp.path.join("evil.txt").exists());
+        // Cut short, and not a tar file at all.
+        let made = template(&temp);
+        let whole = temp.path.join("whole.cutlassb");
+        export_template(&made, &whole).unwrap();
+        let bytes = fs::read(&whole).unwrap();
+        let short = temp.path.join("short.cutlassb");
+        fs::write(&short, &bytes[..bytes.len() / 2]).unwrap();
+        let elsewhere = temp.path.join("Elsewhere");
+        assert!(install_bundle(&short, &elsewhere).is_err());
+        let junk = temp.path.join("junk.cutlassb");
+        fs::write(&junk, vec![1_u8; 2000]).unwrap();
+        assert!(install_bundle(&junk, &elsewhere).is_err());
+        let left = fs::read_dir(&elsewhere).map_or(0, Iterator::count);
+        assert_eq!(left, 0, "nothing is left behind");
+        let left = fs::read_dir(&root)
+            .unwrap()
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with('.')
+            })
+            .count();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn a_folder_that_is_not_a_template_is_not_exported() {
+        let temp = Temp::new();
+        let file = temp.path.join("x.cutlassb");
+        assert!(export_template(&temp.path, &file).is_err());
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn a_long_name_uses_the_prefix() {
+        let long = format!("template/{}/{}", "a".repeat(120), "b".repeat(90));
+        let (prefix, rest) = super::split_name(&long).unwrap();
+        assert_eq!(format!("{prefix}/{rest}"), long);
+        assert!(super::split_name(&"c".repeat(300)).is_none());
+    }
+}

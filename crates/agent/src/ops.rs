@@ -282,7 +282,9 @@ mod tests {
     const PRELUDES: &[(&str, &[&str])] = &[
         ("recover_audio", &["extract_audio"]),
         ("remove_transition", &["set_transition"]),
+        ("unlink", &["link"]),
         ("untrack", &["track"]),
+        ("unlock", &["lock_object"]),
         ("unkey_values", &["key_values"]),
         ("remove_keyframe", &["add_keyframe"]),
         ("set_keyframe_graph", &["set_keyframes"]),
@@ -294,6 +296,12 @@ mod tests {
         ("edit_mask", &["set_mask", "add_mask"]),
         ("remove_mask", &["set_mask", "add_mask"]),
         ("move_mask", &["set_mask", "add_mask"]),
+        ("apply_grade", &["set_adjust"]),
+        ("set_lut_skin", &["set_lut"]),
+        ("set_camera_lens", &["add_camera"]),
+        ("set_camera_focus", &["add_camera"]),
+        ("set_camera_blades", &["add_camera"]),
+        ("set_camera_preset", &["add_camera"]),
     ];
 
     fn requests(json: &str) -> Vec<Request> {

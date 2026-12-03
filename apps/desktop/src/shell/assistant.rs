@@ -78,10 +78,10 @@ struct Hearing<'a> {
 }
 
 impl Speech for Hearing<'_> {
-    fn start(&mut self, start_us: i64, duration_us: i64) -> Result<String, String> {
+    fn start(&mut self, ask: &cutlass_agent::HearAsk) -> Result<String, String> {
         self.window
             .borrow_mut()
-            .start_hearing(start_us, duration_us)
+            .start_hearing(ask.start_us, ask.duration_us, &ask.model, &ask.language)
             .map_err(|error| error.to_string())
     }
 
@@ -134,16 +134,18 @@ pub(super) struct AgentExport {
 }
 
 /// An export the window starts once the call is done, and the last one's
-/// state as it stood when the call began.
-struct Exports {
+/// state as it stood when the call began. A loudness reading is taken on
+/// the spot.
+struct Exports<'a> {
     /// The id the next export gets.
     next: String,
     path: Option<String>,
     /// The last export's id and what a poll of it answers.
     now: Option<(String, Result<Option<String>, String>)>,
+    window: &'a Window<'a>,
 }
 
-impl Export for Exports {
+impl Export for Exports<'_> {
     fn start(&mut self, path: &str) -> Result<String, String> {
         if path.trim().is_empty() {
             return Err("name the file to export to".to_owned());
@@ -160,6 +162,56 @@ impl Export for Exports {
             _ => Err(format!("no export {job_id}; export.start names its job")),
         }
     }
+
+    fn measure(&mut self) -> Result<String, String> {
+        let levels = self
+            .window
+            .borrow_mut()
+            .measure_mix()
+            .map_err(|error| error.to_string())?;
+        Ok(loudness_text(&levels))
+    }
+}
+
+/// A mix's levels in words: loudness in LUFS, peaks in dB under full scale.
+pub(crate) fn loudness_text(levels: &cutlass_export::Levels) -> String {
+    let lufs = |value: Option<f64>| match value {
+        Some(value) if value.is_finite() => format!("{value:.1} LUFS"),
+        Some(_) => "silent".to_owned(),
+        None => "too short to read".to_owned(),
+    };
+    let db = |peak: f64| {
+        if peak > 0.0 {
+            format!("{:+.1}", 20.0 * peak.log10())
+        } else {
+            "-inf".to_owned()
+        }
+    };
+    let integrated = match levels.integrated {
+        Some(value) => format!("integrated {value:.1} LUFS"),
+        None if levels.seconds < 0.4 => "integrated: too short to read (it takes 0.4 s)".to_owned(),
+        None => "integrated: silent (nothing above -70 LUFS)".to_owned(),
+    };
+    let range = match levels.range {
+        Some(range) => format!("{range:.1} LU"),
+        None if levels.seconds < 3.0 => "too short to read (it takes 3 s)".to_owned(),
+        None => "silent".to_owned(),
+    };
+    let over = match levels.over {
+        0 => "no samples past full scale".to_owned(),
+        count => format!(
+            "{count} samples past full scale, which the file clips: turn the loudest clips down"
+        ),
+    };
+    format!(
+        "loudness of the whole mix ({:.1} s, as an export carries it): {integrated}, range {range}, \
+         momentary max {}, short-term max {}; true peak {} dBTP, sample peak {} dBFS; {over}",
+        levels.seconds,
+        lufs(levels.momentary_max),
+        lufs(levels.short_term_max),
+        db(levels.true_peak),
+        db(levels.sample_peak),
+    )
 }
 
 /// What one assistant tool call did, and the approval it waits for when
@@ -362,20 +414,23 @@ impl Shell {
             now: tracks_now,
             started: None,
         };
-        let exports = Exports {
-            next: self.agent_export_next(),
-            path: None,
-            now: export_now,
-        };
         let mut servers = std::mem::take(&mut self.mcp_servers);
         servers.configure(&self.settings.mcp_servers);
         let sandbox = cutlass_agent::Switched::from_settings(
             &self.settings,
             crate::sandbox::local_sandbox(crate::sandbox::this_program(), self.project_folder()),
         );
-        let mut draft = DraftTools::new(session);
+        let mut draft =
+            DraftTools::new(session).with_follow_up(super::camera_follow_up(self.face()));
         draft.set_remembered(std::mem::take(&mut self.agent_request_ids));
+        let next_export = self.agent_export_next();
         let window = RefCell::new(&mut *self);
+        let exports = Exports {
+            next: next_export,
+            path: None,
+            now: export_now,
+            window: &window,
+        };
         let mut registry = Registry::new(
             draft,
             settings,

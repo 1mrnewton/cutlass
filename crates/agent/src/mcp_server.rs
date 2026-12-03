@@ -20,12 +20,50 @@ pub const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 /// each.
 const SPOKEN_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 
+/// The tools a host that serves Cutlass's own projects adds: the projects
+/// listed, one made, and one opened for the other tools to work on.
+pub const PROJECT_TOOLS: &[&str] = &[
+    "project.list",
+    "project.new",
+    "project.open",
+    "project.delete",
+];
+
+/// What each of [`PROJECT_TOOLS`] does, for the client.
+fn project_description(tool: &str) -> &'static str {
+    match tool {
+        "project.list" => {
+            "The projects Cutlass keeps, newest first: each one's id, name, length, when it was \
+             last saved, and whether it is the one open here or open in the Cutlass window. \
+             input: nothing, or words a project's name holds to list only those."
+        }
+        "project.new" => {
+            "Make a new empty project where Cutlass keeps its projects, as the window's New \
+             project does, and open it here. input: its name, or nothing for the next \
+             \"Project N\". Answers its id."
+        }
+        "project.delete" => {
+            "Delete a project for good, with everything in its folder; it cannot be undone. \
+             For a build that failed part-way or a probe. The project open here and one the \
+             Cutlass window has open are refused. input: its id or its exact name, from \
+             project_list."
+        }
+        _ => {
+            "Open a project here, for the draft, player and export tools to work on; the one \
+             open before is saved and let go. input: its id or its exact name, from \
+             project_list. A project the Cutlass window has open is worked on through the window."
+        }
+    }
+}
+
 /// Answers MCP requests by running tools on `sink`.
 #[derive(Debug)]
 pub struct McpServer<S> {
     sink: S,
     name: String,
     version: String,
+    /// The sink runs [`PROJECT_TOOLS`] too.
+    projects: bool,
 }
 
 impl<S: ToolSink> McpServer<S> {
@@ -36,7 +74,16 @@ impl<S: ToolSink> McpServer<S> {
             sink,
             name: name.to_owned(),
             version: version.to_owned(),
+            projects: false,
         }
+    }
+
+    /// Serve [`PROJECT_TOOLS`] as well, which `sink` runs: a host on
+    /// Cutlass's own projects, which opens one when asked.
+    #[must_use]
+    pub fn with_projects(mut self) -> Self {
+        self.projects = true;
+        self
     }
 
     /// The tools the server runs.
@@ -91,7 +138,7 @@ impl<S: ToolSink> McpServer<S> {
         let result = match method {
             "initialize" => Ok(self.initialize(&params)),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({ "tools": tool_list() })),
+            "tools/list" => Ok(json!({ "tools": self.tool_list() })),
             "tools/call" => self.call(&params),
             other if other.starts_with("notifications/") => return None,
             other => Err((-32601, format!("method not found: {other}"))),
@@ -110,13 +157,39 @@ impl<S: ToolSink> McpServer<S> {
             .and_then(Value::as_str)
             .filter(|asked| SPOKEN_VERSIONS.contains(asked))
             .unwrap_or(MCP_PROTOCOL_VERSION);
+        let mut instructions = String::new();
+        if self.projects {
+            instructions.push_str(
+                "Open a project first: project_list names Cutlass's projects, project_new makes \
+                 one and project_open opens one; project_delete deletes one for good (a failed \
+                 build or a probe). ",
+            );
+        }
+        instructions.push_str(
+            "Read with draft_query first: every write sends the revision it read. Times are \
+             microseconds. draft_apply runs its requests as one undo step.",
+        );
         json!({
             "protocolVersion": version,
             "capabilities": { "tools": { "listChanged": false } },
             "serverInfo": { "name": self.name, "version": self.version },
-            "instructions": "Read with draft_query first: every write sends the revision it read. \
-                Times are microseconds. draft_apply runs its requests as one undo step.",
+            "instructions": instructions,
         })
+    }
+
+    /// Each tool with its input schema, the project tools last when served.
+    fn tool_list(&self) -> Vec<Value> {
+        let mut tools = tool_list();
+        if self.projects {
+            tools.extend(PROJECT_TOOLS.iter().map(|tool| {
+                json!({
+                    "name": tool.replace('.', "_"),
+                    "description": project_description(tool),
+                    "inputSchema": input_schema(tool),
+                })
+            }));
+        }
+        tools
     }
 
     fn call(&mut self, params: &Value) -> Result<Value, (i64, String)> {
@@ -125,7 +198,10 @@ impl<S: ToolSink> McpServer<S> {
             .and_then(Value::as_str)
             .ok_or_else(|| (-32602, "tools/call needs a name".to_owned()))?;
         // The helper is the in-app loop's own; a client has no such tool.
-        let Some(tool) = registry_name(name).filter(|tool| TOOL_NAMES.contains(tool)) else {
+        let served = |tool: &&str| {
+            TOOL_NAMES.contains(tool) || (self.projects && PROJECT_TOOLS.contains(tool))
+        };
+        let Some(tool) = registry_name(name).filter(served) else {
             return Err((
                 -32602,
                 format!("unknown tool {name}; tools/list names the tools"),
@@ -207,6 +283,7 @@ pub(crate) fn registry_name(name: &str) -> Option<&'static str> {
         .iter()
         .copied()
         .chain([crate::delegate::DELEGATE])
+        .chain(PROJECT_TOOLS.iter().copied())
         .find(|tool| tool.replace('.', "_") == name)
 }
 
@@ -346,6 +423,26 @@ pub(crate) fn input_schema(tool: &str) -> Value {
             "required": ["expected_revision", "requests"],
         });
     }
+    if let Some((hint, required)) = match tool {
+        "project.list" => Some(("Words the names hold, or nothing for every project.", false)),
+        "project.new" => Some((
+            "The new project's name, one no project has yet, or nothing.",
+            false,
+        )),
+        "project.open" => Some(("The project's id or exact name.", true)),
+        "project.delete" => Some(("The project's id or exact name.", true)),
+        _ => None,
+    } {
+        let schema = json!({
+            "type": "object",
+            "properties": { "input": { "type": "string", "description": hint } },
+        });
+        return if required {
+            json!({ "type": "object", "properties": schema["properties"], "required": ["input"] })
+        } else {
+            schema
+        };
+    }
     let hint = input_hint(tool);
     if hint.is_empty() {
         return json!({ "type": "object", "properties": {} });
@@ -368,12 +465,13 @@ pub(crate) fn input_hint(tool: &str) -> &'static str {
         "player.seek" => "<time_us>",
         "player.look" => "<time_us>, or nothing for the playhead",
         "media.probe" => "A file path.",
-        "speech.start" => "<start_us> <duration_us>",
+        "speech.start" => "<start_us> <duration_us> [model=<id>] [language=<code>]",
         "speech.poll" => "The job id speech_start returned.",
+        "beats.mark" => "The audio clip's id.",
         "track.poll" => "The job id track_start returned.",
         "catalog.search" => "Words to search for.",
         "package.ensure" => "A package id.",
-        "export.start" => "new <path> | replace <path>",
+        "export.start" => "new <path> | replace <path> | loudness",
         "export.poll" => "The job id export_start returned.",
         "skill.load" => "A skill name, or what the skill is for, or list.",
         "agent.delegate" => "The task in full, as the helper sees nothing of this chat.",
@@ -385,7 +483,7 @@ pub(crate) fn input_hint(tool: &str) -> &'static str {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::McpServer;
+    use super::{McpServer, PROJECT_TOOLS};
     use crate::r#loop::{ToolOutcome, ToolSink};
     use crate::model::ToolCall;
     use crate::tools::TOOL_NAMES;
@@ -408,6 +506,57 @@ mod tests {
 
     fn ask(server: &mut McpServer<Echo>, message: &Value) -> Value {
         serde_json::from_str(&server.handle(&message.to_string()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_project_tools_are_served_only_when_asked_for() {
+        let call = json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name":"project_open","arguments":{"input":"Intro"}}});
+        let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+        let mut plain = McpServer::new(Echo { calls: Vec::new() }, "cutlass", "1");
+        let tools = ask(&mut plain, &list);
+        assert_eq!(
+            tools["result"]["tools"].as_array().unwrap().len(),
+            TOOL_NAMES.len()
+        );
+        assert!(
+            ask(&mut plain, &call)["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("unknown tool")
+        );
+
+        let mut projects =
+            McpServer::new(Echo { calls: Vec::new() }, "cutlass", "1").with_projects();
+        let tools = ask(&mut projects, &list);
+        let tools = tools["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), TOOL_NAMES.len() + PROJECT_TOOLS.len());
+        let open = tools
+            .iter()
+            .find(|tool| tool["name"] == "project_open")
+            .unwrap();
+        assert_eq!(open["inputSchema"]["required"], json!(["input"]));
+        let new = tools
+            .iter()
+            .find(|tool| tool["name"] == "project_new")
+            .unwrap();
+        assert!(new["inputSchema"].get("required").is_none());
+        assert_eq!(text_of(&ask(&mut projects, &call)), "ran project.open");
+        assert_eq!(projects.sink().calls[0].arguments, "Intro");
+        let started = ask(
+            &mut projects,
+            &json!({"jsonrpc":"2.0","id":3,"method":"initialize","params":{}}),
+        );
+        assert!(
+            started["result"]["instructions"]
+                .as_str()
+                .unwrap()
+                .starts_with("Open a project first")
+        );
+    }
+
+    fn text_of(answer: &Value) -> &str {
+        answer["result"]["content"][0]["text"].as_str().unwrap()
     }
 
     #[test]

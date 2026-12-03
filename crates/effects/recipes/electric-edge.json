@@ -1,0 +1,38 @@
+{
+  "version": 4,
+  "id": "electric-edge",
+  "name": "Electric Edge",
+  "category": "Body",
+  "preview": "skater",
+  "poster": 1,
+  "controls": [
+    {"id": "crackle", "name": "Crackle", "default": 1, "min": 0, "max": 1, "unit": "percent", "set": [[0, "crackle"]]},
+    {"id": "glow", "name": "Glow", "default": 1.4, "min": 0, "max": 2, "unit": "percent", "set": [[0, "glow"]]},
+    {"id": "speed", "name": "Speed", "default": 1, "min": 0.25, "max": 3, "unit": "times", "speed": true}
+  ],
+  "passes": [
+    {
+      "block": "subject_outline",
+      "params": {
+        "width": 0.004,
+        "time": {"clock": {"rate": 1}},
+        "red": 0.55,
+        "green": 0.75,
+        "blue": 1
+      }
+    },
+    {
+      "block": "subject_sparks",
+      "params": {
+        "amount": 0.9,
+        "time": {"clock": {"rate": 1}},
+        "count": 0.8,
+        "rise": 0.05,
+        "spread": 0.03,
+        "red": 0.6,
+        "green": 0.8,
+        "blue": 1
+      }
+    }
+  ]
+}

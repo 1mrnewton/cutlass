@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use super::*;
+use crate::made_up::{Made, gpu_or_skip, made_up};
 
 const REQUIRE: &str = "CUTLASS_REQUIRE_DEPTH_MODEL";
 
@@ -35,6 +36,11 @@ fn frame(width: u32, height: u32) -> Vec<u8> {
         }
     }
     rgb
+}
+
+/// Every weight the model reads, made up.
+fn untrained() -> Made {
+    made_up(5, |weights| Net::new(&mut Cpu, weights).map(|_| ()))
 }
 
 /// The frame and what transformers made of it, from
@@ -87,21 +93,57 @@ fn against_transformers(compute: Compute) -> Option<(f32, f32)> {
     Some((worst, mean))
 }
 
+fn say(text: &str) {
+    let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("{text}\n").as_bytes());
+}
+
 #[test]
 fn the_cpu_matches_transformers() {
     if let Some((worst, mean)) = against_transformers(Compute::Cpu) {
+        say(&format!("depth cpu: worst {worst}, mean {mean}"));
         assert!(worst < 2e-3 && mean < 2e-4, "worst {worst}, mean {mean}");
     }
 }
 
 #[test]
-#[ignore = "needs a GPU"]
 fn the_gpu_matches_transformers() {
-    // Trusted as the editor trusts a GPU that passed the check.
-    crate::trust_gpu(crate::check_gpu().ok());
+    if !gpu_or_skip() {
+        return;
+    }
     if let Some((worst, mean)) = against_transformers(Compute::Gpu) {
+        say(&format!("depth gpu: worst {worst}, mean {mean}"));
         assert!(worst < 5e-3 && mean < 5e-4, "worst {worst}, mean {mean}");
     }
+}
+
+#[test]
+fn the_gpu_makes_what_the_cpu_makes() {
+    if !gpu_or_skip() {
+        return;
+    }
+    let weights = untrained();
+    let cpu = DepthModel::from(&weights, Compute::Cpu).unwrap();
+    let gpu = DepthModel::from(&weights, Compute::Gpu).unwrap();
+    // Read at a grid of its own, the positions resampled.
+    let rgb = frame(150, 100);
+    let a = cpu.estimate_at(&image(150, 100, &rgb), 70).unwrap();
+    let b = gpu.estimate_at(&image(150, 100, &rgb), 70).unwrap();
+    assert_eq!((a.width, a.height), (112, 70));
+    assert_eq!((a.width, a.height), (b.width, b.height));
+    let largest = a.values.iter().copied().fold(0.0, f32::max);
+    let worst = a
+        .values
+        .iter()
+        .zip(&b.values)
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0, f32::max);
+    // The GPU keeps its maps in f16, each value rounded by up to 2⁻¹¹
+    // (4.9e-4) of itself each time it is stored: 3.5e-4 here, where
+    // keeping them in f32 came within 1e-4.
+    assert!(worst < 1e-3 * largest.max(1.0), "{worst} of {largest}");
+    // Not a flat answer, which any two backends would agree on.
+    let least = a.values.iter().copied().fold(f32::MAX, f32::min);
+    assert!(largest - least > 1e-3, "{least} to {largest}");
 }
 
 #[test]
@@ -138,6 +180,45 @@ fn resampling_the_learned_grid_to_its_own_size_keeps_it() {
 }
 
 #[test]
+fn a_frame_is_scaled_as_the_backend_scales_it_normalized() {
+    // Down and up, across a band of threads, with edges on both sides.
+    for (width, height, h, w) in [(150, 100, 56, 84), (37, 23, 70, 42)] {
+        let rgb = frame(width, height);
+        let ours = scaled(&image(width, height, &rgb), h, w);
+        let normalized: Vec<f32> = rgb
+            .iter()
+            .enumerate()
+            .map(|(at, byte)| (f32::from(*byte) / 255.0 - MEAN[at % 3]) / SPREAD[at % 3])
+            .collect();
+        let mut b = Cpu;
+        let x = b
+            .tensor(
+                &normalized,
+                Shape::image(height as usize, width as usize, 3),
+            )
+            .unwrap();
+        let theirs = b
+            .resize(
+                &x,
+                h,
+                w,
+                Resize::Bilinear {
+                    align_corners: false,
+                },
+            )
+            .unwrap();
+        let theirs = b.read(&theirs).unwrap();
+        assert_eq!(ours.len(), theirs.len());
+        let worst = ours
+            .iter()
+            .zip(&theirs)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(worst < 1e-5, "{width}x{height} to {w}x{h}: {worst}");
+    }
+}
+
+#[test]
 fn an_empty_wrong_sized_or_huge_frame_is_refused() {
     let model = DepthModel::untrained(Compute::Cpu).unwrap();
     for (w, h, bytes) in [
@@ -157,30 +238,24 @@ fn an_empty_wrong_sized_or_huge_frame_is_refused() {
 }
 
 #[test]
-fn saved_weights_load_back_and_damaged_or_missing_ones_are_refused() {
-    let dir = scratch("round-trip");
-    let saved = DepthModel::untrained(Compute::Cpu).unwrap();
-    let mut store = BurnpackStore::from_file(dir.join(DEPTH_WEIGHTS)).overwrite(true);
-    saved.model.save_into(&mut store).unwrap();
-    let loaded = DepthModel::load(&dir, Compute::Cpu).unwrap();
-    let rgb = frame(28, 28);
-    assert_eq!(
-        saved.estimate(&image(28, 28, &rgb)).unwrap(),
-        loaded.estimate(&image(28, 28, &rgb)).unwrap()
-    );
+fn missing_damaged_or_foreign_weights_are_refused() {
+    let dir = scratch("refused");
+    let Err(VisionError::Weights { path, message }) = DepthModel::load(&dir, Compute::Cpu) else {
+        panic!("loaded without weights");
+    };
+    assert_eq!(path, dir.join(DEPTH_WEIGHTS));
+    assert_eq!(message, "missing");
     std::fs::write(dir.join(DEPTH_WEIGHTS), b"not weights").unwrap();
     assert!(matches!(
         DepthModel::load(&dir, Compute::Cpu),
         Err(VisionError::Weights { .. })
     ));
-    std::fs::remove_file(dir.join(DEPTH_WEIGHTS)).unwrap();
-    assert!(matches!(
-        DepthModel::load(&dir, Compute::Cpu),
-        Err(VisionError::Weights { .. })
-    ));
-    assert!(convert_depth_anything(&dir.join("none.safetensors"), &dir.join("out.bpk")).is_err());
-    std::fs::write(dir.join("bad.safetensors"), b"nope").unwrap();
-    assert!(convert_depth_anything(&dir.join("bad.safetensors"), &dir.join("out.bpk")).is_err());
+    let mut weights = untrained();
+    let name = "neck.reassemble_stage.layers.0.resize.weight";
+    weights.get_mut(name).unwrap().0 = vec![48, 48, 2, 2];
+    assert!(DepthModel::from(&weights, Compute::Cpu).is_err());
+    weights.remove(name);
+    assert!(DepthModel::from(&weights, Compute::Cpu).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -217,4 +292,103 @@ fn depth_1080p_on_the_gpu() {
 #[ignore = "timing; run with --release --ignored --nocapture"]
 fn depth_1080p_on_the_cpu() {
     time_1080p(Compute::Cpu, 364);
+}
+
+/// Where a 1080p frame's time goes on the GPU at `DEPTH_PROFILE_SIDE`
+/// (default 280), by kind of operation, each waited for; and the run
+/// unwaited, recorded against submitted and finished.
+#[test]
+#[ignore = "a profile on made-up weights; run with --release --ignored --nocapture"]
+fn depth_profile_on_the_gpu() {
+    use crate::engine::{Half, Place};
+    use crate::timed::Timed;
+    if !gpu_or_skip() {
+        return;
+    }
+    let side: u32 = std::env::var("DEPTH_PROFILE_SIDE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(280);
+    let gpu = cutlass_ml_gpu::Gpu::shared().unwrap();
+    let weights = made_up(5, |weights| Net::new(&mut Cpu, weights).map(|_| ()));
+    let (pw, ph) = DepthModel::grid_at(1920, 1080, side);
+    let (h, w) = (ph as usize * PATCH, pw as usize * PATCH);
+    let rgb = frame(1920, 1080);
+    let values = scaled(&image(1920, 1080, &rgb), h, w);
+    let shape = Shape::image(h, w, 3);
+    let mut plain = Place::graph(&gpu, Half::NONE);
+    let net = Net::new(&mut plain, &weights).unwrap();
+    for _ in 0..4 {
+        let started = Instant::now();
+        let x = plain.tensor(&values, shape).unwrap();
+        let depth = net.forward(&mut plain, &x).unwrap();
+        let recorded = started.elapsed();
+        plain.flush();
+        let submitted = started.elapsed();
+        plain.read(&depth).unwrap();
+        eprintln!(
+            "{h}x{w}: recorded in {recorded:?}, submitted in {submitted:?}, ran in {:?}",
+            started.elapsed()
+        );
+    }
+    let mut graph = Place::graph(&gpu, Half::NONE);
+    let sync = graph.tensor(&[0.0], Shape::image(1, 1, 1)).unwrap();
+    let mut b = Timed {
+        b: &mut graph,
+        sync,
+        spent: Default::default(),
+        double: None,
+    };
+    let net = Net::new(&mut b, &weights).unwrap();
+    if std::env::var_os("DOUBLED").is_some() {
+        let kinds = [
+            "nothing",
+            "crop",
+            "attention",
+            "layer norm",
+            "permute",
+            "conv 1x1 384->1536",
+            "conv 1x1 1536->384",
+            "conv 1x1 384->1152",
+            "conv 1x1 384->384",
+            "conv 3x3",
+            "unary",
+            "resize",
+            "binary",
+            "concat",
+        ];
+        let mut plain = std::time::Duration::ZERO;
+        for kind in kinds {
+            b.double = Some(kind);
+            let mut fastest = std::time::Duration::MAX;
+            for _ in 0..6 {
+                let started = Instant::now();
+                run_on(&mut b, &net, &values, shape).unwrap();
+                fastest = fastest.min(started.elapsed());
+            }
+            if kind == "nothing" {
+                plain = fastest;
+            }
+            eprintln!(
+                "{kind}: {:?} more than {plain:?}",
+                fastest.saturating_sub(plain)
+            );
+        }
+        return;
+    }
+    for run in 0..3 {
+        b.spent.clear();
+        let started = Instant::now();
+        run_on(&mut b, &net, &values, shape).unwrap();
+        let total = started.elapsed();
+        if run < 2 {
+            continue;
+        }
+        let mut rows: Vec<_> = b.spent.iter().collect();
+        rows.sort_by_key(|a| std::cmp::Reverse(a.1.1));
+        for (kind, (count, spent)) in rows.into_iter().take(30) {
+            eprintln!("{spent:>12.3?} {count:>4} {kind}");
+        }
+        eprintln!("total, each waited for: {total:?}");
+    }
 }

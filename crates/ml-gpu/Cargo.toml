@@ -1,0 +1,16 @@
+[package]
+name = "cutlass-ml-gpu"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "The inference engine's GPU path: its operations as wgpu compute shaders, held to the CPU's answers."
+
+[dependencies]
+cutlass-ml = { path = "../ml", version = "0.8.0" }
+wgpu = "30.0.1"
+half = "2.7.1"
+pollster = "1.0"
+
+[lints]
+workspace = true

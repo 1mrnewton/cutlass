@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # Downloads SAM 2.1 hiera tiny (Apache-2.0) as transformers publishes it,
-# checks its hash, converts it into the vision crate's .bpk, and writes the
-# reference its follow test checks burn against. Everything lands in
-# local-files/models/follow beside the repository, and the .bpk is also
-# copied into the desktop app's Models/follow folder, where a release
-# build looks for it. Set CUTLASS_MODELS to put it in another Models folder
+# checks its hash, installs it as sam2.1_hiera_tiny.safetensors (the vision
+# crate reads the file as it is), and writes the reference its follow test
+# checks against. Everything lands in local-files/models/follow beside the
+# repository, and the weights are also copied into the desktop app's
+# Models/follow folder, where a release build looks for them. Set CUTLASS_MODELS to put it in another Models folder
 # (a home the user chose), or to an empty string to skip the copy.
 #
 # The reference streams frames through transformers' Sam2VideoModel, the
 # code the published weights are named for, under PyTorch.
 #
-# Needs curl, cargo, and uv (PyTorch runs in a throwaway environment).
+# Needs curl and uv (PyTorch runs in a throwaway environment).
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -50,7 +50,8 @@ for file in $files_wanted; do
     mv "$work/$file" "$out/hf/"
 done
 
-(cd "$repo" && cargo run -q -p cutlass-vision --example convert_follow -- "$out/hf/model.safetensors" "$out")
+cp "$out/hf/model.safetensors" "$out/sam2.1_hiera_tiny.safetensors.part"
+mv "$out/sam2.1_hiera_tiny.safetensors.part" "$out/sam2.1_hiera_tiny.safetensors"
 (cd "$here" && uv run --no-project --with torch --with torchvision --with pillow --with transformers \
     --with numpy --with safetensors \
     python -I scripts/follow_reference.py "$out/hf" "$out/reference_frames.safetensors")
@@ -68,7 +69,7 @@ app_models() {
 models="$(app_models)"
 if [ -n "$models" ]; then
     mkdir -p "$models/follow"
-    cp "$out/sam2.1_hiera_tiny.bpk" "$models/follow/sam2.1_hiera_tiny.bpk.part"
-    mv "$models/follow/sam2.1_hiera_tiny.bpk.part" "$models/follow/sam2.1_hiera_tiny.bpk"
-    echo "installed $models/follow/sam2.1_hiera_tiny.bpk"
+    cp "$out/sam2.1_hiera_tiny.safetensors" "$models/follow/sam2.1_hiera_tiny.safetensors.part"
+    mv "$models/follow/sam2.1_hiera_tiny.safetensors.part" "$models/follow/sam2.1_hiera_tiny.safetensors"
+    echo "installed $models/follow/sam2.1_hiera_tiny.safetensors"
 fi

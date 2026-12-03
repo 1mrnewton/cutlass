@@ -147,6 +147,12 @@ impl Preview {
         self.drawn = None;
     }
 
+    /// Whether a frame's key is held as drawn, for tests.
+    #[cfg(test)]
+    pub(crate) fn holds_a_frame(&self) -> bool {
+        self.drawn.is_some()
+    }
+
     /// The canvas as premultiplied RGBA, for tests.
     #[cfg(test)]
     pub(crate) fn read(&self) -> Option<Vec<u8>> {
@@ -300,16 +306,27 @@ fn draw_effect(
     time: Micros,
 ) -> Result<(), RenderError> {
     let steps = recipe.steps_at(time);
+    let place = Placement::canvas(scene.width, scene.height);
     let picture = Rgba {
         width: scene.width,
         height: scene.height,
         bytes: &scene.rgba,
     };
-    renderer.draw(
-        canvas,
-        &[
-            Layer::Rgba(picture, Placement::canvas(scene.width, scene.height)),
-            Layer::Effect(&steps, None),
-        ],
-    )
+    // A body effect lights the person its scene holds.
+    let effect = match cutlass_effects::preview_subject(recipe.preview_scene()) {
+        Some(subject) if recipe.reads_subject() => Layer::BodyEffect {
+            steps: &steps,
+            subject: vec![Layer::Rgba(
+                Rgba {
+                    width: scene.width,
+                    height: scene.height,
+                    bytes: subject,
+                },
+                place,
+            )],
+            mask: None,
+        },
+        _ => Layer::Effect(&steps, None),
+    };
+    renderer.draw(canvas, &[Layer::Rgba(picture, place), effect])
 }

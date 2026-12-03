@@ -1,22 +1,33 @@
-//! Tracking on the item that follows: a text, sticker or shape's Tracking
-//! tab, and the Mask page's Track mask. The item picks how to find the
-//! subject, a box is drawn around it on the preview, and Start tracking
-//! follows it through the video below as a job. Once it follows, the tab
-//! says what it follows, a frame can be fixed by drawing the box again,
-//! and Stop following takes the motion off in one undo step.
+//! Tracking, on the item that follows and on the clip itself.
 //!
-//! Face, Body and Hand find one at the playhead with a detector and box
-//! it; Custom takes a click on the subject or a box drawn by hand.
+//! Motion tracking is a text, caption, sticker, shape or overlay video's
+//! Tracking tab: None or Motion tracking, then a box on the preview that
+//! starts where the item sits and is dragged onto the subject, Scale and
+//! Distance (whether the item grows with the subject, and its gap to it),
+//! and Start tracking, which follows the box through the video below as a
+//! job. Once it follows, the tab says what it follows, Scale and Distance
+//! key it again along the same path, a frame can be fixed by drawing the
+//! box again, and Stop following takes the motion off in one undo step.
+//!
+//! Camera tracking is a video clip's Basic section: Face, Body and Hand
+//! find one at the playhead with a detector and box it, Custom takes a
+//! click or a box; the clip's own picture then moves so the subject holds
+//! still, with Fit to canvas, Lock object size and Blur canvas.
+//!
+//! The Mask page's Track mask has the clip's own mask follow.
 
 use egui::{RichText, Ui};
 
 use cutlass_eval::TrackSpan;
+use cutlass_model::{FollowWith, LockWith};
 use cutlass_vision::Part;
 
 use crate::shell::Shell;
 use crate::ui;
 
-use super::inspector::{InspectorState, ROW_GAP, label_row, later_badge, note, send};
+use super::inspector::{
+    InspectorState, ROW_GAP, body, label_row, later_badge, note, section, send, switch_row,
+};
 
 /// The ways to track, by the reference's names.
 const DIRECTIONS: [(TrackSpan, &str); 3] = [
@@ -31,26 +42,6 @@ const PARTS: [(Part, &str); 3] = [
     (Part::Body, "Body"),
     (Part::Hand, "Hand"),
 ];
-
-/// Find `part` for the selected item: start a track for it first unless
-/// one is `live`.
-fn find(shell: &mut Shell, part: Part, live: bool) {
-    send(shell, |shell| {
-        if !live {
-            shell.start_following()?;
-        }
-        shell.find_track_part(part)
-    });
-}
-
-/// How the tiles at the top of the tab read.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Tiles {
-    /// Face, Body, Hand and Custom, as a text or sticker has.
-    Subjects,
-    /// None and Motion tracking, as a shape has.
-    Motion,
-}
 
 /// Where the selected item stands.
 #[derive(Clone, Debug, PartialEq)]
@@ -68,6 +59,7 @@ fn stage(shell: &Shell) -> Stage {
         return Stage::Free;
     };
     if let Some(tracking) = shell.tracking()
+        && tracking.camera.is_none()
         && (tracking.followers.contains(&id) || tracking.masks.contains(&id))
     {
         return Stage::Drawing {
@@ -81,66 +73,22 @@ fn stage(shell: &Shell) -> Stage {
     }
 }
 
-/// A text, sticker or shape's Tracking tab.
-pub(super) fn follow_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, tiles: Tiles) {
+/// The Tracking tab of a text, caption, sticker, shape or overlay video.
+pub(super) fn follow_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
     let stage = stage(shell);
     let live = !matches!(stage, Stage::Free);
     ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::splat(6.0);
-        match tiles {
-            Tiles::Subjects => {
-                let following = matches!(stage, Stage::Following(_));
-                let found = shell.tracking().and_then(|t| t.found);
-                for (part, name) in PARTS {
-                    let ready = shell.detector_ready(part);
-                    let tile = ui
-                        .add_enabled(
-                            ready && !following,
-                            ui::Button::new(name)
-                                .text_size(11.0)
-                                .on(found == Some(part))
-                                .min_size(egui::vec2(64.0, 48.0)),
-                        )
-                        .on_hover_text(format!("Find the {} at the playhead", name.to_lowercase()))
-                        .on_disabled_hover_text(if ready {
-                            "Stop following first".to_owned()
-                        } else {
-                            format!(
-                                "The {} detector is not on this machine",
-                                name.to_lowercase()
-                            )
-                        });
-                    if tile.clicked() {
-                        find(shell, part, live);
-                    }
-                }
-                if ui
-                    .add_sized(
-                        [64.0, 48.0],
-                        ui::Button::new("Custom")
-                            .text_size(11.0)
-                            .on(matches!(stage, Stage::Drawing { .. }) && found.is_none()),
-                    )
-                    .on_hover_text("Click the subject or draw a box around it")
-                    .clicked()
-                    && !live
-                {
-                    send(shell, Shell::start_following);
-                }
-            }
-            Tiles::Motion => {
-                if super::inspector::none_tile(ui, !live).clicked() && live {
-                    leave(shell, &stage);
-                }
-                if super::audio::name_tile(ui, "Motion tracking", live)
-                    .on_hover_text("Draw a box around what to follow")
-                    .clicked()
-                    && !live
-                {
-                    send(shell, Shell::start_following);
-                }
-            }
+        if super::inspector::none_tile(ui, !live).clicked() && live {
+            leave(shell, &stage);
+        }
+        if super::audio::name_tile(ui, "Motion tracking", live)
+            .on_hover_text("Follow what is under the box on the preview")
+            .clicked()
+            && !live
+        {
+            send(shell, Shell::start_following);
         }
     });
     ui.add_space(ROW_GAP);
@@ -150,14 +98,213 @@ pub(super) fn follow_tab(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorSt
             note(
                 ui,
                 &reason.map_or_else(
-                    || "Pick Face, Body or Hand to find one at the playhead, or Custom to click the subject or draw a box around it.".to_owned(),
+                    || {
+                        "Pick Motion tracking, then drag the box onto what the item follows."
+                            .to_owned()
+                    },
                     |error| format!("To track, {error}."),
                 ),
             );
         }
-        Stage::Drawing { boxed, fixing } => drawing(shell, ui, state, boxed, fixing, "item"),
-        Stage::Following(name) => following(shell, ui, &name, "Stop following"),
+        Stage::Drawing { boxed, fixing } => {
+            follow_switches(shell, ui);
+            drawing(shell, ui, state, boxed, fixing, "item");
+        }
+        Stage::Following(name) => {
+            follow_switches(shell, ui);
+            following(shell, ui, &name, "Stop following");
+        }
     }
+}
+
+/// Scale and Distance: whether the item grows with what it follows, and
+/// its gap to it. On an item that follows, a change keys it again.
+fn follow_switches(shell: &mut Shell, ui: &mut Ui) {
+    let with = shell.follow_with();
+    let mut changed = None;
+    if switch_row(ui, "Scale", with.scale, true)
+        .on_hover_text("The item grows and shrinks with what it follows")
+        .clicked()
+    {
+        changed = Some(FollowWith {
+            scale: !with.scale,
+            ..with
+        });
+    }
+    if switch_row(ui, "Distance", with.distance, true)
+        .on_hover_text("The item's gap to what it follows grows and shrinks with it")
+        .clicked()
+    {
+        changed = Some(FollowWith {
+            distance: !with.distance,
+            ..with
+        });
+    }
+    if let Some(with) = changed {
+        send(shell, move |shell| shell.set_follow_with(with));
+    }
+}
+
+/// A video clip's Camera tracking section on its Basic page.
+pub(super) fn camera_tracking(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
+    let locked = shell.camera_lock().is_some();
+    let setting_up = shell.camera_setting_up();
+    let progress = shell.camera_progress();
+    let on = locked || setting_up || progress.is_some();
+    let header = section(
+        ui,
+        state,
+        "camera tracking",
+        "Camera tracking",
+        Some((on, shell.track_enabled() || on)),
+        false,
+    );
+    if header.toggled {
+        if on {
+            send(shell, Shell::stop_camera_tracking);
+        } else {
+            send(shell, Shell::start_camera_tracking);
+            state.open.insert("camera tracking".to_owned());
+        }
+        return;
+    }
+    if !header.open {
+        return;
+    }
+    body(ui, |ui| {
+        if let Some(done) = progress {
+            note(ui, &format!("Tracking {:.0}%", done * 100.0));
+        }
+        let found = shell
+            .tracking()
+            .filter(|t| t.camera.is_some())
+            .and_then(|t| t.found);
+        let custom = setting_up && found.is_none();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::splat(6.0);
+            for (part, name) in PARTS {
+                let ready = shell.detector_ready(part);
+                let tile = ui
+                    .add_enabled_ui(ready, |ui| {
+                        super::audio::name_tile(ui, name, found == Some(part))
+                    })
+                    .inner
+                    .on_hover_text(format!("Find the {} at the playhead", name.to_lowercase()))
+                    .on_disabled_hover_text(format!(
+                        "The {} detector is not on this machine",
+                        name.to_lowercase()
+                    ));
+                if tile.clicked() {
+                    send(shell, move |shell| {
+                        if !shell.camera_setting_up() {
+                            shell.start_camera_tracking()?;
+                        }
+                        shell.find_track_part(part)
+                    });
+                }
+            }
+            if super::audio::name_tile(ui, "Custom", custom)
+                .on_hover_text("Click the subject or draw a box around it")
+                .clicked()
+                && !setting_up
+            {
+                send(shell, Shell::start_camera_tracking);
+            }
+        });
+        ui.add_space(ROW_GAP);
+        let with = shell.camera_choices();
+        let mut changed = None;
+        for (label, tip, value, flipped) in [
+            (
+                "Fit to canvas",
+                "Zoom in just enough that the picture's edges never show",
+                with.fit,
+                LockWith {
+                    fit: !with.fit,
+                    ..with
+                },
+            ),
+            (
+                "Lock object size",
+                "Scale the picture so the subject keeps its size",
+                with.keep_size,
+                LockWith {
+                    keep_size: !with.keep_size,
+                    ..with
+                },
+            ),
+            (
+                "Blur canvas",
+                "Fill what the moving picture uncovers with a blurred copy of it",
+                with.blur,
+                LockWith {
+                    blur: !with.blur,
+                    ..with
+                },
+            ),
+        ] {
+            if switch_row(ui, label, value, setting_up || locked)
+                .on_hover_text(tip)
+                .clicked()
+            {
+                changed = Some(flipped);
+            }
+        }
+        if let Some(with) = changed {
+            send(shell, move |shell| shell.set_camera_with(with));
+        }
+        if setting_up {
+            let boxed = shell.tracking().is_some_and(|t| t.canvas_box.is_some());
+            note(
+                ui,
+                if boxed {
+                    "Click or drag again to change the box."
+                } else if shell.track_subject_enabled() {
+                    "Pick Face, Body or Hand, or click the subject on the preview or drag a box around it."
+                } else {
+                    "Pick Face, Body or Hand, or drag a box around the subject on the preview."
+                },
+            );
+            let current = shell.tracking().map_or(TrackSpan::Both, |t| t.direction);
+            if let Some(span) = direction_row(ui, current) {
+                shell.set_track_direction(span);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(ui::Button::new("Cancel").text_size(12.0)).clicked() {
+                    shell.stop_tracking();
+                }
+                let start = ui
+                    .add_enabled(
+                        shell.track_ready(),
+                        ui::Button::new("Start").text_size(12.0),
+                    )
+                    .on_disabled_hover_text("Box the subject on the preview first")
+                    .clicked();
+                if start {
+                    send(shell, Shell::run_tracking);
+                }
+            });
+        } else if locked {
+            note(ui, "The picture moves so the subject holds still.");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(ui::Button::new("Track again").text_size(12.0))
+                    .on_hover_text("Box the subject again at the playhead")
+                    .clicked()
+                {
+                    send(shell, Shell::start_camera_tracking);
+                }
+            });
+        } else if progress.is_none() {
+            note(
+                ui,
+                &shell.track_enabled_reason().map_or_else(
+                    || "Pick what to hold still: a face, a body, a hand, or Custom.".to_owned(),
+                    |error| format!("To track, {error}."),
+                ),
+            );
+        }
+    });
 }
 
 /// The Mask page's Track mask: the clip's own picture is tracked and its
@@ -226,7 +373,9 @@ fn drawing(
     let text = match (boxed, fixing) {
         (false, false) => format!("{way}. The {what} keeps its place against it."),
         (false, true) => format!("{way} where it is at the playhead."),
-        (true, _) => format!("Tracking {target}. Click or drag again to change the box."),
+        (true, _) => format!(
+            "Drag the box onto the subject in {target}, or its corners to fit it, then Start tracking."
+        ),
     };
     note(ui, &text);
     if what == "mask" {
@@ -318,11 +467,138 @@ fn following(shell: &mut Shell, ui: &mut Ui, target: &str, stop: &str) {
     });
 }
 
-/// None on a shape's tab: stop setting up, or stop following.
+/// None on the Tracking tab: stop setting up, or stop following.
 fn leave(shell: &mut Shell, stage: &Stage) {
     match stage {
         Stage::Drawing { .. } => shell.stop_tracking(),
         Stage::Following(_) => send(shell, Shell::stop_following),
         Stage::Free => {}
+    }
+}
+
+/// What a press on the preview takes hold of while a tracking box is set
+/// up: the box itself, one of its corners, or nothing, which draws a new
+/// box.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum BoxGrab {
+    /// A new box from the press.
+    New((f64, f64)),
+    /// The whole box, pressed at this point.
+    Move { from: (f64, f64), at: Corners },
+    /// The corner opposite the one pressed stays put.
+    Corner { fixed: (f64, f64) },
+}
+
+/// A box's two opposite corners, in canvas pixels.
+pub(super) type Corners = ((f64, f64), (f64, f64));
+
+/// What a press at `point` takes hold of on `held`, with corners reached
+/// within `reach` canvas pixels.
+pub(super) fn grab_box(held: Option<Corners>, point: (f64, f64), reach: f64) -> BoxGrab {
+    let Some((a, b)) = held else {
+        return BoxGrab::New(point);
+    };
+    let low = (a.0.min(b.0), a.1.min(b.1));
+    let high = (a.0.max(b.0), a.1.max(b.1));
+    let corners = [
+        (low, high),
+        ((high.0, low.1), (low.0, high.1)),
+        (high, low),
+        ((low.0, high.1), (high.0, low.1)),
+    ];
+    let near = corners
+        .iter()
+        .map(|&(corner, opposite)| ((corner.0 - point.0).hypot(corner.1 - point.1), opposite))
+        .filter(|(distance, _)| *distance <= reach)
+        .min_by(|x, y| x.0.total_cmp(&y.0));
+    if let Some((_, fixed)) = near {
+        return BoxGrab::Corner { fixed };
+    }
+    let inside = (low.0..=high.0).contains(&point.0) && (low.1..=high.1).contains(&point.1);
+    if inside {
+        BoxGrab::Move {
+            from: point,
+            at: (low, high),
+        }
+    } else {
+        BoxGrab::New(point)
+    }
+}
+
+/// The box `grab` makes with the pointer at `point`, kept on a canvas of
+/// `canvas` pixels when moved.
+pub(super) fn dragged_box(grab: BoxGrab, point: (f64, f64), canvas: (f64, f64)) -> Corners {
+    match grab {
+        BoxGrab::New(start) => (start, point),
+        BoxGrab::Corner { fixed } => (fixed, point),
+        BoxGrab::Move {
+            from,
+            at: (low, high),
+        } => {
+            let size = (high.0 - low.0, high.1 - low.1);
+            let shift = |start: f64, step: f64, length: f64, room: f64| {
+                (start + step).clamp(0.0, (room - length).max(0.0))
+            };
+            let x = shift(low.0, point.0 - from.0, size.0, canvas.0);
+            let y = shift(low.1, point.1 - from.1, size.1, canvas.1);
+            ((x, y), (x + size.0, y + size.1))
+        }
+    }
+}
+
+#[cfg(test)]
+mod box_tests {
+    use super::*;
+
+    const HELD: Corners = ((100.0, 100.0), (300.0, 200.0));
+
+    #[test]
+    fn a_press_inside_moves_the_box_and_it_stays_on_the_canvas() {
+        let grab = grab_box(Some(HELD), (200.0, 150.0), 12.0);
+        assert!(matches!(grab, BoxGrab::Move { .. }));
+        assert_eq!(
+            dragged_box(grab, (250.0, 170.0), (1920.0, 1080.0)),
+            ((150.0, 120.0), (350.0, 220.0))
+        );
+        // Dragged far off the top left, it stops at the edge.
+        assert_eq!(
+            dragged_box(grab, (-500.0, -500.0), (1920.0, 1080.0)),
+            ((0.0, 0.0), (200.0, 100.0))
+        );
+    }
+
+    #[test]
+    fn a_press_at_a_corner_resizes_from_the_opposite_one() {
+        let grab = grab_box(Some(HELD), (296.0, 205.0), 12.0);
+        assert_eq!(
+            grab,
+            BoxGrab::Corner {
+                fixed: (100.0, 100.0)
+            }
+        );
+        assert_eq!(
+            dragged_box(grab, (400.0, 260.0), (1920.0, 1080.0)),
+            ((100.0, 100.0), (400.0, 260.0))
+        );
+        let top_right = grab_box(Some(HELD), (300.0, 100.0), 12.0);
+        assert_eq!(
+            top_right,
+            BoxGrab::Corner {
+                fixed: (100.0, 200.0)
+            }
+        );
+    }
+
+    #[test]
+    fn a_press_outside_or_with_no_box_draws_a_new_one() {
+        assert_eq!(
+            grab_box(Some(HELD), (500.0, 500.0), 12.0),
+            BoxGrab::New((500.0, 500.0))
+        );
+        assert_eq!(grab_box(None, (5.0, 6.0), 12.0), BoxGrab::New((5.0, 6.0)));
+        assert_eq!(
+            dragged_box(BoxGrab::New((5.0, 6.0)), (50.0, 60.0), (1920.0, 1080.0)),
+            ((5.0, 6.0), (50.0, 60.0))
+        );
     }
 }

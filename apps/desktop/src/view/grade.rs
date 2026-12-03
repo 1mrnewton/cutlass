@@ -177,20 +177,17 @@ fn curve_graph(
     if response.double_clicked()
         && let Some(pos) = response.interact_pointer_pos()
         && let Some(at) = near(&points, pos)
-        && points.len() > 2
+        && cutlass_editor::grade_remove_point(&mut points, at)
     {
-        points.remove(at);
         changed = true;
     } else if response.drag_started()
         && let Some(pos) = ui
             .input(|input| input.pointer.press_origin())
             .or_else(|| response.interact_pointer_pos())
     {
-        let at = near(&points, pos).unwrap_or_else(|| {
-            points.push(to_curve(pos));
-            points.sort_by(|a, b| a.0.total_cmp(&b.0));
-            near(&points, pos).unwrap_or_default()
-        });
+        let at = near(&points, pos)
+            .or_else(|| cutlass_editor::grade_add_point(&mut points, to_curve(pos)))
+            .unwrap_or_default();
         state.curve_channel = index;
         state.curve_drag = Some((at, points.clone()));
     } else if response.dragged()
@@ -200,28 +197,14 @@ fn curve_graph(
         && at < points.len()
     {
         // A point stays between its neighbours.
-        let (mut x, y) = to_curve(pos);
-        let low = if at == 0 {
-            0.0
-        } else {
-            points[at - 1].0 + 0.01
-        };
-        let high = if at + 1 == points.len() {
-            1.0
-        } else {
-            points[at + 1].0 - 0.01
-        };
-        x = x.clamp(low, high.max(low));
-        points[at] = (x, y);
+        cutlass_editor::grade_move_point(&mut points, at, to_curve(pos));
         state.curve_drag = Some((at, points.clone()));
         changed = true;
     } else if response.clicked()
         && let Some(pos) = response.interact_pointer_pos()
         && near(&points, pos).is_none()
-        && points.len() < cutlass_effects::MAX_CURVE_POINTS
+        && cutlass_editor::grade_add_point(&mut points, to_curve(pos)).is_some()
     {
-        points.push(to_curve(pos));
-        points.sort_by(|a, b| a.0.total_cmp(&b.0));
         changed = true;
     }
     if response.drag_stopped() && dragging {
@@ -411,12 +394,7 @@ fn wheel_name(wheel: Wheel) -> &'static str {
 /// The points the curve editor shows: the stored ones, or the two ends of
 /// the straight line.
 fn curve_points(grade: &Grade, channel: CurveChannel) -> Vec<(f32, f32)> {
-    let stored = grade.curve(channel);
-    if stored.len() < 2 {
-        vec![(0.0, 0.0), (1.0, 1.0)]
-    } else {
-        stored.to_vec()
-    }
+    cutlass_editor::grade_curve_points(grade.curve(channel))
 }
 
 fn channel_color(channel: CurveChannel) -> Color32 {

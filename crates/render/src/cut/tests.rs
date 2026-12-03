@@ -19,15 +19,15 @@ const SIZE: (u32, u32) = (40, 28);
 
 /// Canvas pixels to the frame of a clip that fills the canvas: -1 to 1
 /// across, 1 at the top to -1 at the bottom.
-fn full_frame(size: (u32, u32)) -> [f32; 6] {
-    [
+fn full_frame(size: (u32, u32)) -> cutlass_effects::MaskFrame {
+    cutlass_effects::flat_frame([
         2.0 / size.0 as f32,
         0.0,
         -1.0,
         0.0,
         -2.0 / size.1 as f32,
         1.0,
-    ]
+    ])
 }
 
 /// A clip that fills the canvas, half of it half clear.
@@ -72,11 +72,8 @@ fn within(label: &str, got: &[u8], expected: &[u8]) {
     }
 }
 
-fn to_clip(frame: [f32; 6]) -> impl Fn(f32, f32) -> Option<(f32, f32)> {
-    move |x, y| {
-        let [a, b, c, d, e, f] = frame;
-        Some((a * x + b * y + c, d * x + e * y + f))
-    }
+fn to_clip(frame: cutlass_effects::MaskFrame) -> impl Fn(f32, f32) -> Option<(f32, f32)> {
+    move |x, y| cutlass_effects::frame_point(frame, x, y)
 }
 
 #[test]
@@ -97,6 +94,77 @@ fn a_clip_mask_cuts_as_the_cpu_does() {
         let masks = CanvasMask { mask, frame }.into();
         let got = draw(&renderer, Layer::Cut(&masks)).expect("draw");
         within(&format!("{shape:?}"), &got, &expected);
+    }
+}
+
+/// Canvas pixels to the frame of a clip seen at an angle: the full frame
+/// over a divisor that grows across the canvas by `slope` a pixel, so the
+/// clip's frame is squeezed toward one side, and with a negative slope is
+/// behind the camera past where the divisor reaches 0.
+fn tilted_frame(slope: f32) -> cutlass_effects::MaskFrame {
+    let [a, b, c, d, e, f, ..] = full_frame(SIZE);
+    // ((a x + c) / w, (e y + f) / w) with w = 1 + slope x: multiply the
+    // rows through so the point stays the flat one at x = 0.
+    [a, b, c, d, e, f, slope, 0.0, 1.0]
+}
+
+/// Through a frame that divides, masks and selections cut on the GPU as on
+/// the CPU, and keep nothing behind the camera.
+#[test]
+fn a_mask_and_a_selection_on_a_clip_at_an_angle_cut_as_the_cpu_does() {
+    let Some(renderer) = renderer() else { return };
+    for slope in [0.02_f32, -0.03] {
+        let frame = tilted_frame(slope);
+        for (index, shape) in [MaskShape::Circle, MaskShape::Rectangle]
+            .into_iter()
+            .enumerate()
+        {
+            let mask = Mask {
+                rotation: 10.0,
+                feather: 0.2,
+                invert: index == 1,
+                ..Mask::new(shape)
+            };
+            let mut expected = scene();
+            mask.apply(&mut expected, SIZE.0, to_clip(frame));
+            let masks = CanvasMask { mask, frame }.into();
+            let got = draw(&renderer, Layer::Cut(&masks)).expect("draw");
+            within(&format!("{shape:?} at {slope}"), &got, &expected);
+            if slope < 0.0 {
+                // Past x = 33 the divisor is 0 or less: nothing is kept.
+                for y in 0..SIZE.1 as usize {
+                    for x in 34..SIZE.0 as usize {
+                        let at = (y * SIZE.0 as usize + x) * 4;
+                        assert_eq!(&got[at..at + 4], &[0, 0, 0, 0], "{x} {y}");
+                    }
+                }
+            }
+        }
+        let (w, h) = (6u32, 6u32);
+        let alpha: Vec<u8> = (0..w * h)
+            .map(|i| if i % 5 < 3 { 255 } else { 0 })
+            .collect();
+        for invert in [false, true] {
+            let selection = Selection {
+                invert,
+                ..Selection::from_alpha(w, h, &alpha, Micros(0)).expect("selection")
+            };
+            let mut expected = scene();
+            selection.apply(&mut expected, SIZE.0, to_clip(frame));
+            let decoded = selection.alpha().expect("alpha");
+            let got = draw(
+                &renderer,
+                Layer::Select(Selected {
+                    width: w,
+                    height: h,
+                    alpha: &decoded,
+                    invert,
+                    frame,
+                }),
+            )
+            .expect("draw");
+            within(&format!("selection {invert} at {slope}"), &got, &expected);
+        }
     }
 }
 

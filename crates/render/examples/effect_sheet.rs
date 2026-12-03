@@ -8,7 +8,11 @@
 //! ```sh
 //! cargo run -p cutlass-render --release --example effect_sheet -- sheet.png
 //! cargo run -p cutlass-render --release --example effect_sheet -- sheet.png glow soft-glow
+//! cargo run -p cutlass-render --release --example effect_sheet -- sheet.png draft.json
 //! ```
+//!
+//! A name ending in `.json` is a recipe file read and checked as the app
+//! reads one, so a recipe can be judged before it is bundled.
 
 #![allow(clippy::print_stdout)]
 
@@ -42,7 +46,7 @@ fn main() -> Result<(), Failure> {
         .map(PathBuf::from)
         .ok_or("usage: effect_sheet <out.png> [recipe id ...]")?;
     let ids: Vec<String> = args.collect();
-    let recipes: Vec<&Recipe> = if ids.is_empty() {
+    let recipes: Vec<Recipe> = if ids.is_empty() {
         bundled()
             .iter()
             .filter(|recipe| {
@@ -51,14 +55,19 @@ fn main() -> Result<(), Failure> {
                     .iter()
                     .any(|pass| DEFAULT_BLOCKS.contains(&pass.block))
             })
+            .cloned()
             .collect()
     } else {
         ids.iter()
-            .map(|id| {
+            .map(|id| -> Result<Recipe, Failure> {
+                if id.ends_with(".json") {
+                    return Ok(Recipe::read(&std::fs::read(id)?)?);
+                }
                 bundled()
                     .iter()
                     .find(|recipe| recipe.id == *id)
-                    .ok_or_else(|| format!("no bundled recipe {id}"))
+                    .cloned()
+                    .ok_or_else(|| format!("no bundled recipe {id}").into())
             })
             .collect::<Result<_, _>>()?
     };

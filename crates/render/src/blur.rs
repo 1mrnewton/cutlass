@@ -9,120 +9,61 @@
 use crate::CANVAS_FORMAT;
 use crate::pool::Bind;
 
-const SHADER: &str = r"
-struct Blur {
-    // Radius, 1 for rows and 0 for columns, width, height.
-    params: vec4<u32>,
-};
+/// Rows' running sums of whole byte values, all four channels.
+const SUMS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 
-@group(0) @binding(0) var source: texture_2d<f32>;
-@group(0) @binding(1) var output: texture_storage_2d<rgba8unorm, write>;
-@group(0) @binding(2) var<uniform> blur: Blur;
-
-fn at(line: i32, index: i32, rows: bool) -> vec2<i32> {
-    if (rows) {
-        return vec2<i32>(index, line);
-    }
-    return vec2<i32>(line, index);
-}
-
-fn sample(line: i32, index: i32, length: i32, rows: bool) -> vec4<f32> {
-    let clamped = clamp(index, 0, length - 1);
-    return round(textureLoad(source, at(line, clamped, rows), 0) * 255.0);
-}
-
-@compute @workgroup_size(64)
-fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-    let radius = i32(blur.params.x);
-    let rows = blur.params.y == 1u;
-    let width = i32(blur.params.z);
-    let height = i32(blur.params.w);
-    let line = i32(id.x);
-    var lines = width;
-    var length = height;
-    if (rows) {
-        lines = height;
-        length = width;
-    }
-    if (line >= lines) {
-        return;
-    }
-    let window = f32(2 * radius + 1);
-    var sum = vec4<f32>(0.0);
-    for (var k = -radius; k <= radius; k = k + 1) {
-        sum = sum + sample(line, k, length, rows);
-    }
-    for (var index = 0; index < length; index = index + 1) {
-        textureStore(output, at(line, index, rows), floor(sum / window) / 255.0);
-        sum = sum + sample(line, index + radius + 1, length, rows)
-            - sample(line, index - radius, length, rows);
-    }
-}
-";
+const SHADER: &str = include_str!("../shaders/blur.wgsl");
+const DEFOCUS: &str = include_str!("../shaders/defocus.wgsl");
+const DEFOCUS_SUMS: &str = include_str!("../shaders/defocus_sums.wgsl");
+/// The defocus pass's uniform: the field, the size, the iris and its nine
+/// edges, sixteen bytes each.
+const DEFOCUS_PARAMS: u64 = 16 * (3 + 9);
 
 pub(crate) struct Blurs {
     pipeline: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
+    /// The disc that softens a clip off the camera's focus, as wide at
+    /// each pixel as its field says, and the rows' running sums it reads.
+    defocus: wgpu::ComputePipeline,
+    defocus_layout: wgpu::BindGroupLayout,
+    defocus_sums: wgpu::ComputePipeline,
+    defocus_sums_layout: wgpu::BindGroupLayout,
     pool: std::sync::Arc<crate::pool::Pool>,
 }
 
 impl Blurs {
     pub(crate) fn new(device: &wgpu::Device, pool: std::sync::Arc<crate::pool::Pool>) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("cutlass-render blur"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
-        });
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("cutlass-render blur"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::StorageTexture {
-                        access: wgpu::StorageTextureAccess::WriteOnly,
-                        format: CANVAS_FORMAT,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: wgpu::BufferSize::new(16),
-                    },
-                    count: None,
-                },
-            ],
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("cutlass-render blur"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("cutlass-render blur"),
-            layout: Some(&pipeline_layout),
-            module: &module,
-            entry_point: Some("main"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            cache: None,
-        });
+        let (pipeline, layout) = compute(
+            device,
+            "cutlass-render blur",
+            SHADER,
+            16,
+            CANVAS_FORMAT,
+            false,
+        );
+        let (defocus, defocus_layout) = compute(
+            device,
+            "cutlass-render defocus",
+            DEFOCUS,
+            DEFOCUS_PARAMS,
+            CANVAS_FORMAT,
+            true,
+        );
+        let (defocus_sums, defocus_sums_layout) = compute(
+            device,
+            "cutlass-render defocus sums",
+            DEFOCUS_SUMS,
+            32,
+            SUMS_FORMAT,
+            false,
+        );
         Self {
             pipeline,
             layout,
+            defocus,
+            defocus_layout,
+            defocus_sums,
+            defocus_sums_layout,
             pool,
         }
     }
@@ -176,6 +117,100 @@ impl Blurs {
         pass(encoder, first, second, true);
         pass(encoder, second, first, false);
     }
+
+    /// Draw `first` into `second` softened as a clip off the camera's
+    /// focus is: each pixel the mean of a disc as wide as `field` says
+    /// there, summed from each row's running sums. Both are `size`
+    /// storage textures; `field` is for that size.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn defocus(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        first: &wgpu::TextureView,
+        second: &wgpu::TextureView,
+        size: (u32, u32),
+        field: cutlass_eval::DefocusField,
+    ) {
+        let mut bytes = Vec::with_capacity(DEFOCUS_PARAMS as usize);
+        for value in [field.base, field.across, field.down, field.most] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        for value in [size.0, size.1, 0, 0] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        // The iris, as the CPU path shapes it: its edge count (0 round)
+        // and apothem, then each edge's normal.
+        let iris = cutlass_eval::Iris::of(field.blades);
+        let (count, apothem, edges) = iris.map_or((0, 0, [[0; 2]; 9]), |iris| {
+            (i32::from(iris.count), iris.apothem, iris.edges)
+        });
+        for value in [count, apothem, 0, 0] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        for [s, c] in edges {
+            for value in [s, c, 0, 0] {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        let buffer = self.pool.uniform(
+            device,
+            queue,
+            "cutlass-render defocus params",
+            DEFOCUS_PARAMS,
+            &bytes,
+        );
+        // Entry i of a row sums its first i pixels, so one wider.
+        let (_, sums) = self.pool.texture(
+            device,
+            "cutlass-render defocus sums",
+            crate::pool::TextureKey {
+                size: (size.0 + 1, size.1),
+                format: SUMS_FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+            },
+        );
+        let group = self.pool.group(
+            device,
+            "cutlass-render defocus sums",
+            &self.defocus_sums_layout,
+            &[
+                (0, Bind::View(first)),
+                (1, Bind::View(&sums)),
+                (2, Bind::Buffer(&buffer)),
+            ],
+        );
+        {
+            let mut compute = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("cutlass-render defocus sums"),
+                timestamp_writes: None,
+            });
+            compute.set_pipeline(&self.defocus_sums);
+            compute.set_bind_group(0, &group, &[]);
+            compute.dispatch_workgroups(size.1.div_ceil(64), 1, 1);
+        }
+        let group = self.pool.group(
+            device,
+            "cutlass-render defocus",
+            &self.defocus_layout,
+            &[
+                (0, Bind::View(first)),
+                (1, Bind::View(second)),
+                (2, Bind::Buffer(&buffer)),
+                (3, Bind::View(&sums)),
+            ],
+        );
+        {
+            let mut compute = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("cutlass-render defocus"),
+                timestamp_writes: None,
+            });
+            compute.set_pipeline(&self.defocus);
+            compute.set_bind_group(0, &group, &[]);
+            compute.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+        }
+    }
 }
 
 /// A canvas-sized texture the layer pipeline draws into and the blur reads
@@ -197,4 +232,80 @@ pub(crate) fn scratch(
         },
     )
     .1
+}
+
+/// A compute pipeline reading one texture, writing another and taking a
+/// `uniform`-byte uniform, and its layout.
+fn compute(
+    device: &wgpu::Device,
+    label: &'static str,
+    shader: &str,
+    uniform: u64,
+    output: wgpu::TextureFormat,
+    reads_sums: bool,
+) -> (wgpu::ComputePipeline, wgpu::BindGroupLayout) {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(label),
+        source: wgpu::ShaderSource::Wgsl(shader.into()),
+    });
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some(label),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::StorageTexture {
+                    access: wgpu::StorageTextureAccess::WriteOnly,
+                    format: output,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: wgpu::BufferSize::new(uniform),
+                },
+                count: None,
+            },
+            // Rows' running sums, for the defocus disc.
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Uint,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+        ][..if reads_sums { 4 } else { 3 }],
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: &[Some(&layout)],
+        immediate_size: 0,
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(label),
+        layout: Some(&pipeline_layout),
+        module: &module,
+        entry_point: Some("main"),
+        compilation_options: wgpu::PipelineCompilationOptions::default(),
+        cache: None,
+    });
+    (pipeline, layout)
 }

@@ -1,13 +1,14 @@
 //! Free layer: picture clips stacked by their own layer instead of by
 //! their tracks.
 //!
-//! A picture is drawn in the order of its `render_index`, then its row
-//! with the top row on top, then its place on the row
-//! ([`cutlass_model::paint_order`]). With Free layer off every clip keeps its
-//! track kind's own layer, so the tracks give the order. With it on,
-//! Arrange moves a clip above or below the clips it overlaps in time.
+//! With Free layer off the rows give the order, bottom row first, for
+//! every kind. With it on, the pictures of one kind trade places among
+//! the places their kind holds by their `render_index`
+//! ([`cutlass_model::PaintLayers`]), and Arrange moves a clip above or
+//! below the clips of its kind it overlaps in time; effects, filters and
+//! adjustments keep their rows.
 
-use cutlass_model::{Draft, SegmentId, TrackType};
+use cutlass_model::{Draft, SegmentId, TrackType, is_free_picture as is_picture};
 
 use super::locate;
 use super::{EditError, ensure_unlocked};
@@ -15,13 +16,6 @@ use crate::request::Arrange;
 
 /// How far a kind's layers reach either side of its own floor.
 const BAND: i32 = 1_000;
-
-fn is_picture(kind: &TrackType) -> bool {
-    matches!(
-        kind,
-        TrackType::Video | TrackType::Sticker | TrackType::Text
-    )
-}
 
 fn floor(kind: &TrackType) -> i32 {
     kind.clone().render_floor().unwrap_or(0)
@@ -139,13 +133,11 @@ mod tests {
 
     /// The segment ids in the order the frame draws them, bottom first.
     fn order(session: &Session) -> Vec<String> {
+        let painted = cutlass_model::PaintLayers::of(session.draft());
         let mut keys = Vec::new();
         for (track, row) in session.draft().tracks.iter().enumerate() {
             for (at, segment) in row.segments.iter().enumerate() {
-                keys.push((
-                    cutlass_model::paint_order(segment.render_index, track, at),
-                    segment.id.to_string(),
-                ));
+                keys.push((painted.order(track, at), segment.id.to_string()));
             }
         }
         keys.sort();

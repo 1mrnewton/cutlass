@@ -49,6 +49,18 @@ pub fn scratch(test: &str) -> PathBuf {
 /// The first local file, by name, that ends with one of `suffixes` and has
 /// an audio stream.
 pub fn pick(root: &Path, suffixes: &[&str]) -> Option<PathBuf> {
+    pick_where(root, suffixes, has_audio)
+}
+
+/// The first file in `root` named with one of `suffixes` whose first audio
+/// stream ffprobe names `codec`: a WebM may carry Opus or Vorbis.
+pub fn pick_codec(root: &Path, suffixes: &[&str], codec: &str) -> Option<PathBuf> {
+    pick_where(root, suffixes, |path| {
+        has_audio(path) && ffprobe_stream(path).codec == codec
+    })
+}
+
+fn pick_where(root: &Path, suffixes: &[&str], keep: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     let mut names: Vec<PathBuf> = std::fs::read_dir(root)
         .ok()?
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
@@ -60,7 +72,7 @@ pub fn pick(root: &Path, suffixes: &[&str]) -> Option<PathBuf> {
             .file_name()
             .map(|name| name.to_string_lossy().to_lowercase())
             .unwrap_or_default();
-        suffixes.iter().any(|suffix| name.ends_with(suffix)) && has_audio(path)
+        suffixes.iter().any(|suffix| name.ends_with(suffix)) && keep(path)
     })
 }
 

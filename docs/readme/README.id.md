@@ -41,6 +41,8 @@ Di bawah editor, kodeknya buatan kami sendiri. H.264, HEVC, AV1, ProRes, AAC, Op
 | macOS, Apple silicon | [Cutlass.dmg](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass.dmg) |
 | Windows, 64-bit | [Cutlass-setup.exe](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass-setup.exe) |
 | Linux, x86_64 | [Cutlass-x86_64.AppImage](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass-x86_64.AppImage) |
+| iPhone, iPad | [App Store](https://apps.apple.com/app/id6835591495) |
+| Android | [Google Play](https://play.google.com/store/apps/details?id=com.scytheralpha.cutlassapp) |
 
 Setiap berkas punya checksum `.sha256` di sampingnya pada halaman [rilis](https://github.com/1mrnewton/cutlass/releases). Setelah terpasang, Cutlass memeriksa sendiri apakah ada rilis yang lebih baru: **Check for updates…** di menu.
 
@@ -127,7 +129,7 @@ Cutlass masih muda. Di aplikasi, fitur yang sudah digambar tetapi belum dibuat t
 - **Pelacakan.** Teks, stiker, dan mask yang mengikuti subjek.
 - **Takarir dalam lebih banyak bahasa.**
 - **Model terhosting untuk asisten.** Saat ini asisten memakai model lokal.
-- **Ponsel.** Aplikasi iOS dan Android ada di [`apps`](../../apps) dan memakai inti Rust yang sama, tetapi desktop didahulukan.
+- **Ponsel.** Aplikasi iOS dan Android ada di [`apps`](../../apps) dan memakai inti Rust yang sama, tetapi untuk saat ini kemampuannya lebih sedikit daripada desktop.
 
 Laporan bug yang disertai berkas penyebabnya adalah hal paling berguna yang bisa Anda kirim. [Buka issue](https://github.com/1mrnewton/cutlass/issues).
 

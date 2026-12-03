@@ -30,6 +30,8 @@ pub enum Panel {
     Sticker,
     /// A shape from the library: a rectangle, a circle, a line and so on.
     Shape,
+    /// A camera: its move, lens and pose.
+    Camera,
     /// A clip this build has no panel for.
     Other,
 }
@@ -50,6 +52,7 @@ impl Panel {
             Self::Adjust => "Adjustment",
             Self::Sticker => "Sticker",
             Self::Shape => "Shape",
+            Self::Camera => "Camera",
             Self::Other => "Clip",
         }
     }
@@ -134,13 +137,17 @@ pub fn panel_of(draft: &Draft, track: &Track, segment: &Segment) -> Panel {
     };
     match draft.materials.get(segment.material_id.as_str()) {
         Some(MaterialRef::Video(video)) => picture(video.kind == "photo"),
-        Some(MaterialRef::Draft(_)) => picture(false),
+        // A compound clip is a video wherever it sits: one an older build
+        // left on a sticker row still opens the video panel.
+        Some(MaterialRef::Draft(_)) if track.is_main() => Panel::Main { still: false },
+        Some(MaterialRef::Draft(_)) => Panel::Overlay { still: false },
         Some(MaterialRef::Color(_)) => picture(true),
         Some(MaterialRef::Audio(_)) => Panel::Audio,
         Some(MaterialRef::Text(text)) if is_caption(track, text) => Panel::Caption,
         Some(MaterialRef::Text(_)) => Panel::Text,
         Some(MaterialRef::VideoEffect(_) | MaterialRef::Plugin(_)) => Panel::Effect,
         Some(MaterialRef::Shape(_)) => Panel::Shape,
+        Some(MaterialRef::Camera(_)) => Panel::Camera,
         _ => match track.kind {
             TrackType::Audio | TrackType::TextToVideoTextAudio => Panel::Audio,
             TrackType::Text | TrackType::TextToVideoText => Panel::Text,
@@ -491,6 +498,48 @@ mod tests {
         let mut row = Track::main("stickers");
         row.kind = TrackType::Sticker;
         assert_eq!(panel_of(&draft, &row, &segment), Panel::Shape);
+    }
+
+    #[test]
+    fn a_camera_opens_the_camera_panel() {
+        let mut draft = Draft::empty("D");
+        draft.materials.cameras.push(cutlass_model::MaterialCamera {
+            id: "cam".into(),
+            ..cutlass_model::MaterialCamera::default()
+        });
+        let segment = Segment::new("a", "cam", cutlass_model::TimeRange::new(0, 1));
+        let mut row = Track::main("cameras");
+        row.kind = TrackType::Camera;
+        assert_eq!(panel_of(&draft, &row, &segment), Panel::Camera);
+        assert_eq!(Panel::Camera.title(), "Camera");
+    }
+
+    #[test]
+    fn a_compound_clip_opens_the_video_panel_on_any_row() {
+        let mut draft = Draft::empty("D");
+        draft.materials.drafts.push(cutlass_model::MaterialDraft {
+            id: "nest".into(),
+            draft: Some(Box::new(Draft::empty("inside"))),
+            ..cutlass_model::MaterialDraft::default()
+        });
+        let segment = Segment::new("a", "nest", cutlass_model::TimeRange::new(0, 1));
+        let mut row = Track::main("main");
+        assert_eq!(
+            panel_of(&draft, &row, &segment),
+            Panel::Main { still: false }
+        );
+        row.flag = TrackFlag::SubVideo;
+        assert_eq!(
+            panel_of(&draft, &row, &segment),
+            Panel::Overlay { still: false }
+        );
+        // An older build left compounds of shapes on their sticker row.
+        row.kind = TrackType::Sticker;
+        row.flag = TrackFlag::None;
+        assert_eq!(
+            panel_of(&draft, &row, &segment),
+            Panel::Overlay { still: false }
+        );
     }
 
     #[test]

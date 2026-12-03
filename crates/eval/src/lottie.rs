@@ -31,7 +31,7 @@ pub(crate) const MAX_RASTER_EDGE: f64 = 2_048.0;
 const MAX_GPU_COST: u64 = 1 << 31;
 
 pub(crate) struct LottieLayer {
-    pub(crate) render_index: i32,
+    pub(crate) paint_layer: i32,
     pub(crate) track_index: usize,
     pub(crate) segment_index: usize,
     pub(crate) placed: PlacedLottie,
@@ -55,6 +55,12 @@ impl PlacedLottie {
                 CpuBytes::new(self.scene.width, self.scene.height, rasterize(&self.scene)).ok()
             })
             .as_ref()
+    }
+
+    /// See [`crate::media::depth_row`].
+    pub(crate) fn depth_row(&self) -> Option<[f64; 3]> {
+        let size = (self.scene.width, self.scene.height);
+        crate::media::depth_row(self.transform, size, (self.width, self.height))
     }
 
     /// The frame as one vector layer, placed as [`PictureSource::sample`]
@@ -118,6 +124,7 @@ pub(crate) fn shape_layers(
     time: Micros,
     kept: &mut HashMap<SegmentId, KeptShape>,
 ) -> Vec<LottieLayer> {
+    let painted = crate::media::painted(draft, time, (width, height));
     let mut layers = Vec::new();
     for (track_index, track) in draft.tracks.iter().enumerate() {
         if track.attribute.contains(TrackAttribute::HIDE) {
@@ -147,32 +154,28 @@ pub(crate) fn shape_layers(
             let Some((clip, uniform)) = cutlass_model::animated_at(draft, segment, time) else {
                 continue;
             };
-            let Some(transform) =
-                picture_transform(&clip, &uniform, width, height).map(PictureTransform::native)
-            else {
+            let Some(transform) = picture_transform(
+                &clip,
+                &uniform,
+                width,
+                height,
+                cutlass_model::camera_at(draft, time),
+            )
+            .map(PictureTransform::native) else {
                 continue;
             };
             if transform.omitted() {
                 continue;
             }
-            let scale = if uniform.on {
-                uniform.value.abs()
-            } else {
-                clip.scale.x.abs().max(clip.scale.y.abs())
-            };
-            // Up in quarter steps, so a pinch does not redraw at every move.
-            let wanted = if scale.is_finite() && scale > 1.0 {
-                ((scale * 4.0).ceil() / 4.0).min(MAX_SHAPE_DENSITY)
-            } else {
-                1.0
-            };
+            let wanted = shape_wanted(shape, &clip, &uniform, transform, (width, height));
             let known = kept
                 .get(&segment.id)
                 .filter(|known| known.wanted == wanted && known.shape == *shape)
                 .cloned();
             let Some(shape) = known.or_else(|| {
-                let (scene, drawn) = cutlass_generated::shape_scene(shape, wanted)?;
-                let raster = CpuBytes::new(scene.width, scene.height, rasterize(&scene)).ok()?;
+                let (picture_w, picture_h, bytes, drawn) =
+                    cutlass_generated::shape_picture(shape, wanted)?;
+                let raster = CpuBytes::new(picture_w, picture_h, bytes).ok()?;
                 let drawn = KeptShape {
                     shape: shape.clone(),
                     wanted,
@@ -190,7 +193,7 @@ pub(crate) fn shape_layers(
             };
             let (picture_w, picture_h) = (shape.raster.width(), shape.raster.height());
             layers.push(LottieLayer {
-                render_index: segment.render_index,
+                paint_layer: painted.at(track_index, segment_index),
                 track_index,
                 segment_index,
                 placed: PlacedLottie {
@@ -213,6 +216,54 @@ pub(crate) fn shape_layers(
     layers
 }
 
+/// The density a shape clip is drawn at: its scale, up in quarter steps so
+/// a pinch does not redraw at every move, and at least 1.
+pub(crate) fn shape_density(
+    clip: &cutlass_model::Clip,
+    uniform: &cutlass_model::UniformScale,
+) -> f64 {
+    let scale = if uniform.on {
+        uniform.value.abs()
+    } else {
+        clip.scale.x.abs().max(clip.scale.y.abs())
+    };
+    if scale.is_finite() && scale > 1.0 {
+        ((scale * 4.0).ceil() / 4.0).min(MAX_SHAPE_DENSITY)
+    } else {
+        1.0
+    }
+}
+
+/// The density shape clip `shape` is drawn at: [`shape_density`] for its
+/// scale, or more for one in 3D that its camera shows larger, so a camera
+/// pushed in close sees sharp edges.
+pub(crate) fn shape_wanted(
+    shape: &cutlass_model::MaterialShape,
+    clip: &cutlass_model::Clip,
+    uniform: &cutlass_model::UniformScale,
+    transform: PictureTransform,
+    canvas: (u32, u32),
+) -> f64 {
+    let wanted = shape_density(clip, uniform);
+    if transform.depth().is_none() {
+        return wanted;
+    }
+    let Some((half_w, half_h)) = cutlass_generated::shape_picture_half(shape) else {
+        return wanted;
+    };
+    let edge = |half: f64| {
+        let edge = (2.0 * half)
+            .ceil()
+            .clamp(1.0, cutlass_generated::MAX_SHAPE_EDGE);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let edge = edge as u32;
+        edge
+    };
+    let base = (edge(half_w), edge(half_h));
+    let stretch = crate::media::camera_stretch(transform.native(), base, canvas);
+    crate::media::stretched_density(wanted, stretch, MAX_SHAPE_DENSITY)
+}
+
 /// The most shape pictures kept at once.
 const MAX_KEPT_SHAPES: usize = 64;
 
@@ -233,6 +284,7 @@ pub(crate) fn lottie_layers(
     time: Micros,
     clips: &mut OpenClips,
 ) -> Vec<LottieLayer> {
+    let painted = crate::media::painted(draft, time, (width, height));
     let mut layers = Vec::new();
     for (track_index, track) in draft.tracks.iter().enumerate() {
         if track.attribute.contains(TrackAttribute::HIDE) {
@@ -259,7 +311,13 @@ pub(crate) fn lottie_layers(
             let Some((clip, uniform)) = cutlass_model::animated_at(draft, segment, time) else {
                 continue;
             };
-            let Some(transform) = picture_transform(&clip, &uniform, width, height) else {
+            let Some(transform) = picture_transform(
+                &clip,
+                &uniform,
+                width,
+                height,
+                cutlass_model::camera_at(draft, time),
+            ) else {
                 continue;
             };
             if transform.omitted() {
@@ -280,7 +338,7 @@ pub(crate) fn lottie_layers(
                 continue;
             };
             layers.push(LottieLayer {
-                render_index: segment.render_index,
+                paint_layer: painted.at(track_index, segment_index),
                 track_index,
                 segment_index,
                 placed: PlacedLottie {
@@ -413,6 +471,100 @@ mod tests {
     }
 
     #[test]
+    fn a_mask_on_a_shape_is_measured_against_the_shape() {
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 100;
+        draft.canvas_config.height = 100;
+        let mut square = cutlass_model::MaterialShape::preset(
+            "sq".into(),
+            cutlass_model::ShapeKind::Rectangle,
+            40.0,
+            40.0,
+        );
+        square.color = "#ff0000".to_owned();
+        draft.materials.shapes.push(square);
+        let mut row = Track::main("stickers");
+        row.kind = TrackType::Sticker;
+        row.segments
+            .push(Segment::new("shape", "sq", TimeRange::new(0, 1_000_000)));
+        draft.tracks.push(row);
+        let mut session = cutlass_session::Session::open(draft);
+        let mut mask = cutlass_effects::Mask::new(cutlass_effects::MaskShape::Rectangle);
+        mask.width = 0.5;
+        mask.height = 0.5;
+        mask.feather = 0.0;
+        session
+            .apply(
+                0,
+                &[cutlass_session::Request::SetMask {
+                    segment_id: SegmentId::new("shape"),
+                    material_id: "mask".into(),
+                    mask: Some(mask),
+                }],
+            )
+            .unwrap();
+        let mut draft = session.draft().clone();
+        let mut clips = OpenClips::new();
+        // Half of the 40 pixel square: 20 pixels, not half the canvas.
+        let picture = cpu(&draft, 0, &mut clips, 0);
+        assert!(red_at(&picture, 50, 50));
+        assert!(red_at(&picture, 41, 58));
+        assert!(!red_at(&picture, 37, 50));
+        assert!(!red_at(&picture, 50, 63));
+        // Doubled by the clip's scale, the mask doubles with the square.
+        draft.tracks[1].segments[0].uniform_scale.value = 2.0;
+        let picture = cpu(&draft, 0, &mut clips, 1);
+        assert!(red_at(&picture, 31, 50));
+        assert!(red_at(&picture, 50, 68));
+        assert!(!red_at(&picture, 27, 50));
+        assert!(!red_at(&picture, 50, 73));
+    }
+
+    #[test]
+    fn a_feathered_mask_on_a_shape_fades_out_inside_the_shape() {
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 100;
+        draft.canvas_config.height = 100;
+        let mut disc = cutlass_model::MaterialShape::preset(
+            "disc".into(),
+            cutlass_model::ShapeKind::Circle,
+            80.0,
+            80.0,
+        );
+        disc.color = "#ff0000".to_owned();
+        draft.materials.shapes.push(disc);
+        let mut row = Track::main("stickers");
+        row.kind = TrackType::Sticker;
+        row.segments
+            .push(Segment::new("shape", "disc", TimeRange::new(0, 1_000_000)));
+        draft.tracks.push(row);
+        let mut session = cutlass_session::Session::open(draft);
+        let mut mask = cutlass_effects::Mask::new(cutlass_effects::MaskShape::Circle);
+        mask.width = 0.3;
+        mask.height = 0.3;
+        mask.feather = 0.6;
+        session
+            .apply(
+                0,
+                &[cutlass_session::Request::SetMask {
+                    segment_id: SegmentId::new("shape"),
+                    material_id: "mask".into(),
+                    mask: Some(mask),
+                }],
+            )
+            .unwrap();
+        let picture = cpu(session.draft(), 0, &mut OpenClips::new(), 0);
+        let alpha = |x: usize| picture[(50 * 100 + x) * 4 + 3];
+        // The soft edge runs from the middle out to twice the mask's
+        // 12 pixel radius, and is gone well before the disc's edge at 40.
+        assert!(alpha(50) > 200);
+        assert!((1..255).contains(&alpha(62)));
+        assert!(alpha(68) < 40);
+        assert_eq!(alpha(76), 0);
+        assert_eq!(alpha(88), 0);
+    }
+
+    #[test]
     fn a_shape_is_drawn_once_and_again_only_when_it_changes() {
         let mut draft = Draft::empty("draft");
         draft.canvas_config.width = 100;
@@ -457,6 +609,62 @@ mod tests {
         draft.tracks[1].segments[0].uniform_scale.value = 2.0;
         let dense = shown(&draft, &mut kept, 0);
         assert!(dense.width() > first.width());
+    }
+
+    #[test]
+    fn a_shape_in_3d_brought_close_to_the_camera_is_drawn_at_its_shown_size() {
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 100;
+        draft.canvas_config.height = 100;
+        let mut square = cutlass_model::MaterialShape::preset(
+            "sq".into(),
+            cutlass_model::ShapeKind::Rectangle,
+            20.0,
+            20.0,
+        );
+        square.color = "#ff0000".to_owned();
+        draft.materials.shapes.push(square);
+        let mut row = Track::main("stickers");
+        row.kind = TrackType::Sticker;
+        row.segments
+            .push(Segment::new("shape", "sq", TimeRange::new(0, 1_000_000)));
+        draft.tracks.push(row);
+        let mut kept = HashMap::new();
+        let flat = shape_layers(&draft, 100, 100, Micros(0), &mut kept)[0]
+            .placed
+            .raster()
+            .unwrap()
+            .clone();
+        // Halfway to the default camera, which stands 100/36 half widths
+        // off, it is shown twice as large, and drawn that large.
+        let space = &mut draft.tracks[1].segments[0].clip.space;
+        space.on = true;
+        space.z = 50.0 / 36.0;
+        let near = shape_layers(&draft, 100, 100, Micros(0), &mut kept)[0]
+            .placed
+            .raster()
+            .unwrap()
+            .clone();
+        assert_eq!(kept[&SegmentId::new("shape")].drawn, 2.0);
+        assert!(
+            near.width().abs_diff(flat.width() * 2) <= 2,
+            "{} {}",
+            near.width(),
+            flat.width()
+        );
+        let mut clips = OpenClips::new();
+        let picture = cpu(&draft, 0, &mut clips, 0);
+        assert!(red_at(&picture, 31, 50));
+        assert!(red_at(&picture, 69, 69));
+        assert!(!red_at(&picture, 28, 50));
+        // A mask measures it as drawn: its right edge is 1 across.
+        let segment = &draft.tracks[1].segments[0];
+        let frame = crate::media::clip_frame(&draft, segment, Micros(0), (100, 100)).unwrap();
+        let (across, up) = frame.apply(70.0, 50.0).unwrap();
+        assert!(
+            (across - 1.0).abs() < 0.02 && up.abs() < 0.02,
+            "{across} {up}"
+        );
     }
 
     #[test]
@@ -572,7 +780,7 @@ mod tests {
         let (scene, placement) = vectors[0];
         assert_eq!((scene.width, scene.height), (100, 100));
         assert_eq!(placement.picture, (100, 100));
-        assert_eq!(placement.to_picture, Affine::IDENTITY);
+        assert_eq!(placement.to_picture, cutlass_gpu::Projective::IDENTITY);
         assert!((placement.opacity - 1.0).abs() < 1e-12);
         let _ = std::fs::remove_dir_all(folder);
     }

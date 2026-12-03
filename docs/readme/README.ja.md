@@ -41,6 +41,8 @@ Cutlass はタイムライン型の動画エディタです。映像、音声、
 | macOS、Apple シリコン | [Cutlass.dmg](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass.dmg) |
 | Windows、64 ビット | [Cutlass-setup.exe](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass-setup.exe) |
 | Linux、x86_64 | [Cutlass-x86_64.AppImage](https://github.com/1mrnewton/cutlass/releases/latest/download/Cutlass-x86_64.AppImage) |
+| iPhone、iPad | [App Store](https://apps.apple.com/app/id6835591495) |
+| Android | [Google Play](https://play.google.com/store/apps/details?id=com.scytheralpha.cutlassapp) |
 
 [リリース](https://github.com/1mrnewton/cutlass/releases)ページでは、どのファイルにも `.sha256` チェックサムが添えられています。インストール後は、Cutlass が自分で新しいリリースを確認します。メニューの **Check for updates…** です。
 
@@ -127,7 +129,7 @@ Cutlass はまだ若いプロジェクトです。アプリの中では、描か
 - **トラッキング。** 被写体を追いかけるテキスト、ステッカー、マスク。
 - **より多くの言語の字幕。**
 - **アシスタント用のホスト型モデル。** 現在はローカルのモデルを使います。
-- **スマートフォン。** iOS と Android のアプリは [`apps`](../../apps) にあり、同じ Rust のコアを共有していますが、デスクトップが先です。
+- **スマートフォン。** iOS と Android のアプリは [`apps`](../../apps) にあり、同じ Rust のコアを共有していますが、今のところデスクトップ版よりできることは限られます。
 
 問題を起こしたファイルを添えたバグ報告が、送っていただけるものの中でいちばん役に立ちます。[issue を開く](https://github.com/1mrnewton/cutlass/issues)。
 

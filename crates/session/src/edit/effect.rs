@@ -1,7 +1,7 @@
 //! Place a bundled effect on an effect row, bind it to one clip, and set
 //! an effect's strength.
 
-use cutlass_effects::bundled_recipe;
+use cutlass_effects::recipe as find_recipe;
 use cutlass_model::{
     Draft, MaterialEffect, MaterialId, MaterialRef, MaterialVideoEffect, Segment, SegmentId,
     TimeRange, TrackId, TrackType,
@@ -20,7 +20,7 @@ pub fn add_effect(
     target: TimeRange,
     effect_id: &str,
 ) -> Result<(), EditError> {
-    let Some(recipe) = bundled_recipe(effect_id) else {
+    let Some(recipe) = find_recipe(effect_id) else {
         return Err(EditError::UnknownEffect);
     };
     if draft.materials.get(material_id.as_str()).is_some() {
@@ -28,7 +28,7 @@ pub fn add_effect(
     }
     if let Some(track) = draft.tracks.iter().find(|track| &track.id == track_id) {
         if !matches!(track.kind, TrackType::Effect) {
-            return Err(EditError::TrackKind);
+            return Err(super::track::wrong_row(&track.kind, &TrackType::Effect));
         }
         ensure_unlocked(track.attribute)?;
     } else {
@@ -45,6 +45,9 @@ pub fn add_effect(
         value: 1.0,
         ..MaterialVideoEffect::default()
     });
+    if let Some(effect) = draft.materials.video_effects.last_mut() {
+        cutlass_effects::carry_recipe(effect);
+    }
     Ok(())
 }
 
@@ -97,6 +100,10 @@ pub fn set_effect_strength(
         .material_id
         .clone();
     let video = match draft.materials.get(current.as_str()) {
+        // A recipe draws from its controls and never reads the strength.
+        Some(MaterialRef::VideoEffect(effect)) if find_recipe(&effect.effect_id).is_some() => {
+            return Err(EditError::RecipeStrength);
+        }
         Some(MaterialRef::VideoEffect(_)) => true,
         Some(MaterialRef::Effect(effect)) if effect.kind != MaterialEffect::BLOOM => false,
         _ => return Err(EditError::NotEffect),
@@ -178,7 +185,7 @@ pub fn set_effect_control(
     let Some(MaterialRef::VideoEffect(effect)) = draft.materials.get(current.as_str()) else {
         return Err(EditError::NotEffect);
     };
-    let recipe = bundled_recipe(&effect.effect_id).ok_or(EditError::NotEffect)?;
+    let recipe = find_recipe(&effect.effect_id).ok_or(EditError::NotEffect)?;
     let found = recipe
         .controls
         .iter()
@@ -257,6 +264,39 @@ mod tests {
             duration: Micros(2_000_000),
             effect_id: effect.to_owned(),
         }
+    }
+
+    #[test]
+    fn a_users_own_effect_is_added_only_once_known_and_is_carried_in_the_project() {
+        let tunnel = cutlass_effects::bundled_recipe("recipe/tunnel").unwrap();
+        let mine =
+            cutlass_effects::merge_stack("Session Carried", &[(tunnel, tunnel.default_controls())])
+                .unwrap();
+        let effect_id = mine.effect_id();
+        // Not known yet: adding it is refused.
+        let mut session = open();
+        assert_eq!(
+            session.apply(0, &[add("fx", "mine", 0, &effect_id)]),
+            Err(EditError::UnknownEffect)
+        );
+        cutlass_effects::hold_mine(mine.clone()).unwrap();
+        session
+            .apply(0, &[add("fx", "mine", 0, &effect_id)])
+            .unwrap();
+        let Some(MaterialRef::VideoEffect(effect)) = session.draft().materials.get("m-mine") else {
+            panic!("no effect material");
+        };
+        assert_eq!(effect.effect_id, effect_id);
+        let carried: cutlass_effects::Recipe =
+            serde_json::from_value(effect.cutlass_recipe.clone().unwrap()).unwrap();
+        assert_eq!(carried.passes, mine.passes);
+        // Written and read back, the project still carries it.
+        let json = serde_json::to_string(session.draft()).unwrap();
+        let read: Draft = serde_json::from_str(&json).unwrap();
+        let Some(MaterialRef::VideoEffect(effect)) = read.materials.get("m-mine") else {
+            panic!("no effect material");
+        };
+        assert!(effect.cutlass_recipe.is_some());
     }
 
     #[test]
@@ -386,7 +426,13 @@ mod tests {
                 add("fx", "x", 0, "../recipe/shake"),
                 EditError::UnknownEffect,
             ),
-            (add("main", "x", 0, "recipe/shake"), EditError::TrackKind),
+            (
+                add("main", "x", 0, "recipe/shake"),
+                EditError::RowKind {
+                    row: "video",
+                    wants: "effect",
+                },
+            ),
             (
                 add("fx", "a", 0, "recipe/shake"),
                 EditError::DuplicateSegment,
@@ -504,6 +550,36 @@ mod tests {
         );
     }
 
+    /// A recipe draws from its controls, so a strength on it would be
+    /// stored and never seen: it is refused, and its intensity is set.
+    #[test]
+    fn a_recipe_effect_refuses_a_strength_and_takes_its_intensity() {
+        let mut session = open();
+        session
+            .apply(0, &[add("fx", "grain", 0, "recipe/real-grain")])
+            .unwrap();
+        let before = session.draft().clone();
+        let refused = session
+            .apply(1, &[strength("grain", "grain-2", 0.12)])
+            .unwrap_err();
+        assert!(
+            format!("{refused:?}").contains("RecipeStrength"),
+            "{refused:?}"
+        );
+        assert_eq!(session.draft(), &before);
+        session
+            .apply(
+                1,
+                &[Request::SetEffectControl {
+                    segment_id: SegmentId::new("grain"),
+                    material_id: MaterialId::new("grain-2"),
+                    control: "intensity".to_owned(),
+                    value: 0.12,
+                }],
+            )
+            .unwrap();
+    }
+
     fn strength(segment: &str, material: &str, value: f64) -> Request {
         Request::SetEffectStrength {
             segment_id: SegmentId::new(segment),
@@ -539,13 +615,30 @@ mod tests {
 
     #[test]
     fn a_strength_is_stored_on_the_clip_effect_in_one_undo_step() {
-        let mut session = open();
-        session
-            .apply(0, &[add("fx", "shake", 0, "recipe/shake")])
-            .unwrap();
+        // An effect from another editor's file, not a recipe, keeps a
+        // strength of its own.
+        let mut draft = Draft::empty("draft");
+        draft
+            .materials
+            .video_effects
+            .push(cutlass_model::MaterialVideoEffect {
+                id: MaterialId::new("m-shake"),
+                effect_id: "7012345".to_owned(),
+                value: 1.0,
+                ..cutlass_model::MaterialVideoEffect::default()
+            });
+        let mut row = cutlass_model::Track::main("fx");
+        row.kind = TrackType::Effect;
+        row.segments.push(cutlass_model::Segment::new(
+            "shake",
+            "m-shake",
+            TimeRange::new(0, 1_000_000),
+        ));
+        draft.tracks.push(row);
+        let mut session = Session::open(draft);
         let before = session.draft().clone();
         session
-            .apply(1, &[strength("shake", "unused", 0.25)])
+            .apply(0, &[strength("shake", "unused", 0.25)])
             .unwrap();
         let Some(MaterialRef::VideoEffect(effect)) = session.draft().materials.get("m-shake")
         else {

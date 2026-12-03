@@ -41,7 +41,7 @@ pub fn readers() -> ReaderFactory {
 
 /// FLAC, ALAC, MP3, AC-3, E-AC-3, Opus, Vorbis, WebP and Motion JPEG, the
 /// platform decoders for this OS, then PNG, GIF, JPEG, AAC, AV1, H.264, VP8,
-/// HEVC, MPEG-2, MPEG-4 Visual, PCM and ProRes, in the desktop's order.
+/// VP9, HEVC, MPEG-2, MPEG-4 Visual, PCM and ProRes, in the desktop's order.
 #[must_use]
 pub fn decoders() -> DecodeFactory {
     let mut decoders = DecodeFactory::new();
@@ -58,8 +58,10 @@ pub fn decoders() -> DecodeFactory {
     cutlass_vorbis::register_decoders(&mut decoders);
     cutlass_webp::register_decoders(&mut decoders);
     cutlass_mjpeg::register_decoders(&mut decoders);
+    // A 4:2:0 picture stays in its IOSurface: the preview samples it in
+    // place, and a reader that needs the bytes copies them out once.
     #[cfg(target_vendor = "apple")]
-    cutlass_platform_apple::register_decoders(&mut decoders);
+    cutlass_platform_apple::register_surface_decoders_with(&mut decoders, true);
     // MediaCodec: H.264, HEVC, VP9 and AV1, the phone's hardware first.
     #[cfg(target_os = "android")]
     cutlass_platform_android::register_decoders(&mut decoders);
@@ -70,6 +72,9 @@ pub fn decoders() -> DecodeFactory {
     cutlass_av1::register_decoders(&mut decoders);
     cutlass_h264::register_decoders(&mut decoders);
     cutlass_vp8::register_engine_decoders(&mut decoders);
+    // VP9 beside VP8, after the platform decoders: VideoToolbox and
+    // MediaCodec decode what they accept, and the Rust decoder the rest.
+    cutlass_vp9::register_engine_decoders(&mut decoders);
     // HEVC, MPEG-2 and MPEG-4 Visual in Rust, after the platform decoders.
     // On Apple the platform claims MPEG-4 Visual. Its opener here decodes
     // that codec when the platform opener is absent.
@@ -82,9 +87,10 @@ pub fn decoders() -> DecodeFactory {
 }
 
 /// An ID3v2 tag longer than the header window, which cover art often makes,
-/// is taken as MP3: the demuxer skips the tag and refuses the file when no
-/// Layer III frame follows it. MP3 is registered last, so a family that
-/// names the header itself still wins.
+/// is taken as MP3: [`open_mp3`] opens the file as FLAC when `fLaC` follows
+/// the tag, and the MP3 demuxer otherwise skips the tag and refuses the file
+/// when no Layer III frame follows it. MP3 is registered last, so a family
+/// that names the header itself still wins.
 fn probe_mp3(header: &[u8]) -> ProbeResult {
     let accept = ProbeResult::Accept {
         family: ContainerId::Mp3,
@@ -118,9 +124,16 @@ fn open_adts(path: &Path) -> Result<Box<dyn Demux>, OpenError> {
 }
 
 fn open_mp3(path: &Path) -> Result<Box<dyn Demux>, OpenError> {
-    let file = File::open(path).map_err(|error| OpenError::Source {
+    let source = |error: std::io::Error| OpenError::Source {
         message: error.to_string(),
-    })?;
+    };
+    let mut file = File::open(path).map_err(source)?;
+    let length = file.metadata().map_err(source)?.len();
+    // A FLAC file behind an ID3v2 tag too long for the header window.
+    if cutlass_flac_container::starts_with_flac(&mut file, length) {
+        return open_flac(path);
+    }
+    std::io::Seek::rewind(&mut file).map_err(source)?;
     let demux =
         cutlass_mp3_container::Mp3Demux::open(std::io::BufReader::new(file)).map_err(|error| {
             OpenError::Source {
@@ -222,7 +235,7 @@ mod tests {
     use cutlass_encode::{AudioInput, Encoder, Pcm};
 
     #[test]
-    fn a_flac_file_opens_and_decodes_exactly() {
+    fn a_flac_file_opens_and_decodes_exactly_with_or_without_an_id3v2_tag() {
         let path =
             std::env::temp_dir().join(format!("cutlass-ffi-flac-{}.flac", std::process::id()));
         let rate = 48_000u32;
@@ -268,20 +281,38 @@ mod tests {
         }])
         .expect("finish");
         drop(mux);
+        let bare = std::fs::read(&path).expect("read");
         let readers = super::readers();
-        let info = readers.probe(&path).expect("probe");
-        assert_eq!(info.duration.map(|d| d.0), Some(1_000_000));
-        let mut media = readers.open(&path).expect("open");
-        let pcm = media
-            .audio_from(cutlass_model::Micros(0), 4096)
-            .expect("audio");
-        std::fs::remove_file(&path).expect("remove");
-        let got = pcm.as_f32().expect("f32");
-        assert!(!got.is_empty());
-        for (index, value) in got.iter().enumerate() {
-            let expected = source[index] as f32 / 32_767.0;
-            assert!((value - expected).abs() < 1e-6, "sample {index}");
+        // Bare, then behind an ID3v2 tag that ends inside the probed header
+        // and one that runs past it, as cover art makes.
+        for tag in [0usize, 1_000, 300_000] {
+            let mut bytes = Vec::new();
+            if tag > 0 {
+                let size = u32::try_from(tag).expect("size");
+                bytes.extend(b"ID3\x03\x00\x00");
+                bytes.extend(
+                    (0..4).rev().map(|shift| {
+                        u8::try_from((size >> (7 * shift)) & 0x7F).expect("seven bits")
+                    }),
+                );
+                bytes.resize(10 + tag, 0);
+            }
+            bytes.extend(&bare);
+            std::fs::write(&path, &bytes).expect("write");
+            let info = readers.probe(&path).expect("probe");
+            assert_eq!(info.duration.map(|d| d.0), Some(1_000_000), "tag {tag}");
+            let mut media = readers.open(&path).expect("open");
+            let pcm = media
+                .audio_from(cutlass_model::Micros(0), 4096)
+                .expect("audio");
+            let got = pcm.as_f32().expect("f32");
+            assert!(!got.is_empty());
+            for (index, value) in got.iter().enumerate() {
+                let expected = source[index] as f32 / 32_767.0;
+                assert!((value - expected).abs() < 1e-6, "tag {tag}: sample {index}");
+            }
         }
+        std::fs::remove_file(&path).expect("remove");
     }
 
     /// A raw AAC file opens, has the length of its frames, and a seek into
@@ -698,6 +729,51 @@ mod tests {
             }
         }
         assert_eq!(times, (0..8).collect::<Vec<i64>>());
+    }
+
+    /// The phone plays VP9: the platform decoder where it takes the stream,
+    /// else the Rust one, gives every picture of a libvpx stream once, in
+    /// order. Where no platform decoder is registered the pictures are the
+    /// ones FFmpeg decoded.
+    #[test]
+    fn the_phone_decodes_vp9() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../codecs/vp9/fixtures");
+        let mut phone = super::decoders()
+            .open(&CodecParams::video(CodecId::Vp9, 64, 64))
+            .expect("phone");
+        assert_eq!(phone.codec(), CodecId::Vp9);
+        let mut pictures = Vec::new();
+        for index in 0..8 {
+            let frame =
+                std::fs::read(root.join(format!("vp9_altref64_{index}.bin"))).expect("fixture");
+            let packet = cutlass_decode::Packet::video(frame, index, 1, 30, index == 0);
+            pictures.extend(phone.push(&packet).expect("push"));
+        }
+        pictures.extend(phone.drain().expect("drain"));
+        let pictures: Vec<_> = pictures
+            .iter()
+            .filter_map(|output| match output {
+                Output::Picture(picture) => Some(picture),
+                Output::Audio(_) => None,
+            })
+            .collect();
+        let times: Vec<i64> = pictures.iter().map(|picture| picture.pts()).collect();
+        assert_eq!(times, (0..8).collect::<Vec<i64>>());
+        for picture in &pictures {
+            assert_eq!((picture.info().width, picture.info().height), (64, 64));
+        }
+        #[cfg(not(any(target_vendor = "apple", target_os = "android")))]
+        {
+            let want = std::fs::read(root.join("vp9_altref64.yuv")).expect("reference");
+            let mut got = Vec::new();
+            for picture in &pictures {
+                let cutlass_decode::PictureSamples::Cpu(samples) = picture.samples() else {
+                    panic!("the rust decoder returns cpu samples");
+                };
+                got.extend_from_slice(samples);
+            }
+            assert_eq!(got, want);
+        }
     }
 
     /// A lossless 1x1 WebP of one opaque red pixel, as `cwebp -lossless` 1.6.0

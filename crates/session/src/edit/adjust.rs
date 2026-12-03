@@ -26,7 +26,7 @@ pub fn add_adjustment(
     }
     if let Some(track) = draft.tracks.iter().find(|track| &track.id == track_id) {
         if !matches!(track.kind, TrackType::Adjust) {
-            return Err(EditError::TrackKind);
+            return Err(super::track::wrong_row(&track.kind, &TrackType::Adjust));
         }
         ensure_unlocked(track.attribute)?;
     } else {
@@ -60,7 +60,7 @@ pub fn add_filter(
     }
     if let Some(track) = draft.tracks.iter().find(|track| &track.id == track_id) {
         if !matches!(track.kind, TrackType::Filter) {
-            return Err(EditError::TrackKind);
+            return Err(super::track::wrong_row(&track.kind, &TrackType::Filter));
         }
         ensure_unlocked(track.attribute)?;
     } else {
@@ -231,7 +231,10 @@ mod tests {
                 &MaterialId::new("adj2"),
                 TimeRange::new(0, 1),
             ),
-            Err(EditError::TrackKind)
+            Err(EditError::RowKind {
+                row: "video",
+                wants: "adjustment"
+            })
         ));
         assert!(matches!(
             add_adjustment(

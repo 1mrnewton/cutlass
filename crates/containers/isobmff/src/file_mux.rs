@@ -1,15 +1,23 @@
 //! An MP4 written through the workspace mux trait, for export.
 //!
-//! Packets go straight to the file after `mdat` and the index follows at
-//! finish, so a long export does not hold its packets in memory. Each
+//! [`Mp4Mux::new`] and [`Mp4Mux::with_brand`] write packets straight to the
+//! file after `mdat` and the index at finish, so a long export does not
+//! hold its packets in memory. [`Mp4Mux::with_options`] can also put the
+//! index first (fast start) and keep the file readable while it grows
+//! (recoverable), on an output that can be read back such as
+//! [`MovieFile`]. Each
 //! track's codec configuration may arrive with its first packet, as encoders
 //! hand it over; it is written in the index at the end. An AAC
 //! configuration wrapped in an MPEG-4 ES descriptor, as Apple's encoder
 //! gives it, is unwrapped to the bare AudioSpecificConfig MP4 stores. An
 //! Opus configuration may be an `OpusHead` or a `dOps` body; the file
-//! stores `dOps`, and an edit that starts play after the pre-skip.
+//! stores `dOps`, and an edit that starts play after the pre-skip. An AAC,
+//! AC-3 or E-AC-3 track whose encoder reports its delay gets an edit that
+//! starts play after it.
 
-use std::io::{Seek, Write};
+use std::fs::File;
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
+use std::path::Path;
 
 use cutlass_codec::{CodecId as Id, ContainerId, Packet, StreamCodec, Timescale};
 use cutlass_container::{
@@ -20,7 +28,7 @@ use cutlass_container::{
 use crate::legacy::{
     self, CodecId, ColorTags, Error, SampleFormat, StreamParams, Timescale as BoxScale,
 };
-use crate::mux::{FileBrand, IsoBmffMux, MuxOptions};
+use crate::mux::{FileBrand, IsoBmffMux, MuxOptions, SampleIn};
 
 /// One track: the id handed out, the box writer's id, and the next decode
 /// time in the track's timescale.
@@ -33,18 +41,126 @@ struct Track {
     next: i64,
     /// A ProRes track whose `colr` box still waits for its first frame.
     color_from_frame: bool,
-    /// The last gapless trim an AC-3 or E-AC-3 encoder handed over.
+    /// The last gapless trim an AAC, AC-3 or E-AC-3 encoder handed over.
     trim: Option<Trim>,
 }
 
-/// An MP4 file written as packets arrive, with its index at the end.
+/// How [`Mp4Mux::with_options`] lays the file out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mp4Options {
+    pub brand: FileBrand,
+    /// Put the index before the media, so a player can start on the first
+    /// bytes of a download. The media is written first and moved up at
+    /// finish, a block at a time.
+    pub fast_start: bool,
+    /// Write the file as fragments while packets arrive and make it a
+    /// normal movie at finish. A process that dies first leaves a file
+    /// that plays up to its last whole fragment.
+    pub recoverable: bool,
+    /// Creation time in seconds since 1970-01-01 UTC. `None` writes none.
+    pub creation_time: Option<u64>,
+}
+
+impl Default for Mp4Options {
+    /// Index first, recoverable, no creation time.
+    fn default() -> Self {
+        Self {
+            brand: FileBrand::Mp4,
+            fast_start: true,
+            recoverable: true,
+            creation_time: None,
+        }
+    }
+}
+
+/// A file a movie is written to: buffered for writing, and readable, so a
+/// muxer can move what it wrote. [`Mp4Mux::with_options`] takes one.
+#[derive(Debug)]
+pub struct MovieFile {
+    inner: BufWriter<File>,
+}
+
+impl MovieFile {
+    /// Creates `path`, or empties it, open for reading and writing.
+    pub fn create(path: &Path) -> std::io::Result<Self> {
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(path)?;
+        Ok(Self::new(BufWriter::new(file)))
+    }
+
+    /// Wraps a file that was opened for reading and writing.
+    #[must_use]
+    pub fn new(inner: BufWriter<File>) -> Self {
+        Self { inner }
+    }
+
+    #[must_use]
+    pub fn into_inner(self) -> BufWriter<File> {
+        self.inner
+    }
+}
+
+impl Write for MovieFile {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.inner.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl Seek for MovieFile {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(to)
+    }
+}
+
+impl Read for MovieFile {
+    /// Reads at the file position, after what is buffered is written.
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.flush()?;
+        self.inner.get_mut().read(bytes)
+    }
+}
+
+/// An MP4 file written as packets arrive.
 pub struct Mp4Mux<W: Write + Seek> {
     inner: IsoBmffMux<W>,
     brand: FileBrand,
+    index: IndexPlace,
     tracks: Vec<Track>,
     status: MuxStatus,
     payload: u64,
     failure: Option<MuxError>,
+}
+
+impl<W: Read + Write + Seek> Mp4Mux<W> {
+    /// A file laid out as `options` say, on an output that can be read
+    /// back, which fast start needs to move the media behind the index.
+    #[must_use]
+    pub fn with_options(writer: W, options: Mp4Options) -> Self {
+        let inner = IsoBmffMux::with_reader(
+            writer,
+            MuxOptions {
+                brand: options.brand,
+                moov_at_end: !options.fast_start,
+                recoverable: options.recoverable,
+                creation_time: options.creation_time,
+                ..MuxOptions::default()
+            },
+        );
+        let index = if options.fast_start {
+            IndexPlace::Start
+        } else {
+            IndexPlace::End
+        };
+        Self::over(inner, options.brand, index)
+    }
 }
 
 impl<W: Write + Seek> Mp4Mux<W> {
@@ -53,17 +169,22 @@ impl<W: Write + Seek> Mp4Mux<W> {
         Self::with_brand(writer, FileBrand::Mp4)
     }
 
-    /// A file of brand `brand`: `Mov` writes a QuickTime movie, `M4a` a
-    /// sound-only MPEG-4 file.
+    /// A file of brand `brand`, with its index at the end: `Mov` writes a
+    /// QuickTime movie, `M4a` a sound-only MPEG-4 file.
     #[must_use]
     pub fn with_brand(writer: W, brand: FileBrand) -> Self {
         let options = MuxOptions {
             brand,
             ..MuxOptions::default()
         };
+        Self::over(IsoBmffMux::new(writer, options), brand, IndexPlace::End)
+    }
+
+    fn over(inner: IsoBmffMux<W>, brand: FileBrand, index: IndexPlace) -> Self {
         Self {
-            inner: IsoBmffMux::new(writer, options),
+            inner,
             brand,
+            index,
             tracks: Vec::new(),
             status: MuxStatus::Building,
             payload: 0,
@@ -301,62 +422,6 @@ fn pcm_entry(extradata: &[u8]) -> Result<(u16, SampleFormat), MuxError> {
     })
 }
 
-/// The AudioSpecificConfig inside an MPEG-4 ES descriptor, or `config` as
-/// it is when it is already bare. A bare config cannot start with the ES
-/// descriptor tag 3: that would be an audio object type of 0.
-fn bare_asc(config: &[u8]) -> Result<Vec<u8>, MuxError> {
-    if config.first() != Some(&0x03) {
-        return Ok(config.to_vec());
-    }
-    let mut at = 0;
-    while at < config.len() {
-        let tag = config[at];
-        at += 1;
-        let mut length = 0_usize;
-        for _ in 0..4 {
-            let byte = *config
-                .get(at)
-                .ok_or_else(|| rejected("short ES descriptor"))?;
-            at += 1;
-            length = (length << 7) | usize::from(byte & 0x7F);
-            if byte & 0x80 == 0 {
-                break;
-            }
-        }
-        match tag {
-            // ES descriptor: id and flags, then the descriptors inside.
-            0x03 => {
-                let flags = *config
-                    .get(at + 2)
-                    .ok_or_else(|| rejected("short ES descriptor"))?;
-                at += 3;
-                if flags & 0x80 != 0 {
-                    at += 2;
-                }
-                if flags & 0x40 != 0 {
-                    let url = *config
-                        .get(at)
-                        .ok_or_else(|| rejected("short ES descriptor"))?;
-                    at += 1 + usize::from(url);
-                }
-                if flags & 0x20 != 0 {
-                    at += 2;
-                }
-            }
-            // Decoder config: thirteen fixed bytes, then the specific info.
-            0x04 => at += 13,
-            0x05 => {
-                return config
-                    .get(at..at + length)
-                    .map(<[u8]>::to_vec)
-                    .ok_or_else(|| rejected("short ES descriptor"));
-            }
-            _ => at += length,
-        }
-    }
-    Err(rejected("the ES descriptor has no AudioSpecificConfig"))
-}
-
 impl<W: Write + Seek> Mux for Mp4Mux<W> {
     fn family(&self) -> ContainerId {
         ContainerId::Isobmff
@@ -410,19 +475,17 @@ impl<W: Write + Seek> Mux for Mp4Mux<W> {
                     .map_err(|error| self.fail(boxed(error)))?;
             }
         }
-        legacy::Mux::write_packet(
-            &mut self.inner,
-            &legacy::Packet {
+        self.inner
+            .write_sample(&SampleIn {
                 track_id: track.boxed,
-                payload: packet.bytes().to_vec(),
+                payload: packet.bytes(),
                 dts: track.next,
                 pts,
                 duration: span,
-                timescale: BoxScale(track.timescale.ticks_per_second()),
+                timescale: track.timescale.ticks_per_second(),
                 keyframe: packet.keyframe(),
-            },
-        )
-        .map_err(|error| self.fail(boxed(error)))?;
+            })
+            .map_err(|error| self.fail(boxed(error)))?;
         self.tracks[index].next = track.next.saturating_add(duration);
         self.payload = self
             .payload
@@ -477,7 +540,7 @@ impl<W: Write + Seek> Mux for Mp4Mux<W> {
         self.status = MuxStatus::Finished;
         Ok(FinishedMux::complete(
             durations.to_vec(),
-            IndexPlace::End,
+            self.index,
             MuxMode::Progressive,
             false,
             Vec::new(),
@@ -493,7 +556,9 @@ impl<W: Write + Seek> Mux for Mp4Mux<W> {
         self.building()?;
         let index = self.track(track.get()).map_err(|error| self.fail(error))?;
         let stored = match self.tracks[index].codec {
-            CodecId::Aac => bare_asc(config).map_err(|error| self.fail(error))?,
+            CodecId::Aac => {
+                cutlass_container::bare_aac_config(config).map_err(|error| self.fail(error))?
+            }
             CodecId::Opus => crate::opus::dops(config)
                 .ok_or_else(|| self.fail(rejected("Opus configuration is not an OpusHead")))?,
             _ => config.to_vec(),
@@ -503,7 +568,7 @@ impl<W: Write + Seek> Mux for Mp4Mux<W> {
             .map_err(|error| self.fail(boxed(error)))
     }
 
-    /// AC-3 and E-AC-3 keep the encoder delay and the trailing padding
+    /// AAC, AC-3 and E-AC-3 keep the encoder delay and the trailing padding
     /// inside the frame durations. The edit written at finish skips the
     /// delay and ends before the padding. Opus already shortens its last
     /// packet and writes its pre-skip from the head, so this trim is not
@@ -511,7 +576,10 @@ impl<W: Write + Seek> Mux for Mp4Mux<W> {
     fn set_trim(&mut self, track: TrackId, trim: Trim) -> Result<(), MuxError> {
         self.building()?;
         let index = self.track(track.get()).map_err(|error| self.fail(error))?;
-        if matches!(self.tracks[index].codec, CodecId::Ac3 | CodecId::Eac3) {
+        if matches!(
+            self.tracks[index].codec,
+            CodecId::Aac | CodecId::Ac3 | CodecId::Eac3
+        ) {
             self.tracks[index].trim = Some(trim);
         }
         Ok(())
@@ -527,7 +595,7 @@ mod tests {
     };
     use cutlass_container::{Mux, NewStream, TrackDuration, Trim};
 
-    use super::{Mp4Mux, bare_asc};
+    use super::Mp4Mux;
     use crate::mux::FileBrand;
 
     fn packet(stream: u32, data: Vec<u8>, pts: i64, duration: i64, scale: u32) -> Packet {
@@ -940,6 +1008,222 @@ mod tests {
         let edit = stream.edits()[0];
         assert_eq!(edit.media_time(), Some(312));
         assert_eq!(edit.duration(), 2000);
+    }
+
+    /// An M4A with one sound track of `packets` 1024-tick packets and no
+    /// edit list, as `afconvert` writes it. `note` is the text of an
+    /// `iTunSMPB` item in `moov/udta/meta/ilst`, the only place such a file
+    /// states its priming.
+    fn noted_m4a(codec: Id, packets: i64, tracks: usize, note: Option<&str>) -> Vec<u8> {
+        let mut mux = Mp4Mux::with_options(Cursor::new(Vec::new()), index_last());
+        let sounds: Vec<_> = (0..tracks)
+            .map(|_| {
+                let extradata = if codec == Id::Aac {
+                    vec![0x11, 0x90]
+                } else {
+                    Vec::new()
+                };
+                mux.add_stream(NewStream {
+                    params: StreamParams::try_audio(
+                        StreamCodec::Known(codec),
+                        48_000,
+                        2,
+                        extradata,
+                    )
+                    .unwrap(),
+                    timescale: Timescale::new(48_000),
+                    language: None,
+                })
+                .unwrap()
+            })
+            .collect();
+        let mut ends = Vec::new();
+        for sound in sounds {
+            for index in 0..packets {
+                let data = vec![0x0B, 0x77, 0x21];
+                mux.write_packet(&packet(sound.get(), data, index * 1024, 1024, 48_000))
+                    .unwrap();
+            }
+            ends.push(TrackDuration {
+                track: sound,
+                timescale: Timescale::new(48_000),
+                ticks: packets * 1024,
+            });
+        }
+        mux.finish(&ends).unwrap();
+        let bytes = mux.into_writer().unwrap().into_inner();
+        match note {
+            Some(note) => with_user_data(bytes, &smpb_udta(note)),
+            None => bytes,
+        }
+    }
+
+    /// An M4A whose `moov` is the last box, so user data can be added to it
+    /// without moving a chunk.
+    fn index_last() -> super::Mp4Options {
+        super::Mp4Options {
+            brand: FileBrand::M4a,
+            fast_start: false,
+            recoverable: false,
+            creation_time: None,
+        }
+    }
+
+    fn boxed(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut out = u32::try_from(payload.len() + 8)
+            .unwrap()
+            .to_be_bytes()
+            .to_vec();
+        out.extend(kind);
+        out.extend(payload);
+        out
+    }
+
+    /// `udta/meta/ilst/----` with `mean`, `name` and `data`, as iTunes and
+    /// `afconvert` lay out the `iTunSMPB` item.
+    fn smpb_udta(note: &str) -> Vec<u8> {
+        let mut item = boxed(b"mean", b"\0\0\0\0com.apple.iTunes");
+        item.extend(boxed(b"name", b"\0\0\0\0iTunSMPB"));
+        let mut data = b"\0\0\0\x01\0\0\0\0".to_vec();
+        data.extend(note.as_bytes());
+        item.extend(boxed(b"data", &data));
+        let mut hdlr = vec![0; 8];
+        hdlr.extend(b"mdirappl");
+        hdlr.extend([0; 9]);
+        let mut meta = vec![0; 4];
+        meta.extend(boxed(b"hdlr", &hdlr));
+        meta.extend(boxed(b"ilst", &boxed(b"----", &item)));
+        boxed(b"udta", &boxed(b"meta", &meta))
+    }
+
+    /// `bytes` with `udta` as the last child of its `moov`. The movie box
+    /// is the file's last, so no chunk offset moves.
+    fn with_user_data(mut bytes: Vec<u8>, udta: &[u8]) -> Vec<u8> {
+        let mut at = 0;
+        loop {
+            let mut size = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+            if size == 1 {
+                // A 64-bit size, as the media box has.
+                let large = u64::from_be_bytes(bytes[at + 8..at + 16].try_into().unwrap());
+                size = usize::try_from(large).unwrap();
+            }
+            if &bytes[at + 4..at + 8] == b"moov" {
+                assert_eq!(at + size, bytes.len(), "moov is not last");
+                let grown = u32::try_from(size + udta.len()).unwrap();
+                bytes[at..at + 4].copy_from_slice(&grown.to_be_bytes());
+                bytes.extend(udta);
+                return bytes;
+            }
+            at += size;
+        }
+    }
+
+    /// The note `afconvert` writes for 2112 priming samples, 704 of padding
+    /// and `valid` between them.
+    fn smpb(valid: u64) -> String {
+        format!(" 00000000 00000840 000002C0 {valid:016X} 00000000 00000000")
+    }
+
+    /// An AAC track with no edit list takes its priming and padding from
+    /// the `iTunSMPB` note: an edit over the valid samples and the same
+    /// counts as trim. Packet times stay the file's.
+    #[test]
+    fn an_itunsmpb_note_is_the_edit_of_an_aac_track_without_one() {
+        // Eight packets: 2112 priming, 5376 valid, 704 padding.
+        let plain = noted_m4a(Id::Aac, 8, 1, None);
+        let file = crate::IsoBmffFile::open(Cursor::new(plain.clone())).unwrap();
+        let stream = &cutlass_container::Demux::streams(&file)[0];
+        assert!(stream.edits().is_empty());
+        assert_eq!(stream.trim(), Trim::default());
+
+        let noted = noted_m4a(Id::Aac, 8, 1, Some(&smpb(5_376)));
+        let file = crate::IsoBmffFile::open(Cursor::new(noted.clone())).unwrap();
+        let stream = &cutlass_container::Demux::streams(&file)[0];
+        assert_eq!(stream.edits().len(), 1);
+        let edit = stream.edits()[0];
+        assert_eq!(edit.media_time(), Some(2_112));
+        assert_eq!(edit.duration(), 5_376);
+        assert_eq!(edit.rate_numerator(), edit.rate_denominator());
+        assert_eq!(stream.trim(), Trim::new(Some(2_112), Some(704)));
+        assert_eq!(
+            cutlass_container::Demux::indexed_end(&file, stream.id()),
+            Some(8 * 1024)
+        );
+        assert_eq!(packets(noted), packets(plain));
+    }
+
+    /// A note that does not add up to the track's samples is stale, a note
+    /// beside two sound tracks names neither, and FFmpeg skips priming for
+    /// AAC alone: each leaves the track as the file has it. Broken user
+    /// data never stops the file from opening.
+    #[test]
+    fn an_itunsmpb_note_that_does_not_fit_is_left_alone() {
+        let untouched = |bytes: Vec<u8>| {
+            let file = crate::IsoBmffFile::open(Cursor::new(bytes)).unwrap();
+            for stream in cutlass_container::Demux::streams(&file) {
+                assert!(stream.edits().is_empty());
+                assert_eq!(stream.trim(), Trim::default());
+            }
+        };
+        untouched(noted_m4a(Id::Aac, 8, 1, Some(&smpb(5_375))));
+        untouched(noted_m4a(Id::Aac, 8, 1, Some(&smpb(u64::MAX))));
+        untouched(noted_m4a(Id::Aac, 8, 2, Some(&smpb(5_376))));
+        untouched(noted_m4a(Id::Ac3, 8, 1, Some(&smpb(5_376))));
+        untouched(noted_m4a(Id::Aac, 8, 1, Some(" 00000000 0000zz40")));
+        // A count that trims nothing is no edit.
+        let zeros = format!(" 00000000 00000000 00000000 {:016X}", 8 * 1024);
+        untouched(noted_m4a(Id::Aac, 8, 1, Some(&zeros)));
+        // User data cut short inside the note.
+        let plain = noted_m4a(Id::Aac, 8, 1, None);
+        let mut udta = smpb_udta(&smpb(5_376));
+        udta.truncate(udta.len() - 30);
+        let size = u32::try_from(udta.len()).unwrap();
+        udta[..4].copy_from_slice(&size.to_be_bytes());
+        untouched(with_user_data(plain, &udta));
+    }
+
+    /// A track that has an edit list keeps it: the note beside it is not
+    /// read into the track.
+    #[test]
+    fn an_edit_list_wins_over_an_itunsmpb_note() {
+        let mut mux = Mp4Mux::with_options(Cursor::new(Vec::new()), index_last());
+        let sound = mux
+            .add_stream(NewStream {
+                params: StreamParams::try_audio(
+                    StreamCodec::Known(Id::Aac),
+                    48_000,
+                    2,
+                    vec![0x11, 0x90],
+                )
+                .unwrap(),
+                timescale: Timescale::new(48_000),
+                language: None,
+            })
+            .unwrap();
+        mux.set_trim(sound, Trim::new(Some(1_024), Some(96)))
+            .unwrap();
+        for index in 0..8 {
+            let data = vec![0x0B, 0x77, 0x21];
+            mux.write_packet(&packet(sound.get(), data, index * 1024, 1024, 48_000))
+                .unwrap();
+        }
+        mux.finish(&[TrackDuration {
+            track: sound,
+            timescale: Timescale::new(48_000),
+            ticks: 8 * 1024,
+        }])
+        .unwrap();
+        let plain = mux.into_writer().unwrap().into_inner();
+        let edits = |bytes: Vec<u8>| {
+            let file = crate::IsoBmffFile::open(Cursor::new(bytes)).unwrap();
+            let stream = &cutlass_container::Demux::streams(&file)[0];
+            (stream.edits().to_vec(), stream.trim())
+        };
+        let (before, trim) = edits(plain.clone());
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].media_time(), Some(1_024));
+        let noted = with_user_data(plain, &smpb_udta(&smpb(5_376)));
+        assert_eq!(edits(noted), (before, trim));
     }
 
     /// AC-3 and E-AC-3 frame durations include the encoder delay and the
@@ -1484,22 +1768,6 @@ mod tests {
         let stream = &cutlass_container::Demux::streams(&file)[0];
         assert_eq!(stream.params().codec(), &StreamCodec::Known(Id::Mpeg2));
         assert!(stream.params().extradata().is_empty());
-    }
-
-    #[test]
-    fn an_es_descriptor_gives_up_its_audio_specific_config() {
-        // AAC LC, 48 kHz, stereo.
-        let asc = [0x11, 0x90];
-        assert_eq!(bare_asc(&asc).unwrap(), asc);
-        let mut decoder = vec![0x40, 0x15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-        decoder.extend([0x05, 0x02, 0x11, 0x90]);
-        let mut es = vec![0x03, 0x80, 0x80, 0x80, 0x19, 0x00, 0x00, 0x00];
-        es.extend([0x04, u8::try_from(decoder.len()).unwrap()]);
-        es.extend(&decoder);
-        es.extend([0x06, 0x01, 0x02]);
-        assert_eq!(bare_asc(&es).unwrap(), asc);
-        assert!(bare_asc(&[0x03, 0x05]).is_err());
-        assert!(bare_asc(&[0x03, 0x02, 0x00, 0x00, 0x00]).is_err());
     }
 
     /// The payload of the first `kind` box among the boxes in `bytes`.

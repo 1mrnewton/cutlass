@@ -616,6 +616,19 @@ val ToolKind.icon: String
         ToolKind.DRAW -> "draw"
         ToolKind.VIDEO_EFFECTS -> "plugin"
         ToolKind.SHAPE_STYLE -> "shapes"
+        ToolKind.BASIC -> "basic"
+        ToolKind.LAYERS -> "layers"
+        ToolKind.MULTI_SELECT -> "multiSelect"
+        ToolKind.DESELECT_ALL -> "deselectAll"
+        ToolKind.EFFECT_SETTINGS -> "settings"
+        ToolKind.CHROMA_KEY -> "chromaKey"
+        ToolKind.STABILIZE -> "stabilize"
+        ToolKind.TEMPLATE, ToolKind.TEMPLATE_MARK -> "templates"
+        ToolKind.COMPOUND -> "compound"
+        ToolKind.OPEN_COMPOUND -> "openCompound"
+        ToolKind.UNGROUP -> "ungroup"
+        ToolKind.CAPTION_LIST -> "subtitles"
+        ToolKind.CAPTION_PRESETS -> "captionPresets"
     }
 
 /** Rust's question before the speech model's download. */

@@ -39,6 +39,7 @@ mod speed;
 mod stable;
 mod stage;
 mod strip;
+mod template;
 mod text;
 mod text_catalog;
 mod timeline;
@@ -115,6 +116,7 @@ pub use speed::{PhoneSpeed, PhoneSpeedPreset, speed_presets};
 pub use stable::PhoneSteadying;
 pub use stage::PhoneStage;
 pub use strip::{PhoneFilm, PhoneTick, PhoneTile, PhoneWave, Strip};
+pub use template::PhoneTemplateMark;
 pub use text::{
     NEW_TEXT_LENGTH, PhoneFont, PhoneFontAxis, PhonePattern, PhoneText, PhoneTextStyle,
     TEXT_COLORS, TEXT_STYLE_RANGES, TextStyleChange, TextStyleRanges,

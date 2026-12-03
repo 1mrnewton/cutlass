@@ -1338,7 +1338,7 @@ fn record_with(record: &RawMaterial) -> FollowWith {
 }
 
 /// A `video_tracking` record's path, in canvas units.
-fn record_path(record: &RawMaterial) -> Option<TrackPath> {
+pub(super) fn record_path(record: &RawMaterial) -> Option<TrackPath> {
     let mode = match record.fields.get("tracker_type").and_then(|v| v.as_i64()) {
         Some(1) => TrackMode::Plane,
         _ => TrackMode::Object,

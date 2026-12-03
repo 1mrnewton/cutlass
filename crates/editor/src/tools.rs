@@ -96,6 +96,7 @@ pub enum ToolId {
     /// Steady a shaky video.
     Stabilize,
     Template,
+    TemplateMark,
 }
 
 /// A tool as a bar shows it.
@@ -167,6 +168,7 @@ const MAIN_CLIP: &[Tool] = &[
     ready(T::Replace, "Replace"),
     ready(T::Unlink, "Link"),
     ready(T::MultiSelect, "Multi-select"),
+    ready(T::TemplateMark, "Template mark"),
 ];
 
 const OVERLAY_CLIP: &[Tool] = &[
@@ -194,6 +196,7 @@ const OVERLAY_CLIP: &[Tool] = &[
     ready(T::Replace, "Replace"),
     ready(T::Unlink, "Link"),
     ready(T::MultiSelect, "Multi-select"),
+    ready(T::TemplateMark, "Template mark"),
 ];
 
 const AUDIO_CLIP: &[Tool] = &[
@@ -208,6 +211,7 @@ const AUDIO_CLIP: &[Tool] = &[
     ready(T::Replace, "Replace"),
     ready(T::Unlink, "Link"),
     ready(T::MultiSelect, "Multi-select"),
+    ready(T::TemplateMark, "Template mark"),
 ];
 
 const TEXT_CLIP: &[Tool] = &[
@@ -220,6 +224,7 @@ const TEXT_CLIP: &[Tool] = &[
     ready(T::Duplicate, "Duplicate"),
     ready(T::Unlink, "Link"),
     ready(T::MultiSelect, "Multi-select"),
+    ready(T::TemplateMark, "Template mark"),
 ];
 
 const FILTER_CLIP: &[Tool] = &[

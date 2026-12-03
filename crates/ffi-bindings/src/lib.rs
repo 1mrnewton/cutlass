@@ -1361,6 +1361,7 @@ pub enum ToolKind {
     ChromaKey,
     Stabilize,
     Template,
+    TemplateMark,
     DeselectAll,
 }
 
@@ -1481,6 +1482,7 @@ fn tool_kind(id: cutlass_ffi::ToolId) -> ToolKind {
         T::ChromaKey => ToolKind::ChromaKey,
         T::Stabilize => ToolKind::Stabilize,
         T::Template => ToolKind::Template,
+        T::TemplateMark => ToolKind::TemplateMark,
         T::DeselectAll => ToolKind::DeselectAll,
     }
 }

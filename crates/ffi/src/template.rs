@@ -400,6 +400,8 @@ mod tests {
         let clip = SegmentId::new("template-clip-1");
         let view = host.template_view(&clip).unwrap();
         assert_eq!(view.name, "Mine");
+        let name = host.lanes()[0].clips[0].name.clone();
+        assert_eq!(name, "Mine · 1 clip to be replaced");
         assert_eq!(host.clip_bar(&clip), Some(crate::Bar::TemplateClip));
         assert_eq!(view.slots.len(), 1);
         assert_eq!(view.unfilled, 1);

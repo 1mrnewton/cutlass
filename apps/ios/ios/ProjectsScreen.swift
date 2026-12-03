@@ -43,6 +43,12 @@ struct ProjectsScreen: View {
     /// The project waiting for its delete to be confirmed.
     @State private var deleting: ProjectSummary?
     @State private var showsAbout = false
+    @State private var templates: [TemplateSummary] = []
+    /// The project being saved as a template, and the name typed so far.
+    @State private var templating: ProjectSummary?
+    @State private var templateName = ""
+    /// The template waiting for its delete to be confirmed.
+    @State private var deletingTemplate: TemplateSummary?
 
     private let columns = [GridItem(.adaptive(minimum: 160), spacing: 12)]
 
@@ -73,6 +79,28 @@ struct ProjectsScreen: View {
                         Text(failure)
                             .font(.footnote)
                             .foregroundStyle(.red)
+                    }
+                    if !templates.isEmpty {
+                        Text("Templates")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Palette.text)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 12) {
+                                ForEach(templates, id: \.path) { template in
+                                    Button { use(template) } label: { TemplateCard(template: template) }
+                                        .buttonStyle(.plain)
+                                        .contextMenu {
+                                            Button(role: .destructive) { deletingTemplate = template } label: {
+                                                Label("Delete", image: HugeIcon.asset("delete"))
+                                            }
+                                        }
+                                        .accessibilityHint("Starts a new project from this template")
+                                }
+                            }
+                        }
+                        Text("Projects")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Palette.text)
                     }
                     if projects.isEmpty {
                         Text("No projects yet.")
@@ -123,6 +151,31 @@ struct ProjectsScreen: View {
         } message: { _ in
             Text("The project and its imported media are removed from this phone.")
         }
+        .alert(
+            "Save as template",
+            isPresented: Binding(get: { templating != nil }, set: { if !$0 { templating = nil } }),
+            presenting: templating
+        ) { project in
+            TextField("Name", text: $templateName)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") { saveTemplate(project) }
+        } message: { _ in
+            Text("Clips marked Replaceable become the places to fill.")
+        }
+        .confirmationDialog(
+            "Delete \(deletingTemplate?.name ?? "")?",
+            isPresented: Binding(
+                get: { deletingTemplate != nil }, set: { if !$0 { deletingTemplate = nil } }),
+            titleVisibility: .visible,
+            presenting: deletingTemplate
+        ) { template in
+            Button("Delete", role: .destructive) {
+                change { try deleteTemplate(root: Places.root, template: template.path) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Projects made from it keep their clips.")
+        }
         .sheet(isPresented: $showsAbout) { AboutSheet() }
     }
 
@@ -134,6 +187,10 @@ struct ProjectsScreen: View {
         Button { duplicate(project) } label: {
             Label("Duplicate", image: HugeIcon.asset("duplicate"))
         }
+        Button {
+            templateName = project.name
+            templating = project
+        } label: { Label("Save as template", image: HugeIcon.asset("templates")) }
         Button(role: .destructive) { deleting = project } label: {
             Label("Delete", image: HugeIcon.asset("delete"))
         }
@@ -167,6 +224,29 @@ struct ProjectsScreen: View {
 
     private func reload() {
         projects = listProjects(root: Places.root)
+        templates = listTemplates(root: Places.root)
+    }
+
+    private func saveTemplate(_ project: ProjectSummary) {
+        let name = templateName
+        change {
+            _ = try saveAsTemplate(
+                root: Places.root, project: project.path, name: name, category: "Mine")
+        }
+    }
+
+    /// Start a new project from the template and open it.
+    private func use(_ template: TemplateSummary) {
+        do {
+            let path = try useTemplate(root: Places.root, template: template.path)
+            failure = nil
+            reload()
+            if let made = projects.first(where: { $0.path == path }) { onOpen(made) }
+        } catch let EditorError.Failed(message) {
+            failure = message
+        } catch {
+            failure = error.localizedDescription
+        }
     }
 
     private func newProject() {
@@ -267,6 +347,28 @@ struct ProjectCard: View {
         formatter.timeZone = TimeZone(identifier: "UTC")
         return formatter
     }()
+}
+
+/// One saved template: its name, how many places it has and its length.
+struct TemplateCard: View {
+    let template: TemplateSummary
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(template.name)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Palette.text)
+                .lineLimit(1)
+            Text("\(template.slots) \(template.slots == 1 ? "clip" : "clips")  \(ProjectCard.length(template.durationUs))")
+                .font(.caption)
+                .foregroundStyle(Palette.muted)
+        }
+        .frame(width: 150, alignment: .topLeading)
+        .padding(12)
+        .background(Palette.bar, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Palette.accent.opacity(0.5), lineWidth: 1))
+        .contentShape(RoundedRectangle(cornerRadius: 12))
+    }
 }
 
 /// The desktop's colors for the launch screen.

@@ -100,6 +100,16 @@ fn clip_name(draft: &Draft, segment: &Segment) -> String {
             text.words().unwrap_or_default().into_owned()
         }
         Some(MaterialRef::VideoEffect(effect)) if !effect.name.is_empty() => effect.name.clone(),
+        // A template says how many of its clips are still to be replaced;
+        // a compound clip shows its name.
+        Some(MaterialRef::Draft(inner)) => {
+            match cutlass_editor::template_badge(draft, &segment.id) {
+                Some(badge) if !inner.name.is_empty() => format!("{} · {badge}", inner.name),
+                Some(badge) => badge,
+                None if !inner.name.is_empty() => inner.name.clone(),
+                None => segment.id.as_str().to_owned(),
+            }
+        }
         Some(MaterialRef::Shape(shape)) if !shape.name.is_empty() => shape.name.clone(),
         // A filter carries its name; an adjustment layer has none.
         Some(MaterialRef::Effect(effect)) if !effect.name.is_empty() => effect.name.clone(),

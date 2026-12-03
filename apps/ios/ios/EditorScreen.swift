@@ -39,7 +39,7 @@ struct EditorScreen: View {
         case crop, opacity, fade, mask
         case filters, adjust, clipEffects
         case stickers, draw, transitions, shapeStyle
-        case basic, layers, effectSettings, chromaKey, stabilize
+        case basic, layers, effectSettings, chromaKey, stabilize, template, templateMark
         /// Add text, or change the text clip with this id.
         case text(String?)
     }
@@ -344,6 +344,14 @@ struct EditorScreen: View {
             StabilizePanel(model: model, clip: clip) { self.panel = nil }
                 .id(clip)
                 .transition(.move(edge: .bottom))
+        } else if panel == .template, let clip = model.selectedClip {
+            TemplatePanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .templateMark, let clip = model.selectedClip {
+            TemplateMarkPanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
         } else if panel == .chromaKey, let clip = model.selectedClip {
             ChromaPanel(model: model, clip: clip) { self.panel = nil }
                 .id(clip)
@@ -369,7 +377,8 @@ struct EditorScreen: View {
                 case .fade: FadePanel(model: model, clip: clip) { self.panel = nil }
                 case .text, .effects, .ratio, .background, .graphs, .animations, .mask,
                      .filters, .adjust, .clipEffects, .stickers, .draw, .transitions, .shapeStyle,
-                     .basic, .layers, .effectSettings, .chromaKey, .stabilize:
+                     .basic, .layers, .effectSettings, .chromaKey, .stabilize, .template,
+                     .templateMark:
                     EmptyView()
                 }
             }
@@ -472,6 +481,8 @@ struct EditorScreen: View {
         case .effectSettings: panel = .effectSettings
         case .chromaKey: panel = .chromaKey
         case .stabilize: panel = .stabilize
+        case .template: panel = .template
+        case .templateMark: panel = .templateMark
         case .replace:
             if model.selectionBar == .audioClip { pickingReplaceSound = true } else { pickingReplace = true }
         default: model.say("\(tool.label) is coming soon")

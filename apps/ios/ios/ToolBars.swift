@@ -104,6 +104,8 @@ extension ToolKind {
         case .effectSettings: "settings"
         case .chromaKey: "chromaKey"
         case .stabilize: "stabilize"
+        case .template: "templates"
+        case .templateMark: "templates"
         }
     }
 }

@@ -17,6 +17,10 @@ struct TimelineStrip: View {
     var openCut: (String) -> Void = { _ in }
     /// A tap on Cover, left of the main row.
     var openCover: () -> Void = {}
+    /// A tap on "+ Add audio" or "+ Add text", shown while no row holds
+    /// that kind.
+    var addAudio: () -> Void = {}
+    var addText: () -> Void = {}
     @State private var dragStart: Int64?
     @State private var pinchStart: Double?
     /// A clip off main being moved, and how far the finger has gone.
@@ -56,6 +60,14 @@ struct TimelineStrip: View {
                                 }
                             }
                             .zIndex(movingIn(lane) ? 1 : 0)
+                    }
+                    if addRows > 0, !model.lanes.contains(where: { $0.kind == .audio }) {
+                        addRow("Add audio", icon: "audio", action: addAudio)
+                            .offset(x: origin)
+                    }
+                    if addRows > 0, !model.lanes.contains(where: { $0.kind == .text }) {
+                        addRow("Add text", icon: "text", action: addText)
+                            .offset(x: origin)
                     }
                 }
                 // The rows scroll up and down under the ruler, which stays.
@@ -115,6 +127,14 @@ struct TimelineStrip: View {
     /// The rows' whole height, with a gap below the last.
     private var rowsHeight: CGFloat {
         model.lanes.reduce(0) { $0 + rowHeight($1) + laneGap }
+            + CGFloat(addRows) * (34 + laneGap)
+    }
+
+    /// How many "+ Add" rows show under the others.
+    private var addRows: Int {
+        guard model.hasClips else { return 0 }
+        return (model.lanes.contains { $0.kind == .audio } ? 0 : 1)
+            + (model.lanes.contains { $0.kind == .text } ? 0 : 1)
     }
 
     /// `offset` kept between the top row at the top and the last row at
@@ -330,6 +350,22 @@ struct TimelineStrip: View {
             .background(Color(white: 0.17), in: RoundedRectangle(cornerRadius: 6))
         }
         .accessibilityLabel(lane.muted ? "Unmute clip audio" : "Mute clip audio")
+    }
+
+    /// A row with nothing on it yet: a button that adds the first clip of
+    /// its kind, from time zero.
+    private func addRow(_ label: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                HugeIcon(icon, size: 16)
+                Text("+ " + label).font(.footnote)
+            }
+            .foregroundStyle(.white.opacity(0.75))
+            .padding(.horizontal, 12)
+            .frame(height: 34)
+            .background(Color(white: 0.15), in: RoundedRectangle(cornerRadius: 6))
+        }
+        .accessibilityLabel(label)
     }
 
     /// Cover, left of the sound switch: the cover when there is one.

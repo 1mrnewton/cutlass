@@ -72,6 +72,14 @@ struct EditorScreen: View {
                 openCover: {
                     model.pause()
                     covering = true
+                },
+                addAudio: {
+                    model.selectedClip = nil
+                    openBar = .audio
+                },
+                addText: {
+                    model.selectedClip = nil
+                    panel = .text(nil)
                 })
                 .frame(maxHeight: .infinity)
                 .background(Color(white: 0.09))

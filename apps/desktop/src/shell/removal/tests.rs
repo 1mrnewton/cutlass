@@ -152,7 +152,9 @@ fn without_the_models_a_filled_video_that_is_needed_stores_nothing() {
             .is_err()
     );
     assert_eq!(shell.draft().unwrap(), &before);
-    assert!(remove_model_question().contains("MIT"));
+    // Both models are Apache-2.0, so the question names that licence
+    // whichever of them is missing.
+    assert!(remove_model_question().contains("Apache-2.0"));
     let _ = std::fs::remove_dir_all(&temp);
 }
 

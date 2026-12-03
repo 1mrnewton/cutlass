@@ -15,8 +15,8 @@ use cutlass_editor::{
     template_inside_requests, template_remove_place_requests,
 };
 use cutlass_model::{
-    MaterialAudio, MaterialRef, MaterialVideo, Medium, Micros, SegmentId, TemplateMark,
-    TemplateSlot, TrackId, TrackType, template_clip, template_slots,
+    MaterialAudio, MaterialVideo, Micros, SegmentId, TemplateMark, TemplateSlot, TrackId,
+    TrackType, template_clip, template_slots,
 };
 use cutlass_session::{ImportedMedium, Request};
 use cutlass_store::ListedTemplate;
@@ -649,68 +649,13 @@ impl Shell {
         requests: &mut [Request],
         copied: &mut Vec<PathBuf>,
     ) -> Result<(), ShellError> {
-        let Some((material, old)) = template_clip(self.session_draft()?, clip) else {
-            return Ok(());
-        };
-        if !material.template_rules.freezes_follow {
-            return Ok(());
-        }
-        let Some(Request::SetInside { inside, .. }) = requests
-            .iter_mut()
-            .rev()
-            .find(|request| matches!(request, Request::SetInside { .. }))
-        else {
-            return Ok(());
-        };
-        // Each slot whose media changed: its old material and its new one.
-        let swapped: Vec<(String, MaterialVideo)> = template_slots(old)
-            .into_iter()
-            .filter_map(|slot| {
-                let (was, _) = locate(old, &slot.segment_id)?;
-                let (now, _) = locate(inside, &slot.segment_id)?;
-                if was.material_id == now.material_id {
-                    return None;
-                }
-                let Some(MaterialRef::Video(video)) =
-                    inside.materials.get(now.material_id.as_str())
-                else {
-                    return None;
-                };
-                Some((was.material_id.as_str().to_owned(), video.clone()))
-            })
-            .collect();
-        if swapped.is_empty() {
-            return Ok(());
-        }
-        for still in &mut inside.materials.videos {
-            let Some(freeze) = still.freeze.as_ref() else {
-                continue;
-            };
-            let Some((_, source)) = swapped
-                .iter()
-                .find(|(was, _)| *was == freeze.source_material_id)
-            else {
-                continue;
-            };
-            let timestamp = if Medium::of(source) == Medium::Video {
-                Micros(freeze.timestamp.0.clamp(0, (source.duration.0 - 1).max(0)))
-            } else {
-                Micros(0)
-            };
-            let follows = cutlass_model::FreezeInfo {
-                source_material_id: source.id.as_str().to_owned(),
-                source_material_path: source.path.clone(),
-                reverse_material_path: String::new(),
-                timestamp,
-                rest: freeze.rest.clone(),
-            };
-            let name = SegmentId::new(still.id.as_str());
-            let (image, file) = self.save_freeze_image(&name, &follows)?;
+        let follows =
+            cutlass_editor::template_freeze_follows(self.session_draft()?, clip, requests);
+        for follow in follows {
+            let name = SegmentId::new(follow.still.as_str());
+            let (image, file) = self.save_freeze_image(&name, &follow.freeze)?;
             copied.push(file);
-            still.path = image.path;
-            still.width = image.width;
-            still.height = image.height;
-            still.freeze = Some(follows);
+            cutlass_editor::follow_freeze(requests, follow, image);
         }
         Ok(())
     }

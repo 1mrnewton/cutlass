@@ -53,6 +53,7 @@ mod sticker_place;
 mod subtitles;
 mod sync;
 mod template_fill;
+mod template_freeze;
 mod template_places;
 mod template_view;
 mod text_catalog;
@@ -177,6 +178,7 @@ pub use template_fill::{
     slot_framing_request, slot_sound_requests, template_clip_fill_requests, template_clip_requests,
     template_fill_requests, template_inside_requests,
 };
+pub use template_freeze::{FreezeFollow, follow_freeze, template_freeze_follows};
 pub use template_places::{
     template_add_place_requests, template_flexible, template_remove_place_requests,
 };

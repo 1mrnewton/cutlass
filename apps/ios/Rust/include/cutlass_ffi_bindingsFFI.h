@@ -898,6 +898,16 @@ void uniffi_cutlass_ffi_bindings_fn_method_editor_set_blend_on(uint64_t ptr, Rus
 void uniffi_cutlass_ffi_bindings_fn_method_editor_toggle_link(uint64_t ptr, RustBuffer clip_id, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_CHROMA
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_CHROMA
+RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_chroma(uint64_t ptr, RustBuffer clip_id, int64_t at_us, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_CHROMA
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_CHROMA
+void uniffi_cutlass_ffi_bindings_fn_method_editor_set_chroma(uint64_t ptr, RustBuffer clip_id, int64_t at_us, RustBuffer chroma, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_CLEAR_COVER
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_CLEAR_COVER
 void uniffi_cutlass_ffi_bindings_fn_method_editor_clear_cover(uint64_t ptr, RustCallStatus *_Nonnull out_status
@@ -2835,6 +2845,18 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_set_blend_on(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_TOGGLE_LINK
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_TOGGLE_LINK
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_toggle_link(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_CHROMA
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_CHROMA
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_chroma(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_CHROMA
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_CHROMA
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_set_chroma(void
     
 );
 #endif

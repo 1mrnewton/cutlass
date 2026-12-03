@@ -1364,6 +1364,18 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func toggleLink(clipId: String) throws 
     
     /**
+     * The clip's chroma key as it plays at `at_us`; nil when it has none.
+     */
+    func chroma(clipId: String, atUs: Int64) throws  -> ClipChroma?
+    
+    /**
+     * Key `chroma.color` out of the clip with its parts; a changed keyed
+     * part is keyed at `at_us`. An empty colour takes the key off. One
+     * undo step.
+     */
+    func setChroma(clipId: String, atUs: Int64, chroma: ClipChroma) throws 
+    
+    /**
      * Take the cover away. One undo step.
      */
     func clearCover() throws 
@@ -3307,6 +3319,36 @@ open func toggleLink(clipId: String)throws   {try rustCallWithError(FfiConverter
 }
     
     /**
+     * The clip's chroma key as it plays at `at_us`; nil when it has none.
+     */
+open func chroma(clipId: String, atUs: Int64)throws  -> ClipChroma?  {
+    return try  FfiConverterOptionTypeClipChroma.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_chroma(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterInt64.lower(atUs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Key `chroma.color` out of the clip with its parts; a changed keyed
+     * part is keyed at `at_us`. An empty colour takes the key off. One
+     * undo step.
+     */
+open func setChroma(clipId: String, atUs: Int64, chroma: ClipChroma)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_chroma(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterInt64.lower(atUs),
+        FfiConverterTypeClipChroma_lower(chroma),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * Take the cover away. One undo step.
      */
 open func clearCover()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
@@ -4805,6 +4847,75 @@ public func FfiConverterTypeClipBlend_lift(_ buf: RustBuffer) throws -> ClipBlen
 #endif
 public func FfiConverterTypeClipBlend_lower(_ value: ClipBlend) -> RustBuffer {
     return FfiConverterTypeClipBlend.lower(value)
+}
+
+
+/**
+ * A clip's chroma key: the colour as `#rrggbb` and each part 0 to 1.
+ */
+public struct ClipChroma: Equatable, Hashable {
+    public var color: String
+    public var strength: Double
+    public var shadow: Double
+    public var feather: Double
+    public var cleanUp: Double
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(color: String, strength: Double, shadow: Double, feather: Double, cleanUp: Double) {
+        self.color = color
+        self.strength = strength
+        self.shadow = shadow
+        self.feather = feather
+        self.cleanUp = cleanUp
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ClipChroma: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeClipChroma: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ClipChroma {
+        return
+            try ClipChroma(
+                color: FfiConverterString.read(from: &buf), 
+                strength: FfiConverterDouble.read(from: &buf), 
+                shadow: FfiConverterDouble.read(from: &buf), 
+                feather: FfiConverterDouble.read(from: &buf), 
+                cleanUp: FfiConverterDouble.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ClipChroma, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.color, into: &buf)
+        FfiConverterDouble.write(value.strength, into: &buf)
+        FfiConverterDouble.write(value.shadow, into: &buf)
+        FfiConverterDouble.write(value.feather, into: &buf)
+        FfiConverterDouble.write(value.cleanUp, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeClipChroma_lift(_ buf: RustBuffer) throws -> ClipChroma {
+    return try FfiConverterTypeClipChroma.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeClipChroma_lower(_ value: ClipChroma) -> RustBuffer {
+    return FfiConverterTypeClipChroma.lower(value)
 }
 
 
@@ -9817,6 +9928,7 @@ public enum ToolKind: Equatable, Hashable {
      * An effect clip's own sliders and Save as preset.
      */
     case effectSettings
+    case chromaKey
     case deselectAll
 
 
@@ -9923,7 +10035,9 @@ public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
         
         case 42: return .effectSettings
         
-        case 43: return .deselectAll
+        case 43: return .chromaKey
+        
+        case 44: return .deselectAll
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -10101,8 +10215,12 @@ public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
             writeInt(&buf, Int32(42))
         
         
-        case .deselectAll:
+        case .chromaKey:
             writeInt(&buf, Int32(43))
+        
+        
+        case .deselectAll:
+            writeInt(&buf, Int32(44))
         
         }
     }
@@ -10239,6 +10357,30 @@ fileprivate struct FfiConverterOptionTypeClipBlend: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeClipBlend.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeClipChroma: FfiConverterRustBuffer {
+    typealias SwiftType = ClipChroma?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeClipChroma.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeClipChroma.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -13029,6 +13171,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_toggle_link() != 41855) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_chroma() != 2365) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_chroma() != 20471) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_clear_cover() != 49425) {

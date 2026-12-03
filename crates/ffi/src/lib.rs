@@ -776,7 +776,17 @@ impl PhoneHost {
     /// clip still decoding shows its picture before, the late one is
     /// dropped, and the next tick asks for the newest time. Ask again after
     /// [`Self::pause`] while [`Self::frame_pending`] is true.
+    ///
+    /// A clip covers its start up to its end, so the cut's end itself shows
+    /// the last included microsecond, as the desktop does: play stopped
+    /// there, or a playhead held there, shows the last picture, not black.
     pub fn frame(&mut self, time: Micros) -> Result<Picture, FfiError> {
+        let end = self.draft().duration.0;
+        let time = if end > 0 && time.0 == end {
+            Micros(end - 1)
+        } else {
+            time
+        };
         let session = self.commands.session();
         let root = self.project.root();
         if self.player.is_playing() {
@@ -4024,6 +4034,10 @@ mod tests {
         assert_eq!((shown.width, shown.height), (16, 16));
         assert_eq!(shown.rgba.len(), 16 * 16 * 4);
         assert_ne!(shown.rgba, empty.rgba);
+        // The cut's end shows its last picture; past it, the canvas alone.
+        let end = host.draft().duration;
+        assert_eq!(host.frame(end).unwrap().rgba, shown.rgba);
+        assert_eq!(host.frame(Micros(end.0 + 1)).unwrap().rgba, empty.rgba);
         assert!(matches!(
             host.frame(Micros(-1)),
             Err(FfiError::Frame { .. })

@@ -40,6 +40,7 @@ struct EditorScreen: View {
         case filters, adjust, clipEffects
         case stickers, draw, transitions, shapeStyle
         case basic, layers, effectSettings, chromaKey, stabilize, template, templateMark
+        case captionList, captionPresets
         /// Add text, or change the text clip with this id.
         case text(String?)
     }
@@ -349,6 +350,12 @@ struct EditorScreen: View {
             TemplatePanel(model: model, clip: clip) { self.panel = nil }
                 .id(clip)
                 .transition(.move(edge: .bottom))
+        } else if panel == .captionList, let clip = model.selectedClip {
+            CaptionListPanel(model: model, clip: clip) { self.panel = nil }
+                .transition(.move(edge: .bottom))
+        } else if panel == .captionPresets, let clip = model.selectedClip {
+            CaptionPresetsPanel(model: model, clip: clip) { self.panel = nil }
+                .transition(.move(edge: .bottom))
         } else if panel == .templateMark, let clip = model.selectedClip {
             TemplateMarkPanel(model: model, clip: clip) { self.panel = nil }
                 .id(clip)
@@ -379,7 +386,7 @@ struct EditorScreen: View {
                 case .text, .effects, .ratio, .background, .graphs, .animations, .mask,
                      .filters, .adjust, .clipEffects, .stickers, .draw, .transitions, .shapeStyle,
                      .basic, .layers, .effectSettings, .chromaKey, .stabilize, .template,
-                     .templateMark:
+                     .templateMark, .captionList, .captionPresets:
                     EmptyView()
                 }
             }
@@ -487,6 +494,8 @@ struct EditorScreen: View {
         case .stabilize: panel = .stabilize
         case .template: panel = .template
         case .templateMark: panel = .templateMark
+        case .captionList: panel = .captionList
+        case .captionPresets: panel = .captionPresets
         case .replace:
             if model.selectionBar == .audioClip { pickingReplaceSound = true } else { pickingReplace = true }
         default: model.say("\(tool.label) is coming soon")

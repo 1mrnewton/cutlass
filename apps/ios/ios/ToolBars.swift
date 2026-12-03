@@ -109,6 +109,8 @@ extension ToolKind {
         case .compound: "compound"
         case .openCompound: "openCompound"
         case .ungroup: "ungroup"
+        case .captionList: "subtitles"
+        case .captionPresets: "captionPresets"
         }
     }
 }

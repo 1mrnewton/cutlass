@@ -145,5 +145,6 @@ openCompound   Login03Icon
 ungroup        ArrowExpandIcon
 leaveCompound  Logout03Icon
 
+captionPresets TextFontIcon
 # Custom marks.
 blade          custom

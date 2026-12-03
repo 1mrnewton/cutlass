@@ -5,7 +5,10 @@
 //! drawing the box again on it: the clip is tracked away from the track's
 //! anchor from there, and the new path replaces the old one on that side.
 
-use cutlass_eval::{TrackAsk, TrackError, TrackSpan, track_clip};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use cutlass_eval::{Finders, TrackAsk, TrackError, TrackSpan, track_clip};
 use cutlass_model::{
     Draft, MaterialId, MaterialRef, Micros, RawMaterial, SegmentId, TrackAttribute, TrackMode,
     TrackPath, TrackSample, TrackType, VIDEO_TRACKING,
@@ -13,6 +16,61 @@ use cutlass_model::{
 use cutlass_session::Request;
 
 use super::{Landing, Shell, ShellError};
+
+/// The box tracker's folder in `Models`.
+pub(crate) const TRACK_FOLDER: &str = "track";
+
+/// The folder holding the box tracker: the `Models` folder's, the
+/// package's, or in a debug build the checkout's `local-files` copy.
+fn track_model_dir() -> Option<PathBuf> {
+    let installed = Shell::home().models().join(TRACK_FOLDER);
+    let bundled = super::bundled::bundled_folder(TRACK_FOLDER);
+    #[cfg(debug_assertions)]
+    let checkout = Some(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../local-files/models")
+            .join(TRACK_FOLDER),
+    );
+    #[cfg(not(debug_assertions))]
+    let checkout = None;
+    [Some(installed), bundled, checkout]
+        .into_iter()
+        .flatten()
+        .find(|dir| {
+            dir.join(cutlass_vision::TRACK_BACKBONE).is_file()
+                && dir.join(cutlass_vision::TRACK_HEAD).is_file()
+        })
+}
+
+/// The box tracker's network, loaded the first time a job finds its files
+/// and shared by every job after; `None` while the files are missing, when
+/// tracking is the points' alone.
+fn box_tracker() -> Option<Arc<cutlass_vision::NanoTrack>> {
+    static NET: Mutex<Option<Arc<cutlass_vision::NanoTrack>>> = Mutex::new(None);
+    let mut net = NET.lock().ok()?;
+    if net.is_none() {
+        let folder = track_model_dir()?;
+        match cutlass_vision::NanoTrack::load(&folder) {
+            Ok(loaded) => *net = Some(Arc::new(loaded)),
+            Err(error) => {
+                cutlass_logger::warn!("the box tracker did not load: {error}");
+                return None;
+            }
+        }
+    }
+    net.clone()
+}
+
+/// Runs `track` with the box tracker to steer the points when its files
+/// are here.
+fn with_box_tracker<T>(track: impl FnOnce(Option<Finders<'_>>) -> T) -> T {
+    match box_tracker() {
+        Some(net) => track(Some(&|| {
+            Box::new(cutlass_vision::NanoFinder::new(Arc::clone(&net)))
+        })),
+        None => track(None),
+    }
+}
 
 /// The smallest box side, in canvas pixels.
 const MIN_BOX: f64 = 8.0;
@@ -480,9 +538,18 @@ impl Shell {
         let tracking_id = MaterialId::new(self.fresh("tracking"));
         self.start_job("Track", move |progress| {
             progress.stage("Tracking");
-            let path = track_clip(&readers, &draft, root.as_deref(), &ask, &mut |done| {
-                progress.fraction(done);
-                !progress.cancelled()
+            let path = with_box_tracker(|finders| {
+                track_clip(
+                    &readers,
+                    &draft,
+                    root.as_deref(),
+                    &ask,
+                    finders,
+                    &mut |done| {
+                        progress.fraction(done);
+                        !progress.cancelled()
+                    },
+                )
             });
             let landing: Landing = Box::new(move |shell: &mut Shell| {
                 let path = match path {
@@ -646,25 +713,28 @@ impl Shell {
             progress.stage("Following the new media");
             let count = retracks.len();
             let mut paths = Vec::with_capacity(count);
-            for (index, retrack) in retracks.iter().enumerate() {
-                #[allow(clippy::cast_precision_loss)]
-                let share = |done: f32| (index as f32 + done) / count as f32;
-                let path = track_clip(
-                    &readers,
-                    &inside,
-                    root.as_deref(),
-                    &retrack.ask,
-                    &mut |done| {
-                        progress.fraction(share(done));
-                        !progress.cancelled()
-                    },
-                );
-                let stopped = matches!(path, Err(TrackError::Stopped));
-                paths.push(path);
-                if stopped {
-                    break;
+            with_box_tracker(|finders| {
+                for (index, retrack) in retracks.iter().enumerate() {
+                    #[allow(clippy::cast_precision_loss)]
+                    let share = |done: f32| (index as f32 + done) / count as f32;
+                    let path = track_clip(
+                        &readers,
+                        &inside,
+                        root.as_deref(),
+                        &retrack.ask,
+                        finders,
+                        &mut |done| {
+                            progress.fraction(share(done));
+                            !progress.cancelled()
+                        },
+                    );
+                    let stopped = matches!(path, Err(TrackError::Stopped));
+                    paths.push(path);
+                    if stopped {
+                        break;
+                    }
                 }
-            }
+            });
             let landing: Landing = Box::new(move |shell: &mut Shell| {
                 if shell.revision() != Some(revision) {
                     return Err(ShellError::Unavailable(
@@ -768,9 +838,18 @@ impl Shell {
         let landed = id.clone();
         self.start_job("Track", move |progress| {
             progress.stage("Tracking");
-            let path = track_clip(&readers, &draft, root.as_deref(), &job_ask, &mut |done| {
-                progress.fraction(done);
-                !progress.cancelled()
+            let path = with_box_tracker(|finders| {
+                track_clip(
+                    &readers,
+                    &draft,
+                    root.as_deref(),
+                    &job_ask,
+                    finders,
+                    &mut |done| {
+                        progress.fraction(done);
+                        !progress.cancelled()
+                    },
+                )
             })
             .map_err(|error| error.to_string());
             let landing: Landing = Box::new(move |shell: &mut Shell| {

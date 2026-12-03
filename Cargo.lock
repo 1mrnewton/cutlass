@@ -1166,6 +1166,9 @@ dependencies = [
 [[package]]
 name = "cutlass-motion"
 version = "0.8.0"
+dependencies = [
+ "cutlass-jpeg",
+]
 
 [[package]]
 name = "cutlass-mp3"
@@ -1535,6 +1538,7 @@ dependencies = [
  "cutlass-export",
  "cutlass-h264",
  "cutlass-isobmff",
+ "cutlass-jpeg",
  "cutlass-ml",
  "cutlass-ml-gpu",
  "cutlass-model",

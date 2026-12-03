@@ -49,6 +49,7 @@ pub use cutlass_engine::{
 };
 pub use cutlass_gpu::{ToneCurve, YuvMatrix, YuvTone};
 pub use cutlass_model::Micros;
+pub use cutlass_motion::Guide;
 pub use effect::{body_bound, effect_stack, recipe_effect_clips};
 pub use enhance::{
     Blend, CopyLevels, DEFLICKER_MODEL, DENOISE_MODEL, ENHANCE_MODEL, EnhanceAsk, EnhanceError,
@@ -75,7 +76,10 @@ pub use scenes::{blend_blocks, kept_cuts, scene_split_times};
 pub use stable::{StableAsk, StableError, measure_camera, stable_ask};
 pub use subject::{SUBJECT_READ_SIDE, SubjectFinder, set_subject_finder};
 pub use text::{text_size, text_size_at};
-pub use track::{TrackAsk, TrackError, TrackSpan, path_in_clip, track_clip};
+pub use track::{
+    BoxFinder, COLOUR_SIDE, Finders, RgbFrame, TrackAsk, TrackError, TrackSpan, path_in_clip,
+    track_clip,
+};
 
 /// The source timestamp Freeze stores so the clip keeps showing `time`.
 ///

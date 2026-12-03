@@ -843,6 +843,58 @@ mod tests {
     }
 
     #[test]
+    fn a_new_curve_on_a_copy_leaves_the_clip_it_was_copied_from() {
+        let (mut session, track) = session();
+        let mut segment = Segment::new("a", "media", TimeRange::new(0, 4_000_000));
+        segment.source_range = Some(TimeRange::new(0, 4_000_000));
+        let curve = |id: &str, from: f64, to: f64| Request::SetCurveSpeed {
+            segment_id: id.into(),
+            speed_id: MaterialId::new(format!("curve-{id}")),
+            points: vec![speed_point(0.0, from), speed_point(1.0, to)],
+        };
+        session
+            .apply(
+                0,
+                &[
+                    Request::Place {
+                        track_id: track.clone(),
+                        segment: Box::new(segment),
+                    },
+                    curve("a", 1.0, 3.0),
+                ],
+            )
+            .unwrap();
+        let mut copy = session.draft().tracks[0].segments[0].clone();
+        let original = copy.clone();
+        copy.id = "b".into();
+        copy.target.start = Micros(10_000_000);
+        session
+            .apply(
+                1,
+                &[
+                    Request::Place {
+                        track_id: track,
+                        segment: Box::new(copy),
+                    },
+                    curve("b", 2.0, 2.0),
+                ],
+            )
+            .unwrap();
+        let draft = session.draft();
+        let clips = &draft.tracks[0].segments;
+        assert_eq!(clips[0], original);
+        let points = |clip: &Segment| {
+            cutlass_model::segment_speed_curve(&draft.materials.speeds, clip)
+                .unwrap()
+                .iter()
+                .map(|point| point.y)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(points(&clips[0]), [1.0, 3.0]);
+        assert_eq!(points(&clips[1]), [2.0, 2.0]);
+    }
+
+    #[test]
     fn a_split_curve_clip_gives_each_half_its_stretch_of_the_curve() {
         let (mut session, track) = session();
         let mut segment = Segment::new("a", "media", TimeRange::new(0, 4_000_000));

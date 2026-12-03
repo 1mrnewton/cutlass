@@ -123,7 +123,7 @@ jobs:
   test-build:
     # Builds every test once into a nextest archive that the four test
     # shards below run, so the workspace compiles once instead of four
-    # times. The desktop smoke test runs here, beside the build.
+    # times.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -146,10 +146,6 @@ jobs:
           path: tests.tar.zst
           retention-days: 1
           compression-level: 0
-      - name: Desktop smoke test
-        run: |
-          cargo build -p cutlass
-          python3 scripts/smoke.py target/debug/cutlass
 
   test:
     # A quarter of the tests each, from test-build's archive. The archive
@@ -182,6 +178,10 @@ jobs:
           cargo nextest run --archive-file tests.tar.zst
           --workspace-remap . --extract-to . --extract-overwrite
           --partition hash:${{ matrix.shard }}/4 --no-fail-fast
+      - name: Desktop smoke test
+        # The archive holds the desktop binary, which the app's own tests run.
+        if: matrix.shard == 1
+        run: python3 scripts/smoke.py target/debug/cutlass
 
   bench:
     # Playback, scrub and export on a three-layer 1080p cut, against the

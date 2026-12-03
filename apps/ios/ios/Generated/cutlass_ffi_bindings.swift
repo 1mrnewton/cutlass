@@ -1325,6 +1325,27 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func speedLength(clipId: String, curve: [CurvePoint]) throws  -> Int64
     
     /**
+     * Take saved look `index` off the shelf.
+     */
+    func forgetLook(index: UInt32) throws 
+    
+    /**
+     * Keep the title's look as a preset and return its name.
+     */
+    func saveLook(clipId: String) throws  -> String
+    
+    /**
+     * The looks saved with "Save as preset", oldest first, kept in the
+     * Cutlass folder for every project.
+     */
+    func savedLooks() throws  -> [TextPresetLook]
+    
+    /**
+     * Give the title saved look `index`. One undo step.
+     */
+    func setSavedLook(clipId: String, index: UInt32) throws 
+    
+    /**
      * Give the title the tile `id` of `catalog`, or take every effect off
      * with "none". One undo step.
      */
@@ -3071,6 +3092,57 @@ open func speedLength(clipId: String, curve: [CurvePoint])throws  -> Int64  {
         FfiConverterSequenceTypeCurvePoint.lower(curve),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * Take saved look `index` off the shelf.
+     */
+open func forgetLook(index: UInt32)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_forget_look(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt32.lower(index),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Keep the title's look as a preset and return its name.
+     */
+open func saveLook(clipId: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_save_look(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The looks saved with "Save as preset", oldest first, kept in the
+     * Cutlass folder for every project.
+     */
+open func savedLooks()throws  -> [TextPresetLook]  {
+    return try  FfiConverterSequenceTypeTextPresetLook.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_saved_looks(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Give the title saved look `index`. One undo step.
+     */
+open func setSavedLook(clipId: String, index: UInt32)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_saved_look(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterUInt32.lower(index),uniffiCallStatus
+    )
+}
 }
     
     /**
@@ -11299,6 +11371,18 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_speed_length() != 51301) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_forget_look() != 52871) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_save_look() != 49889) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_saved_looks() != 20193) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_saved_look() != 35134) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_text_catalog() != 63641) {

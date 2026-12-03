@@ -14,6 +14,34 @@ extension EditorModel {
     func setTextPreset(_ clip: String, _ index: Int) {
         edit { try $0.setTextPreset(clipId: clip, index: UInt32(index)) }
     }
+
+    /// The looks saved with "Save as preset", oldest first; every project
+    /// shares them.
+    func savedLooks() -> [TextPresetLook] {
+        (try? editor?.savedLooks()) ?? []
+    }
+
+    func saveLook(_ clip: String) {
+        guard let editor else { return }
+        do {
+            say("Saved \(try editor.saveLook(clipId: clip))")
+        } catch {
+            show(error)
+        }
+    }
+
+    func forgetLook(_ index: Int) {
+        guard let editor else { return }
+        do {
+            try editor.forgetLook(index: UInt32(index))
+        } catch {
+            show(error)
+        }
+    }
+
+    func setSavedLook(_ clip: String, _ index: Int) {
+        edit { try $0.setSavedLook(clipId: clip, index: UInt32(index)) }
+    }
 }
 
 /// The text panel's Effects or Bubble page: a search, the page's
@@ -113,25 +141,64 @@ struct TextCatalogPage: View {
 
 /// The preset looks: each tile shows "Aa" in its letters' color, outline,
 /// box and shadow, and a tap gives the title the whole look as one undo
-/// step.
+/// step. Under them, Yours: the looks saved with Save, which every project
+/// shares; a long press takes one off.
 struct TextPresetRow: View {
     let model: EditorModel
     let clip: String
 
+    @State private var mine: [TextPresetLook] = []
+
     private static let presets = textPresetLooks()
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(Array(Self.presets.enumerated()), id: \.offset) { index, preset in
-                    Button { model.setTextPreset(clip, index) } label: {
-                        PresetTile(preset: preset, none: index == 0)
+        VStack(alignment: .leading, spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(Array(Self.presets.enumerated()), id: \.offset) { index, preset in
+                        Button { model.setTextPreset(clip, index) } label: {
+                            PresetTile(preset: preset, none: index == 0)
+                        }
+                        .accessibilityLabel(preset.name)
                     }
-                    .accessibilityLabel(preset.name)
                 }
+                .padding(.horizontal, 2)
             }
-            .padding(.horizontal, 2)
+            Text("Yours").font(.caption).foregroundStyle(.white.opacity(0.55))
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    Button {
+                        model.saveLook(clip)
+                        mine = model.savedLooks()
+                    } label: {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 8).fill(Color(white: 0.17))
+                            VStack(spacing: 2) {
+                                Image(systemName: "plus")
+                                Text("Save").font(.caption2)
+                            }
+                            .foregroundStyle(.white.opacity(0.8))
+                        }
+                        .frame(width: 48, height: 48)
+                    }
+                    .accessibilityLabel("Save as preset")
+                    ForEach(Array(mine.enumerated()), id: \.offset) { index, look in
+                        Button { model.setSavedLook(clip, index) } label: {
+                            PresetTile(preset: look, none: false)
+                        }
+                        .accessibilityLabel(look.name)
+                        .contextMenu {
+                            Button("Delete", role: .destructive) {
+                                model.forgetLook(index)
+                                mine = model.savedLooks()
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 2)
+            }
         }
+        .onAppear { mine = model.savedLooks() }
     }
 }
 

@@ -41,6 +41,22 @@ pub fn link(draft: &mut Draft, owner: &SegmentId, dependent: &SegmentId) -> Resu
     Ok(())
 }
 
+/// Drop every pair `segment_id` is in, as owner or dependent. The clips
+/// stay where they are. A segment in no pair is refused.
+pub fn unlink(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditError> {
+    locate(draft, segment_id)?;
+    if !pairs(draft)
+        .iter()
+        .any(|pair| &pair.owner == segment_id || &pair.dependent == segment_id)
+    {
+        return Err(EditError::NotLinked);
+    }
+    drop_pairs_where(draft, |pair| {
+        &pair.owner == segment_id || &pair.dependent == segment_id
+    });
+    Ok(())
+}
+
 /// Remove one segment. Linkage then removes dependents in the same combo.
 pub fn remove(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditError> {
     remove_segment(draft, segment_id)
@@ -651,6 +667,56 @@ mod tests {
             owner: owner.into(),
             dependent: dependent.into(),
         }
+    }
+
+    #[test]
+    fn unlink_drops_the_pairs_of_an_owner_or_a_dependent_and_refuses_a_lone_clip() {
+        let (mut session, main, over) = open();
+        session
+            .apply(
+                0,
+                &[
+                    place(&main, "a", 0, 1_000_000),
+                    place(&over, "b", 0, 500_000),
+                    place(&over, "c", 500_000, 500_000),
+                ],
+            )
+            .unwrap();
+        let link = |dependent: &str| Request::Link {
+            owner: "a".into(),
+            dependent: dependent.into(),
+        };
+        session.apply(1, &[link("b"), link("c")]).unwrap();
+        session
+            .apply(
+                2,
+                &[Request::Unlink {
+                    segment_id: "c".into(),
+                }],
+            )
+            .unwrap();
+        assert_eq!(
+            session.draft().relationships[0].id_to_id,
+            vec![pair("a", "b")]
+        );
+        session
+            .apply(
+                3,
+                &[Request::Unlink {
+                    segment_id: "a".into(),
+                }],
+            )
+            .unwrap();
+        assert!(session.draft().relationships[0].id_to_id.is_empty());
+        let error = session
+            .apply(
+                4,
+                &[Request::Unlink {
+                    segment_id: "b".into(),
+                }],
+            )
+            .unwrap_err();
+        assert_eq!(error, EditError::NotLinked);
     }
 
     #[test]

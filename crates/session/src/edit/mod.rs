@@ -112,6 +112,8 @@ pub enum EditError {
     TransitionWindow,
     /// The dependent already has an owner, or it is an owner itself.
     AlreadyLinked,
+    /// The segment is in no linkage pair.
+    NotLinked,
     /// A marker is already stored at that time.
     DuplicateMark,
     /// A beat is already stored at that source time.
@@ -297,6 +299,7 @@ impl std::fmt::Display for EditError {
             Self::DuplicateMaterial => "the material id is already used",
             Self::TransitionWindow => "the time falls inside a transition",
             Self::AlreadyLinked => "the dependent already has an owner, or is an owner itself",
+            Self::NotLinked => "the clip is not linked",
             Self::DuplicateMark => "a marker is already at that time",
             Self::DuplicateBeat => "a beat is already at that time",
             Self::NotAudio => "the clip is not on an audio track",
@@ -494,6 +497,7 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             right_id,
         } => split::split(draft, segment_id, *at, right_id),
         Request::Link { owner, dependent } => linkage::link(draft, owner, dependent),
+        Request::Unlink { segment_id } => linkage::unlink(draft, segment_id),
         Request::Remove { segment_id } => linkage::remove(draft, segment_id),
         Request::SetReverse {
             segment_id,

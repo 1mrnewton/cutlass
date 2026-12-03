@@ -646,6 +646,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::PasteAttributes { .. } => "paste_attributes",
         Request::Split { .. } => "split",
         Request::Link { .. } => "link",
+        Request::Unlink { .. } => "unlink",
         Request::Remove { .. } => "remove",
         Request::SetReverse { .. } => "set_reverse",
         Request::SetFreeze { .. } => "set_freeze",

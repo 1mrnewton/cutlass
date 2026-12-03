@@ -37,7 +37,10 @@ mod timeline;
 mod transition;
 
 pub use about::{PHONE_LICENSE, PhoneNotice, notice_text, phone_notices};
-pub use animate::{PhoneAnimation, PhoneAnimationPreset, PhoneAnimations, animation_presets};
+pub use animate::{
+    AnimationSide, PhoneAnimation, PhoneAnimationPreset, PhoneAnimations, animation_choices,
+    animation_presets,
+};
 pub use cache::ResourceCache;
 pub use canvas::{
     BACKGROUND_BLURS, BACKGROUND_COLORS, PhoneBackground, PhoneRatio, phone_background,
@@ -648,16 +651,35 @@ impl PhoneHost {
         resource_id: Option<String>,
         duration: Micros,
     ) -> Result<(), FfiError> {
-        if self.animations(segment_id).is_none() {
+        let side = if enter {
+            AnimationSide::In
+        } else {
+            AnimationSide::Out
+        };
+        self.set_animation_on(segment_id, side, resource_id, duration)
+    }
+
+    /// Give the clip `side`'s animation `resource_id`, `duration` long (a
+    /// loop's is one round), or clear that side with `None`. One undo step.
+    /// A loop goes on a title only.
+    pub fn set_animation_on(
+        &mut self,
+        segment_id: &SegmentId,
+        side: AnimationSide,
+        resource_id: Option<String>,
+        duration: Micros,
+    ) -> Result<(), FfiError> {
+        let Some(animations) = self.animations(segment_id) else {
             return Err(FfiError::Refused {
                 reason: "only a picture or title takes animations".to_owned(),
             });
-        }
-        let kind = if enter {
-            cutlass_model::AnimType::In
-        } else {
-            cutlass_model::AnimType::Out
         };
+        if side == AnimationSide::Loop && !animations.title {
+            return Err(FfiError::Refused {
+                reason: "a loop goes on a title".to_owned(),
+            });
+        }
+        let kind = side.kind();
         self.apply(
             self.revision(),
             &[Request::SetAnimation {
@@ -1831,7 +1853,9 @@ mod tests {
     use cutlass_storage::StorageError;
 
     use super::PhoneHost;
-    use crate::{FfiError, PhoneAnimation, animation_presets, start_log};
+    use crate::{
+        AnimationSide, FfiError, PhoneAnimation, animation_choices, animation_presets, start_log,
+    };
 
     pub(crate) struct Temp {
         pub(crate) path: PathBuf,
@@ -2252,6 +2276,51 @@ mod tests {
         assert_eq!(host.animations(&clip).unwrap().leave, None);
         host.undo().unwrap();
         assert!(host.animations(&clip).unwrap().leave.is_some());
+    }
+
+    #[test]
+    fn a_title_alone_takes_a_loop_and_letter_animations() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let id = host
+            .import_probed(&fixture("pattern.png"), still(2_000_000))
+            .unwrap();
+        let picture = host.append(&id).unwrap();
+        assert!(!host.animations(&picture).unwrap().title);
+        assert!(animation_choices(AnimationSide::Loop, false).is_empty());
+        let pulse = animation_choices(AnimationSide::Loop, true)
+            .into_iter()
+            .next()
+            .unwrap();
+        assert!(
+            host.set_animation_on(
+                &picture,
+                AnimationSide::Loop,
+                Some(pulse.resource_id.clone()),
+                pulse.duration
+            )
+            .is_err()
+        );
+        assert!(
+            animation_choices(AnimationSide::In, true).len()
+                > animation_choices(AnimationSide::In, false).len()
+        );
+
+        let title = host.add_text("Hi", "", Micros(0)).unwrap();
+        assert!(host.animations(&title).unwrap().title);
+        host.set_animation_on(
+            &title,
+            AnimationSide::Loop,
+            Some(pulse.resource_id.clone()),
+            pulse.duration,
+        )
+        .unwrap();
+        let looped = host.animations(&title).unwrap().looped.unwrap();
+        assert_eq!(looped.resource_id, pulse.resource_id);
+        host.set_animation_on(&title, AnimationSide::Loop, None, Micros(0))
+            .unwrap();
+        assert!(host.animations(&title).unwrap().looped.is_none());
     }
 
     #[test]

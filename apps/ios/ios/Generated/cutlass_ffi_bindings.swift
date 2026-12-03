@@ -1364,6 +1364,65 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func toggleLink(clipId: String) throws 
     
     /**
+     * Add a caption after this one, looking like it. Returns the new one.
+     */
+    func addCaptionAfter(clipId: String) throws  -> String
+    
+    /**
+     * Whether a caption's look and place changes reach every caption on
+     * its subtitle lane.
+     */
+    func allCaptions() throws  -> Bool
+    
+    /**
+     * Every caption on the clip's lane, in timeline order. Empty when the
+     * clip is not a caption.
+     */
+    func captionLines(clipId: String) throws  -> [CaptionLine]
+    
+    /**
+     * The preset the caption was styled with, by its id.
+     */
+    func captionPresetOf(clipId: String) throws  -> String?
+    
+    /**
+     * Take the caption's preset off.
+     */
+    func clearCaptionPreset(clipId: String) throws 
+    
+    /**
+     * Whether the clip is a caption on a subtitle lane, where "Apply to
+     * all main captions" reaches.
+     */
+    func isMainCaption(clipId: String) throws  -> Bool
+    
+    /**
+     * Replace `find` with `with`, case ignored, in every caption on the
+     * clip's lane. Returns how many were replaced.
+     */
+    func replaceInCaptions(clipId: String, find: String, with: String) throws  -> UInt32
+    
+    func setAllCaptions(on: Bool) throws 
+    
+    /**
+     * Rewrite the caption's words in `letters`; every main caption while
+     * "Apply to all main captions" is on.
+     */
+    func setCaptionCase(clipId: String, letters: CaptionCase) throws 
+    
+    /**
+     * Make the caption say `text`, keeping the times of the words that
+     * stay. One undo step.
+     */
+    func setCaptionLine(clipId: String, text: String) throws 
+    
+    /**
+     * Style the caption as preset `id`; every main caption while "Apply
+     * to all main captions" is on.
+     */
+    func setCaptionPreset(clipId: String, id: String) throws 
+    
+    /**
      * The clip's chroma key as it plays at `at_us`; nil when it has none.
      */
     func chroma(clipId: String, atUs: Int64) throws  -> ClipChroma?
@@ -3437,6 +3496,152 @@ open func toggleLink(clipId: String)throws   {try rustCallWithError(FfiConverter
 }
     
     /**
+     * Add a caption after this one, looking like it. Returns the new one.
+     */
+open func addCaptionAfter(clipId: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_add_caption_after(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Whether a caption's look and place changes reach every caption on
+     * its subtitle lane.
+     */
+open func allCaptions()throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_all_captions(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Every caption on the clip's lane, in timeline order. Empty when the
+     * clip is not a caption.
+     */
+open func captionLines(clipId: String)throws  -> [CaptionLine]  {
+    return try  FfiConverterSequenceTypeCaptionLine.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_caption_lines(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The preset the caption was styled with, by its id.
+     */
+open func captionPresetOf(clipId: String)throws  -> String?  {
+    return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_caption_preset_of(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Take the caption's preset off.
+     */
+open func clearCaptionPreset(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_clear_caption_preset(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Whether the clip is a caption on a subtitle lane, where "Apply to
+     * all main captions" reaches.
+     */
+open func isMainCaption(clipId: String)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_is_main_caption(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Replace `find` with `with`, case ignored, in every caption on the
+     * clip's lane. Returns how many were replaced.
+     */
+open func replaceInCaptions(clipId: String, find: String, with: String)throws  -> UInt32  {
+    return try  FfiConverterUInt32.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_replace_in_captions(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterString.lower(find),
+        FfiConverterString.lower(with),uniffiCallStatus
+    )
+})
+}
+    
+open func setAllCaptions(on: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_all_captions(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(on),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Rewrite the caption's words in `letters`; every main caption while
+     * "Apply to all main captions" is on.
+     */
+open func setCaptionCase(clipId: String, letters: CaptionCase)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_caption_case(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterTypeCaptionCase_lower(letters),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Make the caption say `text`, keeping the times of the words that
+     * stay. One undo step.
+     */
+open func setCaptionLine(clipId: String, text: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_caption_line(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterString.lower(text),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Style the caption as preset `id`; every main caption while "Apply
+     * to all main captions" is on.
+     */
+open func setCaptionPreset(clipId: String, id: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_caption_preset(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterString.lower(id),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * The clip's chroma key as it plays at `at_us`; nil when it has none.
      */
 open func chroma(clipId: String, atUs: Int64)throws  -> ClipChroma?  {
@@ -5154,6 +5359,158 @@ public func FfiConverterTypeCanvasRatio_lift(_ buf: RustBuffer) throws -> Canvas
 #endif
 public func FfiConverterTypeCanvasRatio_lower(_ value: CanvasRatio) -> RustBuffer {
     return FfiConverterTypeCanvasRatio.lower(value)
+}
+
+
+/**
+ * One caption as the list shows it.
+ */
+public struct CaptionLine: Equatable, Hashable {
+    public var clipId: String
+    public var startUs: Int64
+    public var durationUs: Int64
+    public var text: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(clipId: String, startUs: Int64, durationUs: Int64, text: String) {
+        self.clipId = clipId
+        self.startUs = startUs
+        self.durationUs = durationUs
+        self.text = text
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CaptionLine: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCaptionLine: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CaptionLine {
+        return
+            try CaptionLine(
+                clipId: FfiConverterString.read(from: &buf), 
+                startUs: FfiConverterInt64.read(from: &buf), 
+                durationUs: FfiConverterInt64.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CaptionLine, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.clipId, into: &buf)
+        FfiConverterInt64.write(value.startUs, into: &buf)
+        FfiConverterInt64.write(value.durationUs, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCaptionLine_lift(_ buf: RustBuffer) throws -> CaptionLine {
+    return try FfiConverterTypeCaptionLine.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCaptionLine_lower(_ value: CaptionLine) -> RustBuffer {
+    return FfiConverterTypeCaptionLine.lower(value)
+}
+
+
+/**
+ * A caption preset as the Presets page lists it.
+ */
+public struct CaptionPresetCard: Equatable, Hashable {
+    public var id: String
+    public var name: String
+    /**
+     * The words' color, `#rrggbb`.
+     */
+    public var color: String
+    /**
+     * The outline's color, empty for none.
+     */
+    public var outline: String
+    /**
+     * The groups it is filed under.
+     */
+    public var categories: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String, 
+        /**
+         * The words' color, `#rrggbb`.
+         */color: String, 
+        /**
+         * The outline's color, empty for none.
+         */outline: String, 
+        /**
+         * The groups it is filed under.
+         */categories: [String]) {
+        self.id = id
+        self.name = name
+        self.color = color
+        self.outline = outline
+        self.categories = categories
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CaptionPresetCard: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCaptionPresetCard: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CaptionPresetCard {
+        return
+            try CaptionPresetCard(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                color: FfiConverterString.read(from: &buf), 
+                outline: FfiConverterString.read(from: &buf), 
+                categories: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CaptionPresetCard, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.color, into: &buf)
+        FfiConverterString.write(value.outline, into: &buf)
+        FfiConverterSequenceString.write(value.categories, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCaptionPresetCard_lift(_ buf: RustBuffer) throws -> CaptionPresetCard {
+    return try FfiConverterTypeCaptionPresetCard.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCaptionPresetCard_lower(_ value: CaptionPresetCard) -> RustBuffer {
+    return FfiConverterTypeCaptionPresetCard.lower(value)
 }
 
 
@@ -9691,6 +10048,82 @@ public func FfiConverterTypeBackground_lower(_ value: Background) -> RustBuffer 
 
 
 /**
+ * A letter case to rewrite caption words in.
+ */
+
+public enum CaptionCase: Equatable, Hashable {
+    
+    case upper
+    case lower
+    case title
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension CaptionCase: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCaptionCase: FfiConverterRustBuffer {
+    typealias SwiftType = CaptionCase
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CaptionCase {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .upper
+        
+        case 2: return .lower
+        
+        case 3: return .title
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: CaptionCase, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .upper:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .lower:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .title:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCaptionCase_lift(_ buf: RustBuffer) throws -> CaptionCase {
+    return try FfiConverterTypeCaptionCase.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCaptionCase_lower(_ value: CaptionCase) -> RustBuffer {
+    return FfiConverterTypeCaptionCase.lower(value)
+}
+
+
+
+/**
  * Why a call left the project as it was.
  */
 public 
@@ -10840,6 +11273,7 @@ public enum ToolBar: Equatable, Hashable {
     case shapeClip
     case templateClip
     case compoundClip
+    case captionClip
     case audio
     case text
     case effects
@@ -10892,17 +11326,19 @@ public struct FfiConverterTypeToolBar: FfiConverterRustBuffer {
         
         case 11: return .compoundClip
         
-        case 12: return .audio
+        case 12: return .captionClip
         
-        case 13: return .text
+        case 13: return .audio
         
-        case 14: return .effects
+        case 14: return .text
         
-        case 15: return .overlay
+        case 15: return .effects
         
-        case 16: return .stickerClip
+        case 16: return .overlay
         
-        case 17: return .picked
+        case 17: return .stickerClip
+        
+        case 18: return .picked
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -10956,28 +11392,32 @@ public struct FfiConverterTypeToolBar: FfiConverterRustBuffer {
             writeInt(&buf, Int32(11))
         
         
-        case .audio:
+        case .captionClip:
             writeInt(&buf, Int32(12))
         
         
-        case .text:
+        case .audio:
             writeInt(&buf, Int32(13))
         
         
-        case .effects:
+        case .text:
             writeInt(&buf, Int32(14))
         
         
-        case .overlay:
+        case .effects:
             writeInt(&buf, Int32(15))
         
         
-        case .stickerClip:
+        case .overlay:
             writeInt(&buf, Int32(16))
         
         
-        case .picked:
+        case .stickerClip:
             writeInt(&buf, Int32(17))
+        
+        
+        case .picked:
+            writeInt(&buf, Int32(18))
         
         }
     }
@@ -11058,6 +11498,8 @@ public enum ToolKind: Equatable, Hashable {
     case compound
     case openCompound
     case ungroup
+    case captionList
+    case captionPresets
     case deselectAll
 
 
@@ -11178,7 +11620,11 @@ public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
         
         case 49: return .ungroup
         
-        case 50: return .deselectAll
+        case 50: return .captionList
+        
+        case 51: return .captionPresets
+        
+        case 52: return .deselectAll
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -11384,8 +11830,16 @@ public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
             writeInt(&buf, Int32(49))
         
         
-        case .deselectAll:
+        case .captionList:
             writeInt(&buf, Int32(50))
+        
+        
+        case .captionPresets:
+            writeInt(&buf, Int32(51))
+        
+        
+        case .deselectAll:
+            writeInt(&buf, Int32(52))
         
         }
     }
@@ -12251,6 +12705,56 @@ fileprivate struct FfiConverterSequenceTypeCanvasRatio: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeCanvasRatio.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeCaptionLine: FfiConverterRustBuffer {
+    typealias SwiftType = [CaptionLine]
+
+    public static func write(_ value: [CaptionLine], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeCaptionLine.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [CaptionLine] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [CaptionLine]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeCaptionLine.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeCaptionPresetCard: FfiConverterRustBuffer {
+    typealias SwiftType = [CaptionPresetCard]
+
+    public static func write(_ value: [CaptionPresetCard], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeCaptionPresetCard.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [CaptionPresetCard] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [CaptionPresetCard]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeCaptionPresetCard.read(from: &buf))
         }
         return seq
     }
@@ -13644,6 +14148,26 @@ public func blendModes() -> [String]  {
 })
 }
 /**
+ * The groups the Presets page offers, in its order.
+ */
+public func captionPresetCategories() -> [String]  {
+    return try!  FfiConverterSequenceString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_caption_preset_categories(uniffiCallStatus
+    )
+})
+}
+/**
+ * The caption presets in the order the Presets page shows them.
+ */
+public func captionPresets() -> [CaptionPresetCard]  {
+    return try!  FfiConverterSequenceTypeCaptionPresetCard.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_caption_presets(uniffiCallStatus
+    )
+})
+}
+/**
  * The effect shelf's categories that hold an effect, in shelf order.
  */
 public func effectCategories() -> [String]  {
@@ -14039,6 +14563,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_blend_modes() != 59731) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_caption_preset_categories() != 10554) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_caption_presets() != 16007) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_effect_categories() != 1931) {
@@ -14459,6 +14989,39 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_toggle_link() != 41855) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_add_caption_after() != 29414) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_all_captions() != 10412) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_caption_lines() != 27484) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_caption_preset_of() != 42680) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_clear_caption_preset() != 1701) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_is_main_caption() != 54157) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_replace_in_captions() != 26145) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_all_captions() != 33989) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_caption_case() != 32264) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_caption_line() != 49149) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_caption_preset() != 62666) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_chroma() != 2365) {

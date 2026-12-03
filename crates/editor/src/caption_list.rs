@@ -41,6 +41,19 @@ pub enum CaptionListMiss {
     NoRoom,
 }
 
+impl CaptionListMiss {
+    /// Why, in the words every shell shows.
+    #[must_use]
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::NotCaption => "that clip is not a caption",
+            Self::Empty => "a caption needs a word; delete it instead",
+            Self::TooLong => "that line is too long to match its words",
+            Self::NoRoom => "there is no room after this caption",
+        }
+    }
+}
+
 fn lane_of<'a>(draft: &'a Draft, segment_id: &SegmentId) -> Option<&'a Track> {
     draft.tracks.iter().find(|track| {
         track

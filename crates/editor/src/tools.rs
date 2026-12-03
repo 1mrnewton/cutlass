@@ -34,6 +34,8 @@ pub enum Bar {
     TemplateClip,
     /// A compound clip: clips put together to play as one.
     CompoundClip,
+    /// A caption: a title on a caption lane, with its list and presets.
+    CaptionClip,
     /// Clips picked with Multi-select, acted on together.
     Picked,
     Audio,
@@ -102,6 +104,10 @@ pub enum ToolId {
     Compound,
     OpenCompound,
     Ungroup,
+    /// Every caption on the lane as a list to edit, add to and search.
+    CaptionList,
+    /// Looks that style a caption, or every main caption, at once.
+    CaptionPresets,
 }
 
 /// A tool as a bar shows it.
@@ -232,6 +238,19 @@ const TEXT_CLIP: &[Tool] = &[
     ready(T::TemplateMark, "Template mark"),
 ];
 
+const CAPTION_CLIP: &[Tool] = &[
+    ready(T::EditText, "Edit"),
+    ready(T::CaptionList, "Captions"),
+    ready(T::CaptionPresets, "Presets"),
+    ready(T::Split, "Split"),
+    ready(T::Animations, "Animations"),
+    ready(T::Basic, "Basic"),
+    ready(T::Layers, "Layers"),
+    ready(T::Delete, "Delete"),
+    ready(T::Duplicate, "Duplicate"),
+    ready(T::MultiSelect, "Multi-select"),
+];
+
 const FILTER_CLIP: &[Tool] = &[
     ready(T::Filters, "Filter"),
     ready(T::Split, "Split"),
@@ -349,6 +368,7 @@ pub fn tools(bar: Bar) -> &'static [Tool] {
         Bar::ShapeClip => SHAPE_CLIP,
         Bar::TemplateClip => TEMPLATE_CLIP,
         Bar::CompoundClip => COMPOUND_CLIP,
+        Bar::CaptionClip => CAPTION_CLIP,
         Bar::Picked => PICKED,
         Bar::Audio => AUDIO,
         Bar::Text => TEXT,
@@ -379,7 +399,7 @@ mod tests {
 
     use super::*;
 
-    const BARS: [Bar; 17] = [
+    const BARS: [Bar; 18] = [
         Bar::Root,
         Bar::MainClip,
         Bar::OverlayClip,
@@ -392,6 +412,7 @@ mod tests {
         Bar::ShapeClip,
         Bar::TemplateClip,
         Bar::CompoundClip,
+        Bar::CaptionClip,
         Bar::Picked,
         Bar::Audio,
         Bar::Text,
@@ -436,6 +457,7 @@ mod tests {
             Bar::ShapeClip,
             Bar::TemplateClip,
             Bar::CompoundClip,
+            Bar::CaptionClip,
         ] {
             for id in [ToolId::Split, ToolId::Delete] {
                 assert!(

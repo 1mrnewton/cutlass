@@ -13,6 +13,7 @@ mod animate;
 mod blend;
 mod cache;
 mod canvas;
+mod captions;
 mod chroma;
 mod clip;
 mod codecs;
@@ -63,9 +64,10 @@ pub use codecs::{decoders, readers};
 pub use compound::PhoneCompoundText;
 pub use cover::PhoneCover;
 pub use cutlass_editor::{
-    Bar, EVEN_CURVE, Tool, ToolId, add_curve_point, clock, curve_height, curve_point_near,
-    curve_speed_of_height, drag_curve_point, fling_start, fling_step, remove_curve_point, speed_at,
-    speed_position, tools, volume_at, volume_position,
+    Bar, CAPTION_PRESETS, CaptionRow, EVEN_CURVE, LetterCase, PRESET_CATEGORIES, Tool, ToolId,
+    add_curve_point, clock, curve_height, curve_point_near, curve_speed_of_height,
+    drag_curve_point, fling_start, fling_step, remove_curve_point, speed_at, speed_position, tools,
+    volume_at, volume_position,
 };
 pub use cutlass_effects::{bundled_look, look_poster};
 pub use cutlass_export::video_bitrate;
@@ -197,6 +199,8 @@ pub struct PhoneHost {
     effects_folder: Option<PathBuf>,
     /// The compound clips opened to edit inside, outermost first.
     outer: Vec<compound::Outer>,
+    /// A caption's look and place changes reach every caption on its lane.
+    all_captions: bool,
     /// How many times a compound clip was opened.
     visits: u64,
 }
@@ -245,6 +249,7 @@ impl PhoneHost {
             looks: cutlass_editor::LookShelf::default(),
             effects_folder: None,
             outer: Vec::new(),
+            all_captions: true,
             visits: 0,
         })
     }
@@ -618,7 +623,7 @@ impl PhoneHost {
             None if live.gesture.start() == step.pose => return Ok(stage),
             None => false,
         };
-        let requests = live.gesture.requests(step.pose);
+        let requests = self.every_caption(&live.gesture.requests(step.pose));
         let revision = if joins {
             self.commands.fold(revision, &requests)?
         } else {
@@ -1258,13 +1263,11 @@ impl PhoneHost {
 
     /// Set `segment_id` in `face`, as one undo step.
     pub fn set_text_font(&mut self, segment_id: &SegmentId, face: &str) -> Result<(), FfiError> {
-        self.apply(
-            self.revision(),
-            &[Request::SetTextFont {
-                segment_id: segment_id.clone(),
-                face: face.to_owned(),
-            }],
-        )?;
+        let requests = self.every_caption(&[Request::SetTextFont {
+            segment_id: segment_id.clone(),
+            face: face.to_owned(),
+        }]);
+        self.apply(self.revision(), &requests)?;
         Ok(())
     }
 
@@ -1289,6 +1292,7 @@ impl PhoneHost {
         requests: &[Request],
         live: bool,
     ) -> Result<(), FfiError> {
+        let requests = &self.every_caption(requests);
         let revision = self.revision();
         let joins = self
             .styling
@@ -1328,6 +1332,8 @@ impl PhoneHost {
                         Bar::ShapeClip
                     } else if cutlass_model::template_clip(self.draft(), segment_id).is_some() {
                         Bar::TemplateClip
+                    } else if !self.caption_rows(segment_id).is_empty() {
+                        Bar::CaptionClip
                     } else if self.is_compound(segment_id) {
                         Bar::CompoundClip
                     } else {

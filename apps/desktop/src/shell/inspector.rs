@@ -1791,16 +1791,7 @@ impl Shell {
 }
 
 fn caption_miss(miss: cutlass_editor::CaptionListMiss) -> ShellError {
-    use cutlass_editor::CaptionListMiss as Miss;
-    ShellError::Unavailable(
-        match miss {
-            Miss::NotCaption => "that clip is not a caption",
-            Miss::Empty => "a caption needs a word; delete it instead",
-            Miss::TooLong => "that line is too long to match its words",
-            Miss::NoRoom => "there is no room after this caption",
-        }
-        .to_owned(),
-    )
+    ShellError::Unavailable(miss.reason().to_owned())
 }
 
 /// The red, green and blue of `#rrggbb`, each from 0 to 1, when it reads.

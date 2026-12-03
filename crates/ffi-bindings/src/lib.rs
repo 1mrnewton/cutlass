@@ -20,6 +20,7 @@ use cutlass_ffi::{Micros, SegmentId};
 uniffi::setup_scaffolding!();
 
 mod blend;
+mod captions;
 mod chroma;
 mod compound;
 mod cover;
@@ -1305,6 +1306,7 @@ pub enum ToolBar {
     ShapeClip,
     TemplateClip,
     CompoundClip,
+    CaptionClip,
     Audio,
     Text,
     Effects,
@@ -1367,6 +1369,8 @@ pub enum ToolKind {
     Compound,
     OpenCompound,
     Ungroup,
+    CaptionList,
+    CaptionPresets,
     DeselectAll,
 }
 
@@ -1410,6 +1414,7 @@ fn bar_in(bar: ToolBar) -> cutlass_ffi::Bar {
         ToolBar::ShapeClip => Bar::ShapeClip,
         ToolBar::TemplateClip => Bar::TemplateClip,
         ToolBar::CompoundClip => Bar::CompoundClip,
+        ToolBar::CaptionClip => Bar::CaptionClip,
         ToolBar::Picked => Bar::Picked,
         ToolBar::Audio => Bar::Audio,
         ToolBar::Text => Bar::Text,
@@ -1433,6 +1438,7 @@ fn bar_out(bar: cutlass_ffi::Bar) -> ToolBar {
         Bar::ShapeClip => ToolBar::ShapeClip,
         Bar::TemplateClip => ToolBar::TemplateClip,
         Bar::CompoundClip => ToolBar::CompoundClip,
+        Bar::CaptionClip => ToolBar::CaptionClip,
         Bar::Picked => ToolBar::Picked,
         Bar::Audio => ToolBar::Audio,
         Bar::Text => ToolBar::Text,
@@ -1493,6 +1499,8 @@ fn tool_kind(id: cutlass_ffi::ToolId) -> ToolKind {
         T::Compound => ToolKind::Compound,
         T::OpenCompound => ToolKind::OpenCompound,
         T::Ungroup => ToolKind::Ungroup,
+        T::CaptionList => ToolKind::CaptionList,
+        T::CaptionPresets => ToolKind::CaptionPresets,
         T::DeselectAll => ToolKind::DeselectAll,
     }
 }
@@ -3527,6 +3535,7 @@ mod tests {
             ToolBar::ShapeClip,
             ToolBar::TemplateClip,
             ToolBar::CompoundClip,
+            ToolBar::CaptionClip,
             ToolBar::Picked,
             ToolBar::Audio,
             ToolBar::Text,

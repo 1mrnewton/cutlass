@@ -204,6 +204,8 @@ pub struct TrackJob {
     pub followers: Vec<SegmentId>,
     /// The clips whose mask follows instead.
     pub masks: Vec<SegmentId>,
+    /// Whether the followers grow with the target, and their gap to it.
+    pub with: cutlass_model::FollowWith,
 }
 
 /// Follows a box through a clip. The host reads the frames; the registry
@@ -311,6 +313,8 @@ pub enum Invocation {
         followers: Vec<SegmentId>,
         /// The clips whose mask will follow it.
         masks: Vec<SegmentId>,
+        /// Whether the followers grow with the target, and their gap to it.
+        with: cutlass_model::FollowWith,
     },
     /// Poll a tracking job, and write its path when it is in.
     TrackPoll {
@@ -656,6 +660,7 @@ where
                 ask,
                 followers,
                 masks,
+                with,
             } => {
                 // A clip that is not there is said now, not after the
                 // tracking has run.
@@ -682,6 +687,7 @@ where
                         at_us: ask.at_us,
                         followers,
                         masks,
+                        with,
                     },
                 );
                 Ok(format!("job={id} revision={revision}"))
@@ -959,6 +965,7 @@ where
                     anchor: Micros(job.at_us),
                     path,
                     masks,
+                    with: job.with,
                 }],
                 mode: ApplyMode::Commit,
             })
@@ -1114,7 +1121,9 @@ fn description(name: &str) -> &'static str {
              middle, 1 half the canvas, y up) on the frame at at_us. Followers are video, sticker \
              or text clips that move with it. Masks are video or sticker clips whose mask moves \
              with it instead (a clip with no mask gets a box), such as a blurred copy that hides \
-             a number plate; the target itself may be one. Give followers, masks or both."
+             a number plate; the target itself may be one. Give followers, masks or both. \
+             \"scale\":false keeps the followers' own size as the target grows, and \
+             \"distance\":false keeps their gap to it as it is; both are true when left out."
         }
         "track.poll" => {
             "Read a tracking job: pending (poll again), stale when the draft moved, or the revision after \
@@ -2057,6 +2066,10 @@ fn parse_track(arguments: &str) -> Result<Invocation, ToolError> {
         followers: Vec<String>,
         #[serde(default)]
         masks: Vec<String>,
+        #[serde(default)]
+        scale: Option<bool>,
+        #[serde(default)]
+        distance: Option<bool>,
     }
     let track: Track = serde_json::from_str(arguments)
         .map_err(|error| ToolError::BadArguments(format!("track.start needs JSON: {error}")))?;
@@ -2095,6 +2108,10 @@ fn parse_track(arguments: &str) -> Result<Invocation, ToolError> {
         },
         followers: track.followers.into_iter().map(SegmentId::new).collect(),
         masks: track.masks.into_iter().map(SegmentId::new).collect(),
+        with: cutlass_model::FollowWith {
+            scale: track.scale.unwrap_or(true),
+            distance: track.distance.unwrap_or(true),
+        },
     })
 }
 
@@ -4472,6 +4489,7 @@ mod tests {
             ask,
             followers,
             masks,
+            with,
         } = call
         else {
             panic!("{call:?}");
@@ -4479,6 +4497,18 @@ mod tests {
         assert_eq!(ask.target, SegmentId::new("v"));
         assert_eq!(ask.at_us, 500_000);
         assert_eq!(ask.mode, TrackMode::Object);
+        assert!(with.scale && with.distance, "both on when left out");
+        let call = registry
+            .parse(
+                "track.start",
+                r#"{"target":"v","at_us":0,"box":[0,0,0.2,0.2],"followers":["s"],
+                    "scale":false,"distance":false}"#,
+            )
+            .unwrap();
+        let Invocation::TrackStart { with: off, .. } = call else {
+            panic!("{call:?}");
+        };
+        assert!(!off.scale && !off.distance);
         assert_eq!(
             ask.corners,
             [(-0.2, 0.3), (0.2, 0.3), (0.2, -0.1), (-0.2, -0.1)],

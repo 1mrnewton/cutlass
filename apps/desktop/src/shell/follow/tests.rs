@@ -126,6 +126,7 @@ fn a_tracked_path_is_read_back_in_canvas_pixels_for_both_clips() {
     };
     shell
         .apply(Request::Track {
+            with: Default::default(),
             target: "v".into(),
             followers: vec!["s".into()],
             tracking_id: "t".into(),
@@ -222,6 +223,7 @@ fn fixing_a_frame_starts_from_the_tracks_mode_followers_and_box() {
     };
     shell
         .apply(Request::Track {
+            with: Default::default(),
             target: "v".into(),
             followers: vec!["s".into()],
             tracking_id: "t".into(),
@@ -271,6 +273,7 @@ fn a_mask_follower_lands_keyed_and_is_kept_when_fixing() {
     assert!((own.samples[3].corners[1].0 - path.samples[3].corners[1].0).abs() < 1e-9);
     shell
         .apply(Request::Track {
+            with: Default::default(),
             target: "v".into(),
             followers: Vec::new(),
             tracking_id: "t".into(),
@@ -393,6 +396,7 @@ fn a_follower_reads_its_track_fixes_a_frame_and_stops_following() {
     let (mut shell, temp) = open("follower-stop");
     shell
         .apply(Request::Track {
+            with: Default::default(),
             target: "v".into(),
             followers: vec!["s".into()],
             tracking_id: "t".into(),
@@ -445,6 +449,7 @@ fn a_video_clips_mask_sets_up_a_track_on_the_clip_itself() {
     let own = clip_path(shell.session_draft().unwrap(), &"v".into(), &slide()).unwrap();
     shell
         .apply(Request::Track {
+            with: Default::default(),
             target: "v".into(),
             followers: Vec::new(),
             tracking_id: "t".into(),

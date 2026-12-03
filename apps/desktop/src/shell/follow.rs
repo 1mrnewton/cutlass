@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 
 use cutlass_eval::{Finders, TrackAsk, TrackError, TrackSpan, track_clip};
 use cutlass_model::{
-    Draft, MaterialId, MaterialRef, Micros, RawMaterial, SegmentId, TrackAttribute, TrackMode,
-    TrackPath, TrackSample, TrackType, VIDEO_TRACKING,
+    Draft, FollowWith, MaterialId, MaterialRef, Micros, RawMaterial, SegmentId, TrackAttribute,
+    TrackMode, TrackPath, TrackSample, TrackType, VIDEO_TRACKING,
 };
 use cutlass_session::Request;
 
@@ -96,6 +96,8 @@ pub struct Tracking {
     /// What a detector found the box around, when one did; `None` for a
     /// box drawn or clicked by hand.
     pub found: Option<cutlass_vision::Part>,
+    /// Whether the followers grow with the target, and their gap to it.
+    pub with: FollowWith,
 }
 
 /// A track inside a template run again on a slot's new media: the ask,
@@ -105,6 +107,7 @@ struct Retrack {
     followers: Vec<SegmentId>,
     masks: Vec<SegmentId>,
     tracking_id: MaterialId,
+    with: FollowWith,
 }
 
 /// A track a new box fixes: its anchor and its path in canvas units.
@@ -196,6 +199,7 @@ impl Shell {
             fixing: None,
             direction: TrackSpan::Both,
             found: None,
+            with: FollowWith::default(),
         });
         Ok(())
     }
@@ -290,6 +294,7 @@ impl Shell {
             fixing: Some(Fixing { anchor, path }),
             direction: TrackSpan::Both,
             found: None,
+            with: record_with(record),
         })
     }
 
@@ -436,6 +441,7 @@ impl Shell {
             ));
         }
         let fps = draft.fps;
+        let with = tracking.with;
         let target = tracking.segment_id;
         let followers = tracking.followers;
         let masks = tracking.masks;
@@ -451,6 +457,7 @@ impl Shell {
                 followers,
                 masks,
                 None,
+                with,
             )?,
             Some(fixing) => {
                 let span = fix_span(tracking.time, fixing.anchor, fps);
@@ -465,6 +472,7 @@ impl Shell {
                     followers,
                     masks,
                     Some(fixing),
+                    with,
                 )?;
             }
         }
@@ -508,7 +516,7 @@ impl Shell {
             mode,
             span: TrackSpan::Both,
         };
-        self.track_job(ask, followers, masks, None)
+        self.track_job(ask, followers, masks, None, FollowWith::default())
     }
 
     /// Run `ask` as a job and land it as one `Track` request; when it
@@ -519,6 +527,7 @@ impl Shell {
         followers: Vec<SegmentId>,
         masks: Vec<SegmentId>,
         fixing: Option<Fixing>,
+        with: FollowWith,
     ) -> Result<(), ShellError> {
         let target = ask.segment_id.clone();
         if followers.is_empty() && masks.is_empty() {
@@ -589,6 +598,7 @@ impl Shell {
                     anchor,
                     path,
                     masks,
+                    with,
                 })
             });
             landing
@@ -698,6 +708,7 @@ impl Shell {
                 followers,
                 masks,
                 tracking_id: MaterialId::new(fresh),
+                with: record_with(record),
             });
         }
         if retracks.is_empty() {
@@ -767,6 +778,7 @@ impl Shell {
                         anchor: retrack.ask.at,
                         path,
                         masks,
+                        with: retrack.with,
                     });
                 }
                 let requests = cutlass_editor::template_inside_requests(draft, &clip, &changes)
@@ -992,6 +1004,7 @@ impl Shell {
             fixing: None,
             direction: TrackSpan::Both,
             found: None,
+            with: FollowWith::default(),
         });
         Ok(())
     }
@@ -1013,6 +1026,7 @@ impl Shell {
             fixing: None,
             direction: TrackSpan::Both,
             found: None,
+            with: FollowWith::default(),
         });
         Ok(())
     }
@@ -1167,6 +1181,22 @@ fn joined(old: &TrackPath, new: TrackPath, at: Micros, span: TrackSpan) -> Track
     TrackPath {
         mode: new.mode,
         samples,
+    }
+}
+
+/// What a `video_tracking` record's followers take from the target: both
+/// when it does not say.
+fn record_with(record: &RawMaterial) -> FollowWith {
+    let on = |key: &str| {
+        record
+            .fields
+            .get(key)
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true)
+    };
+    FollowWith {
+        scale: on("enable_scale"),
+        distance: on("enable_relative_distance"),
     }
 }
 

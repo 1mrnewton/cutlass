@@ -283,6 +283,7 @@ mod tests {
         ("recover_audio", &["extract_audio"]),
         ("remove_transition", &["set_transition"]),
         ("untrack", &["track"]),
+        ("unlock", &["lock_object"]),
         ("unkey_values", &["key_values"]),
         ("remove_keyframe", &["add_keyframe"]),
         ("set_keyframe_graph", &["set_keyframes"]),

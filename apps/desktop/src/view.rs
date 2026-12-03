@@ -18626,6 +18626,7 @@ mod tests {
         };
         shell
             .apply(cutlass_session::Request::Track {
+                with: Default::default(),
                 target: "v".into(),
                 followers: vec!["s".into()],
                 tracking_id: "t".into(),

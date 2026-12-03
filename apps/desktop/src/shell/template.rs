@@ -1267,6 +1267,7 @@ mod tests {
         };
         desktop
             .apply(cutlass_session::Request::Track {
+                with: Default::default(),
                 target: SegmentId::new("b"),
                 followers: vec![SegmentId::new("t")],
                 tracking_id: cutlass_model::MaterialId::new("held"),

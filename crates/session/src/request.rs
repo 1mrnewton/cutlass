@@ -858,7 +858,34 @@ pub enum Request {
         /// frame (-1 to 1, y up).
         #[serde(default)]
         masks: Vec<TrackedMask>,
+        /// Whether the followers grow with the target and keep their gap
+        /// to it in proportion; both when left out.
+        #[serde(default)]
+        with: cutlass_model::FollowWith,
     },
+    /// Camera tracking: move video clip `segment_id`'s own picture so the
+    /// subject along `path`, its corners on the canvas frame by frame as
+    /// the clip is drawn without camera tracking, holds still where it is
+    /// at `anchor`. `with` zooms to hide the picture's edges, keeps the
+    /// subject's size, and blurs a copy of the picture behind it (stored
+    /// as canvas `canvas_id` when the clip has none). The path is kept as
+    /// the `lock_object` record `lock_id`, which replaces any the clip had,
+    /// and the clip's Auto reframe goes, as the two cannot both move it.
+    LockObject {
+        segment_id: SegmentId,
+        lock_id: MaterialId,
+        anchor: Micros,
+        path: cutlass_model::TrackPath,
+        /// Half the clip's picture across and up on the canvas at scale 1,
+        /// in canvas halves: what Fit to canvas covers the canvas with.
+        picture: (f64, f64),
+        #[serde(default)]
+        with: cutlass_model::LockWith,
+        canvas_id: MaterialId,
+    },
+    /// Stop camera tracking on `segment_id`: the keys it wrote go, with
+    /// its record and the blurred backdrop it added.
+    Unlock { segment_id: SegmentId },
     /// Stop `segment_id` following the track it lists, and take off the
     /// keys the track wrote: its pose keys, or its mask's when its mask
     /// followed.

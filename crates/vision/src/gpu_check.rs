@@ -321,10 +321,10 @@ mod tests {
         };
         let (full, half) = differences(&gpu).unwrap();
         eprintln!("GPU apart from the CPU: {full} in f32, {half:?} in f16");
-        // A GPU that binds less than the models' largest buffer, as Mesa's
-        // software Vulkan on CI does, is refused, and must be.
-        if let Err(error) = holds_largest(&gpu) {
-            eprintln!("refused: {error}");
+        if gpu.largest() * size_of::<f32>() < LARGEST {
+            // A GPU that cannot bind the models' largest buffer, as Mesa's
+            // software Vulkan on CI cannot, fails the check: the models run
+            // on the CPU there.
             assert!(check_gpu().is_err());
             return;
         }

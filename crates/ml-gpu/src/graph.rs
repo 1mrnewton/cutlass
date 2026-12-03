@@ -2274,8 +2274,8 @@ impl Backend for GpuGraph {
                 return Ok(out);
             }
             let (av, bv, cv) = (a.view(), b.view(), out.view());
-            // The graph's own products, which read and write maps stored
-            // in f16 when it stores them so.
+            // The graph's own products, as below: maps stored in f16 are
+            // not read as f32.
             let pipes = self.pipes();
             self.recording(|recorder| {
                 recorder.product(

@@ -19,6 +19,7 @@ use cutlass_ffi::{Micros, SegmentId};
 
 uniffi::setup_scaffolding!();
 
+mod blend;
 mod effect;
 mod grade;
 mod place;

@@ -1335,6 +1335,23 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func zoom(pixelSize: Double, factor: Double, laneWidth: Double) throws  -> Double
     
     /**
+     * The picture's blend; nil for a clip that takes none.
+     */
+    func blend(clipId: String) throws  -> ClipBlend?
+    
+    /**
+     * Mix the picture with the one below by mode `index` of
+     * `blend_modes`; Normal takes the blend off. One undo step.
+     */
+    func setBlend(clipId: String, index: UInt32) throws 
+    
+    /**
+     * Turn the picture's Blend switch on or off; its mode and opacity
+     * stay. One undo step.
+     */
+    func setBlendOn(clipId: String, on: Bool) throws 
+    
+    /**
      * The effect clip's own controls with their values at `at_us`; nil
      * for a clip that is not an effect.
      */
@@ -3184,6 +3201,47 @@ open func zoom(pixelSize: Double, factor: Double, laneWidth: Double)throws  -> D
 }
     
     /**
+     * The picture's blend; nil for a clip that takes none.
+     */
+open func blend(clipId: String)throws  -> ClipBlend?  {
+    return try  FfiConverterOptionTypeClipBlend.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_blend(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Mix the picture with the one below by mode `index` of
+     * `blend_modes`; Normal takes the blend off. One undo step.
+     */
+open func setBlend(clipId: String, index: UInt32)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_blend(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterUInt32.lower(index),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Turn the picture's Blend switch on or off; its mode and opacity
+     * stay. One undo step.
+     */
+open func setBlendOn(clipId: String, on: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_blend_on(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterBool.lower(on),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * The effect clip's own controls with their values at `at_us`; nil
      * for a clip that is not an effect.
      */
@@ -4564,6 +4622,64 @@ public func FfiConverterTypeClipAnimations_lift(_ buf: RustBuffer) throws -> Cli
 #endif
 public func FfiConverterTypeClipAnimations_lower(_ value: ClipAnimations) -> RustBuffer {
     return FfiConverterTypeClipAnimations.lower(value)
+}
+
+
+/**
+ * A picture's blend: its mode's index in `blend_modes` and whether its
+ * Blend switch is on.
+ */
+public struct ClipBlend: Equatable, Hashable {
+    public var mode: UInt32
+    public var on: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(mode: UInt32, on: Bool) {
+        self.mode = mode
+        self.on = on
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ClipBlend: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeClipBlend: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ClipBlend {
+        return
+            try ClipBlend(
+                mode: FfiConverterUInt32.read(from: &buf), 
+                on: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ClipBlend, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.mode, into: &buf)
+        FfiConverterBool.write(value.on, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeClipBlend_lift(_ buf: RustBuffer) throws -> ClipBlend {
+    return try FfiConverterTypeClipBlend.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeClipBlend_lower(_ value: ClipBlend) -> RustBuffer {
+    return FfiConverterTypeClipBlend.lower(value)
 }
 
 
@@ -9904,6 +10020,30 @@ fileprivate struct FfiConverterOptionTypeClipAnimations: FfiConverterRustBuffer 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeClipBlend: FfiConverterRustBuffer {
+    typealias SwiftType = ClipBlend?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeClipBlend.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeClipBlend.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeClipFilter: FfiConverterRustBuffer {
     typealias SwiftType = ClipFilter?
 
@@ -11837,6 +11977,16 @@ public func volumePosition(volume: Double) -> Double  {
 })
 }
 /**
+ * The blend modes' names in picker order, Normal first.
+ */
+public func blendModes() -> [String]  {
+    return try!  FfiConverterSequenceString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_blend_modes(uniffiCallStatus
+    )
+})
+}
+/**
  * The effect shelf's categories that hold an effect, in shelf order.
  */
 public func effectCategories() -> [String]  {
@@ -12229,6 +12379,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_volume_position() != 27181) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_blend_modes() != 59731) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_effect_categories() != 1931) {
@@ -12634,6 +12787,15 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_zoom() != 36237) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_blend() != 8787) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_blend() != 36743) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_blend_on() != 26147) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_effect_controls() != 21257) {

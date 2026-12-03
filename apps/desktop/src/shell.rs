@@ -7028,16 +7028,9 @@ impl Shell {
     pub fn set_blend(&mut self, mode: cutlass_effects::BlendMode) -> Result<(), ShellError> {
         let segment_id = self.picture_segment("a blend belongs on a picture")?;
         self.refuse_locked(&segment_id)?;
-        let material_id = if mode == cutlass_effects::BlendMode::SourceOver {
-            MaterialId::new("")
-        } else {
-            MaterialId::new(self.fresh("mix"))
-        };
-        self.apply(Request::SetBlend {
-            segment_id,
-            material_id,
-            mode: mode.package_id().to_owned(),
-        })
+        let request =
+            cutlass_editor::blend_request(&segment_id, mode, || MaterialId::new(self.fresh("mix")));
+        self.apply(request)
     }
 
     /// Turn the selected picture's Blend switch on or off. Off, it is drawn

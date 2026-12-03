@@ -8,6 +8,7 @@
 mod act;
 mod animation;
 mod append;
+mod blend_edit;
 mod caption_list;
 mod caption_presets;
 mod caption_replace;
@@ -62,6 +63,7 @@ mod zoom;
 pub use act::{can_cut_at, clip_under, delete_side, frame_margin};
 pub use animation::{ClipAnimation, ClipAnimations, animation_choices, clip_animations};
 pub use append::{Append, AppendLane, append_placement, free_row, material_span};
+pub use blend_edit::{blend_request, clip_blend};
 pub use caption_list::{
     CaptionListMiss, CaptionRow, NEW_CAPTION_GAP, NEW_CAPTION_LENGTH, NEW_CAPTION_TEXT, Paragraph,
     add_after_requests, caption_case_requests, caption_paragraphs, caption_rows,

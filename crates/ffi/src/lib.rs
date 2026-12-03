@@ -10,6 +10,7 @@
 
 mod about;
 mod animate;
+mod blend;
 mod cache;
 mod canvas;
 mod clip;
@@ -44,6 +45,7 @@ pub use animate::{
     AnimationSide, PhoneAnimation, PhoneAnimationPreset, PhoneAnimations, animation_choices,
     animation_presets,
 };
+pub use blend::{PhoneBlend, blend_modes};
 pub use cache::ResourceCache;
 pub use canvas::{
     BACKGROUND_BLURS, BACKGROUND_COLORS, PhoneBackground, PhoneRatio, phone_background,

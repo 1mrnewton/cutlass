@@ -30,6 +30,8 @@ pub enum Bar {
     StickerClip,
     /// A shape or a pen drawing on a sticker row.
     ShapeClip,
+    /// A template: one closed clip whose places the person fills.
+    TemplateClip,
     /// Clips picked with Multi-select, acted on together.
     Picked,
     Audio,
@@ -93,6 +95,7 @@ pub enum ToolId {
     ChromaKey,
     /// Steady a shaky video.
     Stabilize,
+    Template,
 }
 
 /// A tool as a bar shows it.
@@ -254,6 +257,22 @@ const STICKER_CLIP: &[Tool] = &[
     ready(T::MultiSelect, "Multi-select"),
 ];
 
+const TEMPLATE_CLIP: &[Tool] = &[
+    ready(T::Template, "Template"),
+    ready(T::Split, "Split"),
+    ready(T::Volume, "Volume"),
+    ready(T::Speed, "Speed"),
+    ready(T::Animations, "Animations"),
+    ready(T::Effects, "Effects"),
+    ready(T::Filters, "Filters"),
+    ready(T::Adjust, "Adjust"),
+    ready(T::Opacity, "Opacity"),
+    ready(T::Fade, "Fade"),
+    ready(T::Delete, "Delete"),
+    ready(T::Duplicate, "Duplicate"),
+    ready(T::MultiSelect, "Multi-select"),
+];
+
 const SHAPE_CLIP: &[Tool] = &[
     ready(T::ShapeStyle, "Style"),
     ready(T::Split, "Split"),
@@ -300,6 +319,7 @@ pub fn tools(bar: Bar) -> &'static [Tool] {
         Bar::OtherClip => OTHER_CLIP,
         Bar::StickerClip => STICKER_CLIP,
         Bar::ShapeClip => SHAPE_CLIP,
+        Bar::TemplateClip => TEMPLATE_CLIP,
         Bar::Picked => PICKED,
         Bar::Audio => AUDIO,
         Bar::Text => TEXT,
@@ -330,7 +350,7 @@ mod tests {
 
     use super::*;
 
-    const BARS: [Bar; 15] = [
+    const BARS: [Bar; 16] = [
         Bar::Root,
         Bar::MainClip,
         Bar::OverlayClip,
@@ -341,6 +361,7 @@ mod tests {
         Bar::OtherClip,
         Bar::StickerClip,
         Bar::ShapeClip,
+        Bar::TemplateClip,
         Bar::Picked,
         Bar::Audio,
         Bar::Text,
@@ -383,6 +404,7 @@ mod tests {
             Bar::AdjustClip,
             Bar::OtherClip,
             Bar::ShapeClip,
+            Bar::TemplateClip,
         ] {
             for id in [ToolId::Split, ToolId::Delete] {
                 assert!(

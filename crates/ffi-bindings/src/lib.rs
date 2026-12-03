@@ -27,6 +27,7 @@ mod grade;
 mod place;
 mod speed;
 mod stable;
+mod template;
 mod text_catalog;
 
 /// Why a call left the project as it was.
@@ -1301,6 +1302,7 @@ pub enum ToolBar {
     AdjustClip,
     OtherClip,
     ShapeClip,
+    TemplateClip,
     Audio,
     Text,
     Effects,
@@ -1358,6 +1360,7 @@ pub enum ToolKind {
     EffectSettings,
     ChromaKey,
     Stabilize,
+    Template,
     DeselectAll,
 }
 
@@ -1399,6 +1402,7 @@ fn bar_in(bar: ToolBar) -> cutlass_ffi::Bar {
         ToolBar::OtherClip => Bar::OtherClip,
         ToolBar::StickerClip => Bar::StickerClip,
         ToolBar::ShapeClip => Bar::ShapeClip,
+        ToolBar::TemplateClip => Bar::TemplateClip,
         ToolBar::Picked => Bar::Picked,
         ToolBar::Audio => Bar::Audio,
         ToolBar::Text => Bar::Text,
@@ -1420,6 +1424,7 @@ fn bar_out(bar: cutlass_ffi::Bar) -> ToolBar {
         Bar::OtherClip => ToolBar::OtherClip,
         Bar::StickerClip => ToolBar::StickerClip,
         Bar::ShapeClip => ToolBar::ShapeClip,
+        Bar::TemplateClip => ToolBar::TemplateClip,
         Bar::Picked => ToolBar::Picked,
         Bar::Audio => ToolBar::Audio,
         Bar::Text => ToolBar::Text,
@@ -1475,6 +1480,7 @@ fn tool_kind(id: cutlass_ffi::ToolId) -> ToolKind {
         T::EffectSettings => ToolKind::EffectSettings,
         T::ChromaKey => ToolKind::ChromaKey,
         T::Stabilize => ToolKind::Stabilize,
+        T::Template => ToolKind::Template,
         T::DeselectAll => ToolKind::DeselectAll,
     }
 }
@@ -3507,6 +3513,7 @@ mod tests {
             ToolBar::OtherClip,
             ToolBar::StickerClip,
             ToolBar::ShapeClip,
+            ToolBar::TemplateClip,
             ToolBar::Picked,
             ToolBar::Audio,
             ToolBar::Text,

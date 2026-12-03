@@ -68,8 +68,8 @@ pub use cutlass_editor::{
 pub use cutlass_effects::{bundled_look, look_poster};
 pub use cutlass_export::video_bitrate;
 pub use cutlass_logger::InitError as LogError;
-pub use cutlass_model::PatternChange;
 pub use cutlass_model::TrackType;
+pub use cutlass_model::{PatternChange, SlotTakes};
 pub use cutlass_playback::AudioHost;
 pub use cutlass_probe::{ProbeError, Probed};
 pub use cutlass_session::{Arrange, Micros, SegmentId, TrackId};
@@ -1316,6 +1316,8 @@ impl PhoneHost {
                 .then(|| {
                     if self.shape_style(segment_id).is_some() {
                         Bar::ShapeClip
+                    } else if cutlass_model::template_clip(self.draft(), segment_id).is_some() {
+                        Bar::TemplateClip
                     } else {
                         cutlass_editor::clip_bar(lane.kind, lane.main)
                     }

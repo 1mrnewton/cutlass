@@ -376,6 +376,7 @@ mod tests {
         let clip = SegmentId::new("template-clip-1");
         let view = host.template_view(&clip).unwrap();
         assert_eq!(view.name, "Mine");
+        assert_eq!(host.clip_bar(&clip), Some(crate::Bar::TemplateClip));
         assert_eq!(view.slots.len(), 1);
         assert_eq!(view.unfilled, 1);
         assert!(

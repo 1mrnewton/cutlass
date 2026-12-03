@@ -1523,11 +1523,31 @@ fn time_lama_convolutions() {
     };
     // (name, height, width, spec), the input already padded.
     let layers = [
-        ("3x3 512 to 128", 41, 66, ConvSpec::square(512, 128, 3, 1, 0)),
-        ("3x3 128 to 384", 41, 66, ConvSpec::square(128, 384, 3, 1, 0)),
-        ("1x1 384 to 192", 39, 64, ConvSpec::square(384, 192, 1, 1, 0)),
+        (
+            "3x3 512 to 128",
+            41,
+            66,
+            ConvSpec::square(512, 128, 3, 1, 0),
+        ),
+        (
+            "3x3 128 to 384",
+            41,
+            66,
+            ConvSpec::square(128, 384, 3, 1, 0),
+        ),
+        (
+            "1x1 384 to 192",
+            39,
+            64,
+            ConvSpec::square(384, 192, 1, 1, 0),
+        ),
         ("7x7 4 to 64", 518, 318, ConvSpec::square(4, 64, 7, 1, 0)),
-        ("3x3/2 64 to 128", 514, 314, ConvSpec::square(64, 128, 3, 2, 0)),
+        (
+            "3x3/2 64 to 128",
+            514,
+            314,
+            ConvSpec::square(64, 128, 3, 2, 0),
+        ),
     ];
     for (name, h, w, spec) in layers {
         let shape = Shape::new(1, h, w, spec.inputs);

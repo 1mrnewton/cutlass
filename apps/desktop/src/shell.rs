@@ -11035,6 +11035,176 @@ mod tests {
 
     #[test]
     #[ignore = "decodes seconds of a real movie; slow in a debug build"]
+    fn camera_tracking_holds_a_shirt_still_on_a_real_movie() {
+        let movie = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../local-files/16929689_1920_1080_30fps.mp4");
+        if !movie.is_file() {
+            eprintln!("skipped: the movie is missing");
+            return;
+        }
+        let temp = Temp::new();
+        let mut draft = crate::open_movie::movie_draft(&movie, 1920, 1080, false).unwrap();
+        draft.tracks[0].segments[0].target = TimeRange::new(0, 4_000_000);
+        draft.tracks[0].segments[0].source_range = Some(TimeRange::new(0, 4_000_000));
+        draft.materials.videos[0].duration = Micros(4_000_000);
+        draft.duration = Micros(4_000_000);
+        let id = draft.tracks[0].segments[0].id.clone();
+        let material = draft.tracks[0].segments[0].material_id.clone();
+        let mut sticker = Segment::new("follower", material.as_str(), TimeRange::new(0, 4_000_000));
+        sticker.uniform_scale.value = 0.25;
+        // On the shirt's middle, so how far it moves is the shirt's own
+        // walk, not its gap to the shirt growing or shrinking.
+        sticker.clip.transform.x = (997.5 - 960.0) / 960.0;
+        sticker.clip.transform.y = (540.0 - 517.5) / 540.0;
+        sticker.render_index = TrackType::Sticker.render_floor().unwrap_or(0);
+        let mut lane = Track::main("stickers");
+        lane.kind = TrackType::Sticker;
+        lane.segments.push(sticker);
+        // Above the movie: the first row is the top one.
+        draft.tracks.insert(0, lane);
+        Folder::new(draft).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let wait = |desktop: &mut Shell, what: &str| {
+            let started = std::time::Instant::now();
+            let until = started + std::time::Duration::from_secs(900);
+            while desktop.poll_job() && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            eprintln!(
+                "{what} in {:.1}s; notice {:?}",
+                started.elapsed().as_secs_f64(),
+                desktop.notice()
+            );
+        };
+        let shirt = ((915.0, 435.0), (1080.0, 600.0));
+        // How far a sticker following the shirt moves from 1 s to 3.9 s.
+        let drift = |desktop: &mut Shell, what: &str, shirt: ((f64, f64), (f64, f64))| {
+            desktop.select(Some("follower".into()));
+            desktop.seek(Micros(1_000_000));
+            desktop.start_following().unwrap();
+            desktop.set_track_box(shirt.0, shirt.1).unwrap();
+            desktop.run_tracking().unwrap();
+            wait(desktop, what);
+            let draft = desktop.draft().unwrap();
+            let follower = &draft.tracks[0].segments[0];
+            let at = |t: i64| {
+                let (clip, uniform) =
+                    cutlass_model::clip_at(follower, &draft.keyframe_graph_list, Micros(t))
+                        .unwrap();
+                (clip.transform.x, clip.transform.y, uniform.value)
+            };
+            // The furthest it gets from where it was at 1 s, and its size
+            // at the end against its size then.
+            let first = at(1_000_000);
+            let moved = (1_000_000..=3_900_000)
+                .step_by(100_000)
+                .map(|t| {
+                    let p = at(t);
+                    (p.0 - first.0).hypot(p.1 - first.1)
+                })
+                .fold(0.0, f64::max);
+            let grew = at(3_900_000).2 / first.2;
+            desktop.stop_following().unwrap();
+            (moved, grew)
+        };
+        let (free, free_size) = drift(&mut desktop, "followed on the plain movie", shirt);
+
+        desktop.select(Some(id.clone()));
+        desktop.seek(Micros(1_000_000));
+        desktop.start_camera_tracking().unwrap();
+        desktop
+            .set_camera_with(cutlass_model::LockWith {
+                fit: true,
+                keep_size: true,
+                blur: true,
+            })
+            .unwrap();
+        desktop.set_track_box(shirt.0, shirt.1).unwrap();
+        desktop.run_tracking().unwrap();
+        wait(&mut desktop, "camera tracked");
+        assert!(desktop.camera_lock().is_some(), "{:?}", desktop.notice());
+        let draft = desktop.draft().unwrap();
+        let record = &draft.materials.lock_objects[0];
+        eprintln!(
+            "zoom {:?}, {} keys",
+            record.fields["zoom"],
+            cutlass_model::key_offsets(&draft.tracks[1].segments[0]).len()
+        );
+        assert!(
+            draft
+                .materials
+                .canvases
+                .iter()
+                .any(|c| c.kind == "canvas_blur")
+        );
+
+        // The subject as the locked clip draws it: its middle in the
+        // picture, where the clip's own keys put it on the canvas. The
+        // movie sat at the middle at a scale of one when it was tracked.
+        let path = super::follow::record_path(record).expect("the lock keeps its path");
+        let movie = &draft.tracks[1].segments[0];
+        let shown = |sample: &cutlass_model::TrackSample| {
+            let (clip, uniform) =
+                cutlass_model::clip_at(movie, &draft.keyframe_graph_list, sample.time).unwrap();
+            let scale = if uniform.on {
+                uniform.value
+            } else {
+                clip.scale.x
+            };
+            let middle = sample
+                .corners
+                .iter()
+                .fold((0.0, 0.0), |s, c| (s.0 + c.0 / 4.0, s.1 + c.1 / 4.0));
+            (
+                clip.transform.x + scale * middle.0,
+                clip.transform.y + scale * middle.1,
+            )
+        };
+        let span: Vec<_> = path
+            .samples
+            .iter()
+            .filter(|s| (1_000_000..=3_900_000).contains(&s.time.0))
+            .collect();
+        let start = shown(span[0]);
+        let off = span
+            .iter()
+            .map(|s| {
+                let p = shown(s);
+                (p.0 - start.0).hypot(p.1 - start.1)
+            })
+            .fold(0.0, f64::max);
+        eprintln!("through the clip's keys the subject strays {off:.4} at most");
+        assert!(off < 0.01, "the keys hold the subject: {off}");
+
+        // The same patch of shirt boxed again where the lock shows it, as
+        // big as the zoom draws it, so the tracker starts from what it
+        // started from on the plain movie.
+        let zoom = record.fields["zoom"].as_f64().unwrap();
+        let middle = (960.0 + start.0 * 960.0, 540.0 - start.1 * 540.0);
+        let half = 82.5 * zoom;
+        let boxed = (
+            (middle.0 - half, middle.1 - half),
+            (middle.0 + half, middle.1 + half),
+        );
+        let (held, held_size) = drift(&mut desktop, "followed on the camera-tracked movie", boxed);
+        eprintln!(
+            "the shirt moves {free:.3} and scales {free_size:.2} on the plain movie, {held:.3} and {held_size:.2} held"
+        );
+        assert!(free > 0.03, "the shirt walks on the plain movie: {free}");
+        assert!(
+            held < free / 3.0,
+            "camera tracking holds it: {held} against {free}"
+        );
+        assert!(free_size < 0.8, "the shirt walks away: {free_size}");
+        assert!(
+            (held_size - 1.0).abs() < 0.1,
+            "Lock object size keeps it: {held_size}"
+        );
+    }
+
+    #[test]
+    #[ignore = "decodes seconds of a real movie; slow in a debug build"]
     fn a_sticker_and_a_mask_follow_a_shirt_set_up_from_the_follower_on_a_real_movie() {
         let movie = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../../local-files/16929689_1920_1080_30fps.mp4");
@@ -11058,7 +11228,8 @@ mod tests {
         let mut lane = Track::main("stickers");
         lane.kind = TrackType::Sticker;
         lane.segments.push(sticker);
-        draft.tracks.push(lane);
+        // Above the movie: the first row is the top one.
+        draft.tracks.insert(0, lane);
         Folder::new(draft).save(&temp.path).unwrap();
         let mut desktop = shell();
         desktop.open_folder(&temp.path).unwrap();
@@ -11089,9 +11260,9 @@ mod tests {
         assert_eq!(following.target, id);
         assert!(!following.by_mask);
         let draft = desktop.draft().unwrap();
-        let follower = &draft.tracks[1].segments[0];
+        let follower = &draft.tracks[0].segments[0];
         let pose = |draft: &Draft, t: i64| {
-            let follower = &draft.tracks[1].segments[0];
+            let follower = &draft.tracks[0].segments[0];
             let (clip, uniform) =
                 cutlass_model::clip_at(follower, &draft.keyframe_graph_list, Micros(t)).unwrap();
             (clip.transform.x, clip.transform.y, uniform.value)
@@ -11137,7 +11308,7 @@ mod tests {
         wait(&mut desktop, "mask tracked");
         assert!(desktop.following().is_some_and(|f| f.by_mask));
         let draft = desktop.draft().unwrap();
-        let clip = &draft.tracks[0].segments[0];
+        let clip = &draft.tracks[1].segments[0];
         let mask = cutlass_effects::segment_mask(draft, clip).expect("a box mask");
         let (m0, m1) = (
             mask.at(clip, &draft.keyframe_graph_list, Micros(1_000_000)),

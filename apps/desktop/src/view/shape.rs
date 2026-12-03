@@ -56,7 +56,7 @@ pub(super) fn shape_panel(
             return;
         }
         2 => {
-            super::follow::follow_tab(shell, ui, state, super::follow::Tiles::Motion);
+            super::follow::follow_tab(shell, ui, state);
             return;
         }
         _ => {}

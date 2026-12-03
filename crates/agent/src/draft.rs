@@ -730,6 +730,8 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetRemoval { .. } => "set_removal",
         Request::Track { .. } => "track",
         Request::Untrack { .. } => "untrack",
+        Request::LockObject { .. } => "lock_object",
+        Request::Unlock { .. } => "unlock",
         Request::SetColorMask { .. } => "set_color_mask",
         Request::SetEffectStrength { .. } => "set_effect_strength",
         Request::SetEffectControl { .. } => "set_effect_control",

@@ -246,7 +246,7 @@ pub struct ViewState {
     /// The part of the preview the canvas was last drawn inside.
     preview_frame: Rect,
     /// Where a tracking box drag started on the canvas, in canvas pixels.
-    track_drag: Option<(f64, f64)>,
+    track_drag: Option<follow::BoxGrab>,
     /// A move, scale or turn of a clip on the preview in flight.
     stage_drag: Option<StageDrag>,
     /// A drag on a handle of the mask in hand.
@@ -5562,13 +5562,20 @@ fn track_layer(
     }
     if response.drag_started() {
         // From where the press began: a drag is told from a click only
-        // once the pointer has moved.
+        // once the pointer has moved. A press inside the box moves it, one
+        // at a corner resizes it, and one elsewhere draws a new box.
+        let reach = f64::from(CORNER_REACH * size.x / placed.width().max(1.0));
         view.track_drag = ui
             .input(|input| input.pointer.press_origin())
             .map(|pos| canvas_pixel(placed, size, pos))
-            .or(pointer);
+            .or(pointer)
+            .map(|start| follow::grab_box(tracking.canvas_box, start, reach));
     }
-    let dragged = view.track_drag.zip(pointer);
+    let canvas = (f64::from(size.x), f64::from(size.y));
+    let dragged = view
+        .track_drag
+        .zip(pointer)
+        .map(|(grab, at)| follow::dragged_box(grab, at, canvas));
     if response.drag_stopped() {
         if let Some((start, end)) = dragged
             && let Err(error) = shell.set_track_box(start, end)
@@ -5577,17 +5584,29 @@ fn track_layer(
         }
         view.track_drag = None;
     }
-    let shown = match (view.track_drag.zip(pointer), tracking.canvas_box) {
-        (Some((a, b)), _) | (None, Some((a, b))) => Some((a, b)),
-        (None, None) => None,
-    };
-    if let Some((a, b)) = shown {
+    if let Some((a, b)) = dragged.or(tracking.canvas_box) {
         outline(
             [(a.0, a.1), (b.0, a.1), (b.0, b.1), (a.0, b.1)],
             egui::Stroke::new(2.0, Color32::WHITE),
         );
+        // Corner handles show the box can be resized.
+        for corner in [(a.0, a.1), (b.0, a.1), (b.0, b.1), (a.0, b.1)] {
+            let at = screen_point(placed, size, corner);
+            painter.rect_filled(
+                Rect::from_center_size(at, Vec2::splat(CORNER_HANDLE)),
+                CornerRadius::same(1),
+                Color32::WHITE,
+            );
+        }
     }
 }
+
+/// How near a press must be to a tracking box's corner, in screen points,
+/// to resize it.
+const CORNER_REACH: f32 = 10.0;
+
+/// The side of a tracking box's corner handle, in screen points.
+const CORNER_HANDLE: f32 = 7.0;
 
 /// Where screen point `pos` falls on a canvas of `size` pixels drawn at
 /// `placed`.
@@ -12424,12 +12443,15 @@ mod tests {
                     "Remove flicker",
                     "Motion blur",
                     "AI remove",
+                    "Camera tracking",
                     "Canvas",
-                    "Later",
                 ]
                 .as_slice(),
                 // Blend starts shut on a video clip, as in the prototype.
+                // Camera tracking is a section of its own now, not a row
+                // waiting for a later version.
                 [
+                    "Later",
                     "Font size",
                     "Stroke",
                     "Volume",
@@ -18526,6 +18548,116 @@ mod tests {
     }
 
     #[test]
+    fn a_video_has_camera_tracking_and_an_overlay_video_a_tracking_tab() {
+        let temp = std::env::temp_dir().join(format!("cutlass-camera-tab-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft.canvas_config.width = 1920;
+        draft.canvas_config.height = 1080;
+        draft.duration = Micros(2_000_000);
+        draft.materials.videos.push(cutlass_model::MaterialVideo {
+            id: "m".into(),
+            width: 1920,
+            height: 1080,
+            path: "missing.mp4".into(),
+            ..cutlass_model::MaterialVideo::default()
+        });
+        draft.tracks[0].segments.push(cutlass_model::Segment::new(
+            "v",
+            "m",
+            cutlass_model::TimeRange::new(0, 2_000_000),
+        ));
+        let mut overlay = cutlass_model::Track::main("overlay");
+        overlay.flag = cutlass_model::TrackFlag::SubVideo;
+        overlay.segments.push(cutlass_model::Segment::new(
+            "o",
+            "m",
+            cutlass_model::TimeRange::new(0, 2_000_000),
+        ));
+        draft.tracks.insert(0, overlay);
+        cutlass_store::Folder::new(draft).save(&temp).unwrap();
+        let (decoders, encoders) = crate::register_codecs();
+        let mut shell = Shell::new(decoders, encoders, Settings::default());
+        shell.open_folder(&temp).unwrap();
+        shell.seek(Micros(500_000));
+        let mut view = ViewState::new();
+        let ctx = egui::Context::default();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 2400.0)));
+        let draw = |shell: &mut Shell, view: &mut ViewState| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: screen,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+
+        // The main video: Camera tracking on its Basic page, with the
+        // subject finders, and no Tracking tab of its own.
+        shell.select(Some("v".into()));
+        let _ = draw(&mut shell, &mut view);
+        let output = draw(&mut shell, &mut view);
+        assert!(
+            !galleys(&output)
+                .iter()
+                .any(|line| line.contains("widget ID")),
+            "{:?}",
+            galleys(&output)
+        );
+        // Shut like the other sections until its name is clicked.
+        let name = text_pos(&output, "Camera tracking").expect("Camera tracking");
+        click(&ctx, name + Vec2::new(4.0, 4.0), &mut shell, &mut view);
+        let output = draw(&mut shell, &mut view);
+        let lines = galleys(&output);
+        for label in [
+            "Face",
+            "Body",
+            "Hand",
+            "Custom",
+            "Fit to canvas",
+            "Lock object size",
+            "Blur canvas",
+        ] {
+            assert!(lines.iter().any(|line| line == label), "{label}: {lines:?}");
+        }
+        assert!(!lines.iter().any(|line| line == "Tracking"), "{lines:?}");
+        let custom = text_pos(&output, "Custom").expect("the Custom tile");
+        click(&ctx, custom + Vec2::new(4.0, 4.0), &mut shell, &mut view);
+        assert!(shell.camera_setting_up(), "Custom starts camera tracking");
+        let tracking = shell.tracking().expect("set up").clone();
+        assert_eq!(tracking.segment_id, SegmentId::new("v"));
+        assert!(tracking.followers.is_empty());
+        let output = draw(&mut shell, &mut view);
+        let cancel =
+            text_pos(&output, "Cancel").unwrap_or_else(|| panic!("Cancel: {:?}", galleys(&output)));
+        click(&ctx, cancel + Vec2::new(4.0, 4.0), &mut shell, &mut view);
+        assert!(shell.tracking().is_none());
+
+        // The overlay video: a Tracking tab whose Motion tracking follows
+        // the main video under it.
+        shell.select(Some("o".into()));
+        let _ = draw(&mut shell, &mut view);
+        let output = draw(&mut shell, &mut view);
+        let tab = text_pos(&output, "Tracking").expect("the overlay's Tracking tab");
+        click(&ctx, tab + Vec2::new(4.0, 4.0), &mut shell, &mut view);
+        let output = draw(&mut shell, &mut view);
+        let motion = text_pos(&output, "Motion tracking").expect("the Motion tracking tile");
+        click(&ctx, motion + Vec2::new(4.0, 4.0), &mut shell, &mut view);
+        let tracking = shell.tracking().expect("a track is being set up").clone();
+        assert_eq!(
+            tracking.segment_id,
+            SegmentId::new("v"),
+            "the video under it"
+        );
+        assert_eq!(tracking.followers, vec![SegmentId::new("o")]);
+        assert!(tracking.camera.is_none());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
     fn a_sticker_follows_a_box_drawn_from_its_tracking_tab_and_stops() {
         let temp = std::env::temp_dir().join(format!("cutlass-follow-tab-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&temp);
@@ -18580,11 +18712,16 @@ mod tests {
         click(&ctx, tab + Vec2::new(4.0, 4.0), &mut shell, &mut view);
         let output = draw(&mut shell, &mut view);
         let lines = galleys(&output);
+        // The item's tab picks Motion tracking; the subject finders belong
+        // to the video's camera tracking.
         for label in ["Face", "Body", "Hand", "Custom"] {
-            assert!(lines.iter().any(|line| line == label), "{label}: {lines:?}");
+            assert!(
+                !lines.iter().any(|line| line == label),
+                "{label}: {lines:?}"
+            );
         }
-        let custom = text_pos(&output, "Custom").expect("the Custom tile");
-        click(&ctx, custom + Vec2::new(4.0, 4.0), &mut shell, &mut view);
+        let motion = text_pos(&output, "Motion tracking").expect("the Motion tracking tile");
+        click(&ctx, motion + Vec2::new(4.0, 4.0), &mut shell, &mut view);
         let tracking = shell.tracking().expect("a track is being set up").clone();
         assert_eq!(
             tracking.segment_id,
@@ -18592,11 +18729,12 @@ mod tests {
             "the video under it"
         );
         assert_eq!(tracking.followers, vec![SegmentId::new("s")]);
+        assert!(tracking.canvas_box.is_some(), "the box starts on the item");
         let output = draw(&mut shell, &mut view);
         assert!(
             galleys(&output)
                 .iter()
-                .any(|line| line.starts_with("Drag a box") || line.starts_with("Click the subject")),
+                .any(|line| line.starts_with("Drag the box onto the subject")),
             "{:?}",
             galleys(&output)
         );
@@ -18626,6 +18764,7 @@ mod tests {
         };
         shell
             .apply(cutlass_session::Request::Track {
+                with: Default::default(),
                 target: "v".into(),
                 followers: vec!["s".into()],
                 tracking_id: "t".into(),

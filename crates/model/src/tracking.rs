@@ -45,3 +45,60 @@ pub struct TrackPath {
     pub mode: TrackMode,
     pub samples: Vec<TrackSample>,
 }
+
+/// What a follower takes from the target besides its move: its growth
+/// (`scale`, the reference editor's `enable_scale`) and the gap to it
+/// growing with it (`distance`, its `enable_relative_distance`). Both are
+/// on unless said otherwise, as a record from before they were stored
+/// reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FollowWith {
+    #[serde(default = "on")]
+    pub scale: bool,
+    #[serde(default = "on")]
+    pub distance: bool,
+}
+
+impl Default for FollowWith {
+    fn default() -> Self {
+        Self {
+            scale: true,
+            distance: true,
+        }
+    }
+}
+
+const fn on() -> bool {
+    true
+}
+
+/// The record type of camera tracking: the clip's own picture moves so a
+/// subject on it holds still on the canvas (the reference editor's object
+/// lock, `lock_object`).
+pub const LOCK_OBJECT: &str = "lock_object";
+
+/// Camera tracking's choices: `fit` zooms the picture just enough that its
+/// edges never show (Fit to canvas), `keep_size` scales it against the
+/// subject so the subject keeps its size (Lock object size), and `blur`
+/// fills what the moving picture uncovers with a blurred copy of it (Blur
+/// canvas).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockWith {
+    #[serde(default)]
+    pub fit: bool,
+    #[serde(default)]
+    pub keep_size: bool,
+    #[serde(default = "on")]
+    pub blur: bool,
+}
+
+impl Default for LockWith {
+    /// The reference editor's first choices: only Blur canvas on.
+    fn default() -> Self {
+        Self {
+            fit: false,
+            keep_size: false,
+            blur: true,
+        }
+    }
+}

@@ -639,12 +639,23 @@ mod tests {
         );
         assert!(left[0] > 240 && left[2] < 15, "{left:?}");
         assert!(right[2] > 240 && right[0] < 15, "{right:?}");
-        assert!(middle[0].abs_diff(middle[2]) < 12 && middle[0] > 100, "{middle:?}");
+        assert!(
+            middle[0].abs_diff(middle[2]) < 12 && middle[0] > 100,
+            "{middle:?}"
+        );
         // Turned a quarter clockwise it runs top to bottom.
         square.fill_gradient.as_mut().unwrap().angle = 90.0;
         let turned = drawn(&square);
-        assert!(pixel(&turned, 51, 2)[0] > 230, "{:?}", pixel(&turned, 51, 2));
-        assert!(pixel(&turned, 51, 39)[2] > 230, "{:?}", pixel(&turned, 51, 39));
+        assert!(
+            pixel(&turned, 51, 2)[0] > 230,
+            "{:?}",
+            pixel(&turned, 51, 2)
+        );
+        assert!(
+            pixel(&turned, 51, 39)[2] > 230,
+            "{:?}",
+            pixel(&turned, 51, 39)
+        );
         // A radial one is the fill colour in the middle and the end colour
         // out at the corners.
         square.fill_gradient.as_mut().unwrap().radial = true;

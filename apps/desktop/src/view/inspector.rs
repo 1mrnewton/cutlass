@@ -102,9 +102,9 @@ impl InspectorState {
 fn tab_labels(panel: Panel) -> &'static [&'static str] {
     match panel {
         // AI stylize, a generative tab, waits for the next version.
-        Panel::Main { .. } | Panel::Overlay { .. } => {
-            &["Video", "Audio", "Speed", "Animation", "Adjust"]
-        }
+        Panel::Main { .. } => &["Video", "Audio", "Speed", "Animation", "Adjust"],
+        // A picture over the main row can follow what moves under it.
+        Panel::Overlay { .. } => &["Video", "Audio", "Speed", "Animation", "Adjust", "Tracking"],
         // A caption's tabs lead with its list. Text to speech and AI
         // avatars, both generative, wait for the next version.
         Panel::Caption => &["Captions", "Text", "Animation", "Tracking"],
@@ -325,7 +325,9 @@ fn video_panel(
             }
             // The other generative AI rows (AI expand, AI remix, Lip sync,
             // AI movement) wait for the next version.
-            later_row(ui, "Camera tracking");
+            if !still {
+                super::follow::camera_tracking(shell, ui, state);
+            }
             canvas(shell, ui, state, inspection);
             super::template::template_section(shell, ui, state, super::template::MarkKind::Picture);
         }
@@ -353,6 +355,7 @@ fn video_panel(
         2 if still => note(ui, "A photo has no speed."),
         2 => super::speed::speed_tab(shell, ui, state, inspection),
         3 => animation_tab(shell, ui, state, &["In", "Out", "Combo"], VIDEO_MOTIONS),
+        5 => super::follow::follow_tab(shell, ui, state),
         _ => adjust_tab(shell, ui, state, inspection),
     }
 }
@@ -444,7 +447,7 @@ fn text_panel(
             }
         }
         "Animation" => animation_tab(shell, ui, state, &["In", "Out", "Loop"], TEXT_MOTIONS),
-        _ => super::follow::follow_tab(shell, ui, state, super::follow::Tiles::Subjects),
+        _ => super::follow::follow_tab(shell, ui, state),
     }
 }
 
@@ -630,7 +633,7 @@ fn sticker_panel(
     inspection: &Inspection,
 ) {
     if state.tab == 2 {
-        super::follow::follow_tab(shell, ui, state, super::follow::Tiles::Subjects);
+        super::follow::follow_tab(shell, ui, state);
         return;
     }
     if state.tab == 1 {

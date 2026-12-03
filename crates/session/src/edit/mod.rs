@@ -20,6 +20,7 @@ mod keyframe;
 mod lane;
 mod layer;
 mod linkage;
+mod lock;
 mod lut;
 mod magnet;
 mod mark;
@@ -58,6 +59,7 @@ use crate::request::Request;
 pub use canvas::{CANVAS_SHAPES, CanvasShape, canvas_for, follow_first_picture, ratio_request};
 pub use grade::{GradePart, grade_parts};
 pub use group::ClipAttributes;
+pub use lock::{LOCK_BLUR, MAX_FIT_ZOOM, unlocked};
 pub use move_segment::move_segment;
 pub use place::place;
 pub use text::{
@@ -1031,8 +1033,41 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             anchor,
             path,
             masks,
-        } => follow::track(draft, target, followers, masks, tracking_id, *anchor, path),
+            with,
+        } => follow::track(
+            draft,
+            &follow::TrackAsk {
+                target,
+                followers,
+                masks,
+                tracking_id,
+                anchor: *anchor,
+                path,
+                with: *with,
+            },
+        ),
         Request::Untrack { segment_id } => follow::untrack(draft, segment_id),
+        Request::LockObject {
+            segment_id,
+            lock_id,
+            anchor,
+            path,
+            picture,
+            with,
+            canvas_id,
+        } => lock::lock(
+            draft,
+            &lock::LockAsk {
+                segment_id,
+                lock_id,
+                anchor: *anchor,
+                path,
+                picture: *picture,
+                with: *with,
+                canvas_id,
+            },
+        ),
+        Request::Unlock { segment_id } => lock::unlock(draft, segment_id),
         Request::SetColorMask {
             segment_id,
             material_id,

@@ -99,4 +99,6 @@ pub use text_keys::{
 };
 pub use time::{FrameError, FrameRate, Micros, RangeError, TimeRange, TimecodeLabel};
 pub use track::Track;
-pub use tracking::{TrackMode, TrackPath, TrackSample, VIDEO_TRACKING};
+pub use tracking::{
+    FollowWith, LOCK_OBJECT, LockWith, TrackMode, TrackPath, TrackSample, VIDEO_TRACKING,
+};

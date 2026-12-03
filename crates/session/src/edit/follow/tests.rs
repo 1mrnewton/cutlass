@@ -7,6 +7,128 @@ use cutlass_effects::{Mask, MaskShape};
 
 use super::*;
 
+/// The request with both of Scale and Distance on, as before they were
+/// choices.
+fn track(
+    draft: &mut Draft,
+    target: &SegmentId,
+    followers: &[SegmentId],
+    masks: &[TrackedMask],
+    tracking_id: &MaterialId,
+    anchor: Micros,
+    path: &TrackPath,
+) -> Result<(), EditError> {
+    super::track(
+        draft,
+        &TrackAsk {
+            target,
+            followers,
+            masks,
+            tracking_id,
+            anchor,
+            path,
+            with: FollowWith::default(),
+        },
+    )
+}
+
+fn run_with(draft: &mut Draft, path: &TrackPath, with: FollowWith) -> Result<(), EditError> {
+    super::track(
+        draft,
+        &TrackAsk {
+            target: &"v".into(),
+            followers: &["s".into()],
+            masks: &[],
+            tracking_id: &"t1".into(),
+            anchor: Micros(0),
+            path,
+            with,
+        },
+    )
+}
+
+/// A target that doubles in size in place over the clip.
+fn growing() -> TrackPath {
+    path(60, |t| ((0.0, 0.0), 0.1 * (1.0 + t / 59.0), 0.0))
+}
+
+/// The sticker's place and scale at the clip's last frame.
+fn last_pose(draft: &Draft) -> ((f64, f64), f64) {
+    let (clip, uniform) = clip_at(
+        sticker(draft),
+        &draft.keyframe_graph_list,
+        Micros(59 * 1_000_000 / 30),
+    )
+    .unwrap();
+    let scale = if uniform.on {
+        uniform.value
+    } else {
+        clip.scale.x
+    };
+    ((clip.transform.x, clip.transform.y), scale)
+}
+
+#[test]
+fn scale_and_distance_both_grow_with_the_target() {
+    let mut draft = draft();
+    run_with(&mut draft, &growing(), FollowWith::default()).unwrap();
+    let ((x, y), scale) = last_pose(&draft);
+    assert!((scale - 2.0).abs() < 0.01, "{scale}");
+    assert!((x - 1.0).abs() < 0.01 && (y - 0.5).abs() < 0.01, "{x} {y}");
+    let record = &draft.materials.video_trackings[0];
+    assert_eq!(record.fields["enable_scale"], true);
+    assert_eq!(record.fields["enable_relative_distance"], true);
+}
+
+#[test]
+fn with_scale_off_the_follower_keeps_its_size_but_its_gap_grows() {
+    let mut draft = draft();
+    let with = FollowWith {
+        scale: false,
+        distance: true,
+    };
+    run_with(&mut draft, &growing(), with).unwrap();
+    let ((x, y), scale) = last_pose(&draft);
+    assert!((scale - 1.0).abs() < 1e-6, "{scale}");
+    assert!((x - 1.0).abs() < 0.01 && (y - 0.5).abs() < 0.01, "{x} {y}");
+    assert_eq!(
+        draft.materials.video_trackings[0].fields["enable_scale"],
+        false
+    );
+}
+
+#[test]
+fn with_distance_off_the_gap_keeps_its_length_while_the_follower_grows() {
+    let mut draft = draft();
+    let with = FollowWith {
+        scale: true,
+        distance: false,
+    };
+    run_with(&mut draft, &growing(), with).unwrap();
+    let ((x, y), scale) = last_pose(&draft);
+    assert!((scale - 2.0).abs() < 0.01, "{scale}");
+    assert!((x - 0.5).abs() < 1e-6 && (y - 0.25).abs() < 1e-6, "{x} {y}");
+    let record = &draft.materials.video_trackings[0];
+    assert_eq!(record.fields["enable_relative_distance"], false);
+}
+
+#[test]
+fn with_distance_off_the_gap_still_turns_with_the_target() {
+    let mut draft = draft();
+    let with = FollowWith {
+        scale: false,
+        distance: false,
+    };
+    // A quarter turn over the clip, in place.
+    let spin = path(60, |t| ((0.0, 0.0), 0.1, 90.0 * t / 59.0));
+    run_with(&mut draft, &spin, with).unwrap();
+    let ((x, y), scale) = last_pose(&draft);
+    // (480, 135) pixels turned a quarter is (-135, 480).
+    assert!((x + 135.0 / 960.0).abs() < 0.005, "{x}");
+    assert!((y - 480.0 / 540.0).abs() < 0.005, "{y}");
+    assert!((scale - 1.0).abs() < 1e-6);
+}
+
 /// A 1920 by 1080 canvas with a video clip `v` over two seconds and a
 /// sticker `s` on its own track over the same span, its middle at
 /// (0.5, 0.25) in canvas units.

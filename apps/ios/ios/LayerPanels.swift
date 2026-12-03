@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Stickers and shapes: a tab for each, a grid of tiles. A tap puts the
 /// sticker or shape at the playhead on a sticker row and selects it; the
@@ -6,15 +7,24 @@ import SwiftUI
 struct StickersPanel: View {
     let model: EditorModel
     let close: () -> Void
-    @State private var shapes = false
+
+    private enum Shelf: String, CaseIterable { case yours = "Yours", stickers = "Stickers", shapes = "Shapes" }
+
+    @State private var group: Shelf = .stickers
+    @State private var query = ""
+    @State private var set = ""
+    @State private var mine: [OwnStickerChoice] = []
+    @State private var importing = false
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 5)
+    private static let sets = stickerSets()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 18) {
-                tab("Stickers", on: !shapes) { shapes = false }
-                tab("Shapes", on: shapes) { shapes = true }
+                ForEach(Shelf.allCases, id: \.self) { item in
+                    tab(item.rawValue, on: group == item) { group = item }
+                }
                 Spacer()
                 Button(action: close) {
                     HugeIcon("done", size: 20)
@@ -23,9 +33,29 @@ struct StickersPanel: View {
                 }
                 .accessibilityLabel("Done")
             }
+            if group != .shapes {
+                HStack(spacing: 8) {
+                    HugeIcon("search", size: 16).foregroundStyle(.white.opacity(0.5))
+                    TextField("Search stickers", text: $query)
+                        .font(.footnote)
+                        .submitLabel(.search)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Color(white: 0.18), in: RoundedRectangle(cornerRadius: 8))
+            }
+            if group == .stickers {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 14) {
+                        chip("All", "")
+                        ForEach(Self.sets, id: \.self) { chip($0, $0) }
+                    }
+                }
+            }
             ScrollView {
                 LazyVGrid(columns: columns, spacing: 12) {
-                    if shapes {
+                    switch group {
+                    case .shapes:
                         ForEach(model.shapeList, id: \.id) { shape in
                             Button { model.addShape(shape.id) } label: {
                                 ShapeTile(name: shape.name)
@@ -35,40 +65,100 @@ struct StickersPanel: View {
                             }
                             .accessibilityLabel(shape.name)
                         }
-                    } else {
-                        ForEach(model.stickerList, id: \.id) { sticker in
+                    case .stickers:
+                        ForEach(stickerChoicesIn(query: query, set: set), id: \.id) { sticker in
                             Button { model.addSticker(sticker.id) } label: {
-                                Group {
-                                    if let poster = model.stickerPoster(sticker.id) {
-                                        Image(decorative: poster, scale: 1).resizable()
-                                    } else {
-                                        Color(white: 0.18)
-                                    }
-                                }
-                                .aspectRatio(1, contentMode: .fit)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                                .overlay(alignment: .bottomTrailing) {
-                                    if sticker.animated {
-                                        Image(systemName: "play.fill")
-                                            .font(.system(size: 7))
-                                            .padding(3)
-                                            .background(.black.opacity(0.5), in: Circle())
-                                            .padding(3)
-                                    }
-                                }
+                                tile(model.stickerPoster(sticker.id), animated: sticker.animated)
                             }
                             .accessibilityLabel(sticker.name)
                         }
+                    case .yours:
+                        Button { importing = true } label: {
+                            VStack(spacing: 2) {
+                                Image(systemName: "plus")
+                                Text("Import").font(.caption2)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .aspectRatio(1, contentMode: .fit)
+                            .background(Color(white: 0.18), in: RoundedRectangle(cornerRadius: 8))
+                        }
+                        .accessibilityLabel("Import a sticker")
+                        ForEach(shownMine, id: \.fileName) { sticker in
+                            Button { model.addOwnSticker(sticker.fileName) } label: {
+                                tile(model.ownStickerPoster(sticker), animated: false)
+                            }
+                            .accessibilityLabel(sticker.name)
+                            .contextMenu {
+                                Button("Delete", role: .destructive) {
+                                    model.removeOwnSticker(sticker.fileName)
+                                    mine = model.ownStickers()
+                                }
+                            }
+                        }
                     }
                 }
+                if group == .yours, mine.isEmpty {
+                    Text("Import a PNG, GIF, WebP or Lottie file to keep it here for every project.")
+                        .font(.footnote)
+                        .foregroundStyle(.white.opacity(0.55))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
-            .frame(height: 230)
+            .frame(height: 200)
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 16)
         .padding(.top, 10)
         .padding(.bottom, 12)
         .background(Color(white: 0.11))
+        .onAppear { mine = model.ownStickers() }
+        .fileImporter(
+            isPresented: $importing,
+            allowedContentTypes: [.png, .gif, .webP, .json],
+            allowsMultipleSelection: true
+        ) { result in
+            switch result {
+            case let .success(urls):
+                model.importOwnStickers(urls)
+                mine = model.ownStickers()
+            case let .failure(error): model.show(error)
+            }
+        }
+    }
+
+    private var shownMine: [OwnStickerChoice] {
+        let wanted = query.trimmingCharacters(in: .whitespaces).lowercased()
+        return wanted.isEmpty ? mine : mine.filter { $0.name.lowercased().contains(wanted) }
+    }
+
+    private func tile(_ poster: CGImage?, animated: Bool) -> some View {
+        Group {
+            if let poster {
+                Image(decorative: poster, scale: 1).resizable().scaledToFit()
+            } else {
+                Color(white: 0.18)
+            }
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(alignment: .bottomTrailing) {
+            if animated {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 7))
+                    .padding(3)
+                    .background(.black.opacity(0.5), in: Circle())
+                    .padding(3)
+            }
+        }
+    }
+
+    private func chip(_ label: String, _ value: String) -> some View {
+        Button { set = value } label: {
+            Text(label)
+                .font(.footnote.weight(set == value ? .semibold : .regular))
+                .foregroundStyle(set == value ? .white : .white.opacity(0.55))
+        }
+        .accessibilityAddTraits(set == value ? .isSelected : [])
     }
 
     private func tab(_ label: String, on: Bool, action: @escaping () -> Void) -> some View {

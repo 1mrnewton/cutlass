@@ -702,6 +702,12 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func addOverlay(materialId: String, atUs: Int64) throws  -> String
     
     /**
+     * Put your own sticker `file_name` at `at_us` as `add_sticker` puts a
+     * shipped one. One undo step. Returns the clip's id.
+     */
+    func addOwnSticker(fileName: String, atUs: Int64) throws  -> String
+    
+    /**
      * Put shape `shape_id` at `at_us` on the first sticker row with room,
      * else a new one. One undo step. Returns the clip's id.
      */
@@ -862,6 +868,11 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func `import`(path: String) throws  -> String
     
     /**
+     * Keep the file at `path` as your own sticker. Returns its name.
+     */
+    func importOwnSticker(path: String) throws  -> String
+    
+    /**
      * Bring in the sound of the picked video at `path` as a sound in the
      * library, without its picture. Returns the material id, for `append`.
      */
@@ -937,6 +948,16 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func moveMask(clipId: String, color: Bool, from: UInt32, to: UInt32) throws 
     
     /**
+     * Your own Lottie sticker `file_name`, `side` pixels square.
+     */
+    func ownStickerPoster(fileName: String, side: UInt32)  -> Frame?
+    
+    /**
+     * Your own stickers, kept in the Cutlass folder for every project.
+     */
+    func ownStickers()  -> [OwnStickerChoice]
+    
+    /**
      * Paint, or with `erase` rub out, a stroke `size` canvas pixels wide
      * through the canvas points `trace` (x, y pairs) on the brush mask at
      * `index`. One undo step.
@@ -973,6 +994,11 @@ public protocol EditorProtocol: AnyObject, Sendable {
      * Take the mask at `index` off. One undo step.
      */
     func removeMask(clipId: String, color: Bool, index: UInt32) throws 
+    
+    /**
+     * Delete your own sticker `file_name`. Projects keep their copy.
+     */
+    func removeOwnSticker(fileName: String) throws 
     
     /**
      * Take the transition off the cut after `outgoing_id`. One undo step.
@@ -1549,6 +1575,21 @@ open func addOverlay(materialId: String, atUs: Int64)throws  -> String  {
 }
     
     /**
+     * Put your own sticker `file_name` at `at_us` as `add_sticker` puts a
+     * shipped one. One undo step. Returns the clip's id.
+     */
+open func addOwnSticker(fileName: String, atUs: Int64)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_add_own_sticker(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(fileName),
+        FfiConverterInt64.lower(atUs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Put shape `shape_id` at `at_us` on the first sticker row with room,
      * else a new one. One undo step. Returns the clip's id.
      */
@@ -1944,6 +1985,19 @@ open func `import`(path: String)throws  -> String  {
 }
     
     /**
+     * Keep the file at `path` as your own sticker. Returns its name.
+     */
+open func importOwnSticker(path: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_import_own_sticker(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Bring in the sound of the picked video at `path` as a sound in the
      * library, without its picture. Returns the material id, for `append`.
      */
@@ -2136,6 +2190,32 @@ open func moveMask(clipId: String, color: Bool, from: UInt32, to: UInt32)throws 
 }
     
     /**
+     * Your own Lottie sticker `file_name`, `side` pixels square.
+     */
+open func ownStickerPoster(fileName: String, side: UInt32) -> Frame?  {
+    return try!  FfiConverterOptionTypeFrame.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_own_sticker_poster(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(fileName),
+        FfiConverterUInt32.lower(side),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Your own stickers, kept in the Cutlass folder for every project.
+     */
+open func ownStickers() -> [OwnStickerChoice]  {
+    return try!  FfiConverterSequenceTypeOwnStickerChoice.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_own_stickers(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Paint, or with `erase` rub out, a stroke `size` canvas pixels wide
      * through the canvas points `trace` (x, y pairs) on the brush mask at
      * `index`. One undo step.
@@ -2237,6 +2317,18 @@ open func removeMask(clipId: String, color: Bool, index: UInt32)throws   {try ru
         FfiConverterString.lower(clipId),
         FfiConverterBool.lower(color),
         FfiConverterUInt32.lower(index),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Delete your own sticker `file_name`. Projects keep their copy.
+     */
+open func removeOwnSticker(fileName: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_remove_own_sticker(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(fileName),uniffiCallStatus
     )
 }
 }
@@ -5943,6 +6035,73 @@ public func FfiConverterTypeNotice_lift(_ buf: RustBuffer) throws -> Notice {
 #endif
 public func FfiConverterTypeNotice_lower(_ value: Notice) -> RustBuffer {
     return FfiConverterTypeNotice.lower(value)
+}
+
+
+/**
+ * A sticker of your own on the shelf's Yours. `file_name` is what
+ * `add_own_sticker` takes; a picture's tile is drawn from `path`, a
+ * Lottie one's from `own_sticker_poster`.
+ */
+public struct OwnStickerChoice: Equatable, Hashable {
+    public var fileName: String
+    public var name: String
+    public var path: String
+    public var lottie: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(fileName: String, name: String, path: String, lottie: Bool) {
+        self.fileName = fileName
+        self.name = name
+        self.path = path
+        self.lottie = lottie
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension OwnStickerChoice: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeOwnStickerChoice: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> OwnStickerChoice {
+        return
+            try OwnStickerChoice(
+                fileName: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                path: FfiConverterString.read(from: &buf), 
+                lottie: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: OwnStickerChoice, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.fileName, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.path, into: &buf)
+        FfiConverterBool.write(value.lottie, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOwnStickerChoice_lift(_ buf: RustBuffer) throws -> OwnStickerChoice {
+    return try FfiConverterTypeOwnStickerChoice.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOwnStickerChoice_lower(_ value: OwnStickerChoice) -> RustBuffer {
+    return FfiConverterTypeOwnStickerChoice.lower(value)
 }
 
 
@@ -9984,6 +10143,31 @@ fileprivate struct FfiConverterSequenceTypeNotice: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeOwnStickerChoice: FfiConverterRustBuffer {
+    typealias SwiftType = [OwnStickerChoice]
+
+    public static func write(_ value: [OwnStickerChoice], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeOwnStickerChoice.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [OwnStickerChoice] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [OwnStickerChoice]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeOwnStickerChoice.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeProjectSummary: FfiConverterRustBuffer {
     typealias SwiftType = [ProjectSummary]
 
@@ -10658,6 +10842,19 @@ public func stickerChoices() -> [StickerChoice]  {
 })
 }
 /**
+ * The shipped stickers of set `set` (every set, when empty) whose name or
+ * tags hold `query`, in shelf order.
+ */
+public func stickerChoicesIn(query: String, set: String) -> [StickerChoice]  {
+    return try!  FfiConverterSequenceTypeStickerChoice.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_sticker_choices_in(
+        FfiConverterString.lower(query),
+        FfiConverterString.lower(set),uniffiCallStatus
+    )
+})
+}
+/**
  * Sticker `sticker_id` `side` pixels square for its shelf tile; an
  * animation shows its middle frame. `None` for a sticker not shipped.
  */
@@ -10667,6 +10864,16 @@ public func stickerPoster(stickerId: String, side: UInt32) -> Frame?  {
     uniffi_cutlass_ffi_bindings_fn_func_sticker_poster(
         FfiConverterString.lower(stickerId),
         FfiConverterUInt32.lower(side),uniffiCallStatus
+    )
+})
+}
+/**
+ * The shipped sticker sets, in shelf order: the shelf's categories.
+ */
+public func stickerSets() -> [String]  {
+    return try!  FfiConverterSequenceString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_sticker_sets(uniffiCallStatus
     )
 })
 }
@@ -11023,7 +11230,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_func_sticker_choices() != 17553) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_sticker_choices_in() != 58752) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_func_sticker_poster() != 59649) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_sticker_sets() != 28372) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_text_colors() != 11524) {
@@ -11102,6 +11315,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_add_overlay() != 34969) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_add_own_sticker() != 208) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_add_shape() != 31575) {
@@ -11185,6 +11401,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import() != 38694) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import_own_sticker() != 47172) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_import_sound_of() != 5995) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -11224,6 +11443,12 @@ private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_move_mask() != 57008) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_own_sticker_poster() != 32999) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_own_stickers() != 43843) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_paint_mask() != 19993) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -11249,6 +11474,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_remove_mask() != 59234) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_remove_own_sticker() != 20408) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_remove_transition() != 61176) {

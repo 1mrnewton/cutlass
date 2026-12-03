@@ -328,6 +328,11 @@ uint32_t uniffi_cutlass_ffi_bindings_fn_method_editor_add_mask(uint64_t ptr, Rus
 RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_add_overlay(uint64_t ptr, RustBuffer material_id, int64_t at_us, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_ADD_OWN_STICKER
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_ADD_OWN_STICKER
+RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_add_own_sticker(uint64_t ptr, RustBuffer file_name, int64_t at_us, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_ADD_SHAPE
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_ADD_SHAPE
 RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_add_shape(uint64_t ptr, RustBuffer shape_id, int64_t at_us, RustCallStatus *_Nonnull out_status
@@ -463,6 +468,11 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_freeze(uint64_t ptr, Rus
 RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_import(uint64_t ptr, RustBuffer path, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_IMPORT_OWN_STICKER
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_IMPORT_OWN_STICKER
+RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_import_own_sticker(uint64_t ptr, RustBuffer path, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_IMPORT_SOUND_OF
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_IMPORT_SOUND_OF
 RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_import_sound_of(uint64_t ptr, RustBuffer path, RustCallStatus *_Nonnull out_status
@@ -528,6 +538,16 @@ int64_t uniffi_cutlass_ffi_bindings_fn_method_editor_move_clip(uint64_t ptr, Rus
 void uniffi_cutlass_ffi_bindings_fn_method_editor_move_mask(uint64_t ptr, RustBuffer clip_id, int8_t color, uint32_t from, uint32_t to, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_OWN_STICKER_POSTER
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_OWN_STICKER_POSTER
+RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_own_sticker_poster(uint64_t ptr, RustBuffer file_name, uint32_t side, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_OWN_STICKERS
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_OWN_STICKERS
+RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_own_stickers(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_PAINT_MASK
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_PAINT_MASK
 void uniffi_cutlass_ffi_bindings_fn_method_editor_paint_mask(uint64_t ptr, RustBuffer clip_id, int8_t color, uint32_t index, int64_t at_us, RustBuffer trace, double size, int8_t erase, RustCallStatus *_Nonnull out_status
@@ -571,6 +591,11 @@ void uniffi_cutlass_ffi_bindings_fn_method_editor_remove_clips(uint64_t ptr, Rus
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_REMOVE_MASK
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_REMOVE_MASK
 void uniffi_cutlass_ffi_bindings_fn_method_editor_remove_mask(uint64_t ptr, RustBuffer clip_id, int8_t color, uint32_t index, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_REMOVE_OWN_STICKER
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_REMOVE_OWN_STICKER
+void uniffi_cutlass_ffi_bindings_fn_method_editor_remove_own_sticker(uint64_t ptr, RustBuffer file_name, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_REMOVE_TRANSITION
@@ -1164,9 +1189,20 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_func_sticker_choices(RustCallStatus *_
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_STICKER_CHOICES_IN
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_STICKER_CHOICES_IN
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_sticker_choices_in(RustBuffer query, RustBuffer set, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_STICKER_POSTER
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_STICKER_POSTER
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_sticker_poster(RustBuffer sticker_id, uint32_t side, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_STICKER_SETS
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_STICKER_SETS
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_sticker_sets(RustCallStatus *_Nonnull out_status
+    
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_TEXT_COLORS
@@ -1747,9 +1783,21 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_sticker_choices(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_STICKER_CHOICES_IN
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_STICKER_CHOICES_IN
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_sticker_choices_in(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_STICKER_POSTER
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_STICKER_POSTER
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_sticker_poster(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_STICKER_SETS
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_STICKER_SETS
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_sticker_sets(void
     
 );
 #endif
@@ -1906,6 +1954,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_add_mask(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_ADD_OVERLAY
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_ADD_OVERLAY
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_add_overlay(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_ADD_OWN_STICKER
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_ADD_OWN_STICKER
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_add_own_sticker(void
     
 );
 #endif
@@ -2071,6 +2125,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_import(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_IMPORT_OWN_STICKER
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_IMPORT_OWN_STICKER
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_import_own_sticker(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_IMPORT_SOUND_OF
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_IMPORT_SOUND_OF
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_import_sound_of(void
@@ -2149,6 +2209,18 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_move_mask(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_OWN_STICKER_POSTER
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_OWN_STICKER_POSTER
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_own_sticker_poster(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_OWN_STICKERS
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_OWN_STICKERS
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_own_stickers(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_PAINT_MASK
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_PAINT_MASK
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_paint_mask(void
@@ -2200,6 +2272,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_remove_clips(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_REMOVE_MASK
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_REMOVE_MASK
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_remove_mask(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_REMOVE_OWN_STICKER
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_REMOVE_OWN_STICKER
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_remove_own_sticker(void
     
 );
 #endif

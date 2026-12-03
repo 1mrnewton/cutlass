@@ -2013,6 +2013,13 @@ mod tests {
             .add_own_sticker(&folder, &own[0].file_name, Micros(0))
             .unwrap();
         assert_eq!(host.clip_bar(&clip), Some(crate::Bar::StickerClip));
+        let named = host
+            .lanes()
+            .into_iter()
+            .flat_map(|lane| lane.clips)
+            .find(|placed| placed.id == clip)
+            .map(|placed| placed.name);
+        assert_eq!(named.as_deref(), Some("pattern"));
         remove_own_sticker(&folder, &own[0].file_name).unwrap();
         assert!(phone_own_stickers(&folder).is_empty());
         assert!(
@@ -2020,10 +2027,7 @@ mod tests {
                 .is_err()
         );
         assert!(!sticker_sets().is_empty());
-        assert_eq!(
-            phone_stickers_in("", &sticker_sets()[0]).len() < phone_stickers().len(),
-            true
-        );
+        assert!(phone_stickers_in("", &sticker_sets()[0]).len() < phone_stickers().len());
     }
 
     #[test]

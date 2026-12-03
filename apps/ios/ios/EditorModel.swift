@@ -1,6 +1,7 @@
 import AVFAudio
 import CoreGraphics
 import Foundation
+import ImageIO
 import Observation
 import os
 
@@ -701,6 +702,66 @@ final class EditorModel {
     func addSticker(_ id: String) {
         let at = playheadUs
         edit { selectedClip = try $0.addSticker(stickerId: id, atUs: at) }
+    }
+
+    /// Your own stickers, kept for every project.
+    func ownStickers() -> [OwnStickerChoice] {
+        editor?.ownStickers() ?? []
+    }
+
+    /// Keep the picked files as your own stickers; one that does not read
+    /// says why.
+    func importOwnStickers(_ urls: [URL]) {
+        guard let editor else { return }
+        var added = 0
+        for url in urls {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            do {
+                _ = try editor.importOwnSticker(path: url.path(percentEncoded: false))
+                added += 1
+            } catch {
+                show(error)
+            }
+        }
+        if added > 0 { say(added == 1 ? "Added 1 sticker to Yours" : "Added \(added) stickers to Yours") }
+    }
+
+    func removeOwnSticker(_ fileName: String) {
+        do { try editor?.removeOwnSticker(fileName: fileName) } catch { show(error) }
+    }
+
+    /// Put one of your own stickers at the playhead and select it.
+    func addOwnSticker(_ fileName: String) {
+        let at = playheadUs
+        edit { selectedClip = try $0.addOwnSticker(fileName: fileName, atUs: at) }
+    }
+
+    /// The tile of one of your own stickers: a picture's first frame as
+    /// the system reads it, a Lottie one's pose drawn by Rust.
+    func ownStickerPoster(_ sticker: OwnStickerChoice) -> CGImage? {
+        let key = "own-sticker:" + sticker.path
+        if let image = posters[key] { return image }
+        guard let editor, !drawingPosters.contains(key) else { return nil }
+        drawingPosters.insert(key)
+        Task.detached(priority: .utility) {
+            let image: CGImage?
+            if sticker.lottie {
+                image = editor.ownStickerPoster(fileName: sticker.fileName, side: 128)?.image
+            } else {
+                let url = URL(fileURLWithPath: sticker.path) as CFURL
+                image = CGImageSourceCreateWithURL(url, nil).flatMap {
+                    CGImageSourceCreateThumbnailAtIndex($0, 0, [
+                        kCGImageSourceCreateThumbnailFromImageAlways: true,
+                        kCGImageSourceThumbnailMaxPixelSize: 128,
+                    ] as CFDictionary)
+                }
+            }
+            await MainActor.run {
+                if let image { self.posters[key] = image }
+            }
+        }
+        return nil
     }
 
     /// Put a shape at the playhead and select it.

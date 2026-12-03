@@ -22,7 +22,11 @@ final class EditorModel {
     var selectedCut: String?
     private(set) var durationUs: Int64 = 0
     private(set) var playheadUs: Int64 = 0 {
-        didSet { if playheadUs != oldValue, selectedClip != nil { refreshStage() } }
+        didSet {
+            guard playheadUs != oldValue else { return }
+            refreshStrip(halfWidth: lastHalfWidth)
+            if selectedClip != nil { refreshAtPlayhead() }
+        }
     }
     private(set) var picture: CGImage?
     /// The project's cover picture, read again after each edit.
@@ -123,6 +127,14 @@ final class EditorModel {
     private(set) var exporting = false
     private var drawing = false
     private var waiting: Int64?
+    /// A read of what follows the playhead is running, and another is due.
+    private var readingPlayhead = false
+    private var playheadAgain = false
+    /// Counts full reads of the selection, so an older playhead read that
+    /// lands after one is dropped.
+    private var stageGeneration = 0
+    /// The cover file shown, and when it was written.
+    private var coverRead: (path: String, date: Date?)?
     /// The preview's box and the full screen's, in screen pixels: Rust
     /// draws pictures no larger than the one showing.
     private var inlineBox: (width: UInt32, height: UInt32) = (0, 0)
@@ -926,9 +938,53 @@ final class EditorModel {
         edit { _ in try editor.stageEnd() }
     }
 
+    /// Read again, off the main thread, what about the selected clip
+    /// follows the playhead: its box, keyframes, state and masks. Play and
+    /// a scrub move the playhead each screen frame, so the main thread never
+    /// waits for these behind a picture being drawn; while one read runs,
+    /// only the newest playhead waits, and a read begun before an edit is
+    /// dropped. The box still waits for the next picture.
+    private func refreshAtPlayhead() {
+        guard let editor else { return }
+        if readingPlayhead {
+            playheadAgain = true
+            return
+        }
+        guard let clip = selectedClip else { return }
+        readingPlayhead = true
+        let at = playheadUs
+        let index = UInt32(max(maskIndex, 0))
+        let generation = stageGeneration
+        Task.detached(priority: .userInitiated) {
+            let stage = (try? editor.stage(clipId: clip, atUs: at)) ?? nil
+            let keys = (try? editor.keyframes(clipId: clip, atUs: at)) ?? nil
+            let state = (try? editor.clipState(clipId: clip, atUs: at)) ?? nil
+            let masks = (try? editor.masks(clipId: clip, color: false, atUs: at)) ?? []
+            let handles = masks.isEmpty ? nil : (try? editor.maskHandles(
+                clipId: clip, color: false, index: min(index, UInt32(masks.count - 1)), atUs: at)) ?? nil
+            await MainActor.run {
+                self.readingPlayhead = false
+                // Set only what changed: each set redraws what reads it.
+                if generation == self.stageGeneration, clip == self.selectedClip {
+                    self.placed = (clip, stage)
+                    if self.keys != keys { self.keys = keys }
+                    if self.clipState != state { self.clipState = state }
+                    if self.masks != masks { self.masks = masks }
+                    if self.maskIndex >= masks.count { self.maskIndex = max(masks.count - 1, 0) }
+                    if self.maskHandles != handles { self.maskHandles = handles }
+                }
+                if self.playheadAgain {
+                    self.playheadAgain = false
+                    self.refreshAtPlayhead()
+                }
+            }
+        }
+    }
+
     /// Read the selected box again. `now` shows it at once, for a new
     /// selection; otherwise it waits for the next picture.
     private func refreshStage(now: Bool = false) {
+        stageGeneration += 1
         let at = playheadUs
         let box = selectedClip.flatMap { clip in try? editor?.stage(clipId: clip, atUs: at) }
         placed = (selectedClip, box)
@@ -1129,7 +1185,7 @@ final class EditorModel {
             ratios = try editor.ratios()
             background = try editor.background()
             linkage = try editor.linkageEnabled()
-            coverImage = try editor.coverFile().flatMap { UIImage(contentsOfFile: $0) }
+            readCover(try editor.coverFile())
         } catch {
             show(error)
         }
@@ -1142,6 +1198,20 @@ final class EditorModel {
         playheadUs = min(playheadUs, durationUs)
         refreshStage()
         draw()
+    }
+
+    /// Show the cover at `path`, decoding it only when it is a new file
+    /// or was written again: every edit asks, and few change it.
+    private func readCover(_ path: String?) {
+        guard let path else {
+            coverRead = nil
+            coverImage = nil
+            return
+        }
+        let date = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+        if let read = coverRead, read.path == path, read.date == date, coverImage != nil { return }
+        coverRead = (path, date)
+        coverImage = UIImage(contentsOfFile: path)
     }
 
     // MARK: Strip
@@ -1163,13 +1233,23 @@ final class EditorModel {
         let reach = Int64(halfWidth / pixelSize)
         let from = playheadUs - reach
         let to = playheadUs + reach
+        // A screen's margin each side, so the next window is read before
+        // the strip reaches the edge of this one.
         if let window = stripWindow, window.pixelSize == pixelSize, window.edit == edits,
-           window.from <= from, window.to >= to
+           window.from <= max(from - reach, 0), window.to >= to + reach
         {
             return
         }
         let wide = (from: max(playheadUs - 3 * reach, 0), to: playheadUs + 3 * reach)
+        // Play and a scrub only carry the playhead past the window: read
+        // the next one off the main thread. An edit or a zoom reads at once,
+        // so the rows never show the old cut.
+        let moved = stripWindow.map { $0.pixelSize == pixelSize && $0.edit == edits } ?? false
         stripWindow = (wide.from, wide.to, pixelSize, edits)
+        if moved {
+            readStrip(editor, wide: wide)
+            return
+        }
         do {
             ticks = try editor.ruler(pixelSize: pixelSize, fromUs: wide.from, toUs: wide.to)
             let read = try editor.film(
@@ -1182,6 +1262,37 @@ final class EditorModel {
             return
         }
         fetchThumbs()
+    }
+
+    /// Read the window `wide` off the main thread and show it, unless the
+    /// window moved on or the cut changed meanwhile.
+    private func readStrip(_ editor: Editor, wide: (from: Int64, to: Int64)) {
+        let size = pixelSize
+        let edit = edits
+        let height = Self.filmHeight
+        Task.detached(priority: .userInitiated) {
+            let read = Result {
+                (ticks: try editor.ruler(pixelSize: size, fromUs: wide.from, toUs: wide.to),
+                 films: try editor.film(fromUs: wide.from, toUs: wide.to, pixelSize: size, height: height),
+                 waves: try editor.waves(fromUs: wide.from, toUs: wide.to, pixelSize: size))
+            }
+            await MainActor.run {
+                guard let window = self.stripWindow, window.from == wide.from, window.to == wide.to,
+                      window.pixelSize == size, window.edit == edit
+                else { return }
+                switch read {
+                case let .success(read):
+                    let films = Dictionary(read.films.map { ($0.clipId, $0.tiles) }, uniquingKeysWith: { a, _ in a })
+                    let waves = Dictionary(read.waves.map { ($0.clipId, $0) }, uniquingKeysWith: { a, _ in a })
+                    if self.ticks != read.ticks { self.ticks = read.ticks }
+                    if self.films != films { self.films = films }
+                    if self.waves != waves { self.waves = waves }
+                    self.fetchThumbs()
+                case let .failure(error):
+                    self.show(error)
+                }
+            }
+        }
     }
 
     /// Tile height the filmstrip asks for, in points.

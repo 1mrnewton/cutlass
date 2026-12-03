@@ -41,17 +41,20 @@ struct TimelineStrip: View {
     var body: some View {
         GeometryReader { geometry in
             let middle = geometry.size.width / 2
-            let origin = middle - x(model.playheadUs)
             let shown = geometry.size.height - rulerHeight - 6
             ZStack(alignment: .topLeading) {
                 Color.clear.contentShape(Rectangle())
-                ruler(origin: origin, width: geometry.size.width)
+                TimelineRuler(model: model, middle: middle, width: geometry.size.width)
+                    .frame(height: rulerHeight)
+                    .allowsHitTesting(false)
                 VStack(alignment: .leading, spacing: laneGap) {
                     ForEach(Array(model.lanes.enumerated()), id: \.offset) { index, lane in
                         // The held clip's row stays under the squares: it
                         // owns the gesture, which ends only while it is there.
                         let folded = lane.main && reordering != nil
-                        row(lane, index: index, origin: origin)
+                        PlayheadSlide(model: model, middle: middle) {
+                            row(lane, index: index)
+                        }
                             .opacity(folded ? 0 : 1)
                             .overlay(alignment: .topLeading) {
                                 if folded, let reordering {
@@ -62,12 +65,14 @@ struct TimelineStrip: View {
                             .zIndex(movingIn(lane) ? 1 : 0)
                     }
                     if addRows > 0, !model.lanes.contains(where: { $0.kind == .audio }) {
-                        addRow("Add audio", icon: "audio", action: addAudio)
-                            .offset(x: origin)
+                        PlayheadSlide(model: model, middle: middle) {
+                            addRow("Add audio", icon: "audio", action: addAudio)
+                        }
                     }
                     if addRows > 0, !model.lanes.contains(where: { $0.kind == .text }) {
-                        addRow("Add text", icon: "text", action: addText)
-                            .offset(x: origin)
+                        PlayheadSlide(model: model, middle: middle) {
+                            addRow("Add text", icon: "text", action: addText)
+                        }
                     }
                 }
                 // The rows scroll up and down under the ruler, which stays.
@@ -96,7 +101,6 @@ struct TimelineStrip: View {
                 model.refreshStrip(halfWidth: middle)
                 showMain(shown: shown)
             }
-            .onChange(of: model.playheadUs) { model.refreshStrip(halfWidth: middle) }
             .onChange(of: model.pixelSize) { model.refreshStrip(halfWidth: middle) }
             .onChange(of: model.lanes) { before, _ in
                 model.refreshStrip(halfWidth: middle)
@@ -157,77 +161,44 @@ struct TimelineStrip: View {
 
     // MARK: Ruler
 
-    /// A label on each major tick and a dot on each minor one, as Rust laid
-    /// them out for this zoom.
-    private func ruler(origin: CGFloat, width: CGFloat) -> some View {
-        Canvas { context, size in
-            // A dot is left out within 22 points of a label, or 14 of the
-            // dot before it.
-            let labels = model.ticks.filter(\.major).map { origin + x($0.timeUs) }
-            var last = -CGFloat.infinity
-            for tick in model.ticks {
-                let position = origin + x(tick.timeUs)
-                guard position > -40, position < width + 40 else { continue }
-                if !tick.major {
-                    if position - last < 14 { continue }
-                    if labels.contains(where: { abs($0 - position) < 22 }) { continue }
-                    last = position
-                }
-                if tick.major, let label = tick.label {
-                    context.draw(
-                        Text(label).font(.system(size: 10).monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.55)),
-                        at: CGPoint(x: position, y: size.height / 2)
-                    )
-                } else {
-                    let dot = Path(ellipseIn: CGRect(
-                        x: position - 1.5, y: size.height / 2 - 1.5, width: 3, height: 3))
-                    context.fill(dot, with: .color(.white.opacity(0.3)))
-                }
-            }
-        }
-        .frame(height: rulerHeight)
-        .allowsHitTesting(false)
-    }
-
     // MARK: Rows
 
-    private func row(_ lane: Lane, index: Int, origin: CGFloat) -> some View {
+    private func row(_ lane: Lane, index: Int) -> some View {
         let height = rowHeight(lane)
         return ZStack(alignment: .topLeading) {
             Color.clear.frame(height: height)
             ForEach(lane.clips, id: \.id) { clip in
-                clipView(clip, lane: lane, index: index, origin: origin, height: height)
+                clipView(clip, lane: lane, index: index, height: height)
             }
             if lane.main {
                 ForEach(model.cuts, id: \.outgoingId) { cut in
                     junction(cut)
-                        .offset(x: origin + x(cut.atUs) - 11, y: (height - 22) / 2)
+                        .offset(x: x(cut.atUs) - 11, y: (height - 22) / 2)
                 }
             }
             if lane.main && !lane.clips.isEmpty {
                 coverButton
-                    .offset(x: origin - 96, y: (height - 40) / 2)
+                    .offset(x: -96, y: (height - 40) / 2)
                 muteButton(lane)
-                    .offset(x: origin - 50, y: (height - 40) / 2)
+                    .offset(x: -50, y: (height - 40) / 2)
             }
             if lane.main && lane.clips.isEmpty {
                 Text("Tap + to add a photo or video")
                     .font(.footnote)
                     .foregroundStyle(.white.opacity(0.45))
                     .frame(height: height)
-                    .offset(x: origin + 12)
+                    .offset(x: 12)
             }
         }
         .frame(height: height)
     }
 
     private func clipView(
-        _ clip: Clip, lane: Lane, index: Int, origin: CGFloat, height: CGFloat
+        _ clip: Clip, lane: Lane, index: Int, height: CGFloat
     ) -> some View {
         let selected = model.selectedClip == clip.id
         let picked = model.picked?.contains(clip.id) == true
-        var left = origin + x(clip.startUs)
+        var left = x(clip.startUs)
         var width = x(clip.durationUs)
         var shown = clip.durationUs
         if let trim = trimming, trim.id == clip.id {
@@ -726,5 +697,61 @@ struct KeyDiamond: View {
             .frame(width: Self.side / 1.414, height: Self.side / 1.414)
             .rotationEffect(.degrees(45))
             .frame(width: Self.side, height: Self.side)
+    }
+}
+
+/// Slides its rows so the playhead's time sits at `middle`. Only this and
+/// the ruler read the playhead, so play and a scrub move the rows without
+/// building them again each screen frame.
+private struct PlayheadSlide<Content: View>: View {
+    let model: EditorModel
+    let middle: CGFloat
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        content.offset(x: middle - CGFloat(Double(model.playheadUs) * model.pixelSize))
+    }
+}
+
+/// A label on each major tick and a dot on each minor one, as Rust laid
+/// them out for this zoom, slid with the playhead.
+private struct TimelineRuler: View {
+    let model: EditorModel
+    let middle: CGFloat
+    let width: CGFloat
+
+    var body: some View {
+        let origin = middle - x(model.playheadUs)
+        let ticks = model.ticks
+        Canvas { context, size in
+            // A dot is left out within 22 points of a label, or 14 of the
+            // dot before it.
+            let labels = ticks.filter(\.major).map { origin + x($0.timeUs) }
+            var last = -CGFloat.infinity
+            for tick in ticks {
+                let position = origin + x(tick.timeUs)
+                guard position > -40, position < width + 40 else { continue }
+                if !tick.major {
+                    if position - last < 14 { continue }
+                    if labels.contains(where: { abs($0 - position) < 22 }) { continue }
+                    last = position
+                }
+                if tick.major, let label = tick.label {
+                    context.draw(
+                        Text(label).font(.system(size: 10).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.55)),
+                        at: CGPoint(x: position, y: size.height / 2)
+                    )
+                } else {
+                    let dot = Path(ellipseIn: CGRect(
+                        x: position - 1.5, y: size.height / 2 - 1.5, width: 3, height: 3))
+                    context.fill(dot, with: .color(.white.opacity(0.3)))
+                }
+            }
+        }
+    }
+
+    private func x(_ time: Int64) -> CGFloat {
+        CGFloat(Double(time) * model.pixelSize)
     }
 }

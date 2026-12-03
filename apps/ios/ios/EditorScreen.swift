@@ -370,8 +370,16 @@ struct EditorScreen: View {
             )
             .id("picked")
         } else if let bar = model.selectionBar {
-            ToolBarView(tools: toolBar(bar: bar), back: { model.selectedClip = nil }, tap: use)
-                .id(bar)
+            let linked = model.selectedClip.map(model.clipLinked) ?? false
+            ToolBarView(
+                tools: toolBar(bar: bar).map { tool in
+                    var tool = tool
+                    if tool.kind == .unlink, linked { tool.label = "Unlink" }
+                    return tool
+                },
+                back: { model.selectedClip = nil }, tap: use
+            )
+            .id(bar)
         } else {
             ToolBarView(
                 tools: toolBar(bar: openBar),
@@ -428,6 +436,7 @@ struct EditorScreen: View {
             if model.selectedClip == nil { pickingExtract = true } else { model.extractOrRecoverAudio() }
         case .beats: model.toggleBeat()
         case .splice: model.toMain()
+        case .unlink: model.toggleLink()
         case .addOverlay: pickingOverlay = true
         case .importSound: pickingSound = true
         case .filters: panel = .filters

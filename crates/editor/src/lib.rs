@@ -14,6 +14,7 @@ mod caption_presets;
 mod caption_replace;
 mod caption_words;
 mod catalog;
+mod clip_link;
 mod clip_rules;
 mod clipboard;
 mod compound_text;
@@ -80,6 +81,7 @@ pub use caption_words::{
     LINE_BREAK, breaks_before, cased_words, join_words, retype_word, toggle_line_break,
 };
 pub use catalog::{catalog_entries, catalog_search, is_bundled};
+pub use clip_link::{clip_linked, link_requests};
 pub use clip_rules::{can_turn, magnet_request};
 pub use clipboard::{ClipboardMiss, CopiedClip, copy_clips, paste_requests, rehome};
 pub use compound_text::{CompoundText, compound_text_request, compound_texts};

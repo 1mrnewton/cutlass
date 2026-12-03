@@ -878,6 +878,11 @@ double uniffi_cutlass_ffi_bindings_fn_method_editor_zoom(uint64_t ptr, double pi
 RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_blend(uint64_t ptr, RustBuffer clip_id, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_CLIP_LINKED
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_CLIP_LINKED
+int8_t uniffi_cutlass_ffi_bindings_fn_method_editor_clip_linked(uint64_t ptr, RustBuffer clip_id, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_BLEND
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_BLEND
 void uniffi_cutlass_ffi_bindings_fn_method_editor_set_blend(uint64_t ptr, RustBuffer clip_id, uint32_t index, RustCallStatus *_Nonnull out_status
@@ -886,6 +891,11 @@ void uniffi_cutlass_ffi_bindings_fn_method_editor_set_blend(uint64_t ptr, RustBu
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_BLEND_ON
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_BLEND_ON
 void uniffi_cutlass_ffi_bindings_fn_method_editor_set_blend_on(uint64_t ptr, RustBuffer clip_id, int8_t on, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_TOGGLE_LINK
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_TOGGLE_LINK
+void uniffi_cutlass_ffi_bindings_fn_method_editor_toggle_link(uint64_t ptr, RustBuffer clip_id, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_CLEAR_COVER
@@ -2804,6 +2814,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_blend(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_CLIP_LINKED
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_CLIP_LINKED
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_clip_linked(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_BLEND
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_BLEND
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_set_blend(void
@@ -2813,6 +2829,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_set_blend(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_BLEND_ON
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_BLEND_ON
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_set_blend_on(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_TOGGLE_LINK
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_TOGGLE_LINK
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_toggle_link(void
     
 );
 #endif

@@ -197,3 +197,18 @@ struct FadePanel: View {
         }
     }
 }
+
+extension EditorModel {
+    func clipLinked(_ clip: String) -> Bool {
+        let _ = edits
+        return (try? editor?.clipLinked(clipId: clip)) ?? false
+    }
+
+    /// Link the selected clip, or unlink it when it is linked.
+    func toggleLink() {
+        guard let clip = selectedClip else { return }
+        let linked = clipLinked(clip)
+        edit { try $0.toggleLink(clipId: clip) }
+        if clipLinked(clip) != linked { say(linked ? "Unlinked" : "Linked") }
+    }
+}

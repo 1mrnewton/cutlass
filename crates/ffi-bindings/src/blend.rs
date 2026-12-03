@@ -43,3 +43,18 @@ impl Editor {
         self.edit(move |host| host.set_blend_on(&SegmentId::new(clip_id), on))
     }
 }
+
+#[uniffi::export]
+impl Editor {
+    /// Whether the clip is linked to another clip.
+    pub fn clip_linked(&self, clip_id: String) -> Result<bool, EditorError> {
+        self.run(move |host| host.clip_linked(&SegmentId::new(clip_id)))
+    }
+
+    /// Unlink the clip when it is linked; else link it to the main clip
+    /// under its start, or link the free clips over a main clip. One undo
+    /// step.
+    pub fn toggle_link(&self, clip_id: String) -> Result<(), EditorError> {
+        self.edit(move |host| host.toggle_link(&SegmentId::new(clip_id)))
+    }
+}

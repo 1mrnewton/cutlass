@@ -1340,6 +1340,11 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func blend(clipId: String) throws  -> ClipBlend?
     
     /**
+     * Whether the clip is linked to another clip.
+     */
+    func clipLinked(clipId: String) throws  -> Bool
+    
+    /**
      * Mix the picture with the one below by mode `index` of
      * `blend_modes`; Normal takes the blend off. One undo step.
      */
@@ -1350,6 +1355,13 @@ public protocol EditorProtocol: AnyObject, Sendable {
      * stay. One undo step.
      */
     func setBlendOn(clipId: String, on: Bool) throws 
+    
+    /**
+     * Unlink the clip when it is linked; else link it to the main clip
+     * under its start, or link the free clips over a main clip. One undo
+     * step.
+     */
+    func toggleLink(clipId: String) throws 
     
     /**
      * Take the cover away. One undo step.
@@ -3240,6 +3252,19 @@ open func blend(clipId: String)throws  -> ClipBlend?  {
 }
     
     /**
+     * Whether the clip is linked to another clip.
+     */
+open func clipLinked(clipId: String)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_clip_linked(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Mix the picture with the one below by mode `index` of
      * `blend_modes`; Normal takes the blend off. One undo step.
      */
@@ -3263,6 +3288,20 @@ open func setBlendOn(clipId: String, on: Bool)throws   {try rustCallWithError(Ff
             self.uniffiCloneHandle(),
         FfiConverterString.lower(clipId),
         FfiConverterBool.lower(on),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Unlink the clip when it is linked; else link it to the main clip
+     * under its start, or link the free clips over a main clip. One undo
+     * step.
+     */
+open func toggleLink(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_toggle_link(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
     )
 }
 }
@@ -12980,10 +13019,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_blend() != 8787) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_clip_linked() != 6082) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_blend() != 36743) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_blend_on() != 26147) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_toggle_link() != 41855) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_clear_cover() != 49425) {

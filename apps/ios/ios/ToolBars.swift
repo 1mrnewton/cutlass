@@ -43,7 +43,8 @@ private struct ToolLabel: View {
 
     var body: some View {
         VStack(spacing: 4) {
-            HugeIcon(tool.kind.icon)
+            // Link shows a whole link; Unlink, on a linked clip, a broken one.
+            HugeIcon(tool.kind == .unlink && tool.label == "Link" ? "linkage" : tool.kind.icon)
                 .frame(height: 26)
             Text(tool.label).font(.caption2).lineLimit(1).minimumScaleFactor(0.8)
         }

@@ -156,6 +156,7 @@ const MAIN_CLIP: &[Tool] = &[
     ready(T::Filters, "Filters"),
     ready(T::Adjust, "Adjust"),
     ready(T::Replace, "Replace"),
+    ready(T::Unlink, "Link"),
     ready(T::MultiSelect, "Multi-select"),
 ];
 
@@ -180,6 +181,7 @@ const OVERLAY_CLIP: &[Tool] = &[
     ready(T::Filters, "Filters"),
     ready(T::Adjust, "Adjust"),
     ready(T::Replace, "Replace"),
+    ready(T::Unlink, "Link"),
     ready(T::MultiSelect, "Multi-select"),
 ];
 
@@ -193,6 +195,7 @@ const AUDIO_CLIP: &[Tool] = &[
     ready(T::Beats, "Beats"),
     ready(T::Reverse, "Reverse"),
     ready(T::Replace, "Replace"),
+    ready(T::Unlink, "Link"),
     ready(T::MultiSelect, "Multi-select"),
 ];
 
@@ -204,6 +207,7 @@ const TEXT_CLIP: &[Tool] = &[
     ready(T::Layers, "Layers"),
     ready(T::Delete, "Delete"),
     ready(T::Duplicate, "Duplicate"),
+    ready(T::Unlink, "Link"),
     ready(T::MultiSelect, "Multi-select"),
 ];
 
@@ -238,6 +242,7 @@ const STICKER_CLIP: &[Tool] = &[
     ready(T::Layers, "Layers"),
     ready(T::Delete, "Delete"),
     ready(T::Duplicate, "Duplicate"),
+    ready(T::Unlink, "Link"),
     ready(T::MultiSelect, "Multi-select"),
 ];
 

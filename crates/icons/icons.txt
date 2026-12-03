@@ -136,6 +136,8 @@ layerFront     LayerBringToFrontIcon
 layerForward   LayerBringForwardIcon
 layerBackward  LayerSendBackwardIcon
 layerBack      LayerSendToBackIcon
+multiSelect    CheckmarkSquare02Icon
+deselectAll    CancelSquareIcon
 
 # Custom marks.
 blade          custom

@@ -3453,6 +3453,25 @@ mod tests {
         );
     }
 
+    fn with(recipe: &Recipe, set: &[(&str, f32)], seconds: f64) -> Vec<super::Step> {
+        let controls = set
+            .iter()
+            .map(|(id, value)| ((*id).to_owned(), *value))
+            .collect();
+        recipe.steps_with(Micros((seconds * 1_000_000.0) as i64), &controls)
+    }
+
+    #[test]
+    fn black_and_white_film_stays_grey_by_default_and_keeps_colour_when_asked() {
+        let film = bundled_recipe("recipe/film-grain").unwrap();
+        // Pass 0 is the grade; its saturation is value 2.
+        assert_eq!(with(film, &[], 0.5)[0].values[2], 0.0);
+        assert_eq!(with(film, &[("colour", 1.0)], 0.5)[0].values[2], 1.0);
+        // Real Grain keeps colour on its own: it has no grade at all.
+        let real = bundled_recipe("recipe/real-grain").unwrap();
+        assert!(real.passes.iter().all(|pass| pass.block != Block::Grade));
+    }
+
     #[test]
     fn broken_controls_are_refused() {
         for control in [

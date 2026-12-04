@@ -272,6 +272,23 @@ pub struct TextSource {
     turned: bool,
     /// The gradient the letters in the text color take in its place.
     gradient: Option<crate::gradient::Gradient>,
+    /// Each glyph's pen place, advance, baseline and size times the font
+    /// size, in the glyph records' pixels and their order.
+    pens: Vec<[f32; 4]>,
+    /// How many characters are typed: glyphs of later characters are not
+    /// drawn. `None` shows them all.
+    typed: Option<usize>,
+    /// The caret drawn where the next character goes.
+    caret: Option<Caret>,
+}
+
+/// The bar drawn where a title's next typed character goes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Caret {
+    /// Straight red, green, blue and alpha.
+    pub color: [u8; 4],
+    /// How wide it is, in ems.
+    pub width: f32,
 }
 
 impl TextSource {
@@ -419,6 +436,10 @@ impl TextSource {
         }
         let mut mesh = build_faces(material.id.clone(), &laid, &atlases)?;
         let mut baselines: Vec<f32> = laid.glyphs().map(|placed| placed.y).collect();
+        let pens: Vec<[f32; 4]> = laid
+            .glyphs()
+            .map(|placed| [placed.x, placed.advance, placed.y, placed.size])
+            .collect();
         // Lines down the page do not bend.
         // A ring is placed by its circle's middle.
         let mut ring_middle = None;
@@ -530,7 +551,35 @@ impl TextSource {
             height,
             turned: laid.turned,
             gradient,
+            pens,
+            typed: None,
+            caret: None,
         };
+        // A caret may stand after any character: the picture holds it
+        // wherever it goes.
+        if material
+            .typing
+            .as_ref()
+            .is_some_and(|typing| typing.caret.is_some())
+        {
+            let width = crate::layout::finite_f32(
+                material
+                    .typing
+                    .as_ref()
+                    .and_then(|typing| typing.caret.as_ref())
+                    .map_or(cutlass_model::CARET_WIDTH, |caret| caret.width),
+            )?;
+            let mut reach = Reach::default();
+            for at in 0..source.pens.len() {
+                for after in [false, true] {
+                    if let Some([left, top, right, bottom]) = source.caret_bar_at(at, after, width)
+                    {
+                        reach.hold(left, top, right, bottom);
+                    }
+                }
+            }
+            source.grow_to(&reach);
+        }
         if source
             .patterns
             .iter()
@@ -670,6 +719,61 @@ impl TextSource {
         &self.letters
     }
 
+    /// Type the first `typed` characters for the next sample, counted as
+    /// [`Letter::character`] counts them, with `caret` drawn where the next
+    /// goes; `None` shows every character. A line that bends, or runs
+    /// down the page, has no caret.
+    pub fn set_typing(&mut self, typed: Option<usize>, caret: Option<Caret>) {
+        self.typed = typed;
+        self.caret = caret;
+    }
+
+    /// The caret's bar, left, top, right and bottom, standing before the
+    /// glyph at `at` or after it, `width` ems wide and an em tall on its
+    /// baseline: none for a line that bends or runs down the page.
+    fn caret_bar_at(&self, at: usize, after: bool, width: f32) -> Option<[f32; 4]> {
+        if self.turned || !self.bends.is_empty() || !self.columns.is_empty() {
+            return None;
+        }
+        let [x, advance, baseline, size] = *self.pens.get(at)?;
+        let em = self.font_size * size;
+        let left = if after { x + advance } else { x };
+        let wide = (width * em).max(1.0);
+        let bar = [left, baseline - 0.8 * em, left + wide, baseline + 0.2 * em];
+        bar.iter().all(|value| value.is_finite()).then_some(bar)
+    }
+
+    /// Where the caret stands for the characters typed: after the last
+    /// glyph typed, or before the next when a line break or a space at a
+    /// wrap came between, or before the first when none is typed.
+    fn caret_bar(&self) -> Option<[f32; 4]> {
+        let caret = self.caret?;
+        let typed = self.typed?;
+        let mut last: Option<(usize, usize)> = None;
+        let mut next: Option<(usize, usize)> = None;
+        for (at, letter) in self.letters.iter().enumerate() {
+            let character = letter.character;
+            if character < typed {
+                if last.is_none_or(|(_, seen)| character >= seen) {
+                    last = Some((at, character));
+                }
+            } else if next.is_none_or(|(_, seen)| character < seen) {
+                next = Some((at, character));
+            }
+        }
+        let line = |at: usize| self.mesh.glyphs.get(at).map(|record| record.line);
+        match (last, next) {
+            (Some((before, seen)), Some((after, _)))
+                if seen + 1 < typed && line(before) != line(after) =>
+            {
+                self.caret_bar_at(after, false, caret.width)
+            }
+            (Some((before, _)), _) => self.caret_bar_at(before, true, caret.width),
+            (None, Some((after, _))) => self.caret_bar_at(after, false, caret.width),
+            (None, None) => None,
+        }
+    }
+
     /// Pose each glyph, in the order of [`Self::records`], for the next
     /// sample; an empty list draws every letter at rest.
     pub fn set_poses(&mut self, poses: Vec<LetterPose>) {
@@ -764,6 +868,11 @@ impl TextSource {
     /// A glyph's place and opacity under its pose: `None` when it is not
     /// drawn at all.
     fn posed(&self, at: usize, record: &GlyphRecord) -> Option<(GlyphRecord, f32)> {
+        if let (Some(typed), Some(letter)) = (self.typed, self.letters.get(at))
+            && letter.character >= typed
+        {
+            return None;
+        }
         let Some(pose) = self.poses.get(at) else {
             return Some((record.clone(), 1.0));
         };
@@ -978,6 +1087,33 @@ impl TextSource {
                 let shown = (f32::from(self.fill[3]) * alpha.clamp(0.0, 1.0)).round() as u8;
                 self.splat(&mut rgba, &record, [ink[0], ink[1], ink[2], shown]);
             }
+        }
+        if let (Some(caret), Some([left, top, right, bottom])) = (self.caret, self.caret_bar()) {
+            let (x, y) = (self.origin_x, self.origin_y);
+            let bar = [left - x, top - y, right - x, bottom - y];
+            let alpha = u16::from(caret.color[3]) * u16::from(self.fill[3]) / 255;
+            let color = premultiply([
+                caret.color[0],
+                caret.color[1],
+                caret.color[2],
+                u8::try_from(alpha).unwrap_or(u8::MAX),
+            ]);
+            self.cover_bar(bar, 0.0, |index, cover| {
+                let Ok(cover) = unit_u8(f64::from(cover.clamp(0.0, 1.0))) else {
+                    return;
+                };
+                let Some(pixel) = rgba.get_mut(index * 4..index * 4 + 4) else {
+                    return;
+                };
+                let source = color.map(|channel| {
+                    u8::try_from(u16::from(channel) * u16::from(cover) / 255).unwrap_or(u8::MAX)
+                });
+                let inverse = u16::from(255_u8.saturating_sub(source[3]));
+                for (out, from) in pixel.iter_mut().zip(source) {
+                    let mixed = u16::from(from) + u16::from(*out) * inverse / 255;
+                    *out = u8::try_from(mixed.min(255)).unwrap_or(u8::MAX);
+                }
+            });
         }
         let (width, height) = self.size();
         let rgba = if self.turned {
@@ -1324,6 +1460,8 @@ fn letters_of(text: &str, glyphs: &[GlyphRecord]) -> Vec<Letter> {
             index += 1;
         }
     }
+    // Where each character starts, to count them.
+    let characters: Vec<usize> = text.char_indices().map(|(byte, _)| byte).collect();
     glyphs
         .iter()
         .zip(indices)
@@ -1334,6 +1472,8 @@ fn letters_of(text: &str, glyphs: &[GlyphRecord]) -> Vec<Letter> {
                 .partition_point(|start| *start <= record.source)
                 .saturating_sub(1),
             words,
+            character: characters.partition_point(|start| *start < record.source),
+            characters: characters.len(),
         })
         .collect()
 }
@@ -1719,6 +1859,24 @@ fn blend_at(rgba: &mut [u8], width: u32, x: u32, y: u32, source: [u8; 4]) {
 /// The ink color of `material`, including its alpha.
 pub fn text_fill(material: &MaterialText) -> Result<[u8; 4], TextError> {
     fill_rgba(material)
+}
+
+/// The caret `material`'s typing draws: in its own color, or the text's
+/// without its alpha, which the picture takes from the text. `None` with
+/// no caret, or a color that does not read.
+#[must_use]
+pub fn text_caret(material: &MaterialText) -> Option<Caret> {
+    let caret = material.typing.as_ref()?.caret.as_ref()?;
+    let color = if caret.color.trim().is_empty() {
+        let [red, green, blue, _] = fill_rgba(material).ok()?;
+        [red, green, blue, u8::MAX]
+    } else {
+        let (rgb, alpha) = parse_hex(caret.color.trim()).ok()?;
+        [rgb[0], rgb[1], rgb[2], alpha.unwrap_or(u8::MAX)]
+    };
+    let width =
+        crate::layout::finite_f32(caret.width.clamp(0.0, cutlass_model::MAX_CARET_WIDTH)).ok()?;
+    Some(Caret { color, width })
 }
 
 pub(crate) fn fill_rgba(material: &MaterialText) -> Result<[u8; 4], TextError> {
@@ -2170,6 +2328,79 @@ mod tests {
             sums[third].2 += 1.0;
         }
         sums.map(|(red, blue, count)| (red / count.max(1.0), blue / count.max(1.0)))
+    }
+
+    /// The columns of a picture `width` wide holding `color`.
+    fn columns_of(width: u32, rgba: &[u8], color: [u8; 4]) -> Vec<u32> {
+        let mut columns: Vec<u32> = rgba
+            .chunks(4)
+            .enumerate()
+            .filter(|(_, pixel)| *pixel == color)
+            .map(|(index, _)| index as u32 % width)
+            .collect();
+        columns.sort_unstable();
+        columns.dedup();
+        columns
+    }
+
+    #[test]
+    fn typed_characters_show_and_the_caret_stands_after_the_last() {
+        use cutlass_model::{TextCaret, TextTyping};
+        let mut text = material("AA AA");
+        text.background_color.clear();
+        text.typing = Some(TextTyping::new(
+            10.0,
+            0,
+            0,
+            Some(TextCaret::new("#FF0000", 0.1, 0.0)),
+        ));
+        let mut source = TextSource::open(TTF, None, &text, &segment()).expect("open");
+        let size = source.size();
+        let red = [255, 0, 0, 255];
+        let white = [255, 255, 255, 255];
+        let caret = Some(super::Caret {
+            color: red,
+            width: 0.1,
+        });
+        let draw = |source: &mut TextSource, typed: Option<usize>| {
+            source.set_typing(typed, caret);
+            assert_eq!(source.size(), size, "the picture keeps its size");
+            cpu(source.sample(Micros(1_000)))
+        };
+        let width = size.0;
+        // None typed: the caret alone, before the first letter.
+        let none = draw(&mut source, Some(0));
+        assert!(!has(&none, white));
+        let at_start = columns_of(width, &none, red);
+        assert!(!at_start.is_empty());
+        // Two: two letters, the caret right of them.
+        let two = draw(&mut source, Some(2));
+        let letters = columns_of(width, &two, white);
+        let bar = columns_of(width, &two, red);
+        assert!(!letters.is_empty() && !bar.is_empty());
+        assert!(
+            bar.iter().min() >= letters.iter().max(),
+            "{bar:?} {letters:?}"
+        );
+        assert!(bar.iter().min() > at_start.iter().max());
+        // Three: the space typed moves the caret on, with no new letter.
+        let three = draw(&mut source, Some(3));
+        assert_eq!(columns_of(width, &three, white), letters);
+        assert!(columns_of(width, &three, red).iter().min() > bar.iter().max());
+        // All of them; and none drawn with no caret.
+        let all = draw(&mut source, Some(5));
+        assert!(columns_of(width, &all, white).len() > letters.len());
+        assert!(
+            columns_of(width, &all, red).iter().min()
+                >= columns_of(width, &all, white).iter().max()
+        );
+        source.set_typing(None, None);
+        let plain = cpu(source.sample(Micros(1_000)));
+        assert!(!has(&plain, red));
+        assert_eq!(
+            columns_of(width, &plain, white),
+            columns_of(width, &all, white)
+        );
     }
 
     #[test]

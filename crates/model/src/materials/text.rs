@@ -248,6 +248,14 @@ pub struct MaterialText {
         skip_serializing_if = "Option::is_none"
     )]
     pub fill_gradient: Option<TextGradient>,
+    /// The letters are typed in, one character after another, rather
+    /// than shown at once. The app's own.
+    #[serde(
+        default,
+        rename = "cutlass_typing",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub typing: Option<TextTyping>,
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
 }
@@ -310,6 +318,89 @@ impl GradientStop {
         }
     }
 }
+
+/// How a title's characters are typed in: evenly, one after another,
+/// each taking the same time, spaces and line breaks too.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TextTyping {
+    /// Characters a second; 0 spreads them over [`Self::duration`].
+    #[serde(default)]
+    pub rate: f64,
+    /// How long typing every character takes, in microseconds, when the
+    /// rate is 0; 0 is the rest of the clip after the delay.
+    #[serde(default)]
+    pub duration: i64,
+    /// How long after the clip starts the first character is typed, in
+    /// microseconds.
+    #[serde(default)]
+    pub delay: i64,
+    /// A bar drawn where the next character goes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caret: Option<TextCaret>,
+    #[serde(flatten, default)]
+    pub rest: Map<String, Value>,
+}
+
+/// The bar that follows typing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TextCaret {
+    /// `#rrggbb`; empty is the text color.
+    #[serde(default)]
+    pub color: String,
+    /// How wide the bar is, in ems.
+    #[serde(default = "caret_width")]
+    pub width: f64,
+    /// Blinks a second while nothing is being typed; 0 stays lit.
+    #[serde(default)]
+    pub blink: f64,
+    #[serde(flatten, default)]
+    pub rest: Map<String, Value>,
+}
+
+impl TextTyping {
+    /// Typing at `rate` characters a second, or over `duration`
+    /// microseconds when it is 0, from `delay` after the clip starts.
+    #[must_use]
+    pub fn new(rate: f64, duration: i64, delay: i64, caret: Option<TextCaret>) -> Self {
+        Self {
+            rate,
+            duration,
+            delay,
+            caret,
+            rest: Map::new(),
+        }
+    }
+}
+
+impl TextCaret {
+    /// A caret in `color`, `width` ems wide, blinking `blink` times a
+    /// second while nothing is typed.
+    #[must_use]
+    pub fn new(color: &str, width: f64, blink: f64) -> Self {
+        Self {
+            color: color.to_owned(),
+            width,
+            blink,
+            rest: Map::new(),
+        }
+    }
+}
+
+/// How wide a caret is unless it says, in ems.
+pub const CARET_WIDTH: f64 = 0.06;
+
+fn caret_width() -> f64 {
+    CARET_WIDTH
+}
+
+/// The most characters a second a title is typed at.
+pub const MAX_TYPING_RATE: f64 = 1_000.0;
+
+/// The widest caret, in ems.
+pub const MAX_CARET_WIDTH: f64 = 0.5;
+
+/// The most blinks a second.
+pub const MAX_CARET_BLINK: f64 = 10.0;
 
 /// The most colors a title's gradient has.
 pub const MAX_GRADIENT_STOPS: usize = 8;
@@ -473,6 +564,7 @@ impl Default for MaterialText {
             curve_fit: false,
             curve_radius: 0.0,
             fill_gradient: None,
+            typing: None,
             rest: Map::new(),
         }
     }
@@ -647,6 +739,30 @@ pub fn write_font_features(features: &[([u8; 4], bool)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typing_is_kept_with_the_title_and_a_caret_takes_its_width() {
+        let mut text = MaterialText::new("t");
+        let plain = serde_json::to_value(&text).unwrap();
+        assert!(plain.get("cutlass_typing").is_none());
+        let read: MaterialText = serde_json::from_value(serde_json::json!({
+            "id": "t",
+            "cutlass_typing": {"rate": 12.0, "caret": {"blink": 2.0, "later": 1}, "later": true}
+        }))
+        .unwrap();
+        let typing = read.typing.clone().unwrap();
+        assert_eq!((typing.rate, typing.duration, typing.delay), (12.0, 0, 0));
+        let caret = typing.caret.clone().unwrap();
+        assert_eq!((caret.width, caret.blink), (CARET_WIDTH, 2.0));
+        assert!(caret.color.is_empty());
+        let back = serde_json::to_value(&read).unwrap();
+        assert_eq!(back["cutlass_typing"]["later"], true);
+        assert_eq!(back["cutlass_typing"]["caret"]["later"], 1);
+        text.typing = Some(typing);
+        let again: MaterialText =
+            serde_json::from_value(serde_json::to_value(&text).unwrap()).unwrap();
+        assert_eq!(again, text);
+    }
 
     #[test]
     fn a_gradient_is_kept_with_the_title_with_what_it_does_not_name() {

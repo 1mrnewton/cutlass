@@ -98,14 +98,17 @@ impl LetterPose {
     }
 }
 
-/// Which letter of a title one is: its place among the drawn letters and
-/// the word it is in.
+/// Which letter of a title one is: its place among the drawn letters, the
+/// word it is in, and the first character it draws among all the
+/// characters, spaces and line breaks too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Letter {
     pub index: usize,
     pub count: usize,
     pub word: usize,
     pub words: usize,
+    pub character: usize,
+    pub characters: usize,
 }
 
 /// One letter animation of a title at a moment: how it moves and how far
@@ -120,16 +123,17 @@ pub struct LetterStep {
 impl LetterStep {
     /// How `letter` is drawn at this step. An in animation brings the
     /// letters in first to last; an out one takes them away last to first.
+    /// A typewriter types every character, spaces too, in an even beat.
     #[must_use]
     pub fn pose(&self, letter: Letter) -> LetterPose {
         let at = match self.kind {
             AnimType::Out => 1.0 - self.along,
             _ => self.along,
         };
-        let (unit, units) = if self.motion == LetterMotion::Rise {
-            (letter.word, letter.words)
-        } else {
-            (letter.index, letter.count)
+        let (unit, units) = match self.motion {
+            LetterMotion::Rise => (letter.word, letter.words),
+            LetterMotion::Typewriter => (letter.character, letter.characters),
+            _ => (letter.index, letter.count),
         };
         let units = units.max(1);
         if self.motion == LetterMotion::Typewriter {
@@ -814,7 +818,44 @@ mod tests {
             count,
             word: index / 2,
             words: count.div_ceil(2),
+            character: index,
+            characters: count,
         }
+    }
+
+    #[test]
+    fn a_typewriter_gives_every_character_the_same_beat_spaces_too() {
+        // "a b": three characters, two drawn letters.
+        let first = Letter {
+            index: 0,
+            count: 2,
+            word: 0,
+            words: 2,
+            character: 0,
+            characters: 3,
+        };
+        let second = Letter {
+            index: 1,
+            character: 2,
+            word: 1,
+            ..first
+        };
+        let at = |along: f64, letter: Letter| {
+            LetterStep {
+                motion: LetterMotion::Typewriter,
+                kind: AnimType::In,
+                along,
+            }
+            .pose(letter)
+            .alpha
+        };
+        // A third of the way the first is typed, two thirds the space, and
+        // the b at the end: the space takes its third like a letter.
+        assert_eq!(at(0.32, first), 0.0);
+        assert_eq!(at(0.34, first), 1.0);
+        assert_eq!(at(0.67, second), 0.0);
+        assert_eq!(at(0.99, second), 0.0);
+        assert_eq!(at(1.0, second), 1.0);
     }
 
     #[test]

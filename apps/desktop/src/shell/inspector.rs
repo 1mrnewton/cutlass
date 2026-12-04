@@ -1088,6 +1088,38 @@ impl Shell {
         })
     }
 
+    /// How the selected title is typed in; `None` when it is not typed, or
+    /// no title is picked.
+    #[must_use]
+    pub fn text_typing(&self) -> Option<cutlass_model::TextTyping> {
+        let segment_id = self.text_segment().ok()?;
+        let draft = self.session_draft().ok()?;
+        super::text_material(draft, &segment_id)?.typing.clone()
+    }
+
+    /// Type the selected title in as `typing` says, its characters evenly
+    /// one after another, or take typing off with `None`. One undo
+    /// restores it.
+    pub fn set_text_typing(
+        &mut self,
+        typing: Option<&cutlass_model::TextTyping>,
+    ) -> Result<(), ShellError> {
+        let segment_id = self.text_segment()?;
+        self.refuse_locked(&segment_id)?;
+        let caret = typing.and_then(|typing| typing.caret.as_ref());
+        self.apply(Request::SetTextTyping {
+            segment_id,
+            on: typing.is_some(),
+            rate: typing.map_or(0.0, |typing| typing.rate),
+            duration: typing.map_or(0, |typing| typing.duration),
+            delay: typing.map_or(0, |typing| typing.delay),
+            caret: caret.is_some(),
+            caret_color: caret.map(|caret| caret.color.clone()).unwrap_or_default(),
+            caret_width: caret.map(|caret| caret.width),
+            caret_blink: caret.map_or(0.0, |caret| caret.blink),
+        })
+    }
+
     /// Ring the selected title's lines round a whole circle, `radius` ems
     /// from its middle (0 keeps the letters' spacing), or take the ring
     /// off. One undo restores it.

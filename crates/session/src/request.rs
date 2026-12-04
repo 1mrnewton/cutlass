@@ -521,6 +521,32 @@ pub enum Request {
         #[serde(default)]
         radius: f64,
     },
+    /// Type a title in evenly, one character after another, spaces and
+    /// line breaks too: `rate` characters a second, up to 1000, or over
+    /// `duration` microseconds when the rate is 0 (0 is the rest of the
+    /// clip), from `delay` microseconds after the clip starts. `caret`
+    /// draws a bar where the next character goes, `caret_color` (empty is
+    /// the text color) and `caret_width` ems wide (left out 0.06, at most
+    /// 0.5), blinking `caret_blink` times a second, at most 10, while
+    /// nothing is typed (0 stays lit). `on` false takes typing off.
+    SetTextTyping {
+        segment_id: SegmentId,
+        on: bool,
+        #[serde(default)]
+        rate: f64,
+        #[serde(default)]
+        duration: i64,
+        #[serde(default)]
+        delay: i64,
+        #[serde(default)]
+        caret: bool,
+        #[serde(default)]
+        caret_color: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caret_width: Option<f64>,
+        #[serde(default)]
+        caret_blink: f64,
+    },
     /// Make the letters glow in `color`, `strength` and `range` from 0 to 1.
     /// The glow is a bloom effect the clip points at; `glow_id` names a new
     /// one when the clip has none of its own. An empty color takes it off.

@@ -777,6 +777,30 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             angle,
             radial,
         } => text::set_text_gradient(draft, segment_id, stops, *angle, *radial),
+        Request::SetTextTyping {
+            segment_id,
+            on,
+            rate,
+            duration,
+            delay,
+            caret,
+            caret_color,
+            caret_width,
+            caret_blink,
+        } => text::set_text_typing(
+            draft,
+            segment_id,
+            (*on).then_some(text::Typing {
+                rate: *rate,
+                duration: *duration,
+                delay: *delay,
+                caret: (*caret).then_some(text::Caret {
+                    color: caret_color,
+                    width: caret_width.unwrap_or(cutlass_model::CARET_WIDTH),
+                    blink: *caret_blink,
+                }),
+            }),
+        ),
         Request::SetTextCurveFit {
             segment_id,
             fit,

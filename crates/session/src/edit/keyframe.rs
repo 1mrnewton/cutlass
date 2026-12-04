@@ -348,8 +348,8 @@ pub fn key_values(
 
 /// Whether `value` is one `property` can hold, as the edit that stores it
 /// takes: a scale above zero, an opacity from 0 to 1, an Adjust slider
-/// from -1 to 1, a colour strength from 0 to 1, a text or shape style its
-/// edit takes, anything else finite.
+/// from -1 to 1, a colour strength from 0 to 1, a count of typed characters
+/// not below 0, a text or shape style its edit takes, anything else finite.
 fn in_range(property: &str, value: f64) -> bool {
     if !value.is_finite() {
         return false;
@@ -376,6 +376,9 @@ fn in_range(property: &str, value: f64) -> bool {
         || cutlass_model::GLOW_RANGE_KEYS.contains(&property)
     {
         return (0.0..=1.0).contains(&value);
+    }
+    if cutlass_model::TEXT_TYPED_KEYS.contains(&property) {
+        return value >= 0.0;
     }
     if let Some(key) = cutlass_model::TextStyleKey::of(property) {
         return key.takes(value);
@@ -727,6 +730,7 @@ mod tests {
             ("KFTypeRelightColorG", -0.5),
             ("KFTypeCanvasColorB", 1.5),
             ("KFTypeMotionBlurBlend", -0.1),
+            ("KFTypeTextTyped", -1.0),
         ] {
             assert_eq!(
                 session.apply(1, &[values(0, &[(name, value)])]),

@@ -595,6 +595,83 @@ pub fn set_text_curve_fit(
     Ok(())
 }
 
+/// How a title is typed in, as asked.
+pub struct Typing<'a> {
+    /// Characters a second; 0 spreads them over `duration`.
+    pub rate: f64,
+    /// Microseconds to type them all when the rate is 0; 0 is the rest of
+    /// the clip.
+    pub duration: i64,
+    /// Microseconds after the clip starts.
+    pub delay: i64,
+    pub caret: Option<Caret<'a>>,
+}
+
+/// The bar that follows typing, as asked.
+pub struct Caret<'a> {
+    /// `#rrggbb`, or empty for the text color.
+    pub color: &'a str,
+    /// Ems wide.
+    pub width: f64,
+    /// Blinks a second while idle; 0 stays lit.
+    pub blink: f64,
+}
+
+/// Type a title in evenly as `typing` says, or take typing off with
+/// `None`. Captions, which show their words as spoken, are refused; what a
+/// title's typing kept beyond these fields stays.
+pub fn set_text_typing(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    typing: Option<Typing<'_>>,
+) -> Result<(), EditError> {
+    let index = text_index(draft, segment_id)?;
+    if !draft.materials.texts[index].words.text.is_empty() {
+        return Err(EditError::TextStyle);
+    }
+    if let Some(typing) = &typing {
+        let timed = (0.0..=cutlass_model::MAX_TYPING_RATE).contains(&typing.rate)
+            && typing.duration >= 0
+            && typing.delay >= 0;
+        if !timed {
+            return Err(EditError::TextStyle);
+        }
+        if let Some(caret) = &typing.caret {
+            style_color(caret.color)?;
+            let fits = caret.width > 0.0
+                && caret.width <= cutlass_model::MAX_CARET_WIDTH
+                && (0.0..=cutlass_model::MAX_CARET_BLINK).contains(&caret.blink);
+            if !fits {
+                return Err(EditError::TextStyle);
+            }
+        }
+    }
+    let index = own_text(draft, segment_id)?;
+    let text = &mut draft.materials.texts[index];
+    let Some(asked) = typing else {
+        text.typing = None;
+        return Ok(());
+    };
+    let kept = text
+        .typing
+        .get_or_insert_with(|| cutlass_model::TextTyping::new(0.0, 0, 0, None));
+    kept.rate = asked.rate;
+    kept.duration = asked.duration;
+    kept.delay = asked.delay;
+    match asked.caret {
+        None => kept.caret = None,
+        Some(caret) => {
+            let bar = kept.caret.get_or_insert_with(|| {
+                cutlass_model::TextCaret::new("", cutlass_model::CARET_WIDTH, 0.0)
+            });
+            caret.color.trim().clone_into(&mut bar.color);
+            bar.width = caret.width;
+            bar.blink = caret.blink;
+        }
+    }
+    Ok(())
+}
+
 /// Fill a box behind the letters in `color` at `alpha` from 0 to 1, its
 /// corners rounded by `round` from 0 to 1. An empty color takes the box
 /// off. A box with no room around the letters yet gets some.
@@ -2511,6 +2588,139 @@ mod tests {
         assert!(
             crate::edit::text::set_caption_template(&mut draft, &"nobody".into(), "x", "x")
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn a_title_is_typed_with_a_caret_and_typing_comes_off() {
+        let mut session = titled();
+        let typing = |on: bool, rate: f64, caret: bool, width: Option<f64>, blink: f64| {
+            Request::SetTextTyping {
+                segment_id: "a".into(),
+                on,
+                rate,
+                duration: 0,
+                delay: 250_000,
+                caret,
+                caret_color: "#FF8800".to_owned(),
+                caret_width: width,
+                caret_blink: blink,
+            }
+        };
+        let before = session.draft().clone();
+        session
+            .apply(0, &[typing(true, 12.0, true, None, 2.0)])
+            .unwrap();
+        let typed = session.draft().materials.texts[0].typing.clone().unwrap();
+        assert_eq!(
+            (typed.rate, typed.duration, typed.delay),
+            (12.0, 0, 250_000)
+        );
+        let caret = typed.caret.unwrap();
+        assert_eq!(
+            (caret.color.as_str(), caret.width, caret.blink),
+            ("#FF8800", cutlass_model::CARET_WIDTH, 2.0)
+        );
+        // Without a caret, then off.
+        session
+            .apply(1, &[typing(true, 0.0, false, None, 0.0)])
+            .unwrap();
+        let typed = session.draft().materials.texts[0].typing.clone().unwrap();
+        assert!(typed.caret.is_none());
+        session
+            .apply(2, &[typing(false, 0.0, false, None, 0.0)])
+            .unwrap();
+        assert!(session.draft().materials.texts[0].typing.is_none());
+        for _ in 0..3 {
+            session.undo().unwrap();
+        }
+        assert_eq!(session.draft(), &before);
+        // Refused, the draft kept: a rate, width or blink out of range, a
+        // bad caret color, a caption, a missing clip.
+        session
+            .apply(6, &[typing(true, 10.0, true, Some(0.1), 1.0)])
+            .unwrap();
+        let typed = session.draft().clone();
+        let mut bad_color = typing(true, 10.0, true, None, 0.0);
+        if let Request::SetTextTyping { caret_color, .. } = &mut bad_color {
+            "orange".clone_into(caret_color);
+        }
+        let mut caption = typing(true, 10.0, false, None, 0.0);
+        if let Request::SetTextTyping { segment_id, .. } = &mut caption {
+            *segment_id = "said".into();
+        }
+        let mut late = typing(true, 10.0, false, None, 0.0);
+        if let Request::SetTextTyping { delay, .. } = &mut late {
+            *delay = -1;
+        }
+        for (request, error) in [
+            (typing(true, -1.0, false, None, 0.0), EditError::TextStyle),
+            (
+                typing(true, 1_001.0, false, None, 0.0),
+                EditError::TextStyle,
+            ),
+            (
+                typing(true, f64::NAN, false, None, 0.0),
+                EditError::TextStyle,
+            ),
+            (
+                typing(true, 10.0, true, Some(0.0), 0.0),
+                EditError::TextStyle,
+            ),
+            (
+                typing(true, 10.0, true, Some(0.6), 0.0),
+                EditError::TextStyle,
+            ),
+            (typing(true, 10.0, true, None, 11.0), EditError::TextStyle),
+            (bad_color, EditError::TextColor),
+            (caption, EditError::TextStyle),
+            (late, EditError::TextStyle),
+        ] {
+            assert_eq!(session.apply(7, &[request]).unwrap_err(), error);
+            assert_eq!(session.draft(), &typed);
+        }
+        let mut missing = typing(false, 0.0, false, None, 0.0);
+        if let Request::SetTextTyping { segment_id, .. } = &mut missing {
+            *segment_id = "gone".into();
+        }
+        assert!(session.apply(7, &[missing]).is_err());
+        assert_eq!(session.draft(), &typed);
+        // Fields typing kept beyond these stay when it is set again, and
+        // the draft round trips.
+        let mut draft = session.draft().clone();
+        if let Some(typing) = draft.materials.texts[0].typing.as_mut() {
+            typing
+                .rest
+                .insert("later".to_owned(), serde_json::Value::Bool(true));
+        }
+        let mut session = Session::open(draft);
+        session
+            .apply(0, &[typing(true, 4.0, true, None, 0.0)])
+            .unwrap();
+        let typed = session.draft().materials.texts[0].typing.clone().unwrap();
+        assert_eq!(
+            typed.rest.get("later"),
+            Some(&serde_json::Value::Bool(true))
+        );
+        let json = serde_json::to_string(session.draft()).unwrap();
+        let back: Draft = serde_json::from_str(&json).unwrap();
+        assert_eq!(&back, session.draft());
+        // Read from JSON, left-out fields type over the clip with no caret.
+        let read: Request =
+            serde_json::from_str(r#"{"op":"set_text_typing","segment_id":"a","on":true}"#).unwrap();
+        assert_eq!(
+            read,
+            Request::SetTextTyping {
+                segment_id: "a".into(),
+                on: true,
+                rate: 0.0,
+                duration: 0,
+                delay: 0,
+                caret: false,
+                caret_color: String::new(),
+                caret_width: None,
+                caret_blink: 0.0,
+            }
         );
     }
 }

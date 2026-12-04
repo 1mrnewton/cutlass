@@ -259,11 +259,20 @@ pub(crate) fn text_layers(
                 }
                 let glow = glow(draft, segment, time);
                 // Letters on the move are drawn for each frame and not kept.
-                let steps = cutlass_model::letters_at(draft, segment, time);
+                let motion = Motion {
+                    steps: cutlass_model::letters_at(draft, segment, time),
+                    // A title being typed shows more of itself as time goes.
+                    typed: cutlass_model::typed_at(
+                        material,
+                        segment,
+                        &draft.keyframe_graph_list,
+                        time,
+                    ),
+                };
                 // A title too large to draw at the density asked for was
                 // drawn at a lower one: it is kept for what was asked, so
                 // it is not tried and drawn again at every frame.
-                let still = steps.is_empty() && keyed.is_none();
+                let still = motion.steps.is_empty() && keyed.is_none() && motion.typed.is_none();
                 let kept = rasters
                     .get(&segment.id)
                     .filter(|(asked, _, _)| *asked == wanted && still)
@@ -278,7 +287,7 @@ pub(crate) fn text_layers(
                             segment,
                             time,
                             wanted,
-                            &steps,
+                            &motion,
                         ) else {
                             continue;
                         };
@@ -326,7 +335,8 @@ fn recolor(material: &MaterialText, rgb: [f64; 3]) -> MaterialText {
 
 /// A title drawn with `density` pixels to each shown pixel, and that
 /// density; at 1 when it cannot be drawn larger. Its letters are posed by
-/// the letter animations at `time`, `steps`.
+/// the letter animations at `time`, and only its typed characters show,
+/// with its caret when lit: its `motion`.
 fn title_picture(
     faces: Faces<'_>,
     material: &MaterialText,
@@ -334,8 +344,9 @@ fn title_picture(
     segment: &Segment,
     time: Micros,
     density: f64,
-    steps: &[LetterStep],
+    motion: &Motion,
 ) -> Option<(f64, CpuBytes)> {
+    let steps = &motion.steps;
     let draw = |density: f64| {
         let mut larger = material.clone();
         larger.font_size *= density;
@@ -365,6 +376,13 @@ fn title_picture(
                 .collect();
             source.set_poses(poses);
         }
+        if let Some(typed) = motion.typed {
+            let caret = typed
+                .caret
+                .then(|| cutlass_text::text_caret(material))
+                .flatten();
+            source.set_typing(Some(typed.shown), caret);
+        }
         match source.sample(time) {
             Sample::Ready(Picture::Cpu(bytes)) => Some((density, bytes)),
             _ => None,
@@ -376,6 +394,13 @@ fn title_picture(
         return Some(drawn);
     }
     draw(1.0)
+}
+
+/// How a title's letters move at a moment: the letter animations' steps,
+/// and how much of it is typed.
+struct Motion {
+    steps: Vec<LetterStep>,
+    typed: Option<cutlass_model::Typed>,
 }
 
 /// Picture pixels per shown pixel for a title at this clip scale: the
@@ -1070,6 +1095,73 @@ mod tests {
         let bluest = inked.iter().max_by_key(|(_, pixel)| pixel[2]).unwrap();
         assert!(reddest.1[0] > 200 && bluest.1[2] > 200);
         assert!(reddest.0 + 100 < bluest.0, "{} {}", reddest.0, bluest.0);
+    }
+
+    #[test]
+    fn a_typed_title_shows_its_characters_evenly_with_its_caret_after() {
+        let typed = |caret: bool| {
+            let mut session = cutlass_session::Session::open(text_segment("AAAA", false));
+            session
+                .apply(
+                    0,
+                    &[cutlass_session::Request::SetTextTyping {
+                        segment_id: cutlass_model::SegmentId::new("line"),
+                        on: true,
+                        rate: 10.0,
+                        duration: 0,
+                        delay: 0,
+                        caret,
+                        caret_color: "#FF0000".to_owned(),
+                        caret_width: Some(0.1),
+                        caret_blink: 0.0,
+                    }],
+                )
+                .unwrap();
+            session.draft().clone()
+        };
+        let red_columns = |rgba: &[u8]| -> Vec<usize> {
+            rgba.chunks(4)
+                .enumerate()
+                .filter(|(_, pixel)| pixel[0] > 200 && pixel[1] < 60 && pixel[3] > 200)
+                .map(|(at, _)| at % 256)
+                .collect()
+        };
+        let with_caret = typed(true);
+        // Before the first character: only the caret.
+        let start = pixels(&with_caret, 0);
+        assert!(!ink(&start));
+        assert!(!red_columns(&start).is_empty());
+        // A tenth of a second each: one, then all four, the caret after
+        // the last shown.
+        let one = pixels(&with_caret, 150_000);
+        let all = pixels(&with_caret, 450_000);
+        // White, told from the red caret by its green.
+        let white_columns = |rgba: &[u8]| -> Vec<usize> {
+            let mut columns: Vec<usize> = rgba
+                .chunks(4)
+                .enumerate()
+                .filter(|(_, pixel)| pixel[1] > 200 && pixel[3] > 200)
+                .map(|(at, _)| at % 256)
+                .collect();
+            columns.sort_unstable();
+            columns.dedup();
+            columns
+        };
+        let (one_white, all_white) = (white_columns(&one), white_columns(&all));
+        assert!(!one_white.is_empty());
+        assert!(
+            all_white.len() > one_white.len() * 3,
+            "{one_white:?} {all_white:?}"
+        );
+        for (rgba, white) in [(&one, &one_white), (&all, &all_white)] {
+            let red = red_columns(rgba);
+            let last = white.iter().max().copied().unwrap_or(0);
+            assert!(!red.is_empty() && red.iter().all(|column| *column >= last));
+        }
+        // Typed out with no caret, the title draws as it does untyped.
+        let plain = pixels(&text_segment("AAAA", false), 450_000);
+        assert_eq!(pixels(&typed(false), 450_000), plain);
+        assert!(!ink(&pixels(&typed(false), 50_000)));
     }
 
     #[test]

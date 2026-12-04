@@ -24487,6 +24487,67 @@ mod tests {
         let _ = std::fs::remove_dir_all(&temp);
     }
 
+    /// The Typing section types a title in with a blinking caret, takes
+    /// the caret off, and takes typing off.
+    #[test]
+    fn a_title_is_typed_in_from_the_inspector() {
+        use cutlass_model::SegmentId;
+        use egui_kittest::kittest::Queryable;
+        let temp = std::env::temp_dir().join(format!("cutlass-typing-{}", std::process::id()));
+        let mut shell = text_inspector_shell(&temp);
+        shell.select(Some(SegmentId::new("words")));
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1280.0, 3200.0))
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, {
+                    let mut view = ViewState::new();
+                    view.library_shelf = Shelf::Stickers;
+                    view
+                }),
+            );
+        harness
+            .state_mut()
+            .1
+            .inspector
+            .open
+            .insert("typing".to_owned());
+        harness.run_steps(4);
+        assert!(harness.state().0.text_typing().is_none());
+        assert_eq!(harness.query_all_by_label("Caret").count(), 0);
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::CheckBox, "Typing")
+            .click();
+        harness.run_steps(4);
+        let typing = harness.state().0.text_typing().unwrap();
+        assert_eq!(typing.rate, 12.0);
+        assert_eq!(typing.caret.as_ref().map(|caret| caret.blink), Some(2.0));
+        // The caret's color picked in its row.
+        harness
+            .state_mut()
+            .1
+            .inspector
+            .colors
+            .insert("caret-color".to_owned(), egui::Color32::RED);
+        harness.run_steps(4);
+        let typing = harness.state().0.text_typing().unwrap();
+        assert_eq!(typing.caret.unwrap().color, "#FF0000");
+        harness.get_by_label("Caret").click();
+        harness.run_steps(4);
+        let typing = harness.state().0.text_typing().unwrap();
+        assert!(typing.caret.is_none() && typing.rate == 12.0);
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::CheckBox, "Typing")
+            .click();
+        harness.run_steps(4);
+        assert!(harness.state().0.text_typing().is_none());
+        harness.state_mut().0.undo().unwrap();
+        harness.run_steps(2);
+        assert!(harness.state().0.text_typing().is_some());
+        drop(harness);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
     /// The Even-width digits switch turns tabular figures on and off, and
     /// the Features field takes any list of features.
     #[test]

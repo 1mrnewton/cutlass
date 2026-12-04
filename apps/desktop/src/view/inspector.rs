@@ -2443,6 +2443,7 @@ fn text_basic(
         text_parts(shell, ui, state, &look);
     }
     if !caption {
+        typing_section(shell, ui, state, inspection);
         super::template::template_section(shell, ui, state, super::template::MarkKind::Text);
     }
 }
@@ -3442,6 +3443,138 @@ fn text_parts(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, look: 
             }
         });
     }
+}
+
+/// How fast a title is first typed, characters a second.
+const TYPING_RATE: f64 = 12.0;
+
+/// How often a first caret blinks while idle, a second.
+const TYPING_BLINK: f64 = 2.0;
+
+/// The Typing section: a title typed in evenly, character by character, at
+/// its speed after its delay, with a caret that blinks while idle.
+fn typing_section(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    state: &mut InspectorState,
+    inspection: &Inspection,
+) {
+    let typing = shell.text_typing();
+    let header = section(
+        ui,
+        state,
+        "typing",
+        "Typing",
+        Some((typing.is_some(), true)),
+        false,
+    );
+    if header.toggled {
+        let first = cutlass_model::TextTyping::new(
+            TYPING_RATE,
+            0,
+            0,
+            Some(cutlass_model::TextCaret::new(
+                "",
+                cutlass_model::CARET_WIDTH,
+                TYPING_BLINK,
+            )),
+        );
+        let next = typing.is_none().then_some(first);
+        send(shell, |shell| shell.set_text_typing(next.as_ref()));
+        return;
+    }
+    let Some(typing) = typing else {
+        return;
+    };
+    if !header.open {
+        return;
+    }
+    body(ui, |ui| {
+        let mut changed: Option<cutlass_model::TextTyping> = None;
+        // A speed of 0 types over the whole clip.
+        let rate = slider(
+            ui,
+            state,
+            "typing rate",
+            "Speed",
+            typing.rate.round(),
+            0.0..=60.0,
+            |v| {
+                if v <= 0.0 {
+                    "Clip".to_owned()
+                } else {
+                    format!("{v:.0}/s")
+                }
+            },
+        );
+        if let Some(rate) = rate {
+            let mut next = typing.clone();
+            next.rate = rate.round().clamp(0.0, cutlass_model::MAX_TYPING_RATE);
+            changed = Some(next);
+        }
+        let delay = slider(
+            ui,
+            state,
+            "typing delay",
+            "Delay",
+            (typing.delay.max(0) as f64 / 100_000.0).round() / 10.0,
+            0.0..=5.0,
+            |v| format!("{v:.1} s"),
+        );
+        if let Some(delay) = delay {
+            let mut next = changed.clone().unwrap_or_else(|| typing.clone());
+            next.delay = ((delay * 10.0).round().clamp(0.0, 50.0) as i64) * 100_000;
+            changed = Some(next);
+        }
+        let caret = typing.caret.clone();
+        if switch_row(ui, "Caret", caret.is_some(), true).clicked() {
+            let mut next = changed.clone().unwrap_or_else(|| typing.clone());
+            next.caret = caret.is_none().then(|| {
+                cutlass_model::TextCaret::new("", cutlass_model::CARET_WIDTH, TYPING_BLINK)
+            });
+            changed = Some(next);
+        }
+        if let Some(caret) = caret {
+            let shown = if caret.color.is_empty() {
+                inspection.text_color.as_str()
+            } else {
+                caret.color.as_str()
+            };
+            if let Some(color) = color_row(ui, state, "caret-color", "Caret color", shown) {
+                let mut next = changed.clone().unwrap_or_else(|| typing.clone());
+                if let Some(bar) = next.caret.as_mut() {
+                    bar.color = color;
+                }
+                changed = Some(next);
+            }
+            let blink = slider(
+                ui,
+                state,
+                "caret blink",
+                "Blink",
+                caret.blink,
+                0.0..=cutlass_model::MAX_CARET_BLINK,
+                |v| {
+                    if v <= 0.0 {
+                        "Steady".to_owned()
+                    } else {
+                        format!("{v:.1}/s")
+                    }
+                },
+            );
+            if let Some(blink) = blink {
+                let mut next = changed.clone().unwrap_or_else(|| typing.clone());
+                if let Some(bar) = next.caret.as_mut() {
+                    bar.blink =
+                        ((blink * 10.0).round() / 10.0).clamp(0.0, cutlass_model::MAX_CARET_BLINK);
+                }
+                changed = Some(next);
+            }
+        }
+        if let Some(next) = changed {
+            send(shell, |shell| shell.set_text_typing(Some(&next)));
+        }
+    });
 }
 
 /// The Background section's body: its two shapes, color, opacity, round

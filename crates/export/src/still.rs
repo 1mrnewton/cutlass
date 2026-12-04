@@ -96,14 +96,21 @@ pub fn still_picture(
 }
 
 /// The picture at `time`, scaled down to be looked at instead of kept: a
-/// JPEG no larger than [`LOOK_SHORT_SIDE`] by [`LOOK_LONG_SIDE`], with its
-/// width and height. It is the picture [`write_still`] writes, smaller.
+/// JPEG, with its width and height. With no `short_side` it is no larger
+/// than [`LOOK_SHORT_SIDE`] by [`LOOK_LONG_SIDE`]; with one, its short side
+/// is at most that many pixels and its long side follows. Either way it is
+/// never larger than the canvas, so `u32::MAX` asks for the canvas's own
+/// size. It is the picture [`write_still`] writes, smaller.
 pub fn look_picture(
     sources: &MovieSources<'_>,
     time: Micros,
+    short_side: Option<u32>,
 ) -> Result<(u32, u32, Vec<u8>), ExportError> {
     let (width, height, rgba) = still_picture(sources, time)?;
-    let (small_width, small_height) = look_size(width, height);
+    let (small_width, small_height) = match short_side {
+        None => look_size(width, height),
+        Some(side) => short_side_within(width, height, side),
+    };
     let rgba = if (small_width, small_height) == (width, height) {
         rgba
     } else {
@@ -139,6 +146,21 @@ fn look_size(width: u32, height: u32) -> (u32, u32) {
     };
     let scaled = |side: u32| {
         let rounded = (u64::from(side) * u64::from(over) + u64::from(under) / 2) / u64::from(under);
+        u32::try_from(rounded).unwrap_or(u32::MAX).max(1)
+    };
+    (scaled(width), scaled(height))
+}
+
+/// A `width` by `height` canvas with its short side brought down to `side`
+/// pixels, the long side keeping the shape, rounded; never made larger,
+/// and at least a pixel each way.
+fn short_side_within(width: u32, height: u32, side: u32) -> (u32, u32) {
+    let short = width.min(height);
+    if short <= side {
+        return (width, height);
+    }
+    let scaled = |edge: u32| {
+        let rounded = (u64::from(edge) * u64::from(side) + u64::from(short) / 2) / u64::from(short);
         u32::try_from(rounded).unwrap_or(u32::MAX).max(1)
     };
     (scaled(width), scaled(height))
@@ -259,6 +281,28 @@ mod tests {
             ((1, 1), (1, 1)),
         ] {
             assert_eq!(look_size(canvas.0, canvas.1), looked, "{canvas:?}");
+        }
+    }
+
+    #[test]
+    fn a_look_asked_larger_takes_that_short_side_up_to_the_canvas() {
+        for ((width, height), side, looked) in [
+            ((1920, 1080), 1080, (1920, 1080)),
+            ((1920, 1080), 720, (1280, 720)),
+            ((1080, 1920), 720, (720, 1280)),
+            ((1272, 720), 1080, (1272, 720)),
+            ((3840, 2160), 1080, (1920, 1080)),
+            // Past the canvas, the canvas: u32::MAX asks for it.
+            ((1920, 1080), u32::MAX, (1920, 1080)),
+            ((4000, 480), 2000, (4000, 480)),
+            ((1001, 1000), 500, (501, 500)),
+            ((5000, 2), 1, (2500, 1)),
+        ] {
+            assert_eq!(
+                short_side_within(width, height, side),
+                looked,
+                "{width}x{height} at {side}"
+            );
         }
     }
 

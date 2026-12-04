@@ -465,7 +465,9 @@ pub(crate) fn input_hint(tool: &str) -> &'static str {
         }
         "draft.undo" | "draft.redo" => "<revision>: the revision draft_query returned",
         "player.seek" => "<time_us>",
-        "player.look" => "<time_us>, or nothing for the playhead",
+        "player.look" => {
+            "[<time_us>] [size=<short side px>|size=canvas]; nothing is a small look at the playhead"
+        }
         "media.probe" => "A file path.",
         "speech.start" => "<start_us> <duration_us> [model=<id>] [language=<code>]",
         "speech.poll" => "The job id speech_start returned.",

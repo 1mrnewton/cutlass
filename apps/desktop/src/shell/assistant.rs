@@ -47,10 +47,10 @@ impl Player for Moves<'_> {
         Ok(())
     }
 
-    fn look(&mut self, time_us: Option<i64>) -> Result<Frame, String> {
+    fn look(&mut self, time_us: Option<i64>, short_side: Option<u32>) -> Result<Frame, String> {
         self.window
             .borrow_mut()
-            .look(time_us)
+            .look(time_us, short_side)
             .map_err(|error| error.to_string())
     }
 }
@@ -327,10 +327,15 @@ impl Shell {
     }
 
     /// The frame at `time_us`, or at the playhead, drawn small for the
-    /// assistant or an MCP client to look at. It is the picture a still
-    /// export writes at that time, so what it lacks on a machine with no
-    /// GPU is said with it. The playhead stays where it is.
-    pub(crate) fn look(&mut self, time_us: Option<i64>) -> Result<Frame, super::ShellError> {
+    /// assistant or an MCP client to look at, or with its short side at
+    /// most `short_side` pixels when asked (never past the canvas). It is
+    /// the picture a still export writes at that time, so what it lacks on
+    /// a machine with no GPU is said with it. The playhead stays where it is.
+    pub(crate) fn look(
+        &mut self,
+        time_us: Option<i64>,
+        short_side: Option<u32>,
+    ) -> Result<Frame, super::ShellError> {
         let time = time_us.map_or(self.playhead, Micros);
         self.open_offscreen();
         let draft = self.session_draft()?;
@@ -353,6 +358,7 @@ impl Shell {
                 encoders: &self.encoders,
             },
             time,
+            short_side,
         )
         .map_err(super::export_failure)?;
         Ok(Frame {

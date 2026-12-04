@@ -92,8 +92,10 @@ pub trait Player {
     /// Pauses playback.
     fn pause(&mut self) -> Result<(), String>;
     /// Draws the frame at `time_us`, or at the playhead for `None`, without
-    /// moving the playhead. A host that cannot draw says so.
-    fn look(&mut self, _time_us: Option<i64>) -> Result<Frame, String> {
+    /// moving the playhead: small for `None` `short_side`, else with its
+    /// short side at most that many pixels, never past the canvas (so
+    /// `u32::MAX` is the canvas's own size). A host that cannot draw says so.
+    fn look(&mut self, _time_us: Option<i64>, _short_side: Option<u32>) -> Result<Frame, String> {
         Err("this host cannot draw a frame".to_owned())
     }
 }
@@ -287,6 +289,9 @@ pub enum Invocation {
     PlayerLook {
         /// The time in microseconds; the playhead when `None`.
         time_us: Option<i64>,
+        /// The picture's short side at most, in pixels, never past the
+        /// canvas; `u32::MAX` is the canvas size. `None` is the small look.
+        short_side: Option<u32>,
     },
     /// Probe one media path through the host.
     MediaProbe {
@@ -617,7 +622,10 @@ where
             }
             Invocation::PlayerPlay => host_unit(self.player.play()),
             Invocation::PlayerPause => host_unit(self.player.pause()),
-            Invocation::PlayerLook { time_us } => {
+            Invocation::PlayerLook {
+                time_us,
+                short_side,
+            } => {
                 let end = timeline_end(self.draft.session().draft());
                 if let Some(time_us) = time_us
                     && (time_us < 0 || time_us > end)
@@ -627,7 +635,10 @@ where
                          not {time_us}"
                     )));
                 }
-                let frame = self.player.look(time_us).map_err(ToolError::Host)?;
+                let frame = self
+                    .player
+                    .look(time_us, short_side)
+                    .map_err(ToolError::Host)?;
                 if frame.picture.data.len() > PICTURE_LIMIT {
                     return Err(ToolError::Host(
                         "the frame's picture is too large to send".to_owned(),
@@ -777,14 +788,7 @@ where
             }
             "player.play" => bare(arguments, "player.play", Invocation::PlayerPlay),
             "player.pause" => bare(arguments, "player.pause", Invocation::PlayerPause),
-            "player.look" if arguments.trim().is_empty() => {
-                Ok(Invocation::PlayerLook { time_us: None })
-            }
-            "player.look" => {
-                one_i64(arguments, "player.look").map(|time_us| Invocation::PlayerLook {
-                    time_us: Some(time_us),
-                })
-            }
+            "player.look" => parse_look(arguments),
             "media.probe" => {
                 let path = text_arg(arguments, "media.probe")?;
                 full_path(&path, "media.probe")?;
@@ -1074,8 +1078,11 @@ fn description(name: &str) -> &'static str {
         "player.pause" => "Pause the open player.",
         "player.look" => {
             "Look at the project: the frame at a time in microseconds, or at the playhead \
-             with no input, comes back as a small picture. It does not move the player. Use \
-             it to check what an edit looks like, such as where a title sits or whether an \
+             with no input, comes back as a small picture (480 on its short side, 1024 at \
+             most on its long one). Add size=<short side in pixels> for a larger one, such as \
+             size=1080, or size=canvas for the canvas's own size, to judge thin type or \
+             one-pixel edges; it is never larger than the canvas. It does not move the player. \
+             Use it to check what an edit looks like, such as where a title sits or whether an \
              effect shows; one look is one moment, so look at a few times for motion."
         }
         "media.probe" => {
@@ -2207,6 +2214,47 @@ fn one_i64(arguments: &str, name: &str) -> Result<i64, ToolError> {
     parse_i64(token, name)
 }
 
+/// The smallest and largest short side a look may ask for by number.
+const LOOK_SIDES: std::ops::RangeInclusive<u32> = 16..=4320;
+
+/// `player.look`'s `[<time_us>] [size=<short side>|size=canvas]`, in either
+/// order, each at most once; nothing is the small look at the playhead.
+fn parse_look(arguments: &str) -> Result<Invocation, ToolError> {
+    const NAME: &str = "player.look";
+    let mut time_us = None;
+    let mut short_side = None;
+    for part in arguments.split_whitespace() {
+        if let Some(size) = part.strip_prefix("size=") {
+            if short_side.is_some() {
+                return Err(bad(NAME));
+            }
+            short_side = Some(if size.eq_ignore_ascii_case("canvas") {
+                u32::MAX
+            } else {
+                match size.parse::<u32>() {
+                    Ok(side) if LOOK_SIDES.contains(&side) => side,
+                    _ => {
+                        return Err(ToolError::BadArguments(format!(
+                            "player.look size= takes the picture's short side in pixels, from \
+                             {} to {}, or canvas for the canvas's own size; not {size}",
+                            LOOK_SIDES.start(),
+                            LOOK_SIDES.end()
+                        )));
+                    }
+                }
+            });
+        } else if time_us.is_none() {
+            time_us = Some(parse_i64(part, NAME)?);
+        } else {
+            return Err(bad(NAME));
+        }
+    }
+    Ok(Invocation::PlayerLook {
+        time_us,
+        short_side,
+    })
+}
+
 /// `speech.start`'s `<start_us> <duration_us>`, then `model=<id>` and
 /// `language=<code>`, each at most once, in either order.
 fn parse_hear(arguments: &str) -> Result<Invocation, ToolError> {
@@ -2348,7 +2396,7 @@ mod tests {
         /// The frame a look answers with, at the time asked; `None` is a
         /// host that draws none.
         frame: Option<super::Frame>,
-        looks: Vec<Option<i64>>,
+        looks: Vec<(Option<i64>, Option<u32>)>,
     }
 
     impl Player for CountPlayer {
@@ -2368,8 +2416,12 @@ mod tests {
             Ok(())
         }
 
-        fn look(&mut self, time_us: Option<i64>) -> Result<super::Frame, String> {
-            self.looks.push(time_us);
+        fn look(
+            &mut self,
+            time_us: Option<i64>,
+            short_side: Option<u32>,
+        ) -> Result<super::Frame, String> {
+            self.looks.push((time_us, short_side));
             let mut frame = self.frame.clone().ok_or("no screen")?;
             frame.time_us = time_us.unwrap_or(self.time_us);
             Ok(frame)
@@ -3448,14 +3500,45 @@ mod tests {
         // No input is the playhead; a time is that time.
         assert!(matches!(
             registry.parse("player.look", "  ").unwrap(),
-            Invocation::PlayerLook { time_us: None }
+            Invocation::PlayerLook {
+                time_us: None,
+                short_side: None
+            }
         ));
         assert!(matches!(
             registry.parse("player.look", "500000").unwrap(),
             Invocation::PlayerLook {
-                time_us: Some(500_000)
+                time_us: Some(500_000),
+                short_side: None
             }
         ));
+        // A size asks for a larger picture, before or after the time.
+        for (asked, time_us, short_side) in [
+            ("500000 size=1080", Some(500_000), Some(1080)),
+            ("size=720 500000", Some(500_000), Some(720)),
+            ("size=canvas", None, Some(u32::MAX)),
+            ("size=CANVAS 0", Some(0), Some(u32::MAX)),
+        ] {
+            assert_eq!(
+                registry.parse("player.look", asked).unwrap(),
+                Invocation::PlayerLook {
+                    time_us,
+                    short_side
+                },
+                "{asked}"
+            );
+        }
+        for refused in [
+            "size=15",
+            "size=4321",
+            "size=big",
+            "size=",
+            "size=720 size=1080",
+            "1 2",
+            "soon",
+        ] {
+            assert!(registry.parse("player.look", refused).is_err(), "{refused}");
+        }
         let here = run(&mut registry, "player.look", "");
         assert!(!here.is_error, "{}", here.content);
         assert_eq!(
@@ -3470,7 +3553,17 @@ mod tests {
             "frame at 1000000, 853x480: the picture is with this result"
         );
         assert_eq!(there.picture, Some(picture.clone()));
-        assert_eq!(registry.player.looks, [None, Some(1_000_000)]);
+        assert_eq!(
+            registry.player.looks,
+            [(None, None), (Some(1_000_000), None)]
+        );
+        // The size asked for reaches the host.
+        let large = run(&mut registry, "player.look", "1000000 size=1080");
+        assert!(!large.is_error, "{}", large.content);
+        assert_eq!(
+            registry.player.looks.last(),
+            Some(&(Some(1_000_000), Some(1080)))
+        );
         // Looking is not seeking, and not an edit.
         assert_eq!(registry.player.seek, 0);
         assert_eq!(registry.draft.session().revision(), 1);
@@ -3493,7 +3586,7 @@ mod tests {
             assert!(refused.is_error, "{bad}");
             assert_eq!(refused.picture, None, "{bad}");
         }
-        assert_eq!(registry.player.looks.len(), 3);
+        assert_eq!(registry.player.looks.len(), 4);
         let late = run(&mut registry, "player.look", "1000001");
         assert!(
             late.content
@@ -3547,7 +3640,7 @@ mod tests {
             }
         }
         assert_eq!(
-            Still.look(None).unwrap_err(),
+            Still.look(None, None).unwrap_err(),
             "this host cannot draw a frame"
         );
     }

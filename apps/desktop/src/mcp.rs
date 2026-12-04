@@ -817,10 +817,16 @@ impl Player for Headless {
 
     /// No screen is needed to draw one frame: it is drawn as a still
     /// export is, on the device opened with no window.
-    fn look(&mut self, time_us: Option<i64>) -> Result<cutlass_agent::Frame, String> {
+    fn look(
+        &mut self,
+        time_us: Option<i64>,
+        short_side: Option<u32>,
+    ) -> Result<cutlass_agent::Frame, String> {
         let mut shell = self.0.borrow_mut();
         settle(&mut shell);
-        shell.look(time_us).map_err(|error| error.to_string())
+        shell
+            .look(time_us, short_side)
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -1156,6 +1162,10 @@ mod tests {
                 "params":{"name":"player_look","arguments":{}}}),
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
                 "params":{"name":"player_look","arguments":{"input":"1"}}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call",
+                "params":{"name":"player_look","arguments":{"input":"size=720"}}}),
+            json!({"jsonrpc":"2.0","id":5,"method":"tools/call",
+                "params":{"name":"player_look","arguments":{"input":"0 size=canvas"}}}),
         ]);
         let mut output = Vec::new();
         serve(
@@ -1188,6 +1198,16 @@ mod tests {
         let late = &answers[2]["result"];
         assert_eq!(late["isError"], true);
         assert_eq!(late["content"].as_array().unwrap().len(), 1);
+        // A size asks for a larger picture, up to the 1920x1080 canvas.
+        for (index, said) in [
+            (3, "frame at 0, 1280x720: the picture is with this result"),
+            (4, "frame at 0, 1920x1080: the picture is with this result"),
+        ] {
+            let result = &answers[index]["result"];
+            assert_eq!(result["isError"], false, "{result}");
+            assert_eq!(result["content"][0]["text"], said);
+            assert_eq!(result["content"][1]["mimeType"], "image/jpeg");
+        }
     }
 
     #[test]

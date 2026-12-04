@@ -17748,6 +17748,40 @@ mod tests {
         desktop.undo().unwrap();
         assert!((desktop.clip_space().unwrap().tilt - 50.0).abs() < 1e-6);
         assert_eq!(stored(&desktop).pivot_z, -0.5);
+        // A body: thick with dark sides, then bent and waved, each one
+        // undo step; a refused thickness leaves it.
+        desktop.set_clip_thickness(0.04, "#202020").unwrap();
+        assert_eq!(
+            (stored(&desktop).thickness, stored(&desktop).edge.as_str()),
+            (0.04, "#202020")
+        );
+        assert_eq!(desktop.clip_space().unwrap().edge, Some([32, 32, 32]));
+        assert!(desktop.set_clip_thickness(-1.0, "").is_err());
+        assert_eq!(stored(&desktop).thickness, 0.04);
+        desktop.set_clip_bend(45.0).unwrap();
+        desktop.set_clip_wave(0.1).unwrap();
+        desktop.set_clip_wave_length(0.5).unwrap();
+        desktop.set_clip_wave_phase(90.0).unwrap();
+        let space = stored(&desktop);
+        assert_eq!(
+            [space.bend, space.wave, space.wave_length, space.wave_phase],
+            [45.0, 0.1, 0.5, 90.0]
+        );
+        desktop.undo().unwrap();
+        assert_eq!(stored(&desktop).wave_phase, 0.0);
+        desktop.redo().unwrap();
+        // Keyed bend: a key here, another later; between them, halfway,
+        // the stored bend untouched.
+        desktop
+            .toggle_setting_key(super::KeyedSetting::Bend)
+            .unwrap();
+        desktop.seek(Micros(3_000_000));
+        desktop.set_clip_bend(85.0).unwrap();
+        desktop.seek(Micros(2_500_000));
+        let bend = desktop.clip_space().unwrap().bend;
+        assert!(bend > 45.0 && bend < 85.0, "{bend}");
+        assert_eq!(stored(&desktop).bend, 45.0);
+        assert!(desktop.set_clip_bend(f64::NAN).is_err());
         // A camera has its own panel, not this one.
         desktop.add_camera("camera:cutlass-camera-push-in").unwrap();
         assert_eq!(desktop.clip_space(), None);

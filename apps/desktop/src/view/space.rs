@@ -2,28 +2,40 @@
 //! it in 3D (seen by the camera above it, or by the default one standing
 //! where the canvas is seen as it is), its Depth toward the viewer, and how
 //! far it Tilts back and Turns, the Pivot depth it turns about, and
-//! whether to Hide its back when the camera sees it from behind. Each
-//! of the first three keys on its own; with the playhead between two keys
-//! of one, a Graphs row eases them.
+//! whether to Hide its back when the camera sees it from behind; then its
+//! body: a Thickness with an Edge colour for its sides, a Bend that curls
+//! it across its width, and a Wave across the canvas (its height, Length
+//! and Start) that a row of cards shares as one ribbon. Depth, Tilt,
+//! Turn, Bend, Wave and Start each key on their own; with the playhead
+//! between two keys of one, a Graphs row eases them.
 
 use egui::Ui;
 
-use crate::shell::{KeyedSetting, Shell};
+use crate::shell::{ClipSpace, KeyedSetting, Shell};
 
 use super::inspector::{
-    InspectorState, body, ease_rows, section, send, setting_row, slider, switch_row,
+    InspectorState, body, color_row, ease_rows, section, send, setting_row, slider, switch_row,
 };
 
 /// The parts of a clip's 3D pose the Graphs row can ease, and their names
 /// on its chips.
-const EASED: [(KeyedSetting, &str); 3] = [
+const EASED: [(KeyedSetting, &str); 6] = [
     (KeyedSetting::Depth, "Depth"),
     (KeyedSetting::CameraTilt, "Tilt"),
     (KeyedSetting::CameraPan, "Turn"),
+    (KeyedSetting::Bend, "Bend"),
+    (KeyedSetting::Wave, "Wave"),
+    (KeyedSetting::WavePhase, "Start"),
 ];
 
 /// How far the depth slider reaches either way, in half canvas widths.
 const DEPTH_REACH: f64 = 4.0;
+/// How deep the thickness slider goes, in half canvas widths.
+const THICKNESS_REACH: f64 = 0.25;
+/// How long the wave length slider goes, in half canvas widths.
+const WAVE_LENGTH_REACH: f64 = 4.0;
+/// The sides' colour when none is set.
+const EDGE_GREY: &str = "#808080";
 
 pub(super) fn space_section(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
     let Some(space) = shell.clip_space() else {
@@ -111,7 +123,109 @@ pub(super) fn space_section(shell: &mut Shell, ui: &mut Ui, state: &mut Inspecto
             if switch_row(ui, "Hide back", space.hide_back, true).clicked() {
                 send(shell, |shell| shell.set_clip_hide_back(!space.hide_back));
             }
+            body_rows(shell, ui, state, &space, half_width);
             ease_rows(shell, ui, state, &EASED);
         });
     });
+}
+
+/// The card's body: its thickness and sides' colour, its bend, and the
+/// canvas wave it rides.
+fn body_rows(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    state: &mut InspectorState,
+    space: &ClipSpace,
+    half_width: f64,
+) {
+    let pixels = |px: f64| format!("{px:.0}");
+    let degrees = |value: f64| format!("{value:.0}°");
+    let moved = slider(
+        ui,
+        state,
+        "clip-thickness",
+        "Thickness",
+        (space.thickness * half_width).round(),
+        0.0..=THICKNESS_REACH * half_width,
+        pixels,
+    );
+    let edge = space.edge.map_or_else(
+        || EDGE_GREY.to_owned(),
+        |[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}"),
+    );
+    if let Some(px) = moved.filter(|_| half_width > 0.0) {
+        send(shell, |shell| {
+            shell.set_clip_thickness(px / half_width, &edge)
+        });
+    }
+    if space.thickness > 0.0
+        && let Some(next) = color_row(ui, state, "clip-edge", "Edge", &edge)
+    {
+        send(shell, |shell| {
+            shell.set_clip_thickness(space.thickness, &next)
+        });
+    }
+    let moved = setting_row(shell, ui, KeyedSetting::Bend, true, |ui| {
+        slider(
+            ui,
+            state,
+            "clip-bend",
+            "Bend",
+            space.bend,
+            -360.0..=360.0,
+            degrees,
+        )
+    });
+    if let Some(value) = moved {
+        send(shell, |shell| shell.set_clip_bend(value));
+    }
+    let moved = setting_row(shell, ui, KeyedSetting::Wave, true, |ui| {
+        slider(
+            ui,
+            state,
+            "clip-wave",
+            "Wave",
+            (space.wave * half_width).round(),
+            -half_width..=half_width,
+            pixels,
+        )
+    });
+    if let Some(px) = moved.filter(|_| half_width > 0.0) {
+        send(shell, |shell| shell.set_clip_wave(px / half_width));
+    }
+    // The wave's length and start only show with a wave to set.
+    if space.wave == 0.0 {
+        return;
+    }
+    let length = if space.wave_length > 0.0 {
+        space.wave_length
+    } else {
+        1.0
+    };
+    let moved = slider(
+        ui,
+        state,
+        "clip-wave-length",
+        "Length",
+        (length * half_width).round(),
+        (0.1 * half_width).max(1.0)..=WAVE_LENGTH_REACH * half_width,
+        pixels,
+    );
+    if let Some(px) = moved.filter(|_| half_width > 0.0) {
+        send(shell, |shell| shell.set_clip_wave_length(px / half_width));
+    }
+    let moved = setting_row(shell, ui, KeyedSetting::WavePhase, true, |ui| {
+        slider(
+            ui,
+            state,
+            "clip-wave-start",
+            "Start",
+            space.wave_phase,
+            -360.0..=360.0,
+            degrees,
+        )
+    });
+    if let Some(value) = moved {
+        send(shell, |shell| shell.set_clip_wave_phase(value));
+    }
 }

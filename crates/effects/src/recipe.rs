@@ -2016,22 +2016,66 @@ impl Recipe {
     /// kept to it; each parameter stays in its own range.
     #[must_use]
     pub fn steps_with(&self, time: Micros, controls: &BTreeMap<String, f32>) -> Vec<Step> {
-        let value_of = |control: &Control| {
-            control.clamp(
-                controls
-                    .get(&control.id)
-                    .copied()
-                    .unwrap_or(control.default),
-            )
-        };
         let speed: f64 = self
             .controls
             .iter()
             .filter(|control| control.speed)
-            .map(|control| f64::from(value_of(control)))
+            .map(|control| f64::from(control_value(control, controls)))
             .product();
         // Seconds as f64 first: a long timeline keeps its fraction.
         let seconds = (time.0.max(0) as f64 / 1_000_000.0 * speed) as f32;
+        self.steps_in(seconds, controls)
+    }
+
+    /// How long the recipe's keyed animation runs on its own clock, in
+    /// seconds at speed 1: until the last key at which any keyed value
+    /// still changes, and no further than a repeating curve's period.
+    /// `None` when nothing keyed changes: an effect that holds, waves,
+    /// jitters or drifts without end has no run to fit.
+    #[must_use]
+    pub fn run(&self) -> Option<f32> {
+        let mut run: Option<f32> = None;
+        for curve in self.passes.iter().flat_map(|pass| pass.params.values()) {
+            let Curve::Keys { keys, repeat, .. } = curve else {
+                continue;
+            };
+            let changes = keys
+                .windows(2)
+                .filter(|pair| pair[0][1] != pair[1][1])
+                .map(|pair| pair[1][0])
+                .fold(0.0_f32, f32::max);
+            let ends = repeat.map_or(changes, |period| changes.min(period));
+            if ends > 0.0 {
+                run = Some(run.map_or(ends, |run| run.max(ends)));
+            }
+        }
+        run
+    }
+
+    /// Every pass at `time` from the start of an effect clip `length`
+    /// long, with the recipe's keyed [`Self::run`] stretched or squeezed
+    /// to the clip's length: it starts at the clip's start and ends at its
+    /// end whatever the clip's length, and the speed controls are set
+    /// aside. A recipe with no run, or a clip with no length, plays on its
+    /// own clock as [`Self::steps_with`] plays it.
+    #[must_use]
+    pub fn steps_fitted(
+        &self,
+        time: Micros,
+        length: Micros,
+        controls: &BTreeMap<String, f32>,
+    ) -> Vec<Step> {
+        let Some(run) = self.run().filter(|_| length.0 > 0) else {
+            return self.steps_with(time, controls);
+        };
+        let share = time.0.clamp(0, length.0) as f64 / length.0 as f64;
+        self.steps_in((share * f64::from(run)) as f32, controls)
+    }
+
+    /// Every pass at `seconds` on the recipe's own clock, the speed
+    /// already counted, with the controls set to `controls`.
+    fn steps_in(&self, seconds: f32, controls: &BTreeMap<String, f32>) -> Vec<Step> {
+        let value_of = |control: &Control| control_value(control, controls);
         let mut kept = Kept::default();
         self.passes
             .iter()
@@ -2068,6 +2112,17 @@ impl Recipe {
             })
             .collect()
     }
+}
+
+/// `control`'s value in `controls`, kept to its range; its default when
+/// it is left out.
+fn control_value(control: &Control, controls: &BTreeMap<String, f32>) -> f32 {
+    control.clamp(
+        controls
+            .get(&control.id)
+            .copied()
+            .unwrap_or(control.default),
+    )
 }
 
 pub(crate) fn check_curve(block: Block, param: &Param, curve: &Curve) -> Result<(), RecipeError> {
@@ -3352,6 +3407,50 @@ mod tests {
         assert!((at(0.5, &[("strength", 2.0)])[0] - 0.5).abs() < 1e-5);
         assert!((at(1.0, &[("strength", 4.0)])[0] - 1.0).abs() < 1e-5);
         assert!((at(0.5, &[("green", 0.1)])[2] - 0.1).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_recipe_runs_until_its_last_changing_key_and_a_loop_or_a_hold_has_no_run() {
+        let run = |id: &str| bundled_recipe(&format!("recipe/{id}")).and_then(Recipe::run);
+        // Blur In keys 0.04 to 0 over 1 s, then holds 0 to 2 s and repeats.
+        assert_eq!(run("blur-in"), Some(1.0));
+        assert_eq!(run("blur-out"), Some(0.8));
+        assert_eq!(run("pixel-reveal"), Some(0.8));
+        // Shake only jitters and Golden Hour holds: nothing to fit.
+        assert_eq!(run("shake"), None);
+        assert_eq!(run("golden-hour"), None);
+    }
+
+    #[test]
+    fn a_fitted_recipe_runs_its_keys_over_the_clip_whatever_its_speed() {
+        let recipe = bundled_recipe("recipe/blur-in").unwrap();
+        let radius = |steps: Vec<super::Step>| steps[0].values[0];
+        let none = std::collections::BTreeMap::new();
+        let length = Micros(250_000);
+        // A quarter-second clip: blurred at its start, sharp at its end,
+        // half way between at its middle.
+        assert!((radius(recipe.steps_fitted(Micros(0), length, &none)) - 0.04).abs() < 1e-6);
+        assert!((radius(recipe.steps_fitted(Micros(125_000), length, &none)) - 0.02).abs() < 1e-6);
+        assert!(radius(recipe.steps_fitted(length, length, &none)).abs() < 1e-6);
+        // Past the end holds the end; speed is set aside.
+        let fast = std::collections::BTreeMap::from([("speed".to_owned(), 3.0)]);
+        assert_eq!(
+            recipe.steps_fitted(Micros(125_000), length, &fast),
+            recipe.steps_fitted(Micros(125_000), length, &none)
+        );
+        assert!(radius(recipe.steps_fitted(Micros(900_000), length, &none)).abs() < 1e-6);
+        // Unfitted, the same clip cuts the run off still blurred.
+        assert!(radius(recipe.steps_with(Micros(240_000), &none)) > 0.02);
+        // With no run or no length it plays on its own clock.
+        let shake = bundled_recipe("recipe/shake").unwrap();
+        assert_eq!(
+            shake.steps_fitted(Micros(70_000), length, &none),
+            shake.steps_with(Micros(70_000), &none)
+        );
+        assert_eq!(
+            recipe.steps_fitted(Micros(70_000), Micros(0), &none),
+            recipe.steps_with(Micros(70_000), &none)
+        );
     }
 
     #[test]

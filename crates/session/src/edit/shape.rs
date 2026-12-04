@@ -273,6 +273,22 @@ pub fn set_shape_softness(
     Ok(())
 }
 
+/// Blur what is drawn behind the shape, inside its outline: 0 for none, 1
+/// as the Frosted effect blurs. A line stores it and has no inside to
+/// frost.
+pub fn set_shape_frost(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    frost: f64,
+) -> Result<(), EditError> {
+    let index = own_shape(draft, segment_id)?;
+    if !(0.0..=cutlass_model::MAX_SHAPE_FROST).contains(&frost) {
+        return Err(EditError::ShapeStyle);
+    }
+    draft.materials.shapes[index].frost = frost;
+    Ok(())
+}
+
 /// Draw only the part of the stroke from `start` to `end` of the outline,
 /// each 0 to 1, moved along by `offset` outline lengths. A trim that cuts
 /// nothing is stored as none.
@@ -460,6 +476,23 @@ mod tests {
         assert!(draft.materials.shapes[0].trim.is_some());
         set_shape_trim(&mut draft, &seg, 0.0, 1.0, 0.3).unwrap();
         assert_eq!(draft.materials.shapes[0].trim, None);
+    }
+
+    #[test]
+    fn frost_is_stored_in_range_and_zero_takes_it_off() {
+        let mut draft = placed(ShapeKind::Rectangle);
+        let seg = SegmentId::new("seg");
+        set_shape_frost(&mut draft, &seg, 1.5).unwrap();
+        assert!((draft.materials.shapes[0].frost - 1.5).abs() < f64::EPSILON);
+        for wrong in [-0.1, 3.1, f64::NAN] {
+            assert_eq!(
+                set_shape_frost(&mut draft, &seg, wrong),
+                Err(EditError::ShapeStyle)
+            );
+        }
+        assert!((draft.materials.shapes[0].frost - 1.5).abs() < f64::EPSILON);
+        set_shape_frost(&mut draft, &seg, 0.0).unwrap();
+        assert!(draft.materials.shapes[0].frost.abs() < f64::EPSILON);
     }
 
     #[test]

@@ -643,6 +643,10 @@ pub enum Request {
         segment_id: SegmentId,
         softness: f64,
     },
+    /// Blur what is drawn behind the shape, inside its outline, as frosted
+    /// glass does: `frost` 0 for none, 1 as the Frosted effect blurs, up
+    /// to 3.
+    SetShapeFrost { segment_id: SegmentId, frost: f64 },
     /// Draw only the part of the shape's stroke from `start` to `end` of
     /// its outline, each 0 to 1 from the outline's first point, moved
     /// along by `offset` outline lengths. 0 to 1 draws all of it.

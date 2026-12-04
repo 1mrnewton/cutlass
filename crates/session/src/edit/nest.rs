@@ -83,6 +83,23 @@ fn free_overlay_near(
     first_free(&mut (at..floor.min(draft.tracks.len()))).or_else(|| first_free(&mut (0..at).rev()))
 }
 
+/// `segment_ids` and then every effect clip bound to one of them that is
+/// not among them, so an effect bound to a clip goes into the compound with
+/// it: left outside it would be bound to a clip the draft no longer has,
+/// and would stop drawing.
+fn with_bound_effects(draft: &Draft, segment_ids: &[SegmentId]) -> Vec<SegmentId> {
+    let mut ids = segment_ids.to_vec();
+    for segment in draft.tracks.iter().flat_map(|track| &track.segments) {
+        let bound = segment
+            .bound_clip()
+            .is_some_and(|clip| segment_ids.contains(&clip));
+        if bound && !ids.contains(&segment.id) {
+            ids.push(segment.id.clone());
+        }
+    }
+    ids
+}
+
 /// Make the clips `segment_ids` one compound clip `segment_id`, which
 /// plays the draft material `material_id`, from the first one's start to
 /// the last one's end. A compound clip is a picture, so it sits on the top
@@ -90,7 +107,8 @@ fn free_overlay_near(
 /// the nearest video overlay to their row nearest the main row that is
 /// free then, with nothing drawn between, or else on a new video row in
 /// the place of that row.
-/// Clips that are all sound stay on their top sound row.
+/// Clips that are all sound stay on their top sound row. An effect clip
+/// bound to one of the clips goes in with them, and its span counts.
 pub fn create_compound(
     draft: &mut Draft,
     segment_ids: &[SegmentId],
@@ -100,6 +118,8 @@ pub fn create_compound(
     if segment_ids.is_empty() {
         return Err(EditError::MissingSegment);
     }
+    let with_bound = with_bound_effects(draft, segment_ids);
+    let segment_ids = with_bound.as_slice();
     if segment_id.is_empty() || locate(draft, segment_id).is_ok() {
         return Err(EditError::duplicate_segment(segment_id.as_str()));
     }
@@ -315,21 +335,34 @@ pub fn ungroup(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditErro
     let taken = |draft: &Draft, id: &SegmentId| locate(draft, id).is_ok();
     let mut rows: Vec<(usize, Vec<Segment>)> = Vec::new();
     let mut kept: Vec<Segment> = Vec::new();
+    let mut renamed_clips: Vec<(SegmentId, SegmentId)> = Vec::new();
     for (row_index, row) in inside.tracks.iter().enumerate() {
         let mut pieces = Vec::new();
         for child in &row.segments {
             if let Some(mut piece) = cut_to(&inside, child, from, to, shift)? {
                 if taken(draft, &piece.id) {
+                    let old = piece.id.clone();
                     piece.id = SegmentId::new(format!("{segment_id}-{}", piece.id));
                     if taken(draft, &piece.id) {
                         return Err(EditError::duplicate_segment(piece.id.as_str()));
                     }
+                    renamed_clips.push((old, piece.id.clone()));
                 }
                 pieces.push(piece);
             }
         }
         kept.extend(pieces.iter().cloned());
         rows.push((row_index, pieces));
+    }
+    // An effect bound to a clip that came out renamed stays bound to it.
+    for piece in rows.iter_mut().flat_map(|(_, pieces)| pieces.iter_mut()) {
+        let bound = piece.bound_clip();
+        if let Some((_, new)) = renamed_clips
+            .iter()
+            .find(|(old, _)| bound.as_ref() == Some(old))
+        {
+            piece.bind_to(Some(new));
+        }
     }
 
     // Each material the clips use comes along; one whose id is taken here
@@ -1153,6 +1186,170 @@ mod tests {
         assert_eq!(
             session.apply(2, &[create()]).unwrap_err(),
             EditError::duplicate_segment("nest")
+        );
+    }
+
+    /// The effects on the whole draft, each with what it is bound to.
+    fn effects(draft: &Draft) -> Vec<(String, Option<SegmentId>, i64, i64)> {
+        draft
+            .tracks
+            .iter()
+            .filter(|track| track.kind == TrackType::Effect)
+            .flat_map(|track| &track.segments)
+            .map(|s| {
+                (
+                    s.id.as_str().to_owned(),
+                    s.bound_clip(),
+                    s.target.start.0,
+                    s.target.duration.0,
+                )
+            })
+            .collect()
+    }
+
+    fn inside(draft: &Draft, material: &str) -> Draft {
+        let Some(MaterialRef::Draft(material)) = draft.materials.get(material) else {
+            panic!("no compound material {material}");
+        };
+        material.draft.as_deref().cloned().unwrap()
+    }
+
+    #[test]
+    fn an_effect_bound_to_a_grouped_clip_goes_in_with_it_and_comes_back_out() {
+        let mut session = session();
+        session
+            .apply(
+                0,
+                &[
+                    Request::AddEffect {
+                        track_id: "fx".into(),
+                        segment_id: "blur".into(),
+                        material_id: "blur-effect".into(),
+                        start: Micros(500_000),
+                        duration: Micros(1_000_000),
+                        effect_id: "recipe/blur-in".to_owned(),
+                    },
+                    Request::BindEffect {
+                        segment_id: "blur".into(),
+                        clip: Some("a".into()),
+                    },
+                    // Unbound, it stays over the whole picture outside.
+                    Request::AddEffect {
+                        track_id: "fx-2".into(),
+                        segment_id: "shake".into(),
+                        material_id: "shake-effect".into(),
+                        start: Micros(0),
+                        duration: Micros(1_000_000),
+                        effect_id: "recipe/shake".to_owned(),
+                    },
+                ],
+            )
+            .unwrap();
+        let revision = session.revision();
+        session
+            .apply(
+                revision,
+                &[Request::CreateCompound {
+                    segment_ids: vec!["a".into(), "b".into()],
+                    segment_id: "nest".into(),
+                    material_id: "inside".into(),
+                }],
+            )
+            .unwrap();
+        let draft = session.draft();
+        assert_eq!(effects(draft), [("shake".into(), None, 0, 1_000_000)]);
+        let nested = inside(draft, "inside");
+        assert_eq!(
+            effects(&nested),
+            [("blur".into(), Some(SegmentId::new("a")), 500_000, 1_000_000)]
+        );
+        assert!(nested.materials.get("blur-effect").is_some());
+        let main = draft.tracks.iter().find(|track| track.is_main()).unwrap();
+        assert_eq!(
+            ids(main),
+            [
+                ("nest".into(), 0, 5_000_000),
+                ("c".into(), 5_000_000, 1_000_000)
+            ]
+        );
+        let main = main.id.clone();
+
+        // A clip named a meanwhile: the grouped a comes out renamed, and
+        // its effect follows it.
+        let revision = session.revision();
+        session
+            .apply(
+                revision,
+                &[
+                    Request::Place {
+                        track_id: main,
+                        segment: Box::new(clip("a", "v1", 6_000_000, 1_000_000)),
+                    },
+                    Request::Ungroup {
+                        segment_id: "nest".into(),
+                    },
+                ],
+            )
+            .unwrap();
+        let draft = session.draft();
+        let mut back = effects(draft);
+        back.sort();
+        assert_eq!(
+            back,
+            [
+                (
+                    "blur".into(),
+                    Some(SegmentId::new("nest-a")),
+                    500_000,
+                    1_000_000
+                ),
+                ("shake".into(), None, 0, 1_000_000),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bound_effect_past_its_clips_lengthens_the_compound() {
+        let mut session = session();
+        session
+            .apply(
+                0,
+                &[
+                    Request::AddEffect {
+                        track_id: "fx".into(),
+                        segment_id: "glow".into(),
+                        material_id: "glow-effect".into(),
+                        start: Micros(5_000_000),
+                        duration: Micros(2_000_000),
+                        effect_id: "recipe/blur-in".to_owned(),
+                    },
+                    Request::BindEffect {
+                        segment_id: "glow".into(),
+                        clip: Some("c".into()),
+                    },
+                ],
+            )
+            .unwrap();
+        let revision = session.revision();
+        session
+            .apply(
+                revision,
+                &[Request::CreateCompound {
+                    segment_ids: vec!["c".into()],
+                    segment_id: "nest".into(),
+                    material_id: "inside".into(),
+                }],
+            )
+            .unwrap();
+        let draft = session.draft();
+        let main = draft.tracks.iter().find(|track| track.is_main()).unwrap();
+        assert_eq!(
+            ids(main).last(),
+            Some(&("nest".into(), 5_000_000, 2_000_000))
+        );
+        assert_eq!(
+            effects(&inside(draft, "inside")),
+            [("glow".into(), Some(SegmentId::new("c")), 0, 2_000_000)]
         );
     }
 }

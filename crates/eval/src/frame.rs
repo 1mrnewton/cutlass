@@ -2924,6 +2924,50 @@ mod recipe_tests {
         assert!(effects(&layers(&invisible, 600_000)).is_empty());
     }
 
+    /// The steps of every recipe layer in `frame`, nested ones too, in the
+    /// order they are drawn.
+    fn all_steps(frame: &FrameLayers) -> Vec<Vec<cutlass_effects::Step>> {
+        frame
+            .layers
+            .iter()
+            .flat_map(|layer| match &layer.source {
+                GpuSource::Effect(steps, _) => vec![steps.clone()],
+                GpuSource::Nested(child) => all_steps(child),
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_recipe_bound_to_a_clip_still_runs_after_the_clip_goes_into_a_compound() {
+        let mut draft = with_effect("recipe/invert");
+        if let Some(effect) = draft.tracks[0].segments.first_mut() {
+            effect.bind_to(Some(&"below".into()));
+        }
+        let times = [600_000, 1_000_000, 1_400_000];
+        let before: Vec<_> = times
+            .iter()
+            .map(|time| all_steps(&layers(&draft, *time)))
+            .collect();
+        assert!(before.iter().all(|steps| steps.len() == 1));
+        let mut session = cutlass_session::Session::open(draft);
+        session
+            .apply(
+                0,
+                &[cutlass_session::Request::CreateCompound {
+                    segment_ids: vec!["below".into()],
+                    segment_id: "nest".into(),
+                    material_id: "inside".into(),
+                }],
+            )
+            .unwrap();
+        let after: Vec<_> = times
+            .iter()
+            .map(|time| all_steps(&layers(session.draft(), *time)))
+            .collect();
+        assert_eq!(after, before);
+    }
+
     #[test]
     fn a_bound_recipe_runs_inside_its_clip_alone() {
         let mut draft = with_effect("recipe/vignette");

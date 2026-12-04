@@ -1,0 +1,24 @@
+# Asks a model for real edits through the assistant's own loop and tools,
+# and checks the draft each ask leaves:
+#
+#     cargo run --release -p assistant-bench -- --model qwen2.5:7b
+#
+# The model answers on this machine (Ollama, llama.cpp's server, LM Studio).
+[package]
+name = "assistant-bench"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Scores a model on real editing asks through the assistant's loop and tools."
+
+[dependencies]
+cutlass-agent = { path = "../../crates/agent", version = "0.8.0", features = ["script"] }
+cutlass-editor = { path = "../../crates/editor", version = "0.8.0" }
+cutlass-model = { path = "../../crates/model", version = "0.8.0" }
+cutlass-session = { path = "../../crates/session", version = "0.8.0" }
+cutlass-settings = { path = "../../crates/settings", version = "0.8.0" }
+serde_json = "1.0.154"
+
+[lints]
+workspace = true

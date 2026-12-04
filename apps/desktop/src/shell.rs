@@ -17010,6 +17010,48 @@ mod tests {
     }
 
     #[test]
+    fn the_hold_curve_from_the_graphs_row_steps_a_part_on_its_key() {
+        let temp = Temp::new();
+        let mut draft = Draft::empty("draft");
+        let mut video = MaterialVideo::new("picture");
+        video.path = "clip.mp4".to_owned();
+        video.width = 640;
+        video.height = 360;
+        draft.materials.videos.push(video);
+        let mut picture = Segment::new("picture", "picture", TimeRange::new(0, 2_000_000));
+        picture.source_range = Some(TimeRange::new(0, 2_000_000));
+        draft.tracks[0].segments.push(picture);
+        Folder::new(draft).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.select(Some(SegmentId::new("picture")));
+        use super::KeyedSetting;
+        desktop.toggle_setting_key(KeyedSetting::Scale).unwrap();
+        desktop.seek(Micros(1_500_000));
+        desktop.set_scale(2.0).unwrap();
+        desktop.seek(Micros(1_000_000));
+        // The Graphs row offers Hold among its curves.
+        let hold = cutlass_editor::key_graphs()
+            .into_iter()
+            .find(|graph| graph.name == cutlass_model::HOLD)
+            .unwrap();
+        desktop
+            .ease_setting_keys(KeyedSetting::Scale, Some(hold.name.clone()))
+            .unwrap();
+        assert_eq!(
+            desktop.setting_keys(KeyedSetting::Scale).unwrap().graph,
+            Some(hold.name)
+        );
+        // Halfway it still holds the first key's size, and on the key it
+        // has jumped.
+        assert!((desktop.inspection().unwrap().scale_x - 1.0).abs() < 1e-9);
+        desktop.seek(Micros(1_499_999));
+        assert!((desktop.inspection().unwrap().scale_x - 1.0).abs() < 1e-9);
+        desktop.seek(Micros(1_500_000));
+        assert!((desktop.inspection().unwrap().scale_x - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
     fn each_pose_part_keys_on_its_own() {
         let temp = Temp::new();
         let mut draft = Draft::empty("draft");

@@ -2608,7 +2608,8 @@ mod tests {
         assert_eq!(host.keyframes(&clip, Micros(400_000)).unwrap().graph, None);
 
         let graphs = crate::graphs();
-        assert_eq!(graphs.len(), 26);
+        assert_eq!(graphs.len(), 27);
+        assert_eq!(graphs[26].name, "Hold");
         assert_eq!(graphs[0].name, "Linear");
         for graph in &graphs {
             let (first, last) = (graph.points[0], graph.points[graph.points.len() - 1]);

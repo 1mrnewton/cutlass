@@ -1118,6 +1118,49 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_hold_curve_steps_to_its_key_and_is_stored_as_a_graph() {
+        let mut session = open();
+        let revision = session.apply(1, &[pose(0, 0.0)]).unwrap();
+        let revision = session
+            .apply(
+                revision,
+                &[Request::AddKeyframe {
+                    segment_id: "a".into(),
+                    offset: Micros(0),
+                    properties: Vec::new(),
+                }],
+            )
+            .unwrap();
+        let revision = session.apply(revision, &[pose(600_000, 1.0)]).unwrap();
+        session
+            .apply(revision, &[graph(600_000, Some(cutlass_model::HOLD))])
+            .unwrap();
+        let x = |draft: &cutlass_model::Draft, at: i64| {
+            let segment = &draft.tracks[0].segments[0];
+            cutlass_model::clip_at(segment, &draft.keyframe_graph_list, Micros(at))
+                .unwrap()
+                .0
+                .transform
+                .x
+        };
+        let draft = session.draft().clone();
+        assert_eq!(x(&draft, 300_000), 0.0);
+        assert_eq!(x(&draft, 599_999), 0.0);
+        assert_eq!(x(&draft, 600_000), 1.0);
+        let stored = draft
+            .keyframe_graph_list
+            .iter()
+            .find(|graph| graph.resource_name == cutlass_model::HOLD)
+            .unwrap();
+        assert_eq!(stored.resource_id, "cutlass-graph-hold");
+        // Written and read back, it still holds.
+        let json = serde_json::to_string(&draft).unwrap();
+        let back: cutlass_model::Draft = serde_json::from_str(&json).unwrap();
+        assert_eq!(x(&back, 599_999), 0.0);
+        assert_eq!(x(&back, 600_000), 1.0);
+    }
+
     fn values(offset: i64, values: &[(&str, f64)]) -> Request {
         Request::KeyValues {
             segment_id: "a".into(),

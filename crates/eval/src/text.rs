@@ -1170,6 +1170,21 @@ mod tests {
     }
 
     #[test]
+    fn a_title_past_512_draws_at_its_size() {
+        // Past the old cap of 512, the letter grows with its size.
+        let mut half = text_segment("A", false);
+        half.canvas_config.width = 2048;
+        half.canvas_config.height = 2048;
+        half.materials.texts[0].font_size = 400.0;
+        let mut whole = half.clone();
+        whole.materials.texts[0].font_size = 800.0;
+        let (_, small) = inked_span(&pixels(&half, 0), 2048);
+        let (_, large) = inked_span(&pixels(&whole, 0), 2048);
+        assert!(small > 100, "{small}");
+        assert!(large.abs_diff(small * 2) <= 4, "{small} {large}");
+    }
+
+    #[test]
     fn a_typewriter_title_shows_its_letters_one_by_one() {
         let mut draft = text_segment("AAAA", false);
         draft

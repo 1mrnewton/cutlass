@@ -142,7 +142,7 @@ set_motion_blur: Blur a video clip along its motion (on true) or stop (false); b
 set_text_content: Replace what a text clip says; a caption's word timings stay as stored.
 {"op":"set_text_content","segment_id":"title-1","content":"Summer trip 2026"}
 
-set_text_size: Set a text clip's size in canvas pixels, above 0 up to 512 (new text is 80; for bigger, such as a digit filling the screen, add set_scale on top); face is a font file name used only when the text has none, may be empty.
+set_text_size: Set a text clip's size in canvas pixels, above 0 up to 2048 (new text is 80); a line wider than the canvas keeps its size and is cut by the canvas edge; face is a font file name used only when the text has none, may be empty.
 {"op":"set_text_size","segment_id":"title-1","size":48.0,"face":""}
 
 set_text_color: Set a text clip's color as "#rrggbb", empty for white; face as in set_text_size.

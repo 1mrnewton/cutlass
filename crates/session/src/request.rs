@@ -641,7 +641,7 @@ pub enum Request {
         angle: f64,
         opacity: f64,
     },
-    /// Fade the shape's edge out over `softness` canvas pixels, 0 to 512;
+    /// Fade the shape's edge out over `softness` canvas pixels, 0 to 2048;
     /// a soft circle is a glow. 0 makes the edge hard again.
     SetShapeSoftness {
         segment_id: SegmentId,

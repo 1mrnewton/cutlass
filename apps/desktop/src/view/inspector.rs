@@ -2351,7 +2351,7 @@ fn text_basic(
                     "font-size",
                     "Font size",
                     size,
-                    1.0..=512.0,
+                    1.0..=cutlass_model::MAX_TEXT_SIZE,
                     |v| format!("{v:.0}"),
                 )
             },

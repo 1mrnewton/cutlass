@@ -106,8 +106,8 @@ pub use template_mark::{
     template_segment, template_slots, template_texts, template_unfilled,
 };
 pub use text_keys::{
-    GLOW_RANGE_KEYS, GLOW_STRENGTH_KEYS, TEXT_STYLE_KEYS, TextStyleKey, glow_at, glow_keyed,
-    text_style_at,
+    GLOW_RANGE_KEYS, GLOW_STRENGTH_KEYS, MAX_TEXT_SIZE, TEXT_STYLE_KEYS, TextStyleKey, glow_at,
+    glow_keyed, text_style_at,
 };
 pub use time::{FrameError, FrameRate, Micros, RangeError, TimeRange, TimecodeLabel};
 pub use track::Track;

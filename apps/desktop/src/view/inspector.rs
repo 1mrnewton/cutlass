@@ -2300,6 +2300,25 @@ fn text_basic(
                 let millis = value.round() as i64;
                 send(shell, |shell| shell.set_caption_stagger(millis));
             }
+            // Only a style that marks words in a colour has one to choose.
+            if !inspection.caption_style_accent.is_empty() {
+                let shown = if inspection.caption_accent.is_empty() {
+                    &inspection.caption_style_accent
+                } else {
+                    &inspection.caption_accent
+                };
+                let chosen = !inspection.caption_accent.is_empty();
+                let mut reset = false;
+                let picked = color_row_with(ui, state, "caption-accent", "Accent", shown, |ui| {
+                    reset = chosen
+                        && icon_toggle(ui, "reset", "Use the style's own colour", false).clicked();
+                });
+                if reset {
+                    send(shell, |shell| shell.set_caption_accent(""));
+                } else if let Some(color) = picked {
+                    send(shell, |shell| shell.set_caption_accent(&color));
+                }
+            }
         } else {
             words_box(shell, ui, state);
         }
@@ -4360,10 +4379,23 @@ pub(super) fn color_row(
     label: &str,
     stored: &str,
 ) -> Option<String> {
+    color_row_with(ui, state, key, label, stored, |_| {})
+}
+
+/// A colour row with something more at its right end, ahead of the swatch.
+fn color_row_with(
+    ui: &mut Ui,
+    state: &mut InspectorState,
+    key: &str,
+    label: &str,
+    stored: &str,
+    end: impl FnOnce(&mut Ui),
+) -> Option<String> {
     let stored_color = parse_hex(stored).unwrap_or(Color32::WHITE);
     let mut color = state.colors.get(key).copied().unwrap_or(stored_color);
     label_row(ui, label, |ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            end(ui);
             let response = egui::color_picker::color_edit_button_srgba(
                 ui,
                 &mut color,

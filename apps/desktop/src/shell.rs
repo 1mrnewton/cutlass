@@ -461,6 +461,12 @@ pub struct Inspection {
     pub caption_keywords: Vec<usize>,
     /// Milliseconds each letter of a caption word starts after the last.
     pub caption_stagger_ms: i64,
+    /// The colour the caption's style marks words in, `#rrggbb`; empty is
+    /// the style's own.
+    pub caption_accent: String,
+    /// The style's own marking colour, `#RRGGBB`; empty for a style that
+    /// marks no word in a colour, which has no accent to choose.
+    pub caption_style_accent: String,
     pub locked: bool,
 }
 
@@ -5629,6 +5635,19 @@ impl Shell {
             caption_stagger_ms: match draft.materials.get(segment.material_id.as_str()) {
                 Some(MaterialRef::Text(text)) => text.caption_stagger_ms,
                 _ => 0,
+            },
+            caption_accent: match draft.materials.get(segment.material_id.as_str()) {
+                Some(MaterialRef::Text(text)) => text.caption_accent.clone(),
+                _ => String::new(),
+            },
+            caption_style_accent: match draft.materials.get(segment.material_id.as_str()) {
+                Some(MaterialRef::Text(text)) => {
+                    cutlass_captions::caption_style(&text.caption_style)
+                        .and_then(|style| style.accent())
+                        .map(inspector::rgb_hex)
+                        .unwrap_or_default()
+                }
+                _ => String::new(),
             },
             locked,
         })

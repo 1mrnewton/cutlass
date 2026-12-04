@@ -289,6 +289,7 @@ mod tests {
         ("remove_keyframe", &["add_keyframe"]),
         ("set_keyframe_graph", &["set_keyframes"]),
         ("ungroup", &["create_compound"]),
+        ("set_frameless", &["create_compound"]),
         ("set_inside", &["create_compound"]),
         ("remove_time_mark", &["add_time_mark"]),
         ("remove_beat", &["add_beat"]),

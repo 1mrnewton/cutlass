@@ -408,6 +408,9 @@ create_compound: Make clips one compound clip segment_id playing a draft of its 
 ungroup: Put the clips inside the compound clip segment_id back on the timeline in its place; refused when the compound plays at another speed.
 {"op":"ungroup","segment_id":"compound-1"}
 
+set_frameless: Draw the compound clip segment_id as a group (on true) instead of one picture of its own canvas (on false, the default): its clips are drawn straight onto the canvas through the compound's position, scale, turn and 3D pose, so nothing is cut at its canvas's edge (pan a line wider than the canvas, or clips placed off it, into view by moving the compound), titles and shapes stay sharp when it scales up, and with set_space on the compound its clips keep their own depth and turn about the compound's pivot as one plane (a tilted field of cards, a screen riding a moving device). Its clips lay out on the canvas it is drawn on and are seen by the parent's camera; its own camera rows, canvas colour, crop and canvas backdrop are not used. Its opacity, masks, effects, matte and blend still apply to the group as one layer, and it does not cross depth with clips outside it. Refused on a clip that is not a compound.
+{"op":"set_frameless","segment_id":"compound-1","on":true}
+
 set_inside: Replace the draft a compound material plays (a whole draft with id, version, tracks and materials); a compound clip that showed all of the old one takes the new one's length. Normally from draft.query, not by hand.
 {"op":"set_inside","material_id":"compound-1-draft","inside":{"id":"compound-1-draft","version":360000,"tracks":[{"id":"main","type":"video","segments":[{"id":"a","material_id":"m-a","target_timerange":{"start":0,"duration":4000000},"source_timerange":{"start":0,"duration":4000000}}]}],"materials":{"videos":[{"id":"m-a","type":"video","path":"/media/a.mp4","width":1920,"height":1080,"duration":10000000,"has_audio":true}]}}}
 

@@ -418,8 +418,25 @@ impl TextSource {
         let mut mesh = build_faces(material.id.clone(), &laid, &atlases)?;
         let mut baselines: Vec<f32> = laid.glyphs().map(|placed| placed.y).collect();
         // Lines down the page do not bend.
+        // A ring is placed by its circle's middle.
+        let mut ring_middle = None;
         let bends = if material.curve_on && !laid.turned && !laid.vertical() {
-            crate::curve::bend(&mut mesh.glyphs, &mut baselines, material.curve)
+            if material.curve_fit {
+                // A ring's radius is kept in ems, so it grows with the
+                // letters when the title is drawn larger.
+                let radius =
+                    crate::layout::finite_f32(material.curve_radius.max(0.0))? * laid.font_size;
+                let (bends, middle) = crate::curve::ring(
+                    &mut mesh.glyphs,
+                    &mut baselines,
+                    material.curve >= 0.0,
+                    radius,
+                );
+                ring_middle = middle;
+                bends
+            } else {
+                crate::curve::bend(&mut mesh.glyphs, &mut baselines, material.curve)
+            }
         } else {
             Vec::new()
         };
@@ -446,7 +463,7 @@ impl TextSource {
         let middle = if bends.is_empty() {
             laid.middle()
         } else {
-            None
+            ring_middle
         };
         let (origin_x, origin_y, width, height, background) =
             picture_bounds(&mesh, &bends, &style, laid.font_size, &shadows, middle)?;

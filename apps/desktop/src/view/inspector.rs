@@ -3330,6 +3330,34 @@ fn text_parts(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, look: 
                     shell.set_text_curve(true, value.round().clamp(-most, most))
                 });
             }
+            // A whole ring, its letters spread evenly round it.
+            let fit = look.curve_fit;
+            if switch_row(ui, "Fit to circle", fit, true).clicked() {
+                let radius = look.curve_radius;
+                send(shell, |shell| shell.set_text_curve_fit(!fit, radius));
+            }
+            if fit {
+                let most = cutlass_model::MAX_CURVE_RADIUS;
+                let moved = slider(
+                    ui,
+                    state,
+                    "curve radius",
+                    "Radius",
+                    look.curve_radius,
+                    0.0..=most.min(20.0),
+                    |v| {
+                        if v <= 0.0 {
+                            "Own".to_owned()
+                        } else {
+                            format!("{v:.1} em")
+                        }
+                    },
+                );
+                if let Some(value) = moved {
+                    let radius = ((value * 10.0).round() / 10.0).clamp(0.0, most);
+                    send(shell, |shell| shell.set_text_curve_fit(true, radius));
+                }
+            }
         });
     }
 }

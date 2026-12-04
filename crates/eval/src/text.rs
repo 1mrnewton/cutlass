@@ -1034,6 +1034,50 @@ mod tests {
     }
 
     #[test]
+    fn a_ringed_title_stands_round_a_circle_about_its_position() {
+        let draft = text_segment("AAAAAAAAAA", false);
+        let mut session = cutlass_session::Session::open(draft);
+        session
+            .apply(
+                0,
+                &[cutlass_session::Request::SetTextCurveFit {
+                    segment_id: cutlass_model::SegmentId::new("line"),
+                    fit: true,
+                    radius: 1.0,
+                }],
+            )
+            .unwrap();
+        let rgba = pixels(session.draft(), 0);
+        // A 64 px title 1 em out: its baseline 64 px from the canvas's
+        // middle, the letters, 50 px tall, standing outside it.
+        let inked: Vec<(f32, f32)> = rgba
+            .chunks(4)
+            .enumerate()
+            .filter(|(_, pixel)| pixel[3] > 200)
+            .map(|(at, _)| {
+                let (x, y) = (
+                    u16::try_from(at % 256).unwrap(),
+                    u16::try_from(at / 256).unwrap(),
+                );
+                (f32::from(x) - 128.0, f32::from(y) - 128.0)
+            })
+            .collect();
+        assert!(!inked.is_empty());
+        let reach = |(x, y): &(f32, f32)| (x * x + y * y).sqrt();
+        let nearest = inked.iter().map(reach).fold(f32::MAX, f32::min);
+        let farthest = inked.iter().map(reach).fold(0.0, f32::max);
+        assert!((60.0..66.0).contains(&nearest), "{nearest}");
+        assert!(farthest < 120.0, "{farthest}");
+        // Ink all the way round: in each quarter of the circle.
+        for (sx, sy) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+            assert!(
+                inked.iter().any(|(x, y)| x * sx > 30.0 && y * sy > 30.0),
+                "{sx} {sy}"
+            );
+        }
+    }
+
+    #[test]
     fn a_feature_turned_off_draws_the_letters_apart() {
         const SHAPING: &[u8] = include_bytes!("../../font/fixtures/shaping.ttf");
         struct Shaping;

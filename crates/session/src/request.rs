@@ -496,6 +496,18 @@ pub enum Request {
         on: bool,
         degrees: f64,
     },
+    /// Ring a text clip's lines round a whole circle, the letters spread
+    /// evenly with the seam at the bottom, or take the ring off. `radius`
+    /// is how far the first line's baseline lies from the circle's middle,
+    /// in ems of the text size, up to 100; 0 keeps the letters' own
+    /// spacing. Ringing turns the curve on; the curve's sign stands the
+    /// letters outside (zero and above) or inside.
+    SetTextCurveFit {
+        segment_id: SegmentId,
+        fit: bool,
+        #[serde(default)]
+        radius: f64,
+    },
     /// Make the letters glow in `color`, `strength` and `range` from 0 to 1.
     /// The glow is a bloom effect the clip points at; `glow_id` names a new
     /// one when the clip has none of its own. An empty color takes it off.

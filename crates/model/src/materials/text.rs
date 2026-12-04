@@ -221,6 +221,25 @@ pub struct MaterialText {
     /// own.
     #[serde(default, rename = "cutlass_curve", skip_serializing_if = "is_nothing")]
     pub curve: f64,
+    /// The curve rings the lines round a whole circle, each line's letters
+    /// spread evenly round it with the seam at the bottom, whatever
+    /// [`Self::curve`]'s size; its sign stands the letters outside (zero
+    /// and above) or inside the circle. The app's own.
+    #[serde(
+        default,
+        rename = "cutlass_curve_fit",
+        skip_serializing_if = "is_false"
+    )]
+    pub curve_fit: bool,
+    /// How far a ring's first line lies from its middle, in ems of the
+    /// text size, up to [`MAX_CURVE_RADIUS`]; zero keeps the letters'
+    /// own spacing. The app's own.
+    #[serde(
+        default,
+        rename = "cutlass_curve_radius",
+        skip_serializing_if = "is_nothing"
+    )]
+    pub curve_radius: f64,
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
 }
@@ -228,6 +247,9 @@ pub struct MaterialText {
 /// The most a title's lines bend, in degrees of arc either way: a whole
 /// circle.
 pub const MAX_CURVE: f64 = 360.0;
+
+/// The farthest a ring's first line lies from its middle, in ems.
+pub const MAX_CURVE_RADIUS: f64 = 100.0;
 
 /// The most axes a title sets a face along.
 pub const MAX_FONT_AXES: usize = 16;
@@ -382,6 +404,8 @@ impl Default for MaterialText {
             background_offset_y: 0.0,
             curve_on: false,
             curve: 0.0,
+            curve_fit: false,
+            curve_radius: 0.0,
             rest: Map::new(),
         }
     }
@@ -556,6 +580,24 @@ pub fn write_font_features(features: &[([u8; 4], bool)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ring_is_kept_with_the_title_and_absent_in_old_ones() {
+        let mut text = MaterialText::new("t");
+        let plain = serde_json::to_value(&text).unwrap();
+        assert!(plain.get("cutlass_curve_fit").is_none());
+        assert!(plain.get("cutlass_curve_radius").is_none());
+        let old: MaterialText = serde_json::from_value(plain).unwrap();
+        assert!(!old.curve_fit);
+        assert!(old.curve_radius.abs() < f64::EPSILON);
+        text.curve_fit = true;
+        text.curve_radius = 2.5;
+        let json = serde_json::to_value(&text).unwrap();
+        assert_eq!(json["cutlass_curve_fit"], true);
+        assert_eq!(json["cutlass_curve_radius"], 2.5);
+        let back: MaterialText = serde_json::from_value(json).unwrap();
+        assert_eq!(back, text);
+    }
 
     #[test]
     fn a_titles_features_are_written_and_read_back() {

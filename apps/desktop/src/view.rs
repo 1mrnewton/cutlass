@@ -24919,6 +24919,15 @@ mod tests {
         harness.run_steps(4);
         assert!(look(&harness).curve_on);
         assert_eq!(look(&harness).curve, cutlass_editor::CURVE_START);
+        // Fit to circle rings the lines, and shows the ring's radius.
+        assert_eq!(harness.query_all_by_label("Radius").count(), 0);
+        harness.get_by_label("Fit to circle").click();
+        harness.run_steps(4);
+        assert!(look(&harness).curve_fit && look(&harness).curve_on);
+        assert!(harness.query_all_by_label("Radius").count() > 0);
+        harness.get_by_label("Fit to circle").click();
+        harness.run_steps(4);
+        assert!(!look(&harness).curve_fit && look(&harness).curve_on);
         picture(&mut harness, "title-parts-styled");
         switch(&harness, "Curve");
         harness.run_steps(4);

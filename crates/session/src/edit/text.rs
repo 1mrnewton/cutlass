@@ -534,6 +534,28 @@ pub fn set_text_curve(
     Ok(())
 }
 
+/// Ring the lines round a whole circle, `radius` ems from its middle (0
+/// keeps the letters' spacing), or take the ring off. Ringing turns the
+/// curve on, and a curve of no degrees stands the letters outside.
+pub fn set_text_curve_fit(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    fit: bool,
+    radius: f64,
+) -> Result<(), EditError> {
+    let index = own_text(draft, segment_id)?;
+    if !(0.0..=cutlass_model::MAX_CURVE_RADIUS).contains(&radius) {
+        return Err(EditError::TextStyle);
+    }
+    let text = &mut draft.materials.texts[index];
+    text.curve_fit = fit;
+    text.curve_radius = radius;
+    if fit {
+        text.curve_on = true;
+    }
+    Ok(())
+}
+
 /// Fill a box behind the letters in `color` at `alpha` from 0 to 1, its
 /// corners rounded by `round` from 0 to 1. An empty color takes the box
 /// off. A box with no room around the letters yet gets some.
@@ -1308,6 +1330,50 @@ mod tests {
             );
         }
         assert_eq!(text(&session), (true, -360.0));
+    }
+
+    #[test]
+    fn a_ring_turns_the_curve_on_and_comes_off_keeping_it() {
+        let mut session = open();
+        let ring = |fit: bool, radius: f64| Request::SetTextCurveFit {
+            segment_id: "a".into(),
+            fit,
+            radius,
+        };
+        let text = |session: &Session| {
+            let text = &session.draft().materials.texts[0];
+            (text.curve_on, text.curve_fit, text.curve_radius)
+        };
+        let before = session.draft().clone();
+        session.apply(0, &[ring(true, 3.5)]).unwrap();
+        assert_eq!(text(&session), (true, true, 3.5));
+        session.apply(1, &[ring(false, 0.0)]).unwrap();
+        assert_eq!(text(&session), (true, false, 0.0));
+        session.undo().unwrap();
+        session.undo().unwrap();
+        assert_eq!(session.draft(), &before);
+        session.apply(4, &[ring(true, 0.0)]).unwrap();
+        let ringed = session.draft().clone();
+        for radius in [-1.0, 100.5, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                session.apply(5, &[ring(true, radius)]).unwrap_err(),
+                EditError::TextStyle
+            );
+            assert_eq!(session.draft(), &ringed);
+        }
+        let missing = Request::SetTextCurveFit {
+            segment_id: "gone".into(),
+            fit: true,
+            radius: 1.0,
+        };
+        assert!(session.apply(5, &[missing]).is_err());
+        assert_eq!(session.draft(), &ringed);
+        // Read from the request's JSON, a radius left out is the letters'
+        // own spacing.
+        let read: Request =
+            serde_json::from_str(r#"{"op":"set_text_curve_fit","segment_id":"a","fit":true}"#)
+                .unwrap();
+        assert_eq!(read, ring(true, 0.0));
     }
 
     #[test]

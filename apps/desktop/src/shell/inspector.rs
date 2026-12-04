@@ -1058,6 +1058,19 @@ impl Shell {
         self.apply_text_requests(requests)
     }
 
+    /// Ring the selected title's lines round a whole circle, `radius` ems
+    /// from its middle (0 keeps the letters' spacing), or take the ring
+    /// off. One undo restores it.
+    pub fn set_text_curve_fit(&mut self, fit: bool, radius: f64) -> Result<(), ShellError> {
+        let segment_id = self.text_segment()?;
+        self.refuse_locked(&segment_id)?;
+        self.apply(Request::SetTextCurveFit {
+            segment_id,
+            fit,
+            radius,
+        })
+    }
+
     /// Fill a box behind the selected title in `color` at `alpha`, its
     /// corners rounded by `round`. An empty color takes it off. One undo
     /// restores it.

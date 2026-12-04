@@ -744,7 +744,7 @@ fn place_line(
     Ok((glyphs, to - from))
 }
 
-fn finite_f32(value: f64) -> Result<f32, TextError> {
+pub(crate) fn finite_f32(value: f64) -> Result<f32, TextError> {
     if !value.is_finite() {
         return Err(TextError::Measure);
     }

@@ -190,6 +190,9 @@ set_text_shadow_opacity: Make a text's shadow opacity 0 to 1, whether the shadow
 set_text_curve: Bend a text's lines along an arc degrees wide, -360 to 360: above zero they arch up in the middle, below zero they dip, 360 rings them round; on false draws them straight and keeps the degrees.
 {"op":"set_text_curve","segment_id":"title-1","on":true,"degrees":72}
 
+set_text_curve_fit: Ring a text's lines round a whole circle, the letters keeping their spacing with the room left shared evenly between them and the seam at the bottom (the line's middle on top); radius is how far the first line's baseline lies from the circle's middle in ems of the text size, 0 to 100, 0 keeping the letters' own spacing (so a 64 px title at radius 3.5 rings 224 px out, before the clip's scale; the ring is placed by its circle's middle, and a ring wider than the canvas is drawn smaller to fit it, as any title is); fit true turns the curve on, and a negative set_text_curve degrees hangs the letters inside the circle; fit false takes the ring off and keeps the curve.
+{"op":"set_text_curve_fit","segment_id":"title-1","fit":true,"radius":3.5}
+
 set_text_glow: Make the letters glow in color "#rrggbb", strength and range 0 to 1; glow_id names a new glow effect material when the clip has none of its own; an empty color removes it. Optional rays true streams the glow out of the letters as rays of light (false is a soft glow), and lean [right, up] in degrees from -45 to 45 tilts the rays; either left out keeps what the glow has.
 {"op":"set_text_glow","segment_id":"title-1","glow_id":"title-1-glow","color":"#00ccff","strength":0.6,"range":0.4}
 {"op":"set_text_glow","segment_id":"title-1","glow_id":"title-1-glow","color":"#ffffff","strength":0.3,"range":0.2,"rays":true,"lean":[-1,3]}

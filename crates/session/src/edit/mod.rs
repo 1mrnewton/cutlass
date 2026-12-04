@@ -767,6 +767,11 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             on,
             degrees,
         } => text::set_text_curve(draft, segment_id, *on, *degrees),
+        Request::SetTextCurveFit {
+            segment_id,
+            fit,
+            radius,
+        } => text::set_text_curve_fit(draft, segment_id, *fit, *radius),
         Request::SetTextBackground {
             segment_id,
             color,

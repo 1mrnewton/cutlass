@@ -610,6 +610,71 @@ mod tests {
     }
 
     #[test]
+    fn a_card_lying_just_in_front_of_a_tipped_picture_is_drawn_over_it() {
+        // A blue 200 square picture tipped back 60 degrees, and a red 20
+        // square on it a pixel in front, 60 up its face toward the far
+        // edge: the red one's middle is farther from the camera than the
+        // picture's, yet it lies on the picture's near side.
+        let card = |id: &str, color: &str, side: f64, y: f64, z: f64| {
+            let mut shape = cutlass_model::MaterialShape::preset(
+                id.into(),
+                cutlass_model::ShapeKind::Rectangle,
+                side,
+                side,
+            );
+            shape.color = color.to_owned();
+            let mut row = Track::main(id);
+            row.kind = TrackType::Sticker;
+            let mut segment = Segment::new(id, id, TimeRange::new(0, 1_000_000));
+            segment.clip.space.on = true;
+            segment.clip.space.rotation_x = 60.0;
+            segment.clip.transform.y = y;
+            segment.clip.space.z = z;
+            row.segments.push(segment);
+            (shape, row)
+        };
+        let (sin, cos) = 60_f64.to_radians().sin_cos();
+        // Up its face 60, then a pixel out along its front, in half widths.
+        let (up, out) = (60.0 * cos + sin, -60.0 * sin + cos);
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 200;
+        draft.canvas_config.height = 200;
+        draft.canvas_config.background = Some("#000000".to_owned());
+        for (shape, row) in [
+            card("overlay", "#ff0000", 20.0, up / 100.0, out / 100.0),
+            card("picture", "#0000ff", 200.0, 0.0, 0.0),
+        ] {
+            draft.materials.shapes.push(shape);
+            draft.tracks.push(row);
+        }
+        // The overlay on the row above the picture.
+        let row = |draft: &Draft, id: &str| {
+            draft
+                .tracks
+                .iter()
+                .position(|track| track.id.as_str() == id)
+                .unwrap_or(usize::MAX)
+        };
+        let over = |draft: &Draft| {
+            let painted = crate::media::painted(draft, Micros(0), (200, 200));
+            painted.order(row(draft, "overlay"), 0) > painted.order(row(draft, "picture"), 0)
+        };
+        assert!(row(&draft, "overlay") < row(&draft, "picture"));
+        assert!(over(&draft), "drawn over");
+        let mut clips = OpenClips::new();
+        let drawn = cpu(&draft, 0, &mut clips, 0);
+        let red = drawn
+            .chunks(4)
+            .filter(|pixel| pixel[0] > 200 && pixel[2] < 50)
+            .count();
+        assert!(red > 50, "{red} red pixels show");
+        // Moved to a row under the picture's, it still lies in front.
+        let (overlay, picture) = (row(&draft, "overlay"), row(&draft, "picture"));
+        draft.tracks.swap(overlay, picture);
+        assert!(over(&draft), "still over");
+    }
+
+    #[test]
     fn a_shape_larger_than_the_canvas_keeps_its_size_past_the_edge() {
         let mut clips = OpenClips::new();
         // 600 by 100 on a 400 by 200 canvas, moved 150 pixels left: its

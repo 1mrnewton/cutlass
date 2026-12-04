@@ -94,7 +94,7 @@ pub use materials::{
     write_font_axes,
 };
 pub use meta::MetaType;
-pub use paint::{PaintLayers, PaintOrder, is_free_picture, paint_order};
+pub use paint::{DepthCard, PLANE_SLACK, PaintLayers, PaintOrder, is_free_picture, paint_order};
 pub use relationship::{LinkPair, Relationship};
 pub use segment::{APPLY_ONE_CLIP, HdrSettings, MAX_MOVE_BLUR, ResponsiveLayout, Segment};
 pub use shape_keys::{

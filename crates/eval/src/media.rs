@@ -626,6 +626,35 @@ pub(crate) struct Depth {
     camera: Camera,
 }
 
+impl Depth {
+    /// The card's x and y axes in space, a turn of `(sin, cos)` in its own
+    /// plane, then its tip and turn: unscaled, y up, z toward the viewer.
+    fn axes(self, sin: f64, cos: f64) -> ([f64; 3], [f64; 3]) {
+        card_axes(
+            (sin, cos),
+            (self.sin_x, self.cos_x),
+            (self.sin_y, self.cos_y),
+        )
+    }
+}
+
+/// A card's x and y axes in space, turned `spin` (a sine and cosine) in
+/// its own plane, tipped `tip` about its horizontal line, then turned
+/// `turn` about its vertical one: unscaled, y up, z toward the viewer.
+fn card_axes(
+    (sin, cos): (f64, f64),
+    (sin_x, cos_x): (f64, f64),
+    (sin_y, cos_y): (f64, f64),
+) -> ([f64; 3], [f64; 3]) {
+    let turned = |x: f64, y: f64| {
+        // Tipped about x: y' = y cos + z sin, z' = -y sin (z is 0 here).
+        let (y1, z1) = (y * cos_x, -y * sin_x);
+        // Turned about y: x' = x cos + z sin, z' = -x sin + z cos.
+        [x * cos_y + z1 * sin_y, y1, -x * sin_y + z1 * cos_y]
+    };
+    (turned(cos, sin), turned(-sin, cos))
+}
+
 /// The default camera's distance from the canvas, in canvas pixels: a
 /// 50 mm lens on a frame 36 mm wide, the canvas width across. It sees the
 /// canvas plane pixel for pixel, so a clip in 3D at depth 0 with no tilt
@@ -881,16 +910,18 @@ fn opacity_byte(alpha: f64) -> Option<u8> {
 }
 
 /// The drawing places at `time` on a canvas this size, for every kind of
-/// clip alike: clips in 3D are drawn back to front by how far ahead of the
-/// camera their middle is (where it is before it turns; a moved pivot
-/// turns it about another point), and flat clips stay where their rows put
-/// them. See [`cutlass_model::PaintLayers::in_depth`].
+/// clip alike: clips in 3D are drawn back to front, each a card through
+/// its middle (where it is before it turns; a moved pivot turns it about
+/// another point) at its tip and turn, so a card lying just in front of a
+/// larger one is drawn over it; flat clips stay where their rows put them.
+/// See [`cutlass_model::PaintLayers::in_depth`].
 pub(crate) fn painted(
     draft: &Draft,
     time: Micros,
     canvas: (u32, u32),
 ) -> cutlass_model::PaintLayers {
-    let camera = Camera::of(cutlass_model::camera_at(draft, time), canvas);
+    let camera_at = cutlass_model::camera_at(draft, time);
+    let camera = Camera::of(camera_at, canvas);
     let (cw, ch) = (f64::from(canvas.0), f64::from(canvas.1));
     cutlass_model::PaintLayers::in_depth(draft, time, |segment| {
         if !segment.clip.space.on {
@@ -905,8 +936,26 @@ pub(crate) fn painted(
             clip.transform.y * ch / 2.0 + swing[1] * cw / 2.0,
             (clip.space.z + swing[2]) * cw / 2.0,
         ];
+        let middle = camera.sees(middle);
+        // Square to its card, as the camera sees it.
+        let angle = |degrees: f64| sin_cos(degrees.rem_euclid(360.0));
+        let (a, b) = card_axes(
+            angle(clip.rotation),
+            angle(clip.space.rotation_x),
+            angle(clip.space.rotation_y),
+        );
+        let (a, b) = (camera.turned(a), camera.turned(b));
+        let normal = [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ];
         // The camera looks down -z.
-        Some(-camera.sees(middle)[2])
+        Some(cutlass_model::DepthCard {
+            far: -middle[2],
+            middle,
+            normal,
+        })
     })
 }
 
@@ -1953,31 +2002,20 @@ fn space_place(
     let (sin, cos) = (transform.sin, transform.cos);
     let Depth {
         z,
-        sin_x,
-        cos_x,
-        sin_y,
-        cos_y,
         swing,
         hide_back,
         ..
     } = depth;
-    let turned = |x: f64, y: f64| {
-        // Tipped about x: y' = y cos + z sin, z' = -y sin (z is 0 here).
-        let (y1, z1) = (y * cos_x, -y * sin_x);
-        // Turned about y: x' = x cos + z sin, z' = -x sin + z cos.
-        (x * cos_y + z1 * sin_y, y1, -x * sin_y + z1 * cos_y)
-    };
-    let a = turned(cos, sin);
+    let ([ax, ay, az], [bx, by, bz]) = depth.axes(sin, cos);
     let a = (
-        a.0 * transform.scale_x,
-        a.1 * transform.scale_x,
-        a.2 * transform.scale_x,
+        ax * transform.scale_x,
+        ay * transform.scale_x,
+        az * transform.scale_x,
     );
-    let b = turned(-sin, cos);
     let b = (
-        b.0 * transform.scale_y,
-        b.1 * transform.scale_y,
-        b.2 * transform.scale_y,
+        bx * transform.scale_y,
+        by * transform.scale_y,
+        bz * transform.scale_y,
     );
     // The pivot, from the canvas middle with y up, swung round the point
     // it turns about when that is off the card.

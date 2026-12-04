@@ -1719,8 +1719,8 @@ mod tests {
     }
 
     /// Clips in 3D are drawn back to front whatever their rows say; a
-    /// flat clip keeps its row's place over or under them; and the
-    /// camera decides which is nearer.
+    /// flat clip keeps its row's place over or under them; and a card
+    /// behind another's plane stays under it wherever the camera looks.
     #[test]
     fn clips_in_space_are_drawn_farthest_first() {
         // A pixel 0.4 half widths right of the middle, inside both cards
@@ -1743,12 +1743,14 @@ mod tests {
         );
         // Flat on the top row, blue covers a nearer red.
         assert_eq!(top(&two_in_space(None, Some(0.5), None)), blue);
-        // Looking left, the red clip on the left is the farther.
+        // Looking left, the red clip's middle, on the left, is the farther
+        // from the camera; but blue is behind red's plane, so where they
+        // overlap red is still in front.
         let left = cutlass_model::CameraAt {
             pan: -15.0,
             ..cutlass_model::CameraAt::DEFAULT
         };
-        assert_eq!(top(&two_in_space(Some(-0.2), Some(0.0), Some(left))), blue);
+        assert_eq!(top(&two_in_space(Some(-0.2), Some(0.0), Some(left))), red);
     }
 
     /// Turned away, a card that hides its back lets what is behind it show.

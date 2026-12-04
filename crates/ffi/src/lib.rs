@@ -4522,6 +4522,79 @@ mod tests {
         assert_eq!(host.draft().tracks[0].segments.len(), 2);
     }
 
+    /// The source time each half second of `clip` plays.
+    fn played(host: &PhoneHost, clip: &cutlass_model::SegmentId) -> Vec<(i64, i64)> {
+        let draft = host.draft();
+        let segment = draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| &segment.id == clip)
+            .unwrap();
+        let map = cutlass_engine::placement_of(draft, segment).unwrap();
+        (0..segment.target.duration.0)
+            .step_by(500_000)
+            .map(|offset| {
+                let time = Micros(segment.target.start.0 + offset);
+                (time.0, cutlass_engine::map_timeline(&map, time).unwrap().0)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_copy_of_a_reversed_clip_keeps_its_frames_through_a_trim_and_a_split() {
+        let drag = |time: i64| crate::Drag {
+            row: 0,
+            time: Micros(time),
+            snap: Micros(0),
+            playhead: Micros(0),
+        };
+        for reverse in [false, true] {
+            let temp = Temp::new();
+            let roots = Roots::new(&temp);
+            let mut host = roots.create();
+            let id = host
+                .import_probed(&fixture("pattern.png"), movie(10_000_000))
+                .unwrap();
+            let clip = host.append(&id).unwrap();
+            if reverse {
+                host.toggle_reverse(&clip).unwrap();
+            }
+            host.trim(&clip, true, drag(2_000_000)).unwrap();
+            host.trim(&clip, false, drag(4_000_000)).unwrap();
+            let original = played(&host, &clip);
+            let first = if reverse { 7_999_999 } else { 2_000_000 };
+            assert_eq!(original[0].1, first, "reverse {reverse}");
+
+            // The copy plays what the clip does, four seconds later.
+            let copy = host.duplicate(&clip).unwrap();
+            let copied = played(&host, &copy);
+            let moved: Vec<_> = original
+                .iter()
+                .map(|(time, source)| (time + 4_000_000, *source))
+                .collect();
+            assert_eq!(copied, moved, "reverse {reverse}");
+
+            // A cut changes no frame on either side of it.
+            let right = host.split(&copy, Micros(5_000_000)).unwrap();
+            let mut pieces = played(&host, &copy);
+            pieces.extend(played(&host, &right));
+            assert_eq!(pieces, copied, "reverse {reverse}");
+            host.undo().unwrap();
+
+            // An edge dragged in takes its own frames off and no others.
+            host.trim(&copy, false, drag(7_000_000)).unwrap();
+            assert_eq!(played(&host, &copy), copied[..6], "reverse {reverse}");
+            host.undo().unwrap();
+            host.trim(&copy, true, drag(5_000_000)).unwrap();
+            // The magnet closes the gap the trim left.
+            let sources: Vec<_> = played(&host, &copy).iter().map(|at| at.1).collect();
+            let kept: Vec<_> = copied[2..].iter().map(|at| at.1).collect();
+            assert_eq!(sources, kept, "reverse {reverse}");
+            assert_eq!(played(&host, &clip), original, "reverse {reverse}");
+        }
+    }
+
     #[test]
     fn an_overlay_goes_above_main_and_moves_to_main_as_one_step_each() {
         let temp = Temp::new();

@@ -253,7 +253,8 @@ fn clamp_trim(
 /// Earliest timeline start and latest timeline end the source can show.
 ///
 /// The start cannot reveal media before the source origin. The end cannot
-/// pass the material. A missing source, a missing duration, or a curve
+/// pass the material. A clip played backward has the two the other way
+/// round. A missing source, a missing duration, or a curve
 /// leaves both edges to the caller.
 fn media_window(draft: &Draft, segment: &Segment) -> Option<(i64, i64)> {
     let source = segment.source_range.as_ref()?;
@@ -261,6 +262,17 @@ fn media_window(draft: &Draft, segment: &Segment) -> Option<(i64, i64)> {
     let material = material_limit(draft, segment)?;
     let start = segment.target.start.0;
     let end = segment.target.end().0;
+    if segment.plays_backward(&draft.materials) {
+        // How long the clip can be with one edge held: its start grows
+        // into the material after its source, its end back to the origin.
+        let longest = |room: i64| largest_duration(room, speed);
+        let earliest = longest(material.saturating_sub(source.start.0)).map_or(start, |duration| {
+            end.saturating_sub(duration).clamp(0, start)
+        });
+        let latest = longest(source.start.0.saturating_add(source.duration.0))
+            .map_or(end, |duration| start.saturating_add(duration).max(end));
+        return Some((earliest, latest));
+    }
     let earliest = source
         .start
         .0
@@ -1072,6 +1084,36 @@ mod tests {
         draft.tracks[0].segments.push(second);
         let plan = trim_gesture(&draft, &trim_at("a", TrimEdge::End, 2_500_000.0, 0)).unwrap();
         assert_eq!(plan.time, Micros(2_500_000));
+    }
+
+    #[test]
+    fn a_reversed_clip_grows_back_to_the_media_ends_and_no_further() {
+        for speed in [1.0, 2.0] {
+            // 1 s of media before the clip's source and 3 s after it.
+            let mut draft = Draft::empty("D");
+            draft.config.maintrack_adsorb = false;
+            let length = (2_000_000.0 * speed) as i64;
+            draft
+                .materials
+                .videos
+                .push(video("media", 4_000_000 + length));
+            let mut segment = Segment::new("a", "media", TimeRange::new(5_000_000, 2_000_000));
+            segment.speed = speed;
+            segment.reverse = true;
+            segment.source_range = Some(TimeRange::new(1_000_000, length));
+            draft.tracks[0].segments.push(segment);
+            let start = trim_gesture(&draft, &trim_at("a", TrimEdge::Start, 0.0, 0)).unwrap();
+            assert_eq!(start.time.0, 5_000_000 - (3_000_000.0 / speed) as i64);
+            let end = trim_gesture(&draft, &trim_at("a", TrimEdge::End, 60e6, 0)).unwrap();
+            assert_eq!(end.time.0, 7_000_000 + (1_000_000.0 / speed) as i64);
+            // The session takes both, and the clip then plays all of it.
+            let mut session = Session::open(draft);
+            session.apply(0, &[start.request(), end.request()]).unwrap();
+            assert_eq!(
+                session.draft().tracks[0].segments[0].source_range,
+                Some(TimeRange::new(0, 4_000_000 + length))
+            );
+        }
     }
 
     #[test]

@@ -761,6 +761,140 @@ mod tests {
     }
 
     #[test]
+    fn a_split_reversed_clip_gives_each_half_what_it_was_playing() {
+        for speed in [1.0, 2.0] {
+            let (mut session, track) = session();
+            let mut segment = Segment::new("a", "media", TimeRange::new(0, 4_000_000));
+            segment.reverse = true;
+            segment.speed = speed;
+            let length = (4_000_000.0 * speed) as i64;
+            segment.source_range = Some(TimeRange::new(1_000_000, length));
+            session
+                .apply(
+                    0,
+                    &[
+                        Request::Place {
+                            track_id: track.clone(),
+                            segment: Box::new(segment),
+                        },
+                        Request::Split {
+                            segment_id: "a".into(),
+                            at: Micros(1_000_000),
+                            right_id: "b".into(),
+                        },
+                    ],
+                )
+                .unwrap();
+            // The first second played the last of the source.
+            let first = (1_000_000.0 * speed) as i64;
+            let clips = &session.draft().tracks[0].segments;
+            assert_eq!(
+                clips[0].source_range,
+                Some(TimeRange::new(1_000_000 + length - first, first))
+            );
+            assert_eq!(
+                clips[1].source_range,
+                Some(TimeRange::new(1_000_000, length - first))
+            );
+        }
+    }
+
+    #[test]
+    fn a_split_reversed_curve_clip_gives_the_left_half_the_end_of_its_source() {
+        let (mut session, track) = session();
+        let mut segment = Segment::new("a", "media", TimeRange::new(0, 4_000_000));
+        segment.reverse = true;
+        segment.source_range = Some(TimeRange::new(500_000, 4_000_000));
+        session
+            .apply(
+                0,
+                &[
+                    Request::Place {
+                        track_id: track,
+                        segment: Box::new(segment),
+                    },
+                    Request::SetCurveSpeed {
+                        segment_id: "a".into(),
+                        speed_id: MaterialId::new("curve"),
+                        points: vec![speed_point(0.0, 0.5), speed_point(1.0, 4.0)],
+                    },
+                ],
+            )
+            .unwrap();
+        let half = session.draft().tracks[0].segments[0].target.duration.0 / 2;
+        session
+            .apply(
+                1,
+                &[Request::Split {
+                    segment_id: "a".into(),
+                    at: Micros(half),
+                    right_id: "b".into(),
+                }],
+            )
+            .unwrap();
+        let clips = &session.draft().tracks[0].segments;
+        let left = clips[0].source_range.clone().unwrap();
+        let right = clips[1].source_range.clone().unwrap();
+        assert_eq!(right.start.0, 500_000);
+        assert_eq!(right.end(), left.start);
+        assert_eq!(left.end().0, 4_500_000);
+        // The curve starts slow, so the first half plays less of it.
+        assert!(left.duration < right.duration);
+    }
+
+    #[test]
+    fn a_new_curve_on_a_copy_leaves_the_clip_it_was_copied_from() {
+        let (mut session, track) = session();
+        let mut segment = Segment::new("a", "media", TimeRange::new(0, 4_000_000));
+        segment.source_range = Some(TimeRange::new(0, 4_000_000));
+        let curve = |id: &str, from: f64, to: f64| Request::SetCurveSpeed {
+            segment_id: id.into(),
+            speed_id: MaterialId::new(format!("curve-{id}")),
+            points: vec![speed_point(0.0, from), speed_point(1.0, to)],
+        };
+        session
+            .apply(
+                0,
+                &[
+                    Request::Place {
+                        track_id: track.clone(),
+                        segment: Box::new(segment),
+                    },
+                    curve("a", 1.0, 3.0),
+                ],
+            )
+            .unwrap();
+        let mut copy = session.draft().tracks[0].segments[0].clone();
+        let original = copy.clone();
+        copy.id = "b".into();
+        copy.target.start = Micros(10_000_000);
+        session
+            .apply(
+                1,
+                &[
+                    Request::Place {
+                        track_id: track,
+                        segment: Box::new(copy),
+                    },
+                    curve("b", 2.0, 2.0),
+                ],
+            )
+            .unwrap();
+        let draft = session.draft();
+        let clips = &draft.tracks[0].segments;
+        assert_eq!(clips[0], original);
+        let points = |clip: &Segment| {
+            cutlass_model::segment_speed_curve(&draft.materials.speeds, clip)
+                .unwrap()
+                .iter()
+                .map(|point| point.y)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(points(&clips[0]), [1.0, 3.0]);
+        assert_eq!(points(&clips[1]), [2.0, 2.0]);
+    }
+
+    #[test]
     fn a_split_curve_clip_gives_each_half_its_stretch_of_the_curve() {
         let (mut session, track) = session();
         let mut segment = Segment::new("a", "media", TimeRange::new(0, 4_000_000));

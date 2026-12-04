@@ -5,6 +5,7 @@ use crate::clip::{Clip, UniformScale};
 use crate::enums::{SegmentSource, TrackAttribute};
 use crate::id::{MaterialId, SegmentId};
 use crate::keyframe::CommonKeyframeGroup;
+use crate::materials::{MaterialRef, Materials};
 use crate::template_mark::TemplateMark;
 use crate::time::TimeRange;
 
@@ -203,6 +204,20 @@ pub struct Segment {
 }
 
 impl Segment {
+    /// Whether the clip meets its source range last frame first.
+    ///
+    /// A video with a reversed file of its own plays that file forward.
+    #[must_use]
+    pub fn plays_backward(&self, materials: &Materials) -> bool {
+        if !self.reverse {
+            return false;
+        }
+        match materials.get(self.material_id.as_str()) {
+            Some(MaterialRef::Video(video)) => video.reverse_path.is_empty(),
+            _ => true,
+        }
+    }
+
     pub fn new(
         id: impl Into<SegmentId>,
         material_id: impl Into<MaterialId>,

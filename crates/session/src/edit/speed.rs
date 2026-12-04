@@ -122,7 +122,15 @@ fn write_curve(
         .iter()
         .position(|speed| refs.iter().any(|material_id| material_id == &speed.id))
     {
-        let material = &mut draft.materials.speeds[index];
+        // A copy or a split points at the same curve; the others keep theirs.
+        let shared = draft.materials.speeds[index].id.clone();
+        let own = super::own::own(draft, track_index, segment_index, &shared)?;
+        let material = draft
+            .materials
+            .speeds
+            .iter_mut()
+            .find(|speed| speed.id == own)
+            .ok_or(EditError::MissingMaterial)?;
         material.mode = SpeedMode::Curve;
         let curve = material.curve_speed.get_or_insert_with(CurveSpeed::default);
         curve.speed_points = points.to_vec();

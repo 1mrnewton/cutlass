@@ -337,6 +337,21 @@ fn a_mask_on_a_row_that_takes_none_says_where_masks_go() {
         "a mask goes on a clip on a video or sticker row, and this clip is on a text row; put \
          it in a compound (create_compound) and mask that"
     );
+    // What the refusal says to do is taken.
+    apply(
+        &mut session,
+        &format!(
+            r#"[{{"op":"create_compound","segment_ids":["t"],"segment_id":"t-group","material_id":"t-group-draft"}},
+                {{"op":"add_mask","segment_id":"t-group","material_id":"t-mask","mask":{mask}}}]"#
+        ),
+    );
+    let masked = clip(&session, "t-group");
+    assert!(
+        masked
+            .extra_material_refs
+            .iter()
+            .any(|id| id.as_str() == "t-mask")
+    );
 }
 
 #[test]

@@ -37,7 +37,7 @@ const MAX_SAMPLES_PER_FRAME: u32 = 480_000;
 
 /// The most times a loudness target measures the limited mix again to
 /// correct its gain.
-const LOUDNESS_PASSES: usize = 5;
+const LOUDNESS_PASSES: usize = 8;
 
 /// One evaluated picture: its time and the canvas size it was drawn at.
 /// The pixels go to the encoder and are not kept, so a long export holds
@@ -393,9 +393,9 @@ where
 /// mix is measured as it sums, the gain found, and the mix measured again
 /// through that gain and the limiter, which takes some loudness off the
 /// peaks; the gain is raised by what was lost, up to [`LOUDNESS_PASSES`]
-/// times, until it lands within 0.1 LU. A mix too short or too quiet to read (no
-/// integrated loudness) is left at 0 dB, and no gain is past
-/// [`MAX_LOUDNESS_GAIN`].
+/// times, until it lands within 0.1 LU; the gain that landed nearest is
+/// the one taken. A mix too short or too quiet to read (no integrated
+/// loudness) is left at 0 dB, and no gain is past [`MAX_LOUDNESS_GAIN`].
 fn loudness_gain<F>(
     draft: &Draft,
     request: &ExportRequest,
@@ -424,6 +424,8 @@ where
     // takes more off the peaks: the next gain follows the slope the last
     // two passes found (a secant step), never steeper than one.
     let mut last = (0.0, loudness);
+    // The gain that measured nearest the target, and how far off it was.
+    let mut best: Option<(f64, f64)> = None;
     for _ in 0..LOUDNESS_PASSES {
         let Some(limited) = read(measure_mastered(
             draft, request, settings, gain, audio, None,
@@ -431,6 +433,9 @@ where
             break;
         };
         let short = target - limited;
+        if best.is_none_or(|(_, off)| short.abs() < off) {
+            best = Some((gain, short.abs()));
+        }
         if short.abs() < 0.1 {
             break;
         }
@@ -442,7 +447,7 @@ where
         last = (gain, limited);
         gain = (gain + short / slope).min(MAX_LOUDNESS_GAIN);
     }
-    Ok(gain)
+    Ok(best.map_or(gain, |(gain, _)| gain))
 }
 
 /// `pcm`'s samples as floats at full scale 1.0.
@@ -2431,6 +2436,23 @@ mod tests {
             assert_eq!(read.true_peak, levels.true_peak);
             assert!(gain_db > 0.0, "{gain_db}");
         }
+    }
+
+    #[test]
+    fn a_target_under_a_low_ceiling_takes_the_gain_that_measured_nearest() {
+        // The peaky mix under a low ceiling: most of its bursts are
+        // limited away, so each dB of gain adds far less loudness, and the
+        // gain the search keeps is one it measured, not an untried step.
+        let draft = sound_draft(&["peaky"], 1.0, 4);
+        let request = mastered_request(4, Some(-6.0), Some(-14.0));
+        let levels = levels_of(&exported_sound(&draft, &request));
+        let integrated = levels.integrated.expect("read");
+        assert!((integrated + 14.0).abs() < 0.2, "{integrated:.2} LUFS");
+        assert!(
+            db(levels.true_peak) <= -5.99,
+            "{} dBTP",
+            db(levels.true_peak)
+        );
     }
 
     #[test]

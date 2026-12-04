@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 
 use cutlass_model::{
     AnimType, CommonKeyframeGroup, Cover, Crop, FreezeInfo, MaterialAudio, MaterialDraft,
-    MaterialId, MaterialTransition, MaterialVideo, Micros, Segment, SegmentId, ShapeKind,
-    ShapePoint, SpeedPoint, TemplateMark, TimeRange, TrackId, TrackType, WordColumns,
+    MaterialId, MaterialTransition, MaterialVideo, MatteMode, Micros, Segment, SegmentId,
+    ShapeKind, ShapePoint, SpeedPoint, TemplateMark, TimeRange, TrackId, TrackType, WordColumns,
 };
 
 /// A media record stored in the library. A segment places it later.
@@ -301,6 +301,19 @@ pub enum Request {
     /// smeared at each frame, 0 for none, up to 4. A clip that stands
     /// still stays sharp.
     SetMoveBlur { segment_id: SegmentId, frames: f64 },
+    /// Show the clip only where another picture clip of the same timeline,
+    /// `source_id`, is drawn: by its coverage or its brightness, inverted
+    /// with `invert`. That clip is then not drawn on its own. `None` takes
+    /// the matte off.
+    SetMatte {
+        segment_id: SegmentId,
+        #[serde(default)]
+        source_id: Option<SegmentId>,
+        #[serde(default)]
+        mode: MatteMode,
+        #[serde(default)]
+        invert: bool,
+    },
     /// Set the segment gain. This is not mute, solo, or a fade.
     SetVolume { segment_id: SegmentId, volume: f64 },
     /// Store fade-in and fade-out durations. The segment volume stays.

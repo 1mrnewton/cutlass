@@ -28,6 +28,7 @@ mod magnet;
 mod mark;
 mod mask;
 pub mod masks;
+mod matte;
 mod mirror;
 mod move_segment;
 mod name;
@@ -198,6 +199,10 @@ pub enum EditError {
     /// A move blur is not finite or is outside zero to its most frames,
     /// or the clip is a sound or an effect, which has no picture to move.
     MoveBlur,
+    /// A matte's source is the clip itself, is not a clip of this
+    /// timeline, or one of the two has no picture (a sound, an effect, a
+    /// filter, an adjustment layer or a camera).
+    Matte,
     /// A key's time is outside its clip, or the clip's keys do not read.
     KeyTime,
     /// No key is at that time.
@@ -388,6 +393,9 @@ impl std::fmt::Display for EditError {
             Self::Opacity => "the opacity is outside 0 to 1",
             Self::MoveBlur => {
                 "the move blur is outside 0 to 4 frames, or the clip has no picture to move"
+            }
+            Self::Matte => {
+                "a matte must be another picture clip on this timeline, and only a picture clip takes one"
             }
             Self::KeyTime => "the key's time is outside its clip",
             Self::NoKey => "no key is at that time",
@@ -607,6 +615,12 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
         Request::SetMoveBlur { segment_id, frames } => {
             placement::set_move_blur(draft, segment_id, *frames)
         }
+        Request::SetMatte {
+            segment_id,
+            source_id,
+            mode,
+            invert,
+        } => matte::set_matte(draft, segment_id, source_id.as_ref(), *mode, *invert),
         Request::SetVolume { segment_id, volume } => volume::set_volume(draft, segment_id, *volume),
         Request::SetFade {
             segment_id,

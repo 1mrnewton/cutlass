@@ -198,6 +198,9 @@ impl std::fmt::Display for ShellError {
             Self::Edit(EditError::Opacity) => {
                 formatter.write_str("the opacity must be from zero to one")
             }
+            Self::Edit(EditError::MoveBlur) => {
+                formatter.write_str("the move blur must be from zero to four frames")
+            }
             Self::Edit(EditError::NotText) => formatter.write_str("a text style belongs on text"),
             Self::Edit(EditError::TextSize) => {
                 formatter.write_str("the text size must be greater than zero and at most 512")
@@ -410,6 +413,8 @@ pub struct Inspection {
     /// The Blend switch: off, the clip is drawn solid and normal, its
     /// opacity and blend kept.
     pub blend_on: bool,
+    /// How many frames of its own travel the clip is blurred along.
+    pub move_blur: f64,
     pub rotation: f64,
     pub transform_x: f64,
     pub transform_y: f64,
@@ -5541,6 +5546,7 @@ impl Shell {
             scale_y,
             uniform_scale: segment.uniform_scale.on,
             blend_on: !segment.blend_off,
+            move_blur: segment.move_blur,
             rotation: keyed.map_or(segment.clip.rotation, |pose| pose.rotation),
             transform_x: keyed.map_or(segment.clip.transform.x, |pose| pose.x),
             transform_y: keyed.map_or(segment.clip.transform.y, |pose| pose.y),
@@ -7760,6 +7766,14 @@ impl Shell {
             segment_id,
             opacity,
         })
+    }
+
+    /// Blur the selected picture along its own movement, `frames` of
+    /// travel at each frame; 0 takes it off. One undo step.
+    pub fn set_move_blur(&mut self, frames: f64) -> Result<(), ShellError> {
+        let segment_id = self.picture_segment("a move blur belongs on a picture")?;
+        self.refuse_locked(&segment_id)?;
+        self.apply(Request::SetMoveBlur { segment_id, frames })
     }
 
     /// The selected clip is a picture or a sound, so its fade can change.
@@ -18445,6 +18459,23 @@ mod tests {
             "the opacity must be from zero to one"
         );
         assert_eq!(desktop.inspection().unwrap().opacity, 0.0);
+
+        // A move blur is the picture's too, in frames of its travel.
+        assert_eq!(desktop.inspection().unwrap().move_blur, 0.0);
+        desktop.set_move_blur(1.5).unwrap();
+        assert_eq!(desktop.inspection().unwrap().move_blur, 1.5);
+        assert_eq!(
+            desktop.set_move_blur(4.5).unwrap_err().to_string(),
+            "the move blur must be from zero to four frames"
+        );
+        desktop.undo().unwrap();
+        assert_eq!(desktop.inspection().unwrap().move_blur, 0.0);
+        desktop.select(Some(SegmentId::new("tone")));
+        assert_eq!(
+            desktop.set_move_blur(1.0).unwrap_err().to_string(),
+            "a move blur belongs on a picture"
+        );
+        desktop.select(Some(SegmentId::new("picture")));
 
         let main = desktop.draft().unwrap().tracks[0].id.clone();
         desktop

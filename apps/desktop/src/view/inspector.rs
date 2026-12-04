@@ -967,6 +967,20 @@ fn flat_placement(
         if keys.is_some() {
             ease_rows(shell, ui, state, &EASED_PARTS);
         }
+        // How much of its own travel smears the clip: 100% is a frame's.
+        let blur = (inspection.move_blur * 100.0).round();
+        let most = cutlass_model::MAX_MOVE_BLUR * 100.0;
+        if let Some(value) = slider(
+            ui,
+            state,
+            "move-blur",
+            "Move blur",
+            blur,
+            0.0..=most,
+            percent,
+        ) {
+            send(shell, |shell| shell.set_move_blur(value / 100.0));
+        }
         if rotate_label == Some("Rotate") {
             use cutlass_editor::StageAlign;
             let aims = [

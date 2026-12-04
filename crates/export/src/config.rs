@@ -316,6 +316,26 @@ pub(crate) fn check_audio(audio: &AudioExport) -> Result<(), ExportError> {
     Ok(())
 }
 
+/// The video step an export takes when none is named: the canvas's own
+/// short side when it is one of [`VIDEO_SHORT_SIDES`], else the next step
+/// up, so nothing of the canvas is lost; a canvas past the last step takes
+/// the last. A canvas that is not a picture takes 1080.
+#[must_use]
+pub fn canvas_short_side(canvas_w: i32, canvas_h: i32) -> u32 {
+    let short = canvas_w.min(canvas_h);
+    let Ok(short) = u32::try_from(short) else {
+        return 1080;
+    };
+    if short == 0 {
+        return 1080;
+    }
+    VIDEO_SHORT_SIDES
+        .iter()
+        .copied()
+        .find(|step| *step >= short)
+        .unwrap_or(VIDEO_SHORT_SIDES[VIDEO_SHORT_SIDES.len() - 1])
+}
+
 /// Output size for a canvas and a short-side step.
 ///
 /// The shorter canvas edge becomes `short_side`; a square canvas is
@@ -375,8 +395,8 @@ fn scale_edge(long: u32, short: u32, short_side: u32) -> Result<u32, ExportError
 #[cfg(test)]
 mod tests {
     use super::{
-        AudioExport, ExportError, ExportRequest, GIF_SHORT_SIDES, VIDEO_SHORT_SIDES, coded_size,
-        output_size, validate,
+        AudioExport, ExportError, ExportRequest, GIF_SHORT_SIDES, VIDEO_SHORT_SIDES,
+        canvas_short_side, coded_size, output_size, validate,
     };
     use cutlass_codec::{CodecId, ContainerId};
     use cutlass_model::{FrameRate, TimeRange};
@@ -513,6 +533,34 @@ mod tests {
         assert_eq!(output_size(i32::MAX, 1, 4320), Err(ExportError::Limit));
         assert_eq!(output_size(16_384, 4320, 4320), Ok((16_384, 4320)));
         assert_eq!(output_size(3800, 1000, 4320), Err(ExportError::Limit));
+    }
+
+    #[test]
+    fn with_no_step_named_the_canvas_keeps_its_own_size() {
+        for ((width, height), side, size) in [
+            // A canvas on a step exports at its own size.
+            ((1280, 720), 720, (1280, 720)),
+            ((1272, 720), 720, (1272, 720)),
+            ((1920, 1080), 1080, (1920, 1080)),
+            ((1080, 1920), 1080, (1080, 1920)),
+            ((3840, 2160), 2160, (3840, 2160)),
+            // Between steps, the next one up.
+            ((1000, 562), 720, (1281, 720)),
+            ((300, 300), 480, (480, 480)),
+            ((1080, 1350), 1080, (1080, 1350)),
+            // Past the last step, the last.
+            ((10_000, 5_000), 4320, (8640, 4320)),
+        ] {
+            assert_eq!(canvas_short_side(width, height), side, "{width}x{height}");
+            assert_eq!(
+                output_size(width, height, side),
+                Ok(size),
+                "{width}x{height}"
+            );
+        }
+        // A canvas that is not a picture takes the old default.
+        assert_eq!(canvas_short_side(0, 720), 1080);
+        assert_eq!(canvas_short_side(-5, 720), 1080);
     }
 
     #[test]

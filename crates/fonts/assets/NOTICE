@@ -151,4 +151,40 @@ jetbrainsmono/
   full license is jetbrainsmono/OFL.txt.
   From ofl/jetbrainsmono: JetBrainsMono[wght].ttf.
 
+pressstart2p/
+  Press Start 2P, by CodeMan38.
+  Licensed under the SIL Open Font License, Version 1.1. The
+  full license is pressstart2p/OFL.txt.
+  From ofl/pressstart2p: PressStart2P-Regular.ttf.
+  Fetched on 4 December 2026 at the same commit.
+  SHA-256 034c77f1f05ec89421e4a63f0e3a4ca1ecf852cc6d2bf611f126f275728e017d
+  PressStart2P-Regular.ttf
+  SHA-256 705960c3281a5765ecc0b59bd4ed7ca59eed165748076bc2fc3e8fdbfeb944b0
+  OFL.txt
+
+Faces for signs, not offered for titles: a character no title face has
+is looked for in them last.
+
+notosanssymbols2/
+  Noto Sans Symbols 2, by Google.
+  Licensed under the SIL Open Font License, Version 1.1. The
+  full license is notosanssymbols2/OFL.txt.
+  From ofl/notosanssymbols2: NotoSansSymbols2-Regular.ttf.
+  Fetched on 4 December 2026 at the same commit.
+  SHA-256 7d5fb73b7ca67a6798101741f5d280a3d016a56a197afcd4199dbb57b4b82a21
+  NotoSansSymbols2-Regular.ttf
+  SHA-256 b118dd41337806a5d4797052c77caf3bd096aed783e5eb21b4d11154351e1ac0
+  OFL.txt
+
+notosansmath/
+  Noto Sans Math, by Google.
+  Licensed under the SIL Open Font License, Version 1.1. The
+  full license is notosansmath/OFL.txt.
+  From ofl/notosansmath: NotoSansMath-Regular.ttf.
+  Fetched on 4 December 2026 at the same commit.
+  SHA-256 3f495fe933c06786e4d5f6d86b8ee70b6753a68ee3b9d87528726de0f6e2c47d
+  NotoSansMath-Regular.ttf
+  SHA-256 403a95275b469061b7d4371c328e0ada3bc7d63328abe2e88aad5cd243b2fe21
+  OFL.txt
+
 Cutlass credits every family in its Licenses window.

@@ -31,9 +31,17 @@ pub fn files() -> impl Iterator<Item = (&'static str, &'static [u8])> {
         .flat_map(|family| family.files.iter().copied())
 }
 
+/// The files of the faces a character is looked for in when no title
+/// face has it, by name, in the order they are looked in.
+pub fn symbol_files() -> impl Iterator<Item = (&'static str, &'static [u8])> {
+    SYMBOLS
+        .iter()
+        .flat_map(|family| family.files.iter().copied())
+}
+
 /// The families, plain text faces first, then faces for headlines, then
-/// faces with serifs, then script and display faces, and a face of one
-/// width.
+/// faces with serifs, then script and display faces, a face of one
+/// width, and a face drawn in square pixels.
 pub const FAMILIES: &[Family] = &[
     Family {
         name: "Inter",
@@ -345,11 +353,53 @@ pub const FAMILIES: &[Family] = &[
             include_bytes!("../assets/jetbrainsmono/JetBrainsMono[wght].ttf"),
         )],
     },
+    Family {
+        name: "Press Start 2P",
+        author: "CodeMan38",
+        license: "SIL Open Font License 1.1",
+        link: "https://fonts.google.com/specimen/Press+Start+2P",
+        text: include_str!("../assets/pressstart2p/OFL.txt"),
+        files: &[(
+            "PressStart2P-Regular.ttf",
+            include_bytes!("../assets/pressstart2p/PressStart2P-Regular.ttf"),
+        )],
+    },
+];
+
+/// Faces that are not offered for titles: they hold signs and pictures
+/// (scissors, notes of music, arrows, ticks, the command key) that the
+/// title faces lack, and a letter no other face draws is looked for in
+/// them last, so every system has them.
+pub const SYMBOLS: &[Family] = &[
+    Family {
+        name: "Noto Sans Symbols 2",
+        author: "Google",
+        license: "SIL Open Font License 1.1",
+        link: "https://fonts.google.com/noto/specimen/Noto+Sans+Symbols+2",
+        text: include_str!("../assets/notosanssymbols2/OFL.txt"),
+        files: &[(
+            "NotoSansSymbols2-Regular.ttf",
+            include_bytes!("../assets/notosanssymbols2/NotoSansSymbols2-Regular.ttf"),
+        )],
+    },
+    // Its arrows, notes of music and signs of sums are the ones the face
+    // above lacks.
+    Family {
+        name: "Noto Sans Math",
+        author: "Google",
+        license: "SIL Open Font License 1.1",
+        link: "https://fonts.google.com/noto/specimen/Noto+Sans+Math",
+        text: include_str!("../assets/notosansmath/OFL.txt"),
+        files: &[(
+            "NotoSansMath-Regular.ttf",
+            include_bytes!("../assets/notosansmath/NotoSansMath-Regular.ttf"),
+        )],
+    },
 ];
 
 #[cfg(test)]
 mod tests {
-    use super::{FAMILIES, files};
+    use super::{FAMILIES, SYMBOLS, files, symbol_files};
 
     /// The letters Ghana's languages add to the Latin of English, small
     /// and capital: open e and o, eng, the hooked d and f, gamma, and the
@@ -358,12 +408,12 @@ mod tests {
 
     #[test]
     fn every_file_is_a_face_with_outlines_and_every_family_has_its_license() {
-        assert_eq!(FAMILIES.len(), 24);
-        assert_eq!(files().count(), 33);
+        assert_eq!(FAMILIES.len(), 25);
+        assert_eq!(files().count(), 34);
         let mut names: Vec<&str> = files().map(|(name, _)| name).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 33, "a file name is used twice");
+        assert_eq!(names.len(), 34, "a file name is used twice");
         let mut bytes = 0;
         for family in FAMILIES {
             assert!(!family.author.is_empty(), "{}", family.name);
@@ -426,6 +476,84 @@ mod tests {
             .map(|family| family.name)
             .collect();
         assert_eq!(complete, COMPLETE);
+    }
+
+    /// The signs films and menus reach for that the title faces lack:
+    /// scissors, a note and two notes of music, arrows both ways, a half
+    /// filled circle, undo and redo, a stopwatch, a boxed plus, the
+    /// command key, a tick, and arrows right and up.
+    const SIGNS: &str = "\u{2702}\u{266A}\u{266B}\u{21C4}\u{25D0}\u{21B6}\u{21B7}\u{23F1}\u{229E}\u{2318}\u{2713}\u{2192}\u{2191}";
+
+    #[test]
+    fn the_symbol_faces_draw_the_signs_and_carry_their_licenses() {
+        assert_eq!(symbol_files().count(), 2);
+        let mut bytes = 0;
+        for family in SYMBOLS {
+            assert!(family.text.contains("SIL OPEN FONT LICENSE Version 1.1"));
+            assert!(family.link.starts_with("https://"));
+            for (name, file) in family.files {
+                bytes += file.len();
+                assert!(
+                    cutlass_font::read(file).expect(name).has_outlines(),
+                    "{name}"
+                );
+            }
+        }
+        assert!(bytes < 3 * 1024 * 1024, "{bytes} bytes");
+        // Every sign is drawn by one of them, and none by a title face's
+        // whole set: these faces are why the signs show.
+        for sign in SIGNS.chars() {
+            let drawn = symbol_files().any(|(_, file)| {
+                let face = cutlass_font::read(file).expect("face");
+                face.glyph_id(sign)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|glyph| face.outline(glyph).is_ok())
+            });
+            assert!(drawn, "no face draws U+{:04X}", u32::from(sign));
+        }
+        let titled = SIGNS.chars().filter(|sign| {
+            files().any(|(_, file)| {
+                matches!(
+                    cutlass_font::read(file).expect("face").glyph_id(*sign),
+                    Ok(Some(_))
+                )
+            })
+        });
+        assert!(titled.count() < SIGNS.chars().count());
+        // A symbol face is not offered for titles.
+        for (name, _) in symbol_files() {
+            assert!(files().all(|(title, _)| title != name), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_pixel_face_is_drawn_in_square_pixels() {
+        let (_, file) = files()
+            .find(|(name, _)| *name == "PressStart2P-Regular.ttf")
+            .expect("shipped");
+        let face = cutlass_font::read(file).expect("face");
+        // Its letters are straight edges whose corners sit on a grid an
+        // eighth of an em wide, as a face of pixels has.
+        let grid = f32::from(face.units_per_em()) / 8.0;
+        let on_grid = |value: f32| {
+            let cells = value / grid;
+            (cells - cells.round()).abs() < 1e-3
+        };
+        for letter in ['A', 'g', '5', 'W'] {
+            let glyph = face.glyph_id(letter).ok().flatten().expect("letter");
+            let outline = face.outline(glyph).expect("outline");
+            assert!(!outline.contours.is_empty(), "{letter}");
+            for contour in &outline.contours {
+                assert!(on_grid(contour.x) && on_grid(contour.y), "{letter}");
+                for segment in &contour.segments {
+                    let cutlass_font::Segment::Line { x, y } = *segment else {
+                        panic!("{letter} has a curve");
+                    };
+                    assert!(on_grid(x) && on_grid(y), "{letter}: {x} {y}");
+                }
+            }
+        }
     }
 
     /// The families every file of which draws all of [`GHANA`].

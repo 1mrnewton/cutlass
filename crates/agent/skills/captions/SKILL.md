@@ -11,7 +11,7 @@ Run speech recognition with speech.start and speech.poll. Query the draft. Write
 4. Write every line in one draft.apply:
    - add_subtitles puts them on a new text lane (its track_id must not exist yet). Each cue has new segment_id and material_id, target {start, duration} in microseconds on the timeline, and words {start_time, end_time, text} with times in MILLISECONDS from the cue's own start. Cues must not overlap. face is a font file such as Inter[opsz,wght].ttf.
    - add_caption, once a line, ties a caption to the spoken clip (source_id) so it moves and is cut with it; span {start, duration} is the line's stretch inside that clip.
-5. Look. set_caption_style gives karaoke, highlight, pop, word-by-word, one-word, neon, bold-box, fade, rise, tilt (the spoken word tilts in), line-sweep (lights the line being said), pill (one box behind the line), wave, letters (letter by letter), keyword-punch (marked words big and red), jelly, slam (one word slams in), drop or focus (the rest dimmed). set_position places it (y -0.7 is low on the frame), set_text_size sizes it.
+5. Look. set_caption_style gives karaoke, highlight, pop, word-by-word, one-word, neon, bold-box, fade, rise, tilt (the spoken word tilts in), line-sweep (lights the line being said), pill (one box behind the line), wave, letters (letter by letter), keyword-punch (marked words big and red), jelly, slam (one word slams in), drop, focus (the rest dimmed) or new-word (words appear as said, the newest in orange until the next). set_position places it (y -0.7 is low on the frame), set_text_size sizes it.
 6. Read one back with draft.query "segment <id>".
 
 draft.query "ops add_subtitles add_caption set_caption_style" shows the exact JSON.

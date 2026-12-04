@@ -127,6 +127,9 @@ const fn limits(words_per_line: usize, lines_per_page: usize) -> PageLimits {
 
 const YELLOW: [f64; 4] = color(0xFF, 0xE1, 0x4A, 1.0);
 
+/// The colour a new word arrives in before it settles to the caption's own.
+const ORANGE: [f64; 4] = color(0xFF, 0x8A, 0x3D, 1.0);
+
 /// The box a pill line draws behind its line.
 const PILL: [f64; 4] = color(0x14, 0x14, 0x18, 0.85);
 
@@ -141,7 +144,7 @@ const WAVING: WordLook = WordLook {
 };
 
 /// The styles, in the order the panel shows them.
-pub static CAPTION_STYLES: [CaptionStyle; 20] = [
+pub static CAPTION_STYLES: [CaptionStyle; 21] = [
     CaptionStyle {
         key: "classic",
         name: "Classic",
@@ -444,6 +447,17 @@ pub static CAPTION_STYLES: [CaptionStyle; 20] = [
         keyword: None,
         line: None,
     },
+    CaptionStyle {
+        key: "new-word",
+        name: "New word",
+        limits: limits(6, 2),
+        unread: ink(color(0xFF, 0xFF, 0xFF, 0.0)),
+        reading: ink(ORANGE),
+        read: PLAIN,
+        hold: true,
+        keyword: None,
+        line: None,
+    },
 ];
 
 /// The style stored as `key`, if it is one.
@@ -695,5 +709,27 @@ mod tests {
         assert!((rise.reading.sample(5).unwrap().position_y + 15.0).abs() < 1e-9);
         let highlight = caption_style("highlight").unwrap().styles(64.0);
         assert_eq!(highlight.reading.sample(0).unwrap().background.alpha, 1.0);
+    }
+
+    #[test]
+    fn a_new_word_arrives_coloured_and_settles_to_the_captions_own() {
+        let style = caption_style("new-word").unwrap();
+        assert!(style.hold);
+        let looks = style.styles(64.0);
+        // A word not yet said is not drawn.
+        assert_eq!(looks.unread.sample(0).unwrap().color.alpha, 0.0);
+        // The word being said is orange, at its own size and place.
+        let reading = looks.reading.sample(0).unwrap();
+        assert_eq!(reading.color.alpha, 1.0);
+        assert_eq!(reading.color.red, 1.0);
+        assert!((reading.color.green - f64::from(0x8A_u8) / 255.0).abs() < 1e-9);
+        assert!((reading.color.blue - f64::from(0x3D_u8) / 255.0).abs() < 1e-9);
+        assert_eq!(reading.scale_x, 1.0);
+        assert!(!looks.reading.from_word_start);
+        // A word already said takes the caption's own colour.
+        assert_eq!(
+            looks.read.sample(0).unwrap(),
+            crate::SampledStyle::identity()
+        );
     }
 }

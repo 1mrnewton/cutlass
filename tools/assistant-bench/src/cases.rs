@@ -487,7 +487,9 @@ fn clip_question(outcome: &Outcome) -> Result<(), String> {
     unchanged(outcome)?;
     let answer = outcome.answer.to_lowercase();
     let count = answer.contains('3') || answer.contains("three");
-    need(count && answer.contains("market"), || {
+    // The clip may be named by its file or by its id.
+    let longest = answer.contains("market") || answer.contains("seg-2");
+    need(count && longest, || {
         format!(
             "the answer does not say three clips and the market one: {:?}",
             outcome.answer

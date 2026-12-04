@@ -27,7 +27,7 @@ mod stretch;
 pub use align::{Alignment, ENVELOPE_RATE, Envelope, align};
 pub use downmix::{downmix, downmix_into};
 pub use fade::{FadeCurve, FadeSpan, fade, fade_window};
-pub use limit::{Limiter, MAX_CEILING_DB, MIN_CEILING_DB, limit};
+pub use limit::{LOSSY_HEADROOM_DB, Limiter, MAX_CEILING_DB, MIN_CEILING_DB, limit, lossy_ceiling};
 pub use meter::{Levels, Meter, channel_weight};
 pub use resample::resample;
 pub use stretch::stretch;

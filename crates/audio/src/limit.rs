@@ -148,6 +148,21 @@ pub const MAX_CEILING_DB: f32 = 0.0;
 /// The lowest ceiling a [`Limiter`] takes, in dB under full scale.
 pub const MIN_CEILING_DB: f32 = -24.0;
 
+/// How much lower than the ceiling a mix a lossy encoder codes is limited,
+/// in dB. Coding adds error that rides on the peaks: a hot, dense mix
+/// limited to -1 dBTP came out of AAC at 128 to 320 kb/s, MP3 and Opus 0.3
+/// to 1.2 dB over it (true peak read by FFmpeg's `ebur128`), and limited
+/// 1.5 dB lower it stayed under.
+pub const LOSSY_HEADROOM_DB: f32 = 1.5;
+
+/// The ceiling, in dBTP, a [`Limiter`] runs at so a lossy file's true peak
+/// stays under `ceiling_db`: [`LOSSY_HEADROOM_DB`] lower, but never under
+/// [`MIN_CEILING_DB`].
+#[must_use]
+pub fn lossy_ceiling(ceiling_db: f32) -> f32 {
+    (ceiling_db - LOSSY_HEADROOM_DB).max(MIN_CEILING_DB)
+}
+
 /// A true-peak lookahead limiter over interleaved `f32` frames, pushed in
 /// pieces of any size.
 ///

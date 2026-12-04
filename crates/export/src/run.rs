@@ -2825,6 +2825,134 @@ mod tests {
             .collect()
     }
 
+    /// Two seconds of a full-scale 1 kHz sine, mono 16-bit at 48 kHz.
+    fn write_sine_wav(path: &std::path::Path) {
+        let rate = 48_000_u32;
+        let payload: Vec<u8> = (0..2 * rate)
+            .flat_map(|index| {
+                let phase = 2.0 * std::f64::consts::PI * 1_000.0 * f64::from(index) / 48_000.0;
+                ((phase.sin() * 32_767.0).round() as i16).to_le_bytes()
+            })
+            .collect();
+        let data = u32::try_from(payload.len()).expect("size");
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16_u32.to_le_bytes());
+        bytes.extend_from_slice(&1_u16.to_le_bytes());
+        bytes.extend_from_slice(&1_u16.to_le_bytes());
+        bytes.extend_from_slice(&rate.to_le_bytes());
+        bytes.extend_from_slice(&(rate * 2).to_le_bytes());
+        bytes.extend_from_slice(&2_u16.to_le_bytes());
+        bytes.extend_from_slice(&16_u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data.to_le_bytes());
+        bytes.extend_from_slice(&payload);
+        std::fs::write(path, bytes).expect("wav");
+    }
+
+    /// v24 and ten more of the film remakes: a hot mix played louder than
+    /// the movie carried it. The same draft and the same time give the
+    /// same mastered samples in playback and in a movie export (a lossy
+    /// codec: the limiter the headroom under the ceiling), with the
+    /// default ceiling and with a loudness target, whose gain the export
+    /// measures and playback is handed.
+    #[test]
+    fn playback_hears_the_mastered_mix_the_movie_export_writes() {
+        use cutlass_playback::{MixJob, PlayMastering, mastered_mix};
+
+        let root =
+            std::env::temp_dir().join(format!("cutlass-export-parity-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("root");
+        write_sine_wav(&root.join("sine.wav"));
+        let mut draft = color_draft(240, 135, 2_000_000);
+        draft.materials.audios.push(cutlass_model::MaterialAudio {
+            id: MaterialId::new("sine"),
+            path: "sine.wav".to_owned(),
+            duration: Micros(2_000_000),
+            ..cutlass_model::MaterialAudio::default()
+        });
+        // Twice full scale: 6 dB over.
+        push_sound(&mut draft, "sine", 2.0, 0, false);
+        {
+            let segment = &mut draft.tracks.last_mut().expect("audio").segments[0];
+            segment.target = TimeRange::new(0, 2_000_000);
+            segment.source_range = Some(TimeRange::new(0, 2_000_000));
+        }
+        let readers = wav_readers();
+        for loudness in [None, Some(-20.0)] {
+            draft.mastering.loudness = loudness;
+            let mut request = gif_request(TimeRange::new(0, 2_000_000));
+            request.audio = Some(AudioExport {
+                codec: CodecId::Opus,
+                sample_rate: 48_000,
+                channels: 2,
+                ceiling: draft.mastering.ceiling,
+                loudness,
+                ..audio_settings()
+            });
+            let gain = measure_sound(
+                &draft,
+                &request,
+                crate::file_audio(&readers, &draft, Some(&root)),
+                None,
+            )
+            .expect("measured")
+            .gain_db;
+            let mut mux = MuxDraft::new(
+                ContainerId::Isobmff,
+                MuxMode::Progressive,
+                IndexPlace::End,
+                Limits::standard(),
+            );
+            let exported: Vec<f32> = export_sound(
+                &draft,
+                &request,
+                &factory(),
+                &mut mux,
+                crate::file_audio(&readers, &draft, Some(&root)),
+                None,
+            )
+            .expect("exported")
+            .packets()
+            .iter()
+            .flat_map(samples_of)
+            .collect();
+            assert_eq!(exported.len(), 2 * 2 * 48_000);
+            let job = MixJob {
+                draft: draft.clone(),
+                revision: 0,
+                root: Some(root.clone()),
+                start: Micros(0),
+                end: Micros(2_000_000),
+                mastering: PlayMastering::of(&draft, gain),
+            };
+            let played = mastered_mix(&job, &readers, 2 * 48_000);
+            assert_eq!(played.len(), exported.len());
+            let apart = played
+                .iter()
+                .zip(&exported)
+                .fold(0.0_f32, |most, (a, b)| most.max((a - b).abs()));
+            assert!(apart < 1e-5, "{loudness:?}: {apart}");
+            // And it is mastered: under the ceiling the headroom lower.
+            let mut meter = cutlass_audio::Meter::new(48_000, &[1.0, 1.0]).expect("meter");
+            meter.push(&played).expect("measured");
+            let levels = meter.levels();
+            let peak = db(levels.true_peak);
+            assert!(peak <= -1.0 - f64::from(LOSSY_HEADROOM_DB) + 0.01, "{peak}");
+            match loudness {
+                // Held at the ceiling, not turned down whole.
+                None => assert!(peak > -3.0, "{peak}"),
+                Some(target) => {
+                    let heard = levels.integrated.expect("read");
+                    assert!((heard - f64::from(target)).abs() < 0.2, "{heard} {gain}");
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn file_audio_reads_each_clip_from_the_project_and_a_path_outside_is_silent() {
         let root =

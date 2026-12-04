@@ -2005,12 +2005,15 @@ impl PhoneHost {
 }
 
 /// What playback hears: the session draft, read from the project folder.
+/// The phones measure no loudness target yet, so a target plays at 0 dB;
+/// the limiter is the desktop's.
 fn program<'a>(commands: &'a Commands, project: &'a Project, preview: &'a Preview) -> Program<'a> {
     Program {
         draft: commands.session().draft(),
         revision: commands.revision(),
         root: Some(project.root()),
         readers: preview.readers(),
+        gain_db: 0.0,
     }
 }
 

@@ -12,6 +12,7 @@ use cutlass_eval::{Heard, ReaderFactory};
 use cutlass_model::{Draft, Micros};
 
 use crate::apple::{AudioGap, AudioHost, AudioOutput, RATE};
+use crate::master::PlayMastering;
 use crate::mixer::{MixJob, Mixer};
 use crate::preview::{PLAY_FRAMES, PreviewMix, preview_frames, queue_mix_peak};
 
@@ -32,6 +33,17 @@ pub struct Program<'a> {
     pub revision: u64,
     pub root: Option<&'a Path>,
     pub readers: &'a ReaderFactory,
+    /// The gain, in dB, that brings the whole mix to the project's
+    /// loudness target, measured by the shell; 0 with none or until known.
+    pub gain_db: f64,
+}
+
+impl Program<'_> {
+    /// How this program is mastered.
+    #[must_use]
+    pub fn mastering(&self) -> PlayMastering {
+        PlayMastering::of(self.draft, self.gain_db)
+    }
 }
 
 /// The playhead after one tick, and whether play is still running.
@@ -185,6 +197,7 @@ impl Transport {
             root: program.root.map(Path::to_path_buf),
             start: at,
             end,
+            mastering: program.mastering(),
         });
         self.stream = Some(Stream {
             start: at,
@@ -211,6 +224,7 @@ impl Transport {
                 readers: program.readers,
                 heard: &mut self.heard,
                 root: program.root,
+                mastering: program.mastering(),
             },
         );
     }
@@ -265,7 +279,10 @@ impl Transport {
         } else if wrapped && self.stream.is_some() {
             self.start(program, playhead, end);
         } else if self.stream.is_some() {
-            if self.mix_revision() != Some(program.revision) {
+            let mastering = self.mixer.as_ref().and_then(Mixer::mastering);
+            if self.mix_revision() != Some(program.revision)
+                || mastering != Some(program.mastering())
+            {
                 self.start(program, playhead, end);
             }
         } else {
@@ -433,6 +450,7 @@ mod tests {
             revision: session.revision(),
             root: None,
             readers,
+            gain_db: 0.0,
         }
     }
 

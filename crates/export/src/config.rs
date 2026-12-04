@@ -60,12 +60,7 @@ pub struct AudioExport {
 /// usual delivery ceiling, which leaves a lossy codec room to overshoot.
 pub const DEFAULT_CEILING: f32 = -1.0;
 
-/// How much lower than the ceiling the limiter holds a mix a lossy encoder
-/// codes, in dB. Coding adds error that rides on the peaks: a hot, dense
-/// mix limited to -1 dBTP came out of AAC at 128 to 320 kb/s, MP3 and
-/// Opus 0.3 to 1.2 dB over it (true peak read by FFmpeg's `ebur128`), and
-/// limited 1.5 dB lower it stayed under.
-pub const LOSSY_HEADROOM_DB: f32 = 1.5;
+pub use cutlass_audio::LOSSY_HEADROOM_DB;
 
 impl AudioExport {
     /// The ceiling the limiter runs at, in dBTP: the asked ceiling for PCM,
@@ -79,7 +74,7 @@ impl AudioExport {
             if lossless {
                 ceiling
             } else {
-                (ceiling - LOSSY_HEADROOM_DB).max(cutlass_audio::MIN_CEILING_DB)
+                cutlass_audio::lossy_ceiling(ceiling)
             }
         })
     }

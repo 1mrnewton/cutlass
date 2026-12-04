@@ -901,6 +901,11 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             opacity,
             style,
         } => shape::set_shape_stroke(draft, segment_id, color, [*width, *opacity], *style),
+        Request::SetShapeStrokeEnds {
+            segment_id,
+            cap,
+            join,
+        } => shape::set_shape_stroke_ends(draft, segment_id, *cap, *join),
         Request::SetShapeCorners { segment_id, radius } => {
             shape::set_shape_corners(draft, segment_id, radius)
         }

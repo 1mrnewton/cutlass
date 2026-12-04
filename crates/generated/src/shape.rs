@@ -18,7 +18,7 @@ use cutlass_lottie::{
     Paint, Pen, Scene, Stop, fill_edges, outline_length, outline_point, stroke_edges,
     trim_outlines,
 };
-use cutlass_model::{MaterialShape, SHAPE_ARROW, SHAPE_LINE};
+use cutlass_model::{MaterialShape, SHAPE_ARROW, SHAPE_LINE, StrokeCap, StrokeJoin};
 
 /// The widest or tallest picture a shape is drawn into. A shape whose
 /// picture would be larger is drawn at a lower density and shown at its
@@ -99,12 +99,12 @@ pub fn shape_scene(material: &MaterialShape, density: f64) -> Option<(Scene, f64
     };
     let pen = Pen {
         width: width * density,
-        cap: if material.border_line_style == 2 {
-            LineCap::Round
-        } else {
-            LineCap::Butt
+        cap: pen_cap(material),
+        join: match material.stroke_join.unwrap_or_default() {
+            StrokeJoin::Miter => LineJoin::Miter,
+            StrokeJoin::Round => LineJoin::Round,
+            StrokeJoin::Bevel => LineJoin::Bevel,
         },
-        join: LineJoin::Miter,
         miter_limit: MITER_LIMIT,
     };
     let dashes: Option<Vec<f64>> = match material.border_line_style {
@@ -204,6 +204,20 @@ pub fn shape_scene(material: &MaterialShape, density: f64) -> Option<(Scene, f64
         },
         density,
     ))
+}
+
+/// The ends of `material`'s stroke. A dot is a dash of no length, so a
+/// dotted stroke's dots are round unless its ends are square; a flat end
+/// would draw nothing.
+fn pen_cap(material: &MaterialShape) -> LineCap {
+    match (
+        material.stroke_cap.unwrap_or_default(),
+        material.border_line_style,
+    ) {
+        (StrokeCap::Square, _) => LineCap::Square,
+        (StrokeCap::Round, _) | (StrokeCap::Butt, 2) => LineCap::Round,
+        (StrokeCap::Butt, _) => LineCap::Butt,
+    }
 }
 
 /// The outline `material` is filled inside, its corners rounded, as cubics
@@ -763,6 +777,46 @@ mod tests {
         assert!(at(&round, 100.0 - arc, 100.0 - arc) > 200);
         // Its ends are not rounded: the stroke still reaches both.
         assert!(at(&round, -98.0, 100.0) > 200 && at(&round, 100.0, -98.0) > 200);
+    }
+
+    #[test]
+    fn a_stroke_takes_round_or_square_ends_and_round_or_bevelled_corners() {
+        // A 200 px line 20 px wide: a flat end stops at the end point, a
+        // round or square one reaches half the width past it.
+        let mut line = MaterialShape::preset("ln".into(), ShapeKind::Line, 200.0, 0.0);
+        line.border_width = 20.0;
+        line.border_color = "#ffffff".to_owned();
+        let past_end = |line: &MaterialShape, up: f64| {
+            let picture = drawn(line);
+            let x = (f64::from(picture.0) / 2.0 + 105.0).round() as u32;
+            let y = (f64::from(picture.1) / 2.0 - up).round() as u32;
+            pixel(&picture, x, y)[3]
+        };
+        assert!(past_end(&line, 0.0) < 10);
+        line.stroke_cap = Some(StrokeCap::Round);
+        assert!(past_end(&line, 0.0) > 240);
+        // Round: the corner of the end's square is clear.
+        assert!(past_end(&line, 9.0) < 60);
+        line.stroke_cap = Some(StrokeCap::Square);
+        assert!(past_end(&line, 0.0) > 240 && past_end(&line, 8.0) > 240);
+
+        // A square's top right corner, stroked 20 wide: a miter fills the
+        // corner's point, a bevel cuts it, a round join rounds it.
+        let mut square = MaterialShape::preset("sq".into(), ShapeKind::Rectangle, 200.0, 200.0);
+        square.color = String::new();
+        square.border_width = 20.0;
+        square.border_color = "#ffffff".to_owned();
+        let tip = |square: &MaterialShape| {
+            let picture = drawn(square);
+            let x = (f64::from(picture.0) / 2.0 + 108.0).round() as u32;
+            let y = (f64::from(picture.1) / 2.0 - 108.0).round() as u32;
+            pixel(&picture, x, y)[3]
+        };
+        assert!(tip(&square) > 240);
+        square.stroke_join = Some(StrokeJoin::Bevel);
+        assert!(tip(&square) < 10);
+        square.stroke_join = Some(StrokeJoin::Round);
+        assert!(tip(&square) < 10);
     }
 
     #[test]

@@ -626,6 +626,13 @@ pub enum Request {
         opacity: f64,
         style: i32,
     },
+    /// Draw the shape's stroke with `cap` ends (a line's two ends, a
+    /// trimmed stroke's ends and each dash) and `join` corners.
+    SetShapeStrokeEnds {
+        segment_id: SegmentId,
+        cap: cutlass_model::StrokeCap,
+        join: cutlass_model::StrokeJoin,
+    },
     /// Round the shape's corners by `radius` canvas pixels: one value for
     /// every corner, or one per corner. Zeros take the rounding off.
     SetShapeCorners {

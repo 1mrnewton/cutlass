@@ -274,6 +274,20 @@ impl Shell {
         self.apply_requests(&requests)
     }
 
+    /// Draw the selected shape's stroke with `cap` ends and `join` corners.
+    pub fn set_shape_stroke_ends(
+        &mut self,
+        cap: cutlass_model::StrokeCap,
+        join: cutlass_model::StrokeJoin,
+    ) -> Result<(), ShellError> {
+        let segment_id = self.shape_segment()?;
+        self.apply(Request::SetShapeStrokeEnds {
+            segment_id,
+            cap,
+            join,
+        })
+    }
+
     /// Switch the stroke on at its starting weight, or off.
     pub fn toggle_shape_stroke(&mut self) -> Result<(), ShellError> {
         let shape = self.shape().ok_or_else(not_shape)?;

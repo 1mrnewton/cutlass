@@ -8,7 +8,7 @@
 
 use cutlass_model::{
     MaterialShape, SHAPE_FILL, SHAPE_SHADOW, SHAPE_STROKE_WIDTH, ShapeGradient, ShapeKind,
-    ShapeStyleKey as Key,
+    ShapeStyleKey as Key, StrokeCap, StrokeJoin,
 };
 use egui::{ComboBox, Ui};
 
@@ -476,8 +476,74 @@ fn stroke(
                     shell.set_shape_stroke(&color, width, value, style)
                 });
             }
+            stroke_ends(shell, ui, shape);
         });
     });
+}
+
+/// The stroke's ends and corners, each picked from a list.
+fn stroke_ends(shell: &mut Shell, ui: &mut Ui, shape: &MaterialShape) {
+    let (cap, join) = (
+        shape.stroke_cap.unwrap_or_default(),
+        shape.stroke_join.unwrap_or_default(),
+    );
+    let picked_cap = pick_row(
+        ui,
+        "shape-stroke-cap",
+        "Ends",
+        cap,
+        &StrokeCap::ALL,
+        |cap| match cap {
+            StrokeCap::Butt => "Flat",
+            StrokeCap::Round => "Round",
+            StrokeCap::Square => "Square",
+        },
+    );
+    let picked_join = pick_row(
+        ui,
+        "shape-stroke-join",
+        "Corners",
+        join,
+        &StrokeJoin::ALL,
+        |join| match join {
+            StrokeJoin::Miter => "Pointed",
+            StrokeJoin::Round => "Round",
+            StrokeJoin::Bevel => "Cut",
+        },
+    );
+    if (picked_cap, picked_join) != (cap, join) {
+        send(shell, |shell| {
+            shell.set_shape_stroke_ends(picked_cap, picked_join)
+        });
+    }
+}
+
+/// A row with a list to pick one of `all` from, named by `name`; the one
+/// picked, or `current` when none is.
+fn pick_row<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    id: &str,
+    label: &str,
+    current: T,
+    all: &[T],
+    name: impl Fn(T) -> &'static str,
+) -> T {
+    let mut picked = current;
+    ui.horizontal(|ui| {
+        row_label(ui, label);
+        ComboBox::from_id_salt(id)
+            .width(ui.available_width())
+            .selected_text(name(current))
+            .show_ui(ui, |ui| {
+                for &each in all {
+                    ui.selectable_value(&mut picked, each, name(each));
+                }
+            })
+            .response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, label));
+    });
+    ui.add_space(ROW_GAP);
+    picked
 }
 
 fn corners(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &MaterialShape) {

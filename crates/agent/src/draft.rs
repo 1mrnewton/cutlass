@@ -756,6 +756,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetShapeFill { .. } => "set_shape_fill",
         Request::SetShapeGradient { .. } => "set_shape_gradient",
         Request::SetShapeStroke { .. } => "set_shape_stroke",
+        Request::SetShapeStrokeEnds { .. } => "set_shape_stroke_ends",
         Request::SetShapeCorners { .. } => "set_shape_corners",
         Request::ApplyGrade { .. } => "apply_grade",
         Request::SetGrade { .. } => "set_grade",

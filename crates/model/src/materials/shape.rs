@@ -174,8 +174,77 @@ pub struct MaterialShape {
         skip_serializing_if = "Option::is_none"
     )]
     pub trim: Option<ShapeTrim>,
+    /// How the stroke's open ends are drawn. None is a flat end at the
+    /// line's last point, as [`StrokeCap::Butt`].
+    #[serde(
+        default,
+        rename = "cutlass_stroke_cap",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub stroke_cap: Option<StrokeCap>,
+    /// How the stroke turns a sharp corner. None is a pointed corner, as
+    /// [`StrokeJoin::Miter`].
+    #[serde(
+        default,
+        rename = "cutlass_stroke_join",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub stroke_join: Option<StrokeJoin>,
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
+}
+
+/// How a stroke's open ends are drawn: at a line's two ends, a trimmed
+/// stroke's ends, and each dash.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StrokeCap {
+    /// Flat, at the end point.
+    #[default]
+    Butt,
+    /// A half circle past the end point.
+    Round,
+    /// A half square past the end point.
+    Square,
+}
+
+impl StrokeCap {
+    pub const ALL: [Self; 3] = [Self::Butt, Self::Round, Self::Square];
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Butt => "butt",
+            Self::Round => "round",
+            Self::Square => "square",
+        }
+    }
+}
+
+/// How a stroke turns a sharp corner.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StrokeJoin {
+    /// Pointed, cut flat when the point would reach too far.
+    #[default]
+    Miter,
+    /// Rounded about the corner.
+    Round,
+    /// Cut flat across the corner.
+    Bevel,
+}
+
+impl StrokeJoin {
+    pub const ALL: [Self; 3] = [Self::Miter, Self::Round, Self::Bevel];
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Miter => "miter",
+            Self::Round => "round",
+            Self::Bevel => "bevel",
+        }
+    }
 }
 
 /// The part of a shape's stroke that is drawn: from `start` to `end` of
@@ -543,6 +612,22 @@ mod tests {
             offset: 0.5,
         };
         assert!(reversed.is_whole());
+    }
+
+    #[test]
+    fn stroke_ends_and_corners_are_kept_only_when_set_and_read_back() {
+        let mut line = MaterialShape::preset("ln".into(), ShapeKind::Line, 320.0, 0.0);
+        let json = json_of(&line);
+        assert!(json.get("cutlass_stroke_cap").is_none());
+        assert!(json.get("cutlass_stroke_join").is_none());
+        line.stroke_cap = Some(StrokeCap::Round);
+        line.stroke_join = Some(StrokeJoin::Bevel);
+        let json = json_of(&line);
+        assert_eq!(json["cutlass_stroke_cap"], "round");
+        assert_eq!(json["cutlass_stroke_join"], "bevel");
+        let back: MaterialShape = serde_json::from_value(json).unwrap();
+        assert_eq!(back, line);
+        assert!(back.rest.is_empty());
     }
 
     #[test]

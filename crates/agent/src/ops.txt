@@ -248,6 +248,9 @@ set_shape_gradient: Run a shape's fill from its fill color to gradient.end "#rrg
 set_shape_stroke: Outline a shape width canvas pixels wide (0 to 256) in color "#rrggbb" (empty keeps its color) at opacity 0 to 1; style 0 solid, 1 dashed, 2 dotted; width 0 removes it.
 {"op":"set_shape_stroke","segment_id":"shape-1","color":"#ffffff","width":6.0,"opacity":1.0,"style":0}
 
+set_shape_stroke_ends: Set how a shape's stroke ends and turns: cap butt (flat at the end point, the default), round (a half circle past it) or square (a half square past it), for a line's two ends, a trimmed stroke's ends and each dash; join miter (pointed, the default), round or bevel (cut flat) at sharp corners. A dotted stroke's dots are round unless cap is square. Round caps make a ribbon drawn on with KFTypeShapeTrimEnd end soft and round.
+{"op":"set_shape_stroke_ends","segment_id":"shape-1","cap":"round","join":"round"}
+
 set_shape_corners: Round a shape's corners by radius in canvas pixels, one value for all corners or one per corner, each held to half the shorter side; zeros remove it.
 {"op":"set_shape_corners","segment_id":"shape-1","radius":[24.0]}
 

@@ -8,7 +8,7 @@
 
 use cutlass_model::{
     Draft, MaterialId, MaterialShape, SHAPE_SIZE, Segment, SegmentId, ShapeKind, ShapePoint,
-    TimeRange, TrackId, TrackType,
+    StrokeCap, StrokeJoin, TimeRange, TrackId, TrackType,
 };
 
 use super::{EditError, ensure_unlocked, locate};
@@ -199,6 +199,21 @@ pub fn set_shape_stroke(
     shape.border_width = width;
     shape.border_alpha = opacity;
     shape.border_line_style = style;
+    Ok(())
+}
+
+/// Draw the stroke with `cap` ends and `join` corners. The flat end and
+/// the pointed corner, which a shape has by default, are stored as none.
+pub fn set_shape_stroke_ends(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    cap: StrokeCap,
+    join: StrokeJoin,
+) -> Result<(), EditError> {
+    let index = own_shape(draft, segment_id)?;
+    let shape = &mut draft.materials.shapes[index];
+    shape.stroke_cap = (cap != StrokeCap::default()).then_some(cap);
+    shape.stroke_join = (join != StrokeJoin::default()).then_some(join);
     Ok(())
 }
 
@@ -434,6 +449,51 @@ mod tests {
             assert_eq!(refused, Err(EditError::ShapeStyle));
         }
         assert_eq!(draft, before);
+    }
+
+    #[test]
+    fn stroke_ends_and_corners_are_stored_and_the_defaults_leave_none() {
+        let mut session = crate::Session::open(placed(ShapeKind::Line));
+        let ends = |cap, join| crate::Request::SetShapeStrokeEnds {
+            segment_id: "seg".into(),
+            cap,
+            join,
+        };
+        session
+            .apply(0, &[ends(StrokeCap::Round, StrokeJoin::Bevel)])
+            .unwrap();
+        let shape = &session.draft().materials.shapes[0];
+        assert_eq!(shape.stroke_cap, Some(StrokeCap::Round));
+        assert_eq!(shape.stroke_join, Some(StrokeJoin::Bevel));
+        session
+            .apply(1, &[ends(StrokeCap::Butt, StrokeJoin::Miter)])
+            .unwrap();
+        let shape = &session.draft().materials.shapes[0];
+        assert_eq!((shape.stroke_cap, shape.stroke_join), (None, None));
+        // Undone in one step, back to round and bevel.
+        session.undo().unwrap();
+        assert_eq!(
+            session.draft().materials.shapes[0].stroke_cap,
+            Some(StrokeCap::Round)
+        );
+        // A clip that is not a shape is refused and the draft stays.
+        let before = session.draft().clone();
+        let refused = session.apply(
+            session.revision(),
+            &[crate::Request::SetShapeStrokeEnds {
+                segment_id: "missing".into(),
+                cap: StrokeCap::Square,
+                join: StrokeJoin::Round,
+            }],
+        );
+        assert!(refused.is_err());
+        assert_eq!(session.draft(), &before);
+        // From the assistant's JSON.
+        let request: crate::Request = serde_json::from_str(
+            r#"{"op":"set_shape_stroke_ends","segment_id":"seg","cap":"square","join":"round"}"#,
+        )
+        .unwrap();
+        assert_eq!(request, ends(StrokeCap::Square, StrokeJoin::Round));
     }
 
     #[test]

@@ -240,6 +240,14 @@ pub struct MaterialText {
         skip_serializing_if = "is_nothing"
     )]
     pub curve_radius: f64,
+    /// The letters drawn in the text color take a gradient in its place.
+    /// The app's own.
+    #[serde(
+        default,
+        rename = "cutlass_fill_gradient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub fill_gradient: Option<TextGradient>,
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
 }
@@ -247,6 +255,64 @@ pub struct MaterialText {
 /// The most a title's lines bend, in degrees of arc either way: a whole
 /// circle.
 pub const MAX_CURVE: f64 = 360.0;
+
+/// A gradient over a title's letters: its colors at their places, across
+/// the box the letters stand in at an angle, or out from its middle.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TextGradient {
+    /// Two or more, in order of `at`.
+    #[serde(default)]
+    pub stops: Vec<GradientStop>,
+    /// Which way a linear gradient runs, in degrees clockwise from left to
+    /// right, as a shape gradient's angle turns; from 0 to 360.
+    #[serde(default)]
+    pub angle: f64,
+    /// Out from the middle of the box to its corners rather than across.
+    #[serde(default)]
+    pub radial: bool,
+    #[serde(flatten, default)]
+    pub rest: Map<String, Value>,
+}
+
+/// One color of a gradient and where it lies.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GradientStop {
+    /// `#rrggbb` or `#rrggbbaa`.
+    pub color: String,
+    /// From 0 at the start to 1 at the end.
+    #[serde(default)]
+    pub at: f64,
+    #[serde(flatten, default)]
+    pub rest: Map<String, Value>,
+}
+
+impl TextGradient {
+    /// A gradient of `stops` at `angle`, or out from the middle.
+    #[must_use]
+    pub fn new(stops: Vec<GradientStop>, angle: f64, radial: bool) -> Self {
+        Self {
+            stops,
+            angle,
+            radial,
+            rest: Map::new(),
+        }
+    }
+}
+
+impl GradientStop {
+    /// `color` at `at`.
+    #[must_use]
+    pub fn new(color: &str, at: f64) -> Self {
+        Self {
+            color: color.to_owned(),
+            at,
+            rest: Map::new(),
+        }
+    }
+}
+
+/// The most colors a title's gradient has.
+pub const MAX_GRADIENT_STOPS: usize = 8;
 
 /// The farthest a ring's first line lies from its middle, in ems.
 pub const MAX_CURVE_RADIUS: f64 = 100.0;
@@ -406,6 +472,7 @@ impl Default for MaterialText {
             curve: 0.0,
             curve_fit: false,
             curve_radius: 0.0,
+            fill_gradient: None,
             rest: Map::new(),
         }
     }
@@ -580,6 +647,36 @@ pub fn write_font_features(features: &[([u8; 4], bool)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_gradient_is_kept_with_the_title_with_what_it_does_not_name() {
+        let mut text = MaterialText::new("t");
+        let plain = serde_json::to_value(&text).unwrap();
+        assert!(plain.get("cutlass_fill_gradient").is_none());
+        let read: MaterialText = serde_json::from_value(serde_json::json!({
+            "id": "t",
+            "cutlass_fill_gradient": {
+                "stops": [
+                    {"color": "#FF0000", "at": 0.0, "later": 1},
+                    {"color": "#0000FF80", "at": 1.0}
+                ],
+                "angle": 90.0,
+                "later": "kept"
+            }
+        }))
+        .unwrap();
+        let gradient = read.fill_gradient.clone().unwrap();
+        assert_eq!(gradient.stops.len(), 2);
+        assert_eq!(gradient.stops[1].color, "#0000FF80");
+        assert!(!gradient.radial);
+        let back = serde_json::to_value(&read).unwrap();
+        assert_eq!(back["cutlass_fill_gradient"]["later"], "kept");
+        assert_eq!(back["cutlass_fill_gradient"]["stops"][0]["later"], 1);
+        text.fill_gradient = Some(gradient);
+        let again: MaterialText =
+            serde_json::from_value(serde_json::to_value(&text).unwrap()).unwrap();
+        assert_eq!(again, text);
+    }
 
     #[test]
     fn a_ring_is_kept_with_the_title_and_absent_in_old_ones() {

@@ -743,6 +743,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetTextShadowOpacity { .. } => "set_text_shadow_opacity",
         Request::SetTextCurve { .. } => "set_text_curve",
         Request::SetTextCurveFit { .. } => "set_text_curve_fit",
+        Request::SetTextGradient { .. } => "set_text_gradient",
         Request::SetTextBackground { .. } => "set_text_background",
         Request::SetTextBackgroundBox { .. } => "set_text_background_box",
         Request::SetTextBubble { .. } => "set_text_bubble",

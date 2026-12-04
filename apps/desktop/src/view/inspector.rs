@@ -2408,6 +2408,9 @@ fn text_basic(
             }
             setting_step(shell, KeyedSetting::TextColor, step);
         }
+        if !caption {
+            gradient_rows(shell, ui, state, inspection);
+        }
         spacing_row(shell, ui, state, inspection);
         let (width, _) = setting_row(
             shell,
@@ -2755,6 +2758,85 @@ fn font_axis_rows(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
             let value = if fine { value } else { value.round() };
             send(shell, |shell| shell.set_text_font_axis(axis.tag, value));
         }
+    }
+}
+
+/// Where a first gradient ends: the letters darken into it.
+const GRADIENT_END: &str = "#000000";
+
+/// A gradient over the letters in place of their color: on or off, its
+/// start and end colors, its angle, and whether it grows from the middle.
+fn gradient_rows(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    state: &mut InspectorState,
+    inspection: &Inspection,
+) {
+    let gradient = shell.text_gradient();
+    if switch_row(ui, "Gradient", gradient.is_some(), true).clicked() {
+        let stops = if gradient.is_some() {
+            Vec::new()
+        } else {
+            let start = if inspection.text_color.is_empty() {
+                "#FFFFFF"
+            } else {
+                inspection.text_color.as_str()
+            };
+            vec![
+                cutlass_model::GradientStop::new(start, 0.0),
+                cutlass_model::GradientStop::new(GRADIENT_END, 1.0),
+            ]
+        };
+        send(shell, |shell| shell.set_text_gradient(stops, 0.0, false));
+        return;
+    }
+    let Some(gradient) = gradient else {
+        return;
+    };
+    let ends = gradient.stops.first().zip(gradient.stops.last());
+    let Some((first, last)) = ends.map(|(first, last)| (first.color.clone(), last.color.clone()))
+    else {
+        return;
+    };
+    let mut changed: Option<cutlass_model::TextGradient> = None;
+    if let Some(color) = color_row(ui, state, "gradient-start", "Start", &first) {
+        let mut next = gradient.clone();
+        if let Some(stop) = next.stops.first_mut() {
+            stop.color = color;
+        }
+        changed = Some(next);
+    }
+    if let Some(color) = color_row(ui, state, "gradient-end", "End", &last) {
+        let mut next = changed.clone().unwrap_or_else(|| gradient.clone());
+        if let Some(stop) = next.stops.last_mut() {
+            stop.color = color;
+        }
+        changed = Some(next);
+    }
+    if switch_row(ui, "Radial", gradient.radial, true).clicked() {
+        let mut next = changed.clone().unwrap_or_else(|| gradient.clone());
+        next.radial = !next.radial;
+        changed = Some(next);
+    }
+    if !gradient.radial
+        && let Some(angle) = slider(
+            ui,
+            state,
+            "gradient angle",
+            "Angle",
+            gradient.angle.round(),
+            0.0..=359.0,
+            |v| format!("{v:.0}°"),
+        )
+    {
+        let mut next = changed.clone().unwrap_or_else(|| gradient.clone());
+        next.angle = angle.round();
+        changed = Some(next);
+    }
+    if let Some(next) = changed {
+        send(shell, |shell| {
+            shell.set_text_gradient(next.stops, next.angle, next.radial)
+        });
     }
 }
 

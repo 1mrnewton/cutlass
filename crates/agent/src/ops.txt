@@ -157,6 +157,9 @@ set_text_pattern: Turn bold, italic and underline on or off over the whole text 
 set_text_range_pattern: Turn bold, italic or underline on or off for characters start up to (not including) end, counting characters of the text; null leaves that part as it is; a caption is refused; face as in set_text_size.
 {"op":"set_text_range_pattern","segment_id":"title-1","start":0,"end":6,"bold":true,"italic":null,"underline":null,"face":""}
 
+set_text_gradient: Fill a text's letters with a gradient in place of its text color: 2 to 8 stops, each {"color":"#rrggbb" or "#rrggbbaa","at":0 to 1}, across the box the letters stand in at angle degrees clockwise from left to right (0 left to right, 90 top to bottom), each end color just touching the box's farthest corner, or out from its middle to its corners when radial is true; stops [] takes it off. Letters painted their own color by set_text_range_color keep it; the text's opacity fades the gradient with the letters; the text color (set or keyed) shows again once the gradient is off; not keyable.
+{"op":"set_text_gradient","segment_id":"title-1","stops":[{"color":"#FFD200","at":0.0},{"color":"#FF4B1F","at":1.0}],"angle":90,"radial":false}
+
 set_text_range_color: Paint characters start up to (not including) end in color "#rrggbb", counting characters of the text, so one title holds a word in another color; "" gives them back the title's color; a caption is refused; set_text_color, or a keyed text color, repaints every range, so set the title's color first; face as in set_text_size.
 {"op":"set_text_range_color","segment_id":"title-1","start":6,"end":11,"color":"#FFC800","face":""}
 

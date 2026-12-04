@@ -270,6 +270,8 @@ pub struct TextSource {
     /// in the picture's own directions, a shadow's or a moving letter's,
     /// is turned back first, so it comes out as it was said.
     turned: bool,
+    /// The gradient the letters in the text color take in its place.
+    gradient: Option<crate::gradient::Gradient>,
 }
 
 impl TextSource {
@@ -498,6 +500,12 @@ impl TextSource {
         } else {
             Vec::new()
         };
+        let gradient = match &material.fill_gradient {
+            Some(gradient) => {
+                crate::gradient::Gradient::of(gradient, laid.turned, rest_area(&mesh, &bends))?
+            }
+            None => None,
+        };
         let mut source = Self {
             range: segment.target.clone(),
             material_id: material.id.clone(),
@@ -521,6 +529,7 @@ impl TextSource {
             width,
             height,
             turned: laid.turned,
+            gradient,
         };
         if source
             .patterns
@@ -912,6 +921,27 @@ impl TextSource {
                         rings[index] = outline.color;
                     }
                 });
+            }
+        }
+        // What is drawn in the text color takes the gradient in its place.
+        if let Some(gradient) = &self.gradient {
+            let columns = self.width as usize;
+            for (index, ink) in inks.iter_mut().enumerate() {
+                if fill[index] <= 0.0 || *ink != base || columns == 0 {
+                    continue;
+                }
+                let (Ok(x), Ok(y)) = (
+                    u32::try_from(index % columns),
+                    u32::try_from(index / columns),
+                ) else {
+                    continue;
+                };
+                let [red, green, blue, alpha] = gradient.at(
+                    self.origin_x + pixel(x) + 0.5,
+                    self.origin_y + pixel(y) + 0.5,
+                );
+                let shown = u16::from(alpha) * u16::from(self.fill[3]) / 255;
+                *ink = premultiply([red, green, blue, u8::try_from(shown).unwrap_or(u8::MAX)]);
             }
         }
         compose(
@@ -1319,6 +1349,46 @@ fn covers(range: &TimeRange, time: Micros) -> bool {
     time.0 >= range.start.0 && time.0 < end
 }
 
+/// The box the drawn letters stand in at rest, turned where they bend, in
+/// the glyph records' pixels: what a gradient spans.
+fn rest_area(mesh: &TextMesh, bends: &[Bend]) -> Area {
+    let mut area = Area {
+        left: f32::MAX,
+        top: f32::MAX,
+        right: f32::MIN,
+        bottom: f32::MIN,
+    };
+    for (at, glyph) in mesh.glyphs.iter().enumerate() {
+        if glyph.width <= 0.0 || glyph.height <= 0.0 {
+            continue;
+        }
+        let [left, top, right, bottom] = bends.get(at).map_or(
+            [
+                glyph.x,
+                glyph.y,
+                glyph.x + glyph.width,
+                glyph.y + glyph.height,
+            ],
+            |bend| bend.extent(glyph, 0.0),
+        );
+        area = Area {
+            left: area.left.min(left),
+            top: area.top.min(top),
+            right: area.right.max(right),
+            bottom: area.bottom.max(bottom),
+        };
+    }
+    if area.left > area.right {
+        return Area {
+            left: 0.0,
+            top: 0.0,
+            right: 0.0,
+            bottom: 0.0,
+        };
+    }
+    area
+}
+
 /// The picture's origin and size around the letters and their style, and
 /// the boxes behind the letters in picture pixels: one around them all, or
 /// one around each line's.
@@ -1663,7 +1733,7 @@ pub(crate) fn fill_rgba(material: &MaterialText) -> Result<[u8; 4], TextError> {
     Ok([rgb[0], rgb[1], rgb[2], alpha])
 }
 
-fn unit_u8(value: f64) -> Result<u8, TextError> {
+pub(crate) fn unit_u8(value: f64) -> Result<u8, TextError> {
     if !value.is_finite() || !(0.0..=1.0).contains(&value) {
         return Err(TextError::Measure);
     }
@@ -2083,6 +2153,67 @@ mod tests {
         );
         shaded.has_shadow = false;
         assert_eq!(picture(&shaded).0, plain_w);
+    }
+
+    /// The mean red and blue of the inked pixels in each third of a
+    /// picture `width` wide, left to right.
+    fn thirds(width: u32, rgba: &[u8]) -> [(f32, f32); 3] {
+        let mut sums = [(0.0_f32, 0.0_f32, 0.0_f32); 3];
+        for (index, pixel) in rgba.chunks(4).enumerate() {
+            if pixel[3] < 250 {
+                continue;
+            }
+            let x = index as u32 % width;
+            let third = ((x * 3) / width).min(2) as usize;
+            sums[third].0 += f32::from(pixel[0]);
+            sums[third].1 += f32::from(pixel[2]);
+            sums[third].2 += 1.0;
+        }
+        sums.map(|(red, blue, count)| (red / count.max(1.0), blue / count.max(1.0)))
+    }
+
+    #[test]
+    fn a_gradient_fills_the_letters_across_and_a_painted_range_keeps_its_color() {
+        use cutlass_model::{GradientStop, TextGradient};
+        let mut text = material("AAAAAA");
+        text.fill_gradient = Some(TextGradient::new(
+            vec![
+                GradientStop::new("#FF0000", 0.0),
+                GradientStop::new("#0000FF", 1.0),
+            ],
+            0.0,
+            false,
+        ));
+        let (width, _, rgba) = picture(&text);
+        let [left, middle, right] = thirds(width, &rgba);
+        assert!(left.0 > 180.0 && left.1 < 75.0, "{left:?}");
+        assert!(right.1 > 180.0 && right.0 < 75.0, "{right:?}");
+        assert!(left.0 > middle.0 && middle.0 > right.0, "{middle:?}");
+        // No white is left: every letter in the text color took it.
+        assert!(!has(&rgba, [255, 255, 255, 255]));
+        // Turned a half round, it runs the other way.
+        text.fill_gradient.as_mut().unwrap().angle = 180.0;
+        let (_, _, back) = picture(&text);
+        let [left, _, right] = thirds(width, &back);
+        assert!(left.1 > 180.0 && right.0 > 180.0, "{left:?} {right:?}");
+        // The title's alpha fades the gradient with it.
+        text.fill_gradient.as_mut().unwrap().angle = 0.0;
+        text.text_alpha = 0.5;
+        let (_, _, faded) = picture(&text);
+        assert!(faded.chunks(4).all(|pixel| pixel[3] <= 128));
+        assert!(faded.chunks(4).any(|pixel| pixel[3] >= 126));
+        text.text_alpha = 1.0;
+        // A range painted its own color keeps it; the rest take the
+        // gradient.
+        assert!(text.set_range_color(0, 1, Some([0.0, 1.0, 0.0])));
+        let (_, _, ranged) = picture(&text);
+        assert!(has(&ranged, [0, 255, 0, 255]));
+        let [_, _, right] = thirds(width, &ranged);
+        assert!(right.1 > 180.0, "{right:?}");
+        // Without one, the title keeps its color.
+        text.fill_gradient = None;
+        let (_, _, plain) = picture(&text);
+        assert!(has(&plain, [255, 255, 255, 255]));
     }
 
     #[test]

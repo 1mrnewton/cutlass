@@ -24438,6 +24438,55 @@ mod tests {
         let _ = std::fs::remove_dir_all(&temp);
     }
 
+    /// The Gradient switch fills the letters from their color to dark;
+    /// the end color, the angle and Radial change it, and off takes it
+    /// away.
+    #[test]
+    fn a_title_takes_a_gradient_from_the_inspector() {
+        use cutlass_model::SegmentId;
+        use egui_kittest::kittest::Queryable;
+        let temp = std::env::temp_dir().join(format!("cutlass-gradient-{}", std::process::id()));
+        let mut shell = text_inspector_shell(&temp);
+        shell.select(Some(SegmentId::new("words")));
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1280.0, 1600.0))
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, {
+                    let mut view = ViewState::new();
+                    view.library_shelf = Shelf::Stickers;
+                    view
+                }),
+            );
+        harness.run_steps(4);
+        assert!(harness.state().0.text_gradient().is_none());
+        assert_eq!(harness.query_all_by_label("Radial").count(), 0);
+        harness.get_by_label("Gradient").click();
+        harness.run_steps(3);
+        let gradient = harness.state().0.text_gradient().unwrap();
+        assert_eq!(gradient.stops.len(), 2);
+        assert_eq!(gradient.stops[1].color, "#000000");
+        // The end color picked in its row.
+        harness
+            .state_mut()
+            .1
+            .inspector
+            .colors
+            .insert("gradient-end".to_owned(), egui::Color32::BLUE);
+        harness.run_steps(4);
+        let gradient = harness.state().0.text_gradient().unwrap();
+        assert_eq!(gradient.stops[1].color, "#0000FF");
+        assert!(harness.query_all_by_label("Angle").count() > 0);
+        harness.get_by_label("Radial").click();
+        harness.run_steps(3);
+        assert!(harness.state().0.text_gradient().unwrap().radial);
+        harness.get_by_label("Gradient").click();
+        harness.run_steps(3);
+        assert!(harness.state().0.text_gradient().is_none());
+        drop(harness);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
     /// The Even-width digits switch turns tabular figures on and off, and
     /// the Features field takes any list of features.
     #[test]

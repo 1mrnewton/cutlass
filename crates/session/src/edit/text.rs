@@ -534,6 +534,45 @@ pub fn set_text_curve(
     Ok(())
 }
 
+/// Fill the letters drawn in the text color with a gradient of `stops`,
+/// stored in order of their places, at `angle` degrees kept from 0 to 360,
+/// or out from the middle when `radial`. No stops takes it off. Fewer than
+/// two stops or more than [`cutlass_model::MAX_GRADIENT_STOPS`], a color
+/// not written `#rrggbb` or `#rrggbbaa`, or a place outside 0 to 1 is
+/// refused and changes nothing.
+pub fn set_text_gradient(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    stops: &[cutlass_model::GradientStop],
+    angle: f64,
+    radial: bool,
+) -> Result<(), EditError> {
+    let index = own_text(draft, segment_id)?;
+    if stops.is_empty() {
+        draft.materials.texts[index].fill_gradient = None;
+        return Ok(());
+    }
+    let fits = (2..=cutlass_model::MAX_GRADIENT_STOPS).contains(&stops.len())
+        && angle.is_finite()
+        && stops
+            .iter()
+            .all(|stop| hex_color(stop.color.trim()) && (0.0..=1.0).contains(&stop.at));
+    if !fits {
+        return Err(EditError::TextGradient);
+    }
+    let mut kept: Vec<cutlass_model::GradientStop> = stops
+        .iter()
+        .map(|stop| cutlass_model::GradientStop::new(stop.color.trim(), stop.at))
+        .collect();
+    kept.sort_by(|a, b| a.at.total_cmp(&b.at));
+    draft.materials.texts[index].fill_gradient = Some(cutlass_model::TextGradient::new(
+        kept,
+        angle.rem_euclid(360.0),
+        radial,
+    ));
+    Ok(())
+}
+
 /// Ring the lines round a whole circle, `radius` ems from its middle (0
 /// keeps the letters' spacing), or take the ring off. Ringing turns the
 /// curve on, and a curve of no degrees stands the letters outside.
@@ -1330,6 +1369,81 @@ mod tests {
             );
         }
         assert_eq!(text(&session), (true, -360.0));
+    }
+
+    #[test]
+    fn a_gradient_is_stored_in_order_and_comes_off_and_a_bad_one_is_refused() {
+        use cutlass_model::GradientStop;
+        let mut session = open();
+        let gradient = |stops: Vec<GradientStop>, angle: f64| Request::SetTextGradient {
+            segment_id: "a".into(),
+            stops,
+            angle,
+            radial: false,
+        };
+        let two = vec![
+            GradientStop::new(" #0000FF ", 1.0),
+            GradientStop::new("#FF0000", 0.0),
+        ];
+        let before = session.draft().clone();
+        session.apply(0, &[gradient(two, -90.0)]).unwrap();
+        let stored = session.draft().materials.texts[0]
+            .fill_gradient
+            .clone()
+            .unwrap();
+        let colors: Vec<&str> = stored
+            .stops
+            .iter()
+            .map(|stop| stop.color.as_str())
+            .collect();
+        assert_eq!(colors, ["#FF0000", "#0000FF"]);
+        assert_eq!(stored.angle, 270.0);
+        // Kept through a save.
+        let saved = serde_json::to_string(session.draft()).unwrap();
+        let read: Draft = serde_json::from_str(&saved).unwrap();
+        assert_eq!(read.materials.texts[0].fill_gradient, Some(stored));
+        // No stops takes it off; each was one step.
+        session.apply(1, &[gradient(Vec::new(), 0.0)]).unwrap();
+        assert!(session.draft().materials.texts[0].fill_gradient.is_none());
+        session.undo().unwrap();
+        session.undo().unwrap();
+        assert_eq!(session.draft(), &before);
+        session
+            .apply(
+                4,
+                &[gradient(
+                    vec![
+                        GradientStop::new("#FFFFFF", 0.0),
+                        GradientStop::new("#000000", 1.0),
+                    ],
+                    0.0,
+                )],
+            )
+            .unwrap();
+        let kept = session.draft().clone();
+        let red = |at: f64| GradientStop::new("#FF0000", at);
+        for (stops, angle) in [
+            (vec![red(0.0)], 0.0),
+            (vec![red(0.0); 9], 0.0),
+            (vec![red(0.0), GradientStop::new("blue", 1.0)], 0.0),
+            (vec![red(0.0), red(1.5)], 0.0),
+            (vec![red(-0.1), red(1.0)], 0.0),
+            (vec![red(0.0), red(1.0)], f64::NAN),
+        ] {
+            assert_eq!(
+                session.apply(5, &[gradient(stops, angle)]).unwrap_err(),
+                EditError::TextGradient
+            );
+            assert_eq!(session.draft(), &kept);
+        }
+        let missing = Request::SetTextGradient {
+            segment_id: "gone".into(),
+            stops: vec![red(0.0), red(1.0)],
+            angle: 0.0,
+            radial: true,
+        };
+        assert!(session.apply(5, &[missing]).is_err());
+        assert_eq!(session.draft(), &kept);
     }
 
     #[test]

@@ -496,6 +496,19 @@ pub enum Request {
         on: bool,
         degrees: f64,
     },
+    /// Fill a text clip's letters drawn in its text color with a gradient
+    /// of 2 to 8 stops, each `#rrggbb` or `#rrggbbaa` at 0 to 1, across the
+    /// letters at `angle` degrees clockwise from left to right, or out from
+    /// their middle when `radial`. No stops takes the gradient off.
+    SetTextGradient {
+        segment_id: SegmentId,
+        #[serde(default)]
+        stops: Vec<cutlass_model::GradientStop>,
+        #[serde(default)]
+        angle: f64,
+        #[serde(default)]
+        radial: bool,
+    },
     /// Ring a text clip's lines round a whole circle, the letters spread
     /// evenly with the seam at the bottom, or take the ring off. `radius`
     /// is how far the first line's baseline lies from the circle's middle,

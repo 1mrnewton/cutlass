@@ -12,6 +12,7 @@ mod bidi;
 mod cache;
 mod curve;
 mod faces;
+mod gradient;
 mod layout;
 mod linebreak;
 mod mesh;

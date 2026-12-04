@@ -1058,6 +1058,36 @@ impl Shell {
         self.apply_text_requests(requests)
     }
 
+    /// The gradient the selected title's letters take in place of its
+    /// color; `None` with none, or no title picked.
+    #[must_use]
+    pub fn text_gradient(&self) -> Option<cutlass_model::TextGradient> {
+        let segment_id = self.text_segment().ok()?;
+        let draft = self.session_draft().ok()?;
+        super::text_material(draft, &segment_id)?
+            .fill_gradient
+            .clone()
+    }
+
+    /// Fill the selected title's letters with a gradient of `stops` at
+    /// `angle`, or out from the middle when `radial`; no stops takes it
+    /// off. One undo restores it.
+    pub fn set_text_gradient(
+        &mut self,
+        stops: Vec<cutlass_model::GradientStop>,
+        angle: f64,
+        radial: bool,
+    ) -> Result<(), ShellError> {
+        let segment_id = self.text_segment()?;
+        self.refuse_locked(&segment_id)?;
+        self.apply(Request::SetTextGradient {
+            segment_id,
+            stops,
+            angle,
+            radial,
+        })
+    }
+
     /// Ring the selected title's lines round a whole circle, `radius` ems
     /// from its middle (0 keeps the letters' spacing), or take the ring
     /// off. One undo restores it.

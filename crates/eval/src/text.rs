@@ -1034,6 +1034,45 @@ mod tests {
     }
 
     #[test]
+    fn a_gradient_title_runs_from_its_first_color_to_its_last() {
+        use cutlass_model::GradientStop;
+        let draft = text_segment("AAAA", false);
+        let mut session = cutlass_session::Session::open(draft);
+        session
+            .apply(
+                0,
+                &[cutlass_session::Request::SetTextGradient {
+                    segment_id: cutlass_model::SegmentId::new("line"),
+                    stops: vec![
+                        GradientStop::new("#FF0000", 0.0),
+                        GradientStop::new("#0000FF", 1.0),
+                    ],
+                    angle: 0.0,
+                    radial: false,
+                }],
+            )
+            .unwrap();
+        let rgba = pixels(session.draft(), 0);
+        // The reddest inked pixel lies left of the bluest.
+        let inked: Vec<(usize, &[u8])> = rgba
+            .chunks(4)
+            .enumerate()
+            .filter(|(_, pixel)| pixel[3] == 255)
+            .map(|(at, pixel)| (at % 256, pixel))
+            .collect();
+        assert!(!inked.is_empty());
+        assert!(
+            !inked
+                .iter()
+                .any(|(_, pixel)| *pixel == [255, 255, 255, 255])
+        );
+        let reddest = inked.iter().max_by_key(|(_, pixel)| pixel[0]).unwrap();
+        let bluest = inked.iter().max_by_key(|(_, pixel)| pixel[2]).unwrap();
+        assert!(reddest.1[0] > 200 && bluest.1[2] > 200);
+        assert!(reddest.0 + 100 < bluest.0, "{} {}", reddest.0, bluest.0);
+    }
+
+    #[test]
     fn a_ringed_title_stands_round_a_circle_about_its_position() {
         let draft = text_segment("AAAAAAAAAA", false);
         let mut session = cutlass_session::Session::open(draft);

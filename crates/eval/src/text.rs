@@ -1000,6 +1000,40 @@ mod tests {
     }
 
     #[test]
+    fn a_painted_range_draws_in_its_own_color_and_the_rest_in_the_titles() {
+        let draft = text_segment("AAAA", false);
+        let mut session = cutlass_session::Session::open(draft);
+        session
+            .apply(
+                0,
+                &[cutlass_session::Request::SetTextRangeColor {
+                    segment_id: cutlass_model::SegmentId::new("line"),
+                    start: 0,
+                    end: 2,
+                    color: "#FF0000".to_owned(),
+                    face: String::new(),
+                }],
+            )
+            .unwrap();
+        let rgba = pixels(session.draft(), 0);
+        let columns = |wanted: [u8; 4]| -> Vec<usize> {
+            let mut columns: Vec<usize> = rgba
+                .chunks(4)
+                .enumerate()
+                .filter(|(_, pixel)| *pixel == wanted)
+                .map(|(at, _)| at % 256)
+                .collect();
+            columns.sort_unstable();
+            columns.dedup();
+            columns
+        };
+        let (red, white) = (columns([255, 0, 0, 255]), columns([255, 255, 255, 255]));
+        assert!(!red.is_empty() && !white.is_empty());
+        // The first two letters are red and lie left of the white two.
+        assert!(red.iter().max() < white.iter().min(), "{red:?} {white:?}");
+    }
+
+    #[test]
     fn a_letter_the_face_lacks_is_drawn_from_a_fallback_face() {
         const OTHER: &[u8] = include_bytes!("../../font/fixtures/shaping.ttf");
         struct WithFallback;

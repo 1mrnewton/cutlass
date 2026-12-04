@@ -422,6 +422,19 @@ pub enum Request {
         #[serde(default)]
         face: String,
     },
+    /// Paint the letters from `start` up to `end`, which count characters
+    /// of the words, solid `color` ("#rrggbb"); an empty color gives them
+    /// back the title's own. A plain title becomes a rich one; a caption
+    /// is refused. Setting or keying the title's color repaints every
+    /// range. An empty face path is filled.
+    SetTextRangeColor {
+        segment_id: SegmentId,
+        start: usize,
+        end: usize,
+        color: String,
+        #[serde(default)]
+        face: String,
+    },
     /// Store extra space between letters, as a fraction of the text size.
     SetLetterSpacing {
         segment_id: SegmentId,

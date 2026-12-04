@@ -51,7 +51,9 @@ pub(super) struct InspectorState {
     pub(super) fields: HashMap<String, String>,
     /// A slider or color being dragged; it is sent when the pointer lets go.
     pub(super) live: HashMap<String, f64>,
-    colors: HashMap<String, Color32>,
+    /// A color picked in a color row, by row key; sent when the pointer
+    /// lets go.
+    pub(super) colors: HashMap<String, Color32>,
     /// A tab, page, and section a menu row asked for, opened on the next
     /// frame the panel draws.
     pending: Option<Focus>,
@@ -80,6 +82,9 @@ pub(super) struct InspectorState {
     words_box: Option<egui::Id>,
     /// Where the Pattern row was drawn last.
     pattern_rect: Option<Rect>,
+    /// Where the Color row was drawn last while letters were selected; a
+    /// click on it keeps them selected, as one on the Pattern row does.
+    color_rect: Option<Rect>,
 }
 
 /// Where a clip menu row sends the inspector.
@@ -2376,16 +2381,32 @@ fn text_basic(
                 }
             }
         });
-        let keys = shell.setting_keys(KeyedSetting::TextColor);
-        let playhead = shell.playhead();
-        let mut step = None;
-        let picked = keyed_row(ui, keys.as_ref(), playhead, &mut step, |ui| {
-            color_row(ui, state, "text-color", "Color", &inspection.text_color)
-        });
-        if let Some(color) = picked {
-            send(shell, |shell| shell.set_text_color(&color));
+        // With letters selected in the text box the row shows and paints
+        // theirs; else the whole text's, which can be keyed.
+        if let Some((start, end)) = state.text_selection.filter(|_| !caption) {
+            let stored = shell
+                .text_range_color(start, end)
+                .unwrap_or_else(|| inspection.text_color.clone());
+            let row = ui.scope(|ui| color_row(ui, state, "text-range-color", "Color", &stored));
+            state.color_rect = Some(row.response.rect);
+            if let Some(color) = row.inner {
+                send(shell, |shell| {
+                    shell.set_text_range_color(start, end, &color)
+                });
+                reselect(ui, state, start, end);
+            }
+        } else {
+            let keys = shell.setting_keys(KeyedSetting::TextColor);
+            let playhead = shell.playhead();
+            let mut step = None;
+            let picked = keyed_row(ui, keys.as_ref(), playhead, &mut step, |ui| {
+                color_row(ui, state, "text-color", "Color", &inspection.text_color)
+            });
+            if let Some(color) = picked {
+                send(shell, |shell| shell.set_text_color(&color));
+            }
+            setting_step(shell, KeyedSetting::TextColor, step);
         }
-        setting_step(shell, KeyedSetting::TextColor, step);
         spacing_row(shell, ui, state, inspection);
         let (width, _) = setting_row(
             shell,
@@ -2466,10 +2487,11 @@ fn words_box(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
     } else if response.lost_focus() {
         // A click on the Pattern row keeps the selection, for the row to
         // style; a click anywhere else lets it go.
-        let on_pattern = ui
-            .input(|input| input.pointer.interact_pos())
-            .zip(state.pattern_rect)
-            .is_some_and(|(at, row)| row.contains(at));
+        let at = ui.input(|input| input.pointer.interact_pos());
+        let on_pattern = [state.pattern_rect, state.color_rect]
+            .into_iter()
+            .flatten()
+            .any(|row| at.is_some_and(|at| row.contains(at)));
         if !on_pattern {
             state.text_selection = None;
         }
@@ -2677,18 +2699,25 @@ fn pattern_row(
         return;
     };
     toggle_pattern(shell, selected, part);
-    // The text box takes the keyboard back with its letters still
-    // selected, so another part can be set on them.
-    if let (Some((start, end)), Some(id)) = (selected, state.words_box) {
-        let mut edit = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-        edit.cursor
-            .set_char_range(Some(egui::text::CCursorRange::two(
-                egui::text::CCursor::new(start),
-                egui::text::CCursor::new(end),
-            )));
-        edit.store(ui.ctx(), id);
-        ui.ctx().memory_mut(|memory| memory.request_focus(id));
+    if let Some((start, end)) = selected {
+        reselect(ui, state, start, end);
     }
+}
+
+/// Give the text box the keyboard back with the letters from `start` up
+/// to `end` still selected, so more can be set on them.
+fn reselect(ui: &Ui, state: &InspectorState, start: usize, end: usize) {
+    let Some(id) = state.words_box else {
+        return;
+    };
+    let mut edit = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+    edit.cursor
+        .set_char_range(Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(start),
+            egui::text::CCursor::new(end),
+        )));
+    edit.store(ui.ctx(), id);
+    ui.ctx().memory_mut(|memory| memory.request_focus(id));
 }
 
 /// Where the font menu's search keeps what was typed.

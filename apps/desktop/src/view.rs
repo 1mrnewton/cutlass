@@ -24438,6 +24438,61 @@ mod tests {
         let _ = std::fs::remove_dir_all(&temp);
     }
 
+    /// Letters selected in a title's text box take a color of their own
+    /// from the Color row, and keep their selection for more.
+    #[test]
+    fn selected_letters_of_a_title_take_a_color_of_their_own() {
+        use cutlass_model::SegmentId;
+        use egui::{Key, Modifiers};
+        use egui_kittest::kittest::Queryable;
+        let temp = std::env::temp_dir().join(format!("cutlass-range-color-{}", std::process::id()));
+        let mut shell = text_inspector_shell(&temp);
+        shell.select(Some(SegmentId::new("words")));
+        shell.set_text("Hello world".to_owned()).unwrap();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1280.0, 1600.0))
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, {
+                    let mut view = ViewState::new();
+                    view.library_shelf = Shelf::Stickers;
+                    view
+                }),
+            );
+        harness.run_steps(4);
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::TextInput, "Text")
+            .click();
+        harness.run_steps(3);
+        harness.key_press(Key::Home);
+        harness.run_steps(2);
+        for _ in 0..5 {
+            harness.key_press_modifiers(Modifiers::SHIFT, Key::ArrowRight);
+            harness.run_steps(1);
+        }
+        assert_eq!(harness.state().1.inspector.text_selection, Some((0, 5)));
+        assert_eq!(harness.state().0.text_range_color(0, 5), None);
+        // A color picked in the row while the letters are selected.
+        harness
+            .state_mut()
+            .1
+            .inspector
+            .colors
+            .insert("text-range-color".to_owned(), egui::Color32::RED);
+        harness.run_steps(4);
+        let shell = &harness.state().0;
+        assert_eq!(shell.text_range_color(0, 5).as_deref(), Some("#FF0000"));
+        assert_eq!(shell.text_range_color(5, 11), None);
+        assert_eq!(shell.text_words().unwrap(), "Hello world");
+        assert_eq!(harness.state().1.inspector.text_selection, Some((0, 5)));
+        // One step back.
+        harness.state_mut().0.undo().unwrap();
+        harness.run_steps(2);
+        assert_eq!(harness.state().0.text_range_color(0, 5), None);
+        drop(harness);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
     /// Letters selected in a title's text box are made bold, italic or
     /// underlined on their own, from the keyboard and from the Pattern
     /// row; with none selected the row changes the whole text.

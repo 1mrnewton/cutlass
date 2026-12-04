@@ -330,16 +330,66 @@ impl RichText {
     /// three, and letters no range covers get one. Nothing changes for an
     /// empty stretch or one past the words.
     pub fn set_pattern(&mut self, start: usize, end: usize, change: PatternChange) {
+        self.restyle(start, end, |style| {
+            style.bold = change.bold.or(style.bold);
+            style.italic = change.italic.or(style.italic);
+            style.underline = change.underline.or(style.underline);
+        });
+    }
+
+    /// Paint the letters from `start` up to `end`, which count characters,
+    /// solid `rgb`, each from 0 to 1, keeping each range's alpha; `None`
+    /// gives them back the title's own color. Ranges are cut and joined as
+    /// [`Self::set_pattern`] cuts and joins them.
+    pub fn set_color(&mut self, start: usize, end: usize, rgb: Option<[f64; 3]>) {
+        self.restyle(start, end, |style| match rgb {
+            Some(rgb) => style.paint(rgb),
+            None => style.fill = None,
+        });
+    }
+
+    /// The solid color every letter from `start` up to `end` is painted,
+    /// as red, green, blue and alpha; `None` when they differ, when one
+    /// has the title's own color, or for an empty stretch.
+    #[must_use]
+    pub fn color(&self, start: usize, end: usize) -> Option<[f64; 4]> {
+        let length = self.text.chars().count();
+        let (start, end) = (start.min(length), end.min(length));
+        if start >= end {
+            return None;
+        }
+        let mut ranges: Vec<&RichStyle> = self
+            .styles
+            .iter()
+            .filter(|style| style.range[0] < end && style.range[1] > start)
+            .collect();
+        ranges.sort_by_key(|style| style.range);
+        let mut at = start;
+        let mut found: Option<[f64; 4]> = None;
+        for style in ranges {
+            let color = style.solid()?;
+            if at < style.range[0] || found.is_some_and(|seen| seen != color) {
+                return None;
+            }
+            found = Some(color);
+            at = at.max(style.range[1]);
+        }
+        if at < end {
+            return None;
+        }
+        found
+    }
+
+    /// Change each range's style over the letters from `start` up to `end`
+    /// with `apply`, cutting ranges that reach past them, giving letters no
+    /// range covers a range of their own, and joining neighbours that then
+    /// say the same.
+    fn restyle(&mut self, start: usize, end: usize, apply: impl Fn(&mut RichStyle)) {
         let length = self.text.chars().count();
         let (start, end) = (start.min(length), end.min(length));
         if start >= end {
             return;
         }
-        let apply = |style: &mut RichStyle| {
-            style.bold = change.bold.or(style.bold);
-            style.italic = change.italic.or(style.italic);
-            style.underline = change.underline.or(style.underline);
-        };
         let mut pieces: Vec<RichStyle> = Vec::with_capacity(self.styles.len() + 2);
         // The parts of the stretch that a range covers, to find the rest.
         let mut covered: Vec<[usize; 2]> = Vec::new();
@@ -503,6 +553,36 @@ impl MaterialText {
         self.is_rich_text = true;
         self.set_rich(&rich);
         true
+    }
+
+    /// Paint the letters from `start` up to `end`, which count characters
+    /// of the words, solid `rgb`; `None` gives them back the title's own
+    /// color. A plain title becomes a rich one that holds the range.
+    /// `false` when the title has no such letters, or is a rich title that
+    /// does not read.
+    pub fn set_range_color(&mut self, start: usize, end: usize, rgb: Option<[f64; 3]>) -> bool {
+        let mut rich = match self.rich() {
+            Some(rich) => rich,
+            None if self.is_rich_text => return false,
+            None => RichText {
+                text: self.content.clone(),
+                ..RichText::default()
+            },
+        };
+        if start >= end || end > rich.text.chars().count() {
+            return false;
+        }
+        rich.set_color(start, end, rgb);
+        self.is_rich_text = true;
+        self.set_rich(&rich);
+        true
+    }
+
+    /// The solid color every letter from `start` up to `end` is painted;
+    /// `None` when they differ or take the title's own color.
+    #[must_use]
+    pub fn range_color(&self, start: usize, end: usize) -> Option<[f64; 4]> {
+        self.rich()?.color(start, end)
     }
 
     /// The pattern every letter from `start` up to `end` has. `own` is
@@ -710,6 +790,59 @@ mod tests {
         assert!(text.range_pattern(8, 11, bold).bold);
         // An empty stretch has the title's own.
         assert_eq!(text.range_pattern(4, 4, bold), bold);
+    }
+
+    #[test]
+    fn a_stretch_of_letters_is_painted_and_given_back_the_title_color() {
+        let mut text = MaterialText::new("t");
+        text.content = "Hello world".to_owned();
+        assert_eq!(text.range_color(0, 5), None);
+        assert!(text.set_range_color(6, 11, Some([1.0, 0.5, 0.0])));
+        assert!(text.is_rich_text);
+        assert_eq!(text.words().unwrap(), "Hello world");
+        assert_eq!(text.range_color(6, 11), Some([1.0, 0.5, 0.0, 1.0]));
+        assert_eq!(text.range_color(7, 9), Some([1.0, 0.5, 0.0, 1.0]));
+        // A stretch with a letter in the title's own color has none.
+        assert_eq!(text.range_color(5, 11), None);
+        // A range keeps its size and pattern when a part of it is painted,
+        // and its alpha.
+        let mut colored = rich();
+        assert!(colored.set_range_color(1, 4, Some([0.0, 0.0, 1.0])));
+        let read = colored.rich().unwrap();
+        let ranges: Vec<[usize; 2]> = read.styles.iter().map(|style| style.range).collect();
+        assert_eq!(ranges, [[0, 1], [1, 2], [2, 4], [4, 6]]);
+        assert_eq!(read.styles[1].size, Some(5.0));
+        assert_eq!(read.styles[1].solid(), Some([0.0, 0.0, 1.0, 1.0]));
+        assert_eq!(read.styles[0].solid(), Some([1.0, 0.0, 0.0, 1.0]));
+        assert_eq!(read.styles[2].bold, Some(true));
+        assert_eq!(read.styles[2].solid(), Some([0.0, 0.0, 1.0, 1.0]));
+        assert_eq!(read.styles[3].solid(), None);
+        assert_eq!(read.rest.get("extra"), Some(&Value::from(1)));
+        // Mixed colors have none.
+        assert_eq!(colored.range_color(0, 2), None);
+        assert_eq!(colored.range_color(1, 4), Some([0.0, 0.0, 1.0, 1.0]));
+        // Given back: the painted letters take the title's color again,
+        // and neighbours that then say the same are one range.
+        assert!(text.set_range_color(6, 11, None));
+        assert!(
+            text.rich()
+                .unwrap()
+                .styles
+                .iter()
+                .all(|style| style.fill.is_none())
+        );
+        assert_eq!(text.range_color(6, 11), None);
+        // An empty stretch, one past the words, or a rich title that does
+        // not read changes nothing.
+        let before = text.clone();
+        for (start, end) in [(3, 3), (4, 2), (0, 12)] {
+            assert!(!text.set_range_color(start, end, Some([1.0; 3])));
+            assert_eq!(text, before);
+        }
+        let mut broken = rich();
+        broken.content = "not rich".to_owned();
+        assert!(!broken.set_range_color(0, 2, Some([1.0; 3])));
+        assert_eq!(broken.content, "not rich");
     }
 
     #[test]

@@ -239,6 +239,62 @@ pub fn set_text_range_pattern(
     Ok(())
 }
 
+/// Paint the letters of `range`, which count characters of the words,
+/// solid `color`; an empty color gives them back the title's own. A
+/// caption, a range not in the words, or a color not written `#rrggbb`
+/// is refused and changes nothing. An empty `font_path` takes `face`.
+pub fn set_text_range_color(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    range: (usize, usize),
+    color: &str,
+    face: &str,
+) -> Result<(), EditError> {
+    let index = text_index(draft, segment_id)?;
+    let color = color.trim();
+    if !color.is_empty() && !hex_color(color) {
+        return Err(EditError::TextColor);
+    }
+    {
+        // Checked before the text is made the clip's own.
+        let text = &draft.materials.texts[index];
+        let letters = text.words().map_or(0, |words| words.chars().count());
+        if !text.words.text.is_empty() || range.0 >= range.1 || range.1 > letters {
+            return Err(EditError::TextRange);
+        }
+    }
+    let index = own_text(draft, segment_id)?;
+    let text = &mut draft.materials.texts[index];
+    let rgb = (!color.is_empty()).then(|| unit_rgb(color));
+    if !text.set_range_color(range.0, range.1, rgb) {
+        return Err(EditError::TextRange);
+    }
+    fill_face(text, face);
+    Ok(())
+}
+
+/// The color every letter of `range` is painted, `#RRGGBB`; `None` when
+/// they differ or take the title's own color.
+pub fn text_range_color(
+    draft: &Draft,
+    segment_id: &SegmentId,
+    range: (usize, usize),
+) -> Result<Option<String>, EditError> {
+    let text = &draft.materials.texts[text_index(draft, segment_id)?];
+    // The nearest byte, found without a lossy cast.
+    let byte = |unit: f64| {
+        let wanted = unit.clamp(0.0, 1.0) * 255.0;
+        (0..=u8::MAX)
+            .find(|byte| f64::from(*byte) + 0.5 > wanted)
+            .unwrap_or(u8::MAX)
+    };
+    Ok(text
+        .range_color(range.0, range.1)
+        .map(|[red, green, blue, _]| {
+            format!("#{:02X}{:02X}{:02X}", byte(red), byte(green), byte(blue))
+        }))
+}
+
 /// The pattern every letter of `range` has in the clip's text.
 pub fn text_range_pattern(
     draft: &Draft,
@@ -1527,6 +1583,91 @@ mod tests {
         let mut session = Session::open(locked.clone());
         assert!(session.apply(0, &[range("a", 0, 5, Some(true))]).is_err());
         assert_eq!(session.draft(), &locked);
+    }
+
+    fn paint(clip: &str, start: usize, end: usize, color: &str) -> Request {
+        Request::SetTextRangeColor {
+            segment_id: clip.into(),
+            start,
+            end,
+            color: color.to_owned(),
+            face: "face.ttf".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_range_of_letters_is_painted_in_one_step_and_given_back_in_one() {
+        let mut session = titled();
+        let plain = session.draft().clone();
+        let clip = cutlass_model::SegmentId::new("a");
+        let seen = |session: &Session, start: usize, end: usize| {
+            super::text_range_color(session.draft(), &clip, (start, end)).unwrap()
+        };
+        assert_eq!(seen(&session, 6, 11), None);
+        session.apply(0, &[paint("a", 6, 11, "#FF8000")]).unwrap();
+        let text = &session.draft().materials.texts[0];
+        assert!(text.is_rich_text);
+        assert_eq!(text.words().unwrap(), "Hello world");
+        assert_eq!(text.font_path, "face.ttf");
+        assert_eq!(seen(&session, 6, 11).as_deref(), Some("#FF8000"));
+        assert_eq!(seen(&session, 0, 11), None);
+        // A pattern on part of it keeps its color.
+        session.apply(1, &[range("a", 6, 8, Some(true))]).unwrap();
+        assert_eq!(seen(&session, 6, 8).as_deref(), Some("#FF8000"));
+        // An empty color gives the letters back the title's.
+        session.apply(2, &[paint("a", 6, 11, "")]).unwrap();
+        assert_eq!(seen(&session, 6, 11), None);
+        assert!(
+            super::text_range_pattern(session.draft(), &clip, (6, 8))
+                .unwrap()
+                .bold
+        );
+        // The title's color paints every range.
+        session.apply(3, &[paint("a", 0, 5, "#00FF00")]).unwrap();
+        session
+            .apply(
+                4,
+                &[Request::SetTextColor {
+                    segment_id: "a".into(),
+                    color: "#0000FF".to_owned(),
+                    face: String::new(),
+                }],
+            )
+            .unwrap();
+        assert_eq!(seen(&session, 0, 5).as_deref(), Some("#0000FF"));
+        for _ in 0..5 {
+            session.undo().unwrap();
+        }
+        assert_eq!(session.draft(), &plain);
+        // The stored range survives a save and a read.
+        session.apply(10, &[paint("a", 0, 5, "#123456")]).unwrap();
+        let saved = serde_json::to_string(session.draft()).unwrap();
+        let read: Draft = serde_json::from_str(&saved).unwrap();
+        assert_eq!(
+            super::text_range_color(&read, &clip, (0, 5))
+                .unwrap()
+                .as_deref(),
+            Some("#123456")
+        );
+    }
+
+    #[test]
+    fn a_range_color_off_the_words_on_a_caption_or_unreadable_is_refused() {
+        let mut session = titled();
+        let before = session.draft().clone();
+        for (request, error) in [
+            (paint("a", 3, 3, "#FF0000"), EditError::TextRange),
+            (paint("a", 5, 2, "#FF0000"), EditError::TextRange),
+            (paint("a", 0, 12, "#FF0000"), EditError::TextRange),
+            (paint("said", 0, 1, "#FF0000"), EditError::TextRange),
+            (paint("a", 0, 5, "red"), EditError::TextColor),
+            (paint("a", 0, 5, "#GG0000"), EditError::TextColor),
+        ] {
+            assert_eq!(session.apply(0, &[request]).unwrap_err(), error);
+            assert_eq!(session.draft(), &before);
+        }
+        assert!(session.apply(0, &[paint("gone", 0, 1, "#FF0000")]).is_err());
+        assert_eq!(session.draft(), &before);
     }
 
     #[test]

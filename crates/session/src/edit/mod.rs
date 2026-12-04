@@ -67,7 +67,7 @@ pub use move_segment::move_segment;
 pub use place::place;
 pub use text::{
     BOLD_WIDTH, ITALIC_DEGREE, MAX_CAPTION_STAGGER_MS, NEW_TEXT_SIZE, Pattern as TextPattern,
-    text_range_pattern,
+    text_range_color, text_range_pattern,
 };
 pub use track::{lane_fits, new_lane_index};
 pub use trim::trim;
@@ -714,6 +714,13 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             },
             face,
         ),
+        Request::SetTextRangeColor {
+            segment_id,
+            start,
+            end,
+            color,
+            face,
+        } => text::set_text_range_color(draft, segment_id, (*start, *end), color, face),
         Request::SetLetterSpacing {
             segment_id,
             spacing,

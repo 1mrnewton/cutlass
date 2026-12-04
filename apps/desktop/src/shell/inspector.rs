@@ -1481,6 +1481,46 @@ impl Shell {
         })
     }
 
+    /// The color every letter of the selected title from `start` up to
+    /// `end` is painted, `#RRGGBB`; `None` when they differ, take the
+    /// title's own color, or no title is picked.
+    #[must_use]
+    pub fn text_range_color(&self, start: usize, end: usize) -> Option<String> {
+        let segment_id = self.text_segment().ok()?;
+        let draft = self.session_draft().ok()?;
+        cutlass_session::text_range_color(draft, &segment_id, (start, end))
+            .ok()
+            .flatten()
+    }
+
+    /// Paint the letters of the selected title from `start` up to `end`
+    /// `color`, `#RRGGBB`; an empty color gives them back the title's.
+    /// One undo step; letters already that color are not a step.
+    pub fn set_text_range_color(
+        &mut self,
+        start: usize,
+        end: usize,
+        color: &str,
+    ) -> Result<(), ShellError> {
+        let segment_id = self.text_segment()?;
+        self.refuse_locked(&segment_id)?;
+        if start < end
+            && self
+                .text_range_color(start, end)
+                .is_some_and(|now| now.eq_ignore_ascii_case(color.trim()))
+        {
+            return Ok(());
+        }
+        let face = self.face.name().to_owned();
+        self.apply(Request::SetTextRangeColor {
+            segment_id,
+            start,
+            end,
+            color: color.to_owned(),
+            face,
+        })
+    }
+
     /// Rewrite the selected title's words in `case`. A rich title keeps its
     /// ranges. A caption rewrites its timed words, each keeping its time, on
     /// every main caption while "Apply to all main captions" is on. Words

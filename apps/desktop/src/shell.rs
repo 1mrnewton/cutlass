@@ -565,7 +565,7 @@ impl SoundFormat {
     pub const SAMPLE_RATES: [u32; 2] = [44_100, 48_000];
     pub const BITRATES: [u32; 3] = [128_000, 192_000, 320_000];
     /// The limiter ceilings the export dialog offers, in dBTP.
-    pub const CEILINGS: [f32; 3] = [-1.0, -2.0, -0.1];
+    pub const CEILINGS: [f32; 2] = [-1.0, -2.0];
     /// The loudness targets the export dialog offers, in LUFS: online
     /// video, podcasts, and broadcast (EBU R128).
     pub const LOUDNESS_TARGETS: [f32; 3] = [-14.0, -16.0, -23.0];

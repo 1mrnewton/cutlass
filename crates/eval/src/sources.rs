@@ -111,7 +111,13 @@ pub(crate) fn solid_cards(
             // The canvas's shape in whole pixels as small as it goes,
             // fitted to the canvas as any picture is.
             let shared = gcd(width, height).max(1);
-            let (w, h) = (width / shared, height / shared);
+            let (mut w, mut h) = (width / shared, height / shared);
+            // A bent or waved card is cut into strips of whole columns,
+            // so it has columns enough for them.
+            if clip.space.is_solid() && w < SOLID_COLUMNS {
+                let times = SOLID_COLUMNS.div_ceil(w.max(1));
+                (w, h) = (w.saturating_mul(times), h.saturating_mul(times));
+            }
             let Ok(raster) = cutlass_generated::fill(w, h, packed) else {
                 continue;
             };
@@ -125,6 +131,9 @@ pub(crate) fn solid_cards(
     }
     layers
 }
+
+/// The fewest columns a thick, bent or waved colour card is drawn with.
+const SOLID_COLUMNS: u32 = 64;
 
 const fn gcd(mut a: u32, mut b: u32) -> u32 {
     while b != 0 {

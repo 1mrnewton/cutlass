@@ -23,7 +23,8 @@ use cutlass_text::{FaceSource, GlyphLook, StyledFace, TextCache, TextSource, tex
 
 use crate::Fonts;
 use crate::gpu::{GpuLayer, GpuSource};
-use crate::media::{gpu_place, picture_transform, place_with};
+use crate::media::solid::Placing;
+use crate::media::{picture_transform, place_with};
 
 pub(crate) struct TextLayer {
     pub(crate) paint_layer: i32,
@@ -77,19 +78,20 @@ impl PlacedText {
     /// it, so the canvas-sized picture is never built.
     pub(crate) fn gpu(&self) -> Option<Vec<GpuLayer>> {
         let size = (self.raster.width(), self.raster.height());
+        let placing = Placing::of(self.transform, size, (self.width, self.height))?;
         let placement = Placement {
-            to_picture: gpu_place(self.transform, size, (self.width, self.height))?,
+            to_picture: placing.to_picture(),
             picture: size,
             to_oriented: Affine::IDENTITY,
             oriented: size,
             to_texture: Affine::IDENTITY,
             opacity: f64::from(self.transform.opacity()) / 255.0,
         };
-        Some(vec![GpuLayer {
+        Some(placing.layers(GpuLayer {
             source: GpuSource::Rgba(self.raster.clone()),
             placement,
             backdrop: None,
-        }])
+        }))
     }
 }
 

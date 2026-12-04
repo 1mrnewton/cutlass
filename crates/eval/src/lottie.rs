@@ -20,9 +20,8 @@ use cutlass_model::{Draft, MaterialRef, Micros, SegmentId, TrackAttribute};
 use cutlass_picture::{CpuBytes, PictureSource, Sample};
 
 use crate::gpu::{GpuLayer, GpuSource};
-use crate::media::{
-    KeptShape, OpenClips, PictureTransform, gpu_place, picture_transform, place_with,
-};
+use crate::media::solid::Placing;
+use crate::media::{KeptShape, OpenClips, PictureTransform, picture_transform, place_with};
 
 /// The longest edge a Lottie frame is drawn at.
 pub(crate) const MAX_RASTER_EDGE: f64 = 2_048.0;
@@ -66,31 +65,34 @@ impl PlacedLottie {
     /// The frame as one vector layer, placed as [`PictureSource::sample`]
     /// places the raster. `None` when the frame costs the GPU too much.
     pub(crate) fn gpu(&self) -> Option<Vec<GpuLayer>> {
-        let kept = if self.kept {
-            self.raster().cloned()
+        let size = (self.scene.width, self.scene.height);
+        let placing = Placing::of(self.transform, size, (self.width, self.height))?;
+        // A solid's faces each take a part of the picture, so it is drawn
+        // first.
+        let kept = if self.kept || matches!(placing, Placing::Solid(_)) {
+            Some(self.raster()?.clone())
         } else {
             None
         };
         if kept.is_none() && self.scene.gpu_cost() > MAX_GPU_COST {
             return None;
         }
-        let size = (self.scene.width, self.scene.height);
         let placement = Placement {
-            to_picture: gpu_place(self.transform, size, (self.width, self.height))?,
+            to_picture: placing.to_picture(),
             picture: size,
             to_oriented: Affine::IDENTITY,
             oriented: size,
             to_texture: Affine::IDENTITY,
             opacity: f64::from(self.transform.opacity()) / 255.0,
         };
-        Some(vec![GpuLayer {
+        Some(placing.layers(GpuLayer {
             source: kept.map_or_else(
                 || GpuSource::Vector(Arc::clone(&self.scene)),
                 GpuSource::Rgba,
             ),
             placement,
             backdrop: None,
-        }])
+        }))
     }
 }
 

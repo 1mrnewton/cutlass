@@ -82,7 +82,7 @@ pub use materials::{
     RawMaterial, Reframe, Relight, RichFill, RichFont, RichPaint, RichPattern, RichShadow,
     RichSolid, RichStroke, RichStyle, RichText, SHAPE_ARROW, SHAPE_CONTOUR, SHAPE_FILL, SHAPE_LINE,
     SHAPE_LINE_WIDTH, SHAPE_PEN, SHAPE_SHADOW, SHAPE_SIZE, SHAPE_STROKE_WIDTH, ShapeGradient,
-    ShapeKind, ShapePoint, SpeedPoint, SpeedPreset, StickerAnimation, SubtitleKeywords,
+    ShapeKind, ShapePoint, ShapeTrim, SpeedPoint, SpeedPreset, StickerAnimation, SubtitleKeywords,
     TEXT_BOLD_WIDTH, TEXT_ITALIC_DEGREE, TextRange, TimeMarkItem, VideoAlgorithm, VideoStable,
     VisibleBeat, VisibleMark, WordColumns, beat_timeline_time, beats_to_mark, blades_read,
     blend_extents, blend_window, clip_mark_time, constant_target_duration, curve_speed_at,

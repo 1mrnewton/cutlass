@@ -16946,6 +16946,14 @@ mod tests {
         let trim = desktop.shape().unwrap().stroke_trim();
         assert!((trim.end - 0.5).abs() < 1e-6, "{trim:?}");
         assert!((trim.start - 0.2).abs() < 1e-9);
+
+        // Frost is stored, and one undo takes it off again.
+        desktop.set_shape_frost(1.5).unwrap();
+        assert!((desktop.shape().unwrap().frost - 1.5).abs() < 1e-9);
+        assert!(times(&desktop, Key::Frost).is_empty());
+        assert!(desktop.set_shape_frost(9.0).is_err());
+        desktop.undo().unwrap();
+        assert!(desktop.shape().unwrap().frost.abs() < 1e-9);
     }
 
     #[test]

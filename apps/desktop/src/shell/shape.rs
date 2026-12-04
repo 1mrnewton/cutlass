@@ -300,6 +300,15 @@ impl Shell {
         self.apply_requests(&requests)
     }
 
+    /// Blur what is drawn behind the selected shape, inside its outline;
+    /// 0 takes the frost off.
+    pub fn set_shape_frost(&mut self, frost: f64) -> Result<(), ShellError> {
+        let segment_id = self.shape_segment()?;
+        let request = Request::SetShapeFrost { segment_id, frost };
+        let requests = self.with_shape_keys(request, &[(Key::Frost, vec![frost])]);
+        self.apply_requests(&requests)
+    }
+
     /// Draw only the part of the selected shape's stroke from `start` to
     /// `end` of its outline, each 0 to 1, moved along by `offset` outline
     /// lengths. 0 to 1 draws all of it.

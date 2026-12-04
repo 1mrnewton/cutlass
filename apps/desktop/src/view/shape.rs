@@ -31,6 +31,8 @@ const SECTIONS: [&str; 5] = [
     "shape-soft",
 ];
 
+/// How much a shape frosts when Frost is switched on.
+const FROST_START: f64 = 1.0;
 /// How soft an edge is when Soft edge is switched on, in canvas pixels.
 const SOFT_START: f64 = 40.0;
 
@@ -93,6 +95,51 @@ pub(super) fn shape_panel(
     }
     shadow(shell, ui, state, &shape);
     soft_edge(shell, ui, state, &shape);
+    // A line has no inside to frost.
+    if !line {
+        frost(shell, ui, state, &shape);
+    }
+}
+
+/// How much the shape blurs what is behind it, as frosted glass does.
+fn frost(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &MaterialShape) {
+    let amount = shape.frost;
+    let on = amount > 0.0;
+    let header = section(ui, state, "shape-frost", "Frost", Some((on, true)), true);
+    if header.toggled {
+        let frost = if on { 0.0 } else { FROST_START };
+        send(shell, |shell| shell.set_shape_frost(frost));
+    }
+    if header.reset && on {
+        send(shell, |shell| shell.set_shape_frost(FROST_START));
+    }
+    if !header.open {
+        return;
+    }
+    body(ui, |ui| {
+        ui.add_enabled_ui(on, |ui| {
+            let changed = setting_row(
+                shell,
+                ui,
+                KeyedSetting::ShapeStyle(Key::Frost),
+                true,
+                |ui| {
+                    slider(
+                        ui,
+                        state,
+                        "shape-frost-blur",
+                        "Blur",
+                        (amount * 100.0).round(),
+                        1.0..=cutlass_model::MAX_SHAPE_FROST * 100.0,
+                        |v| format!("{v:.0}%"),
+                    )
+                },
+            );
+            if let Some(value) = changed {
+                send(shell, |shell| shell.set_shape_frost(value / 100.0));
+            }
+        });
+    });
 }
 
 /// The part of the stroke that is drawn. Each end keys on its own, so a

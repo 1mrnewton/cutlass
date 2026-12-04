@@ -2824,6 +2824,61 @@ mod recipe_tests {
     }
 
     #[test]
+    fn a_clips_move_blur_smears_it_along_its_travel_and_only_while_it_moves() {
+        // The tile crosses 200 of the canvas's 400 pixels in its first
+        // second, then stands still; the draft plays 30 frames a second.
+        let mut draft = with_frosted_tile(0.0);
+        draft.fps = 30.0;
+        let tile = &mut draft.tracks[0].segments[0];
+        cutlass_model::put_key(tile, "KFTypePositionX", Micros(0), -0.5);
+        cutlass_model::put_key(tile, "KFTypePositionX", Micros(1_000_000), 0.5);
+        assert!(bound_effects(&layers(&draft, 500_000)).is_empty());
+
+        draft.tracks[0].segments[0].move_blur = 1.0;
+        let extent = cutlass_compositor::Extent {
+            width: 400,
+            height: 200,
+        };
+        let travel = |draft: &Draft, time: i64| {
+            crate::effect::move_blur_travel(
+                draft,
+                &draft.tracks[0].segments[0],
+                Micros(time),
+                extent,
+            )
+            .expect("a travel")
+        };
+        // One frame of travel is 200 pixels over 30 frames.
+        let [right, up] = travel(&draft, 500_000);
+        assert!((right - 200.0 / 30.0).abs() < 0.01, "{right}");
+        assert!(up.abs() < 1e-9);
+        let recipe = crate::effect::move_blur_recipe().expect("the move blur recipe");
+        #[allow(clippy::cast_possible_truncation)]
+        let across = [
+            ("length".to_owned(), (right / 2.0 / 200.0) as f32),
+            ("angle".to_owned(), 0.0),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            bound_effects(&layers(&draft, 500_000)),
+            vec![recipe.steps_with(Micros(0), &across)]
+        );
+        // Standing still it is sharp, with no pass run for it.
+        assert!(bound_effects(&layers(&draft, 1_500_000)).is_empty());
+
+        // More frames smear farther, and a move up the canvas turns it.
+        draft.tracks[0].segments[0].move_blur = 2.0;
+        let [twice, _] = travel(&draft, 500_000);
+        assert!((twice - 2.0 * right).abs() < 0.01);
+        let tile = &mut draft.tracks[0].segments[0];
+        cutlass_model::put_key(tile, "KFTypePositionY", Micros(0), -0.5);
+        cutlass_model::put_key(tile, "KFTypePositionY", Micros(1_000_000), 0.5);
+        let [right, up] = travel(&draft, 500_000);
+        assert!((up - right / 2.0).abs() < 0.01, "{right} {up}");
+    }
+
+    #[test]
     fn a_layer_with_a_higher_index_stays_above_the_effect() {
         let mut draft = with_effect("recipe/vignette");
         let top = 0;

@@ -726,6 +726,19 @@ fn recipe_pages(
             );
         }
         for (control, value) in controls {
+            // A colour is a swatch, set once the picker lets go, and not
+            // keyed.
+            if control.unit == cutlass_effects::ControlUnit::Colour {
+                let key = format!("control {}", control.id);
+                let stored = cutlass_editor::colour_hex(f64::from(*value));
+                if let Some(next) = color_row(ui, state, &key, &control.name, &stored)
+                    .and_then(|hex| cutlass_editor::colour_value(&hex))
+                {
+                    let id = control.id.clone();
+                    send(shell, move |shell| shell.set_effect_control(&id, next));
+                }
+                continue;
+            }
             // A speed control is not keyed; it has no buttons.
             let setting = shell.effect_control_setting(&control.id);
             let moved = match setting {

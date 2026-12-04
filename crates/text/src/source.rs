@@ -1743,6 +1743,42 @@ mod tests {
         assert_eq!(super::about((f32::NAN, 35.0), (10.0, 20.0), (40, 30)), None);
     }
 
+    /// Inter, which ships with the program.
+    fn inter() -> &'static [u8] {
+        cutlass_fonts::files()
+            .find(|(name, _)| name.starts_with("Inter"))
+            .map(|(_, bytes)| bytes)
+            .expect("Inter ships")
+    }
+
+    #[test]
+    fn titles_of_one_size_put_their_baseline_the_same_way_below_their_middle() {
+        // A title is placed by the box its lines stand in, not by its ink:
+        // short words and tall ones, with tails or without, in any face,
+        // have their baseline 0.3 em below the middle they are placed by.
+        let below = |words: &str, face: &[u8], size: f64| {
+            let mut text = material(words);
+            text.font_size = size;
+            text.background_color.clear();
+            let source = TextSource::open(face, None, &text, &segment()).expect("open");
+            #[allow(clippy::cast_precision_loss)]
+            let middle = source.origin_y + source.height as f32 / 2.0;
+            source.baselines[0] - middle
+        };
+        for size in [40.0, 64.0, 120.0] {
+            let expected = 0.3 * size as f32;
+            for words in ["me", "Edit", "your", "Hg", "on", "jump"] {
+                let found = below(words, inter(), size);
+                assert!(
+                    (found - expected).abs() <= 1.0,
+                    "{words} at {size}: {found} against {expected}"
+                );
+            }
+            let other = below("A", TTF, size);
+            assert!((other - expected).abs() <= 1.0, "{other} at {size}");
+        }
+    }
+
     #[test]
     fn a_sample_is_ready_inside_the_segment_and_a_miss_outside_it() {
         let text = material("A");

@@ -1494,6 +1494,7 @@ version = "0.8.0"
 dependencies = [
  "cutlass-decode",
  "cutlass-font",
+ "cutlass-fonts",
  "cutlass-jpeg",
  "cutlass-model",
  "cutlass-picture",

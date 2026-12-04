@@ -285,18 +285,57 @@ impl Default for ShapeTrim {
     }
 }
 
-/// How a shape's fill changes across it: from the fill colour to `end`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// How a shape's fill changes across it: from the fill colour to `end`,
+/// or through its own `stops` when it has them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ShapeGradient {
     /// Out from the middle rather than across.
     #[serde(default)]
     pub radial: bool,
-    /// `#rrggbb` or `#rrggbbaa`, where the gradient ends.
+    /// `#rrggbb` or `#rrggbbaa`, where the gradient ends. Not read when
+    /// the gradient has stops.
+    #[serde(default)]
     pub end: String,
     /// Which way a linear gradient runs, in degrees clockwise from left to
     /// right, as a shadow's angle turns.
     #[serde(default)]
     pub angle: f64,
+    /// The colours the gradient runs through, in order of where they sit,
+    /// each with its own alpha. Empty runs from the fill colour to `end`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stops: Vec<GradientStop>,
+    #[serde(flatten, default)]
+    pub rest: Map<String, Value>,
+}
+
+/// One colour of a gradient: `#rrggbb` or `#rrggbbaa`, at `at` from 0 at
+/// the gradient's start to 1 at its end.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct GradientStop {
+    #[serde(default)]
+    pub at: f64,
+    #[serde(default)]
+    pub color: String,
+    #[serde(flatten, default)]
+    pub rest: Map<String, Value>,
+}
+
+/// The most stops a shape gradient takes.
+pub const MAX_GRADIENT_STOPS: usize = 16;
+
+impl ShapeGradient {
+    /// The colours the gradient runs through, each with where it sits from
+    /// 0 to 1: its stops, else `fill` at 0 and `end` at 1.
+    #[must_use]
+    pub fn ramp<'a>(&'a self, fill: &'a str) -> Vec<(f64, &'a str)> {
+        if self.stops.is_empty() {
+            return vec![(0.0, fill), (1.0, self.end.as_str())];
+        }
+        self.stops
+            .iter()
+            .map(|stop| (stop.at, stop.color.as_str()))
+            .collect()
+    }
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -628,6 +667,33 @@ mod tests {
         let back: MaterialShape = serde_json::from_value(json).unwrap();
         assert_eq!(back, line);
         assert!(back.rest.is_empty());
+    }
+
+    #[test]
+    fn a_gradient_keeps_its_stops_and_an_old_one_runs_fill_to_end() {
+        let old: ShapeGradient =
+            serde_json::from_str(r##"{"radial":true,"end":"#ffffff","angle":0}"##).unwrap();
+        assert!(old.stops.is_empty());
+        assert_eq!(
+            old.ramp("#000000"),
+            vec![(0.0, "#000000"), (1.0, "#ffffff")]
+        );
+        assert!(serde_json::to_value(&old).unwrap().get("stops").is_none());
+        let stops: ShapeGradient = serde_json::from_str(
+            r##"{"radial":true,"stops":[{"at":0,"color":"#00000000"},{"at":1,"color":"#000000cc","later":1}],"spread":"pad"}"##,
+        )
+        .unwrap();
+        assert_eq!(stops.end, "");
+        assert_eq!(
+            stops.ramp("#ff0000"),
+            vec![(0.0, "#00000000"), (1.0, "#000000cc")]
+        );
+        // Fields a later version adds survive a round trip.
+        let json = serde_json::to_value(&stops).unwrap();
+        assert_eq!(json["spread"], "pad");
+        assert_eq!(json["stops"][1]["later"], 1);
+        let back: ShapeGradient = serde_json::from_value(json).unwrap();
+        assert_eq!(back, stops);
     }
 
     #[test]

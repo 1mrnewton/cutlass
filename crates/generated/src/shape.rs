@@ -171,7 +171,7 @@ pub fn shape_scene(material: &MaterialShape, density: f64) -> Option<(Scene, f64
     let (fill_part, stroke_part) = shape_edges([0.0, 0.0]);
     if let Some(color) = fill {
         let gradient = material.fill_gradient.as_ref().and_then(|gradient| {
-            let end = rgba(&gradient.end, material.global_alpha)?;
+            let stops = gradient_stops(gradient, &material.color, material.global_alpha)?;
             let (low, high) = extent(&points);
             let corner = |at: [f64; 2]| {
                 let [x, y] = to_picture(at, [0.0, 0.0]);
@@ -181,8 +181,7 @@ pub fn shape_scene(material: &MaterialShape, density: f64) -> Option<(Scene, f64
                 gradient,
                 corner([low[0], high[1]]),
                 corner([high[0], low[1]]),
-                color,
-                end,
+                stops,
             ))
         });
         match gradient {
@@ -526,17 +525,45 @@ fn painted(edges: Vec<Edge>, paint: Paint, width: u32, height: u32) -> Option<It
     }))
 }
 
+/// The colours `gradient` runs through, in order, each its alpha times
+/// `opacity`: its own stops, or the `fill` colour to its end. A stop whose
+/// colour does not read is left out; `None` when fewer than one is left,
+/// or a two-colour gradient's end does not read, which draws the fill
+/// flat.
+fn gradient_stops(
+    gradient: &cutlass_model::ShapeGradient,
+    fill: &str,
+    opacity: f64,
+) -> Option<Vec<Stop>> {
+    let mut stops: Vec<Stop> = gradient
+        .ramp(fill)
+        .into_iter()
+        .filter(|(at, _)| at.is_finite())
+        .filter_map(|(at, hex)| {
+            Some(Stop {
+                offset: at.clamp(0.0, 1.0) as f32,
+                color: stop_rgba(hex, opacity)?,
+            })
+        })
+        .collect();
+    let read = if gradient.stops.is_empty() { 2 } else { 1 };
+    if stops.len() < read {
+        return None;
+    }
+    stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+    Some(stops)
+}
+
 /// The fill's gradient over the outline's box, `top_left` to
-/// `bottom_right` in picture pixels: from `start` to `end`. A linear one
-/// crosses the box at its angle, clockwise from left to right, so each end
-/// colour just touches the box's farthest corner that way. A radial one
-/// grows from the box's middle out to its corners.
+/// `bottom_right` in picture pixels, through `stops`. A linear one crosses
+/// the box at its angle, clockwise from left to right, so each end colour
+/// just touches the box's farthest corner that way. A radial one grows
+/// from the box's middle out to its corners.
 fn fill_gradient(
     gradient: &cutlass_model::ShapeGradient,
     top_left: [f32; 2],
     bottom_right: [f32; 2],
-    start: [f32; 4],
-    end: [f32; 4],
+    stops: Vec<Stop>,
 ) -> Paint {
     let middle = [
         (top_left[0] + bottom_right[0]) / 2.0,
@@ -545,16 +572,6 @@ fn fill_gradient(
     let half = [
         ((bottom_right[0] - top_left[0]) / 2.0).abs(),
         ((bottom_right[1] - top_left[1]) / 2.0).abs(),
-    ];
-    let stops = vec![
-        Stop {
-            offset: 0.0,
-            color: start,
-        },
-        Stop {
-            offset: 1.0,
-            color: end,
-        },
     ];
     let (kind, from, to, radius) = if gradient.radial {
         let radius = half[0].hypot(half[1]).max(0.5);
@@ -589,6 +606,12 @@ fn fill_gradient(
 /// `#rrggbb` or `#rrggbbaa` as a straight color, its alpha times `opacity`.
 /// Empty, or not a color, is nothing.
 fn rgba(hex: &str, opacity: f64) -> Option<[f32; 4]> {
+    stop_rgba(hex, opacity).filter(|color| color[3] > 0.0)
+}
+
+/// As [`rgba`], and a color with no alpha left is a clear stop, not
+/// nothing.
+fn stop_rgba(hex: &str, opacity: f64) -> Option<[f32; 4]> {
     let body = hex.trim().strip_prefix('#').unwrap_or(hex.trim());
     if !(body.len() == 6 || body.len() == 8) {
         return None;
@@ -605,7 +628,7 @@ fn rgba(hex: &str, opacity: f64) -> Option<[f32; 4]> {
         1.0
     };
     let alpha = alpha * opacity;
-    (alpha > 0.0).then_some([channel(0)?, channel(2)?, channel(4)?, alpha])
+    Some([channel(0)?, channel(2)?, channel(4)?, alpha])
 }
 
 fn add(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
@@ -820,6 +843,55 @@ mod tests {
     }
 
     #[test]
+    fn gradient_stops_run_through_their_colours_and_alphas() {
+        let stop = |at: f64, color: &str| cutlass_model::GradientStop {
+            at,
+            color: color.to_owned(),
+            ..cutlass_model::GradientStop::default()
+        };
+        let mut square = MaterialShape::preset("s".into(), ShapeKind::Rectangle, 100.0, 40.0);
+        square.color = "#ff0000".to_owned();
+        // Red, green, blue left to right, given out of order; the fill's
+        // own colour is not used.
+        square.fill_gradient = Some(cutlass_model::ShapeGradient {
+            stops: vec![
+                stop(1.0, "#0000ff"),
+                stop(0.0, "#ff0000"),
+                stop(0.5, "#00ff00"),
+            ],
+            ..cutlass_model::ShapeGradient::default()
+        });
+        let picture = drawn(&square);
+        assert!(pixel(&picture, 2, 21)[0] > 230);
+        let middle = pixel(&picture, 51, 21);
+        assert!(
+            middle[1] > 230 && middle[0] < 20 && middle[2] < 20,
+            "{middle:?}"
+        );
+        assert!(pixel(&picture, 99, 21)[2] > 230);
+
+        // A vignette: clear in the middle, dark at the corners, its alpha
+        // from the stops times the fill's opacity.
+        square.global_alpha = 0.5;
+        square.fill_gradient = Some(cutlass_model::ShapeGradient {
+            radial: true,
+            stops: vec![stop(0.0, "#00000000"), stop(1.0, "#000000ff")],
+            ..cutlass_model::ShapeGradient::default()
+        });
+        let vignette = drawn(&square);
+        assert!(pixel(&vignette, 51, 21)[3] <= 3);
+        let corner = pixel(&vignette, 1, 1)[3];
+        assert!((110..=128).contains(&corner), "{corner}");
+        // A stop that does not read is left out; none left is a flat fill.
+        square.fill_gradient = Some(cutlass_model::ShapeGradient {
+            stops: vec![stop(0.0, "nope")],
+            ..cutlass_model::ShapeGradient::default()
+        });
+        let flat = drawn(&square);
+        assert_eq!(pixel(&flat, 2, 21), pixel(&flat, 99, 21));
+    }
+
+    #[test]
     fn a_square_fills_grey_to_its_edge_and_no_further() {
         let square = MaterialShape::preset("s".into(), ShapeKind::Rectangle, 40.0, 40.0);
         let picture = drawn(&square);
@@ -838,6 +910,7 @@ mod tests {
             radial: false,
             end: "#0000ff".to_owned(),
             angle: 0.0,
+            ..cutlass_model::ShapeGradient::default()
         });
         let picture = drawn(&square);
         // 100 by 40 with a pixel of room: left red, right blue, purple between.

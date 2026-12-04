@@ -7,12 +7,13 @@
 //! `follow.rs`.
 
 use cutlass_model::{
-    MaterialShape, SHAPE_FILL, SHAPE_SHADOW, SHAPE_STROKE_WIDTH, ShapeGradient, ShapeKind,
-    ShapeStyleKey as Key, StrokeCap, StrokeJoin,
+    GradientStop, MAX_GRADIENT_STOPS, MaterialShape, SHAPE_FILL, SHAPE_SHADOW, SHAPE_STROKE_WIDTH,
+    ShapeGradient, ShapeKind, ShapeStyleKey as Key, StrokeCap, StrokeJoin,
 };
 use egui::{ComboBox, Ui};
 
 use crate::shell::{Inspection, KeyedSetting, Shell};
+use crate::ui;
 
 use super::inspector::{
     InspectorState, ROW_GAP, animation_tab, body, color_row, opacity_slider, pair_row, placement,
@@ -340,6 +341,7 @@ fn gradient(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &
                     "#FFFFFF".to_owned()
                 },
                 angle: 90.0,
+                ..ShapeGradient::default()
             });
             ShapeGradient {
                 radial: picked == 2,
@@ -352,13 +354,27 @@ fn gradient(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &
     let Some(gradient) = kept else {
         return;
     };
-    if let Some(end) = color_row(ui, state, "shape-fill-end", "End color", &gradient.end) {
-        let changed = ShapeGradient {
-            end,
-            ..gradient.clone()
-        };
+    if gradient.stops.is_empty() {
+        if let Some(end) = color_row(ui, state, "shape-fill-end", "End color", &gradient.end) {
+            let changed = ShapeGradient {
+                end,
+                ..gradient.clone()
+            };
+            send(shell, |shell| shell.set_shape_gradient(Some(changed)));
+        }
+    } else {
+        gradient_stops(shell, ui, state, &gradient);
+    }
+    let full = gradient.stops.len() >= MAX_GRADIENT_STOPS;
+    if ui
+        .add_enabled(!full, ui::Button::new("Add color").text_size(12.0))
+        .on_hover_text("Add a colour to the gradient, with its own opacity")
+        .clicked()
+    {
+        let changed = with_stop_added(&gradient, &shape.color);
         send(shell, |shell| shell.set_shape_gradient(Some(changed)));
     }
+    ui.add_space(ROW_GAP);
     if !gradient.radial {
         let moved = slider(
             ui,
@@ -374,6 +390,116 @@ fn gradient(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &
             send(shell, |shell| shell.set_shape_gradient(Some(changed)));
         }
     }
+}
+
+/// Each colour of a gradient with stops: its colour, opacity and place,
+/// and a button to take it out while more than two are left.
+fn gradient_stops(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    state: &mut InspectorState,
+    gradient: &ShapeGradient,
+) {
+    let removable = gradient.stops.len() > 2;
+    for (index, stop) in gradient.stops.iter().enumerate() {
+        let (rgb, alpha) = split_alpha(&stop.color);
+        let changed = |stop: GradientStop| {
+            let mut changed = gradient.clone();
+            changed.stops[index] = stop;
+            changed
+        };
+        let name = format!("Color {}", index + 1);
+        if let Some(picked) = color_row(ui, state, &format!("shape-stop-{index}"), &name, &rgb) {
+            let changed = changed(GradientStop {
+                color: with_alpha(&picked, alpha),
+                ..stop.clone()
+            });
+            send(shell, |shell| shell.set_shape_gradient(Some(changed)));
+        }
+        let key = format!("shape-stop-{index}-alpha");
+        if let Some(value) = percent(ui, state, &key, "Opacity", alpha) {
+            let changed = changed(GradientStop {
+                color: with_alpha(&rgb, value),
+                ..stop.clone()
+            });
+            send(shell, |shell| shell.set_shape_gradient(Some(changed)));
+        }
+        let key = format!("shape-stop-{index}-at");
+        if let Some(at) = percent(ui, state, &key, "Position", stop.at) {
+            let changed = changed(GradientStop { at, ..stop.clone() });
+            send(shell, |shell| shell.set_shape_gradient(Some(changed)));
+        }
+        if removable
+            && ui
+                .add(ui::Button::new("Remove color").text_size(12.0))
+                .on_hover_text("Take this colour out of the gradient")
+                .clicked()
+        {
+            let mut changed = gradient.clone();
+            changed.stops.remove(index);
+            send(shell, |shell| shell.set_shape_gradient(Some(changed)));
+        }
+        ui.add_space(ROW_GAP);
+    }
+}
+
+/// `gradient` with one more colour: a two-colour one becomes stops, its
+/// fill colour first and its end last, with the end colour in the middle;
+/// one with stops gains a copy of its last colour halfway along the
+/// widest gap.
+fn with_stop_added(gradient: &ShapeGradient, fill: &str) -> ShapeGradient {
+    let stop = |at: f64, color: &str| GradientStop {
+        at,
+        color: color.to_owned(),
+        ..GradientStop::default()
+    };
+    let mut stops = gradient.stops.clone();
+    if stops.is_empty() {
+        stops = vec![
+            stop(0.0, fill),
+            stop(0.5, &gradient.end),
+            stop(1.0, &gradient.end),
+        ];
+    } else {
+        // The first of the widest gaps.
+        let mut gap: Option<(usize, f64, f64, String)> = None;
+        for (index, pair) in stops.windows(2).enumerate() {
+            let width = pair[1].at - pair[0].at;
+            if gap.as_ref().is_none_or(|(_, widest, _, _)| width > *widest) {
+                let middle = (pair[0].at + pair[1].at) / 2.0;
+                gap = Some((index + 1, width, middle, pair[0].color.clone()));
+            }
+        }
+        let gap = gap.map(|(index, _, at, color)| (index, at, color));
+        if let Some((index, at, color)) = gap {
+            stops.insert(index, stop(at, &color));
+        }
+    }
+    ShapeGradient {
+        stops,
+        ..gradient.clone()
+    }
+}
+
+/// `#rrggbb` and the opacity a `#rrggbbaa` colour carries, 1 for none.
+fn split_alpha(color: &str) -> (String, f64) {
+    let body = color.trim().trim_start_matches('#');
+    match body.get(6..8).map(|alpha| u8::from_str_radix(alpha, 16)) {
+        Some(Ok(alpha)) if body.len() == 8 => {
+            (format!("#{}", &body[..6]), f64::from(alpha) / 255.0)
+        }
+        _ => (color.trim().to_owned(), 1.0),
+    }
+}
+
+/// `#rrggbb` with `alpha`, written `#rrggbbaa` unless it is opaque.
+fn with_alpha(rgb: &str, alpha: f64) -> String {
+    if alpha >= 1.0 {
+        return rgb.to_owned();
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let byte = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("{rgb}{byte:02X}")
 }
 
 fn stroke(
@@ -783,4 +909,48 @@ fn percent(
         |v| format!("{v:.0}%"),
     )
     .map(|value| value / 100.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stop_colour_splits_into_its_colour_and_opacity_and_back() {
+        assert_eq!(
+            split_alpha("#ff000080"),
+            ("#ff0000".to_owned(), 128.0 / 255.0)
+        );
+        assert_eq!(split_alpha("#00ff00"), ("#00ff00".to_owned(), 1.0));
+        assert_eq!(with_alpha("#ff0000", 128.0 / 255.0), "#ff000080");
+        assert_eq!(with_alpha("#ff0000", 1.0), "#ff0000");
+        assert_eq!(with_alpha("#ff0000", 0.0), "#ff000000");
+    }
+
+    #[test]
+    fn adding_a_colour_turns_two_colours_into_stops_then_splits_the_widest_gap() {
+        let two = ShapeGradient {
+            end: "#0000FF".to_owned(),
+            ..ShapeGradient::default()
+        };
+        let three = with_stop_added(&two, "#FF0000");
+        let at = |gradient: &ShapeGradient| -> Vec<(f64, String)> {
+            gradient
+                .stops
+                .iter()
+                .map(|stop| (stop.at, stop.color.clone()))
+                .collect()
+        };
+        assert_eq!(
+            at(&three),
+            vec![
+                (0.0, "#FF0000".to_owned()),
+                (0.5, "#0000FF".to_owned()),
+                (1.0, "#0000FF".to_owned()),
+            ]
+        );
+        let four = with_stop_added(&three, "#FF0000");
+        assert_eq!(at(&four)[1], (0.25, "#FF0000".to_owned()));
+        assert_eq!(four.stops.len(), 4);
+    }
 }

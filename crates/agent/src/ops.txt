@@ -242,7 +242,8 @@ set_color_correction: Correct a clip's colour cast and exposure without moving i
 set_shape_fill: Fill a shape with color "#rrggbb" at opacity 0 to 1; an empty color removes the fill.
 {"op":"set_shape_fill","segment_id":"shape-1","color":"#ff3366","opacity":1.0}
 
-set_shape_gradient: Run a shape's fill from its fill color to gradient.end "#rrggbb": linear along angle degrees clockwise from left to right (0 left to right, 90 top to bottom), or radial (radial true) from the middle out; gradient null makes the fill flat again.
+set_shape_gradient: Run a shape's fill from its fill color to gradient.end "#rrggbb" or "#rrggbbaa": linear along angle degrees clockwise from left to right (0 left to right, 90 top to bottom), or radial (radial true) from the middle out to the corners; gradient null makes the fill flat again. For three or more colours, or see-through ones, give stops instead of end: 2 to 16 of {"at": 0 to 1 along the gradient, "color": "#rrggbb" or "#rrggbbaa"}, which replace the fill colour (the fill must be on; set_shape_fill's opacity still multiplies them). A radial gradient from "#00000000" at 0 to "#000000cc" at 1 on a canvas-sized rectangle is a vignette; from "#ffffffaa" to "#ffffff00" on a circle is a pool of light.
+{"op":"set_shape_gradient","segment_id":"shape-1","gradient":{"radial":true,"angle":0.0,"stops":[{"at":0.0,"color":"#00000000"},{"at":0.6,"color":"#00000033"},{"at":1.0,"color":"#000000cc"}]}}
 {"op":"set_shape_gradient","segment_id":"shape-1","gradient":{"radial":false,"end":"#ffffff","angle":90.0}}
 
 set_shape_stroke: Outline a shape width canvas pixels wide (0 to 256) in color "#rrggbb" (empty keeps its color) at opacity 0 to 1; style 0 solid, 1 dashed, 2 dotted; width 0 removes it.

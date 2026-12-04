@@ -159,13 +159,30 @@ pub fn set_shape_gradient(
     let gradient = match gradient {
         Some(gradient) => {
             let end = shape_color(&gradient.end)?;
-            if end.is_empty() || !gradient.angle.is_finite() {
+            let stops = &gradient.stops;
+            let stops_read = stops.iter().all(|stop| {
+                (0.0..=1.0).contains(&stop.at)
+                    && shape_color(&stop.color).is_ok_and(|color| !color.is_empty())
+            });
+            let ends_read = if stops.is_empty() {
+                !end.is_empty()
+            } else {
+                (2..=cutlass_model::MAX_GRADIENT_STOPS).contains(&stops.len()) && stops_read
+            };
+            if !ends_read || !gradient.angle.is_finite() {
                 return Err(EditError::ShapeStyle);
             }
+            let mut stops = stops.clone();
+            for stop in &mut stops {
+                stop.color = stop.color.trim().to_owned();
+            }
+            stops.sort_by(|a, b| a.at.total_cmp(&b.at));
             Some(cutlass_model::ShapeGradient {
                 radial: gradient.radial,
                 end: end.to_owned(),
                 angle: gradient.angle.rem_euclid(360.0),
+                stops,
+                rest: gradient.rest.clone(),
             })
         }
         None => None,
@@ -504,6 +521,7 @@ mod tests {
             radial: false,
             end: "#FF0000".to_owned(),
             angle: -90.0,
+            ..cutlass_model::ShapeGradient::default()
         };
         set_shape_gradient(&mut draft, &seg, Some(&gradient)).unwrap();
         let stored = draft.materials.shapes[0].fill_gradient.clone().unwrap();
@@ -524,6 +542,49 @@ mod tests {
         assert!(draft.materials.shapes[0].fill_gradient.is_some());
         set_shape_gradient(&mut draft, &seg, None).unwrap();
         assert_eq!(draft.materials.shapes[0].fill_gradient, None);
+    }
+
+    #[test]
+    fn gradient_stops_are_stored_in_order_and_a_bad_stop_leaves_the_fill() {
+        let mut draft = placed(ShapeKind::Rectangle);
+        let seg = SegmentId::new("seg");
+        let stop = |at: f64, color: &str| cutlass_model::GradientStop {
+            at,
+            color: color.to_owned(),
+            ..cutlass_model::GradientStop::default()
+        };
+        // A vignette: no end colour needed, stops given out of order.
+        let vignette = cutlass_model::ShapeGradient {
+            radial: true,
+            stops: vec![stop(1.0, "#000000cc"), stop(0.0, " #00000000")],
+            ..cutlass_model::ShapeGradient::default()
+        };
+        set_shape_gradient(&mut draft, &seg, Some(&vignette)).unwrap();
+        let stored = draft.materials.shapes[0].fill_gradient.clone().unwrap();
+        assert_eq!(
+            stored.stops,
+            vec![stop(0.0, "#00000000"), stop(1.0, "#000000cc")]
+        );
+        let before = draft.clone();
+        let many = vec![stop(0.5, "#ffffff"); cutlass_model::MAX_GRADIENT_STOPS + 1];
+        for stops in [
+            vec![stop(0.0, "#ffffff")],
+            vec![stop(0.0, "#ffffff"), stop(1.5, "#000000")],
+            vec![stop(0.0, "#ffffff"), stop(f64::NAN, "#000000")],
+            vec![stop(0.0, "#ffffff"), stop(1.0, "")],
+            vec![stop(0.0, "#ffffff"), stop(1.0, "black")],
+            many,
+        ] {
+            let wrong = cutlass_model::ShapeGradient {
+                stops,
+                ..vignette.clone()
+            };
+            assert_eq!(
+                set_shape_gradient(&mut draft, &seg, Some(&wrong)),
+                Err(EditError::ShapeStyle)
+            );
+        }
+        assert_eq!(draft, before);
     }
 
     #[test]

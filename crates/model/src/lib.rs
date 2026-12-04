@@ -20,6 +20,7 @@ mod compound_file;
 mod draft;
 mod enums;
 pub mod graphs;
+mod group;
 mod id;
 mod keyframe;
 mod linkage;
@@ -57,6 +58,7 @@ pub use enums::{
     RenderIndexMode, SegmentSource, SpeedMode, TrackAttribute, TrackFlag, TrackType,
 };
 pub use graphs::{GRAPH_PRESETS, GraphPreset};
+pub use group::GroupPose;
 pub use id::{DraftId, MaterialId, SegmentId, TrackId};
 pub use keyframe::{
     ADJUST_KEYS, ALPHA_KEY, CANVAS_COLOR_KEYS, CHROMA_SHADOW_KEYS, CHROMA_STRENGTH_KEYS,

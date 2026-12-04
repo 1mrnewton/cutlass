@@ -177,6 +177,11 @@ pub struct Draft {
         skip_serializing_if = "Option::is_none"
     )]
     pub cover: Option<Cover>,
+    /// Where a frameless compound puts this draft's clips while it is
+    /// drawn as a group: lent to a copy of the compound's child draft for
+    /// one frame, never stored or read from a file.
+    #[serde(skip)]
+    pub group_pose: Option<crate::GroupPose>,
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
 }
@@ -212,6 +217,7 @@ impl Draft {
             source: "default".to_owned(),
             keyframe_graph_list: Vec::new(),
             cover: None,
+            group_pose: None,
             rest: Map::new(),
         }
     }
@@ -328,5 +334,15 @@ mod tests {
                 path: "/a.png".to_owned()
             }
         );
+    }
+
+    #[test]
+    fn a_lent_group_pose_is_not_written_or_read() {
+        let mut draft = Draft::empty("d");
+        draft.group_pose = Some(crate::GroupPose::IDENTITY);
+        let stored = serde_json::to_value(&draft).unwrap();
+        assert!(stored.get("group_pose").is_none());
+        let read: Draft = serde_json::from_value(stored).unwrap();
+        assert_eq!(read.group_pose, None);
     }
 }

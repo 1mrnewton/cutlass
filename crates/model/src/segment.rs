@@ -207,6 +207,16 @@ pub struct Segment {
         skip_serializing_if = "Option::is_none"
     )]
     pub matte: Option<Matte>,
+    /// A compound clip drawn as a group: its clips straight onto the
+    /// canvas below through its pose, not on its own canvas first, so
+    /// nothing is cut at that canvas's edge and, in 3D, its clips keep
+    /// their depth. Off draws it as one picture. The app's own.
+    #[serde(
+        default,
+        rename = "cutlass_frameless",
+        skip_serializing_if = "is_false"
+    )]
+    pub frameless: bool,
     /// Keys this model does not name yet. Video-only fields land here.
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
@@ -289,6 +299,7 @@ impl Segment {
             move_blur: 0.0,
             template_mark: None,
             matte: None,
+            frameless: false,
             rest: Map::new(),
         }
     }
@@ -376,6 +387,19 @@ mod tests {
         let read: Segment = serde_json::from_value(stored).unwrap();
         assert_eq!(read.template_mark, segment.template_mark);
         assert!(read.rest.get("cutlass_template").is_none());
+    }
+
+    #[test]
+    fn a_frameless_compound_is_written_only_when_set_and_reads_back() {
+        let mut segment = Segment::new("s", "m", TimeRange::new(0, 1));
+        let bare = serde_json::to_value(&segment).unwrap();
+        assert!(bare.get("cutlass_frameless").is_none());
+        segment.frameless = true;
+        let stored = serde_json::to_value(&segment).unwrap();
+        assert_eq!(stored["cutlass_frameless"], true);
+        let read: Segment = serde_json::from_value(stored).unwrap();
+        assert!(read.frameless);
+        assert!(read.rest.get("cutlass_frameless").is_none());
     }
 
     #[test]

@@ -81,7 +81,8 @@ pub(crate) const fn space(block: Block) -> Option<Space> {
         | Block::BandTear
         | Block::Displace
         | Block::Polar
-        | Block::Offset => None,
+        | Block::Offset
+        | Block::Pattern => None,
         // Colour tuned by eye, and light whose thresholds and strengths
         // were tuned on encoded values.
         Block::Grade
@@ -111,6 +112,7 @@ pub(crate) const fn space(block: Block) -> Option<Space> {
         | Block::Snow
         | Block::Rain
         | Block::Sparks
+        | Block::Emitter
         | Block::Fog
         | Block::Smoke
         | Block::FilmGrain
@@ -214,6 +216,8 @@ const SHADER: &str = concat!(
     "\n",
     include_str!("../shaders/effects/shape/tile.wgsl"),
     "\n",
+    include_str!("../shaders/effects/shape/pattern.wgsl"),
+    "\n",
     include_str!("../shaders/effects/colour/posterize.wgsl"),
     "\n",
     include_str!("../shaders/effects/texture/edges.wgsl"),
@@ -294,7 +298,7 @@ pub(crate) struct Draw {
     pub(crate) other: Option<Picture>,
     /// The picture drawn.
     pub(crate) write: Picture,
-    /// The kernel's values, four to each of `a`, `b`, `c` and `d`.
+    /// The kernel's values, four to each of `a`, `b`, `c`, `d` and `e`.
     pub(crate) values: [f32; MAX_VALUES],
 }
 
@@ -1504,6 +1508,197 @@ mod tests {
             .sum();
         assert!(right_half < 1.0, "{right_half}");
         assert!(mean(&left) > 0.1, "drew nothing");
+    }
+
+    /// A 96 by 96 picture, black, with a 16 pixel tile in its middle: red
+    /// on its left half, blue on its right.
+    fn one_tile() -> Vec<u8> {
+        let mut bytes = [0, 0, 0, 255].repeat(96 * 96);
+        for y in 40..56 {
+            for x in 40..56 {
+                let at = (y * 96 + x) * 4;
+                let colour = if x < 48 {
+                    [255, 0, 0, 255]
+                } else {
+                    [0, 0, 255, 255]
+                };
+                bytes[at..at + 4].copy_from_slice(&colour);
+            }
+        }
+        bytes
+    }
+
+    fn pixel(bytes: &[u8], width: usize, x: usize, y: usize) -> [u8; 4] {
+        let at = (y * width + x) * 4;
+        [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]
+    }
+
+    #[test]
+    fn a_pattern_repeats_one_tile_and_turns_some_by_its_seed() {
+        let Some(renderer) = renderer() else { return };
+        let size = (96_u32, 96_u32);
+        let tile = one_tile();
+        // The middle 16 pixels (a sixth of the side) repeated at its size.
+        let cell = 16.0 / 96.0;
+        let at = |set: &[(usize, f32)]| {
+            let mut values = vec![(3, cell)];
+            values.extend_from_slice(set);
+            draw(&renderer, &tile, size, &[step(Block::Pattern, &values)])
+        };
+        let plain = at(&[]);
+        // Every tile is the middle one: red on the left of each, blue on
+        // the right, all over the frame.
+        for (x, y) in [(4, 4), (20, 4), (84, 36), (4, 92)] {
+            let tile_x = (x + 8) % 16;
+            let expected = if tile_x < 8 {
+                [255, 0, 0, 255]
+            } else {
+                [0, 0, 255, 255]
+            };
+            assert_eq!(pixel(&plain, 96, x, y), expected, "{x} {y}");
+        }
+        // Slid half a tile, the halves trade places.
+        let slid = at(&[(5, 0.5)]);
+        assert_eq!(pixel(&slid, 96, 44, 44), [0, 0, 255, 255]);
+        // Turned at random: some tiles face another way, the same ones
+        // every time, and another seed turns others.
+        let red_left = |bytes: &[u8]| {
+            (0..6)
+                .flat_map(|ty| (0..6).map(move |tx| (tx, ty)))
+                .map(|(tx, ty)| pixel(bytes, 96, tx * 16 + 3, ty * 16 + 8) == [255, 0, 0, 255])
+                .collect::<Vec<_>>()
+        };
+        let turned = at(&[(7, 1.0)]);
+        assert_eq!(turned, at(&[(7, 1.0)]));
+        let faces = red_left(&turned);
+        assert!(faces.iter().any(|left| *left), "{faces:?}");
+        assert!(faces.iter().any(|left| !*left), "{faces:?}");
+        assert_ne!(faces, red_left(&at(&[(7, 1.0), (8, 7.0)])));
+        // Each tile is still the whole tile, turned: never a seam of
+        // black between tiles.
+        assert!(turned.chunks(4).all(|p| p[0] > 200 || p[2] > 200), "a seam");
+        // Mixed to nothing, the picture is left as it was.
+        assert_eq!(at(&[(0, 0.0)]), tile);
+    }
+
+    #[test]
+    fn particles_are_thrown_the_same_every_time_in_their_colour() {
+        let Some(renderer) = renderer() else { return };
+        let size = (96_u32, 64_u32);
+        let clear = vec![0_u8; (size.0 * size.1 * 4) as usize];
+        let black: Vec<u8> = [0, 0, 0, 255].repeat((size.0 * size.1) as usize);
+        let orange = 0xFF_80_00_u32 as f32;
+        let thrown = |picture: &[u8], set: &[(usize, f32)]| {
+            let mut values = vec![(1, 1.0), (13, 0.02), (14, 1.0), (16, orange), (17, orange)];
+            values.extend_from_slice(set);
+            draw(&renderer, picture, size, &[step(Block::Emitter, &values)])
+        };
+        let stream = thrown(&black, &[]);
+        assert_eq!(stream, thrown(&black, &[]), "the same seed and time");
+        assert_ne!(stream, thrown(&black, &[(2, 9.0)]), "another seed");
+        let lit: Vec<[u8; 4]> = stream
+            .chunks(4)
+            .filter(|p| p[0] > 200)
+            .map(|p| [p[0], p[1], p[2], p[3]])
+            .collect();
+        assert!(lit.len() > 20, "{} lit", lit.len());
+        // Orange, not white: from and to are both orange.
+        assert!(lit.iter().all(|p| p[1] < 170 && p[2] < 30), "{lit:?}");
+        // Over a clear picture, the particles bring their own cover.
+        let over_clear = thrown(&clear, &[]);
+        assert!(over_clear.chunks(4).any(|p| p[3] > 200));
+        assert!(over_clear.chunks(4).filter(|p| p[3] == 0).count() > 1000);
+        // When time starts only the first is out, at the point it is
+        // thrown from; at no amount none is drawn.
+        let start = thrown(&black, &[(1, 0.0)]);
+        let lit_at_start: Vec<usize> = start
+            .chunks(4)
+            .enumerate()
+            .filter(|(_, p)| p[0] > 0)
+            .map(|(index, _)| index)
+            .collect();
+        assert!(!lit_at_start.is_empty());
+        assert!(lit_at_start.iter().all(|index| {
+            let (x, y) = (*index as i32 % 96, *index as i32 / 96);
+            (x - 48).abs() <= 3 && (y - 32).abs() <= 3
+        }));
+        assert_eq!(thrown(&black, &[(0, 0.0)]), black);
+        // A burst of particles every second, each living half a second:
+        // just after one, they are all near where they were thrown from,
+        // and the burst before has died.
+        let burst = thrown(
+            &black,
+            &[(1, 2.05), (6, 1.0), (7, 0.5), (9, 1.0), (12, 0.5)],
+        );
+        let far = burst.chunks(4).enumerate().filter(|(index, p)| {
+            let (x, y) = (*index as i32 % 96, *index as i32 / 96);
+            p[0] > 100 && ((x - 48).abs() > 20 || (y - 32).abs() > 20)
+        });
+        assert_eq!(far.count(), 0);
+        assert!(burst.chunks(4).any(|p| p[0] > 100));
+        // Living longer than the time between bursts, the one before is
+        // still flying, farther out.
+        let long = thrown(
+            &black,
+            &[(1, 2.05), (6, 1.0), (7, 0.5), (9, 1.0), (12, 3.0)],
+        );
+        let far = long.chunks(4).enumerate().filter(|(index, p)| {
+            let (x, y) = (*index as i32 % 96, *index as i32 / 96);
+            p[0] > 100 && ((x - 48).abs() > 20 || (y - 32).abs() > 20)
+        });
+        assert!(far.count() > 0);
+    }
+
+    #[test]
+    fn particles_can_be_copies_of_the_picture_round_their_point() {
+        let Some(renderer) = renderer() else { return };
+        let size = (96_u32, 96_u32);
+        // A clear picture with a green 8 pixel square in its middle.
+        let mut sticker = vec![0_u8; 96 * 96 * 4];
+        for y in 44..52 {
+            for x in 44..52 {
+                let at = (y * 96 + x) * 4;
+                sticker[at..at + 4].copy_from_slice(&[0, 255, 0, 255]);
+            }
+        }
+        let copies = |shape: f32| {
+            draw(
+                &renderer,
+                &sticker,
+                size,
+                &[step(
+                    Block::Emitter,
+                    &[
+                        (1, 1.2),
+                        (5, 30.0),
+                        (7, 0.6),
+                        (9, 1.0),
+                        (13, 4.0 / 96.0),
+                        (14, 1.0),
+                        (15, shape),
+                    ],
+                )],
+            )
+        };
+        let over = copies(3.0);
+        let alone = copies(4.0);
+        let green = |bytes: &[u8]| {
+            bytes
+                .chunks(4)
+                .enumerate()
+                .filter(|(index, p)| {
+                    let (x, y) = (index % 96, index / 96);
+                    p[1] > 200 && p[3] > 200 && !(40..56).contains(&x) && !(40..56).contains(&y)
+                })
+                .count()
+        };
+        // Green copies fly out past the square, and only green.
+        assert!(green(&alone) > 20, "{}", green(&alone));
+        assert!(alone.chunks(4).all(|p| p[0] < 30 && p[2] < 30));
+        // Laid over the picture they leave the square where it was; alone
+        // it is gone but for copies passing.
+        assert_eq!(pixel(&over, 96, 47, 47), [0, 255, 0, 255]);
+        assert_eq!(green(&over), green(&alone));
     }
 
     /// Discs that take the scene's light are its colour where it is lit

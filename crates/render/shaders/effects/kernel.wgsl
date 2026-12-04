@@ -69,6 +69,8 @@ fn kernel(uv: vec2<f32>) -> vec4<f32> {
         case 65u: { return dissolve(uv); }
         case 66u: { return polar(uv); }
         case 67u: { return offset(uv); }
+        case 68u: { return pattern(uv); }
+        case 69u: { return emitter(uv); }
         case 100u: { return gauss(uv); }
         case 101u: { return halve(uv); }
         case 102u: { return smooth_up(uv); }

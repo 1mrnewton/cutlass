@@ -1,0 +1,143 @@
+{
+  "version": 6,
+  "id": "confetti",
+  "name": "Confetti",
+  "category": "Atmosphere",
+  "preview": "concert",
+  "poster": 0.4,
+  "controls": [
+    {
+      "id": "speed_time",
+      "name": "Speed",
+      "default": 1,
+      "min": 0.25,
+      "max": 3,
+      "unit": "times",
+      "speed": true
+    },
+    {
+      "id": "from",
+      "name": "Colour",
+      "default": 16733525,
+      "min": 0,
+      "max": 16777215,
+      "unit": "colour",
+      "set": [
+        [
+          0,
+          "from"
+        ]
+      ]
+    },
+    {
+      "id": "to",
+      "name": "Turns to",
+      "default": 5627391,
+      "min": 0,
+      "max": 16777215,
+      "unit": "colour",
+      "set": [
+        [
+          0,
+          "to"
+        ]
+      ]
+    },
+    {
+      "id": "x",
+      "name": "Across",
+      "default": 0.5,
+      "min": -0.5,
+      "max": 1.5,
+      "unit": "percent",
+      "set": [
+        [
+          0,
+          "x"
+        ]
+      ]
+    },
+    {
+      "id": "y",
+      "name": "Down",
+      "default": 1.05,
+      "min": -0.5,
+      "max": 1.5,
+      "unit": "percent",
+      "set": [
+        [
+          0,
+          "y"
+        ]
+      ]
+    },
+    {
+      "id": "count",
+      "name": "Count",
+      "default": 160,
+      "min": 1,
+      "max": 300,
+      "set": [
+        [
+          0,
+          "count"
+        ]
+      ]
+    },
+    {
+      "id": "every",
+      "name": "Burst every",
+      "default": 3,
+      "min": 0,
+      "max": 10,
+      "set": [
+        [
+          0,
+          "every"
+        ]
+      ]
+    },
+    {
+      "id": "seed",
+      "name": "Seed",
+      "default": 1,
+      "min": 0,
+      "max": 1000,
+      "set": [
+        [
+          0,
+          "seed"
+        ]
+      ]
+    }
+  ],
+  "passes": [
+    {
+      "block": "emitter",
+      "params": {
+        "amount": 1,
+        "time": {
+          "clock": {
+            "rate": 1
+          }
+        },
+        "y": 1.05,
+        "count": 160,
+        "every": 3,
+        "speed": 1.6,
+        "aim": -0.25,
+        "fan": 0.22,
+        "gravity": 0.9,
+        "drag": 1.6,
+        "life": 3,
+        "size": 0.012,
+        "grow": 1,
+        "shape": 2,
+        "from": 16733525,
+        "to": 5627391,
+        "spin": 1.2,
+        "fade": 0.15
+      }
+    }
+  ]
+}

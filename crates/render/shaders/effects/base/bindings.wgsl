@@ -9,6 +9,7 @@ struct Effect {
     b: vec4<f32>,
     c: vec4<f32>,
     d: vec4<f32>,
+    e: vec4<f32>,
 };
 
 @group(0) @binding(0) var source: texture_2d<f32>;

@@ -49,7 +49,7 @@ pub fn channel_weight(channel: Channel) -> f64 {
 const OFFSET: f64 = -0.691;
 const ABSOLUTE_GATE: f64 = -70.0;
 /// Taps on each side of an oversampled point.
-const HALF_TAPS: usize = 6;
+pub(crate) const HALF_TAPS: usize = 6;
 
 /// Measures interleaved PCM pushed to it in any size of pieces.
 pub struct Meter {
@@ -307,32 +307,42 @@ struct Oversampler {
     peak: f64,
 }
 
+/// The taps that read a signal between its samples, as BS.1770-4 Annex 2
+/// asks for a true peak: one row per point between two samples (three
+/// below 96 kHz, one below 192 kHz, none above), each a Hann-windowed
+/// sinc over the last `2 * HALF_TAPS` samples, oldest first, whose taps
+/// sum to 1. A row read after sample `n` lands between samples
+/// `n - HALF_TAPS` and `n - HALF_TAPS + 1`.
+pub(crate) fn interpolation_taps(rate: u32) -> Vec<[f64; 2 * HALF_TAPS]> {
+    let points: u32 = match rate {
+        0..96_000 => 4,
+        96_000..192_000 => 2,
+        _ => 1,
+    };
+    let pi = std::f64::consts::PI;
+    let half = f64::from(u32::try_from(HALF_TAPS).unwrap_or(6));
+    (1..points)
+        .map(|point| {
+            // The point sits `fraction` past the sample HALF_TAPS back.
+            let fraction = f64::from(point) / f64::from(points);
+            let mut row = [0.0; 2 * HALF_TAPS];
+            let mut index = 0.0;
+            for tap in &mut row {
+                let offset = fraction + half - 1.0 - index;
+                let sinc = (pi * offset).sin() / (pi * offset);
+                let window = 0.5 * (1.0 + (pi * offset / half).cos());
+                *tap = sinc * window;
+                index += 1.0;
+            }
+            let sum: f64 = row.iter().sum();
+            row.map(|tap| tap / sum)
+        })
+        .collect()
+}
+
 impl Oversampler {
     fn new(rate: u32, channels: usize) -> Self {
-        let points: u32 = match rate {
-            0..96_000 => 4,
-            96_000..192_000 => 2,
-            _ => 1,
-        };
-        let pi = std::f64::consts::PI;
-        let half = f64::from(u32::try_from(HALF_TAPS).unwrap_or(6));
-        let taps = (1..points)
-            .map(|point| {
-                // The point sits `fraction` past the sample HALF_TAPS back.
-                let fraction = f64::from(point) / f64::from(points);
-                let mut row = [0.0; 2 * HALF_TAPS];
-                let mut index = 0.0;
-                for tap in &mut row {
-                    let offset = fraction + half - 1.0 - index;
-                    let sinc = (pi * offset).sin() / (pi * offset);
-                    let window = 0.5 * (1.0 + (pi * offset / half).cos());
-                    *tap = sinc * window;
-                    index += 1.0;
-                }
-                let sum: f64 = row.iter().sum();
-                row.map(|tap| tap / sum)
-            })
-            .collect();
+        let taps = interpolation_taps(rate);
         Self {
             taps,
             history: vec![[0.0; 2 * HALF_TAPS]; channels],

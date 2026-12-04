@@ -6,7 +6,7 @@
 #![cfg(test)]
 
 use cutlass_eval::{FrameLayers, GpuSource, Micros, OpenClips, ReaderFactory, Snapshot};
-use cutlass_model::{Draft, ShapeKind};
+use cutlass_model::{Draft, ShapeKind, TrackType};
 use cutlass_render::Renderer;
 use cutlass_renderer_software::SoftwareDevice;
 use cutlass_session::{Request, Session};
@@ -274,4 +274,80 @@ fn a_bound_tint_colours_its_clip_by_its_keyed_amount_and_leaves_the_canvas() {
             );
         }
     }
+}
+
+/// The rule an unbound effect keeps: it changes every row under its own
+/// lane, the canvas too, and no row above it. So bars or a title meant to
+/// stay clean go on a lane over the effect lane, and one effect lane over
+/// everything it should touch covers all of it at once.
+#[test]
+fn an_unbound_effect_changes_the_rows_under_its_lane_and_none_above() {
+    let Some(renderer) = renderer() else { return };
+    let mut draft = scene("recipe/tint", 30.0, false);
+    // The disc under the effect lane is now a wide plate.
+    let mut session = Session::open(draft);
+    session
+        .apply(
+            0,
+            &[
+                Request::SetShapeSize {
+                    segment_id: "disc".into(),
+                    width: 60.0,
+                    height: 36.0,
+                },
+                Request::SetEffectControl {
+                    segment_id: "fx".into(),
+                    material_id: "fx-m".into(),
+                    control: "amount".to_owned(),
+                    value: 1.0,
+                },
+                Request::InsertTrackAt {
+                    track_id: "over".into(),
+                    kind: TrackType::Sticker,
+                    index: 0,
+                },
+                Request::AddShape {
+                    track_id: "over".into(),
+                    segment_id: "badge".into(),
+                    material_id: "badge-m".into(),
+                    start: Micros(0),
+                    duration: Micros(2_000_000),
+                    kind: ShapeKind::Circle,
+                },
+                Request::SetShapeSize {
+                    segment_id: "badge".into(),
+                    width: 10.0,
+                    height: 10.0,
+                },
+                Request::SetShapeFill {
+                    segment_id: "badge".into(),
+                    color: "#808080".to_owned(),
+                    opacity: 1.0,
+                },
+            ],
+        )
+        .expect("rows");
+    draft = session.draft().clone();
+    let order: Vec<&str> = draft.tracks.iter().map(|track| track.id.as_str()).collect();
+    assert_eq!(
+        order[..3],
+        ["over", "fx", "shapes"],
+        "the badge's lane is over the effect's"
+    );
+    let frame = draw(&renderer, &draft, 500_000);
+    let above = at(&frame, WIDTH / 2, HEIGHT / 2);
+    assert!(
+        above[0].abs_diff(above[2]) <= 2,
+        "the badge over the effect stays grey: {above:?}"
+    );
+    let below = at(&frame, 6, HEIGHT / 2);
+    assert!(
+        below[0] > below[2] + 20,
+        "the plate under it takes the tint: {below:?}"
+    );
+    let canvas = at(&frame, 1, 1);
+    assert!(
+        canvas[0] > canvas[2],
+        "unbound, the canvas takes it too: {canvas:?}"
+    );
 }

@@ -109,3 +109,78 @@ fn a_shape_larger_than_the_canvas_draws_the_same_and_at_its_own_size() {
     let (gpu, cpu) = both(&renderer, &draft, 0);
     agree("tall", &gpu, &cpu);
 }
+
+#[test]
+fn a_shapes_move_blur_smears_it_the_same_on_both_paths() {
+    let Some(renderer) = renderer() else {
+        return;
+    };
+    // A 20 pixel square crossing the canvas in half a second, turning a
+    // quarter and growing as it goes, at 30 frames a second.
+    let mut draft = with_shape(ShapeKind::Rectangle, (20.0, 20.0));
+    draft.fps = 30.0;
+    let clip = &mut draft.tracks[0].segments[0];
+    clip.move_blur = 2.0;
+    cutlass_model::put_key(clip, "KFTypePositionX", Micros(0), -0.6);
+    cutlass_model::put_key(clip, "KFTypePositionX", Micros(500_000), 0.6);
+    let sharp = {
+        let mut still = draft.clone();
+        still.tracks[0].segments[0].move_blur = 0.0;
+        both(&renderer, &still, 250_000).1
+    };
+    let (gpu, cpu) = both(&renderer, &draft, 250_000);
+    agree("sliding", &gpu, &cpu);
+    assert_ne!(cpu, sharp, "smeared");
+    // Smeared across, not up and down: the rows above and below it stay
+    // grey, and the line through its middle reaches past its sides.
+    let row = |rgba: &[u8], y: u32| (0..WIDTH).filter(|&x| orange_at(rgba, x, y)).count();
+    assert_eq!(row(&cpu, 20), 0);
+    assert_eq!(row(&cpu, 43), 0);
+    assert!(
+        row(&cpu, 32) < row(&sharp, 32),
+        "the smear thins the solid orange"
+    );
+    let clip = &mut draft.tracks[0].segments[0];
+    cutlass_model::put_key(clip, "KFTypeRotation", Micros(0), 0.0);
+    cutlass_model::put_key(clip, "KFTypeRotation", Micros(500_000), 90.0);
+    cutlass_model::put_key(clip, "KFTypeScaleX", Micros(0), 1.0);
+    cutlass_model::put_key(clip, "KFTypeScaleX", Micros(500_000), 1.5);
+    cutlass_model::put_key(clip, "KFTypeScaleY", Micros(0), 1.0);
+    cutlass_model::put_key(clip, "KFTypeScaleY", Micros(500_000), 1.5);
+    let (gpu, cpu) = both(&renderer, &draft, 250_000);
+    agree("turning and growing", &gpu, &cpu);
+    // Shown at half size, the smear is as long across the smaller canvas.
+    let layers = cutlass_eval::layers_in(
+        &Snapshot::new(&draft),
+        Micros(250_000),
+        &mut SoftwareDevice::new(),
+        &ReaderFactory::new(),
+        &mut OpenClips::new(),
+        0,
+        None,
+    )
+    .expect("layers");
+    let small = renderer.canvas(WIDTH / 2, HEIGHT / 2).expect("canvas");
+    renderer.draw_frame_scaled(&small, &layers).expect("draw");
+    let half = renderer.read(&small).expect("read");
+    let middle = |rgba: &[u8], width: u32, y: u32| {
+        (0..width)
+            .filter(|&x| rgba[((y * width + x) * 4 + 3) as usize] > 0 && !grey(rgba, width, x, y))
+            .count()
+    };
+    let full = middle(&cpu, WIDTH, HEIGHT / 2);
+    let shrunk = middle(&half, WIDTH / 2, HEIGHT / 4);
+    assert!(shrunk.abs_diff(full / 2) <= 2, "{full} {shrunk}");
+}
+
+/// Whether pixel `(x, y)` of a canvas `WIDTH` wide is the shape's orange.
+fn orange_at(rgba: &[u8], x: u32, y: u32) -> bool {
+    let at = ((y * WIDTH + x) * 4) as usize;
+    rgba[at] > 200 && rgba[at + 2] < 80
+}
+
+/// Whether pixel `(x, y)` of a canvas `width` wide is the background's grey.
+fn grey(rgba: &[u8], width: u32, x: u32, y: u32) -> bool {
+    let at = ((y * width + x) * 4) as usize;
+    (0..3).all(|channel| rgba[at + channel].abs_diff(128) <= 2)
+}

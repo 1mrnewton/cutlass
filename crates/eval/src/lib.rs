@@ -63,8 +63,8 @@ pub use freeze::{
     media_poster,
 };
 pub use gpu::{
-    DefocusField, FrameLayers, GpuBackdrop, GpuLayer, GpuSource, IRIS_ONE, Iris, SelectionCut,
-    YuvSamples,
+    DefocusField, FrameLayers, GpuBackdrop, GpuLayer, GpuSource, IRIS_ONE, Iris, MOVE_BLUR_STEPS,
+    MOVE_BLUR_TAPS, MoveBlurField, SelectionCut, YuvSamples,
 };
 pub use heard::{ClipAsk, Heard};
 pub use mask_art::text_mask_art;

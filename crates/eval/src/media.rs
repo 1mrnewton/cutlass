@@ -2090,6 +2090,19 @@ pub(crate) fn clip_frame(
     time: Micros,
     canvas: (u32, u32),
 ) -> Option<Projective> {
+    frame_at(draft, segment, time, canvas, true)
+}
+
+/// As [`clip_frame`], a shape's frame its keyed outline when `keyed`, else
+/// the outline it is stored with, so only the clip's own move, turn, scale
+/// and camera change it.
+fn frame_at(
+    draft: &Draft,
+    segment: &Segment,
+    time: Micros,
+    canvas: (u32, u32),
+    keyed: bool,
+) -> Option<Projective> {
     let (clip, uniform) = cutlass_model::animated_at(draft, segment, time)?;
     let transform = picture_transform(
         &clip,
@@ -2100,8 +2113,11 @@ pub(crate) fn clip_frame(
     )?;
     let material = draft.materials.get(segment.material_id.as_str());
     if let Some(MaterialRef::Shape(stored)) = material {
-        let keyed =
-            cutlass_model::shape_style_at(stored, segment, &draft.keyframe_graph_list, time);
+        let keyed = keyed
+            .then(|| {
+                cutlass_model::shape_style_at(stored, segment, &draft.keyframe_graph_list, time)
+            })
+            .flatten();
         let shape = keyed.as_ref().unwrap_or(stored);
         let wanted = crate::lottie::shape_wanted(shape, &clip, &uniform, transform, canvas);
         return shape_frame(shape, transform, wanted, canvas);
@@ -2129,6 +2145,86 @@ pub(crate) fn clip_frame(
         h,
         i,
     ]))
+}
+
+/// `segment`'s move blur at `time` on a `canvas`: where each point of
+/// the clip is while the shutter is open, its frames centred on `time` and
+/// kept inside the clip. Its keys, its animations and the camera move it;
+/// a shape's keyed size and corners do not, as they change its outline,
+/// not where it is. `None` with no move blur, or for a clip that moves
+/// under a pixel.
+pub(crate) fn move_blur_field(
+    draft: &Draft,
+    segment: &Segment,
+    time: Micros,
+    canvas: (u32, u32),
+) -> Option<crate::gpu::MoveBlurField> {
+    use crate::gpu::MOVE_BLUR_STEPS;
+    let frames = segment.move_blur.min(cutlass_model::MAX_MOVE_BLUR);
+    if frames.is_nan() || frames <= 0.0 {
+        return None;
+    }
+    let fps = if draft.fps.is_finite() && draft.fps > 0.0 {
+        draft.fps
+    } else {
+        30.0
+    };
+    let open = frames * 1_000_000.0 / fps;
+    let start = segment.target.start.0;
+    let last = start
+        .checked_add(segment.target.duration.0)?
+        .checked_sub(1)?
+        .max(start);
+    let frame_then = |step: usize| {
+        let offset = open * (step as f64 / MOVE_BLUR_STEPS as f64 - 0.5);
+        let at = time
+            .0
+            .saturating_add(offset.round() as i64)
+            .clamp(start, last);
+        frame_at(draft, segment, Micros(at), canvas, false)
+    };
+    let now = frame_at(draft, segment, time, canvas, false)?.inverse()?;
+    let mut maps = [[0.0_f32; 9]; MOVE_BLUR_STEPS + 1];
+    for (step, map) in maps.iter_mut().enumerate() {
+        let then = frame_then(step)?;
+        let mut product = times(now, then).0;
+        // Kept to scale, so `f32` holds it well.
+        let last = product[8];
+        if last.is_finite() && last > 0.0 {
+            product = product.map(|entry| entry / last);
+        }
+        *map = product.map(|entry| entry as f32);
+    }
+    let field = crate::gpu::MoveBlurField { maps };
+    // A map moves a canvas point by an amount that changes evenly across
+    // a flat clip, so the canvas's corners and middle show the most.
+    let (w, h) = (canvas.0 as f32, canvas.1 as f32);
+    let farthest = [[0.0, 0.0], [w, 0.0], [0.0, h], [w, h], [w / 2.0, h / 2.0]]
+        .into_iter()
+        .map(|[x, y]| {
+            let (points, _) = field.path(x, y);
+            points
+                .windows(2)
+                .map(|pair| (pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1]))
+                .sum::<f32>()
+        })
+        .fold(0.0_f32, f32::max);
+    (farthest >= MOVE_BLUR_FLOOR).then_some(field)
+}
+
+/// The shortest path, in canvas pixels, a move blur smears along.
+const MOVE_BLUR_FLOOR: f32 = 1.0;
+
+/// `first` after `second`: the map that applies `second`, then `first`.
+fn times(first: Projective, second: Projective) -> Projective {
+    let (a, b) = (first.0, second.0);
+    let mut out = [0.0; 9];
+    for row in 0..3 {
+        for column in 0..3 {
+            out[row * 3 + column] = (0..3).map(|k| a[row * 3 + k] * b[k * 3 + column]).sum();
+        }
+    }
+    Projective(out)
 }
 
 /// A shape clip's frame: -1 to 1 across its outline, placed as the shape's

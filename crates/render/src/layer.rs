@@ -167,6 +167,9 @@ pub enum Layer<'a> {
     /// the camera's focus is: each pixel the mean of a disc as wide as the
     /// field says there, for the full canvas.
     Defocus(cutlass_eval::DefocusField),
+    /// Everything drawn before it in the same list, smeared along the path
+    /// each point takes while the shutter is open: a clip's move blur.
+    MoveBlur(&'a cutlass_eval::MoveBlurField),
     /// Everything drawn before it in the same list, lit again from a depth
     /// picture stretched to the canvas. It reads the canvas at the size it
     /// is drawn, so it belongs on a [`Layer::Nested`] canvas, which is

@@ -206,6 +206,9 @@ set_caption_keyword: Mark word number word (from 0) of a caption as a keyword dr
 set_caption_stagger: Start each letter of a caption word millis milliseconds after the one before, 0 to 500.
 {"op":"set_caption_stagger","segment_id":"cap-1","millis":40}
 
+set_caption_accent: Draw the colour a caption's style marks its words in (karaoke's and new-word's spoken word, highlight's box) as color "#rrggbb", or empty for the style's own again; a style that marks by size or opacity alone, such as classic or word-by-word, draws the same either way.
+{"op":"set_caption_accent","segment_id":"cap-1","color":"#ff8a3d"}
+
 add_text: Place a new white text clip at size 80 saying content (not blank) from start for duration (microseconds) on text lane track_id, made when missing, with new ids segment_id and material_id; face is a font file name with no folder, such as Inter[opsz,wght].ttf, and must not be empty.
 {"op":"add_text","track_id":"text-1","segment_id":"title-2","material_id":"title-2-text","start":3000000,"duration":3000000,"content":"Day two","face":"Inter[opsz,wght].ttf"}
 

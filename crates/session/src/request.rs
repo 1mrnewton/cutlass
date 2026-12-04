@@ -540,6 +540,12 @@ pub enum Request {
     /// Start each letter of a caption word `millis` after the one before
     /// it, from 0 to [`crate::MAX_CAPTION_STAGGER_MS`].
     SetCaptionStagger { segment_id: SegmentId, millis: i64 },
+    /// Draw the caption style's marking colour as `color`, `#rrggbb`, or as
+    /// the style's own again when it is empty.
+    SetCaptionAccent {
+        segment_id: SegmentId,
+        color: String,
+    },
     /// Place a new text clip saying `content` in `face`, from `start` for
     /// `duration`. `track_id` is created as a text row when it is missing.
     AddText {

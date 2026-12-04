@@ -599,6 +599,24 @@ pub fn set_caption_stagger(
     Ok(())
 }
 
+/// Draw the caption style's marking colour as `color`, `#rrggbb`, or as the
+/// style's own again when `color` is empty. Anything else is refused.
+pub fn set_caption_accent(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    color: &str,
+) -> Result<(), EditError> {
+    let color = color.trim();
+    let index = own_text(draft, segment_id)?;
+    let text = &mut draft.materials.texts[index];
+    let before = std::mem::replace(&mut text.caption_accent, color.to_ascii_lowercase());
+    if !color.is_empty() && text.caption_accent_rgb().is_none() {
+        text.caption_accent = before;
+        return Err(EditError::TextColor);
+    }
+    Ok(())
+}
+
 /// The room a bubble leaves around the letters, in ems, when it has none.
 const BUBBLE_PAD: (f64, f64) = (0.35, 0.3);
 
@@ -1054,6 +1072,32 @@ mod tests {
                 Err(EditError::TextStyle)
             );
         }
+
+        // An accent is kept in lower case, one undo, and cleared by empty.
+        let accent = |color: &str| Request::SetCaptionAccent {
+            segment_id: "a".into(),
+            color: color.to_owned(),
+        };
+        let revision = session.revision();
+        session.apply(revision, &[accent(" #FF8A3D ")]).unwrap();
+        assert_eq!(session.draft().materials.texts[0].caption_accent, "#ff8a3d");
+        // Anything that is not `#rrggbb` is refused and the accent stays.
+        for bad in ["orange", "ff8a3d", "#ff8a", "#ff8a3dff"] {
+            let revision = session.revision();
+            assert_eq!(
+                session.apply(revision, &[accent(bad)]),
+                Err(EditError::TextColor),
+                "{bad}"
+            );
+            assert_eq!(session.draft().materials.texts[0].caption_accent, "#ff8a3d");
+        }
+        let revision = session.revision();
+        session.apply(revision, &[accent("")]).unwrap();
+        assert!(session.draft().materials.texts[0].caption_accent.is_empty());
+        session.undo().unwrap();
+        assert_eq!(session.draft().materials.texts[0].caption_accent, "#ff8a3d");
+        session.undo().unwrap();
+        assert!(session.draft().materials.texts[0].caption_accent.is_empty());
 
         for (request, error) in [
             (caption("loud"), EditError::TextStyle),

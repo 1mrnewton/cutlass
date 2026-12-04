@@ -745,6 +745,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetCaptionStyle { .. } => "set_caption_style",
         Request::SetCaptionKeyword { .. } => "set_caption_keyword",
         Request::SetCaptionStagger { .. } => "set_caption_stagger",
+        Request::SetCaptionAccent { .. } => "set_caption_accent",
         Request::SetTextGlow { .. } => "set_text_glow",
         Request::AddText { .. } => "add_text",
         Request::AddColor { .. } => "add_color",

@@ -548,6 +548,7 @@ fn styled_clip(request: &Request) -> Option<&SegmentId> {
         | Request::SetTextBubble { segment_id, .. }
         | Request::SetCaptionStyle { segment_id, .. }
         | Request::SetCaptionStagger { segment_id, .. }
+        | Request::SetCaptionAccent { segment_id, .. }
         | Request::SetPosition { segment_id, .. }
         | Request::SetScale { segment_id, .. }
         | Request::SetUniformScale { segment_id, .. }
@@ -576,6 +577,7 @@ fn with_clip(request: &Request, clip: &SegmentId) -> Request {
         | Request::SetTextBubble { segment_id, .. }
         | Request::SetCaptionStyle { segment_id, .. }
         | Request::SetCaptionStagger { segment_id, .. }
+        | Request::SetCaptionAccent { segment_id, .. }
         | Request::SetPosition { segment_id, .. }
         | Request::SetScale { segment_id, .. }
         | Request::SetUniformScale { segment_id, .. }

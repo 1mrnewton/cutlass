@@ -778,6 +778,9 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
         Request::SetCaptionStagger { segment_id, millis } => {
             text::set_caption_stagger(draft, segment_id, *millis)
         }
+        Request::SetCaptionAccent { segment_id, color } => {
+            text::set_caption_accent(draft, segment_id, color)
+        }
         Request::SetCaptionStyle { segment_id, style } => {
             text::set_caption_style(draft, segment_id, style)
         }

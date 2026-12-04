@@ -49,7 +49,7 @@ pub fn channel_weight(channel: Channel) -> f64 {
 const OFFSET: f64 = -0.691;
 const ABSOLUTE_GATE: f64 = -70.0;
 /// Taps on each side of an oversampled point.
-pub(crate) const HALF_TAPS: usize = 6;
+const HALF_TAPS: usize = 6;
 
 /// Measures interleaved PCM pushed to it in any size of pieces.
 pub struct Meter {
@@ -313,7 +313,7 @@ struct Oversampler {
 /// sinc over the last `2 * HALF_TAPS` samples, oldest first, whose taps
 /// sum to 1. A row read after sample `n` lands between samples
 /// `n - HALF_TAPS` and `n - HALF_TAPS + 1`.
-pub(crate) fn interpolation_taps(rate: u32) -> Vec<[f64; 2 * HALF_TAPS]> {
+fn interpolation_taps(rate: u32) -> Vec<[f64; 2 * HALF_TAPS]> {
     let points: u32 = match rate {
         0..96_000 => 4,
         96_000..192_000 => 2,

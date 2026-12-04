@@ -21,7 +21,14 @@ use cutlass_codec::access::Pcm;
 
 use crate::Error;
 use crate::buffer::{Built, Input};
-use crate::meter::{HALF_TAPS, interpolation_taps};
+
+/// Taps on each side of a point the limiter reads between two samples.
+/// Far more than the loudness meter's six: a short sinc smooths away the
+/// highest frequencies, so behind a fast gain change it read a mix's
+/// peaks over a decibel low, and the file then played above the ceiling.
+const HALF_TAPS: usize = 32;
+/// The Kaiser window's shape: its side lobes sit near -80 dB.
+const KAISER_BETA: f64 = 8.0;
 
 /// Full-scale ceiling for `f32` samples.
 const CEILING: f32 = 1.0;
@@ -146,8 +153,8 @@ pub const MIN_CEILING_DB: f32 = -24.0;
 ///
 /// Each frame's peak is its loudest sample, or the signal between it and
 /// its neighbours when that is higher: read four times between samples
-/// (twice from 96 kHz) through the same windowed sinc the loudness meter
-/// reads a true peak with. Every channel takes one gain, the one that
+/// (twice from 96 kHz) through a 64-tap Kaiser-windowed sinc, long enough
+/// to keep the highest frequencies a fast gain change leaves. Every channel takes one gain, the one that
 /// keeps that peak at the ceiling. The gain falls over a 5 ms attack that
 /// ends on the peak, as 5 ms of lookahead lets it, and recovers over a
 /// 50 ms release; a stretch under the ceiling passes untouched.
@@ -158,6 +165,56 @@ pub const MIN_CEILING_DB: f32 = -24.0;
 /// without a step. The answer lags the input by [`Self::latency`] frames;
 /// [`Self::finish`] lets out the rest. The frames out are the frames in,
 /// one for one, at the same times.
+/// The taps a [`Limiter`] reads its signal between samples with: one row
+/// per point between two samples (three below 96 kHz, one below 192 kHz,
+/// none above), each a Kaiser-windowed sinc over the last `2 * HALF_TAPS`
+/// samples, oldest first, whose taps sum to 1. A row read after sample `n`
+/// lands between samples `n - HALF_TAPS` and `n - HALF_TAPS + 1`.
+fn interpolation_taps(rate: u32) -> Vec<[f64; 2 * HALF_TAPS]> {
+    let points: u32 = match rate {
+        0..96_000 => 4,
+        96_000..192_000 => 2,
+        _ => 1,
+    };
+    let pi = std::f64::consts::PI;
+    let half = f64::from(u32::try_from(HALF_TAPS).unwrap_or(32));
+    let edge = bessel_i0(KAISER_BETA);
+    (1..points)
+        .map(|point| {
+            let fraction = f64::from(point) / f64::from(points);
+            let mut row = [0.0; 2 * HALF_TAPS];
+            let mut index = 0.0;
+            for tap in &mut row {
+                let offset = fraction + half - 1.0 - index;
+                let sinc = (pi * offset).sin() / (pi * offset);
+                let reach = offset / half;
+                let window = if reach.abs() < 1.0 {
+                    bessel_i0(KAISER_BETA * (1.0 - reach * reach).sqrt()) / edge
+                } else {
+                    0.0
+                };
+                *tap = sinc * window;
+                index += 1.0;
+            }
+            let sum: f64 = row.iter().sum();
+            row.map(|tap| tap / sum)
+        })
+        .collect()
+}
+
+/// The modified Bessel function of the first kind, order 0, by its series.
+fn bessel_i0(x: f64) -> f64 {
+    let mut sum = 1.0;
+    let mut term = 1.0;
+    let mut k = 1.0;
+    while term > sum * 1e-12 {
+        term *= (x / (2.0 * k)) * (x / (2.0 * k));
+        sum += term;
+        k += 1.0;
+    }
+    sum
+}
+
 #[derive(Clone, Debug)]
 pub struct Limiter {
     channels: usize,
@@ -576,6 +633,54 @@ mod tests {
         // Nothing of a refused piece was taken.
         limiter.finish(&mut out);
         assert!(out.is_empty());
-        assert_eq!(limiter.latency(), 240 - 1 + 6);
+        assert_eq!(limiter.latency(), 240 - 1 + 32);
+    }
+
+    /// Between two samples the taps pass the whole band nearly flat: up
+    /// to 20 kHz at 48 kHz each row's gain is within 0.05 dB of one, so a
+    /// peak of high frequencies is read at its height.
+    #[test]
+    fn the_reading_between_samples_is_flat_to_20_khz() {
+        let rate = 48_000.0;
+        for row in super::interpolation_taps(48_000) {
+            for hertz in [1_000.0, 10_000.0, 16_000.0, 20_000.0] {
+                let omega = 2.0 * std::f64::consts::PI * hertz / rate;
+                let (mut re, mut im) = (0.0, 0.0);
+                for (index, tap) in row.iter().enumerate() {
+                    #[expect(clippy::cast_precision_loss, reason = "a tap's index")]
+                    let angle = omega * index as f64;
+                    re += tap * angle.cos();
+                    im -= tap * angle.sin();
+                }
+                let gain_db = 10.0 * (re * re + im * im).log10();
+                assert!(gain_db.abs() < 0.05, "{hertz} Hz: {gain_db:.3} dB");
+            }
+        }
+    }
+
+    /// A hot 20 kHz tone whose samples fall beside its crests: it is held
+    /// by its true height, not by its samples, so it leaves at the ceiling.
+    #[test]
+    fn a_tone_near_the_top_of_the_band_is_held_by_its_true_peak() {
+        let rate = 48_000_u32;
+        let samples: Vec<f32> = (0..rate)
+            .map(|index| {
+                let time = f64::from(index) / f64::from(rate);
+                #[expect(clippy::cast_possible_truncation, reason = "a test tone")]
+                let sample =
+                    (2.0 * (2.0 * std::f64::consts::PI * 20_000.0 * time + 0.3).sin()) as f32;
+                sample
+            })
+            .collect();
+        let mut limiter = Limiter::new(rate, 1, -1.0).expect("limiter");
+        let mut out = Vec::new();
+        limiter.push(&samples, &mut out).expect("push");
+        limiter.finish(&mut out);
+        // The steady middle: a sine's height is its RMS times root two.
+        let middle = &out[10_000..40_000];
+        let power: f64 = middle.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>()
+            / f64::from(u32::try_from(middle.len()).expect("len"));
+        let height_db = 20.0 * (2.0 * power).sqrt().log10();
+        assert!(height_db <= -0.99 && height_db > -1.3, "{height_db:.3} dB");
     }
 }

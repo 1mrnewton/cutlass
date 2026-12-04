@@ -106,6 +106,9 @@ set_opacity: Set how solid a clip is drawn, 0 to 1; 1 is solid, 0 is clear.
 set_move_blur: Blur a clip along its own movement, as a camera's shutter would: at each frame it is smeared along frames of its travel, 0 for none, 1 a natural amount, up to 4 for a long streak. It follows the clip's keyed position and its in, out and loop animations, turns with the direction, grows with the speed, and leaves the clip sharp while it stands still. Works on a shape, title, sticker, picture or compound clip; a sound, effect or filter clip is refused. Changes of scale and rotation are not blurred. (set_motion_blur is a different thing: it blurs what moves inside a video file.)
 {"op":"set_move_blur","segment_id":"a","frames":1.0}
 
+set_matte: Show a clip only where another picture clip of the same timeline (source_id) is drawn, as a track matte: mode alpha keeps it where the source covers, luma where the source is bright (black and clear cut it), and invert true keeps the outside instead. The source is drawn at the same time with its own position, keys, animations, masks and effects, may sit on any lane above or below, and is then not drawn on its own (add a copy to see it too); when the source is not on screen (outside its span or on a hidden lane) nothing of the clip shows, or all of it when inverted. Use it to slide cards into a phone's screen, show a photo through a shape, or wipe words in behind an edge: a shape or a title as the source, the content as the clip. A compound can be either side; inside a compound both must be in that compound. source_id null takes it off; deleting the source takes it off too. Refused on or from a sound, effect, filter, adjustment or camera clip, or from the clip itself.
+{"op":"set_matte","segment_id":"a","source_id":"shape-1","mode":"alpha","invert":false}
+
 set_volume: Set a clip's gain, 0 or more; 1 is as recorded, 0 is silent, above 1 louder.
 {"op":"set_volume","segment_id":"a","volume":0.5}
 

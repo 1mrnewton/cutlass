@@ -1472,6 +1472,40 @@ mod tests {
         }
     }
 
+    /// Sparks cool to red by default; turned a third of the way round the
+    /// colour wheel they cool to green instead, and their place moves.
+    #[test]
+    fn sparks_take_a_colour_and_a_place() {
+        let Some(renderer) = renderer() else { return };
+        let size = (96_u32, 54_u32);
+        let black: Vec<u8> = [0, 0, 0, 255].repeat((size.0 * size.1) as usize);
+        // Late in the burst, when most have cooled.
+        let at = |set: &[(usize, f32)]| draw(&renderer, &black, size, &[step(Block::Sparks, set)]);
+        let sums = |out: &[u8]| {
+            let mut sum = [0.0_f64; 3];
+            for pixel in out.chunks(4) {
+                for channel in 0..3 {
+                    sum[channel] += f64::from(pixel[channel]);
+                }
+            }
+            sum
+        };
+        let red = sums(&at(&[(0, 2.0), (1, 0.6)]));
+        let green = sums(&at(&[(0, 2.0), (1, 0.6), (12, 120.0)]));
+        assert!(red[0] > red[1] * 1.2, "red sparks: {red:?}");
+        assert!(green[1] > green[0] * 1.2, "green sparks: {green:?}");
+        // Thrown from the left, the right half stays dark.
+        let left = at(&[(0, 2.0), (1, 0.3), (3, 0.15), (10, 0.1)]);
+        let right_half: f64 = left
+            .chunks(4)
+            .enumerate()
+            .filter(|(index, _)| *index as u32 % size.0 >= size.0 * 3 / 4)
+            .map(|(_, pixel)| f64::from(pixel[0]))
+            .sum();
+        assert!(right_half < 1.0, "{right_half}");
+        assert!(mean(&left) > 0.1, "drew nothing");
+    }
+
     /// Discs that take the scene's light are its colour where it is lit
     /// and nothing over black, where tinted discs light black too.
     #[test]

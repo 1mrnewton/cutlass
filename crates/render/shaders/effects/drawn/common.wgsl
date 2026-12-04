@@ -55,3 +55,15 @@ fn side_way(side: f32, seed: f32, salt: f32) -> vec2<f32> {
     }
     return vec2<f32>(cos(part * TAU), sin(part * TAU));
 }
+
+// `rgb` turned `degrees` round the colour wheel about the grey axis,
+// keeping its brightness, as the hue block turns a picture.
+fn turned_hue(rgb: vec3<f32>, degrees: f32) -> vec3<f32> {
+    if (degrees == 0.0) {
+        return rgb;
+    }
+    let turn = radians(degrees);
+    let k = vec3<f32>(0.57735);
+    let cs = cos(turn);
+    return rgb * cs + cross(k, rgb) * sin(turn) + k * dot(k, rgb) * (1.0 - cs);
+}

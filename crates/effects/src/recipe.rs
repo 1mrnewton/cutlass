@@ -700,7 +700,9 @@ const RAIN: &[Param] = &[
 /// `x` and `y` are where they fly from, as shares of the frame from its
 /// top left. `aim` is the middle of the throw and `fan` its width, in
 /// turns (aim 0 right, -0.25 up). `every` above 0 throws a new burst
-/// that many seconds apart.
+/// that many seconds apart. `hue` turns their colours round the colour
+/// wheel, in degrees: 0 cools from white to red, 120 to green, -120 to
+/// blue.
 const SPARKS: &[Param] = &[
     param("amount", 0.0, 0.0, 2.0),
     param("time", 0.0, 0.0, 86_400.0),
@@ -714,6 +716,7 @@ const SPARKS: &[Param] = &[
     param("aim", -0.25, -1.0, 1.0),
     param("fan", 0.5, 0.0, 1.0),
     param("every", 0.0, 0.0, 10.0),
+    param("hue", 0.0, -180.0, 180.0),
 ];
 
 /// `fill` is how much of the frame the fog covers, `scale` the size of

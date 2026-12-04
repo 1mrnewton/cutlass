@@ -282,6 +282,8 @@ impl std::fmt::Display for ShellError {
             Self::Edit(EditError::ColorSpace) => {
                 formatter.write_str("the color space is not a project color space")
             }
+            Self::Edit(EditError::Mastering) => formatter
+                .write_str("the ceiling is -24 to 0 dBTP and the loudness target -40 to -5 LUFS"),
             Self::Edit(error) => write!(formatter, "the edit was refused ({error:?})"),
             Self::Probe(message) | Self::Unavailable(message) | Self::Eval(message) => {
                 formatter.write_str(message)

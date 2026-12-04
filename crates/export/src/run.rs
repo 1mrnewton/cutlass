@@ -2346,6 +2346,17 @@ mod tests {
         request
     }
 
+    /// The project's stored mastering takes the same ranges an export does.
+    #[test]
+    fn the_project_mastering_ranges_are_the_exports() {
+        use cutlass_model::Mastering;
+        assert_eq!(Mastering::MIN_CEILING, cutlass_audio::MIN_CEILING_DB);
+        assert_eq!(Mastering::MAX_CEILING, cutlass_audio::MAX_CEILING_DB);
+        assert_eq!(Mastering::MIN_LOUDNESS, crate::MIN_LOUDNESS);
+        assert_eq!(Mastering::MAX_LOUDNESS, crate::MAX_LOUDNESS);
+        assert_eq!(Mastering::DEFAULT_CEILING, crate::DEFAULT_CEILING);
+    }
+
     #[test]
     fn a_lossy_codec_is_limited_under_the_ceiling_to_leave_it_headroom() {
         let settings = |codec, ceiling| AudioExport {

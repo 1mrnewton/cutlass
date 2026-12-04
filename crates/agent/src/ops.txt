@@ -462,6 +462,9 @@ set_drop_frame: Turn the drop-frame timecode label on or off; the frame rate sta
 set_color_space: Set the project color space; space -1 unknown, 0 none (SDR), 2 SDR Rec. 2020, 67 HLG, 2084 PQ; any other number is refused.
 {"op":"set_color_space","space":67}
 
+set_mastering: Set how the project's sound is mastered, in playback and in every export that names no other: ceiling is the true peak in dBTP (-24 to 0) a limiter holds the sound under, so a loud mix is turned down instead of clipped (left out -1, null turns the limiter off); loudness is the integrated loudness in LUFS (-40 to -5) one gain brings the whole mix to before the limiter (left out or null keeps the mix's own; -14 suits online video, -23 broadcast). export.start loudness reads the result.
+{"op":"set_mastering","ceiling":-1,"loudness":-14}
+
 set_project_name: Set the project name; surrounding spaces are dropped.
 {"op":"set_project_name","name":"Summer trip"}
 

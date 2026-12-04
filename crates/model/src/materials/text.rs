@@ -171,6 +171,14 @@ pub struct MaterialText {
         skip_serializing_if = "is_zero"
     )]
     pub caption_stagger_ms: i64,
+    /// The colour the caption's style marks its words in, as `#rrggbb`, in
+    /// place of the style's own; empty keeps the style's. The app's own.
+    #[serde(
+        default,
+        rename = "cutlass_caption_accent",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub caption_accent: String,
     /// The background is a box around each line, each as wide as its own
     /// letters, rather than one box around them all. The app's own.
     #[serde(
@@ -254,6 +262,22 @@ impl MaterialText {
         };
         self.caption_keywords = keywords_in_ranges(&self.content, &self.words, ranges);
     }
+
+    /// [`Self::caption_accent`] as red, green and blue, each from 0 to 1;
+    /// `None` when it is empty or is not `#rrggbb`.
+    #[must_use]
+    pub fn caption_accent_rgb(&self) -> Option<[f64; 3]> {
+        let body = self.caption_accent.strip_prefix('#')?;
+        if body.len() != 6 || !body.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
+        let channel = |at: usize| {
+            let pair = body.get(at..at + 2)?;
+            let byte = u8::from_str_radix(pair, 16).ok()?;
+            Some(f64::from(byte) / 255.0)
+        };
+        Some([channel(0)?, channel(2)?, channel(4)?])
+    }
 }
 
 /// Serde's skip test for a switch that is off.
@@ -335,6 +359,7 @@ impl Default for MaterialText {
             caption_style: String::new(),
             caption_keywords: Vec::new(),
             caption_stagger_ms: 0,
+            caption_accent: String::new(),
             background_lines: false,
             background_offset_x: 0.0,
             background_offset_y: 0.0,
@@ -352,7 +377,7 @@ pub const TEXT_BOLD_WIDTH: f64 = 0.04;
 /// How many degrees an italic letter leans when its face has no italic.
 pub const TEXT_ITALIC_DEGREE: i32 = 12;
 
-pub const CAPTION_STYLE_KEYS: [&str; 20] = [
+pub const CAPTION_STYLE_KEYS: [&str; 21] = [
     "classic",
     "karaoke",
     "highlight",
@@ -373,6 +398,7 @@ pub const CAPTION_STYLE_KEYS: [&str; 20] = [
     "slam",
     "drop",
     "focus",
+    "new-word",
 ];
 
 /// A shape a title's background takes instead of a plain box.
@@ -498,6 +524,34 @@ mod tests {
         assert_eq!(Bubble::of(&back.bubble), Some(Bubble::Speech));
         assert!(back.rest.is_empty());
         assert_eq!(Bubble::of("cloud"), None);
+    }
+
+    #[test]
+    fn a_caption_accent_is_kept_by_its_key_and_read_as_a_colour() {
+        let mut text = MaterialText::new("t");
+        assert!(!serde_json::to_string(&text).unwrap().contains("accent"));
+        assert_eq!(text.caption_accent_rgb(), None);
+        text.caption_accent = "#ff8000".to_owned();
+        let json = serde_json::to_string(&text).unwrap();
+        assert!(json.contains(r##""cutlass_caption_accent":"#ff8000""##));
+        let back: MaterialText = serde_json::from_str(&json).unwrap();
+        assert!(back.rest.is_empty());
+        let [red, green, blue] = back.caption_accent_rgb().unwrap();
+        assert_eq!(red, 1.0);
+        assert!((green - 128.0 / 255.0).abs() < 1e-12);
+        assert_eq!(blue, 0.0);
+        // Anything that is not `#rrggbb` is no colour.
+        for bad in [
+            "ff8000",
+            "#ff80",
+            "#ff8000ff",
+            "#gg8000",
+            "#+f8000",
+            "#ff80é",
+        ] {
+            text.caption_accent = bad.to_owned();
+            assert_eq!(text.caption_accent_rgb(), None, "{bad}");
+        }
     }
 
     #[test]

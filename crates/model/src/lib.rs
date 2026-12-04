@@ -82,7 +82,7 @@ pub use materials::{
     RawMaterial, Reframe, Relight, RichFill, RichFont, RichPaint, RichPattern, RichShadow,
     RichSolid, RichStroke, RichStyle, RichText, SHAPE_ARROW, SHAPE_CONTOUR, SHAPE_FILL, SHAPE_LINE,
     SHAPE_LINE_WIDTH, SHAPE_PEN, SHAPE_SHADOW, SHAPE_SIZE, SHAPE_STROKE_WIDTH, ShapeGradient,
-    ShapeKind, ShapePoint, SpeedPoint, SpeedPreset, StickerAnimation, SubtitleKeywords,
+    ShapeKind, ShapePoint, ShapeTrim, SpeedPoint, SpeedPreset, StickerAnimation, SubtitleKeywords,
     TEXT_BOLD_WIDTH, TEXT_ITALIC_DEGREE, TextRange, TimeMarkItem, VideoAlgorithm, VideoStable,
     VisibleBeat, VisibleMark, WordColumns, beat_timeline_time, beats_to_mark, blades_read,
     blend_extents, blend_window, clip_mark_time, constant_target_duration, curve_speed_at,
@@ -95,10 +95,10 @@ pub use materials::{
 pub use meta::MetaType;
 pub use paint::{PaintLayers, PaintOrder, is_free_picture, paint_order};
 pub use relationship::{LinkPair, Relationship};
-pub use segment::{APPLY_ONE_CLIP, HdrSettings, ResponsiveLayout, Segment};
+pub use segment::{APPLY_ONE_CLIP, HdrSettings, MAX_MOVE_BLUR, ResponsiveLayout, Segment};
 pub use shape_keys::{
-    MAX_SHAPE_SHADOW_DISTANCE, MAX_SHAPE_SIZE, MAX_SHAPE_SOFTNESS, MAX_SHAPE_STROKE,
-    SHAPE_STYLE_KEYS, ShapeStyleKey, shape_style_at,
+    MAX_SHAPE_FROST, MAX_SHAPE_SHADOW_DISTANCE, MAX_SHAPE_SIZE, MAX_SHAPE_SOFTNESS,
+    MAX_SHAPE_STROKE, SHAPE_STYLE_KEYS, ShapeStyleKey, shape_style_at,
 };
 pub use template_mark::{
     Medium, SlotFit, SlotTakes, TemplateMark, TemplateRules, TemplateSlot, template_clip,

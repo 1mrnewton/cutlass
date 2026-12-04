@@ -297,6 +297,10 @@ pub enum Request {
     },
     /// Store the picture opacity. `1` is solid and `0` is clear.
     SetOpacity { segment_id: SegmentId, opacity: f64 },
+    /// Blur the clip along its own movement: `frames` of its travel are
+    /// smeared at each frame, 0 for none, up to 4. A clip that stands
+    /// still stays sharp.
+    SetMoveBlur { segment_id: SegmentId, frames: f64 },
     /// Set the segment gain. This is not mute, solo, or a fade.
     SetVolume { segment_id: SegmentId, volume: f64 },
     /// Store fade-in and fade-out durations. The segment volume stays.
@@ -540,6 +544,12 @@ pub enum Request {
     /// Start each letter of a caption word `millis` after the one before
     /// it, from 0 to [`crate::MAX_CAPTION_STAGGER_MS`].
     SetCaptionStagger { segment_id: SegmentId, millis: i64 },
+    /// Draw the caption style's marking colour as `color`, `#rrggbb`, or as
+    /// the style's own again when it is empty.
+    SetCaptionAccent {
+        segment_id: SegmentId,
+        color: String,
+    },
     /// Place a new text clip saying `content` in `face`, from `start` for
     /// `duration`. `track_id` is created as a text row when it is missing.
     AddText {
@@ -636,6 +646,20 @@ pub enum Request {
     SetShapeSoftness {
         segment_id: SegmentId,
         softness: f64,
+    },
+    /// Blur what is drawn behind the shape, inside its outline, as frosted
+    /// glass does: `frost` 0 for none, 1 as the Frosted effect blurs, up
+    /// to 3.
+    SetShapeFrost { segment_id: SegmentId, frost: f64 },
+    /// Draw only the part of the shape's stroke from `start` to `end` of
+    /// its outline, each 0 to 1 from the outline's first point, moved
+    /// along by `offset` outline lengths. 0 to 1 draws all of it.
+    SetShapeTrim {
+        segment_id: SegmentId,
+        start: f64,
+        end: f64,
+        #[serde(default)]
+        offset: f64,
     },
     /// Place the bundled effect `effect_id`, such as `recipe/shake`, from
     /// `start` for `duration`. `track_id` is created as an effect row when

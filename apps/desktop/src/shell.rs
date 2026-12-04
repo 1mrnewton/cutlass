@@ -198,6 +198,9 @@ impl std::fmt::Display for ShellError {
             Self::Edit(EditError::Opacity) => {
                 formatter.write_str("the opacity must be from zero to one")
             }
+            Self::Edit(EditError::MoveBlur) => {
+                formatter.write_str("the move blur must be from zero to four frames")
+            }
             Self::Edit(EditError::NotText) => formatter.write_str("a text style belongs on text"),
             Self::Edit(EditError::TextSize) => {
                 formatter.write_str("the text size must be greater than zero and at most 512")
@@ -410,6 +413,8 @@ pub struct Inspection {
     /// The Blend switch: off, the clip is drawn solid and normal, its
     /// opacity and blend kept.
     pub blend_on: bool,
+    /// How many frames of its own travel the clip is blurred along.
+    pub move_blur: f64,
     pub rotation: f64,
     pub transform_x: f64,
     pub transform_y: f64,
@@ -461,6 +466,12 @@ pub struct Inspection {
     pub caption_keywords: Vec<usize>,
     /// Milliseconds each letter of a caption word starts after the last.
     pub caption_stagger_ms: i64,
+    /// The colour the caption's style marks words in, `#rrggbb`; empty is
+    /// the style's own.
+    pub caption_accent: String,
+    /// The style's own marking colour, `#RRGGBB`; empty for a style that
+    /// marks no word in a colour, which has no accent to choose.
+    pub caption_style_accent: String,
     pub locked: bool,
 }
 
@@ -5535,6 +5546,7 @@ impl Shell {
             scale_y,
             uniform_scale: segment.uniform_scale.on,
             blend_on: !segment.blend_off,
+            move_blur: segment.move_blur,
             rotation: keyed.map_or(segment.clip.rotation, |pose| pose.rotation),
             transform_x: keyed.map_or(segment.clip.transform.x, |pose| pose.x),
             transform_y: keyed.map_or(segment.clip.transform.y, |pose| pose.y),
@@ -5629,6 +5641,19 @@ impl Shell {
             caption_stagger_ms: match draft.materials.get(segment.material_id.as_str()) {
                 Some(MaterialRef::Text(text)) => text.caption_stagger_ms,
                 _ => 0,
+            },
+            caption_accent: match draft.materials.get(segment.material_id.as_str()) {
+                Some(MaterialRef::Text(text)) => text.caption_accent.clone(),
+                _ => String::new(),
+            },
+            caption_style_accent: match draft.materials.get(segment.material_id.as_str()) {
+                Some(MaterialRef::Text(text)) => {
+                    cutlass_captions::caption_style(&text.caption_style)
+                        .and_then(|style| style.accent())
+                        .map(inspector::rgb_hex)
+                        .unwrap_or_default()
+                }
+                _ => String::new(),
             },
             locked,
         })
@@ -7741,6 +7766,14 @@ impl Shell {
             segment_id,
             opacity,
         })
+    }
+
+    /// Blur the selected picture along its own movement, `frames` of
+    /// travel at each frame; 0 takes it off. One undo step.
+    pub fn set_move_blur(&mut self, frames: f64) -> Result<(), ShellError> {
+        let segment_id = self.picture_segment("a move blur belongs on a picture")?;
+        self.refuse_locked(&segment_id)?;
+        self.apply(Request::SetMoveBlur { segment_id, frames })
     }
 
     /// The selected clip is a picture or a sound, so its fade can change.
@@ -16901,6 +16934,7 @@ mod tests {
             Key::StrokeWidth,
             Key::StrokeOpacity,
             Key::Corners,
+            Key::TrimEnd,
         ] {
             assert!(times(&desktop, other).is_empty(), "{other:?}");
         }
@@ -16911,6 +16945,29 @@ mod tests {
         assert!((shape.global_alpha - 0.6).abs() < 1e-6);
         assert!((shape.border_width - 10.0).abs() < 1e-6);
         assert_eq!(shape.color, "#ff0000");
+
+        // The stroke draws on: its trim end keyed 0 here and 1 a second on,
+        // the start stored.
+        desktop.set_shape_trim(0.2, 0.0, 0.0).unwrap();
+        desktop
+            .toggle_setting_key(KeyedSetting::ShapeStyle(Key::TrimEnd))
+            .unwrap();
+        desktop.seek(Micros(2_000_000));
+        desktop.set_shape_trim(0.2, 1.0, 0.0).unwrap();
+        assert_eq!(times(&desktop, Key::TrimEnd).len(), 2);
+        assert!(times(&desktop, Key::TrimStart).is_empty());
+        desktop.seek(Micros(1_500_000));
+        let trim = desktop.shape().unwrap().stroke_trim();
+        assert!((trim.end - 0.5).abs() < 1e-6, "{trim:?}");
+        assert!((trim.start - 0.2).abs() < 1e-9);
+
+        // Frost is stored, and one undo takes it off again.
+        desktop.set_shape_frost(1.5).unwrap();
+        assert!((desktop.shape().unwrap().frost - 1.5).abs() < 1e-9);
+        assert!(times(&desktop, Key::Frost).is_empty());
+        assert!(desktop.set_shape_frost(9.0).is_err());
+        desktop.undo().unwrap();
+        assert!(desktop.shape().unwrap().frost.abs() < 1e-9);
     }
 
     #[test]
@@ -18402,6 +18459,23 @@ mod tests {
             "the opacity must be from zero to one"
         );
         assert_eq!(desktop.inspection().unwrap().opacity, 0.0);
+
+        // A move blur is the picture's too, in frames of its travel.
+        assert_eq!(desktop.inspection().unwrap().move_blur, 0.0);
+        desktop.set_move_blur(1.5).unwrap();
+        assert_eq!(desktop.inspection().unwrap().move_blur, 1.5);
+        assert_eq!(
+            desktop.set_move_blur(4.5).unwrap_err().to_string(),
+            "the move blur must be from zero to four frames"
+        );
+        desktop.undo().unwrap();
+        assert_eq!(desktop.inspection().unwrap().move_blur, 0.0);
+        desktop.select(Some(SegmentId::new("tone")));
+        assert_eq!(
+            desktop.set_move_blur(1.0).unwrap_err().to_string(),
+            "a move blur belongs on a picture"
+        );
+        desktop.select(Some(SegmentId::new("picture")));
 
         let main = desktop.draft().unwrap().tracks[0].id.clone();
         desktop

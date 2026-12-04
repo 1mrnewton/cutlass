@@ -967,6 +967,20 @@ fn flat_placement(
         if keys.is_some() {
             ease_rows(shell, ui, state, &EASED_PARTS);
         }
+        // How much of its own travel smears the clip: 100% is a frame's.
+        let blur = (inspection.move_blur * 100.0).round();
+        let most = cutlass_model::MAX_MOVE_BLUR * 100.0;
+        if let Some(value) = slider(
+            ui,
+            state,
+            "move-blur",
+            "Move blur",
+            blur,
+            0.0..=most,
+            percent,
+        ) {
+            send(shell, |shell| shell.set_move_blur(value / 100.0));
+        }
         if rotate_label == Some("Rotate") {
             use cutlass_editor::StageAlign;
             let aims = [
@@ -2299,6 +2313,25 @@ fn text_basic(
                 #[allow(clippy::cast_possible_truncation)]
                 let millis = value.round() as i64;
                 send(shell, |shell| shell.set_caption_stagger(millis));
+            }
+            // Only a style that marks words in a colour has one to choose.
+            if !inspection.caption_style_accent.is_empty() {
+                let shown = if inspection.caption_accent.is_empty() {
+                    &inspection.caption_style_accent
+                } else {
+                    &inspection.caption_accent
+                };
+                let chosen = !inspection.caption_accent.is_empty();
+                let mut reset = false;
+                let picked = color_row_with(ui, state, "caption-accent", "Accent", shown, |ui| {
+                    reset = chosen
+                        && icon_toggle(ui, "reset", "Use the style's own colour", false).clicked();
+                });
+                if reset {
+                    send(shell, |shell| shell.set_caption_accent(""));
+                } else if let Some(color) = picked {
+                    send(shell, |shell| shell.set_caption_accent(&color));
+                }
             }
         } else {
             words_box(shell, ui, state);
@@ -4360,10 +4393,23 @@ pub(super) fn color_row(
     label: &str,
     stored: &str,
 ) -> Option<String> {
+    color_row_with(ui, state, key, label, stored, |_| {})
+}
+
+/// A colour row with something more at its right end, ahead of the swatch.
+fn color_row_with(
+    ui: &mut Ui,
+    state: &mut InspectorState,
+    key: &str,
+    label: &str,
+    stored: &str,
+    end: impl FnOnce(&mut Ui),
+) -> Option<String> {
     let stored_color = parse_hex(stored).unwrap_or(Color32::WHITE);
     let mut color = state.colors.get(key).copied().unwrap_or(stored_color);
     label_row(ui, label, |ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            end(ui);
             let response = egui::color_picker::color_edit_button_srgba(
                 ui,
                 &mut color,

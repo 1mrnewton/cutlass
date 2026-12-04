@@ -21,6 +21,14 @@ const fn is_false(value: &bool) -> bool {
     !*value
 }
 
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
+}
+
+/// The most frames of travel a clip's movement smears it along.
+pub const MAX_MOVE_BLUR: f64 = 4.0;
+
 fn default_scene() -> String {
     "default".to_owned()
 }
@@ -176,6 +184,11 @@ pub struct Segment {
         skip_serializing_if = "is_false"
     )]
     pub blend_off: bool,
+    /// How much of the clip's own movement smears it: the frames of travel
+    /// it is blurred along, 0 for none, up to [`MAX_MOVE_BLUR`]. A clip
+    /// that stands still is sharp whatever this is. The app's own.
+    #[serde(default, rename = "cutlass_move_blur", skip_serializing_if = "is_zero")]
+    pub move_blur: f64,
     /// What the clip is in a project template: a slot, editable text, or
     /// the music. `None` on a clip that is not marked.
     #[serde(
@@ -249,6 +262,7 @@ impl Segment {
             enable_color_adjust_pro: false,
             segment_color_tag: String::new(),
             blend_off: false,
+            move_blur: 0.0,
             template_mark: None,
             rest: Map::new(),
         }
@@ -310,6 +324,19 @@ mod tests {
         let json = serde_json::to_value(&segment).unwrap();
         assert!(json.get("target_timerange").is_some());
         assert!(json.get("target_time_range").is_none());
+    }
+
+    #[test]
+    fn a_move_blur_is_written_only_when_set_and_reads_back() {
+        let mut segment = Segment::new("s", "m", TimeRange::new(0, 1));
+        let bare = serde_json::to_value(&segment).unwrap();
+        assert!(bare.get("cutlass_move_blur").is_none());
+        segment.move_blur = 1.5;
+        let stored = serde_json::to_value(&segment).unwrap();
+        assert_eq!(stored["cutlass_move_blur"], 1.5);
+        let read: Segment = serde_json::from_value(stored).unwrap();
+        assert_eq!(read.move_blur, 1.5);
+        assert!(read.rest.get("cutlass_move_blur").is_none());
     }
 
     #[test]

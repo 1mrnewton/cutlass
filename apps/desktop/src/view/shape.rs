@@ -31,6 +31,8 @@ const SECTIONS: [&str; 5] = [
     "shape-soft",
 ];
 
+/// How much a shape frosts when Frost is switched on.
+const FROST_START: f64 = 1.0;
 /// How soft an edge is when Soft edge is switched on, in canvas pixels.
 const SOFT_START: f64 = 40.0;
 
@@ -86,12 +88,119 @@ pub(super) fn shape_panel(
         fill(shell, ui, state, &shape);
     }
     stroke(shell, ui, state, &shape, line);
+    trim(shell, ui, state, &shape);
     // A circle's sides are already curves, and a line has no corners.
     if !line && kind != Some(ShapeKind::Circle) {
         corners(shell, ui, state, &shape);
     }
     shadow(shell, ui, state, &shape);
     soft_edge(shell, ui, state, &shape);
+    // A line has no inside to frost.
+    if !line {
+        frost(shell, ui, state, &shape);
+    }
+}
+
+/// How much the shape blurs what is behind it, as frosted glass does.
+fn frost(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &MaterialShape) {
+    let amount = shape.frost;
+    let on = amount > 0.0;
+    let header = section(ui, state, "shape-frost", "Frost", Some((on, true)), true);
+    if header.toggled {
+        let frost = if on { 0.0 } else { FROST_START };
+        send(shell, |shell| shell.set_shape_frost(frost));
+    }
+    if header.reset && on {
+        send(shell, |shell| shell.set_shape_frost(FROST_START));
+    }
+    if !header.open {
+        return;
+    }
+    body(ui, |ui| {
+        ui.add_enabled_ui(on, |ui| {
+            let changed = setting_row(
+                shell,
+                ui,
+                KeyedSetting::ShapeStyle(Key::Frost),
+                true,
+                |ui| {
+                    slider(
+                        ui,
+                        state,
+                        "shape-frost-blur",
+                        "Blur",
+                        (amount * 100.0).round(),
+                        1.0..=cutlass_model::MAX_SHAPE_FROST * 100.0,
+                        |v| format!("{v:.0}%"),
+                    )
+                },
+            );
+            if let Some(value) = changed {
+                send(shell, |shell| shell.set_shape_frost(value / 100.0));
+            }
+        });
+    });
+}
+
+/// The part of the stroke that is drawn. Each end keys on its own, so a
+/// keyed End draws the line on.
+fn trim(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &MaterialShape) {
+    let header = section(ui, state, "shape-trim", "Trim", None, true);
+    if header.reset {
+        send(shell, |shell| shell.set_shape_trim(0.0, 1.0, 0.0));
+    }
+    if !header.open {
+        return;
+    }
+    let stored = shape.stroke_trim();
+    let (start, end, offset) = (stored.start, stored.end, stored.offset);
+    body(ui, |ui| {
+        // There is nothing to trim without a stroke.
+        ui.add_enabled_ui(shape.border_width > 0.0, |ui| {
+            let changed = setting_row(
+                shell,
+                ui,
+                KeyedSetting::ShapeStyle(Key::TrimStart),
+                true,
+                |ui| percent(ui, state, "shape-trim-start", "Start", start),
+            );
+            if let Some(value) = changed {
+                send(shell, |shell| shell.set_shape_trim(value, end, offset));
+            }
+            let changed = setting_row(
+                shell,
+                ui,
+                KeyedSetting::ShapeStyle(Key::TrimEnd),
+                true,
+                |ui| percent(ui, state, "shape-trim-end", "End", end),
+            );
+            if let Some(value) = changed {
+                send(shell, |shell| shell.set_shape_trim(start, value, offset));
+            }
+            let changed = setting_row(
+                shell,
+                ui,
+                KeyedSetting::ShapeStyle(Key::TrimOffset),
+                true,
+                |ui| {
+                    slider(
+                        ui,
+                        state,
+                        "shape-trim-offset",
+                        "Offset",
+                        (offset * 100.0).round(),
+                        -100.0..=100.0,
+                        |v| format!("{v:.0}%"),
+                    )
+                },
+            );
+            if let Some(value) = changed {
+                send(shell, |shell| {
+                    shell.set_shape_trim(start, end, value / 100.0)
+                });
+            }
+        });
+    });
 }
 
 /// How far the edge fades out: a soft circle is a glow.

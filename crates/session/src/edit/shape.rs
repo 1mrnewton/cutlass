@@ -273,6 +273,41 @@ pub fn set_shape_softness(
     Ok(())
 }
 
+/// Blur what is drawn behind the shape, inside its outline: 0 for none, 1
+/// as the Frosted effect blurs. A line stores it and has no inside to
+/// frost.
+pub fn set_shape_frost(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    frost: f64,
+) -> Result<(), EditError> {
+    let index = own_shape(draft, segment_id)?;
+    if !(0.0..=cutlass_model::MAX_SHAPE_FROST).contains(&frost) {
+        return Err(EditError::ShapeStyle);
+    }
+    draft.materials.shapes[index].frost = frost;
+    Ok(())
+}
+
+/// Draw only the part of the stroke from `start` to `end` of the outline,
+/// each 0 to 1, moved along by `offset` outline lengths. A trim that cuts
+/// nothing is stored as none.
+pub fn set_shape_trim(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    start: f64,
+    end: f64,
+    offset: f64,
+) -> Result<(), EditError> {
+    let index = own_shape(draft, segment_id)?;
+    if !(0.0..=1.0).contains(&start) || !(0.0..=1.0).contains(&end) || !offset.is_finite() {
+        return Err(EditError::ShapeStyle);
+    }
+    let trim = cutlass_model::ShapeTrim { start, end, offset };
+    draft.materials.shapes[index].trim = (!trim.is_whole()).then_some(trim);
+    Ok(())
+}
+
 /// A `#rrggbb` or `#rrggbbaa` color, or nothing.
 fn shape_color(color: &str) -> Result<&str, EditError> {
     let color = color.trim();
@@ -412,6 +447,52 @@ mod tests {
         assert!(draft.materials.shapes[0].fill_gradient.is_some());
         set_shape_gradient(&mut draft, &seg, None).unwrap();
         assert_eq!(draft.materials.shapes[0].fill_gradient, None);
+    }
+
+    #[test]
+    fn a_trim_is_stored_in_range_and_the_whole_stroke_is_stored_as_none() {
+        let mut draft = placed(ShapeKind::Line);
+        let seg = SegmentId::new("seg");
+        set_shape_trim(&mut draft, &seg, 0.25, 0.75, 1.5).unwrap();
+        assert_eq!(
+            draft.materials.shapes[0].trim,
+            Some(cutlass_model::ShapeTrim {
+                start: 0.25,
+                end: 0.75,
+                offset: 1.5
+            })
+        );
+        for [start, end, offset] in [
+            [-0.1, 1.0, 0.0],
+            [0.0, 1.1, 0.0],
+            [f64::NAN, 1.0, 0.0],
+            [0.0, 1.0, f64::INFINITY],
+        ] {
+            assert_eq!(
+                set_shape_trim(&mut draft, &seg, start, end, offset),
+                Err(EditError::ShapeStyle)
+            );
+        }
+        assert!(draft.materials.shapes[0].trim.is_some());
+        set_shape_trim(&mut draft, &seg, 0.0, 1.0, 0.3).unwrap();
+        assert_eq!(draft.materials.shapes[0].trim, None);
+    }
+
+    #[test]
+    fn frost_is_stored_in_range_and_zero_takes_it_off() {
+        let mut draft = placed(ShapeKind::Rectangle);
+        let seg = SegmentId::new("seg");
+        set_shape_frost(&mut draft, &seg, 1.5).unwrap();
+        assert!((draft.materials.shapes[0].frost - 1.5).abs() < f64::EPSILON);
+        for wrong in [-0.1, 3.1, f64::NAN] {
+            assert_eq!(
+                set_shape_frost(&mut draft, &seg, wrong),
+                Err(EditError::ShapeStyle)
+            );
+        }
+        assert!((draft.materials.shapes[0].frost - 1.5).abs() < f64::EPSILON);
+        set_shape_frost(&mut draft, &seg, 0.0).unwrap();
+        assert!(draft.materials.shapes[0].frost.abs() < f64::EPSILON);
     }
 
     #[test]

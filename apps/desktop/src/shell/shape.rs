@@ -300,6 +300,37 @@ impl Shell {
         self.apply_requests(&requests)
     }
 
+    /// Blur what is drawn behind the selected shape, inside its outline;
+    /// 0 takes the frost off.
+    pub fn set_shape_frost(&mut self, frost: f64) -> Result<(), ShellError> {
+        let segment_id = self.shape_segment()?;
+        let request = Request::SetShapeFrost { segment_id, frost };
+        let requests = self.with_shape_keys(request, &[(Key::Frost, vec![frost])]);
+        self.apply_requests(&requests)
+    }
+
+    /// Draw only the part of the selected shape's stroke from `start` to
+    /// `end` of its outline, each 0 to 1, moved along by `offset` outline
+    /// lengths. 0 to 1 draws all of it.
+    pub fn set_shape_trim(&mut self, start: f64, end: f64, offset: f64) -> Result<(), ShellError> {
+        let segment_id = self.shape_segment()?;
+        let trim = Request::SetShapeTrim {
+            segment_id,
+            start,
+            end,
+            offset,
+        };
+        let requests = self.with_shape_keys(
+            trim,
+            &[
+                (Key::TrimStart, vec![start]),
+                (Key::TrimEnd, vec![end]),
+                (Key::TrimOffset, vec![offset]),
+            ],
+        );
+        self.apply_requests(&requests)
+    }
+
     /// Fade the selected shape's edge out over `softness` canvas pixels;
     /// 0 makes it hard again.
     pub fn set_shape_softness(&mut self, softness: f64) -> Result<(), ShellError> {

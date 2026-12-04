@@ -162,8 +162,58 @@ pub struct MaterialShape {
         skip_serializing_if = "Option::is_none"
     )]
     pub fill_gradient: Option<ShapeGradient>,
+    /// How much the shape blurs what is drawn behind it, as frosted glass
+    /// does: 0 for none, 1 as the Frosted effect blurs, up to
+    /// [`crate::MAX_SHAPE_FROST`]. A line has no inside to frost.
+    #[serde(default, rename = "cutlass_frost", skip_serializing_if = "is_hard")]
+    pub frost: f64,
+    /// The part of the stroke that is drawn. None is all of it.
+    #[serde(
+        default,
+        rename = "cutlass_stroke_trim",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub trim: Option<ShapeTrim>,
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
+}
+
+/// The part of a shape's stroke that is drawn: from `start` to `end` of
+/// the outline's length, each 0 to 1 from the outline's first point, moved
+/// along by `offset` lengths (it wraps round). The fill is not cut.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ShapeTrim {
+    #[serde(default)]
+    pub start: f64,
+    #[serde(default = "whole_end")]
+    pub end: f64,
+    #[serde(default)]
+    pub offset: f64,
+}
+
+const fn whole_end() -> f64 {
+    1.0
+}
+
+impl ShapeTrim {
+    /// All of the stroke.
+    pub const WHOLE: Self = Self {
+        start: 0.0,
+        end: 1.0,
+        offset: 0.0,
+    };
+
+    /// Whether nothing is cut away, wherever the offset sits.
+    #[must_use]
+    pub fn is_whole(self) -> bool {
+        (self.end.clamp(0.0, 1.0) - self.start.clamp(0.0, 1.0)).abs() >= 1.0
+    }
+}
+
+impl Default for ShapeTrim {
+    fn default() -> Self {
+        Self::WHOLE
+    }
 }
 
 /// How a shape's fill changes across it: from the fill colour to `end`.
@@ -287,6 +337,12 @@ impl MaterialShape {
             shape.custom_points_out.extend(point.handle_out);
         }
         (shape, middle)
+    }
+
+    /// The part of the stroke that is drawn; all of it when none is set.
+    #[must_use]
+    pub fn stroke_trim(&self) -> ShapeTrim {
+        self.trim.unwrap_or_default()
     }
 
     /// Open and drawn by its stroke, with no fill and no corners: a line,
@@ -437,6 +493,54 @@ mod tests {
         let json = serde_json::to_value(&shape).unwrap();
         assert_eq!(json["roundness"], serde_json::json!([0.25]));
         assert_eq!(json["future_shape"], true);
+    }
+
+    fn json_of(shape: &MaterialShape) -> Value {
+        serde_json::to_value(shape).unwrap()
+    }
+
+    #[test]
+    fn a_stroke_trim_is_kept_only_when_set_and_reads_a_missing_end_as_the_end() {
+        let mut line = MaterialShape::preset("ln".into(), ShapeKind::Line, 320.0, 0.0);
+        assert_eq!(line.stroke_trim(), ShapeTrim::WHOLE);
+        let json = serde_json::to_value(&line).unwrap();
+        assert!(json.get("cutlass_stroke_trim").is_none());
+
+        line.trim = Some(ShapeTrim {
+            start: 0.0,
+            end: 0.4,
+            offset: 0.0,
+        });
+        let json = serde_json::to_value(&line).unwrap();
+        assert_eq!(json["cutlass_stroke_trim"]["end"], 0.4);
+        let back: MaterialShape = serde_json::from_value(json).unwrap();
+        assert_eq!(back, line);
+        assert!(!back.stroke_trim().is_whole());
+
+        let partial: MaterialShape =
+            serde_json::from_str(r#"{"cutlass_stroke_trim":{"start":0.25}}"#).unwrap();
+        assert_eq!(
+            partial.stroke_trim(),
+            ShapeTrim {
+                start: 0.25,
+                end: 1.0,
+                offset: 0.0
+            }
+        );
+        // Frost is kept only when the shape has some.
+        assert!(json_of(&partial).get("cutlass_frost").is_none());
+        let frosted = MaterialShape {
+            frost: 1.5,
+            ..partial.clone()
+        };
+        assert_eq!(json_of(&frosted)["cutlass_frost"], 1.5);
+        // A reversed pair that spans the outline cuts nothing either.
+        let reversed = ShapeTrim {
+            start: 1.0,
+            end: 0.0,
+            offset: 0.5,
+        };
+        assert!(reversed.is_whole());
     }
 
     #[test]

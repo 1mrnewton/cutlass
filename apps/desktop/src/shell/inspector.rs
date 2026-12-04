@@ -1605,6 +1605,18 @@ impl Shell {
         self.apply(Request::SetCaptionStagger { segment_id, millis })
     }
 
+    /// Draw the colour the selected caption's style marks words in as
+    /// `color`, `#rrggbb`, or as the style's own with an empty one. One
+    /// undo restores it.
+    pub fn set_caption_accent(&mut self, color: &str) -> Result<(), ShellError> {
+        let segment_id = self.text_segment()?;
+        self.refuse_locked(&segment_id)?;
+        self.apply(Request::SetCaptionAccent {
+            segment_id,
+            color: color.to_owned(),
+        })
+    }
+
     /// Replace word `index` of the selected caption. The word keeps its
     /// times, and the caption reads the words joined by spaces. One undo
     /// restores the word.
@@ -3299,6 +3311,20 @@ pub(super) mod tests {
         assert_eq!(marked.caption_stagger_ms, 40);
         assert!(desktop.set_caption_keyword(9, true).is_err());
         assert!(desktop.set_caption_stagger(5_000).is_err());
+        // An accent is read back as stored, refused when it is no colour,
+        // and one undo takes it off.
+        assert!(desktop.inspection().unwrap().caption_accent.is_empty());
+        // Karaoke marks in yellow, so there is an accent to choose.
+        assert_eq!(
+            desktop.inspection().unwrap().caption_style_accent,
+            "#FFE14A"
+        );
+        desktop.set_caption_accent("#FF8A3D").unwrap();
+        assert_eq!(desktop.inspection().unwrap().caption_accent, "#ff8a3d");
+        assert!(desktop.set_caption_accent("orange").is_err());
+        assert_eq!(desktop.inspection().unwrap().caption_accent, "#ff8a3d");
+        desktop.undo().unwrap();
+        assert!(desktop.inspection().unwrap().caption_accent.is_empty());
         desktop.undo().unwrap();
         desktop.undo().unwrap();
         for _ in 0..4 {

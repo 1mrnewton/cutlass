@@ -249,28 +249,28 @@ pub struct ExportAsk {
     pub sound: SoundAsk,
 }
 
-/// How an export masters its mix: one gain to a loudness target, then a
-/// true-peak limiter.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// How an export masters its mix, one gain to a loudness target then a
+/// true-peak limiter, where it differs from the project's own (see
+/// `set_mastering`). Each `None` is the project's; `Some(None)` is off.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SoundAsk {
-    /// The integrated loudness, in LUFS, the mix is brought to; `None`
-    /// keeps its own.
-    pub loudness: Option<f32>,
-    /// The true peak, in dBTP, the limiter holds the mix under; `None`
-    /// turns it off.
-    pub ceiling: Option<f32>,
+    /// The integrated loudness, in LUFS, the mix is brought to; off keeps
+    /// its own.
+    pub loudness: Option<Option<f32>>,
+    /// The true peak, in dBTP, the limiter holds the mix under; off turns
+    /// it off.
+    pub ceiling: Option<Option<f32>>,
 }
 
-/// The limiter's ceiling unless one is named, in dBTP.
-pub const DEFAULT_CEILING: f32 = -1.0;
-
-impl Default for SoundAsk {
-    /// No loudness target, and the limiter at [`DEFAULT_CEILING`].
-    fn default() -> Self {
-        Self {
-            loudness: None,
-            ceiling: Some(DEFAULT_CEILING),
-        }
+impl SoundAsk {
+    /// The ceiling and the loudness target asked, the project's `stored`
+    /// where none is named.
+    #[must_use]
+    pub fn over(&self, stored: &cutlass_model::Mastering) -> (Option<f32>, Option<f32>) {
+        (
+            self.ceiling.unwrap_or(stored.ceiling),
+            self.loudness.unwrap_or(stored.loudness),
+        )
     }
 }
 
@@ -1203,12 +1203,13 @@ fn description(name: &str) -> &'static str {
              is written. After the path, size=<short side> (480, 720, 1080, 1440, 2160 or \
              4320) sets the picture's size; left out, it is the canvas's own short side when \
              that is one of those, else the next one up, so a 1280x720 canvas writes \
-             1280x720. The sound is held under a true-peak ceiling by a limiter, -1 dBTP \
-             unless ceiling=<dBTP> (-24 to 0) names another or ceiling=off turns it off, so a \
-             loud mix is turned down instead of clipped; lufs=<target> (-40 to -5) first \
-             brings the whole mix to that integrated loudness with one gain, the limiter after \
-             it, landing within a few tenths of an LU (online video plays near lufs=-14); left \
-             out, the mix keeps its own loudness. It answers job=<id>, with \"finished\" when \
+             1280x720. The sound is mastered as the project's set_mastering says (unless \
+             set, a limiter holding the true peak under -1 dBTP, so a loud mix is turned down \
+             instead of clipped, and no loudness target); ceiling=<dBTP> (-24 to 0) or \
+             ceiling=off, and lufs=<target> (-40 to -5) or lufs=off, override it for this \
+             export. A target brings the whole mix to that integrated loudness with one gain, \
+             the limiter after it, landing within a few tenths of an LU (online video plays \
+             near lufs=-14). It answers job=<id>, with \"finished\" when \
              the file is already written; otherwise export.poll says when. input \"loudness\" \
              writes nothing: it measures the whole project's mix as it sums and as the export \
              masters it (with the same lufs= and ceiling=), and answers each one's integrated \
@@ -2140,9 +2141,9 @@ fn sound_option(sound: &mut SoundAsk, key: &str, value: &str) -> Result<(), Tool
         }
     };
     if key == "lufs" {
-        sound.loudness = level;
+        sound.loudness = Some(level);
     } else {
-        sound.ceiling = level;
+        sound.ceiling = Some(level);
     }
     Ok(())
 }
@@ -3038,42 +3039,54 @@ mod tests {
             Ok(other) => panic!("{other:?}"),
             Err(error) => Err(error.to_string()),
         };
-        // By default the limiter holds -1 dBTP and the loudness is kept.
-        let default = SoundAsk {
+        // Left out, both are the project's.
+        let project = SoundAsk {
             loudness: None,
-            ceiling: Some(-1.0),
+            ceiling: None,
         };
-        assert_eq!(SoundAsk::default(), default);
-        assert_eq!(sound("new /tmp/a.mp4"), Ok(default));
+        assert_eq!(SoundAsk::default(), project);
+        assert_eq!(sound("new /tmp/a.mp4"), Ok(project));
         assert_eq!(
             sound("new /tmp/a.mp4 lufs=-14 size=720 ceiling=-2"),
             Ok(SoundAsk {
-                loudness: Some(-14.0),
-                ceiling: Some(-2.0)
+                loudness: Some(Some(-14.0)),
+                ceiling: Some(Some(-2.0))
             })
         );
         assert_eq!(
             sound("replace /tmp/a.mp4 ceiling=off lufs=off"),
             Ok(SoundAsk {
-                loudness: None,
-                ceiling: None
+                loudness: Some(None),
+                ceiling: Some(None)
             })
         );
         // The measure reads the mix as the export would master it.
         assert_eq!(
             sound("loudness lufs=-16.5"),
             Ok(SoundAsk {
-                loudness: Some(-16.5),
-                ceiling: Some(-1.0)
+                loudness: Some(Some(-16.5)),
+                ceiling: None
             })
         );
         assert_eq!(
             sound("loudness ceiling=off"),
             Ok(SoundAsk {
                 loudness: None,
-                ceiling: None
+                ceiling: Some(None)
             })
         );
+        // What is named wins over the project's; the rest is the project's.
+        let stored = cutlass_model::Mastering {
+            ceiling: Some(-2.0),
+            loudness: Some(-16.0),
+            ..cutlass_model::Mastering::default()
+        };
+        assert_eq!(project.over(&stored), (Some(-2.0), Some(-16.0)));
+        let asked = SoundAsk {
+            loudness: Some(Some(-14.0)),
+            ceiling: Some(None),
+        };
+        assert_eq!(asked.over(&stored), (None, Some(-14.0)));
         for refused in [
             "new /tmp/a.mp4 lufs=-3",
             "new /tmp/a.mp4 lufs=-41",

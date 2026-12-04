@@ -165,12 +165,10 @@ impl Export for Exports<'_> {
     }
 
     fn measure(&mut self, sound: &SoundAsk) -> Result<String, String> {
-        let (raw, mastered) = self
-            .window
+        self.window
             .borrow_mut()
-            .measure_mix(sound.ceiling, sound.loudness)
-            .map_err(|error| error.to_string())?;
-        Ok(loudness_text(&raw, &mastered, sound))
+            .loudness_reading(sound)
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -179,14 +177,14 @@ impl Export for Exports<'_> {
 pub(crate) fn loudness_text(
     raw: &cutlass_export::Levels,
     mastered: &cutlass_export::SoundMeasure,
-    sound: &SoundAsk,
+    (ceiling, loudness): (Option<f32>, Option<f32>),
 ) -> String {
     let as_it_sums = levels_text(raw);
     let over = |count: u64, then: &str| match count {
         0 => "no samples past full scale".to_owned(),
         count => format!("{count} samples past full scale, {then}"),
     };
-    let mastering = match (sound.loudness, sound.ceiling) {
+    let mastering = match (loudness, ceiling) {
         (None, None) => {
             return format!(
                 "loudness of the whole mix ({:.1} s, as an export with no loudness target and \
@@ -219,7 +217,7 @@ pub(crate) fn loudness_text(
             format!("{gain}, then the {limiter}")
         }
     };
-    let held = if sound.ceiling.is_some() {
+    let held = if ceiling.is_some() {
         "which the export's limiter holds under its ceiling"
     } else {
         "which the file would clip: turn the loudest clips down or keep the limiter on"
@@ -396,9 +394,10 @@ impl Shell {
         let still = path
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("png"));
+        let (ceiling, loudness) = ask.sound.over(&self.session_draft()?.mastering);
         let audio = super::SoundFormat {
-            ceiling: ask.sound.ceiling,
-            loudness: ask.sound.loudness,
+            ceiling,
+            loudness,
             ..super::SoundFormat::default()
         };
         let short_side = match ask.short_side {
@@ -416,6 +415,18 @@ impl Shell {
             audio,
             ..ExportRequest::default()
         })
+    }
+
+    /// What `export.start loudness` answers: the whole mix's loudness and
+    /// peaks as it sums and as an export mastered as `sound` asks (the
+    /// project's mastering where it names none) carries it.
+    pub(crate) fn loudness_reading(
+        &mut self,
+        sound: &SoundAsk,
+    ) -> Result<String, super::ShellError> {
+        let asked = sound.over(&self.session_draft()?.mastering);
+        let (raw, mastered) = self.measure_mix(asked.0, asked.1)?;
+        Ok(loudness_text(&raw, &mastered, asked))
     }
 
     /// The frame at `time_us`, or at the playhead, drawn small for the
@@ -659,21 +670,21 @@ mod tests {
         }
     }
 
-    /// export.start's sound reaches the export as asked: the limiter at
-    /// the export crate's default ceiling unless another or none is named,
-    /// and a loudness target only when one is.
+    /// export.start's sound reaches the export as asked, and as the
+    /// project's mastering where it names nothing: by default the limiter
+    /// at the export crate's default ceiling and no loudness target.
     #[test]
     fn an_agent_export_carries_the_asked_ceiling_and_loudness() {
         assert_eq!(
-            cutlass_agent::DEFAULT_CEILING,
-            cutlass_export::DEFAULT_CEILING
+            cutlass_model::Mastering::default().ceiling,
+            Some(cutlass_export::DEFAULT_CEILING)
         );
         let temp = Temp::new();
         crate::shell::tests::movie_project(&temp.path);
         let mut desktop = shell();
         desktop.open_folder(&temp.path).unwrap();
         let path = temp.path.join("out.mp4").display().to_string();
-        let sound = |sound: SoundAsk| {
+        let sound = |desktop: &crate::shell::Shell, sound: SoundAsk| {
             let ask = ExportAsk {
                 path: path.clone(),
                 sound,
@@ -683,23 +694,26 @@ mod tests {
             (audio.ceiling, audio.loudness)
         };
         assert_eq!(
-            sound(SoundAsk::default()),
+            sound(&desktop, SoundAsk::default()),
             (Some(cutlass_export::DEFAULT_CEILING), None)
         );
+        let named = SoundAsk {
+            loudness: Some(Some(-14.0)),
+            ceiling: Some(Some(-2.0)),
+        };
+        assert_eq!(sound(&desktop, named), (Some(-2.0), Some(-14.0)));
+        let off = SoundAsk {
+            loudness: Some(None),
+            ceiling: Some(None),
+        };
+        assert_eq!(sound(&desktop, off), (None, None));
+        // The project's own mastering is what an export names nothing of.
+        desktop.set_mastering(Some(-3.0), Some(-16.0)).unwrap();
         assert_eq!(
-            sound(SoundAsk {
-                loudness: Some(-14.0),
-                ceiling: Some(-2.0),
-            }),
-            (Some(-2.0), Some(-14.0))
+            sound(&desktop, SoundAsk::default()),
+            (Some(-3.0), Some(-16.0))
         );
-        assert_eq!(
-            sound(SoundAsk {
-                loudness: None,
-                ceiling: None,
-            }),
-            (None, None)
-        );
+        assert_eq!(sound(&desktop, off), (None, None));
         // The dialog's own default masters the same way.
         assert_eq!(
             super::super::SoundFormat::default().ceiling,

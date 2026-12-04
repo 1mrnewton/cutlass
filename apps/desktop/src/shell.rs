@@ -94,7 +94,7 @@ mod thumbnail;
 mod update;
 
 pub use assistant::AgentRun;
-pub(crate) use assistant::{log_tool_call, loudness_text};
+pub(crate) use assistant::log_tool_call;
 pub use update::RUNNING_VERSION;
 
 pub use camera::CameraSettings;
@@ -5437,6 +5437,20 @@ impl Shell {
         self.apply(Request::SetProjectName {
             name: name.to_owned(),
         })
+    }
+
+    /// Store how the project's sound is mastered, as one undo step; the
+    /// same values are no step.
+    pub fn set_mastering(
+        &mut self,
+        ceiling: Option<f32>,
+        loudness: Option<f32>,
+    ) -> Result<(), ShellError> {
+        let stored = &self.session_draft()?.mastering;
+        if stored.ceiling == ceiling && stored.loudness == loudness {
+            return Ok(());
+        }
+        self.apply(Request::SetMastering { ceiling, loudness })
     }
 
     /// Step to the next project color space. One undo restores the previous

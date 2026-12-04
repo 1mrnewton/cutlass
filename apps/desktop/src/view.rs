@@ -11217,11 +11217,21 @@ fn export_dialog(
     view: &mut ViewState,
     parent: Option<&eframe::Frame>,
 ) {
+    // The Limiter and Loudness rows show and set the project's own
+    // mastering, which playback follows too.
+    if let Some(draft) = shell.draft() {
+        view.export.audio.ceiling = draft.mastering.ceiling;
+        view.export.audio.loudness = draft.mastering.loudness;
+    }
     let ((), closed) = widgets::dialog(ui, "Export", |ui| {
         ui.horizontal(|ui| {
             ui.add_space(16.0);
             ui.vertical(|ui| {
                 export_choices(shell, ui, view);
+                let audio = view.export.audio;
+                if let Err(error) = shell.set_mastering(audio.ceiling, audio.loudness) {
+                    shell.notice_error(&error);
+                }
                 ui.add_space(8.0);
                 if view.replace_prompt {
                     ui.label("Replace the existing file?");
@@ -22265,9 +22275,9 @@ mod tests {
         }
     }
 
-    /// The dialog's Audio rows choose the limiter's ceiling and a loudness
-    /// target: the limiter on at -1 dBTP and the mix as mixed until a user
-    /// picks otherwise.
+    /// The dialog's Audio rows choose the project's limiter ceiling and
+    /// loudness target, as one undo step each: the limiter on at -1 dBTP
+    /// and the mix as mixed until a user picks otherwise.
     #[test]
     fn the_export_dialog_chooses_the_limiter_and_a_loudness_target() {
         let (mut shell, temp) = open_span("mastering", 1_000_000);
@@ -22317,6 +22327,14 @@ mod tests {
         assert_eq!(view.export.audio.loudness, None);
         pick(&mut shell, &mut view, "-1 dBTP");
         assert_eq!(view.export.audio.ceiling, Some(-1.0));
+        assert_eq!(shell.draft().unwrap().mastering.ceiling, Some(-1.0));
+        pick(&mut shell, &mut view, "-16 LUFS");
+        assert_eq!(shell.draft().unwrap().mastering.loudness, Some(-16.0));
+        // Undo takes the project back, and the dialog follows it.
+        shell.undo().unwrap();
+        frame(&mut shell, &mut view, Vec::new());
+        assert_eq!(shell.draft().unwrap().mastering.loudness, None);
+        assert_eq!(view.export.audio.loudness, None);
     }
 
     #[test]

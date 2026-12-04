@@ -941,10 +941,9 @@ impl Export for Headless {
     fn measure(&mut self, sound: &cutlass_agent::SoundAsk) -> Result<String, String> {
         let mut shell = self.0.borrow_mut();
         settle(&mut shell);
-        let (raw, mastered) = shell
-            .measure_mix(sound.ceiling, sound.loudness)
-            .map_err(|error| error.to_string())?;
-        Ok(crate::shell::loudness_text(&raw, &mastered, sound))
+        shell
+            .loudness_reading(sound)
+            .map_err(|error| error.to_string())
     }
 }
 

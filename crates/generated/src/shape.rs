@@ -5,7 +5,9 @@
 //! through their handles; each cubic is flattened within a fifth of a pixel.
 //! A sharp corner with rounding is cut back along both sides and joined by a
 //! quarter-circle cubic. A line or an arrow is open and drawn by its stroke;
-//! an arrow ends in a filled head.
+//! an arrow ends in a filled head. A stroke trim draws only part of the
+//! stroke, measured along the outline from its first point; an arrow's head
+//! then sits where the drawn part ends, so it leads a line that draws on.
 //!
 //! The picture is `density` pixels per canvas pixel, with the shape at its
 //! centre and room around it for the stroke and the shadow, so the clip's
@@ -13,7 +15,8 @@
 
 use cutlass_lottie::{
     Bounds, Edge, Fill, FillRule, Gradient, GradientKind, Group, Item, LineCap, LineJoin, Outline,
-    Paint, Pen, Scene, Stop, fill_edges, stroke_edges,
+    Paint, Pen, Scene, Stop, fill_edges, outline_length, outline_point, stroke_edges,
+    trim_outlines,
 };
 use cutlass_model::{MaterialShape, SHAPE_ARROW, SHAPE_LINE};
 
@@ -73,8 +76,16 @@ pub fn shape_scene(material: &MaterialShape, density: f64) -> Option<(Scene, f64
         ]
     };
 
+    let trim = material.stroke_trim();
+    let trimmed = !trim.is_whole();
+    // A trimmed arrow is cut from its whole line, so the head can follow.
+    let stop_short = if trimmed {
+        None
+    } else {
+        head.map(|(length, _)| length)
+    };
     let outline = |shift: [f64; 2]| -> Outline {
-        let cubics = cubics(&points, !open, head.map(|(length, _)| length));
+        let cubics = cubics(&points, !open, stop_short);
         Outline {
             cubics: cubics
                 .iter()
@@ -115,15 +126,15 @@ pub fn shape_scene(material: &MaterialShape, density: f64) -> Option<(Scene, f64
         } else {
             Vec::new()
         };
-        let mut stroke_part = if stroke_paint.is_some() {
-            stroke_edges(
-                std::slice::from_ref(&line),
-                &pen,
-                dashes.as_deref().map(|pattern| (pattern, 0.0)),
-            )
-        } else {
-            Vec::new()
-        };
+        let pattern = dashes.as_deref().map(|pattern| (pattern, 0.0));
+        if stroke_paint.is_none() {
+            return (fill_part, Vec::new());
+        }
+        if trimmed {
+            let head = head.map(|(length, half)| (length * density, half * density));
+            return (fill_part, trimmed_stroke(&line, trim, &pen, pattern, head));
+        }
+        let mut stroke_part = stroke_edges(std::slice::from_ref(&line), &pen, pattern);
         if let Some(corners) = head_outline(shift) {
             stroke_part.extend(polygon(&corners));
         }
@@ -190,6 +201,51 @@ pub fn shape_scene(material: &MaterialShape, density: f64) -> Option<(Scene, f64
         },
         density,
     ))
+}
+
+/// The edges of the part of `line`'s stroke that `trim` keeps, in picture
+/// pixels. With an arrow `head` (its length and half width) the stroke
+/// stops short for it and the head points along the line where the kept
+/// part ends; a kept part shorter than the head has a head its own length.
+fn trimmed_stroke(
+    line: &Outline,
+    trim: cutlass_model::ShapeTrim,
+    pen: &Pen,
+    dashes: Option<(&[f64], f64)>,
+    head: Option<(f64, f64)>,
+) -> Vec<Edge> {
+    let (start, end) = (trim.start.clamp(0.0, 1.0), trim.end.clamp(0.0, 1.0));
+    let (start, end) = (start.min(end), start.max(end));
+    let total = outline_length(line);
+    if !(end > start && total > 0.0) {
+        return Vec::new();
+    }
+    let offset = if trim.offset.is_finite() {
+        trim.offset
+    } else {
+        0.0
+    };
+    let kept = (end - start) * total;
+    let head = head.map(|(length, half)| {
+        let scale = (kept / length).min(1.0);
+        (length * scale, half * scale)
+    });
+    let back = head.map_or(0.0, |(length, _)| length / total);
+    let pieces = trim_outlines(
+        std::slice::from_ref(line),
+        start,
+        (end - back).max(start),
+        offset,
+    );
+    let mut edges = stroke_edges(&pieces, pen, dashes);
+    if let Some((length, half)) = head {
+        let along = end + offset.rem_euclid(1.0);
+        let along = if along > 1.0 { along - 1.0 } else { along };
+        if let Some((tip, heading)) = outline_point(line, along) {
+            edges.extend(polygon(&triangle(sub(tip, heading), tip, length, half)));
+        }
+    }
+    edges
 }
 
 /// `material` drawn `density` picture pixels per canvas pixel as
@@ -718,6 +774,82 @@ mod tests {
         // Across the head it is wider than the line.
         assert_eq!(pixel(&picture, cx + 22, cy - 8)[3], 255);
         assert_eq!(pixel(&picture, cx - 30, cy - 8)[3], 0);
+    }
+
+    #[test]
+    fn a_stroke_trim_draws_the_line_up_to_its_end_in_the_same_picture() {
+        let mut line = MaterialShape::preset("l".into(), ShapeKind::Line, 100.0, 0.0);
+        let whole = drawn(&line);
+        line.trim = Some(cutlass_model::ShapeTrim {
+            start: 0.0,
+            end: 0.5,
+            offset: 0.0,
+        });
+        let half = drawn(&line);
+        // The picture keeps its size, so a keyed trim does not move the line.
+        assert_eq!((half.0, half.1), (whole.0, whole.1));
+        let (cx, cy) = (half.0 / 2, half.1 / 2);
+        assert_eq!(pixel(&half, cx - 25, cy)[3], 255);
+        assert_eq!(pixel(&half, cx + 25, cy)[3], 0);
+        assert_eq!(pixel(&whole, cx + 25, cy)[3], 255);
+
+        // Moved on by half its length, the other half is the one drawn.
+        line.trim = Some(cutlass_model::ShapeTrim {
+            start: 0.0,
+            end: 0.5,
+            offset: 0.5,
+        });
+        let moved = drawn(&line);
+        assert_eq!(pixel(&moved, cx - 25, cy)[3], 0);
+        assert_eq!(pixel(&moved, cx + 25, cy)[3], 255);
+
+        // Nothing kept is nothing drawn.
+        line.trim = Some(cutlass_model::ShapeTrim {
+            start: 0.3,
+            end: 0.3,
+            offset: 0.0,
+        });
+        assert!(shape_scene(&line, 1.0).is_none());
+    }
+
+    #[test]
+    fn a_trimmed_arrow_carries_its_head_to_where_the_line_ends() {
+        let mut arrow = MaterialShape::preset("a".into(), ShapeKind::Arrow, 200.0, 0.0);
+        arrow.trim = Some(cutlass_model::ShapeTrim {
+            start: 0.0,
+            end: 0.5,
+            offset: 0.0,
+        });
+        let picture = drawn(&arrow);
+        let (cx, cy) = (picture.0 / 2, picture.1 / 2);
+        // The head ends at the middle: wide just behind it, clear past it.
+        assert_eq!(pixel(&picture, cx - 26, cy - 8)[3], 255);
+        assert_eq!(pixel(&picture, cx - 60, cy - 8)[3], 0);
+        assert_eq!(pixel(&picture, cx - 60, cy)[3], 255);
+        assert_eq!(pixel(&picture, cx + 6, cy)[3], 0);
+    }
+
+    #[test]
+    fn a_trim_cuts_a_closed_shapes_stroke_and_leaves_its_fill() {
+        let mut square = MaterialShape::preset("s".into(), ShapeKind::Rectangle, 40.0, 40.0);
+        square.border_width = 8.0;
+        square.border_color = "#ff0000".to_owned();
+        square.border_alpha = 1.0;
+        // The outline starts at the top left and runs along the top first.
+        square.trim = Some(cutlass_model::ShapeTrim {
+            start: 0.0,
+            end: 0.25,
+            offset: 0.0,
+        });
+        let picture = drawn(&square);
+        let centre = picture.0 / 2;
+        let top = pixel(&picture, centre, centre - 22);
+        let bottom = pixel(&picture, centre, centre + 22);
+        assert_eq!((top[0], top[3]), (255, 255), "{top:?}");
+        assert_eq!(bottom[3], 0, "{bottom:?}");
+        // The fill is whole under the missing stroke.
+        let inside = pixel(&picture, centre, centre + 14);
+        assert_eq!((inside[0], inside[3]), (166, 255), "{inside:?}");
     }
 
     #[test]

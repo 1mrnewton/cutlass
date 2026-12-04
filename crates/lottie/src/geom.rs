@@ -291,6 +291,41 @@ impl Contour {
             closed: false,
         }
     }
+
+    /// The point `distance` along the contour and the way the contour
+    /// runs there, a unit vector. `None` for a contour with no length.
+    pub(crate) fn at(&self, distance: f64) -> Option<(Point, Point)> {
+        /// How far either side of the point the heading is measured, as
+        /// a part of the cubic.
+        const STEP: f64 = 1e-3;
+        let total = self.length();
+        if !(total > 0.0 && distance.is_finite()) {
+            return None;
+        }
+        let distance = distance.clamp(0.0, total);
+        let mut start = 0.0;
+        let mut found = None;
+        for cubic in &self.cubics {
+            let length = cubic_length(cubic);
+            if length <= 0.0 {
+                continue;
+            }
+            found = Some((cubic, (distance - start).clamp(0.0, length)));
+            if distance <= start + length {
+                break;
+            }
+            start += length;
+        }
+        let (cubic, along) = found?;
+        let t = t_at_length(cubic, along);
+        let heading =
+            cubic_at(cubic, (t + STEP).min(1.0)).sub(cubic_at(cubic, (t - STEP).max(0.0)));
+        let span = heading.length();
+        if !(span > 0.0 && span.is_finite()) {
+            return None;
+        }
+        Some((cubic_at(cubic, t), heading.scale(1.0 / span)))
+    }
 }
 
 /// Trim `contours`, taken as one run end to end, to the fractions in
@@ -439,6 +474,23 @@ mod tests {
         assert!((start.x - 5.0).abs() < 1e-6 && start.y.abs() < 1e-6);
         let end = piece.cubics[1][3];
         assert!((end.x - 10.0).abs() < 1e-6 && (end.y - 5.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_contour_names_its_point_and_heading_at_a_distance() {
+        let square = square();
+        let side = square.length() / 4.0;
+        let (start, heading) = square.at(0.0).unwrap();
+        let (next, _) = square.at(side).unwrap();
+        assert!(start.sub(square.cubics[0][0]).length() < 1e-6);
+        assert!(next.sub(square.cubics[0][3]).length() < 1e-3);
+        let run = square.cubics[0][3].sub(square.cubics[0][0]);
+        assert!(heading.sub(run.scale(1.0 / run.length())).length() < 1e-6);
+        // Past the end is the end; a contour with no length has no point.
+        let (end, _) = square.at(side * 9.0).unwrap();
+        assert!(end.sub(square.cubics[3][3]).length() < 1e-3);
+        assert_eq!(Contour::default().at(0.0), None);
+        assert_eq!(square.at(f64::NAN), None);
     }
 
     #[test]

@@ -6,7 +6,7 @@
 //!
 //! [`Scene`]: crate::Scene
 
-use crate::geom::{Affine, Contour, Point};
+use crate::geom::{Affine, Contour, Point, trim_ranges, trim_run};
 use crate::scene::Edge;
 use crate::shape::{Cap, Join};
 use crate::stroke::{Pen as StrokePen, Polyline, dash, flatten, stroke};
@@ -68,6 +68,46 @@ impl Outline {
             closed: self.closed,
         }
     }
+}
+
+/// `outlines`, taken as one run end to end, cut to the part from `start`
+/// to `end` of its whole length, each 0 to 1, moved along by `offset`
+/// lengths (it wraps round the run). What is kept comes back as open
+/// outlines; the part over a closed outline's start is one of them. A cut
+/// that removes nothing gives the outlines back as they were.
+#[must_use]
+pub fn trim_outlines(outlines: &[Outline], start: f64, end: f64, offset: f64) -> Vec<Outline> {
+    let Some(ranges) = trim_ranges(start, end, offset) else {
+        return outlines.to_vec();
+    };
+    let contours: Vec<Contour> = outlines.iter().map(Outline::contour).collect();
+    trim_run(&contours, &ranges)
+        .into_iter()
+        .map(|contour| Outline {
+            cubics: contour
+                .cubics
+                .iter()
+                .map(|cubic| cubic.map(|point| [point.x, point.y]))
+                .collect(),
+            closed: false,
+        })
+        .collect()
+}
+
+/// How long `outline` is, its closing side counted.
+#[must_use]
+pub fn outline_length(outline: &Outline) -> f64 {
+    outline.contour().length()
+}
+
+/// The point `fraction` of the way along `outline`, 0 to 1, and the way
+/// the outline runs there, a unit vector. `None` for an outline with no
+/// length.
+#[must_use]
+pub fn outline_point(outline: &Outline, fraction: f64) -> Option<([f64; 2], [f64; 2])> {
+    let contour = outline.contour();
+    let (point, heading) = contour.at(fraction.clamp(0.0, 1.0) * contour.length())?;
+    Some(([point.x, point.y], [heading.x, heading.y]))
 }
 
 /// The edges that fill `outlines`. Use them with the non-zero rule when
@@ -173,6 +213,41 @@ mod tests {
                 bounds,
             })],
         })
+    }
+
+    #[test]
+    fn a_trim_keeps_the_part_of_an_outline_between_its_ends() {
+        // The square is 6 a side and 24 round, its closing side counted.
+        let square = square();
+        assert!((outline_length(&square) - 24.0).abs() < 1e-6);
+        assert_eq!(
+            trim_outlines(std::slice::from_ref(&square), 0.0, 1.0, 0.25),
+            vec![square.clone()]
+        );
+        assert!(trim_outlines(std::slice::from_ref(&square), 0.5, 0.5, 0.0).is_empty());
+
+        // The first quarter is the top side, left open.
+        let top = trim_outlines(std::slice::from_ref(&square), 0.0, 0.25, 0.0);
+        assert_eq!(top.len(), 1);
+        assert!(!top[0].closed);
+        assert!((outline_length(&top[0]) - 6.0).abs() < 1e-3);
+        let end = top[0].cubics[top[0].cubics.len() - 1][3];
+        assert!((end[0] - 8.0).abs() < 1e-3 && (end[1] - 2.0).abs() < 1e-3);
+
+        // Moved on by three quarters it runs over the start as one piece.
+        let over = trim_outlines(std::slice::from_ref(&square), 0.0, 0.5, 0.75);
+        assert_eq!(over.len(), 1);
+        assert!((outline_length(&over[0]) - 12.0).abs() < 1e-3);
+        let start = over[0].cubics[0][0];
+        assert!((start[0] - 2.0).abs() < 1e-3 && (start[1] - 8.0).abs() < 1e-3);
+
+        // Half way round is the far corner; past it the outline heads left.
+        let (corner, _) = outline_point(&square, 0.5).unwrap();
+        assert!((corner[0] - 8.0).abs() < 1e-3 && (corner[1] - 8.0).abs() < 1e-3);
+        let (point, heading) = outline_point(&square, 0.625).unwrap();
+        assert!((point[0] - 5.0).abs() < 1e-3 && (point[1] - 8.0).abs() < 1e-3);
+        assert!((heading[0] + 1.0).abs() < 1e-6 && heading[1].abs() < 1e-6);
+        assert_eq!(outline_point(&Outline::default(), 0.5), None);
     }
 
     #[test]

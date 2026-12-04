@@ -203,6 +203,7 @@ fn edit_cause(error: &EditError) -> String {
         EditError::UnknownEffect => "that effect is not in this version".to_owned(),
         EditError::Lut => "that file is not a 3D .cube table".to_owned(),
         EditError::Mask => "a mask number is out of its range".to_owned(),
+        EditError::MaskArt => "that drawing does not fit the mask".to_owned(),
         EditError::MaskList => {
             "there is no mask at that place on the clip, or it already has eight masks".to_owned()
         }

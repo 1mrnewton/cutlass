@@ -340,6 +340,28 @@ fn a_mask_on_a_row_that_takes_none_says_where_masks_go() {
 }
 
 #[test]
+fn a_pen_mask_with_the_wrong_art_says_how_one_is_written() {
+    let mut session = open();
+    let error = refusal(
+        &mut session,
+        r#"{"op":"add_mask","segment_id":"a","material_id":"a-pen","mask":{"shape":"circle","x":0.0,"y":0.0,"width":1.0,"height":1.0,"rotation":0.0,"feather":0.0,"round":0.0,"invert":false},"art":{"kind":"pen","points":[{"at":[0.0,0.5],"handle_in":[0.0,0.0],"handle_out":[0.0,0.0],"round":0.0},{"at":[0.5,-0.5],"handle_in":[0.0,0.0],"handle_out":[0.0,0.0],"round":0.0},{"at":[-0.5,-0.5],"handle_in":[0.0,0.0],"handle_out":[0.0,0.0],"round":0.0}]}}"#,
+    );
+    assert_eq!(error, EditError::MaskArt);
+    assert!(
+        error
+            .to_string()
+            .contains("a pen mask is mask.shape \"pen\" with its drawing in art"),
+        "{error}"
+    );
+    // Written that way it is taken.
+    apply(
+        &mut session,
+        r#"[{"op":"add_mask","segment_id":"a","material_id":"a-pen","mask":{"shape":"pen","x":0.0,"y":0.0,"width":1.0,"height":1.0,"rotation":0.0,"feather":0.0,"round":0.0,"invert":false},"art":{"kind":"pen","points":[{"at":[0.0,0.5],"handle_in":[0.0,0.0],"handle_out":[0.0,0.0],"round":0.0},{"at":[0.5,-0.5],"handle_in":[0.0,0.0],"handle_out":[0.0,0.0],"round":0.0},{"at":[-0.5,-0.5],"handle_in":[0.0,0.0],"handle_out":[0.0,0.0],"round":0.0}]}}]"#,
+    );
+    assert_eq!(clip(&session, "a").extra_material_refs.len(), 1);
+}
+
+#[test]
 fn a_move_blur_says_its_limit_or_that_the_clip_has_no_picture() {
     let mut session = open();
     let long = refusal(

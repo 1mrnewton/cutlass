@@ -287,6 +287,9 @@ pub enum EditError {
     Lut,
     /// A mask number is out of its range.
     Mask,
+    /// A mask's art is not its shape's kind, or does not fit: a pen mask
+    /// takes pen art, a brush mask brush art, and any other shape none.
+    MaskArt,
     /// No mask is at that place on the clip, or the clip already lists as
     /// many masks as it may.
     MaskList,
@@ -582,6 +585,12 @@ impl std::fmt::Display for EditError {
             Self::UnknownEffect => "that effect, filter or transition id is not one Cutlass ships",
             Self::Lut => "the text is not a 3D .cube table, or the clip has no LUT to change",
             Self::Mask => "a mask number is out of its range",
+            Self::MaskArt => {
+                "the art does not fit the mask: a pen mask is mask.shape \"pen\" with its drawing in art \
+                 {\"kind\":\"pen\",\"points\":[...]} (3 or more points, each within 4 of the box's \
+                 middle), a brush mask is shape \"brush\" with art kind brush, and any other shape \
+                 takes no art"
+            }
             Self::MaskList => {
                 "there is no mask at that place on the clip, or it already has eight masks"
             }

@@ -55,8 +55,11 @@ pub fn add_mask(
 ) -> Result<(), EditError> {
     let (kind, tracks) = kind(color);
     let (track, at) = target(draft, segment_id, tracks)?;
-    if !mask.is_valid() || !art_fits(mask.shape, art) {
+    if !mask.is_valid() {
         return Err(EditError::Mask);
+    }
+    if !art_fits(mask.shape, art) {
+        return Err(EditError::MaskArt);
     }
     if records(draft, &draft.tracks[track].segments[at], kind).len() >= MAX_MASKS {
         return Err(EditError::MaskList);
@@ -89,8 +92,11 @@ pub fn edit_mask(
 ) -> Result<(), EditError> {
     let (kind, tracks) = kind(color);
     let (track, at) = target(draft, segment_id, tracks)?;
-    if !mask.is_valid() || !art_fits(mask.shape, art) {
+    if !mask.is_valid() {
         return Err(EditError::Mask);
+    }
+    if !art_fits(mask.shape, art) {
+        return Err(EditError::MaskArt);
     }
     let listed = records(draft, &draft.tracks[track].segments[at], kind);
     let Some(id) = listed.get(index).cloned() else {

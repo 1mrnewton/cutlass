@@ -437,7 +437,7 @@ fn a_drawn_mask_keeps_its_drawing_until_it_is_given_another() {
             Some(&stroke(0.0)),
             false
         ),
-        Err(EditError::Mask)
+        Err(EditError::MaskArt)
     );
     let circle = Mask::new(MaskShape::Circle);
     assert_eq!(
@@ -449,7 +449,7 @@ fn a_drawn_mask_keeps_its_drawing_until_it_is_given_another() {
             Some(&stroke(0.0)),
             false
         ),
-        Err(EditError::Mask)
+        Err(EditError::MaskArt)
     );
     assert_eq!(draft, before);
     // Turned into a circle, the drawing goes.

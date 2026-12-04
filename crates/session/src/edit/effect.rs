@@ -520,6 +520,61 @@ mod tests {
         assert_eq!(stored(&session), None);
     }
 
+    fn key(segment: &str, offset: i64, name: &str, value: f64) -> Request {
+        Request::KeyValues {
+            segment_id: SegmentId::new(segment),
+            offset: Micros(offset),
+            values: vec![(name.to_owned(), value)],
+        }
+    }
+
+    #[test]
+    fn an_effect_control_takes_keys_inside_its_range_and_speed_takes_none() {
+        let mut session = open();
+        session
+            .apply(
+                0,
+                &[
+                    add("fx", "blur", 0, "recipe/blur"),
+                    add("fx2", "in", 0, "recipe/blur-in"),
+                ],
+            )
+            .unwrap();
+        session
+            .apply(
+                1,
+                &[
+                    key("blur", 0, "KFTypeEffectControl_blur", 0.0),
+                    key("blur", 1_000_000, "KFTypeEffectControl_blur", 2.5),
+                ],
+            )
+            .unwrap();
+        let held = session.draft().clone();
+        let blur = held
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| segment.id.as_str() == "blur")
+            .unwrap();
+        assert_eq!(
+            cutlass_model::key_offsets(blur),
+            [Micros(0), Micros(1_000_000)]
+        );
+        for request in [
+            // Past the control's range (0 to 3).
+            key("blur", 500_000, "KFTypeEffectControl_blur", 3.5),
+            // A control the effect does not have.
+            key("blur", 500_000, "KFTypeEffectControl_size", 1.0),
+            // A speed control is never keyed.
+            key("in", 500_000, "KFTypeEffectControl_speed", 2.0),
+            // A clip that is not a recipe effect.
+            key("a", 500_000, "KFTypeEffectControl_blur", 1.0),
+        ] {
+            assert_eq!(session.apply(2, &[request]), Err(EditError::KeyValue));
+            assert_eq!(session.draft(), &held, "a refusal leaves the draft");
+        }
+    }
+
     #[test]
     fn an_effect_takes_a_mask_that_limits_where_it_acts() {
         let mut session = open();

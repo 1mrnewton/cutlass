@@ -392,7 +392,9 @@ impl std::fmt::Display for EditError {
             Self::KeyTime => "the key's time is outside its clip",
             Self::NoKey => "no key is at that time",
             Self::KeyValue => {
-                "a keyed setting is not one that takes keys, or its value is not a number"
+                "a keyed setting is not one that takes keys, or its value is not a number; an \
+                 effect control (KFTypeEffectControl_<id>) keys only on its own recipe effect \
+                 clip, inside the control's range, and a speed control takes no keys"
             }
             Self::Graph => "the curve name is not one of the graphs",
             Self::Animation => "the animation kind is not in, out, loop or caption",

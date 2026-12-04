@@ -942,6 +942,63 @@ mod tests {
         rgba.chunks(4).any(|pixel| pixel == [255, 255, 255, 255])
     }
 
+    /// The columns of a 256 wide frame that hold white ink.
+    fn inked_columns(rgba: &[u8]) -> Vec<usize> {
+        let mut columns: Vec<usize> = rgba
+            .chunks(4)
+            .enumerate()
+            .filter(|(_, pixel)| pixel[0] > 200 && pixel[3] > 200)
+            .map(|(at, _)| at % 256)
+            .collect();
+        columns.sort_unstable();
+        columns.dedup();
+        columns
+    }
+
+    #[test]
+    fn a_title_on_its_own_lane_takes_a_mask_that_moves_with_it() {
+        let mut draft = text_segment("AAAA", false);
+        let mut lane = cutlass_model::Track::main("titles");
+        lane.kind = cutlass_model::TrackType::Text;
+        let line = draft.tracks[0].segments.remove(0);
+        lane.segments.push(line);
+        draft.tracks.insert(0, lane);
+        let bare = inked_columns(&pixels(&draft, 0));
+        assert!(bare.first().is_some_and(|x| *x < 60), "{bare:?}");
+        assert!(bare.last().is_some_and(|x| *x > 196), "{bare:?}");
+        let mut session = cutlass_session::Session::open(draft);
+        session
+            .apply(
+                0,
+                &[cutlass_session::Request::SetMask {
+                    segment_id: cutlass_model::SegmentId::new("line"),
+                    material_id: "round".into(),
+                    mask: Some(cutlass_effects::Mask::new(
+                        cutlass_effects::MaskShape::Circle,
+                    )),
+                }],
+            )
+            .unwrap();
+        // A circle a quarter of the canvas across each way from the
+        // title's middle keeps the middle letters and cuts the ends.
+        let masked = inked_columns(&pixels(session.draft(), 0));
+        assert!(!masked.is_empty());
+        assert!(masked.iter().all(|x| (64..=192).contains(x)), "{masked:?}");
+        assert!(masked.iter().any(|x| (120..=136).contains(x)), "{masked:?}");
+        // Moved right, the title takes its mask along.
+        let mut moved = session.draft().clone();
+        moved.tracks[0].segments[0].clip.transform.x = 0.25;
+        let shifted = inked_columns(&pixels(&moved, 0));
+        assert!(
+            shifted.iter().all(|x| (96..=224).contains(x)),
+            "{shifted:?}"
+        );
+        assert!(
+            shifted.iter().any(|x| (152..=168).contains(x)),
+            "{shifted:?}"
+        );
+    }
+
     #[test]
     fn a_letter_the_face_lacks_is_drawn_from_a_fallback_face() {
         const OTHER: &[u8] = include_bytes!("../../font/fixtures/shaping.ttf");

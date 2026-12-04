@@ -556,3 +556,32 @@ fn a_removal_is_set_beside_the_matting_and_taken_off() {
             .all(|raw| raw.id.as_str() != "a-removal")
     );
 }
+
+#[test]
+fn a_title_takes_a_mask_and_a_colour_mask_stays_refused() {
+    let mut draft = one_clip();
+    draft.tracks[0].kind = TrackType::Text;
+    let linear = Mask::new(MaskShape::Linear);
+    set_mask(&mut draft, &a(), &id("wipe"), Some(&linear)).unwrap();
+    assert_eq!(shapes(&draft), [(MaskShape::Linear, MaskMode::default())]);
+    assert_eq!(ids(&draft), ["wipe"]);
+    // Its keys are the mask keys every clip's first mask takes.
+    let moved = Request::KeyValues {
+        segment_id: a(),
+        offset: Micros(0),
+        values: vec![(MASK_KEYS[0].to_owned(), 0.5)],
+    };
+    apply_request(&mut draft, &moved).unwrap();
+    assert_eq!(draft.tracks[0].segments[0].common_keyframes.len(), 1);
+    // A title has no colour work to limit.
+    let before = draft.clone();
+    assert_eq!(
+        add_mask(&mut draft, &a(), &id("c"), &linear, None, true),
+        Err(EditError::EffectTarget)
+    );
+    assert_eq!(draft, before);
+    // And taking it off leaves the title bare again.
+    set_mask(&mut draft, &a(), &id("wipe"), None).unwrap();
+    assert!(ids(&draft).is_empty());
+    assert!(draft.materials.common_mask.is_empty());
+}

@@ -19,7 +19,8 @@ use super::{EditError, ensure_unlocked};
 pub const MAX_MASKS: usize = 8;
 
 /// The record kind and the tracks it may sit on, for a clip mask or a
-/// colour mask.
+/// colour mask. A title takes clip masks as a sticker does: its mask's
+/// frame is the canvas, placed, sized and turned with the title.
 fn kind(color: bool) -> (&'static str, &'static [TrackType]) {
     if color {
         (
@@ -32,7 +33,10 @@ fn kind(color: bool) -> (&'static str, &'static [TrackType]) {
             ],
         )
     } else {
-        (MASK, &[TrackType::Video, TrackType::Sticker])
+        (
+            MASK,
+            &[TrackType::Video, TrackType::Sticker, TrackType::Text],
+        )
     }
 }
 

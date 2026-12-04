@@ -420,7 +420,7 @@ fn text_panel(
             let names: &[&str] = if caption {
                 &["Basic", "Presets", "Bubble", "Effects"]
             } else {
-                &["Basic", "Bubble", "Effects"]
+                &["Basic", "Bubble", "Effects", "Mask"]
             };
             pages(ui, names, &mut state.page);
             // "Apply to all main captions" has its own row under the pages,
@@ -450,6 +450,7 @@ fn text_panel(
                     }
                 }
                 "Bubble" => bubble_page(shell, ui, state),
+                "Mask" => super::mask::mask_page(shell, ui, state, false),
                 _ => effect_page(shell, ui, state),
             }
         }

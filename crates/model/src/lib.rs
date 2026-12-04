@@ -95,7 +95,7 @@ pub use materials::{
 pub use meta::MetaType;
 pub use paint::{PaintLayers, PaintOrder, is_free_picture, paint_order};
 pub use relationship::{LinkPair, Relationship};
-pub use segment::{APPLY_ONE_CLIP, HdrSettings, ResponsiveLayout, Segment};
+pub use segment::{APPLY_ONE_CLIP, HdrSettings, MAX_MOVE_BLUR, ResponsiveLayout, Segment};
 pub use shape_keys::{
     MAX_SHAPE_FROST, MAX_SHAPE_SHADOW_DISTANCE, MAX_SHAPE_SIZE, MAX_SHAPE_SOFTNESS,
     MAX_SHAPE_STROKE, SHAPE_STYLE_KEYS, ShapeStyleKey, shape_style_at,

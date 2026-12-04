@@ -322,6 +322,53 @@ pub fn set_hide_back(
     Ok(())
 }
 
+/// The thickest a card can be, in half canvas widths at its scale 1.
+pub const MAX_THICKNESS: f64 = 1.0;
+
+/// Make clip `segment_id` a slab `thickness` half canvas widths deep at
+/// its scale 1, its sides `edge` (`#rrggbb`, or empty for a mid grey). A
+/// camera has no body.
+pub fn set_thickness(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    thickness: f64,
+    edge: &str,
+) -> Result<(), EditError> {
+    if !(thickness.is_finite() && (0.0..=MAX_THICKNESS).contains(&thickness)) {
+        return Err(EditError::Solid);
+    }
+    if !edge.is_empty() && cutlass_effects::parse_hex(edge).is_none() {
+        return Err(EditError::EdgeColor);
+    }
+    let space = space_of(draft, segment_id)?;
+    space.thickness = thickness;
+    edge.clone_into(&mut space.edge);
+    Ok(())
+}
+
+/// Curl clip `segment_id` `bend` degrees across its width and push it by
+/// the canvas wave `wave` high, `wave_length` long and starting at
+/// `wave_phase` degrees: `[bend, wave, wave_length, wave_phase]`. A camera
+/// has no body.
+pub fn set_bend(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    [bend, wave, wave_length, wave_phase]: [f64; 4],
+) -> Result<(), EditError> {
+    let finite = [bend, wave, wave_length, wave_phase]
+        .iter()
+        .all(|value| value.is_finite());
+    if !finite || wave_length < 0.0 {
+        return Err(EditError::Solid);
+    }
+    let space = space_of(draft, segment_id)?;
+    space.bend = bend;
+    space.wave = wave;
+    space.wave_length = wave_length;
+    space.wave_phase = wave_phase;
+    Ok(())
+}
+
 /// The 3D pose of clip `segment_id`, a picture, title, sticker or shape on
 /// an unlocked row: not a camera or a sound.
 fn space_of<'a>(
@@ -589,6 +636,74 @@ mod tests {
             set_hide_back(&mut draft, &"cam".into(), true),
             Err(EditError::TrackKind)
         );
+    }
+
+    #[test]
+    fn a_card_takes_a_thickness_an_edge_and_a_bend_and_refuses_what_it_cannot_take() {
+        let mut draft = draft();
+        let mut row = cutlass_model::Track::main("main");
+        row.kind = TrackType::Video;
+        row.segments
+            .push(Segment::new("v", "m", TimeRange::new(0, 1_000_000)));
+        draft.tracks.push(row);
+        set_thickness(&mut draft, &"v".into(), 0.05, "#204060").unwrap();
+        set_bend(&mut draft, &"v".into(), [30.0, 0.1, 0.5, 90.0]).unwrap();
+        let space = &draft.tracks[0].segments[0].clip.space;
+        assert_eq!(space.thickness, 0.05);
+        assert_eq!(space.edge, "#204060");
+        assert_eq!(
+            [space.bend, space.wave, space.wave_length, space.wave_phase],
+            [30.0, 0.1, 0.5, 90.0]
+        );
+        // Refusals leave the card as it was.
+        let before = draft.clone();
+        for (thickness, edge, error) in [
+            (-0.1, "", EditError::Solid),
+            (1.5, "", EditError::Solid),
+            (f64::NAN, "", EditError::Solid),
+            (0.1, "blue", EditError::EdgeColor),
+            (0.1, "#12345", EditError::EdgeColor),
+        ] {
+            assert_eq!(
+                set_thickness(&mut draft, &"v".into(), thickness, edge),
+                Err(error)
+            );
+        }
+        for values in [
+            [f64::INFINITY, 0.0, 0.0, 0.0],
+            [0.0, f64::NAN, 0.0, 0.0],
+            [0.0, 0.1, -1.0, 0.0],
+        ] {
+            assert_eq!(
+                set_bend(&mut draft, &"v".into(), values),
+                Err(EditError::Solid)
+            );
+        }
+        assert_eq!(draft, before);
+        // An empty edge is the default grey; thickness 0 is a flat card.
+        set_thickness(&mut draft, &"v".into(), 0.0, "").unwrap();
+        assert!(draft.tracks[0].segments[0].clip.space.edge.is_empty());
+        // A camera has no body, and a locked row keeps its card.
+        add(&mut draft, "cam", 0, 50.0).unwrap();
+        assert_eq!(
+            set_thickness(&mut draft, &"cam".into(), 0.1, ""),
+            Err(EditError::TrackKind)
+        );
+        assert_eq!(
+            set_bend(&mut draft, &"cam".into(), [10.0, 0.0, 0.0, 0.0]),
+            Err(EditError::TrackKind)
+        );
+        let main = draft
+            .tracks
+            .iter()
+            .position(|track| track.id.as_str() == "main")
+            .unwrap();
+        draft.tracks[main].attribute.0 |= TrackAttribute::LOCK;
+        assert_eq!(
+            set_bend(&mut draft, &"v".into(), [10.0, 0.0, 0.0, 0.0]),
+            Err(EditError::LockedTrack)
+        );
+        assert_eq!(draft.tracks[main].segments[0].clip.space.bend, 30.0);
     }
 
     /// Picture rows top first, each with one clip at the place given.

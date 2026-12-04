@@ -567,6 +567,153 @@ pub(crate) struct RecipeMark {
     /// the places of its passes that read the one left before it.
     pub(crate) leaves: Option<u8>,
     pub(crate) reads_left: Vec<usize>,
+    /// Run just under the clip at `key`, over what is drawn before it,
+    /// not over the clip: a shape's frost.
+    pub(crate) under: bool,
+}
+
+/// What a frosted shape does to the picture behind it: a blur, and a
+/// little grain so the blur does not band. The shape's own fill tints it.
+const FROST: &str = r#"{
+  "version": 1,
+  "id": "shape-frost",
+  "name": "Frost",
+  "category": "Blur",
+  "controls": [
+    {"id": "blur", "name": "Blur", "default": 1, "min": 0, "max": 3, "unit": "percent", "scale": [[0, "radius"]]},
+    {"id": "grain", "name": "Grain", "default": 1, "min": 0, "max": 1, "unit": "percent", "scale": [[1, "amount"]]}
+  ],
+  "passes": [
+    {"block": "blur", "params": {"radius": 0.012}},
+    {"block": "noise", "params": {"amount": 0.05, "seed": 3}}
+  ]
+}"#;
+
+pub(crate) fn frost_recipe() -> Option<&'static cutlass_effects::Recipe> {
+    static RECIPE: std::sync::OnceLock<Option<cutlass_effects::Recipe>> =
+        std::sync::OnceLock::new();
+    RECIPE
+        .get_or_init(|| cutlass_effects::Recipe::read(FROST.as_bytes()).ok())
+        .as_ref()
+}
+
+/// The frost of each shape drawn at `time` that has some: a blur of what
+/// is drawn under the shape, kept to its outline where the shape sits, so
+/// it moves, turns and resizes with it. The blur is the shape's frost
+/// times the clip's opacity, so a tile that fades in frosts as it comes.
+fn frost_marks(
+    draft: &Draft,
+    time: Micros,
+    extent: Extent,
+    painted: &cutlass_model::PaintLayers,
+) -> Vec<RecipeMark> {
+    let Some(recipe) = frost_recipe() else {
+        return Vec::new();
+    };
+    let mut marks = Vec::new();
+    for (track_index, track) in draft.tracks.iter().enumerate() {
+        if track.attribute.contains(TrackAttribute::HIDE) {
+            continue;
+        }
+        for (segment_index, segment) in track.segments.iter().enumerate() {
+            if !segment.visible
+                || !covers(segment.target.start.0, segment.target.duration.0, time.0)
+            {
+                continue;
+            }
+            let Some(MaterialRef::Shape(stored)) =
+                draft.materials.get(segment.material_id.as_str())
+            else {
+                continue;
+            };
+            let keyed =
+                cutlass_model::shape_style_at(stored, segment, &draft.keyframe_graph_list, time);
+            let shape = keyed.as_ref().unwrap_or(stored);
+            let opacity = cutlass_model::animated_at(draft, segment, time)
+                .map_or(1.0, |(clip, _)| clip.alpha.clamp(0.0, 1.0));
+            let frost = shape.frost.clamp(0.0, cutlass_model::MAX_SHAPE_FROST) * opacity;
+            if frost.is_nan() || frost <= 0.0 {
+                continue;
+            }
+            let Some(mask) = frost_mask(draft, segment, shape, time, extent) else {
+                continue;
+            };
+            #[allow(clippy::cast_possible_truncation)]
+            let controls = [
+                ("blur".to_owned(), frost as f32),
+                ("grain".to_owned(), opacity as f32),
+            ]
+            .into_iter()
+            .collect();
+            marks.push(RecipeMark {
+                key: (
+                    painted.at(track_index, segment_index),
+                    track_index,
+                    segment_index,
+                ),
+                steps: recipe.steps_with(Micros(0), &controls),
+                bound: None,
+                mask: Some(mask),
+                leaves: None,
+                reads_left: Vec::new(),
+                under: true,
+            });
+        }
+    }
+    marks
+}
+
+/// `shape`'s outline as a mask in its clip's own frame at `time`: a drawn
+/// outline that fills the frame, which runs -1 to 1 across the shape.
+/// `None` for a line, or a shape that is not drawn then.
+fn frost_mask(
+    draft: &Draft,
+    segment: &Segment,
+    shape: &cutlass_model::MaterialShape,
+    time: Micros,
+    extent: Extent,
+) -> Option<cutlass_effects::CanvasMasks> {
+    let cubics = cutlass_generated::shape_outline(shape);
+    let (width, height) = shape.size();
+    let (half_w, half_h) = (width.abs() / 2.0, height.abs() / 2.0);
+    if cubics.is_empty() || !(half_w > 0.0 && half_h > 0.0) {
+        return None;
+    }
+    let part = |[x, y]: [f64; 2]| [x / half_w, y / half_h];
+    let offset = |from: [f64; 2], to: [f64; 2]| part([to[0] - from[0], to[1] - from[1]]);
+    let points = (0..cubics.len())
+        .map(|index| {
+            let leaving = &cubics[index];
+            let arriving = &cubics[(index + cubics.len() - 1) % cubics.len()];
+            cutlass_model::ShapePoint {
+                at: part(leaving[0]),
+                handle_in: offset(arriving[3], arriving[2]),
+                handle_out: offset(leaving[0], leaving[1]),
+                round: 0.0,
+            }
+        })
+        .collect();
+    let mut mask = cutlass_effects::Mask::new(cutlass_effects::MaskShape::Pen);
+    mask.width = 1.0;
+    mask.height = 1.0;
+    // Drawn about as large as the shape itself, not as the canvas.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let drawn = |side: f64| side.abs().ceil().clamp(1.0, f64::from(u16::MAX)) as u32;
+    let art = crate::mask_art::art_picture(
+        &cutlass_effects::MaskArt::Pen { points },
+        &mask,
+        (drawn(width), drawn(height)),
+    )?;
+    let frame = clip_frame(draft, segment, time, (extent.width, extent.height))?;
+    #[allow(clippy::cast_possible_truncation)]
+    let frame = frame.0.map(|value| value as f32);
+    Some(cutlass_effects::CanvasMasks {
+        masks: vec![cutlass_effects::DrawnMask {
+            mask,
+            art: Some(art),
+        }],
+        frame,
+    })
 }
 
 /// The recipe effects covering `time`, back to front. Their steps
@@ -609,9 +756,11 @@ pub(crate) fn recipe_marks(
                 mask: effect_mask(draft, segment, time, extent),
                 leaves: recipe.leaves_slot(),
                 reads_left: recipe.reads_left(),
+                under: false,
             })
         })
         .collect();
+    marks.extend(frost_marks(draft, time, extent, &painted));
     marks.sort_by_key(|mark| drawn_at(mark.key));
     marks
 }

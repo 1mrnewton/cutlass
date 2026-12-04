@@ -252,10 +252,11 @@ fn gpu_layers(
         effects.into_iter().partition(|mark| mark.bound.is_some());
     let effect =
         |mark: RecipeMark| GpuLayer::effect(mark.steps, mark.mask, extent.width, extent.height);
-    let mut marks: Vec<((i32, usize, usize), GpuLayer)> = effects
+    // Each with whether it runs just under its own clip: a shape's frost.
+    let mut marks: Vec<((i32, usize, usize), bool, GpuLayer)> = effects
         .into_iter()
         .map(|mark| {
-            let key = mark.key;
+            let (key, under) = (mark.key, mark.under);
             let layer = if cutlass_effects::steps_read_subject(&mark.steps) {
                 // Its subjects are filled in as the clips under it are drawn.
                 GpuLayer::body(
@@ -270,16 +271,16 @@ fn gpu_layers(
             } else {
                 effect(mark)
             };
-            (key, layer)
+            (key, under, layer)
         })
-        .chain(colours)
+        .chain(colours.into_iter().map(|(key, layer)| (key, false, layer)))
         .collect();
-    marks.sort_by_key(|(key, _)| crate::effect::drawn_at(*key));
+    marks.sort_by_key(|(key, _, _)| crate::effect::drawn_at(*key));
     // A body effect on a lane of its own lights the people in the video
     // clips under it: their subjects, gathered as the clips are drawn.
     let free_body = marks
         .iter()
-        .any(|(_, mark)| matches!(mark.source, crate::gpu::GpuSource::BodyEffect { .. }));
+        .any(|(_, _, mark)| matches!(mark.source, crate::gpu::GpuSource::BodyEffect { .. }));
     let mut below: Vec<GpuLayer> = Vec::new();
     let mut effects = marks.into_iter().peekable();
     let defocus = crate::media::Defocus::at(draft, time, (extent.width, extent.height));
@@ -293,9 +294,11 @@ fn gpu_layers(
         out.push(GpuLayer::fill(pixel));
     }
     for layer in layers {
-        while let Some((_, mark)) = effects
-            .next_if(|(key, _)| crate::effect::drawn_at(*key) < crate::effect::drawn_at(layer.key))
-        {
+        let layer_at = crate::effect::drawn_at(layer.key);
+        while let Some((_, _, mark)) = effects.next_if(|(key, under, _)| {
+            let at = crate::effect::drawn_at(*key);
+            at < layer_at || (*under && at == layer_at)
+        }) {
             out.push(with_subjects(mark, &below));
         }
         let gpu = match &layer.paint {
@@ -480,7 +483,7 @@ fn gpu_layers(
         }
         below.extend(lit_below);
     }
-    out.extend(effects.map(|(_, layer)| with_subjects(layer, &below)));
+    out.extend(effects.map(|(_, _, layer)| with_subjects(layer, &below)));
     FrameLayers {
         width: extent.width,
         height: extent.height,
@@ -2744,6 +2747,80 @@ mod recipe_tests {
         // corner is outside a circle half the canvas across.
         assert!(mask.coverage_at(2.0, 1.0) > 0.99);
         assert!(mask.coverage_at(0.0, 0.0) < 0.01);
+    }
+
+    /// A red backdrop under a 100 by 100 square with `frost`, on a 400 by
+    /// 200 canvas.
+    fn with_frosted_tile(frost: f64) -> Draft {
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 400;
+        draft.canvas_config.height = 200;
+        colour(&mut draft, "below", 0, 0);
+        let mut tile = cutlass_model::MaterialShape::preset(
+            "tile-shape".into(),
+            cutlass_model::ShapeKind::Rectangle,
+            100.0,
+            100.0,
+        );
+        tile.frost = frost;
+        draft.materials.shapes.push(tile);
+        let mut row = Track::main("tiles");
+        row.kind = TrackType::Sticker;
+        let mut segment = Segment::new("tile", "tile-shape", TimeRange::new(0, 2_000_000));
+        segment.render_index = TrackType::Sticker.render_floor().unwrap_or(0);
+        row.segments.push(segment);
+        draft.tracks.insert(0, row);
+        draft
+    }
+
+    #[test]
+    fn a_frosted_shape_blurs_what_is_under_it_inside_its_own_outline() {
+        let plain = layers(&with_frosted_tile(0.0), 600_000);
+        assert!(effects(&plain).is_empty());
+
+        let mut draft = with_frosted_tile(1.0);
+        let frame = layers(&draft, 600_000);
+        // The blur runs over the backdrop, then the tile is drawn on it.
+        assert_eq!(frame.layers.len(), plain.layers.len() + 1);
+        assert_eq!(effects(&frame), vec![frame.layers.len() - 2]);
+        let frost = |frame: &FrameLayers| {
+            let at = effects(frame)[0];
+            let GpuSource::Effect(steps, Some(mask)) = &frame.layers[at].source else {
+                panic!("no masked effect layer");
+            };
+            (steps.clone(), mask.clone())
+        };
+        let (steps, mask) = frost(&frame);
+        let recipe = crate::effect::frost_recipe().expect("the frost recipe");
+        assert_eq!(steps, recipe.steps_at(Micros(0)));
+        // The square is 100 across at the canvas's middle.
+        assert!(mask.coverage_at(200.0, 100.0) > 0.99);
+        assert!(mask.coverage_at(245.0, 145.0) > 0.99);
+        assert!(mask.coverage_at(256.0, 100.0) < 0.01);
+        assert!(mask.coverage_at(200.0, 44.0) < 0.01);
+
+        // Moved a quarter of the canvas right and faded to half, the frost
+        // goes with it and is half as strong.
+        let tile = &mut draft.tracks[0].segments[0];
+        tile.clip.transform.x = 0.5;
+        tile.clip.alpha = 0.5;
+        let (steps, mask) = frost(&layers(&draft, 600_000));
+        assert!(mask.coverage_at(300.0, 100.0) > 0.99);
+        assert!(mask.coverage_at(200.0, 100.0) < 0.01);
+        let half = [("blur".to_owned(), 0.5), ("grain".to_owned(), 0.5)]
+            .into_iter()
+            .collect();
+        assert_eq!(steps, recipe.steps_with(Micros(0), &half));
+
+        // Round corners cut the frost's corners too.
+        draft.materials.shapes[0].roundness = vec![40.0; 4];
+        let (_, mask) = frost(&layers(&draft, 600_000));
+        assert!(mask.coverage_at(300.0, 100.0) > 0.99);
+        assert!(mask.coverage_at(346.0, 54.0) < 0.01);
+
+        // A hidden tile frosts nothing.
+        draft.tracks[0].segments[0].visible = false;
+        assert!(effects(&layers(&draft, 600_000)).is_empty());
     }
 
     #[test]

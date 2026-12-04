@@ -611,7 +611,7 @@ fn caption_picture(
     } = *shown;
     let style = cutlass_captions::caption_style(&material.caption_style);
     let styles = style.map_or_else(RangeStyles::identity, |style| {
-        style.styles(material.font_size)
+        style.styles_in(material.font_size, material.caption_accent_rgb())
     });
     let limits = cutlass_captions::caption_limits(&material.caption_style);
     let frame = sample_caption(&CaptionQuery {
@@ -1846,6 +1846,42 @@ mod tests {
         draft.materials.texts[0].caption_stagger_ms = 150;
         let staggered = pixels(&draft, 210_000);
         assert_ne!(together, staggered);
+    }
+
+    #[test]
+    fn a_caption_accent_is_drawn_in_place_of_the_styles_own_colour() {
+        let mut draft = text_segment("", false);
+        draft.materials.texts[0].font_size = 32.0;
+        draft.materials.texts[0].caption_style = "karaoke".to_owned();
+        draft.materials.texts[0].words = words(&[("AB", 0, 200), ("BA", 200, 400)]);
+        let count = |rgba: &[u8], test: fn(&[u8]) -> bool| {
+            rgba.chunks(4).filter(|pixel| test(pixel)).count()
+        };
+        let yellow: fn(&[u8]) -> bool =
+            |pixel| pixel[0] > 200 && pixel[1] > 180 && pixel[2] < 120 && pixel[3] == 255;
+        let green: fn(&[u8]) -> bool =
+            |pixel| pixel[0] < 60 && pixel[1] > 200 && pixel[2] < 60 && pixel[3] == 255;
+
+        // While the first word is spoken it is the style's yellow.
+        let own = pixels(&draft, 100_000);
+        assert!(count(&own, yellow) > 0, "karaoke speaks in yellow");
+        assert_eq!(count(&own, green), 0);
+
+        // With an accent it is that colour, and none of the yellow is left.
+        draft.materials.texts[0].caption_accent = "#00ff00".to_owned();
+        let accented = pixels(&draft, 100_000);
+        assert_eq!(count(&accented, green), count(&own, yellow));
+        assert_eq!(count(&accented, yellow), 0);
+
+        // An accent that is not a colour leaves the style as it was.
+        draft.materials.texts[0].caption_accent = "green".to_owned();
+        assert_eq!(pixels(&draft, 100_000), own);
+
+        // A style that marks no word in a colour ignores it.
+        draft.materials.texts[0].caption_style = "classic".to_owned();
+        let plain = pixels(&draft, 100_000);
+        draft.materials.texts[0].caption_accent = "#00ff00".to_owned();
+        assert_eq!(pixels(&draft, 100_000), plain);
     }
 
     #[test]

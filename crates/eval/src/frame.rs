@@ -394,7 +394,11 @@ fn gpu_layers(
                 )
             })
         };
+        // Noise is laid over the clip's own box, so a reveal on a small
+        // title runs as long as it does on a full-frame picture.
+        let clip_box = crate::effect::drawn_box(&drawn, extent.width, extent.height);
         for mark in bound_here {
+            let steps = crate::effect::over_box(&mark.steps, clip_box, extent.width, extent.height);
             match &subject {
                 Some(subject) if cutlass_effects::steps_read_subject(&mark.steps) => {
                     own.extend(joined(&mut stack));
@@ -411,14 +415,14 @@ fn gpu_layers(
                 // With no subject yet, a body effect's blocks leave the
                 // clip as it is.
                 _ if mark.mask.is_none() => stack.push(cutlass_effects::StackedEffect {
-                    steps: mark.steps.clone(),
+                    steps,
                     leaves: mark.leaves,
                     reads_left: mark.reads_left.clone(),
                 }),
                 _ => {
                     own.extend(joined(&mut stack));
                     own.push(GpuLayer::effect(
-                        mark.steps.clone(),
+                        steps,
                         mark.mask.clone(),
                         extent.width,
                         extent.height,

@@ -119,3 +119,60 @@ fn a_colour_recipe_bound_to_a_small_clip_leaves_the_canvas_round_it() {
     let whole = at(&plain, 2, 2);
     assert!(whole[0] > whole[2] + 5, "unbound it covers: {whole:?}");
 }
+
+/// The share of the disc's own pixels drawn at `time`: those that are not
+/// the canvas.
+fn shown(renderer: &Renderer, draft: &Draft, time: i64, size: f64) -> f64 {
+    let frame = draw(renderer, draft, time);
+    let half = size / 2.0 - 1.5;
+    let (cx, cy) = (f64::from(WIDTH) / 2.0, f64::from(HEIGHT) / 2.0);
+    let (mut inside, mut drawn) = (0, 0);
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let (dx, dy) = (f64::from(x) + 0.5 - cx, f64::from(y) + 0.5 - cy);
+            if dx.hypot(dy) > half {
+                continue;
+            }
+            inside += 1;
+            if at(&frame, x, y)[0] > 0x40 {
+                drawn += 1;
+            }
+        }
+    }
+    f64::from(drawn) / f64::from(inside)
+}
+
+#[test]
+fn a_smoke_reveal_on_a_small_clip_runs_as_it_does_on_a_larger_one() {
+    let Some(renderer) = renderer() else { return };
+    // Smoke Reveal runs 1.4 s at speed 1.
+    let times = [
+        250_000, 350_000, 500_000, 650_000, 800_000, 950_000, 1_100_000, 1_250_000,
+    ];
+    let run = |size: f64| -> Vec<f64> {
+        let draft = scene("recipe/smoke-reveal", size, true);
+        times
+            .iter()
+            .map(|time| shown(&renderer, &draft, *time, size))
+            .collect()
+    };
+    let (small, large) = (run(12.0), run(36.0));
+    for shares in [&small, &large] {
+        assert!(
+            shares.windows(2).all(|pair| pair[1] + 0.02 >= pair[0]),
+            "it only ever shows more: {shares:?}"
+        );
+        assert!(
+            shares[0] < 0.5 && shares[shares.len() - 1] > 0.9,
+            "{shares:?}"
+        );
+    }
+    // Its noise is laid over its own box, so the small disc is not
+    // whole while the larger one is still half hidden.
+    for (a, b) in small.iter().zip(&large) {
+        assert!(
+            (a - b).abs() < 0.12,
+            "small {small:?} against large {large:?}"
+        );
+    }
+}

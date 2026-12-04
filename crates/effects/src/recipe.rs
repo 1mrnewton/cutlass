@@ -3481,6 +3481,21 @@ mod tests {
     }
 
     #[test]
+    fn vhs_shifts_its_bands_a_little_by_default_and_more_with_jitter() {
+        let vhs = bundled_recipe("recipe/vhs").unwrap();
+        let most = |set: &[(&str, f32)]| {
+            (0..200)
+                .map(|step| with(vhs, set, f64::from(step) * 0.05)[0].values[1])
+                .fold(0.0_f32, f32::max)
+        };
+        // At most 0.6% of the frame's width: a few pixels, so type reads.
+        let gentle = most(&[]);
+        assert!(gentle > 0.003 && gentle <= 0.006 + 1e-6, "{gentle}");
+        // Jitter 2.5 is the old, heavier tear.
+        assert!(most(&[("jitter", 2.5)]) > 0.0135);
+    }
+
+    #[test]
     fn broken_controls_are_refused() {
         for control in [
             r#"{"id":"Speed","name":"S","default":1,"min":0.5,"max":2,"speed":true}"#,

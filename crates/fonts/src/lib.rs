@@ -366,10 +366,10 @@ pub const FAMILIES: &[Family] = &[
     },
 ];
 
-/// Faces that are not offered for titles: they hold signs and pictures
-/// (scissors, notes of music, arrows, ticks, the command key) that the
-/// title faces lack, and a letter no other face draws is looked for in
-/// them last, so every system has them.
+/// Faces that are not among the title families: they hold signs and
+/// pictures (scissors, notes of music, arrows, ticks, the command key)
+/// that the title faces lack, and a letter no other face draws is looked
+/// for in them last, so every system has them.
 pub const SYMBOLS: &[Family] = &[
     Family {
         name: "Noto Sans Symbols 2",
@@ -521,7 +521,7 @@ mod tests {
             })
         });
         assert!(titled.count() < SIGNS.chars().count());
-        // A symbol face is not offered for titles.
+        // A symbol face is not one of the title families.
         for (name, _) in symbol_files() {
             assert!(files().all(|(title, _)| title != name), "{name}");
         }

@@ -1816,6 +1816,19 @@ fn font_credits(ui: &mut Ui, shown: &mut bool) {
                 ui.label(RichText::new(face.text).monospace().size(10.0));
             });
     }
+    // The faces signs no other face draws are found in.
+    for family in cutlass_fonts::SYMBOLS {
+        ui.label(format!(
+            "{} by {}, licensed under the {}.",
+            family.name, family.author, family.license
+        ));
+        ui.label(RichText::new(family.link).color(tokens::FAINT));
+        egui::CollapsingHeader::new(format!("{} license", family.name))
+            .id_salt(("symbol font license", family.name))
+            .show(ui, |ui| {
+                ui.label(RichText::new(family.text).monospace().size(10.0));
+            });
+    }
     let families = cutlass_fonts::FAMILIES;
     ui.label(format!(
         "{} title families by other makers ship with the app, each under an open license.",

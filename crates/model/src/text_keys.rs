@@ -167,6 +167,30 @@ impl TextStyleKey {
         }
     }
 
+    /// What [`Self::takes`] takes, in words, with the unit.
+    #[must_use]
+    pub fn range(self) -> &'static str {
+        match self {
+            Self::Size => "above 0, up to 512 (pixels)",
+            Self::LetterSpacing => {
+                "-1 to 4 (a share of the text size added before each letter but a line's first: 0.1 is a tenth of the size)"
+            }
+            Self::LineSpacing => "above -1, up to 4 (a share of the text size)",
+            Self::LineWidth => "0 to 8192 (pixels)",
+            Self::StrokeWidth => "0 to 0.25 (ems)",
+            Self::BackgroundAlpha
+            | Self::BackgroundRound
+            | Self::ShadowBlur
+            | Self::ShadowAlpha
+            | Self::BackgroundWidth
+            | Self::BackgroundHeight => "0 to 1",
+            Self::BackgroundOffsetX | Self::BackgroundOffsetY => "-1 to 1 (ems)",
+            Self::Curve => "-360 to 360 (degrees of arc)",
+            Self::ShadowDistance => "0 to 100",
+            Self::ShadowAngle => "any finite number (degrees)",
+        }
+    }
+
     /// The setting's value on `text`.
     #[must_use]
     pub fn get(self, text: &MaterialText) -> f64 {
@@ -264,6 +288,40 @@ mod tests {
     use super::*;
     use crate::keyframe::{is_keyable, put_key};
     use crate::time::TimeRange;
+
+    /// `range` as [`TextStyleKey::range`] or [`crate::ShapeStyleKey::range`]
+    /// words it, checked against `takes`: "lo to hi" takes both ends and
+    /// nothing past them, "above lo, up to hi" takes hi but not lo, and
+    /// "any finite number" takes large values either way.
+    fn says_what_it_takes(range: &str, takes: impl Fn(f64) -> bool) {
+        let number =
+            |text: &str| -> f64 { text.trim().parse().unwrap_or_else(|_| panic!("{range}")) };
+        let past = |value: f64| value.abs().max(1.0) * 1e-6;
+        let words = range.split(" (").next().unwrap();
+        if words.starts_with("any finite number") {
+            assert!(takes(-1e6) && takes(1e6) && !takes(f64::NAN), "{range}");
+        } else if let Some(rest) = words.strip_prefix("above ") {
+            let (low, high) = rest.split_once(", up to ").unwrap();
+            let (low, high) = (number(low), number(high));
+            assert!(!takes(low) && takes(low + past(low)), "{range}");
+            assert!(takes(high) && !takes(high + past(high)), "{range}");
+        } else {
+            let (low, high) = words.split_once(" to ").unwrap();
+            let (low, high) = (number(low), number(high));
+            assert!(takes(low) && !takes(low - past(low)), "{range}");
+            assert!(takes(high) && !takes(high + past(high)), "{range}");
+        }
+    }
+
+    #[test]
+    fn each_setting_says_the_range_it_takes() {
+        for key in TextStyleKey::ALL {
+            says_what_it_takes(key.range(), |value| key.takes(value));
+        }
+        // Letter spacing is a share of the size: 40 would be forty sizes.
+        assert!(!TextStyleKey::LetterSpacing.takes(40.0));
+        assert!(TextStyleKey::LetterSpacing.range().starts_with("-1 to 4 "));
+    }
 
     #[test]
     fn a_keyed_style_moves_along_the_clip_and_leaves_the_rest() {

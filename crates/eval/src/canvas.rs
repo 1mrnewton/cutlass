@@ -575,7 +575,7 @@ fn fill(width: u32, height: u32, pixel: [u8; 4]) -> Option<CpuBytes> {
 }
 
 /// `output = source + destination * (1 - source.alpha)`, truncated.
-fn over_into(destination: &mut [u8], source: &[u8]) {
+pub(crate) fn over_into(destination: &mut [u8], source: &[u8]) {
     for (dest, src) in destination.chunks_mut(4).zip(source.chunks(4)) {
         let (Some(dest), Some(src)) = (dest.get_mut(..4), src.get(..4)) else {
             continue;

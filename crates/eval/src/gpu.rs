@@ -294,6 +294,21 @@ impl MoveBlurField {
         ]
     }
 
+    /// Whether `other` takes every point of a `width` by `height` canvas
+    /// along the same path, to well under a pixel: clips that move
+    /// together, smeared once as one.
+    #[must_use]
+    pub fn same_path(&self, other: &Self, width: u32, height: u32) -> bool {
+        let (w, h) = (width as f32, height as f32);
+        let corners = [[0.0, 0.0], [w, 0.0], [0.0, h], [w, h], [w / 2.0, h / 2.0]];
+        (0..=MOVE_BLUR_STEPS).all(|k| {
+            corners.iter().all(|&[x, y]| {
+                let (a, b) = (self.point(k, x, y), other.point(k, x, y));
+                (a[0] - b[0]).hypot(a[1] - b[1]) < 1.0 / 64.0
+            })
+        })
+    }
+
     /// The field for a canvas `scale` times this one's size each way:
     /// each map read in the smaller canvas's pixels.
     #[must_use]

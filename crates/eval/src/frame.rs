@@ -282,6 +282,10 @@ fn gpu_layers(
         .iter()
         .any(|(_, _, mark)| matches!(mark.source, crate::gpu::GpuSource::BodyEffect { .. }));
     let mut below: Vec<GpuLayer> = Vec::new();
+    // Clips one after another that move together, each with nothing on it
+    // but its move blur, drawn on one canvas and smeared once, so where
+    // they meet they leave no seam.
+    let mut moving: Option<(crate::gpu::MoveBlurField, Vec<GpuLayer>)> = None;
     let mut effects = marks.into_iter().peekable();
     let defocus = crate::media::Defocus::at(draft, time, (extent.width, extent.height));
     if let Some(pixel) = draft
@@ -299,6 +303,7 @@ fn gpu_layers(
             let at = crate::effect::drawn_at(*key);
             at < layer_at || (*under && at == layer_at)
         }) {
+            land(&mut out, &mut moving, extent);
             out.push(with_subjects(mark, &below));
         }
         let gpu = match &layer.paint {
@@ -434,18 +439,36 @@ fn gpu_layers(
         // Moving, the clip and its own work are smeared along the path
         // each point takes; off the camera's focus, softened; both before
         // it lands or mixes.
-        if let Some(smear) = segment.and_then(|segment| {
+        let smear = segment.and_then(|segment| {
             crate::media::move_blur_field(draft, segment, time, (extent.width, extent.height))
-        }) {
+        });
+        let soft = defocus
+            .zip(segment)
+            .and_then(|(defocus, segment)| defocus.field(draft, segment, time, layer.depth_row()));
+        let mode = segment
+            .and_then(|segment| cutlass_effects::segment_blend(draft, segment))
+            .or(package_blend);
+        let alone = !free_body && own.is_empty() && soft.is_none() && mode.is_none();
+        if let Some(field) = smear.filter(|_| alone && !drawn.is_empty()) {
+            match moving.as_mut() {
+                Some((held, layers)) if held.same_path(&field, extent.width, extent.height) => {
+                    layers.extend(drawn);
+                }
+                _ => {
+                    land(&mut out, &mut moving, extent);
+                    moving = Some((field, drawn));
+                }
+            }
+            continue;
+        }
+        land(&mut out, &mut moving, extent);
+        if let Some(smear) = smear {
             own.push(GpuLayer::cut(
                 crate::GpuSource::MoveBlur(Box::new(smear)),
                 extent.width,
                 extent.height,
             ));
         }
-        let soft = defocus
-            .zip(segment)
-            .and_then(|(defocus, segment)| defocus.field(draft, segment, time, layer.depth_row()));
         if let Some(soft) = soft {
             own.push(GpuLayer::cut(
                 crate::GpuSource::Defocus(soft),
@@ -453,9 +476,6 @@ fn gpu_layers(
                 extent.height,
             ));
         }
-        let mode = segment
-            .and_then(|segment| cutlass_effects::segment_blend(draft, segment))
-            .or(package_blend);
         if drawn.is_empty() {
             // Nothing of this clip shows at this time.
         } else if let Some(mode) = mode {
@@ -493,11 +513,33 @@ fn gpu_layers(
         }
         below.extend(lit_below);
     }
+    land(&mut out, &mut moving, extent);
     out.extend(effects.map(|(_, _, layer)| with_subjects(layer, &below)));
     FrameLayers {
         width: extent.width,
         height: extent.height,
         layers: out,
+    }
+}
+
+/// The clips held to be smeared together, on a canvas of their own and
+/// smeared once, put in `out`.
+fn land(
+    out: &mut Vec<GpuLayer>,
+    moving: &mut Option<(crate::gpu::MoveBlurField, Vec<GpuLayer>)>,
+    extent: Extent,
+) {
+    if let Some((field, mut layers)) = moving.take() {
+        layers.push(GpuLayer::cut(
+            crate::GpuSource::MoveBlur(Box::new(field)),
+            extent.width,
+            extent.height,
+        ));
+        out.push(GpuLayer::nested(FrameLayers {
+            width: extent.width,
+            height: extent.height,
+            layers,
+        }));
     }
 }
 

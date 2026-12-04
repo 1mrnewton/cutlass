@@ -184,3 +184,43 @@ fn grey(rgba: &[u8], width: u32, x: u32, y: u32) -> bool {
     let at = ((y * width + x) * 4) as usize;
     (0..3).all(|channel| rgba[at + channel].abs_diff(128) <= 2)
 }
+
+#[test]
+fn strips_that_move_together_are_smeared_as_one_on_both_paths() {
+    let Some(renderer) = renderer() else {
+        return;
+    };
+    // Two orange strips, one atop the other, meeting at row 32 and keyed
+    // down together with a move blur: smeared as one, no seam between.
+    let mut draft = with_shape(ShapeKind::Rectangle, (96.0, 32.0));
+    draft.fps = 30.0;
+    let mut lower = draft.tracks[0].clone();
+    lower.id = "lower".into();
+    lower.segments[0].id = "lower".into();
+    draft.tracks.insert(1, lower);
+    for (index, y) in [(0, 0.5), (1, -0.5)] {
+        let clip = &mut draft.tracks[index].segments[0];
+        clip.move_blur = 2.0;
+        cutlass_model::put_key(clip, "KFTypePositionY", Micros(0), y);
+        cutlass_model::put_key(clip, "KFTypePositionY", Micros(1_000_000), y - 1.0);
+    }
+    // At 0.125 s they have fallen 4 pixels, so they still meet on a
+    // pixel's edge.
+    let (gpu, cpu) = both(&renderer, &draft, 125_000);
+    agree("together", &gpu, &cpu);
+    // Every row the strips cover all the way down the middle column is
+    // the full orange: the rows where they meet are not darker.
+    let covered: Vec<u32> = (0..HEIGHT).filter(|&y| orange_at(&cpu, 48, y)).collect();
+    let (first, last) = (covered[0], covered[covered.len() - 1]);
+    assert_eq!(covered.len() as u32, last - first + 1, "{covered:?}");
+    assert!(last - first > 40, "{covered:?}");
+    // Past the smeared ends, every row is the strips' own orange.
+    let at = |y: u32| {
+        let index = ((y * WIDTH + 48) * 4) as usize;
+        cpu[index..index + 4].to_vec()
+    };
+    let solid = at(HEIGHT / 2);
+    for y in first + 6..=last - 6 {
+        assert_eq!(at(y), solid, "row {y}");
+    }
+}

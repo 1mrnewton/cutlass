@@ -151,6 +151,7 @@ pub(crate) fn present<D: Device>(
         device,
         extent,
         defocus,
+        moving: None,
     };
     let mut base = canvas;
     let mut batch = Vec::new();
@@ -179,6 +180,7 @@ pub(crate) fn present<D: Device>(
                 break;
             };
             mark_at += 1;
+            land(&mut pass, &mut batch);
             let frame = paint(pass.device, pass.extent, pass.time, base.take(), &batch)?;
             batch.clear();
             let bytes = cpu_of(frame, pass.extent)?;
@@ -195,6 +197,7 @@ pub(crate) fn present<D: Device>(
             });
         }
     }
+    land(&mut pass, &mut batch);
     paint(pass.device, pass.extent, pass.time, base, &batch)
 }
 
@@ -205,6 +208,17 @@ struct Pass<'a, D: Device> {
     device: &'a mut D,
     extent: Extent,
     defocus: Option<crate::media::Defocus>,
+    /// Clips one after another that move together, each with nothing on
+    /// it but its move blur: drawn on one canvas and smeared once when the
+    /// next thing lands, so where they meet they leave no seam.
+    moving: Option<(crate::gpu::MoveBlurField, CpuBytes)>,
+}
+
+/// The clips held to be smeared together, smeared and put in `batch`.
+fn land<'a, D: Device>(pass: &mut Pass<'_, D>, batch: &mut Vec<Slot<'a>>) {
+    if let Some((field, held)) = pass.moving.take() {
+        batch.push(Slot::Owned(crate::canvas::move_blurred(held, field)));
+    }
 }
 
 fn push_visual<'a, D: Device>(
@@ -215,6 +229,7 @@ fn push_visual<'a, D: Device>(
 ) -> Result<(), EvalError<D::Error>> {
     let filter = clip_filter(pass.draft, layer.track_index, layer.segment_index);
     let Some(segment) = segment(pass.draft, layer.track_index, layer.segment_index) else {
+        land(pass, batch);
         batch.push(Slot::Borrowed(layer.source));
         return Ok(());
     };
@@ -271,14 +286,32 @@ fn push_visual<'a, D: Device>(
             None => input,
         }
     };
+    let plain = adjust.is_none() && masks.is_empty() && selection.is_none() && soft.is_none();
+    if let (ClipFilter::None, true, Some(field)) = (&filter, plain, smear) {
+        // Moving with nothing else on it: held with the clips before it
+        // when they move together, else held on its own.
+        let Some(input) = sample(pass.time) else {
+            land(pass, batch);
+            return Ok(());
+        };
+        match pass.moving.as_mut() {
+            Some((held, below))
+                if held.same_path(&field, pass.extent.width, pass.extent.height) =>
+            {
+                let mut under = below.rgba().to_vec();
+                crate::canvas::over_into(&mut under, input.rgba());
+                *below = CpuBytes::new(below.width(), below.height(), under).unwrap_or(input);
+            }
+            _ => {
+                land(pass, batch);
+                pass.moving = Some((field, input));
+            }
+        }
+        return Ok(());
+    }
+    land(pass, batch);
     match filter {
-        ClipFilter::None
-            if adjust.is_none()
-                && masks.is_empty()
-                && selection.is_none()
-                && soft.is_none()
-                && smear.is_none() =>
-        {
+        ClipFilter::None if plain && smear.is_none() => {
             batch.push(Slot::Borrowed(layer.source));
         }
         ClipFilter::None => {

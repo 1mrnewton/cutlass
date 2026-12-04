@@ -507,6 +507,108 @@ mod tests {
         )
     }
 
+    /// Two white strips 100 by 50 on a black 100 by 100 canvas, one atop
+    /// the other, keyed down the canvas together at 30 frames a second,
+    /// `shift` of the canvas up from meeting at row 50, each with `blur`
+    /// frames of move blur; the lower one keyed `apart` faster.
+    fn stacked_strips(shift: f64, blur: f64, apart: f64) -> Draft {
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 100;
+        draft.canvas_config.height = 100;
+        draft.canvas_config.background = Some("#000000".to_owned());
+        draft.fps = 30.0;
+        for (name, y, fall) in [("upper", 0.5, 2.0), ("lower", -0.5, 2.0 + apart)] {
+            let mut shape = cutlass_model::MaterialShape::preset(
+                name.into(),
+                cutlass_model::ShapeKind::Rectangle,
+                100.0,
+                50.0,
+            );
+            shape.color = "#ffffff".to_owned();
+            draft.materials.shapes.push(shape);
+            let mut row = Track::main(name);
+            row.kind = TrackType::Sticker;
+            let mut segment = Segment::new(name, name, TimeRange::new(0, 1_000_000));
+            segment.move_blur = blur;
+            cutlass_model::put_key(&mut segment, "KFTypePositionY", Micros(0), y + shift);
+            cutlass_model::put_key(
+                &mut segment,
+                "KFTypePositionY",
+                Micros(1_000_000),
+                y + shift - fall,
+            );
+            row.segments.push(segment);
+            draft.tracks.push(row);
+        }
+        draft
+    }
+
+    /// Column 50 of a 100 wide canvas, rows 40 to 79, red only.
+    fn seam_column(rgba: &[u8]) -> Vec<u8> {
+        (40..80).map(|y| rgba[(y * 100 + 50) * 4]).collect()
+    }
+
+    fn gpu(draft: &Draft, time: i64, clips: &mut OpenClips, revision: u64) -> crate::FrameLayers {
+        let media = ReaderFactory::new();
+        let mut device = SoftwareDevice::new();
+        layers_in(
+            &Snapshot::new(draft),
+            Micros(time),
+            &mut device,
+            &media,
+            clips,
+            revision,
+            None,
+        )
+        .unwrap()
+    }
+
+    /// How many move blur passes `frame` runs, wherever they are.
+    fn smears(frame: &crate::FrameLayers) -> usize {
+        frame
+            .layers
+            .iter()
+            .map(|layer| match &layer.source {
+                GpuSource::MoveBlur(_) => 1,
+                GpuSource::Nested(child) => smears(child),
+                _ => 0,
+            })
+            .sum()
+    }
+
+    #[test]
+    fn strips_that_move_together_are_smeared_as_one_and_leave_no_seam() {
+        let mut clips = OpenClips::new();
+        // Still and meeting on a pixel's edge, they leave no seam.
+        let still = cpu(&stacked_strips(0.0, 0.0, 0.0), 0, &mut clips, 0);
+        assert!(seam_column(&still).iter().all(|&red| red == 255));
+        // Moving together with a move blur, they are smeared as one: each
+        // smeared alone would fade over the other's fading edge, and the
+        // black would show through where they meet.
+        let moving = cpu(&stacked_strips(0.0, 2.0, 0.0), 100_000, &mut clips, 1);
+        let column = seam_column(&moving);
+        assert!(column.iter().all(|&red| red == 255), "{column:?}");
+        let layers = gpu(&stacked_strips(0.0, 2.0, 0.0), 100_000, &mut clips, 1);
+        assert_eq!(smears(&layers), 1, "one smear for both");
+        // Moving apart, each is smeared along its own path, so the black
+        // between them shows through.
+        let apart = stacked_strips(0.0, 2.0, 1.0);
+        let column = seam_column(&cpu(&apart, 100_000, &mut clips, 2));
+        assert!(column.iter().any(|&red| red < 200), "{column:?}");
+        assert_eq!(smears(&gpu(&apart, 100_000, &mut clips, 2)), 2);
+        // Still, meeting across a pixel, each strip covers part of that
+        // pixel's row: the part one leaves the other does not fill, and the
+        // row is darker. Overlap the strips, or draw them in one shape, to
+        // close it.
+        let halfway = cpu(&stacked_strips(0.01, 0.0, 0.0), 0, &mut clips, 3);
+        let column = seam_column(&halfway);
+        assert_eq!(
+            column.iter().filter(|&&red| red < 255).count(),
+            1,
+            "{column:?}"
+        );
+    }
+
     #[test]
     fn a_shape_larger_than_the_canvas_keeps_its_size_past_the_edge() {
         let mut clips = OpenClips::new();

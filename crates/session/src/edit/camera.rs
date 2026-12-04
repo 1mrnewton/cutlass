@@ -284,7 +284,9 @@ pub fn set_space(
 }
 
 /// Put the point clip `segment_id` tilts and turns about in 3D `depth`
-/// half canvas widths toward the viewer from the card. A camera has none.
+/// half canvas widths toward the viewer from the card. On a camera it is
+/// `depth` along z from the camera before it turns, negative ahead of it,
+/// so the camera orbits that point instead of turning about its eye.
 pub fn set_pivot_depth(
     draft: &mut Draft,
     segment_id: &SegmentId,
@@ -292,6 +294,18 @@ pub fn set_pivot_depth(
 ) -> Result<(), EditError> {
     if !depth.is_finite() {
         return Err(EditError::Space);
+    }
+    match camera_material(draft, segment_id) {
+        Err(EditError::TrackKind) => {}
+        Err(error) => return Err(error),
+        Ok(_) => {
+            let (track_index, segment_index) = locate(draft, segment_id)?;
+            draft.tracks[track_index].segments[segment_index]
+                .clip
+                .space
+                .pivot_z = depth;
+            return Ok(());
+        }
     }
     space_of(draft, segment_id)?.pivot_z = depth;
     Ok(())
@@ -523,7 +537,7 @@ mod tests {
     }
 
     #[test]
-    fn a_clip_turns_about_a_point_behind_it_and_a_camera_has_none() {
+    fn a_clip_turns_about_a_point_behind_it_and_a_camera_orbits_one_ahead() {
         let mut draft = draft();
         let mut row = cutlass_model::Track::main("main");
         row.kind = TrackType::Video;
@@ -536,11 +550,26 @@ mod tests {
             set_pivot_depth(&mut draft, &"v".into(), f64::NAN),
             Err(EditError::Space)
         );
+        // A camera orbits a point ahead of it instead of turning about
+        // its eye.
         add(&mut draft, "cam", 0, 50.0).unwrap();
-        assert_eq!(
-            set_pivot_depth(&mut draft, &"cam".into(), -0.5),
-            Err(EditError::TrackKind)
+        set_pivot_depth(&mut draft, &"cam".into(), -0.5).unwrap();
+        let cam = &draft.tracks[0].segments[0];
+        assert_eq!(cam.id, "cam".into());
+        assert_eq!(cam.clip.space.pivot_z, -0.5);
+        draft.tracks[0].segments[0].clip.space.rotation_y = 90.0;
+        let seen = camera_at(&draft, Micros(0)).expect("camera");
+        assert!(
+            (seen.x + 0.5).abs() < 1e-12 && (seen.z + 0.5).abs() < 1e-12,
+            "{seen:?}"
         );
+        // On a locked camera row it is refused and the camera kept.
+        draft.tracks[0].attribute.0 |= TrackAttribute::LOCK;
+        assert_eq!(
+            set_pivot_depth(&mut draft, &"cam".into(), -1.0),
+            Err(EditError::LockedTrack)
+        );
+        assert_eq!(draft.tracks[0].segments[0].clip.space.pivot_z, -0.5);
     }
 
     #[test]

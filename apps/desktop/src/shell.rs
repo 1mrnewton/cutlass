@@ -17843,6 +17843,41 @@ mod tests {
     }
 
     #[test]
+    fn the_camera_panel_orbits_a_point_ahead_and_turns_about_its_eye_again() {
+        let temp = Temp::new();
+        let mut desktop = camera_desktop(&temp);
+        assert_eq!(desktop.camera().unwrap().orbit, 0.0);
+        let reach = cutlass_model::CAMERA_REACH;
+        desktop.set_camera_orbit(reach).unwrap();
+        assert_eq!(desktop.camera().unwrap().orbit, reach);
+        let camera = desktop.selected().cloned().unwrap();
+        let stored = |desktop: &Shell| {
+            desktop
+                .draft()
+                .unwrap()
+                .tracks
+                .iter()
+                .flat_map(|track| &track.segments)
+                .find(|segment| segment.id == camera)
+                .unwrap()
+                .clip
+                .space
+                .pivot_z
+        };
+        assert_eq!(stored(&desktop), -reach);
+        // A distance behind the camera is refused and changes nothing.
+        assert!(desktop.set_camera_orbit(-1.0).is_err());
+        assert!(desktop.set_camera_orbit(f64::NAN).is_err());
+        assert_eq!(stored(&desktop), -reach);
+        // One undo step each way.
+        desktop.undo().unwrap();
+        assert_eq!(desktop.camera().unwrap().orbit, 0.0);
+        desktop.redo().unwrap();
+        desktop.set_camera_orbit(0.0).unwrap();
+        assert_eq!(stored(&desktop), 0.0);
+    }
+
+    #[test]
     fn a_cameras_own_keys_show_on_the_timeline_and_ease_along_a_curve() {
         let temp = Temp::new();
         let mut desktop = camera_desktop(&temp);

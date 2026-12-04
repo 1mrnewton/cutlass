@@ -1,10 +1,11 @@
 //! A recipe effect bound to one clip changes that clip alone: its
 //! see-through parts stay see-through, so the canvas round a small or
-//! round picture keeps its own colour.
+//! round picture keeps its own colour. An effect's controls take keys, so
+//! a blur holds or a lens moves.
 
 #![cfg(test)]
 
-use cutlass_eval::{FrameLayers, Micros, OpenClips, ReaderFactory, Snapshot};
+use cutlass_eval::{FrameLayers, GpuSource, Micros, OpenClips, ReaderFactory, Snapshot};
 use cutlass_model::{Draft, ShapeKind};
 use cutlass_render::Renderer;
 use cutlass_renderer_software::SoftwareDevice;
@@ -175,4 +176,70 @@ fn a_smoke_reveal_on_a_small_clip_runs_as_it_does_on_a_larger_one() {
             "small {small:?} against large {large:?}"
         );
     }
+}
+
+/// `draft` with keys on the effect clip's control `name` at each
+/// `(offset, value)`.
+fn keyed(draft: Draft, name: &str, keys: &[(i64, f64)]) -> Draft {
+    let mut session = Session::open(draft);
+    let requests: Vec<Request> = keys
+        .iter()
+        .map(|(offset, value)| Request::KeyValues {
+            segment_id: "fx".into(),
+            offset: Micros(*offset),
+            values: vec![(format!("KFTypeEffectControl_{name}"), *value)],
+        })
+        .collect();
+    session.apply(0, &requests).expect("keys");
+    session.draft().clone()
+}
+
+/// How many pixels are neither the canvas nor the disc: the soft edge a
+/// blur leaves.
+fn soft_pixels(frame: &[u8]) -> usize {
+    frame
+        .chunks(4)
+        .filter(|pixel| pixel[0] > 0x28 && pixel[0] < 0x78)
+        .count()
+}
+
+#[test]
+fn a_keyed_blur_amount_holds_between_its_keys_on_playback_and_export() {
+    let Some(renderer) = renderer() else { return };
+    let draft = keyed(
+        scene("recipe/blur", 20.0, false),
+        "blur",
+        &[(0, 0.0), (500_000, 3.0), (2_000_000, 3.0)],
+    );
+    let sharp = soft_pixels(&draw(&renderer, &draft, 0));
+    let held = draw(&renderer, &draft, 1_200_000);
+    assert!(
+        soft_pixels(&held) > sharp + 40,
+        "keyed up, the disc is soft: {sharp} then {}",
+        soft_pixels(&held)
+    );
+    // The same time drawn again, as export draws it, is the same frame.
+    assert_eq!(held, draw(&renderer, &draft, 1_200_000));
+}
+
+#[test]
+fn a_lens_follows_its_keyed_centre() {
+    let draft = keyed(
+        scene("recipe/lens", 20.0, false),
+        "x",
+        &[(0, -0.3), (1_000_000, 0.3)],
+    );
+    let lens_x = |time: i64| {
+        layers(&draft, time)
+            .layers
+            .iter()
+            .find_map(|layer| match &layer.source {
+                GpuSource::Effect(steps, _) => Some(steps[0].values[2]),
+                _ => None,
+            })
+            .expect("the lens")
+    };
+    assert!((lens_x(0) + 0.3).abs() < 1e-6);
+    assert!(lens_x(500_000).abs() < 1e-6);
+    assert!((lens_x(1_000_000) - 0.3).abs() < 1e-6);
 }

@@ -2370,7 +2370,7 @@ fn unit_hash(seed: u64, step: u64) -> f32 {
     (x >> 40) as f32 / (1u64 << 24) as f32
 }
 
-const BUNDLED_FILES: [&str; 270] = [
+const BUNDLED_FILES: [&str; 271] = [
     include_str!("../recipes/vignette.json"),
     include_str!("../recipes/black-white.json"),
     include_str!("../recipes/vivid.json"),
@@ -2553,6 +2553,7 @@ const BUNDLED_FILES: [&str; 270] = [
     include_str!("../recipes/wavy.json"),
     include_str!("../recipes/heat-haze.json"),
     include_str!("../recipes/fisheye.json"),
+    include_str!("../recipes/lens.json"),
     include_str!("../recipes/pinch.json"),
     include_str!("../recipes/bulge-pulse.json"),
     include_str!("../recipes/split-screen.json"),

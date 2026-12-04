@@ -297,6 +297,10 @@ pub enum Request {
     },
     /// Store the picture opacity. `1` is solid and `0` is clear.
     SetOpacity { segment_id: SegmentId, opacity: f64 },
+    /// Blur the clip along its own movement: `frames` of its travel are
+    /// smeared at each frame, 0 for none, up to 4. A clip that stands
+    /// still stays sharp.
+    SetMoveBlur { segment_id: SegmentId, frames: f64 },
     /// Set the segment gain. This is not mute, solo, or a fade.
     SetVolume { segment_id: SegmentId, volume: f64 },
     /// Store fade-in and fade-out durations. The segment volume stays.

@@ -713,6 +713,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetUniformScale { .. } => "set_uniform_scale",
         Request::SetScaleAxes { .. } => "set_scale_axes",
         Request::SetOpacity { .. } => "set_opacity",
+        Request::SetMoveBlur { .. } => "set_move_blur",
         Request::SetVolume { .. } => "set_volume",
         Request::SetFade { .. } => "set_fade",
         Request::SetCrop { .. } => "set_crop",

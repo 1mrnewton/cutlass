@@ -195,6 +195,9 @@ pub enum EditError {
     Volume,
     /// Opacity is not finite or is outside zero to one.
     Opacity,
+    /// A move blur is not finite or is outside zero to its most frames,
+    /// or the clip is a sound or an effect, which has no picture to move.
+    MoveBlur,
     /// A key's time is outside its clip, or the clip's keys do not read.
     KeyTime,
     /// No key is at that time.
@@ -383,6 +386,9 @@ impl std::fmt::Display for EditError {
             Self::Fade => "a fade length is negative",
             Self::Volume => "the volume is negative or not a number",
             Self::Opacity => "the opacity is outside 0 to 1",
+            Self::MoveBlur => {
+                "the move blur is outside 0 to 4 frames, or the clip has no picture to move"
+            }
             Self::KeyTime => "the key's time is outside its clip",
             Self::NoKey => "no key is at that time",
             Self::KeyValue => {
@@ -598,6 +604,9 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             segment_id,
             opacity,
         } => placement::set_opacity(draft, segment_id, *opacity),
+        Request::SetMoveBlur { segment_id, frames } => {
+            placement::set_move_blur(draft, segment_id, *frames)
+        }
         Request::SetVolume { segment_id, volume } => volume::set_volume(draft, segment_id, *volume),
         Request::SetFade {
             segment_id,

@@ -739,6 +739,13 @@ fn recipe_pages(
                 send(shell, move |shell| shell.set_effect_control(&id, next));
             }
         }
+        // An in, out or reveal can run over its whole clip instead of on
+        // its own clock.
+        if let Some(fit) = shell.effect_fit()
+            && switch_row(ui, "Fit to clip", fit, true).clicked()
+        {
+            send(shell, move |shell| shell.set_effect_fit(!fit));
+        }
     });
     effect_preset_row(shell, ui, state);
 }

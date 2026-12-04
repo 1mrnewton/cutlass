@@ -101,7 +101,8 @@ pub use compound_text::{CompoundText, compound_text_request, compound_texts};
 pub use controls::{MAX_VOLUME, SPEED_MARKS, speed_at, speed_position, volume_at, volume_position};
 pub use drag_keys::DragKeys;
 pub use effect_controls::{
-    control_label, effect_control_key, effect_control_request, effect_controls, effect_preset_time,
+    control_label, effect_control_key, effect_control_request, effect_controls, effect_fit,
+    effect_fit_request, effect_preset_time,
 };
 pub use effect_shelf::{
     ADJUSTMENT_CARD, ClipEffect, EFFECT_CARD_PREFIX, EFFECT_LENGTH, EffectCard, EffectPlace,

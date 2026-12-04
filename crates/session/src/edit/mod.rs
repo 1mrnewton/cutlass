@@ -267,9 +267,15 @@ pub enum EditError {
     EffectTarget,
     /// An effect strength is outside 0 through 1.
     EffectStrength,
-    /// The effect has no control by that name, or the value is not a
-    /// number in its range.
+    /// The effect has no control by that name.
     EffectControl,
+    /// The value is not a number inside the control's range: `control`
+    /// takes `least` to `most`, in thousandths.
+    EffectControlRange {
+        control: &'static str,
+        least: i32,
+        most: i32,
+    },
     /// A recipe effect has no strength of its own: its controls, such as
     /// intensity, set how strong it is.
     RecipeStrength,
@@ -352,6 +358,18 @@ impl std::fmt::Display for EditError {
             Self::ClosedTemplate => "a template stays one clip and is not ungrouped",
             Self::TrackKind => "the track id is already used, or that kind cannot be a track",
             Self::SolidColor => "a colour clip's colour is #RRGGBB",
+            Self::EffectControlRange {
+                control,
+                least,
+                most,
+            } => {
+                return write!(
+                    formatter,
+                    "the control {control} takes {} to {}",
+                    f64::from(*least) / 1000.0,
+                    f64::from(*most) / 1000.0
+                );
+            }
             Self::RowKind { row, wants } => {
                 return write!(
                     formatter,
@@ -447,7 +465,8 @@ impl std::fmt::Display for EditError {
             }
             Self::EffectStrength => "the strength is outside 0 to 1",
             Self::EffectControl => {
-                "the effect has no control by that name, or the value is out of its range"
+                "the effect has no control by that name; its controls are the ones its inspector \
+                 shows, such as speed or intensity"
             }
             Self::EffectFit => {
                 "that effect has no keyed run to fit to its clip: it holds, waves or drifts \

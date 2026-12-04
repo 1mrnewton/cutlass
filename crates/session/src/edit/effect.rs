@@ -194,7 +194,12 @@ pub fn set_effect_control(
     #[allow(clippy::cast_possible_truncation)]
     let narrow = value as f32;
     if !value.is_finite() || narrow < found.min || narrow > found.max {
-        return Err(EditError::EffectControl);
+        let thousandths = |value: f32| (f64::from(value) * 1000.0).round() as i32;
+        return Err(EditError::EffectControlRange {
+            control: found.id.as_str(),
+            least: thousandths(found.min),
+            most: thousandths(found.max),
+        });
     }
     let default = found.default;
     let effect = own_effect(draft, (track_index, segment_index), material_id)?;
@@ -542,12 +547,15 @@ mod tests {
                 .copied()
         };
         assert_eq!(stored(&session), Some(2.0));
+        let speed_range = EditError::EffectControlRange {
+            control: "speed",
+            least: 250,
+            most: 3000,
+        };
+        assert_eq!(speed_range.to_string(), "the control speed takes 0.25 to 3");
         for (request, error) in [
-            (control("drop", "", "speed", 9.0), EditError::EffectControl),
-            (
-                control("drop", "", "speed", f64::NAN),
-                EditError::EffectControl,
-            ),
+            (control("drop", "", "speed", 9.0), speed_range),
+            (control("drop", "", "speed", f64::NAN), speed_range),
             (control("drop", "", "colour", 1.0), EditError::EffectControl),
             (control("a", "", "speed", 1.0), EditError::NotEffect),
         ] {

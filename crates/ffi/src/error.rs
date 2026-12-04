@@ -205,9 +205,16 @@ fn edit_cause(error: EditError) -> String {
         EditError::NotEffect => "a strength belongs on an effect, filter, or adjustment".to_owned(),
         EditError::EffectTarget => "an effect goes on a picture clip".to_owned(),
         EditError::EffectStrength => "the strength must be from zero to one".to_owned(),
-        EditError::EffectControl => {
-            "the effect has no such control, or the value is outside its range".to_owned()
-        }
+        EditError::EffectControl => "the effect has no such control".to_owned(),
+        EditError::EffectControlRange {
+            control,
+            least,
+            most,
+        } => format!(
+            "{control} takes {} to {}",
+            f64::from(least) / 1000.0,
+            f64::from(most) / 1000.0
+        ),
         EditError::EffectFit => "this effect has no animation to fit to its clip".to_owned(),
         EditError::RecipeStrength => {
             "this effect's strength is set by its own controls, such as intensity".to_owned()

@@ -705,6 +705,31 @@ mod tests {
     }
 
     #[test]
+    fn a_dotted_stroke_draws_round_dots_round_the_ring() {
+        let mut ring = MaterialShape::preset("ring".into(), ShapeKind::Circle, 200.0, 200.0);
+        ring.color = String::new();
+        ring.border_width = 10.0;
+        ring.border_color = "#ffffff".to_owned();
+        ring.border_line_style = 2;
+        let picture = drawn(&ring);
+        let (w, h) = (picture.0, picture.1);
+        // Walk the ring's middle line: dots and gaps between them.
+        let samples: Vec<u8> = (0..720)
+            .map(|step| {
+                let angle = f64::from(step) / 720.0 * std::f64::consts::TAU;
+                let x = (f64::from(w) / 2.0 + 100.0 * angle.cos()).round() as u32;
+                let y = (f64::from(h) / 2.0 + 100.0 * angle.sin()).round() as u32;
+                pixel(&picture, x, y)[3]
+            })
+            .collect();
+        let lit = samples.iter().filter(|alpha| **alpha > 200).count();
+        let clear = samples.iter().filter(|alpha| **alpha < 20).count();
+        // About a third of the way round is dot: a dot 10 wide every 20.
+        assert!((150..=400).contains(&lit), "{lit}");
+        assert!(clear > 150, "{clear}");
+    }
+
+    #[test]
     fn a_square_fills_grey_to_its_edge_and_no_further() {
         let square = MaterialShape::preset("s".into(), ShapeKind::Rectangle, 40.0, 40.0);
         let picture = drawn(&square);

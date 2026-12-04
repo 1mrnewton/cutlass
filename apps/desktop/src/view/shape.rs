@@ -99,6 +99,7 @@ pub(super) fn shape_panel(
     if !line {
         frost(shell, ui, state, &shape);
     }
+    super::track_matte::track_matte(shell, ui, state);
 }
 
 /// How much the shape blurs what is behind it, as frosted glass does.

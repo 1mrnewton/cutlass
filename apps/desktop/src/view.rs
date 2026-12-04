@@ -38,6 +38,7 @@ mod shape;
 mod space;
 mod speed;
 mod template;
+mod track_matte;
 
 pub(crate) use markdown::install_fonts;
 

@@ -70,10 +70,10 @@ pub use settings_tool::{SettingsTool, SettingsToolError, SettingsView};
 pub use skill::{Skill, SkillError, SkillLibrary, SkillPlan, parse_skill_md};
 pub use subagent::{Subagent, SubagentError, SubagentResult, allowed_tools, parent_apply};
 pub use tools::{
-    Catalog, EXPORT_SIDES, Export, ExportAsk, Frame, HearAsk, Invocation, Media, MediaInfo,
-    Packages, Player, RESULT_LIMIT, Registry, Speech, SpeechJob, SpeechPoll, TOOL_NAMES, ToolError,
-    TrackAsk, TrackJob, Tracking, assistant_approvals, catalog_answer, pending_approvals,
-    tool_definitions,
+    Catalog, DEFAULT_CEILING, EXPORT_SIDES, Export, ExportAsk, Frame, HearAsk, Invocation, Media,
+    MediaInfo, Packages, Player, RESULT_LIMIT, Registry, SoundAsk, Speech, SpeechJob, SpeechPoll,
+    TOOL_NAMES, ToolError, TrackAsk, TrackJob, Tracking, assistant_approvals, catalog_answer,
+    pending_approvals, tool_definitions,
 };
 pub use view::{ask_with_view, typed, view_note};
 

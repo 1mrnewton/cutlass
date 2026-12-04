@@ -938,11 +938,13 @@ impl Export for Headless {
     }
 
     /// Measures the whole project's mix before it answers.
-    fn measure(&mut self) -> Result<String, String> {
+    fn measure(&mut self, sound: &cutlass_agent::SoundAsk) -> Result<String, String> {
         let mut shell = self.0.borrow_mut();
         settle(&mut shell);
-        let levels = shell.measure_mix().map_err(|error| error.to_string())?;
-        Ok(crate::shell::loudness_text(&levels))
+        let (raw, mastered) = shell
+            .measure_mix(sound.ceiling, sound.loudness)
+            .map_err(|error| error.to_string())?;
+        Ok(crate::shell::loudness_text(&raw, &mastered, sound))
     }
 }
 
@@ -1467,6 +1469,129 @@ mod tests {
         // A size that is not a step is refused before anything is written.
         assert_eq!(answers[5]["result"]["isError"], true);
         assert!(!project.0.join("refused.mp4").exists());
+    }
+
+    /// A one-second 1 kHz sine at full scale, 48 kHz mono 16-bit.
+    fn write_sine(path: &std::path::Path) {
+        let rate = 48_000_u32;
+        let mut payload = Vec::new();
+        for frame in 0..rate {
+            let phase = std::f64::consts::TAU * 1_000.0 * f64::from(frame) / f64::from(rate);
+            let sample = (phase.sin() * 32_767.0).round() as i16;
+            payload.extend_from_slice(&sample.to_le_bytes());
+        }
+        let data = u32::try_from(payload.len()).unwrap();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16_u32.to_le_bytes());
+        bytes.extend_from_slice(&1_u16.to_le_bytes());
+        bytes.extend_from_slice(&1_u16.to_le_bytes());
+        bytes.extend_from_slice(&rate.to_le_bytes());
+        bytes.extend_from_slice(&(rate * 2).to_le_bytes());
+        bytes.extend_from_slice(&2_u16.to_le_bytes());
+        bytes.extend_from_slice(&16_u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data.to_le_bytes());
+        bytes.extend_from_slice(&payload);
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    /// The first number after `after` that is followed by `unit`.
+    fn reading(text: &str, after: &str, unit: &str) -> f64 {
+        let rest = &text[text.find(after).unwrap() + after.len()..];
+        let end = rest.find(unit).unwrap();
+        let number = rest[..end].trim_end().rsplit(' ').next().unwrap();
+        number.parse().unwrap()
+    }
+
+    /// v24 and ten more of the film remakes: a hot mix came out of a movie
+    /// export clipped. The loudness reading names the mix as it sums and
+    /// as the export masters it: under the -1 dBTP ceiling by default, at
+    /// a loudness target when one is asked, and as it sums with both off.
+    #[test]
+    fn the_loudness_reading_names_the_mix_raw_and_mastered() {
+        let project = Project::new("export-loudness");
+        write_sine(&project.0.join("hot.wav"));
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft.duration = cutlass_model::Micros(1_000_000);
+        draft.materials.audios.push(cutlass_model::MaterialAudio {
+            id: cutlass_model::MaterialId::new("hot"),
+            path: "hot.wav".to_owned(),
+            duration: cutlass_model::Micros(1_000_000),
+            ..cutlass_model::MaterialAudio::default()
+        });
+        let mut track = cutlass_model::Track::main("audio");
+        track.kind = cutlass_model::TrackType::Audio;
+        let mut segment =
+            cutlass_model::Segment::new("clip", "hot", cutlass_model::TimeRange::new(0, 1_000_000));
+        // Twice full scale: 6 dB over.
+        segment.volume = 2.0;
+        segment.source_range = Some(cutlass_model::TimeRange::new(0, 1_000_000));
+        track.segments.push(segment);
+        draft.tracks.push(track);
+        cutlass_store::Folder::new(draft).save(&project.0).unwrap();
+        let asks = [
+            "loudness",
+            "loudness lufs=-14",
+            "loudness lufs=-6 ceiling=off",
+            "loudness ceiling=off",
+            "loudness lufs=-2",
+        ];
+        let mut calls = vec![json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})];
+        for (at, input) in asks.iter().enumerate() {
+            calls.push(json!({"jsonrpc":"2.0","id":at + 2,"method":"tools/call",
+                "params":{"name":"export_start","arguments":{"input": input}}}));
+        }
+        let mut output = Vec::new();
+        serve(
+            Some(&project.0),
+            std::io::Cursor::new(lines(&calls).into_bytes()),
+            &mut output,
+        )
+        .unwrap();
+        let answers = answers(output);
+        let text = |at: usize| {
+            assert_eq!(answers[at + 1]["result"]["isError"], false, "{}", asks[at]);
+            answers[at + 1]["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        // By default: the mix sums about 6 dB over, and the export holds
+        // it under -1 dBTP.
+        let default = text(0);
+        let raw_peak = reading(&default, "As it sums:", "dBTP");
+        assert!(raw_peak > 5.5, "{default}");
+        assert!(default.contains("limiter at -1.0 dBTP"), "{default}");
+        let mastered = &default[default.find("As the export masters it").unwrap()..];
+        assert!(reading(mastered, "true peak", "dBTP") <= -1.0, "{default}");
+        assert!(mastered.contains("no samples past full scale"), "{default}");
+        // A target: one gain to -14 LUFS, within a few tenths.
+        let target = text(1);
+        let mastered = &target[target.find("As the export masters it").unwrap()..];
+        let integrated = reading(mastered, "integrated", "LUFS");
+        assert!((integrated + 14.0).abs() <= 0.3, "{target}");
+        assert!(mastered.contains("to -14.0 LUFS"), "{target}");
+        assert!(reading(mastered, "true peak", "dBTP") <= -1.0, "{target}");
+        // A target with the limiter off: the gain alone, peaks and all.
+        let off = text(2);
+        assert!(off.contains("then the limiter off"), "{off}");
+        let mastered = &off[off.find("As the export masters it").unwrap()..];
+        let gain = reading(mastered, "(", "dB to");
+        assert!(
+            (reading(mastered, "integrated", "LUFS") + 6.0).abs() <= 0.3,
+            "{off}"
+        );
+        let peak = reading(mastered, "true peak", "dBTP");
+        assert!((peak - (raw_peak + gain)).abs() <= 0.15, "{off}");
+        // With both off the export carries the mix as it sums: one reading.
+        let bare = text(3);
+        assert!(bare.contains("the limiter off carries it"), "{bare}");
+        assert!(!bare.contains("As the export masters it"), "{bare}");
+        // A target out of range is refused.
+        assert_eq!(answers[5]["result"]["isError"], true);
     }
 
     /// A grey frame with a vignette clip over it, exported by a host with

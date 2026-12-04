@@ -245,7 +245,39 @@ pub struct ExportAsk {
     /// The picture's short side, one of [`EXPORT_SIDES`]; `None` is the
     /// canvas's own short side when it is a step, else the next step up.
     pub short_side: Option<u32>,
+    /// How the mix is mastered.
+    pub sound: SoundAsk,
 }
+
+/// How an export masters its mix: one gain to a loudness target, then a
+/// true-peak limiter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SoundAsk {
+    /// The integrated loudness, in LUFS, the mix is brought to; `None`
+    /// keeps its own.
+    pub loudness: Option<f32>,
+    /// The true peak, in dBTP, the limiter holds the mix under; `None`
+    /// turns it off.
+    pub ceiling: Option<f32>,
+}
+
+/// The limiter's ceiling unless one is named, in dBTP.
+pub const DEFAULT_CEILING: f32 = -1.0;
+
+impl Default for SoundAsk {
+    /// No loudness target, and the limiter at [`DEFAULT_CEILING`].
+    fn default() -> Self {
+        Self {
+            loudness: None,
+            ceiling: Some(DEFAULT_CEILING),
+        }
+    }
+}
+
+/// The loudness targets `lufs=` takes, in LUFS.
+const LOUDNESS_TARGETS: std::ops::RangeInclusive<f32> = -40.0..=-5.0;
+/// The ceilings `ceiling=` takes, in dBTP.
+const CEILINGS: std::ops::RangeInclusive<f32> = -24.0..=0.0;
 
 /// The short sides, in pixels, `export.start` may name with `size=`.
 pub const EXPORT_SIDES: [u32; 6] = [480, 720, 1080, 1440, 2160, 4320];
@@ -257,9 +289,10 @@ pub trait Export {
     /// What became of job `job_id`: `None` while it is still writing, what
     /// it wrote once it has, or why it failed.
     fn poll(&mut self, job_id: &str) -> Result<Option<String>, String>;
-    /// The loudness and peaks of the project's mix, as an export would
-    /// carry it, in words. Nothing is written.
-    fn measure(&mut self) -> Result<String, String> {
+    /// The loudness and peaks of the project's mix, as it sums and as an
+    /// export mastered as `sound` asks would carry it, in words. Nothing is
+    /// written.
+    fn measure(&mut self, _sound: &SoundAsk) -> Result<String, String> {
         Err("this host cannot measure the mix".to_owned())
     }
 }
@@ -357,8 +390,12 @@ pub enum Invocation {
         /// Whether an existing file would be replaced.
         replace: bool,
     },
-    /// Measure the loudness and peaks of the project's mix.
-    ExportMeasure,
+    /// Measure the loudness and peaks of the project's mix, raw and as
+    /// `sound` masters it.
+    ExportMeasure {
+        /// The loudness target and ceiling to measure the export with.
+        sound: SoundAsk,
+    },
     /// Ask what became of an export.
     ExportPoll {
         /// The id returned by start.
@@ -736,7 +773,9 @@ where
                     _ => format!("job={id}"),
                 })
             }
-            Invocation::ExportMeasure => self.export.measure().map_err(ToolError::Host),
+            Invocation::ExportMeasure { sound } => {
+                self.export.measure(&sound).map_err(ToolError::Host)
+            }
             Invocation::ExportPoll { job_id } => self
                 .export
                 .poll(&job_id)
@@ -1164,12 +1203,17 @@ fn description(name: &str) -> &'static str {
              is written. After the path, size=<short side> (480, 720, 1080, 1440, 2160 or \
              4320) sets the picture's size; left out, it is the canvas's own short side when \
              that is one of those, else the next one up, so a 1280x720 canvas writes \
-             1280x720. It answers job=<id>, with \"finished\" when the file is already \
-             written; otherwise export.poll says when. input \"loudness\" writes nothing: it \
-             measures the whole project's mix as an export carries it and answers its \
-             integrated loudness (LUFS, EBU R128), loudness range, momentary and short-term \
-             maxima, true and sample peaks, and how many samples pass full scale, which the \
-             file clips. Online video plays near -14 LUFS; keep the true peak under -1 dBTP."
+             1280x720. The sound is held under a true-peak ceiling by a limiter, -1 dBTP \
+             unless ceiling=<dBTP> (-24 to 0) names another or ceiling=off turns it off, so a \
+             loud mix is turned down instead of clipped; lufs=<target> (-40 to -5) first \
+             brings the whole mix to that integrated loudness with one gain, the limiter after \
+             it, landing within a few tenths of an LU (online video plays near lufs=-14); left \
+             out, the mix keeps its own loudness. It answers job=<id>, with \"finished\" when \
+             the file is already written; otherwise export.poll says when. input \"loudness\" \
+             writes nothing: it measures the whole project's mix as it sums and as the export \
+             masters it (with the same lufs= and ceiling=), and answers each one's integrated \
+             loudness (LUFS, EBU R128), loudness range, momentary and short-term maxima, true \
+             and sample peaks, how many samples pass full scale, and the gain the target took."
         }
         "export.poll" => {
             "What became of an export: pending while it is still writing (poll again), \
@@ -2006,8 +2050,21 @@ const EXPORT_ENDINGS: &[&str] = &["png", "mp4", "mov", "m4v"];
 
 fn parse_export(arguments: &str) -> Result<Invocation, ToolError> {
     const NAME: &str = "export.start";
-    if unquoted(arguments.trim()).eq_ignore_ascii_case("loudness") {
-        return Ok(Invocation::ExportMeasure);
+    let (asked, options) = export_options(arguments);
+    if unquoted(asked).eq_ignore_ascii_case("loudness") {
+        let mut sound = SoundAsk::default();
+        let mut seen = Vec::new();
+        for (key, value) in options {
+            if key == "size" || seen.contains(&key) {
+                return Err(ToolError::BadArguments(format!(
+                    "export.start loudness takes lufs= and ceiling=, each at most once, not \
+                     {key}={value}"
+                )));
+            }
+            seen.push(key);
+            sound_option(&mut sound, key, value)?;
+        }
+        return Ok(Invocation::ExportMeasure { sound });
     }
     for (keyword, replace) in [("replace", true), ("new", false)] {
         let Some(rest) = headed(arguments, keyword) else {
@@ -2049,6 +2106,8 @@ fn parse_export(arguments: &str) -> Result<Invocation, ToolError> {
             seen.push(key);
             if key == "size" {
                 ask.short_side = export_size(value)?;
+            } else {
+                sound_option(&mut ask.sound, key, value)?;
             }
         }
         return Ok(Invocation::ExportStart { ask, replace });
@@ -2057,7 +2116,36 @@ fn parse_export(arguments: &str) -> Result<Invocation, ToolError> {
 }
 
 /// The options `export.start` takes after its path.
-const EXPORT_OPTIONS: [&str; 1] = ["size"];
+const EXPORT_OPTIONS: [&str; 3] = ["size", "lufs", "ceiling"];
+
+/// `lufs=` or `ceiling=` into `sound`: a number in range, or `off`.
+fn sound_option(sound: &mut SoundAsk, key: &str, value: &str) -> Result<(), ToolError> {
+    let (range, what) = if key == "lufs" {
+        (&LOUDNESS_TARGETS, "a loudness target in LUFS")
+    } else {
+        (&CEILINGS, "the limiter's true-peak ceiling in dBTP")
+    };
+    let level = if value.eq_ignore_ascii_case("off") {
+        None
+    } else {
+        match value.parse::<f32>() {
+            Ok(level) if range.contains(&level) => Some(level),
+            _ => {
+                return Err(ToolError::BadArguments(format!(
+                    "export.start {key}= takes {what}, from {} to {}, or off; not {value}",
+                    range.start(),
+                    range.end()
+                )));
+            }
+        }
+    };
+    if key == "lufs" {
+        sound.loudness = level;
+    } else {
+        sound.ceiling = level;
+    }
+    Ok(())
+}
 
 /// `rest` split into the path and the `key=value` options at its end, in
 /// the order written.
@@ -2940,6 +3028,73 @@ mod tests {
     }
 
     #[test]
+    fn export_start_takes_a_loudness_target_and_a_ceiling() {
+        use super::SoundAsk;
+        let temp = Temp::new();
+        let registry = open(&temp, Gate::refuse());
+        let sound = |input: &str| match registry.parse("export.start", input) {
+            Ok(Invocation::ExportStart { ask, .. }) => Ok(ask.sound),
+            Ok(Invocation::ExportMeasure { sound }) => Ok(sound),
+            Ok(other) => panic!("{other:?}"),
+            Err(error) => Err(error.to_string()),
+        };
+        // By default the limiter holds -1 dBTP and the loudness is kept.
+        let default = SoundAsk {
+            loudness: None,
+            ceiling: Some(-1.0),
+        };
+        assert_eq!(SoundAsk::default(), default);
+        assert_eq!(sound("new /tmp/a.mp4"), Ok(default));
+        assert_eq!(
+            sound("new /tmp/a.mp4 lufs=-14 size=720 ceiling=-2"),
+            Ok(SoundAsk {
+                loudness: Some(-14.0),
+                ceiling: Some(-2.0)
+            })
+        );
+        assert_eq!(
+            sound("replace /tmp/a.mp4 ceiling=off lufs=off"),
+            Ok(SoundAsk {
+                loudness: None,
+                ceiling: None
+            })
+        );
+        // The measure reads the mix as the export would master it.
+        assert_eq!(
+            sound("loudness lufs=-16.5"),
+            Ok(SoundAsk {
+                loudness: Some(-16.5),
+                ceiling: Some(-1.0)
+            })
+        );
+        assert_eq!(
+            sound("loudness ceiling=off"),
+            Ok(SoundAsk {
+                loudness: None,
+                ceiling: None
+            })
+        );
+        for refused in [
+            "new /tmp/a.mp4 lufs=-3",
+            "new /tmp/a.mp4 lufs=-41",
+            "new /tmp/a.mp4 lufs=loud",
+            "new /tmp/a.mp4 ceiling=0.5",
+            "new /tmp/a.mp4 ceiling=-25",
+            "new /tmp/a.mp4 ceiling=NaN",
+            "new /tmp/a.mp4 lufs=-14 lufs=-16",
+            "loudness size=720",
+            "loudness lufs=-14 lufs=-14",
+        ] {
+            assert!(sound(refused).is_err(), "{refused}");
+        }
+        assert!(
+            sound("new /tmp/a.mp4 ceiling=3")
+                .unwrap_err()
+                .contains("-24 to 0, or off")
+        );
+    }
+
+    #[test]
     fn an_export_is_polled_and_only_a_still_or_a_movie_ending_is_written() {
         let temp = Temp::new();
         let mut registry = open(&temp, Gate::refuse());
@@ -3366,7 +3521,9 @@ mod tests {
         for asked in ["loudness", " \"loudness\" ", "Loudness"] {
             assert_eq!(
                 registry.parse("export.start", asked).unwrap(),
-                Invocation::ExportMeasure
+                Invocation::ExportMeasure {
+                    sound: super::SoundAsk::default()
+                }
             );
         }
         // A track id loses its quotes too, and `""` is the id-less main track.

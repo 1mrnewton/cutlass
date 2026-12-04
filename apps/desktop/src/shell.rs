@@ -533,13 +533,19 @@ impl Default for ExportRequest {
 /// M4A), ALAC (in an M4A), 16-bit PCM (in a movie or a WAV), 16-bit FLAC
 /// (alone, in a FLAC file), MP3 (alone, in an MP3 file), or Opus (alone, in
 /// an Ogg `.opus` file).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SoundFormat {
     pub codec: CodecId,
     pub sample_rate: u32,
     pub channels: u16,
     /// Bits a second; the lossless codecs (PCM, FLAC and ALAC) ignore it.
     pub bitrate: u32,
+    /// The true peak, in dBTP, the limiter holds the mix under; `None`
+    /// turns the limiter off.
+    pub ceiling: Option<f32>,
+    /// The integrated loudness, in LUFS, one gain brings the mix to before
+    /// the limiter; `None` keeps the mix's own.
+    pub loudness: Option<f32>,
 }
 
 impl Default for SoundFormat {
@@ -549,6 +555,8 @@ impl Default for SoundFormat {
             sample_rate: 48_000,
             channels: 2,
             bitrate: 192_000,
+            ceiling: Some(cutlass_export::DEFAULT_CEILING),
+            loudness: None,
         }
     }
 }
@@ -556,6 +564,11 @@ impl Default for SoundFormat {
 impl SoundFormat {
     pub const SAMPLE_RATES: [u32; 2] = [44_100, 48_000];
     pub const BITRATES: [u32; 3] = [128_000, 192_000, 320_000];
+    /// The limiter ceilings the export dialog offers, in dBTP.
+    pub const CEILINGS: [f32; 3] = [-1.0, -2.0, -0.1];
+    /// The loudness targets the export dialog offers, in LUFS: online
+    /// video, podcasts, and broadcast (EBU R128).
+    pub const LOUDNESS_TARGETS: [f32; 3] = [-14.0, -16.0, -23.0];
 
     fn export(self) -> cutlass_export::AudioExport {
         cutlass_export::AudioExport {
@@ -568,8 +581,8 @@ impl SoundFormat {
                 self.sample_rate
             },
             channels: self.channels,
-            ceiling: Some(cutlass_export::DEFAULT_CEILING),
-            loudness: None,
+            ceiling: self.ceiling,
+            loudness: self.loudness,
         }
     }
 
@@ -8675,10 +8688,33 @@ impl Shell {
         self.run_export(plan)
     }
 
-    /// The loudness and peaks of the whole cut's mix, as a movie or sound
-    /// export in the default format (48 kHz stereo) carries it, read before
-    /// the file clips it at full scale. Nothing is written.
-    pub fn measure_mix(&mut self) -> Result<cutlass_export::Levels, ShellError> {
+    /// The loudness and peaks of the whole cut's mix in the default format
+    /// (48 kHz stereo), read before the file clips it at full scale: as it
+    /// sums, and as an export mastered with `ceiling` and `loudness` (see
+    /// [`SoundFormat`]) carries it, with the gain its target took. Nothing
+    /// is written.
+    pub fn measure_mix(
+        &mut self,
+        ceiling: Option<f32>,
+        loudness: Option<f32>,
+    ) -> Result<(cutlass_export::Levels, cutlass_export::SoundMeasure), ShellError> {
+        let raw = self.measure_mix_as(SoundFormat {
+            ceiling: None,
+            loudness: None,
+            ..SoundFormat::default()
+        })?;
+        let mastered = self.measure_mix_as(SoundFormat {
+            ceiling,
+            loudness,
+            ..SoundFormat::default()
+        })?;
+        Ok((raw.levels, mastered))
+    }
+
+    fn measure_mix_as(
+        &mut self,
+        sound: SoundFormat,
+    ) -> Result<cutlass_export::SoundMeasure, ShellError> {
         let draft = self.session_draft()?.clone();
         let range = self.export_range(&draft, ExportSpan::Whole)?;
         let request = cutlass_export::ExportRequest {
@@ -8688,7 +8724,7 @@ impl Shell {
             bitrate: 0,
             frame_rate: draft.frame_rate().unwrap_or(FrameRate::FPS_30),
             container: cutlass_codec::ContainerId::Isobmff,
-            audio: Some(SoundFormat::default().export()),
+            audio: Some(sound.export()),
             sidecar: None,
             late_by: 0,
             constant_rate: false,
@@ -8696,9 +8732,7 @@ impl Shell {
         };
         let root = self.path.clone();
         let audio = cutlass_export::file_audio(&self.readers, &draft, root.as_deref());
-        cutlass_export::measure_sound(&draft, &request, audio, None)
-            .map(|measure| measure.levels)
-            .map_err(export_failure)
+        cutlass_export::measure_sound(&draft, &request, audio, None).map_err(export_failure)
     }
 
     fn export_png(&mut self, request: ExportRequest) -> Result<(), ShellError> {
@@ -10744,6 +10778,7 @@ mod tests {
                             sample_rate,
                             channels,
                             bitrate,
+                            ..super::SoundFormat::default()
                         };
                         assert_eq!(sound.extension(), "m4a");
                         let export = sound.export();
@@ -20737,6 +20772,7 @@ mod tests {
                     sample_rate: 44_100,
                     channels: 1,
                     bitrate: 0,
+                    ..super::SoundFormat::default()
                 },
                 ..ExportRequest::default()
             },
@@ -20788,6 +20824,7 @@ mod tests {
                     sample_rate: 44_100,
                     channels: 1,
                     bitrate: 128_000,
+                    ..super::SoundFormat::default()
                 },
                 ..ExportRequest::default()
             },

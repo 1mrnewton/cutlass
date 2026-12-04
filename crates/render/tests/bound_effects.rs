@@ -1,7 +1,7 @@
 //! A recipe effect bound to one clip changes that clip alone: its
 //! see-through parts stay see-through, so the canvas round a small or
 //! round picture keeps its own colour. An effect's controls take keys, so
-//! a blur holds or a lens moves.
+//! a blur holds, a lens moves or a tint comes up.
 
 #![cfg(test)]
 
@@ -242,4 +242,36 @@ fn a_lens_follows_its_keyed_centre() {
     assert!((lens_x(0) + 0.3).abs() < 1e-6);
     assert!(lens_x(500_000).abs() < 1e-6);
     assert!((lens_x(1_000_000) - 0.3).abs() < 1e-6);
+}
+
+#[test]
+fn a_bound_tint_colours_its_clip_by_its_keyed_amount_and_leaves_the_canvas() {
+    let Some(renderer) = renderer() else { return };
+    let draft = keyed(
+        scene("recipe/tint", 20.0, true),
+        "amount",
+        &[(0, 0.0), (1_000_000, 1.0)],
+    );
+    let (cx, cy) = (WIDTH / 2, HEIGHT / 2);
+    let before = draw(&renderer, &draft, 0);
+    let after = draw(&renderer, &draft, 1_000_000);
+    let grey = at(&before, cx, cy);
+    assert!(
+        grey[0].abs_diff(grey[2]) <= 2,
+        "no tint yet, the disc is grey: {grey:?}"
+    );
+    let warm = at(&after, cx, cy);
+    assert!(
+        warm[0] > warm[1] && warm[1] > warm[2] + 10,
+        "keyed up, the disc takes the tint's amber: {warm:?}"
+    );
+    for frame in [&before, &after] {
+        let corner = at(frame, 2, 2);
+        for channel in 0..3 {
+            assert!(
+                corner[channel].abs_diff(0x20) <= 1,
+                "the canvas round the clip stays dark grey, not {corner:?}"
+            );
+        }
+    }
 }

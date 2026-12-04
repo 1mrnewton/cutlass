@@ -2425,13 +2425,14 @@ fn unit_hash(seed: u64, step: u64) -> f32 {
     (x >> 40) as f32 / (1u64 << 24) as f32
 }
 
-const BUNDLED_FILES: [&str; 271] = [
+const BUNDLED_FILES: [&str; 272] = [
     include_str!("../recipes/vignette.json"),
     include_str!("../recipes/black-white.json"),
     include_str!("../recipes/vivid.json"),
     include_str!("../recipes/fade-in.json"),
     include_str!("../recipes/invert.json"),
     include_str!("../recipes/duotone.json"),
+    include_str!("../recipes/tint.json"),
     include_str!("../recipes/golden-duotone.json"),
     include_str!("../recipes/ocean-duotone.json"),
     include_str!("../recipes/warm.json"),
@@ -3493,6 +3494,23 @@ mod tests {
         assert!(gentle > 0.003 && gentle <= 0.006 + 1e-6, "{gentle}");
         // Jitter 2.5 is the old, heavier tear.
         assert!(most(&[("jitter", 2.5)]) > 0.0135);
+    }
+
+    #[test]
+    fn a_tint_washes_toward_its_colour_by_its_amount_and_keys_both() {
+        let tint = bundled_recipe("recipe/tint").unwrap();
+        // amount, palette 0, low black, high the tint colour.
+        let plain = &with(tint, &[], 0.0)[0].values;
+        assert_eq!(plain[..8], [0.5, 0.0, 0.0, 0.0, 0.0, 1.0, 0.62, 0.25]);
+        let teal = &with(
+            tint,
+            &[("amount", 1.0), ("red", 0.0), ("green", 0.5), ("blue", 0.5)],
+            0.0,
+        )[0]
+        .values;
+        assert_eq!(teal[..8], [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5]);
+        // Nothing but speed is unkeyable, and the tint has no speed.
+        assert!(tint.controls.iter().all(|control| control.keyable()));
     }
 
     #[test]

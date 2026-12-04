@@ -829,6 +829,7 @@ fn caption_looks(
                     dy: f64::from(dy / font_size),
                     scale: f64::from(scale),
                     turn,
+                    ..LetterPose::REST
                 },
                 ink: (fill != base).then_some(fill),
                 back,
@@ -1470,6 +1471,38 @@ mod tests {
         assert!(one < three && three < all, "{one} {three} {all}");
         // At rest it is the title without an animation.
         let still = text_segment("AAAA", false);
+        assert_eq!(pixels(&draft, 900_000), pixels(&still, 900_000));
+    }
+
+    #[test]
+    fn a_written_title_traces_its_letters_then_fills_them() {
+        let mut session = cutlass_session::Session::open(text_segment("AA", false));
+        session
+            .apply(
+                0,
+                &[cutlass_session::Request::SetAnimation {
+                    segment_id: cutlass_model::SegmentId::new("line"),
+                    kind: cutlass_model::AnimType::In,
+                    animation: Some("cutlass-anim-in-write-on".to_owned()),
+                    duration: Micros(800_000),
+                }],
+            )
+            .unwrap();
+        let draft = session.draft().clone();
+        let inked = |rgba: &[u8]| rgba.chunks(4).filter(|pixel| pixel[3] > 0).count();
+        let still = text_segment("AA", false);
+        let whole = pixels(&still, 0);
+        assert_eq!(inked(&pixels(&draft, 0)), 0);
+        // The first letter part traced, the second not begun: a thin line
+        // only, the inside of the letters clear.
+        let early = pixels(&draft, 200_000);
+        assert!(inked(&early) > 0 && inked(&early) < inked(&whole) / 2);
+        let (traced, _) = inked_span(&early, 256);
+        let (all, _) = inked_span(&whole, 256);
+        assert!(traced < all, "{traced} {all}");
+        // Further on, more is drawn; at rest it is the title unanimated.
+        let later = pixels(&draft, 500_000);
+        assert!(inked(&later) > inked(&early));
         assert_eq!(pixels(&draft, 900_000), pixels(&still, 900_000));
     }
 

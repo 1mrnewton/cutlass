@@ -898,6 +898,17 @@ impl TextSource {
             .then_some((moved, alpha))
     }
 
+    /// How far the glyph at `at` is written: the share of its outline its
+    /// pen has traced and of its fill shown; `None` when it is drawn whole.
+    fn writing(&self, at: usize) -> Option<(f32, f32)> {
+        let pose = self.poses.get(at)?;
+        if pose.trace >= 1.0 && pose.fill >= 1.0 {
+            return None;
+        }
+        let share = |value: f64| crate::layout::finite_f32(value.clamp(0.0, 1.0)).unwrap_or(0.0);
+        Some((share(pose.trace), share(pose.fill)))
+    }
+
     /// How the glyph at `at` is turned: its place on an arc and its pose's
     /// own turn, added; none when it is drawn upright. A turn on an arc is
     /// about the arc's point on the letter's baseline, else about the
@@ -950,6 +961,8 @@ impl TextSource {
             let Some((record, alpha)) = self.posed(at, record) else {
                 continue;
             };
+            // A letter being written shows its fill as far as it has come.
+            let writing = self.writing(at);
             let draw = Mask {
                 width: self.width,
                 height: self.height,
@@ -957,7 +970,7 @@ impl TextSource {
                 image,
                 origin_x: self.origin_x,
                 origin_y: self.origin_y,
-                alpha,
+                alpha: writing.map_or(alpha, |(_, shown)| alpha * shown),
                 shear: self.patterns.get(at).map_or(0.0, |pattern| pattern.shear),
                 baseline: self.baseline(at, &record, &self.mesh.glyphs[at]),
                 bend: self.bend_at(at),
@@ -1010,6 +1023,22 @@ impl TextSource {
                     rings[index] = *color;
                 }
             });
+            // And the pen's line round as much of its outline as is traced,
+            // in its ink. A letter on a curve or turned shows its fill only.
+            if let Some((trace, _)) = writing
+                && inked
+                && draw.bend.is_none()
+            {
+                draw.trace(trace, alpha, |index, cover| {
+                    if cover > fill[index] {
+                        fill[index] = cover;
+                        inks[index] = ink;
+                    }
+                    if let Some(slot) = shape.get_mut(index) {
+                        *slot = slot.max(cover);
+                    }
+                });
+            }
         }
         let outline = self.looks.iter().find_map(|look| look.outline.as_ref());
         for bar in self.underlines() {
@@ -1083,6 +1112,7 @@ impl TextSource {
                 let ink = own
                     .or_else(|| self.looks.get(at).and_then(|look| look.ink))
                     .unwrap_or(self.fill);
+                let alpha = self.writing(at).map_or(alpha, |(_, shown)| alpha * shown);
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let shown = (f32::from(self.fill[3]) * alpha.clamp(0.0, 1.0)).round() as u8;
                 self.splat(&mut rgba, &record, [ink[0], ink[1], ink[2], shown]);
@@ -1308,6 +1338,108 @@ impl Mask<'_> {
                 };
                 if let Ok(index) = usize::try_from(y * width + x) {
                     put(index, covers.map(|cover| cover * alpha));
+                }
+            }
+        }
+    }
+
+    /// Hand each picture pixel the pen covers, tracing the first `trace`
+    /// of the letter's outline, contour after contour, to `put` with its
+    /// coverage under `alpha`. The pen is [`WRITE_PEN`] ems wide with round
+    /// ends; a letter leaning leans its line too.
+    fn trace(&self, trace: f32, alpha: f32, mut put: impl FnMut(usize, f32)) {
+        let Self {
+            width,
+            height,
+            record,
+            image,
+            origin_x,
+            origin_y,
+            shear,
+            baseline,
+            ..
+        } = *self;
+        if trace <= 0.0 || image.strokes.is_empty() || image.width == 0 || image.height == 0 {
+            return;
+        }
+        let across = record.width / pixel(image.width);
+        let down = record.height / pixel(image.height);
+        let (left, top) = (record.x - origin_x, record.y - origin_y);
+        let baseline = baseline - origin_y;
+        let outlines: Vec<cutlass_lottie::Outline> = image
+            .strokes
+            .iter()
+            .map(|points| {
+                let placed: Vec<[f64; 2]> = points
+                    .iter()
+                    .map(|[u, v]| {
+                        let y = top + v * down;
+                        let x = left + u * across + shear * (baseline - y);
+                        [f64::from(x), f64::from(y)]
+                    })
+                    .collect();
+                cutlass_lottie::Outline {
+                    cubics: placed
+                        .windows(2)
+                        .map(|pair| straight(pair[0], pair[1]))
+                        .collect(),
+                    closed: true,
+                }
+            })
+            .collect();
+        let traced = if trace >= 1.0 {
+            outlines
+        } else {
+            cutlass_lottie::trim_outlines(&outlines, 0.0, f64::from(trace), 0.0)
+        };
+        let em = across * image.pixels_per_em;
+        let pen = cutlass_lottie::Pen {
+            width: f64::from((WRITE_PEN * em).max(1.0)),
+            cap: cutlass_lottie::LineCap::Round,
+            join: cutlass_lottie::LineJoin::Round,
+            miter_limit: 4.0,
+        };
+        let edges = cutlass_lottie::stroke_edges(&traced, &pen, None);
+        let mut reach = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for edge in &edges {
+            reach = [
+                reach[0].min(edge.x0.min(edge.x1)),
+                reach[1].min(edge.y0.min(edge.y1)),
+                reach[2].max(edge.x0.max(edge.x1)),
+                reach[3].max(edge.y0.max(edge.y1)),
+            ];
+        }
+        let (Some((x0, x1)), Some((y0, y1))) = (
+            span(reach[0], reach[2], width),
+            span(reach[1], reach[3], height),
+        ) else {
+            return;
+        };
+        // Covered over the box the line reaches only, not the picture.
+        let (shift_x, shift_y) = (pixel(x0), pixel(y0));
+        let moved: Vec<cutlass_lottie::Edge> = edges
+            .iter()
+            .map(|edge| cutlass_lottie::Edge {
+                x0: edge.x0 - shift_x,
+                y0: edge.y0 - shift_y,
+                x1: edge.x1 - shift_x,
+                y1: edge.y1 - shift_y,
+            })
+            .collect();
+        let (box_w, box_h) = (x1 - x0, y1 - y0);
+        let covered = cutlass_lottie::coverage(&moved, box_w, box_h);
+        for row in 0..box_h {
+            for column in 0..box_w {
+                let (Ok(at), Ok(index)) = (
+                    usize::try_from(row * box_w + column),
+                    usize::try_from((y0 + row) * width + x0 + column),
+                ) else {
+                    continue;
+                };
+                if let Some(&cover) = covered.get(at)
+                    && cover > 0
+                {
+                    put(index, f32::from(cover) / 255.0 * alpha);
                 }
             }
         }
@@ -1700,6 +1832,21 @@ fn pixel(value: u32) -> f32 {
     {
         value as f32
     }
+}
+
+/// How wide the pen writing a letter on is, in ems.
+const WRITE_PEN: f32 = 0.04;
+
+/// The straight line from `from` to `to` as a cubic, its handles a third
+/// of the way along each way.
+fn straight(from: [f64; 2], to: [f64; 2]) -> [[f64; 2]; 4] {
+    let at = |share: f64| {
+        [
+            from[0] + (to[0] - from[0]) * share,
+            from[1] + (to[1] - from[1]) * share,
+        ]
+    };
+    [from, at(1.0 / 3.0), at(2.0 / 3.0), to]
 }
 
 fn drawable(image: &crate::GlyphImage) -> bool {
@@ -2341,6 +2488,45 @@ mod tests {
         columns.sort_unstable();
         columns.dedup();
         columns
+    }
+
+    #[test]
+    fn a_letter_written_on_traces_its_outline_and_then_fills() {
+        let mut text = material("A");
+        text.background_color.clear();
+        let mut source = TextSource::open(TTF, None, &text, &segment()).expect("open");
+        let size = source.size();
+        let mut draw = |trace: f64, fill: f64| {
+            source.set_poses(vec![LetterPose {
+                trace,
+                fill,
+                ..LetterPose::REST
+            }]);
+            assert_eq!(source.size(), size, "the picture keeps its size");
+            cpu(source.sample(Micros(1_000)))
+        };
+        let inked = |rgba: &[u8]| rgba.chunks(4).filter(|pixel| pixel[3] > 0).count();
+        let whole = draw(1.0, 1.0);
+        let nothing = draw(0.0, 0.0);
+        let half = draw(0.5, 0.0);
+        let traced = draw(1.0, 0.0);
+        let filling = draw(1.0, 0.5);
+        assert_eq!(inked(&nothing), 0);
+        assert!(0 < inked(&half) && inked(&half) < inked(&traced));
+        // Traced whole, the pen's line leaves the inside of the strokes
+        // clear, and reaches a little past the letter's edge.
+        let pairs = || whole.chunks(4).zip(traced.chunks(4));
+        assert!(pairs().any(|(rest, line)| rest[3] == 255 && line[3] == 0));
+        assert!(pairs().any(|(rest, line)| rest[3] == 0 && line[3] > 0));
+        // The line is in the letter's ink.
+        assert!(traced.chunks(4).any(|pixel| pixel == [255, 255, 255, 255]));
+        // Half filled: the inside of the strokes at half.
+        assert!(
+            whole
+                .chunks(4)
+                .zip(filling.chunks(4))
+                .any(|(rest, half)| rest[3] == 255 && (126..=129).contains(&half[3]))
+        );
     }
 
     #[test]
@@ -3302,6 +3488,7 @@ mod tests {
             kind: crate::atlas::GlyphKind::Color,
             sdf: Vec::new(),
             color: vec![200, 50, 0, 255, 100, 50, 250, 255],
+            strokes: Vec::new(),
         };
         let ink = |fill: [u8; 4]| super::ink_at(&image, 0.5, 0.5, 1.0, fill);
         assert_eq!(ink([0, 0, 0, 255]), Some([200, 50, 0, 255]));

@@ -61,11 +61,15 @@ pub enum LetterMotion {
     Pop,
     /// Each word rises into place as it fades up.
     Rise,
+    /// Each letter is written on in turn: a pen traces its outline, and
+    /// its fill comes up as the trace closes.
+    WriteOn,
 }
 
 /// How one letter is drawn at a moment of a letter animation: its opacity,
 /// its shift in ems (y down), its size around its own middle, and its turn
-/// about its own middle in degrees, clockwise.
+/// about its own middle in degrees, clockwise; how much of its outline a
+/// pen has traced, and how much of its fill shows, each from 0 to 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LetterPose {
     pub alpha: f64,
@@ -73,6 +77,11 @@ pub struct LetterPose {
     pub dy: f64,
     pub scale: f64,
     pub turn: f64,
+    /// The share of the letter's outline traced by a pen; under 1 the
+    /// letter is being written and the trace is drawn.
+    pub trace: f64,
+    /// The share of the letter's fill shown, under its opacity.
+    pub fill: f64,
 }
 
 impl LetterPose {
@@ -83,6 +92,8 @@ impl LetterPose {
         dy: 0.0,
         scale: 1.0,
         turn: 0.0,
+        trace: 1.0,
+        fill: 1.0,
     };
 
     /// This pose and then `other` on top of it.
@@ -94,6 +105,8 @@ impl LetterPose {
             dy: self.dy + other.dy,
             scale: self.scale * other.scale,
             turn: self.turn + other.turn,
+            trace: self.trace * other.trace,
+            fill: self.fill * other.fill,
         }
     }
 }
@@ -174,9 +187,22 @@ impl LetterStep {
                 dy: 0.6 * (1.0 - eased),
                 ..LetterPose::REST
             },
+            // The pen runs round the letter over the first part of its
+            // window, at an even pace, and the fill comes up over the last.
+            LetterMotion::WriteOn => LetterPose {
+                trace: (t / WRITE_TRACE).min(1.0),
+                fill: ((t - WRITE_FILL) / (1.0 - WRITE_FILL)).clamp(0.0, 1.0),
+                ..LetterPose::REST
+            },
         }
     }
 }
+
+/// The share of a written letter's window its pen takes to trace it.
+const WRITE_TRACE: f64 = 0.75;
+
+/// Where in a written letter's window its fill starts to come up.
+const WRITE_FILL: f64 = 0.6;
 
 /// The letter animations of a title at `time`, in the order stored.
 #[must_use]
@@ -296,6 +322,13 @@ pub const ANIMATION_PRESETS: &[AnimationPreset] = &[
         duration: Micros(1_000_000),
     },
     AnimationPreset {
+        name: "Write On",
+        kind: AnimType::In,
+        resource_id: "cutlass-anim-in-write-on",
+        motion: Motion::Letters(LetterMotion::WriteOn),
+        duration: Micros(2_000_000),
+    },
+    AnimationPreset {
         name: "Fade Out",
         kind: AnimType::Out,
         resource_id: "6798320902548230669",
@@ -371,6 +404,13 @@ pub const ANIMATION_PRESETS: &[AnimationPreset] = &[
         resource_id: "cutlass-anim-out-word-sink",
         motion: Motion::Letters(LetterMotion::Rise),
         duration: Micros(1_000_000),
+    },
+    AnimationPreset {
+        name: "Write Off",
+        kind: AnimType::Out,
+        resource_id: "cutlass-anim-out-write-off",
+        motion: Motion::Letters(LetterMotion::WriteOn),
+        duration: Micros(2_000_000),
     },
     AnimationPreset {
         name: "Pulse",
@@ -904,6 +944,50 @@ mod tests {
             along: 0.1,
         };
         assert!(rise.pose(letter(0, 4)).dy > 0.0);
+    }
+
+    #[test]
+    fn a_letter_is_traced_then_filled_and_written_off_from_the_end() {
+        let at = |kind, along, index| {
+            LetterStep {
+                motion: LetterMotion::WriteOn,
+                kind,
+                along,
+            }
+            .pose(letter(index, 4))
+        };
+        // Nothing yet; at the end every letter rests whole.
+        let start = at(AnimType::In, 0.0, 0);
+        assert_eq!((start.trace, start.fill, start.alpha), (0.0, 0.0, 1.0));
+        assert_eq!(at(AnimType::In, 1.0, 3), LetterPose::REST);
+        // The first letter's pen runs at an even pace before any fill.
+        let window = 3.0 / 6.0;
+        let early = at(AnimType::In, window * 0.3, 0);
+        assert!((early.trace - 0.4).abs() < 1e-9, "{early:?}");
+        assert_eq!(early.fill, 0.0);
+        // Traced whole, then filled; the last letter not begun.
+        let late = at(AnimType::In, window * 0.9, 0);
+        assert!(late.trace == 1.0 && late.fill > 0.5 && late.fill < 1.0);
+        assert_eq!(at(AnimType::In, window * 0.9, 3).trace, 0.0);
+        // Written off, the last letter goes first.
+        let off = |index| at(AnimType::Out, 0.3, index);
+        assert_eq!(off(0), LetterPose::REST);
+        assert!(off(3).trace < 1.0);
+        // A pose on a pose multiplies the trace and the fill.
+        let half = LetterPose {
+            trace: 0.5,
+            fill: 0.5,
+            ..LetterPose::REST
+        };
+        assert_eq!(half.then(half).trace, 0.25);
+        assert_eq!(
+            by("Write On", AnimType::In).resource_id,
+            "cutlass-anim-in-write-on"
+        );
+        assert_eq!(
+            by("Write Off", AnimType::Out).resource_id,
+            "cutlass-anim-out-write-off"
+        );
     }
 
     #[test]

@@ -123,6 +123,7 @@ fn measure_moving(name: &str, bytes: &[u8], content: &str) {
                     dy: 12.0 * phase.sin(),
                     scale: 1.0 + 0.1 * phase.cos(),
                     turn: 0.0,
+                    ..LetterPose::REST
                 }
             })
             .collect();

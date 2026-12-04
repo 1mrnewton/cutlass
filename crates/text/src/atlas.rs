@@ -79,6 +79,10 @@ pub struct GlyphImage {
     /// the color of the text holds it twice over: painted with black
     /// text, and then with white, for [`Self::tint`] to mix.
     pub color: Vec<u8>,
+    /// The letter's outline in texels, one closed line through each
+    /// contour's points in the face's order: what a pen writing the letter
+    /// traces. Empty for a picture or a strike.
+    pub strokes: Vec<Vec<[f32; 2]>>,
 }
 
 impl GlyphImage {
@@ -235,6 +239,13 @@ fn paint_outline(font: &Font<'_>, glyph_id: u16) -> Result<GlyphImage, TextError
     let top = bounds.max_y + pad;
     let segments = flatten(&outline, left, top, unit)?;
     let sdf = raster(width, height, &segments)?;
+    let mut strokes = Vec::with_capacity(outline.contours.len());
+    for contour in &outline.contours {
+        let points = contour_points(contour, left, top, unit)?;
+        if points.len() >= 2 {
+            strokes.push(points.iter().map(|point| [point.x, point.y]).collect());
+        }
+    }
     Ok(GlyphImage {
         width,
         height,
@@ -245,6 +256,7 @@ fn paint_outline(font: &Font<'_>, glyph_id: u16) -> Result<GlyphImage, TextError
         kind: GlyphKind::Distance,
         sdf,
         color: Vec::new(),
+        strokes,
     })
 }
 
@@ -259,6 +271,7 @@ fn blank(unit: f32) -> GlyphImage {
         kind: GlyphKind::Distance,
         sdf: Vec::new(),
         color: Vec::new(),
+        strokes: Vec::new(),
     }
 }
 
@@ -336,6 +349,7 @@ fn bitmap_image(font: &Font<'_>, bitmap: BitmapGlyph) -> Result<GlyphImage, Text
         kind,
         sdf,
         color,
+        strokes: Vec::new(),
     })
 }
 

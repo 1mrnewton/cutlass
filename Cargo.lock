@@ -1496,6 +1496,7 @@ dependencies = [
  "cutlass-font",
  "cutlass-fonts",
  "cutlass-jpeg",
+ "cutlass-lottie",
  "cutlass-model",
  "cutlass-picture",
  "cutlass-png",

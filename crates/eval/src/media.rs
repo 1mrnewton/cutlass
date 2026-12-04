@@ -34,8 +34,9 @@ use cutlass_engine::{
 };
 use cutlass_gpu::{Affine, Placement, Projective, ToneCurve, YuvMatrix, YuvTone};
 use cutlass_model::{
-    CAMERA_FRAME_MM, CAMERA_LENS_MM, CameraAt, Clip, Crop, Draft, DraftId, MaterialCanvas,
-    MaterialRef, Micros, Segment, SegmentId, TimeRange, TrackAttribute, UniformScale,
+    CAMERA_FRAME_MM, CAMERA_LENS_MM, CameraAt, Clip, Crop, Draft, DraftId, GroupPose,
+    MaterialCanvas, MaterialRef, Micros, Segment, SegmentId, TimeRange, TrackAttribute,
+    UniformScale,
 };
 use cutlass_picture::{CpuBytes, Picture, PictureSource, Sample, rgba_len};
 
@@ -604,6 +605,10 @@ pub(crate) struct PictureTransform {
     /// Depth and tilt, for a clip drawn in 3D that is off the canvas plane
     /// or tilted; `None` draws it flat.
     space: Option<Depth>,
+    /// Where the frameless compound it is drawn in puts it, before its
+    /// camera sees it; `None` outside one. A clip in one always has a
+    /// `space`, flat at depth 0 when it is not in 3D itself.
+    pose: Option<GroupPose>,
 }
 
 /// A clip's depth and tilt as the camera sees it: `z` in canvas pixels
@@ -842,6 +847,40 @@ pub(crate) fn picture_transform(
         native: false,
         density: 1.0,
         space,
+        pose: None,
+    })
+}
+
+/// How a flat colour clip of `draft` is placed when `draft` is drawn in a
+/// frameless compound: as it fills the canvas anywhere else, here the
+/// compound's own canvas, placed by the compound's pose; `None` outside
+/// one.
+pub(crate) fn group_fill(
+    draft: &Draft,
+    time: Micros,
+    canvas: (u32, u32),
+) -> Option<PictureTransform> {
+    let pose = draft.group_pose?;
+    let at = cutlass_model::camera_at(draft, time);
+    Some(PictureTransform::plain(u8::MAX).posed(pose, Camera::of(at, canvas)))
+}
+
+/// [`picture_transform`] for a clip of `draft` at `time`, seen by its
+/// camera, and placed by the frameless compound `draft` is drawn in, if
+/// it is (see [`cutlass_model::Draft::group_pose`]).
+pub(crate) fn posed_transform(
+    draft: &Draft,
+    time: Micros,
+    clip: &Clip,
+    uniform: &UniformScale,
+    canvas_w: u32,
+    canvas_h: u32,
+) -> Option<PictureTransform> {
+    let at = cutlass_model::camera_at(draft, time);
+    let transform = picture_transform(clip, uniform, canvas_w, canvas_h, at)?;
+    Some(match draft.group_pose {
+        Some(pose) => transform.posed(pose, Camera::of(at, (canvas_w, canvas_h))),
+        None => transform,
     })
 }
 
@@ -905,6 +944,8 @@ pub(crate) fn painted(
             clip.transform.y * ch / 2.0 + swing[1] * cw / 2.0,
             (clip.space.z + swing[2]) * cw / 2.0,
         ];
+        // In a frameless compound, where the compound puts it.
+        let middle = draft.group_pose.map_or(middle, |pose| pose.apply(middle));
         // The camera looks down -z.
         Some(-camera.sees(middle)[2])
     })
@@ -978,7 +1019,9 @@ impl Defocus {
         time: Micros,
         drawn: Option<[f64; 3]>,
     ) -> Option<crate::gpu::DefocusField> {
-        if !segment.clip.space.on {
+        // A clip in a frameless compound is a card the camera sees; the
+        // compound itself is not, its clips are softened in their own right.
+        if (!segment.clip.space.on && draft.group_pose.is_none()) || segment.frameless {
             return None;
         }
         let [g, h, i] = drawn.or_else(|| inverse_depth(draft, segment, time, self.canvas))?;
@@ -1035,7 +1078,7 @@ pub(crate) fn inverse_depth(
 ) -> Option<[f64; 3]> {
     let (clip, uniform) = cutlass_model::animated_at(draft, segment, time)?;
     let at = cutlass_model::camera_at(draft, time);
-    let transform = picture_transform(&clip, &uniform, canvas.0, canvas.1, at)?;
+    let transform = posed_transform(draft, time, &clip, &uniform, canvas.0, canvas.1)?;
     if transform.space.is_none() {
         // Drawn flat: on the canvas plane, as far as the camera stands.
         let away = Camera::of(at, canvas).at[2] - clip.space.z * f64::from(canvas.0) / 2.0;
@@ -1093,13 +1136,8 @@ pub(crate) fn video_layers<'a>(
             let Some((clip, uniform)) = cutlass_model::animated_at(draft, segment, time) else {
                 continue;
             };
-            let Some(transform) = picture_transform(
-                &clip,
-                &uniform,
-                width,
-                height,
-                cutlass_model::camera_at(draft, time),
-            ) else {
+            let Some(transform) = posed_transform(draft, time, &clip, &uniform, width, height)
+            else {
                 continue;
             };
             if transform.omitted() {
@@ -1186,13 +1224,7 @@ pub(crate) fn video_picture(
         crate::reframe::crop_at(clips, draft, segment, time, (width, height)).unwrap_or(video.crop);
     let crop_scale = video.crop_scale;
     let (clip, uniform) = cutlass_model::animated_at(draft, segment, time)?;
-    let transform = picture_transform(
-        &clip,
-        &uniform,
-        width,
-        height,
-        cutlass_model::camera_at(draft, time),
-    )?;
+    let transform = posed_transform(draft, time, &clip, &uniform, width, height)?;
     if transform.omitted() {
         return None;
     }
@@ -1948,50 +1980,19 @@ fn space_place(
     } else {
         (-fh / ph, fh / 2.0 - oy)
     };
-    // The card's two edges in space, sized: its x axis spun by the clip's
-    // turn, tipped, then turned, and likewise its y axis.
-    let (sin, cos) = (transform.sin, transform.cos);
-    let Depth {
-        z,
-        sin_x,
-        cos_x,
-        sin_y,
-        cos_y,
-        swing,
-        hide_back,
-        ..
-    } = depth;
-    let turned = |x: f64, y: f64| {
-        // Tipped about x: y' = y cos + z sin, z' = -y sin (z is 0 here).
-        let (y1, z1) = (y * cos_x, -y * sin_x);
-        // Turned about y: x' = x cos + z sin, z' = -x sin + z cos.
-        (x * cos_y + z1 * sin_y, y1, -x * sin_y + z1 * cos_y)
+    let [a, b, t] = transform.card(Some(depth), (ox, oy));
+    let hide_back = depth.hide_back;
+    // In a frameless compound, where the compound puts the card.
+    let [a, b, t] = match transform.pose {
+        Some(pose) => [pose.turn(a), pose.turn(b), pose.apply(t)],
+        None => [a, b, t],
     };
-    let a = turned(cos, sin);
-    let a = (
-        a.0 * transform.scale_x,
-        a.1 * transform.scale_x,
-        a.2 * transform.scale_x,
-    );
-    let b = turned(-sin, cos);
-    let b = (
-        b.0 * transform.scale_y,
-        b.1 * transform.scale_y,
-        b.2 * transform.scale_y,
-    );
-    // The pivot, from the canvas middle with y up, swung round the point
-    // it turns about when that is off the card.
-    let t = [
-        transform.dx + ox + swing[0],
-        transform.dy + oy + swing[1],
-        z + swing[2],
-    ];
     // A point the camera sees at q in its own frame is drawn at
     // (cw/2 + f qx / -qz, ch/2 - f qy / -qz): the card's point (x, y) is
     // t + x a + y b in space, so q is the camera's t + x a + y b.
     let camera = depth.camera;
-    let a = camera.turned([a.0, a.1, a.2]);
-    let b = camera.turned([b.0, b.1, b.2]);
+    let a = camera.turned(a);
+    let b = camera.turned(b);
     let t = camera.sees(t);
     // The card's front, a × b, faces the camera (at the origin of its own
     // frame) when it points back toward it from the card.
@@ -2091,13 +2092,7 @@ pub(crate) fn clip_frame(
     canvas: (u32, u32),
 ) -> Option<Projective> {
     let (clip, uniform) = cutlass_model::animated_at(draft, segment, time)?;
-    let transform = picture_transform(
-        &clip,
-        &uniform,
-        canvas.0,
-        canvas.1,
-        cutlass_model::camera_at(draft, time),
-    )?;
+    let transform = posed_transform(draft, time, &clip, &uniform, canvas.0, canvas.1)?;
     let material = draft.materials.get(segment.material_id.as_str());
     if let Some(MaterialRef::Shape(stored)) = material {
         let keyed =
@@ -2229,6 +2224,118 @@ impl PictureTransform {
     /// Nothing to draw: the picture is fully transparent or scaled to nothing.
     pub(crate) fn omitted(self) -> bool {
         self.opacity == 0 || self.scale_x == 0.0 || self.scale_y == 0.0
+    }
+
+    /// The picture placed as it is, the canvas's own size, at `opacity`.
+    pub(crate) const fn plain(opacity: u8) -> Self {
+        Self {
+            scale_x: 1.0,
+            scale_y: 1.0,
+            sin: 0.0,
+            cos: 1.0,
+            flip_h: false,
+            flip_v: false,
+            dx: 0.0,
+            dy: 0.0,
+            pivot_x: 0.0,
+            pivot_y: 0.0,
+            opacity,
+            geometry_identity: true,
+            native: false,
+            density: 1.0,
+            space: None,
+            pose: None,
+        }
+    }
+
+    /// This clip in a frameless compound placed by `pose`, seen by
+    /// `camera`: a card in the compound's space, at depth 0 when it is
+    /// flat itself.
+    fn posed(mut self, pose: GroupPose, camera: Camera) -> Self {
+        if self.space.is_none() {
+            self.space = Some(Depth {
+                z: 0.0,
+                sin_x: 0.0,
+                cos_x: 1.0,
+                sin_y: 0.0,
+                cos_y: 1.0,
+                swing: [0.0; 3],
+                hide_back: false,
+                camera,
+            });
+        }
+        self.pose = Some(pose);
+        self.geometry_identity = false;
+        self
+    }
+
+    /// The card in space before its camera sees it, in canvas pixels from
+    /// the middle with y up: its x and y edges, sized, and where its pivot
+    /// is. `(ox, oy)` is the pivot from the picture's middle in drawn
+    /// pixels; `depth` is `None` for a clip drawn flat.
+    fn card(self, depth: Option<Depth>, (ox, oy): (f64, f64)) -> [[f64; 3]; 3] {
+        let (sin, cos) = (self.sin, self.cos);
+        let (z, sin_x, cos_x, sin_y, cos_y, swing) =
+            depth.map_or((0.0, 0.0, 1.0, 0.0, 1.0, [0.0; 3]), |depth| {
+                (
+                    depth.z,
+                    depth.sin_x,
+                    depth.cos_x,
+                    depth.sin_y,
+                    depth.cos_y,
+                    depth.swing,
+                )
+            });
+        // Its two edges, sized: its x axis spun by the clip's turn,
+        // tipped, then turned, and likewise its y axis.
+        let turned = |x: f64, y: f64| {
+            // Tipped about x: y' = y cos + z sin, z' = -y sin (z is 0 here).
+            let (y1, z1) = (y * cos_x, -y * sin_x);
+            // Turned about y: x' = x cos + z sin, z' = -x sin + z cos.
+            [x * cos_y + z1 * sin_y, y1, -x * sin_y + z1 * cos_y]
+        };
+        let a = turned(cos, sin).map(|part| part * self.scale_x);
+        let b = turned(-sin, cos).map(|part| part * self.scale_y);
+        // The pivot, from the canvas middle with y up, swung round the
+        // point it turns about when that is off the card.
+        let t = [
+            self.dx + ox + swing[0],
+            self.dy + oy + swing[1],
+            z + swing[2],
+        ];
+        [a, b, t]
+    }
+
+    /// Where a frameless compound placed by this puts a point of its own
+    /// canvas, which is the size of `canvas`, the one it is drawn on: its
+    /// canvas's x and y become the compound's edges, sized and flipped as
+    /// it is, and depth goes along the compound's front, sized by its
+    /// mean scale. Inside another frameless compound, that one's pose
+    /// after it. `None` for a compound scaled to nothing.
+    pub(crate) fn group_pose(self, canvas: (u32, u32)) -> Option<GroupPose> {
+        let (fw, fh) = self.drawn_size(canvas, canvas)?;
+        let (ox, oy) = self.pivot_in((f64::from(fw), f64::from(fh)));
+        // A clip in another frameless compound always has a depth.
+        let [a, b, t] = self.card(self.space, (ox, oy));
+        let front = [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ];
+        let mean = (self.scale_x * self.scale_y).sqrt();
+        if !(mean.is_finite() && mean > 0.0) {
+            return None;
+        }
+        let n = front.map(|part| part / mean);
+        let fx = if self.flip_h { -1.0 } else { 1.0 };
+        let fy = if self.flip_v { -1.0 } else { 1.0 };
+        let (x, y) = (a.map(|part| part * fx), b.map(|part| part * fy));
+        let own = GroupPose {
+            linear: [0, 1, 2].map(|row| [x[row], y[row], n[row]]),
+            offset: [0, 1, 2].map(|row| t[row] - ox * a[row] - oy * b[row]),
+        };
+        let pose = self.pose.map_or(own, |outer| outer.after(&own));
+        pose.is_finite().then_some(pose)
     }
 }
 

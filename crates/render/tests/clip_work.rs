@@ -952,3 +952,66 @@ fn a_track_matte_cuts_its_clip_alike_on_both_paths() {
     assert_ne!(inside, [0xE0, 0x8A, 0x2C]);
     assert_ne!(inside, [0x2A, 0x5F, 0xB0]);
 }
+
+/// A compound of a green square shape half past its canvas's right
+/// edge, halved, moved and turned in 3D: frameless or not.
+fn grouped(frameless: bool) -> Draft {
+    let mut draft = scene();
+    let mut square = cutlass_model::MaterialShape::preset(
+        "square".into(),
+        cutlass_model::ShapeKind::Rectangle,
+        24.0,
+        24.0,
+    );
+    square.color = "#20c040".to_owned();
+    draft.materials.shapes.push(square);
+    let mut row = Track::main("stickers");
+    row.kind = TrackType::Sticker;
+    let mut shape = Segment::new("shape", "square", TimeRange::new(0, 1_000_000));
+    shape.clip.transform = cutlass_model::Point::new(1.0, 0.0);
+    row.segments.push(shape);
+    draft.tracks.insert(0, row);
+    let mut draft = apply(
+        draft,
+        &[Request::CreateCompound {
+            segment_ids: vec![SegmentId::new("shape")],
+            segment_id: "nest".into(),
+            material_id: "inside".into(),
+        }],
+    );
+    let nest = draft
+        .tracks
+        .iter_mut()
+        .flat_map(|track| track.segments.iter_mut())
+        .find(|segment| segment.id.as_str() == "nest")
+        .expect("the compound");
+    nest.uniform_scale.value = 0.5;
+    nest.clip.transform = cutlass_model::Point::new(-0.3, 0.1);
+    nest.clip.space.on = true;
+    nest.clip.space.rotation_y = 25.0;
+    nest.frameless = frameless;
+    draft
+}
+
+#[test]
+fn a_frameless_compound_matches_on_both_paths() {
+    let Some(renderer) = renderer() else {
+        return;
+    };
+    let (gpu, cpu, _) = both(&renderer, &grouped(true), 40_000);
+    agree("a frameless compound in 3D", &gpu, &cpu);
+    // The half past its canvas's edge is drawn, so more of the square
+    // shows than of the compound drawn as one picture cut at that edge.
+    let (_, cut, _) = both(&renderer, &grouped(false), 40_000);
+    let green = |rgba: &[u8]| {
+        rgba.chunks(4)
+            .filter(|pixel| pixel[..3] == [0x20, 0xC0, 0x40])
+            .count()
+    };
+    assert!(
+        green(&cpu) > green(&cut) + green(&cut) / 2,
+        "{} {}",
+        green(&cpu),
+        green(&cut)
+    );
+}

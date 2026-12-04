@@ -21,7 +21,7 @@ use cutlass_picture::{CpuBytes, PictureSource, Sample};
 
 use crate::gpu::{GpuLayer, GpuSource};
 use crate::media::{
-    KeptShape, OpenClips, PictureTransform, gpu_place, picture_transform, place_with,
+    KeptShape, OpenClips, PictureTransform, gpu_place, place_with, posed_transform,
 };
 
 /// The longest edge a Lottie frame is drawn at.
@@ -154,14 +154,9 @@ pub(crate) fn shape_layers(
             let Some((clip, uniform)) = cutlass_model::animated_at(draft, segment, time) else {
                 continue;
             };
-            let Some(transform) = picture_transform(
-                &clip,
-                &uniform,
-                width,
-                height,
-                cutlass_model::camera_at(draft, time),
-            )
-            .map(PictureTransform::native) else {
+            let Some(transform) = posed_transform(draft, time, &clip, &uniform, width, height)
+                .map(PictureTransform::native)
+            else {
                 continue;
             };
             if transform.omitted() {
@@ -311,13 +306,8 @@ pub(crate) fn lottie_layers(
             let Some((clip, uniform)) = cutlass_model::animated_at(draft, segment, time) else {
                 continue;
             };
-            let Some(transform) = picture_transform(
-                &clip,
-                &uniform,
-                width,
-                height,
-                cutlass_model::camera_at(draft, time),
-            ) else {
+            let Some(transform) = posed_transform(draft, time, &clip, &uniform, width, height)
+            else {
                 continue;
             };
             if transform.omitted() {

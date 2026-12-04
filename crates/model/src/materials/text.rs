@@ -541,7 +541,14 @@ mod tests {
         assert!((green - 128.0 / 255.0).abs() < 1e-12);
         assert_eq!(blue, 0.0);
         // Anything that is not `#rrggbb` is no colour.
-        for bad in ["ff8000", "#ff80", "#ff8000ff", "#gg8000", "#+f8000", "#ff80é"] {
+        for bad in [
+            "ff8000",
+            "#ff80",
+            "#ff8000ff",
+            "#gg8000",
+            "#+f8000",
+            "#ff80é",
+        ] {
             text.caption_accent = bad.to_owned();
             assert_eq!(text.caption_accent_rgb(), None, "{bad}");
         }

@@ -204,6 +204,9 @@ impl std::fmt::Display for ShellError {
             Self::Edit(EditError::Matte) => {
                 formatter.write_str("a matte must be another picture clip on this timeline")
             }
+            Self::Edit(EditError::Frameless) => {
+                formatter.write_str("only a compound clip can be drawn frameless")
+            }
             Self::Edit(EditError::NotText) => formatter.write_str("a text style belongs on text"),
             Self::Edit(EditError::TextSize) => {
                 formatter.write_str("the text size must be greater than zero and at most 512")

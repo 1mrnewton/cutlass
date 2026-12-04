@@ -24,6 +24,7 @@ mod audio;
 mod camera;
 mod cover;
 mod follow;
+mod frameless;
 mod grade;
 mod inspector;
 mod markdown;

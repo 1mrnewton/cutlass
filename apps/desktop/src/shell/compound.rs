@@ -121,6 +121,25 @@ impl Shell {
         Ok(())
     }
 
+    /// Whether the selected compound clip is drawn frameless, as a group;
+    /// `None` when no compound clip is selected.
+    #[must_use]
+    pub fn frameless(&self) -> Option<bool> {
+        let (segment_id, _, _) = self.selected_compound()?;
+        let (segment, _) = locate(self.draft()?, &segment_id)?;
+        Some(segment.frameless)
+    }
+
+    /// Draw the selected compound clip frameless when `on`: its clips
+    /// straight onto the canvas through its pose. One undo step.
+    pub fn set_frameless(&mut self, on: bool) -> Result<(), ShellError> {
+        let (segment_id, _, _) = self
+            .selected_compound()
+            .ok_or_else(|| ShellError::Unavailable("pick a compound clip".to_owned()))?;
+        self.refuse_locked(&segment_id)?;
+        self.apply(Request::SetFrameless { segment_id, on })
+    }
+
     /// Put the selected compound clip's clips back on the timeline.
     pub fn ungroup_compound(&mut self) -> Result<(), ShellError> {
         let (segment_id, _, _) = self
@@ -512,9 +531,20 @@ mod tests {
                 .duration,
             Micros(4_000_000)
         );
+        // Drawn as a group and back, each one undo step.
+        desktop.select(Some(compound.clone()));
+        assert_eq!(desktop.frameless(), Some(false));
+        desktop.set_frameless(true).unwrap();
+        assert_eq!(desktop.frameless(), Some(true));
+        desktop.undo().unwrap();
+        assert_eq!(desktop.frameless(), Some(false));
         desktop.select(Some(compound));
         desktop.ungroup_compound().unwrap();
         assert_eq!(ids(&desktop), ["a", "b", "c"]);
+        // A clip that is not a compound has no such switch.
+        desktop.select(Some(SegmentId::new("c")));
+        assert_eq!(desktop.frameless(), None);
+        assert!(desktop.set_frameless(true).is_err());
         assert!(desktop.close_compound().is_err());
         desktop.select(Some(SegmentId::new("a")));
         assert!(!desktop.compound_selected());

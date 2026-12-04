@@ -207,7 +207,13 @@ pub(crate) fn loudness_text(
                 None => "no loudness target".to_owned(),
             };
             let limiter = match ceiling {
-                Some(ceiling) => format!("limiter at {ceiling:.1} dBTP"),
+                // The reading is of the movie's AAC sound, which is
+                // limited the lossy headroom under the ceiling asked.
+                Some(ceiling) => format!(
+                    "limiter at {ceiling:.1} dBTP, set {:.1} dB under it so the coded AAC stays \
+                     there",
+                    cutlass_export::LOSSY_HEADROOM_DB
+                ),
                 None => "limiter off".to_owned(),
             };
             format!("{gain}, then the {limiter}")

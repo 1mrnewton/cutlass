@@ -1564,7 +1564,10 @@ mod tests {
         let default = text(0);
         let raw_peak = reading(&default, "As it sums:", "dBTP");
         assert!(raw_peak > 5.5, "{default}");
-        assert!(default.contains("limiter at -1.0 dBTP"), "{default}");
+        assert!(
+            default.contains("limiter at -1.0 dBTP, set 1.5 dB under it"),
+            "{default}"
+        );
         let mastered = &default[default.find("As the export masters it").unwrap()..];
         assert!(reading(mastered, "true peak", "dBTP") <= -1.0, "{default}");
         assert!(mastered.contains("no samples past full scale"), "{default}");

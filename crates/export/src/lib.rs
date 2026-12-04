@@ -23,9 +23,10 @@ mod sound;
 mod still;
 
 pub use config::{
-    AudioExport, DEFAULT_CEILING, ExportError, ExportRequest, GIF_SHORT_SIDES, MAX_EDGE,
-    MAX_FRAMES, MAX_LOUDNESS, MAX_LOUDNESS_GAIN, MIN_LOUDNESS, ProresProfile, SidecarKind,
-    SidecarRequest, VIDEO_SHORT_SIDES, canvas_short_side, coded_size, output_size, validate,
+    AudioExport, DEFAULT_CEILING, ExportError, ExportRequest, GIF_SHORT_SIDES, LOSSY_HEADROOM_DB,
+    MAX_EDGE, MAX_FRAMES, MAX_LOUDNESS, MAX_LOUDNESS_GAIN, MIN_LOUDNESS, ProresProfile,
+    SidecarKind, SidecarRequest, VIDEO_SHORT_SIDES, canvas_short_side, coded_size, output_size,
+    validate,
 };
 pub use cover::{COVER_ROWS, cover_image, picture_jpeg, write_cover};
 pub use cutlass_audio::{Levels, MAX_CEILING_DB, MIN_CEILING_DB};

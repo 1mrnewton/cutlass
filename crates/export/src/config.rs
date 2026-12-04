@@ -44,9 +44,11 @@ pub struct AudioExport {
     pub bitrate: u32,
     pub sample_rate: u32,
     pub channels: u16,
-    /// The true peak, in dBTP, the limiter holds the mix under, from
-    /// [`cutlass_audio::MIN_CEILING_DB`] to 0. `None` writes the mix as it
-    /// sums, clipped at full scale.
+    /// The true peak, in dBTP, the file is to stay under, from
+    /// [`cutlass_audio::MIN_CEILING_DB`] to 0: the limiter holds the mix
+    /// there, or [`LOSSY_HEADROOM_DB`] lower before a lossy encoder (see
+    /// [`AudioExport::limiter_ceiling`]). `None` writes the mix as it sums,
+    /// clipped at full scale.
     pub ceiling: Option<f32>,
     /// The integrated loudness, in LUFS (EBU R128), the whole mix is
     /// brought to before the limiter, from [`MIN_LOUDNESS`] to
@@ -57,6 +59,31 @@ pub struct AudioExport {
 /// The ceiling a movie's sound is limited to unless asked otherwise: the
 /// usual delivery ceiling, which leaves a lossy codec room to overshoot.
 pub const DEFAULT_CEILING: f32 = -1.0;
+
+/// How much lower than the ceiling the limiter holds a mix a lossy encoder
+/// codes, in dB. Coding adds error that rides on the peaks: a hot, dense
+/// mix limited to -1 dBTP came out of AAC at 128 to 320 kb/s, MP3 and
+/// Opus 0.3 to 1.2 dB over it (true peak read by FFmpeg's `ebur128`), and
+/// limited 1.5 dB lower it stayed under.
+pub const LOSSY_HEADROOM_DB: f32 = 1.5;
+
+impl AudioExport {
+    /// The ceiling the limiter runs at, in dBTP: the asked ceiling for PCM,
+    /// FLAC and ALAC, which keep every sample, and [`LOSSY_HEADROOM_DB`]
+    /// lower, but never under [`cutlass_audio::MIN_CEILING_DB`], for every
+    /// other codec. `None` when no ceiling is asked.
+    #[must_use]
+    pub fn limiter_ceiling(&self) -> Option<f32> {
+        let lossless = matches!(self.codec, CodecId::Pcm | CodecId::Flac | CodecId::Alac);
+        self.ceiling.map(|ceiling| {
+            if lossless {
+                ceiling
+            } else {
+                (ceiling - LOSSY_HEADROOM_DB).max(cutlass_audio::MIN_CEILING_DB)
+            }
+        })
+    }
+}
 
 /// The quietest loudness target an export takes, in LUFS.
 pub const MIN_LOUDNESS: f32 = -40.0;

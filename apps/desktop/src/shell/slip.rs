@@ -1,6 +1,8 @@
 //! Slip on the timeline: Option-drag a clip's body and it keeps its place
 //! and length while its media slides under it, the way a film strip moves
-//! behind a window. Dragging right shows earlier footage, left later. Each
+//! behind a window. Dragging right shows earlier footage, left later; a
+//! clip that plays backward lays its strip the other way, so right shows
+//! later footage of the file and left earlier. Each
 //! frame of the drag is a slip request, folded into one undo step while
 //! the pointer is held, so the viewer shows the new frames as they come.
 
@@ -20,6 +22,8 @@ pub(super) struct SlipDrag {
     latest: i64,
     /// Source time per timeline time: the clip's speed.
     ratio: f64,
+    /// The clip plays its source last frame first.
+    backward: bool,
 }
 
 impl Shell {
@@ -54,6 +58,7 @@ impl Shell {
         if target <= 0 {
             return false;
         }
+        let backward = segment.plays_backward(&draft.materials);
         let latest = if length > 0 {
             length.saturating_sub(source.duration.0).max(0)
         } else {
@@ -65,6 +70,7 @@ impl Shell {
             last: source.start.0,
             latest,
             ratio: source.duration.0 as f64 / target as f64,
+            backward,
         });
         true
     }
@@ -96,6 +102,9 @@ impl Shell {
             return Ok(());
         }
         let moved = (dx / self.pixel_size * drag.ratio).round();
+        // The strip moves with the pointer: forward, the footage left of the
+        // window is earlier; backward, it is later.
+        let moved = if drag.backward { -moved } else { moved };
         let wanted = (drag.from as f64 - moved).clamp(0.0, drag.latest as f64) as i64;
         if wanted == drag.last {
             return Ok(());
@@ -144,6 +153,11 @@ mod tests {
     /// A clip playing 1 s to 3 s of a 4 s video, at 1 s on the timeline,
     /// and a photo after it.
     fn opened(temp: &Temp) -> Shell {
+        opened_with(temp, |_| {})
+    }
+
+    /// The same, with `change` made to the draft before it is opened.
+    fn opened_with(temp: &Temp, change: impl FnOnce(&mut Draft)) -> Shell {
         let mut draft = Draft::empty("draft");
         draft.config.maintrack_adsorb = false;
         draft.materials.videos.push(MaterialVideo {
@@ -165,6 +179,7 @@ mod tests {
         photo.source_range = Some(TimeRange::new(0, 1_000_000));
         draft.tracks[0].segments.push(clip);
         draft.tracks[0].segments.push(photo);
+        change(&mut draft);
         Folder::new(draft).save(&temp.path).unwrap();
         let mut desktop = shell();
         desktop.open_folder(&temp.path).unwrap();
@@ -226,6 +241,48 @@ mod tests {
         assert_eq!(source_start(&desktop), 2_000_000, "4 s of media, 2 s shown");
         desktop.slip_drag_to(&id, f64::NAN).unwrap();
         assert_eq!(source_start(&desktop), 2_000_000);
+    }
+
+    #[test]
+    fn a_reversed_clip_slips_the_other_way() {
+        // It plays 3 s down to 1 s, so the strip under the window runs
+        // backward: dragging right brings in later footage of the file.
+        let temp = Temp::new();
+        let mut desktop = opened_with(&temp, |draft| {
+            draft.tracks[0].segments[0].reverse = true;
+        });
+        let id = SegmentId::new("a");
+        desktop.select(Some(id.clone()));
+        assert!(desktop.begin_slip(id.clone()));
+        desktop.hold_edits(true);
+        let right = points(&desktop, 300_000);
+        desktop.slip_drag_to(&id, right).unwrap();
+        assert_eq!(source_start(&desktop), 1_300_000);
+        assert_eq!(desktop.slip_shift(&id), Some(300_000));
+        let far_left = -points(&desktop, 9_000_000);
+        desktop.slip_drag_to(&id, far_left).unwrap();
+        assert_eq!(source_start(&desktop), 0, "stops at the first frame");
+        desktop.hold_edits(false);
+        desktop.end_slip();
+    }
+
+    #[test]
+    fn a_clip_with_its_own_reversed_file_slips_forward() {
+        // That file plays forward, so the strip runs the usual way.
+        let temp = Temp::new();
+        let mut desktop = opened_with(&temp, |draft| {
+            draft.tracks[0].segments[0].reverse = true;
+            draft.materials.videos[0].reverse_path = "v-reversed.mp4".to_owned();
+        });
+        let id = SegmentId::new("a");
+        desktop.select(Some(id.clone()));
+        assert!(desktop.begin_slip(id.clone()));
+        desktop.hold_edits(true);
+        let right = points(&desktop, 300_000);
+        desktop.slip_drag_to(&id, right).unwrap();
+        assert_eq!(source_start(&desktop), 700_000);
+        desktop.hold_edits(false);
+        desktop.end_slip();
     }
 
     #[test]

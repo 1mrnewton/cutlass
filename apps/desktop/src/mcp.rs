@@ -436,8 +436,10 @@ impl Host {
         };
         let Some((address, token)) = cutlass_store::held_address(&path) else {
             return Err(format!(
-                "{} is open in another Cutlass that does not take calls; close it there first",
-                path.display()
+                "{} is open in another Cutlass that does not take calls: it is held by {}; \
+                 close it there first",
+                path.display(),
+                cutlass_store::holder(&path)
             ));
         };
         let forward = Forward::connect(&address, &token)?;
@@ -617,7 +619,7 @@ impl Host {
                 if self.path.as_deref() == Some(project.path.as_path()) {
                     line.push_str(", open here");
                 } else if cutlass_store::held_address(&project.path).is_some() {
-                    line.push_str(", open in the Cutlass window");
+                    line.push_str(&format!(", open in {}", holder_words(&project.path)));
                 }
                 line
             })
@@ -646,8 +648,13 @@ impl Host {
             .unwrap_or_default();
         // Taking the hold proves no other Cutlass has it open; it is let go
         // before the folder goes.
-        drop(cutlass_store::hold(&path).map_err(|_| {
-            format!("\"{name}\" ({id}) is open in another Cutlass; close it there first")
+        drop(cutlass_store::hold(&path).map_err(|error| match error {
+            cutlass_store::StoreError::Held { holder, .. } => format!(
+                "\"{name}\" ({id}) is open in another Cutlass, so it was not deleted: it is held \
+                 by {holder}. Open another project in that process (project_open) or close it, \
+                 then delete this one"
+            ),
+            other => format!("\"{name}\" ({id}) was not deleted: {other}"),
         })?);
         cutlass_store::delete_project(&path).map_err(|error| error.to_string())?;
         Ok(format!("deleted \"{name}\" ({id})"))
@@ -687,16 +694,34 @@ fn project_id(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// What holds the project at `path`, in words: "cutlass mcp (process
+/// 412)", or "the Cutlass window" for a holder that names nothing.
+fn holder_words(path: &Path) -> String {
+    let holder = cutlass_store::holder(path);
+    match (holder.name, holder.pid) {
+        (Some(name), Some(pid)) => format!("{name} (process {pid})"),
+        (Some(name), None) => name,
+        (None, Some(pid)) => format!("another Cutlass (process {pid})"),
+        (None, None) => "the Cutlass window".to_owned(),
+    }
+}
+
 /// The project in `root` that `asked` names: by its id, else by its exact
 /// name, else by its name in any case. A name two projects share is
 /// refused with their ids.
 fn find_project(root: &Path, asked: &str) -> Result<PathBuf, String> {
+    lookup_project(root, asked)?
+        .ok_or_else(|| format!("no project is called \"{asked}\"; project_list names them"))
+}
+
+/// [`find_project`], with `None` for a name no project has.
+fn lookup_project(root: &Path, asked: &str) -> Result<Option<PathBuf>, String> {
     if asked.is_empty() {
         return Err("name the project: its id or its name, from project_list".to_owned());
     }
     let projects = Shell::list_projects(root);
     if let Some(project) = projects.iter().find(|p| project_id(&p.path) == asked) {
-        return Ok(project.path.clone());
+        return Ok(Some(project.path.clone()));
     }
     let exact: Vec<_> = projects.iter().filter(|p| p.name == asked).collect();
     let named = if exact.is_empty() {
@@ -708,10 +733,8 @@ fn find_project(root: &Path, asked: &str) -> Result<PathBuf, String> {
         exact
     };
     match named.as_slice() {
-        [one] => Ok(one.path.clone()),
-        [] => Err(format!(
-            "no project is called \"{asked}\"; project_list names them"
-        )),
+        [one] => Ok(Some(one.path.clone())),
+        [] => Ok(None),
         several => Err(format!(
             "{} projects are called \"{asked}\"; open one by its id: {}",
             several.len(),
@@ -1531,11 +1554,16 @@ mod tests {
         assert_eq!(answers[1]["result"]["isError"], true);
         assert!(text(&answers[1]).contains("open here"), "{}", answers[1]);
         assert_eq!(answers[2]["result"]["isError"], true);
+        // The refusal says which process holds it, and its lock file, so a
+        // build can tell the user what to close.
+        let held = text(&answers[2]);
+        assert!(held.contains("open in another Cutlass"), "{held}");
         assert!(
-            text(&answers[2]).contains("open in another Cutlass"),
-            "{}",
-            answers[2]
+            held.contains(&format!("process {}", std::process::id())),
+            "{held}"
         );
+        assert!(held.contains(".locked"), "{held}");
+        assert!(home.0.join("Projects").join(&held_id).is_dir());
         assert_eq!(answers[3]["result"]["isError"], false, "{}", answers[3]);
         assert!(
             text(&answers[3]).starts_with("deleted \"Gone\""),

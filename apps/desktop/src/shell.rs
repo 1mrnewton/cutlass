@@ -149,8 +149,9 @@ impl std::fmt::Display for ShellError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NoProject => formatter.write_str("no project is open"),
-            Self::Store(StoreError::Held { .. }) => formatter.write_str(
-                "this project is open in another Cutlass window, or another app is holding it",
+            Self::Store(StoreError::Held { holder, .. }) => write!(
+                formatter,
+                "this project is open in another Cutlass: it is held by {holder}"
             ),
             Self::Store(error) => write!(formatter, "{error}"),
             Self::Edit(EditError::EmptyUndo) => formatter.write_str("the undo stack is empty"),
@@ -12388,10 +12389,14 @@ mod tests {
         assert!(temp.path.join(".locked").is_file());
         let mut second = shell();
         let error = second.open_folder(&temp.path).unwrap_err();
+        // The refusal names the process that holds it and its lock file.
+        let said = error.to_string();
+        assert!(said.contains("open in another Cutlass"), "{said}");
         assert!(
-            error.to_string().contains("open in another Cutlass window"),
-            "{error}"
+            said.contains(&format!("process {}", std::process::id())),
+            "{said}"
         );
+        assert!(said.contains(".locked"), "{said}");
         assert!(second.draft().is_none());
     }
 

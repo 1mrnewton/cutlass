@@ -39,7 +39,7 @@ pub use folder::{
     DockItem, DraftMeta, Folder, IdMap, IdPair, MaterialBin, Opened, ProjectIndex, TimelineEntry,
     TimelineLayout, open,
 };
-pub use hold::{Hold, held_address, hold};
+pub use hold::{Hold, Holder, held_address, hold, holder, name_holder};
 pub use json::{JsonLimit, parse_draft, write_draft};
 pub use matte::{MatteKey, find_matte, matte_file, remove_mattes_but};
 pub use projects::{
@@ -85,8 +85,9 @@ pub enum StoreError {
     BackupRefused { path: PathBuf },
     /// The filesystem refused the read or the write.
     Io { path: PathBuf, message: String },
-    /// Another process already holds `.locked` in this folder.
-    Held { path: PathBuf },
+    /// Another process already holds `.locked` in this folder; `holder`
+    /// is the process its lock file names.
+    Held { path: PathBuf, holder: Holder },
     /// A project name is empty or only spaces.
     EmptyName,
     /// A project saved as a template marks no clip as a slot.
@@ -147,8 +148,12 @@ impl fmt::Display for StoreError {
             Self::Io { path, message } => {
                 write!(formatter, "could not access {}: {message}", path.display())
             }
-            Self::Held { path } => {
-                write!(formatter, "the folder {} is already held", path.display())
+            Self::Held { path, holder } => {
+                write!(
+                    formatter,
+                    "the folder {} is already held by {holder}",
+                    path.display()
+                )
             }
             Self::EmptyName => formatter.write_str("a project needs a name"),
             Self::NoSlots => {

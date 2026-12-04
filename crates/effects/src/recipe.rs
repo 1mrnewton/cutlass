@@ -3473,6 +3473,14 @@ mod tests {
     }
 
     #[test]
+    fn halftone_prints_grey_by_default_and_in_the_picture_colours_when_asked() {
+        let halftone = bundled_recipe("recipe/halftone").unwrap();
+        // The halftone block's colour is value 2.
+        assert_eq!(with(halftone, &[], 0.0)[0].values[2], 0.0);
+        assert_eq!(with(halftone, &[("colour", 1.0)], 0.0)[0].values[2], 1.0);
+    }
+
+    #[test]
     fn broken_controls_are_refused() {
         for control in [
             r#"{"id":"Speed","name":"S","default":1,"min":0.5,"max":2,"speed":true}"#,

@@ -48,7 +48,7 @@ pub use cutlass_engine::{
     ClipPcm, ClockKind, MixResult, ReaderFactory, SceneError, scene_cuts, timeline_for_source,
 };
 pub use cutlass_gpu::{ToneCurve, YuvMatrix, YuvTone};
-pub use cutlass_model::Micros;
+pub use cutlass_model::{MatteMode, Micros};
 pub use cutlass_motion::Guide;
 pub use effect::{body_bound, effect_stack, recipe_effect_clips};
 pub use enhance::{

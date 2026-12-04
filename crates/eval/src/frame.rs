@@ -223,12 +223,31 @@ pub(crate) fn compose_layers<D: Device>(
         revision,
         ancestors,
         true,
-        |draft, _device, extent, layers| {
+        |draft, _device, extent, layers, sources| {
             let stack = stack_of(layers);
             let effects = recipe_marks(draft, time, extent, &stack);
             let colours = colour_marks(draft, store, time, extent, &stack);
+            // The effects bound to a clip drawn only as a matte.
+            let source_bound = if sources.is_empty() {
+                Vec::new()
+            } else {
+                recipe_marks(draft, time, extent, &stack_of(sources))
+                    .into_iter()
+                    .filter(|mark| mark.bound.is_some())
+                    .collect()
+            };
             Ok(gpu_layers(
-                draft, store, time, extent, layers, effects, colours,
+                draft,
+                store,
+                time,
+                extent,
+                layers,
+                Marks {
+                    effects,
+                    colours,
+                    sources,
+                    source_bound: &source_bound,
+                },
             ))
         },
     )
@@ -236,17 +255,22 @@ pub(crate) fn compose_layers<D: Device>(
 
 /// `layers` as GPU layers, with `effects` (recipes) and `colours` (looks,
 /// adjustment layers and effect packages) each over the layers before it,
-/// and every clip's own colour work, mask, selection, package and bound
-/// recipes over that clip alone.
+/// and every clip's own colour work, mask, selection, package, bound
+/// recipes and track matte over that clip alone.
 fn gpu_layers(
     draft: &Draft,
     store: &dyn PackageStore,
     time: Micros,
     extent: Extent,
     layers: &[Ordered<'_>],
-    effects: Vec<RecipeMark>,
-    colours: Vec<((i32, usize, usize), GpuLayer)>,
+    marks: Marks<'_, '_>,
 ) -> FrameLayers {
+    let Marks {
+        effects,
+        colours,
+        sources,
+        source_bound,
+    } = marks;
     let mut out = Vec::new();
     let (bound, effects): (Vec<RecipeMark>, Vec<RecipeMark>) =
         effects.into_iter().partition(|mark| mark.bound.is_some());
@@ -301,29 +325,7 @@ fn gpu_layers(
         }) {
             out.push(with_subjects(mark, &below));
         }
-        let gpu = match &layer.paint {
-            Paint::Video(placed) => placed.gpu(time),
-            Paint::Solid(solid) => match solid.one_pixel(time) {
-                Sample::Ready(Picture::Cpu(pixel)) => Some(vec![GpuLayer::fill(pixel)]),
-                Sample::Ready(Picture::Platform(_)) | Sample::Miss => Some(Vec::new()),
-            },
-            Paint::Nest(nested) => nested.gpu(),
-            Paint::Text(text) => text.gpu(),
-            Paint::Lottie(lottie) => lottie.gpu(),
-            Paint::Mixed(mixed) => Some(vec![GpuLayer::transition(
-                mixed.moment.kind,
-                mixed.moment.t(),
-                mixed.outgoing.clone(),
-                mixed.incoming.clone(),
-            )]),
-        };
-        let mut drawn = match gpu {
-            Some(gpu) => gpu,
-            None => match layer.source().sample(time) {
-                Sample::Ready(Picture::Cpu(picture)) => vec![GpuLayer::canvas(picture)],
-                Sample::Ready(Picture::Platform(_)) | Sample::Miss => Vec::new(),
-            },
-        };
+        let mut drawn = drawn_layers(layer, time);
         let mixed = matches!(layer.paint, Paint::Mixed(_));
         let mut own = clip_passes(draft, time, extent, layer.key.1, layer.key.2, mixed);
         let package = clip_package(draft, store, time, layer.key.1, layer.key.2);
@@ -443,6 +445,28 @@ fn gpu_layers(
                 extent.height,
             ));
         }
+        // A track matte cuts the clip and all its own work, before it
+        // lands or mixes. A source not drawn now keeps nothing.
+        if let Some((track, place, matte)) =
+            cutlass_model::matte_of(draft, layer.key.1, layer.key.2)
+        {
+            let layers = sources
+                .iter()
+                .find(|source| (source.key.1, source.key.2) == (track, place))
+                .map(|source| {
+                    matte_source_layers(draft, store, time, extent, source, source_bound, defocus)
+                })
+                .unwrap_or_default();
+            own.push(GpuLayer::matte(
+                FrameLayers {
+                    width: extent.width,
+                    height: extent.height,
+                    layers,
+                },
+                matte.mode,
+                matte.invert,
+            ));
+        }
         let mode = segment
             .and_then(|segment| cutlass_effects::segment_blend(draft, segment))
             .or(package_blend);
@@ -489,6 +513,123 @@ fn gpu_layers(
         height: extent.height,
         layers: out,
     }
+}
+
+/// What runs over the frame's layers: `effects` (recipes) and `colours`
+/// (looks, adjustment layers and effect packages), each over the layers
+/// before it; and the clips drawn only as track mattes this frame, with
+/// the effects bound to them.
+struct Marks<'s, 'a> {
+    effects: Vec<RecipeMark>,
+    colours: Vec<((i32, usize, usize), GpuLayer)>,
+    sources: &'s [Ordered<'a>],
+    source_bound: &'s [RecipeMark],
+}
+
+/// What `layer` draws on the GPU: its decoded picture and placement, or
+/// its CPU picture when the GPU path does not cover it.
+fn drawn_layers(layer: &Ordered<'_>, time: Micros) -> Vec<GpuLayer> {
+    let gpu = match &layer.paint {
+        Paint::Video(placed) => placed.gpu(time),
+        Paint::Solid(solid) => match solid.one_pixel(time) {
+            Sample::Ready(Picture::Cpu(pixel)) => Some(vec![GpuLayer::fill(pixel)]),
+            Sample::Ready(Picture::Platform(_)) | Sample::Miss => Some(Vec::new()),
+        },
+        Paint::Nest(nested) => nested.gpu(),
+        Paint::Text(text) => text.gpu(),
+        Paint::Lottie(lottie) => lottie.gpu(),
+        Paint::Mixed(mixed) => Some(vec![GpuLayer::transition(
+            mixed.moment.kind,
+            mixed.moment.t(),
+            mixed.outgoing.clone(),
+            mixed.incoming.clone(),
+        )]),
+    };
+    match gpu {
+        Some(gpu) => gpu,
+        None => match layer.source().sample(time) {
+            Sample::Ready(Picture::Cpu(picture)) => vec![GpuLayer::canvas(picture)],
+            Sample::Ready(Picture::Platform(_)) | Sample::Miss => Vec::new(),
+        },
+    }
+}
+
+/// A track matte's source as it is drawn, before it would land: its
+/// picture, its colour work, masks, selection and package, the effects
+/// bound to it (none reading a subject), and its defocus. Not its blend
+/// mode, and not its own matte, so mattes never chain.
+fn matte_source_layers(
+    draft: &Draft,
+    store: &dyn PackageStore,
+    time: Micros,
+    extent: Extent,
+    layer: &Ordered<'_>,
+    bound: &[RecipeMark],
+    defocus: Option<crate::media::Defocus>,
+) -> Vec<GpuLayer> {
+    let mut drawn = drawn_layers(layer, time);
+    if drawn.is_empty() {
+        return drawn;
+    }
+    let (track, place) = (layer.key.1, layer.key.2);
+    let mixed = matches!(layer.paint, Paint::Mixed(_));
+    drawn.extend(clip_passes(draft, time, extent, track, place, mixed));
+    if let Some(pass) =
+        clip_package(draft, store, time, track, place).filter(|pass| pass.blend.is_none())
+    {
+        drawn.push(GpuLayer::package(pass, extent.width, extent.height));
+    }
+    let mut stack: Vec<cutlass_effects::StackedEffect> = Vec::new();
+    for mark in bound
+        .iter()
+        .filter(|mark| mark.bound == Some((track, place)))
+    {
+        if mark.mask.is_none() {
+            stack.push(cutlass_effects::StackedEffect {
+                steps: mark.steps.clone(),
+                leaves: mark.leaves,
+                reads_left: mark.reads_left.clone(),
+            });
+            continue;
+        }
+        if !stack.is_empty() {
+            drawn.push(GpuLayer::effect(
+                cutlass_effects::join_effects(std::mem::take(&mut stack)),
+                None,
+                extent.width,
+                extent.height,
+            ));
+        }
+        drawn.push(GpuLayer::effect(
+            mark.steps.clone(),
+            mark.mask.clone(),
+            extent.width,
+            extent.height,
+        ));
+    }
+    if !stack.is_empty() {
+        drawn.push(GpuLayer::effect(
+            cutlass_effects::join_effects(stack),
+            None,
+            extent.width,
+            extent.height,
+        ));
+    }
+    let soft = defocus
+        .zip(segment_at(draft, track, place))
+        .and_then(|(defocus, segment)| defocus.field(draft, segment, time, layer.depth_row()));
+    if let Some(soft) = soft {
+        drawn.push(GpuLayer::cut(
+            crate::GpuSource::Defocus(soft),
+            extent.width,
+            extent.height,
+        ));
+    }
+    drawn
+}
+
+fn segment_at(draft: &Draft, track: usize, place: usize) -> Option<&cutlass_model::Segment> {
+    draft.tracks.get(track)?.segments.get(place)
 }
 
 /// A body effect on a lane of its own with `below`, the subjects of the
@@ -543,9 +684,18 @@ pub(crate) fn compose<D: Device>(
         revision,
         ancestors,
         false,
-        |draft, device, extent, layers| {
+        |draft, device, extent, layers, sources| {
             let stack = stack_of(layers);
-            present(draft, snapshot.packages(), time, device, extent, &stack)
+            let sources = stack_of(sources);
+            present(
+                draft,
+                snapshot.packages(),
+                time,
+                device,
+                extent,
+                &stack,
+                &sources,
+            )
         },
     )
 }
@@ -561,7 +711,13 @@ fn with_layers<D: Device, T>(
     revision: u64,
     ancestors: &[cutlass_model::DraftId],
     gpu: bool,
-    finish: impl FnOnce(&Draft, &mut D, Extent, &[Ordered<'_>]) -> Result<T, EvalError<D::Error>>,
+    finish: impl FnOnce(
+        &Draft,
+        &mut D,
+        Extent,
+        &[Ordered<'_>],
+        &[Ordered<'_>],
+    ) -> Result<T, EvalError<D::Error>>,
 ) -> Result<T, EvalError<D::Error>> {
     let draft = snapshot.draft();
     let extent = canvas_extent(draft).ok_or(EvalError::Canvas)?;
@@ -636,7 +792,18 @@ fn with_layers<D: Device, T>(
         extent.height,
         pass.time,
     );
-    finish(draft, pass.device, extent, &layers)
+    // A clip some clip names as its track matte is drawn only as that
+    // matte, never on its own.
+    let consumed = cutlass_model::matte_sources(draft);
+    let (layers, sources): (Vec<Ordered<'_>>, Vec<Ordered<'_>>) = if consumed.is_empty() {
+        (layers, Vec::new())
+    } else {
+        layers.into_iter().partition(|layer| {
+            segment_at(draft, layer.key.1, layer.key.2)
+                .is_none_or(|segment| !consumed.contains(&segment.id))
+        })
+    };
+    finish(draft, pass.device, extent, &layers, &sources)
 }
 
 fn stack_of<'a>(layers: &'a [Ordered<'a>]) -> Vec<StackLayer<'a>> {
@@ -3131,3 +3298,6 @@ mod recipe_tests {
         assert!(effects(&layers).is_empty());
     }
 }
+
+#[cfg(test)]
+mod track_matte_tests;

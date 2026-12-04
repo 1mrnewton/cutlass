@@ -186,6 +186,15 @@ pub enum Layer<'a> {
     /// from everything drawn before it in the same list where they cover
     /// it.
     Erase(Vec<Layer<'a>>),
+    /// `layers`, a track matte, drawn on a canvas the size of this one;
+    /// everything drawn before it in the same list is kept only as much
+    /// as the matte keeps: by its coverage, or its brightness with
+    /// `luma`; `invert` keeps the rest instead.
+    Matte {
+        layers: Vec<Layer<'a>>,
+        luma: bool,
+        invert: bool,
+    },
     /// Moment `t` of a built-in transition from `outgoing` to `incoming`,
     /// both the size of the canvas, drawn as a picture over the whole
     /// canvas.

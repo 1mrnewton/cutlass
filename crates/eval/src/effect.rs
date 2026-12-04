@@ -105,6 +105,8 @@ impl PictureSource for Held {
     }
 }
 
+/// `stack` composed on the CPU, each clip with its own work, under the
+/// effects over it. `sources` are the clips drawn only as track mattes.
 pub(crate) fn present<D: Device>(
     draft: &Draft,
     store: &dyn PackageStore,
@@ -112,10 +114,14 @@ pub(crate) fn present<D: Device>(
     device: &mut D,
     extent: Extent,
     stack: &[StackLayer<'_>],
+    sources: &[StackLayer<'_>],
 ) -> Result<Frame, EvalError<D::Error>> {
     let marks = global_marks(draft, time, extent, stack);
     let defocus = crate::media::Defocus::at(draft, time, (extent.width, extent.height));
     let filtered = defocus.is_some()
+        || stack.iter().any(|layer| {
+            cutlass_model::matte_of(draft, layer.track_index, layer.segment_index).is_some()
+        })
         || stack.iter().any(|layer| {
             !matches!(
                 clip_filter(draft, layer.track_index, layer.segment_index),
@@ -147,6 +153,7 @@ pub(crate) fn present<D: Device>(
         device,
         extent,
         defocus,
+        sources,
     };
     let mut base = canvas;
     let mut batch = Vec::new();
@@ -201,6 +208,8 @@ struct Pass<'a, D: Device> {
     device: &'a mut D,
     extent: Extent,
     defocus: Option<crate::media::Defocus>,
+    /// The clips drawn only as track mattes.
+    sources: &'a [StackLayer<'a>],
 }
 
 fn push_visual<'a, D: Device>(
@@ -214,75 +223,38 @@ fn push_visual<'a, D: Device>(
         batch.push(Slot::Borrowed(layer.source));
         return Ok(());
     };
-    let adjust = clip_adjust(
-        pass.draft,
-        layer.track_index,
-        layer.segment_index,
-        pass.time,
+    // A track matte cuts the clip and all its own work, before it lands
+    // or mixes. A source not drawn now keeps nothing.
+    let matte = cutlass_model::matte_of(pass.draft, layer.track_index, layer.segment_index).map(
+        |(track, place, matte)| {
+            let picture = pass
+                .sources
+                .iter()
+                .find(|source| (source.track_index, source.segment_index) == (track, place))
+                .and_then(|source| worked(pass, source, false));
+            (picture, matte.mode, matte.invert)
+        },
     );
-    let masks = if layer.mixed {
-        Vec::new()
-    } else {
-        clip_masks(pass.draft, layer.track_index, layer.segment_index)
-    };
-    // Decoded once for this frame, not once per sample.
-    let selection = cutlass_effects::segment_selection(pass.draft, segment);
-    let soft = pass
-        .defocus
-        .and_then(|defocus| defocus.field(pass.draft, segment, pass.time, layer.depth));
-    let draft = pass.draft;
-    let sample = |time| {
-        let input = sample_cpu(layer.source, time)?;
-        let input = match adjust.as_ref() {
-            Some(adjust) => adjusted_in(adjust, input, time, draft, segment),
-            None => input,
-        };
-        let input = if masks.is_empty() {
-            input
-        } else {
-            let drawn = drawn_masks(draft, segment, cutlass_effects::MASK, time);
-            masked(&drawn, draft, segment, input, time)
-        };
-        let input = match selection.as_ref() {
-            Some(selection) => selected(selection, draft, segment, input, time),
-            None => input,
-        };
-        Some(input)
-    };
-    // Off the camera's focus, the clip and its own work are softened
-    // together, before it lands or mixes.
-    let soften = |input: CpuBytes| match soft {
-        Some(field) => crate::canvas::defocused(input, field),
+    let matted = |input: CpuBytes| match &matte {
+        Some((picture, mode, invert)) => matted(input, picture.as_ref(), *mode, *invert),
         None => input,
     };
+    if matches!(filter, ClipFilter::None) && matte.is_none() && plain(pass, layer, segment) {
+        batch.push(Slot::Borrowed(layer.source));
+        return Ok(());
+    }
     match filter {
-        ClipFilter::None
-            if adjust.is_none() && masks.is_empty() && selection.is_none() && soft.is_none() =>
-        {
-            batch.push(Slot::Borrowed(layer.source));
-        }
-        ClipFilter::None => {
-            if let Some(input) = sample(pass.time) {
-                batch.push(Slot::Owned(soften(input)));
-            }
-        }
-        ClipFilter::Unary => {
-            if let Some(input) = sample(pass.time) {
-                batch.push(Slot::Owned(soften(apply_unary(
-                    pass.store,
-                    pass.draft,
-                    segment,
-                    input,
-                    pass.extent,
-                    pass.time,
-                ))));
+        ClipFilter::None | ClipFilter::Unary => {
+            let unary = matches!(filter, ClipFilter::Unary);
+            if let Some(input) = worked(pass, layer, unary) {
+                batch.push(Slot::Owned(matted(input)));
             }
         }
         ClipFilter::Blend => {
             let frame = paint(pass.device, pass.extent, pass.time, base.take(), batch)?;
             batch.clear();
             let backdrop = cpu_of(frame, pass.extent)?;
-            let Some(input) = sample(pass.time).map(soften) else {
+            let Some(input) = worked(pass, layer, false).map(matted) else {
                 *base = Some(backdrop);
                 return Ok(());
             };
@@ -306,6 +278,103 @@ fn push_visual<'a, D: Device>(
         }
     }
     Ok(())
+}
+
+/// Whether `layer` lands as it is sampled: no colour work, mask,
+/// selection or defocus of its own.
+fn plain<D: Device>(pass: &Pass<'_, D>, layer: &StackLayer<'_>, segment: &Segment) -> bool {
+    clip_adjust(
+        pass.draft,
+        layer.track_index,
+        layer.segment_index,
+        pass.time,
+    )
+    .is_none()
+        && (layer.mixed
+            || clip_masks(pass.draft, layer.track_index, layer.segment_index).is_empty())
+        && !cutlass_effects::segment_has_selection(pass.draft, segment)
+        && pass
+            .defocus
+            .and_then(|defocus| defocus.field(pass.draft, segment, pass.time, layer.depth))
+            .is_none()
+}
+
+/// `layer`'s picture with its own work, before it lands or mixes: its
+/// colour work, masks and selection, its distortion package with
+/// `unary`, then its defocus. Not its blend.
+fn worked<D: Device>(pass: &Pass<'_, D>, layer: &StackLayer<'_>, unary: bool) -> Option<CpuBytes> {
+    let draft = pass.draft;
+    let segment = segment(draft, layer.track_index, layer.segment_index)?;
+    let time = pass.time;
+    let input = sample_cpu(layer.source, time)?;
+    let input = match clip_adjust(draft, layer.track_index, layer.segment_index, time) {
+        Some(adjust) => adjusted_in(&adjust, input, time, draft, segment),
+        None => input,
+    };
+    let input =
+        if layer.mixed || clip_masks(draft, layer.track_index, layer.segment_index).is_empty() {
+            input
+        } else {
+            let drawn = drawn_masks(draft, segment, cutlass_effects::MASK, time);
+            masked(&drawn, draft, segment, input, time)
+        };
+    // Decoded once for this frame, not once per sample.
+    let input = match cutlass_effects::segment_selection(draft, segment) {
+        Some(selection) => selected(&selection, draft, segment, input, time),
+        None => input,
+    };
+    let input = if unary {
+        apply_unary(pass.store, draft, segment, input, pass.extent, time)
+    } else {
+        input
+    };
+    // Off the camera's focus, the clip and its own work are softened
+    // together, before it lands or mixes.
+    Some(
+        match pass
+            .defocus
+            .and_then(|defocus| defocus.field(draft, segment, time, layer.depth))
+        {
+            Some(field) => crate::canvas::defocused(input, field),
+            None => input,
+        },
+    )
+}
+
+/// `input`, a canvas-sized premultiplied picture, kept as much as the
+/// track matte `matte` keeps, the same size: by its coverage, or its
+/// Rec. 709 brightness over the premultiplied colour for luma; `invert`
+/// keeps the rest. No matte keeps nothing, or everything inverted. As the
+/// GPU's mix pass does, in the same arithmetic.
+pub(crate) fn matted(
+    input: CpuBytes,
+    matte: Option<&CpuBytes>,
+    mode: cutlass_model::MatteMode,
+    invert: bool,
+) -> CpuBytes {
+    let (width, height) = (input.width(), input.height());
+    let matte = matte.filter(|matte| (matte.width(), matte.height()) == (width, height));
+    let mut rgba = input.rgba().to_vec();
+    let sources = matte.map(|matte| matte.rgba().as_chunks::<4>().0);
+    for (index, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let keep = match sources.and_then(|sources| sources.get(index)) {
+            Some(source) => {
+                let [r, g, b, a] = source.map(f32::from);
+                match mode {
+                    cutlass_model::MatteMode::Alpha => a / 255.0,
+                    cutlass_model::MatteMode::Luma => {
+                        (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+                    }
+                }
+            }
+            None => 0.0,
+        };
+        let keep = if invert { 1.0 - keep } else { keep }.clamp(0.0, 1.0);
+        for channel in pixel {
+            *channel = (f32::from(*channel) * keep).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    CpuBytes::new(width, height, rgba).unwrap_or(input)
 }
 
 fn paint<D: Device>(

@@ -882,3 +882,73 @@ fn a_colour_clip_in_3d_is_a_card_on_both_paths() {
     let middle = ((HEIGHT / 2 * WIDTH + WIDTH / 2 + WIDTH / 10) * 4) as usize;
     assert_eq!(&cpu[middle..middle + 3], [0xE0, 0x8A, 0x2C]);
 }
+
+/// [`scene`] with a colour card `colour` on a row of its own over it, a
+/// half-size card turned and moved off the middle, taken as the orange
+/// clip's track matte by `mode`, inverted with `invert`.
+fn matted(colour: &str, mode: cutlass_model::MatteMode, invert: bool) -> Draft {
+    let mut draft = scene();
+    draft.materials.material_colors.push(MaterialColorConfig {
+        id: "window".into(),
+        is_color_clip: true,
+        solid_color: colour.to_owned(),
+        ..MaterialColorConfig::default()
+    });
+    let mut window = Segment::new("window", "window", TimeRange::new(0, 1_000_000));
+    window.clip.space.on = true;
+    window.clip.scale = cutlass_model::Point::new(0.5, 0.5);
+    window.clip.rotation = 20.0;
+    window.clip.transform = cutlass_model::Point::new(-0.2, 0.1);
+    let mut row = Track::main("window-row");
+    row.segments.push(window);
+    draft.tracks.insert(0, row);
+    apply(
+        draft,
+        &[Request::SetMatte {
+            segment_id: clip(),
+            source_id: Some(SegmentId::new("window")),
+            mode,
+            invert,
+        }],
+    )
+}
+
+fn pixel(rgba: &[u8], x: u32, y: u32) -> [u8; 3] {
+    let at = ((y * WIDTH + x) * 4) as usize;
+    [rgba[at], rgba[at + 1], rgba[at + 2]]
+}
+
+#[test]
+fn a_track_matte_cuts_its_clip_alike_on_both_paths() {
+    let Some(renderer) = renderer() else {
+        return;
+    };
+    let window = matted("0xFFFFFFFF", cutlass_model::MatteMode::Alpha, false);
+    let (gpu, cpu, sources) = both(&renderer, &window, 40_000);
+    agree("an alpha matte", &gpu, &cpu);
+    assert!(
+        sources
+            .iter()
+            .any(|source| matches!(source, GpuSource::Nested(child)
+                if child.layers.iter().any(|layer| matches!(layer.source, GpuSource::Matte { .. })))),
+        "the matte runs on the GPU: {sources:?}"
+    );
+    // Orange shows inside the window, the blue clip under it outside, and
+    // the white window itself is drawn nowhere.
+    let (middle_x, middle_y) = (WIDTH / 2 - WIDTH / 10, HEIGHT / 2 - HEIGHT / 20);
+    assert_eq!(pixel(&cpu, middle_x, middle_y), [0xE0, 0x8A, 0x2C]);
+    assert_eq!(pixel(&cpu, WIDTH - 2, HEIGHT - 2), [0x2A, 0x5F, 0xB0]);
+    assert!(
+        cpu.chunks(4).all(|pixel| pixel[..3] != [0xFF, 0xFF, 0xFF]),
+        "the matte's source is not drawn on its own"
+    );
+    let luma = matted("0xFF404040", cutlass_model::MatteMode::Luma, true);
+    let (gpu, cpu, _) = both(&renderer, &luma, 40_000);
+    agree("an inverted luma matte", &gpu, &cpu);
+    // Outside the dark window the orange is kept whole; inside, three
+    // quarters of it over the blue.
+    assert_eq!(pixel(&cpu, WIDTH - 2, HEIGHT - 2), [0xE0, 0x8A, 0x2C]);
+    let inside = pixel(&cpu, middle_x, middle_y);
+    assert_ne!(inside, [0xE0, 0x8A, 0x2C]);
+    assert_ne!(inside, [0x2A, 0x5F, 0xB0]);
+}

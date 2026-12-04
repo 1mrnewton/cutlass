@@ -294,11 +294,15 @@ const GRADE: &[Param] = &[
     param("contrast", 1.0, 0.0, 3.0),
     param("saturation", 1.0, 0.0, 3.0),
 ];
+/// `cover` 1 mixes see-through parts toward the colour too, so a flash
+/// over an empty canvas still shows; 0 colours only what is drawn and
+/// keeps its alpha, as an effect bound to one clip does.
 const FLASH: &[Param] = &[
     param("amount", 0.0, 0.0, 1.0),
     param("red", 1.0, 0.0, 1.0),
     param("green", 1.0, 0.0, 1.0),
     param("blue", 1.0, 0.0, 1.0),
+    param("cover", 1.0, 0.0, 1.0),
 ];
 /// `round` 0 darkens in the frame's own shape, 1 in a true circle.
 const VIGNETTE: &[Param] = &[

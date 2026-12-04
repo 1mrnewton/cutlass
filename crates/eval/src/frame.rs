@@ -2969,6 +2969,38 @@ mod recipe_tests {
         );
     }
 
+    #[test]
+    fn a_bound_flash_keeps_its_clips_see_through_parts_and_an_unbound_one_covers() {
+        let cover = |steps: &[cutlass_effects::Step]| {
+            steps
+                .iter()
+                .find(|step| step.block == cutlass_effects::Block::Flash)
+                .map(|step| step.values[4])
+        };
+        let unbound = with_effect("recipe/golden-hour");
+        let frame = layers(&unbound, 600_000);
+        let whole: Vec<_> = frame
+            .layers
+            .iter()
+            .filter_map(|layer| match &layer.source {
+                GpuSource::Effect(steps, _) => cover(steps),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(whole, vec![1.0], "over the whole frame a flash covers");
+        let mut bound = unbound;
+        if let Some(effect) = bound.tracks[0]
+            .segments
+            .iter_mut()
+            .find(|segment| segment.id.as_str() == "fx")
+        {
+            effect.bind_to(Some(&"below".into()));
+        }
+        let chains = bound_effects(&layers(&bound, 600_000));
+        assert_eq!(chains.len(), 1);
+        assert_eq!(cover(&chains[0]), Some(0.0), "on one clip it keeps alpha");
+    }
+
     /// `draft` with a second effect clip, `effect_id`, on a new row over
     /// the first, bound like it to the clip `below`.
     fn bind_both(mut draft: Draft, effect_id: &str) -> Draft {

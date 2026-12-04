@@ -17,8 +17,8 @@
 use cutlass_compositor::{ComposeError, Device, Extent, Frame, submit};
 use cutlass_effects::recipe as find_recipe;
 use cutlass_effects::{
-    ADJUSTMENT, Colour, EffectSource, PackageKind, PackageStore, Step, animation_package_id, entry,
-    package_id, plugin_package_id, segment_package_id, video_package_id,
+    ADJUSTMENT, Block, Colour, EffectSource, PackageKind, PackageStore, Step, animation_package_id,
+    entry, package_id, plugin_package_id, segment_package_id, video_package_id,
 };
 use cutlass_model::{
     Draft, DraftId, MaterialRef, Micros, Segment, SegmentId, TimeRange, TrackAttribute,
@@ -864,13 +864,17 @@ pub(crate) fn recipe_marks(
                 &draft.keyframe_graph_list,
                 time,
             );
+            let mut steps = recipe.steps_with(offset, &controls);
+            if bound.is_some() {
+                keep_clip_alpha(&mut steps);
+            }
             Some(RecipeMark {
                 key: (
                     painted.at(track_index, segment_index),
                     track_index,
                     segment_index,
                 ),
-                steps: recipe.steps_with(offset, &controls),
+                steps,
                 bound,
                 mask: effect_mask(draft, segment, time, extent),
                 leaves: recipe.leaves_slot(),
@@ -883,6 +887,19 @@ pub(crate) fn recipe_marks(
     marks.extend(move_blur_marks(draft, time, extent, &painted));
     marks.sort_by_key(|mark| drawn_at(mark.key));
     marks
+}
+
+/// The place of a flash's `cover` among its values.
+const FLASH_COVER: usize = 4;
+
+/// `steps` as they run over one clip's own canvas: a flash colours only
+/// what the clip draws and keeps its see-through parts see-through, so a
+/// colour effect bound to a round picture does not tint the canvas round
+/// it.
+pub(crate) fn keep_clip_alpha(steps: &mut [Step]) {
+    for step in steps.iter_mut().filter(|step| step.block == Block::Flash) {
+        step.values[FLASH_COVER] = 0.0;
+    }
 }
 
 /// The recipe effects that run as one chain with the effect clip `effect`

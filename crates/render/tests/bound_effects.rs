@@ -1,0 +1,121 @@
+//! A recipe effect bound to one clip changes that clip alone: its
+//! see-through parts stay see-through, so the canvas round a small or
+//! round picture keeps its own colour.
+
+#![cfg(test)]
+
+use cutlass_eval::{FrameLayers, Micros, OpenClips, ReaderFactory, Snapshot};
+use cutlass_model::{Draft, ShapeKind};
+use cutlass_render::Renderer;
+use cutlass_renderer_software::SoftwareDevice;
+use cutlass_session::{Request, Session};
+
+const WIDTH: u32 = 64;
+const HEIGHT: u32 = 40;
+
+fn renderer() -> Option<Renderer> {
+    let renderer = Renderer::for_test().expect("a GPU is required");
+    if renderer.is_none() {
+        eprintln!("skipped: no GPU");
+    }
+    renderer
+}
+
+/// A dark canvas with a mid grey disc `size` pixels across in the middle,
+/// see-through round it, and `effect` on an effect row over it, bound to
+/// the disc when `bound`.
+fn scene(effect: &str, size: f64, bound: bool) -> Draft {
+    let mut draft = Draft::empty("draft");
+    draft.canvas_config.width = WIDTH as i32;
+    draft.canvas_config.height = HEIGHT as i32;
+    draft.canvas_config.background = Some("#202020".to_owned());
+    let mut session = Session::open(draft);
+    let mut requests = vec![
+        Request::AddShape {
+            track_id: "shapes".into(),
+            segment_id: "disc".into(),
+            material_id: "disc-m".into(),
+            start: Micros(0),
+            duration: Micros(2_000_000),
+            kind: ShapeKind::Circle,
+        },
+        Request::SetShapeSize {
+            segment_id: "disc".into(),
+            width: size,
+            height: size,
+        },
+        Request::SetShapeFill {
+            segment_id: "disc".into(),
+            color: "#808080".to_owned(),
+            opacity: 1.0,
+        },
+        Request::AddEffect {
+            track_id: "fx".into(),
+            segment_id: "fx".into(),
+            material_id: "fx-m".into(),
+            start: Micros(0),
+            duration: Micros(2_000_000),
+            effect_id: effect.to_owned(),
+        },
+    ];
+    if bound {
+        requests.push(Request::BindEffect {
+            segment_id: "fx".into(),
+            clip: Some("disc".into()),
+        });
+    }
+    session.apply(0, &requests).expect("scene");
+    session.draft().clone()
+}
+
+fn layers(draft: &Draft, time: i64) -> FrameLayers {
+    cutlass_eval::layers_in(
+        &Snapshot::new(draft),
+        Micros(time),
+        &mut SoftwareDevice::new(),
+        &ReaderFactory::new(),
+        &mut OpenClips::new(),
+        0,
+        None,
+    )
+    .expect("layers")
+}
+
+fn draw(renderer: &Renderer, draft: &Draft, time: i64) -> Vec<u8> {
+    let canvas = renderer.canvas(WIDTH, HEIGHT).expect("canvas");
+    renderer
+        .draw_frame(&canvas, &layers(draft, time))
+        .expect("draw");
+    renderer.read(&canvas).expect("read")
+}
+
+fn at(bytes: &[u8], x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * WIDTH + x) * 4) as usize;
+    [bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]
+}
+
+#[test]
+fn a_colour_recipe_bound_to_a_small_clip_leaves_the_canvas_round_it() {
+    let Some(renderer) = renderer() else { return };
+    let warm = draw(&renderer, &scene("recipe/golden-hour", 16.0, true), 500_000);
+    let plain = draw(
+        &renderer,
+        &scene("recipe/golden-hour", 16.0, false),
+        500_000,
+    );
+    let corner = at(&warm, 2, 2);
+    for channel in 0..3 {
+        assert!(
+            corner[channel].abs_diff(0x20) <= 1,
+            "the canvas round the clip stays dark grey, not {corner:?}"
+        );
+    }
+    let middle = at(&warm, WIDTH / 2, HEIGHT / 2);
+    assert!(
+        middle[0] > middle[2] + 20,
+        "the clip itself turns warm: {middle:?}"
+    );
+    // Unbound, the same recipe warms everything under it, canvas too.
+    let whole = at(&plain, 2, 2);
+    assert!(whole[0] > whole[2] + 5, "unbound it covers: {whole:?}");
+}

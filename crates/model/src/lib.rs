@@ -55,7 +55,7 @@ pub use enums::{
     AnimType, ApplyType, CanvasRatio, CropRatio, HdrDisplayMode, HdrType, KeyframeCurve,
     RenderIndexMode, SegmentSource, SpeedMode, TrackAttribute, TrackFlag, TrackType,
 };
-pub use graphs::{GRAPH_PRESETS, GraphPreset};
+pub use graphs::{GRAPH_PRESETS, GraphPreset, HOLD};
 pub use id::{DraftId, MaterialId, SegmentId, TrackId};
 pub use keyframe::{
     ADJUST_KEYS, ALPHA_KEY, CANVAS_COLOR_KEYS, CHROMA_SHADOW_KEYS, CHROMA_STRENGTH_KEYS,

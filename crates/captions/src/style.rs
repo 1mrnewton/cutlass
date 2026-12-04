@@ -483,14 +483,74 @@ impl CaptionStyle {
     /// `font_size` pixels: one held value each.
     #[must_use]
     pub fn styles(&self, font_size: f64) -> RangeStyles {
+        self.styles_in(font_size, None)
+    }
+
+    /// The colour the style marks its words in, as red, green and blue:
+    /// the first box or ink among its looks that is a hue of its own
+    /// rather than a white, a grey or a black. `None` for a style that
+    /// marks by size, place or opacity alone.
+    #[must_use]
+    pub fn accent(&self) -> Option<[f64; 3]> {
+        let keyword = self.keyword.unwrap_or(self.reading);
+        let line = self.line.unwrap_or(PLAIN);
+        [
+            self.reading.background,
+            self.reading.color,
+            keyword.color,
+            keyword.background,
+            line.background,
+            line.color,
+            self.read.color,
+            self.unread.color,
+        ]
+        .into_iter()
+        .find(|color| hued(*color))
+        .map(|[red, green, blue, _]| [red, green, blue])
+    }
+
+    /// [`Self::styles`] with the style's [`Self::accent`] drawn as `accent`
+    /// wherever a look uses it, each use keeping its own opacity. A style
+    /// with no accent, or no `accent` given, is drawn as it is.
+    #[must_use]
+    pub fn styles_in(&self, font_size: f64, accent: Option<[f64; 3]>) -> RangeStyles {
+        let swap = self.accent().zip(accent);
+        let look = |look: WordLook| match swap {
+            Some((from, to)) => WordLook {
+                color: recolored(look.color, from, to),
+                background: recolored(look.background, from, to),
+                ..look
+            },
+            None => look,
+        };
         let keyword = self.keyword.unwrap_or(self.reading);
         RangeStyles {
-            unread: curves(self.unread, font_size),
-            reading: curves(self.reading, font_size),
-            read: curves(self.read, font_size),
-            keyword: curves(keyword, font_size),
-            line: self.line.map(|look| curves(look, font_size)),
+            unread: curves(look(self.unread), font_size),
+            reading: curves(look(self.reading), font_size),
+            read: curves(look(self.read), font_size),
+            keyword: curves(look(keyword), font_size),
+            line: self.line.map(|line| curves(look(line), font_size)),
         }
+    }
+}
+
+/// How far apart a colour's channels must be for it to be a hue.
+const HUE_SPREAD: f64 = 0.15;
+
+/// Whether `color` shows and is a hue of its own, not a white, grey or
+/// black.
+fn hued([red, green, blue, alpha]: [f64; 4]) -> bool {
+    let most = red.max(green).max(blue);
+    let least = red.min(green).min(blue);
+    alpha > 0.0 && most - least > HUE_SPREAD
+}
+
+/// `color` as `to` when it is `from`, keeping its own opacity.
+fn recolored(color: [f64; 4], from: [f64; 3], to: [f64; 3]) -> [f64; 4] {
+    if color[..3] == from {
+        [to[0], to[1], to[2], color[3]]
+    } else {
+        color
     }
 }
 
@@ -709,6 +769,71 @@ mod tests {
         assert!((rise.reading.sample(5).unwrap().position_y + 15.0).abs() < 1e-9);
         let highlight = caption_style("highlight").unwrap().styles(64.0);
         assert_eq!(highlight.reading.sample(0).unwrap().background.alpha, 1.0);
+    }
+
+    #[test]
+    fn a_style_names_the_colour_it_marks_words_in() {
+        let rgb = |color: [f64; 4]| Some([color[0], color[1], color[2]]);
+        // An ink, a box behind the word, and a new word's colour.
+        assert_eq!(caption_style("karaoke").unwrap().accent(), rgb(YELLOW));
+        assert_eq!(caption_style("highlight").unwrap().accent(), rgb(YELLOW));
+        assert_eq!(caption_style("new-word").unwrap().accent(), rgb(ORANGE));
+        // The spoken colour comes before a keyword's own.
+        assert_eq!(
+            caption_style("keyword-punch").unwrap().accent(),
+            rgb(YELLOW)
+        );
+        // A near-black box is not a hue, so the ink over it is the accent.
+        assert_eq!(caption_style("pill").unwrap().accent(), rgb(YELLOW));
+        // Size and opacity alone are no accent.
+        for plain in ["classic", "word-by-word", "focus"] {
+            assert_eq!(caption_style(plain).unwrap().accent(), None, "{plain}");
+        }
+    }
+
+    #[test]
+    fn an_accent_replaces_the_styles_own_and_nothing_else() {
+        let green = [0.0, 1.0, 0.0];
+        let is_green = |color: crate::Rgba| (color.red, color.green, color.blue) == (0.0, 1.0, 0.0);
+
+        // An ink: the spoken and the read word both take it.
+        let karaoke = caption_style("karaoke").unwrap();
+        let tinted = karaoke.styles_in(64.0, Some(green));
+        assert!(is_green(tinted.reading.sample(0).unwrap().color));
+        assert!(is_green(tinted.read.sample(0).unwrap().color));
+        assert_eq!(tinted.unread, karaoke.styles(64.0).unread);
+
+        // A box: the box takes it, the dark ink over it stays.
+        let highlight = caption_style("highlight").unwrap();
+        let own = highlight.styles(64.0).reading.sample(0).unwrap();
+        let boxed = highlight
+            .styles_in(64.0, Some(green))
+            .reading
+            .sample(0)
+            .unwrap();
+        assert!(is_green(boxed.background));
+        assert_eq!(boxed.background.alpha, own.background.alpha);
+        assert_eq!(boxed.color, own.color);
+
+        // A keyword's own colour is not the accent, so it stays.
+        let punch = caption_style("keyword-punch").unwrap();
+        let tinted = punch.styles_in(64.0, Some(green));
+        assert!(is_green(tinted.reading.sample(0).unwrap().color));
+        assert_eq!(tinted.keyword, punch.styles(64.0).keyword);
+
+        // A use of the accent keeps its own opacity.
+        let faint = CaptionStyle {
+            read: ink([YELLOW[0], YELLOW[1], YELLOW[2], 0.4]),
+            ..*karaoke
+        };
+        let read = faint.styles_in(64.0, Some(green)).read.sample(0).unwrap();
+        assert!(is_green(read.color));
+        assert_eq!(read.color.alpha, 0.4);
+
+        // No accent given, or a style with none, draws as it did.
+        assert_eq!(karaoke.styles_in(64.0, None), karaoke.styles(64.0));
+        let classic = caption_style("classic").unwrap();
+        assert_eq!(classic.styles_in(64.0, Some(green)), classic.styles(64.0));
     }
 
     #[test]

@@ -254,6 +254,9 @@ set_shape_shadow: Cast a shape shadow in color "#rrggbb" (empty keeps its color)
 set_shape_softness: Fade a shape's edge out over softness canvas pixels, 0 to 512, blurring its fill, stroke and shadow alike; 0 makes the edge hard again. A filled circle with a large softness is a soft glow: add blend-screen with set_blend for light.
 {"op":"set_shape_softness","segment_id":"shape-1","softness":120.0}
 
+set_shape_trim: Draw only part of a shape's stroke: from start to end of its outline, each 0 to 1 measured from the outline's first point (a line's or a pen path's first point; a rectangle's top left, running clockwise), moved along by offset outline lengths (any amount, it wraps round; left out is 0). The fill is not cut, and an arrow's head sits where the drawn part ends. start 0 and end 1 draw all of it again. To make a line draw itself on, key the end with key_values: KFTypeShapeTrimEnd 0 at the start and 1 where it should be finished (KFTypeShapeTrimStart and KFTypeShapeTrimOffset key the same way; keying start 0 to 1 afterwards wipes it off from its tail).
+{"op":"set_shape_trim","segment_id":"shape-1","start":0.0,"end":0.5,"offset":0.0}
+
 add_effect: Place the bundled effect effect_id, "recipe/<name>" such as recipe/shake, recipe/vhs or recipe/zoom-pulse, from start for duration (microseconds) on effect lane track_id, made when missing, with new ids segment_id and material_id; it runs over every row under its lane, pictures, titles and shapes alike (the top row is drawn last), and bind_effect narrows it to one clip.
 {"op":"add_effect","track_id":"fx","segment_id":"fx-2","material_id":"fx-2-effect","start":2000000,"duration":2000000,"effect_id":"recipe/vhs"}
 

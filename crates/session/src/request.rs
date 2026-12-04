@@ -643,6 +643,16 @@ pub enum Request {
         segment_id: SegmentId,
         softness: f64,
     },
+    /// Draw only the part of the shape's stroke from `start` to `end` of
+    /// its outline, each 0 to 1 from the outline's first point, moved
+    /// along by `offset` outline lengths. 0 to 1 draws all of it.
+    SetShapeTrim {
+        segment_id: SegmentId,
+        start: f64,
+        end: f64,
+        #[serde(default)]
+        offset: f64,
+    },
     /// Place the bundled effect `effect_id`, such as `recipe/shake`, from
     /// `start` for `duration`. `track_id` is created as an effect row when
     /// it is missing.

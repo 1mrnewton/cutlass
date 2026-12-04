@@ -853,9 +853,11 @@ pub(crate) fn recipe_marks(
                 None => None,
             };
             let offset = Micros(time.0.saturating_sub(segment.target.start.0));
-            let stored = match draft.materials.get(segment.material_id.as_str()) {
-                Some(MaterialRef::VideoEffect(effect)) => cutlass_effects::stored_controls(effect),
-                _ => std::collections::BTreeMap::new(),
+            let (stored, fit) = match draft.materials.get(segment.material_id.as_str()) {
+                Some(MaterialRef::VideoEffect(effect)) => {
+                    (cutlass_effects::stored_controls(effect), effect.cutlass_fit)
+                }
+                _ => (std::collections::BTreeMap::new(), false),
             };
             let controls = cutlass_effects::keyed_controls(
                 recipe,
@@ -864,7 +866,11 @@ pub(crate) fn recipe_marks(
                 &draft.keyframe_graph_list,
                 time,
             );
-            let mut steps = recipe.steps_with(offset, &controls);
+            let mut steps = if fit {
+                recipe.steps_fitted(offset, segment.target.duration, &controls)
+            } else {
+                recipe.steps_with(offset, &controls)
+            };
             if bound.is_some() {
                 keep_clip_alpha(&mut steps);
             }

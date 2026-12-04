@@ -2974,6 +2974,29 @@ mod recipe_tests {
     }
 
     #[test]
+    fn a_fitted_effect_runs_its_keys_over_its_own_clip() {
+        let mut draft = with_effect("recipe/blur-in");
+        // The effect clip is a quarter second long, from 0.5 s.
+        draft.tracks[0].segments[0].target.duration = Micros(250_000);
+        let radius = |draft: &Draft, time: i64| {
+            layers(draft, time)
+                .layers
+                .iter()
+                .find_map(|layer| match &layer.source {
+                    GpuSource::Effect(steps, _) => Some(steps[0].values[0]),
+                    _ => None,
+                })
+                .expect("the effect")
+        };
+        // On its own clock it is still blurred near the clip's end.
+        assert!(radius(&draft, 740_000) > 0.02);
+        draft.materials.video_effects[0].cutlass_fit = true;
+        assert!((radius(&draft, 500_000) - 0.04).abs() < 1e-6);
+        assert!((radius(&draft, 625_000) - 0.02).abs() < 1e-6);
+        assert!(radius(&draft, 749_999) < 1e-3, "sharp as the clip ends");
+    }
+
+    #[test]
     fn a_bound_flash_keeps_its_clips_see_through_parts_and_an_unbound_one_covers() {
         let cover = |steps: &[cutlass_effects::Step]| {
             steps

@@ -16920,6 +16920,7 @@ mod tests {
             Key::StrokeWidth,
             Key::StrokeOpacity,
             Key::Corners,
+            Key::TrimEnd,
         ] {
             assert!(times(&desktop, other).is_empty(), "{other:?}");
         }
@@ -16930,6 +16931,21 @@ mod tests {
         assert!((shape.global_alpha - 0.6).abs() < 1e-6);
         assert!((shape.border_width - 10.0).abs() < 1e-6);
         assert_eq!(shape.color, "#ff0000");
+
+        // The stroke draws on: its trim end keyed 0 here and 1 a second on,
+        // the start stored.
+        desktop.set_shape_trim(0.2, 0.0, 0.0).unwrap();
+        desktop
+            .toggle_setting_key(KeyedSetting::ShapeStyle(Key::TrimEnd))
+            .unwrap();
+        desktop.seek(Micros(2_000_000));
+        desktop.set_shape_trim(0.2, 1.0, 0.0).unwrap();
+        assert_eq!(times(&desktop, Key::TrimEnd).len(), 2);
+        assert!(times(&desktop, Key::TrimStart).is_empty());
+        desktop.seek(Micros(1_500_000));
+        let trim = desktop.shape().unwrap().stroke_trim();
+        assert!((trim.end - 0.5).abs() < 1e-6, "{trim:?}");
+        assert!((trim.start - 0.2).abs() < 1e-9);
     }
 
     #[test]

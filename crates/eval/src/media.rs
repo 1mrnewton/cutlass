@@ -2039,13 +2039,13 @@ pub(crate) fn flat_place(
 ) -> Option<Affine> {
     let (pw, ph) = picture;
     let (cw, ch) = canvas;
-    if transform.geometry_identity {
-        if pw == cw && ph == ch {
+    if transform.geometry_identity && transform.fits(picture, canvas) {
+        let (dw, dh) = transform.drawn_size(picture, canvas)?;
+        if (pw, ph) == canvas && (dw, dh) == canvas {
             return Some(Affine::IDENTITY);
         }
         // Stamped at the floored center, each canvas pixel center on the
         // matching point of the picture.
-        let (dw, dh) = transform.drawn_size(picture, canvas)?;
         let x0 = f64::from((cw - dw) / 2);
         let y0 = f64::from((ch - dh) / 2);
         let kx = f64::from(pw) / f64::from(dw);
@@ -2178,18 +2178,21 @@ fn shape_frame(
 
 impl PictureTransform {
     /// Keep the picture's own size at scale 1: a title, whose raster is cut
-    /// tight around its glyphs. A picture larger than the canvas still
-    /// shrinks to fit.
+    /// tight around its glyphs, or a shape. It keeps that size past the
+    /// canvas's edges too, so a title or a shape larger than the canvas is
+    /// cut by the canvas, not shrunk to fit it.
     pub(crate) const fn native(mut self) -> Self {
         self.native = true;
         self
     }
 
     /// A native picture drawn with `density` pixels to each drawn pixel,
-    /// so a title scaled up keeps sharp edges. Below 1 counts as 1.
+    /// so a title scaled up keeps sharp edges. Below 1 is a picture drawn
+    /// coarser than it is shown, as a shape too large for a whole picture
+    /// is; not a positive number counts as 1.
     pub(crate) fn dense(mut self, density: f64) -> Self {
-        self.density = if density.is_finite() {
-            density.max(1.0)
+        self.density = if density.is_finite() && density > 0.0 {
+            density
         } else {
             1.0
         };
@@ -2197,17 +2200,21 @@ impl PictureTransform {
     }
 
     /// The size the picture is drawn at scale 1. Media fits inside the
-    /// canvas, keeping its shape.
+    /// canvas, keeping its shape; a native picture keeps its own size.
     fn drawn_size(self, picture: (u32, u32), canvas: (u32, u32)) -> Option<(u32, u32)> {
         let (pw, ph) = picture;
         if self.native && pw > 0 && ph > 0 {
             let own = |edge: u32| round_edge(f64::from(edge) / self.density).unwrap_or(1);
-            let (w, h) = (own(pw), own(ph));
-            if w <= canvas.0 && h <= canvas.1 {
-                return Some((w, h));
-            }
+            return Some((own(pw), own(ph)));
         }
         contain_size(pw, ph, canvas.0, canvas.1)
+    }
+
+    /// Whether the picture at scale 1 fits inside the canvas, so it can be
+    /// stamped at the canvas's floored middle.
+    fn fits(self, picture: (u32, u32), canvas: (u32, u32)) -> bool {
+        self.drawn_size(picture, canvas)
+            .is_some_and(|(w, h)| w <= canvas.0 && h <= canvas.1)
     }
 
     /// The pivot in pixels from the middle of a picture drawn `fitted` wide
@@ -2497,7 +2504,8 @@ pub(crate) fn place_with(
         };
         return sample_projective(canvas_w, canvas_h, &picture, map, transform.opacity);
     }
-    if transform.geometry_identity {
+    let size = (picture.width(), picture.height());
+    if transform.geometry_identity && transform.fits(size, (canvas_w, canvas_h)) {
         let sample = place(canvas_w, canvas_h, picture, transform);
         return if transform.opacity == 255 {
             sample
@@ -2562,12 +2570,12 @@ fn pixel_at(width: u32, x: u32, y: u32) -> Option<usize> {
 fn place(canvas_w: u32, canvas_h: u32, picture: CpuBytes, transform: PictureTransform) -> Sample {
     let src_w = picture.width();
     let src_h = picture.height();
-    if src_w == canvas_w && src_h == canvas_h {
-        return Sample::Ready(Picture::Cpu(picture));
-    }
     let Some((draw_w, draw_h)) = transform.drawn_size((src_w, src_h), (canvas_w, canvas_h)) else {
         return Sample::Miss;
     };
+    if (src_w, src_h) == (canvas_w, canvas_h) && (draw_w, draw_h) == (canvas_w, canvas_h) {
+        return Sample::Ready(Picture::Cpu(picture));
+    }
     let Some(pixels) = crate::sample::scale_placed(src_w, src_h, picture.rgba(), draw_w, draw_h)
     else {
         return Sample::Miss;

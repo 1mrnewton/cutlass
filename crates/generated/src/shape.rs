@@ -20,8 +20,11 @@ use cutlass_lottie::{
 };
 use cutlass_model::{MaterialShape, SHAPE_ARROW, SHAPE_LINE};
 
-/// The widest or tallest picture a shape is drawn into.
-pub const MAX_SHAPE_EDGE: f64 = 2_048.0;
+/// The widest or tallest picture a shape is drawn into. A shape whose
+/// picture would be larger is drawn at a lower density and shown at its
+/// own size, a little softer. Every GPU the renderers run on takes a
+/// texture this large.
+pub const MAX_SHAPE_EDGE: f64 = 4_096.0;
 /// A quarter circle's handle length as a part of its radius.
 const ARC_HANDLE: f64 = 0.552_284_7;
 /// A miter reaches at most this many half widths past its corner.

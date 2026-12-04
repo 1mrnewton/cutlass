@@ -470,6 +470,81 @@ mod tests {
         );
     }
 
+    /// A red `size` rectangle on a `canvas` sized draft, its clip moved
+    /// `x` half canvas widths right.
+    fn wide_shape(canvas: (i32, i32), size: (f64, f64), x: f64) -> Draft {
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = canvas.0;
+        draft.canvas_config.height = canvas.1;
+        let mut shape = cutlass_model::MaterialShape::preset(
+            "wide".into(),
+            cutlass_model::ShapeKind::Rectangle,
+            size.0,
+            size.1,
+        );
+        shape.color = "#ff0000".to_owned();
+        draft.materials.shapes.push(shape);
+        let mut row = Track::main("stickers");
+        row.kind = TrackType::Sticker;
+        let mut segment = Segment::new("shape", "wide", TimeRange::new(0, 1_000_000));
+        segment.clip.transform.x = x;
+        row.segments.push(segment);
+        draft.tracks.push(row);
+        draft
+    }
+
+    /// The first and last red columns of row `y`, and how many rows of
+    /// column `x` are red, on a canvas `width` wide.
+    fn red_extent(rgba: &[u8], width: usize, (x, y): (usize, usize)) -> (usize, usize, usize) {
+        let red = |x: usize, y: usize| rgba[(y * width + x) * 4] > 128;
+        let columns: Vec<usize> = (0..width).filter(|&column| red(column, y)).collect();
+        let rows = rgba.len() / 4 / width;
+        let tall = (0..rows).filter(|&row| red(x, row)).count();
+        (
+            columns.first().copied().unwrap_or(0),
+            columns.last().copied().unwrap_or(0),
+            tall,
+        )
+    }
+
+    #[test]
+    fn a_shape_larger_than_the_canvas_keeps_its_size_past_the_edge() {
+        let mut clips = OpenClips::new();
+        // 600 by 100 on a 400 by 200 canvas, moved 150 pixels left: its
+        // right edge is at 200 - 150 + 300 = 350, and it is still 100 tall.
+        let draft = wide_shape((400, 200), (600.0, 100.0), -0.75);
+        let drawn = cpu(&draft, 0, &mut clips, 0);
+        let (left, right, tall) = red_extent(&drawn, 400, (200, 100));
+        assert_eq!((left, right, tall), (0, 349, 100));
+        // Taller than the canvas, it is cut top and bottom, not shrunk.
+        let draft = wide_shape((400, 200), (100.0, 300.0), 0.0);
+        let drawn = cpu(&draft, 0, &mut clips, 1);
+        assert_eq!(red_extent(&drawn, 400, (200, 100)), (150, 249, 200));
+    }
+
+    #[test]
+    fn a_shape_past_the_largest_picture_is_drawn_coarser_at_its_own_size() {
+        let edge = cutlass_generated::MAX_SHAPE_EDGE;
+        let wide = 1.5 * edge;
+        let shape = cutlass_model::MaterialShape::preset(
+            "wide".into(),
+            cutlass_model::ShapeKind::Rectangle,
+            wide,
+            100.0,
+        );
+        let (width, _, _, drawn) = cutlass_generated::shape_picture(&shape, 1.0).unwrap();
+        assert!(f64::from(width) <= edge && drawn < 1.0, "{width} {drawn}");
+        // Moved so its right edge, half its width right of its middle,
+        // lands 300 pixels into the 400 pixel canvas.
+        let x = (300.0 - 200.0 - wide / 2.0) / 200.0;
+        let draft = wide_shape((400, 200), (wide, 100.0), x);
+        let drawn = cpu(&draft, 0, &mut OpenClips::new(), 0);
+        let (left, right, tall) = red_extent(&drawn, 400, (100, 100));
+        assert_eq!(left, 0);
+        assert!(right.abs_diff(299) <= 1, "{right}");
+        assert!(tall.abs_diff(100) <= 2, "{tall}");
+    }
+
     #[test]
     fn a_mask_on_a_shape_is_measured_against_the_shape() {
         let mut draft = Draft::empty("draft");

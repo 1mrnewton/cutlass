@@ -224,7 +224,7 @@ add_shape: Place a new 320 by 320 pixel shape from start for duration (microseco
 draw_shape: Place a pen-drawn shape through 2 to 1024 points from start for duration (microseconds) on sticker lane track_id; each point has at [x, y] in canvas pixels from the canvas middle with y up, handle_in and handle_out as offsets from it ([0,0] for a corner), and round (ignored, stored as 0); closed true fills it, false is a line; the clip sits where the drawing is.
 {"op":"draw_shape","track_id":"shapes","segment_id":"pen-1","material_id":"pen-1-shape","start":3000000,"duration":3000000,"points":[{"at":[-100.0,-100.0],"handle_in":[0.0,0.0],"handle_out":[0.0,0.0],"round":0.0},{"at":[100.0,-100.0],"handle_in":[0.0,0.0],"handle_out":[0.0,0.0],"round":0.0},{"at":[0.0,100.0],"handle_in":[0.0,0.0],"handle_out":[0.0,0.0],"round":0.0}],"closed":true}
 
-set_shape_size: Make a shape width by height canvas pixels, each 1 to 8192 (a line keeps no height); its points stretch, its scale stays.
+set_shape_size: Make a shape width by height canvas pixels, each 1 to 8192 (a line keeps no height); its points stretch, its scale stays. A shape larger than the canvas keeps its size and is cut by the canvas edge, so a shape can be keyed wider than the canvas directly.
 {"op":"set_shape_size","segment_id":"shape-1","width":400.0,"height":300.0}
 
 apply_grade: Give each clip of to the colour work of from in place of its own: its Adjust sliders, HSL, curves, wheels and LUT, each copy named from material_ids in turn (one fresh id per part per clip, so a clip with 3 parts onto 2 clips needs 6). The other clips' own colour keys come off; a colour mask stays with its clip. Clips on locked rows are passed over.

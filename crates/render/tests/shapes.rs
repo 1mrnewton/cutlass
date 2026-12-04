@@ -1,0 +1,111 @@
+//! Shapes draw the same frame on the GPU path as on the CPU: one larger
+//! than the canvas, and one smeared by its move blur.
+
+#![cfg(test)]
+
+use cutlass_eval::{Micros, OpenClips, ReaderFactory, Snapshot};
+use cutlass_model::{Draft, MaterialShape, Segment, ShapeKind, TimeRange, Track, TrackType};
+use cutlass_render::Renderer;
+use cutlass_renderer_software::SoftwareDevice;
+
+const WIDTH: u32 = 96;
+const HEIGHT: u32 = 64;
+
+fn renderer() -> Option<Renderer> {
+    let renderer = Renderer::for_test().expect("a GPU is required");
+    if renderer.is_none() {
+        eprintln!("skipped: no GPU");
+    }
+    renderer
+}
+
+/// A grey canvas with an orange `kind` shape `size` canvas pixels on a
+/// sticker row.
+fn with_shape(kind: ShapeKind, size: (f64, f64)) -> Draft {
+    let mut draft = Draft::empty("draft");
+    draft.canvas_config.width = WIDTH as i32;
+    draft.canvas_config.height = HEIGHT as i32;
+    draft.canvas_config.background = Some("#808080".to_owned());
+    let mut shape = MaterialShape::preset("shape".into(), kind, size.0, size.1);
+    shape.color = "#e08a2c".to_owned();
+    draft.materials.shapes.push(shape);
+    let mut row = Track::main("shapes");
+    row.kind = TrackType::Sticker;
+    row.segments
+        .push(Segment::new("clip", "shape", TimeRange::new(0, 1_000_000)));
+    draft.tracks.insert(0, row);
+    draft
+}
+
+/// The frame on both paths: the GPU's, then the CPU's.
+fn both(renderer: &Renderer, draft: &Draft, time: i64) -> (Vec<u8>, Vec<u8>) {
+    let media = ReaderFactory::new();
+    let snapshot = Snapshot::new(draft);
+    let mut device = SoftwareDevice::new();
+    let mut clips = OpenClips::new();
+    let cpu = cutlass_eval::frame(&snapshot, Micros(time), &mut device, &media, &mut clips, 0)
+        .expect("cpu frame");
+    let layers = cutlass_eval::layers_in(
+        &snapshot,
+        Micros(time),
+        &mut device,
+        &media,
+        &mut clips,
+        0,
+        None,
+    )
+    .expect("layers");
+    let canvas = renderer.canvas(WIDTH, HEIGHT).expect("canvas");
+    renderer.draw_frame(&canvas, &layers).expect("draw");
+    (renderer.read(&canvas).expect("read"), cpu.rgba)
+}
+
+/// Every byte within two of the CPU's and nearly all within one.
+fn agree(label: &str, gpu: &[u8], cpu: &[u8]) {
+    assert_eq!(gpu.len(), cpu.len(), "{label}");
+    let mut near = 0;
+    for (index, (a, b)) in gpu.iter().zip(cpu).enumerate() {
+        let off = a.abs_diff(*b);
+        assert!(
+            off <= 2,
+            "{label}: byte {index} (pixel {}, {}) is {a} on the GPU and {b} on the CPU",
+            (index / 4) as u32 % WIDTH,
+            (index / 4) as u32 / WIDTH,
+        );
+        near += usize::from(off <= 1);
+    }
+    assert!(
+        near * 100 >= gpu.len() * 98,
+        "{label}: {near} bytes within one"
+    );
+}
+
+/// How many pixels of column `x` are the shape's orange.
+fn orange_rows(rgba: &[u8], x: u32) -> usize {
+    (0..HEIGHT)
+        .filter(|y| {
+            let at = ((y * WIDTH + x) * 4) as usize;
+            rgba[at] > 200 && rgba[at + 2] < 80
+        })
+        .count()
+}
+
+#[test]
+fn a_shape_larger_than_the_canvas_draws_the_same_and_at_its_own_size() {
+    let Some(renderer) = renderer() else {
+        return;
+    };
+    // 160 by 40 on a 96 by 64 canvas, and moved off the middle: cut by the
+    // canvas, not shrunk to fit.
+    let mut draft = with_shape(ShapeKind::Rectangle, (160.0, 40.0));
+    draft.tracks[0].segments[0].clip.transform.x = 0.3;
+    let (gpu, cpu) = both(&renderer, &draft, 0);
+    agree("wide", &gpu, &cpu);
+    assert_eq!(orange_rows(&cpu, 48), 40);
+    // A circle taller than the canvas, turned and scaled.
+    let mut draft = with_shape(ShapeKind::Circle, (90.0, 120.0));
+    draft.tracks[0].segments[0].clip.rotation = 20.0;
+    draft.tracks[0].segments[0].uniform_scale.value = 1.2;
+    let (gpu, cpu) = both(&renderer, &draft, 0);
+    agree("tall", &gpu, &cpu);
+}

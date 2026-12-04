@@ -654,6 +654,15 @@ pub enum Request {
         segment_id: SegmentId,
         softness: f64,
     },
+    /// Light the outside of the shape with a `color` glow, its filled
+    /// outline blurred `radius` canvas pixels (0 to 2048) at `opacity`,
+    /// kept outside the outline. A radius or an opacity of 0 takes it off.
+    SetShapeGlow {
+        segment_id: SegmentId,
+        color: String,
+        radius: f64,
+        opacity: f64,
+    },
     /// Blur what is drawn behind the shape, inside its outline, as frosted
     /// glass does: `frost` 0 for none, 1 as the Frosted effect blurs, up
     /// to 3.

@@ -274,6 +274,23 @@ impl Shell {
         self.apply_requests(&requests)
     }
 
+    /// Glow round the outside of the selected shape; a radius or an opacity
+    /// of 0 takes the glow off.
+    pub fn set_shape_glow(
+        &mut self,
+        color: &str,
+        radius: f64,
+        opacity: f64,
+    ) -> Result<(), ShellError> {
+        let segment_id = self.shape_segment()?;
+        self.apply(Request::SetShapeGlow {
+            segment_id,
+            color: color.to_owned(),
+            radius,
+            opacity,
+        })
+    }
+
     /// Draw the selected shape's stroke with `cap` ends and `join` corners.
     pub fn set_shape_stroke_ends(
         &mut self,

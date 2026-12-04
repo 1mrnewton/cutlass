@@ -36,6 +36,13 @@ const MITER_LIMIT: f64 = 4.0;
 /// draw.
 #[must_use]
 pub fn shape_scene(material: &MaterialShape, density: f64) -> Option<(Scene, f64)> {
+    scene(material, density, false)
+}
+
+/// [`shape_scene`], or with `silhouette` the shape's outline filled and
+/// its stroke, both opaque white, with no shadow, in a picture the same
+/// size: what its glow spreads from and is kept out of.
+fn scene(material: &MaterialShape, density: f64, silhouette: bool) -> Option<(Scene, f64)> {
     let points = material.points();
     if points.len() < 2 {
         return None;
@@ -51,6 +58,12 @@ pub fn shape_scene(material: &MaterialShape, density: f64) -> Option<(Scene, f64
     if fill.is_none() && stroke_paint.is_none() {
         return None;
     }
+    let (fill, stroke_paint) = if silhouette {
+        let white = [1.0, 1.0, 1.0, 1.0];
+        ((!open).then_some(white), stroke_paint.map(|_| white))
+    } else {
+        (fill, stroke_paint)
+    };
     let width = stroke.unwrap_or(0.0);
     let head = arrow.then(|| arrow_head(width));
     let shadow = (material.shadow_alpha > 0.0)
@@ -146,7 +159,7 @@ pub fn shape_scene(material: &MaterialShape, density: f64) -> Option<(Scene, f64
 
     let (pw, ph) = (pw as u32, ph as u32);
     let mut items = Vec::new();
-    if let Some(color) = shadow {
+    if let Some(color) = shadow.filter(|_| !silhouette) {
         let radians = material.shadow_angle.to_radians();
         // The angle turns clockwise from the right, so 45 falls down and
         // to the right.
@@ -170,7 +183,8 @@ pub fn shape_scene(material: &MaterialShape, density: f64) -> Option<(Scene, f64
     }
     let (fill_part, stroke_part) = shape_edges([0.0, 0.0]);
     if let Some(color) = fill {
-        let gradient = material.fill_gradient.as_ref().and_then(|gradient| {
+        let gradient = material.fill_gradient.as_ref().filter(|_| !silhouette);
+        let gradient = gradient.and_then(|gradient| {
             let stops = gradient_stops(gradient, &material.color, material.global_alpha)?;
             let (low, high) = extent(&points);
             let corner = |at: [f64; 2]| {
@@ -285,16 +299,64 @@ fn trimmed_stroke(
 pub fn shape_picture(material: &MaterialShape, density: f64) -> Option<(u32, u32, Vec<u8>, f64)> {
     let (scene, drawn) = shape_scene(material, density)?;
     let mut bytes = cutlass_lottie::rasterize(&scene);
+    let (width, height) = (scene.width as usize, scene.height as usize);
     let radius = softness(material) * drawn;
     if radius >= 0.5 {
-        soften(
-            &mut bytes,
-            scene.width as usize,
-            scene.height as usize,
-            radius as f32,
-        );
+        soften(&mut bytes, width, height, radius as f32);
+    }
+    if let Some((color, spread)) = glow(material)
+        && let Some((outline, _)) = self::scene(material, drawn, true)
+    {
+        let cover = cutlass_lottie::rasterize(&outline);
+        glow_under(&mut bytes, &cover, (width, height), color, spread * drawn);
     }
     Some((scene.width, scene.height, bytes, drawn))
+}
+
+/// The glow's colour, its alpha the glow's opacity, and how far it
+/// spreads in canvas pixels; `None` for a shape with no glow, or one that
+/// would not show.
+fn glow(material: &MaterialShape) -> Option<([f32; 4], f64)> {
+    let glow = material.glow.as_ref()?;
+    let spread = glow.radius.min(cutlass_model::MAX_SHAPE_SOFTNESS);
+    let color = rgba(&glow.color, glow.opacity)?;
+    (spread.is_finite() && spread > 0.0).then_some((color, spread))
+}
+
+/// Draw a glow under the premultiplied picture `bytes`: the alpha of
+/// `cover`, the shape's filled outline, blurred `radius` picture pixels,
+/// kept only outside that outline, in straight `color`.
+fn glow_under(
+    bytes: &mut [u8],
+    cover: &[u8],
+    (width, height): (usize, usize),
+    color: [f32; 4],
+    radius: f64,
+) {
+    let inside: Vec<f32> = cover
+        .iter()
+        .skip(3)
+        .step_by(4)
+        .map(|&alpha| f32::from(alpha) / 255.0)
+        .collect();
+    let spread = cutlass_picture::blur_mask(&inside, width, height, radius as f32);
+    for ((pixel, inside), spread) in bytes
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(&inside)
+        .zip(spread)
+    {
+        let glow = spread * (1.0 - inside) * color[3];
+        let under = 1.0 - f32::from(pixel[3]) / 255.0;
+        for (channel, value) in pixel.iter_mut().enumerate() {
+            let tint = if channel == 3 { 1.0 } else { color[channel] };
+            let added = tint * glow * under * 255.0;
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let byte = (f32::from(*value) + added).round().clamp(0.0, 255.0) as u8;
+            *value = byte;
+        }
+    }
 }
 
 /// The shape's softness in canvas pixels, 0 when it has none.
@@ -368,7 +430,8 @@ fn picture_half(
     } else {
         0.0
     };
-    let margin = reach + fall + 1.5 * softness(material) + 1.0;
+    let spread = glow(material).map_or(0.0, |(_, spread)| spread);
+    let margin = reach + fall + 1.5 * softness(material).max(spread) + 1.0;
     let (low, high) = extent(points);
     (
         low[0].abs().max(high[0].abs()) + margin,
@@ -668,6 +731,12 @@ mod tests {
         (scene.width, scene.height, rasterize(&scene))
     }
 
+    /// The whole picture, softness and glow too.
+    fn pictured(shape: &MaterialShape) -> (u32, u32, Vec<u8>) {
+        let (width, height, bytes, _) = shape_picture(shape, 1.0).expect("a picture");
+        (width, height, bytes)
+    }
+
     fn pixel(picture: &(u32, u32, Vec<u8>), x: u32, y: u32) -> [u8; 4] {
         let at = ((y * picture.0 + x) * 4) as usize;
         [
@@ -889,6 +958,41 @@ mod tests {
         });
         let flat = drawn(&square);
         assert_eq!(pixel(&flat, 2, 21), pixel(&flat, 99, 21));
+    }
+
+    #[test]
+    fn a_glow_spreads_outside_a_ring_and_leaves_the_ring_sharp_and_its_middle_clear() {
+        let mut ring = MaterialShape::preset("ring".into(), ShapeKind::Circle, 200.0, 200.0);
+        ring.color = String::new();
+        ring.border_width = 6.0;
+        ring.border_color = "#ffffff".to_owned();
+        let bare = pictured(&ring);
+        ring.glow = Some(cutlass_model::ShapeGlow {
+            color: "#ff0000".to_owned(),
+            radius: 30.0,
+            opacity: 1.0,
+            ..cutlass_model::ShapeGlow::default()
+        });
+        let glowing = pictured(&ring);
+        // Room for the glow round the ring.
+        assert!(glowing.0 >= bare.0 + 80, "{} {}", glowing.0, bare.0);
+        let at = |picture: &(u32, u32, Vec<u8>), x: f64| {
+            let px = (f64::from(picture.0) / 2.0 + x).round() as u32;
+            pixel(picture, px, picture.1 / 2)
+        };
+        // The ring itself is as sharp and white as it was.
+        assert_eq!(at(&glowing, 100.0), at(&bare, 100.0));
+        // Red light outside it, fading out.
+        let near = at(&glowing, 112.0);
+        let far = at(&glowing, 150.0);
+        assert!(near[3] > 40 && near[0] > 40 && near[1] < 5, "{near:?}");
+        assert!(far[3] < near[3], "{far:?} {near:?}");
+        // And none inside, in the ring's middle.
+        assert_eq!(at(&glowing, 0.0)[3], 0);
+        assert_eq!(at(&glowing, 80.0)[3], 0);
+        // No opacity, no glow.
+        ring.glow.as_mut().unwrap().opacity = 0.0;
+        assert_eq!(pictured(&ring), bare);
     }
 
     #[test]

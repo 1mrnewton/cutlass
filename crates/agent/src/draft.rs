@@ -766,6 +766,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetShapeSoftness { .. } => "set_shape_softness",
         Request::SetShapeTrim { .. } => "set_shape_trim",
         Request::SetShapeFrost { .. } => "set_shape_frost",
+        Request::SetShapeGlow { .. } => "set_shape_glow",
         Request::AddEffect { .. } => "add_effect",
         Request::BindEffect { .. } => "bind_effect",
         Request::SetBlend { .. } => "set_blend",

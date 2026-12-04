@@ -219,6 +219,47 @@ pub fn set_shape_stroke(
     Ok(())
 }
 
+/// Glow round the outside of the shape in `color`, its outline blurred
+/// `radius` canvas pixels, at `opacity`; a radius or an opacity of 0 takes
+/// the glow off.
+pub fn set_shape_glow(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    color: &str,
+    radius: f64,
+    opacity: f64,
+) -> Result<(), EditError> {
+    let index = own_shape(draft, segment_id)?;
+    let color = shape_color(color)?;
+    if !(0.0..=cutlass_model::MAX_SHAPE_SOFTNESS).contains(&radius)
+        || !(0.0..=1.0).contains(&opacity)
+    {
+        return Err(EditError::ShapeStyle);
+    }
+    let shape = &mut draft.materials.shapes[index];
+    if radius == 0.0 || opacity == 0.0 {
+        shape.glow = None;
+        return Ok(());
+    }
+    let kept = shape.glow.take().unwrap_or_default();
+    let color = if color.is_empty() {
+        if kept.color.is_empty() {
+            "#ffffff".to_owned()
+        } else {
+            kept.color.clone()
+        }
+    } else {
+        color.to_owned()
+    };
+    shape.glow = Some(cutlass_model::ShapeGlow {
+        color,
+        radius,
+        opacity,
+        ..kept
+    });
+    Ok(())
+}
+
 /// Draw the stroke with `cap` ends and `join` corners. The flat end and
 /// the pointed corner, which a shape has by default, are stored as none.
 pub fn set_shape_stroke_ends(
@@ -511,6 +552,40 @@ mod tests {
         )
         .unwrap();
         assert_eq!(request, ends(StrokeCap::Square, StrokeJoin::Round));
+    }
+
+    #[test]
+    fn a_glow_is_stored_in_range_and_none_takes_it_off() {
+        let mut draft = placed(ShapeKind::Circle);
+        let seg = SegmentId::new("seg");
+        set_shape_glow(&mut draft, &seg, "#ffcc00", 40.0, 0.8).unwrap();
+        let glow = draft.materials.shapes[0].glow.clone().unwrap();
+        assert_eq!(
+            (glow.color.as_str(), glow.radius, glow.opacity),
+            ("#ffcc00", 40.0, 0.8)
+        );
+        // An empty colour keeps the one it has.
+        set_shape_glow(&mut draft, &seg, "", 60.0, 1.0).unwrap();
+        assert_eq!(
+            draft.materials.shapes[0].glow.as_ref().unwrap().color,
+            "#ffcc00"
+        );
+        let before = draft.clone();
+        for (color, radius, opacity) in [
+            ("#ffcc00", -1.0, 1.0),
+            ("#ffcc00", 2_049.0, 1.0),
+            ("#ffcc00", f64::NAN, 1.0),
+            ("#ffcc00", 10.0, 1.5),
+            ("yellow", 10.0, 1.0),
+        ] {
+            assert_eq!(
+                set_shape_glow(&mut draft, &seg, color, radius, opacity),
+                Err(EditError::ShapeStyle)
+            );
+        }
+        assert_eq!(draft, before);
+        set_shape_glow(&mut draft, &seg, "", 60.0, 0.0).unwrap();
+        assert_eq!(draft.materials.shapes[0].glow, None);
     }
 
     #[test]

@@ -34,6 +34,8 @@ const SECTIONS: [&str; 5] = [
 
 /// How much a shape frosts when Frost is switched on.
 const FROST_START: f64 = 1.0;
+/// How far a glow spreads when Glow is switched on, in canvas pixels.
+const GLOW_START: f64 = 40.0;
 /// How soft an edge is when Soft edge is switched on, in canvas pixels.
 const SOFT_START: f64 = 40.0;
 
@@ -95,6 +97,7 @@ pub(super) fn shape_panel(
         corners(shell, ui, state, &shape);
     }
     shadow(shell, ui, state, &shape);
+    outer_glow(shell, ui, state, &shape);
     soft_edge(shell, ui, state, &shape);
     // A line has no inside to frost.
     if !line {
@@ -201,6 +204,53 @@ fn trim(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &Mate
                 });
             }
         });
+    });
+}
+
+/// A soft light round the outside of the shape, which stays sharp.
+fn outer_glow(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, shape: &MaterialShape) {
+    let glow = shape.glow.clone();
+    let on = glow.is_some();
+    let header = section(ui, state, "shape-glow", "Glow", Some((on, true)), true);
+    if header.toggled || (header.reset && on) {
+        let (radius, opacity) = if on && header.toggled {
+            (0.0, 0.0)
+        } else {
+            (GLOW_START, 1.0)
+        };
+        send(shell, |shell| shell.set_shape_glow("", radius, opacity));
+    }
+    if !header.open {
+        return;
+    }
+    let glow = glow.unwrap_or_default();
+    let (color, radius, opacity) = (glow.color.clone(), glow.radius, glow.opacity);
+    body(ui, |ui| {
+        ui.add_enabled_ui(on, |ui| {
+            if let Some(picked) = color_row(ui, state, "shape-glow-color", "Color", &color) {
+                send(shell, |shell| {
+                    shell.set_shape_glow(&picked, radius, opacity)
+                });
+            }
+            let changed = slider(
+                ui,
+                state,
+                "shape-glow-radius",
+                "Size",
+                radius.round(),
+                1.0..=cutlass_model::MAX_SHAPE_SOFTNESS,
+                |v| format!("{v:.0}"),
+            );
+            if let Some(value) = changed {
+                send(shell, |shell| shell.set_shape_glow(&color, value, opacity));
+            }
+            if let Some(value) = percent(ui, state, "shape-glow-opacity", "Opacity", opacity) {
+                // 0 would take the glow off; the switch does that.
+                let value = value.max(0.01);
+                send(shell, |shell| shell.set_shape_glow(&color, radius, value));
+            }
+        });
+        ui.add_space(ROW_GAP);
     });
 }
 

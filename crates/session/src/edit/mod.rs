@@ -920,6 +920,12 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             segment_id,
             softness,
         } => shape::set_shape_softness(draft, segment_id, *softness),
+        Request::SetShapeGlow {
+            segment_id,
+            color,
+            radius,
+            opacity,
+        } => shape::set_shape_glow(draft, segment_id, color, *radius, *opacity),
         Request::SetShapeFrost { segment_id, frost } => {
             shape::set_shape_frost(draft, segment_id, *frost)
         }

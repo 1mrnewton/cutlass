@@ -190,6 +190,30 @@ pub struct MaterialShape {
         skip_serializing_if = "Option::is_none"
     )]
     pub stroke_join: Option<StrokeJoin>,
+    /// A soft light round the outside of the shape, drawn under it. None
+    /// is no glow.
+    #[serde(
+        default,
+        rename = "cutlass_glow",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub glow: Option<ShapeGlow>,
+    #[serde(flatten, default)]
+    pub rest: Map<String, Value>,
+}
+
+/// A glow round a shape: its outline, filled, blurred `radius` canvas
+/// pixels in `color` at `opacity`, and kept outside the outline, so a
+/// ring's middle stays clear and the shape itself stays sharp.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ShapeGlow {
+    /// `#rrggbb`.
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub radius: f64,
+    #[serde(default)]
+    pub opacity: f64,
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
 }
@@ -694,6 +718,24 @@ mod tests {
         assert_eq!(json["stops"][1]["later"], 1);
         let back: ShapeGradient = serde_json::from_value(json).unwrap();
         assert_eq!(back, stops);
+    }
+
+    #[test]
+    fn a_glow_is_kept_only_when_set_and_reads_back_with_later_fields() {
+        let mut ring = MaterialShape::preset("ring".into(), ShapeKind::Circle, 200.0, 200.0);
+        assert!(json_of(&ring).get("cutlass_glow").is_none());
+        ring.glow = Some(ShapeGlow {
+            color: "#ffffff".to_owned(),
+            radius: 40.0,
+            opacity: 0.8,
+            ..ShapeGlow::default()
+        });
+        let mut json = json_of(&ring);
+        assert_eq!(json["cutlass_glow"]["radius"], 40.0);
+        json["cutlass_glow"]["spread"] = serde_json::json!(0.2);
+        let back: MaterialShape = serde_json::from_value(json).unwrap();
+        assert_eq!(back.glow.as_ref().unwrap().rest["spread"], 0.2);
+        assert_eq!(json_of(&back)["cutlass_glow"]["spread"], 0.2);
     }
 
     #[test]

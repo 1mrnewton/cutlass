@@ -312,7 +312,7 @@ fn grouped<D: Device>(
 ) -> Result<Option<NestedPicture>, EvalError<D::Error>> {
     let canvas = (pass.width, pass.height);
     let (Some(pose), Ok(width), Ok(height)) = (
-        transform.group_pose(canvas),
+        transform.group_pose(canvas, segment.clip.space.on),
         i32::try_from(pass.width),
         i32::try_from(pass.height),
     ) else {

@@ -862,7 +862,7 @@ pub(crate) fn group_fill(
 ) -> Option<PictureTransform> {
     let pose = draft.group_pose?;
     let at = cutlass_model::camera_at(draft, time);
-    Some(PictureTransform::plain(u8::MAX).posed(pose, Camera::of(at, canvas)))
+    Some(PictureTransform::plain(u8::MAX).posed(pose, group_camera(pose, at, canvas)))
 }
 
 /// [`picture_transform`] for a clip of `draft` at `time`, seen by its
@@ -879,9 +879,17 @@ pub(crate) fn posed_transform(
     let at = cutlass_model::camera_at(draft, time);
     let transform = picture_transform(clip, uniform, canvas_w, canvas_h, at)?;
     Some(match draft.group_pose {
-        Some(pose) => transform.posed(pose, Camera::of(at, (canvas_w, canvas_h))),
+        Some(pose) => transform.posed(pose, group_camera(pose, at, (canvas_w, canvas_h))),
         None => transform,
     })
+}
+
+/// The camera that sees a flat clip in a frameless compound placed by
+/// `pose`: the one seeing the canvas, `at`, when the compound is in 3D;
+/// else the default, which leaves a clip on the canvas plane as it is
+/// flat, as the compound's own picture would be.
+fn group_camera(pose: GroupPose, at: Option<CameraAt>, canvas: (u32, u32)) -> Camera {
+    Camera::of(at.filter(|_| pose.in_space), canvas)
 }
 
 fn sin_cos(degrees: f64) -> (f64, f64) {
@@ -2311,8 +2319,9 @@ impl PictureTransform {
     /// canvas's x and y become the compound's edges, sized and flipped as
     /// it is, and depth goes along the compound's front, sized by its
     /// mean scale. Inside another frameless compound, that one's pose
-    /// after it. `None` for a compound scaled to nothing.
-    pub(crate) fn group_pose(self, canvas: (u32, u32)) -> Option<GroupPose> {
+    /// after it. `in_space` is whether the compound is in 3D itself.
+    /// `None` for a compound scaled to nothing.
+    pub(crate) fn group_pose(self, canvas: (u32, u32), in_space: bool) -> Option<GroupPose> {
         let (fw, fh) = self.drawn_size(canvas, canvas)?;
         let (ox, oy) = self.pivot_in((f64::from(fw), f64::from(fh)));
         // A clip in another frameless compound always has a depth.
@@ -2333,6 +2342,7 @@ impl PictureTransform {
         let own = GroupPose {
             linear: [0, 1, 2].map(|row| [x[row], y[row], n[row]]),
             offset: [0, 1, 2].map(|row| t[row] - ox * a[row] - oy * b[row]),
+            in_space,
         };
         let pose = self.pose.map_or(own, |outer| outer.after(&own));
         pose.is_finite().then_some(pose)

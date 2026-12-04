@@ -11,6 +11,10 @@ pub struct GroupPose {
     /// Rows of the 3 by 3 map.
     pub linear: [[f64; 3]; 3],
     pub offset: [f64; 3],
+    /// Whether the compound, or one it is drawn in, is in 3D: then its
+    /// flat clips are cards the camera sees, as the compound would be;
+    /// otherwise they stay flat on the canvas, as flat clips do.
+    pub in_space: bool,
 }
 
 impl GroupPose {
@@ -18,6 +22,7 @@ impl GroupPose {
     pub const IDENTITY: Self = Self {
         linear: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
         offset: [0.0; 3],
+        in_space: false,
     };
 
     /// Where `point` goes.
@@ -51,6 +56,7 @@ impl GroupPose {
         Self {
             linear: [0, 1, 2].map(|row| [columns[0][row], columns[1][row], columns[2][row]]),
             offset: self.apply(inner.offset),
+            in_space: self.in_space || inner.in_space,
         }
     }
 
@@ -75,6 +81,7 @@ mod tests {
         let pose = GroupPose {
             linear: [[0.0, -2.0, 0.0], [2.0, 0.0, 0.0], [0.0, 0.0, 2.0]],
             offset: [10.0, 0.0, 0.0],
+            in_space: false,
         };
         assert_eq!(pose.apply([1.0, 0.0, 0.0]), [10.0, 2.0, 0.0]);
         assert_eq!(pose.turn([1.0, 0.0, 0.0]), [0.0, 2.0, 0.0]);
@@ -87,14 +94,17 @@ mod tests {
         let outer = GroupPose {
             linear: [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
             offset: [5.0, 0.0, 0.0],
+            in_space: true,
         };
         let inner = GroupPose {
             linear: [[2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 2.0]],
             offset: [0.0, 1.0, 0.0],
+            in_space: false,
         };
         let both = outer.after(&inner);
         for point in [[1.0, 2.0, 3.0], [0.0, 0.0, 0.0], [-4.0, 1.5, 0.0]] {
             assert_eq!(both.apply(point), outer.apply(inner.apply(point)));
         }
+        assert!(both.in_space, "in 3D when either is");
     }
 }

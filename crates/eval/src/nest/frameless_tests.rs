@@ -213,3 +213,36 @@ fn a_frameless_compound_inside_another_takes_both_poses() {
     cut.tracks[0].segments[0].uniform_scale.value = 0.5;
     assert_eq!(at(&pixels(&cut), 28, 16), CLEAR);
 }
+
+#[test]
+fn a_flat_frameless_compound_keeps_its_flat_clips_flat_under_a_camera() {
+    // A camera moved right and in: it sees clips in 3D only. The flat
+    // square in a flat frameless compound stays put, as the compound's
+    // own picture would; in a compound in 3D it is a card the camera sees.
+    let with_camera = |mut draft: Draft| {
+        let mut row = Track::main("cameras");
+        row.kind = TrackType::Camera;
+        let mut camera = Segment::new("cam", "cam", TimeRange::new(0, 1_000_000));
+        camera.clip.space.on = true;
+        camera.clip.space.z = -0.5;
+        camera.clip.transform.x = 0.3;
+        row.segments.push(camera);
+        draft.tracks.insert(0, row);
+        draft.materials.cameras.push(cutlass_model::MaterialCamera {
+            id: "cam".into(),
+            ..cutlass_model::MaterialCamera::default()
+        });
+        draft
+    };
+    let flat = compound(square_at("child", 0.25), true);
+    let still = pixels(&flat);
+    assert_eq!(pixels(&with_camera(flat.clone())), still);
+    let mut card = flat;
+    card.tracks[0].segments[0].clip.space.on = true;
+    assert_eq!(
+        pixels(&card),
+        still,
+        "at rest the default camera sees it flat"
+    );
+    assert_ne!(pixels(&with_camera(card)), still);
+}

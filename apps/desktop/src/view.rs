@@ -15561,7 +15561,7 @@ mod tests {
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     // Tall enough for the credits and the first crates under them.
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 1000.0))),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 1400.0))),
                     events,
                     ..Default::default()
                 },
@@ -15622,7 +15622,7 @@ mod tests {
         // The title families are counted, and listed when asked for,
         // each with who made it and its license.
         assert!(
-            painted.contains("24 title families by other makers ship with the app"),
+            painted.contains("25 title families by other makers ship with the app"),
             "{painted}"
         );
         assert!(painted.contains("Show the title families"), "{painted}");

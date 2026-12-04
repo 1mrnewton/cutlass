@@ -58,18 +58,12 @@ pub fn draw_shape(
             [point.at, point.handle_in, point.handle_out]
                 .into_iter()
                 .all(|pair| finite(pair) && fits(pair))
+                && (0.0..=MAX_SIZE).contains(&point.round)
         })
     {
         return Err(EditError::ShapeStyle);
     }
-    let points: Vec<ShapePoint> = points
-        .iter()
-        .map(|point| ShapePoint {
-            round: 0.0,
-            ..*point
-        })
-        .collect();
-    let (shape, middle) = MaterialShape::drawn(MaterialId::new(ids[1]), &points, closed);
+    let (shape, middle) = MaterialShape::drawn(MaterialId::new(ids[1]), points, closed);
     let (width, height) = shape.size();
     // A path that never leaves one spot draws nothing.
     if width.max(height) < 1.0 || width > MAX_SIZE || height > MAX_SIZE {
@@ -401,7 +395,8 @@ mod tests {
         .unwrap();
         let shape = &draft.materials.shapes[0];
         assert_eq!(shape.size(), (480.0, 270.0));
-        assert_eq!(shape.roundness, vec![0.0; 3]);
+        // Each corner keeps its rounding.
+        assert_eq!(shape.roundness, vec![5.0; 3]);
         let segment = &draft.tracks[0].segments[0];
         assert_eq!(draft.tracks[0].kind, TrackType::Sticker);
         assert_eq!(segment.clip.transform.x, 0.75);
@@ -417,6 +412,28 @@ mod tests {
             false,
         );
         assert_eq!(refused, Err(EditError::ShapeStyle));
+        // A rounding that is not a distance is refused, and nothing lands.
+        let before = draft.clone();
+        for round in [-1.0, f64::NAN, f64::INFINITY] {
+            let bad = [
+                corner(0.0, 0.0),
+                ShapePoint {
+                    round,
+                    ..corner(50.0, 0.0)
+                },
+                corner(50.0, 50.0),
+            ];
+            let refused = draw_shape(
+                &mut draft,
+                &TrackId::new("row"),
+                ["seg3", "mat3"],
+                TimeRange::new(3_000_000, 1_000_000),
+                &bad,
+                false,
+            );
+            assert_eq!(refused, Err(EditError::ShapeStyle));
+        }
+        assert_eq!(draft, before);
     }
 
     #[test]

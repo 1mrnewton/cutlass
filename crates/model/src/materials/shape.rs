@@ -303,8 +303,10 @@ impl MaterialShape {
 
     /// A shape drawn with the pen through `points`, canvas pixels with y
     /// up from any origin. A closed path is filled grey; an open one is a
-    /// grey line. The points are moved so the drawing's bounds are centred
-    /// on the shape's middle; the second value is where that middle was.
+    /// grey line. Each point keeps its rounding, which rounds a sharp
+    /// corner (one with no handles) that has a side either way. The points
+    /// are moved so the drawing's bounds are centred on the shape's middle;
+    /// the second value is where that middle was.
     #[must_use]
     pub fn drawn(id: MaterialId, points: &[ShapePoint], closed: bool) -> (Self, [f64; 2]) {
         let ([low_x, low_y], [high_x, high_y]) = path_bounds(points, closed);
@@ -313,7 +315,7 @@ impl MaterialShape {
             id,
             kind: "shape".to_owned(),
             shape_type: if closed { SHAPE_CONTOUR } else { SHAPE_LINE },
-            roundness: vec![0.0; points.len()],
+            roundness: points.iter().map(|point| point.round).collect(),
             shape_size: vec![high_x - low_x, high_y - low_y],
             shape_scale: vec![1.0, 1.0],
             global_alpha: 1.0,

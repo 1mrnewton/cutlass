@@ -730,6 +730,42 @@ mod tests {
     }
 
     #[test]
+    fn a_pen_line_rounds_the_corner_its_point_asks_for() {
+        // An L: right 200, then down 200, its bend rounded by 100.
+        let corner = |x: f64, y: f64, round: f64| cutlass_model::ShapePoint {
+            at: [x, y],
+            round,
+            ..cutlass_model::ShapePoint::default()
+        };
+        let path = |round: f64| {
+            let points = [
+                corner(-100.0, 100.0, 0.0),
+                corner(100.0, 100.0, round),
+                corner(100.0, -100.0, 0.0),
+            ];
+            let (mut line, _) = MaterialShape::drawn("pen".into(), &points, false);
+            line.border_width = 8.0;
+            line.border_color = "#ffffff".to_owned();
+            drawn(&line)
+        };
+        let (sharp, round) = (path(0.0), path(100.0));
+        // The picture's middle is the L's middle; the bend is at its top
+        // right, 100 right and 100 up.
+        let at = |picture: &(u32, u32, Vec<u8>), x: f64, y: f64| {
+            let px = (f64::from(picture.0) / 2.0 + x).round() as u32;
+            let py = (f64::from(picture.1) / 2.0 - y).round() as u32;
+            pixel(picture, px, py)[3]
+        };
+        assert!(at(&sharp, 99.0, 99.0) > 200);
+        assert!(at(&round, 99.0, 99.0) < 20);
+        // The rounded bend passes inside the corner, along its arc.
+        let arc = 100.0 - 100.0 * std::f64::consts::FRAC_1_SQRT_2;
+        assert!(at(&round, 100.0 - arc, 100.0 - arc) > 200);
+        // Its ends are not rounded: the stroke still reaches both.
+        assert!(at(&round, -98.0, 100.0) > 200 && at(&round, 100.0, -98.0) > 200);
+    }
+
+    #[test]
     fn a_square_fills_grey_to_its_edge_and_no_further() {
         let square = MaterialShape::preset("s".into(), ShapeKind::Rectangle, 40.0, 40.0);
         let picture = drawn(&square);

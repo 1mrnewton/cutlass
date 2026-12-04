@@ -163,6 +163,7 @@ fn edit_cause(error: EditError) -> String {
             "a matte must be another picture clip on this timeline, on a clip with a picture"
                 .to_owned()
         }
+        EditError::Frameless => "only a compound clip can be drawn frameless".to_owned(),
         EditError::KeyTime => "a keyframe must be on its clip".to_owned(),
         EditError::NoKey => "no keyframe is there".to_owned(),
         EditError::KeyValue => "that setting cannot be keyed to that value".to_owned(),
@@ -291,6 +292,10 @@ mod tests {
         assert_eq!(
             FfiError::from(EditError::Matte).to_string(),
             "a matte must be another picture clip on this timeline, on a clip with a picture"
+        );
+        assert_eq!(
+            FfiError::from(EditError::Frameless).to_string(),
+            "only a compound clip can be drawn frameless"
         );
         assert_eq!(
             FfiError::from(EditError::NotText).to_string(),

@@ -314,6 +314,11 @@ pub enum Request {
         #[serde(default)]
         invert: bool,
     },
+    /// Draw compound clip `segment_id` as a group when `on`: its clips
+    /// straight onto the canvas through its pose, so nothing is cut at its
+    /// canvas's edge and, in 3D, its clips keep their depth and turn about
+    /// its pivot. Off draws it as one picture of its own canvas.
+    SetFrameless { segment_id: SegmentId, on: bool },
     /// Set the segment gain. This is not mute, solo, or a fade.
     SetVolume { segment_id: SegmentId, volume: f64 },
     /// Store fade-in and fade-out durations. The segment volume stays.

@@ -14,6 +14,7 @@ mod enhance;
 mod extract;
 mod fade;
 mod follow;
+mod frameless;
 mod freeze;
 mod grade;
 mod group;
@@ -203,6 +204,8 @@ pub enum EditError {
     /// timeline, or one of the two has no picture (a sound, an effect, a
     /// filter, an adjustment layer or a camera).
     Matte,
+    /// Only a compound clip is drawn frameless.
+    Frameless,
     /// A key's time is outside its clip, or the clip's keys do not read.
     KeyTime,
     /// No key is at that time.
@@ -397,6 +400,7 @@ impl std::fmt::Display for EditError {
             Self::Matte => {
                 "a matte must be another picture clip on this timeline, and only a picture clip takes one"
             }
+            Self::Frameless => "only a compound clip can be drawn frameless",
             Self::KeyTime => "the key's time is outside its clip",
             Self::NoKey => "no key is at that time",
             Self::KeyValue => {
@@ -621,6 +625,9 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             mode,
             invert,
         } => matte::set_matte(draft, segment_id, source_id.as_ref(), *mode, *invert),
+        Request::SetFrameless { segment_id, on } => {
+            frameless::set_frameless(draft, segment_id, *on)
+        }
         Request::SetVolume { segment_id, volume } => volume::set_volume(draft, segment_id, *volume),
         Request::SetFade {
             segment_id,

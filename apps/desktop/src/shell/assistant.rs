@@ -6,8 +6,8 @@
 use std::cell::RefCell;
 
 use cutlass_agent::{
-    ApprovalAction, Approver, DraftTools, Export, Frame, McpClient, Picture, Player, Registry,
-    SettingsTool, Speech, ToolCall, ToolOutcome, ToolSink, TrackAsk, Tracking,
+    ApprovalAction, Approver, DraftTools, Export, ExportAsk, Frame, McpClient, Picture, Player,
+    Registry, SettingsTool, Speech, ToolCall, ToolOutcome, ToolSink, TrackAsk, Tracking,
 };
 use cutlass_codec::CodecId;
 use cutlass_model::{Micros, TimeRange};
@@ -139,18 +139,19 @@ pub(super) struct AgentExport {
 struct Exports<'a> {
     /// The id the next export gets.
     next: String,
-    path: Option<String>,
+    /// The export asked for, started once the call is done.
+    ask: Option<ExportAsk>,
     /// The last export's id and what a poll of it answers.
     now: Option<(String, Result<Option<String>, String>)>,
     window: &'a Window<'a>,
 }
 
 impl Export for Exports<'_> {
-    fn start(&mut self, path: &str) -> Result<String, String> {
-        if path.trim().is_empty() {
+    fn start(&mut self, ask: &ExportAsk) -> Result<String, String> {
+        if ask.path.trim().is_empty() {
             return Err("name the file to export to".to_owned());
         }
-        self.path = Some(path.to_owned());
+        self.ask = Some(ask.clone());
         Ok(self.next.clone())
     }
 
@@ -158,7 +159,7 @@ impl Export for Exports<'_> {
         match &self.now {
             Some((id, state)) if id == job_id => state.clone(),
             // The one this call asked for starts when the call is done.
-            _ if self.path.is_some() && job_id == self.next => Ok(None),
+            _ if self.ask.is_some() && job_id == self.next => Ok(None),
             _ => Err(format!("no export {job_id}; export.start names its job")),
         }
     }
@@ -326,6 +327,35 @@ impl Shell {
         Some((export.id.clone(), state))
     }
 
+    /// The export `export.start` asked for, as the export dialog would send
+    /// it: a PNG of the frame at the playhead for a `.png`, else the whole
+    /// project as H.264, at the short side asked or, with none, the
+    /// canvas's own step ([`cutlass_export::canvas_short_side`]).
+    pub(crate) fn agent_export(
+        &self,
+        ask: &ExportAsk,
+        replace: bool,
+    ) -> Result<ExportRequest, super::ShellError> {
+        let path = std::path::PathBuf::from(&ask.path);
+        let still = path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("png"));
+        let short_side = match ask.short_side {
+            Some(side) => side,
+            None => {
+                let canvas = &self.session_draft()?.canvas_config;
+                cutlass_export::canvas_short_side(canvas.width, canvas.height)
+            }
+        };
+        Ok(ExportRequest {
+            path,
+            codec: if still { CodecId::Png } else { CodecId::H264 },
+            replace,
+            short_side: i32::try_from(short_side).unwrap_or(1080),
+            ..ExportRequest::default()
+        })
+    }
+
     /// The frame at `time_us`, or at the playhead, drawn small for the
     /// assistant or an MCP client to look at, or with its short side at
     /// most `short_side` pixels when asked (never past the canvas). It is
@@ -433,7 +463,7 @@ impl Shell {
         let window = RefCell::new(&mut *self);
         let exports = Exports {
             next: next_export,
-            path: None,
+            ask: None,
             now: export_now,
             window: &window,
         };
@@ -469,7 +499,7 @@ impl Shell {
         let session = registry.draft.session().clone();
         let request_ids = registry.draft.take_remembered();
         let (seek, play) = (registry.player.seek, registry.player.play);
-        let exported = registry.export.path.take();
+        let exported = registry.export.ask.take();
         let jobs = registry.take_speech_jobs();
         let mut track_jobs = registry.take_track_jobs();
         let tracks = std::mem::replace(
@@ -517,18 +547,16 @@ impl Shell {
             Some(false) => self.pause(),
             None => {}
         }
-        if let Some(path) = exported {
+        if let Some(ask) = exported {
             let replace = call.arguments.trim_start().starts_with("replace");
-            let still = path.to_ascii_lowercase().ends_with(".png");
-            let codec = if still { CodecId::Png } else { CodecId::H264 };
             let id = self.agent_export_next();
-            let file = std::path::PathBuf::from(&path);
-            let started = self.export(ExportRequest {
-                path: file.clone(),
-                codec,
-                replace,
-                ..ExportRequest::default()
-            });
+            let file = std::path::PathBuf::from(&ask.path);
+            let path = ask.path.clone();
+            let request = self.agent_export(&ask, replace);
+            let still = request
+                .as_ref()
+                .is_ok_and(|request| request.codec == CodecId::Png);
+            let started = request.and_then(|request| self.export(request));
             match started {
                 Err(error) => {
                     outcome = ToolOutcome {

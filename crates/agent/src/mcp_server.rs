@@ -475,7 +475,7 @@ pub(crate) fn input_hint(tool: &str) -> &'static str {
         "track.poll" => "The job id track_start returned.",
         "catalog.search" => "Words to search for.",
         "package.ensure" => "A package id.",
-        "export.start" => "new <path> | replace <path> | loudness",
+        "export.start" => "new <path> [size=<short side>] | replace <path> [size=...] | loudness",
         "export.poll" => "The job id export_start returned.",
         "skill.load" => "A skill name, or what the skill is for, or list.",
         "agent.delegate" => "The task in full, as the helper sees nothing of this chat.",

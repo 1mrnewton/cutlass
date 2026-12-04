@@ -44,7 +44,7 @@ use cutlass_agent::{
 };
 
 use crate::mcp_servers::McpServers;
-use crate::shell::{ExportRequest, Shell, ShellError};
+use crate::shell::{Shell, ShellError};
 
 /// Serve the project at `path` on stdin and stdout until stdin closes or
 /// the process is told to stop.
@@ -899,31 +899,22 @@ impl Tracking for Headless {
 
 impl Export for Headless {
     /// Writes the file before it answers: a `.png` is the frame at the
-    /// playhead, anything else the whole project as H.264. An existing
-    /// file is not replaced, as no one is here to allow it. Effect clips
-    /// the file was written without, for want of a GPU, are named.
-    fn start(&mut self, path: &str) -> Result<String, String> {
-        if path.trim().is_empty() {
+    /// playhead, anything else the whole project as H.264, at the size
+    /// asked or the canvas's own. An existing file is not replaced, as no
+    /// one is here to allow it. Effect clips the file was written without,
+    /// for want of a GPU, are named.
+    fn start(&mut self, ask: &cutlass_agent::ExportAsk) -> Result<String, String> {
+        if ask.path.trim().is_empty() {
             return Err("name the file to export to".to_owned());
         }
-        let path = PathBuf::from(path);
-        let codec = if path
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
-        {
-            cutlass_codec::CodecId::Png
-        } else {
-            cutlass_codec::CodecId::H264
-        };
+        let path = PathBuf::from(&ask.path);
         let mut shell = self.0.borrow_mut();
         settle(&mut shell);
-        shell
-            .export(ExportRequest {
-                path: path.clone(),
-                codec,
-                ..ExportRequest::default()
-            })
+        let request = shell
+            .agent_export(ask, false)
             .map_err(|error| error.to_string())?;
+        let codec = request.codec;
+        shell.export(request).map_err(|error| error.to_string())?;
         while shell.poll_job() {
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -1405,6 +1396,79 @@ mod tests {
         assert!(text(5).contains("no screen"), "{}", text(5));
     }
 
+    /// The width and height a movie or PNG file holds.
+    fn file_size(path: &std::path::Path) -> (i32, i32) {
+        let bytes = std::fs::read(path).unwrap();
+        if bytes[1..4] == *b"PNG" {
+            let edge = |at: usize| {
+                i32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+            };
+            return (edge(16), edge(20));
+        }
+        match cutlass_probe::probe(path).unwrap() {
+            cutlass_probe::Probed::Video { width, height, .. } => (width, height),
+            other => panic!("not a movie: {other:?}"),
+        }
+    }
+
+    /// v14 and v16 of the film remakes: a 1272 by 720 canvas came out
+    /// 1908 by 1080. Left to itself an export keeps the canvas's size, and
+    /// a size asked for is the short side.
+    #[test]
+    fn an_mcp_export_keeps_the_canvas_size_unless_another_is_asked() {
+        let project = Project::new("export-size");
+        let mut draft = cutlass_model::Draft::empty("draft");
+        draft.canvas_config.width = 1272;
+        draft.canvas_config.height = 720;
+        draft
+            .materials
+            .material_colors
+            .push(cutlass_model::MaterialColorConfig {
+                id: "color".into(),
+                is_color_clip: true,
+                solid_color: "0xFF336699".to_owned(),
+                ..cutlass_model::MaterialColorConfig::default()
+            });
+        draft.tracks[0].segments.push(cutlass_model::Segment::new(
+            "blue",
+            "color",
+            cutlass_model::TimeRange::new(0, 66_000),
+        ));
+        draft.duration = cutlass_model::Micros(66_000);
+        cutlass_store::Folder::new(draft).save(&project.0).unwrap();
+        let files = [
+            ("canvas.mp4", ""),
+            ("small.mp4", " size=480"),
+            ("canvas.png", ""),
+            ("small.png", " size=480"),
+            ("refused.mp4", " size=1000"),
+        ];
+        let mut calls = vec![json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})];
+        for (at, (name, size)) in files.iter().enumerate() {
+            calls.push(json!({"jsonrpc":"2.0","id":at + 2,"method":"tools/call",
+                "params":{"name":"export_start","arguments":{
+                    "input": format!("new {}{size}", project.0.join(name).display())}}}));
+        }
+        let mut output = Vec::new();
+        serve(
+            Some(&project.0),
+            std::io::Cursor::new(lines(&calls).into_bytes()),
+            &mut output,
+        )
+        .unwrap();
+        let answers = answers(output);
+        for (at, (name, _)) in files.iter().enumerate().take(4) {
+            assert_eq!(answers[at + 1]["result"]["isError"], false, "{name}");
+        }
+        assert_eq!(file_size(&project.0.join("canvas.mp4")), (1272, 720));
+        assert_eq!(file_size(&project.0.join("small.mp4")), (848, 480));
+        assert_eq!(file_size(&project.0.join("canvas.png")), (1272, 720));
+        assert_eq!(file_size(&project.0.join("small.png")), (848, 480));
+        // A size that is not a step is refused before anything is written.
+        assert_eq!(answers[5]["result"]["isError"], true);
+        assert!(!project.0.join("refused.mp4").exists());
+    }
+
     /// A grey frame with a vignette clip over it, exported by a host with
     /// no window: with a GPU the corners of the still and of the movie are
     /// darker than the middle, and without one the answers name the clip.
@@ -1484,9 +1548,13 @@ mod tests {
         shell.open_folder(&project.0).unwrap();
         shell.draw_exports_offscreen(crate::shell::absent);
         let mut host = super::Headless(std::rc::Rc::new(std::cell::RefCell::new(shell)));
+        let ask = |path: &std::path::Path| cutlass_agent::ExportAsk {
+            path: path.to_str().unwrap().to_owned(),
+            ..cutlass_agent::ExportAsk::default()
+        };
         for name in ["still.png", "cut.mp4"] {
             let path = project.0.join(name);
-            let id = Export::start(&mut host, path.to_str().unwrap()).unwrap();
+            let id = Export::start(&mut host, &ask(&path)).unwrap();
             assert!(path.is_file());
             // The answer when it was written, and each poll after, say so.
             assert_eq!(
@@ -1502,7 +1570,7 @@ mod tests {
         // Past the effect clip the still is whole, and the answer is plain.
         host.0.borrow_mut().seek(cutlass_model::Micros(150_000));
         let late = project.0.join("late.png");
-        let id = Export::start(&mut host, late.to_str().unwrap()).unwrap();
+        let id = Export::start(&mut host, &ask(&late)).unwrap();
         assert_eq!(
             Export::poll(&mut host, &id).unwrap().unwrap(),
             format!("wrote {}", late.display())

@@ -236,10 +236,24 @@ pub trait Packages {
     fn ensure(&mut self, package_id: &str) -> Result<(), String>;
 }
 
+/// What `export.start` asks the host to write.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExportAsk {
+    /// The file: `.png` for the frame at the player's time, `.mp4`, `.mov`
+    /// or `.m4v` for the whole project as H.264.
+    pub path: String,
+    /// The picture's short side, one of [`EXPORT_SIDES`]; `None` is the
+    /// canvas's own short side when it is a step, else the next step up.
+    pub short_side: Option<u32>,
+}
+
+/// The short sides, in pixels, `export.start` may name with `size=`.
+pub const EXPORT_SIDES: [u32; 6] = [480, 720, 1080, 1440, 2160, 4320];
+
 /// Starts an export job and says what became of it.
 pub trait Export {
-    /// Starts an export to `path` and returns the job id.
-    fn start(&mut self, path: &str) -> Result<String, String>;
+    /// Starts the export `ask` names and returns the job id.
+    fn start(&mut self, ask: &ExportAsk) -> Result<String, String>;
     /// What became of job `job_id`: `None` while it is still writing, what
     /// it wrote once it has, or why it failed.
     fn poll(&mut self, job_id: &str) -> Result<Option<String>, String>;
@@ -338,8 +352,8 @@ pub enum Invocation {
     },
     /// Start an export. `replace` asks before a file would be overwritten.
     ExportStart {
-        /// The export path.
-        path: String,
+        /// The file and how to write it.
+        ask: ExportAsk,
         /// Whether an existing file would be replaced.
         replace: bool,
     },
@@ -714,8 +728,8 @@ where
                 .ensure(&package_id)
                 .map(|()| "ok".to_owned())
                 .map_err(ToolError::Host),
-            Invocation::ExportStart { path, replace } => {
-                let id = start_export(&mut self.export, &mut self.approver, &path, replace)?;
+            Invocation::ExportStart { ask, replace } => {
+                let id = start_export(&mut self.export, &mut self.approver, &ask, replace)?;
                 // A host that writes before it answers has the result now.
                 Ok(match self.export.poll(&id) {
                     Ok(Some(done)) => format!("job={id} finished: {done}"),
@@ -1147,7 +1161,10 @@ fn description(name: &str) -> &'static str {
              \"replace <path>\" to overwrite one, which asks the user. A path ending in .png \
              writes the one frame at the player's time (move it with player.seek first); one \
              ending in .mp4 or .mov writes the whole project as H.264 video; no other ending \
-             is written. It answers job=<id>, with \"finished\" when the file is already \
+             is written. After the path, size=<short side> (480, 720, 1080, 1440, 2160 or \
+             4320) sets the picture's size; left out, it is the canvas's own short side when \
+             that is one of those, else the next one up, so a 1280x720 canvas writes \
+             1280x720. It answers job=<id>, with \"finished\" when the file is already \
              written; otherwise export.poll says when. input \"loudness\" writes nothing: it \
              measures the whole project's mix as an export carries it and answers its \
              integrated loudness (LUFS, EBU R128), loudness range, momentary and short-term \
@@ -1770,22 +1787,22 @@ fn format_poll(poll: SpeechPoll) -> String {
 fn start_export(
     export: &mut impl Export,
     approver: &mut dyn Approver,
-    path: &str,
+    ask: &ExportAsk,
     replace: bool,
 ) -> Result<String, ToolError> {
     if replace {
         let started = authorize_then(
             approver,
             ApprovalAction::ExportReplace {
-                path: path.to_owned(),
+                path: ask.path.clone(),
             },
             MODEL_SAYS_APPROVED,
-            || export.start(path),
+            || export.start(ask),
         )
         .map_err(ToolError::Approval)?;
         return started.map_err(ToolError::Host);
     }
-    export.start(path).map_err(ToolError::Host)
+    export.start(ask).map_err(ToolError::Host)
 }
 
 fn add_skill(
@@ -1988,37 +2005,92 @@ fn read_request(index: usize, value: serde_json::Value) -> Result<Request, Strin
 const EXPORT_ENDINGS: &[&str] = &["png", "mp4", "mov", "m4v"];
 
 fn parse_export(arguments: &str) -> Result<Invocation, ToolError> {
+    const NAME: &str = "export.start";
     if unquoted(arguments.trim()).eq_ignore_ascii_case("loudness") {
         return Ok(Invocation::ExportMeasure);
     }
     for (keyword, replace) in [("replace", true), ("new", false)] {
-        if let Some(path) = headed(arguments, keyword).map(unquoted)
-            && !path.is_empty()
-        {
-            let ending = Path::new(path)
-                .extension()
-                .map(|ending| ending.to_string_lossy().to_ascii_lowercase())
-                .unwrap_or_default();
-            full_path(path, "export.start")?;
-            if !EXPORT_ENDINGS.contains(&ending.as_str()) {
+        let Some(rest) = headed(arguments, keyword) else {
+            continue;
+        };
+        let (path, options) = export_options(rest);
+        let path = unquoted(path);
+        if path.is_empty() {
+            break;
+        }
+        let ending = Path::new(path)
+            .extension()
+            .map(|ending| ending.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        full_path(path, NAME)?;
+        if !EXPORT_ENDINGS.contains(&ending.as_str()) {
+            return Err(ToolError::BadArguments(format!(
+                "export.start writes a .png (the frame at the player's time) or a .mp4 or \
+                 .mov (the whole project as H.264 video); name the file with one of those \
+                 endings, not {}",
+                if ending.is_empty() {
+                    "none".to_owned()
+                } else {
+                    format!(".{ending}")
+                }
+            )));
+        }
+        let mut ask = ExportAsk {
+            path: path.to_owned(),
+            ..ExportAsk::default()
+        };
+        let mut seen = Vec::new();
+        for (key, value) in options {
+            if seen.contains(&key) {
                 return Err(ToolError::BadArguments(format!(
-                    "export.start writes a .png (the frame at the player's time) or a .mp4 or \
-                     .mov (the whole project as H.264 video); name the file with one of those \
-                     endings, not {}",
-                    if ending.is_empty() {
-                        "none".to_owned()
-                    } else {
-                        format!(".{ending}")
-                    }
+                    "export.start names {key}= twice"
                 )));
             }
-            return Ok(Invocation::ExportStart {
-                path: path.to_owned(),
-                replace,
-            });
+            seen.push(key);
+            if key == "size" {
+                ask.short_side = export_size(value)?;
+            }
         }
+        return Ok(Invocation::ExportStart { ask, replace });
     }
-    Err(bad("export.start"))
+    Err(bad(NAME))
+}
+
+/// The options `export.start` takes after its path.
+const EXPORT_OPTIONS: [&str; 1] = ["size"];
+
+/// `rest` split into the path and the `key=value` options at its end, in
+/// the order written.
+fn export_options(rest: &str) -> (&str, Vec<(&str, &str)>) {
+    let mut path = rest.trim_end();
+    let mut options = Vec::new();
+    while let Some((head, last)) = path.rsplit_once(char::is_whitespace) {
+        let Some((key, value)) = last.split_once('=') else {
+            break;
+        };
+        let Some(key) = EXPORT_OPTIONS.iter().find(|name| **name == key) else {
+            break;
+        };
+        options.push((*key, value));
+        path = head.trim_end();
+    }
+    options.reverse();
+    (path, options)
+}
+
+/// `size=`'s value: a step, or `canvas` for the canvas's own size.
+fn export_size(value: &str) -> Result<Option<u32>, ToolError> {
+    if value.eq_ignore_ascii_case("canvas") {
+        return Ok(None);
+    }
+    match value.parse::<u32>() {
+        Ok(side) if EXPORT_SIDES.contains(&side) => Ok(Some(side)),
+        _ => Err(ToolError::BadArguments(format!(
+            "export.start size= takes the picture's short side, one of {}, or canvas for the \
+             canvas's own size (the default); not {value}",
+            EXPORT_SIDES.map(|side| side.to_string()).join(", ")
+        ))),
+    }
 }
 
 fn parse_sandbox(arguments: &str) -> Invocation {
@@ -2556,14 +2628,17 @@ mod tests {
     struct Exporter {
         calls: u32,
         path: String,
+        /// The last export asked for.
+        asked: super::ExportAsk,
         /// What a poll answers; `None` is still writing.
         done: Option<Result<String, String>>,
     }
 
     impl Export for Exporter {
-        fn start(&mut self, path: &str) -> Result<String, String> {
+        fn start(&mut self, ask: &super::ExportAsk) -> Result<String, String> {
             self.calls += 1;
-            self.path = path.to_owned();
+            self.path.clone_from(&ask.path);
+            self.asked = ask.clone();
             Ok("export-1".to_owned())
         }
 
@@ -2818,6 +2893,50 @@ mod tests {
                 .is_ok()
         );
         assert!(registry.parse("export.start", "/tmp/cut.mp4").is_err());
+    }
+
+    #[test]
+    fn export_start_takes_a_size_after_the_path() {
+        let temp = Temp::new();
+        let registry = open(&temp, Gate::refuse());
+        let asked = |input: &str| match registry.parse("export.start", input) {
+            Ok(Invocation::ExportStart { ask, replace }) => Ok((ask, replace)),
+            Ok(other) => panic!("{other:?}"),
+            Err(error) => Err(error.to_string()),
+        };
+        // Left out, or canvas, the host takes the canvas's own size.
+        for input in ["new /tmp/cut.mp4", "new /tmp/cut.mp4 size=canvas"] {
+            let (ask, _) = asked(input).unwrap();
+            assert_eq!(ask.path, "/tmp/cut.mp4");
+            assert_eq!(ask.short_side, None, "{input}");
+        }
+        for side in super::EXPORT_SIDES {
+            let (ask, replace) = asked(&format!("replace /tmp/cut.mov size={side}")).unwrap();
+            assert_eq!((ask.short_side, replace), (Some(side), true));
+        }
+        // A quoted path with spaces keeps them, and a still takes a size.
+        let (ask, _) = asked("new '/a b/c d.png' size=720").unwrap();
+        assert_eq!(
+            (ask.path.as_str(), ask.short_side),
+            ("/a b/c d.png", Some(720))
+        );
+        // Not a step, twice, or a word: refused, naming the steps.
+        for input in [
+            "new /tmp/cut.mp4 size=1000",
+            "new /tmp/cut.mp4 size=big",
+            "new /tmp/cut.mp4 size=720 size=1080",
+        ] {
+            let refused = asked(input).unwrap_err();
+            assert!(refused.contains("size="), "{input}: {refused}");
+        }
+        assert!(
+            asked("new /tmp/cut.mp4 size=1000")
+                .unwrap_err()
+                .contains("480, 720, 1080")
+        );
+        // An option the tool does not know stays part of the path, whose
+        // ending is then refused.
+        assert!(asked("new /tmp/cut.mp4 speed=2").is_err());
     }
 
     #[test]
@@ -3223,7 +3342,7 @@ mod tests {
         assert!(text("speech.start", "0 10 fr").contains("model=<id>"));
         assert!(text("speech.start", "0 10 language=fr language=de").contains("language=<code>"));
         assert!(text("speech.start", "0 10 model=").contains("model=<id>"));
-        assert!(text("export.start", "/tmp/a.mp4").contains("new <path> | replace <path>"));
+        assert!(text("export.start", "/tmp/a.mp4").contains("new <path> [size=<short side>]"));
         assert!(text("draft.undo", "now").contains("<revision>"));
         assert!(text("player.play", "now").contains("takes no input"));
         assert_eq!(
@@ -3235,11 +3354,15 @@ mod tests {
         assert_eq!(
             registry.parse("export.start", "new '/a b/c.mp4'").unwrap(),
             Invocation::ExportStart {
-                path: "/a b/c.mp4".to_owned(),
+                ask: super::ExportAsk {
+                    path: "/a b/c.mp4".to_owned(),
+                    ..super::ExportAsk::default()
+                },
                 replace: false
             }
         );
         assert!(registry.parse("export.start", "new \"\"").is_err());
+        assert!(registry.parse("export.start", "new size=720").is_err());
         for asked in ["loudness", " \"loudness\" ", "Loudness"] {
             assert_eq!(
                 registry.parse("export.start", asked).unwrap(),

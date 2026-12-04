@@ -501,7 +501,10 @@ mod tests {
         let seg = SegmentId::new("seg");
         set_shape_softness(&mut draft, &seg, 120.0).unwrap();
         assert!((draft.materials.shapes[0].softness - 120.0).abs() < f64::EPSILON);
-        for wrong in [-1.0, 513.0, f64::NAN] {
+        // A glow as wide as a large canvas.
+        set_shape_softness(&mut draft, &seg, 1_500.0).unwrap();
+        assert!((draft.materials.shapes[0].softness - 1_500.0).abs() < f64::EPSILON);
+        for wrong in [-1.0, 2_049.0, f64::NAN] {
             assert_eq!(
                 set_shape_softness(&mut draft, &seg, wrong),
                 Err(EditError::ShapeStyle)

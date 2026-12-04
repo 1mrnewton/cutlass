@@ -683,6 +683,28 @@ mod tests {
     }
 
     #[test]
+    fn a_softness_past_512_still_widens_the_glow() {
+        let mut disc = MaterialShape::preset("disc".into(), ShapeKind::Circle, 400.0, 400.0);
+        disc.color = "#ffffff".to_owned();
+        let reach = |disc: &MaterialShape| {
+            let (width, height, bytes, density) = shape_picture(disc, 1.0).expect("a picture");
+            // How far from the middle, in canvas pixels, the glow still
+            // shows along the middle row.
+            let row = (height / 2) as usize * width as usize * 4;
+            let lit = (0..width as usize)
+                .filter(|x| bytes[row + x * 4 + 3] > 2)
+                .count();
+            lit as f64 / density / 2.0
+        };
+        disc.softness = 500.0;
+        let at_500 = reach(&disc);
+        disc.softness = 1_500.0;
+        let at_1500 = reach(&disc);
+        assert!(at_500 > 400.0, "{at_500}");
+        assert!(at_1500 > at_500 + 500.0, "{at_500} {at_1500}");
+    }
+
+    #[test]
     fn a_square_fills_grey_to_its_edge_and_no_further() {
         let square = MaterialShape::preset("s".into(), ShapeKind::Rectangle, 40.0, 40.0);
         let picture = drawn(&square);

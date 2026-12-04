@@ -16,8 +16,9 @@ pub const MAX_SHAPE_SHADOW_DISTANCE: f64 = 1_024.0;
 /// The most a shape frosts what is behind it; 1 is the Frosted effect's
 /// own blur.
 pub const MAX_SHAPE_FROST: f64 = 3.0;
-/// The softest edge, in canvas pixels.
-pub const MAX_SHAPE_SOFTNESS: f64 = 512.0;
+/// The softest edge, in canvas pixels: a glow as wide as a large canvas.
+/// A shape that soft is drawn at a lower density, which its blur hides.
+pub const MAX_SHAPE_SOFTNESS: f64 = 2_048.0;
 
 /// The key names. Size keys its width and height, the first two.
 pub static SHAPE_STYLE_KEYS: [&str; 13] = [

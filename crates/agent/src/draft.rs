@@ -2180,7 +2180,7 @@ mod tests {
             DraftError::RequestFailed {
                 index: 1,
                 name: "place",
-                cause: EditError::DuplicateSegment,
+                cause: EditError::DuplicateSegment { id: "a".into() },
             }
         );
         assert!(error.to_string().contains("request 1 place failed"));
@@ -2188,7 +2188,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("clip id is empty or already used"),
+                .contains("request 1 place failed: clip id \"a\" is already used"),
             "{error}"
         );
         assert_eq!(tools.session().draft(), &original);
@@ -2212,7 +2212,7 @@ mod tests {
             DraftError::RequestFailed {
                 index: 1,
                 name: "place",
-                cause: EditError::DuplicateSegment,
+                cause: EditError::DuplicateSegment { id: "a".into() },
             }
         );
         // The refused dry run is not kept: a fixed combo under its id runs.

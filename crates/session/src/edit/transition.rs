@@ -17,7 +17,7 @@ pub fn set_transition(
     let existing = transition_on_segment(draft, track_index, segment_index);
     if let Some(existing_id) = existing {
         if existing_id != transition.id && material_taken(draft, &transition.id) {
-            return Err(EditError::DuplicateMaterial);
+            return Err(EditError::duplicate_material(transition.id.as_str()));
         }
         let Some(slot) = draft
             .materials
@@ -37,7 +37,7 @@ pub fn set_transition(
         return Ok(());
     }
     if material_taken(draft, &transition.id) {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(transition.id.as_str()));
     }
     let id = transition.id.clone();
     draft.materials.transitions.push(transition);

@@ -440,7 +440,13 @@ mod tests {
                 ],
             )
             .unwrap_err();
-        assert_eq!(error, EditError::Overlap);
+        assert_eq!(
+            error,
+            EditError::Overlap {
+                clip: "a".into(),
+                by: Micros(500000),
+            }
+        );
         assert!(session.draft().tracks[0].segments.is_empty());
         assert_eq!(session.revision(), 0);
     }
@@ -634,7 +640,13 @@ mod tests {
                 ],
             )
             .unwrap_err();
-        assert_eq!(error, EditError::Overlap);
+        assert_eq!(
+            error,
+            EditError::Overlap {
+                clip: "overlap-a".into(),
+                by: Micros(1000000),
+            }
+        );
         assert_eq!(session.draft().materials.texts[0].content, "hi");
         assert_eq!(session.revision(), 1);
         session.undo().unwrap();
@@ -1111,7 +1123,13 @@ mod tests {
                 }],
             )
             .unwrap_err();
-        assert_eq!(error, EditError::Overlap);
+        assert_eq!(
+            error,
+            EditError::Overlap {
+                clip: "b".into(),
+                by: Micros(100_000),
+            }
+        );
         assert_eq!(session.draft(), &before);
     }
 
@@ -1142,7 +1160,13 @@ mod tests {
                 }],
             )
             .unwrap_err();
-        assert_eq!(error, EditError::Overlap);
+        assert_eq!(
+            error,
+            EditError::Overlap {
+                clip: "b".into(),
+                by: Micros(100_000),
+            }
+        );
         assert_eq!(session.draft(), &before);
         let error = session
             .apply(
@@ -1549,7 +1573,13 @@ mod tests {
         let error = session
             .apply(1, &[place(&track, "b", 500_000, 500_000)])
             .unwrap_err();
-        assert_eq!(error, EditError::Overlap);
+        assert_eq!(
+            error,
+            EditError::Overlap {
+                clip: "a".into(),
+                by: Micros(500000),
+            }
+        );
         assert_eq!(session.draft().tracks[0].segments.len(), 1);
         session.rollback().unwrap();
         assert_eq!(session.draft().tracks[0].segments.len(), 1);

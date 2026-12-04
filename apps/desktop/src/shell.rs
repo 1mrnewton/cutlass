@@ -159,7 +159,7 @@ impl std::fmt::Display for ShellError {
             Self::Edit(EditError::TransitionWindow) => {
                 formatter.write_str("a transition cannot be split")
             }
-            Self::Edit(EditError::Overlap) => formatter.write_str("the clips overlap"),
+            Self::Edit(EditError::Overlap { .. }) => formatter.write_str("the clips overlap"),
             Self::Edit(EditError::DuplicateMark) => {
                 formatter.write_str("a marker is already there")
             }

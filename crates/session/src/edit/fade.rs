@@ -53,7 +53,7 @@ pub fn set_fade(
         fade_id.clone()
     };
     if draft.materials.get(fade_id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(fade_id.as_str()));
     }
     draft.materials.audio_fades.push(MaterialAudioFade {
         id: fade_id.clone(),

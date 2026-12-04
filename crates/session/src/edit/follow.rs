@@ -82,7 +82,7 @@ pub fn track(draft: &mut Draft, ask: &TrackAsk<'_>) -> Result<(), EditError> {
         return Err(EditError::Track);
     }
     if tracking_id.is_empty() || draft.materials.get(tracking_id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(tracking_id.as_str()));
     }
     let canvas = (
         f64::from(draft.canvas_config.width),
@@ -477,7 +477,7 @@ fn follow(
         .0
         .clamp(start.0, end.0.saturating_sub(1).max(start.0));
     let (clip, uniform) =
-        clip_at(segment, graphs, Micros(anchor_time)).ok_or(EditError::KeyTime)?;
+        clip_at(segment, graphs, Micros(anchor_time)).ok_or(EditError::KeysUnread)?;
     let (scale_x, scale_y) = if uniform.on {
         (uniform.value, uniform.value)
     } else {

@@ -150,7 +150,7 @@ pub fn set_move_blur(
             | cutlass_model::TrackType::Effect
             | cutlass_model::TrackType::Filter
     ) {
-        return Err(EditError::MoveBlur);
+        return Err(EditError::MoveBlurTarget);
     }
     draft.tracks[track_index].segments[segment_index].move_blur = frames;
     Ok(())

@@ -28,7 +28,7 @@ pub fn set_text(draft: &mut Draft, segment_id: &SegmentId, content: &str) -> Res
         return Ok(());
     }
     if draft.materials.get(material_id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(material_id.as_str()));
     }
     draft.materials.texts.push(MaterialText {
         id: material_id,
@@ -62,7 +62,7 @@ pub fn add_text(
         return Err(EditError::TextFont);
     }
     if draft.materials.get(material_id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(material_id.as_str()));
     }
     if let Some(track) = draft.tracks.iter().find(|track| &track.id == track_id) {
         if !matches!(track.kind, TrackType::Text) {
@@ -740,7 +740,7 @@ pub fn set_text_glow(
         return Err(EditError::MissingMaterial);
     }
     if draft.materials.get(glow_id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(glow_id.as_str()));
     }
     draft
         .materials
@@ -1198,7 +1198,7 @@ mod tests {
             (glow("a", "", "#FFFFFF", 0.5), EditError::MissingMaterial),
             (
                 glow("a", "caption", "#FFFFFF", 0.5),
-                EditError::DuplicateMaterial,
+                EditError::duplicate_material("caption"),
             ),
         ] {
             assert_eq!(session.apply(6, &[request]).unwrap_err(), error);
@@ -2055,7 +2055,7 @@ mod tests {
             ),
             (
                 add("t1", "a", 0, "Hi", "Arial.ttf"),
-                EditError::DuplicateSegment,
+                EditError::duplicate_segment("a"),
             ),
         ] {
             assert_eq!(session.apply(0, &[request]).unwrap_err(), expected);
@@ -2066,10 +2066,10 @@ mod tests {
             .unwrap();
         let overlap = add("t1", "y", 1_000_000, "Hi", "Arial.ttf");
         let after = session.draft().clone();
-        assert_eq!(
+        assert!(matches!(
             session.apply(1, &[overlap]).unwrap_err(),
-            EditError::Overlap
-        );
+            EditError::Overlap { clip, .. } if clip.as_str() == "x"
+        ));
         assert_eq!(session.draft(), &after);
     }
 

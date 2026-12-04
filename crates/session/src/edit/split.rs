@@ -22,7 +22,7 @@ pub fn split(
             .iter()
             .any(|track| track.segments.iter().any(|segment| &segment.id == right_id))
     {
-        return Err(EditError::DuplicateSegment);
+        return Err(EditError::duplicate_segment(right_id.as_str()));
     }
     if window_contains(draft, track_index, at) {
         return Err(EditError::TransitionWindow);

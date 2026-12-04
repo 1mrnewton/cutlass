@@ -46,7 +46,7 @@ fn is_picture_row(track: &Track) -> bool {
 fn ensure_apart(track: &Track) -> Result<(), EditError> {
     for pair in track.segments.windows(2) {
         if end(&pair[0].target) > pair[1].target.start.0 {
-            return Err(EditError::Overlap);
+            return Err(super::overlap(&pair[1].target, &pair[0]));
         }
     }
     Ok(())
@@ -101,13 +101,13 @@ pub fn create_compound(
         return Err(EditError::MissingSegment);
     }
     if segment_id.is_empty() || locate(draft, segment_id).is_ok() {
-        return Err(EditError::DuplicateSegment);
+        return Err(EditError::duplicate_segment(segment_id.as_str()));
     }
     if material_id.is_empty() {
         return Err(EditError::MissingMaterial);
     }
     if draft.materials.get(material_id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(material_id.as_str()));
     }
     let (mut picture, mut sound) = (None::<usize>, None::<usize>);
     // The picked row nearest the main row that is not a sound row.
@@ -322,7 +322,7 @@ pub fn ungroup(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditErro
                 if taken(draft, &piece.id) {
                     piece.id = SegmentId::new(format!("{segment_id}-{}", piece.id));
                     if taken(draft, &piece.id) {
-                        return Err(EditError::DuplicateSegment);
+                        return Err(EditError::duplicate_segment(piece.id.as_str()));
                     }
                 }
                 pieces.push(piece);
@@ -348,7 +348,7 @@ pub fn ungroup(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditErro
         }
         let new_id = MaterialId::new(format!("{segment_id}-{id}"));
         if draft.materials.get(new_id.as_str()).is_some() || !materials.copy_as(id, &new_id) {
-            return Err(EditError::DuplicateMaterial);
+            return Err(EditError::duplicate_material(new_id.as_str()));
         }
         materials.remove(id);
         renamed.push((id.clone(), new_id));
@@ -1152,7 +1152,7 @@ mod tests {
         // The id is taken by the compound clip itself.
         assert_eq!(
             session.apply(2, &[create()]).unwrap_err(),
-            EditError::DuplicateSegment
+            EditError::duplicate_segment("nest")
         );
     }
 }

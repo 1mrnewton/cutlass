@@ -244,9 +244,22 @@ fn target(
     let (track, at) = super::locate(draft, segment_id)?;
     ensure_unlocked(draft.tracks[track].attribute)?;
     if !tracks.contains(&draft.tracks[track].kind) {
-        return Err(EditError::EffectTarget);
+        return Err(EditError::MaskTarget {
+            row: super::track::row_name(&draft.tracks[track].kind),
+            wants: rows_named(tracks),
+        });
     }
     Ok((track, at))
+}
+
+/// The kinds of row in `tracks` in words: `video or sticker`.
+pub(super) fn rows_named(tracks: &[TrackType]) -> String {
+    let names: Vec<&str> = tracks.iter().map(super::track::row_name).collect();
+    match names.split_last() {
+        Some((last, [])) => (*last).to_owned(),
+        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+        None => String::new(),
+    }
 }
 
 /// A record's fields for `mask` drawn from `art`.
@@ -270,7 +283,7 @@ fn shared(draft: &Draft, id: &MaterialId) -> bool {
 
 fn fresh(draft: &Draft, material_id: &MaterialId) -> Result<(), EditError> {
     if material_id.is_empty() || draft.materials.get(material_id.as_str()).is_some() {
-        Err(EditError::DuplicateMaterial)
+        Err(EditError::duplicate_material(material_id.as_str()))
     } else {
         Ok(())
     }

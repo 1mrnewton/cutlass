@@ -35,7 +35,7 @@ pub fn add_camera(
         None => None,
     };
     if material_id.is_empty() || draft.materials.get(material_id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(material_id.as_str()));
     }
     if let Some(track) = draft.tracks.iter().find(|track| &track.id == track_id) {
         if track.kind != TrackType::Camera {

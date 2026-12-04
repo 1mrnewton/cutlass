@@ -132,7 +132,7 @@ pub(super) fn split_time_marks(
     }
     let id = MaterialId::new(format!("{}:time-mark", right_id.as_str()));
     if draft.materials.get(id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(id.as_str()));
     }
     draft
         .materials
@@ -184,7 +184,7 @@ fn add_ruler_mark(
         return Err(EditError::MissingMaterial);
     }
     if draft.materials.get(material_id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(material_id.as_str()));
     }
     draft.materials.time_marks.push(new_time_mark(
         material_id.clone(),
@@ -222,7 +222,7 @@ fn add_clip_mark(
         return Err(EditError::MissingMaterial);
     }
     if draft.materials.get(material_id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(material_id.as_str()));
     }
     draft.materials.time_marks.push(new_time_mark(
         material_id.clone(),

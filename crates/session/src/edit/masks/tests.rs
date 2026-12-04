@@ -254,11 +254,11 @@ fn a_bad_place_mask_target_or_id_leaves_the_draft() {
         ),
         (
             add_mask(&mut draft, &a(), &id("m1"), &circle, None, false),
-            EditError::DuplicateMaterial,
+            EditError::duplicate_material("m1"),
         ),
         (
             add_mask(&mut draft, &a(), &id(""), &circle, None, false),
-            EditError::DuplicateMaterial,
+            EditError::duplicate_material(""),
         ),
         (remove_mask(&mut draft, &a(), 3, false), EditError::MaskList),
         (remove_mask(&mut draft, &a(), 0, true), EditError::MaskList),
@@ -276,7 +276,10 @@ fn a_bad_place_mask_target_or_id_leaves_the_draft() {
     draft.tracks[0].kind = TrackType::Audio;
     assert_eq!(
         add_mask(&mut draft, &a(), &id("y"), &circle, None, false),
-        Err(EditError::EffectTarget)
+        Err(EditError::MaskTarget {
+            row: "audio",
+            wants: "video or sticker".to_owned(),
+        })
     );
     draft.tracks[0].kind = TrackType::Video;
     draft.tracks[0].attribute = TrackAttribute(TrackAttribute::LOCK);

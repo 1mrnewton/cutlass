@@ -77,7 +77,7 @@ pub fn set_color_correction(
         return Ok(());
     }
     if material_id.is_empty() || draft.materials.get(material_id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(material_id.as_str()));
     }
     draft.materials.effects.push(MaterialEffect {
         kind: COLOR_CORRECTION.to_owned(),

@@ -54,7 +54,8 @@ mod volume;
 mod words;
 
 use cutlass_model::{
-    Draft, LinkageSettings, Micros, MotionBlur, RangeError, TimeRange, TrackAttribute,
+    Draft, LinkageSettings, MaterialId, Micros, MotionBlur, RangeError, SegmentId, TimeRange,
+    TrackAttribute,
 };
 
 use crate::request::Request;
@@ -74,7 +75,7 @@ pub use trim::trim;
 pub use words::{CAPTION_KIND, set_words};
 
 /// Why one request did not change the draft.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditError {
     /// The caller read a different revision than the open draft.
     RevisionMismatch {
@@ -83,12 +84,18 @@ pub enum EditError {
     },
     MissingTrack,
     MissingSegment,
-    /// The segment id is empty or already on the draft.
-    DuplicateSegment,
+    /// The segment id `id` is empty or already on the draft.
+    DuplicateSegment {
+        id: SegmentId,
+    },
     /// The track attribute has the lock bit set.
     LockedTrack,
     /// Two positive spans on one track overlap. Touching does not.
-    Overlap,
+    /// `clip` is the clip in the way, and `by` how long the two share.
+    Overlap {
+        clip: SegmentId,
+        by: Micros,
+    },
     /// The constant-speed mapping refused the duration or the speed.
     Speed(cutlass_model::ConstantSpeedError),
     /// Word columns disagree, or a word ends before it starts.
@@ -111,8 +118,10 @@ pub enum EditError {
     /// The lane holds another kind of clip: sound on a picture lane, a
     /// title on a sound lane, and so on.
     LaneKind,
-    /// The material id is already in a pool.
-    DuplicateMaterial,
+    /// The material id `id` is empty or already in a pool.
+    DuplicateMaterial {
+        id: MaterialId,
+    },
     /// The split time falls inside a blend window.
     TransitionWindow,
     /// The dependent already has an owner, or it is an owner itself.
@@ -195,18 +204,44 @@ pub enum EditError {
     Volume,
     /// Opacity is not finite or is outside zero to one.
     Opacity,
-    /// A move blur is not finite or is outside zero to its most frames,
-    /// or the clip is a sound or an effect, which has no picture to move.
+    /// A move blur is not finite or is outside zero to
+    /// [`cutlass_model::MAX_MOVE_BLUR`] frames.
     MoveBlur,
-    /// A key's time is outside its clip, or the clip's keys do not read.
-    KeyTime,
+    /// The clip is a sound, an effect or a filter, which has no picture to
+    /// move.
+    MoveBlurTarget,
+    /// The key's `offset` is outside clip `segment`, whose keys run from 0
+    /// to its `length`, both ends included.
+    KeyTime {
+        segment: SegmentId,
+        offset: Micros,
+        length: Micros,
+    },
+    /// A key the clip already has is not a finite number, so the clip's
+    /// pose at that time does not read.
+    KeysUnread,
     /// No key is at that time.
     NoKey,
-    /// A keyed value names a setting nothing plays a key on, or is not a
-    /// finite number.
-    KeyValue,
-    /// The curve is not one the Graphs panel offers.
-    Graph,
+    /// The key at `offset` is the first on its settings: a curve eases the
+    /// span that ends at a key, so it needs a key before it.
+    FirstKey {
+        offset: Micros,
+    },
+    /// `name` is not a setting that takes keys here (empty when the
+    /// request names none).
+    KeyName {
+        name: String,
+    },
+    /// The value for the keyed setting `name` is outside `range`, or not
+    /// a finite number.
+    KeyRange {
+        name: String,
+        range: &'static str,
+    },
+    /// The curve `name` is not one the Graphs panel offers.
+    Graph {
+        name: String,
+    },
     /// The animation's kind is not in, out, loop or caption.
     Animation,
     /// No animation has that id.
@@ -263,13 +298,30 @@ pub enum EditError {
     Compound,
     /// The clip is not an effect, a filter, or an adjustment.
     NotEffect,
+    /// A mask goes on a clip whose row takes one: `row` is the kind of row
+    /// the clip is on, `wants` the kinds that take a mask.
+    MaskTarget {
+        row: &'static str,
+        wants: String,
+    },
     /// An effect binds to a picture clip, and only an effect clip binds.
     EffectTarget,
     /// An effect strength is outside 0 through 1.
     EffectStrength,
-    /// The effect has no control by that name, or the value is not a
-    /// number in its range.
-    EffectControl,
+    /// The recipe `effect` has no control named `control`; `controls`
+    /// lists the ones it has.
+    UnknownControl {
+        effect: String,
+        control: String,
+        controls: String,
+    },
+    /// The value for control `control` of recipe `effect` is outside
+    /// `range` (written "min to max"), or not a finite number.
+    ControlRange {
+        effect: String,
+        control: String,
+        range: String,
+    },
     /// A recipe effect has no strength of its own: its controls, such as
     /// intensity, set how strong it is.
     RecipeStrength,
@@ -302,6 +354,35 @@ pub enum EditError {
 /// cannot be added to without saturating.
 pub const MAX_TIMELINE: i64 = 24 * 60 * 60 * 1_000_000;
 
+/// `time` in seconds, as few decimals as it needs: 1260000 is `1.26`.
+fn seconds(time: Micros) -> String {
+    let whole = time.0 / 1_000_000;
+    let part = (time.0 % 1_000_000).abs();
+    let sign = if time.0 < 0 && whole == 0 { "-" } else { "" };
+    if part == 0 {
+        return format!("{sign}{whole}");
+    }
+    let digits = format!("{part:06}");
+    format!("{sign}{whole}.{}", digits.trim_end_matches('0'))
+}
+
+impl EditError {
+    /// The refusal for a new clip id `id` that is empty or already used.
+    pub(crate) fn duplicate_segment(id: &str) -> Self {
+        Self::DuplicateSegment {
+            id: SegmentId::new(id),
+        }
+    }
+
+    /// The refusal for a new material id `id` that is empty or already
+    /// used.
+    pub(crate) fn duplicate_material(id: &str) -> Self {
+        Self::DuplicateMaterial {
+            id: MaterialId::new(id),
+        }
+    }
+}
+
 impl std::fmt::Display for EditError {
     /// Why the request was refused, in words a person or a model can act on.
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -314,9 +395,25 @@ impl std::fmt::Display for EditError {
             }
             Self::MissingTrack => "no track has that id",
             Self::MissingSegment => "no clip has that id",
-            Self::DuplicateSegment => "the clip id is empty or already used",
+            Self::DuplicateSegment { id } => {
+                return if id.is_empty() {
+                    formatter.write_str("the clip id is empty; give each new clip an id")
+                } else {
+                    write!(
+                        formatter,
+                        "clip id \"{id}\" is already used by another clip; give each new clip its own id"
+                    )
+                };
+            }
             Self::LockedTrack => "the track is locked",
-            Self::Overlap => "it would overlap another clip on that track",
+            Self::Overlap { clip, by } => {
+                return write!(
+                    formatter,
+                    "it would overlap clip \"{clip}\" on that track by {} microseconds ({} s)",
+                    by.0,
+                    seconds(*by)
+                );
+            }
             Self::Speed(_) => "the speed or the length it gives is not usable",
             Self::WordShape => "the word lists differ in length, or a word ends before it starts",
             Self::Range(_) => "a time falls outside its clip, or a length is zero or negative",
@@ -329,7 +426,16 @@ impl std::fmt::Display for EditError {
             Self::SourceBounds => "the media does not reach that far",
             Self::BeforeZero => "the clip would start before the timeline does",
             Self::LaneKind => "that track holds another kind of clip",
-            Self::DuplicateMaterial => "the material id is already used",
+            Self::DuplicateMaterial { id } => {
+                return if id.is_empty() {
+                    formatter.write_str("a new material id is missing or empty")
+                } else {
+                    write!(
+                        formatter,
+                        "material id \"{id}\" is already used; give each new material its own id"
+                    )
+                };
+            }
             Self::TransitionWindow => "the time falls inside a transition",
             Self::AlreadyLinked => "the dependent already has an owner, or is an owner itself",
             Self::NotLinked => "the clip is not linked",
@@ -387,14 +493,64 @@ impl std::fmt::Display for EditError {
             Self::Volume => "the volume is negative or not a number",
             Self::Opacity => "the opacity is outside 0 to 1",
             Self::MoveBlur => {
-                "the move blur is outside 0 to 4 frames, or the clip has no picture to move"
+                return write!(
+                    formatter,
+                    "the move blur is outside 0 to {} frames",
+                    cutlass_model::MAX_MOVE_BLUR
+                );
             }
-            Self::KeyTime => "the key's time is outside its clip",
+            Self::MoveBlurTarget => {
+                "a sound, effect or filter clip has no picture to blur along its movement"
+            }
+            Self::KeyTime {
+                segment,
+                offset,
+                length,
+            } => {
+                return write!(
+                    formatter,
+                    "the key at offset {} ({} s) is outside clip \"{segment}\": its keys run from 0 to its length {} ({} s), both ends included",
+                    offset.0,
+                    seconds(*offset),
+                    length.0,
+                    seconds(*length)
+                );
+            }
+            Self::KeysUnread => {
+                "a key the clip already has is not a finite number, so its pose there does not read"
+            }
             Self::NoKey => "no key is at that time",
-            Self::KeyValue => {
-                "a keyed setting is not one that takes keys, or its value is not a number"
+            Self::FirstKey { offset } => {
+                return write!(
+                    formatter,
+                    "the key at offset {} is the first on its settings: a curve eases the span that ends at a key, so it needs an earlier key",
+                    offset.0
+                );
             }
-            Self::Graph => "the curve name is not one of the graphs",
+            Self::KeyName { name } => {
+                return if name.is_empty() {
+                    formatter.write_str("the request names no setting to key")
+                } else {
+                    write!(
+                        formatter,
+                        "\"{name}\" is not a setting that takes keys here; draft.query \"ops key_values\" lists the names"
+                    )
+                };
+            }
+            Self::KeyRange { name, range } => {
+                return write!(formatter, "the key on {name} takes {range}");
+            }
+            Self::Graph { name } => {
+                let names: Vec<&str> = cutlass_model::GRAPH_PRESETS
+                    .iter()
+                    .map(|preset| preset.name)
+                    .collect();
+                return write!(
+                    formatter,
+                    "\"{name}\" is not one of the graphs; the names are {} (or null for straight)",
+                    names.join(", ")
+                );
+            }
             Self::Animation => "the animation kind is not in, out, loop or caption",
             Self::AnimationUnknown => {
                 "no animation has that id; catalog.search \"animation\" lists them with their ids"
@@ -437,12 +593,47 @@ impl std::fmt::Display for EditError {
                 "the clip is not a compound clip, or it plays its inside at another speed"
             }
             Self::NotEffect => "the clip is not an effect, a filter or an adjustment",
+            Self::MaskTarget { row, wants } => {
+                let article = if row.starts_with(['a', 'e', 'i', 'o', 'u']) {
+                    "an"
+                } else {
+                    "a"
+                };
+                write!(
+                    formatter,
+                    "a mask goes on a clip on a {wants} row, and this clip is on {article} {row} row"
+                )?;
+                // A title is masked through a compound of it, which sits
+                // on a video row.
+                return if *row == "text" {
+                    formatter.write_str("; put it in a compound (create_compound) and mask that")
+                } else {
+                    Ok(())
+                };
+            }
             Self::EffectTarget => {
                 "an effect binds to a picture clip, and only an effect clip binds"
             }
             Self::EffectStrength => "the strength is outside 0 to 1",
-            Self::EffectControl => {
-                "the effect has no control by that name, or the value is out of its range"
+            Self::UnknownControl {
+                effect,
+                control,
+                controls,
+            } => {
+                return write!(
+                    formatter,
+                    "{effect} has no control \"{control}\"; its controls are {controls}"
+                );
+            }
+            Self::ControlRange {
+                effect,
+                control,
+                range,
+            } => {
+                return write!(
+                    formatter,
+                    "the value for control \"{control}\" of {effect} is outside its range {range}"
+                );
             }
             Self::RecipeStrength => {
                 "a recipe effect has no strength; set its controls, such as intensity, with set_effect_control"
@@ -1371,7 +1562,7 @@ pub(crate) fn test_draft(id: &str) -> Draft {
     }
     for material in ["tone", "song"] {
         draft.materials.audios.push(cutlass_model::MaterialAudio {
-            id: cutlass_model::MaterialId::new(material),
+            id: MaterialId::new(material),
             duration: Micros(10_000_000),
             ..cutlass_model::MaterialAudio::default()
         });
@@ -1460,10 +1651,7 @@ pub fn ensure_unlocked(attribute: TrackAttribute) -> Result<(), EditError> {
 }
 
 /// Where segment `segment_id` is: its track and its place on that track.
-pub(super) fn locate(
-    draft: &Draft,
-    segment_id: &cutlass_model::SegmentId,
-) -> Result<(usize, usize), EditError> {
+pub(super) fn locate(draft: &Draft, segment_id: &SegmentId) -> Result<(usize, usize), EditError> {
     for (track_index, track) in draft.tracks.iter().enumerate() {
         if let Some(segment_index) = track
             .segments
@@ -1476,13 +1664,13 @@ pub(super) fn locate(
     Err(EditError::MissingSegment)
 }
 
-/// `candidate` overlaps a segment on `track` other than `ignore`. Touching
-/// is not overlapping.
-pub(super) fn overlaps_except(
+/// Refuse `candidate` when it overlaps a segment on `track` other than
+/// `ignore`, naming the first one in the way. Touching is not overlapping.
+pub(super) fn ensure_clear(
     track: &cutlass_model::Track,
     candidate: &cutlass_model::Segment,
-    ignore: &cutlass_model::SegmentId,
-) -> Result<bool, EditError> {
+    ignore: &SegmentId,
+) -> Result<(), EditError> {
     for segment in &track.segments {
         if &segment.id == ignore {
             continue;
@@ -1492,11 +1680,24 @@ pub(super) fn overlaps_except(
             .overlaps(&segment.target)
             .map_err(EditError::Range)?
         {
-            return Ok(true);
+            return Err(overlap(&candidate.target, segment));
         }
     }
-    Ok(false)
+    Ok(())
 }
+
+/// The refusal for a clip over `range` that overlaps `other`.
+pub(super) fn overlap(range: &TimeRange, other: &cutlass_model::Segment) -> EditError {
+    let end = |range: &TimeRange| range.start.0.saturating_add(range.duration.0);
+    let shared = end(range).min(end(&other.target)) - range.start.0.max(other.target.start.0);
+    EditError::Overlap {
+        clip: other.id.clone(),
+        by: Micros(shared.max(0)),
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests;
 
 #[cfg(test)]
 mod reason_tests {
@@ -1505,8 +1706,12 @@ mod reason_tests {
     #[test]
     fn a_refusal_says_why_in_words() {
         assert_eq!(
-            EditError::Overlap.to_string(),
-            "it would overlap another clip on that track"
+            EditError::Overlap {
+                clip: "b".into(),
+                by: cutlass_model::Micros(250_000),
+            }
+            .to_string(),
+            "it would overlap clip \"b\" on that track by 250000 microseconds (0.25 s)"
         );
         assert_eq!(EditError::MissingSegment.to_string(), "no clip has that id");
         assert_eq!(

@@ -69,7 +69,7 @@ pub fn set_lut(
         return Ok(());
     }
     if material_id.is_empty() || draft.materials.get(material_id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(material_id.as_str()));
     }
     let effect = match (table, kept) {
         (Some(table), kept) => {
@@ -131,7 +131,7 @@ pub fn set_lut_skin(
         return Err(EditError::Lut);
     };
     if material_id.is_empty() || draft.materials.get(material_id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(material_id.as_str()));
     }
     let id = kept.id.clone();
     draft.tracks[track_index].segments[segment_index]

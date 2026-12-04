@@ -11,7 +11,7 @@ pub fn import(draft: &mut Draft, medium: ImportedMedium) -> Result<(), EditError
         return Err(EditError::MissingMaterial);
     }
     if draft.materials.get(material_id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(material_id.as_str()));
     }
     match medium {
         ImportedMedium::Video(video) => draft.materials.videos.push(*video),
@@ -131,7 +131,7 @@ mod tests {
         session.apply(0, &[video_request("clip")]).unwrap();
         let before = session.draft().clone();
         let error = session.apply(1, &[video_request("clip")]).unwrap_err();
-        assert_eq!(error, EditError::DuplicateMaterial);
+        assert_eq!(error, EditError::duplicate_material("clip"));
         assert_eq!(session.draft(), &before);
         let error = session
             .apply(

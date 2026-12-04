@@ -1,5 +1,5 @@
 //! A shape's settings that key on their own: its size, fill and stroke
-//! opacity, stroke width, round corners, shadow and stroke trim. Each is keyed on the
+//! opacity, stroke width, round corners, shadow, stroke trim and frost. Each is keyed on the
 //! segment under a Cutlass name and played onto a copy of the shape.
 
 use crate::keyframe::{KeyframeGraph, sample};
@@ -13,11 +13,14 @@ pub const MAX_SHAPE_SIZE: f64 = 8_192.0;
 pub const MAX_SHAPE_STROKE: f64 = 256.0;
 /// The farthest shadow, in canvas pixels.
 pub const MAX_SHAPE_SHADOW_DISTANCE: f64 = 1_024.0;
+/// The most a shape frosts what is behind it; 1 is the Frosted effect's
+/// own blur.
+pub const MAX_SHAPE_FROST: f64 = 3.0;
 /// The softest edge, in canvas pixels.
 pub const MAX_SHAPE_SOFTNESS: f64 = 512.0;
 
 /// The key names. Size keys its width and height, the first two.
-pub static SHAPE_STYLE_KEYS: [&str; 12] = [
+pub static SHAPE_STYLE_KEYS: [&str; 13] = [
     "KFTypeShapeWidth",
     "KFTypeShapeHeight",
     "KFTypeShapeFillAlpha",
@@ -30,6 +33,7 @@ pub static SHAPE_STYLE_KEYS: [&str; 12] = [
     "KFTypeShapeTrimStart",
     "KFTypeShapeTrimEnd",
     "KFTypeShapeTrimOffset",
+    "KFTypeShapeFrost",
 ];
 
 /// One keyed shape setting.
@@ -51,11 +55,13 @@ pub enum ShapeStyleKey {
     TrimEnd,
     /// How far the drawn part is moved along, in outline lengths.
     TrimOffset,
+    /// How much the shape blurs what is behind it.
+    Frost,
 }
 
 impl ShapeStyleKey {
     /// Every setting.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Size,
         Self::FillOpacity,
         Self::StrokeWidth,
@@ -67,6 +73,7 @@ impl ShapeStyleKey {
         Self::TrimStart,
         Self::TrimEnd,
         Self::TrimOffset,
+        Self::Frost,
     ];
 
     /// The key names the setting is stored under: width then height for
@@ -85,6 +92,7 @@ impl ShapeStyleKey {
             Self::TrimStart => &SHAPE_STYLE_KEYS[9..10],
             Self::TrimEnd => &SHAPE_STYLE_KEYS[10..11],
             Self::TrimOffset => &SHAPE_STYLE_KEYS[11..12],
+            Self::Frost => &SHAPE_STYLE_KEYS[12..13],
         }
     }
 
@@ -113,6 +121,7 @@ impl ShapeStyleKey {
             Self::StrokeWidth => (0.0..=MAX_SHAPE_STROKE).contains(&value),
             Self::Corners => (0.0..=MAX_SHAPE_SIZE).contains(&value),
             Self::ShadowDistance => (0.0..=MAX_SHAPE_SHADOW_DISTANCE).contains(&value),
+            Self::Frost => (0.0..=MAX_SHAPE_FROST).contains(&value),
             // An angle turns and an offset wraps, so any amount is one.
             Self::ShadowAngle | Self::TrimOffset => true,
         }
@@ -136,6 +145,7 @@ impl ShapeStyleKey {
             Self::TrimStart => vec![shape.stroke_trim().start],
             Self::TrimEnd => vec![shape.stroke_trim().end],
             Self::TrimOffset => vec![shape.stroke_trim().offset],
+            Self::Frost => vec![shape.frost],
         }
     }
 }
@@ -212,6 +222,9 @@ pub fn shape_style_at(
             offset: offset.unwrap_or(stored.offset),
         });
     }
+    if let Some(value) = keyed(SHAPE_STYLE_KEYS[12]) {
+        out.frost = value.clamp(0.0, MAX_SHAPE_FROST);
+    }
     Some(out)
 }
 
@@ -284,6 +297,15 @@ mod tests {
         let keyed = shape_style_at(&shape, &segment, &[], Micros(2_000)).unwrap();
         assert_eq!(keyed.stroke_trim().end, 1.0);
         assert_eq!(ShapeStyleKey::TrimStart.get(&shape), vec![0.1]);
+        // Frost keys the same way, held to its most.
+        let frost = ShapeStyleKey::Frost.names()[0];
+        put_key(&mut segment, frost, Micros(0), 0.0);
+        put_key(&mut segment, frost, Micros(2_000), 8.0);
+        let keyed = shape_style_at(&shape, &segment, &[], Micros(500)).unwrap();
+        assert!((keyed.frost - 2.0).abs() < 1e-9);
+        let keyed = shape_style_at(&shape, &segment, &[], Micros(2_000)).unwrap();
+        assert_eq!(keyed.frost, MAX_SHAPE_FROST);
+        assert!(!ShapeStyleKey::Frost.takes(3.5));
         assert!(!ShapeStyleKey::TrimEnd.takes(1.5));
         assert!(ShapeStyleKey::TrimOffset.takes(-2.5));
     }

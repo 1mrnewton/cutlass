@@ -162,6 +162,11 @@ pub struct MaterialShape {
         skip_serializing_if = "Option::is_none"
     )]
     pub fill_gradient: Option<ShapeGradient>,
+    /// How much the shape blurs what is drawn behind it, as frosted glass
+    /// does: 0 for none, 1 as the Frosted effect blurs, up to
+    /// [`crate::MAX_SHAPE_FROST`]. A line has no inside to frost.
+    #[serde(default, rename = "cutlass_frost", skip_serializing_if = "is_hard")]
+    pub frost: f64,
     /// The part of the stroke that is drawn. None is all of it.
     #[serde(
         default,
@@ -490,6 +495,10 @@ mod tests {
         assert_eq!(json["future_shape"], true);
     }
 
+    fn json_of(shape: &MaterialShape) -> Value {
+        serde_json::to_value(shape).unwrap()
+    }
+
     #[test]
     fn a_stroke_trim_is_kept_only_when_set_and_reads_a_missing_end_as_the_end() {
         let mut line = MaterialShape::preset("ln".into(), ShapeKind::Line, 320.0, 0.0);
@@ -518,6 +527,13 @@ mod tests {
                 offset: 0.0
             }
         );
+        // Frost is kept only when the shape has some.
+        assert!(json_of(&partial).get("cutlass_frost").is_none());
+        let frosted = MaterialShape {
+            frost: 1.5,
+            ..partial.clone()
+        };
+        assert_eq!(json_of(&frosted)["cutlass_frost"], 1.5);
         // A reversed pair that spans the outline cuts nothing either.
         let reversed = ShapeTrim {
             start: 1.0,

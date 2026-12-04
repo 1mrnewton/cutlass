@@ -203,6 +203,19 @@ pub fn shape_scene(material: &MaterialShape, density: f64) -> Option<(Scene, f64
     ))
 }
 
+/// The outline `material` is filled inside, its corners rounded, as cubics
+/// end to end in canvas pixels from the shape's middle with y up. Empty
+/// for a line or an arrow, which has no inside, and for fewer than three
+/// points.
+#[must_use]
+pub fn shape_outline(material: &MaterialShape) -> Vec<[[f64; 2]; 4]> {
+    let points = material.points();
+    if points.len() < 3 || material.is_open() {
+        return Vec::new();
+    }
+    cubics(&points, true, None)
+}
+
 /// The edges of the part of `line`'s stroke that `trim` keeps, in picture
 /// pixels. With an arrow `head` (its length and half width) the stroke
 /// stops short for it and the head points along the line where the kept
@@ -850,6 +863,24 @@ mod tests {
         // The fill is whole under the missing stroke.
         let inside = pixel(&picture, centre, centre + 14);
         assert_eq!((inside[0], inside[3]), (166, 255), "{inside:?}");
+    }
+
+    #[test]
+    fn a_closed_shapes_outline_runs_round_it_with_its_corners_rounded() {
+        let mut square = MaterialShape::preset("s".into(), ShapeKind::Rectangle, 40.0, 40.0);
+        let sides = shape_outline(&square);
+        assert_eq!(sides.len(), 4);
+        // Each side starts where the one before it ended.
+        for (index, side) in sides.iter().enumerate() {
+            assert_eq!(side[0], sides[(index + 3) % 4][3]);
+        }
+        assert_eq!(sides[0][0], [-20.0, 20.0]);
+        square.roundness = vec![8.0; 4];
+        let rounded = shape_outline(&square);
+        assert_eq!(rounded.len(), 8);
+        assert!(rounded.iter().all(|cubic| cubic[0] != [-20.0, 20.0]));
+        let line = MaterialShape::preset("l".into(), ShapeKind::Line, 100.0, 0.0);
+        assert!(shape_outline(&line).is_empty());
     }
 
     #[test]

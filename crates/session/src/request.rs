@@ -1032,6 +1032,16 @@ pub enum Request {
         control: String,
         value: f64,
     },
+    /// Run the recipe effect the clip uses over the clip's whole length
+    /// (`fit` on) or on the recipe's own clock (off). Only a recipe whose
+    /// keys end, such as an in, out or reveal, can fit. When another clip
+    /// uses that material too, a copy named `material_id` takes its place
+    /// on this clip only.
+    SetEffectFit {
+        segment_id: SegmentId,
+        material_id: MaterialId,
+        fit: bool,
+    },
     /// Replace the segment's keyframe groups.
     SetKeyframes {
         segment_id: SegmentId,

@@ -801,6 +801,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetColorMask { .. } => "set_color_mask",
         Request::SetEffectStrength { .. } => "set_effect_strength",
         Request::SetEffectControl { .. } => "set_effect_control",
+        Request::SetEffectFit { .. } => "set_effect_fit",
         Request::SetKeyframes { .. } => "set_keyframes",
         Request::AddKeyframe { .. } => "add_keyframe",
         Request::RemoveKeyframe { .. } => "remove_keyframe",

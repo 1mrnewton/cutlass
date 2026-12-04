@@ -273,6 +273,9 @@ pub enum EditError {
     /// A recipe effect has no strength of its own: its controls, such as
     /// intensity, set how strong it is.
     RecipeStrength,
+    /// The recipe has no keyed run to fit to its clip: it holds, loops,
+    /// waves or drifts without end.
+    EffectFit,
     /// The canvas color is not empty and not a color the preview paints.
     CanvasColor,
     /// A canvas side is outside 1 through 7680.
@@ -445,6 +448,10 @@ impl std::fmt::Display for EditError {
             Self::EffectStrength => "the strength is outside 0 to 1",
             Self::EffectControl => {
                 "the effect has no control by that name, or the value is out of its range"
+            }
+            Self::EffectFit => {
+                "that effect has no keyed run to fit to its clip: it holds, waves or drifts \
+                 without end; set its speed instead"
             }
             Self::RecipeStrength => {
                 "a recipe effect has no strength; set its controls, such as intensity, with set_effect_control"
@@ -1225,6 +1232,11 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             control,
             value,
         } => effect::set_effect_control(draft, segment_id, material_id, control, *value),
+        Request::SetEffectFit {
+            segment_id,
+            material_id,
+            fit,
+        } => effect::set_effect_fit(draft, segment_id, material_id, *fit),
         Request::SetKeyframes {
             segment_id,
             keyframes,

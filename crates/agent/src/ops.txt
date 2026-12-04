@@ -264,7 +264,7 @@ set_shape_trim: Draw only part of a shape's stroke: from start to end of its out
 {"op":"set_shape_trim","segment_id":"shape-1","start":0.0,"end":0.5,"offset":0.0}
 
 add_effect: Place the bundled effect effect_id, "recipe/<name>" such as recipe/shake, recipe/vhs or recipe/zoom-pulse, from start for duration (microseconds) on effect lane track_id, made when missing, with new ids segment_id and material_id; it runs over every row under its lane, pictures, titles and shapes alike (the top row is drawn last), and bind_effect narrows it to one clip.
-{"op":"add_effect","track_id":"fx","segment_id":"fx-2","material_id":"fx-2-effect","start":2000000,"duration":2000000,"effect_id":"recipe/vhs"}
+{"op":"add_effect","track_id":"fx","segment_id":"fx-2","material_id":"fx-2-effect","start":2000000,"duration":2000000,"effect_id":"recipe/blur-in"}
 
 bind_effect: Make the effect clip segment_id run only over clip, a clip on a video, sticker or text lane (a picture, a shape, a title or a compound clip of them), or null to run over every picture below again; an effect that is not bound changes every row under its own lane, titles and shapes too, and none above it, so bind it to touch one title alone (a blur or glow on it, say).
 {"op":"bind_effect","segment_id":"fx-1","clip":"a"}
@@ -370,6 +370,9 @@ set_effect_strength: Set the strength 0 to 1 of the filter, adjustment or non-re
 
 set_effect_control: Set a recipe effect clip's control (such as speed or intensity) to value inside that control's range; material_id names a copy only if another clip shares the material.
 {"op":"set_effect_control","segment_id":"fx-1","material_id":"fx-1-effect-2","control":"intensity","value":1.5}
+
+set_effect_fit: Run a recipe effect clip's keyed animation over the clip's whole length (fit true) instead of on the recipe's own clock (false, the default): an in, out or reveal such as recipe/blur-in (1 s on its own clock), recipe/blur-out (0.8 s) or recipe/pixel-reveal (0.8 s) then starts at the clip's start and finishes exactly at its end however short or long the clip is, and its speed control is set aside. Without fit a recipe runs its seconds times speed whatever the clip's length, so a short clip cuts it off. A recipe that only holds, waves or drifts (recipe/shake, recipe/golden-hour) has nothing to fit and is refused; material_id names a copy only if another clip shares the material.
+{"op":"set_effect_fit","segment_id":"fx-2","material_id":"fx-2-effect-2","fit":true}
 
 set_keyframes: Replace all of a clip's keyframe groups; each has property_type (such as KFTypeAlpha), material_id (may be empty) and keyframe_list of keys with id, curveType (Line), time_offset in microseconds from the clip start, and values. An empty list removes all keys. Nothing is checked; prefer add_keyframe, key_values or key_pose.
 {"op":"set_keyframes","segment_id":"a","keyframes":[{"property_type":"KFTypeAlpha","keyframe_list":[{"id":"k1","curveType":"Line","time_offset":0,"values":[0.0]},{"id":"k2","curveType":"Line","time_offset":1000000,"values":[1.0]}]}]}

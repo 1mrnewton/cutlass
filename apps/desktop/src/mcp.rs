@@ -634,9 +634,14 @@ impl Host {
     }
 
     /// Delete the project in `root` that `asked` names, unless it is open
-    /// here or another Cutlass holds it.
+    /// here or another Cutlass holds it. A name no project has is no
+    /// failure: there is nothing to delete, and the answer says so.
     fn delete(&self, root: &Path, asked: &str) -> Result<String, String> {
-        let path = find_project(root, asked)?;
+        let Some(path) = lookup_project(root, asked)? else {
+            return Ok(format!(
+                "nothing deleted: no project is called \"{asked}\"; project_list names them"
+            ));
+        };
         let id = project_id(&path);
         if self.path.as_deref() == Some(path.as_path()) {
             return Err(format!(
@@ -1573,11 +1578,11 @@ mod tests {
         let listed = text(&answers[4]);
         assert_eq!(listed.lines().count(), 2, "{listed}");
         assert!(!listed.contains("\"Gone\""), "{listed}");
-        assert_eq!(answers[5]["result"]["isError"], true);
-        assert!(
-            text(&answers[5]).contains("no project is called"),
-            "{}",
-            answers[5]
+        // A name no project has is nothing to delete, not a failure.
+        assert_eq!(answers[5]["result"]["isError"], false, "{}", answers[5]);
+        assert_eq!(
+            text(&answers[5]),
+            "nothing deleted: no project is called \"Gone\"; project_list names them"
         );
     }
 

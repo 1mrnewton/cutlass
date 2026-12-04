@@ -46,8 +46,9 @@ fn project_description(tool: &str) -> &'static str {
             "Delete a project for good, with everything in its folder; it cannot be undone. \
              For a build that failed part-way or a probe. The project open here and one \
              another Cutlass holds (the window, or another cutlass mcp) are refused, and the \
-             refusal names the holding process and its lock file. input: its id or its \
-             exact name, from project_list."
+             refusal names the holding process and its lock file. A name no project has \
+             answers \"nothing deleted\", not an error. input: its id or its exact name, from \
+             project_list."
         }
         _ => {
             "Open a project here, for the draft, player and export tools to work on; the one \

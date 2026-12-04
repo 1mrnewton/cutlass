@@ -58,6 +58,7 @@ mod enhance;
 mod hear;
 mod inspector;
 mod listen;
+mod loudness;
 mod masks;
 mod offscreen;
 
@@ -870,6 +871,8 @@ pub struct Shell {
     encoders: EncodeFactory,
     readers: ReaderFactory,
     transport: Transport,
+    /// The loudness gain playback plays the project's target at.
+    play_gain: loudness::PlayGain,
     preview_cache: RefCell<FrameCache>,
     /// The mask the Mask page has in hand.
     mask_focus: MaskFocus,
@@ -1125,6 +1128,7 @@ impl Shell {
                 crate::register_codecs_with(&settings.hardware).0,
             ),
             transport: Transport::new(),
+            play_gain: loudness::PlayGain::default(),
             preview_cache: RefCell::new(FrameCache::new()),
             mask_focus: MaskFocus::default(),
             mask_page_seen: false,
@@ -2861,6 +2865,7 @@ impl Shell {
     /// one slice per tick instead.
     fn start_stream(&mut self) {
         let end = self.cut_duration();
+        let gain_db = self.play_gain_db();
         let Some(session) = self.session.as_ref() else {
             self.transport.silence();
             return;
@@ -2871,10 +2876,36 @@ impl Shell {
                 revision: session.revision(),
                 root: self.path.as_deref(),
                 readers: &self.readers,
+                gain_db,
             },
             self.playhead,
             end,
         );
+    }
+
+    /// The gain, in dB, playback plays the project's loudness target at:
+    /// 0 with none, else the last whole-mix measurement, a new one started
+    /// off the main thread when the draft changed since.
+    fn play_gain_db(&mut self) -> f64 {
+        let mut play_gain = std::mem::take(&mut self.play_gain);
+        let gain = match self.session.as_ref() {
+            Some(session) => play_gain.gain(
+                session.revision(),
+                session.draft().mastering.loudness.is_some(),
+                || {
+                    Some(loudness::Measure {
+                        revision: session.revision(),
+                        draft: session.draft().clone(),
+                        range: TimeRange::new(0, self.cut_duration().0),
+                        readers: self.readers.clone(),
+                        root: self.path.clone(),
+                    })
+                },
+            ),
+            None => 0.0,
+        };
+        self.play_gain = play_gain;
+        gain
     }
 
     pub fn toggle_play(&mut self) {
@@ -2945,6 +2976,7 @@ impl Shell {
             self.reveal_playhead();
             return;
         }
+        let gain_db = self.play_gain_db();
         let Some(session) = self.session.as_ref() else {
             self.playing = false;
             self.silence();
@@ -2956,6 +2988,7 @@ impl Shell {
                 revision: session.revision(),
                 root: self.path.as_deref(),
                 readers: &self.readers,
+                gain_db,
             },
             self.playhead,
             elapsed,
@@ -2981,6 +3014,7 @@ impl Shell {
     }
 
     fn queue_preview(&mut self, frames: u32) {
+        let gain_db = self.play_gain_db();
         let Some(session) = self.session.as_ref() else {
             self.transport.silence();
             return;
@@ -2991,6 +3025,7 @@ impl Shell {
                 revision: session.revision(),
                 root: self.path.as_deref(),
                 readers: &self.readers,
+                gain_db,
             },
             self.playhead,
             frames,
@@ -8733,19 +8768,7 @@ impl Shell {
     ) -> Result<cutlass_export::SoundMeasure, ShellError> {
         let draft = self.session_draft()?.clone();
         let range = self.export_range(&draft, ExportSpan::Whole)?;
-        let request = cutlass_export::ExportRequest {
-            range,
-            short_side: 0,
-            codec: CodecId::Aac,
-            bitrate: 0,
-            frame_rate: draft.frame_rate().unwrap_or(FrameRate::FPS_30),
-            container: cutlass_codec::ContainerId::Isobmff,
-            audio: Some(sound.export()),
-            sidecar: None,
-            late_by: 0,
-            constant_rate: false,
-            prores: ProresProfile::Standard,
-        };
+        let request = loudness::mix_request(&draft, range, sound);
         let root = self.path.clone();
         let audio = cutlass_export::file_audio(&self.readers, &draft, root.as_deref());
         cutlass_export::measure_sound(&draft, &request, audio, None).map_err(export_failure)
@@ -16167,6 +16190,88 @@ mod tests {
         assert_eq!(played.len(), cutlass_playback::PLAY_FRAMES as usize * 2);
         assert_eq!(played[..8], [0.5; 8]);
         assert!(played[8..].iter().all(|sample| *sample == 0.0));
+    }
+
+    /// One second of a full-scale 1 kHz sine, 48 kHz mono 16-bit.
+    fn write_sine(path: &Path) {
+        let rate = 48_000_u32;
+        let mut payload = Vec::new();
+        for frame in 0..rate {
+            let phase = std::f64::consts::TAU * 1_000.0 * f64::from(frame) / f64::from(rate);
+            let sample = (phase.sin() * 32_767.0).round() as i16;
+            payload.extend_from_slice(&sample.to_le_bytes());
+        }
+        let data_bytes = u32::try_from(payload.len()).expect("wav size");
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16_u32.to_le_bytes());
+        bytes.extend_from_slice(&1_u16.to_le_bytes());
+        bytes.extend_from_slice(&1_u16.to_le_bytes());
+        bytes.extend_from_slice(&rate.to_le_bytes());
+        bytes.extend_from_slice(&(rate * 2).to_le_bytes());
+        bytes.extend_from_slice(&2_u16.to_le_bytes());
+        bytes.extend_from_slice(&16_u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_bytes.to_le_bytes());
+        bytes.extend_from_slice(&payload);
+        std::fs::write(path, bytes).expect("wav");
+    }
+
+    /// v24 and ten more of the film remakes: a hot mix played louder than
+    /// it exported. Playback masters it as the movie export does: under
+    /// the project's ceiling the lossy headroom lower, and at a loudness
+    /// target by the gain a whole-mix measurement off the main thread
+    /// found, the same gain the export takes.
+    #[test]
+    fn playback_masters_a_hot_mix_as_the_movie_export_does() {
+        let temp = Temp::new();
+        write_sine(&temp.path.join("hot.wav"));
+        tone_project(&temp.path, "hot.wav");
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        // The clip at twice full scale: 6 dB over.
+        let clip = desktop.draft().unwrap().tracks.last().unwrap().segments[0]
+            .id
+            .clone();
+        desktop
+            .apply(super::Request::SetVolume {
+                segment_id: clip,
+                volume: 2.0,
+            })
+            .unwrap();
+        let ceiling = 10_f32.powf((-1.0 - cutlass_export::LOSSY_HEADROOM_DB) / 20.0);
+        desktop.play();
+        let played = preview_samples(desktop.queued_preview());
+        assert!(!played.is_empty());
+        let peak = played.iter().fold(0.0_f32, |peak, s| peak.max(s.abs()));
+        assert!(peak <= ceiling && peak > 0.5 * ceiling, "{peak}");
+        desktop.pause();
+
+        // A target: the gain is measured on its own thread, and plays once
+        // it lands.
+        desktop.set_mastering(Some(-1.0), Some(-20.0)).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        let mut gain = desktop.play_gain_db();
+        while (desktop.play_gain.measuring() || gain == 0.0) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            gain = desktop.play_gain_db();
+        }
+        let (_, mastered) = desktop.measure_mix(Some(-1.0), Some(-20.0)).unwrap();
+        assert_eq!(gain, mastered.gain_db);
+        assert!(gain < -10.0, "{gain}");
+        desktop.seek(Micros(0));
+        desktop.play();
+        let played = preview_samples(desktop.queued_preview());
+        let peak = played.iter().fold(0.0_f32, |peak, s| peak.max(s.abs()));
+        // Twice full scale turned down by the gain, under the ceiling.
+        let expected = 2.0 * 10_f32.powf(gain as f32 / 20.0);
+        assert!((peak / expected - 1.0).abs() < 0.02, "{peak} {expected}");
+        // With no target the measured gain is not played.
+        desktop.pause();
+        desktop.set_mastering(Some(-1.0), None).unwrap();
+        assert_eq!(desktop.play_gain_db(), 0.0);
     }
 
     #[test]

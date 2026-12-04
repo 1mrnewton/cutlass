@@ -6,6 +6,7 @@ use crate::enums::{SegmentSource, TrackAttribute};
 use crate::id::{MaterialId, SegmentId};
 use crate::keyframe::CommonKeyframeGroup;
 use crate::materials::{MaterialRef, Materials};
+use crate::matte::Matte;
 use crate::template_mark::TemplateMark;
 use crate::time::TimeRange;
 
@@ -198,6 +199,14 @@ pub struct Segment {
         skip_serializing_if = "Option::is_none"
     )]
     pub template_mark: Option<TemplateMark>,
+    /// The clip whose picture decides where this one shows: its track
+    /// matte. `None` draws the clip whole. The app's own.
+    #[serde(
+        default,
+        rename = "cutlass_matte",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub matte: Option<Matte>,
     /// Keys this model does not name yet. Video-only fields land here.
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
@@ -279,6 +288,7 @@ impl Segment {
             blend_off: false,
             move_blur: 0.0,
             template_mark: None,
+            matte: None,
             rest: Map::new(),
         }
     }

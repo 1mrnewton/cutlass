@@ -24,6 +24,7 @@ mod id;
 mod keyframe;
 mod linkage;
 mod materials;
+mod matte;
 mod meta;
 mod paint;
 mod relationship;
@@ -92,6 +93,7 @@ pub use materials::{
     split_curve, time_mark_items, track_holds_beats, user_beats, visible_beats, visible_marks,
     write_font_axes,
 };
+pub use matte::{Matte, MatteMode, drop_mattes_from, is_matte_source, matte_of, matte_sources};
 pub use meta::MetaType;
 pub use paint::{PaintLayers, PaintOrder, is_free_picture, paint_order};
 pub use relationship::{LinkPair, Relationship};

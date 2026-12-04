@@ -159,6 +159,7 @@ pub(crate) fn layout_key(
         value.to_bits().hash(&mut hasher);
     }
     (material.alignment, material.typesetting).hash(&mut hasher);
+    material.font_features.hash(&mut hasher);
     hasher.finish()
 }
 

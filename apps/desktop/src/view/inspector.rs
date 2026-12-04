@@ -2344,6 +2344,7 @@ fn text_basic(
         }
         font_row(shell, ui, state, inspection);
         font_axis_rows(shell, ui, state);
+        font_feature_rows(shell, ui, state);
         let size = inspection.text_size.round();
         let changed = setting_row(
             shell,
@@ -2755,6 +2756,31 @@ fn font_axis_rows(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
             send(shell, |shell| shell.set_text_font_axis(axis.tag, value));
         }
     }
+}
+
+/// Even-width digits, so a counter does not shift as it counts, and the
+/// OpenType features the title turns on or off, written as `tnum=1,liga=0`.
+fn font_feature_rows(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
+    let stored = shell.text_font_features();
+    let even = cutlass_model::read_font_features(&stored).contains(&(*b"tnum", true));
+    if switch_row(ui, "Even-width digits", even, true).clicked() {
+        send(shell, |shell| shell.set_text_even_digits(!even));
+    }
+    label_row(ui, "Features", |ui| {
+        let text = state.fields.entry("font features".to_owned()).or_default();
+        let response = ui::Field::new(text)
+            .hint("tnum=1,liga=0")
+            .name("Features")
+            .show(ui)
+            .response
+            .on_hover_text("OpenType features, each tag=1 to turn on or tag=0 to turn off");
+        if super::commits(ui, &response) && *text != stored {
+            let features = text.clone();
+            send(shell, |shell| shell.set_text_font_features(&features));
+        } else if !response.has_focus() {
+            stored.clone_into(text);
+        }
+    });
 }
 
 fn font_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspection: &Inspection) {

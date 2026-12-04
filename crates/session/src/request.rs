@@ -462,6 +462,13 @@ pub enum Request {
     /// `wght=650,wdth=80`: each axis by its tag and a value in the axis's
     /// own units. Empty leaves the face as its file has it.
     SetTextFontAxes { segment_id: SegmentId, axes: String },
+    /// Turn OpenType features on or off on a text clip, written as
+    /// `tnum=1,liga=0`: each feature by its tag, 1 on and 0 off. Empty
+    /// leaves the face's own defaults.
+    SetTextFontFeatures {
+        segment_id: SegmentId,
+        features: String,
+    },
     /// Ring the letters in `color`, `width` ems wide. An empty color
     /// takes the outline off.
     SetTextOutline {

@@ -24438,6 +24438,59 @@ mod tests {
         let _ = std::fs::remove_dir_all(&temp);
     }
 
+    /// The Even-width digits switch turns tabular figures on and off, and
+    /// the Features field takes any list of features.
+    #[test]
+    fn a_title_turns_font_features_on_from_the_inspector() {
+        use cutlass_model::SegmentId;
+        use egui_kittest::kittest::Queryable;
+        let temp = std::env::temp_dir().join(format!("cutlass-features-{}", std::process::id()));
+        let mut shell = text_inspector_shell(&temp);
+        shell.select(Some(SegmentId::new("words")));
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1280.0, 1600.0))
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, {
+                    let mut view = ViewState::new();
+                    view.library_shelf = Shelf::Stickers;
+                    view
+                }),
+            );
+        harness.run_steps(4);
+        assert_eq!(harness.state().0.text_font_features(), "");
+        harness.get_by_label("Even-width digits").click();
+        harness.run_steps(3);
+        assert_eq!(harness.state().0.text_font_features(), "tnum=1");
+        // Typed features join; the switch keeps them when it goes off.
+        let field = harness.get_by_role_and_label(egui::accesskit::Role::TextInput, "Features");
+        field.click();
+        harness.run_steps(2);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.run_steps(1);
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::TextInput, "Features")
+            .type_text("tnum=1,liga=0");
+        harness.run_steps(1);
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(3);
+        assert_eq!(harness.state().0.text_font_features(), "tnum=1,liga=0");
+        harness.get_by_label("Even-width digits").click();
+        harness.run_steps(3);
+        assert_eq!(harness.state().0.text_font_features(), "liga=0");
+        // What does not read is refused and changes nothing.
+        assert!(
+            harness
+                .state_mut()
+                .0
+                .set_text_font_features("tnum=yes")
+                .is_err()
+        );
+        assert_eq!(harness.state().0.text_font_features(), "liga=0");
+        drop(harness);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
     /// Letters selected in a title's text box take a color of their own
     /// from the Color row, and keep their selection for more.
     #[test]

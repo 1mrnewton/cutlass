@@ -238,6 +238,7 @@ pub enum EditError {
     TextFont,
     /// The axes of a text clip's face are not written as tags and numbers.
     TextFontAxes,
+    TextFontFeatures,
     /// An outline, shadow, or background amount is out of its range.
     TextStyle,
     /// A new text clip needs something to say.
@@ -417,6 +418,7 @@ impl std::fmt::Display for EditError {
             Self::LineWidth => "the wrap width is negative or too wide",
             Self::TextFont => "the face is empty or is not a font file name",
             Self::TextFontAxes => "the font axes are not written tag=value",
+            Self::TextFontFeatures => "the font features are not written tag=1 or tag=0",
             Self::TextStyle => "an outline, shadow or background amount is out of its range",
             Self::TextEmpty => "the text is blank",
             Self::NotShape => "the clip is not a shape",
@@ -737,6 +739,10 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             face,
         } => text::set_line_width(draft, segment_id, *width, face),
         Request::SetTextFont { segment_id, face } => text::set_text_font(draft, segment_id, face),
+        Request::SetTextFontFeatures {
+            segment_id,
+            features,
+        } => text::set_text_font_features(draft, segment_id, features),
         Request::SetTextFontAxes { segment_id, axes } => {
             text::set_text_font_axes(draft, segment_id, axes)
         }

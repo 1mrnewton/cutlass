@@ -37,6 +37,15 @@ pub struct MaterialText {
     /// it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub font_variations: String,
+    /// OpenType features turned on or off, as `tnum=1,liga=0`: each by
+    /// its four-letter tag, 1 on and 0 off. Empty leaves the face's own
+    /// defaults. The app's own.
+    #[serde(
+        default,
+        rename = "cutlass_font_features",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub font_features: String,
     #[serde(default)]
     pub font_title: String,
     #[serde(default)]
@@ -233,6 +242,13 @@ impl MaterialText {
         read_font_axes(&self.font_variations)
     }
 
+    /// The features [`Self::font_features`] names, each on or off, in
+    /// the order written; see [`read_font_features`].
+    #[must_use]
+    pub fn font_feature_list(&self) -> Vec<([u8; 4], bool)> {
+        read_font_features(&self.font_features)
+    }
+
     /// Resource-mapping fallbacks. An absent key stays at 1, and so does [`Default`].
     pub const MAPPING_TEXT_ALPHA: f64 = 0.0;
     pub const MAPPING_BACKGROUND_ALPHA: f64 = 0.0;
@@ -312,6 +328,7 @@ impl Default for MaterialText {
             font_name: String::new(),
             font_path: String::new(),
             font_variations: String::new(),
+            font_features: String::new(),
             font_title: String::new(),
             alignment: 0,
             typesetting: 0,
@@ -491,9 +508,80 @@ pub fn write_font_axes(axes: &[([u8; 4], f32)]) -> String {
         .join(",")
 }
 
+/// The most OpenType features a title turns on or off.
+pub const MAX_FONT_FEATURES: usize = 16;
+
+/// The features a string such as `tnum=1,liga=0` names, each on (1) or off
+/// (0). A part that is not a tag of four printable letters and 0 or 1 is
+/// passed over, and so is anything past [`MAX_FONT_FEATURES`]; a tag
+/// written twice keeps the last.
+#[must_use]
+pub fn read_font_features(written: &str) -> Vec<([u8; 4], bool)> {
+    let mut features: Vec<([u8; 4], bool)> = Vec::new();
+    for part in written.split(',') {
+        let Some((tag, value)) = part.split_once('=') else {
+            continue;
+        };
+        let Ok(tag) = <[u8; 4]>::try_from(tag.trim().as_bytes()) else {
+            continue;
+        };
+        let on = match value.trim() {
+            "1" => true,
+            "0" => false,
+            _ => continue,
+        };
+        if !tag.iter().all(|byte| (0x20..0x7F).contains(byte)) {
+            continue;
+        }
+        features.retain(|(seen, _)| *seen != tag);
+        if features.len() < MAX_FONT_FEATURES {
+            features.push((tag, on));
+        }
+    }
+    features
+}
+
+/// `features` written as [`MaterialText::font_features`].
+#[must_use]
+pub fn write_font_features(features: &[([u8; 4], bool)]) -> String {
+    features
+        .iter()
+        .filter(|(tag, _)| tag.iter().all(|byte| (0x20..0x7F).contains(byte)))
+        .take(MAX_FONT_FEATURES)
+        .map(|(tag, on)| format!("{}={}", String::from_utf8_lossy(tag), u8::from(*on)))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_titles_features_are_written_and_read_back() {
+        let mut text = MaterialText::new("t");
+        assert!(text.font_feature_list().is_empty());
+        let plain = serde_json::to_value(&text).unwrap();
+        assert!(plain.get("cutlass_font_features").is_none());
+        text.font_features = "tnum=1,liga=0".to_owned();
+        assert_eq!(
+            text.font_feature_list(),
+            [(*b"tnum", true), (*b"liga", false)]
+        );
+        let json = serde_json::to_value(&text).unwrap();
+        assert_eq!(json["cutlass_font_features"], "tnum=1,liga=0");
+        let back: MaterialText = serde_json::from_value(json).unwrap();
+        assert_eq!(back, text);
+        assert_eq!(
+            write_font_features(&[(*b"tnum", true), (*b"kern", false)]),
+            "tnum=1,kern=0"
+        );
+        // What does not read is passed over; a tag twice keeps the last.
+        assert_eq!(
+            read_font_features(" tnum = 1 ,tn=1,smcp=2,onum=x,ss01,=1,tnum=0,zero=1"),
+            [(*b"tnum", false), (*b"zero", true)]
+        );
+    }
 
     #[test]
     fn absent_alphas_stay_opaque() {

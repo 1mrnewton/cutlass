@@ -53,6 +53,10 @@ pub(crate) struct Run<'t> {
     pub(crate) backward: bool,
     /// Ligatures a reader can do without are made.
     pub(crate) ligatures: bool,
+    /// OpenType features turned on or off over the face's defaults. A
+    /// script written by syllable, or a face shaped by its own machines,
+    /// keeps its defaults.
+    pub(crate) features: &'t [(Tag, bool)],
 }
 
 /// A feature to apply, the glyphs it applies to, and how it treats
@@ -283,6 +287,7 @@ pub(crate) fn shape_run(font: &Font<'_>, run: &Run<'_>) -> Result<Vec<Glyph>, Te
         if korean {
             hangul::stages(&mut stages);
         }
+        choose_features(&mut stages, run.features);
         for stage in stages {
             for lookup in lookups(table, &scripts, &stage)? {
                 engine.apply(&mut buffer, &lookup)?;
@@ -312,10 +317,8 @@ pub(crate) fn shape_run(font: &Font<'_>, run: &Run<'_>) -> Result<Vec<Glyph>, Te
         }
     }
     let positioned = match placing {
-        Some(table) => lookups(
-            table,
-            &scripts,
-            &[
+        Some(table) => {
+            let mut stages = vec![vec![
                 Feature::every(b"abvm"),
                 Feature::every(b"blwm"),
                 // A mark is not set on the letter before a joiner: the
@@ -325,10 +328,16 @@ pub(crate) fn shape_run(font: &Font<'_>, run: &Run<'_>) -> Result<Vec<Glyph>, Te
                 Feature::every(b"curs"),
                 Feature::every(b"dist"),
                 Feature::every(b"kern"),
-            ],
-        )?,
+            ]];
+            if !syllabic && !machines {
+                choose_features(&mut stages, run.features);
+            }
+            lookups(table, &scripts, stages.concat().as_slice())?
+        }
         None => Vec::new(),
     };
+    // Kerning turned off is off in every table that kerns.
+    let unkerned = run.features.contains(&(*b"kern", false));
     let kerned = placing.is_some_and(|table| has_feature(table, &scripts, *b"kern"));
     if placing.is_some()
         && let Some(mut engine) = Engine::new(font, true, backward, count, trusted)
@@ -345,11 +354,12 @@ pub(crate) fn shape_run(font: &Font<'_>, run: &Run<'_>) -> Result<Vec<Glyph>, Te
     // kerning and the face no extended table. A face with no positioning
     // table is kerned by the extended table when it has one, and else by
     // the `kern` table, as passes or as pairs.
-    let own_kerning = match (placing.is_some(), kerx.is_empty()) {
-        (true, true) => !kerned,
-        (true, false) => false,
-        (false, _) => true,
-    };
+    let own_kerning = !unkerned
+        && match (placing.is_some(), kerx.is_empty()) {
+            (true, true) => !kerned,
+            (true, false) => false,
+            (false, _) => true,
+        };
     // The `kern` table kerns only a script whose marks a face may leave
     // for the shaper to place. A script shaped by syllable, and Thai and
     // Lao, are kerned by a positioning or an extended table or not at
@@ -1021,6 +1031,24 @@ fn substitution_stages(shaping: Shaping, backward: bool, ligatures: bool) -> Vec
     stages
 }
 
+/// Turn the `chosen` features on or off over the defaults in `stages`: one
+/// turned off leaves every stage, and one turned on that no stage runs
+/// joins the last, with the defaults it runs beside.
+fn choose_features(stages: &mut [Vec<Feature>], chosen: &[(Tag, bool)]) {
+    for (tag, on) in chosen {
+        if *on {
+            let runs = stages.iter().flatten().any(|feature| feature.tag == *tag);
+            if let (false, Some(last)) = (runs, stages.last_mut()) {
+                last.push(Feature::every(tag));
+            }
+        } else {
+            for stage in stages.iter_mut() {
+                stage.retain(|feature| feature.tag != *tag);
+            }
+        }
+    }
+}
+
 /// Whether the language the scripts pick turns `tag` on.
 fn has_feature(table: &LayoutTable<'_>, scripts: &[Tag], tag: Tag) -> bool {
     table.language(scripts, None).is_ok_and(|language| {
@@ -1171,6 +1199,7 @@ mod tests {
             script: Script(*script),
             backward,
             ligatures: true,
+            features: &[],
         };
         printed(&font, &run)
     }
@@ -1217,6 +1246,7 @@ mod tests {
                 script: Script(tag),
                 backward: direction == "rtl",
                 ligatures: true,
+                features: &[],
             };
             let mut glyphs = shape_run(&font, &run).expect("shaped");
             if run.backward {
@@ -1299,6 +1329,7 @@ mod tests {
             script: Script(*b"Latn"),
             backward: false,
             ligatures: true,
+            features: &[],
         };
         printed(&font, &run)
     }
@@ -1402,6 +1433,7 @@ mod tests {
             script: Script(*b"Latn"),
             backward: false,
             ligatures: true,
+            features: &[],
         };
         let glyphs = shape_run(&font, &run).expect("shaped");
         assert_eq!(glyphs.len(), 4_000);
@@ -1420,6 +1452,7 @@ mod tests {
             script: Script(*script),
             backward: false,
             ligatures: true,
+            features: &[],
         };
         printed(&font, &run)
     }
@@ -1571,6 +1604,7 @@ mod tests {
                 script: Script(*b"Zyyy"),
                 backward,
                 ligatures: true,
+                features: &[],
             };
             printed(&font, &run)
         };
@@ -1608,6 +1642,7 @@ mod tests {
             script: Script::LATIN,
             backward: false,
             ligatures: false,
+            features: &[],
         };
         assert_eq!(printed(&font, &spaced), "[4=0+300|5=1+250]");
         assert_eq!(shaped("", b"Latn", false), "[]");
@@ -1621,6 +1656,7 @@ mod tests {
                 script: Script::LATIN,
                 backward: false,
                 ligatures: true,
+                features: &[],
             },
         )
         .expect("missing");
@@ -1672,6 +1708,7 @@ mod tests {
                 script: Script(*b"Arab"),
                 backward: true,
                 ligatures: true,
+                features: &[],
             },
         )
         .expect("arabic");
@@ -2169,6 +2206,7 @@ mod tests {
             script: Script(*script),
             backward: true,
             ligatures: true,
+            features: &[],
         };
         printed(&font, &run)
     }
@@ -2428,6 +2466,7 @@ mod tests {
                 script: Script(*script),
                 backward: false,
                 ligatures: true,
+                features: &[],
             };
             // Eight lookups that each write four glyphs for one.
             assert!(
@@ -2454,6 +2493,7 @@ mod tests {
                     script: Script::LATIN,
                     backward,
                     ligatures: true,
+                    features: &[],
                 },
             )
         };
@@ -2476,6 +2516,7 @@ mod tests {
                 script: Script::LATIN,
                 backward: false,
                 ligatures: true,
+                features: &[],
             },
         )
         .expect("long");
@@ -2506,6 +2547,7 @@ mod tests {
                 script: Script::LATIN,
                 backward: false,
                 ligatures: true,
+                features: &[],
             },
         );
         // It ends, with the run shaped or refused, and not after long.
@@ -2523,6 +2565,7 @@ mod tests {
             script: Script::LATIN,
             backward: false,
             ligatures: true,
+            features: &[],
         };
         let started = std::time::Instant::now();
         // Eight lookups that each write four glyphs for one.
@@ -2599,6 +2642,7 @@ mod tests {
                 script: Script(tag),
                 backward: direction == "rtl",
                 ligatures: true,
+                features: &[],
             };
             let ours = printed(&font, &run);
             let output = std::process::Command::new("hb-shape")

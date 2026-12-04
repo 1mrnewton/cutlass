@@ -1034,6 +1034,49 @@ mod tests {
     }
 
     #[test]
+    fn a_feature_turned_off_draws_the_letters_apart() {
+        const SHAPING: &[u8] = include_bytes!("../../font/fixtures/shaping.ttf");
+        struct Shaping;
+        impl Fonts for Shaping {
+            fn face(&self, path: &str) -> Option<&[u8]> {
+                (path == "sample.ttf").then_some(SHAPING)
+            }
+        }
+        let draw = |features: &str| {
+            let mut draft = text_segment("fi", false);
+            let mut session = cutlass_session::Session::open(draft.clone());
+            session
+                .apply(
+                    0,
+                    &[cutlass_session::Request::SetTextFontFeatures {
+                        segment_id: cutlass_model::SegmentId::new("line"),
+                        features: features.to_owned(),
+                    }],
+                )
+                .unwrap();
+            draft = session.draft().clone();
+            let mut device = SoftwareDevice::new();
+            let media = ReaderFactory::new();
+            let mut clips = OpenClips::new();
+            frame(
+                &Snapshot::with_fonts(&draft, &Shaping),
+                Micros(0),
+                &mut device,
+                &media,
+                &mut clips,
+                0,
+            )
+            .expect("frame")
+            .rgba
+        };
+        let joined = draw("");
+        let apart = draw("liga=0");
+        assert!(ink(&joined) && ink(&apart));
+        assert_ne!(joined, apart, "the ligature and the two letters differ");
+        assert_eq!(draw("liga=1"), joined);
+    }
+
+    #[test]
     fn a_letter_the_face_lacks_is_drawn_from_a_fallback_face() {
         const OTHER: &[u8] = include_bytes!("../../font/fixtures/shaping.ttf");
         struct WithFallback;

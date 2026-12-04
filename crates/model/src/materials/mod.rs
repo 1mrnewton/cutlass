@@ -55,8 +55,9 @@ pub use speed::{
     segment_speed_curve, split_curve,
 };
 pub use text::{
-    Bubble, CAPTION_STYLE_KEYS, MAX_CURVE, MAX_FONT_AXES, MaterialText, TEXT_BOLD_WIDTH,
-    TEXT_ITALIC_DEGREE, read_font_axes, write_font_axes,
+    Bubble, CAPTION_STYLE_KEYS, MAX_CURVE, MAX_FONT_AXES, MAX_FONT_FEATURES, MaterialText,
+    TEXT_BOLD_WIDTH, TEXT_ITALIC_DEGREE, read_font_axes, read_font_features, write_font_axes,
+    write_font_features,
 };
 pub use transition::{MaterialTransition, blend_extents, blend_window};
 pub use video::{

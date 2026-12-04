@@ -1384,6 +1384,46 @@ impl Shell {
         }
     }
 
+    /// The OpenType features the selected title turns on or off, as
+    /// `tnum=1,liga=0`; empty with none, or no title picked.
+    #[must_use]
+    pub fn text_font_features(&self) -> String {
+        let Ok(segment_id) = self.text_segment() else {
+            return String::new();
+        };
+        self.session_draft()
+            .ok()
+            .and_then(|draft| super::text_material(draft, &segment_id))
+            .map(|text| text.font_features.clone())
+            .unwrap_or_default()
+    }
+
+    /// Turn the selected title's OpenType features on or off, written as
+    /// `tnum=1,liga=0`; empty leaves the face's defaults. The same list is
+    /// not an undo step.
+    pub fn set_text_font_features(&mut self, features: &str) -> Result<(), ShellError> {
+        let segment_id = self.text_segment()?;
+        self.refuse_locked(&segment_id)?;
+        if features.trim() == self.text_font_features() {
+            return Ok(());
+        }
+        self.apply(Request::SetTextFontFeatures {
+            segment_id,
+            features: features.to_owned(),
+        })
+    }
+
+    /// Give every digit of the selected title the same width, or let each
+    /// take its own, keeping the other features it turns on or off.
+    pub fn set_text_even_digits(&mut self, on: bool) -> Result<(), ShellError> {
+        let mut features = cutlass_model::read_font_features(&self.text_font_features());
+        features.retain(|(tag, _)| tag != b"tnum");
+        if on {
+            features.push((*b"tnum", true));
+        }
+        self.set_text_font_features(&cutlass_model::write_font_features(&features))
+    }
+
     /// Align the selected title left (0), center (1), or right (2), or stand
     /// it in vertical columns at the top (3), middle (4), or bottom (5). A
     /// title with no line width takes the canvas width, and a column the

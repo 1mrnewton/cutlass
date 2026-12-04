@@ -417,6 +417,28 @@ pub fn set_text_font_axes(
     Ok(())
 }
 
+/// Turn the clip's OpenType features on or off, `features` written as
+/// `tnum=1,liga=0`. Every part must be a tag of four letters and 1 or 0,
+/// each tag once. Empty takes the setting off. A feature the face lacks
+/// changes nothing when it is drawn.
+pub fn set_text_font_features(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    features: &str,
+) -> Result<(), EditError> {
+    let index = own_text(draft, segment_id)?;
+    let parts = features
+        .split(',')
+        .filter(|part| !part.trim().is_empty())
+        .count();
+    let read = cutlass_model::read_font_features(features);
+    if features.len() > 255 || parts > cutlass_model::MAX_FONT_FEATURES || read.len() != parts {
+        return Err(EditError::TextFontFeatures);
+    }
+    draft.materials.texts[index].font_features = cutlass_model::write_font_features(&read);
+    Ok(())
+}
+
 /// The widest outline, in ems.
 pub const MAX_OUTLINE: f64 = 0.25;
 /// The farthest shadow, in hundredths of an em.
@@ -2124,6 +2146,72 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn font_features_are_stored_tidily_and_what_does_not_read_is_refused() {
+        let mut session = open();
+        let features = |features: &str| Request::SetTextFontFeatures {
+            segment_id: "a".into(),
+            features: features.to_owned(),
+        };
+        let apply = |session: &mut Session, request: Request| {
+            let revision = session.revision();
+            session.apply(revision, &[request])
+        };
+        let stored = |session: &Session| session.draft().materials.texts[0].font_features.clone();
+        apply(&mut session, features(" tnum = 1 , liga=0 ")).unwrap();
+        assert_eq!(stored(&session), "tnum=1,liga=0");
+        // A face change keeps them: they are not the face's.
+        apply(
+            &mut session,
+            Request::SetTextFont {
+                segment_id: "a".into(),
+                face: "other.ttf".to_owned(),
+            },
+        )
+        .unwrap();
+        assert_eq!(stored(&session), "tnum=1,liga=0");
+        // One undo each, and empty takes them off.
+        session.undo().unwrap();
+        session.undo().unwrap();
+        assert_eq!(stored(&session), "");
+        apply(&mut session, features("tnum=1")).unwrap();
+        apply(&mut session, features("")).unwrap();
+        assert_eq!(stored(&session), "");
+        apply(&mut session, features("tnum=1")).unwrap();
+        let before = session.draft().clone();
+        let many = (0..17)
+            .map(|at| format!("ss{at:02}=1"))
+            .collect::<Vec<_>>()
+            .join(",");
+        for bad in [
+            "tnum",
+            "tn=1",
+            "tnum=2",
+            "tnum=on",
+            "tnum=1,,x",
+            "tnum=1,tnum=0",
+            many.as_str(),
+        ] {
+            assert_eq!(
+                apply(&mut session, features(bad)).unwrap_err(),
+                EditError::TextFontFeatures,
+                "{bad}"
+            );
+        }
+        assert_eq!(session.draft(), &before);
+        assert!(
+            apply(
+                &mut session,
+                Request::SetTextFontFeatures {
+                    segment_id: "missing".into(),
+                    features: "tnum=1".to_owned(),
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(session.draft(), &before);
     }
 
     fn add(track: &str, segment: &str, start: i64, content: &str, face: &str) -> Request {

@@ -232,7 +232,8 @@ pub(crate) fn layout_faces(
         });
     }
     // Letters spaced apart are not drawn as ligatures.
-    let shaped = shape_faces(fonts, text, pick, letter_px == 0.0)?;
+    let features = material.font_feature_list();
+    let shaped = shape_faces(fonts, text, pick, letter_px == 0.0, &features)?;
     let breaks = boundaries(text);
     // A line is cut only before the first glyph of a character.
     let boundary = |glyph: &ShapedGlyph| {
@@ -1059,6 +1060,51 @@ mod tests {
         let column = layout(&face, &narrow).expect("column");
         let ys: Vec<f32> = column.lines[0].glyphs.iter().map(|glyph| glyph.y).collect();
         assert_eq!(ys, [800.0, 800.0, 1_800.0, 1_800.0]);
+    }
+
+    #[test]
+    fn features_turned_on_or_off_change_the_glyphs() {
+        // Ligatures off: the letters are drawn one by one, unspaced.
+        let face = shaping();
+        let mut text = material("fi");
+        assert_eq!(ids(&layout(&face, &text).expect("liga")), [[6]]);
+        text.font_features = "liga=0".to_owned();
+        assert_eq!(ids(&layout(&face, &text).expect("no liga")), [[4, 5]]);
+        // Turned on, they are made even in spaced letters.
+        text.font_features = "liga=1".to_owned();
+        text.letter_spacing = 0.1;
+        assert_eq!(ids(&layout(&face, &text).expect("spaced liga")), [[6]]);
+        // Tabular figures: every digit takes the same room, so a counter
+        // does not shift as it counts.
+        let inter = cutlass_font::read(
+            cutlass_fonts::files()
+                .find(|(name, _)| name.starts_with("Inter"))
+                .map(|(_, bytes)| bytes)
+                .expect("Inter ships"),
+        )
+        .expect("Inter reads");
+        let widths = |features: &str| {
+            ["1111", "0000", "7777"].map(|digits| {
+                let mut text = material(digits);
+                text.font_features = features.to_owned();
+                let laid = layout(&inter, &text).expect("digits");
+                laid.lines[0].width
+            })
+        };
+        let [ones, zeros, sevens] = widths("");
+        assert!(ones < zeros, "{ones} {zeros}");
+        let [ones, zeros, sevens_tabular] = widths("tnum=1");
+        assert!((ones - zeros).abs() < 0.01, "{ones} {zeros}");
+        assert!(
+            (sevens_tabular - zeros).abs() < 0.01,
+            "{sevens_tabular} {zeros}"
+        );
+        assert!(sevens > 0.0);
+        // A feature the face lacks changes nothing.
+        let mut plain = material("fi");
+        let before = ids(&layout(&face, &plain).expect("plain"));
+        plain.font_features = "zzzz=1".to_owned();
+        assert_eq!(ids(&layout(&face, &plain).expect("unknown")), before);
     }
 
     #[test]

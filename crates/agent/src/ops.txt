@@ -175,6 +175,9 @@ set_text_font: Set a text clip's font file name, with no folder (such as Inter[o
 set_text_font_axes: Set a variable font's axes as "tag=value" pairs joined by commas, each tag four letters, such as wght=650,wdth=80, in each axis's own units; empty leaves the font as its file has it.
 {"op":"set_text_font_axes","segment_id":"title-1","axes":"wght=650"}
 
+set_text_font_features: Turn OpenType features on or off as "tag=1" or "tag=0" pairs joined by commas, each tag four letters and once, up to 16: tnum=1 gives every digit the same width so a counter does not shift as it counts, liga=0 draws letters apart, smcp=1 small capitals, zero=1 a slashed zero, ss01=1 a stylistic set; empty leaves the face's defaults; a feature the face lacks changes nothing; scripts written by syllable (Indic, Khmer, Myanmar and the like) and faces shaped by their own Apple tables keep their defaults.
+{"op":"set_text_font_features","segment_id":"title-1","features":"tnum=1"}
+
 set_text_outline: Outline the letters in color "#rrggbb", width in ems from 0 to 0.25 (such as 0.05); an empty color removes the outline.
 {"op":"set_text_outline","segment_id":"title-1","color":"#000000","width":0.05}
 

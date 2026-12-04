@@ -737,6 +737,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetLineWidth { .. } => "set_line_width",
         Request::SetTextFont { .. } => "set_text_font",
         Request::SetTextFontAxes { .. } => "set_text_font_axes",
+        Request::SetTextFontFeatures { .. } => "set_text_font_features",
         Request::SetTextOutline { .. } => "set_text_outline",
         Request::SetTextShadow { .. } => "set_text_shadow",
         Request::SetTextShadowOpacity { .. } => "set_text_shadow_opacity",

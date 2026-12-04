@@ -568,7 +568,8 @@ impl SoundFormat {
                 self.sample_rate
             },
             channels: self.channels,
-            limiter: 0,
+            ceiling: Some(cutlass_export::DEFAULT_CEILING),
+            loudness: None,
         }
     }
 
@@ -8695,7 +8696,9 @@ impl Shell {
         };
         let root = self.path.clone();
         let audio = cutlass_export::file_audio(&self.readers, &draft, root.as_deref());
-        cutlass_export::measure_sound(&draft, &request, audio, None).map_err(export_failure)
+        cutlass_export::measure_sound(&draft, &request, audio, None)
+            .map(|measure| measure.levels)
+            .map_err(export_failure)
     }
 
     fn export_png(&mut self, request: ExportRequest) -> Result<(), ShellError> {

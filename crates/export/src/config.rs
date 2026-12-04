@@ -34,14 +34,38 @@ pub const MAX_EDGE: u32 = 16_384;
 pub const MAX_FRAMES: u64 = 2_000_000;
 
 /// Audio settings carried on the request. Absent audio writes no audio track.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// The mix is mastered before it is coded: brought to `loudness` by one
+/// gain when a target is named, then held under `ceiling` by a true-peak
+/// limiter when one is named.
+#[derive(Clone, Debug, PartialEq)]
 pub struct AudioExport {
     pub codec: CodecId,
     pub bitrate: u32,
     pub sample_rate: u32,
     pub channels: u16,
-    pub limiter: i32,
+    /// The true peak, in dBTP, the limiter holds the mix under, from
+    /// [`cutlass_audio::MIN_CEILING_DB`] to 0. `None` writes the mix as it
+    /// sums, clipped at full scale.
+    pub ceiling: Option<f32>,
+    /// The integrated loudness, in LUFS (EBU R128), the whole mix is
+    /// brought to before the limiter, from [`MIN_LOUDNESS`] to
+    /// [`MAX_LOUDNESS`]. `None` keeps the mix's own loudness.
+    pub loudness: Option<f32>,
 }
+
+/// The ceiling a movie's sound is limited to unless asked otherwise: the
+/// usual delivery ceiling, which leaves a lossy codec room to overshoot.
+pub const DEFAULT_CEILING: f32 = -1.0;
+
+/// The quietest loudness target an export takes, in LUFS.
+pub const MIN_LOUDNESS: f32 = -40.0;
+/// The loudest loudness target an export takes, in LUFS.
+pub const MAX_LOUDNESS: f32 = -5.0;
+
+/// The most a loudness target turns the mix up, in dB, so a near-silent
+/// mix is not lifted into its noise.
+pub const MAX_LOUDNESS_GAIN: f64 = 30.0;
 
 /// Which subtitle file to write. ASS is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,6 +164,8 @@ pub enum ExportError {
     /// The request asked for more than two channels. A surround source is
     /// mixed down to stereo; writing surround is not supported yet.
     SurroundExport { channels: u16 },
+    /// The limiter ceiling or the loudness target is not one export takes.
+    Mastering,
     /// The mux trait refused the stream or a packet.
     Mux(MuxError),
     /// A packet timestamp could not be stored in the file timescale.
@@ -189,6 +215,12 @@ impl fmt::Display for ExportError {
                 formatter,
                 "surround export is not supported yet: export writes mono or stereo, \
                  not {channels} channels"
+            ),
+            Self::Mastering => write!(
+                formatter,
+                "the limiter ceiling must be from {} to 0 dBTP and the loudness target from \
+                 {MIN_LOUDNESS} to {MAX_LOUDNESS} LUFS",
+                cutlass_audio::MIN_CEILING_DB
             ),
             Self::Mux(error) => write!(formatter, "{error}"),
             Self::Packet => formatter.write_str("the packet clock does not fit the file"),
@@ -271,6 +303,15 @@ pub(crate) fn check_audio(audio: &AudioExport) -> Result<(), ExportError> {
     }
     if audio.sample_rate == 0 || audio.channels == 0 {
         return Err(ExportError::AudioLayout);
+    }
+    let ceiling_ok = audio.ceiling.is_none_or(|ceiling| {
+        (cutlass_audio::MIN_CEILING_DB..=cutlass_audio::MAX_CEILING_DB).contains(&ceiling)
+    });
+    let loudness_ok = audio
+        .loudness
+        .is_none_or(|loudness| (MIN_LOUDNESS..=MAX_LOUDNESS).contains(&loudness));
+    if !ceiling_ok || !loudness_ok {
+        return Err(ExportError::Mastering);
     }
     Ok(())
 }
@@ -397,7 +438,8 @@ mod tests {
             bitrate: 128_000,
             sample_rate: 0,
             channels: 1,
-            limiter: 0,
+            ceiling: None,
+            loudness: None,
         });
         assert_eq!(validate(&audio), Err(ExportError::AudioLayout));
         audio.audio.as_mut().expect("audio").sample_rate = 48_000;
@@ -418,6 +460,39 @@ mod tests {
                 "{message}"
             );
         }
+    }
+
+    #[test]
+    fn a_ceiling_or_loudness_out_of_range_is_refused() {
+        let mut audio = request(CodecId::H264, 1080);
+        audio.audio = Some(AudioExport {
+            codec: CodecId::Aac,
+            bitrate: 192_000,
+            sample_rate: 48_000,
+            channels: 2,
+            ceiling: Some(-1.0),
+            loudness: Some(-14.0),
+        });
+        assert_eq!(validate(&audio), Ok(()));
+        fn settings(audio: &mut ExportRequest) -> &mut AudioExport {
+            audio.audio.as_mut().expect("audio")
+        }
+        for ceiling in [0.1, -24.1, f32::NAN] {
+            settings(&mut audio).ceiling = Some(ceiling);
+            assert_eq!(validate(&audio), Err(ExportError::Mastering), "{ceiling}");
+        }
+        settings(&mut audio).ceiling = None;
+        for loudness in [-4.0, -41.0, f32::INFINITY] {
+            settings(&mut audio).loudness = Some(loudness);
+            assert_eq!(validate(&audio), Err(ExportError::Mastering), "{loudness}");
+        }
+        settings(&mut audio).loudness = None;
+        assert_eq!(validate(&audio), Ok(()));
+        let said = ExportError::Mastering.to_string();
+        assert!(
+            said.contains("-24 to 0 dBTP") && said.contains("-40 to -5 LUFS"),
+            "{said}"
+        );
     }
 
     #[test]

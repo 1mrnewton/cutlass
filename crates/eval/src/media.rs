@@ -1027,9 +1027,11 @@ impl Defocus {
         time: Micros,
         drawn: Option<[f64; 3]>,
     ) -> Option<crate::gpu::DefocusField> {
-        // A clip in a frameless compound is a card the camera sees; the
-        // compound itself is not, its clips are softened in their own right.
-        if (!segment.clip.space.on && draft.group_pose.is_none()) || segment.frameless {
+        // A flat clip in a frameless compound in 3D is a card the camera
+        // sees; the compound itself is not, its clips are softened in
+        // their own right.
+        let carded = draft.group_pose.is_some_and(|pose| pose.in_space);
+        if (!segment.clip.space.on && !carded) || segment.frameless {
             return None;
         }
         let [g, h, i] = drawn.or_else(|| inverse_depth(draft, segment, time, self.canvas))?;

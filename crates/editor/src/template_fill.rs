@@ -524,8 +524,8 @@ fn fit_factor(canvas: (f64, f64), shape: (f64, f64), new: (f64, f64)) -> Option<
 #[cfg(test)]
 mod tests {
     use cutlass_model::{
-        Draft, MaterialAudio, MaterialRef, MaterialText, MaterialVideo, MetaType, Micros, Segment,
-        SegmentId, SlotFit, SlotTakes, TemplateMark, TimeRange,
+        Crop, Draft, MaterialAudio, MaterialRef, MaterialText, MaterialVideo, MetaType, Micros,
+        Segment, SegmentId, SlotFit, SlotTakes, TemplateMark, TimeRange,
     };
     use cutlass_session::{Request, Session};
 
@@ -535,6 +535,18 @@ mod tests {
         template_inside_requests,
     };
     use crate::MediaPlace;
+
+    /// The file the clip `segment_id` plays: its slot crop is made on a
+    /// copy of the imported material, so the clip's id is not the import's.
+    fn file_of<'a>(draft: &'a Draft, segment_id: &str) -> &'a str {
+        match draft
+            .materials
+            .get(segment(draft, segment_id).material_id.as_str())
+        {
+            Some(MaterialRef::Video(video)) => &video.path,
+            _ => "",
+        }
+    }
 
     fn video(id: &str, kind: MetaType, size: (i32, i32), length: i64) -> MaterialVideo {
         let mut material = MaterialVideo::new(id);
@@ -621,10 +633,10 @@ mod tests {
         session.apply(0, &requests).unwrap();
         let filled = session.draft();
         let one = segment(filled, "one");
-        assert_eq!(one.material_id.as_str(), "mine");
+        assert_eq!(file_of(filled, "one"), "Resources/mine.mp4");
         assert_eq!(one.target, TimeRange::new(0, 2_000_000));
         assert_eq!(one.speed, 2.0);
-        assert_eq!(segment(filled, "two").material_id.as_str(), "photo");
+        assert_eq!(file_of(filled, "two"), "Resources/photo.mp4");
         assert_eq!(segment(filled, "music").material_id.as_str(), "my-song");
         session.undo().unwrap();
         assert_eq!(session.draft(), &draft);
@@ -726,8 +738,14 @@ mod tests {
         let mut session = Session::open(draft);
         session.apply(0, &requests).unwrap();
         let filled = session.draft();
-        let Some(MaterialRef::Video(wide)) = filled.materials.get("wide") else {
+        let Some(MaterialRef::Video(card)) = filled.materials.get("wide") else {
             panic!("no wide photo");
+        };
+        // The library's card stays as imported; the slot's clip has the crop.
+        assert_eq!(card.crop, Crop::default());
+        let clip = segment(filled, "two").material_id.as_str();
+        let Some(MaterialRef::Video(wide)) = filled.materials.get(clip) else {
+            panic!("no crop of the wide photo");
         };
         // 9:16 out of 16:9: the middle 0.316 of the width, all the height.
         let across = (1080.0 / 1920.0) / (1920.0 / 1080.0);
@@ -877,12 +895,10 @@ mod tests {
         let requests = template_fill_requests(&draft, &fill).unwrap();
         let mut session = Session::open(draft);
         session.apply(0, &requests).unwrap();
-        assert_eq!(
-            segment(session.draft(), "badge").material_id.as_str(),
-            "heart"
-        );
+        assert_eq!(file_of(session.draft(), "badge"), "Resources/heart.mp4");
         // A sticker plays as long as the slot plays it.
-        let Some(MaterialRef::Video(heart)) = session.draft().materials.get("heart") else {
+        let clip = segment(session.draft(), "badge").material_id.as_str();
+        let Some(MaterialRef::Video(heart)) = session.draft().materials.get(clip) else {
             panic!("no heart");
         };
         assert_eq!(heart.duration, Micros(4_000_000));
@@ -990,7 +1006,7 @@ mod tests {
         assert!(draft.materials.videos.is_empty());
         assert_eq!(draft.tracks.iter().flat_map(|t| &t.segments).count(), 1);
         let (_, inside) = cutlass_model::template_clip(draft, &clip).unwrap();
-        assert_eq!(segment(inside, "tpl.two").material_id.as_str(), "photo");
+        assert_eq!(file_of(inside, "tpl.two"), "Resources/photo.mp4");
         assert_eq!(cutlass_model::template_unfilled(inside), 1);
         let slots = cutlass_model::template_slots(inside);
         assert!(!slots[0].filled && slots[1].filled);

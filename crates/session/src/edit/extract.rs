@@ -195,6 +195,22 @@ mod tests {
     use crate::request::Request;
     use crate::session::Session;
 
+    /// The material the clip "picture" plays.
+    fn picture_video(draft: &Draft) -> &MaterialVideo {
+        let segment = draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| segment.id.as_str() == "picture")
+            .expect("picture");
+        draft
+            .materials
+            .videos
+            .iter()
+            .find(|video| video.id == segment.material_id)
+            .expect("material")
+    }
+
     fn picture() -> (Draft, Segment) {
         let mut draft = Draft::empty("D");
         draft.tracks[0].id = TrackId::new("main");
@@ -288,7 +304,13 @@ mod tests {
         let audio = &draft.materials.audios[0];
         assert_eq!(audio.kind, "video_original_sound");
         assert_eq!(audio.path, "clip-back.mp4");
-        assert_eq!(audio.video_id.as_str(), "picture");
+        // The clip took its own copy of the library's material to mark
+        // its sound gone; the library's card keeps its sound for the next
+        // clip placed from it.
+        let own = &picture_video(draft).id;
+        assert_ne!(own.as_str(), "picture");
+        assert_eq!(&audio.video_id, own);
+        assert!(!draft.materials.videos[0].has_sound_separated);
         assert_eq!(audio.duration, Micros(2_000_000));
         let pair = &draft
             .relationships
@@ -339,7 +361,7 @@ mod tests {
             segment_id: "sound-again".into(),
             material_id: "sound-again".into(),
         };
-        assert!(session.draft().materials.videos[0].has_sound_separated);
+        assert!(picture_video(session.draft()).has_sound_separated);
         let before = session.draft().clone();
         assert_eq!(
             session.apply(4, std::slice::from_ref(&again)).unwrap_err(),
@@ -354,7 +376,7 @@ mod tests {
                 }],
             )
             .unwrap();
-        assert!(!session.draft().materials.videos[0].has_sound_separated);
+        assert!(!picture_video(session.draft()).has_sound_separated);
         session.apply(5, &[again]).unwrap();
         assert_eq!(
             session
@@ -388,14 +410,14 @@ mod tests {
         assert_eq!(session.draft(), &untouched);
 
         session.apply(0, &[request()]).unwrap();
-        assert!(session.draft().materials.videos[0].has_sound_separated);
+        assert!(picture_video(session.draft()).has_sound_separated);
         let extracted = session.draft().clone();
 
         // Recovered while the sound clip is still there: the clip goes, its
         // lane with it, and the mark is cleared, in one step.
         session.apply(1, std::slice::from_ref(&recover)).unwrap();
         let draft = session.draft();
-        assert!(!draft.materials.videos[0].has_sound_separated);
+        assert!(!picture_video(draft).has_sound_separated);
         assert!(
             draft
                 .tracks

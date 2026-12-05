@@ -631,6 +631,13 @@ pub enum Request {
         opacity: f64,
         style: i32,
     },
+    /// Draw the shape's stroke with `cap` ends (a line's two ends, a
+    /// trimmed stroke's ends and each dash) and `join` corners.
+    SetShapeStrokeEnds {
+        segment_id: SegmentId,
+        cap: cutlass_model::StrokeCap,
+        join: cutlass_model::StrokeJoin,
+    },
     /// Round the shape's corners by `radius` canvas pixels: one value for
     /// every corner, or one per corner. Zeros take the rounding off.
     SetShapeCorners {
@@ -646,11 +653,20 @@ pub enum Request {
         angle: f64,
         opacity: f64,
     },
-    /// Fade the shape's edge out over `softness` canvas pixels, 0 to 512;
+    /// Fade the shape's edge out over `softness` canvas pixels, 0 to 2048;
     /// a soft circle is a glow. 0 makes the edge hard again.
     SetShapeSoftness {
         segment_id: SegmentId,
         softness: f64,
+    },
+    /// Light the outside of the shape with a `color` glow, its filled
+    /// outline blurred `radius` canvas pixels (0 to 2048) at `opacity`,
+    /// kept outside the outline. A radius or an opacity of 0 takes it off.
+    SetShapeGlow {
+        segment_id: SegmentId,
+        color: String,
+        radius: f64,
+        opacity: f64,
     },
     /// Blur what is drawn behind the shape, inside its outline, as frosted
     /// glass does: `frost` 0 for none, 1 as the Frosted effect blurs, up

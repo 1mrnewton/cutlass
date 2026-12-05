@@ -86,8 +86,6 @@ pub fn add_text(
     Ok(())
 }
 
-/// The largest size a line can store. A larger size does not draw.
-const MAX_TEXT_SIZE: f64 = 512.0;
 /// The widest wrap box. A wider box passes the picture edge.
 const MAX_LINE_WIDTH: f64 = 8_192.0;
 
@@ -100,7 +98,7 @@ pub fn set_text_size(
     face: &str,
 ) -> Result<(), EditError> {
     let index = own_text(draft, segment_id)?;
-    if !size.is_finite() || size <= 0.0 || size > MAX_TEXT_SIZE {
+    if !size.is_finite() || size <= 0.0 || size > cutlass_model::MAX_TEXT_SIZE {
         return Err(EditError::TextSize);
     }
     let text = &mut draft.materials.texts[index];
@@ -1729,6 +1727,22 @@ mod tests {
             .unwrap_err();
         assert_eq!(error, EditError::LockedTrack);
         assert_eq!(session.draft().materials.texts[0].font_size, 0.0);
+    }
+
+    #[test]
+    fn a_hero_word_takes_a_size_up_to_2048_and_no_more() {
+        let mut session = open();
+        let size = |size: f64| Request::SetTextSize {
+            segment_id: "a".into(),
+            size,
+            face: "face.ttf".to_owned(),
+        };
+        session.apply(0, &[size(1_200.0)]).unwrap();
+        assert_eq!(session.draft().materials.texts[0].font_size, 1_200.0);
+        let before = session.draft().clone();
+        let error = session.apply(1, &[size(2_049.0)]).unwrap_err();
+        assert_eq!(error, EditError::TextSize);
+        assert_eq!(session.draft(), &before);
     }
 
     #[test]

@@ -134,10 +134,12 @@ pub(crate) fn dash(lines: Vec<Polyline>, pattern: &[f64], offset: f64) -> Vec<Po
                 let point = from.lerp(to, at / length);
                 if index % 2 == 0 {
                     piece.push(point, false);
-                    if piece.points.len() > 1 {
-                        out.push(std::mem::take(&mut piece));
-                    } else {
+                    // A dash of no length is one point, a dot that a round
+                    // or a square cap draws.
+                    if piece.points.is_empty() {
                         piece = Polyline::default();
+                    } else {
+                        out.push(std::mem::take(&mut piece));
                     }
                 } else {
                     piece = Polyline::default();
@@ -433,6 +435,32 @@ mod tests {
         stroke(&right, &pen(Cap::Butt, Join::Bevel), 0.1, &mut bevel);
         // A right angle's miter adds a 2 by 2 square less the bevel's half.
         assert!((sum(&miter) - sum(&bevel) - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn dashes_of_no_length_are_dots_a_round_cap_draws() {
+        let long = open(&[(0.0, 0.0), (10.0, 0.0)]);
+        let dots = dash(vec![long], &[0.0, 4.0], 0.0);
+        let at: Vec<Vec<Point>> = dots.iter().map(|dot| dot.points.clone()).collect();
+        assert_eq!(
+            at,
+            vec![
+                vec![Point::new(0.0, 0.0)],
+                vec![Point::new(4.0, 0.0)],
+                vec![Point::new(8.0, 0.0)],
+            ]
+        );
+        let mut round = Vec::new();
+        for dot in &dots {
+            stroke(dot, &pen(Cap::Round, Join::Miter), 0.1, &mut round);
+        }
+        assert_eq!(round.len(), 3);
+        // A butt end has nothing to draw for a dot.
+        let mut butt = Vec::new();
+        for dot in &dots {
+            stroke(dot, &pen(Cap::Butt, Join::Miter), 0.1, &mut butt);
+        }
+        assert!(butt.is_empty());
     }
 
     #[test]

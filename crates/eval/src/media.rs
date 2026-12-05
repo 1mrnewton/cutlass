@@ -626,6 +626,35 @@ pub(crate) struct Depth {
     camera: Camera,
 }
 
+impl Depth {
+    /// The card's x and y axes in space, a turn of `(sin, cos)` in its own
+    /// plane, then its tip and turn: unscaled, y up, z toward the viewer.
+    fn axes(self, sin: f64, cos: f64) -> ([f64; 3], [f64; 3]) {
+        card_axes(
+            (sin, cos),
+            (self.sin_x, self.cos_x),
+            (self.sin_y, self.cos_y),
+        )
+    }
+}
+
+/// A card's x and y axes in space, turned `spin` (a sine and cosine) in
+/// its own plane, tipped `tip` about its horizontal line, then turned
+/// `turn` about its vertical one: unscaled, y up, z toward the viewer.
+fn card_axes(
+    (sin, cos): (f64, f64),
+    (sin_x, cos_x): (f64, f64),
+    (sin_y, cos_y): (f64, f64),
+) -> ([f64; 3], [f64; 3]) {
+    let turned = |x: f64, y: f64| {
+        // Tipped about x: y' = y cos + z sin, z' = -y sin (z is 0 here).
+        let (y1, z1) = (y * cos_x, -y * sin_x);
+        // Turned about y: x' = x cos + z sin, z' = -x sin + z cos.
+        [x * cos_y + z1 * sin_y, y1, -x * sin_y + z1 * cos_y]
+    };
+    (turned(cos, sin), turned(-sin, cos))
+}
+
 /// The default camera's distance from the canvas, in canvas pixels: a
 /// 50 mm lens on a frame 36 mm wide, the canvas width across. It sees the
 /// canvas plane pixel for pixel, so a clip in 3D at depth 0 with no tilt
@@ -881,16 +910,18 @@ fn opacity_byte(alpha: f64) -> Option<u8> {
 }
 
 /// The drawing places at `time` on a canvas this size, for every kind of
-/// clip alike: clips in 3D are drawn back to front by how far ahead of the
-/// camera their middle is (where it is before it turns; a moved pivot
-/// turns it about another point), and flat clips stay where their rows put
-/// them. See [`cutlass_model::PaintLayers::in_depth`].
+/// clip alike: clips in 3D are drawn back to front, each a card through
+/// its middle (where it is before it turns; a moved pivot turns it about
+/// another point) at its tip and turn, so a card lying just in front of a
+/// larger one is drawn over it; flat clips stay where their rows put them.
+/// See [`cutlass_model::PaintLayers::in_depth`].
 pub(crate) fn painted(
     draft: &Draft,
     time: Micros,
     canvas: (u32, u32),
 ) -> cutlass_model::PaintLayers {
-    let camera = Camera::of(cutlass_model::camera_at(draft, time), canvas);
+    let camera_at = cutlass_model::camera_at(draft, time);
+    let camera = Camera::of(camera_at, canvas);
     let (cw, ch) = (f64::from(canvas.0), f64::from(canvas.1));
     cutlass_model::PaintLayers::in_depth(draft, time, |segment| {
         if !segment.clip.space.on {
@@ -905,8 +936,26 @@ pub(crate) fn painted(
             clip.transform.y * ch / 2.0 + swing[1] * cw / 2.0,
             (clip.space.z + swing[2]) * cw / 2.0,
         ];
+        let middle = camera.sees(middle);
+        // Square to its card, as the camera sees it.
+        let angle = |degrees: f64| sin_cos(degrees.rem_euclid(360.0));
+        let (a, b) = card_axes(
+            angle(clip.rotation),
+            angle(clip.space.rotation_x),
+            angle(clip.space.rotation_y),
+        );
+        let (a, b) = (camera.turned(a), camera.turned(b));
+        let normal = [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ];
         // The camera looks down -z.
-        Some(-camera.sees(middle)[2])
+        Some(cutlass_model::DepthCard {
+            far: -middle[2],
+            middle,
+            normal,
+        })
     })
 }
 
@@ -1953,31 +2002,20 @@ fn space_place(
     let (sin, cos) = (transform.sin, transform.cos);
     let Depth {
         z,
-        sin_x,
-        cos_x,
-        sin_y,
-        cos_y,
         swing,
         hide_back,
         ..
     } = depth;
-    let turned = |x: f64, y: f64| {
-        // Tipped about x: y' = y cos + z sin, z' = -y sin (z is 0 here).
-        let (y1, z1) = (y * cos_x, -y * sin_x);
-        // Turned about y: x' = x cos + z sin, z' = -x sin + z cos.
-        (x * cos_y + z1 * sin_y, y1, -x * sin_y + z1 * cos_y)
-    };
-    let a = turned(cos, sin);
+    let ([ax, ay, az], [bx, by, bz]) = depth.axes(sin, cos);
     let a = (
-        a.0 * transform.scale_x,
-        a.1 * transform.scale_x,
-        a.2 * transform.scale_x,
+        ax * transform.scale_x,
+        ay * transform.scale_x,
+        az * transform.scale_x,
     );
-    let b = turned(-sin, cos);
     let b = (
-        b.0 * transform.scale_y,
-        b.1 * transform.scale_y,
-        b.2 * transform.scale_y,
+        bx * transform.scale_y,
+        by * transform.scale_y,
+        bz * transform.scale_y,
     );
     // The pivot, from the canvas middle with y up, swung round the point
     // it turns about when that is off the card.
@@ -2039,13 +2077,13 @@ pub(crate) fn flat_place(
 ) -> Option<Affine> {
     let (pw, ph) = picture;
     let (cw, ch) = canvas;
-    if transform.geometry_identity {
-        if pw == cw && ph == ch {
+    if transform.geometry_identity && transform.fits(picture, canvas) {
+        let (dw, dh) = transform.drawn_size(picture, canvas)?;
+        if (pw, ph) == canvas && (dw, dh) == canvas {
             return Some(Affine::IDENTITY);
         }
         // Stamped at the floored center, each canvas pixel center on the
         // matching point of the picture.
-        let (dw, dh) = transform.drawn_size(picture, canvas)?;
         let x0 = f64::from((cw - dw) / 2);
         let y0 = f64::from((ch - dh) / 2);
         let kx = f64::from(pw) / f64::from(dw);
@@ -2090,6 +2128,19 @@ pub(crate) fn clip_frame(
     time: Micros,
     canvas: (u32, u32),
 ) -> Option<Projective> {
+    frame_at(draft, segment, time, canvas, true)
+}
+
+/// As [`clip_frame`], a shape's frame its keyed outline when `keyed`, else
+/// the outline it is stored with, so only the clip's own move, turn, scale
+/// and camera change it.
+fn frame_at(
+    draft: &Draft,
+    segment: &Segment,
+    time: Micros,
+    canvas: (u32, u32),
+    keyed: bool,
+) -> Option<Projective> {
     let (clip, uniform) = cutlass_model::animated_at(draft, segment, time)?;
     let transform = picture_transform(
         &clip,
@@ -2100,8 +2151,11 @@ pub(crate) fn clip_frame(
     )?;
     let material = draft.materials.get(segment.material_id.as_str());
     if let Some(MaterialRef::Shape(stored)) = material {
-        let keyed =
-            cutlass_model::shape_style_at(stored, segment, &draft.keyframe_graph_list, time);
+        let keyed = keyed
+            .then(|| {
+                cutlass_model::shape_style_at(stored, segment, &draft.keyframe_graph_list, time)
+            })
+            .flatten();
         let shape = keyed.as_ref().unwrap_or(stored);
         let wanted = crate::lottie::shape_wanted(shape, &clip, &uniform, transform, canvas);
         return shape_frame(shape, transform, wanted, canvas);
@@ -2129,6 +2183,86 @@ pub(crate) fn clip_frame(
         h,
         i,
     ]))
+}
+
+/// `segment`'s move blur at `time` on a `canvas`: where each point of
+/// the clip is while the shutter is open, its frames centred on `time` and
+/// kept inside the clip. Its keys, its animations and the camera move it;
+/// a shape's keyed size and corners do not, as they change its outline,
+/// not where it is. `None` with no move blur, or for a clip that moves
+/// under a pixel.
+pub(crate) fn move_blur_field(
+    draft: &Draft,
+    segment: &Segment,
+    time: Micros,
+    canvas: (u32, u32),
+) -> Option<crate::gpu::MoveBlurField> {
+    use crate::gpu::MOVE_BLUR_STEPS;
+    let frames = segment.move_blur.min(cutlass_model::MAX_MOVE_BLUR);
+    if frames.is_nan() || frames <= 0.0 {
+        return None;
+    }
+    let fps = if draft.fps.is_finite() && draft.fps > 0.0 {
+        draft.fps
+    } else {
+        30.0
+    };
+    let open = frames * 1_000_000.0 / fps;
+    let start = segment.target.start.0;
+    let last = start
+        .checked_add(segment.target.duration.0)?
+        .checked_sub(1)?
+        .max(start);
+    let frame_then = |step: usize| {
+        let offset = open * (step as f64 / MOVE_BLUR_STEPS as f64 - 0.5);
+        let at = time
+            .0
+            .saturating_add(offset.round() as i64)
+            .clamp(start, last);
+        frame_at(draft, segment, Micros(at), canvas, false)
+    };
+    let now = frame_at(draft, segment, time, canvas, false)?.inverse()?;
+    let mut maps = [[0.0_f32; 9]; MOVE_BLUR_STEPS + 1];
+    for (step, map) in maps.iter_mut().enumerate() {
+        let then = frame_then(step)?;
+        let mut product = times(now, then).0;
+        // Kept to scale, so `f32` holds it well.
+        let last = product[8];
+        if last.is_finite() && last > 0.0 {
+            product = product.map(|entry| entry / last);
+        }
+        *map = product.map(|entry| entry as f32);
+    }
+    let field = crate::gpu::MoveBlurField { maps };
+    // A map moves a canvas point by an amount that changes evenly across
+    // a flat clip, so the canvas's corners and middle show the most.
+    let (w, h) = (canvas.0 as f32, canvas.1 as f32);
+    let farthest = [[0.0, 0.0], [w, 0.0], [0.0, h], [w, h], [w / 2.0, h / 2.0]]
+        .into_iter()
+        .map(|[x, y]| {
+            let (points, _) = field.path(x, y);
+            points
+                .windows(2)
+                .map(|pair| (pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1]))
+                .sum::<f32>()
+        })
+        .fold(0.0_f32, f32::max);
+    (farthest >= MOVE_BLUR_FLOOR).then_some(field)
+}
+
+/// The shortest path, in canvas pixels, a move blur smears along.
+const MOVE_BLUR_FLOOR: f32 = 1.0;
+
+/// `first` after `second`: the map that applies `second`, then `first`.
+fn times(first: Projective, second: Projective) -> Projective {
+    let (a, b) = (first.0, second.0);
+    let mut out = [0.0; 9];
+    for row in 0..3 {
+        for column in 0..3 {
+            out[row * 3 + column] = (0..3).map(|k| a[row * 3 + k] * b[k * 3 + column]).sum();
+        }
+    }
+    Projective(out)
 }
 
 /// A shape clip's frame: -1 to 1 across its outline, placed as the shape's
@@ -2178,18 +2312,21 @@ fn shape_frame(
 
 impl PictureTransform {
     /// Keep the picture's own size at scale 1: a title, whose raster is cut
-    /// tight around its glyphs. A picture larger than the canvas still
-    /// shrinks to fit.
+    /// tight around its glyphs, or a shape. It keeps that size past the
+    /// canvas's edges too, so a title or a shape larger than the canvas is
+    /// cut by the canvas, not shrunk to fit it.
     pub(crate) const fn native(mut self) -> Self {
         self.native = true;
         self
     }
 
     /// A native picture drawn with `density` pixels to each drawn pixel,
-    /// so a title scaled up keeps sharp edges. Below 1 counts as 1.
+    /// so a title scaled up keeps sharp edges. Below 1 is a picture drawn
+    /// coarser than it is shown, as a shape too large for a whole picture
+    /// is; not a positive number counts as 1.
     pub(crate) fn dense(mut self, density: f64) -> Self {
-        self.density = if density.is_finite() {
-            density.max(1.0)
+        self.density = if density.is_finite() && density > 0.0 {
+            density
         } else {
             1.0
         };
@@ -2197,17 +2334,21 @@ impl PictureTransform {
     }
 
     /// The size the picture is drawn at scale 1. Media fits inside the
-    /// canvas, keeping its shape.
+    /// canvas, keeping its shape; a native picture keeps its own size.
     fn drawn_size(self, picture: (u32, u32), canvas: (u32, u32)) -> Option<(u32, u32)> {
         let (pw, ph) = picture;
         if self.native && pw > 0 && ph > 0 {
             let own = |edge: u32| round_edge(f64::from(edge) / self.density).unwrap_or(1);
-            let (w, h) = (own(pw), own(ph));
-            if w <= canvas.0 && h <= canvas.1 {
-                return Some((w, h));
-            }
+            return Some((own(pw), own(ph)));
         }
         contain_size(pw, ph, canvas.0, canvas.1)
+    }
+
+    /// Whether the picture at scale 1 fits inside the canvas, so it can be
+    /// stamped at the canvas's floored middle.
+    fn fits(self, picture: (u32, u32), canvas: (u32, u32)) -> bool {
+        self.drawn_size(picture, canvas)
+            .is_some_and(|(w, h)| w <= canvas.0 && h <= canvas.1)
     }
 
     /// The pivot in pixels from the middle of a picture drawn `fitted` wide
@@ -2497,7 +2638,8 @@ pub(crate) fn place_with(
         };
         return sample_projective(canvas_w, canvas_h, &picture, map, transform.opacity);
     }
-    if transform.geometry_identity {
+    let size = (picture.width(), picture.height());
+    if transform.geometry_identity && transform.fits(size, (canvas_w, canvas_h)) {
         let sample = place(canvas_w, canvas_h, picture, transform);
         return if transform.opacity == 255 {
             sample
@@ -2562,12 +2704,12 @@ fn pixel_at(width: u32, x: u32, y: u32) -> Option<usize> {
 fn place(canvas_w: u32, canvas_h: u32, picture: CpuBytes, transform: PictureTransform) -> Sample {
     let src_w = picture.width();
     let src_h = picture.height();
-    if src_w == canvas_w && src_h == canvas_h {
-        return Sample::Ready(Picture::Cpu(picture));
-    }
     let Some((draw_w, draw_h)) = transform.drawn_size((src_w, src_h), (canvas_w, canvas_h)) else {
         return Sample::Miss;
     };
+    if (src_w, src_h) == (canvas_w, canvas_h) && (draw_w, draw_h) == (canvas_w, canvas_h) {
+        return Sample::Ready(Picture::Cpu(picture));
+    }
     let Some(pixels) = crate::sample::scale_placed(src_w, src_h, picture.rgba(), draw_w, draw_h)
     else {
         return Sample::Miss;

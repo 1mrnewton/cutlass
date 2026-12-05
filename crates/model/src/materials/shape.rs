@@ -174,8 +174,101 @@ pub struct MaterialShape {
         skip_serializing_if = "Option::is_none"
     )]
     pub trim: Option<ShapeTrim>,
+    /// How the stroke's open ends are drawn. None is a flat end at the
+    /// line's last point, as [`StrokeCap::Butt`].
+    #[serde(
+        default,
+        rename = "cutlass_stroke_cap",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub stroke_cap: Option<StrokeCap>,
+    /// How the stroke turns a sharp corner. None is a pointed corner, as
+    /// [`StrokeJoin::Miter`].
+    #[serde(
+        default,
+        rename = "cutlass_stroke_join",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub stroke_join: Option<StrokeJoin>,
+    /// A soft light round the outside of the shape, drawn under it. None
+    /// is no glow.
+    #[serde(
+        default,
+        rename = "cutlass_glow",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub glow: Option<ShapeGlow>,
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
+}
+
+/// A glow round a shape: its outline, filled, blurred `radius` canvas
+/// pixels in `color` at `opacity`, and kept outside the outline, so a
+/// ring's middle stays clear and the shape itself stays sharp.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ShapeGlow {
+    /// `#rrggbb`.
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub radius: f64,
+    #[serde(default)]
+    pub opacity: f64,
+    #[serde(flatten, default)]
+    pub rest: Map<String, Value>,
+}
+
+/// How a stroke's open ends are drawn: at a line's two ends, a trimmed
+/// stroke's ends, and each dash.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StrokeCap {
+    /// Flat, at the end point.
+    #[default]
+    Butt,
+    /// A half circle past the end point.
+    Round,
+    /// A half square past the end point.
+    Square,
+}
+
+impl StrokeCap {
+    pub const ALL: [Self; 3] = [Self::Butt, Self::Round, Self::Square];
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Butt => "butt",
+            Self::Round => "round",
+            Self::Square => "square",
+        }
+    }
+}
+
+/// How a stroke turns a sharp corner.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StrokeJoin {
+    /// Pointed, cut flat when the point would reach too far.
+    #[default]
+    Miter,
+    /// Rounded about the corner.
+    Round,
+    /// Cut flat across the corner.
+    Bevel,
+}
+
+impl StrokeJoin {
+    pub const ALL: [Self; 3] = [Self::Miter, Self::Round, Self::Bevel];
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Miter => "miter",
+            Self::Round => "round",
+            Self::Bevel => "bevel",
+        }
+    }
 }
 
 /// The part of a shape's stroke that is drawn: from `start` to `end` of
@@ -216,18 +309,57 @@ impl Default for ShapeTrim {
     }
 }
 
-/// How a shape's fill changes across it: from the fill colour to `end`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// How a shape's fill changes across it: from the fill colour to `end`,
+/// or through its own `stops` when it has them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ShapeGradient {
     /// Out from the middle rather than across.
     #[serde(default)]
     pub radial: bool,
-    /// `#rrggbb` or `#rrggbbaa`, where the gradient ends.
+    /// `#rrggbb` or `#rrggbbaa`, where the gradient ends. Not read when
+    /// the gradient has stops.
+    #[serde(default)]
     pub end: String,
     /// Which way a linear gradient runs, in degrees clockwise from left to
     /// right, as a shadow's angle turns.
     #[serde(default)]
     pub angle: f64,
+    /// The colours the gradient runs through, in order of where they sit,
+    /// each with its own alpha. Empty runs from the fill colour to `end`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stops: Vec<GradientStop>,
+    #[serde(flatten, default)]
+    pub rest: Map<String, Value>,
+}
+
+/// One colour of a gradient: `#rrggbb` or `#rrggbbaa`, at `at` from 0 at
+/// the gradient's start to 1 at its end.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct GradientStop {
+    #[serde(default)]
+    pub at: f64,
+    #[serde(default)]
+    pub color: String,
+    #[serde(flatten, default)]
+    pub rest: Map<String, Value>,
+}
+
+/// The most stops a shape gradient takes.
+pub const MAX_GRADIENT_STOPS: usize = 16;
+
+impl ShapeGradient {
+    /// The colours the gradient runs through, each with where it sits from
+    /// 0 to 1: its stops, else `fill` at 0 and `end` at 1.
+    #[must_use]
+    pub fn ramp<'a>(&'a self, fill: &'a str) -> Vec<(f64, &'a str)> {
+        if self.stops.is_empty() {
+            return vec![(0.0, fill), (1.0, self.end.as_str())];
+        }
+        self.stops
+            .iter()
+            .map(|stop| (stop.at, stop.color.as_str()))
+            .collect()
+    }
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -303,8 +435,10 @@ impl MaterialShape {
 
     /// A shape drawn with the pen through `points`, canvas pixels with y
     /// up from any origin. A closed path is filled grey; an open one is a
-    /// grey line. The points are moved so the drawing's bounds are centred
-    /// on the shape's middle; the second value is where that middle was.
+    /// grey line. Each point keeps its rounding, which rounds a sharp
+    /// corner (one with no handles) that has a side either way. The points
+    /// are moved so the drawing's bounds are centred on the shape's middle;
+    /// the second value is where that middle was.
     #[must_use]
     pub fn drawn(id: MaterialId, points: &[ShapePoint], closed: bool) -> (Self, [f64; 2]) {
         let ([low_x, low_y], [high_x, high_y]) = path_bounds(points, closed);
@@ -313,7 +447,7 @@ impl MaterialShape {
             id,
             kind: "shape".to_owned(),
             shape_type: if closed { SHAPE_CONTOUR } else { SHAPE_LINE },
-            roundness: vec![0.0; points.len()],
+            roundness: points.iter().map(|point| point.round).collect(),
             shape_size: vec![high_x - low_x, high_y - low_y],
             shape_scale: vec![1.0, 1.0],
             global_alpha: 1.0,
@@ -541,6 +675,67 @@ mod tests {
             offset: 0.5,
         };
         assert!(reversed.is_whole());
+    }
+
+    #[test]
+    fn stroke_ends_and_corners_are_kept_only_when_set_and_read_back() {
+        let mut line = MaterialShape::preset("ln".into(), ShapeKind::Line, 320.0, 0.0);
+        let json = json_of(&line);
+        assert!(json.get("cutlass_stroke_cap").is_none());
+        assert!(json.get("cutlass_stroke_join").is_none());
+        line.stroke_cap = Some(StrokeCap::Round);
+        line.stroke_join = Some(StrokeJoin::Bevel);
+        let json = json_of(&line);
+        assert_eq!(json["cutlass_stroke_cap"], "round");
+        assert_eq!(json["cutlass_stroke_join"], "bevel");
+        let back: MaterialShape = serde_json::from_value(json).unwrap();
+        assert_eq!(back, line);
+        assert!(back.rest.is_empty());
+    }
+
+    #[test]
+    fn a_gradient_keeps_its_stops_and_an_old_one_runs_fill_to_end() {
+        let old: ShapeGradient =
+            serde_json::from_str(r##"{"radial":true,"end":"#ffffff","angle":0}"##).unwrap();
+        assert!(old.stops.is_empty());
+        assert_eq!(
+            old.ramp("#000000"),
+            vec![(0.0, "#000000"), (1.0, "#ffffff")]
+        );
+        assert!(serde_json::to_value(&old).unwrap().get("stops").is_none());
+        let stops: ShapeGradient = serde_json::from_str(
+            r##"{"radial":true,"stops":[{"at":0,"color":"#00000000"},{"at":1,"color":"#000000cc","later":1}],"spread":"pad"}"##,
+        )
+        .unwrap();
+        assert_eq!(stops.end, "");
+        assert_eq!(
+            stops.ramp("#ff0000"),
+            vec![(0.0, "#00000000"), (1.0, "#000000cc")]
+        );
+        // Fields a later version adds survive a round trip.
+        let json = serde_json::to_value(&stops).unwrap();
+        assert_eq!(json["spread"], "pad");
+        assert_eq!(json["stops"][1]["later"], 1);
+        let back: ShapeGradient = serde_json::from_value(json).unwrap();
+        assert_eq!(back, stops);
+    }
+
+    #[test]
+    fn a_glow_is_kept_only_when_set_and_reads_back_with_later_fields() {
+        let mut ring = MaterialShape::preset("ring".into(), ShapeKind::Circle, 200.0, 200.0);
+        assert!(json_of(&ring).get("cutlass_glow").is_none());
+        ring.glow = Some(ShapeGlow {
+            color: "#ffffff".to_owned(),
+            radius: 40.0,
+            opacity: 0.8,
+            ..ShapeGlow::default()
+        });
+        let mut json = json_of(&ring);
+        assert_eq!(json["cutlass_glow"]["radius"], 40.0);
+        json["cutlass_glow"]["spread"] = serde_json::json!(0.2);
+        let back: MaterialShape = serde_json::from_value(json).unwrap();
+        assert_eq!(back.glow.as_ref().unwrap().rest["spread"], 0.2);
+        assert_eq!(json_of(&back)["cutlass_glow"]["spread"], 0.2);
     }
 
     #[test]

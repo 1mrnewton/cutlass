@@ -1133,6 +1133,57 @@ mod tests {
         assert_eq!(inked_span(&pixels(&large, 0), 512), (width, height));
     }
 
+    /// The first and last columns that hold any drawn pixel.
+    fn inked_columns(rgba: &[u8], width: usize) -> (usize, usize) {
+        let columns: Vec<usize> = rgba
+            .chunks(4)
+            .enumerate()
+            .filter(|(_, pixel)| pixel[3] > 0)
+            .map(|(index, _)| index % width)
+            .collect();
+        (
+            columns.iter().copied().min().unwrap_or(0),
+            columns.iter().copied().max().unwrap_or(0),
+        )
+    }
+
+    #[test]
+    fn a_title_wider_than_the_canvas_keeps_its_size_and_sits_where_it_is_put() {
+        // The line drawn on a canvas wide enough to hold it, 64 pixels left
+        // of the middle, then on one narrower than the line.
+        let mut large = text_segment("AAAAAAAAAA", false);
+        large.canvas_config.width = 1024;
+        large.tracks[0].segments[0].clip.transform.x = -64.0 / 512.0;
+        let shown = pixels(&large, 0);
+        let (width, height) = inked_span(&shown, 1024);
+        let (_, right) = inked_columns(&shown, 1024);
+        assert!(width > 300, "{width}");
+        let mut small = text_segment("AAAAAAAAAA", false);
+        small.tracks[0].segments[0].clip.transform.x = -64.0 / 128.0;
+        let shown = pixels(&small, 0);
+        // Cut by the canvas's sides, not shrunk to fit inside them: as
+        // tall, and its right end as far from the middle.
+        assert_eq!(inked_span(&shown, 256).1, height);
+        let (left, small_right) = inked_columns(&shown, 256);
+        assert_eq!(left, 0);
+        assert_eq!(small_right + 384, right);
+    }
+
+    #[test]
+    fn a_title_past_512_draws_at_its_size() {
+        // Past the old cap of 512, the letter grows with its size.
+        let mut half = text_segment("A", false);
+        half.canvas_config.width = 2048;
+        half.canvas_config.height = 2048;
+        half.materials.texts[0].font_size = 400.0;
+        let mut whole = half.clone();
+        whole.materials.texts[0].font_size = 800.0;
+        let (_, small) = inked_span(&pixels(&half, 0), 2048);
+        let (_, large) = inked_span(&pixels(&whole, 0), 2048);
+        assert!(small > 100, "{small}");
+        assert!(large.abs_diff(small * 2) <= 4, "{small} {large}");
+    }
+
     #[test]
     fn a_typewriter_title_shows_its_letters_one_by_one() {
         let mut draft = text_segment("AAAA", false);

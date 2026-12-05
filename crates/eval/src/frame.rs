@@ -282,6 +282,10 @@ fn gpu_layers(
         .iter()
         .any(|(_, _, mark)| matches!(mark.source, crate::gpu::GpuSource::BodyEffect { .. }));
     let mut below: Vec<GpuLayer> = Vec::new();
+    // Clips one after another that move together, each with nothing on it
+    // but its move blur, drawn on one canvas and smeared once, so where
+    // they meet they leave no seam.
+    let mut moving: Option<(crate::gpu::MoveBlurField, Vec<GpuLayer>)> = None;
     let mut effects = marks.into_iter().peekable();
     let defocus = crate::media::Defocus::at(draft, time, (extent.width, extent.height));
     if let Some(pixel) = draft
@@ -299,6 +303,7 @@ fn gpu_layers(
             let at = crate::effect::drawn_at(*key);
             at < layer_at || (*under && at == layer_at)
         }) {
+            land(&mut out, &mut moving, extent);
             out.push(with_subjects(mark, &below));
         }
         let gpu = match &layer.paint {
@@ -435,11 +440,39 @@ fn gpu_layers(
             .tracks
             .get(layer.key.1)
             .and_then(|track| track.segments.get(layer.key.2));
-        // Off the camera's focus, the clip and its own work are softened
-        // together, before it lands or mixes.
+        // Moving, the clip and its own work are smeared along the path
+        // each point takes; off the camera's focus, softened; both before
+        // it lands or mixes.
+        let smear = segment.and_then(|segment| {
+            crate::media::move_blur_field(draft, segment, time, (extent.width, extent.height))
+        });
         let soft = defocus
             .zip(segment)
             .and_then(|(defocus, segment)| defocus.field(draft, segment, time, layer.depth_row()));
+        let mode = segment
+            .and_then(|segment| cutlass_effects::segment_blend(draft, segment))
+            .or(package_blend);
+        let alone = !free_body && own.is_empty() && soft.is_none() && mode.is_none();
+        if let Some(field) = smear.filter(|_| alone && !drawn.is_empty()) {
+            match moving.as_mut() {
+                Some((held, layers)) if held.same_path(&field, extent.width, extent.height) => {
+                    layers.extend(drawn);
+                }
+                _ => {
+                    land(&mut out, &mut moving, extent);
+                    moving = Some((field, drawn));
+                }
+            }
+            continue;
+        }
+        land(&mut out, &mut moving, extent);
+        if let Some(smear) = smear {
+            own.push(GpuLayer::cut(
+                crate::GpuSource::MoveBlur(Box::new(smear)),
+                extent.width,
+                extent.height,
+            ));
+        }
         if let Some(soft) = soft {
             own.push(GpuLayer::cut(
                 crate::GpuSource::Defocus(soft),
@@ -447,9 +480,6 @@ fn gpu_layers(
                 extent.height,
             ));
         }
-        let mode = segment
-            .and_then(|segment| cutlass_effects::segment_blend(draft, segment))
-            .or(package_blend);
         if drawn.is_empty() {
             // Nothing of this clip shows at this time.
         } else if let Some(mode) = mode {
@@ -487,11 +517,33 @@ fn gpu_layers(
         }
         below.extend(lit_below);
     }
+    land(&mut out, &mut moving, extent);
     out.extend(effects.map(|(_, _, layer)| with_subjects(layer, &below)));
     FrameLayers {
         width: extent.width,
         height: extent.height,
         layers: out,
+    }
+}
+
+/// The clips held to be smeared together, on a canvas of their own and
+/// smeared once, put in `out`.
+fn land(
+    out: &mut Vec<GpuLayer>,
+    moving: &mut Option<(crate::gpu::MoveBlurField, Vec<GpuLayer>)>,
+    extent: Extent,
+) {
+    if let Some((field, mut layers)) = moving.take() {
+        layers.push(GpuLayer::cut(
+            crate::GpuSource::MoveBlur(Box::new(field)),
+            extent.width,
+            extent.height,
+        ));
+        out.push(GpuLayer::nested(FrameLayers {
+            width: extent.width,
+            height: extent.height,
+            layers,
+        }));
     }
 }
 
@@ -1671,8 +1723,8 @@ mod tests {
     }
 
     /// Clips in 3D are drawn back to front whatever their rows say; a
-    /// flat clip keeps its row's place over or under them; and the
-    /// camera decides which is nearer.
+    /// flat clip keeps its row's place over or under them; and a card
+    /// behind another's plane stays under it wherever the camera looks.
     #[test]
     fn clips_in_space_are_drawn_farthest_first() {
         // A pixel 0.4 half widths right of the middle, inside both cards
@@ -1695,12 +1747,14 @@ mod tests {
         );
         // Flat on the top row, blue covers a nearer red.
         assert_eq!(top(&two_in_space(None, Some(0.5), None)), blue);
-        // Looking left, the red clip on the left is the farther.
+        // Looking left, the red clip's middle, on the left, is the farther
+        // from the camera; but blue is behind red's plane, so where they
+        // overlap red is still in front.
         let left = cutlass_model::CameraAt {
             pan: -15.0,
             ..cutlass_model::CameraAt::DEFAULT
         };
-        assert_eq!(top(&two_in_space(Some(-0.2), Some(0.0), Some(left))), blue);
+        assert_eq!(top(&two_in_space(Some(-0.2), Some(0.0), Some(left))), red);
     }
 
     /// Turned away, a card that hides its back lets what is behind it show.
@@ -2877,6 +2931,23 @@ mod recipe_tests {
         );
     }
 
+    /// The move blur a frame's layers carry, wherever it is.
+    fn smear_in(frame: &FrameLayers) -> Option<crate::gpu::MoveBlurField> {
+        frame.layers.iter().find_map(|layer| match &layer.source {
+            GpuSource::MoveBlur(field) => Some(**field),
+            GpuSource::Nested(child) | GpuSource::Blend { layers: child, .. } => smear_in(child),
+            _ => None,
+        })
+    }
+
+    /// Where canvas point `(x, y)` is at the shutter's opening and closing.
+    fn ends(field: &crate::gpu::MoveBlurField, x: f32, y: f32) -> ([f32; 2], [f32; 2]) {
+        (
+            field.point(0, x, y),
+            field.point(crate::gpu::MOVE_BLUR_STEPS, x, y),
+        )
+    }
+
     #[test]
     fn a_clips_move_blur_smears_it_along_its_travel_and_only_while_it_moves() {
         // The tile crosses 200 of the canvas's 400 pixels in its first
@@ -2886,50 +2957,115 @@ mod recipe_tests {
         let tile = &mut draft.tracks[0].segments[0];
         cutlass_model::put_key(tile, "KFTypePositionX", Micros(0), -0.5);
         cutlass_model::put_key(tile, "KFTypePositionX", Micros(1_000_000), 0.5);
-        assert!(bound_effects(&layers(&draft, 500_000)).is_empty());
+        assert!(smear_in(&layers(&draft, 500_000)).is_none());
 
         draft.tracks[0].segments[0].move_blur = 1.0;
-        let extent = cutlass_compositor::Extent {
-            width: 400,
-            height: 200,
-        };
-        let travel = |draft: &Draft, time: i64| {
-            crate::effect::move_blur_travel(
-                draft,
-                &draft.tracks[0].segments[0],
-                Micros(time),
-                extent,
-            )
-            .expect("a travel")
-        };
-        // One frame of travel is 200 pixels over 30 frames.
-        let [right, up] = travel(&draft, 500_000);
-        assert!((right - 200.0 / 30.0).abs() < 0.01, "{right}");
-        assert!(up.abs() < 1e-9);
-        let recipe = crate::effect::move_blur_recipe().expect("the move blur recipe");
-        #[allow(clippy::cast_possible_truncation)]
-        let across = [
-            ("length".to_owned(), (right / 2.0 / 200.0) as f32),
-            ("angle".to_owned(), 0.0),
-        ]
-        .into_iter()
-        .collect();
-        assert_eq!(
-            bound_effects(&layers(&draft, 500_000)),
-            vec![recipe.steps_with(Micros(0), &across)]
-        );
+        let field = smear_in(&layers(&draft, 500_000)).expect("smeared");
+        // Over one frame the tile travels 200 / 30 pixels, half before
+        // this frame and half after; every point of it alike.
+        for (x, y) in [(200.0, 100.0), (10.0, 190.0)] {
+            let (open, shut) = ends(&field, x, y);
+            assert!(
+                ((open[0] - shut[0]) - 200.0 / 30.0).abs() < 0.01,
+                "{open:?} {shut:?}"
+            );
+            assert!((open[1] - shut[1]).abs() < 1e-3);
+            let middle = field.point(crate::gpu::MOVE_BLUR_STEPS / 2, x, y);
+            assert!((middle[0] - x).abs() < 1e-3 && (middle[1] - y).abs() < 1e-3);
+        }
+        // Enough taps that they are under a pixel apart.
+        let (_, taps) = field.path(200.0, 100.0);
+        assert!(taps >= 7, "{taps}");
         // Standing still it is sharp, with no pass run for it.
-        assert!(bound_effects(&layers(&draft, 1_500_000)).is_empty());
+        assert!(smear_in(&layers(&draft, 1_500_000)).is_none());
+        // Nothing of the old line blur is left.
+        assert!(bound_effects(&layers(&draft, 500_000)).is_empty());
 
         // More frames smear farther, and a move up the canvas turns it.
         draft.tracks[0].segments[0].move_blur = 2.0;
-        let [twice, _] = travel(&draft, 500_000);
-        assert!((twice - 2.0 * right).abs() < 0.01);
+        let field = smear_in(&layers(&draft, 500_000)).expect("smeared");
+        let (open, shut) = ends(&field, 200.0, 100.0);
+        assert!(((open[0] - shut[0]) - 400.0 / 30.0).abs() < 0.01);
         let tile = &mut draft.tracks[0].segments[0];
         cutlass_model::put_key(tile, "KFTypePositionY", Micros(0), -0.5);
         cutlass_model::put_key(tile, "KFTypePositionY", Micros(1_000_000), 0.5);
-        let [right, up] = travel(&draft, 500_000);
-        assert!((up - right / 2.0).abs() < 0.01, "{right} {up}");
+        let field = smear_in(&layers(&draft, 500_000)).expect("smeared");
+        let (open, shut) = ends(&field, 200.0, 100.0);
+        // Up the canvas is down its pixel rows.
+        assert!(
+            ((shut[1] - open[1]) - 200.0 / 30.0).abs() < 0.01,
+            "{open:?} {shut:?}"
+        );
+    }
+
+    #[test]
+    fn a_move_blur_follows_a_zoom_and_a_turn_point_by_point() {
+        let mut draft = with_frosted_tile(0.0);
+        draft.fps = 30.0;
+        draft.tracks[0].segments[0].move_blur = 1.0;
+        // Zoomed from 1 to 2 over a second: the middle stays sharp and
+        // each point smears out from it, as far as it is from the middle.
+        let tile = &mut draft.tracks[0].segments[0];
+        cutlass_model::put_key(tile, "KFTypeScaleX", Micros(0), 1.0);
+        cutlass_model::put_key(tile, "KFTypeScaleX", Micros(1_000_000), 2.0);
+        cutlass_model::put_key(tile, "KFTypeScaleY", Micros(0), 1.0);
+        cutlass_model::put_key(tile, "KFTypeScaleY", Micros(1_000_000), 2.0);
+        let field = smear_in(&layers(&draft, 500_000)).expect("smeared");
+        let (_, taps) = field.path(200.0, 100.0);
+        assert_eq!(taps, 0, "the middle is sharp");
+        let (open, shut) = ends(&field, 260.0, 100.0);
+        let (near_open, near_shut) = ends(&field, 230.0, 100.0);
+        let far = open[0] - shut[0];
+        let near = near_open[0] - near_shut[0];
+        assert!(far > 0.5 && (far - 2.0 * near).abs() < 1e-3, "{far} {near}");
+        assert!(
+            (open[1] - shut[1]).abs() < 1e-3,
+            "along the line from the middle"
+        );
+
+        // Turned a quarter in a second: each point swings round the middle,
+        // and a corner's path is a bend, not a line.
+        let mut draft = with_frosted_tile(0.0);
+        draft.fps = 30.0;
+        draft.tracks[0].segments[0].move_blur = 4.0;
+        let tile = &mut draft.tracks[0].segments[0];
+        cutlass_model::put_key(tile, "KFTypeRotation", Micros(0), 0.0);
+        cutlass_model::put_key(tile, "KFTypeRotation", Micros(1_000_000), 90.0);
+        let field = smear_in(&layers(&draft, 500_000)).expect("smeared");
+        assert_eq!(field.path(200.0, 100.0).1, 0, "the middle is sharp");
+        let (points, _) = field.path(250.0, 100.0);
+        for point in points {
+            let off = (point[0] - 200.0).hypot(point[1] - 100.0);
+            assert!((off - 50.0).abs() < 0.05, "on the circle: {point:?}");
+        }
+        // Four frames of a quarter turn a second: 12 degrees of arc.
+        let (open, shut) = (points[0], points[crate::gpu::MOVE_BLUR_STEPS]);
+        let swept =
+            (open[1] - 100.0).atan2(open[0] - 200.0) - (shut[1] - 100.0).atan2(shut[0] - 200.0);
+        assert!((swept.abs().to_degrees() - 12.0).abs() < 0.05, "{swept}");
+    }
+
+    #[test]
+    fn a_shapes_keyed_size_is_not_blurred_but_its_move_is() {
+        // A tile keyed from 100 to 200 wide where it stands: its outline
+        // changes, nothing of it moves, so it stays sharp.
+        let mut draft = with_frosted_tile(0.0);
+        draft.fps = 30.0;
+        draft.tracks[0].segments[0].move_blur = 2.0;
+        let tile = &mut draft.tracks[0].segments[0];
+        cutlass_model::put_key(tile, "KFTypeShapeWidth", Micros(0), 100.0);
+        cutlass_model::put_key(tile, "KFTypeShapeWidth", Micros(1_000_000), 200.0);
+        assert!(smear_in(&layers(&draft, 500_000)).is_none());
+        // Moved as well, it smears along the move only: every point alike.
+        let tile = &mut draft.tracks[0].segments[0];
+        cutlass_model::put_key(tile, "KFTypePositionY", Micros(0), -0.5);
+        cutlass_model::put_key(tile, "KFTypePositionY", Micros(1_000_000), 0.5);
+        let field = smear_in(&layers(&draft, 500_000)).expect("smeared");
+        for x in [150.0, 200.0, 250.0] {
+            let (open, shut) = ends(&field, x, 100.0);
+            assert!((open[0] - shut[0]).abs() < 1e-3);
+            assert!(((shut[1] - open[1]) - 2.0 * 100.0 / 30.0).abs() < 0.01);
+        }
     }
 
     #[test]

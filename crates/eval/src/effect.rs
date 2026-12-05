@@ -117,6 +117,10 @@ pub(crate) fn present<D: Device>(
     let defocus = crate::media::Defocus::at(draft, time, (extent.width, extent.height));
     let filtered = defocus.is_some()
         || stack.iter().any(|layer| {
+            segment(draft, layer.track_index, layer.segment_index)
+                .is_some_and(|segment| segment.move_blur > 0.0)
+        })
+        || stack.iter().any(|layer| {
             !matches!(
                 clip_filter(draft, layer.track_index, layer.segment_index),
                 ClipFilter::None
@@ -147,6 +151,7 @@ pub(crate) fn present<D: Device>(
         device,
         extent,
         defocus,
+        moving: None,
     };
     let mut base = canvas;
     let mut batch = Vec::new();
@@ -175,6 +180,7 @@ pub(crate) fn present<D: Device>(
                 break;
             };
             mark_at += 1;
+            land(&mut pass, &mut batch);
             let frame = paint(pass.device, pass.extent, pass.time, base.take(), &batch)?;
             batch.clear();
             let bytes = cpu_of(frame, pass.extent)?;
@@ -191,6 +197,7 @@ pub(crate) fn present<D: Device>(
             });
         }
     }
+    land(&mut pass, &mut batch);
     paint(pass.device, pass.extent, pass.time, base, &batch)
 }
 
@@ -201,6 +208,17 @@ struct Pass<'a, D: Device> {
     device: &'a mut D,
     extent: Extent,
     defocus: Option<crate::media::Defocus>,
+    /// Clips one after another that move together, each with nothing on
+    /// it but its move blur: drawn on one canvas and smeared once when the
+    /// next thing lands, so where they meet they leave no seam.
+    moving: Option<(crate::gpu::MoveBlurField, CpuBytes)>,
+}
+
+/// The clips held to be smeared together, smeared and put in `batch`.
+fn land<'a, D: Device>(pass: &mut Pass<'_, D>, batch: &mut Vec<Slot<'a>>) {
+    if let Some((field, held)) = pass.moving.take() {
+        batch.push(Slot::Owned(crate::canvas::move_blurred(held, field)));
+    }
 }
 
 fn push_visual<'a, D: Device>(
@@ -211,6 +229,7 @@ fn push_visual<'a, D: Device>(
 ) -> Result<(), EvalError<D::Error>> {
     let filter = clip_filter(pass.draft, layer.track_index, layer.segment_index);
     let Some(segment) = segment(pass.draft, layer.track_index, layer.segment_index) else {
+        land(pass, batch);
         batch.push(Slot::Borrowed(layer.source));
         return Ok(());
     };
@@ -230,6 +249,12 @@ fn push_visual<'a, D: Device>(
     let soft = pass
         .defocus
         .and_then(|defocus| defocus.field(pass.draft, segment, pass.time, layer.depth));
+    let smear = crate::media::move_blur_field(
+        pass.draft,
+        segment,
+        pass.time,
+        (pass.extent.width, pass.extent.height),
+    );
     let draft = pass.draft;
     let sample = |time| {
         let input = sample_cpu(layer.source, time)?;
@@ -249,16 +274,44 @@ fn push_visual<'a, D: Device>(
         };
         Some(input)
     };
-    // Off the camera's focus, the clip and its own work are softened
-    // together, before it lands or mixes.
-    let soften = |input: CpuBytes| match soft {
-        Some(field) => crate::canvas::defocused(input, field),
-        None => input,
+    // Moving, the clip and its own work are smeared along its path; off
+    // the camera's focus, softened; both before it lands or mixes.
+    let soften = |input: CpuBytes| {
+        let input = match smear {
+            Some(field) => crate::canvas::move_blurred(input, field),
+            None => input,
+        };
+        match soft {
+            Some(field) => crate::canvas::defocused(input, field),
+            None => input,
+        }
     };
+    let plain = adjust.is_none() && masks.is_empty() && selection.is_none() && soft.is_none();
+    if let (ClipFilter::None, true, Some(field)) = (&filter, plain, smear) {
+        // Moving with nothing else on it: held with the clips before it
+        // when they move together, else held on its own.
+        let Some(input) = sample(pass.time) else {
+            land(pass, batch);
+            return Ok(());
+        };
+        match pass.moving.as_mut() {
+            Some((held, below))
+                if held.same_path(&field, pass.extent.width, pass.extent.height) =>
+            {
+                let mut under = below.rgba().to_vec();
+                crate::canvas::over_into(&mut under, input.rgba());
+                *below = CpuBytes::new(below.width(), below.height(), under).unwrap_or(input);
+            }
+            _ => {
+                land(pass, batch);
+                pass.moving = Some((field, input));
+            }
+        }
+        return Ok(());
+    }
+    land(pass, batch);
     match filter {
-        ClipFilter::None
-            if adjust.is_none() && masks.is_empty() && selection.is_none() && soft.is_none() =>
-        {
+        ClipFilter::None if plain && smear.is_none() => {
             batch.push(Slot::Borrowed(layer.source));
         }
         ClipFilter::None => {
@@ -663,125 +716,6 @@ fn frost_marks(
     marks
 }
 
-/// What a clip's move blur runs over the clip: a blur along a line, as
-/// long and turned as the clip's travel at that frame.
-const MOVE_BLUR: &str = r#"{
-  "version": 1,
-  "id": "move-blur",
-  "name": "Move blur",
-  "category": "Blur",
-  "controls": [
-    {"id": "length", "name": "Length", "default": 0, "min": 0, "max": 0.2, "unit": "percent", "set": [[0, "length"]]},
-    {"id": "angle", "name": "Angle", "default": 0, "min": -180, "max": 180, "unit": "degrees", "set": [[0, "angle"]]}
-  ],
-  "passes": [
-    {"block": "motion_blur", "params": {"length": 0, "angle": 0}}
-  ]
-}"#;
-
-pub(crate) fn move_blur_recipe() -> Option<&'static cutlass_effects::Recipe> {
-    static RECIPE: std::sync::OnceLock<Option<cutlass_effects::Recipe>> =
-        std::sync::OnceLock::new();
-    RECIPE
-        .get_or_init(|| cutlass_effects::Recipe::read(MOVE_BLUR.as_bytes()).ok())
-        .as_ref()
-}
-
-/// The shortest travel that is blurred, in canvas pixels.
-const MOVE_BLUR_FLOOR: f64 = 1.0;
-
-/// How far `segment`'s middle travels across the canvas while its move
-/// blur's frames pass, centred on `time` and kept inside the clip: canvas
-/// pixels right and up. Its keys and its animations both move it. `None`
-/// with no move blur, or a clip not drawn then.
-pub(crate) fn move_blur_travel(
-    draft: &Draft,
-    segment: &Segment,
-    time: Micros,
-    extent: Extent,
-) -> Option<[f64; 2]> {
-    let frames = segment.move_blur.min(cutlass_model::MAX_MOVE_BLUR);
-    if frames.is_nan() || frames <= 0.0 {
-        return None;
-    }
-    let fps = if draft.fps.is_finite() && draft.fps > 0.0 {
-        draft.fps
-    } else {
-        30.0
-    };
-    #[allow(clippy::cast_possible_truncation)]
-    let half = (frames * 1_000_000.0 / fps / 2.0).round() as i64;
-    let start = segment.target.start.0;
-    let last = start
-        .checked_add(segment.target.duration.0)?
-        .checked_sub(1)?;
-    let middle_at = |offset: i64| {
-        let at = time.0.saturating_add(offset).clamp(start, last.max(start));
-        cutlass_model::animated_at(draft, segment, Micros(at)).map(|(clip, _)| clip.transform)
-    };
-    let (from, to) = (middle_at(-half)?, middle_at(half)?);
-    Some([
-        (to.x - from.x) * f64::from(extent.width) / 2.0,
-        (to.y - from.y) * f64::from(extent.height) / 2.0,
-    ])
-}
-
-/// The move blur of each clip drawn at `time` that has some and is
-/// moving: a blur bound to the clip alone, along its travel.
-fn move_blur_marks(
-    draft: &Draft,
-    time: Micros,
-    extent: Extent,
-    painted: &cutlass_model::PaintLayers,
-) -> Vec<RecipeMark> {
-    let Some(recipe) = move_blur_recipe() else {
-        return Vec::new();
-    };
-    let shorter = f64::from(extent.width.min(extent.height).max(1));
-    let mut marks = Vec::new();
-    for (track_index, track) in draft.tracks.iter().enumerate() {
-        if track.attribute.contains(TrackAttribute::HIDE) {
-            continue;
-        }
-        for (segment_index, segment) in track.segments.iter().enumerate() {
-            if !segment.visible
-                || !covers(segment.target.start.0, segment.target.duration.0, time.0)
-            {
-                continue;
-            }
-            let Some([right, up]) = move_blur_travel(draft, segment, time, extent) else {
-                continue;
-            };
-            let travel = right.hypot(up);
-            if !travel.is_finite() || travel < MOVE_BLUR_FLOOR {
-                continue;
-            }
-            // The blur reaches half the travel each way from a pixel.
-            #[allow(clippy::cast_possible_truncation)]
-            let controls = [
-                ("length".to_owned(), (travel / 2.0 / shorter) as f32),
-                ("angle".to_owned(), up.atan2(right).to_degrees() as f32),
-            ]
-            .into_iter()
-            .collect();
-            marks.push(RecipeMark {
-                key: (
-                    painted.at(track_index, segment_index),
-                    track_index,
-                    segment_index,
-                ),
-                steps: recipe.steps_with(Micros(0), &controls),
-                bound: Some((track_index, segment_index)),
-                mask: None,
-                leaves: None,
-                reads_left: Vec::new(),
-                under: false,
-            });
-        }
-    }
-    marks
-}
-
 /// `shape`'s outline as a mask in its clip's own frame at `time`: a drawn
 /// outline that fills the frame, which runs -1 to 1 across the shape.
 /// `None` for a line, or a shape that is not drawn then.
@@ -890,7 +824,6 @@ pub(crate) fn recipe_marks(
         })
         .collect();
     marks.extend(frost_marks(draft, time, extent, &painted));
-    marks.extend(move_blur_marks(draft, time, extent, &painted));
     marks.sort_by_key(|mark| drawn_at(mark.key));
     marks
 }

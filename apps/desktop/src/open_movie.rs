@@ -770,6 +770,7 @@ fn decodes_on_gpu(frame: &cutlass_eval::FrameLayers) -> bool {
         | cutlass_eval::GpuSource::Colour { .. }
         | cutlass_eval::GpuSource::Cut(_)
         | cutlass_eval::GpuSource::Defocus(_)
+        | cutlass_eval::GpuSource::MoveBlur(_)
         | cutlass_eval::GpuSource::Select(_)
         | cutlass_eval::GpuSource::Relight { .. }
         | cutlass_eval::GpuSource::Package(_)
@@ -794,6 +795,7 @@ fn decodes_in_place(frame: &cutlass_eval::FrameLayers) -> bool {
         | cutlass_eval::GpuSource::Colour { .. }
         | cutlass_eval::GpuSource::Cut(_)
         | cutlass_eval::GpuSource::Defocus(_)
+        | cutlass_eval::GpuSource::MoveBlur(_)
         | cutlass_eval::GpuSource::Select(_)
         | cutlass_eval::GpuSource::Relight { .. }
         | cutlass_eval::GpuSource::Package(_)

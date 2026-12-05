@@ -18,10 +18,13 @@ use cutlass_lottie::{
     Paint, Pen, Scene, Stop, fill_edges, outline_length, outline_point, stroke_edges,
     trim_outlines,
 };
-use cutlass_model::{MaterialShape, SHAPE_ARROW, SHAPE_LINE};
+use cutlass_model::{MaterialShape, SHAPE_ARROW, SHAPE_LINE, StrokeCap, StrokeJoin};
 
-/// The widest or tallest picture a shape is drawn into.
-pub const MAX_SHAPE_EDGE: f64 = 2_048.0;
+/// The widest or tallest picture a shape is drawn into. A shape whose
+/// picture would be larger is drawn at a lower density and shown at its
+/// own size, a little softer. Every GPU the renderers run on takes a
+/// texture this large.
+pub const MAX_SHAPE_EDGE: f64 = 4_096.0;
 /// A quarter circle's handle length as a part of its radius.
 const ARC_HANDLE: f64 = 0.552_284_7;
 /// A miter reaches at most this many half widths past its corner.
@@ -33,6 +36,13 @@ const MITER_LIMIT: f64 = 4.0;
 /// draw.
 #[must_use]
 pub fn shape_scene(material: &MaterialShape, density: f64) -> Option<(Scene, f64)> {
+    scene(material, density, false)
+}
+
+/// [`shape_scene`], or with `silhouette` the shape's outline filled and
+/// its stroke, both opaque white, with no shadow, in a picture the same
+/// size: what its glow spreads from and is kept out of.
+fn scene(material: &MaterialShape, density: f64, silhouette: bool) -> Option<(Scene, f64)> {
     let points = material.points();
     if points.len() < 2 {
         return None;
@@ -48,6 +58,12 @@ pub fn shape_scene(material: &MaterialShape, density: f64) -> Option<(Scene, f64
     if fill.is_none() && stroke_paint.is_none() {
         return None;
     }
+    let (fill, stroke_paint) = if silhouette {
+        let white = [1.0, 1.0, 1.0, 1.0];
+        ((!open).then_some(white), stroke_paint.map(|_| white))
+    } else {
+        (fill, stroke_paint)
+    };
     let width = stroke.unwrap_or(0.0);
     let head = arrow.then(|| arrow_head(width));
     let shadow = (material.shadow_alpha > 0.0)
@@ -96,12 +112,12 @@ pub fn shape_scene(material: &MaterialShape, density: f64) -> Option<(Scene, f64
     };
     let pen = Pen {
         width: width * density,
-        cap: if material.border_line_style == 2 {
-            LineCap::Round
-        } else {
-            LineCap::Butt
+        cap: pen_cap(material),
+        join: match material.stroke_join.unwrap_or_default() {
+            StrokeJoin::Miter => LineJoin::Miter,
+            StrokeJoin::Round => LineJoin::Round,
+            StrokeJoin::Bevel => LineJoin::Bevel,
         },
-        join: LineJoin::Miter,
         miter_limit: MITER_LIMIT,
     };
     let dashes: Option<Vec<f64>> = match material.border_line_style {
@@ -143,7 +159,7 @@ pub fn shape_scene(material: &MaterialShape, density: f64) -> Option<(Scene, f64
 
     let (pw, ph) = (pw as u32, ph as u32);
     let mut items = Vec::new();
-    if let Some(color) = shadow {
+    if let Some(color) = shadow.filter(|_| !silhouette) {
         let radians = material.shadow_angle.to_radians();
         // The angle turns clockwise from the right, so 45 falls down and
         // to the right.
@@ -167,8 +183,9 @@ pub fn shape_scene(material: &MaterialShape, density: f64) -> Option<(Scene, f64
     }
     let (fill_part, stroke_part) = shape_edges([0.0, 0.0]);
     if let Some(color) = fill {
-        let gradient = material.fill_gradient.as_ref().and_then(|gradient| {
-            let end = rgba(&gradient.end, material.global_alpha)?;
+        let gradient = material.fill_gradient.as_ref().filter(|_| !silhouette);
+        let gradient = gradient.and_then(|gradient| {
+            let stops = gradient_stops(gradient, &material.color, material.global_alpha)?;
             let (low, high) = extent(&points);
             let corner = |at: [f64; 2]| {
                 let [x, y] = to_picture(at, [0.0, 0.0]);
@@ -178,8 +195,7 @@ pub fn shape_scene(material: &MaterialShape, density: f64) -> Option<(Scene, f64
                 gradient,
                 corner([low[0], high[1]]),
                 corner([high[0], low[1]]),
-                color,
-                end,
+                stops,
             ))
         });
         match gradient {
@@ -201,6 +217,20 @@ pub fn shape_scene(material: &MaterialShape, density: f64) -> Option<(Scene, f64
         },
         density,
     ))
+}
+
+/// The ends of `material`'s stroke. A dot is a dash of no length, so a
+/// dotted stroke's dots are round unless its ends are square; a flat end
+/// would draw nothing.
+fn pen_cap(material: &MaterialShape) -> LineCap {
+    match (
+        material.stroke_cap.unwrap_or_default(),
+        material.border_line_style,
+    ) {
+        (StrokeCap::Square, _) => LineCap::Square,
+        (StrokeCap::Round, _) | (StrokeCap::Butt, 2) => LineCap::Round,
+        (StrokeCap::Butt, _) => LineCap::Butt,
+    }
 }
 
 /// The outline `material` is filled inside, its corners rounded, as cubics
@@ -269,16 +299,64 @@ fn trimmed_stroke(
 pub fn shape_picture(material: &MaterialShape, density: f64) -> Option<(u32, u32, Vec<u8>, f64)> {
     let (scene, drawn) = shape_scene(material, density)?;
     let mut bytes = cutlass_lottie::rasterize(&scene);
+    let (width, height) = (scene.width as usize, scene.height as usize);
     let radius = softness(material) * drawn;
     if radius >= 0.5 {
-        soften(
-            &mut bytes,
-            scene.width as usize,
-            scene.height as usize,
-            radius as f32,
-        );
+        soften(&mut bytes, width, height, radius as f32);
+    }
+    if let Some((color, spread)) = glow(material)
+        && let Some((outline, _)) = self::scene(material, drawn, true)
+    {
+        let cover = cutlass_lottie::rasterize(&outline);
+        glow_under(&mut bytes, &cover, (width, height), color, spread * drawn);
     }
     Some((scene.width, scene.height, bytes, drawn))
+}
+
+/// The glow's colour, its alpha the glow's opacity, and how far it
+/// spreads in canvas pixels; `None` for a shape with no glow, or one that
+/// would not show.
+fn glow(material: &MaterialShape) -> Option<([f32; 4], f64)> {
+    let glow = material.glow.as_ref()?;
+    let spread = glow.radius.min(cutlass_model::MAX_SHAPE_SOFTNESS);
+    let color = rgba(&glow.color, glow.opacity)?;
+    (spread.is_finite() && spread > 0.0).then_some((color, spread))
+}
+
+/// Draw a glow under the premultiplied picture `bytes`: the alpha of
+/// `cover`, the shape's filled outline, blurred `radius` picture pixels,
+/// kept only outside that outline, in straight `color`.
+fn glow_under(
+    bytes: &mut [u8],
+    cover: &[u8],
+    (width, height): (usize, usize),
+    color: [f32; 4],
+    radius: f64,
+) {
+    let inside: Vec<f32> = cover
+        .iter()
+        .skip(3)
+        .step_by(4)
+        .map(|&alpha| f32::from(alpha) / 255.0)
+        .collect();
+    let spread = cutlass_picture::blur_mask(&inside, width, height, radius as f32);
+    for ((pixel, inside), spread) in bytes
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(&inside)
+        .zip(spread)
+    {
+        let glow = spread * (1.0 - inside) * color[3];
+        let under = 1.0 - f32::from(pixel[3]) / 255.0;
+        for (channel, value) in pixel.iter_mut().enumerate() {
+            let tint = if channel == 3 { 1.0 } else { color[channel] };
+            let added = tint * glow * under * 255.0;
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let byte = (f32::from(*value) + added).round().clamp(0.0, 255.0) as u8;
+            *value = byte;
+        }
+    }
 }
 
 /// The shape's softness in canvas pixels, 0 when it has none.
@@ -352,7 +430,8 @@ fn picture_half(
     } else {
         0.0
     };
-    let margin = reach + fall + 1.5 * softness(material) + 1.0;
+    let spread = glow(material).map_or(0.0, |(_, spread)| spread);
+    let margin = reach + fall + 1.5 * softness(material).max(spread) + 1.0;
     let (low, high) = extent(points);
     (
         low[0].abs().max(high[0].abs()) + margin,
@@ -509,17 +588,45 @@ fn painted(edges: Vec<Edge>, paint: Paint, width: u32, height: u32) -> Option<It
     }))
 }
 
+/// The colours `gradient` runs through, in order, each its alpha times
+/// `opacity`: its own stops, or the `fill` colour to its end. A stop whose
+/// colour does not read is left out; `None` when fewer than one is left,
+/// or a two-colour gradient's end does not read, which draws the fill
+/// flat.
+fn gradient_stops(
+    gradient: &cutlass_model::ShapeGradient,
+    fill: &str,
+    opacity: f64,
+) -> Option<Vec<Stop>> {
+    let mut stops: Vec<Stop> = gradient
+        .ramp(fill)
+        .into_iter()
+        .filter(|(at, _)| at.is_finite())
+        .filter_map(|(at, hex)| {
+            Some(Stop {
+                offset: at.clamp(0.0, 1.0) as f32,
+                color: stop_rgba(hex, opacity)?,
+            })
+        })
+        .collect();
+    let read = if gradient.stops.is_empty() { 2 } else { 1 };
+    if stops.len() < read {
+        return None;
+    }
+    stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+    Some(stops)
+}
+
 /// The fill's gradient over the outline's box, `top_left` to
-/// `bottom_right` in picture pixels: from `start` to `end`. A linear one
-/// crosses the box at its angle, clockwise from left to right, so each end
-/// colour just touches the box's farthest corner that way. A radial one
-/// grows from the box's middle out to its corners.
+/// `bottom_right` in picture pixels, through `stops`. A linear one crosses
+/// the box at its angle, clockwise from left to right, so each end colour
+/// just touches the box's farthest corner that way. A radial one grows
+/// from the box's middle out to its corners.
 fn fill_gradient(
     gradient: &cutlass_model::ShapeGradient,
     top_left: [f32; 2],
     bottom_right: [f32; 2],
-    start: [f32; 4],
-    end: [f32; 4],
+    stops: Vec<Stop>,
 ) -> Paint {
     let middle = [
         (top_left[0] + bottom_right[0]) / 2.0,
@@ -528,16 +635,6 @@ fn fill_gradient(
     let half = [
         ((bottom_right[0] - top_left[0]) / 2.0).abs(),
         ((bottom_right[1] - top_left[1]) / 2.0).abs(),
-    ];
-    let stops = vec![
-        Stop {
-            offset: 0.0,
-            color: start,
-        },
-        Stop {
-            offset: 1.0,
-            color: end,
-        },
     ];
     let (kind, from, to, radius) = if gradient.radial {
         let radius = half[0].hypot(half[1]).max(0.5);
@@ -572,6 +669,12 @@ fn fill_gradient(
 /// `#rrggbb` or `#rrggbbaa` as a straight color, its alpha times `opacity`.
 /// Empty, or not a color, is nothing.
 fn rgba(hex: &str, opacity: f64) -> Option<[f32; 4]> {
+    stop_rgba(hex, opacity).filter(|color| color[3] > 0.0)
+}
+
+/// As [`rgba`], and a color with no alpha left is a clear stop, not
+/// nothing.
+fn stop_rgba(hex: &str, opacity: f64) -> Option<[f32; 4]> {
     let body = hex.trim().strip_prefix('#').unwrap_or(hex.trim());
     if !(body.len() == 6 || body.len() == 8) {
         return None;
@@ -588,7 +691,7 @@ fn rgba(hex: &str, opacity: f64) -> Option<[f32; 4]> {
         1.0
     };
     let alpha = alpha * opacity;
-    (alpha > 0.0).then_some([channel(0)?, channel(2)?, channel(4)?, alpha])
+    Some([channel(0)?, channel(2)?, channel(4)?, alpha])
 }
 
 fn add(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
@@ -626,6 +729,12 @@ mod tests {
     fn drawn(shape: &MaterialShape) -> (u32, u32, Vec<u8>) {
         let (scene, _) = shape_scene(shape, 1.0).expect("a scene");
         (scene.width, scene.height, rasterize(&scene))
+    }
+
+    /// The whole picture, softness and glow too.
+    fn pictured(shape: &MaterialShape) -> (u32, u32, Vec<u8>) {
+        let (width, height, bytes, _) = shape_picture(shape, 1.0).expect("a picture");
+        (width, height, bytes)
     }
 
     fn pixel(picture: &(u32, u32, Vec<u8>), x: u32, y: u32) -> [u8; 4] {
@@ -680,6 +789,213 @@ mod tests {
     }
 
     #[test]
+    fn a_softness_past_512_still_widens_the_glow() {
+        let mut disc = MaterialShape::preset("disc".into(), ShapeKind::Circle, 400.0, 400.0);
+        disc.color = "#ffffff".to_owned();
+        let reach = |disc: &MaterialShape| {
+            let (width, height, bytes, density) = shape_picture(disc, 1.0).expect("a picture");
+            // How far from the middle, in canvas pixels, the glow still
+            // shows along the middle row.
+            let row = (height / 2) as usize * width as usize * 4;
+            let lit = (0..width as usize)
+                .filter(|x| bytes[row + x * 4 + 3] > 2)
+                .count();
+            lit as f64 / density / 2.0
+        };
+        disc.softness = 500.0;
+        let at_500 = reach(&disc);
+        disc.softness = 1_500.0;
+        let at_1500 = reach(&disc);
+        assert!(at_500 > 400.0, "{at_500}");
+        assert!(at_1500 > at_500 + 500.0, "{at_500} {at_1500}");
+    }
+
+    #[test]
+    fn a_dotted_stroke_draws_round_dots_round_the_ring() {
+        let mut ring = MaterialShape::preset("ring".into(), ShapeKind::Circle, 200.0, 200.0);
+        ring.color = String::new();
+        ring.border_width = 10.0;
+        ring.border_color = "#ffffff".to_owned();
+        ring.border_line_style = 2;
+        let picture = drawn(&ring);
+        let (w, h) = (picture.0, picture.1);
+        // Walk the ring's middle line: dots and gaps between them.
+        let samples: Vec<u8> = (0..720)
+            .map(|step| {
+                let angle = f64::from(step) / 720.0 * std::f64::consts::TAU;
+                let x = (f64::from(w) / 2.0 + 100.0 * angle.cos()).round() as u32;
+                let y = (f64::from(h) / 2.0 + 100.0 * angle.sin()).round() as u32;
+                pixel(&picture, x, y)[3]
+            })
+            .collect();
+        let lit = samples.iter().filter(|alpha| **alpha > 200).count();
+        let clear = samples.iter().filter(|alpha| **alpha < 20).count();
+        // About a third of the way round is dot: a dot 10 wide every 20.
+        assert!((150..=400).contains(&lit), "{lit}");
+        assert!(clear > 150, "{clear}");
+    }
+
+    #[test]
+    fn a_pen_line_rounds_the_corner_its_point_asks_for() {
+        // An L: right 200, then down 200, its bend rounded by 100.
+        let corner = |x: f64, y: f64, round: f64| cutlass_model::ShapePoint {
+            at: [x, y],
+            round,
+            ..cutlass_model::ShapePoint::default()
+        };
+        let path = |round: f64| {
+            let points = [
+                corner(-100.0, 100.0, 0.0),
+                corner(100.0, 100.0, round),
+                corner(100.0, -100.0, 0.0),
+            ];
+            let (mut line, _) = MaterialShape::drawn("pen".into(), &points, false);
+            line.border_width = 8.0;
+            line.border_color = "#ffffff".to_owned();
+            drawn(&line)
+        };
+        let (sharp, round) = (path(0.0), path(100.0));
+        // The picture's middle is the L's middle; the bend is at its top
+        // right, 100 right and 100 up.
+        let at = |picture: &(u32, u32, Vec<u8>), x: f64, y: f64| {
+            let px = (f64::from(picture.0) / 2.0 + x).round() as u32;
+            let py = (f64::from(picture.1) / 2.0 - y).round() as u32;
+            pixel(picture, px, py)[3]
+        };
+        assert!(at(&sharp, 99.0, 99.0) > 200);
+        assert!(at(&round, 99.0, 99.0) < 20);
+        // The rounded bend passes inside the corner, along its arc.
+        let arc = 100.0 - 100.0 * std::f64::consts::FRAC_1_SQRT_2;
+        assert!(at(&round, 100.0 - arc, 100.0 - arc) > 200);
+        // Its ends are not rounded: the stroke still reaches both.
+        assert!(at(&round, -98.0, 100.0) > 200 && at(&round, 100.0, -98.0) > 200);
+    }
+
+    #[test]
+    fn a_stroke_takes_round_or_square_ends_and_round_or_bevelled_corners() {
+        // A 200 px line 20 px wide: a flat end stops at the end point, a
+        // round or square one reaches half the width past it.
+        let mut line = MaterialShape::preset("ln".into(), ShapeKind::Line, 200.0, 0.0);
+        line.border_width = 20.0;
+        line.border_color = "#ffffff".to_owned();
+        let past_end = |line: &MaterialShape, up: f64| {
+            let picture = drawn(line);
+            let x = (f64::from(picture.0) / 2.0 + 105.0).round() as u32;
+            let y = (f64::from(picture.1) / 2.0 - up).round() as u32;
+            pixel(&picture, x, y)[3]
+        };
+        assert!(past_end(&line, 0.0) < 10);
+        line.stroke_cap = Some(StrokeCap::Round);
+        assert!(past_end(&line, 0.0) > 240);
+        // Round: the corner of the end's square is clear.
+        assert!(past_end(&line, 9.0) < 60);
+        line.stroke_cap = Some(StrokeCap::Square);
+        assert!(past_end(&line, 0.0) > 240 && past_end(&line, 8.0) > 240);
+
+        // A square's top right corner, stroked 20 wide: a miter fills the
+        // corner's point, a bevel cuts it, a round join rounds it.
+        let mut square = MaterialShape::preset("sq".into(), ShapeKind::Rectangle, 200.0, 200.0);
+        square.color = String::new();
+        square.border_width = 20.0;
+        square.border_color = "#ffffff".to_owned();
+        let tip = |square: &MaterialShape| {
+            let picture = drawn(square);
+            let x = (f64::from(picture.0) / 2.0 + 108.0).round() as u32;
+            let y = (f64::from(picture.1) / 2.0 - 108.0).round() as u32;
+            pixel(&picture, x, y)[3]
+        };
+        assert!(tip(&square) > 240);
+        square.stroke_join = Some(StrokeJoin::Bevel);
+        assert!(tip(&square) < 10);
+        square.stroke_join = Some(StrokeJoin::Round);
+        assert!(tip(&square) < 10);
+    }
+
+    #[test]
+    fn gradient_stops_run_through_their_colours_and_alphas() {
+        let stop = |at: f64, color: &str| cutlass_model::GradientStop {
+            at,
+            color: color.to_owned(),
+            ..cutlass_model::GradientStop::default()
+        };
+        let mut square = MaterialShape::preset("s".into(), ShapeKind::Rectangle, 100.0, 40.0);
+        square.color = "#ff0000".to_owned();
+        // Red, green, blue left to right, given out of order; the fill's
+        // own colour is not used.
+        square.fill_gradient = Some(cutlass_model::ShapeGradient {
+            stops: vec![
+                stop(1.0, "#0000ff"),
+                stop(0.0, "#ff0000"),
+                stop(0.5, "#00ff00"),
+            ],
+            ..cutlass_model::ShapeGradient::default()
+        });
+        let picture = drawn(&square);
+        assert!(pixel(&picture, 2, 21)[0] > 230);
+        let middle = pixel(&picture, 51, 21);
+        assert!(
+            middle[1] > 230 && middle[0] < 20 && middle[2] < 20,
+            "{middle:?}"
+        );
+        assert!(pixel(&picture, 99, 21)[2] > 230);
+
+        // A vignette: clear in the middle, dark at the corners, its alpha
+        // from the stops times the fill's opacity.
+        square.global_alpha = 0.5;
+        square.fill_gradient = Some(cutlass_model::ShapeGradient {
+            radial: true,
+            stops: vec![stop(0.0, "#00000000"), stop(1.0, "#000000ff")],
+            ..cutlass_model::ShapeGradient::default()
+        });
+        let vignette = drawn(&square);
+        assert!(pixel(&vignette, 51, 21)[3] <= 3);
+        let corner = pixel(&vignette, 1, 1)[3];
+        assert!((110..=128).contains(&corner), "{corner}");
+        // A stop that does not read is left out; none left is a flat fill.
+        square.fill_gradient = Some(cutlass_model::ShapeGradient {
+            stops: vec![stop(0.0, "nope")],
+            ..cutlass_model::ShapeGradient::default()
+        });
+        let flat = drawn(&square);
+        assert_eq!(pixel(&flat, 2, 21), pixel(&flat, 99, 21));
+    }
+
+    #[test]
+    fn a_glow_spreads_outside_a_ring_and_leaves_the_ring_sharp_and_its_middle_clear() {
+        let mut ring = MaterialShape::preset("ring".into(), ShapeKind::Circle, 200.0, 200.0);
+        ring.color = String::new();
+        ring.border_width = 6.0;
+        ring.border_color = "#ffffff".to_owned();
+        let bare = pictured(&ring);
+        ring.glow = Some(cutlass_model::ShapeGlow {
+            color: "#ff0000".to_owned(),
+            radius: 30.0,
+            opacity: 1.0,
+            ..cutlass_model::ShapeGlow::default()
+        });
+        let glowing = pictured(&ring);
+        // Room for the glow round the ring.
+        assert!(glowing.0 >= bare.0 + 80, "{} {}", glowing.0, bare.0);
+        let at = |picture: &(u32, u32, Vec<u8>), x: f64| {
+            let px = (f64::from(picture.0) / 2.0 + x).round() as u32;
+            pixel(picture, px, picture.1 / 2)
+        };
+        // The ring itself is as sharp and white as it was.
+        assert_eq!(at(&glowing, 100.0), at(&bare, 100.0));
+        // Red light outside it, fading out.
+        let near = at(&glowing, 112.0);
+        let far = at(&glowing, 150.0);
+        assert!(near[3] > 40 && near[0] > 40 && near[1] < 5, "{near:?}");
+        assert!(far[3] < near[3], "{far:?} {near:?}");
+        // And none inside, in the ring's middle.
+        assert_eq!(at(&glowing, 0.0)[3], 0);
+        assert_eq!(at(&glowing, 80.0)[3], 0);
+        // No opacity, no glow.
+        ring.glow.as_mut().unwrap().opacity = 0.0;
+        assert_eq!(pictured(&ring), bare);
+    }
+
+    #[test]
     fn a_square_fills_grey_to_its_edge_and_no_further() {
         let square = MaterialShape::preset("s".into(), ShapeKind::Rectangle, 40.0, 40.0);
         let picture = drawn(&square);
@@ -698,6 +1014,7 @@ mod tests {
             radial: false,
             end: "#0000ff".to_owned(),
             angle: 0.0,
+            ..cutlass_model::ShapeGradient::default()
         });
         let picture = drawn(&square);
         // 100 by 40 with a pixel of room: left red, right blue, purple between.

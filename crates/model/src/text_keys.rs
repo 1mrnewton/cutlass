@@ -9,6 +9,11 @@ use crate::materials::{
 use crate::segment::Segment;
 use crate::time::Micros;
 
+/// The largest text size, in canvas pixels: a word that fills a large
+/// canvas. A line is drawn into one picture at most 8,192 pixels across,
+/// so a long line this size is not drawn.
+pub const MAX_TEXT_SIZE: f64 = 2_048.0;
+
 /// The key names, in [`TextStyleKey::ALL`] order.
 pub static TEXT_STYLE_KEYS: [&str; 16] = [
     "KFTypeTextSize",
@@ -149,7 +154,7 @@ impl TextStyleKey {
             return false;
         }
         match self {
-            Self::Size => value > 0.0 && value <= 512.0,
+            Self::Size => value > 0.0 && value <= MAX_TEXT_SIZE,
             Self::LetterSpacing => (-1.0..=4.0).contains(&value),
             Self::LineSpacing => value > -1.0 && value <= 4.0,
             Self::LineWidth => (0.0..=8_192.0).contains(&value),
@@ -218,7 +223,7 @@ impl TextStyleKey {
     /// is held to the nearest one it takes.
     pub fn set(self, text: &mut MaterialText, value: f64) {
         let value = match self {
-            Self::Size => value.clamp(1.0, 512.0),
+            Self::Size => value.clamp(1.0, MAX_TEXT_SIZE),
             Self::LetterSpacing => value.clamp(-1.0, 4.0),
             Self::LineSpacing => value.clamp(-0.99, 4.0),
             Self::LineWidth => value.clamp(0.0, 8_192.0),
@@ -405,6 +410,8 @@ mod tests {
             }
         }
         assert!(!TextStyleKey::Size.takes(0.0));
+        assert!(TextStyleKey::Size.takes(2_000.0));
+        assert!(!TextStyleKey::Size.takes(MAX_TEXT_SIZE + 1.0));
         assert!(!TextStyleKey::LineSpacing.takes(-1.0));
         assert!(TextStyleKey::ShadowAngle.takes(720.0));
         assert_eq!(TextStyleKey::of("KFTypeTextColorR"), None);

@@ -572,7 +572,9 @@ impl std::fmt::Display for EditError {
                 "that animation is for a text clip only: it moves letters, or its kind is caption"
             }
             Self::NotText => "the clip is not a text clip",
-            Self::TextSize => "the text size is outside 0 to 512",
+            Self::TextSize => {
+                "the text size is outside 0 to 2048; for a larger word, add set_scale on top"
+            }
             Self::TextColor => "the color is not written #rrggbb",
             Self::TextAlign => "the alignment is not one of the numbers it takes",
             Self::TextRange => "those letters are not in the text, or the text is a caption",
@@ -1111,6 +1113,11 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             opacity,
             style,
         } => shape::set_shape_stroke(draft, segment_id, color, [*width, *opacity], *style),
+        Request::SetShapeStrokeEnds {
+            segment_id,
+            cap,
+            join,
+        } => shape::set_shape_stroke_ends(draft, segment_id, *cap, *join),
         Request::SetShapeCorners { segment_id, radius } => {
             shape::set_shape_corners(draft, segment_id, radius)
         }
@@ -1125,6 +1132,12 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             segment_id,
             softness,
         } => shape::set_shape_softness(draft, segment_id, *softness),
+        Request::SetShapeGlow {
+            segment_id,
+            color,
+            radius,
+            opacity,
+        } => shape::set_shape_glow(draft, segment_id, color, *radius, *opacity),
         Request::SetShapeFrost { segment_id, frost } => {
             shape::set_shape_frost(draft, segment_id, *frost)
         }

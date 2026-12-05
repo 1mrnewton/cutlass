@@ -470,6 +470,248 @@ mod tests {
         );
     }
 
+    /// A red `size` rectangle on a `canvas` sized draft, its clip moved
+    /// `x` half canvas widths right.
+    fn wide_shape(canvas: (i32, i32), size: (f64, f64), x: f64) -> Draft {
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = canvas.0;
+        draft.canvas_config.height = canvas.1;
+        let mut shape = cutlass_model::MaterialShape::preset(
+            "wide".into(),
+            cutlass_model::ShapeKind::Rectangle,
+            size.0,
+            size.1,
+        );
+        shape.color = "#ff0000".to_owned();
+        draft.materials.shapes.push(shape);
+        let mut row = Track::main("stickers");
+        row.kind = TrackType::Sticker;
+        let mut segment = Segment::new("shape", "wide", TimeRange::new(0, 1_000_000));
+        segment.clip.transform.x = x;
+        row.segments.push(segment);
+        draft.tracks.push(row);
+        draft
+    }
+
+    /// The first and last red columns of row `y`, and how many rows of
+    /// column `x` are red, on a canvas `width` wide.
+    fn red_extent(rgba: &[u8], width: usize, (x, y): (usize, usize)) -> (usize, usize, usize) {
+        let red = |x: usize, y: usize| rgba[(y * width + x) * 4] > 128;
+        let columns: Vec<usize> = (0..width).filter(|&column| red(column, y)).collect();
+        let rows = rgba.len() / 4 / width;
+        let tall = (0..rows).filter(|&row| red(x, row)).count();
+        (
+            columns.first().copied().unwrap_or(0),
+            columns.last().copied().unwrap_or(0),
+            tall,
+        )
+    }
+
+    /// Two white strips 100 by 50 on a black 100 by 100 canvas, one atop
+    /// the other, keyed down the canvas together at 30 frames a second,
+    /// `shift` of the canvas up from meeting at row 50, each with `blur`
+    /// frames of move blur; the lower one keyed `apart` faster.
+    fn stacked_strips(shift: f64, blur: f64, apart: f64) -> Draft {
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 100;
+        draft.canvas_config.height = 100;
+        draft.canvas_config.background = Some("#000000".to_owned());
+        draft.fps = 30.0;
+        for (name, y, fall) in [("upper", 0.5, 2.0), ("lower", -0.5, 2.0 + apart)] {
+            let mut shape = cutlass_model::MaterialShape::preset(
+                name.into(),
+                cutlass_model::ShapeKind::Rectangle,
+                100.0,
+                50.0,
+            );
+            shape.color = "#ffffff".to_owned();
+            draft.materials.shapes.push(shape);
+            let mut row = Track::main(name);
+            row.kind = TrackType::Sticker;
+            let mut segment = Segment::new(name, name, TimeRange::new(0, 1_000_000));
+            segment.move_blur = blur;
+            cutlass_model::put_key(&mut segment, "KFTypePositionY", Micros(0), y + shift);
+            cutlass_model::put_key(
+                &mut segment,
+                "KFTypePositionY",
+                Micros(1_000_000),
+                y + shift - fall,
+            );
+            row.segments.push(segment);
+            draft.tracks.push(row);
+        }
+        draft
+    }
+
+    /// Column 50 of a 100 wide canvas, rows 40 to 79, red only.
+    fn seam_column(rgba: &[u8]) -> Vec<u8> {
+        (40..80).map(|y| rgba[(y * 100 + 50) * 4]).collect()
+    }
+
+    fn gpu(draft: &Draft, time: i64, clips: &mut OpenClips, revision: u64) -> crate::FrameLayers {
+        let media = ReaderFactory::new();
+        let mut device = SoftwareDevice::new();
+        layers_in(
+            &Snapshot::new(draft),
+            Micros(time),
+            &mut device,
+            &media,
+            clips,
+            revision,
+            None,
+        )
+        .unwrap()
+    }
+
+    /// How many move blur passes `frame` runs, wherever they are.
+    fn smears(frame: &crate::FrameLayers) -> usize {
+        frame
+            .layers
+            .iter()
+            .map(|layer| match &layer.source {
+                GpuSource::MoveBlur(_) => 1,
+                GpuSource::Nested(child) => smears(child),
+                _ => 0,
+            })
+            .sum()
+    }
+
+    #[test]
+    fn strips_that_move_together_are_smeared_as_one_and_leave_no_seam() {
+        let mut clips = OpenClips::new();
+        // Still and meeting on a pixel's edge, they leave no seam.
+        let still = cpu(&stacked_strips(0.0, 0.0, 0.0), 0, &mut clips, 0);
+        assert!(seam_column(&still).iter().all(|&red| red == 255));
+        // Moving together with a move blur, they are smeared as one: each
+        // smeared alone would fade over the other's fading edge, and the
+        // black would show through where they meet.
+        let moving = cpu(&stacked_strips(0.0, 2.0, 0.0), 100_000, &mut clips, 1);
+        let column = seam_column(&moving);
+        assert!(column.iter().all(|&red| red == 255), "{column:?}");
+        let layers = gpu(&stacked_strips(0.0, 2.0, 0.0), 100_000, &mut clips, 1);
+        assert_eq!(smears(&layers), 1, "one smear for both");
+        // Moving apart, each is smeared along its own path, so the black
+        // between them shows through.
+        let apart = stacked_strips(0.0, 2.0, 1.0);
+        let column = seam_column(&cpu(&apart, 100_000, &mut clips, 2));
+        assert!(column.iter().any(|&red| red < 200), "{column:?}");
+        assert_eq!(smears(&gpu(&apart, 100_000, &mut clips, 2)), 2);
+        // Still, meeting across a pixel, each strip covers part of that
+        // pixel's row: the part one leaves the other does not fill, and the
+        // row is darker. Overlap the strips, or draw them in one shape, to
+        // close it.
+        let halfway = cpu(&stacked_strips(0.01, 0.0, 0.0), 0, &mut clips, 3);
+        let column = seam_column(&halfway);
+        assert_eq!(
+            column.iter().filter(|&&red| red < 255).count(),
+            1,
+            "{column:?}"
+        );
+    }
+
+    #[test]
+    fn a_card_lying_just_in_front_of_a_tipped_picture_is_drawn_over_it() {
+        // A blue 200 square picture tipped back 60 degrees, and a red 20
+        // square on it a pixel in front, 60 up its face toward the far
+        // edge: the red one's middle is farther from the camera than the
+        // picture's, yet it lies on the picture's near side.
+        let card = |id: &str, color: &str, side: f64, y: f64, z: f64| {
+            let mut shape = cutlass_model::MaterialShape::preset(
+                id.into(),
+                cutlass_model::ShapeKind::Rectangle,
+                side,
+                side,
+            );
+            shape.color = color.to_owned();
+            let mut row = Track::main(id);
+            row.kind = TrackType::Sticker;
+            let mut segment = Segment::new(id, id, TimeRange::new(0, 1_000_000));
+            segment.clip.space.on = true;
+            segment.clip.space.rotation_x = 60.0;
+            segment.clip.transform.y = y;
+            segment.clip.space.z = z;
+            row.segments.push(segment);
+            (shape, row)
+        };
+        let (sin, cos) = 60_f64.to_radians().sin_cos();
+        // Up its face 60, then a pixel out along its front, in half widths.
+        let (up, out) = (60.0 * cos + sin, -60.0 * sin + cos);
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 200;
+        draft.canvas_config.height = 200;
+        draft.canvas_config.background = Some("#000000".to_owned());
+        for (shape, row) in [
+            card("overlay", "#ff0000", 20.0, up / 100.0, out / 100.0),
+            card("picture", "#0000ff", 200.0, 0.0, 0.0),
+        ] {
+            draft.materials.shapes.push(shape);
+            draft.tracks.push(row);
+        }
+        // The overlay on the row above the picture.
+        let row = |draft: &Draft, id: &str| {
+            draft
+                .tracks
+                .iter()
+                .position(|track| track.id.as_str() == id)
+                .unwrap_or(usize::MAX)
+        };
+        let over = |draft: &Draft| {
+            let painted = crate::media::painted(draft, Micros(0), (200, 200));
+            painted.order(row(draft, "overlay"), 0) > painted.order(row(draft, "picture"), 0)
+        };
+        assert!(row(&draft, "overlay") < row(&draft, "picture"));
+        assert!(over(&draft), "drawn over");
+        let mut clips = OpenClips::new();
+        let drawn = cpu(&draft, 0, &mut clips, 0);
+        let red = drawn
+            .chunks(4)
+            .filter(|pixel| pixel[0] > 200 && pixel[2] < 50)
+            .count();
+        assert!(red > 50, "{red} red pixels show");
+        // Moved to a row under the picture's, it still lies in front.
+        let (overlay, picture) = (row(&draft, "overlay"), row(&draft, "picture"));
+        draft.tracks.swap(overlay, picture);
+        assert!(over(&draft), "still over");
+    }
+
+    #[test]
+    fn a_shape_larger_than_the_canvas_keeps_its_size_past_the_edge() {
+        let mut clips = OpenClips::new();
+        // 600 by 100 on a 400 by 200 canvas, moved 150 pixels left: its
+        // right edge is at 200 - 150 + 300 = 350, and it is still 100 tall.
+        let draft = wide_shape((400, 200), (600.0, 100.0), -0.75);
+        let drawn = cpu(&draft, 0, &mut clips, 0);
+        let (left, right, tall) = red_extent(&drawn, 400, (200, 100));
+        assert_eq!((left, right, tall), (0, 349, 100));
+        // Taller than the canvas, it is cut top and bottom, not shrunk.
+        let draft = wide_shape((400, 200), (100.0, 300.0), 0.0);
+        let drawn = cpu(&draft, 0, &mut clips, 1);
+        assert_eq!(red_extent(&drawn, 400, (200, 100)), (150, 249, 200));
+    }
+
+    #[test]
+    fn a_shape_past_the_largest_picture_is_drawn_coarser_at_its_own_size() {
+        let edge = cutlass_generated::MAX_SHAPE_EDGE;
+        let wide = 1.5 * edge;
+        let shape = cutlass_model::MaterialShape::preset(
+            "wide".into(),
+            cutlass_model::ShapeKind::Rectangle,
+            wide,
+            100.0,
+        );
+        let (width, _, _, drawn) = cutlass_generated::shape_picture(&shape, 1.0).unwrap();
+        assert!(f64::from(width) <= edge && drawn < 1.0, "{width} {drawn}");
+        // Moved so its right edge, half its width right of its middle,
+        // lands 300 pixels into the 400 pixel canvas.
+        let x = (300.0 - 200.0 - wide / 2.0) / 200.0;
+        let draft = wide_shape((400, 200), (wide, 100.0), x);
+        let drawn = cpu(&draft, 0, &mut OpenClips::new(), 0);
+        let (left, right, tall) = red_extent(&drawn, 400, (100, 100));
+        assert_eq!(left, 0);
+        assert!(right.abs_diff(299) <= 1, "{right}");
+        assert!(tall.abs_diff(100) <= 2, "{tall}");
+    }
+
     #[test]
     fn a_mask_on_a_shape_is_measured_against_the_shape() {
         let mut draft = Draft::empty("draft");

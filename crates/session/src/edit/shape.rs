@@ -8,7 +8,7 @@
 
 use cutlass_model::{
     Draft, MaterialId, MaterialShape, SHAPE_SIZE, Segment, SegmentId, ShapeKind, ShapePoint,
-    TimeRange, TrackId, TrackType,
+    StrokeCap, StrokeJoin, TimeRange, TrackId, TrackType,
 };
 
 use super::{EditError, ensure_unlocked, locate};
@@ -58,18 +58,12 @@ pub fn draw_shape(
             [point.at, point.handle_in, point.handle_out]
                 .into_iter()
                 .all(|pair| finite(pair) && fits(pair))
+                && (0.0..=MAX_SIZE).contains(&point.round)
         })
     {
         return Err(EditError::ShapeStyle);
     }
-    let points: Vec<ShapePoint> = points
-        .iter()
-        .map(|point| ShapePoint {
-            round: 0.0,
-            ..*point
-        })
-        .collect();
-    let (shape, middle) = MaterialShape::drawn(MaterialId::new(ids[1]), &points, closed);
+    let (shape, middle) = MaterialShape::drawn(MaterialId::new(ids[1]), points, closed);
     let (width, height) = shape.size();
     // A path that never leaves one spot draws nothing.
     if width.max(height) < 1.0 || width > MAX_SIZE || height > MAX_SIZE {
@@ -165,13 +159,30 @@ pub fn set_shape_gradient(
     let gradient = match gradient {
         Some(gradient) => {
             let end = shape_color(&gradient.end)?;
-            if end.is_empty() || !gradient.angle.is_finite() {
+            let stops = &gradient.stops;
+            let stops_read = stops.iter().all(|stop| {
+                (0.0..=1.0).contains(&stop.at)
+                    && shape_color(&stop.color).is_ok_and(|color| !color.is_empty())
+            });
+            let ends_read = if stops.is_empty() {
+                !end.is_empty()
+            } else {
+                (2..=cutlass_model::MAX_GRADIENT_STOPS).contains(&stops.len()) && stops_read
+            };
+            if !ends_read || !gradient.angle.is_finite() {
                 return Err(EditError::ShapeStyle);
             }
+            let mut stops = stops.clone();
+            for stop in &mut stops {
+                stop.color = stop.color.trim().to_owned();
+            }
+            stops.sort_by(|a, b| a.at.total_cmp(&b.at));
             Some(cutlass_model::ShapeGradient {
                 radial: gradient.radial,
                 end: end.to_owned(),
                 angle: gradient.angle.rem_euclid(360.0),
+                stops,
+                rest: gradient.rest.clone(),
             })
         }
         None => None,
@@ -205,6 +216,62 @@ pub fn set_shape_stroke(
     shape.border_width = width;
     shape.border_alpha = opacity;
     shape.border_line_style = style;
+    Ok(())
+}
+
+/// Glow round the outside of the shape in `color`, its outline blurred
+/// `radius` canvas pixels, at `opacity`; a radius or an opacity of 0 takes
+/// the glow off.
+pub fn set_shape_glow(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    color: &str,
+    radius: f64,
+    opacity: f64,
+) -> Result<(), EditError> {
+    let index = own_shape(draft, segment_id)?;
+    let color = shape_color(color)?;
+    if !(0.0..=cutlass_model::MAX_SHAPE_SOFTNESS).contains(&radius)
+        || !(0.0..=1.0).contains(&opacity)
+    {
+        return Err(EditError::ShapeStyle);
+    }
+    let shape = &mut draft.materials.shapes[index];
+    if radius == 0.0 || opacity == 0.0 {
+        shape.glow = None;
+        return Ok(());
+    }
+    let kept = shape.glow.take().unwrap_or_default();
+    let color = if color.is_empty() {
+        if kept.color.is_empty() {
+            "#ffffff".to_owned()
+        } else {
+            kept.color.clone()
+        }
+    } else {
+        color.to_owned()
+    };
+    shape.glow = Some(cutlass_model::ShapeGlow {
+        color,
+        radius,
+        opacity,
+        ..kept
+    });
+    Ok(())
+}
+
+/// Draw the stroke with `cap` ends and `join` corners. The flat end and
+/// the pointed corner, which a shape has by default, are stored as none.
+pub fn set_shape_stroke_ends(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    cap: StrokeCap,
+    join: StrokeJoin,
+) -> Result<(), EditError> {
+    let index = own_shape(draft, segment_id)?;
+    let shape = &mut draft.materials.shapes[index];
+    shape.stroke_cap = (cap != StrokeCap::default()).then_some(cap);
+    shape.stroke_join = (join != StrokeJoin::default()).then_some(join);
     Ok(())
 }
 
@@ -401,7 +468,8 @@ mod tests {
         .unwrap();
         let shape = &draft.materials.shapes[0];
         assert_eq!(shape.size(), (480.0, 270.0));
-        assert_eq!(shape.roundness, vec![0.0; 3]);
+        // Each corner keeps its rounding.
+        assert_eq!(shape.roundness, vec![5.0; 3]);
         let segment = &draft.tracks[0].segments[0];
         assert_eq!(draft.tracks[0].kind, TrackType::Sticker);
         assert_eq!(segment.clip.transform.x, 0.75);
@@ -417,6 +485,107 @@ mod tests {
             false,
         );
         assert_eq!(refused, Err(EditError::ShapeStyle));
+        // A rounding that is not a distance is refused, and nothing lands.
+        let before = draft.clone();
+        for round in [-1.0, f64::NAN, f64::INFINITY] {
+            let bad = [
+                corner(0.0, 0.0),
+                ShapePoint {
+                    round,
+                    ..corner(50.0, 0.0)
+                },
+                corner(50.0, 50.0),
+            ];
+            let refused = draw_shape(
+                &mut draft,
+                &TrackId::new("row"),
+                ["seg3", "mat3"],
+                TimeRange::new(3_000_000, 1_000_000),
+                &bad,
+                false,
+            );
+            assert_eq!(refused, Err(EditError::ShapeStyle));
+        }
+        assert_eq!(draft, before);
+    }
+
+    #[test]
+    fn stroke_ends_and_corners_are_stored_and_the_defaults_leave_none() {
+        let mut session = crate::Session::open(placed(ShapeKind::Line));
+        let ends = |cap, join| crate::Request::SetShapeStrokeEnds {
+            segment_id: "seg".into(),
+            cap,
+            join,
+        };
+        session
+            .apply(0, &[ends(StrokeCap::Round, StrokeJoin::Bevel)])
+            .unwrap();
+        let shape = &session.draft().materials.shapes[0];
+        assert_eq!(shape.stroke_cap, Some(StrokeCap::Round));
+        assert_eq!(shape.stroke_join, Some(StrokeJoin::Bevel));
+        session
+            .apply(1, &[ends(StrokeCap::Butt, StrokeJoin::Miter)])
+            .unwrap();
+        let shape = &session.draft().materials.shapes[0];
+        assert_eq!((shape.stroke_cap, shape.stroke_join), (None, None));
+        // Undone in one step, back to round and bevel.
+        session.undo().unwrap();
+        assert_eq!(
+            session.draft().materials.shapes[0].stroke_cap,
+            Some(StrokeCap::Round)
+        );
+        // A clip that is not a shape is refused and the draft stays.
+        let before = session.draft().clone();
+        let refused = session.apply(
+            session.revision(),
+            &[crate::Request::SetShapeStrokeEnds {
+                segment_id: "missing".into(),
+                cap: StrokeCap::Square,
+                join: StrokeJoin::Round,
+            }],
+        );
+        assert!(refused.is_err());
+        assert_eq!(session.draft(), &before);
+        // From the assistant's JSON.
+        let request: crate::Request = serde_json::from_str(
+            r#"{"op":"set_shape_stroke_ends","segment_id":"seg","cap":"square","join":"round"}"#,
+        )
+        .unwrap();
+        assert_eq!(request, ends(StrokeCap::Square, StrokeJoin::Round));
+    }
+
+    #[test]
+    fn a_glow_is_stored_in_range_and_none_takes_it_off() {
+        let mut draft = placed(ShapeKind::Circle);
+        let seg = SegmentId::new("seg");
+        set_shape_glow(&mut draft, &seg, "#ffcc00", 40.0, 0.8).unwrap();
+        let glow = draft.materials.shapes[0].glow.clone().unwrap();
+        assert_eq!(
+            (glow.color.as_str(), glow.radius, glow.opacity),
+            ("#ffcc00", 40.0, 0.8)
+        );
+        // An empty colour keeps the one it has.
+        set_shape_glow(&mut draft, &seg, "", 60.0, 1.0).unwrap();
+        assert_eq!(
+            draft.materials.shapes[0].glow.as_ref().unwrap().color,
+            "#ffcc00"
+        );
+        let before = draft.clone();
+        for (color, radius, opacity) in [
+            ("#ffcc00", -1.0, 1.0),
+            ("#ffcc00", 2_049.0, 1.0),
+            ("#ffcc00", f64::NAN, 1.0),
+            ("#ffcc00", 10.0, 1.5),
+            ("yellow", 10.0, 1.0),
+        ] {
+            assert_eq!(
+                set_shape_glow(&mut draft, &seg, color, radius, opacity),
+                Err(EditError::ShapeStyle)
+            );
+        }
+        assert_eq!(draft, before);
+        set_shape_glow(&mut draft, &seg, "", 60.0, 0.0).unwrap();
+        assert_eq!(draft.materials.shapes[0].glow, None);
     }
 
     #[test]
@@ -427,6 +596,7 @@ mod tests {
             radial: false,
             end: "#FF0000".to_owned(),
             angle: -90.0,
+            ..cutlass_model::ShapeGradient::default()
         };
         set_shape_gradient(&mut draft, &seg, Some(&gradient)).unwrap();
         let stored = draft.materials.shapes[0].fill_gradient.clone().unwrap();
@@ -447,6 +617,49 @@ mod tests {
         assert!(draft.materials.shapes[0].fill_gradient.is_some());
         set_shape_gradient(&mut draft, &seg, None).unwrap();
         assert_eq!(draft.materials.shapes[0].fill_gradient, None);
+    }
+
+    #[test]
+    fn gradient_stops_are_stored_in_order_and_a_bad_stop_leaves_the_fill() {
+        let mut draft = placed(ShapeKind::Rectangle);
+        let seg = SegmentId::new("seg");
+        let stop = |at: f64, color: &str| cutlass_model::GradientStop {
+            at,
+            color: color.to_owned(),
+            ..cutlass_model::GradientStop::default()
+        };
+        // A vignette: no end colour needed, stops given out of order.
+        let vignette = cutlass_model::ShapeGradient {
+            radial: true,
+            stops: vec![stop(1.0, "#000000cc"), stop(0.0, " #00000000")],
+            ..cutlass_model::ShapeGradient::default()
+        };
+        set_shape_gradient(&mut draft, &seg, Some(&vignette)).unwrap();
+        let stored = draft.materials.shapes[0].fill_gradient.clone().unwrap();
+        assert_eq!(
+            stored.stops,
+            vec![stop(0.0, "#00000000"), stop(1.0, "#000000cc")]
+        );
+        let before = draft.clone();
+        let many = vec![stop(0.5, "#ffffff"); cutlass_model::MAX_GRADIENT_STOPS + 1];
+        for stops in [
+            vec![stop(0.0, "#ffffff")],
+            vec![stop(0.0, "#ffffff"), stop(1.5, "#000000")],
+            vec![stop(0.0, "#ffffff"), stop(f64::NAN, "#000000")],
+            vec![stop(0.0, "#ffffff"), stop(1.0, "")],
+            vec![stop(0.0, "#ffffff"), stop(1.0, "black")],
+            many,
+        ] {
+            let wrong = cutlass_model::ShapeGradient {
+                stops,
+                ..vignette.clone()
+            };
+            assert_eq!(
+                set_shape_gradient(&mut draft, &seg, Some(&wrong)),
+                Err(EditError::ShapeStyle)
+            );
+        }
+        assert_eq!(draft, before);
     }
 
     #[test]
@@ -501,7 +714,10 @@ mod tests {
         let seg = SegmentId::new("seg");
         set_shape_softness(&mut draft, &seg, 120.0).unwrap();
         assert!((draft.materials.shapes[0].softness - 120.0).abs() < f64::EPSILON);
-        for wrong in [-1.0, 513.0, f64::NAN] {
+        // A glow as wide as a large canvas.
+        set_shape_softness(&mut draft, &seg, 1_500.0).unwrap();
+        assert!((draft.materials.shapes[0].softness - 1_500.0).abs() < f64::EPSILON);
+        for wrong in [-1.0, 2_049.0, f64::NAN] {
             assert_eq!(
                 set_shape_softness(&mut draft, &seg, wrong),
                 Err(EditError::ShapeStyle)

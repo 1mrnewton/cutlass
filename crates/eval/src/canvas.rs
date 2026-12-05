@@ -301,6 +301,85 @@ pub(crate) fn defocused(picture: CpuBytes, field: crate::gpu::DefocusField) -> C
     CpuBytes::new(width, height, out).unwrap_or(picture)
 }
 
+/// `picture`, the size of the canvas, smeared by a clip's move blur as
+/// the GPU path draws it: each pixel the even mean of the taps along its
+/// path through `field`'s steps, each tap read bilinearly between pixel
+/// centres in whole byte values, nothing past the canvas's edge, and the
+/// mean rounded to the nearest byte, halves up.
+pub(crate) fn move_blurred(picture: CpuBytes, field: crate::gpu::MoveBlurField) -> CpuBytes {
+    let (width, height) = (picture.width(), picture.height());
+    let (Ok(w), Ok(h)) = (usize::try_from(width), usize::try_from(height)) else {
+        return picture;
+    };
+    if w == 0 || h == 0 {
+        return picture;
+    }
+    let src = picture.rgba();
+    let texel = |x: i64, y: i64| -> [f32; 4] {
+        if x < 0 || y < 0 || x >= w as i64 || y >= h as i64 {
+            return [0.0; 4];
+        }
+        let at = (y as usize * w + x as usize) * 4;
+        [
+            f32::from(src[at]),
+            f32::from(src[at + 1]),
+            f32::from(src[at + 2]),
+            f32::from(src[at + 3]),
+        ]
+    };
+    // Between the four pixel centres round `(u, v)`.
+    let bilinear = |[u, v]: [f32; 2]| -> [f32; 4] {
+        let (fx, fy) = (u - 0.5, v - 0.5);
+        let (x0, y0) = (fx.floor(), fy.floor());
+        let (tx, ty) = (fx - x0, fy - y0);
+        let (x0, y0) = (x0 as i64, y0 as i64);
+        let (a, b) = (texel(x0, y0), texel(x0 + 1, y0));
+        let (c, d) = (texel(x0, y0 + 1), texel(x0 + 1, y0 + 1));
+        let mut out = [0.0; 4];
+        for channel in 0..4 {
+            let top = a[channel] + (b[channel] - a[channel]) * tx;
+            let bottom = c[channel] + (d[channel] - c[channel]) * tx;
+            out[channel] = top + (bottom - top) * ty;
+        }
+        out
+    };
+    let draw_row = |y: usize, out: &mut [u8]| {
+        for x in 0..w {
+            let (points, taps) = field.path(x as f32 + 0.5, y as f32 + 0.5);
+            let pixel = &mut out[x * 4..x * 4 + 4];
+            if taps == 0 {
+                pixel.copy_from_slice(&src[(y * w + x) * 4..(y * w + x) * 4 + 4]);
+                continue;
+            }
+            let mut sum = [0.0_f32; 4];
+            for tap in 0..taps {
+                let read = bilinear(crate::gpu::MoveBlurField::tap(&points, tap, taps));
+                for channel in 0..4 {
+                    sum[channel] += read[channel];
+                }
+            }
+            for channel in 0..4 {
+                pixel[channel] = (sum[channel] / taps as f32 + 0.5).floor().clamp(0.0, 255.0) as u8;
+            }
+        }
+    };
+    let mut out = vec![0_u8; src.len()];
+    // Rows split across the cores, each band its own.
+    let bands = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let band = h.div_ceil(bands.max(1)).max(1);
+    std::thread::scope(|scope| {
+        for (index, chunk) in out.chunks_mut(band * w * 4).enumerate() {
+            let draw_row = &draw_row;
+            scope.spawn(move || {
+                for (offset, row) in chunk.chunks_mut(w * 4).enumerate() {
+                    draw_row(index * band + offset, row);
+                }
+            });
+        }
+    });
+    CpuBytes::new(width, height, out).unwrap_or(picture)
+}
+
 /// The half width, in whole pixels and sixteenths over, of the row `rows`
 /// pixels off the middle of a disc `radius` sixteenths of a pixel each
 /// way: the most sixteenths whose square, with the row's own, is within
@@ -496,7 +575,7 @@ fn fill(width: u32, height: u32, pixel: [u8; 4]) -> Option<CpuBytes> {
 }
 
 /// `output = source + destination * (1 - source.alpha)`, truncated.
-fn over_into(destination: &mut [u8], source: &[u8]) {
+pub(crate) fn over_into(destination: &mut [u8], source: &[u8]) {
     for (dest, src) in destination.chunks_mut(4).zip(source.chunks(4)) {
         let (Some(dest), Some(src)) = (dest.get_mut(..4), src.get(..4)) else {
             continue;
@@ -527,6 +606,56 @@ mod tests {
 
     fn pixel(width: u32, height: u32, rgba: &[u8]) -> CpuBytes {
         CpuBytes::new(width, height, rgba.to_vec()).expect("bytes")
+    }
+
+    /// A move blur that slides every point `across` pixels right over
+    /// the shutter, evenly, from half that left of where it is.
+    fn sliding(across: f32) -> crate::gpu::MoveBlurField {
+        let steps = crate::gpu::MOVE_BLUR_STEPS;
+        let mut maps = [[0.0; 9]; crate::gpu::MOVE_BLUR_STEPS + 1];
+        for (k, map) in maps.iter_mut().enumerate() {
+            let shift = across * (k as f32 / steps as f32 - 0.5);
+            *map = [1.0, 0.0, shift, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        }
+        crate::gpu::MoveBlurField { maps }
+    }
+
+    #[test]
+    fn a_move_blur_smears_a_point_into_an_even_line_along_its_path() {
+        // One white point in a 32 by 5 picture, slid 8 pixels.
+        let mut bytes = vec![0_u8; 32 * 5 * 4];
+        let at = (2 * 32 + 16) * 4;
+        bytes[at..at + 4].copy_from_slice(&[255; 4]);
+        let point = pixel(32, 5, &bytes);
+        let smeared = move_blurred(point.clone(), sliding(8.0));
+        let alpha = |x: usize, y: usize| smeared.rgba()[(y * 32 + x) * 4 + 3];
+        // The other rows stay empty; the line runs about 8 pixels across,
+        // even along its middle but for the ripple of taps under a pixel
+        // apart, and keeps the point's weight.
+        for x in 0..32 {
+            assert_eq!(alpha(x, 1), 0);
+            assert_eq!(alpha(x, 3), 0);
+        }
+        let lit: Vec<usize> = (0..32).filter(|&x| alpha(x, 2) > 0).collect();
+        assert!((8..=10).contains(&lit.len()), "{lit:?}");
+        let line: Vec<u8> = (0..32).map(|x| alpha(x, 2)).collect();
+        assert!(
+            (13..=19).all(|x| alpha(x, 2).abs_diff(alpha(14, 2)) <= 5),
+            "{line:?}"
+        );
+        let total: u32 = (0..32).map(|x| u32::from(alpha(x, 2))).sum();
+        assert!(total.abs_diff(255) <= 8, "{total}");
+        // No move copies the picture as it is.
+        assert_eq!(
+            move_blurred(point.clone(), sliding(0.0)).rgba(),
+            point.rgba()
+        );
+        // Past the canvas's edge there is nothing to read: a full row
+        // smeared fades only at its ends.
+        let row = pixel(32, 1, &[200; 32 * 4]);
+        let smeared = move_blurred(row, sliding(8.0));
+        assert_eq!(smeared.rgba()[16 * 4 + 3], 200);
+        assert!(smeared.rgba()[3] < 160, "{}", smeared.rgba()[3]);
     }
 
     fn even(half: f32) -> crate::gpu::DefocusField {

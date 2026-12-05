@@ -665,6 +665,23 @@ impl Renderer {
                         Placement::canvas(size.0, size.1),
                     ));
                 }
+                Layer::MoveBlur(field) => {
+                    // Each map read in the smaller canvas's pixels.
+                    let field = field.scaled(scale);
+                    let first = blur::scratch(&self.pool, device, size);
+                    Self::paint(&self.layers, encoder, &first, &bound);
+                    let second = blur::scratch(&self.pool, device, size);
+                    self.blurs
+                        .move_blur(device, queue, encoder, (&first, &second), size, &field);
+                    bound.clear();
+                    bound.push(self.layers.bind(
+                        &self.pool,
+                        device,
+                        queue,
+                        &canvas_picture(second, size),
+                        Placement::canvas(size.0, size.1),
+                    ));
+                }
                 Layer::Package(pass) => {
                     let first = blur::scratch(&self.pool, device, size);
                     Self::paint(&self.layers, encoder, &first, &bound);

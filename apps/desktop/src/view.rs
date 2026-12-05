@@ -11217,11 +11217,21 @@ fn export_dialog(
     view: &mut ViewState,
     parent: Option<&eframe::Frame>,
 ) {
+    // The Limiter and Loudness rows show and set the project's own
+    // mastering, which playback follows too.
+    if let Some(draft) = shell.draft() {
+        view.export.audio.ceiling = draft.mastering.ceiling;
+        view.export.audio.loudness = draft.mastering.loudness;
+    }
     let ((), closed) = widgets::dialog(ui, "Export", |ui| {
         ui.horizontal(|ui| {
             ui.add_space(16.0);
             ui.vertical(|ui| {
                 export_choices(shell, ui, view);
+                let audio = view.export.audio;
+                if let Err(error) = shell.set_mastering(audio.ceiling, audio.loudness) {
+                    shell.notice_error(&error);
+                }
                 ui.add_space(8.0);
                 if view.replace_prompt {
                     ui.label("Replace the existing file?");
@@ -11503,6 +11513,43 @@ fn export_choices(shell: &Shell, ui: &mut Ui, view: &mut ViewState) {
                 }
             });
         }
+        // A true-peak limiter holds the mix under its ceiling instead of
+        // letting the file clip; on at -1 dBTP unless turned off.
+        choices_row(ui, "Limiter", |ui| {
+            for ceiling in SoundFormat::CEILINGS {
+                let name = format!("{ceiling} dBTP");
+                if ui
+                    .add(ui::Choice::new(audio.ceiling == Some(ceiling), name))
+                    .clicked()
+                {
+                    audio.ceiling = Some(ceiling);
+                }
+            }
+            if ui
+                .add(ui::Choice::new(audio.ceiling.is_none(), "No limiter"))
+                .clicked()
+            {
+                audio.ceiling = None;
+            }
+        });
+        // One gain brings the whole mix to a set loudness, before the limiter.
+        choices_row(ui, "Loudness", |ui| {
+            if ui
+                .add(ui::Choice::new(audio.loudness.is_none(), "As mixed"))
+                .clicked()
+            {
+                audio.loudness = None;
+            }
+            for target in SoundFormat::LOUDNESS_TARGETS {
+                let name = format!("{target} LUFS");
+                if ui
+                    .add(ui::Choice::new(audio.loudness == Some(target), name))
+                    .clicked()
+                {
+                    audio.loudness = Some(target);
+                }
+            }
+        });
     }
     let mut gif_on = export.gif.is_some();
     if ui.add(ui::Check::new(&mut gif_on, "GIF")).changed() {
@@ -22228,6 +22275,68 @@ mod tests {
         }
     }
 
+    /// The dialog's Audio rows choose the project's limiter ceiling and
+    /// loudness target, as one undo step each: the limiter on at -1 dBTP
+    /// and the mix as mixed until a user picks otherwise.
+    #[test]
+    fn the_export_dialog_chooses_the_limiter_and_a_loudness_target() {
+        let (mut shell, temp) = open_span("mastering", 1_000_000);
+        let mut view = ViewState::new();
+        view.export_open = true;
+        view.export_path = temp.join("cut.mp4").display().to_string();
+        assert_eq!(view.export.audio.ceiling, Some(-1.0));
+        assert_eq!(view.export.audio.loudness, None);
+        let ctx = egui::Context::default();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0)));
+        let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: screen,
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(shell, ui, view, None),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let pick = |shell: &mut Shell, view: &mut ViewState, name: &str| {
+            let output = frame(shell, view, Vec::new());
+            let pos = last_text_pos(&output, name)
+                .unwrap_or_else(|| panic!("no {name} in the dialog: {}", painted_text(&output)));
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+            frame(
+                shell,
+                view,
+                vec![egui::Event::PointerMoved(pos), press(true)],
+            );
+            frame(shell, view, vec![press(false)]);
+        };
+        pick(&mut shell, &mut view, "-14 LUFS");
+        assert_eq!(view.export.audio.loudness, Some(-14.0));
+        pick(&mut shell, &mut view, "-2 dBTP");
+        assert_eq!(view.export.audio.ceiling, Some(-2.0));
+        pick(&mut shell, &mut view, "No limiter");
+        assert_eq!(view.export.audio.ceiling, None);
+        pick(&mut shell, &mut view, "As mixed");
+        assert_eq!(view.export.audio.loudness, None);
+        pick(&mut shell, &mut view, "-1 dBTP");
+        assert_eq!(view.export.audio.ceiling, Some(-1.0));
+        assert_eq!(shell.draft().unwrap().mastering.ceiling, Some(-1.0));
+        pick(&mut shell, &mut view, "-16 LUFS");
+        assert_eq!(shell.draft().unwrap().mastering.loudness, Some(-16.0));
+        // Undo takes the project back, and the dialog follows it.
+        shell.undo().unwrap();
+        frame(&mut shell, &mut view, Vec::new());
+        assert_eq!(shell.draft().unwrap().mastering.loudness, None);
+        assert_eq!(view.export.audio.loudness, None);
+    }
+
     #[test]
     fn the_export_dialog_writes_a_movie_as_a_job_and_offers_its_folder() {
         let (mut shell, temp) = open_span("movie", 1_000_000);
@@ -22280,6 +22389,26 @@ mod tests {
         ] {
             assert!(text.contains(label), "the dialog has no {label}");
         }
+        // On a window this short the dialog's foot, with its Export
+        // button, is scrolled into view.
+        let middle = Pos2::new(640.0, 500.0);
+        frame(
+            &mut shell,
+            &mut view,
+            vec![egui::Event::PointerMoved(middle)],
+        );
+        frame(
+            &mut shell,
+            &mut view,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -2000.0),
+                modifiers: egui::Modifiers::default(),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            }],
+        );
+        let output = frame(&mut shell, &mut view, Vec::new());
         let export = last_text_pos(&output, "Export").expect("an Export button");
         for events in click(export) {
             frame(&mut shell, &mut view, events);

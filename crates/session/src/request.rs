@@ -7,6 +7,11 @@ use cutlass_model::{
 };
 
 /// A media record stored in the library. A segment places it later.
+/// The ceiling a `set_mastering` leaves at the default when it names none.
+fn default_ceiling() -> Option<f32> {
+    Some(cutlass_model::Mastering::DEFAULT_CEILING)
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImportedMedium {
@@ -1226,6 +1231,16 @@ pub enum Request {
     SetDropFrame { on: bool },
     /// Store the project color space. The preview is not retinted.
     SetColorSpace { space: i32 },
+    /// Store how the project's sound is mastered: a true-peak ceiling in
+    /// dBTP (-24 to 0; `null` turns the limiter off, and left out it is
+    /// -1) and a loudness target in LUFS (-40 to -5; `null` or left out
+    /// keeps the mix's own). Playback and exports follow it.
+    SetMastering {
+        #[serde(default = "default_ceiling")]
+        ceiling: Option<f32>,
+        #[serde(default)]
+        loudness: Option<f32>,
+    },
     /// Store the project name. Surrounding whitespace is dropped.
     SetProjectName { name: String },
     /// Store the project's cover, or take it away with `None`. The cover's

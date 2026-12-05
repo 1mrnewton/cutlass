@@ -50,7 +50,7 @@ pub use camera_preset::{
 };
 pub use clip::{Clip, Flip, Point, Space, UniformScale};
 pub use compound_file::{compounds_from_file, compounds_to_file};
-pub use draft::{COVER_FILE, CanvasConfig, Cover, Draft, DraftConfig, THUMBNAIL_FILE};
+pub use draft::{COVER_FILE, CanvasConfig, Cover, Draft, DraftConfig, Mastering, THUMBNAIL_FILE};
 pub use enums::{
     AnimType, ApplyType, CanvasRatio, CropRatio, HdrDisplayMode, HdrType, KeyframeCurve,
     RenderIndexMode, SegmentSource, SpeedMode, TrackAttribute, TrackFlag, TrackType,

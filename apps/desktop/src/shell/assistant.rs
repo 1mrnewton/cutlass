@@ -6,8 +6,8 @@
 use std::cell::RefCell;
 
 use cutlass_agent::{
-    ApprovalAction, Approver, DraftTools, Export, Frame, McpClient, Picture, Player, Registry,
-    SettingsTool, Speech, ToolCall, ToolOutcome, ToolSink, TrackAsk, Tracking,
+    ApprovalAction, Approver, DraftTools, Export, ExportAsk, Frame, McpClient, Picture, Player,
+    Registry, SettingsTool, SoundAsk, Speech, ToolCall, ToolOutcome, ToolSink, TrackAsk, Tracking,
 };
 use cutlass_codec::CodecId;
 use cutlass_model::{Micros, TimeRange};
@@ -47,10 +47,10 @@ impl Player for Moves<'_> {
         Ok(())
     }
 
-    fn look(&mut self, time_us: Option<i64>) -> Result<Frame, String> {
+    fn look(&mut self, time_us: Option<i64>, short_side: Option<u32>) -> Result<Frame, String> {
         self.window
             .borrow_mut()
-            .look(time_us)
+            .look(time_us, short_side)
             .map_err(|error| error.to_string())
     }
 }
@@ -139,18 +139,19 @@ pub(super) struct AgentExport {
 struct Exports<'a> {
     /// The id the next export gets.
     next: String,
-    path: Option<String>,
+    /// The export asked for, started once the call is done.
+    ask: Option<ExportAsk>,
     /// The last export's id and what a poll of it answers.
     now: Option<(String, Result<Option<String>, String>)>,
     window: &'a Window<'a>,
 }
 
 impl Export for Exports<'_> {
-    fn start(&mut self, path: &str) -> Result<String, String> {
-        if path.trim().is_empty() {
+    fn start(&mut self, ask: &ExportAsk) -> Result<String, String> {
+        if ask.path.trim().is_empty() {
             return Err("name the file to export to".to_owned());
         }
-        self.path = Some(path.to_owned());
+        self.ask = Some(ask.clone());
         Ok(self.next.clone())
     }
 
@@ -158,23 +159,84 @@ impl Export for Exports<'_> {
         match &self.now {
             Some((id, state)) if id == job_id => state.clone(),
             // The one this call asked for starts when the call is done.
-            _ if self.path.is_some() && job_id == self.next => Ok(None),
+            _ if self.ask.is_some() && job_id == self.next => Ok(None),
             _ => Err(format!("no export {job_id}; export.start names its job")),
         }
     }
 
-    fn measure(&mut self) -> Result<String, String> {
-        let levels = self
-            .window
+    fn measure(&mut self, sound: &SoundAsk) -> Result<String, String> {
+        self.window
             .borrow_mut()
-            .measure_mix()
-            .map_err(|error| error.to_string())?;
-        Ok(loudness_text(&levels))
+            .loudness_reading(sound)
+            .map_err(|error| error.to_string())
     }
 }
 
-/// A mix's levels in words: loudness in LUFS, peaks in dB under full scale.
-pub(crate) fn loudness_text(levels: &cutlass_export::Levels) -> String {
+/// A mix's levels in words, as it sums and as the export masters it as
+/// `sound` asks: loudness in LUFS, peaks in dB under full scale.
+pub(crate) fn loudness_text(
+    raw: &cutlass_export::Levels,
+    mastered: &cutlass_export::SoundMeasure,
+    (ceiling, loudness): (Option<f32>, Option<f32>),
+) -> String {
+    let as_it_sums = levels_text(raw);
+    let over = |count: u64, then: &str| match count {
+        0 => "no samples past full scale".to_owned(),
+        count => format!("{count} samples past full scale, {then}"),
+    };
+    let mastering = match (loudness, ceiling) {
+        (None, None) => {
+            return format!(
+                "loudness of the whole mix ({:.1} s, as an export with no loudness target and \
+                 the limiter off carries it): {as_it_sums}; {}",
+                raw.seconds,
+                over(
+                    raw.over,
+                    "which the file clips: turn the loudest clips down"
+                )
+            );
+        }
+        (target, ceiling) => {
+            let gain = match target {
+                Some(target) if mastered.gain_db == 0.0 && raw.integrated.is_none() => {
+                    format!("no gain to {target:.1} LUFS (the mix is too short or quiet to read)")
+                }
+                Some(target) => format!("{:+.1} dB to {target:.1} LUFS", mastered.gain_db),
+                None => "no loudness target".to_owned(),
+            };
+            let limiter = match ceiling {
+                // The reading is of the movie's AAC sound, which is
+                // limited the lossy headroom under the ceiling asked.
+                Some(ceiling) => format!(
+                    "limiter at {ceiling:.1} dBTP, set {:.1} dB under it so the coded AAC stays \
+                     there",
+                    cutlass_export::LOSSY_HEADROOM_DB
+                ),
+                None => "limiter off".to_owned(),
+            };
+            format!("{gain}, then the {limiter}")
+        }
+    };
+    let held = if ceiling.is_some() {
+        "which the export's limiter holds under its ceiling"
+    } else {
+        "which the file would clip: turn the loudest clips down or keep the limiter on"
+    };
+    format!(
+        "loudness of the whole mix ({:.1} s). As it sums: {as_it_sums}; {}. As the export \
+         masters it ({mastering}): {}; {}",
+        raw.seconds,
+        over(raw.over, held),
+        levels_text(&mastered.levels),
+        over(
+            mastered.levels.over,
+            "which the file clips: turn the loudest clips down"
+        ),
+    )
+}
+
+/// One reading's loudness and peaks in words.
+fn levels_text(levels: &cutlass_export::Levels) -> String {
     let lufs = |value: Option<f64>| match value {
         Some(value) if value.is_finite() => format!("{value:.1} LUFS"),
         Some(_) => "silent".to_owned(),
@@ -197,16 +259,9 @@ pub(crate) fn loudness_text(levels: &cutlass_export::Levels) -> String {
         None if levels.seconds < 3.0 => "too short to read (it takes 3 s)".to_owned(),
         None => "silent".to_owned(),
     };
-    let over = match levels.over {
-        0 => "no samples past full scale".to_owned(),
-        count => format!(
-            "{count} samples past full scale, which the file clips: turn the loudest clips down"
-        ),
-    };
     format!(
-        "loudness of the whole mix ({:.1} s, as an export carries it): {integrated}, range {range}, \
-         momentary max {}, short-term max {}; true peak {} dBTP, sample peak {} dBFS; {over}",
-        levels.seconds,
+        "{integrated}, range {range}, momentary max {}, short-term max {}; true peak {} dBTP, \
+         sample peak {} dBFS",
         lufs(levels.momentary_max),
         lufs(levels.short_term_max),
         db(levels.true_peak),
@@ -326,11 +381,64 @@ impl Shell {
         Some((export.id.clone(), state))
     }
 
+    /// The export `export.start` asked for, as the export dialog would send
+    /// it: a PNG of the frame at the playhead for a `.png`, else the whole
+    /// project as H.264, at the short side asked or, with none, the
+    /// canvas's own step ([`cutlass_export::canvas_short_side`]).
+    pub(crate) fn agent_export(
+        &self,
+        ask: &ExportAsk,
+        replace: bool,
+    ) -> Result<ExportRequest, super::ShellError> {
+        let path = std::path::PathBuf::from(&ask.path);
+        let still = path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("png"));
+        let (ceiling, loudness) = ask.sound.over(&self.session_draft()?.mastering);
+        let audio = super::SoundFormat {
+            ceiling,
+            loudness,
+            ..super::SoundFormat::default()
+        };
+        let short_side = match ask.short_side {
+            Some(side) => side,
+            None => {
+                let canvas = &self.session_draft()?.canvas_config;
+                cutlass_export::canvas_short_side(canvas.width, canvas.height)
+            }
+        };
+        Ok(ExportRequest {
+            path,
+            codec: if still { CodecId::Png } else { CodecId::H264 },
+            replace,
+            short_side: i32::try_from(short_side).unwrap_or(1080),
+            audio,
+            ..ExportRequest::default()
+        })
+    }
+
+    /// What `export.start loudness` answers: the whole mix's loudness and
+    /// peaks as it sums and as an export mastered as `sound` asks (the
+    /// project's mastering where it names none) carries it.
+    pub(crate) fn loudness_reading(
+        &mut self,
+        sound: &SoundAsk,
+    ) -> Result<String, super::ShellError> {
+        let asked = sound.over(&self.session_draft()?.mastering);
+        let (raw, mastered) = self.measure_mix(asked.0, asked.1)?;
+        Ok(loudness_text(&raw, &mastered, asked))
+    }
+
     /// The frame at `time_us`, or at the playhead, drawn small for the
-    /// assistant or an MCP client to look at. It is the picture a still
-    /// export writes at that time, so what it lacks on a machine with no
-    /// GPU is said with it. The playhead stays where it is.
-    pub(crate) fn look(&mut self, time_us: Option<i64>) -> Result<Frame, super::ShellError> {
+    /// assistant or an MCP client to look at, or with its short side at
+    /// most `short_side` pixels when asked (never past the canvas). It is
+    /// the picture a still export writes at that time, so what it lacks on
+    /// a machine with no GPU is said with it. The playhead stays where it is.
+    pub(crate) fn look(
+        &mut self,
+        time_us: Option<i64>,
+        short_side: Option<u32>,
+    ) -> Result<Frame, super::ShellError> {
         let time = time_us.map_or(self.playhead, Micros);
         self.open_offscreen();
         let draft = self.session_draft()?;
@@ -353,6 +461,7 @@ impl Shell {
                 encoders: &self.encoders,
             },
             time,
+            short_side,
         )
         .map_err(super::export_failure)?;
         Ok(Frame {
@@ -427,7 +536,7 @@ impl Shell {
         let window = RefCell::new(&mut *self);
         let exports = Exports {
             next: next_export,
-            path: None,
+            ask: None,
             now: export_now,
             window: &window,
         };
@@ -463,7 +572,7 @@ impl Shell {
         let session = registry.draft.session().clone();
         let request_ids = registry.draft.take_remembered();
         let (seek, play) = (registry.player.seek, registry.player.play);
-        let exported = registry.export.path.take();
+        let exported = registry.export.ask.take();
         let jobs = registry.take_speech_jobs();
         let mut track_jobs = registry.take_track_jobs();
         let tracks = std::mem::replace(
@@ -511,18 +620,16 @@ impl Shell {
             Some(false) => self.pause(),
             None => {}
         }
-        if let Some(path) = exported {
+        if let Some(ask) = exported {
             let replace = call.arguments.trim_start().starts_with("replace");
-            let still = path.to_ascii_lowercase().ends_with(".png");
-            let codec = if still { CodecId::Png } else { CodecId::H264 };
             let id = self.agent_export_next();
-            let file = std::path::PathBuf::from(&path);
-            let started = self.export(ExportRequest {
-                path: file.clone(),
-                codec,
-                replace,
-                ..ExportRequest::default()
-            });
+            let file = std::path::PathBuf::from(&ask.path);
+            let path = ask.path.clone();
+            let request = self.agent_export(&ask, replace);
+            let still = request
+                .as_ref()
+                .is_ok_and(|request| request.codec == CodecId::Png);
+            let started = request.and_then(|request| self.export(request));
             match started {
                 Err(error) => {
                     outcome = ToolOutcome {
@@ -547,7 +654,7 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use cutlass_agent::ToolCall;
+    use cutlass_agent::{ExportAsk, SoundAsk, ToolCall};
     use cutlass_codec::CodecId;
     use cutlass_model::{Draft, Micros, Segment, TimeRange, TrackId};
     use cutlass_store::Folder;
@@ -561,6 +668,57 @@ mod tests {
             name: name.to_owned(),
             arguments: arguments.to_owned(),
         }
+    }
+
+    /// export.start's sound reaches the export as asked, and as the
+    /// project's mastering where it names nothing: by default the limiter
+    /// at the export crate's default ceiling and no loudness target.
+    #[test]
+    fn an_agent_export_carries_the_asked_ceiling_and_loudness() {
+        assert_eq!(
+            cutlass_model::Mastering::default().ceiling,
+            Some(cutlass_export::DEFAULT_CEILING)
+        );
+        let temp = Temp::new();
+        crate::shell::tests::movie_project(&temp.path);
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let path = temp.path.join("out.mp4").display().to_string();
+        let sound = |desktop: &crate::shell::Shell, sound: SoundAsk| {
+            let ask = ExportAsk {
+                path: path.clone(),
+                sound,
+                ..ExportAsk::default()
+            };
+            let audio = desktop.agent_export(&ask, false).unwrap().audio;
+            (audio.ceiling, audio.loudness)
+        };
+        assert_eq!(
+            sound(&desktop, SoundAsk::default()),
+            (Some(cutlass_export::DEFAULT_CEILING), None)
+        );
+        let named = SoundAsk {
+            loudness: Some(Some(-14.0)),
+            ceiling: Some(Some(-2.0)),
+        };
+        assert_eq!(sound(&desktop, named), (Some(-2.0), Some(-14.0)));
+        let off = SoundAsk {
+            loudness: Some(None),
+            ceiling: Some(None),
+        };
+        assert_eq!(sound(&desktop, off), (None, None));
+        // The project's own mastering is what an export names nothing of.
+        desktop.set_mastering(Some(-3.0), Some(-16.0)).unwrap();
+        assert_eq!(
+            sound(&desktop, SoundAsk::default()),
+            (Some(-3.0), Some(-16.0))
+        );
+        assert_eq!(sound(&desktop, off), (None, None));
+        // The dialog's own default masters the same way.
+        assert_eq!(
+            super::super::SoundFormat::default().ceiling,
+            Some(cutlass_export::DEFAULT_CEILING)
+        );
     }
 
     #[test]

@@ -347,6 +347,8 @@ pub enum EditError {
     FrameRate,
     /// The color space is not one the player keeps.
     ColorSpace,
+    /// A mastering ceiling or loudness target is out of range.
+    Mastering,
     /// A clip would end past [`MAX_TIMELINE`], or its length or start
     /// does not fit a time at all.
     TooLong,
@@ -662,6 +664,9 @@ impl std::fmt::Display for EditError {
             Self::LetterboxBlur => "the letterbox blur is outside 0 to 1",
             Self::FrameRate => "the frame rate is not one the project can use",
             Self::ColorSpace => "the color space is not one the project keeps",
+            Self::Mastering => {
+                "the ceiling is -24 to 0 dBTP and the loudness target -40 to -5 LUFS"
+            }
             Self::TooLong => "a clip would end past 24 hours (86400000000 microseconds)",
         };
         formatter.write_str(text)
@@ -1554,6 +1559,9 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
         Request::SetFrameRate { fps, drop_frame } => rate::set_frame_rate(draft, *fps, *drop_frame),
         Request::SetDropFrame { on } => rate::set_drop_frame(draft, *on),
         Request::SetColorSpace { space } => color::set_color_space(draft, *space),
+        Request::SetMastering { ceiling, loudness } => {
+            name::set_mastering(draft, *ceiling, *loudness)
+        }
         Request::SetProjectName { name } => {
             name::set_project_name(draft, name);
             Ok(())

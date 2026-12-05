@@ -9,6 +9,7 @@ use cutlass_eval::{ClipAsk, ClockKind, Heard, MixWindow, ReaderFactory, Snapshot
 use cutlass_model::{Draft, Micros};
 
 use crate::apple::{AudioOutput, FRAME_BYTES, MAX_SLICE_BYTES, RATE};
+use crate::master::{Mastered, PlayMastering};
 
 /// Frames queued when play starts, before the next clock step arrives.
 pub const PLAY_FRAMES: u32 = 1_024;
@@ -33,6 +34,8 @@ pub struct PreviewMix<'a> {
     pub readers: &'a ReaderFactory,
     pub heard: &'a mut Heard,
     pub root: Option<&'a Path>,
+    /// How the slice is mastered before the device gets it.
+    pub mastering: PlayMastering,
 }
 
 /// Queue the mix at `mix.time`. A silent host is left alone. Zero frames
@@ -52,8 +55,12 @@ pub(crate) fn queue_mix_peak(output: &mut AudioOutput, mix: PreviewMix<'_>) -> O
     if frames == 0 {
         return None;
     }
-    let mut bytes = mixed_bytes(mix, frames);
-    let peak = crate::meter::window_peak(&bytes);
+    let mastering = mix.mastering;
+    let mixed = mixed_bytes(mix, frames);
+    // The meter reads the mix as summed; the device gets it mastered, as
+    // the movie export carries it, a slice on its own.
+    let peak = crate::meter::window_peak(&mixed);
+    let mut bytes = Mastered::slice(mastering, &mixed);
     clip_to_full_scale(&mut bytes);
     output.queue(&bytes);
     Some(peak)
@@ -61,9 +68,10 @@ pub(crate) fn queue_mix_peak(output: &mut AudioOutput, mix: PreviewMix<'_>) -> O
 
 /// Hold every sample of little-endian f32 `bytes` inside full scale.
 ///
-/// Loud clips sum past full scale. Export clips its mix there, so the
-/// preview does too and the two sound alike at any device volume. Take the
-/// meter's peak first: it reads how far over the mix went.
+/// Loud clips sum past full scale. With the limiter off, export clips its
+/// mix there, so the preview does too and the two sound alike at any
+/// device volume. Take the meter's peak first: it reads how far over the
+/// mix went.
 pub(crate) fn clip_to_full_scale(bytes: &mut [u8]) {
     for sample in bytes.as_chunks_mut::<4>().0 {
         let value = f32::from_le_bytes(*sample);
@@ -255,6 +263,7 @@ mod tests {
                 readers: &readers,
                 heard: &mut heard,
                 root: None,
+                mastering: crate::PlayMastering::NONE,
             },
         );
         assert_eq!(samples(output.queued()), vec![0.5; 8]);
@@ -271,6 +280,7 @@ mod tests {
                 readers: &readers,
                 heard: &mut heard,
                 root: None,
+                mastering: crate::PlayMastering::NONE,
             },
         );
         assert!(silent.queued().is_empty());
@@ -312,6 +322,7 @@ mod tests {
                 readers: &readers,
                 heard: &mut heard,
                 root: None,
+                mastering: crate::PlayMastering::NONE,
             },
         )
         .expect("queued");
@@ -370,6 +381,7 @@ mod tests {
                     readers: &readers,
                     heard: &mut heard,
                     root: None,
+                    mastering: crate::PlayMastering::NONE,
                 },
                 960,
             );

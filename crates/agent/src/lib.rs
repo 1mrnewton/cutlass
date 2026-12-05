@@ -70,9 +70,10 @@ pub use settings_tool::{SettingsTool, SettingsToolError, SettingsView};
 pub use skill::{Skill, SkillError, SkillLibrary, SkillPlan, parse_skill_md};
 pub use subagent::{Subagent, SubagentError, SubagentResult, allowed_tools, parent_apply};
 pub use tools::{
-    Catalog, Export, Frame, HearAsk, Invocation, Media, MediaInfo, Packages, Player, RESULT_LIMIT,
-    Registry, Speech, SpeechJob, SpeechPoll, TOOL_NAMES, ToolError, TrackAsk, TrackJob, Tracking,
-    assistant_approvals, catalog_answer, pending_approvals, tool_definitions,
+    Catalog, EXPORT_SIDES, Export, ExportAsk, Frame, HearAsk, Invocation, Media, MediaInfo,
+    Packages, Player, RESULT_LIMIT, Registry, SoundAsk, Speech, SpeechJob, SpeechPoll, TOOL_NAMES,
+    ToolError, TrackAsk, TrackJob, Tracking, assistant_approvals, catalog_answer,
+    pending_approvals, tool_definitions,
 };
 pub use view::{ask_with_view, typed, view_note};
 
@@ -188,7 +189,7 @@ mod tests {
     }
 
     impl Export for Host {
-        fn start(&mut self, _path: &str) -> Result<String, String> {
+        fn start(&mut self, _ask: &crate::ExportAsk) -> Result<String, String> {
             Ok("export".to_owned())
         }
 

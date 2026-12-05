@@ -1307,6 +1307,7 @@ dependencies = [
 name = "cutlass-playback"
 version = "0.8.0"
 dependencies = [
+ "cutlass-audio",
  "cutlass-container",
  "cutlass-editor",
  "cutlass-engine",

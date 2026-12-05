@@ -10,6 +10,11 @@
 //! saying open when the next hold takes it was left by a process that did
 //! not close: an app that crashed.
 //!
+//! The file also names the holding process, by its id and, when the
+//! process said what it is ([`name_holder`]), by that name, so a refusal
+//! can say which process has the folder: [`StoreError::Held`] carries it,
+//! and [`holder`] reads it.
+//!
 //! The token is what lets a caller edit the project through the holder,
 //! so on Unix the file is this user's alone to read: made that way, and
 //! narrowed when an earlier build left it wider. A volume that keeps no
@@ -21,13 +26,15 @@ use std::fs::TryLockError;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use crate::StoreError;
 
 pub(crate) const LOCK_FILE: &str = ".locked";
 const ABSENT_ADDRESS: &[u8] = b"{\"address\":null}\n";
 const OPEN_MARK: &[u8] = b"\"open\":true";
-const HELD_OPEN: &[u8] = b"{\"address\":null,\"open\":true}\n";
+/// What this process is, for a lock file to say beside its id.
+static HOLDER_NAME: OnceLock<String> = OnceLock::new();
 /// The lock file's mode on Unix: its owner reads and writes it, and no one
 /// else reads the token in it.
 #[cfg(unix)]
@@ -36,12 +43,46 @@ const PRIVATE_MODE: u32 = 0o600;
 #[cfg(windows)]
 const ERROR_SHARING_VIOLATION: i32 = 32;
 
+/// Name this process in every lock file it takes from now on, such as
+/// "cutlass mcp" or "the Cutlass window", so a process refused a folder
+/// can say what holds it. The first name given stays.
+pub fn name_holder(name: &str) {
+    let _ = HOLDER_NAME.set(name.to_owned());
+}
+
+/// The process a lock file names as its holder.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Holder {
+    /// The process id, when the file names one. An older build wrote none.
+    pub pid: Option<u32>,
+    /// What the process said it is, such as "cutlass mcp".
+    pub name: Option<String>,
+    /// The lock file.
+    pub lock: PathBuf,
+}
+
+impl std::fmt::Display for Holder {
+    /// "cutlass mcp (process 412), lock file /p/.locked", with the parts
+    /// the file names.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (&self.name, self.pid) {
+            (Some(name), Some(pid)) => write!(formatter, "{name} (process {pid})")?,
+            (Some(name), None) => write!(formatter, "{name}")?,
+            (None, Some(pid)) => write!(formatter, "another Cutlass (process {pid})")?,
+            (None, None) => formatter.write_str("another Cutlass")?,
+        }
+        write!(formatter, ", lock file {}", self.lock.display())
+    }
+}
+
 /// A process that currently holds `.locked`.
 #[derive(Debug)]
 pub struct Hold {
     file: File,
     path: PathBuf,
     unclean: bool,
+    /// The socket and token named, once [`Self::set_address`] is called.
+    address: Option<(String, String)>,
 }
 
 impl Hold {
@@ -54,8 +95,9 @@ impl Hold {
     /// Name the loopback socket the holder listens on, and the token a
     /// caller must send, for a second host to find with [`held_address`].
     pub fn set_address(&mut self, address: &str, token: &str) -> Result<(), StoreError> {
-        let line = serde_json::json!({"address": address, "token": token, "open": true});
-        rewrite(&mut self.file, format!("{line}\n").as_bytes()).map_err(|error| StoreError::Io {
+        self.address = Some((address.to_owned(), token.to_owned()));
+        let line = held_line(self.address.as_ref());
+        rewrite(&mut self.file, &line).map_err(|error| StoreError::Io {
             path: self.path.clone(),
             message: error.to_string(),
         })
@@ -82,6 +124,54 @@ fn rewrite(file: &mut File, bytes: &[u8]) -> std::io::Result<()> {
     file.seek(SeekFrom::Start(0))?;
     file.write_all(bytes)?;
     file.flush()
+}
+
+/// The text of a held lock file: the socket and token when named, open,
+/// this process's id, and its name when it gave one.
+fn held_line(address: Option<&(String, String)>) -> Vec<u8> {
+    let mut line = serde_json::Map::new();
+    match address {
+        Some((address, token)) => {
+            line.insert("address".to_owned(), address.as_str().into());
+            line.insert("token".to_owned(), token.as_str().into());
+        }
+        None => {
+            line.insert("address".to_owned(), serde_json::Value::Null);
+        }
+    }
+    line.insert("open".to_owned(), true.into());
+    line.insert("pid".to_owned(), std::process::id().into());
+    if let Some(name) = HOLDER_NAME.get() {
+        line.insert("by".to_owned(), name.as_str().into());
+    }
+    format!("{}\n", serde_json::Value::Object(line)).into_bytes()
+}
+
+/// The holder a lock file's `bytes` name; parts it does not name are left
+/// out, and bytes that are not its JSON name nothing.
+fn holder_in(bytes: &[u8], lock: PathBuf) -> Holder {
+    let value: serde_json::Value = serde_json::from_slice(bytes).unwrap_or_default();
+    Holder {
+        pid: value
+            .get("pid")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|pid| u32::try_from(pid).ok()),
+        name: value
+            .get("by")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
+        lock,
+    }
+}
+
+/// The process the lock file of the project at `path` names as its holder.
+/// It says who held the folder last: whether one still holds it is what
+/// [`hold`] finds out.
+#[must_use]
+pub fn holder(path: &Path) -> Holder {
+    let lock = path.join(LOCK_FILE);
+    let bytes = std::fs::read(&lock).unwrap_or_default();
+    holder_in(&bytes, lock)
 }
 
 /// The socket address and token the holder of the project at `path` named,
@@ -131,7 +221,9 @@ pub fn hold(path: &Path) -> Result<Hold, StoreError> {
         Ok(file) => file,
         #[cfg(windows)]
         Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => {
-            return Err(StoreError::Held { path: root });
+            // Shared for reading, the file still says who holds it.
+            let holder = holder(&root);
+            return Err(StoreError::Held { path: root, holder });
         }
         Err(error) => {
             return Err(StoreError::Io {
@@ -153,7 +245,11 @@ pub fn hold(path: &Path) -> Result<Hold, StoreError> {
     match file.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => {
-            return Err(StoreError::Held { path: root });
+            // The lock keeps writers out, not readers: the file says who.
+            let mut bytes = Vec::new();
+            let _ = file.read_to_end(&mut bytes);
+            let holder = holder_in(&bytes, lock_path);
+            return Err(StoreError::Held { path: root, holder });
         }
         Err(TryLockError::Error(error)) => {
             return Err(StoreError::Io {
@@ -176,7 +272,7 @@ pub fn hold(path: &Path) -> Result<Hold, StoreError> {
     let unclean = before
         .windows(OPEN_MARK.len())
         .any(|window| window == OPEN_MARK);
-    rewrite(&mut file, HELD_OPEN).map_err(|error| StoreError::Io {
+    rewrite(&mut file, &held_line(None)).map_err(|error| StoreError::Io {
         path: lock_path.clone(),
         message: error.to_string(),
     })?;
@@ -184,6 +280,7 @@ pub fn hold(path: &Path) -> Result<Hold, StoreError> {
         file,
         path: lock_path,
         unclean,
+        address: None,
     })
 }
 
@@ -220,6 +317,11 @@ mod tests {
         }
     }
 
+    /// The lock file's JSON.
+    fn read_json(path: &Path) -> serde_json::Value {
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    }
+
     #[test]
     fn a_second_hold_on_the_same_folder_is_refused() {
         let temp = Temp::new();
@@ -229,13 +331,32 @@ mod tests {
         let canonical = root.canonicalize().unwrap();
         assert_eq!(first.path(), canonical.join(".locked"));
         let error = hold(&root).unwrap_err();
-        let StoreError::Held { path } = error else {
+        let StoreError::Held {
+            path,
+            holder: named,
+        } = error
+        else {
             panic!("held");
         };
         assert_eq!(path, root.canonicalize().unwrap());
-        let message = StoreError::Held { path: path.clone() }.to_string();
-        assert!(message.contains("already held"));
-        assert_eq!(fs::read(first.path()).unwrap(), HELD_OPEN);
+        // The refusal names the process that holds it, and its lock file.
+        assert_eq!(named.pid, Some(std::process::id()));
+        assert_eq!(named.lock, canonical.join(".locked"));
+        let message = StoreError::Held {
+            path: path.clone(),
+            holder: named,
+        }
+        .to_string();
+        assert!(message.contains("already held"), "{message}");
+        assert!(
+            message.contains(&format!("process {}", std::process::id())),
+            "{message}"
+        );
+        assert!(message.contains(".locked"), "{message}");
+        let held = read_json(first.path());
+        assert_eq!(held["address"], serde_json::Value::Null);
+        assert_eq!(held["open"], true);
+        assert_eq!(held["pid"], std::process::id());
         assert!(!first.unclean());
         drop(first);
         assert_eq!(
@@ -244,17 +365,47 @@ mod tests {
         );
         let mut second = hold(&root).unwrap();
         assert!(!second.unclean(), "a hold let go is a clean close");
-        assert_eq!(fs::read(second.path()).unwrap(), HELD_OPEN);
+        assert_eq!(read_json(second.path())["open"], true);
         assert_eq!(held_address(&root), None);
         second.set_address("127.0.0.1:4321", "secret").unwrap();
         assert_eq!(
             held_address(&root),
             Some(("127.0.0.1:4321".to_owned(), "secret".to_owned()))
         );
+        // Naming the socket keeps the process named.
+        assert_eq!(holder(&root).pid, Some(std::process::id()));
         drop(second);
         assert_eq!(held_address(&root), None, "let go, it names no socket");
+        assert_eq!(holder(&root).pid, None, "let go, it names no process");
         let third = hold(&root).unwrap();
         assert!(!third.unclean());
+    }
+
+    #[test]
+    fn a_holder_is_read_from_what_the_file_names() {
+        let lock = PathBuf::from("/p/.locked");
+        let named = holder_in(
+            br#"{"address":null,"open":true,"pid":412,"by":"cutlass mcp"}"#,
+            lock.clone(),
+        );
+        assert_eq!(named.pid, Some(412));
+        assert_eq!(named.name.as_deref(), Some("cutlass mcp"));
+        assert_eq!(
+            named.to_string(),
+            format!("cutlass mcp (process 412), lock file {}", lock.display())
+        );
+        // An older build named no process; broken bytes name nothing.
+        for bytes in [&b"{\"address\":null,\"open\":true}"[..], b"not json", b""] {
+            let unnamed = holder_in(bytes, lock.clone());
+            assert_eq!((unnamed.pid, unnamed.name.as_deref()), (None, None));
+            assert!(
+                unnamed
+                    .to_string()
+                    .starts_with("another Cutlass, lock file")
+            );
+        }
+        // A pid past 32 bits is no pid.
+        assert_eq!(holder_in(br#"{"pid":99999999999}"#, lock).pid, None);
     }
 
     #[cfg(unix)]
@@ -303,7 +454,11 @@ mod tests {
         fs::create_dir(&root).unwrap();
         // A process that stopped without closing leaves the lock free and
         // the file still saying open.
-        fs::write(root.join(".locked"), HELD_OPEN).unwrap();
+        fs::write(
+            root.join(".locked"),
+            b"{\"address\":null,\"open\":true,\"pid\":1}\n",
+        )
+        .unwrap();
         let next = hold(&root).unwrap();
         assert!(next.unclean());
     }

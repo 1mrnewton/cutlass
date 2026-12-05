@@ -311,6 +311,7 @@ impl Player {
                 readers: &self.readers,
                 heard: &mut self.heard,
                 root: None,
+                mastering: crate::PlayMastering::of(session.draft(), 0.0),
             },
         );
     }

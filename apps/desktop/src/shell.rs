@@ -23244,13 +23244,16 @@ mod tests {
         assert_eq!(lane.segments[0].target, TimeRange::new(0, 1_000_000));
         assert_eq!(lane.segments[0].speed, 2.0);
         assert_eq!(draft.materials.audios.len(), 2);
+        // The clip's own copy of the library's card says its sound is apart.
+        let (picture, _) = super::placed(draft, &SegmentId::new("picture")).expect("picture");
+        assert_ne!(picture.material_id.as_str(), "picture");
         assert!(
             draft
                 .materials
                 .audios
                 .iter()
                 .any(|audio| audio.kind == "video_original_sound"
-                    && audio.video_id.as_str() == "picture")
+                    && audio.video_id == picture.material_id)
         );
         assert_eq!(
             desktop.extract_sound().unwrap_err().to_string(),
@@ -24202,10 +24205,14 @@ mod tests {
         assert!(!desktop.reversed());
         desktop.toggle_reverse().unwrap();
         assert!(desktop.reversed());
-        assert_eq!(
-            desktop.draft().unwrap().materials.videos[0].reverse_path,
-            ""
-        );
+        let draft = desktop.draft().unwrap();
+        let (picture, _) = super::placed(draft, &SegmentId::new("picture")).expect("picture");
+        let Some(cutlass_model::MaterialRef::Video(own)) =
+            draft.materials.get(picture.material_id.as_str())
+        else {
+            panic!("the clip plays no picture");
+        };
+        assert_eq!(own.reverse_path, "");
         assert_eq!(
             desktop.draft().unwrap().tracks[0].segments[0].target,
             TimeRange::new(0, 2_000_000)
@@ -24229,9 +24236,10 @@ mod tests {
         desktop.select(Some(SegmentId::new("tone")));
         assert!(desktop.reverse_enabled());
         assert!(!desktop.freeze_enabled());
+        let pictures = desktop.draft().unwrap().materials.videos.len();
         desktop.toggle_reverse().unwrap();
         assert!(desktop.reversed());
-        assert_eq!(desktop.draft().unwrap().materials.videos.len(), 1);
+        assert_eq!(desktop.draft().unwrap().materials.videos.len(), pictures);
         assert_eq!(source_at_start(&desktop, "tone"), 1_999_999);
         desktop.toggle_reverse().unwrap();
         assert_eq!(source_at_start(&desktop, "tone"), 0);

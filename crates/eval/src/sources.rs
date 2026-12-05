@@ -13,7 +13,7 @@ pub(crate) struct SolidLayer {
 /// A hidden track, an invisible segment, a gradient, and a color that is not
 /// a packed `0xAARRGGBB` value contribute nothing. The caller sorts them
 /// in the paint order ([`cutlass_model::PaintLayers`]). The solid fills
-/// the canvas. A colour clip in 3D, or in a frameless compound, is a card
+/// the canvas, faded by the clip's opacity at `time` as a picture is. A colour clip in 3D, or in a frameless compound, is a card
 /// instead (see [`solid_cards`]).
 pub(crate) fn solid_layers(
     draft: &Draft,
@@ -31,7 +31,9 @@ pub(crate) fn solid_layers(
             if !segment.visible || carded(draft, segment) {
                 continue;
             }
-            let Some(packed) = solid_color(draft, segment) else {
+            let Some(packed) =
+                solid_color(draft, segment).and_then(|packed| faded(draft, segment, time, packed))
+            else {
                 continue;
             };
             let Ok(solid) = SolidColor::new(
@@ -52,6 +54,23 @@ pub(crate) fn solid_layers(
         }
     }
     layers
+}
+
+/// `packed` faded by `segment`'s opacity at `time`, its alpha keys and
+/// animations included, every channel as a clip's picture is faded;
+/// `None` when it draws nothing, or its keys or opacity do not read.
+fn faded(
+    draft: &Draft,
+    segment: &cutlass_model::Segment,
+    time: cutlass_model::Micros,
+    packed: u32,
+) -> Option<u32> {
+    let (clip, _) = cutlass_model::animated_at(draft, segment, time)?;
+    let opacity = crate::media::opacity_byte(clip.alpha)?;
+    let faded = packed
+        .to_be_bytes()
+        .map(|channel| crate::media::mix_channel(channel, opacity));
+    (faded[0] > 0).then(|| u32::from_be_bytes(faded))
 }
 
 /// Whether a colour clip is a card the camera sees: in 3D, or in a

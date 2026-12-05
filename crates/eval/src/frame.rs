@@ -1180,6 +1180,34 @@ mod tests {
     }
 
     #[test]
+    fn a_colour_clip_fades_by_its_opacity_and_its_alpha_keys() {
+        let mut draft = color_clip("0xFFC80000", false);
+        draft.tracks[0].segments[0].clip.alpha = 0.5;
+        assert_eq!(pixels(&draft, 0), [100, 0, 0, 128].repeat(2));
+        // Blend off draws it solid.
+        draft.tracks[0].segments[0].blend_off = true;
+        assert_eq!(pixels(&draft, 0), [200, 0, 0, 255].repeat(2));
+        // Keys from clear to solid over a second.
+        let mut keyed = color_clip("0xFFC80000", false);
+        keyed.tracks[0].segments[0].common_keyframes = vec![cutlass_model::CommonKeyframeGroup {
+            property_type: "KFTypeAlpha".to_owned(),
+            keyframe_list: [(0, 0.0), (1_000_000, 1.0)]
+                .into_iter()
+                .map(|(time, value)| cutlass_model::CommonKeyframe {
+                    time_offset: Micros(time),
+                    values: vec![value],
+                    curve_type: "Line".to_owned(),
+                    ..cutlass_model::CommonKeyframe::default()
+                })
+                .collect(),
+            ..cutlass_model::CommonKeyframeGroup::default()
+        }];
+        assert_eq!(pixels(&keyed, 0), vec![0; 8]);
+        assert_eq!(pixels(&keyed, 500_000), [100, 0, 0, 128].repeat(2));
+        assert_eq!(pixels(&keyed, 999_999), [200, 0, 0, 255].repeat(2));
+    }
+
+    #[test]
     fn the_same_snapshot_at_the_same_microsecond_returns_the_same_pixels() {
         let draft = color_clip("0xFF336699", false);
         let before = draft.clone();

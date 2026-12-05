@@ -930,7 +930,7 @@ fn sin_cos(degrees: f64) -> (f64, f64) {
     }
 }
 
-fn opacity_byte(alpha: f64) -> Option<u8> {
+pub(crate) fn opacity_byte(alpha: f64) -> Option<u8> {
     if !alpha.is_finite() {
         return None;
     }
@@ -2929,7 +2929,7 @@ fn fade(sample: Sample, opacity: u8) -> Sample {
     }
 }
 
-fn mix_channel(channel: u8, opacity: u8) -> u8 {
+pub(crate) fn mix_channel(channel: u8, opacity: u8) -> u8 {
     let mixed = u16::from(channel) * u16::from(opacity) + 127;
     u8::try_from(mixed / 255).unwrap_or(0)
 }

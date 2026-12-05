@@ -1084,6 +1084,81 @@ impl Shell {
         self.apply_text_requests(requests)
     }
 
+    /// The gradient the selected title's letters take in place of its
+    /// color; `None` with none, or no title picked.
+    #[must_use]
+    pub fn text_gradient(&self) -> Option<cutlass_model::TextGradient> {
+        let segment_id = self.text_segment().ok()?;
+        let draft = self.session_draft().ok()?;
+        super::text_material(draft, &segment_id)?
+            .fill_gradient
+            .clone()
+    }
+
+    /// Fill the selected title's letters with a gradient of `stops` at
+    /// `angle`, or out from the middle when `radial`; no stops takes it
+    /// off. One undo restores it.
+    pub fn set_text_gradient(
+        &mut self,
+        stops: Vec<cutlass_model::GradientStop>,
+        angle: f64,
+        radial: bool,
+    ) -> Result<(), ShellError> {
+        let segment_id = self.text_segment()?;
+        self.refuse_locked(&segment_id)?;
+        self.apply(Request::SetTextGradient {
+            segment_id,
+            stops,
+            angle,
+            radial,
+        })
+    }
+
+    /// How the selected title is typed in; `None` when it is not typed, or
+    /// no title is picked.
+    #[must_use]
+    pub fn text_typing(&self) -> Option<cutlass_model::TextTyping> {
+        let segment_id = self.text_segment().ok()?;
+        let draft = self.session_draft().ok()?;
+        super::text_material(draft, &segment_id)?.typing.clone()
+    }
+
+    /// Type the selected title in as `typing` says, its characters evenly
+    /// one after another, or take typing off with `None`. One undo
+    /// restores it.
+    pub fn set_text_typing(
+        &mut self,
+        typing: Option<&cutlass_model::TextTyping>,
+    ) -> Result<(), ShellError> {
+        let segment_id = self.text_segment()?;
+        self.refuse_locked(&segment_id)?;
+        let caret = typing.and_then(|typing| typing.caret.as_ref());
+        self.apply(Request::SetTextTyping {
+            segment_id,
+            on: typing.is_some(),
+            rate: typing.map_or(0.0, |typing| typing.rate),
+            duration: typing.map_or(0, |typing| typing.duration),
+            delay: typing.map_or(0, |typing| typing.delay),
+            caret: caret.is_some(),
+            caret_color: caret.map(|caret| caret.color.clone()).unwrap_or_default(),
+            caret_width: caret.map(|caret| caret.width),
+            caret_blink: caret.map_or(0.0, |caret| caret.blink),
+        })
+    }
+
+    /// Ring the selected title's lines round a whole circle, `radius` ems
+    /// from its middle (0 keeps the letters' spacing), or take the ring
+    /// off. One undo restores it.
+    pub fn set_text_curve_fit(&mut self, fit: bool, radius: f64) -> Result<(), ShellError> {
+        let segment_id = self.text_segment()?;
+        self.refuse_locked(&segment_id)?;
+        self.apply(Request::SetTextCurveFit {
+            segment_id,
+            fit,
+            radius,
+        })
+    }
+
     /// Fill a box behind the selected title in `color` at `alpha`, its
     /// corners rounded by `round`. An empty color takes it off. One undo
     /// restores it.
@@ -1410,6 +1485,46 @@ impl Shell {
         }
     }
 
+    /// The OpenType features the selected title turns on or off, as
+    /// `tnum=1,liga=0`; empty with none, or no title picked.
+    #[must_use]
+    pub fn text_font_features(&self) -> String {
+        let Ok(segment_id) = self.text_segment() else {
+            return String::new();
+        };
+        self.session_draft()
+            .ok()
+            .and_then(|draft| super::text_material(draft, &segment_id))
+            .map(|text| text.font_features.clone())
+            .unwrap_or_default()
+    }
+
+    /// Turn the selected title's OpenType features on or off, written as
+    /// `tnum=1,liga=0`; empty leaves the face's defaults. The same list is
+    /// not an undo step.
+    pub fn set_text_font_features(&mut self, features: &str) -> Result<(), ShellError> {
+        let segment_id = self.text_segment()?;
+        self.refuse_locked(&segment_id)?;
+        if features.trim() == self.text_font_features() {
+            return Ok(());
+        }
+        self.apply(Request::SetTextFontFeatures {
+            segment_id,
+            features: features.to_owned(),
+        })
+    }
+
+    /// Give every digit of the selected title the same width, or let each
+    /// take its own, keeping the other features it turns on or off.
+    pub fn set_text_even_digits(&mut self, on: bool) -> Result<(), ShellError> {
+        let mut features = cutlass_model::read_font_features(&self.text_font_features());
+        features.retain(|(tag, _)| tag != b"tnum");
+        if on {
+            features.push((*b"tnum", true));
+        }
+        self.set_text_font_features(&cutlass_model::write_font_features(&features))
+    }
+
     /// Align the selected title left (0), center (1), or right (2), or stand
     /// it in vertical columns at the top (3), middle (4), or bottom (5). A
     /// title with no line width takes the canvas width, and a column the
@@ -1503,6 +1618,46 @@ impl Shell {
             bold: change.bold,
             italic: change.italic,
             underline: change.underline,
+            face,
+        })
+    }
+
+    /// The color every letter of the selected title from `start` up to
+    /// `end` is painted, `#RRGGBB`; `None` when they differ, take the
+    /// title's own color, or no title is picked.
+    #[must_use]
+    pub fn text_range_color(&self, start: usize, end: usize) -> Option<String> {
+        let segment_id = self.text_segment().ok()?;
+        let draft = self.session_draft().ok()?;
+        cutlass_session::text_range_color(draft, &segment_id, (start, end))
+            .ok()
+            .flatten()
+    }
+
+    /// Paint the letters of the selected title from `start` up to `end`
+    /// `color`, `#RRGGBB`; an empty color gives them back the title's.
+    /// One undo step; letters already that color are not a step.
+    pub fn set_text_range_color(
+        &mut self,
+        start: usize,
+        end: usize,
+        color: &str,
+    ) -> Result<(), ShellError> {
+        let segment_id = self.text_segment()?;
+        self.refuse_locked(&segment_id)?;
+        if start < end
+            && self
+                .text_range_color(start, end)
+                .is_some_and(|now| now.eq_ignore_ascii_case(color.trim()))
+        {
+            return Ok(());
+        }
+        let face = self.face.name().to_owned();
+        self.apply(Request::SetTextRangeColor {
+            segment_id,
+            start,
+            end,
+            color: color.to_owned(),
             face,
         })
     }

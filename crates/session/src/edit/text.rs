@@ -237,6 +237,62 @@ pub fn set_text_range_pattern(
     Ok(())
 }
 
+/// Paint the letters of `range`, which count characters of the words,
+/// solid `color`; an empty color gives them back the title's own. A
+/// caption, a range not in the words, or a color not written `#rrggbb`
+/// is refused and changes nothing. An empty `font_path` takes `face`.
+pub fn set_text_range_color(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    range: (usize, usize),
+    color: &str,
+    face: &str,
+) -> Result<(), EditError> {
+    let index = text_index(draft, segment_id)?;
+    let color = color.trim();
+    if !color.is_empty() && !hex_color(color) {
+        return Err(EditError::TextColor);
+    }
+    {
+        // Checked before the text is made the clip's own.
+        let text = &draft.materials.texts[index];
+        let letters = text.words().map_or(0, |words| words.chars().count());
+        if !text.words.text.is_empty() || range.0 >= range.1 || range.1 > letters {
+            return Err(EditError::TextRange);
+        }
+    }
+    let index = own_text(draft, segment_id)?;
+    let text = &mut draft.materials.texts[index];
+    let rgb = (!color.is_empty()).then(|| unit_rgb(color));
+    if !text.set_range_color(range.0, range.1, rgb) {
+        return Err(EditError::TextRange);
+    }
+    fill_face(text, face);
+    Ok(())
+}
+
+/// The color every letter of `range` is painted, `#RRGGBB`; `None` when
+/// they differ or take the title's own color.
+pub fn text_range_color(
+    draft: &Draft,
+    segment_id: &SegmentId,
+    range: (usize, usize),
+) -> Result<Option<String>, EditError> {
+    let text = &draft.materials.texts[text_index(draft, segment_id)?];
+    // The nearest byte, found without a lossy cast.
+    let byte = |unit: f64| {
+        let wanted = unit.clamp(0.0, 1.0) * 255.0;
+        (0..=u8::MAX)
+            .find(|byte| f64::from(*byte) + 0.5 > wanted)
+            .unwrap_or(u8::MAX)
+    };
+    Ok(text
+        .range_color(range.0, range.1)
+        .map(|[red, green, blue, _]| {
+            format!("#{:02X}{:02X}{:02X}", byte(red), byte(green), byte(blue))
+        }))
+}
+
 /// The pattern every letter of `range` has in the clip's text.
 pub fn text_range_pattern(
     draft: &Draft,
@@ -359,6 +415,28 @@ pub fn set_text_font_axes(
     Ok(())
 }
 
+/// Turn the clip's OpenType features on or off, `features` written as
+/// `tnum=1,liga=0`. Every part must be a tag of four letters and 1 or 0,
+/// each tag once. Empty takes the setting off. A feature the face lacks
+/// changes nothing when it is drawn.
+pub fn set_text_font_features(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    features: &str,
+) -> Result<(), EditError> {
+    let index = own_text(draft, segment_id)?;
+    let parts = features
+        .split(',')
+        .filter(|part| !part.trim().is_empty())
+        .count();
+    let read = cutlass_model::read_font_features(features);
+    if features.len() > 255 || parts > cutlass_model::MAX_FONT_FEATURES || read.len() != parts {
+        return Err(EditError::TextFontFeatures);
+    }
+    draft.materials.texts[index].font_features = cutlass_model::write_font_features(&read);
+    Ok(())
+}
+
 /// The widest outline, in ems.
 pub const MAX_OUTLINE: f64 = 0.25;
 /// The farthest shadow, in hundredths of an em.
@@ -451,6 +529,144 @@ pub fn set_text_curve(
     let text = &mut draft.materials.texts[index];
     text.curve_on = on;
     text.curve = degrees;
+    Ok(())
+}
+
+/// Fill the letters drawn in the text color with a gradient of `stops`,
+/// stored in order of their places, at `angle` degrees kept from 0 to 360,
+/// or out from the middle when `radial`. No stops takes it off. Fewer than
+/// two stops or more than [`cutlass_model::MAX_TEXT_GRADIENT_STOPS`], a color
+/// not written `#rrggbb` or `#rrggbbaa`, or a place outside 0 to 1 is
+/// refused and changes nothing.
+pub fn set_text_gradient(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    stops: &[cutlass_model::GradientStop],
+    angle: f64,
+    radial: bool,
+) -> Result<(), EditError> {
+    let index = own_text(draft, segment_id)?;
+    if stops.is_empty() {
+        draft.materials.texts[index].fill_gradient = None;
+        return Ok(());
+    }
+    let fits = (2..=cutlass_model::MAX_TEXT_GRADIENT_STOPS).contains(&stops.len())
+        && angle.is_finite()
+        && stops
+            .iter()
+            .all(|stop| hex_color(stop.color.trim()) && (0.0..=1.0).contains(&stop.at));
+    if !fits {
+        return Err(EditError::TextGradient);
+    }
+    let mut kept: Vec<cutlass_model::GradientStop> = stops
+        .iter()
+        .map(|stop| cutlass_model::GradientStop::new(stop.color.trim(), stop.at))
+        .collect();
+    kept.sort_by(|a, b| a.at.total_cmp(&b.at));
+    draft.materials.texts[index].fill_gradient = Some(cutlass_model::TextGradient::new(
+        kept,
+        angle.rem_euclid(360.0),
+        radial,
+    ));
+    Ok(())
+}
+
+/// Ring the lines round a whole circle, `radius` ems from its middle (0
+/// keeps the letters' spacing), or take the ring off. Ringing turns the
+/// curve on, and a curve of no degrees stands the letters outside.
+pub fn set_text_curve_fit(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    fit: bool,
+    radius: f64,
+) -> Result<(), EditError> {
+    let index = own_text(draft, segment_id)?;
+    if !(0.0..=cutlass_model::MAX_CURVE_RADIUS).contains(&radius) {
+        return Err(EditError::TextStyle);
+    }
+    let text = &mut draft.materials.texts[index];
+    text.curve_fit = fit;
+    text.curve_radius = radius;
+    if fit {
+        text.curve_on = true;
+    }
+    Ok(())
+}
+
+/// How a title is typed in, as asked.
+pub struct Typing<'a> {
+    /// Characters a second; 0 spreads them over `duration`.
+    pub rate: f64,
+    /// Microseconds to type them all when the rate is 0; 0 is the rest of
+    /// the clip.
+    pub duration: i64,
+    /// Microseconds after the clip starts.
+    pub delay: i64,
+    pub caret: Option<Caret<'a>>,
+}
+
+/// The bar that follows typing, as asked.
+pub struct Caret<'a> {
+    /// `#rrggbb`, or empty for the text color.
+    pub color: &'a str,
+    /// Ems wide.
+    pub width: f64,
+    /// Blinks a second while idle; 0 stays lit.
+    pub blink: f64,
+}
+
+/// Type a title in evenly as `typing` says, or take typing off with
+/// `None`. Captions, which show their words as spoken, are refused; what a
+/// title's typing kept beyond these fields stays.
+pub fn set_text_typing(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    typing: Option<Typing<'_>>,
+) -> Result<(), EditError> {
+    let index = text_index(draft, segment_id)?;
+    if !draft.materials.texts[index].words.text.is_empty() {
+        return Err(EditError::TextStyle);
+    }
+    if let Some(typing) = &typing {
+        let timed = (0.0..=cutlass_model::MAX_TYPING_RATE).contains(&typing.rate)
+            && typing.duration >= 0
+            && typing.delay >= 0;
+        if !timed {
+            return Err(EditError::TextStyle);
+        }
+        if let Some(caret) = &typing.caret {
+            style_color(caret.color)?;
+            let fits = caret.width > 0.0
+                && caret.width <= cutlass_model::MAX_CARET_WIDTH
+                && (0.0..=cutlass_model::MAX_CARET_BLINK).contains(&caret.blink);
+            if !fits {
+                return Err(EditError::TextStyle);
+            }
+        }
+    }
+    let index = own_text(draft, segment_id)?;
+    let text = &mut draft.materials.texts[index];
+    let Some(asked) = typing else {
+        text.typing = None;
+        return Ok(());
+    };
+    let kept = text
+        .typing
+        .get_or_insert_with(|| cutlass_model::TextTyping::new(0.0, 0, 0, None));
+    kept.rate = asked.rate;
+    kept.duration = asked.duration;
+    kept.delay = asked.delay;
+    match asked.caret {
+        None => kept.caret = None,
+        Some(caret) => {
+            let bar = kept.caret.get_or_insert_with(|| {
+                cutlass_model::TextCaret::new("", cutlass_model::CARET_WIDTH, 0.0)
+            });
+            caret.color.trim().clone_into(&mut bar.color);
+            bar.width = caret.width;
+            bar.blink = caret.blink;
+        }
+    }
     Ok(())
 }
 
@@ -1231,6 +1447,125 @@ mod tests {
     }
 
     #[test]
+    fn a_gradient_is_stored_in_order_and_comes_off_and_a_bad_one_is_refused() {
+        use cutlass_model::GradientStop;
+        let mut session = open();
+        let gradient = |stops: Vec<GradientStop>, angle: f64| Request::SetTextGradient {
+            segment_id: "a".into(),
+            stops,
+            angle,
+            radial: false,
+        };
+        let two = vec![
+            GradientStop::new(" #0000FF ", 1.0),
+            GradientStop::new("#FF0000", 0.0),
+        ];
+        let before = session.draft().clone();
+        session.apply(0, &[gradient(two, -90.0)]).unwrap();
+        let stored = session.draft().materials.texts[0]
+            .fill_gradient
+            .clone()
+            .unwrap();
+        let colors: Vec<&str> = stored
+            .stops
+            .iter()
+            .map(|stop| stop.color.as_str())
+            .collect();
+        assert_eq!(colors, ["#FF0000", "#0000FF"]);
+        assert_eq!(stored.angle, 270.0);
+        // Kept through a save.
+        let saved = serde_json::to_string(session.draft()).unwrap();
+        let read: Draft = serde_json::from_str(&saved).unwrap();
+        assert_eq!(read.materials.texts[0].fill_gradient, Some(stored));
+        // No stops takes it off; each was one step.
+        session.apply(1, &[gradient(Vec::new(), 0.0)]).unwrap();
+        assert!(session.draft().materials.texts[0].fill_gradient.is_none());
+        session.undo().unwrap();
+        session.undo().unwrap();
+        assert_eq!(session.draft(), &before);
+        session
+            .apply(
+                4,
+                &[gradient(
+                    vec![
+                        GradientStop::new("#FFFFFF", 0.0),
+                        GradientStop::new("#000000", 1.0),
+                    ],
+                    0.0,
+                )],
+            )
+            .unwrap();
+        let kept = session.draft().clone();
+        let red = |at: f64| GradientStop::new("#FF0000", at);
+        for (stops, angle) in [
+            (vec![red(0.0)], 0.0),
+            (vec![red(0.0); 9], 0.0),
+            (vec![red(0.0), GradientStop::new("blue", 1.0)], 0.0),
+            (vec![red(0.0), red(1.5)], 0.0),
+            (vec![red(-0.1), red(1.0)], 0.0),
+            (vec![red(0.0), red(1.0)], f64::NAN),
+        ] {
+            assert_eq!(
+                session.apply(5, &[gradient(stops, angle)]).unwrap_err(),
+                EditError::TextGradient
+            );
+            assert_eq!(session.draft(), &kept);
+        }
+        let missing = Request::SetTextGradient {
+            segment_id: "gone".into(),
+            stops: vec![red(0.0), red(1.0)],
+            angle: 0.0,
+            radial: true,
+        };
+        assert!(session.apply(5, &[missing]).is_err());
+        assert_eq!(session.draft(), &kept);
+    }
+
+    #[test]
+    fn a_ring_turns_the_curve_on_and_comes_off_keeping_it() {
+        let mut session = open();
+        let ring = |fit: bool, radius: f64| Request::SetTextCurveFit {
+            segment_id: "a".into(),
+            fit,
+            radius,
+        };
+        let text = |session: &Session| {
+            let text = &session.draft().materials.texts[0];
+            (text.curve_on, text.curve_fit, text.curve_radius)
+        };
+        let before = session.draft().clone();
+        session.apply(0, &[ring(true, 3.5)]).unwrap();
+        assert_eq!(text(&session), (true, true, 3.5));
+        session.apply(1, &[ring(false, 0.0)]).unwrap();
+        assert_eq!(text(&session), (true, false, 0.0));
+        session.undo().unwrap();
+        session.undo().unwrap();
+        assert_eq!(session.draft(), &before);
+        session.apply(4, &[ring(true, 0.0)]).unwrap();
+        let ringed = session.draft().clone();
+        for radius in [-1.0, 100.5, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                session.apply(5, &[ring(true, radius)]).unwrap_err(),
+                EditError::TextStyle
+            );
+            assert_eq!(session.draft(), &ringed);
+        }
+        let missing = Request::SetTextCurveFit {
+            segment_id: "gone".into(),
+            fit: true,
+            radius: 1.0,
+        };
+        assert!(session.apply(5, &[missing]).is_err());
+        assert_eq!(session.draft(), &ringed);
+        // Read from the request's JSON, a radius left out is the letters'
+        // own spacing.
+        let read: Request =
+            serde_json::from_str(r#"{"op":"set_text_curve_fit","segment_id":"a","fit":true}"#)
+                .unwrap();
+        assert_eq!(read, ring(true, 0.0));
+    }
+
+    #[test]
     fn a_glow_streams_as_rays_that_lean_and_keeps_them_when_left_out() {
         let mut session = open();
         let glow = |rays: Option<bool>, lean: Option<[f64; 2]>| Request::SetTextGlow {
@@ -1525,6 +1860,91 @@ mod tests {
         let mut session = Session::open(locked.clone());
         assert!(session.apply(0, &[range("a", 0, 5, Some(true))]).is_err());
         assert_eq!(session.draft(), &locked);
+    }
+
+    fn paint(clip: &str, start: usize, end: usize, color: &str) -> Request {
+        Request::SetTextRangeColor {
+            segment_id: clip.into(),
+            start,
+            end,
+            color: color.to_owned(),
+            face: "face.ttf".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_range_of_letters_is_painted_in_one_step_and_given_back_in_one() {
+        let mut session = titled();
+        let plain = session.draft().clone();
+        let clip = cutlass_model::SegmentId::new("a");
+        let seen = |session: &Session, start: usize, end: usize| {
+            super::text_range_color(session.draft(), &clip, (start, end)).unwrap()
+        };
+        assert_eq!(seen(&session, 6, 11), None);
+        session.apply(0, &[paint("a", 6, 11, "#FF8000")]).unwrap();
+        let text = &session.draft().materials.texts[0];
+        assert!(text.is_rich_text);
+        assert_eq!(text.words().unwrap(), "Hello world");
+        assert_eq!(text.font_path, "face.ttf");
+        assert_eq!(seen(&session, 6, 11).as_deref(), Some("#FF8000"));
+        assert_eq!(seen(&session, 0, 11), None);
+        // A pattern on part of it keeps its color.
+        session.apply(1, &[range("a", 6, 8, Some(true))]).unwrap();
+        assert_eq!(seen(&session, 6, 8).as_deref(), Some("#FF8000"));
+        // An empty color gives the letters back the title's.
+        session.apply(2, &[paint("a", 6, 11, "")]).unwrap();
+        assert_eq!(seen(&session, 6, 11), None);
+        assert!(
+            super::text_range_pattern(session.draft(), &clip, (6, 8))
+                .unwrap()
+                .bold
+        );
+        // The title's color paints every range.
+        session.apply(3, &[paint("a", 0, 5, "#00FF00")]).unwrap();
+        session
+            .apply(
+                4,
+                &[Request::SetTextColor {
+                    segment_id: "a".into(),
+                    color: "#0000FF".to_owned(),
+                    face: String::new(),
+                }],
+            )
+            .unwrap();
+        assert_eq!(seen(&session, 0, 5).as_deref(), Some("#0000FF"));
+        for _ in 0..5 {
+            session.undo().unwrap();
+        }
+        assert_eq!(session.draft(), &plain);
+        // The stored range survives a save and a read.
+        session.apply(10, &[paint("a", 0, 5, "#123456")]).unwrap();
+        let saved = serde_json::to_string(session.draft()).unwrap();
+        let read: Draft = serde_json::from_str(&saved).unwrap();
+        assert_eq!(
+            super::text_range_color(&read, &clip, (0, 5))
+                .unwrap()
+                .as_deref(),
+            Some("#123456")
+        );
+    }
+
+    #[test]
+    fn a_range_color_off_the_words_on_a_caption_or_unreadable_is_refused() {
+        let mut session = titled();
+        let before = session.draft().clone();
+        for (request, error) in [
+            (paint("a", 3, 3, "#FF0000"), EditError::TextRange),
+            (paint("a", 5, 2, "#FF0000"), EditError::TextRange),
+            (paint("a", 0, 12, "#FF0000"), EditError::TextRange),
+            (paint("said", 0, 1, "#FF0000"), EditError::TextRange),
+            (paint("a", 0, 5, "red"), EditError::TextColor),
+            (paint("a", 0, 5, "#GG0000"), EditError::TextColor),
+        ] {
+            assert_eq!(session.apply(0, &[request]).unwrap_err(), error);
+            assert_eq!(session.draft(), &before);
+        }
+        assert!(session.apply(0, &[paint("gone", 0, 1, "#FF0000")]).is_err());
+        assert_eq!(session.draft(), &before);
     }
 
     #[test]
@@ -1999,6 +2419,72 @@ mod tests {
         );
     }
 
+    #[test]
+    fn font_features_are_stored_tidily_and_what_does_not_read_is_refused() {
+        let mut session = open();
+        let features = |features: &str| Request::SetTextFontFeatures {
+            segment_id: "a".into(),
+            features: features.to_owned(),
+        };
+        let apply = |session: &mut Session, request: Request| {
+            let revision = session.revision();
+            session.apply(revision, &[request])
+        };
+        let stored = |session: &Session| session.draft().materials.texts[0].font_features.clone();
+        apply(&mut session, features(" tnum = 1 , liga=0 ")).unwrap();
+        assert_eq!(stored(&session), "tnum=1,liga=0");
+        // A face change keeps them: they are not the face's.
+        apply(
+            &mut session,
+            Request::SetTextFont {
+                segment_id: "a".into(),
+                face: "other.ttf".to_owned(),
+            },
+        )
+        .unwrap();
+        assert_eq!(stored(&session), "tnum=1,liga=0");
+        // One undo each, and empty takes them off.
+        session.undo().unwrap();
+        session.undo().unwrap();
+        assert_eq!(stored(&session), "");
+        apply(&mut session, features("tnum=1")).unwrap();
+        apply(&mut session, features("")).unwrap();
+        assert_eq!(stored(&session), "");
+        apply(&mut session, features("tnum=1")).unwrap();
+        let before = session.draft().clone();
+        let many = (0..17)
+            .map(|at| format!("ss{at:02}=1"))
+            .collect::<Vec<_>>()
+            .join(",");
+        for bad in [
+            "tnum",
+            "tn=1",
+            "tnum=2",
+            "tnum=on",
+            "tnum=1,,x",
+            "tnum=1,tnum=0",
+            many.as_str(),
+        ] {
+            assert_eq!(
+                apply(&mut session, features(bad)).unwrap_err(),
+                EditError::TextFontFeatures,
+                "{bad}"
+            );
+        }
+        assert_eq!(session.draft(), &before);
+        assert!(
+            apply(
+                &mut session,
+                Request::SetTextFontFeatures {
+                    segment_id: "missing".into(),
+                    features: "tnum=1".to_owned(),
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(session.draft(), &before);
+    }
+
     fn add(track: &str, segment: &str, start: i64, content: &str, face: &str) -> Request {
         Request::AddText {
             track_id: TrackId::new(track),
@@ -2116,6 +2602,139 @@ mod tests {
         assert!(
             crate::edit::text::set_caption_template(&mut draft, &"nobody".into(), "x", "x")
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn a_title_is_typed_with_a_caret_and_typing_comes_off() {
+        let mut session = titled();
+        let typing = |on: bool, rate: f64, caret: bool, width: Option<f64>, blink: f64| {
+            Request::SetTextTyping {
+                segment_id: "a".into(),
+                on,
+                rate,
+                duration: 0,
+                delay: 250_000,
+                caret,
+                caret_color: "#FF8800".to_owned(),
+                caret_width: width,
+                caret_blink: blink,
+            }
+        };
+        let before = session.draft().clone();
+        session
+            .apply(0, &[typing(true, 12.0, true, None, 2.0)])
+            .unwrap();
+        let typed = session.draft().materials.texts[0].typing.clone().unwrap();
+        assert_eq!(
+            (typed.rate, typed.duration, typed.delay),
+            (12.0, 0, 250_000)
+        );
+        let caret = typed.caret.unwrap();
+        assert_eq!(
+            (caret.color.as_str(), caret.width, caret.blink),
+            ("#FF8800", cutlass_model::CARET_WIDTH, 2.0)
+        );
+        // Without a caret, then off.
+        session
+            .apply(1, &[typing(true, 0.0, false, None, 0.0)])
+            .unwrap();
+        let typed = session.draft().materials.texts[0].typing.clone().unwrap();
+        assert!(typed.caret.is_none());
+        session
+            .apply(2, &[typing(false, 0.0, false, None, 0.0)])
+            .unwrap();
+        assert!(session.draft().materials.texts[0].typing.is_none());
+        for _ in 0..3 {
+            session.undo().unwrap();
+        }
+        assert_eq!(session.draft(), &before);
+        // Refused, the draft kept: a rate, width or blink out of range, a
+        // bad caret color, a caption, a missing clip.
+        session
+            .apply(6, &[typing(true, 10.0, true, Some(0.1), 1.0)])
+            .unwrap();
+        let typed = session.draft().clone();
+        let mut bad_color = typing(true, 10.0, true, None, 0.0);
+        if let Request::SetTextTyping { caret_color, .. } = &mut bad_color {
+            "orange".clone_into(caret_color);
+        }
+        let mut caption = typing(true, 10.0, false, None, 0.0);
+        if let Request::SetTextTyping { segment_id, .. } = &mut caption {
+            *segment_id = "said".into();
+        }
+        let mut late = typing(true, 10.0, false, None, 0.0);
+        if let Request::SetTextTyping { delay, .. } = &mut late {
+            *delay = -1;
+        }
+        for (request, error) in [
+            (typing(true, -1.0, false, None, 0.0), EditError::TextStyle),
+            (
+                typing(true, 1_001.0, false, None, 0.0),
+                EditError::TextStyle,
+            ),
+            (
+                typing(true, f64::NAN, false, None, 0.0),
+                EditError::TextStyle,
+            ),
+            (
+                typing(true, 10.0, true, Some(0.0), 0.0),
+                EditError::TextStyle,
+            ),
+            (
+                typing(true, 10.0, true, Some(0.6), 0.0),
+                EditError::TextStyle,
+            ),
+            (typing(true, 10.0, true, None, 11.0), EditError::TextStyle),
+            (bad_color, EditError::TextColor),
+            (caption, EditError::TextStyle),
+            (late, EditError::TextStyle),
+        ] {
+            assert_eq!(session.apply(7, &[request]).unwrap_err(), error);
+            assert_eq!(session.draft(), &typed);
+        }
+        let mut missing = typing(false, 0.0, false, None, 0.0);
+        if let Request::SetTextTyping { segment_id, .. } = &mut missing {
+            *segment_id = "gone".into();
+        }
+        assert!(session.apply(7, &[missing]).is_err());
+        assert_eq!(session.draft(), &typed);
+        // Fields typing kept beyond these stay when it is set again, and
+        // the draft round trips.
+        let mut draft = session.draft().clone();
+        if let Some(typing) = draft.materials.texts[0].typing.as_mut() {
+            typing
+                .rest
+                .insert("later".to_owned(), serde_json::Value::Bool(true));
+        }
+        let mut session = Session::open(draft);
+        session
+            .apply(0, &[typing(true, 4.0, true, None, 0.0)])
+            .unwrap();
+        let typed = session.draft().materials.texts[0].typing.clone().unwrap();
+        assert_eq!(
+            typed.rest.get("later"),
+            Some(&serde_json::Value::Bool(true))
+        );
+        let json = serde_json::to_string(session.draft()).unwrap();
+        let back: Draft = serde_json::from_str(&json).unwrap();
+        assert_eq!(&back, session.draft());
+        // Read from JSON, left-out fields type over the clip with no caret.
+        let read: Request =
+            serde_json::from_str(r#"{"op":"set_text_typing","segment_id":"a","on":true}"#).unwrap();
+        assert_eq!(
+            read,
+            Request::SetTextTyping {
+                segment_id: "a".into(),
+                on: true,
+                rate: 0.0,
+                duration: 0,
+                delay: 0,
+                caret: false,
+                caret_color: String::new(),
+                caret_width: None,
+                caret_blink: 0.0,
+            }
         );
     }
 }

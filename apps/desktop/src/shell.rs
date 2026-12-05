@@ -241,6 +241,11 @@ impl std::fmt::Display for ShellError {
             Self::Edit(EditError::TextFontAxes) => {
                 formatter.write_str("the face's axes are not written as tags and numbers")
             }
+            Self::Edit(EditError::TextFontFeatures) => {
+                formatter.write_str("the font features are not written as tags with 1 or 0")
+            }
+            Self::Edit(EditError::TextGradient) => formatter
+                .write_str("a gradient takes 2 to 8 stops, each #rrggbb at 0 to 1, and an angle"),
             Self::Edit(EditError::TextEmpty) => formatter.write_str("type something to add text"),
             Self::Edit(EditError::UnknownEffect) => {
                 formatter.write_str("that effect is not in this version")

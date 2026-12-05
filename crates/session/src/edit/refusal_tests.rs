@@ -318,34 +318,22 @@ fn a_mask_on_a_row_that_takes_none_says_where_masks_go() {
         &format!(r#"{{"op":"set_mask","segment_id":"m","material_id":"m-mask","mask":{mask}}}"#),
     );
     assert_eq!(
-        music.to_string(),
-        "a mask goes on a clip on a video or sticker row, and this clip is on an audio row"
-    );
-    let title = refusal(
-        &mut session,
-        &format!(r#"{{"op":"add_mask","segment_id":"t","material_id":"t-mask","mask":{mask}}}"#),
-    );
-    assert_eq!(
-        title,
+        music,
         EditError::MaskTarget {
-            row: "text",
-            wants: "video or sticker".to_owned(),
+            row: "audio",
+            wants: "video, sticker or text".to_owned(),
         }
     );
     assert_eq!(
-        title.to_string(),
-        "a mask goes on a clip on a video or sticker row, and this clip is on a text row; put \
-         it in a compound (create_compound) and mask that"
+        music.to_string(),
+        "a mask goes on a clip on a video, sticker or text row, and this clip is on an audio row"
     );
-    // What the refusal says to do is taken.
+    // A title takes a mask of its own.
     apply(
         &mut session,
-        &format!(
-            r#"[{{"op":"create_compound","segment_ids":["t"],"segment_id":"t-group","material_id":"t-group-draft"}},
-                {{"op":"add_mask","segment_id":"t-group","material_id":"t-mask","mask":{mask}}}]"#
-        ),
+        &format!(r#"[{{"op":"add_mask","segment_id":"t","material_id":"t-mask","mask":{mask}}}]"#),
     );
-    let masked = clip(&session, "t-group");
+    let masked = clip(&session, "t");
     assert!(
         masked
             .extra_material_refs

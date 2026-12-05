@@ -160,7 +160,13 @@ fn shipped_faces(faces: FaceTable) -> FaceTable {
     // one, and in the plainest shipped face when it has none.
     let mut first: Vec<&str> = cutlass_playback::PREFERRED_FACES.to_vec();
     first.extend(shipped.first().map(|(name, _)| *name));
-    faces.with_bundled(&shipped).preferring(&first)
+    // The signs no face of the phone's draws are looked for last in the
+    // symbol faces that ship with the program.
+    let symbols: Vec<(&str, &'static [u8])> = cutlass_fonts::symbol_files().collect();
+    faces
+        .with_bundled(&shipped)
+        .with_built_in(&symbols)
+        .preferring(&first)
 }
 
 /// Give the calling thread the interface's priority.

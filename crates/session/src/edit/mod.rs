@@ -68,7 +68,7 @@ pub use move_segment::move_segment;
 pub use place::place;
 pub use text::{
     BOLD_WIDTH, ITALIC_DEGREE, MAX_CAPTION_STAGGER_MS, NEW_TEXT_SIZE, Pattern as TextPattern,
-    text_range_pattern,
+    text_range_color, text_range_pattern,
 };
 pub use track::{lane_fits, new_lane_index};
 pub use trim::trim;
@@ -273,6 +273,8 @@ pub enum EditError {
     TextFont,
     /// The axes of a text clip's face are not written as tags and numbers.
     TextFontAxes,
+    TextFontFeatures,
+    TextGradient,
     /// An outline, shadow, or background amount is out of its range.
     TextStyle,
     /// A new text clip needs something to say.
@@ -583,6 +585,10 @@ impl std::fmt::Display for EditError {
             Self::LineWidth => "the wrap width is negative or too wide",
             Self::TextFont => "the face is empty or is not a font file name",
             Self::TextFontAxes => "the font axes are not written tag=value",
+            Self::TextFontFeatures => "the font features are not written tag=1 or tag=0",
+            Self::TextGradient => {
+                "a gradient takes 2 to 8 stops, each #rrggbb at 0 to 1, and an angle"
+            }
             Self::TextStyle => "an outline, shadow or background amount is out of its range",
             Self::TextEmpty => "the text is blank",
             Self::NotShape => "the clip is not a shape",
@@ -615,17 +621,10 @@ impl std::fmt::Display for EditError {
                 } else {
                     "a"
                 };
-                write!(
+                return write!(
                     formatter,
                     "a mask goes on a clip on a {wants} row, and this clip is on {article} {row} row"
-                )?;
-                // A title is masked through a compound of it, which sits
-                // on a video row.
-                return if *row == "text" {
-                    formatter.write_str("; put it in a compound (create_compound) and mask that")
-                } else {
-                    Ok(())
-                };
+                );
             }
             Self::EffectTarget => {
                 "an effect binds to a picture clip, and only an effect clip binds"
@@ -928,6 +927,13 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             },
             face,
         ),
+        Request::SetTextRangeColor {
+            segment_id,
+            start,
+            end,
+            color,
+            face,
+        } => text::set_text_range_color(draft, segment_id, (*start, *end), color, face),
         Request::SetLetterSpacing {
             segment_id,
             spacing,
@@ -944,6 +950,10 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             face,
         } => text::set_line_width(draft, segment_id, *width, face),
         Request::SetTextFont { segment_id, face } => text::set_text_font(draft, segment_id, face),
+        Request::SetTextFontFeatures {
+            segment_id,
+            features,
+        } => text::set_text_font_features(draft, segment_id, features),
         Request::SetTextFontAxes { segment_id, axes } => {
             text::set_text_font_axes(draft, segment_id, axes)
         }
@@ -968,6 +978,41 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             on,
             degrees,
         } => text::set_text_curve(draft, segment_id, *on, *degrees),
+        Request::SetTextGradient {
+            segment_id,
+            stops,
+            angle,
+            radial,
+        } => text::set_text_gradient(draft, segment_id, stops, *angle, *radial),
+        Request::SetTextTyping {
+            segment_id,
+            on,
+            rate,
+            duration,
+            delay,
+            caret,
+            caret_color,
+            caret_width,
+            caret_blink,
+        } => text::set_text_typing(
+            draft,
+            segment_id,
+            (*on).then_some(text::Typing {
+                rate: *rate,
+                duration: *duration,
+                delay: *delay,
+                caret: (*caret).then_some(text::Caret {
+                    color: caret_color,
+                    width: caret_width.unwrap_or(cutlass_model::CARET_WIDTH),
+                    blink: *caret_blink,
+                }),
+            }),
+        ),
+        Request::SetTextCurveFit {
+            segment_id,
+            fit,
+            radius,
+        } => text::set_text_curve_fit(draft, segment_id, *fit, *radius),
         Request::SetTextBackground {
             segment_id,
             color,

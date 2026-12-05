@@ -384,8 +384,8 @@ pub fn key_values(
 /// The range `property` takes, in words, when `value` is not one it can
 /// hold as the edit that stores it takes: a scale above zero, an opacity
 /// from 0 to 1, an Adjust slider from -1 to 1, a colour strength from 0
-/// to 1, a text or shape style its edit takes, anything else finite.
-/// `None` when the value is taken.
+/// to 1, a count of typed characters not below 0, a text or shape style
+/// its edit takes, anything else finite. `None` when the value is taken.
 fn refused(property: &str, value: f64) -> Option<&'static str> {
     let range = key_range(property);
     (!in_range(property, value)).then_some(range)
@@ -404,6 +404,9 @@ fn key_range(property: &str) -> &'static str {
         || cutlass_model::WHEEL_KEYS.contains(&property)
     {
         return "-1 to 1";
+    }
+    if cutlass_model::TEXT_TYPED_KEYS.contains(&property) {
+        return "0 and up (whole characters typed)";
     }
     if let Some(key) = cutlass_model::TextStyleKey::of(property) {
         return key.range();
@@ -498,6 +501,9 @@ fn in_range(property: &str, value: f64) -> bool {
         || cutlass_model::GLOW_RANGE_KEYS.contains(&property)
     {
         return (0.0..=1.0).contains(&value);
+    }
+    if cutlass_model::TEXT_TYPED_KEYS.contains(&property) {
+        return value >= 0.0;
     }
     if let Some(key) = cutlass_model::TextStyleKey::of(property) {
         return key.takes(value);
@@ -858,6 +864,7 @@ mod tests {
             ("KFTypeRelightColorG", -0.5),
             ("KFTypeCanvasColorB", 1.5),
             ("KFTypeMotionBlurBlend", -0.1),
+            ("KFTypeTextTyped", -1.0),
         ] {
             assert!(
                 matches!(

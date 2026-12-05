@@ -103,5 +103,14 @@ mod tests {
         assert!(!loops.is_empty());
         assert!(loops.iter().all(|preset| preset.kind == AnimType::Loop));
         assert!(animation_choices(AnimType::Caption, true).is_empty());
+        // A title can be written on and off; a picture has no letters to.
+        let named = |kind, title, name| {
+            animation_choices(kind, title)
+                .iter()
+                .any(|preset| preset.name == name)
+        };
+        assert!(named(AnimType::In, true, "Write On"));
+        assert!(named(AnimType::Out, true, "Write Off"));
+        assert!(!named(AnimType::In, false, "Write On"));
     }
 }

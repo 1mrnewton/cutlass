@@ -195,6 +195,12 @@ fn edit_cause(error: &EditError) -> String {
         EditError::LineWidth => "the line width must be from zero through 8192".to_owned(),
         EditError::TextFont => "the face is not a file name".to_owned(),
         EditError::TextFontAxes => "the face's axes are not written as tags and numbers".to_owned(),
+        EditError::TextFontFeatures => {
+            "the font features are not written as tags with 1 or 0".to_owned()
+        }
+        EditError::TextGradient => {
+            "a gradient takes 2 to 8 stops, each #rrggbb at 0 to 1, and an angle".to_owned()
+        }
         EditError::TextStyle => "that outline, shadow, or background is out of range".to_owned(),
         EditError::FreeLayer => {
             "arranging needs a picture clip and Free layer on in the project settings".to_owned()

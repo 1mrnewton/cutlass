@@ -95,7 +95,9 @@ impl TextCache {
         }
         let image = Arc::new(paint()?);
         if let Ok(mut kept) = self.kept.lock() {
-            let bytes = image.sdf.len() + image.color.len();
+            let points: usize = image.strokes.iter().map(Vec::len).sum();
+            let bytes =
+                image.sdf.len() + image.color.len() + points.saturating_mul(size_of::<[f32; 2]>());
             if kept.glyph_bytes + bytes > MAX_GLYPH_BYTES {
                 kept.glyphs.clear();
                 kept.glyph_bytes = 0;
@@ -159,6 +161,7 @@ pub(crate) fn layout_key(
         value.to_bits().hash(&mut hasher);
     }
     (material.alignment, material.typesetting).hash(&mut hasher);
+    material.font_features.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -183,6 +186,7 @@ mod tests {
             kind: GlyphKind::Distance,
             sdf: vec![0; bytes],
             color: Vec::new(),
+            strokes: Vec::new(),
         }
     }
 

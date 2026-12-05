@@ -427,6 +427,19 @@ pub enum Request {
         #[serde(default)]
         face: String,
     },
+    /// Paint the letters from `start` up to `end`, which count characters
+    /// of the words, solid `color` ("#rrggbb"); an empty color gives them
+    /// back the title's own. A plain title becomes a rich one; a caption
+    /// is refused. Setting or keying the title's color repaints every
+    /// range. An empty face path is filled.
+    SetTextRangeColor {
+        segment_id: SegmentId,
+        start: usize,
+        end: usize,
+        color: String,
+        #[serde(default)]
+        face: String,
+    },
     /// Store extra space between letters, as a fraction of the text size.
     SetLetterSpacing {
         segment_id: SegmentId,
@@ -454,6 +467,13 @@ pub enum Request {
     /// `wght=650,wdth=80`: each axis by its tag and a value in the axis's
     /// own units. Empty leaves the face as its file has it.
     SetTextFontAxes { segment_id: SegmentId, axes: String },
+    /// Turn OpenType features on or off on a text clip, written as
+    /// `tnum=1,liga=0`: each feature by its tag, 1 on and 0 off. Empty
+    /// leaves the face's own defaults.
+    SetTextFontFeatures {
+        segment_id: SegmentId,
+        features: String,
+    },
     /// Ring the letters in `color`, `width` ems wide. An empty color
     /// takes the outline off.
     SetTextOutline {
@@ -480,6 +500,57 @@ pub enum Request {
         segment_id: SegmentId,
         on: bool,
         degrees: f64,
+    },
+    /// Fill a text clip's letters drawn in its text color with a gradient
+    /// of 2 to 8 stops, each `#rrggbb` or `#rrggbbaa` at 0 to 1, across the
+    /// letters at `angle` degrees clockwise from left to right, or out from
+    /// their middle when `radial`. No stops takes the gradient off.
+    SetTextGradient {
+        segment_id: SegmentId,
+        #[serde(default)]
+        stops: Vec<cutlass_model::GradientStop>,
+        #[serde(default)]
+        angle: f64,
+        #[serde(default)]
+        radial: bool,
+    },
+    /// Ring a text clip's lines round a whole circle, the letters spread
+    /// evenly with the seam at the bottom, or take the ring off. `radius`
+    /// is how far the first line's baseline lies from the circle's middle,
+    /// in ems of the text size, up to 100; 0 keeps the letters' own
+    /// spacing. Ringing turns the curve on; the curve's sign stands the
+    /// letters outside (zero and above) or inside.
+    SetTextCurveFit {
+        segment_id: SegmentId,
+        fit: bool,
+        #[serde(default)]
+        radius: f64,
+    },
+    /// Type a title in evenly, one character after another, spaces and
+    /// line breaks too: `rate` characters a second, up to 1000, or over
+    /// `duration` microseconds when the rate is 0 (0 is the rest of the
+    /// clip), from `delay` microseconds after the clip starts. `caret`
+    /// draws a bar where the next character goes, `caret_color` (empty is
+    /// the text color) and `caret_width` ems wide (left out 0.06, at most
+    /// 0.5), blinking `caret_blink` times a second, at most 10, while
+    /// nothing is typed (0 stays lit). `on` false takes typing off.
+    SetTextTyping {
+        segment_id: SegmentId,
+        on: bool,
+        #[serde(default)]
+        rate: f64,
+        #[serde(default)]
+        duration: i64,
+        #[serde(default)]
+        delay: i64,
+        #[serde(default)]
+        caret: bool,
+        #[serde(default)]
+        caret_color: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caret_width: Option<f64>,
+        #[serde(default)]
+        caret_blink: f64,
     },
     /// Make the letters glow in `color`, `strength` and `range` from 0 to 1.
     /// The glow is a bloom effect the clip points at; `glow_id` names a new

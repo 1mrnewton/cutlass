@@ -51,7 +51,9 @@ pub(super) struct InspectorState {
     pub(super) fields: HashMap<String, String>,
     /// A slider or color being dragged; it is sent when the pointer lets go.
     pub(super) live: HashMap<String, f64>,
-    colors: HashMap<String, Color32>,
+    /// A color picked in a color row, by row key; sent when the pointer
+    /// lets go.
+    pub(super) colors: HashMap<String, Color32>,
     /// A tab, page, and section a menu row asked for, opened on the next
     /// frame the panel draws.
     pending: Option<Focus>,
@@ -80,6 +82,9 @@ pub(super) struct InspectorState {
     words_box: Option<egui::Id>,
     /// Where the Pattern row was drawn last.
     pattern_rect: Option<Rect>,
+    /// Where the Color row was drawn last while letters were selected; a
+    /// click on it keeps them selected, as one on the Pattern row does.
+    color_rect: Option<Rect>,
 }
 
 /// Where a clip menu row sends the inspector.
@@ -420,7 +425,7 @@ fn text_panel(
             let names: &[&str] = if caption {
                 &["Basic", "Presets", "Bubble", "Effects"]
             } else {
-                &["Basic", "Bubble", "Effects"]
+                &["Basic", "Bubble", "Effects", "Mask"]
             };
             pages(ui, names, &mut state.page);
             // "Apply to all main captions" has its own row under the pages,
@@ -450,6 +455,7 @@ fn text_panel(
                     }
                 }
                 "Bubble" => bubble_page(shell, ui, state),
+                "Mask" => super::mask::mask_page(shell, ui, state, false),
                 _ => effect_page(shell, ui, state),
             }
         }
@@ -2345,6 +2351,7 @@ fn text_basic(
         }
         font_row(shell, ui, state, inspection);
         font_axis_rows(shell, ui, state);
+        font_feature_rows(shell, ui, state);
         let size = inspection.text_size.round();
         let changed = setting_row(
             shell,
@@ -2382,16 +2389,35 @@ fn text_basic(
                 }
             }
         });
-        let keys = shell.setting_keys(KeyedSetting::TextColor);
-        let playhead = shell.playhead();
-        let mut step = None;
-        let picked = keyed_row(ui, keys.as_ref(), playhead, &mut step, |ui| {
-            color_row(ui, state, "text-color", "Color", &inspection.text_color)
-        });
-        if let Some(color) = picked {
-            send(shell, |shell| shell.set_text_color(&color));
+        // With letters selected in the text box the row shows and paints
+        // theirs; else the whole text's, which can be keyed.
+        if let Some((start, end)) = state.text_selection.filter(|_| !caption) {
+            let stored = shell
+                .text_range_color(start, end)
+                .unwrap_or_else(|| inspection.text_color.clone());
+            let row = ui.scope(|ui| color_row(ui, state, "text-range-color", "Color", &stored));
+            state.color_rect = Some(row.response.rect);
+            if let Some(color) = row.inner {
+                send(shell, |shell| {
+                    shell.set_text_range_color(start, end, &color)
+                });
+                reselect(ui, state, start, end);
+            }
+        } else {
+            let keys = shell.setting_keys(KeyedSetting::TextColor);
+            let playhead = shell.playhead();
+            let mut step = None;
+            let picked = keyed_row(ui, keys.as_ref(), playhead, &mut step, |ui| {
+                color_row(ui, state, "text-color", "Color", &inspection.text_color)
+            });
+            if let Some(color) = picked {
+                send(shell, |shell| shell.set_text_color(&color));
+            }
+            setting_step(shell, KeyedSetting::TextColor, step);
         }
-        setting_step(shell, KeyedSetting::TextColor, step);
+        if !caption {
+            gradient_rows(shell, ui, state, inspection);
+        }
         spacing_row(shell, ui, state, inspection);
         let (width, _) = setting_row(
             shell,
@@ -2424,6 +2450,7 @@ fn text_basic(
         text_parts(shell, ui, state, &look);
     }
     if !caption {
+        typing_section(shell, ui, state, inspection);
         super::template::template_section(shell, ui, state, super::template::MarkKind::Text);
     }
 }
@@ -2472,10 +2499,11 @@ fn words_box(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
     } else if response.lost_focus() {
         // A click on the Pattern row keeps the selection, for the row to
         // style; a click anywhere else lets it go.
-        let on_pattern = ui
-            .input(|input| input.pointer.interact_pos())
-            .zip(state.pattern_rect)
-            .is_some_and(|(at, row)| row.contains(at));
+        let at = ui.input(|input| input.pointer.interact_pos());
+        let on_pattern = [state.pattern_rect, state.color_rect]
+            .into_iter()
+            .flatten()
+            .any(|row| at.is_some_and(|at| row.contains(at)));
         if !on_pattern {
             state.text_selection = None;
         }
@@ -2683,18 +2711,25 @@ fn pattern_row(
         return;
     };
     toggle_pattern(shell, selected, part);
-    // The text box takes the keyboard back with its letters still
-    // selected, so another part can be set on them.
-    if let (Some((start, end)), Some(id)) = (selected, state.words_box) {
-        let mut edit = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-        edit.cursor
-            .set_char_range(Some(egui::text::CCursorRange::two(
-                egui::text::CCursor::new(start),
-                egui::text::CCursor::new(end),
-            )));
-        edit.store(ui.ctx(), id);
-        ui.ctx().memory_mut(|memory| memory.request_focus(id));
+    if let Some((start, end)) = selected {
+        reselect(ui, state, start, end);
     }
+}
+
+/// Give the text box the keyboard back with the letters from `start` up
+/// to `end` still selected, so more can be set on them.
+fn reselect(ui: &Ui, state: &InspectorState, start: usize, end: usize) {
+    let Some(id) = state.words_box else {
+        return;
+    };
+    let mut edit = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+    edit.cursor
+        .set_char_range(Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(start),
+            egui::text::CCursor::new(end),
+        )));
+    edit.store(ui.ctx(), id);
+    ui.ctx().memory_mut(|memory| memory.request_focus(id));
 }
 
 /// Where the font menu's search keeps what was typed.
@@ -2732,6 +2767,110 @@ fn font_axis_rows(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
             send(shell, |shell| shell.set_text_font_axis(axis.tag, value));
         }
     }
+}
+
+/// Where a first gradient ends: the letters darken into it.
+const GRADIENT_END: &str = "#000000";
+
+/// A gradient over the letters in place of their color: on or off, its
+/// start and end colors, its angle, and whether it grows from the middle.
+fn gradient_rows(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    state: &mut InspectorState,
+    inspection: &Inspection,
+) {
+    let gradient = shell.text_gradient();
+    if switch_row(ui, "Gradient", gradient.is_some(), true).clicked() {
+        let stops = if gradient.is_some() {
+            Vec::new()
+        } else {
+            let start = if inspection.text_color.is_empty() {
+                "#FFFFFF"
+            } else {
+                inspection.text_color.as_str()
+            };
+            vec![
+                cutlass_model::GradientStop::new(start, 0.0),
+                cutlass_model::GradientStop::new(GRADIENT_END, 1.0),
+            ]
+        };
+        send(shell, |shell| shell.set_text_gradient(stops, 0.0, false));
+        return;
+    }
+    let Some(gradient) = gradient else {
+        return;
+    };
+    let ends = gradient.stops.first().zip(gradient.stops.last());
+    let Some((first, last)) = ends.map(|(first, last)| (first.color.clone(), last.color.clone()))
+    else {
+        return;
+    };
+    let mut changed: Option<cutlass_model::TextGradient> = None;
+    if let Some(color) = color_row(ui, state, "gradient-start", "Start", &first) {
+        let mut next = gradient.clone();
+        if let Some(stop) = next.stops.first_mut() {
+            stop.color = color;
+        }
+        changed = Some(next);
+    }
+    if let Some(color) = color_row(ui, state, "gradient-end", "End", &last) {
+        let mut next = changed.clone().unwrap_or_else(|| gradient.clone());
+        if let Some(stop) = next.stops.last_mut() {
+            stop.color = color;
+        }
+        changed = Some(next);
+    }
+    if switch_row(ui, "Radial", gradient.radial, true).clicked() {
+        let mut next = changed.clone().unwrap_or_else(|| gradient.clone());
+        next.radial = !next.radial;
+        changed = Some(next);
+    }
+    if !gradient.radial
+        && let Some(angle) = slider(
+            ui,
+            state,
+            "gradient angle",
+            "Angle",
+            gradient.angle.round(),
+            0.0..=359.0,
+            |v| format!("{v:.0}°"),
+        )
+    {
+        let mut next = changed.clone().unwrap_or_else(|| gradient.clone());
+        next.angle = angle.round();
+        changed = Some(next);
+    }
+    if let Some(next) = changed {
+        send(shell, |shell| {
+            shell.set_text_gradient(next.stops, next.angle, next.radial)
+        });
+    }
+}
+
+/// Even-width digits, so a counter does not shift as it counts, and the
+/// OpenType features the title turns on or off, written as `tnum=1,liga=0`.
+fn font_feature_rows(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
+    let stored = shell.text_font_features();
+    let even = cutlass_model::read_font_features(&stored).contains(&(*b"tnum", true));
+    if switch_row(ui, "Even-width digits", even, true).clicked() {
+        send(shell, |shell| shell.set_text_even_digits(!even));
+    }
+    label_row(ui, "Features", |ui| {
+        let text = state.fields.entry("font features".to_owned()).or_default();
+        let response = ui::Field::new(text)
+            .hint("tnum=1,liga=0")
+            .name("Features")
+            .show(ui)
+            .response
+            .on_hover_text("OpenType features, each tag=1 to turn on or tag=0 to turn off");
+        if super::commits(ui, &response) && *text != stored {
+            let features = text.clone();
+            send(shell, |shell| shell.set_text_font_features(&features));
+        } else if !response.has_focus() {
+            stored.clone_into(text);
+        }
+    });
 }
 
 fn font_row(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspection: &Inspection) {
@@ -3281,8 +3420,168 @@ fn text_parts(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, look: 
                     shell.set_text_curve(true, value.round().clamp(-most, most))
                 });
             }
+            // A whole ring, its letters spread evenly round it.
+            let fit = look.curve_fit;
+            if switch_row(ui, "Fit to circle", fit, true).clicked() {
+                let radius = look.curve_radius;
+                send(shell, |shell| shell.set_text_curve_fit(!fit, radius));
+            }
+            if fit {
+                let most = cutlass_model::MAX_CURVE_RADIUS;
+                let moved = slider(
+                    ui,
+                    state,
+                    "curve radius",
+                    "Radius",
+                    look.curve_radius,
+                    0.0..=most.min(20.0),
+                    |v| {
+                        if v <= 0.0 {
+                            "Own".to_owned()
+                        } else {
+                            format!("{v:.1} em")
+                        }
+                    },
+                );
+                if let Some(value) = moved {
+                    let radius = ((value * 10.0).round() / 10.0).clamp(0.0, most);
+                    send(shell, |shell| shell.set_text_curve_fit(true, radius));
+                }
+            }
         });
     }
+}
+
+/// How fast a title is first typed, characters a second.
+const TYPING_RATE: f64 = 12.0;
+
+/// How often a first caret blinks while idle, a second.
+const TYPING_BLINK: f64 = 2.0;
+
+/// The Typing section: a title typed in evenly, character by character, at
+/// its speed after its delay, with a caret that blinks while idle.
+fn typing_section(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    state: &mut InspectorState,
+    inspection: &Inspection,
+) {
+    let typing = shell.text_typing();
+    let header = section(
+        ui,
+        state,
+        "typing",
+        "Typing",
+        Some((typing.is_some(), true)),
+        false,
+    );
+    if header.toggled {
+        let first = cutlass_model::TextTyping::new(
+            TYPING_RATE,
+            0,
+            0,
+            Some(cutlass_model::TextCaret::new(
+                "",
+                cutlass_model::CARET_WIDTH,
+                TYPING_BLINK,
+            )),
+        );
+        let next = typing.is_none().then_some(first);
+        send(shell, |shell| shell.set_text_typing(next.as_ref()));
+        return;
+    }
+    let Some(typing) = typing else {
+        return;
+    };
+    if !header.open {
+        return;
+    }
+    body(ui, |ui| {
+        let mut changed: Option<cutlass_model::TextTyping> = None;
+        // A speed of 0 types over the whole clip.
+        let rate = slider(
+            ui,
+            state,
+            "typing rate",
+            "Speed",
+            typing.rate.round(),
+            0.0..=60.0,
+            |v| {
+                if v <= 0.0 {
+                    "Clip".to_owned()
+                } else {
+                    format!("{v:.0}/s")
+                }
+            },
+        );
+        if let Some(rate) = rate {
+            let mut next = typing.clone();
+            next.rate = rate.round().clamp(0.0, cutlass_model::MAX_TYPING_RATE);
+            changed = Some(next);
+        }
+        let delay = slider(
+            ui,
+            state,
+            "typing delay",
+            "Delay",
+            (typing.delay.max(0) as f64 / 100_000.0).round() / 10.0,
+            0.0..=5.0,
+            |v| format!("{v:.1} s"),
+        );
+        if let Some(delay) = delay {
+            let mut next = changed.clone().unwrap_or_else(|| typing.clone());
+            next.delay = ((delay * 10.0).round().clamp(0.0, 50.0) as i64) * 100_000;
+            changed = Some(next);
+        }
+        let caret = typing.caret.clone();
+        if switch_row(ui, "Caret", caret.is_some(), true).clicked() {
+            let mut next = changed.clone().unwrap_or_else(|| typing.clone());
+            next.caret = caret.is_none().then(|| {
+                cutlass_model::TextCaret::new("", cutlass_model::CARET_WIDTH, TYPING_BLINK)
+            });
+            changed = Some(next);
+        }
+        if let Some(caret) = caret {
+            let shown = if caret.color.is_empty() {
+                inspection.text_color.as_str()
+            } else {
+                caret.color.as_str()
+            };
+            if let Some(color) = color_row(ui, state, "caret-color", "Caret color", shown) {
+                let mut next = changed.clone().unwrap_or_else(|| typing.clone());
+                if let Some(bar) = next.caret.as_mut() {
+                    bar.color = color;
+                }
+                changed = Some(next);
+            }
+            let blink = slider(
+                ui,
+                state,
+                "caret blink",
+                "Blink",
+                caret.blink,
+                0.0..=cutlass_model::MAX_CARET_BLINK,
+                |v| {
+                    if v <= 0.0 {
+                        "Steady".to_owned()
+                    } else {
+                        format!("{v:.1}/s")
+                    }
+                },
+            );
+            if let Some(blink) = blink {
+                let mut next = changed.clone().unwrap_or_else(|| typing.clone());
+                if let Some(bar) = next.caret.as_mut() {
+                    bar.blink =
+                        ((blink * 10.0).round() / 10.0).clamp(0.0, cutlass_model::MAX_CARET_BLINK);
+                }
+                changed = Some(next);
+            }
+        }
+        if let Some(next) = changed {
+            send(shell, |shell| shell.set_text_typing(Some(&next)));
+        }
+    });
 }
 
 /// The Background section's body: its two shapes, color, opacity, round

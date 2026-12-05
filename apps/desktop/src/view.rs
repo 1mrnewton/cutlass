@@ -1816,6 +1816,19 @@ fn font_credits(ui: &mut Ui, shown: &mut bool) {
                 ui.label(RichText::new(face.text).monospace().size(10.0));
             });
     }
+    // The faces signs no other face draws are found in.
+    for family in cutlass_fonts::SYMBOLS {
+        ui.label(format!(
+            "{} by {}, licensed under the {}.",
+            family.name, family.author, family.license
+        ));
+        ui.label(RichText::new(family.link).color(tokens::FAINT));
+        egui::CollapsingHeader::new(format!("{} license", family.name))
+            .id_salt(("symbol font license", family.name))
+            .show(ui, |ui| {
+                ui.label(RichText::new(family.text).monospace().size(10.0));
+            });
+    }
     let families = cutlass_fonts::FAMILIES;
     ui.label(format!(
         "{} title families by other makers ship with the app, each under an open license.",
@@ -15595,7 +15608,7 @@ mod tests {
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     // Tall enough for the credits and the first crates under them.
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 1000.0))),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 1400.0))),
                     events,
                     ..Default::default()
                 },
@@ -15656,7 +15669,7 @@ mod tests {
         // The title families are counted, and listed when asked for,
         // each with who made it and its license.
         assert!(
-            painted.contains("24 title families by other makers ship with the app"),
+            painted.contains("25 title families by other makers ship with the app"),
             "{painted}"
         );
         assert!(painted.contains("Show the title families"), "{painted}");
@@ -24554,6 +24567,224 @@ mod tests {
         let _ = std::fs::remove_dir_all(&temp);
     }
 
+    /// The Gradient switch fills the letters from their color to dark;
+    /// the end color, the angle and Radial change it, and off takes it
+    /// away.
+    #[test]
+    fn a_title_takes_a_gradient_from_the_inspector() {
+        use cutlass_model::SegmentId;
+        use egui_kittest::kittest::Queryable;
+        let temp = std::env::temp_dir().join(format!("cutlass-gradient-{}", std::process::id()));
+        let mut shell = text_inspector_shell(&temp);
+        shell.select(Some(SegmentId::new("words")));
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1280.0, 1600.0))
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, {
+                    let mut view = ViewState::new();
+                    view.library_shelf = Shelf::Stickers;
+                    view
+                }),
+            );
+        harness.run_steps(4);
+        assert!(harness.state().0.text_gradient().is_none());
+        assert_eq!(harness.query_all_by_label("Radial").count(), 0);
+        harness.get_by_label("Gradient").click();
+        harness.run_steps(3);
+        let gradient = harness.state().0.text_gradient().unwrap();
+        assert_eq!(gradient.stops.len(), 2);
+        assert_eq!(gradient.stops[1].color, "#000000");
+        // The end color picked in its row.
+        harness
+            .state_mut()
+            .1
+            .inspector
+            .colors
+            .insert("gradient-end".to_owned(), egui::Color32::BLUE);
+        harness.run_steps(4);
+        let gradient = harness.state().0.text_gradient().unwrap();
+        assert_eq!(gradient.stops[1].color, "#0000FF");
+        assert!(harness.query_all_by_label("Angle").count() > 0);
+        harness.get_by_label("Radial").click();
+        harness.run_steps(3);
+        assert!(harness.state().0.text_gradient().unwrap().radial);
+        harness.get_by_label("Gradient").click();
+        harness.run_steps(3);
+        assert!(harness.state().0.text_gradient().is_none());
+        drop(harness);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    /// The Typing section types a title in with a blinking caret, takes
+    /// the caret off, and takes typing off.
+    #[test]
+    fn a_title_is_typed_in_from_the_inspector() {
+        use cutlass_model::SegmentId;
+        use egui_kittest::kittest::Queryable;
+        let temp = std::env::temp_dir().join(format!("cutlass-typing-{}", std::process::id()));
+        let mut shell = text_inspector_shell(&temp);
+        shell.select(Some(SegmentId::new("words")));
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1280.0, 3200.0))
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, {
+                    let mut view = ViewState::new();
+                    view.library_shelf = Shelf::Stickers;
+                    view
+                }),
+            );
+        harness
+            .state_mut()
+            .1
+            .inspector
+            .open
+            .insert("typing".to_owned());
+        harness.run_steps(4);
+        assert!(harness.state().0.text_typing().is_none());
+        assert_eq!(harness.query_all_by_label("Caret").count(), 0);
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::CheckBox, "Typing")
+            .click();
+        harness.run_steps(4);
+        let typing = harness.state().0.text_typing().unwrap();
+        assert_eq!(typing.rate, 12.0);
+        assert_eq!(typing.caret.as_ref().map(|caret| caret.blink), Some(2.0));
+        // The caret's color picked in its row.
+        harness
+            .state_mut()
+            .1
+            .inspector
+            .colors
+            .insert("caret-color".to_owned(), egui::Color32::RED);
+        harness.run_steps(4);
+        let typing = harness.state().0.text_typing().unwrap();
+        assert_eq!(typing.caret.unwrap().color, "#FF0000");
+        harness.get_by_label("Caret").click();
+        harness.run_steps(4);
+        let typing = harness.state().0.text_typing().unwrap();
+        assert!(typing.caret.is_none() && typing.rate == 12.0);
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::CheckBox, "Typing")
+            .click();
+        harness.run_steps(4);
+        assert!(harness.state().0.text_typing().is_none());
+        harness.state_mut().0.undo().unwrap();
+        harness.run_steps(2);
+        assert!(harness.state().0.text_typing().is_some());
+        drop(harness);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    /// The Even-width digits switch turns tabular figures on and off, and
+    /// the Features field takes any list of features.
+    #[test]
+    fn a_title_turns_font_features_on_from_the_inspector() {
+        use cutlass_model::SegmentId;
+        use egui_kittest::kittest::Queryable;
+        let temp = std::env::temp_dir().join(format!("cutlass-features-{}", std::process::id()));
+        let mut shell = text_inspector_shell(&temp);
+        shell.select(Some(SegmentId::new("words")));
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1280.0, 1600.0))
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, {
+                    let mut view = ViewState::new();
+                    view.library_shelf = Shelf::Stickers;
+                    view
+                }),
+            );
+        harness.run_steps(4);
+        assert_eq!(harness.state().0.text_font_features(), "");
+        harness.get_by_label("Even-width digits").click();
+        harness.run_steps(3);
+        assert_eq!(harness.state().0.text_font_features(), "tnum=1");
+        // Typed features join; the switch keeps them when it goes off.
+        let field = harness.get_by_role_and_label(egui::accesskit::Role::TextInput, "Features");
+        field.click();
+        harness.run_steps(2);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.run_steps(1);
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::TextInput, "Features")
+            .type_text("tnum=1,liga=0");
+        harness.run_steps(1);
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(3);
+        assert_eq!(harness.state().0.text_font_features(), "tnum=1,liga=0");
+        harness.get_by_label("Even-width digits").click();
+        harness.run_steps(3);
+        assert_eq!(harness.state().0.text_font_features(), "liga=0");
+        // What does not read is refused and changes nothing.
+        assert!(
+            harness
+                .state_mut()
+                .0
+                .set_text_font_features("tnum=yes")
+                .is_err()
+        );
+        assert_eq!(harness.state().0.text_font_features(), "liga=0");
+        drop(harness);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    /// Letters selected in a title's text box take a color of their own
+    /// from the Color row, and keep their selection for more.
+    #[test]
+    fn selected_letters_of_a_title_take_a_color_of_their_own() {
+        use cutlass_model::SegmentId;
+        use egui::{Key, Modifiers};
+        use egui_kittest::kittest::Queryable;
+        let temp = std::env::temp_dir().join(format!("cutlass-range-color-{}", std::process::id()));
+        let mut shell = text_inspector_shell(&temp);
+        shell.select(Some(SegmentId::new("words")));
+        shell.set_text("Hello world".to_owned()).unwrap();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1280.0, 1600.0))
+            .build_ui_state(
+                |ui, (shell, view): &mut (Shell, ViewState)| show(shell, ui, view, None),
+                (shell, {
+                    let mut view = ViewState::new();
+                    view.library_shelf = Shelf::Stickers;
+                    view
+                }),
+            );
+        harness.run_steps(4);
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::TextInput, "Text")
+            .click();
+        harness.run_steps(3);
+        harness.key_press(Key::Home);
+        harness.run_steps(2);
+        for _ in 0..5 {
+            harness.key_press_modifiers(Modifiers::SHIFT, Key::ArrowRight);
+            harness.run_steps(1);
+        }
+        assert_eq!(harness.state().1.inspector.text_selection, Some((0, 5)));
+        assert_eq!(harness.state().0.text_range_color(0, 5), None);
+        // A color picked in the row while the letters are selected.
+        harness
+            .state_mut()
+            .1
+            .inspector
+            .colors
+            .insert("text-range-color".to_owned(), egui::Color32::RED);
+        harness.run_steps(4);
+        let shell = &harness.state().0;
+        assert_eq!(shell.text_range_color(0, 5).as_deref(), Some("#FF0000"));
+        assert_eq!(shell.text_range_color(5, 11), None);
+        assert_eq!(shell.text_words().unwrap(), "Hello world");
+        assert_eq!(harness.state().1.inspector.text_selection, Some((0, 5)));
+        // One step back.
+        harness.state_mut().0.undo().unwrap();
+        harness.run_steps(2);
+        assert_eq!(harness.state().0.text_range_color(0, 5), None);
+        drop(harness);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
     /// Letters selected in a title's text box are made bold, italic or
     /// underlined on their own, from the keyboard and from the Pattern
     /// row; with none selected the row changes the whole text.
@@ -24927,6 +25158,15 @@ mod tests {
         harness.run_steps(4);
         assert!(look(&harness).curve_on);
         assert_eq!(look(&harness).curve, cutlass_editor::CURVE_START);
+        // Fit to circle rings the lines, and shows the ring's radius.
+        assert_eq!(harness.query_all_by_label("Radius").count(), 0);
+        harness.get_by_label("Fit to circle").click();
+        harness.run_steps(4);
+        assert!(look(&harness).curve_fit && look(&harness).curve_on);
+        assert!(harness.query_all_by_label("Radius").count() > 0);
+        harness.get_by_label("Fit to circle").click();
+        harness.run_steps(4);
+        assert!(!look(&harness).curve_fit && look(&harness).curve_on);
         picture(&mut harness, "title-parts-styled");
         switch(&harness, "Curve");
         harness.run_steps(4);

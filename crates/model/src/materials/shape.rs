@@ -344,6 +344,18 @@ pub struct GradientStop {
     pub rest: Map<String, Value>,
 }
 
+impl GradientStop {
+    /// `color` at `at`.
+    #[must_use]
+    pub fn new(color: &str, at: f64) -> Self {
+        Self {
+            at,
+            color: color.to_owned(),
+            rest: Map::new(),
+        }
+    }
+}
+
 /// The most stops a shape gradient takes.
 pub const MAX_GRADIENT_STOPS: usize = 16;
 

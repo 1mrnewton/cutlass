@@ -6,8 +6,9 @@
 //! the app. Only names are read at the start; a face's file is read when a
 //! frame first asks for it. A few open faces are part of the program
 //! itself, so a system with no fonts still has a face to set text in, and
-//! one with no emoji face still draws emoji; and the title families of
-//! `cutlass_fonts` are listed on every system, among its own.
+//! one with no emoji face still draws emoji; the title families of
+//! `cutlass_fonts` are listed on every system, among its own; and its
+//! symbol faces draw the signs no other face on the system has.
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -123,9 +124,11 @@ pub fn installed() -> Arc<FaceTable> {
             .map(|face| (face.name, face.bytes))
             .collect();
         let bundled: Vec<(&str, &'static [u8])> = cutlass_fonts::files().collect();
+        let symbols: Vec<(&str, &'static [u8])> = cutlass_fonts::symbol_files().collect();
         Arc::new(
             FaceTable::scan(&folders())
                 .with_bundled(&bundled)
+                .with_built_in(&symbols)
                 .with_built_in(&built_in)
                 .preferring(DEFAULT_FACES),
         )
@@ -201,6 +204,30 @@ mod tests {
             .expect("bold italic");
         assert!(is_bold && is_italic);
         assert_eq!(Some(styled), table.face("Poppins-BoldItalic.ttf"));
+    }
+
+    #[test]
+    fn a_sign_no_title_face_draws_is_drawn_by_a_shipped_symbol_face() {
+        use cutlass_eval::Fonts;
+        let bundled: Vec<(&str, &'static [u8])> = cutlass_fonts::files().collect();
+        let symbols: Vec<(&str, &'static [u8])> = cutlass_fonts::symbol_files().collect();
+        // A system with no fonts of its own: scissors, a note of music,
+        // undo, the command key and a tick are still drawn.
+        let table = FaceTable::default()
+            .with_bundled(&bundled)
+            .with_built_in(&symbols);
+        for sign in ['\u{2702}', '\u{266A}', '\u{21B6}', '\u{2318}', '\u{2713}'] {
+            let face = table
+                .fallback(sign, false)
+                .unwrap_or_else(|| panic!("U+{:04X}", u32::from(sign)));
+            let font = cutlass_font::read(face).expect("face");
+            assert!(matches!(font.glyph_id(sign), Ok(Some(_))));
+        }
+        // They are faces of the table like any other.
+        let names = table.names();
+        for (name, _) in &symbols {
+            assert!(names.iter().any(|have| have == name), "{name}");
+        }
     }
 
     #[test]

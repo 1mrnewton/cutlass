@@ -14,6 +14,7 @@ mod enhance;
 mod extract;
 mod fade;
 mod follow;
+mod frameless;
 mod freeze;
 mod grade;
 mod group;
@@ -28,6 +29,7 @@ mod magnet;
 mod mark;
 mod mask;
 pub mod masks;
+mod matte;
 mod mirror;
 mod move_segment;
 mod name;
@@ -220,6 +222,12 @@ pub enum EditError {
     /// A key the clip already has is not a finite number, so the clip's
     /// pose at that time does not read.
     KeysUnread,
+    /// A matte's source is the clip itself, is not a clip of this
+    /// timeline, or one of the two has no picture (a sound, an effect, a
+    /// filter, an adjustment layer or a camera).
+    Matte,
+    /// Only a compound clip is drawn frameless.
+    Frameless,
     /// No key is at that time.
     NoKey,
     /// The key at `offset` is the first on its settings: a curve eases the
@@ -529,6 +537,10 @@ impl std::fmt::Display for EditError {
             Self::KeysUnread => {
                 "a key the clip already has is not a finite number, so its pose there does not read"
             }
+            Self::Matte => {
+                "a matte must be another picture clip on this timeline, and only a picture clip takes one"
+            }
+            Self::Frameless => "only a compound clip can be drawn frameless",
             Self::NoKey => "no key is at that time",
             Self::FirstKey { offset } => {
                 return write!(
@@ -819,6 +831,15 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
         } => placement::set_opacity(draft, segment_id, *opacity),
         Request::SetMoveBlur { segment_id, frames } => {
             placement::set_move_blur(draft, segment_id, *frames)
+        }
+        Request::SetMatte {
+            segment_id,
+            source_id,
+            mode,
+            invert,
+        } => matte::set_matte(draft, segment_id, source_id.as_ref(), *mode, *invert),
+        Request::SetFrameless { segment_id, on } => {
+            frameless::set_frameless(draft, segment_id, *on)
         }
         Request::SetVolume { segment_id, volume } => volume::set_volume(draft, segment_id, *volume),
         Request::SetFade {

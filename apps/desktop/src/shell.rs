@@ -203,6 +203,12 @@ impl std::fmt::Display for ShellError {
             Self::Edit(EditError::MoveBlur) => {
                 formatter.write_str("the move blur must be from zero to four frames")
             }
+            Self::Edit(EditError::Matte) => {
+                formatter.write_str("a matte must be another picture clip on this timeline")
+            }
+            Self::Edit(EditError::Frameless) => {
+                formatter.write_str("only a compound clip can be drawn frameless")
+            }
             Self::Edit(EditError::NotText) => formatter.write_str("a text style belongs on text"),
             Self::Edit(EditError::TextSize) => {
                 formatter.write_str("the text size must be greater than zero and at most 512")
@@ -7845,6 +7851,67 @@ impl Shell {
         let segment_id = self.picture_segment("a move blur belongs on a picture")?;
         self.refuse_locked(&segment_id)?;
         self.apply(Request::SetMoveBlur { segment_id, frames })
+    }
+
+    /// The selected picture's track matte: the clip it shows inside, how
+    /// that clip keeps it, and whether it is inverted. `None` without one,
+    /// or when its clip is gone.
+    #[must_use]
+    pub fn track_matte(&self) -> Option<(SegmentId, cutlass_model::MatteMode, bool)> {
+        let draft = self.draft()?;
+        let id = self.selected()?;
+        let (track, place) = draft.tracks.iter().enumerate().find_map(|(track, row)| {
+            row.segments
+                .iter()
+                .position(|segment| &segment.id == id)
+                .map(|place| (track, place))
+        })?;
+        let (_, _, matte) = cutlass_model::matte_of(draft, track, place)?;
+        Some((matte.source.clone(), matte.mode, matte.invert))
+    }
+
+    /// The clips the selected picture can show inside: every other picture
+    /// clip on this timeline, top row first, each with its name.
+    #[must_use]
+    pub fn matte_choices(&self) -> Vec<(SegmentId, String)> {
+        let (Some(draft), Some(id)) = (self.draft(), self.selected()) else {
+            return Vec::new();
+        };
+        draft
+            .tracks
+            .iter()
+            .filter(|track| {
+                matches!(
+                    track.kind,
+                    TrackType::Video
+                        | TrackType::Mixed
+                        | TrackType::Sticker
+                        | TrackType::Text
+                        | TrackType::Composition
+                )
+            })
+            .flat_map(|track| &track.segments)
+            .filter(|segment| &segment.id != id)
+            .map(|segment| (segment.id.clone(), clip_name(draft, segment)))
+            .collect()
+    }
+
+    /// Show the selected picture only inside `source`, kept by `mode`,
+    /// inverted with `invert`; `None` takes the matte off. One undo step.
+    pub fn set_matte(
+        &mut self,
+        source: Option<SegmentId>,
+        mode: cutlass_model::MatteMode,
+        invert: bool,
+    ) -> Result<(), ShellError> {
+        let segment_id = self.picture_segment("a matte belongs on a picture")?;
+        self.refuse_locked(&segment_id)?;
+        self.apply(Request::SetMatte {
+            segment_id,
+            source_id: source,
+            mode,
+            invert,
+        })
     }
 
     /// The selected clip is a picture or a sound, so its fade can change.
@@ -18687,6 +18754,49 @@ mod tests {
             "a move blur belongs on a picture"
         );
         desktop.select(Some(SegmentId::new("picture")));
+
+        // A track matte names another picture clip, not a sound.
+        let choices: Vec<SegmentId> = desktop
+            .matte_choices()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(choices, [SegmentId::new("caption")]);
+        assert_eq!(desktop.track_matte(), None);
+        desktop
+            .set_matte(
+                Some(SegmentId::new("caption")),
+                cutlass_model::MatteMode::Luma,
+                true,
+            )
+            .unwrap();
+        assert_eq!(
+            desktop.track_matte(),
+            Some((
+                SegmentId::new("caption"),
+                cutlass_model::MatteMode::Luma,
+                true
+            ))
+        );
+        assert_eq!(
+            desktop
+                .set_matte(
+                    Some(SegmentId::new("tone")),
+                    cutlass_model::MatteMode::Alpha,
+                    false
+                )
+                .unwrap_err()
+                .to_string(),
+            "a matte must be another picture clip on this timeline"
+        );
+        desktop
+            .set_matte(None, cutlass_model::MatteMode::Alpha, false)
+            .unwrap();
+        assert_eq!(desktop.track_matte(), None);
+        desktop.undo().unwrap();
+        assert!(desktop.track_matte().is_some());
+        desktop.undo().unwrap();
+        assert_eq!(desktop.track_matte(), None);
 
         let main = desktop.draft().unwrap().tracks[0].id.clone();
         desktop

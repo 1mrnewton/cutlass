@@ -80,6 +80,15 @@ pub enum GpuSource {
     /// Every layer before it with what these layers cover taken away, as a
     /// clip drawn over a person hides them from a body effect's subject.
     Erase(Box<FrameLayers>),
+    /// Every layer before it kept only as much as a track matte, these
+    /// layers drawn on a canvas of their own, keeps: by its coverage, or
+    /// by its brightness for [`cutlass_model::MatteMode::Luma`];
+    /// `invert` keeps the rest instead. No layers keep nothing.
+    Matte {
+        layers: Box<FrameLayers>,
+        mode: cutlass_model::MatteMode,
+        invert: bool,
+    },
     /// A Lottie frame as geometry, drawn on a canvas of the scene's size
     /// by the renderer's vector pass, then placed like a picture.
     Vector(Arc<cutlass_lottie::Scene>),
@@ -497,6 +506,20 @@ impl GpuLayer {
         let placement = Placement::canvas(child.width, child.height);
         Self {
             source: GpuSource::Erase(Box::new(child)),
+            placement,
+            backdrop: None,
+        }
+    }
+
+    /// What is below kept as much as the matte `child` keeps.
+    pub(crate) fn matte(child: FrameLayers, mode: cutlass_model::MatteMode, invert: bool) -> Self {
+        let placement = Placement::canvas(child.width, child.height);
+        Self {
+            source: GpuSource::Matte {
+                layers: Box::new(child),
+                mode,
+                invert,
+            },
             placement,
             backdrop: None,
         }

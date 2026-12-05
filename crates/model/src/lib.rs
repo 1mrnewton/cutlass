@@ -20,10 +20,12 @@ mod compound_file;
 mod draft;
 mod enums;
 pub mod graphs;
+mod group;
 mod id;
 mod keyframe;
 mod linkage;
 mod materials;
+mod matte;
 mod meta;
 mod paint;
 mod relationship;
@@ -57,6 +59,7 @@ pub use enums::{
     RenderIndexMode, SegmentSource, SpeedMode, TrackAttribute, TrackFlag, TrackType,
 };
 pub use graphs::{GRAPH_PRESETS, GraphPreset, HOLD};
+pub use group::GroupPose;
 pub use id::{DraftId, MaterialId, SegmentId, TrackId};
 pub use keyframe::{
     ADJUST_KEYS, ALPHA_KEY, CANVAS_COLOR_KEYS, CHROMA_SHADOW_KEYS, CHROMA_STRENGTH_KEYS,
@@ -96,6 +99,7 @@ pub use materials::{
     time_mark_items, track_holds_beats, user_beats, visible_beats, visible_marks, write_font_axes,
     write_font_features,
 };
+pub use matte::{Matte, MatteMode, drop_mattes_from, is_matte_source, matte_of, matte_sources};
 pub use meta::MetaType;
 pub use paint::{DepthCard, PLANE_SLACK, PaintLayers, PaintOrder, is_free_picture, paint_order};
 pub use relationship::{LinkPair, Relationship};

@@ -13,7 +13,8 @@ pub(crate) struct SolidLayer {
 /// A hidden track, an invisible segment, a gradient, and a color that is not
 /// a packed `0xAARRGGBB` value contribute nothing. The caller sorts them
 /// in the paint order ([`cutlass_model::PaintLayers`]). The solid fills
-/// the canvas. A colour clip in 3D is a card instead (see [`solid_cards`]).
+/// the canvas. A colour clip in 3D, or in a frameless compound, is a card
+/// instead (see [`solid_cards`]).
 pub(crate) fn solid_layers(
     draft: &Draft,
     width: u32,
@@ -27,7 +28,7 @@ pub(crate) fn solid_layers(
             continue;
         }
         for (segment_index, segment) in track.segments.iter().enumerate() {
-            if !segment.visible || segment.clip.space.on {
+            if !segment.visible || carded(draft, segment) {
                 continue;
             }
             let Some(packed) = solid_color(draft, segment) else {
@@ -53,6 +54,12 @@ pub(crate) fn solid_layers(
     layers
 }
 
+/// Whether a colour clip is a card the camera sees: in 3D, or in a
+/// frameless compound, which places its clips through its own pose.
+fn carded(draft: &Draft, segment: &cutlass_model::Segment) -> bool {
+    segment.clip.space.on || draft.group_pose.is_some()
+}
+
 /// The packed colour of a solid colour clip; `None` for anything else, a
 /// gradient, or a colour that does not read.
 fn solid_color(draft: &Draft, segment: &cutlass_model::Segment) -> Option<u32> {
@@ -68,6 +75,8 @@ fn solid_color(draft: &Draft, segment: &cutlass_model::Segment) -> Option<u32> {
 /// Colour clips in 3D covering `time`: each a card the canvas's size at
 /// scale 1, placed by its clip and seen by the camera as any clip in 3D,
 /// so it moves, turns, tips and recedes instead of filling the canvas.
+/// In a frameless compound every colour clip is a card: a flat one is the
+/// compound's canvas, placed as the compound is.
 /// The card is a small picture of the canvas's shape drawn large: one
 /// colour has nothing to lose, and its edges stay sharp.
 pub(crate) fn solid_cards(
@@ -83,7 +92,7 @@ pub(crate) fn solid_cards(
             continue;
         }
         for (segment_index, segment) in track.segments.iter().enumerate() {
-            if !segment.visible || !segment.clip.space.on {
+            if !segment.visible || !carded(draft, segment) {
                 continue;
             }
             let (start, duration) = (segment.target.start.0, segment.target.duration.0);
@@ -93,16 +102,16 @@ pub(crate) fn solid_cards(
             let Some(packed) = solid_color(draft, segment) else {
                 continue;
             };
-            let Some((clip, uniform)) = cutlass_model::animated_at(draft, segment, time) else {
-                continue;
+            // A flat one in a frameless compound fills the compound's
+            // canvas, as it fills the canvas anywhere else.
+            let transform = if segment.clip.space.on {
+                cutlass_model::animated_at(draft, segment, time).and_then(|(clip, uniform)| {
+                    crate::media::posed_transform(draft, time, &clip, &uniform, width, height)
+                })
+            } else {
+                crate::media::group_fill(draft, time, (width, height))
             };
-            let Some(transform) = crate::media::picture_transform(
-                &clip,
-                &uniform,
-                width,
-                height,
-                cutlass_model::camera_at(draft, time),
-            ) else {
+            let Some(transform) = transform else {
                 continue;
             };
             if transform.omitted() {

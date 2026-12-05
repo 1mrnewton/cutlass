@@ -459,13 +459,18 @@ impl Renderer {
                         fit(*placement),
                     ));
                 }
-                Layer::Blend { .. } | Layer::Erase(_) => {
+                Layer::Blend { .. } | Layer::Erase(_) | Layer::Matte { .. } => {
                     let (code, inner) = match layer {
                         Layer::Blend {
                             mode,
                             layers: inner,
                         } => (mode.code(), inner),
                         Layer::Erase(inner) => (mix::ERASE, inner),
+                        Layer::Matte {
+                            layers: inner,
+                            luma,
+                            invert,
+                        } => (mix::matte(*luma, *invert), inner),
                         _ => continue,
                     };
                     // The clip alone, what is below it, then the two mixed;

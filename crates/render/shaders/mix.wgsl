@@ -18,5 +18,18 @@ fn fs(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     if (mode.x == ERASE) {
         return backdrop * (1.0 - source.a);
     }
+    // A track matte: kept by the source's coverage, or by its brightness
+    // over the premultiplied colour; two more keeps the rest instead.
+    if (mode.x >= MATTE && mode.x < MATTE + 4u) {
+        let code = mode.x - MATTE;
+        var keep = source.a;
+        if ((code & 1u) == 1u) {
+            keep = dot(source.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+        }
+        if ((code & 2u) == 2u) {
+            keep = 1.0 - keep;
+        }
+        return backdrop * clamp(keep, 0.0, 1.0);
+    }
     return blend(mode.x, source, backdrop);
 }

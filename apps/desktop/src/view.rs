@@ -24,6 +24,7 @@ mod audio;
 mod camera;
 mod cover;
 mod follow;
+mod frameless;
 mod grade;
 mod inspector;
 mod markdown;
@@ -38,6 +39,7 @@ mod shape;
 mod space;
 mod speed;
 mod template;
+mod track_matte;
 
 pub(crate) use markdown::install_fonts;
 

@@ -714,6 +714,8 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetScaleAxes { .. } => "set_scale_axes",
         Request::SetOpacity { .. } => "set_opacity",
         Request::SetMoveBlur { .. } => "set_move_blur",
+        Request::SetMatte { .. } => "set_matte",
+        Request::SetFrameless { .. } => "set_frameless",
         Request::SetVolume { .. } => "set_volume",
         Request::SetFade { .. } => "set_fade",
         Request::SetCrop { .. } => "set_crop",

@@ -324,6 +324,8 @@ fn video_panel(
             }
             position_size(shell, ui, state, inspection, "Rotate");
             blend(shell, ui, state, inspection, true);
+            super::track_matte::track_matte(shell, ui, state);
+            super::frameless::frameless(shell, ui, state);
             stabilize(shell, ui, state);
             enhance_quality(shell, ui, state);
             reduce_noise(shell, ui, state);
@@ -665,6 +667,7 @@ fn sticker_panel(
     }
     position_size(shell, ui, state, inspection, "Rotate");
     body(ui, |ui| opacity_slider(shell, ui, state, inspection));
+    super::track_matte::track_matte(shell, ui, state);
     super::template::template_section(shell, ui, state, super::template::MarkKind::Sticker);
 }
 
@@ -2446,6 +2449,7 @@ fn text_basic(
         position_size(shell, ui, state, inspection, "Plane rotation");
     }
     blend(shell, ui, state, inspection, false);
+    super::track_matte::track_matte(shell, ui, state);
     if let Some(look) = shell.text_look() {
         text_parts(shell, ui, state, &look);
     }

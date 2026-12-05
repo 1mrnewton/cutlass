@@ -138,6 +138,23 @@ fn layers_of(frame: &FrameLayers) -> Result<Vec<Layer<'_>>, RenderError> {
                 }
                 Layer::Erase(layers_of(layers)?)
             }
+            GpuSource::Matte {
+                layers,
+                mode,
+                invert,
+            } => {
+                if (layers.width, layers.height) != (frame.width, frame.height) {
+                    return Err(RenderError::Size {
+                        width: layers.width,
+                        height: layers.height,
+                    });
+                }
+                Layer::Matte {
+                    layers: layers_of(layers)?,
+                    luma: *mode == cutlass_eval::MatteMode::Luma,
+                    invert: *invert,
+                }
+            }
             GpuSource::Transition {
                 kind,
                 t,

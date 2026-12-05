@@ -23,7 +23,7 @@ use cutlass_text::{FaceSource, GlyphLook, StyledFace, TextCache, TextSource, tex
 
 use crate::Fonts;
 use crate::gpu::{GpuLayer, GpuSource};
-use crate::media::{gpu_place, picture_transform, place_with};
+use crate::media::{gpu_place, place_with, posed_transform};
 
 pub(crate) struct TextLayer {
     pub(crate) paint_layer: i32,
@@ -182,14 +182,9 @@ pub(crate) fn text_layers(
             let Some((clip, uniform)) = cutlass_model::animated_at(draft, segment, time) else {
                 continue;
             };
-            let Some(transform) = picture_transform(
-                &clip,
-                &uniform,
-                width,
-                height,
-                cutlass_model::camera_at(draft, time),
-            )
-            .map(crate::media::PictureTransform::native) else {
+            let Some(transform) = posed_transform(draft, time, &clip, &uniform, width, height)
+                .map(crate::media::PictureTransform::native)
+            else {
                 continue;
             };
             if transform.omitted() {

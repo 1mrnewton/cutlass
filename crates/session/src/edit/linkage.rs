@@ -480,6 +480,8 @@ fn remove_segment(draft: &mut Draft, segment_id: &SegmentId) -> Result<(), EditE
         &draft.tracks[track_index].segments[segment_index],
     );
     let removed = draft.tracks[track_index].segments.remove(segment_index);
+    // A clip that took this one as its matte draws whole again.
+    cutlass_model::drop_mattes_from(draft, &removed.id);
     super::mark::drop_unreferenced_time_marks(draft, &mark_ids);
     super::beat::drop_unreferenced_beats(draft, &beat_ids);
     // Every attachment, and the clip's own material when it is not a

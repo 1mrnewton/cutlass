@@ -66,17 +66,17 @@ fn open_with(name: &str, movie: Option<&[u8]>, edit: impl FnOnce(&mut Draft)) ->
 }
 
 /// Keep a copy of the clip at `level`, as a finished job would.
-fn enhanced(shell: &Shell, temp: &std::path::Path, level: i64) {
+fn enhanced(shell: &Shell, temp: &Path, level: i64) {
     copied(shell, temp, level, 0);
 }
 
 /// Keep a copy of the clip at these levels, as a finished job would.
-fn copied(shell: &Shell, temp: &std::path::Path, level: i64, denoise: i64) {
+fn copied(shell: &Shell, temp: &Path, level: i64, denoise: i64) {
     flowed(shell, temp, "v", level, denoise, 0);
 }
 
 /// Keep a copy of clip `id` at these levels and frame rate.
-fn flowed(shell: &Shell, temp: &std::path::Path, id: &str, level: i64, denoise: i64, fps: i64) {
+fn flowed(shell: &Shell, temp: &Path, id: &str, level: i64, denoise: i64, fps: i64) {
     let ask = enhance_ask(
         shell.draft().unwrap(),
         Some(temp),
@@ -324,7 +324,7 @@ fn blur(times: i64) -> MotionBlur {
 }
 
 /// Keep a copy of clip `v` blurred as `blur` says, as a finished job would.
-fn blurred(shell: &Shell, temp: &std::path::Path, blur: &MotionBlur) {
+fn blurred(shell: &Shell, temp: &Path, blur: &MotionBlur) {
     let ask = copy_ask(
         shell.draft().unwrap(),
         Some(temp),
@@ -459,5 +459,72 @@ fn remove_flicker_refuses_a_photo_a_sound_and_nothing_selected() {
         shell.select(Some(id.into()));
         assert!(shell.set_deflicker(1).is_err(), "{id}");
     }
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+/// Wait for the running job to land, a minute at most.
+fn land(shell: &mut Shell) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while shell.poll_job() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Set clip `v`'s Remove flicker as the assistant and `cutlass mcp` do: a
+/// request, not the inspector.
+fn deflicker_by_request(shell: &mut Shell, level: i64) {
+    shell
+        .apply(Request::SetDeflicker {
+            segment_id: "v".into(),
+            level,
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_level_set_by_a_request_has_its_copy_made_by_the_next_poll_once() {
+    let (mut shell, temp) = open("sweep", Some(b"a movie"));
+    deflicker_by_request(&mut shell, Algorithm::DEFLICKER_ON);
+    assert!(shell.job().is_none(), "a request starts no job itself");
+    // Remove flicker loads no model, so its copy starts on any machine.
+    assert!(shell.poll_job(), "the missing copy is being made");
+    assert_eq!(
+        shell.job().map(|job| job.label),
+        Some(DEFLICKER_JOB.to_owned())
+    );
+    // The movie is not one, so the job fails, and is not tried again on
+    // the next edit.
+    land(&mut shell);
+    assert!(shell.job().is_none());
+    shell
+        .apply(Request::Trim {
+            segment_id: "p".into(),
+            edge: cutlass_session::TrimEdge::End,
+            time: Micros(500_000),
+        })
+        .unwrap();
+    assert!(!shell.poll_job(), "a failed copy waits for the user");
+    // The inspector still tries again.
+    shell.select(Some("v".into()));
+    shell.set_deflicker(Algorithm::DEFLICKER_ON).unwrap();
+    assert_eq!(
+        shell.job().map(|job| job.label),
+        Some(DEFLICKER_JOB.to_owned())
+    );
+    land(&mut shell);
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+#[test]
+fn a_level_set_by_a_request_on_a_clip_with_its_copy_starts_nothing() {
+    let (mut shell, temp) = open("sweep-kept", Some(b"a movie"));
+    deflicker_by_request(&mut shell, Algorithm::DEFLICKER_ON);
+    let draft = shell.draft().unwrap();
+    let levels = levels_of(draft, &"v".into());
+    let ask = clip_copy_ask(draft, Some(&temp), &"v".into(), &levels.copy()).unwrap();
+    let file = enhanced_file(&temp, &ask.key(), &ask.range).unwrap();
+    std::fs::write(file, b"a copied movie").unwrap();
+    assert!(!shell.poll_job(), "nothing is missing");
+    assert!(shell.job().is_none());
     let _ = std::fs::remove_dir_all(&temp);
 }

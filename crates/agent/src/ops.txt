@@ -124,25 +124,25 @@ set_fit: Frame a picture clip (a video, a photo or a compound) on the canvas. A 
 set_stable: Steady a shaky video clip; level 1 crops least, 2 recommended, 3 most stable, 0 stops.
 {"op":"set_stable","segment_id":"a","level":2}
 
-set_enhance: Enhance a video clip's quality; level 1 HD, 2 UHD, 0 stops.
+set_enhance: Enhance a video clip's quality; level 1 HD, 2 UHD, 0 stops. The clip's enhanced copy is made on a job once the edit lands, which needs the model and a GPU; until it lands the clip draws its own frames, and cutlass mcp's look and export wait for it.
 {"op":"set_enhance","segment_id":"a","level":1}
 
-set_denoise: Reduce a video clip's noise; level 1 weak, 2 strong, 0 stops.
+set_denoise: Reduce a video clip's noise; level 1 weak, 2 strong, 0 stops. Its copy is made as set_enhance's is.
 {"op":"set_denoise","segment_id":"a","level":1}
 
-set_deflicker: Even out a video clip's brightness flicker; level 1 on, 0 stops.
+set_deflicker: Even out a video clip's brightness flicker; level 1 on, 0 stops. Its copy is made as set_enhance's is, with no model or GPU.
 {"op":"set_deflicker","segment_id":"a","level":1}
 
-set_interpolate: Fill a video clip with in-between frames to fps 30, 50 or 60 so slow motion stays smooth, or 0 to stop; another rate is refused.
+set_interpolate: Fill a video clip with in-between frames to fps 30, 50 or 60 so slow motion stays smooth, or 0 to stop; another rate is refused. Its copy is made as set_enhance's is, again after a new speed.
 {"op":"set_interpolate","segment_id":"a","fps":60}
 
-set_relight: Relight a video clip with preset warm_key, soft_front, window_side, morning_sun, rim_glow, neon_two_tone, amber_and_blue, teal_back, blue_back, green_edge, red_and_pink, violet_haze, night_green, rainbow_spots, color_sweep, color_switch, laser, color_orbit, flicker or custom, at strength 0 to 1, or an empty preset to stop; custom takes color "#rrggbb" (empty for a soft warm white) and angle in degrees, 0 from the right, 90 from above.
+set_relight: Relight a video clip with preset warm_key, soft_front, window_side, morning_sun, rim_glow, neon_two_tone, amber_and_blue, teal_back, blue_back, green_edge, red_and_pink, violet_haze, night_green, rainbow_spots, color_sweep, color_switch, laser, color_orbit, flicker or custom, at strength 0 to 1, or an empty preset to stop; custom takes color "#rrggbb" (empty for a soft warm white) and angle in degrees, 0 from the right, 90 from above. The clip's depth is guessed on a job once the edit lands, which needs the depth model; until it lands the light does not show, and cutlass mcp's look and export wait for it.
 {"op":"set_relight","segment_id":"a","preset":"warm_key","strength":0.7,"color":"","angle":0.0}
 
 set_reframe: Cut a video clip to ratio following its subject; ratio one of original, 16:9, 4:3, 2.35:1, 2:1, 1.85:1, 9:16, 3:4, 5.8-inch, 1:1, or empty to stop; stability 1 flexible, 2 default, 3 stable; speed 1 fast, 2 default, 3 slow.
 {"op":"set_reframe","segment_id":"a","ratio":"9:16","stability":2,"speed":2}
 
-set_motion_blur: Blur a video clip along its motion (on true) or stop (false); blur is the length as a share of a frame's time and blend the share of the sharp frame mixed back, both 0 to 1; direction 0 both ways, 1 trailing after each frame, 2 leading before it; times (frames made across each blur) 1, 2, 4 or 6.
+set_motion_blur: Blur a video clip along its motion (on true) or stop (false); blur is the length as a share of a frame's time and blend the share of the sharp frame mixed back, both 0 to 1; direction 0 both ways, 1 trailing after each frame, 2 leading before it; times (frames made across each blur) 1, 2, 4 or 6. Its copy is made as set_enhance's is.
 {"op":"set_motion_blur","segment_id":"a","on":true,"blur":0.5,"blend":0.2,"direction":0,"times":4}
 
 set_text_content: Replace what a text clip says; a caption's word timings stay as stored.

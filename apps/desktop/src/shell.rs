@@ -1031,12 +1031,13 @@ pub struct Shell {
     /// Whether picks and strokes on the preview go to Remove BG or to AI
     /// remove.
     pick_for: PickFor,
-    /// The draft revision mattes were last looked for at, so a trim or an
-    /// edit from the assistant that leaves a clip without its matte starts
-    /// one, once.
+    /// The draft revision mattes, filled videos, copies and depth were last
+    /// looked for at, so a trim or an edit from the assistant that leaves a
+    /// clip without one starts it, once.
     matte_swept: Option<u64>,
-    /// Mattes whose job failed, by what they would be made from, so they
-    /// are not tried again on every edit.
+    /// Mattes, filled videos, copies and depth whose job failed or could
+    /// not start, by what they would be made from, so they are not tried
+    /// again on every edit.
     matte_failed: std::collections::HashSet<String>,
     /// A track being set up on the selected clip.
     tracking: Option<follow::Tracking>,

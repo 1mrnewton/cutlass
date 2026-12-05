@@ -128,6 +128,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "assistant-bench"
+version = "0.8.0"
+dependencies = [
+ "cutlass-agent",
+ "cutlass-editor",
+ "cutlass-model",
+ "cutlass-session",
+ "cutlass-settings",
+ "serde_json",
+]
+
+[[package]]
 name = "atk-sys"
 version = "0.18.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

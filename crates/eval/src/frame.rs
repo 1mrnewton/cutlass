@@ -2605,6 +2605,23 @@ mod tests {
         );
     }
 
+    /// set_fit's fill: a picture cropped to the canvas's shape covers the
+    /// canvas at scale 1, where the whole picture fitted inside it leaves
+    /// bars. A square pattern on a 1:2 canvas keeps its middle columns.
+    #[test]
+    fn a_crop_to_the_canvas_shape_covers_the_canvas() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../engine/fixtures/pattern.png");
+        assert_eq!(oriented(&path), (16, 16));
+        let full = still_frame(&path, 16, 16, Crop::default(), "free");
+        assert!(full.chunks(4).all(|pixel| pixel[3] == 255));
+        let fitted = still_frame(&path, 8, 16, Crop::default(), "free");
+        assert!(fitted.chunks(4).any(|pixel| pixel[3] == 0));
+        let fill = Crop::window((8.0, 16.0), (16.0, 16.0), (0.5, 0.5)).expect("window");
+        let filled = still_frame(&path, 8, 16, fill, "free");
+        assert!(filled.chunks(4).all(|pixel| pixel[3] == 255));
+        assert_eq!(filled, columns(&full, 16, 4, 8));
+    }
+
     #[test]
     fn a_missing_still_with_a_crop_stays_clear() {
         let path = Path::new("/no/such/still.png");

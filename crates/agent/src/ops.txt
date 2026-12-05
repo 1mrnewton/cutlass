@@ -91,7 +91,7 @@ set_pivot: Set the point a clip's picture turns about and is sized about; x and 
 set_position: Place a clip's picture; x and y are fractions of half the canvas from the middle, so 0 0 is centered and 1 puts the picture's middle on the right or top edge, y up. A clip's middle is the middle of its box: for a text, the lines' box, each line an em (its size) tall with the baseline 0.8 of it below the line's top, so one line's middle is 0.3 of the size above its baseline and not the middle of its ink.
 {"op":"set_position","segment_id":"a","x":0.5,"y":-0.25}
 
-set_scale: Size a clip's picture, above 0; 1 is its fitted size, 0.5 half.
+set_scale: Size a clip's picture, above 0; 1 is its fitted size (the size that covers the canvas after set_fit fill), 0.5 half.
 {"op":"set_scale","segment_id":"a","scale":0.5}
 
 set_uniform_scale: Turn uniform scale on (one scale drives width and height) or off (each axis on its own); the picture keeps its size.
@@ -117,6 +117,9 @@ set_fade: Fade a clip's sound in and out over fade_in and fade_out microseconds 
 
 set_crop: Crop a clip's picture to a quad; each corner (upper_left, upper_right, lower_left, lower_right) has _x and _y as fractions 0 to 1 of the picture as the file shows it upright, 0 0 the top left, y down; all zero is no crop.
 {"op":"set_crop","segment_id":"a","crop":{"upper_left_x":0.1,"upper_left_y":0.1,"upper_right_x":0.9,"upper_right_y":0.1,"lower_left_x":0.1,"lower_left_y":0.9,"lower_right_x":0.9,"lower_right_y":0.9}}
+
+set_fit: Frame a picture clip (a video, a photo or a compound) on the canvas. A picture is drawn fitted inside the canvas, with bars where its shape is not the canvas's (a 4:5 clip on a 9:16 canvas has bars above and below); fit "fill" crops it to the canvas's shape about the middle so at scale 1 it covers the canvas, and its scale and keys then count from filling (1.3 is 130 % of filling); "fit" takes the crop off so all of it shows. It replaces the clip's crop, and is refused for media with no stored width and height.
+{"op":"set_fit","segment_id":"a","fit":"fill"}
 
 set_stable: Steady a shaky video clip; level 1 crops least, 2 recommended, 3 most stable, 0 stops.
 {"op":"set_stable","segment_id":"a","level":2}

@@ -317,7 +317,7 @@ fn slot_fill_requests(
             }
         }
         if fit == SlotFit::Fill
-            && let Some(crop) = window(shape, new, (0.5, 0.5))
+            && let Some(crop) = Crop::window(shape, new, (0.5, 0.5))
         {
             requests.push(Request::SetCrop {
                 segment_id: segment_id.clone(),
@@ -391,35 +391,6 @@ fn shown_size(video: &MaterialVideo) -> (f64, f64) {
     } else {
         (width, height)
     }
-}
-
-/// The crop of a `media` picture that has `shape`'s shape and is as large
-/// as fits, at `at` along the room it has to move (0 is the left or top
-/// edge, 1 the other). `None` when a size is unknown.
-fn window(shape: (f64, f64), media: (f64, f64), at: (f64, f64)) -> Option<Crop> {
-    let sizes = [shape.0, shape.1, media.0, media.1];
-    if sizes.iter().any(|size| !size.is_finite() || *size <= 0.0) {
-        return None;
-    }
-    let (want, have) = (shape.0 / shape.1, media.0 / media.1);
-    let (across, down) = if have > want {
-        (want / have, 1.0)
-    } else {
-        (1.0, have / want)
-    };
-    let left = (1.0 - across) * at.0.clamp(0.0, 1.0);
-    let top = (1.0 - down) * at.1.clamp(0.0, 1.0);
-    let (right, bottom) = (left + across, top + down);
-    Some(Crop {
-        upper_left_x: left,
-        upper_left_y: top,
-        upper_right_x: right,
-        upper_right_y: top,
-        lower_left_x: left,
-        lower_left_y: bottom,
-        lower_right_x: right,
-        lower_right_y: bottom,
-    })
 }
 
 /// How a filled slot's media sits in its box: where its crop is along
@@ -496,7 +467,7 @@ pub fn slot_framing_request(
     let Some(MaterialRef::Video(video)) = draft.materials.get(segment.material_id.as_str()) else {
         return None;
     };
-    let crop = window(
+    let crop = Crop::window(
         (f64::from(shape[0]), f64::from(shape[1])),
         (f64::from(video.width), f64::from(video.height)),
         at,

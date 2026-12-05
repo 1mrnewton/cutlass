@@ -421,6 +421,39 @@ pub struct Crop {
     pub lower_right_y: f64,
 }
 
+impl Crop {
+    /// The crop of a `media` picture that has `shape`'s shape and is as
+    /// large as fits, at `at` along the room it has to move (0 is the left
+    /// or top edge, 1 the other). A picture cropped so is drawn filling a
+    /// box of that shape. `None` when a size is not above zero.
+    #[must_use]
+    pub fn window(shape: (f64, f64), media: (f64, f64), at: (f64, f64)) -> Option<Self> {
+        let sizes = [shape.0, shape.1, media.0, media.1];
+        if sizes.iter().any(|size| !size.is_finite() || *size <= 0.0) {
+            return None;
+        }
+        let (want, have) = (shape.0 / shape.1, media.0 / media.1);
+        let (across, down) = if have > want {
+            (want / have, 1.0)
+        } else {
+            (1.0, have / want)
+        };
+        let left = (1.0 - across) * at.0.clamp(0.0, 1.0);
+        let top = (1.0 - down) * at.1.clamp(0.0, 1.0);
+        let (right, bottom) = (left + across, top + down);
+        Some(Self {
+            upper_left_x: left,
+            upper_left_y: top,
+            upper_right_x: right,
+            upper_right_y: top,
+            lower_left_x: left,
+            lower_left_y: bottom,
+            lower_right_x: right,
+            lower_right_y: bottom,
+        })
+    }
+}
+
 /// The source frame a freeze holds across the segment's target range.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct FreezeInfo {
@@ -483,6 +516,30 @@ impl Default for MaterialVideo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_keeps_the_shape_as_large_as_fits_where_it_is_asked() {
+        // A 720x900 picture in a 9:16 box keeps its full height and the
+        // middle 0.703 of its width.
+        let crop = Crop::window((1080.0, 1920.0), (720.0, 900.0), (0.5, 0.5)).unwrap();
+        let across = crop.upper_right_x - crop.upper_left_x;
+        assert!((across - 0.703_125).abs() < 1e-12, "{across}");
+        assert!((crop.upper_left_x - 0.148_437_5).abs() < 1e-12);
+        assert_eq!((crop.upper_left_y, crop.lower_left_y), (0.0, 1.0));
+        // A tall picture in a wide box keeps its full width, from the top.
+        let crop = Crop::window((16.0, 9.0), (9.0, 16.0), (0.0, 0.0)).unwrap();
+        assert_eq!((crop.upper_left_x, crop.upper_right_x), (0.0, 1.0));
+        assert_eq!(crop.upper_left_y, 0.0);
+        let down = crop.lower_left_y - crop.upper_left_y;
+        assert!((down - (9.0 / 16.0) * (9.0 / 16.0)).abs() < 1e-12, "{down}");
+        // The same shape keeps it all; no size, or a size that is not a
+        // number, has no window.
+        let all = Crop::window((2.0, 1.0), (200.0, 100.0), (0.5, 0.5)).unwrap();
+        assert_eq!((all.upper_left_x, all.lower_right_x), (0.0, 1.0));
+        assert_eq!((all.upper_left_y, all.lower_right_y), (0.0, 1.0));
+        assert_eq!(Crop::window((0.0, 1.0), (1.0, 1.0), (0.5, 0.5)), None);
+        assert_eq!(Crop::window((1.0, 1.0), (f64::NAN, 1.0), (0.5, 0.5)), None);
+    }
 
     #[test]
     fn a_photo_and_an_image_are_stills_and_a_video_and_a_gif_are_not() {

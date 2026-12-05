@@ -1,7 +1,40 @@
-use cutlass_model::{Crop, Draft, MaterialVideo, SegmentId};
+use cutlass_model::{Crop, Draft, MaterialRef, MaterialVideo, SegmentId};
 
 use super::locate;
 use super::{EditError, ensure_unlocked};
+use crate::request::CanvasFit;
+
+/// Frame the clip on the canvas: crop its media to the canvas's shape about
+/// the middle to fill it, or take the crop off to fit it. A picture is
+/// drawn fitted to the canvas, so the crop alone decides whether it covers
+/// it; its scale and keys stay, and count from that framing.
+pub fn set_fit(draft: &mut Draft, segment_id: &SegmentId, fit: CanvasFit) -> Result<(), EditError> {
+    let (track_index, segment_index) = locate(draft, segment_id)?;
+    let material_id = &draft.tracks[track_index].segments[segment_index].material_id;
+    let media = match draft.materials.get(material_id.as_str()) {
+        Some(MaterialRef::Video(video)) => (f64::from(video.width), f64::from(video.height)),
+        Some(MaterialRef::Draft(compound)) => {
+            compound.draft.as_deref().map_or((0.0, 0.0), |inside| {
+                (
+                    f64::from(inside.canvas_config.width),
+                    f64::from(inside.canvas_config.height),
+                )
+            })
+        }
+        Some(_) => return Err(EditError::NotVideo),
+        None => return Err(EditError::MissingMaterial),
+    };
+    let canvas = (
+        f64::from(draft.canvas_config.width),
+        f64::from(draft.canvas_config.height),
+    );
+    let crop = match fit {
+        CanvasFit::Fill => Crop::window(canvas, media, (0.5, 0.5)).ok_or(EditError::NoSize)?,
+        CanvasFit::Fit if media.0 > 0.0 && media.1 > 0.0 => Crop::default(),
+        CanvasFit::Fit => return Err(EditError::NoSize),
+    };
+    set_crop(draft, segment_id, crop)
+}
 
 /// Store the crop quad. Ratio and scale stay as they were.
 pub fn set_crop(draft: &mut Draft, segment_id: &SegmentId, crop: Crop) -> Result<(), EditError> {
@@ -198,5 +231,133 @@ mod tests {
             .unwrap_err();
         assert_eq!(error, EditError::MissingSegment);
         assert_eq!(session.draft(), &before);
+    }
+
+    /// A 9:16 canvas with three clips of one 720x900 picture, a compound of
+    /// a 1920x1080 draft, and a sound.
+    fn framing() -> Session {
+        let mut draft = Draft::empty("D");
+        draft.canvas_config.width = 1080;
+        draft.canvas_config.height = 1920;
+        draft.tracks[0].id = TrackId::new("main");
+        draft.config.maintrack_adsorb = false;
+        let mut video = MaterialVideo::new("blond");
+        video.width = 720;
+        video.height = 900;
+        draft.materials.videos.push(video);
+        for (index, id) in ["a", "b"].into_iter().enumerate() {
+            let start = i64::try_from(index).unwrap() * 1_000_000;
+            draft.tracks[0].segments.push(Segment::new(
+                id,
+                "blond",
+                TimeRange::new(start, 1_000_000),
+            ));
+        }
+        draft.materials.videos.push(MaterialVideo::new("sizeless"));
+        draft.tracks[0].segments.push(Segment::new(
+            "c",
+            "sizeless",
+            TimeRange::new(2_000_000, 1_000_000),
+        ));
+        let mut inside = Draft::empty("inside");
+        inside.canvas_config.width = 1920;
+        inside.canvas_config.height = 1080;
+        draft.materials.drafts.push(MaterialDraft {
+            id: MaterialId::new("nest"),
+            draft: Some(Box::new(inside)),
+            ..MaterialDraft::default()
+        });
+        let mut compound = Track::main("compound");
+        compound.kind = TrackType::Composition;
+        compound
+            .segments
+            .push(Segment::new("nested", "nest", TimeRange::new(0, 1_000_000)));
+        draft.tracks.push(compound);
+        draft.materials.audios.push(MaterialAudio {
+            id: MaterialId::new("tone"),
+            ..MaterialAudio::default()
+        });
+        let mut sound = Track::main("sound");
+        sound.kind = TrackType::Audio;
+        sound
+            .segments
+            .push(Segment::new("tone", "tone", TimeRange::new(0, 1_000_000)));
+        draft.tracks.push(sound);
+        Session::open(draft)
+    }
+
+    fn crop_of(session: &Session, segment_id: &str) -> Crop {
+        let draft = session.draft();
+        let segment = draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| segment.id.as_str() == segment_id)
+            .unwrap();
+        match draft.materials.get(segment.material_id.as_str()) {
+            Some(cutlass_model::MaterialRef::Video(video)) => video.crop,
+            Some(cutlass_model::MaterialRef::Draft(compound)) => compound.crop,
+            _ => panic!("no picture"),
+        }
+    }
+
+    fn fit(segment_id: &str, fit: crate::request::CanvasFit) -> Request {
+        Request::SetFit {
+            segment_id: segment_id.into(),
+            fit,
+        }
+    }
+
+    #[test]
+    fn fill_crops_to_the_canvas_shape_and_fit_takes_it_off_on_that_clip_alone() {
+        use crate::request::CanvasFit;
+        let mut session = framing();
+        session.apply(0, &[fit("a", CanvasFit::Fill)]).unwrap();
+        // The middle 0.703 of the 720x900 picture's width is 9:16.
+        let crop = crop_of(&session, "a");
+        let across = crop.upper_right_x - crop.upper_left_x;
+        let down = crop.lower_left_y - crop.upper_left_y;
+        assert!((across * 720.0 / (down * 900.0) - 1080.0 / 1920.0).abs() < 1e-12);
+        assert!((crop.upper_left_x - (1.0 - across) / 2.0).abs() < 1e-12);
+        // The other clip of the same picture keeps its own framing.
+        assert_eq!(crop_of(&session, "b"), Crop::default());
+        // A compound fills by its own canvas's shape.
+        session.apply(1, &[fit("nested", CanvasFit::Fill)]).unwrap();
+        let crop = crop_of(&session, "nested");
+        let across = crop.upper_right_x - crop.upper_left_x;
+        assert!((across * 1920.0 / 1080.0 - 1080.0 / 1920.0).abs() < 1e-12);
+        // Fit takes the crop off; undo brings the fill back in one step.
+        session.apply(2, &[fit("a", CanvasFit::Fit)]).unwrap();
+        assert_eq!(crop_of(&session, "a"), Crop::default());
+        session.undo().unwrap();
+        assert_ne!(crop_of(&session, "a"), Crop::default());
+    }
+
+    #[test]
+    fn framing_a_clip_with_no_size_or_no_picture_is_refused_and_changes_nothing() {
+        use crate::request::CanvasFit;
+        let mut session = framing();
+        let before = session.draft().clone();
+        for (segment_id, refusal) in [
+            ("c", EditError::NoSize),
+            ("tone", EditError::NotVideo),
+            ("ghost", EditError::MissingSegment),
+        ] {
+            for how in [CanvasFit::Fill, CanvasFit::Fit] {
+                let error = session
+                    .apply(0, &[fit("a", CanvasFit::Fill), fit(segment_id, how)])
+                    .unwrap_err();
+                assert_eq!(error, refusal, "{segment_id} {how:?}");
+                assert_eq!(session.draft(), &before);
+            }
+        }
+        // The request is read from the agent's words.
+        let parsed: Request =
+            serde_json::from_str(r#"{"op":"set_fit","segment_id":"a","fit":"fill"}"#).unwrap();
+        assert_eq!(parsed, fit("a", CanvasFit::Fill));
+        assert!(
+            serde_json::from_str::<Request>(r#"{"op":"set_fit","segment_id":"a","fit":"cover"}"#)
+                .is_err()
+        );
     }
 }

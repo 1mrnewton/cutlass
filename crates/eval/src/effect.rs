@@ -17,8 +17,8 @@
 use cutlass_compositor::{ComposeError, Device, Extent, Frame, submit};
 use cutlass_effects::recipe as find_recipe;
 use cutlass_effects::{
-    ADJUSTMENT, Colour, EffectSource, PackageKind, PackageStore, Step, animation_package_id, entry,
-    package_id, plugin_package_id, segment_package_id, video_package_id,
+    ADJUSTMENT, Block, Colour, EffectSource, PackageKind, PackageStore, Step, animation_package_id,
+    entry, package_id, plugin_package_id, segment_package_id, video_package_id,
 };
 use cutlass_model::{
     Draft, DraftId, MaterialRef, Micros, Segment, SegmentId, TimeRange, TrackAttribute,
@@ -853,9 +853,11 @@ pub(crate) fn recipe_marks(
                 None => None,
             };
             let offset = Micros(time.0.saturating_sub(segment.target.start.0));
-            let stored = match draft.materials.get(segment.material_id.as_str()) {
-                Some(MaterialRef::VideoEffect(effect)) => cutlass_effects::stored_controls(effect),
-                _ => std::collections::BTreeMap::new(),
+            let (stored, fit) = match draft.materials.get(segment.material_id.as_str()) {
+                Some(MaterialRef::VideoEffect(effect)) => {
+                    (cutlass_effects::stored_controls(effect), effect.cutlass_fit)
+                }
+                _ => (std::collections::BTreeMap::new(), false),
             };
             let controls = cutlass_effects::keyed_controls(
                 recipe,
@@ -864,13 +866,21 @@ pub(crate) fn recipe_marks(
                 &draft.keyframe_graph_list,
                 time,
             );
+            let mut steps = if fit {
+                recipe.steps_fitted(offset, segment.target.duration, &controls)
+            } else {
+                recipe.steps_with(offset, &controls)
+            };
+            if bound.is_some() {
+                keep_clip_alpha(&mut steps);
+            }
             Some(RecipeMark {
                 key: (
                     painted.at(track_index, segment_index),
                     track_index,
                     segment_index,
                 ),
-                steps: recipe.steps_with(offset, &controls),
+                steps,
                 bound,
                 mask: effect_mask(draft, segment, time, extent),
                 leaves: recipe.leaves_slot(),
@@ -883,6 +893,117 @@ pub(crate) fn recipe_marks(
     marks.extend(move_blur_marks(draft, time, extent, &painted));
     marks.sort_by_key(|mark| drawn_at(mark.key));
     marks
+}
+
+/// The place of a flash's `cover` among its values.
+const FLASH_COVER: usize = 4;
+
+/// `steps` as they run over one clip's own canvas: a flash colours only
+/// what the clip draws and keeps its see-through parts see-through, so a
+/// colour effect bound to a round picture does not tint the canvas round
+/// it.
+pub(crate) fn keep_clip_alpha(steps: &mut [Step]) {
+    for step in steps.iter_mut().filter(|step| step.block == Block::Flash) {
+        step.values[FLASH_COVER] = 0.0;
+    }
+}
+
+/// The box a clip's `drawn` layers cover on a `width` by `height` canvas,
+/// in canvas pixels (left, top, right, bottom), kept to the canvas. The
+/// whole canvas when a layer fills it (a colour, a backdrop, a compound's
+/// canvas) or cannot be traced back to it, such as a card seen edge on.
+pub(crate) fn drawn_box(drawn: &[GpuLayer], width: u32, height: u32) -> [f64; 4] {
+    let (w, h) = (f64::from(width), f64::from(height));
+    let whole = [0.0, 0.0, w, h];
+    let mut found: Option<[f64; 4]> = None;
+    for layer in drawn {
+        let placed = matches!(
+            layer.source,
+            GpuSource::Rgba(_) | GpuSource::Yuv { .. } | GpuSource::Vector(_)
+        );
+        if !placed || layer.backdrop.is_some() {
+            return whole;
+        }
+        let Some(back) = layer.placement.to_picture.inverse() else {
+            return whole;
+        };
+        let (pw, ph) = (
+            f64::from(layer.placement.picture.0),
+            f64::from(layer.placement.picture.1),
+        );
+        for (u, v) in [(0.0, 0.0), (pw, 0.0), (0.0, ph), (pw, ph)] {
+            let Some((x, y)) = back.apply(u, v) else {
+                return whole;
+            };
+            let next = found.map_or([x, y, x, y], |[left, top, right, bottom]| {
+                [left.min(x), top.min(y), right.max(x), bottom.max(y)]
+            });
+            found = Some(next);
+        }
+    }
+    match found {
+        Some([left, top, right, bottom]) => {
+            let kept = [left.max(0.0), top.max(0.0), right.min(w), bottom.min(h)];
+            if kept[0] < kept[2] && kept[1] < kept[3] {
+                kept
+            } else {
+                whole
+            }
+        }
+        None => whole,
+    }
+}
+
+/// The places of a dissolve's `size`, `x`, `y`, `stretch` and `angle`
+/// among its values.
+const DISSOLVE_SIZE: usize = 3;
+const DISSOLVE_X: usize = 7;
+const DISSOLVE_Y: usize = 8;
+const DISSOLVE_STRETCH: usize = 9;
+const DISSOLVE_ANGLE: usize = 10;
+
+/// The smallest share of the frame a clip's box counts as, so the noise
+/// of a clip a few pixels across is not stretched without end.
+const LEAST_BOX_SHARE: f64 = 0.02;
+
+/// `steps` with each dissolve's noise laid over `clip`, the box a bound
+/// clip covers on a `width` by `height` canvas, as it is laid over the
+/// whole frame: a small title then sees the same spread of noise as a
+/// full-frame picture, so it reveals over the same run instead of all at
+/// once. A box that fills the frame leaves them as they are.
+pub(crate) fn over_box(steps: &[Step], clip: [f64; 4], width: u32, height: u32) -> Vec<Step> {
+    let (w, h) = (f64::from(width), f64::from(height));
+    let short = w.min(h);
+    let share = ((clip[2] - clip[0]) / w).max((clip[3] - clip[1]) / h);
+    let mut steps = steps.to_vec();
+    if !(share.is_finite() && short > 0.0 && share < 1.0) {
+        return steps;
+    }
+    let share = share.max(LEAST_BOX_SHARE);
+    // The box's middle from the frame's, in shorter sides, y down, as the
+    // noise places a pixel.
+    let middle = (
+        ((clip[0] + clip[2]) / 2.0 - w / 2.0) / short,
+        ((clip[1] + clip[3]) / 2.0 - h / 2.0) / short,
+    );
+    for step in steps
+        .iter_mut()
+        .filter(|step| step.block == Block::Dissolve)
+    {
+        let values = &mut step.values;
+        // The noise turns and stretches a pixel's place before it is
+        // moved and sized; the box's middle goes the same way.
+        let (sin, cos) = (-f64::from(values[DISSOLVE_ANGLE]).to_radians()).sin_cos();
+        let stretch = f64::from(values[DISSOLVE_STRETCH]).max(0.01);
+        let turned = (
+            (cos * middle.0 - sin * middle.1) / stretch,
+            sin * middle.0 + cos * middle.1,
+        );
+        values[DISSOLVE_SIZE] = (f64::from(values[DISSOLVE_SIZE]) * share) as f32;
+        values[DISSOLVE_X] = (f64::from(values[DISSOLVE_X]) * share - turned.0) as f32;
+        values[DISSOLVE_Y] = (f64::from(values[DISSOLVE_Y]) * share - turned.1) as f32;
+    }
+    steps
 }
 
 /// The recipe effects that run as one chain with the effect clip `effect`
@@ -1435,6 +1556,107 @@ fn covers(start: i64, duration: i64, time: i64) -> bool {
         return false;
     };
     time >= start && time < end
+}
+
+#[cfg(test)]
+mod box_tests {
+    use cutlass_effects::{Block, Step};
+    use cutlass_gpu::{Affine, Placement};
+    use cutlass_picture::CpuBytes;
+
+    use super::{drawn_box, over_box};
+    use crate::gpu::{GpuLayer, GpuSource};
+
+    const W: u32 = 200;
+    const H: u32 = 100;
+
+    fn dissolve(size: f32, x: f32, y: f32, stretch: f32, angle: f32) -> Step {
+        let mut values = [0.0; cutlass_effects::MAX_VALUES];
+        for (slot, param) in values.iter_mut().zip(Block::Dissolve.params()) {
+            *slot = param.default;
+        }
+        values[3] = size;
+        values[7] = x;
+        values[8] = y;
+        values[9] = stretch;
+        values[10] = angle;
+        Step::new(Block::Dissolve, values)
+    }
+
+    /// Where the noise reads canvas pixel `(px, py)`, as the dissolve's
+    /// shader places it.
+    fn noise_at(step: &Step, px: f64, py: f64) -> (f64, f64) {
+        let short = f64::from(W.min(H));
+        let m = (
+            (px - f64::from(W) / 2.0) / short,
+            (py - f64::from(H) / 2.0) / short,
+        );
+        let v = |i: usize| f64::from(step.values[i]);
+        let (sin, cos) = (-v(10).to_radians()).sin_cos();
+        let p = ((cos * m.0 - sin * m.1) / v(9), sin * m.0 + cos * m.1);
+        ((p.0 + v(7)) / v(3), (p.1 + v(8)) / v(3))
+    }
+
+    #[test]
+    fn a_dissolve_on_a_small_box_reads_the_noise_the_frame_would() {
+        let step = dissolve(0.5, 0.1, -0.2, 1.4, 30.0);
+        // A box a quarter of the frame wide, off to the right and down.
+        let clip = [130.0, 55.0, 180.0, 80.0];
+        let laid = over_box(&[step], clip, W, H);
+        let share = 0.25;
+        for (u, v) in [(0.5, 0.5), (0.0, 0.0), (1.0, 1.0), (0.2, 0.9)] {
+            // The same place across the box and across the frame.
+            let inside = (130.0 + 50.0 * u, 55.0 + 25.0 * v);
+            let across = (
+                f64::from(W) / 2.0 + (inside.0 - 155.0) / share,
+                f64::from(H) / 2.0 + (inside.1 - 67.5) / share,
+            );
+            let (a, b) = (
+                noise_at(&laid[0], inside.0, inside.1),
+                noise_at(&step, across.0, across.1),
+            );
+            assert!(
+                (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3,
+                "{a:?} {b:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_box_that_fills_the_frame_and_other_blocks_are_left_alone() {
+        let steps = [
+            dissolve(0.5, 0.0, 0.0, 1.0, 0.0),
+            Step::new(Block::Blur, [0.02; cutlass_effects::MAX_VALUES]),
+        ];
+        let whole = [0.0, 0.0, f64::from(W), f64::from(H)];
+        assert_eq!(over_box(&steps, whole, W, H), steps.to_vec());
+        let small = over_box(&steps, [10.0, 10.0, 30.0, 30.0], W, H);
+        assert_eq!(small[1], steps[1], "a blur is not a noise reveal");
+        assert!(small[0].values[3] < steps[0].values[3]);
+    }
+
+    #[test]
+    fn a_placed_picture_gives_its_box_and_a_fill_the_whole_canvas() {
+        let picture = CpuBytes::new(10, 20, vec![255; 10 * 20 * 4]).expect("picture");
+        // Canvas to picture: the picture's 10 by 20 pixels drawn at 2x
+        // from canvas pixel (40, 30).
+        let placed = GpuLayer {
+            source: GpuSource::Rgba(picture),
+            placement: Placement {
+                to_picture: Affine([0.5, 0.0, -20.0, 0.0, 0.5, -15.0]).into(),
+                ..Placement::canvas(10, 20)
+            },
+            backdrop: None,
+        };
+        let found = drawn_box(std::slice::from_ref(&placed), W, H);
+        for (got, wanted) in found.iter().zip([40.0, 30.0, 60.0, 70.0]) {
+            assert!((got - wanted).abs() < 1e-9, "{found:?}");
+        }
+        let pixel = CpuBytes::new(1, 1, vec![0, 0, 0, 255]).expect("pixel");
+        let whole = [0.0, 0.0, f64::from(W), f64::from(H)];
+        assert_eq!(drawn_box(&[placed, GpuLayer::fill(pixel)], W, H), whole);
+        assert_eq!(drawn_box(&[], W, H), whole);
+    }
 }
 
 #[cfg(test)]

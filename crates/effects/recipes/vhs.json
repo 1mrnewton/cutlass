@@ -6,7 +6,8 @@
   "preview": "city",
   "controls": [
     {"id": "speed", "name": "Speed", "default": 1, "min": 0.25, "max": 3, "unit": "times", "speed": true},
-    {"id": "intensity", "name": "Intensity", "default": 1, "min": 0, "max": 2, "unit": "percent", "scale": [[0, "amount"], [3, "amount"], [4, "amount"]]}
+    {"id": "intensity", "name": "Intensity", "default": 1, "min": 0, "max": 2, "unit": "percent", "scale": [[0, "amount"], [3, "amount"], [4, "amount"]]},
+    {"id": "jitter", "name": "Jitter", "default": 0.4, "min": 0, "max": 3, "unit": "percent", "scale": [[0, "amount"]]}
   ],
   "passes": [
     {

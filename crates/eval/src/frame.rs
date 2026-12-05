@@ -394,7 +394,11 @@ fn gpu_layers(
                 )
             })
         };
+        // Noise is laid over the clip's own box, so a reveal on a small
+        // title runs as long as it does on a full-frame picture.
+        let clip_box = crate::effect::drawn_box(&drawn, extent.width, extent.height);
         for mark in bound_here {
+            let steps = crate::effect::over_box(&mark.steps, clip_box, extent.width, extent.height);
             match &subject {
                 Some(subject) if cutlass_effects::steps_read_subject(&mark.steps) => {
                     own.extend(joined(&mut stack));
@@ -411,14 +415,14 @@ fn gpu_layers(
                 // With no subject yet, a body effect's blocks leave the
                 // clip as it is.
                 _ if mark.mask.is_none() => stack.push(cutlass_effects::StackedEffect {
-                    steps: mark.steps.clone(),
+                    steps,
                     leaves: mark.leaves,
                     reads_left: mark.reads_left.clone(),
                 }),
                 _ => {
                     own.extend(joined(&mut stack));
                     own.push(GpuLayer::effect(
-                        mark.steps.clone(),
+                        steps,
                         mark.mask.clone(),
                         extent.width,
                         extent.height,
@@ -3061,6 +3065,61 @@ mod recipe_tests {
                 .iter()
                 .all(|layer| !matches!(layer.source, GpuSource::Nested(_)))
         );
+    }
+
+    #[test]
+    fn a_fitted_effect_runs_its_keys_over_its_own_clip() {
+        let mut draft = with_effect("recipe/blur-in");
+        // The effect clip is a quarter second long, from 0.5 s.
+        draft.tracks[0].segments[0].target.duration = Micros(250_000);
+        let radius = |draft: &Draft, time: i64| {
+            layers(draft, time)
+                .layers
+                .iter()
+                .find_map(|layer| match &layer.source {
+                    GpuSource::Effect(steps, _) => Some(steps[0].values[0]),
+                    _ => None,
+                })
+                .expect("the effect")
+        };
+        // On its own clock it is still blurred near the clip's end.
+        assert!(radius(&draft, 740_000) > 0.02);
+        draft.materials.video_effects[0].cutlass_fit = true;
+        assert!((radius(&draft, 500_000) - 0.04).abs() < 1e-6);
+        assert!((radius(&draft, 625_000) - 0.02).abs() < 1e-6);
+        assert!(radius(&draft, 749_999) < 1e-3, "sharp as the clip ends");
+    }
+
+    #[test]
+    fn a_bound_flash_keeps_its_clips_see_through_parts_and_an_unbound_one_covers() {
+        let cover = |steps: &[cutlass_effects::Step]| {
+            steps
+                .iter()
+                .find(|step| step.block == cutlass_effects::Block::Flash)
+                .map(|step| step.values[4])
+        };
+        let unbound = with_effect("recipe/golden-hour");
+        let frame = layers(&unbound, 600_000);
+        let whole: Vec<_> = frame
+            .layers
+            .iter()
+            .filter_map(|layer| match &layer.source {
+                GpuSource::Effect(steps, _) => cover(steps),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(whole, vec![1.0], "over the whole frame a flash covers");
+        let mut bound = unbound;
+        if let Some(effect) = bound.tracks[0]
+            .segments
+            .iter_mut()
+            .find(|segment| segment.id.as_str() == "fx")
+        {
+            effect.bind_to(Some(&"below".into()));
+        }
+        let chains = bound_effects(&layers(&bound, 600_000));
+        assert_eq!(chains.len(), 1);
+        assert_eq!(cover(&chains[0]), Some(0.0), "on one clip it keeps alpha");
     }
 
     /// `draft` with a second effect clip, `effect_id`, on a new row over

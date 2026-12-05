@@ -302,6 +302,7 @@ mod tests {
         ("set_camera_focus", &["add_camera"]),
         ("set_camera_blades", &["add_camera"]),
         ("set_camera_preset", &["add_camera"]),
+        ("set_effect_fit", &["add_effect"]),
     ];
 
     fn requests(json: &str) -> Vec<Request> {

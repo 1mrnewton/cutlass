@@ -391,6 +391,32 @@ impl Shell {
         self.apply(request)
     }
 
+    /// Whether the selected recipe effect runs over its whole clip, when
+    /// it has a keyed run that can fit. `None` for an effect that only
+    /// holds, waves or drifts, or a clip that is not one.
+    #[must_use]
+    pub fn effect_fit(&self) -> Option<bool> {
+        cutlass_editor::effect_fit(self.draft()?, self.selected()?)
+    }
+
+    /// Run the selected effect over its whole clip, or on its own clock.
+    /// A split clip's halves get their own once one changes. One undo
+    /// restores it.
+    pub fn set_effect_fit(&mut self, fit: bool) -> Result<(), ShellError> {
+        let segment_id = self.selected_or_refuse()?;
+        self.refuse_locked(&segment_id)?;
+        let material_id = MaterialId::new(self.fresh("effect"));
+        let request = self
+            .draft()
+            .and_then(|draft| {
+                cutlass_editor::effect_fit_request(draft, &segment_id, fit, material_id)
+            })
+            .ok_or_else(|| {
+                ShellError::Unavailable("the effect has no animation to fit".to_owned())
+            })?;
+        self.apply(request)
+    }
+
     /// Turn the selected picture to `degrees`, clockwise on the preview.
     /// One undo restores the previous turn.
     pub fn set_rotation(&mut self, degrees: f64) -> Result<(), ShellError> {
@@ -2355,6 +2381,28 @@ pub(super) mod tests {
                 .toggle_setting_key(KeyedSetting::FilterStrength)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn an_in_effect_fits_its_clip_from_the_inspector_and_undoes() {
+        let temp = Temp::new();
+        let mut desktop = every_kind(&temp);
+        pick(&mut desktop, "fx");
+        // Shake only jitters: there is nothing to fit.
+        assert_eq!(desktop.effect_fit(), None);
+        assert!(desktop.set_effect_fit(true).is_err());
+        let mut draft = desktop.draft().unwrap().clone();
+        draft.materials.video_effects[0].effect_id = "recipe/blur-in".to_owned();
+        let other = Temp::new();
+        Folder::new(draft).save(&other.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&other.path).unwrap();
+        pick(&mut desktop, "fx");
+        assert_eq!(desktop.effect_fit(), Some(false));
+        desktop.set_effect_fit(true).unwrap();
+        assert_eq!(desktop.effect_fit(), Some(true));
+        desktop.undo().unwrap();
+        assert_eq!(desktop.effect_fit(), Some(false));
     }
 
     #[test]

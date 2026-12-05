@@ -102,6 +102,33 @@ pub fn effect_control_request(
     })
 }
 
+/// Whether the recipe effect `segment_id` runs over its whole clip (Fit
+/// to clip), when its recipe has a keyed run that can fit. `None` when the
+/// clip is not a recipe effect, or its recipe only holds, waves or drifts.
+#[must_use]
+pub fn effect_fit(draft: &Draft, segment_id: &SegmentId) -> Option<bool> {
+    let (recipe, effect) = recipe_of(draft, segment(draft, segment_id)?)?;
+    recipe.run().map(|_| effect.cutlass_fit)
+}
+
+/// The request that turns Fit to clip on or off for the recipe effect
+/// `segment_id`, which a split clip's halves take apart under
+/// `material_id`. `None` when the effect has no run to fit.
+#[must_use]
+pub fn effect_fit_request(
+    draft: &Draft,
+    segment_id: &SegmentId,
+    fit: bool,
+    material_id: MaterialId,
+) -> Option<Request> {
+    effect_fit(draft, segment_id)?;
+    Some(Request::SetEffectFit {
+        segment_id: segment_id.clone(),
+        material_id,
+        fit,
+    })
+}
+
 /// `value` of `control`, in the recipe's own terms, as a slider shows it:
 /// a part as a percent, a rate with an x, an angle in degrees.
 #[must_use]
@@ -133,7 +160,9 @@ mod tests {
     use cutlass_model::{Draft, MaterialId, Micros, SegmentId, TrackId};
     use cutlass_session::{Request, Session};
 
-    use crate::{effect_control_request, effect_controls, effect_preset_time};
+    use crate::{
+        effect_control_request, effect_controls, effect_fit, effect_fit_request, effect_preset_time,
+    };
 
     fn with_effect(effect_id: &str) -> (Session, SegmentId) {
         let mut session = Session::open(Draft::empty("D"));
@@ -192,6 +221,19 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn an_in_effect_offers_fit_to_clip_and_a_held_one_does_not() {
+        let (mut session, clip) = with_effect("recipe/blur-in");
+        assert_eq!(effect_fit(session.draft(), &clip), Some(false));
+        let request =
+            effect_fit_request(session.draft(), &clip, true, MaterialId::new("mat-fx-2")).unwrap();
+        session.apply(session.revision(), &[request]).unwrap();
+        assert_eq!(effect_fit(session.draft(), &clip), Some(true));
+        let (held, clip) = with_effect("recipe/golden-hour");
+        assert_eq!(effect_fit(held.draft(), &clip), None);
+        assert!(effect_fit_request(held.draft(), &clip, true, MaterialId::new("x")).is_none());
     }
 
     #[test]

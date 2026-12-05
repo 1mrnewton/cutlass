@@ -369,6 +369,11 @@ pub fn key_values(
             });
         }
     }
+    for (property, value) in values {
+        if let Some(control) = cutlass_model::effect_control_id(property) {
+            takes_effect_key(draft, segment_id, property, control, *value)?;
+        }
+    }
     let segment = keyed(draft, segment_id, offset)?;
     for (property, value) in values {
         cutlass_model::put_key(segment, property, offset, *value);
@@ -420,6 +425,50 @@ fn key_range(property: &str) -> &'static str {
         return "0 to 1";
     }
     "a finite number"
+}
+
+/// Whether the clip `segment_id` is a recipe effect whose control
+/// `control` (keyed as `property`) takes keys and holds `value`: a speed
+/// control is never keyed, and a value past the control's range is
+/// refused, as setting it is.
+fn takes_effect_key(
+    draft: &Draft,
+    segment_id: &SegmentId,
+    property: &str,
+    control: &str,
+    value: f64,
+) -> Result<(), EditError> {
+    let not_keyed = || EditError::KeyName {
+        name: property.to_owned(),
+    };
+    let (track_index, segment_index) = locate(draft, segment_id)?;
+    let material = &draft.tracks[track_index].segments[segment_index].material_id;
+    let Some(cutlass_model::MaterialRef::VideoEffect(effect)) =
+        draft.materials.get(material.as_str())
+    else {
+        return Err(not_keyed());
+    };
+    let recipe = cutlass_effects::recipe(&effect.effect_id).ok_or_else(not_keyed)?;
+    let Some(found) = recipe.controls.iter().find(|found| found.id == control) else {
+        return Err(EditError::UnknownControl {
+            effect: effect.effect_id.clone(),
+            control: control.to_owned(),
+            controls: super::effect::control_names(recipe),
+        });
+    };
+    if !found.keyable() {
+        return Err(not_keyed());
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let narrow = value as f32;
+    if narrow < found.min || narrow > found.max {
+        return Err(EditError::ControlRange {
+            effect: effect.effect_id.clone(),
+            control: control.to_owned(),
+            range: super::effect::control_range(found),
+        });
+    }
+    Ok(())
 }
 
 /// Whether `value` is one `property` can hold; see [`refused`].

@@ -215,6 +215,7 @@ fn edit_cause(error: &EditError) -> String {
         EditError::EffectStrength => "the strength must be from zero to one".to_owned(),
         EditError::UnknownControl { .. } => "the effect has no such control".to_owned(),
         EditError::ControlRange { range, .. } => format!("that control takes {range}"),
+        EditError::EffectFit => "this effect has no animation to fit to its clip".to_owned(),
         EditError::RecipeStrength => {
             "this effect's strength is set by its own controls, such as intensity".to_owned()
         }

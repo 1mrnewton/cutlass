@@ -1,5 +1,5 @@
 //! Place a bundled effect on an effect row, bind it to one clip, and set
-//! an effect's strength.
+//! an effect's strength, its controls, and whether it fits its clip.
 
 use cutlass_effects::recipe as find_recipe;
 use cutlass_model::{
@@ -187,19 +187,10 @@ pub fn set_effect_control(
     };
     let recipe = find_recipe(&effect.effect_id).ok_or(EditError::NotEffect)?;
     let Some(found) = recipe.controls.iter().find(|found| found.id == control) else {
-        let names: Vec<&str> = recipe
-            .controls
-            .iter()
-            .map(|found| found.id.as_str())
-            .collect();
         return Err(EditError::UnknownControl {
             effect: effect.effect_id.clone(),
             control: control.to_owned(),
-            controls: if names.is_empty() {
-                "none".to_owned()
-            } else {
-                names.join(", ")
-            },
+            controls: control_names(recipe),
         });
     };
     #[allow(clippy::cast_possible_truncation)]
@@ -208,10 +199,70 @@ pub fn set_effect_control(
         return Err(EditError::ControlRange {
             effect: effect.effect_id.clone(),
             control: control.to_owned(),
-            range: format!("{} to {}", found.min, found.max),
+            range: control_range(found),
         });
     }
     let default = found.default;
+    let effect = own_effect(draft, (track_index, segment_index), material_id)?;
+    cutlass_effects::store_control(effect, control, narrow, default);
+    Ok(())
+}
+
+/// The controls `recipe` has, by id and comma-separated, for a refusal
+/// that names a control it lacks; "none" when it has none.
+pub(super) fn control_names(recipe: &cutlass_effects::Recipe) -> String {
+    let names: Vec<&str> = recipe
+        .controls
+        .iter()
+        .map(|found| found.id.as_str())
+        .collect();
+    if names.is_empty() {
+        "none".to_owned()
+    } else {
+        names.join(", ")
+    }
+}
+
+/// The range a recipe control takes, in words: "min to max".
+pub(super) fn control_range(control: &cutlass_effects::Control) -> String {
+    format!("{} to {}", control.min, control.max)
+}
+
+/// Run the recipe effect `segment_id` uses over the clip's whole length
+/// (`fit`), or on the recipe's own clock. A recipe with no keyed run is
+/// refused, as there is nothing to stretch. A material other clips also
+/// use is copied to `material_id` first, so only this clip changes.
+pub fn set_effect_fit(
+    draft: &mut Draft,
+    segment_id: &SegmentId,
+    material_id: &MaterialId,
+    fit: bool,
+) -> Result<(), EditError> {
+    let (track_index, segment_index) = super::locate(draft, segment_id)?;
+    ensure_unlocked(draft.tracks[track_index].attribute)?;
+    let current = &draft.tracks[track_index].segments[segment_index].material_id;
+    let Some(MaterialRef::VideoEffect(effect)) = draft.materials.get(current.as_str()) else {
+        return Err(EditError::NotEffect);
+    };
+    let recipe = find_recipe(&effect.effect_id).ok_or(EditError::NotEffect)?;
+    if fit && recipe.run().is_none() {
+        return Err(EditError::EffectFit);
+    }
+    own_effect(draft, (track_index, segment_index), material_id)?.cutlass_fit = fit;
+    Ok(())
+}
+
+/// The video-effect material the clip at `place` uses, its own: when
+/// other clips use it too, a copy named `material_id` takes its place on
+/// this clip first.
+fn own_effect<'a>(
+    draft: &'a mut Draft,
+    (track_index, segment_index): (usize, usize),
+    material_id: &MaterialId,
+) -> Result<&'a mut MaterialVideoEffect, EditError> {
+    let current = draft.tracks[track_index].segments[segment_index]
+        .material_id
+        .clone();
     let users = draft
         .tracks
         .iter()
@@ -239,15 +290,12 @@ pub fn set_effect_control(
     } else {
         current
     };
-    if let Some(effect) = draft
+    draft
         .materials
         .video_effects
         .iter_mut()
         .find(|effect| effect.id == target)
-    {
-        cutlass_effects::store_control(effect, control, narrow, default);
-    }
-    Ok(())
+        .ok_or(EditError::MissingMaterial)
 }
 
 #[cfg(test)]
@@ -542,6 +590,170 @@ mod tests {
         }
         session.undo().unwrap();
         assert_eq!(stored(&session), None);
+    }
+
+    fn fit(segment: &str, material: &str, fit: bool) -> Request {
+        Request::SetEffectFit {
+            segment_id: SegmentId::new(segment),
+            material_id: MaterialId::new(material),
+            fit,
+        }
+    }
+
+    fn fitted(session: &Session, material: &str) -> bool {
+        match session.draft().materials.get(material) {
+            Some(MaterialRef::VideoEffect(effect)) => effect.cutlass_fit,
+            _ => panic!("no effect material {material}"),
+        }
+    }
+
+    #[test]
+    fn an_in_effect_fits_its_clip_a_held_one_is_refused_and_it_undoes() {
+        let mut session = open();
+        session
+            .apply(
+                0,
+                &[
+                    add("fx", "in", 0, "recipe/blur-in"),
+                    add("fx2", "warm", 0, "recipe/golden-hour"),
+                ],
+            )
+            .unwrap();
+        assert!(
+            !fitted(&session, "m-in"),
+            "an effect starts on its own clock"
+        );
+        session.apply(1, &[fit("in", "", true)]).unwrap();
+        assert!(fitted(&session, "m-in"));
+        let held = session.draft().clone();
+        for (request, error) in [
+            (fit("warm", "", true), EditError::EffectFit),
+            (fit("a", "", true), EditError::NotEffect),
+            (fit("nowhere", "", true), EditError::MissingSegment),
+        ] {
+            assert_eq!(session.apply(2, &[request]), Err(error));
+            assert_eq!(session.draft(), &held, "a refusal leaves the draft");
+        }
+        // Off is always taken.
+        session.apply(2, &[fit("warm", "", false)]).unwrap();
+        session.undo().unwrap();
+        session.undo().unwrap();
+        assert!(!fitted(&session, "m-in"));
+    }
+
+    #[test]
+    fn a_shared_effect_fits_on_its_own_copy() {
+        let mut session = open();
+        session
+            .apply(0, &[add("fx", "in", 0, "recipe/blur-in")])
+            .unwrap();
+        let mut draft = session.draft().clone();
+        let mut twin = draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| segment.id.as_str() == "in")
+            .unwrap()
+            .clone();
+        twin.id = SegmentId::new("twin");
+        twin.target = TimeRange::new(3_000_000, 1_000_000);
+        let row = draft
+            .tracks
+            .iter_mut()
+            .find(|track| track.id.as_str() == "fx")
+            .unwrap();
+        row.segments.push(twin);
+        let mut session = Session::open(draft);
+        assert_eq!(
+            session.apply(0, &[fit("twin", "", true)]),
+            Err(EditError::MissingMaterial)
+        );
+        session.apply(0, &[fit("twin", "m-twin", true)]).unwrap();
+        assert!(fitted(&session, "m-twin"));
+        assert!(!fitted(&session, "m-in"), "the other clip keeps its clock");
+    }
+
+    fn key(segment: &str, offset: i64, name: &str, value: f64) -> Request {
+        Request::KeyValues {
+            segment_id: SegmentId::new(segment),
+            offset: Micros(offset),
+            values: vec![(name.to_owned(), value)],
+        }
+    }
+
+    #[test]
+    fn an_effect_control_takes_keys_inside_its_range_and_speed_takes_none() {
+        let mut session = open();
+        session
+            .apply(
+                0,
+                &[
+                    add("fx", "blur", 0, "recipe/blur"),
+                    add("fx2", "in", 0, "recipe/blur-in"),
+                ],
+            )
+            .unwrap();
+        session
+            .apply(
+                1,
+                &[
+                    key("blur", 0, "KFTypeEffectControl_blur", 0.0),
+                    key("blur", 1_000_000, "KFTypeEffectControl_blur", 2.5),
+                ],
+            )
+            .unwrap();
+        let held = session.draft().clone();
+        let blur = held
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| segment.id.as_str() == "blur")
+            .unwrap();
+        assert_eq!(
+            cutlass_model::key_offsets(blur),
+            [Micros(0), Micros(1_000_000)]
+        );
+        let not_keyed = |name: &str| EditError::KeyName {
+            name: name.to_owned(),
+        };
+        for (request, refusal) in [
+            // Past the control's range (0 to 3).
+            (
+                key("blur", 500_000, "KFTypeEffectControl_blur", 3.5),
+                Some(EditError::ControlRange {
+                    effect: "recipe/blur".to_owned(),
+                    control: "blur".to_owned(),
+                    range: "0 to 3".to_owned(),
+                }),
+            ),
+            // A control the effect does not have: the refusal lists the
+            // ones it has.
+            (key("blur", 500_000, "KFTypeEffectControl_size", 1.0), None),
+            // A speed control is never keyed.
+            (
+                key("in", 500_000, "KFTypeEffectControl_speed", 2.0),
+                Some(not_keyed("KFTypeEffectControl_speed")),
+            ),
+            // A clip that is not a recipe effect.
+            (
+                key("a", 500_000, "KFTypeEffectControl_blur", 1.0),
+                Some(not_keyed("KFTypeEffectControl_blur")),
+            ),
+        ] {
+            let error = session.apply(2, &[request]).unwrap_err();
+            match refusal {
+                Some(refusal) => assert_eq!(error, refusal),
+                None => assert!(
+                    matches!(
+                        &error,
+                        EditError::UnknownControl { effect, control, .. }
+                            if effect == "recipe/blur" && control == "size"
+                    ),
+                    "{error:?}"
+                ),
+            }
+            assert_eq!(session.draft(), &held, "a refusal leaves the draft");
+        }
     }
 
     #[test]

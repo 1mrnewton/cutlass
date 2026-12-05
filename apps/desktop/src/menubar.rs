@@ -35,6 +35,7 @@ pub const SETTINGS: &str = "settings";
 pub const LICENSES: &str = "licenses";
 pub const EXPORT_LOG: &str = "export_log";
 pub const CHECK_UPDATES: &str = "check_updates";
+pub const CLEAR_HISTORY: &str = "clear_history";
 
 /// The menus, in order. The app menu of macOS (About, Hide, Quit) comes
 /// before them there.
@@ -62,6 +63,7 @@ pub const MENUS: &[Menu] = &[
             None,
             item("undo", "Undo"),
             item("redo", "Redo"),
+            item(CLEAR_HISTORY, "Clear undo history…"),
             None,
             item("cut", "Cut"),
             item("copy", "Copy"),
@@ -137,6 +139,7 @@ pub fn is_window_command(id: &str) -> bool {
         LICENSES,
         EXPORT_LOG,
         CHECK_UPDATES,
+        CLEAR_HISTORY,
     ]
     .contains(&id)
 }

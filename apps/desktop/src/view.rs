@@ -204,6 +204,8 @@ pub struct ViewState {
     cover: Option<cover::CoverDialog>,
     /// "Do not ask again" is ticked in the replace-transition question.
     never_ask_transition: bool,
+    /// Clear undo history was picked and waits for the user's OK.
+    clearing_history: bool,
     /// The project dialog shows its Performance tab, not Details.
     project_performance: bool,
     /// The project dialog's proxy switch, once it has been flipped.
@@ -367,6 +369,7 @@ impl Default for ViewState {
             project_dialog: None,
             cover: None,
             never_ask_transition: false,
+            clearing_history: false,
             project_performance: false,
             project_proxies: None,
             project_proxy_side: None,
@@ -551,6 +554,9 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
         }
         if shell.asked_transition().is_some() {
             transition_prompt(shell, ui, view);
+        }
+        if view.clearing_history {
+            clear_history_prompt(shell, ui, view);
         }
         if view.project_dialog.is_some() {
             project_dialog(shell, ui, view);
@@ -1617,8 +1623,8 @@ fn to_text_field(ctx: &egui::Context, id: &str) -> bool {
 /// Run the menu bar item `id`: a window command, or a shortcut action.
 pub fn run_menu(shell: &mut Shell, view: &mut ViewState, parent: Option<&eframe::Frame>, id: &str) {
     use crate::menubar::{
-        CHECK_UPDATES, EXPORT, EXPORT_LOG, IMPORT, IMPORT_CAPTIONS, LICENSES, OPEN, PROJECTS, SAVE,
-        SAVE_TEMPLATE, SETTINGS,
+        CHECK_UPDATES, CLEAR_HISTORY, EXPORT, EXPORT_LOG, IMPORT, IMPORT_CAPTIONS, LICENSES, OPEN,
+        PROJECTS, SAVE, SAVE_TEMPLATE, SETTINGS,
     };
 
     let open = shell.draft().is_some();
@@ -1643,8 +1649,14 @@ pub fn run_menu(shell: &mut Shell, view: &mut ViewState, parent: Option<&eframe:
             shell.check_for_updates();
             Ok(())
         }
-        SAVE | SAVE_TEMPLATE | IMPORT | IMPORT_CAPTIONS | EXPORT | PROJECTS if !open => {
+        SAVE | SAVE_TEMPLATE | IMPORT | IMPORT_CAPTIONS | EXPORT | PROJECTS | CLEAR_HISTORY
+            if !open =>
+        {
             Err(ShellError::NoProject)
+        }
+        CLEAR_HISTORY => {
+            view.clearing_history = true;
+            Ok(())
         }
         SAVE => shell.save(),
         SAVE_TEMPLATE => {
@@ -11642,6 +11654,32 @@ fn export_extension(view: &ViewState) -> &'static str {
         view.export.gif.map_or("gif", |gif| gif.extension())
     }
 }
+
+/// The question Clear undo history asks before it forgets every step.
+fn clear_history_prompt(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState) {
+    let ((), end) = widgets::sheet(ui, "Clear undo history", 420.0, "Clear", |ui| {
+        ui.label(
+            RichText::new(CLEAR_HISTORY_QUESTION)
+                .size(tokens::TYPE_SIZE + 1.0)
+                .color(tokens::TEXT),
+        );
+    });
+    match end {
+        widgets::SheetEnd::Open => {}
+        widgets::SheetEnd::Cancel => view.clearing_history = false,
+        widgets::SheetEnd::Confirm => {
+            view.clearing_history = false;
+            match shell.clear_undo_history() {
+                Ok(()) => shell.set_notice("Undo history cleared".to_owned()),
+                Err(error) => shell.notice_error(&error),
+            }
+        }
+    }
+}
+
+/// What Clear undo history asks.
+const CLEAR_HISTORY_QUESTION: &str = "Undo and Redo forget every step, the ones saved with the \
+    project too, and what was deleted from it leaves its folder. This cannot be undone.";
 
 /// The question a transition dropped on a cut that has one asks: replace
 /// it or leave it, with a tick that stops the question from then on.

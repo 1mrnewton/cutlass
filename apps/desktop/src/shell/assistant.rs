@@ -612,6 +612,14 @@ impl Shell {
             self.lanes_cache.replace(None);
             self.bars_cache.replace(None);
         }
+        // The project's history is the outermost level's while a compound
+        // clip is open: the user allowed clearing all of it.
+        if call.name == "draft.clear_history"
+            && !outcome.is_error
+            && let Err(error) = self.clear_outer_histories()
+        {
+            cutlass_logger::warn!("the levels above the compound clip kept their undo: {error}");
+        }
         if let Some(time) = seek {
             self.seek(Micros(time));
         }
@@ -719,6 +727,33 @@ mod tests {
             super::super::SoundFormat::default().ceiling,
             Some(cutlass_export::DEFAULT_CEILING)
         );
+    }
+
+    #[test]
+    fn the_assistant_clears_the_undo_history_once_the_user_allows_it() {
+        let temp = Temp::new();
+        Folder::new(Draft::empty("draft")).save(&temp.path).unwrap();
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        let named = json!({
+            "expected_revision": desktop.session().unwrap().revision(),
+            "requests": [{"op": "set_project_name", "name": "Named"}],
+        });
+        let applied = desktop
+            .run_agent_tool(&call("draft.apply", &named.to_string()), &[])
+            .outcome;
+        assert!(!applied.is_error, "{}", applied.content);
+        let revision = desktop.session().unwrap().revision().to_string();
+        let clear = call("draft.clear_history", &revision);
+        let asked = desktop.run_agent_tool(&clear, &[]);
+        assert!(asked.outcome.is_error);
+        let wanted = cutlass_agent::ApprovalAction::ClearUndoHistory;
+        assert_eq!(asked.wants, Some(wanted.clone()));
+        assert!(desktop.can_undo());
+        let allowed = desktop.run_agent_tool(&clear, &[wanted]);
+        assert!(!allowed.outcome.is_error, "{}", allowed.outcome.content);
+        assert!(!desktop.can_undo());
+        assert_eq!(desktop.draft().unwrap().name, "Named");
     }
 
     #[test]

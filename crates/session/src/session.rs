@@ -247,10 +247,14 @@ impl Session {
         self.history.load(saved)
     }
 
-    /// Forget every undo and redo step. The draft stays and the revision
-    /// does not move. Refused while a transaction is open.
-    pub fn clear_history(&mut self) -> Result<(), EditError> {
-        self.history.clear()
+    /// Forget every undo and redo step. The draft stays; the revision
+    /// advances, so a host that saves on a new revision writes the empty
+    /// history, and a copy handed back is taken up. Refused while a
+    /// transaction is open.
+    pub fn clear_history(&mut self) -> Result<u64, EditError> {
+        self.history.clear()?;
+        self.revision = self.revision.saturating_add(1);
+        Ok(self.revision)
     }
 
     #[must_use]

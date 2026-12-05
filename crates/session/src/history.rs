@@ -916,10 +916,9 @@ mod tests {
         session.begin().unwrap();
         assert_eq!(session.clear_history(), Err(EditError::HistoryOpen));
         session.rollback().unwrap();
-        session.clear_history().unwrap();
+        assert_eq!(session.clear_history(), Ok(revision + 2));
         assert!(!session.can_undo() && !session.can_redo());
         assert_eq!(session.draft(), &draft);
-        assert_eq!(session.revision(), revision + 1);
         assert!(session.history_to_save().is_empty());
     }
 }

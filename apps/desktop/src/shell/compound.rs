@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use cutlass_model::{Draft, MaterialId, MaterialRef, Micros, SegmentId};
-use cutlass_session::{Request, SavedHistory, Session};
+use cutlass_session::{EditError, Request, SavedHistory, Session};
 
 use super::{Shell, ShellError, locate};
 
@@ -301,6 +301,15 @@ impl Shell {
                     .with_draft(root.session.draft().clone()),
             ),
         }
+    }
+
+    /// Forget the undo history of every level a compound clip was opened
+    /// from.
+    pub(super) fn clear_outer_histories(&mut self) -> Result<(), EditError> {
+        for outer in &mut self.outer {
+            outer.session.clear_history()?;
+        }
+        Ok(())
     }
 
     /// The window shows another session now: what it drew and played for

@@ -3242,6 +3242,18 @@ impl Shell {
         }
     }
 
+    /// Forget every undo and redo step of the project, at every level of
+    /// compound clips open, and write it at once: what was deleted from the
+    /// project leaves its folder with the saved steps. Refused while a drag
+    /// is open.
+    pub fn clear_undo_history(&mut self) -> Result<(), ShellError> {
+        let session = self.session.as_mut().ok_or(ShellError::NoProject)?;
+        session.clear_history().map_err(ShellError::Edit)?;
+        self.clear_outer_histories().map_err(ShellError::Edit)?;
+        cutlass_logger::info!("undo history cleared");
+        self.save()
+    }
+
     /// Put the project back to `earlier`, a draft it held before, as one
     /// undo step: an undo brings back what it replaced. Refused when the
     /// project is no longer at `revision`, or a drag is open.
@@ -13344,6 +13356,31 @@ mod tests {
             again.redo().unwrap();
         }
         assert_eq!(clip_ids(&again), ["two", "one"]);
+    }
+
+    #[test]
+    fn clearing_the_undo_history_takes_the_saved_steps_out_of_the_folder() {
+        let temp = Temp::new();
+        empty_project(&temp.path);
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.apply(red("kept")).unwrap();
+        desktop.apply(red("secret")).unwrap();
+        desktop.undo().unwrap();
+        desktop.save().unwrap();
+        let history = temp.path.join("Timelines/draft/cutlass_history.json");
+        let saved = std::fs::read_to_string(&history).unwrap();
+        assert!(saved.contains("secret"), "{saved}");
+        desktop.clear_undo_history().unwrap();
+        assert!(!desktop.can_undo() && !desktop.can_redo());
+        assert!(!desktop.unsaved());
+        let saved = std::fs::read_to_string(&history).unwrap();
+        assert!(!saved.contains("secret"), "{saved}");
+        drop(desktop);
+        let mut reopened = shell();
+        reopened.open_folder(&temp.path).unwrap();
+        assert_eq!(clip_ids(&reopened), ["kept"]);
+        assert!(!reopened.can_undo() && !reopened.can_redo());
     }
 
     #[test]

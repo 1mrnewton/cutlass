@@ -2823,6 +2823,56 @@ mod recipe_tests {
         assert!(effects(&layers(&draft, 600_000)).is_empty());
     }
 
+    /// A compound clip is drawn as one picture from its own rows, so a
+    /// frosted shape inside it blurs what the compound holds: grouped with
+    /// its backdrop it frosts as before, and grouped alone it frosts
+    /// nothing of the rows outside, which are drawn under the finished
+    /// compound.
+    #[test]
+    fn a_frosted_shape_in_a_compound_frosts_only_what_the_compound_holds() {
+        let group = |ids: &[&str]| {
+            let mut session = cutlass_session::Session::open(with_frosted_tile(1.0));
+            session
+                .apply(
+                    0,
+                    &[cutlass_session::Request::CreateCompound {
+                        segment_ids: ids.iter().map(|id| (*id).into()).collect(),
+                        segment_id: "nest".into(),
+                        material_id: "inside".into(),
+                    }],
+                )
+                .unwrap();
+            layers(session.draft(), 600_000)
+        };
+        let alone = layers(&with_frosted_tile(1.0), 600_000);
+        assert_eq!(all_steps(&alone).len(), 1);
+
+        let both = group(&["below", "tile"]);
+        assert!(effects(&both).is_empty(), "no frost over the whole frame");
+        assert_eq!(all_steps(&both), all_steps(&alone));
+
+        let tile = group(&["tile"]);
+        assert!(
+            effects(&tile).is_empty(),
+            "the backdrop outside is not frosted"
+        );
+        let inside: Vec<&FrameLayers> = tile
+            .layers
+            .iter()
+            .filter_map(|layer| match &layer.source {
+                GpuSource::Nested(child) => Some(child.as_ref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(inside.len(), 1);
+        assert_eq!(all_steps(inside[0]), all_steps(&alone));
+        assert_eq!(
+            effects(inside[0]),
+            vec![0],
+            "the frost is first inside, over nothing the compound holds"
+        );
+    }
+
     #[test]
     fn a_clips_move_blur_smears_it_along_its_travel_and_only_while_it_moves() {
         // The tile crosses 200 of the canvas's 400 pixels in its first
@@ -2922,6 +2972,50 @@ mod recipe_tests {
             row.segments[0].visible = false;
         }
         assert!(effects(&layers(&invisible, 600_000)).is_empty());
+    }
+
+    /// The steps of every recipe layer in `frame`, nested ones too, in the
+    /// order they are drawn.
+    fn all_steps(frame: &FrameLayers) -> Vec<Vec<cutlass_effects::Step>> {
+        frame
+            .layers
+            .iter()
+            .flat_map(|layer| match &layer.source {
+                GpuSource::Effect(steps, _) => vec![steps.clone()],
+                GpuSource::Nested(child) => all_steps(child),
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_recipe_bound_to_a_clip_still_runs_after_the_clip_goes_into_a_compound() {
+        let mut draft = with_effect("recipe/invert");
+        if let Some(effect) = draft.tracks[0].segments.first_mut() {
+            effect.bind_to(Some(&"below".into()));
+        }
+        let times = [600_000, 1_000_000, 1_400_000];
+        let before: Vec<_> = times
+            .iter()
+            .map(|time| all_steps(&layers(&draft, *time)))
+            .collect();
+        assert!(before.iter().all(|steps| steps.len() == 1));
+        let mut session = cutlass_session::Session::open(draft);
+        session
+            .apply(
+                0,
+                &[cutlass_session::Request::CreateCompound {
+                    segment_ids: vec!["below".into()],
+                    segment_id: "nest".into(),
+                    material_id: "inside".into(),
+                }],
+            )
+            .unwrap();
+        let after: Vec<_> = times
+            .iter()
+            .map(|time| all_steps(&layers(session.draft(), *time)))
+            .collect();
+        assert_eq!(after, before);
     }
 
     #[test]

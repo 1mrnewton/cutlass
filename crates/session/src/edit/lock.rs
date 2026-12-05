@@ -81,7 +81,7 @@ pub fn lock(draft: &mut Draft, ask: &LockAsk<'_>) -> Result<(), EditError> {
     if fresh.is_empty()
         || (draft.materials.get(fresh.as_str()).is_some() && replaced.as_ref() != Some(fresh))
     {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(fresh.as_str()));
     }
     let canvas = (
         f64::from(draft.canvas_config.width),
@@ -119,7 +119,8 @@ pub fn lock(draft: &mut Draft, ask: &LockAsk<'_>) -> Result<(), EditError> {
         if sample.time.0 < start.0 || sample.time.0 >= end.0 {
             continue;
         }
-        let (clip, uniform) = clip_at(segment, &graphs, sample.time).ok_or(EditError::KeyTime)?;
+        let (clip, uniform) =
+            clip_at(segment, &graphs, sample.time).ok_or(EditError::KeysUnread)?;
         let scale = if uniform.on {
             (uniform.value, uniform.value)
         } else {

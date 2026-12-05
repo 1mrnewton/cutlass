@@ -24,7 +24,7 @@ pub fn add_effect(
         return Err(EditError::UnknownEffect);
     };
     if draft.materials.get(material_id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(material_id.as_str()));
     }
     if let Some(track) = draft.tracks.iter().find(|track| &track.id == track_id) {
         if !matches!(track.kind, TrackType::Effect) {
@@ -119,7 +119,7 @@ pub fn set_effect_strength(
             return Err(EditError::MissingMaterial);
         }
         if draft.materials.get(material_id.as_str()).is_some() {
-            return Err(EditError::DuplicateMaterial);
+            return Err(EditError::duplicate_material(material_id.as_str()));
         }
         if video {
             let mut copy = draft
@@ -186,15 +186,30 @@ pub fn set_effect_control(
         return Err(EditError::NotEffect);
     };
     let recipe = find_recipe(&effect.effect_id).ok_or(EditError::NotEffect)?;
-    let found = recipe
-        .controls
-        .iter()
-        .find(|found| found.id == control)
-        .ok_or(EditError::EffectControl)?;
+    let Some(found) = recipe.controls.iter().find(|found| found.id == control) else {
+        let names: Vec<&str> = recipe
+            .controls
+            .iter()
+            .map(|found| found.id.as_str())
+            .collect();
+        return Err(EditError::UnknownControl {
+            effect: effect.effect_id.clone(),
+            control: control.to_owned(),
+            controls: if names.is_empty() {
+                "none".to_owned()
+            } else {
+                names.join(", ")
+            },
+        });
+    };
     #[allow(clippy::cast_possible_truncation)]
     let narrow = value as f32;
     if !value.is_finite() || narrow < found.min || narrow > found.max {
-        return Err(EditError::EffectControl);
+        return Err(EditError::ControlRange {
+            effect: effect.effect_id.clone(),
+            control: control.to_owned(),
+            range: format!("{} to {}", found.min, found.max),
+        });
     }
     let default = found.default;
     let users = draft
@@ -208,7 +223,7 @@ pub fn set_effect_control(
             return Err(EditError::MissingMaterial);
         }
         if draft.materials.get(material_id.as_str()).is_some() {
-            return Err(EditError::DuplicateMaterial);
+            return Err(EditError::duplicate_material(material_id.as_str()));
         }
         let mut copy = draft
             .materials
@@ -435,7 +450,7 @@ mod tests {
             ),
             (
                 add("fx", "a", 0, "recipe/shake"),
-                EditError::DuplicateSegment,
+                EditError::duplicate_segment("a"),
             ),
         ] {
             assert_eq!(session.apply(0, &[request]).unwrap_err(), expected);
@@ -445,12 +460,12 @@ mod tests {
             .apply(0, &[add("fx", "x", 0, "recipe/vhs")])
             .unwrap();
         let after = session.draft().clone();
-        assert_eq!(
+        assert!(matches!(
             session
                 .apply(1, &[add("fx", "y", 1_000_000, "recipe/vhs")])
                 .unwrap_err(),
-            EditError::Overlap
-        );
+            EditError::Overlap { clip, .. } if clip.as_str() == "x"
+        ));
         assert_eq!(session.draft(), &after);
     }
 
@@ -505,13 +520,22 @@ mod tests {
                 .copied()
         };
         assert_eq!(stored(&session), Some(2.0));
+        let range = |control: &str| EditError::ControlRange {
+            effect: "recipe/photo-drop".to_owned(),
+            control: control.to_owned(),
+            range: "0.25 to 3".to_owned(),
+        };
         for (request, error) in [
-            (control("drop", "", "speed", 9.0), EditError::EffectControl),
+            (control("drop", "", "speed", 9.0), range("speed")),
+            (control("drop", "", "speed", f64::NAN), range("speed")),
             (
-                control("drop", "", "speed", f64::NAN),
-                EditError::EffectControl,
+                control("drop", "", "colour", 1.0),
+                EditError::UnknownControl {
+                    effect: "recipe/photo-drop".to_owned(),
+                    control: "colour".to_owned(),
+                    controls: "speed".to_owned(),
+                },
             ),
-            (control("drop", "", "colour", 1.0), EditError::EffectControl),
             (control("a", "", "speed", 1.0), EditError::NotEffect),
         ] {
             assert_eq!(session.apply(2, &[request]), Err(error));
@@ -693,7 +717,10 @@ mod tests {
             (strength("bloom", "x", 0.5), EditError::NotEffect),
             (strength("nowhere", "x", 0.5), EditError::MissingSegment),
             (strength("left", "", 0.5), EditError::MissingMaterial),
-            (strength("left", "glow", 0.5), EditError::DuplicateMaterial),
+            (
+                strength("left", "glow", 0.5),
+                EditError::duplicate_material("glow"),
+            ),
         ] {
             assert_eq!(session.apply(0, &[request]).unwrap_err(), expected);
             assert_eq!(session.draft(), &before);

@@ -49,7 +49,7 @@ pub(super) fn own(
     // A material the pools do not hold gets no copy; the edit then makes
     // one under the new id, so it still lands on this segment alone.
     if draft.materials.get(id.as_str()).is_some() && !draft.materials.copy_as(id.as_str(), &copy) {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(id.as_str()));
     }
     let segment = &mut draft.tracks[track_index].segments[segment_index];
     if &segment.material_id == id {

@@ -46,7 +46,7 @@ impl fmt::Display for FfiError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Store(error) => write!(formatter, "{error}"),
-            Self::Edit(error) => write!(formatter, "{}", edit_cause(*error)),
+            Self::Edit(error) => write!(formatter, "{}", edit_cause(error)),
             Self::Playhead(error) => write!(formatter, "{error}"),
             Self::Storage(error) => write!(formatter, "{error}"),
             Self::PathEscapes { name } => {
@@ -95,16 +95,18 @@ impl From<StorageError> for FfiError {
     }
 }
 
-fn edit_cause(error: EditError) -> String {
+fn edit_cause(error: &EditError) -> String {
     match error {
         EditError::RevisionMismatch { expected, actual } => {
             format!("revision {expected} is not the open revision {actual}")
         }
         EditError::MissingTrack => "the track is not on the draft".to_owned(),
         EditError::MissingSegment => "the segment is not on the draft".to_owned(),
-        EditError::DuplicateSegment => "the segment id is empty or already on the draft".to_owned(),
+        EditError::DuplicateSegment { .. } => {
+            "the segment id is empty or already on the draft".to_owned()
+        }
         EditError::LockedTrack => "the track is locked".to_owned(),
-        EditError::Overlap => "segments on one track overlap".to_owned(),
+        EditError::Overlap { .. } => "segments on one track overlap".to_owned(),
         EditError::Speed(error) => format!("the speed mapping was refused: {error:?}"),
         EditError::WordShape => "the word columns do not match".to_owned(),
         EditError::Range(error) => format!("the time range was refused: {error:?}"),
@@ -121,7 +123,7 @@ fn edit_cause(error: EditError) -> String {
         EditError::SourceBounds => {
             "the clip cannot reach past the start or end of its media".to_owned()
         }
-        EditError::DuplicateMaterial => "the material id is already in a pool".to_owned(),
+        EditError::DuplicateMaterial { .. } => "the material id is already in a pool".to_owned(),
         EditError::TransitionWindow => "the split falls inside a transition window".to_owned(),
         EditError::AlreadyLinked => "the segment is already linked".to_owned(),
         EditError::NotLinked => "the clip is not linked".to_owned(),
@@ -156,13 +158,17 @@ fn edit_cause(error: EditError) -> String {
         EditError::Fade => "a fade cannot be negative".to_owned(),
         EditError::Volume => "the volume must be zero or more".to_owned(),
         EditError::Opacity => "the opacity must be from zero to one".to_owned(),
-        EditError::MoveBlur => {
-            "the move blur must be from zero to four frames, on a clip with a picture".to_owned()
-        }
-        EditError::KeyTime => "a keyframe must be on its clip".to_owned(),
+        EditError::MoveBlur => "the move blur must be from zero to four frames".to_owned(),
+        EditError::MoveBlurTarget => "a sound or an effect has no picture to blur".to_owned(),
+        EditError::KeyTime { .. } => "a keyframe must be on its clip".to_owned(),
+        EditError::KeysUnread => "a keyframe on this clip is not a number".to_owned(),
         EditError::NoKey => "no keyframe is there".to_owned(),
-        EditError::KeyValue => "that setting cannot be keyed to that value".to_owned(),
-        EditError::Graph => "that curve is not one the app offers".to_owned(),
+        EditError::FirstKey { .. } => {
+            "a curve eases toward a keyframe, so it needs one before it".to_owned()
+        }
+        EditError::KeyName { .. } => "that setting cannot be keyed".to_owned(),
+        EditError::KeyRange { range, .. } => format!("that keyframe takes {range}"),
+        EditError::Graph { .. } => "that curve is not one the app offers".to_owned(),
         EditError::Animation | EditError::AnimationUnknown => {
             "that animation is not one the app offers".to_owned()
         }
@@ -197,6 +203,7 @@ fn edit_cause(error: EditError) -> String {
         EditError::UnknownEffect => "that effect is not in this version".to_owned(),
         EditError::Lut => "that file is not a 3D .cube table".to_owned(),
         EditError::Mask => "a mask number is out of its range".to_owned(),
+        EditError::MaskArt => "that drawing does not fit the mask".to_owned(),
         EditError::MaskList => {
             "there is no mask at that place on the clip, or it already has eight masks".to_owned()
         }
@@ -204,10 +211,10 @@ fn edit_cause(error: EditError) -> String {
         EditError::Compound => "that is not a compound clip played at its own speed".to_owned(),
         EditError::NotEffect => "a strength belongs on an effect, filter, or adjustment".to_owned(),
         EditError::EffectTarget => "an effect goes on a picture clip".to_owned(),
+        EditError::MaskTarget { wants, .. } => format!("a mask goes on a {wants} clip"),
         EditError::EffectStrength => "the strength must be from zero to one".to_owned(),
-        EditError::EffectControl => {
-            "the effect has no such control, or the value is outside its range".to_owned()
-        }
+        EditError::UnknownControl { .. } => "the effect has no such control".to_owned(),
+        EditError::ControlRange { range, .. } => format!("that control takes {range}"),
         EditError::RecipeStrength => {
             "this effect's strength is set by its own controls, such as intensity".to_owned()
         }
@@ -282,7 +289,11 @@ mod tests {
         );
         assert_eq!(
             FfiError::from(EditError::MoveBlur).to_string(),
-            "the move blur must be from zero to four frames, on a clip with a picture"
+            "the move blur must be from zero to four frames"
+        );
+        assert_eq!(
+            FfiError::from(EditError::MoveBlurTarget).to_string(),
+            "a sound or an effect has no picture to blur"
         );
         assert_eq!(
             FfiError::from(EditError::NotText).to_string(),

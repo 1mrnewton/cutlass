@@ -127,6 +127,23 @@ impl ShapeStyleKey {
         }
     }
 
+    /// What [`Self::takes`] takes, in words, with the unit.
+    #[must_use]
+    pub fn range(self) -> &'static str {
+        match self {
+            Self::Size | Self::Corners => "0 to 8192 (canvas pixels)",
+            Self::FillOpacity
+            | Self::StrokeOpacity
+            | Self::ShadowOpacity
+            | Self::TrimStart
+            | Self::TrimEnd => "0 to 1",
+            Self::StrokeWidth => "0 to 256 (canvas pixels)",
+            Self::ShadowDistance => "0 to 1024 (canvas pixels)",
+            Self::Frost => "0 to 3",
+            Self::ShadowAngle | Self::TrimOffset => "any finite number",
+        }
+    }
+
     /// The setting's values on `shape`, one for each of its names.
     #[must_use]
     pub fn get(self, shape: &MaterialShape) -> Vec<f64> {
@@ -233,6 +250,37 @@ mod tests {
     use super::*;
     use crate::keyframe::{is_keyable, put_key};
     use crate::time::TimeRange;
+
+    /// `range` as [`ShapeStyleKey::range`]
+    /// words it, checked against `takes`: "lo to hi" takes both ends and
+    /// nothing past them, "above lo, up to hi" takes hi but not lo, and
+    /// "any finite number" takes large values either way.
+    fn says_what_it_takes(range: &str, takes: impl Fn(f64) -> bool) {
+        let number =
+            |text: &str| -> f64 { text.trim().parse().unwrap_or_else(|_| panic!("{range}")) };
+        let past = |value: f64| value.abs().max(1.0) * 1e-6;
+        let words = range.split(" (").next().unwrap();
+        if words.starts_with("any finite number") {
+            assert!(takes(-1e6) && takes(1e6) && !takes(f64::NAN), "{range}");
+        } else if let Some(rest) = words.strip_prefix("above ") {
+            let (low, high) = rest.split_once(", up to ").unwrap();
+            let (low, high) = (number(low), number(high));
+            assert!(!takes(low) && takes(low + past(low)), "{range}");
+            assert!(takes(high) && !takes(high + past(high)), "{range}");
+        } else {
+            let (low, high) = words.split_once(" to ").unwrap();
+            let (low, high) = (number(low), number(high));
+            assert!(takes(low) && !takes(low - past(low)), "{range}");
+            assert!(takes(high) && !takes(high + past(high)), "{range}");
+        }
+    }
+
+    #[test]
+    fn each_setting_says_the_range_it_takes() {
+        for key in ShapeStyleKey::ALL {
+            says_what_it_takes(key.range(), |value| key.takes(value));
+        }
+    }
 
     fn square() -> MaterialShape {
         let mut shape = MaterialShape {

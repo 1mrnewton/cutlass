@@ -31,7 +31,7 @@ pub fn add_beat(
         return Err(EditError::MissingMaterial);
     }
     if draft.materials.get(material_id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(material_id.as_str()));
     }
     draft
         .materials
@@ -152,7 +152,7 @@ pub(super) fn split_beats(
     }
     let id = MaterialId::new(format!("{}:beats", right_id.as_str()));
     if draft.materials.get(id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(id.as_str()));
     }
     draft.materials.beats.push(new_beats(id.clone(), moved[0]));
     let slot = draft

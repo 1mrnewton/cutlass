@@ -4,7 +4,7 @@ use crate::request::TrimEdge;
 
 use super::speed::map_timeline_to_source;
 use super::{EditError, ensure_unlocked};
-use super::{locate, overlaps_except};
+use super::{ensure_clear, locate};
 
 pub fn trim(
     draft: &mut Draft,
@@ -20,10 +20,8 @@ pub fn trim(
     let backward = current.plays_backward(&draft.materials);
     apply_edge(&mut next, edge, time, speed, backward)?;
     within_media(draft, &next, edge, backward)?;
-    if !super::magnet::packs(draft.config.maintrack_adsorb, &draft.tracks[track_index])
-        && overlaps_except(&draft.tracks[track_index], &next, segment_id)?
-    {
-        return Err(EditError::Overlap);
+    if !super::magnet::packs(draft.config.maintrack_adsorb, &draft.tracks[track_index]) {
+        ensure_clear(&draft.tracks[track_index], &next, segment_id)?;
     }
     draft.tracks[track_index].segments[segment_index] = next;
     Ok(())

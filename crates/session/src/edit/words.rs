@@ -166,10 +166,10 @@ pub fn add_caption(
             .iter()
             .any(|segment| &segment.id == segment_id)
     }) {
-        return Err(EditError::DuplicateSegment);
+        return Err(EditError::duplicate_segment(segment_id.as_str()));
     }
     if draft.materials.get(material_id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(material_id.as_str()));
     }
     if let Some(index) = draft.tracks.iter().position(|track| &track.id == track_id) {
         let track = &draft.tracks[index];
@@ -227,7 +227,7 @@ pub fn add_subtitles(
     }
     for cue in cues {
         if draft.materials.get(cue.material_id.as_str()).is_some() {
-            return Err(EditError::DuplicateMaterial);
+            return Err(EditError::duplicate_material(cue.material_id.as_str()));
         }
         let mut text = MaterialText::new(cue.material_id.clone());
         text.kind = CAPTION_KIND.to_owned();
@@ -269,7 +269,7 @@ pub fn insert_caption(
         return Err(EditError::TrackKind);
     };
     if draft.materials.get(cue.material_id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(cue.material_id.as_str()));
     }
     let mut text = look.clone();
     text.id = cue.material_id.clone();
@@ -330,7 +330,7 @@ pub fn recaption_clip(
     }
     for line in lines {
         if draft.materials.get(line.material_id.as_str()).is_some() {
-            return Err(EditError::DuplicateMaterial);
+            return Err(EditError::duplicate_material(line.material_id.as_str()));
         }
         let mut text = look.clone();
         text.id = line.material_id.clone();
@@ -769,7 +769,13 @@ mod tests {
             cue("one", 0, 1_000_000, "a"),
             cue("two", 500_000, 1_000_000, "b"),
         ];
-        assert_eq!(refused(&mut session, "subs", overlap), EditError::Overlap);
+        assert_eq!(
+            refused(&mut session, "subs", overlap),
+            EditError::Overlap {
+                clip: "one".into(),
+                by: cutlass_model::Micros(500_000),
+            }
+        );
         assert_eq!(
             refused(&mut session, "subs", Vec::new()),
             EditError::WordShape
@@ -786,7 +792,7 @@ mod tests {
         ];
         assert_eq!(
             refused(&mut session, "subs", twice),
-            EditError::DuplicateMaterial
+            EditError::duplicate_material("one")
         );
         let main = session.draft().tracks[0].id.as_str().to_owned();
         assert_eq!(

@@ -364,6 +364,141 @@ mod tests {
         );
     }
 
+    /// The whole requests an entry's text writes out, `{"op":...}`, each
+    /// read to its closing brace.
+    fn written_requests(about: &str) -> Vec<&str> {
+        let mut found = Vec::new();
+        let mut rest = about;
+        while let Some(start) = rest.find(r#"{"op":"#) {
+            let text = &rest[start..];
+            let (mut depth, mut quoted, mut escaped) = (0_usize, false, false);
+            let mut end = None;
+            for (at, c) in text.char_indices() {
+                match c {
+                    _ if escaped => escaped = false,
+                    '\\' if quoted => escaped = true,
+                    '"' => quoted = !quoted,
+                    '{' if !quoted => depth += 1,
+                    '}' if !quoted => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = Some(at + 1);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let end = end.unwrap_or_else(|| panic!("an unclosed request in: {text}"));
+            found.push(&text[..end]);
+            rest = &text[end..];
+        }
+        found
+    }
+
+    /// A request an entry's text writes out in full is one the session
+    /// takes on the fixture, as the examples are.
+    #[test]
+    fn every_request_written_in_an_entrys_text_applies_to_the_fixture() {
+        let base = fixture();
+        let mut seen = 0;
+        for op in ops() {
+            for written in written_requests(op.about) {
+                seen += 1;
+                let request: Request = serde_json::from_str(written)
+                    .unwrap_or_else(|error| panic!("{}: {error}\n{written}", op.name));
+                let mut session = base.clone();
+                let revision = session.revision();
+                session
+                    .apply(revision, &[request])
+                    .unwrap_or_else(|error| panic!("{}: {error}\n{written}", op.name));
+                assert_ne!(session.draft(), base.draft(), "{}: {written}", op.name);
+            }
+        }
+        assert!(seen > 0, "no entry writes a whole request out");
+    }
+
+    /// Every key name `key_values` lists is one a key is taken on, and
+    /// every name a key is taken on is listed: by its whole name, or for
+    /// the Adjust, HSL and wheel families by the words after the family's.
+    #[test]
+    fn key_values_lists_every_key_a_clip_takes() {
+        use cutlass_model as model;
+        let about = ops()
+            .into_iter()
+            .find(|op| op.name == "key_values")
+            .map(|op| op.about)
+            .unwrap_or_default();
+        let families = ["KFTypeAdjust", "KFTypeHsl", "KFTypeWheel"];
+        let words: Vec<&str> = about
+            .split(|c: char| !(c.is_ascii_alphanumeric() || "_@-".contains(c)))
+            .filter(|word| word.starts_with("KFType"))
+            .collect();
+        for word in &words {
+            assert!(
+                model::is_keyable(word)
+                    || families.contains(word)
+                    || *word == model::EFFECT_CONTROL_PREFIX,
+                "key_values lists {word}, which takes no key"
+            );
+        }
+        let whole: Vec<&str> = [
+            &model::POSE_KEYS[..],
+            &model::SPACE_KEYS,
+            &[model::ALPHA_KEY, model::VOLUME_KEY, "KFTypeScale"],
+            &model::MASK_KEYS,
+            &model::TEXT_COLOR_KEYS,
+            &model::TEXT_STYLE_KEYS,
+            &model::GLOW_STRENGTH_KEYS,
+            &model::GLOW_RANGE_KEYS,
+            &model::SHAPE_STYLE_KEYS,
+            &model::FILTER_STRENGTH_KEYS,
+            &model::LUT_STRENGTH_KEYS,
+            &model::CHROMA_STRENGTH_KEYS,
+            &model::CHROMA_SHADOW_KEYS,
+            &model::CANVAS_COLOR_KEYS,
+            &model::RELIGHT_STRENGTH_KEYS,
+            &model::RELIGHT_COLOR_KEYS,
+            &model::RELIGHT_ANGLE_KEYS,
+            &model::MOTION_BLUR_LENGTH_KEYS,
+            &model::MOTION_BLUR_BLEND_KEYS,
+            &[
+                model::CAMERA_LENS_KEY,
+                model::CAMERA_FOCUS_KEY,
+                model::CAMERA_BLUR_KEY,
+            ],
+        ]
+        .concat();
+        for name in whole {
+            assert!(words.contains(&name), "key_values does not list {name}");
+        }
+        let heads = [
+            "Red", "Orange", "Yellow", "Green", "Cyan", "Blue", "Purple", "Magenta", "Lift",
+            "Gamma", "Gain",
+        ];
+        for (family, names) in [
+            ("KFTypeAdjust", &model::ADJUST_KEYS[..]),
+            ("KFTypeHsl", &model::HSL_KEYS),
+            ("KFTypeWheel", &model::WHEEL_KEYS),
+        ] {
+            let listed = about
+                .split_once(family)
+                .and_then(|(_, after)| after.split(" (").next())
+                .unwrap_or_default();
+            for name in names {
+                let tail = name.trim_start_matches(family);
+                let (head, last) = heads
+                    .iter()
+                    .find_map(|head| tail.strip_prefix(head).map(|last| (*head, last)))
+                    .unwrap_or((tail, ""));
+                assert!(
+                    listed.contains(head) && listed.contains(last),
+                    "key_values does not list {name} under {family}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn the_listing_gives_each_kind_a_clause_and_the_named_ones_in_full() {
         use super::summary;

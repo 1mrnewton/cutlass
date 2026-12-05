@@ -387,8 +387,10 @@ impl KeyframeGraph {
 /// The share of the change at `along`, the share of the span's time, on a
 /// chain of cubic Béziers: anchor, handle, handle, anchor, and so on. The
 /// piece whose anchors hold `along` is solved in x, by bisection, for its
-/// y; a piece with no width is passed over. Points that are not such a
-/// chain, or not finite, have none.
+/// y; a piece with no width is passed over. At or past the last anchor's
+/// x the share is that anchor's y, so a chain that ends in a piece with no
+/// width (the hold curve's jump) lands on its last value at the key.
+/// Points that are not such a chain, or not finite, have none.
 fn graph_ease(points: &[GraphPoint], along: f64) -> Option<f64> {
     if points.len() < 4 || !(points.len() - 1).is_multiple_of(3) {
         return None;
@@ -399,6 +401,10 @@ fn graph_ease(points: &[GraphPoint], along: f64) -> Option<f64> {
         .any(|point| !(point.point.x.is_finite() && point.point.y.is_finite()))
     {
         return None;
+    }
+    let last = at(points.len() - 1);
+    if along >= last.0 {
+        return Some(last.1);
     }
     let pieces = (points.len() - 1) / 3;
     let mut chosen = None;
@@ -1235,7 +1241,7 @@ mod tests {
 
     #[test]
     fn every_preset_is_a_chain_from_the_first_key_to_the_second() {
-        assert_eq!(crate::GRAPH_PRESETS.len(), 26);
+        assert_eq!(crate::GRAPH_PRESETS.len(), 27);
         for preset in crate::GRAPH_PRESETS {
             let graph = KeyframeGraph::of("g", preset);
             let points = &graph.graph_points;
@@ -1251,6 +1257,41 @@ mod tests {
                 preset.name
             );
         }
+    }
+
+    #[test]
+    fn a_hold_graph_keeps_the_earlier_value_until_its_key_then_jumps() {
+        let mut segment = segment();
+        put_key(&mut segment, "KFTypePositionX", Micros(0), 0.0);
+        put_key(&mut segment, "KFTypePositionX", Micros(1_000), 1.0);
+        put_key(&mut segment, "KFTypePositionX", Micros(3_000), -1.0);
+        let hold = crate::GRAPH_PRESETS
+            .iter()
+            .find(|preset| preset.name == crate::HOLD)
+            .unwrap();
+        let graphs = [KeyframeGraph::of("hold", hold)];
+        segment.common_keyframes[0].keyframe_list[1].graph_id = "hold".to_owned();
+        segment.common_keyframes[0].keyframe_list[2].graph_id = "hold".to_owned();
+        // Times are on the timeline; the clip starts at 1000.
+        let x = |offset: i64| {
+            clip_at(&segment, &graphs, Micros(1_000 + offset))
+                .unwrap()
+                .0
+                .transform
+                .x
+        };
+        assert_eq!(x(0), 0.0);
+        assert_eq!(x(500), 0.0);
+        assert_eq!(x(999), 0.0);
+        // On the key it is the key's value, and it holds to the next.
+        assert_eq!(x(1_000), 1.0);
+        assert_eq!(x(2_000), 1.0);
+        assert_eq!(x(2_999), 1.0);
+        assert_eq!(x(3_000), -1.0);
+        assert_eq!(x(3_500), -1.0);
+        // The hold's chain ends on its last value, so the key lands.
+        assert_eq!(graph_ease(&graphs[0].graph_points, 0.999_999), Some(0.0));
+        assert_eq!(graph_ease(&graphs[0].graph_points, 1.0), Some(1.0));
     }
 
     #[test]

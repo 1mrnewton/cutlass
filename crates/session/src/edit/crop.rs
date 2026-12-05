@@ -37,7 +37,7 @@ pub fn set_crop(draft: &mut Draft, segment_id: &SegmentId, crop: Crop) -> Result
         return Ok(());
     }
     if draft.materials.get(material_id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(material_id.as_str()));
     }
     draft.materials.videos.push(MaterialVideo {
         id: material_id,
@@ -148,7 +148,7 @@ mod tests {
                 }],
             )
             .unwrap_err();
-        assert_eq!(error, EditError::DuplicateMaterial);
+        assert_eq!(error, EditError::duplicate_material("tone"));
         assert!(
             session
                 .draft()

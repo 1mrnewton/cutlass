@@ -22,7 +22,7 @@ pub fn add_adjustment(
     target: TimeRange,
 ) -> Result<(), EditError> {
     if material_id.is_empty() || draft.materials.get(material_id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(material_id.as_str()));
     }
     if let Some(track) = draft.tracks.iter().find(|track| &track.id == track_id) {
         if !matches!(track.kind, TrackType::Adjust) {
@@ -56,7 +56,7 @@ pub fn add_filter(
 ) -> Result<(), EditError> {
     let look = bundled_look(filter_id).ok_or(EditError::UnknownEffect)?;
     if material_id.is_empty() || draft.materials.get(material_id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(material_id.as_str()));
     }
     if let Some(track) = draft.tracks.iter().find(|track| &track.id == track_id) {
         if !matches!(track.kind, TrackType::Filter) {
@@ -142,7 +142,7 @@ pub fn set_adjust(
         return Ok(());
     }
     if material_id.is_empty() || draft.materials.get(material_id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(material_id.as_str()));
     }
     draft.materials.effects.push(MaterialEffect {
         kind: key.kind().to_owned(),
@@ -244,7 +244,7 @@ mod tests {
                 &MaterialId::new("adj"),
                 TimeRange::new(600_000, 1),
             ),
-            Err(EditError::DuplicateMaterial)
+            Err(EditError::DuplicateMaterial { id }) if id.as_str() == "adj"
         ));
     }
 
@@ -322,7 +322,7 @@ mod tests {
         ));
         assert!(matches!(
             set_adjust(&mut draft, &a, &MaterialId::new(""), "hue", 0.5),
-            Err(EditError::DuplicateMaterial)
+            Err(EditError::DuplicateMaterial { id }) if id.is_empty()
         ));
         let mut sound = Track::main("s");
         sound.kind = TrackType::Audio;

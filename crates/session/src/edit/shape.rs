@@ -96,7 +96,7 @@ fn put_shape(
     at: [f64; 2],
 ) -> Result<(), EditError> {
     if shape.id.is_empty() || draft.materials.get(shape.id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(shape.id.as_str()));
     }
     if let Some(track) = draft.tracks.iter().find(|track| &track.id == track_id) {
         if !matches!(track.kind, TrackType::Sticker) {

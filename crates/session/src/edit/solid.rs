@@ -20,7 +20,7 @@ pub fn add_color(
 ) -> Result<(), EditError> {
     let packed = packed(color).ok_or(EditError::SolidColor)?;
     if material_id.is_empty() || draft.materials.get(material_id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(material_id.as_str()));
     }
     if let Some(track) = draft.tracks.iter().find(|track| &track.id == track_id) {
         if !matches!(track.kind, TrackType::Video) {
@@ -112,7 +112,7 @@ mod tests {
         add(&mut draft, &main, "c", "c-m", "#ffffff").unwrap();
         assert_eq!(
             add(&mut draft, &main, "e", "c-m", "#ffffff"),
-            Err(EditError::DuplicateMaterial)
+            Err(EditError::duplicate_material("c-m"))
         );
         assert_eq!(draft.materials.material_colors.len(), 1);
     }

@@ -34,10 +34,10 @@ pub fn extract_audio(
         return Err(EditError::AlreadyExtracted);
     }
     if segment_id.as_str().is_empty() {
-        return Err(EditError::DuplicateSegment);
+        return Err(EditError::duplicate_segment(segment_id.as_str()));
     }
     if material_id.as_str().is_empty() || draft.materials.get(material_id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(material_id.as_str()));
     }
     if draft.tracks.iter().any(|track| {
         track
@@ -45,7 +45,7 @@ pub fn extract_audio(
             .iter()
             .any(|segment| &segment.id == segment_id)
     }) {
-        return Err(EditError::DuplicateSegment);
+        return Err(EditError::duplicate_segment(segment_id.as_str()));
     }
     let carried = carried_refs(draft, &source);
     let duration = video.duration;

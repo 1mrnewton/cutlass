@@ -163,7 +163,7 @@ fn own_row(
     }
     let id = MaterialId::new(format!("{}:animations", segment.id.as_str()));
     if draft.materials.get(id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(id.as_str()));
     }
     let row = match current {
         Some(old) => {

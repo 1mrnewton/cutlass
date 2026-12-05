@@ -205,7 +205,7 @@ pub fn set_letterbox(
         return Err(EditError::MissingMaterial);
     }
     if draft.materials.get(canvas_id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(canvas_id.as_str()));
     }
     draft.materials.canvases.push(MaterialCanvas {
         id: canvas_id.clone(),
@@ -282,7 +282,7 @@ pub fn set_letterbox_blur(
         return Err(EditError::MissingMaterial);
     }
     if draft.materials.get(canvas_id.as_str()).is_some() {
-        return Err(EditError::DuplicateMaterial);
+        return Err(EditError::duplicate_material(canvas_id.as_str()));
     }
     draft.materials.canvases.push(MaterialCanvas {
         id: canvas_id.clone(),

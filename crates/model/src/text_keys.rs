@@ -176,7 +176,7 @@ impl TextStyleKey {
     #[must_use]
     pub fn range(self) -> &'static str {
         match self {
-            Self::Size => "above 0, up to 512 (pixels)",
+            Self::Size => "above 0, up to 2048 (pixels)",
             Self::LetterSpacing => {
                 "-1 to 4 (a share of the text size added before each letter but a line's first: 0.1 is a tenth of the size)"
             }

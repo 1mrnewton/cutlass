@@ -789,6 +789,8 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetSpace { .. } => "set_space",
         Request::SetPivotDepth { .. } => "set_pivot_depth",
         Request::SetHideBack { .. } => "set_hide_back",
+        Request::SetThickness { .. } => "set_thickness",
+        Request::SetBend { .. } => "set_bend",
         Request::AddFilter { .. } => "add_filter",
         Request::SetHsl { .. } => "set_hsl",
         Request::SetCurve { .. } => "set_curve",

@@ -77,6 +77,34 @@ pub struct Space {
     /// mirrored.
     #[serde(default, skip_serializing_if = "is_false")]
     pub hide_back: bool,
+    /// How thick the card is, back from its face, in half canvas widths at
+    /// the clip's scale 1 (it grows with the clip): above 0 the card is a
+    /// slab whose sides show as it turns, its back a face of its own.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub thickness: f64,
+    /// The colour of a thick card's sides, and of its back when that is
+    /// hidden, as `#rrggbb`; empty is a mid grey.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub edge: String,
+    /// Degrees the card curls across its width about its vertical middle
+    /// line, as a page rolls: positive takes its sides away from the
+    /// viewer, negative toward; 360 rolls it into a tube.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub bend: f64,
+    /// How far a wave across the canvas pushes the card toward the viewer,
+    /// in half canvas widths: each point of the card moves by
+    /// `wave × sin(360° × x / wave_length + wave_phase)`, `x` its place
+    /// across the canvas from the middle in half widths. The wave belongs
+    /// to the canvas, not the card, so a row of cards with the same wave
+    /// meets at its edges as one ribbon.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub wave: f64,
+    /// The wave's length in half canvas widths; 0 reads as 1.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub wave_length: f64,
+    /// Where the wave starts, in degrees; keying it runs the wave along.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub wave_phase: f64,
     /// Keys this model does not name.
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
@@ -111,6 +139,23 @@ impl Space {
         [-d * cos_x * sin_y, -d * sin_x, d - d * cos_x * cos_y]
     }
 
+    /// Whether the card is more than a flat plane: thick, bent or waved.
+    #[must_use]
+    pub fn is_solid(&self) -> bool {
+        self.thickness != 0.0 || self.bend != 0.0 || self.wave != 0.0
+    }
+
+    /// The wave's length in half canvas widths: 1 when unset or not a
+    /// length.
+    #[must_use]
+    pub fn wave_span(&self) -> f64 {
+        if self.wave_length.is_finite() && self.wave_length > 0.0 {
+            self.wave_length
+        } else {
+            1.0
+        }
+    }
+
     /// Off with nothing set: left out of the stored clip.
     #[must_use]
     pub fn is_flat(&self) -> bool {
@@ -120,6 +165,12 @@ impl Space {
             && self.rotation_y == 0.0
             && self.pivot_z == 0.0
             && !self.hide_back
+            && self.thickness == 0.0
+            && self.edge.is_empty()
+            && self.bend == 0.0
+            && self.wave == 0.0
+            && self.wave_length == 0.0
+            && self.wave_phase == 0.0
             && self.rest.is_empty()
     }
 }
@@ -235,6 +286,12 @@ mod tests {
                 rotation_y: -30.0,
                 pivot_z: -0.8,
                 hide_back: true,
+                thickness: 0.05,
+                edge: "#203040".into(),
+                bend: 40.0,
+                wave: 0.1,
+                wave_length: 0.75,
+                wave_phase: 90.0,
                 rest: Map::new(),
             };
             clip.space.rest.insert("later".into(), Value::from(3));
@@ -242,6 +299,12 @@ mod tests {
             assert_eq!(json["space"]["rotation_y"], -30.0);
             assert_eq!(json["space"]["pivot_z"], -0.8);
             assert_eq!(json["space"]["hide_back"], true);
+            assert_eq!(json["space"]["thickness"], 0.05);
+            assert_eq!(json["space"]["edge"], "#203040");
+            assert_eq!(json["space"]["bend"], 40.0);
+            assert_eq!(json["space"]["wave"], 0.1);
+            assert_eq!(json["space"]["wave_length"], 0.75);
+            assert_eq!(json["space"]["wave_phase"], 90.0);
             assert_eq!(json["space"]["later"], 3);
             let back: Clip = serde_json::from_value(json).unwrap();
             assert_eq!(back, clip);

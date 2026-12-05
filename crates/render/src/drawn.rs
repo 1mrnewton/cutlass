@@ -51,6 +51,8 @@ pub(crate) const DRAWN: &str = concat!(
     "\n",
     include_str!("../shaders/effects/drawn/particles/sparks.wgsl"),
     "\n",
+    include_str!("../shaders/effects/drawn/particles/emitter.wgsl"),
+    "\n",
     include_str!("../shaders/effects/drawn/air/fog.wgsl"),
     "\n",
     include_str!("../shaders/effects/drawn/air/smoke.wgsl"),

@@ -1,0 +1,156 @@
+{
+  "version": 6,
+  "id": "pattern",
+  "name": "Pattern",
+  "category": "Distort",
+  "preview": "flowers",
+  "poster": 0.5,
+  "controls": [
+    {
+      "id": "x",
+      "name": "Tile across",
+      "default": 0.5,
+      "min": -0.5,
+      "max": 1.5,
+      "unit": "percent",
+      "set": [
+        [
+          0,
+          "x"
+        ]
+      ]
+    },
+    {
+      "id": "y",
+      "name": "Tile down",
+      "default": 0.5,
+      "min": -0.5,
+      "max": 1.5,
+      "unit": "percent",
+      "set": [
+        [
+          0,
+          "y"
+        ]
+      ]
+    },
+    {
+      "id": "cell",
+      "name": "Tile size",
+      "default": 0.2,
+      "min": 0.005,
+      "max": 1,
+      "unit": "percent",
+      "set": [
+        [
+          0,
+          "cell"
+        ]
+      ]
+    },
+    {
+      "id": "scale",
+      "name": "Scale",
+      "default": 1,
+      "min": 0.05,
+      "max": 8,
+      "unit": "times",
+      "set": [
+        [
+          0,
+          "scale"
+        ]
+      ]
+    },
+    {
+      "id": "offset_x",
+      "name": "Slide across",
+      "default": 0,
+      "min": -1000,
+      "max": 1000,
+      "set": [
+        [
+          0,
+          "offset_x"
+        ]
+      ]
+    },
+    {
+      "id": "offset_y",
+      "name": "Slide down",
+      "default": 0,
+      "min": -1000,
+      "max": 1000,
+      "set": [
+        [
+          0,
+          "offset_y"
+        ]
+      ]
+    },
+    {
+      "id": "turn",
+      "name": "Random turns",
+      "default": 0,
+      "min": 0,
+      "max": 1,
+      "unit": "percent",
+      "set": [
+        [
+          0,
+          "turn"
+        ]
+      ]
+    },
+    {
+      "id": "seed",
+      "name": "Seed",
+      "default": 1,
+      "min": 0,
+      "max": 1000,
+      "set": [
+        [
+          0,
+          "seed"
+        ]
+      ]
+    },
+    {
+      "id": "angle",
+      "name": "Angle",
+      "default": 0,
+      "min": -180,
+      "max": 180,
+      "unit": "degrees",
+      "set": [
+        [
+          0,
+          "angle"
+        ]
+      ]
+    },
+    {
+      "id": "amount",
+      "name": "Mix",
+      "default": 1,
+      "min": 0,
+      "max": 1,
+      "unit": "percent",
+      "set": [
+        [
+          0,
+          "amount"
+        ]
+      ]
+    }
+  ],
+  "passes": [
+    {
+      "block": "pattern",
+      "params": {
+        "amount": 1,
+        "cell": 0.2
+      }
+    }
+  ]
+}

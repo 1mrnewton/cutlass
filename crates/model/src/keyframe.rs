@@ -90,6 +90,15 @@ pub fn clip_at(
     if let Some(value) = sample(groups, graphs, &[ROTATION_Y_KEY], offset)? {
         clip.space.rotation_y = value;
     }
+    if let Some(value) = sample(groups, graphs, &[BEND_KEY], offset)? {
+        clip.space.bend = value;
+    }
+    if let Some(value) = sample(groups, graphs, &[WAVE_KEY], offset)? {
+        clip.space.wave = value;
+    }
+    if let Some(value) = sample(groups, graphs, &[WAVE_PHASE_KEY], offset)? {
+        clip.space.wave_phase = value;
+    }
     let both = sample(groups, graphs, &["KFTypeScale"], offset)?;
     if uniform.on {
         let value = match both {
@@ -463,6 +472,14 @@ pub const ROTATION_X_KEY: &str = "KFTypeRotationX";
 pub const ROTATION_Y_KEY: &str = "KFTypeRotationY";
 /// Each part of a 3D pose that keys on its own.
 pub const SPACE_KEYS: [&str; 3] = [POSITION_Z_KEY, ROTATION_X_KEY, ROTATION_Y_KEY];
+/// A card's curl across its width ([`crate::Space::bend`]).
+pub const BEND_KEY: &str = "KFTypeBend";
+/// How far the canvas wave pushes a card ([`crate::Space::wave`]).
+pub const WAVE_KEY: &str = "KFTypeWave";
+/// Where the canvas wave starts ([`crate::Space::wave_phase`]).
+pub const WAVE_PHASE_KEY: &str = "KFTypeWavePhase";
+/// Each part of a card's bend and wave that keys on its own.
+pub const BEND_KEYS: [&str; 3] = [BEND_KEY, WAVE_KEY, WAVE_PHASE_KEY];
 
 /// Whether `segment` has a key on any of `names`.
 #[must_use]
@@ -535,6 +552,7 @@ pub const MASK_ROUND_KEYS: [&str; 1] = ["KFTypeCommonMaskRoundCorner"];
 pub fn is_pose_key(property: &str) -> bool {
     POSE_KEYS.contains(&property)
         || SPACE_KEYS.contains(&property)
+        || BEND_KEYS.contains(&property)
         || matches!(property, ALPHA_KEY | "alpha" | "rotation" | "KFTypeScale")
 }
 
@@ -1071,6 +1089,29 @@ mod tests {
             .chain(&SPACE_KEYS)
         {
             assert!(is_pose_key(name), "{name}");
+            assert!(is_keyable(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_card_keys_its_bend_and_wave_and_keeps_its_thickness() {
+        let mut segment = segment();
+        segment.clip.space.thickness = 0.04;
+        segment.clip.space.wave_length = 0.5;
+        put_key(&mut segment, BEND_KEY, Micros(0), 0.0);
+        put_key(&mut segment, BEND_KEY, Micros(2_000), 90.0);
+        put_key(&mut segment, WAVE_KEY, Micros(0), 0.2);
+        put_key(&mut segment, WAVE_PHASE_KEY, Micros(0), 0.0);
+        put_key(&mut segment, WAVE_PHASE_KEY, Micros(2_000), 360.0);
+        // Halfway: the segment starts at 1 000.
+        let (clip, _) = clip_at(&segment, &[], Micros(2_000)).unwrap();
+        assert_eq!(clip.space.bend, 45.0);
+        assert_eq!(clip.space.wave, 0.2);
+        assert_eq!(clip.space.wave_phase, 180.0);
+        assert_eq!(clip.space.thickness, 0.04, "unkeyed: the stored value");
+        assert_eq!(clip.space.wave_length, 0.5);
+        assert!(clip.space.is_solid());
+        for name in BEND_KEYS {
             assert!(is_keyable(name), "{name}");
         }
     }

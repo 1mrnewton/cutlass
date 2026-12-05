@@ -144,6 +144,8 @@ fn edit_cause(error: &EditError) -> String {
         EditError::ClosedTemplate => "a template stays one clip".to_owned(),
         EditError::Angle => "the rotation is not a finite number of degrees".to_owned(),
         EditError::Space => "the depth or a tilt is not a finite number".to_owned(),
+        EditError::Solid => "the thickness, bend or wave is not one a card can take".to_owned(),
+        EditError::EdgeColor => "the edge colour is not written #rrggbb".to_owned(),
         EditError::Lens => "the lens is not a finite length above 0 mm".to_owned(),
         EditError::Focus => {
             "the focus is not a finite depth, or the blur is not from 0 to 1".to_owned()

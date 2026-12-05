@@ -6,6 +6,7 @@ fn spark_flight(v0: vec2<f32>, age: f32, drag: f32, gravity: f32) -> vec2<f32> {
 }
 
 // amount, time, seed, x | y, count, speed, gravity | life, aim, fan, every
+// | hue
 fn sparks(uv: vec2<f32>) -> vec4<f32> {
     let c = fetch(uv);
     if (fx.a.x <= 0.0) {
@@ -47,11 +48,14 @@ fn sparks(uv: vec2<f32>) -> vec4<f32> {
         let left = 1.0 - age / lives;
         let glow = exp(-d * d / (0.0000035 + 0.000004 * h2.y)) * (0.35 + 0.65 * along);
         // Hot at first, then cooling from white through yellow to red.
-        let heat = mix(vec3<f32>(1.0, 0.25, 0.04), vec3<f32>(1.0, 0.85, 0.6), smoothstep(0.15, 0.7, left));
+        let heat = turned_hue(
+            mix(vec3<f32>(1.0, 0.25, 0.04), vec3<f32>(1.0, 0.85, 0.6), smoothstep(0.15, 0.7, left)),
+            fx.d.x,
+        );
         light = light + heat * glow * smoothstep(0.0, 0.25, left) * 1.6;
     }
     // The flash at the point of the burst.
     let flash = exp(-since * 14.0) * exp(-dot(p, p) / 0.0015);
-    light = light + vec3<f32>(1.0, 0.8, 0.5) * flash;
+    light = light + turned_hue(vec3<f32>(1.0, 0.8, 0.5), fx.d.x) * flash;
     return screened(c, light * fx.a.x);
 }

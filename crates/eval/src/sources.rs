@@ -104,8 +104,14 @@ pub(crate) fn solid_cards(
             };
             // A flat one in a frameless compound fills the compound's
             // canvas, as it fills the canvas anywhere else.
+            let animated = cutlass_model::animated_at(draft, segment, time);
+            // A bent or waved card is cut into strips of whole columns.
+            let solid = segment.clip.space.on
+                && animated
+                    .as_ref()
+                    .is_some_and(|(clip, _)| clip.space.is_solid());
             let transform = if segment.clip.space.on {
-                cutlass_model::animated_at(draft, segment, time).and_then(|(clip, uniform)| {
+                animated.and_then(|(clip, uniform)| {
                     crate::media::posed_transform(draft, time, &clip, &uniform, width, height)
                 })
             } else {
@@ -120,7 +126,12 @@ pub(crate) fn solid_cards(
             // The canvas's shape in whole pixels as small as it goes,
             // fitted to the canvas as any picture is.
             let shared = gcd(width, height).max(1);
-            let (w, h) = (width / shared, height / shared);
+            let (mut w, mut h) = (width / shared, height / shared);
+            // A solid card has columns enough for its strips.
+            if solid && w < SOLID_COLUMNS {
+                let times = SOLID_COLUMNS.div_ceil(w.max(1));
+                (w, h) = (w.saturating_mul(times), h.saturating_mul(times));
+            }
             let Ok(raster) = cutlass_generated::fill(w, h, packed) else {
                 continue;
             };
@@ -134,6 +145,9 @@ pub(crate) fn solid_cards(
     }
     layers
 }
+
+/// The fewest columns a thick, bent or waved colour card is drawn with.
+const SOLID_COLUMNS: u32 = 64;
 
 const fn gcd(mut a: u32, mut b: u32) -> u32 {
     while b != 0 {

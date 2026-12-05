@@ -46,7 +46,7 @@ pub use animation::{
 pub use bin::{BinFolder, BinLink, BinPath, VirtualStore};
 pub use camera::{
     CAMERA_BLUR_KEY, CAMERA_FOCUS_KEY, CAMERA_LENS_KEY, CameraAt, CameraFocus, LENT_CAMERA_ROW,
-    blades_at, camera_at, camera_of, camera_pose, focus_at, focus_of, lend_camera,
+    blades_at, camera_at, camera_of, camera_pose, focus_at, focus_of, lend_camera, orbited,
 };
 pub use camera_preset::{
     CAMERA_PRESETS, CAMERA_REACH, CameraMotion, CameraMove, CameraPreset, camera_preset,
@@ -62,17 +62,18 @@ pub use graphs::{GRAPH_PRESETS, GraphPreset, HOLD};
 pub use group::GroupPose;
 pub use id::{DraftId, MaterialId, SegmentId, TrackId};
 pub use keyframe::{
-    ADJUST_KEYS, ALPHA_KEY, CANVAS_COLOR_KEYS, CHROMA_SHADOW_KEYS, CHROMA_STRENGTH_KEYS,
-    CommonKeyframe, CommonKeyframeGroup, EFFECT_CONTROL_PREFIX, FILTER_STRENGTH_KEYS, GraphPoint,
-    HSL_KEYS, KeyframeGraph, LUT_STRENGTH_KEYS, MASK_FEATHER_KEYS, MASK_KEY_MARK, MASK_KEYS,
-    MASK_POSITION_KEYS, MASK_ROTATION_KEYS, MASK_ROUND_KEYS, MASK_SIZE_KEYS,
-    MOTION_BLUR_BLEND_KEYS, MOTION_BLUR_LENGTH_KEYS, OPACITY_KEYS, POSE_KEYS, POSITION_KEYS,
-    POSITION_Z_KEY, RELIGHT_ANGLE_KEYS, RELIGHT_COLOR_KEYS, RELIGHT_STRENGTH_KEYS, ROTATION_KEYS,
-    ROTATION_X_KEY, ROTATION_Y_KEY, SCALE_KEYS, SPACE_KEYS, TEXT_COLOR_KEYS, VOLUME_KEY,
-    WHEEL_KEYS, add_keys, add_keys_where, clip_at, effect_control_id, effect_control_key, has_keys,
-    hex_color_at, is_keyable, is_pose_key, is_unit_colour_key, key_offsets, key_offsets_where,
-    mask_key, mask_key_parts, motion_blur_at, put_key, relight_at, remove_keys, remove_keys_where,
-    sample, shift_keys, text_color_at,
+    ADJUST_KEYS, ALPHA_KEY, BEND_KEY, BEND_KEYS, CANVAS_COLOR_KEYS, CHROMA_SHADOW_KEYS,
+    CHROMA_STRENGTH_KEYS, CommonKeyframe, CommonKeyframeGroup, EFFECT_CONTROL_PREFIX,
+    FILTER_STRENGTH_KEYS, GraphPoint, HSL_KEYS, KeyframeGraph, LUT_STRENGTH_KEYS,
+    MASK_FEATHER_KEYS, MASK_KEY_MARK, MASK_KEYS, MASK_POSITION_KEYS, MASK_ROTATION_KEYS,
+    MASK_ROUND_KEYS, MASK_SIZE_KEYS, MOTION_BLUR_BLEND_KEYS, MOTION_BLUR_LENGTH_KEYS, OPACITY_KEYS,
+    POSE_KEYS, POSITION_KEYS, POSITION_Z_KEY, RELIGHT_ANGLE_KEYS, RELIGHT_COLOR_KEYS,
+    RELIGHT_STRENGTH_KEYS, ROTATION_KEYS, ROTATION_X_KEY, ROTATION_Y_KEY, SCALE_KEYS, SPACE_KEYS,
+    TEXT_COLOR_KEYS, VOLUME_KEY, WAVE_KEY, WAVE_PHASE_KEY, WHEEL_KEYS, add_keys, add_keys_where,
+    clip_at, effect_control_id, effect_control_key, has_keys, hex_color_at, is_keyable,
+    is_pose_key, is_unit_colour_key, key_offsets, key_offsets_where, mask_key, mask_key_parts,
+    motion_blur_at, put_key, relight_at, remove_keys, remove_keys_where, sample, shift_keys,
+    text_color_at,
 };
 pub use linkage::{KindSwitches, LinkageSettings, linkage_from_biz};
 pub use materials::{

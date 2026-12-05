@@ -879,8 +879,36 @@ pub enum Request {
     /// Put the point a clip in 3D tilts and turns about `depth` toward the
     /// viewer from the card, in half canvas widths: 0 is the card's own
     /// pivot, and a negative depth a point behind it, round which a turn
-    /// swings the card as a carousel's cards go round. Not on a camera.
+    /// swings the card as a carousel's cards go round. On a camera it is
+    /// the point it turns about, `depth` along z from it before it turns
+    /// (negative ahead of it), so it orbits that point instead of turning
+    /// about its eye.
     SetPivotDepth { segment_id: SegmentId, depth: f64 },
+    /// Make a clip in 3D a slab `thickness` half canvas widths deep at its
+    /// scale 1, from 0 (a flat card, the default) to 1, its sides (and its
+    /// back when that is hidden) `edge`, `#rrggbb`, or a mid grey when
+    /// empty. Not on a camera.
+    SetThickness {
+        segment_id: SegmentId,
+        thickness: f64,
+        #[serde(default)]
+        edge: String,
+    },
+    /// Curl a clip in 3D `bend` degrees across its width (positive takes
+    /// its sides away from the viewer) and push it toward the viewer by a
+    /// wave across the canvas, `wave` half canvas widths high and
+    /// `wave_length` long (0 reads as 1) starting at `wave_phase` degrees,
+    /// so a row of cards with one wave is one ribbon. Not on a camera.
+    SetBend {
+        segment_id: SegmentId,
+        bend: f64,
+        #[serde(default)]
+        wave: f64,
+        #[serde(default)]
+        wave_length: f64,
+        #[serde(default)]
+        wave_phase: f64,
+    },
     /// Leave a clip in 3D out while the camera sees its back (`hide`), or
     /// draw its back mirrored as before. Not on a camera.
     SetHideBack { segment_id: SegmentId, hide: bool },

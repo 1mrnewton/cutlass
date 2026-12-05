@@ -18026,6 +18026,40 @@ mod tests {
         desktop.undo().unwrap();
         assert!((desktop.clip_space().unwrap().tilt - 50.0).abs() < 1e-6);
         assert_eq!(stored(&desktop).pivot_z, -0.5);
+        // A body: thick with dark sides, then bent and waved, each one
+        // undo step; a refused thickness leaves it.
+        desktop.set_clip_thickness(0.04, "#202020").unwrap();
+        assert_eq!(
+            (stored(&desktop).thickness, stored(&desktop).edge.as_str()),
+            (0.04, "#202020")
+        );
+        assert_eq!(desktop.clip_space().unwrap().edge, Some([32, 32, 32]));
+        assert!(desktop.set_clip_thickness(-1.0, "").is_err());
+        assert_eq!(stored(&desktop).thickness, 0.04);
+        desktop.set_clip_bend(45.0).unwrap();
+        desktop.set_clip_wave(0.1).unwrap();
+        desktop.set_clip_wave_length(0.5).unwrap();
+        desktop.set_clip_wave_phase(90.0).unwrap();
+        let space = stored(&desktop);
+        assert_eq!(
+            [space.bend, space.wave, space.wave_length, space.wave_phase],
+            [45.0, 0.1, 0.5, 90.0]
+        );
+        desktop.undo().unwrap();
+        assert_eq!(stored(&desktop).wave_phase, 0.0);
+        desktop.redo().unwrap();
+        // Keyed bend: a key here, another later; between them, halfway,
+        // the stored bend untouched.
+        desktop
+            .toggle_setting_key(super::KeyedSetting::Bend)
+            .unwrap();
+        desktop.seek(Micros(3_000_000));
+        desktop.set_clip_bend(85.0).unwrap();
+        desktop.seek(Micros(2_500_000));
+        let bend = desktop.clip_space().unwrap().bend;
+        assert!(bend > 45.0 && bend < 85.0, "{bend}");
+        assert_eq!(stored(&desktop).bend, 45.0);
+        assert!(desktop.set_clip_bend(f64::NAN).is_err());
         // A camera has its own panel, not this one.
         desktop.add_camera("camera:cutlass-camera-push-in").unwrap();
         assert_eq!(desktop.clip_space(), None);
@@ -18118,6 +18152,41 @@ mod tests {
         desktop.set_camera_pan(8.0).unwrap();
         let turned = backdrop_scale(&desktop);
         assert!(turned > aside * 1.01, "{aside} {turned}");
+    }
+
+    #[test]
+    fn the_camera_panel_orbits_a_point_ahead_and_turns_about_its_eye_again() {
+        let temp = Temp::new();
+        let mut desktop = camera_desktop(&temp);
+        assert_eq!(desktop.camera().unwrap().orbit, 0.0);
+        let reach = cutlass_model::CAMERA_REACH;
+        desktop.set_camera_orbit(reach).unwrap();
+        assert_eq!(desktop.camera().unwrap().orbit, reach);
+        let camera = desktop.selected().cloned().unwrap();
+        let stored = |desktop: &Shell| {
+            desktop
+                .draft()
+                .unwrap()
+                .tracks
+                .iter()
+                .flat_map(|track| &track.segments)
+                .find(|segment| segment.id == camera)
+                .unwrap()
+                .clip
+                .space
+                .pivot_z
+        };
+        assert_eq!(stored(&desktop), -reach);
+        // A distance behind the camera is refused and changes nothing.
+        assert!(desktop.set_camera_orbit(-1.0).is_err());
+        assert!(desktop.set_camera_orbit(f64::NAN).is_err());
+        assert_eq!(stored(&desktop), -reach);
+        // One undo step each way.
+        desktop.undo().unwrap();
+        assert_eq!(desktop.camera().unwrap().orbit, 0.0);
+        desktop.redo().unwrap();
+        desktop.set_camera_orbit(0.0).unwrap();
+        assert_eq!(stored(&desktop), 0.0);
     }
 
     #[test]

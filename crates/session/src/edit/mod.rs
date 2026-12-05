@@ -184,6 +184,12 @@ pub enum EditError {
     Angle,
     /// A clip's depth or tilt is not a finite number.
     Space,
+    /// A card's thickness is below 0 or past [`camera::MAX_THICKNESS`], or
+    /// its bend or wave is not a finite number, or its wave's length is
+    /// below 0.
+    Solid,
+    /// A card's edge colour is not written `#rrggbb`.
+    EdgeColor,
     /// A camera's lens is not a finite length above 0 mm.
     Lens,
     /// A camera's focus is not a finite depth, or its blur is not from 0
@@ -498,6 +504,10 @@ impl std::fmt::Display for EditError {
             Self::MainTrack => "the main track cannot be removed",
             Self::Angle => "the rotation is not a finite number of degrees",
             Self::Space => "the depth or a tilt is not a finite number",
+            Self::Solid => {
+                "the thickness is not from 0 to 1, or the bend or wave is not a finite number, or the wave length is below 0"
+            }
+            Self::EdgeColor => "the edge colour is not written #rrggbb",
             Self::Lens => "the lens is not a finite length above 0 mm",
             Self::Focus => "the focus is not a finite depth, or the blur is not from 0 to 1",
             Self::Blades => "the iris is not round (0) or 3 to 9 blades",
@@ -1294,6 +1304,18 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
         Request::SetPivotDepth { segment_id, depth } => {
             camera::set_pivot_depth(draft, segment_id, *depth)
         }
+        Request::SetThickness {
+            segment_id,
+            thickness,
+            edge,
+        } => camera::set_thickness(draft, segment_id, *thickness, edge),
+        Request::SetBend {
+            segment_id,
+            bend,
+            wave,
+            wave_length,
+            wave_phase,
+        } => camera::set_bend(draft, segment_id, [*bend, *wave, *wave_length, *wave_phase]),
         Request::SetHideBack { segment_id, hide } => {
             camera::set_hide_back(draft, segment_id, *hide)
         }

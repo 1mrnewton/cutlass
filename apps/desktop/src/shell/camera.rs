@@ -23,6 +23,9 @@ pub struct CameraSettings {
     pub focus: CameraFocus,
     /// The blades of its iris: 0 for round, else 3 to 9.
     pub blades: u8,
+    /// How far ahead of it, in half canvas widths, the point it turns
+    /// about is: 0 turns it about its eye.
+    pub orbit: f64,
 }
 
 impl Shell {
@@ -46,6 +49,22 @@ impl Shell {
             pose: camera_pose(draft, segment, time)?,
             focus: focus_of(draft, segment, time)?,
             blades: material.blades,
+            orbit: -segment.clip.space.pivot_z,
+        })
+    }
+
+    /// Turn the camera round a point `distance` half canvas widths ahead
+    /// of it instead of about its eye (0). One undo step.
+    pub fn set_camera_orbit(&mut self, distance: f64) -> Result<(), ShellError> {
+        let segment_id = self.camera_segment()?;
+        if !distance.is_finite() || distance < 0.0 {
+            return Err(ShellError::Unavailable(
+                "an orbit is a distance ahead of the camera".to_owned(),
+            ));
+        }
+        self.apply(Request::SetPivotDepth {
+            segment_id,
+            depth: -distance,
         })
     }
 

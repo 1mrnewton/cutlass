@@ -1015,3 +1015,90 @@ fn a_frameless_compound_matches_on_both_paths() {
         green(&cut)
     );
 }
+
+/// The orange clip in 3D, turned `turn` degrees and tipped a little, as a
+/// slab `thickness` deep with `edge` sides, bent `bend` degrees and pushed
+/// by a wave `wave` high, its back hidden or not.
+fn solid(thickness: f64, edge: &str, [bend, wave, turn]: [f64; 3], hide: bool) -> Draft {
+    apply(
+        scene(),
+        &[
+            Request::SetSpace {
+                segment_id: clip(),
+                on: true,
+                z: 0.0,
+                rotation_x: 10.0,
+                rotation_y: turn,
+            },
+            Request::SetThickness {
+                segment_id: clip(),
+                thickness,
+                edge: edge.to_owned(),
+            },
+            Request::SetBend {
+                segment_id: clip(),
+                bend,
+                wave,
+                wave_length: 0.8,
+                wave_phase: 30.0,
+            },
+            Request::SetHideBack {
+                segment_id: clip(),
+                hide,
+            },
+        ],
+    )
+}
+
+#[test]
+fn a_thick_bent_or_waved_card_draws_the_same_on_both_paths() {
+    let Some(renderer) = renderer() else {
+        return;
+    };
+    for (label, draft, plane) in [
+        (
+            "thick and turned",
+            solid(0.2, "#3060c0", [0.0, 0.0, 50.0], false),
+            solid(0.0, "", [0.0, 0.0, 50.0], false),
+        ),
+        (
+            "thick and edge on",
+            solid(0.2, "", [0.0, 0.0, 90.0], false),
+            solid(0.0, "", [0.0, 0.0, 90.0], false),
+        ),
+        (
+            "thick, its back",
+            solid(0.1, "", [0.0, 0.0, 160.0], false),
+            solid(0.0, "", [0.0, 0.0, 160.0], false),
+        ),
+        (
+            "thick, its back hidden",
+            solid(0.1, "#ff0000", [0.0, 0.0, 160.0], true),
+            solid(0.0, "", [0.0, 0.0, 160.0], true),
+        ),
+        (
+            "bent",
+            solid(0.0, "", [120.0, 0.0, 20.0], false),
+            solid(0.0, "", [0.0, 0.0, 20.0], false),
+        ),
+        (
+            "waved",
+            solid(0.0, "", [0.0, 0.15, 0.0], false),
+            solid(0.0, "", [0.0, 0.0, 0.0], false),
+        ),
+        (
+            "thick and bent",
+            solid(0.1, "", [60.0, 0.0, 30.0], false),
+            solid(0.0, "", [0.0, 0.0, 30.0], false),
+        ),
+    ] {
+        let (gpu, cpu, sources) = both(&renderer, &draft, 0);
+        agree(label, &gpu, &cpu);
+        let (_, flat, plain) = both(&renderer, &plane, 0);
+        assert_ne!(cpu, flat, "{label} is not the plane");
+        assert!(
+            sources.len() > plain.len(),
+            "{label}: drawn as faces on the GPU"
+        );
+    }
+}

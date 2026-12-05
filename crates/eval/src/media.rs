@@ -43,6 +43,8 @@ use cutlass_picture::{CpuBytes, Picture, PictureSource, Sample, rgba_len};
 use crate::canvas::{Backdrop, cover, image_backdrop, over_backdrop, segment_backdrop};
 use crate::gpu::{GpuBackdrop, GpuLayer, GpuSource, YuvSamples};
 
+pub(crate) mod solid;
+
 /// Pictures each open clip decodes ahead of the time asked for.
 const READ_AHEAD: usize = 8;
 
@@ -627,6 +629,8 @@ pub(crate) struct Depth {
     swing: [f64; 3],
     /// Left out while the camera sees its back.
     hide_back: bool,
+    /// Its thickness, bend and wave.
+    solid: solid::Solid,
     /// The camera it is seen through.
     camera: Camera,
 }
@@ -827,13 +831,15 @@ pub(crate) fn picture_transform(
             cos_y,
             swing: clip.space.swing().map(|part| part * half),
             hide_back: clip.space.hide_back,
+            solid: solid::Solid::of(&clip.space, canvas_w),
             camera: Camera::of(camera, (canvas_w, canvas_h)),
         }
     });
     // At depth 0 with no tilt the default camera sees the clip as it is
-    // flat.
+    // flat, unless it is thick, bent or waved.
     let space = space.filter(|depth| {
-        !depth.camera.default
+        depth.solid.is_solid()
+            || !depth.camera.default
             || depth.z != 0.0
             || depth.sin_x != 0.0
             || depth.sin_y != 0.0
@@ -1603,8 +1609,9 @@ impl Placed<'_> {
             ),
             None => to_oriented,
         };
+        let placing = solid::Placing::of(self.transform, picture, (self.width, self.height))?;
         let placement = Placement {
-            to_picture: gpu_place(self.transform, picture, (self.width, self.height))?,
+            to_picture: placing.to_picture(),
             picture,
             to_oriented,
             oriented,
@@ -1640,7 +1647,7 @@ impl Placed<'_> {
                 passes.push(cut);
                 under = stroke;
             }
-            layers.push(upright_layer(source, passes, under, placement));
+            layers.extend(placing.layers(upright_layer(source, passes, under, placement)));
             return Some(layers);
         }
         let backdrop = match blur {
@@ -1654,11 +1661,11 @@ impl Placed<'_> {
             }),
             None => None,
         };
-        layers.push(GpuLayer {
+        layers.extend(placing.layers(GpuLayer {
             source,
             placement,
             backdrop,
-        });
+        }));
         Some(layers)
     }
 
@@ -2004,82 +2011,142 @@ pub(crate) fn gpu_place(
 /// pivot with y up; the card spun in its plane, tipped about its
 /// horizontal line, turned about its vertical one, and set where the flat
 /// clip's pivot would be, `z` toward the viewer; that seen by its
-/// camera; and all of it turned round, canvas to picture.
+/// camera; and all of it turned round, canvas to picture. A solid card
+/// (see [`solid`]) is placed by its plane here, back or not.
 fn space_place(
     transform: PictureTransform,
     depth: Depth,
     picture: (u32, u32),
     canvas: (u32, u32),
 ) -> Option<Projective> {
-    let (fw, fh) = transform.drawn_size(picture, canvas)?;
-    let (fw, fh) = (f64::from(fw), f64::from(fh));
-    let (pw, ph) = (f64::from(picture.0), f64::from(picture.1));
-    let (cw, ch) = (f64::from(canvas.0), f64::from(canvas.1));
-    if pw <= 0.0 || ph <= 0.0 {
+    let card = Card::of(transform, depth, picture, canvas)?;
+    let camera = depth.camera;
+    let a = camera.turned(card.a);
+    let b = camera.turned(card.b);
+    let t = camera.sees(card.t);
+    if depth.hide_back && !depth.solid.is_solid() && away(a, b, t) >= 0.0 {
         return None;
     }
-    let (ox, oy) = transform.pivot_in((fw, fh));
-    // Picture to card: u across, v down, flips first.
-    let (ku, cu) = if transform.flip_h {
-        (-fw / pw, fw / 2.0 - ox)
-    } else {
-        (fw / pw, -fw / 2.0 - ox)
-    };
-    let (kv, cv) = if transform.flip_v {
-        (fh / ph, -fh / 2.0 - oy)
-    } else {
-        (-fh / ph, fh / 2.0 - oy)
-    };
-    let [a, b, t] = transform.card(Some(depth), (ox, oy));
-    let hide_back = depth.hide_back;
-    // In a frameless compound, where the compound puts the card.
-    let [a, b, t] = match transform.pose {
-        Some(pose) => [pose.turn(a), pose.turn(b), pose.apply(t)],
-        None => [a, b, t],
-    };
-    // A point the camera sees at q in its own frame is drawn at
-    // (cw/2 + f qx / -qz, ch/2 - f qy / -qz): the card's point (x, y) is
-    // t + x a + y b in space, so q is the camera's t + x a + y b.
-    let camera = depth.camera;
-    let a = camera.turned(a);
-    let b = camera.turned(b);
-    let t = camera.sees(t);
-    // The card's front, a × b, faces the camera (at the origin of its own
-    // frame) when it points back toward it from the card.
-    let front = [
+    card.forward(a, b, t).inverse()
+}
+
+/// For the plane through `t` with edges `a` and `b`, all in the camera's
+/// frame: below 0 when the camera, at the frame's origin, sees its front
+/// (`a × b` points back toward it), and above when it sees its back.
+fn away(a: [f64; 3], b: [f64; 3], t: [f64; 3]) -> f64 {
+    let front = cross(a, b);
+    front[0] * t[0] + front[1] * t[1] + front[2] * t[2]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
         a[0] * b[1] - a[1] * b[0],
-    ];
-    if hide_back && front[0] * t[0] + front[1] * t[1] + front[2] * t[2] >= 0.0 {
-        return None;
+    ]
+}
+
+/// A clip in 3D before its camera: picture pixel `(u, v)` is the card's
+/// point `(ku u + cu, kv v + cv)`, in drawn pixels from its pivot with y
+/// up, and the card's point `(x, y)` is `t + x a + y b` in space, in
+/// canvas pixels from the canvas middle with y up and z toward the viewer.
+#[derive(Clone, Copy, Debug)]
+struct Card {
+    ku: f64,
+    cu: f64,
+    kv: f64,
+    cv: f64,
+    a: [f64; 3],
+    b: [f64; 3],
+    t: [f64; 3],
+    canvas: (f64, f64),
+    camera: Camera,
+}
+
+impl Card {
+    fn of(
+        transform: PictureTransform,
+        depth: Depth,
+        picture: (u32, u32),
+        canvas: (u32, u32),
+    ) -> Option<Self> {
+        let (fw, fh) = transform.drawn_size(picture, canvas)?;
+        let (fw, fh) = (f64::from(fw), f64::from(fh));
+        let (pw, ph) = (f64::from(picture.0), f64::from(picture.1));
+        let (cw, ch) = (f64::from(canvas.0), f64::from(canvas.1));
+        if pw <= 0.0 || ph <= 0.0 {
+            return None;
+        }
+        let (ox, oy) = transform.pivot_in((fw, fh));
+        // Picture to card: u across, v down, flips first.
+        let (ku, cu) = if transform.flip_h {
+            (-fw / pw, fw / 2.0 - ox)
+        } else {
+            (fw / pw, -fw / 2.0 - ox)
+        };
+        let (kv, cv) = if transform.flip_v {
+            (fh / ph, -fh / 2.0 - oy)
+        } else {
+            (-fh / ph, fh / 2.0 - oy)
+        };
+        let [a, b, t] = transform.card(Some(depth), (ox, oy));
+        // In a frameless compound, where the compound puts the card.
+        let [a, b, t] = match transform.pose {
+            Some(pose) => [pose.turn(a), pose.turn(b), pose.apply(t)],
+            None => [a, b, t],
+        };
+        Some(Self {
+            ku,
+            cu,
+            kv,
+            cv,
+            a,
+            b,
+            t,
+            canvas: (cw, ch),
+            camera: depth.camera,
+        })
     }
-    let f = camera.focal;
-    let seen = Projective([
-        -cw / 2.0 * a[2] + f * a[0],
-        -cw / 2.0 * b[2] + f * b[0],
-        -cw / 2.0 * t[2] + f * t[0],
-        -ch / 2.0 * a[2] - f * a[1],
-        -ch / 2.0 * b[2] - f * b[1],
-        -ch / 2.0 * t[2] - f * t[1],
-        -a[2],
-        -b[2],
-        -t[2],
-    ]);
-    let [m0, m1, m2, m3, m4, m5, m6, m7, m8] = seen.0;
-    // Then picture to card first.
-    let forward = Projective([
-        m0 * ku,
-        m1 * kv,
-        m0 * cu + m1 * cv + m2,
-        m3 * ku,
-        m4 * kv,
-        m3 * cu + m4 * cv + m5,
-        m6 * ku,
-        m7 * kv,
-        m6 * cu + m7 * cv + m8,
-    ]);
-    forward.inverse()
+
+    /// The point the camera sees at `(x, y)` on the plane through `t` with
+    /// edges `a` and `b`, all in the camera's frame, to the canvas.
+    fn seen(&self, a: [f64; 3], b: [f64; 3], t: [f64; 3]) -> Projective {
+        // A point the camera sees at q in its own frame is drawn at
+        // (cw/2 + f qx / -qz, ch/2 - f qy / -qz): the point (x, y) is
+        // t + x a + y b.
+        let (cw, ch) = self.canvas;
+        let f = self.camera.focal;
+        Projective([
+            -cw / 2.0 * a[2] + f * a[0],
+            -cw / 2.0 * b[2] + f * b[0],
+            -cw / 2.0 * t[2] + f * t[0],
+            -ch / 2.0 * a[2] - f * a[1],
+            -ch / 2.0 * b[2] - f * b[1],
+            -ch / 2.0 * t[2] - f * t[1],
+            -a[2],
+            -b[2],
+            -t[2],
+        ])
+    }
+
+    /// Picture pixels to the canvas for the card's own edges `a` and `b`
+    /// through `t`, in the camera's frame: [`Self::seen`] after picture to
+    /// card.
+    fn forward(&self, a: [f64; 3], b: [f64; 3], t: [f64; 3]) -> Projective {
+        let [m0, m1, m2, m3, m4, m5, m6, m7, m8] = self.seen(a, b, t).0;
+        let (ku, cu, kv, cv) = (self.ku, self.cu, self.kv, self.cv);
+        Projective([
+            m0 * ku,
+            m1 * kv,
+            m0 * cu + m1 * cv + m2,
+            m3 * ku,
+            m4 * kv,
+            m3 * cu + m4 * cv + m5,
+            m6 * ku,
+            m7 * kv,
+            m6 * cu + m7 * cv + m8,
+        ])
+    }
 }
 
 /// Canvas pixel center to placed-picture pixels for a clip drawn flat.
@@ -2414,6 +2481,7 @@ impl PictureTransform {
                 cos_y: 1.0,
                 swing: [0.0; 3],
                 hide_back: false,
+                solid: solid::Solid::default(),
                 camera,
             });
         }
@@ -2749,6 +2817,9 @@ pub(crate) fn place_with(
     };
     if transform.space.is_some() {
         let size = (picture.width(), picture.height());
+        if let Some(facets) = solid::facets(transform, size, (canvas_w, canvas_h)) {
+            return solid::sample((canvas_w, canvas_h), &picture, &facets, transform.opacity);
+        }
         let Some(map) = gpu_place(transform, size, (canvas_w, canvas_h)) else {
             return Sample::Miss;
         };
@@ -3867,6 +3938,7 @@ mod tests {
             cos_y: 1.0,
             swing: [0.0; 3],
             hide_back: false,
+            solid: solid::Solid::default(),
             camera: Camera::of(None, canvas),
         };
         let seen = space_place(at_rest, still, picture, canvas).expect("seen");

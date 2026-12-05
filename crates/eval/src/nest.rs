@@ -29,9 +29,10 @@ use cutlass_picture::{CpuBytes, Picture, PictureSource, Sample};
 use crate::canvas::over_backdrop;
 use crate::frame::{EvalError, Fonts, Snapshot, compose, compose_layers};
 use crate::gpu::{FrameLayers, GpuBackdrop, GpuLayer, GpuSource};
+use crate::media::solid::Placing;
 use crate::media::{
-    OpenClips, PictureTransform, apply_crop, backdrop_for, gpu_cover, gpu_crop, gpu_place,
-    place_with, posed_transform,
+    OpenClips, PictureTransform, apply_crop, backdrop_for, gpu_cover, gpu_crop, place_with,
+    posed_transform,
 };
 
 /// Compound drafts above this many ancestors are not drawn.
@@ -100,8 +101,9 @@ impl NestedPicture {
         let size = (layers.width, layers.height);
         let source = GpuSource::Nested(Box::new(layers.clone()));
         let (to_oriented, picture) = gpu_crop(*crop, 1.0, size)?;
+        let placing = Placing::of(self.transform, picture, (self.canvas_w, self.canvas_h))?;
         let placement = Placement {
-            to_picture: gpu_place(self.transform, picture, (self.canvas_w, self.canvas_h))?,
+            to_picture: placing.to_picture(),
             picture,
             to_oriented,
             oriented: size,
@@ -133,11 +135,11 @@ impl NestedPicture {
                 });
             }
         }
-        layers.push(GpuLayer {
+        layers.extend(placing.layers(GpuLayer {
             source,
             placement,
             backdrop,
-        });
+        }));
         Some(layers)
     }
 }

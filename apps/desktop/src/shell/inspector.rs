@@ -78,6 +78,12 @@ pub enum KeyedSetting {
     CameraPan,
     /// How far a camera spins.
     CameraRoll,
+    /// How far a clip in 3D curls across its width.
+    Bend,
+    /// How far the canvas wave pushes a clip in 3D.
+    Wave,
+    /// Where the canvas wave starts.
+    WavePhase,
     /// A camera's lens.
     CameraLens,
     /// The depth a camera keeps sharp.
@@ -141,6 +147,9 @@ impl KeyedSetting {
             Self::CameraTilt => &[cutlass_model::ROTATION_X_KEY],
             Self::CameraPan => &[cutlass_model::ROTATION_Y_KEY],
             Self::CameraRoll => &cutlass_model::ROTATION_KEYS,
+            Self::Bend => &[cutlass_model::BEND_KEY],
+            Self::Wave => &[cutlass_model::WAVE_KEY],
+            Self::WavePhase => &[cutlass_model::WAVE_PHASE_KEY],
             Self::CameraLens => &[cutlass_model::CAMERA_LENS_KEY],
             Self::CameraFocus => &[cutlass_model::CAMERA_FOCUS_KEY],
             Self::CameraBlur => &[cutlass_model::CAMERA_BLUR_KEY],
@@ -756,6 +765,9 @@ impl Shell {
                 | KeyedSetting::CameraLens
                 | KeyedSetting::CameraFocus
                 | KeyedSetting::CameraBlur => "a camera key belongs on a camera".to_owned(),
+                KeyedSetting::Bend | KeyedSetting::Wave | KeyedSetting::WavePhase => {
+                    "a bend belongs on a picture, title, sticker or shape".to_owned()
+                }
             })
         })?;
         self.apply(Request::KeyValues {
@@ -879,6 +891,9 @@ impl Shell {
             KeyedSetting::CameraPan if self.camera().is_none() => {
                 vec![self.clip_space()?.turn]
             }
+            KeyedSetting::Bend => vec![self.clip_space()?.bend],
+            KeyedSetting::Wave => vec![self.clip_space()?.wave],
+            KeyedSetting::WavePhase => vec![self.clip_space()?.wave_phase],
             KeyedSetting::CameraPosition
             | KeyedSetting::Depth
             | KeyedSetting::CameraTilt

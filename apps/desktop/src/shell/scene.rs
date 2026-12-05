@@ -182,6 +182,18 @@ pub struct ClipSpace {
     pub pivot_depth: f64,
     /// Left out while the camera sees its back.
     pub hide_back: bool,
+    /// How deep the card is, in half canvas widths at its scale 1.
+    pub thickness: f64,
+    /// Its sides' colour, or `None` for the default grey.
+    pub edge: Option<[u8; 3]>,
+    /// Degrees it curls across its width.
+    pub bend: f64,
+    /// How far the canvas wave pushes it, in half canvas widths.
+    pub wave: f64,
+    /// The wave's length in half canvas widths, 0 read as 1.
+    pub wave_length: f64,
+    /// Where the wave starts, in degrees.
+    pub wave_phase: f64,
 }
 
 impl Shell {
@@ -216,6 +228,12 @@ impl Shell {
             turn: clip.space.rotation_y,
             pivot_depth: clip.space.pivot_z,
             hide_back: clip.space.hide_back,
+            thickness: clip.space.thickness,
+            edge: edge_rgb(&clip.space.edge),
+            bend: clip.space.bend,
+            wave: clip.space.wave,
+            wave_length: clip.space.wave_length,
+            wave_phase: clip.space.wave_phase,
         })
     }
 
@@ -263,6 +281,66 @@ impl Shell {
     pub fn set_clip_hide_back(&mut self, hide: bool) -> Result<(), ShellError> {
         let segment_id = self.clip_space_segment()?;
         self.apply(Request::SetHideBack { segment_id, hide })
+    }
+
+    /// Make the selected clip a slab `thickness` half canvas widths deep
+    /// at its scale 1, its sides `edge` (`#rrggbb`, empty for grey). One
+    /// undo step; not keyed.
+    pub fn set_clip_thickness(&mut self, thickness: f64, edge: &str) -> Result<(), ShellError> {
+        let segment_id = self.clip_space_segment()?;
+        self.apply(Request::SetThickness {
+            segment_id,
+            thickness,
+            edge: edge.to_owned(),
+        })
+    }
+
+    /// Curl the selected clip `degrees` across its width; keyed at the
+    /// playhead when its bend has keys.
+    pub fn set_clip_bend(&mut self, degrees: f64) -> Result<(), ShellError> {
+        self.set_clip_warp(KeyedSetting::Bend, degrees, |space| space.bend = degrees)
+    }
+
+    /// How far the canvas wave pushes the selected clip, in half canvas
+    /// widths; keyed at the playhead when it has keys.
+    pub fn set_clip_wave(&mut self, height: f64) -> Result<(), ShellError> {
+        self.set_clip_warp(KeyedSetting::Wave, height, |space| space.wave = height)
+    }
+
+    /// Where the canvas wave starts, in degrees; keyed at the playhead
+    /// when it has keys.
+    pub fn set_clip_wave_phase(&mut self, degrees: f64) -> Result<(), ShellError> {
+        self.set_clip_warp(KeyedSetting::WavePhase, degrees, |space| {
+            space.wave_phase = degrees;
+        })
+    }
+
+    /// The canvas wave's length, in half canvas widths. Not keyed.
+    pub fn set_clip_wave_length(&mut self, length: f64) -> Result<(), ShellError> {
+        let segment_id = self.clip_space_segment()?;
+        let mut space = self.stored_space(&segment_id)?;
+        space.wave_length = length;
+        self.apply(bend_request(segment_id, &space))
+    }
+
+    /// Key `setting` as `value` at the playhead when it is keyed, else
+    /// set the clip's stored bend and wave with `edit`.
+    fn set_clip_warp(
+        &mut self,
+        setting: KeyedSetting,
+        value: f64,
+        edit: impl FnOnce(&mut cutlass_model::Space),
+    ) -> Result<(), ShellError> {
+        let segment_id = self.clip_space_segment()?;
+        if !value.is_finite() {
+            return Err(ShellError::Unavailable("that is not a number".to_owned()));
+        }
+        if let Some(key) = self.key_setting_here(setting, vec![value]) {
+            return self.apply(key);
+        }
+        let mut space = self.stored_space(&segment_id)?;
+        edit(&mut space);
+        self.apply(bend_request(segment_id, &space))
     }
 
     /// Stand the selected clip back on the canvas plane, facing straight
@@ -343,6 +421,26 @@ impl Shell {
         let draft = self.session_draft()?;
         let (segment, _) = super::locate(draft, segment_id).ok_or(ShellError::NoProject)?;
         Ok(segment.clip.space.clone())
+    }
+}
+
+/// A stored `#rrggbb` edge colour as bytes.
+fn edge_rgb(text: &str) -> Option<[u8; 3]> {
+    let digits = text.strip_prefix('#')?;
+    if digits.len() != 6 || !digits.is_ascii() {
+        return None;
+    }
+    let channel = |at: usize| u8::from_str_radix(digits.get(at..at + 2)?, 16).ok();
+    Some([channel(0)?, channel(2)?, channel(4)?])
+}
+
+fn bend_request(segment_id: SegmentId, space: &cutlass_model::Space) -> Request {
+    Request::SetBend {
+        segment_id,
+        bend: space.bend,
+        wave: space.wave,
+        wave_length: space.wave_length,
+        wave_phase: space.wave_phase,
     }
 }
 

@@ -632,8 +632,8 @@ where
                 let names: Vec<&str> = names.iter().map(String::as_str).collect();
                 crate::ops::describe(&names).map_err(ToolError::BadArguments)
             }
-            Invocation::DraftApply(input) => {
-                check_imports(&mut self.media, &input.requests)?;
+            Invocation::DraftApply(mut input) => {
+                check_imports(&mut self.media, &mut input.requests)?;
                 self.draft.apply(input)
             }
             .map(|result| {
@@ -1677,30 +1677,58 @@ const IMPORT_SLACK_US: i64 = 100_000;
 /// the caller builds by hand and is left alone. A material linked to a
 /// file again, and a reversed copy named for a clip, are files the same
 /// way and are checked the same way.
-fn check_imports(media: &mut impl Media, requests: &[Request]) -> Result<(), ToolError> {
-    for (index, request) in requests.iter().enumerate() {
+///
+/// What an import leaves out (0 or empty) is taken from the file as the
+/// probe reads it: the type, width, height and duration, and with the
+/// duration left out whether it has sound. A caller that read a file's
+/// length with another tool gave the container's, which can run past the
+/// picture's, and was refused for it.
+fn check_imports(media: &mut impl Media, requests: &mut [Request]) -> Result<(), ToolError> {
+    for (index, request) in requests.iter_mut().enumerate() {
         match request {
-            Request::Import { medium } => {
-                let (path, duration) = match medium {
-                    cutlass_session::ImportedMedium::Video(video) => {
-                        (&video.path, video.duration.0)
+            Request::Import { medium } => match medium {
+                cutlass_session::ImportedMedium::Video(video) => {
+                    if video.path.trim().is_empty() {
+                        continue;
                     }
-                    cutlass_session::ImportedMedium::Audio(audio) => {
-                        (&audio.path, audio.duration.0)
+                    let stated = (video.duration.0 != 0).then_some(video.duration.0);
+                    let info = check_file(media, index, "import", &video.path, stated)?;
+                    if video.kind.is_empty() && !info.kind.is_empty() {
+                        video.kind.clone_from(&info.kind);
                     }
-                    // A template brings a whole draft with files of its
-                    // own; only the app places one.
-                    cutlass_session::ImportedMedium::Template(_) => {
-                        return Err(ToolError::BadArguments(format!(
-                            "request {index} import: a template is placed from the Templates \
-                             shelf, not imported"
-                        )));
+                    if video.width == 0 {
+                        video.width = info.width;
                     }
-                };
-                if !path.trim().is_empty() {
-                    check_file(media, index, "import", path, Some(duration))?;
+                    if video.height == 0 {
+                        video.height = info.height;
+                    }
+                    if stated.is_none() && info.duration_us > 0 {
+                        video.duration = Micros(info.duration_us);
+                        video.has_audio |= info.streams.iter().any(|stream| stream == "audio");
+                    }
                 }
-            }
+                cutlass_session::ImportedMedium::Audio(audio) => {
+                    if audio.path.trim().is_empty() {
+                        continue;
+                    }
+                    let stated = (audio.duration.0 != 0).then_some(audio.duration.0);
+                    let info = check_file(media, index, "import", &audio.path, stated)?;
+                    if audio.kind.is_empty() && !info.kind.is_empty() {
+                        audio.kind.clone_from(&info.kind);
+                    }
+                    if stated.is_none() && info.duration_us > 0 {
+                        audio.duration = Micros(info.duration_us);
+                    }
+                }
+                // A template brings a whole draft with files of its own;
+                // only the app places one.
+                cutlass_session::ImportedMedium::Template(_) => {
+                    return Err(ToolError::BadArguments(format!(
+                        "request {index} import: a template is placed from the Templates \
+                         shelf, not imported"
+                    )));
+                }
+            },
             // A material pointed at a file is played from it as an import
             // is, so the file is held to the same.
             Request::LinkMedia { path, duration, .. } => {
@@ -1719,14 +1747,15 @@ fn check_imports(media: &mut impl Media, requests: &[Request]) -> Result<(), Too
 
 /// Refuse request `index`, of kind `what`, when the file at `path` is not
 /// given from the root, cannot be read, or is a movie or a sound shorter
-/// than the `duration` the request says it has.
+/// than the `duration` the request says it has. What the probe read
+/// otherwise.
 fn check_file(
     media: &mut impl Media,
     index: usize,
     what: &str,
     path: &str,
     duration: Option<i64>,
-) -> Result<(), ToolError> {
+) -> Result<MediaInfo, ToolError> {
     full_path(path, &format!("request {index} {what}"))?;
     let info = media.probe(path).map_err(|error| {
         ToolError::BadArguments(format!(
@@ -1742,11 +1771,11 @@ fn check_file(
     {
         return Err(ToolError::BadArguments(format!(
             "request {index} {what}: the file is {} long, not {duration}; media.probe \
-             gives its duration",
+             gives its duration, or leave duration out to take the file's",
             info.duration_us
         )));
     }
-    Ok(())
+    Ok(info)
 }
 
 /// Refuse a path that is not given from the root. A relative one would be
@@ -3684,6 +3713,84 @@ mod tests {
         assert!(!own.content.contains("cannot be read"), "{}", own.content);
         let copy = dry(reverse("/media/real.mp4"));
         assert!(!copy.content.contains("cannot be read"), "{}", copy.content);
+    }
+
+    /// An import that leaves out its type, size and length takes the
+    /// file's, as the probe reads them; one that states them keeps its own.
+    /// A build that read a file's length with another tool gave the
+    /// container's, longer than the picture, and every clip after it was
+    /// lost with the refused combo.
+    #[test]
+    fn an_import_that_leaves_its_facts_out_takes_the_files() {
+        let temp = Temp::new();
+        let mut draft = Draft::empty("D");
+        draft.tracks[0].id = TrackId::new("main");
+        let mut registry = Registry::new(
+            DraftTools::new(Session::open(draft)),
+            SettingsTool::open(temp.file()).unwrap(),
+            CountPlayer::default(),
+            Files(vec![("/media/real.mp4", 5_833_333)]),
+            Talk::scripted(),
+            Search::fixed(),
+            (
+                Pack::default(),
+                Exporter::default(),
+                Runner::json(),
+                Gate::refuse(),
+                McpClient::new(CountMcp::ready()),
+                Follow::default(),
+            ),
+        );
+        let mut apply = |revision: u64, medium: serde_json::Value| {
+            registry.run_tool(&ToolCall {
+                id: "i".to_owned(),
+                name: "draft.apply".to_owned(),
+                arguments: serde_json::json!({
+                    "expected_revision": revision,
+                    "requests": [{"op": "import", "medium": medium}],
+                })
+                .to_string(),
+            })
+        };
+        let bare = apply(
+            0,
+            serde_json::json!({"video": {"id": "m-bare", "path": "/media/real.mp4"}}),
+        );
+        assert_eq!(bare.content, "revision=1 committed=true");
+        let stated = apply(
+            1,
+            serde_json::json!({"video": {"id": "m-own", "type": "photo",
+                "path": "/media/real.mp4", "width": 640, "height": 360,
+                "duration": 2_000_000}}),
+        );
+        assert_eq!(stated.content, "revision=2 committed=true");
+        // A stated length past the file's is still refused, and says how
+        // to take the file's instead.
+        let long = apply(
+            2,
+            serde_json::json!({"video": {"id": "m-long", "path": "/media/real.mp4",
+                "duration": 5_943_000}}),
+        );
+        assert!(long.is_error);
+        assert!(
+            long.content.contains("leave duration out"),
+            "{}",
+            long.content
+        );
+        let videos = &registry.draft.session().draft().materials.videos;
+        let bare = videos.iter().find(|video| video.id.as_str() == "m-bare");
+        let bare = bare.expect("imported");
+        assert_eq!(bare.kind, "video");
+        assert_eq!((bare.width, bare.height), (1920, 1080));
+        assert_eq!(bare.duration.0, 5_833_333);
+        // The test host's files have no sound stream.
+        assert!(!bare.has_audio);
+        let own = videos.iter().find(|video| video.id.as_str() == "m-own");
+        let own = own.expect("imported");
+        assert_eq!(own.kind, "photo");
+        assert_eq!((own.width, own.height), (640, 360));
+        assert_eq!(own.duration.0, 2_000_000);
+        assert!(!videos.iter().any(|video| video.id.as_str() == "m-long"));
     }
 
     #[test]

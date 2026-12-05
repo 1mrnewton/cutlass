@@ -829,6 +829,7 @@ mod tests {
                         segment_id: "a".into(),
                         speed_id: MaterialId::new("curve"),
                         points: vec![speed_point(0.0, 0.5), speed_point(1.0, 4.0)],
+                        ease: false,
                     },
                 ],
             )
@@ -863,6 +864,7 @@ mod tests {
             segment_id: id.into(),
             speed_id: MaterialId::new(format!("curve-{id}")),
             points: vec![speed_point(0.0, from), speed_point(1.0, to)],
+            ease: false,
         };
         session
             .apply(
@@ -907,6 +909,68 @@ mod tests {
     }
 
     #[test]
+    fn an_eased_curve_stores_its_s_and_the_clip_takes_its_length() {
+        let (mut session, track) = session();
+        let mut segment = Segment::new("a", "media", TimeRange::new(0, 4_000_000));
+        segment.source_range = Some(TimeRange::new(0, 4_000_000));
+        session
+            .apply(
+                0,
+                &[Request::Place {
+                    track_id: track,
+                    segment: Box::new(segment),
+                }],
+            )
+            .unwrap();
+        let before = session.draft().clone();
+        // Left out, as a request read from JSON leaves it, `ease` is off.
+        let read: Request = serde_json::from_str(
+            r#"{"op":"set_curve_speed","segment_id":"a","speed_id":"curve","points":[{"x":0.0,"y":1.0},{"x":1.0,"y":4.0}]}"#,
+        )
+        .unwrap();
+        let Request::SetCurveSpeed { ease, points, .. } = read.clone() else {
+            panic!("not a curve");
+        };
+        assert!(!ease);
+        let eased = cutlass_model::eased_curve(&points);
+        assert_eq!(eased.len(), cutlass_model::MOST_CURVE_POINTS);
+        let Request::SetCurveSpeed {
+            segment_id,
+            speed_id,
+            points,
+            ..
+        } = read
+        else {
+            panic!("not a curve");
+        };
+        session
+            .apply(
+                1,
+                &[Request::SetCurveSpeed {
+                    segment_id,
+                    speed_id,
+                    points: points.clone(),
+                    ease: true,
+                }],
+            )
+            .unwrap();
+        let draft = session.draft();
+        let stored = draft.materials.speeds[0]
+            .curve_speed
+            .clone()
+            .unwrap()
+            .speed_points;
+        assert_eq!(stored, eased);
+        let length = |points: &[SpeedPoint]| {
+            cutlass_model::curve_target_duration(Micros(4_000_000), points).unwrap()
+        };
+        assert_eq!(draft.tracks[0].segments[0].target.duration, length(&eased));
+        assert_ne!(length(&eased), length(&points));
+        session.undo().unwrap();
+        assert_eq!(session.draft(), &before);
+    }
+
+    #[test]
     fn a_split_curve_clip_gives_each_half_its_stretch_of_the_curve() {
         let (mut session, track) = session();
         let mut segment = Segment::new("a", "media", TimeRange::new(0, 4_000_000));
@@ -927,6 +991,7 @@ mod tests {
                     segment_id: "a".into(),
                     speed_id: MaterialId::new("curve"),
                     points: vec![speed_point(0.0, 0.5), speed_point(1.0, 4.0)],
+                    ease: false,
                 }],
             )
             .unwrap();
@@ -1001,6 +1066,7 @@ mod tests {
                         segment_id: "a".into(),
                         speed_id: MaterialId::new("curve"),
                         points: points.clone(),
+                        ease: false,
                     },
                 ],
             )
@@ -1045,6 +1111,7 @@ mod tests {
                     segment_id: "a".into(),
                     speed_id: MaterialId::new("curve"),
                     points: vec![speed_point(0.0, 2.0), speed_point(1.0, 2.0)],
+                    ease: false,
                 }],
             )
             .unwrap();
@@ -1105,6 +1172,7 @@ mod tests {
                     segment_id: "a".into(),
                     speed_id: MaterialId::new("curve"),
                     points: vec![speed_point(0.0, 0.0), speed_point(1.0, 1.0)],
+                    ease: false,
                 }],
             )
             .unwrap_err();
@@ -1120,6 +1188,7 @@ mod tests {
                     segment_id: "a".into(),
                     speed_id: MaterialId::new("curve"),
                     points: vec![speed_point(0.0, 0.5), speed_point(1.0, 0.5)],
+                    ease: false,
                 }],
             )
             .unwrap_err();

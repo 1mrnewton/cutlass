@@ -37,8 +37,9 @@ set_track_attribute: Turn one lane flag on or off; bit is 1 mute, 2 hide, 4 lock
 set_constant_speed: Play a clip at one speed above 0; 2.0 is twice as fast and halves its length (length is the source length divided by speed); a speed curve on it stops.
 {"op":"set_constant_speed","segment_id":"a","speed":2.0}
 
-set_curve_speed: Give a clip a speed curve; points have x from 0 to 1 across the clip's source and y the speed there (above 0, 1 normal), straight between points and held before the first and after the last; fewer than two points keeps the constant speed; speed_id names the new speed material when the clip has none; the clip's length follows.
+set_curve_speed: Give a clip a speed curve; points have x from 0 to 1 across the clip's source and y the speed there (above 0, 1 normal), straight between points and held before the first and after the last; fewer than two points keeps the constant speed; speed_id names the new speed material when the clip has none; the clip's length follows. With ease true each change between two points at different speeds follows a smooth S, slow to change at both ends, made of points put in between, 10 in all at most; so give two to four points, and a curve already holding 10 stays straight.
 {"op":"set_curve_speed","segment_id":"a","speed_id":"a-speed","points":[{"x":0.0,"y":1.0},{"x":0.5,"y":3.0},{"x":1.0,"y":1.0}]}
+{"op":"set_curve_speed","segment_id":"a","speed_id":"a-speed","points":[{"x":0.0,"y":0.3},{"x":1.0,"y":3.0}],"ease":true}
 
 set_change_pitch: on true lets the pitch rise and fall with the speed; false keeps the pitch as the speed changes.
 {"op":"set_change_pitch","segment_id":"a","on":true}
@@ -91,7 +92,7 @@ set_pivot: Set the point a clip's picture turns about and is sized about; x and 
 set_position: Place a clip's picture; x and y are fractions of half the canvas from the middle, so 0 0 is centered and 1 puts the picture's middle on the right or top edge, y up. A clip's middle is the middle of its box: for a text, the lines' box, each line an em (its size) tall with the baseline 0.8 of it below the line's top, so one line's middle is 0.3 of the size above its baseline and not the middle of its ink.
 {"op":"set_position","segment_id":"a","x":0.5,"y":-0.25}
 
-set_scale: Size a clip's picture, above 0; 1 is its fitted size, 0.5 half.
+set_scale: Size a clip's picture, above 0; 1 is its fitted size (the size that covers the canvas after set_fit fill), 0.5 half.
 {"op":"set_scale","segment_id":"a","scale":0.5}
 
 set_uniform_scale: Turn uniform scale on (one scale drives width and height) or off (each axis on its own); the picture keeps its size.
@@ -118,28 +119,31 @@ set_fade: Fade a clip's sound in and out over fade_in and fade_out microseconds 
 set_crop: Crop a clip's picture to a quad; each corner (upper_left, upper_right, lower_left, lower_right) has _x and _y as fractions 0 to 1 of the picture as the file shows it upright, 0 0 the top left, y down; all zero is no crop.
 {"op":"set_crop","segment_id":"a","crop":{"upper_left_x":0.1,"upper_left_y":0.1,"upper_right_x":0.9,"upper_right_y":0.1,"lower_left_x":0.1,"lower_left_y":0.9,"lower_right_x":0.9,"lower_right_y":0.9}}
 
+set_fit: Frame a picture clip (a video, a photo or a compound) on the canvas. A picture is drawn fitted inside the canvas, with bars where its shape is not the canvas's (a 4:5 clip on a 9:16 canvas has bars above and below); fit "fill" crops it to the canvas's shape about the middle so at scale 1 it covers the canvas, and its scale and keys then count from filling (1.3 is 130 % of filling); "fit" takes the crop off so all of it shows. It replaces the clip's crop, and is refused for media with no stored width and height.
+{"op":"set_fit","segment_id":"a","fit":"fill"}
+
 set_stable: Steady a shaky video clip; level 1 crops least, 2 recommended, 3 most stable, 0 stops.
 {"op":"set_stable","segment_id":"a","level":2}
 
-set_enhance: Enhance a video clip's quality; level 1 HD, 2 UHD, 0 stops.
+set_enhance: Enhance a video clip's quality; level 1 HD, 2 UHD, 0 stops. The clip's enhanced copy is made on a job once the edit lands, which needs the model and a GPU; until it lands the clip draws its own frames, and cutlass mcp's look and export wait for it.
 {"op":"set_enhance","segment_id":"a","level":1}
 
-set_denoise: Reduce a video clip's noise; level 1 weak, 2 strong, 0 stops.
+set_denoise: Reduce a video clip's noise; level 1 weak, 2 strong, 0 stops. Its copy is made as set_enhance's is.
 {"op":"set_denoise","segment_id":"a","level":1}
 
-set_deflicker: Even out a video clip's brightness flicker; level 1 on, 0 stops.
+set_deflicker: Even out a video clip's brightness flicker; level 1 on, 0 stops. Its copy is made as set_enhance's is, with no model or GPU.
 {"op":"set_deflicker","segment_id":"a","level":1}
 
-set_interpolate: Fill a video clip with in-between frames to fps 30, 50 or 60 so slow motion stays smooth, or 0 to stop; another rate is refused.
+set_interpolate: Fill a video clip with in-between frames to fps 30, 50 or 60 so slow motion stays smooth, or 0 to stop; another rate is refused. Its copy is made as set_enhance's is, again after a new speed.
 {"op":"set_interpolate","segment_id":"a","fps":60}
 
-set_relight: Relight a video clip with preset warm_key, soft_front, window_side, morning_sun, rim_glow, neon_two_tone, amber_and_blue, teal_back, blue_back, green_edge, red_and_pink, violet_haze, night_green, rainbow_spots, color_sweep, color_switch, laser, color_orbit, flicker or custom, at strength 0 to 1, or an empty preset to stop; custom takes color "#rrggbb" (empty for a soft warm white) and angle in degrees, 0 from the right, 90 from above.
+set_relight: Relight a video clip with preset warm_key, soft_front, window_side, morning_sun, rim_glow, neon_two_tone, amber_and_blue, teal_back, blue_back, green_edge, red_and_pink, violet_haze, night_green, rainbow_spots, color_sweep, color_switch, laser, color_orbit, flicker or custom, at strength 0 to 1, or an empty preset to stop; custom takes color "#rrggbb" (empty for a soft warm white) and angle in degrees, 0 from the right, 90 from above. The clip's depth is guessed on a job once the edit lands, which needs the depth model; until it lands the light does not show, and cutlass mcp's look and export wait for it.
 {"op":"set_relight","segment_id":"a","preset":"warm_key","strength":0.7,"color":"","angle":0.0}
 
 set_reframe: Cut a video clip to ratio following its subject; ratio one of original, 16:9, 4:3, 2.35:1, 2:1, 1.85:1, 9:16, 3:4, 5.8-inch, 1:1, or empty to stop; stability 1 flexible, 2 default, 3 stable; speed 1 fast, 2 default, 3 slow.
 {"op":"set_reframe","segment_id":"a","ratio":"9:16","stability":2,"speed":2}
 
-set_motion_blur: Blur a video clip along its motion (on true) or stop (false); blur is the length as a share of a frame's time and blend the share of the sharp frame mixed back, both 0 to 1; direction 0 both ways, 1 trailing after each frame, 2 leading before it; times (frames made across each blur) 1, 2, 4 or 6.
+set_motion_blur: Blur a video clip along its motion (on true) or stop (false); blur is the length as a share of a frame's time and blend the share of the sharp frame mixed back, both 0 to 1; direction 0 both ways, 1 trailing after each frame, 2 leading before it; times (frames made across each blur) 1, 2, 4 or 6. Its copy is made as set_enhance's is.
 {"op":"set_motion_blur","segment_id":"a","on":true,"blur":0.5,"blend":0.2,"direction":0,"times":4}
 
 set_text_content: Replace what a text clip says; a caption's word timings stay as stored.
@@ -430,8 +434,9 @@ key_pose: Change a clip's pose at offset microseconds from its start; x and y as
 {"op":"key_pose","segment_id":"a","offset":1000000,"x":0.2,"y":0.0,"scale":1.2,"rotation":0.0}
 {"op":"key_pose","segment_id":"a","offset":0,"scale":0.2,"key":true}
 
-import: Add a media file to the draft's library without placing it (then use place); the id must be new. medium is video (also pictures, type "video" or "photo") with id, type, path, width, height, duration in microseconds and has_audio, or audio with id, type such as "music", path, duration.
+import: Add a media file to the draft's library without placing it (then use place); the id must be new. medium is video (also pictures, type "video" or "photo") with id, type, path, width, height, duration in microseconds and has_audio, or audio with id, type such as "music", path, duration. Leave type, width, height or duration out and the import takes the file's as media.probe reads them (with duration left out, has_audio too); a duration stated longer than the file's is refused.
 {"op":"import","medium":{"video":{"id":"m-d","type":"video","path":"/Users/me/Movies/beach.mp4","width":1920,"height":1080,"duration":8000000,"has_audio":true}}}
+{"op":"import","medium":{"video":{"id":"m-e","path":"/Users/me/Movies/pier.mp4"}}}
 
 create_compound: Make clips one compound clip segment_id playing a draft of its own, stored as material material_id; it goes on the top video row among those clips; when none is on a video row, on the nearest video overlay free over that time with nothing drawn between, else on a new video row in their place; it runs from the first clip's start to the last one's end. An effect clip bound to one of the clips (bind_effect) goes in with them, and its span counts, so it keeps drawing on that clip. Inside, the rows keep their order, so it draws as the clips did. ungroup puts the clips back.
 {"op":"create_compound","segment_ids":["a","b"],"segment_id":"compound-1","material_id":"compound-1-draft"}

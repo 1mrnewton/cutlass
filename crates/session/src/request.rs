@@ -57,6 +57,16 @@ impl HeardBy {
     }
 }
 
+/// How [`Request::SetFit`] frames a picture on the canvas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CanvasFit {
+    /// Cover the canvas, cutting what lies past its edges.
+    Fill,
+    /// Show all of the picture, with bars where it is not the canvas's shape.
+    Fit,
+}
+
 /// Which edge of a segment a trim moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -199,10 +209,14 @@ pub enum Request {
     /// Set a constant speed. Target duration becomes the source duration mapped by `speed`.
     SetConstantSpeed { segment_id: SegmentId, speed: f64 },
     /// Store a curve. `y` is speed and is linear in `x`. Target duration is the integral.
+    /// With `ease`, points are put between each two at different speeds
+    /// first, so the speed changes along an S ([`cutlass_model::eased_curve`]).
     SetCurveSpeed {
         segment_id: SegmentId,
         speed_id: MaterialId,
         points: Vec<SpeedPoint>,
+        #[serde(default)]
+        ease: bool,
     },
     /// Let the clip's pitch follow its speed (`on`), or keep the pitch as
     /// the speed changes.
@@ -338,6 +352,14 @@ pub enum Request {
     },
     /// Store the crop quad. Ratio and scale stay.
     SetCrop { segment_id: SegmentId, crop: Crop },
+    /// Frame a picture clip on the canvas: `fill` crops its media to the
+    /// canvas's shape about the middle, so at scale 1 it covers the canvas
+    /// and nothing is letterboxed; `fit` takes the crop off, so all of it
+    /// shows inside the canvas. Scale and keys stay.
+    SetFit {
+        segment_id: SegmentId,
+        fit: CanvasFit,
+    },
     /// Steady a video clip at `level` (1 cuts least, 2 recommended, 3 most
     /// stable), or stop at 0 or below. The kept camera path stays.
     SetStable { segment_id: SegmentId, level: i64 },

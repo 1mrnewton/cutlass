@@ -138,6 +138,8 @@ pub enum EditError {
     NotAudio,
     /// Extract audio applies to a video clip.
     NotVideo,
+    /// Fill and fit need the clip's media size, which is not stored.
+    NoSize,
     /// Optical flow fills a clip only to a frame rate it offers.
     FlowRate,
     /// A Relight preset id, strength, color or angle is not one it stores.
@@ -467,6 +469,10 @@ impl std::fmt::Display for EditError {
             Self::DuplicateBeat => "a beat is already at that time",
             Self::NotAudio => "the clip is not on an audio track",
             Self::NotVideo => "the clip is not a video clip",
+            Self::NoSize => {
+                "the clip's media has no width and height stored to frame it by; import it \
+                 with its size"
+            }
             Self::NothingToSlip => "the clip plays no stretch of video or sound to slip",
             Self::FlowRate => "the frame rate is not 30, 50 or 60",
             Self::Relight => "a relight preset, strength, color or angle is not one it stores",
@@ -776,7 +782,15 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             segment_id,
             speed_id,
             points,
-        } => speed::set_curve_speed(draft, segment_id, speed_id, points),
+            ease,
+        } => {
+            if *ease {
+                let eased = cutlass_model::eased_curve(points);
+                speed::set_curve_speed(draft, segment_id, speed_id, &eased)
+            } else {
+                speed::set_curve_speed(draft, segment_id, speed_id, points)
+            }
+        }
         Request::SetChangePitch { segment_id, on } => {
             speed::set_change_pitch(draft, segment_id, *on)
         }
@@ -859,6 +873,7 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             fade_out,
         } => fade::set_fade(draft, segment_id, fade_id, *fade_in, *fade_out),
         Request::SetCrop { segment_id, crop } => crop::set_crop(draft, segment_id, *crop),
+        Request::SetFit { segment_id, fit } => crop::set_fit(draft, segment_id, *fit),
         Request::SetStable { segment_id, level } => stable::set_stable(draft, segment_id, *level),
         Request::SetEnhance { segment_id, level } => {
             enhance::set_enhance(draft, segment_id, *level)

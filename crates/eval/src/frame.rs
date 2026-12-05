@@ -1180,6 +1180,34 @@ mod tests {
     }
 
     #[test]
+    fn a_colour_clip_fades_by_its_opacity_and_its_alpha_keys() {
+        let mut draft = color_clip("0xFFC80000", false);
+        draft.tracks[0].segments[0].clip.alpha = 0.5;
+        assert_eq!(pixels(&draft, 0), [100, 0, 0, 128].repeat(2));
+        // Blend off draws it solid.
+        draft.tracks[0].segments[0].blend_off = true;
+        assert_eq!(pixels(&draft, 0), [200, 0, 0, 255].repeat(2));
+        // Keys from clear to solid over a second.
+        let mut keyed = color_clip("0xFFC80000", false);
+        keyed.tracks[0].segments[0].common_keyframes = vec![cutlass_model::CommonKeyframeGroup {
+            property_type: "KFTypeAlpha".to_owned(),
+            keyframe_list: [(0, 0.0), (1_000_000, 1.0)]
+                .into_iter()
+                .map(|(time, value)| cutlass_model::CommonKeyframe {
+                    time_offset: Micros(time),
+                    values: vec![value],
+                    curve_type: "Line".to_owned(),
+                    ..cutlass_model::CommonKeyframe::default()
+                })
+                .collect(),
+            ..cutlass_model::CommonKeyframeGroup::default()
+        }];
+        assert_eq!(pixels(&keyed, 0), vec![0; 8]);
+        assert_eq!(pixels(&keyed, 500_000), [100, 0, 0, 128].repeat(2));
+        assert_eq!(pixels(&keyed, 999_999), [200, 0, 0, 255].repeat(2));
+    }
+
+    #[test]
     fn the_same_snapshot_at_the_same_microsecond_returns_the_same_pixels() {
         let draft = color_clip("0xFF336699", false);
         let before = draft.clone();
@@ -2603,6 +2631,23 @@ mod tests {
             columns(&full, width as usize, 0, half as usize),
             columns(&full, width as usize, half as usize, half as usize)
         );
+    }
+
+    /// set_fit's fill: a picture cropped to the canvas's shape covers the
+    /// canvas at scale 1, where the whole picture fitted inside it leaves
+    /// bars. A square pattern on a 1:2 canvas keeps its middle columns.
+    #[test]
+    fn a_crop_to_the_canvas_shape_covers_the_canvas() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../engine/fixtures/pattern.png");
+        assert_eq!(oriented(&path), (16, 16));
+        let full = still_frame(&path, 16, 16, Crop::default(), "free");
+        assert!(full.chunks(4).all(|pixel| pixel[3] == 255));
+        let fitted = still_frame(&path, 8, 16, Crop::default(), "free");
+        assert!(fitted.chunks(4).any(|pixel| pixel[3] == 0));
+        let fill = Crop::window((8.0, 16.0), (16.0, 16.0), (0.5, 0.5)).expect("window");
+        let filled = still_frame(&path, 8, 16, fill, "free");
+        assert!(filled.chunks(4).all(|pixel| pixel[3] == 255));
+        assert_eq!(filled, columns(&full, 16, 4, 8));
     }
 
     #[test]

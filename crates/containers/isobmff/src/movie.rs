@@ -292,6 +292,10 @@ fn parse_trak(
             sum.saturating_add(u64::from(sample.duration))
         }),
     };
+    // An empty `stss` speaks of the table's own samples. A table with none,
+    // as a fragmented file's `moov` has, says nothing of the fragments,
+    // which flag their keyframes themselves.
+    let no_sync = no_sync && grouped.is_none() && !samples.is_empty();
     let track = BuiltTrack {
         stream: Stream {
             params: StreamParams {
@@ -314,8 +318,8 @@ fn parse_trak(
             display: DisplayQuarter::Zero,
         },
         matrix: draft.matrix,
+        no_sync,
         samples,
-        no_sync: no_sync && grouped.is_none(),
         self_contained,
     };
     Ok((track, grouped))

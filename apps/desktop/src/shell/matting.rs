@@ -497,7 +497,10 @@ impl Shell {
     /// Start the matte of the first clip with Remove BG the project lacks
     /// one for, when no job runs: after a wider trim, an edit from the
     /// assistant, or a project opened on another machine. Looked for once a
-    /// revision; a matte whose job failed is not tried again.
+    /// revision; a matte whose job failed is not tried again. Once no matte
+    /// is missing, AI remove's filled videos, the clips' enhanced, filled or
+    /// blurred copies, and relit clips' depth are looked for the same way,
+    /// in that order.
     pub(super) fn sweep_mattes(&mut self) {
         if self.job.is_some() || self.picking.is_some() || self.painting.is_some() {
             return;
@@ -510,7 +513,13 @@ impl Shell {
         }
         self.matte_swept = Some(revision);
         let Some((ask, body)) = self.missing_matte(&root) else {
-            self.sweep_removed(root);
+            self.sweep_removed(root.clone());
+            if self.job.is_none() {
+                self.sweep_copies(&root);
+            }
+            if self.job.is_none() {
+                self.sweep_depths(&root);
+            }
             return;
         };
         let tried = failure_key(&ask);

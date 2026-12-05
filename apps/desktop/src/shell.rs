@@ -1031,12 +1031,13 @@ pub struct Shell {
     /// Whether picks and strokes on the preview go to Remove BG or to AI
     /// remove.
     pick_for: PickFor,
-    /// The draft revision mattes were last looked for at, so a trim or an
-    /// edit from the assistant that leaves a clip without its matte starts
-    /// one, once.
+    /// The draft revision mattes, filled videos, copies and depth were last
+    /// looked for at, so a trim or an edit from the assistant that leaves a
+    /// clip without one starts it, once.
     matte_swept: Option<u64>,
-    /// Mattes whose job failed, by what they would be made from, so they
-    /// are not tried again on every edit.
+    /// Mattes, filled videos, copies and depth whose job failed or could
+    /// not start, by what they would be made from, so they are not tried
+    /// again on every edit.
     matte_failed: std::collections::HashSet<String>,
     /// A track being set up on the selected clip.
     tracking: Option<follow::Tracking>,
@@ -5774,6 +5775,7 @@ impl Shell {
             segment_id: segment_id.clone(),
             speed_id,
             points: points.to_vec(),
+            ease: false,
         })?;
         self.speed_changed(segment_id);
         Ok(())
@@ -23244,13 +23246,16 @@ mod tests {
         assert_eq!(lane.segments[0].target, TimeRange::new(0, 1_000_000));
         assert_eq!(lane.segments[0].speed, 2.0);
         assert_eq!(draft.materials.audios.len(), 2);
+        // The clip's own copy of the library's card says its sound is apart.
+        let (picture, _) = super::placed(draft, &SegmentId::new("picture")).expect("picture");
+        assert_ne!(picture.material_id.as_str(), "picture");
         assert!(
             draft
                 .materials
                 .audios
                 .iter()
                 .any(|audio| audio.kind == "video_original_sound"
-                    && audio.video_id.as_str() == "picture")
+                    && audio.video_id == picture.material_id)
         );
         assert_eq!(
             desktop.extract_sound().unwrap_err().to_string(),
@@ -24202,10 +24207,14 @@ mod tests {
         assert!(!desktop.reversed());
         desktop.toggle_reverse().unwrap();
         assert!(desktop.reversed());
-        assert_eq!(
-            desktop.draft().unwrap().materials.videos[0].reverse_path,
-            ""
-        );
+        let draft = desktop.draft().unwrap();
+        let (picture, _) = super::placed(draft, &SegmentId::new("picture")).expect("picture");
+        let Some(cutlass_model::MaterialRef::Video(own)) =
+            draft.materials.get(picture.material_id.as_str())
+        else {
+            panic!("the clip plays no picture");
+        };
+        assert_eq!(own.reverse_path, "");
         assert_eq!(
             desktop.draft().unwrap().tracks[0].segments[0].target,
             TimeRange::new(0, 2_000_000)
@@ -24229,9 +24238,10 @@ mod tests {
         desktop.select(Some(SegmentId::new("tone")));
         assert!(desktop.reverse_enabled());
         assert!(!desktop.freeze_enabled());
+        let pictures = desktop.draft().unwrap().materials.videos.len();
         desktop.toggle_reverse().unwrap();
         assert!(desktop.reversed());
-        assert_eq!(desktop.draft().unwrap().materials.videos.len(), 1);
+        assert_eq!(desktop.draft().unwrap().materials.videos.len(), pictures);
         assert_eq!(source_at_start(&desktop, "tone"), 1_999_999);
         desktop.toggle_reverse().unwrap();
         assert_eq!(source_at_start(&desktop, "tone"), 0);

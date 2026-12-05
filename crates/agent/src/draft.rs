@@ -414,6 +414,10 @@ pub enum DraftError {
         name: &'static str,
         /// The session error for that prefix.
         cause: EditError,
+        /// With "no clip has that id", the clip ids the request names that
+        /// no clip had when it ran: a clip a refused combo would have made
+        /// shows here, not as a fault in the request that asked for it.
+        missing: Box<[SegmentId]>,
     },
     /// Undo was asked for and the session has no undo step.
     EmptyUndo,
@@ -452,7 +456,22 @@ impl fmt::Display for DraftError {
                 formatter,
                 "revision {actual} does not match {expected}, so nothing was written"
             ),
-            Self::RequestFailed { index, name, cause } => write!(
+            Self::RequestFailed {
+                index,
+                name,
+                cause,
+                missing,
+            } if !missing.is_empty() => {
+                let ids: Vec<String> = missing.iter().map(|id| format!("\"{id}\"")).collect();
+                write!(
+                    formatter,
+                    "request {index} {name} failed: {cause} ({}). The draft is unchanged",
+                    ids.join(", ")
+                )
+            }
+            Self::RequestFailed {
+                index, name, cause, ..
+            } => write!(
                 formatter,
                 "request {index} {name} failed: {cause}. The draft is unchanged"
             ),
@@ -719,6 +738,7 @@ pub fn request_name(request: &Request) -> &'static str {
         Request::SetVolume { .. } => "set_volume",
         Request::SetFade { .. } => "set_fade",
         Request::SetCrop { .. } => "set_crop",
+        Request::SetFit { .. } => "set_fit",
         Request::SetStable { .. } => "set_stable",
         Request::SetEnhance { .. } => "set_enhance",
         Request::SetDenoise { .. } => "set_denoise",
@@ -1310,12 +1330,74 @@ fn name_failed_request(session: &Session, expected: u64, requests: &[Request]) -
     let mut probe = session.clone();
     match probe.apply(expected, &requests[..=index]) {
         Ok(_) | Err(EditError::RevisionMismatch { .. }) => DraftError::UnnamedFailure,
-        Err(cause) => DraftError::RequestFailed {
-            index,
-            name: request_name(request),
-            cause,
-        },
+        Err(cause) => {
+            let missing = if cause == EditError::MissingSegment {
+                let mut before = session.clone();
+                match before.apply(expected, &requests[..index]) {
+                    Ok(_) => missing_clips(before.draft(), request),
+                    Err(_) => Vec::new(),
+                }
+            } else {
+                Vec::new()
+            };
+            let missing = missing.into_boxed_slice();
+            DraftError::RequestFailed {
+                index,
+                name: request_name(request),
+                cause,
+                missing,
+            }
+        }
     }
+}
+
+/// The fields a request names an existing clip by.
+const CLIP_FIELDS: [&str; 12] = [
+    "segment_id",
+    "segment_ids",
+    "source_id",
+    "clip",
+    "like",
+    "owner",
+    "dependent",
+    "target",
+    "followers",
+    "from",
+    "to",
+    "right_id",
+];
+
+/// The clip ids `request` names that no clip on `draft` has, in the order
+/// it names them.
+fn missing_clips(draft: &Draft, request: &Request) -> Vec<SegmentId> {
+    let Ok(Value::Object(fields)) = serde_json::to_value(request) else {
+        return Vec::new();
+    };
+    let mut named: Vec<&str> = Vec::new();
+    for (key, value) in &fields {
+        if !CLIP_FIELDS.contains(&key.as_str()) {
+            continue;
+        }
+        match value {
+            Value::String(id) => named.push(id),
+            Value::Array(items) => named.extend(items.iter().filter_map(Value::as_str)),
+            _ => {}
+        }
+    }
+    let placed = |id: &str| {
+        draft
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .any(|segment| segment.id.as_str() == id)
+    };
+    let mut missing: Vec<SegmentId> = Vec::new();
+    for id in named {
+        if !id.is_empty() && !placed(id) && !missing.iter().any(|seen| seen.as_str() == id) {
+            missing.push(SegmentId::new(id));
+        }
+    }
+    missing
 }
 
 /// How a prefix applied on a clone of the open session.
@@ -2194,6 +2276,7 @@ mod tests {
                 index: 1,
                 name: "place",
                 cause: EditError::DuplicateSegment { id: "a".into() },
+                missing: Box::default(),
             }
         );
         assert!(error.to_string().contains("request 1 place failed"));
@@ -2226,6 +2309,7 @@ mod tests {
                 index: 1,
                 name: "place",
                 cause: EditError::DuplicateSegment { id: "a".into() },
+                missing: Box::default(),
             }
         );
         // The refused dry run is not kept: a fixed combo under its id runs.
@@ -2241,6 +2325,49 @@ mod tests {
         assert_eq!(tools.session().draft().tracks[0].segments.len(), 1);
     }
 
+    /// "no clip has that id" names the ids: a clip a refused combo would
+    /// have placed shows as missing, not as a fault in the bind that asks
+    /// for it. The effect clip made earlier in the combo is not named.
+    #[test]
+    fn a_refusal_for_a_missing_clip_names_the_ids_no_clip_has() {
+        let (mut tools, track) = open_tools();
+        let request = |value: Value| -> Request { serde_json::from_value(value).expect("request") };
+        let requests = vec![
+            place(&track, "a", 0, 1_000_000),
+            request(
+                serde_json::json!({"op": "add_effect", "effect_id": "recipe/shake",
+                "start": 0, "duration": 500_000, "track_id": "fx",
+                "segment_id": "fx-1", "material_id": "fx-1-m"}),
+            ),
+            request(
+                serde_json::json!({"op": "bind_effect", "segment_id": "fx-1",
+                "clip": "b4"}),
+            ),
+        ];
+        let error = tools
+            .apply(apply_input(None, 0, requests, ApplyMode::Commit))
+            .unwrap_err();
+        let DraftError::RequestFailed { index, missing, .. } = &error else {
+            panic!("{error}");
+        };
+        assert_eq!(*index, 2);
+        assert_eq!(&**missing, [SegmentId::new("b4")]);
+        assert!(
+            error
+                .to_string()
+                .contains("request 2 bind_effect failed: no clip has that id (\"b4\")"),
+            "{error}"
+        );
+        // Another cause names no ids.
+        let requests = vec![
+            place(&track, "a", 0, 1_000_000),
+            place(&track, "a", 1_000_000, 1_000_000),
+        ];
+        let error = tools
+            .apply(apply_input(None, 0, requests, ApplyMode::Commit))
+            .unwrap_err();
+        assert!(!error.to_string().contains("(\""), "{error}");
+    }
     #[test]
     fn dry_run_returns_the_revision_it_would_write() {
         let (mut tools, track) = open_tools();

@@ -9,8 +9,12 @@
 //! and export draw the clip from it as soon as the job lands. Trimming or
 //! splitting the clip keeps its copy; a wider trim, another level or, with
 //! Optical flow, another speed makes a new one.
+//!
+//! A level set some other way, by the assistant, over `cutlass mcp` or in a
+//! project made on another machine, has its copy made by
+//! [`Shell::sweep_copies`] once no job runs.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use cutlass_eval::{CopyLevels, EnhanceAsk, clip_copy_ask};
 use cutlass_model::{Algorithm, Draft, MaterialRef, MotionBlur, SegmentId, TrackAttribute};
@@ -110,6 +114,12 @@ fn levels_of(draft: &Draft, segment_id: &SegmentId) -> Levels {
         interpolate: level(video.interpolate()),
         motion_blur: video.motion_blur(),
     }
+}
+
+/// The key a copy whose job failed is remembered by, so a sweep does not
+/// start it again.
+fn failure_key(ask: &EnhanceAsk) -> String {
+    format!("copy {:?} {:?}", ask.key(), ask.range)
 }
 
 /// Every movie clip on an unlocked lane, in lane order.
@@ -379,6 +389,47 @@ impl Shell {
         self.start_copies(root, asks)
     }
 
+    /// Start, on one job, every copy the clips' levels ask for that the
+    /// project lacks, as [`Self::sweep_mattes`] does for mattes, which it is
+    /// called from once nothing else is missing. A copy that could not be
+    /// started, or whose job failed, is not tried again.
+    pub(super) fn sweep_copies(&mut self, root: &Path) {
+        let asks = self.missing_copies(root);
+        if asks.is_empty() {
+            return;
+        }
+        let tried: Vec<String> = asks.iter().map(failure_key).collect();
+        if let Err(error) = self.start_copies(root.to_path_buf(), asks) {
+            self.matte_failed.extend(tried);
+            cutlass_logger::warn!("a clip's copy was not started: {error}");
+        }
+    }
+
+    /// The copies the clips with a level on ask for that the project lacks,
+    /// leaving out those that failed before.
+    fn missing_copies(&self, root: &Path) -> Vec<EnhanceAsk> {
+        let Some(draft) = self.draft() else {
+            return Vec::new();
+        };
+        let mut asks: Vec<EnhanceAsk> = Vec::new();
+        for segment in draft.tracks.iter().flat_map(|track| &track.segments) {
+            let levels = levels_of(draft, &segment.id);
+            if !levels.any() {
+                continue;
+            }
+            let Ok(ask) = clip_copy_ask(draft, Some(root), &segment.id, &levels.copy()) else {
+                continue;
+            };
+            if !asks.contains(&ask)
+                && find_enhanced(root, &ask.key(), &ask.range).is_none()
+                && !self.matte_failed.contains(&failure_key(&ask))
+            {
+                asks.push(ask);
+            }
+        }
+        asks
+    }
+
     /// Make each of `asks`' copies on one job, which redraws the preview
     /// when it lands.
     fn start_copies(&mut self, root: PathBuf, asks: Vec<EnhanceAsk>) -> Result<(), ShellError> {
@@ -420,6 +471,7 @@ impl Shell {
         }
         let readers = self.readers.clone();
         let encoders = self.encoders.clone();
+        let tried: Vec<String> = asks.iter().map(failure_key).collect();
         self.start_job(label, move |progress| {
             if models {
                 progress.stage("Loading the model");
@@ -476,6 +528,7 @@ impl Shell {
                 Err(None) => Ok(()),
                 Err(Some(reason)) => {
                     cutlass_logger::error!("{label}: {reason}");
+                    shell.matte_failed.extend(tried);
                     Err(ShellError::Unavailable(format!(
                         "the clip's copy could not be made: {reason}"
                     )))

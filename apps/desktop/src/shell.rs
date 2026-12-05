@@ -38,10 +38,12 @@ use cutlass_playback::{
     AudioHost, FilmCell, FrameCache, PLAY_FRAMES, Program, Transport, film_cells, media_file,
 };
 use cutlass_renderer_software::SoftwareDevice;
-use cutlass_session::{EditError, HeardBy, ImportedMedium, Request, Session, TrimEdge};
+use cutlass_session::{
+    EditError, HeardBy, ImportedMedium, Request, SavedHistory, Session, TrimEdge,
+};
 use cutlass_settings::{SeekDuringPlayback, Settings};
 use cutlass_storage::Home;
-use cutlass_store::{Folder, Hold, StoreError};
+use cutlass_store::{Folder, Hold, NoHistory, StoreError};
 use cutlass_transcription::{HeardClip, HeardMiss, PcmSource, Recognizer, caption_requests};
 
 mod assistant;
@@ -2023,6 +2025,7 @@ impl Shell {
         }
         let mut session = Session::open_project(draft).starting_at(opening_revision());
         session.set_linkage(linkage);
+        read_back_history(path, &opened.folder, &mut session);
         self.outer.clear();
         self.saved = Some((session.revision(), Instant::now()));
         self.session = Some(session);
@@ -2072,7 +2075,7 @@ impl Shell {
     pub fn save(&mut self) -> Result<(), ShellError> {
         // A write already under way finishes first, so two never overlap.
         self.finish_background_save();
-        let (path, folder, revision) = match self.save_snapshot() {
+        let (path, folder, revision, history) = match self.save_snapshot() {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 cutlass_logger::error!("save: {error}");
@@ -2080,7 +2083,7 @@ impl Shell {
             }
         };
         let library = self.library_edits;
-        if let Err(error) = folder.save(&path) {
+        if let Err(error) = write_folder(&folder, &path, &history) {
             cutlass_logger::error!("save {}: {error}", path.display());
             return Err(ShellError::Store(error));
         }
@@ -2091,8 +2094,9 @@ impl Shell {
     }
 
     /// Bring the folder up to the open draft, and hand back where to write
-    /// it, a copy to write, and the revision that copy holds.
-    fn save_snapshot(&mut self) -> Result<(PathBuf, Folder, u64), ShellError> {
+    /// it, a copy to write, the revision that copy holds, and the undo
+    /// history to write beside it.
+    fn save_snapshot(&mut self) -> Result<(PathBuf, Folder, u64, SavedHistory), ShellError> {
         let path = self.path.clone().ok_or(ShellError::NoProject)?;
         if !path.is_dir() {
             return Err(ShellError::MissingFolder(path));
@@ -2101,6 +2105,7 @@ impl Shell {
         let linkage = session.linkage();
         let revision = session.revision();
         let draft = self.root_draft().ok_or(ShellError::NoProject)?;
+        let history = self.root_history().ok_or(ShellError::NoProject)?;
         let folder = self.folder.as_mut().ok_or(ShellError::NoProject)?;
         let main = folder.project.main_timeline_id.clone();
         let name = draft.name.clone();
@@ -2124,7 +2129,7 @@ impl Shell {
             }
         }
         folder.set_linkage(linkage);
-        Ok((path, folder.clone(), revision))
+        Ok((path, folder.clone(), revision, history))
     }
 
     /// Wait for the background write, if one is under way, and record how
@@ -2190,7 +2195,7 @@ impl Shell {
         if !wait.is_zero() {
             return Some(wait);
         }
-        let (path, folder, revision) = match self.save_snapshot() {
+        let (path, folder, revision, history) = match self.save_snapshot() {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 self.autosave_failed(&error);
@@ -2200,7 +2205,7 @@ impl Shell {
         let project = path.clone();
         let spawned = std::thread::Builder::new()
             .name("cutlass autosave".to_owned())
-            .spawn(move || folder.save(&path));
+            .spawn(move || write_folder(&folder, &path, &history));
         match spawned {
             Ok(handle) => {
                 self.saving = Some(Saving {
@@ -3235,6 +3240,18 @@ impl Shell {
                 Err(error)
             }
         }
+    }
+
+    /// Forget every undo and redo step of the project, at every level of
+    /// compound clips open, and write it at once: what was deleted from the
+    /// project leaves its folder with the saved steps. Refused while a drag
+    /// is open.
+    pub fn clear_undo_history(&mut self) -> Result<(), ShellError> {
+        let session = self.session.as_mut().ok_or(ShellError::NoProject)?;
+        session.clear_history().map_err(ShellError::Edit)?;
+        self.clear_outer_histories().map_err(ShellError::Edit)?;
+        cutlass_logger::info!("undo history cleared");
+        self.save()
     }
 
     /// Put the project back to `earlier`, a draft it held before, as one
@@ -10554,6 +10571,38 @@ fn format_timecode(label: TimecodeLabel) -> String {
 /// Which request an edit was, and the clip selected for it.
 type HeldEdit = (std::mem::Discriminant<Request>, Option<SegmentId>);
 
+/// Take back the undo history saved beside the main timeline of the
+/// folder just opened, when it ends at `session`'s draft. Any other starts
+/// undo fresh, with a line in the log.
+fn read_back_history(path: &Path, folder: &Folder, session: &mut Session) {
+    let main = &folder.project.main_timeline_id;
+    match cutlass_store::read_history(path, main, session.draft()) {
+        Ok(saved) => match session.load_history(&saved) {
+            Ok(()) => cutlass_logger::info!("undo history read back"),
+            Err(error) => {
+                cutlass_logger::warn!("the saved undo history does not load: {error}");
+            }
+        },
+        Err(NoHistory::None) => {}
+        Err(why) => cutlass_logger::info!("{why}; undo starts fresh"),
+    }
+}
+
+/// Write `folder` at `path`, then its undo history: the patches are worked
+/// out here, on the autosave's thread for an autosave. A history that
+/// cannot be worked out is left out, and the one on disk no longer
+/// matches the draft.
+fn write_folder(folder: &Folder, path: &Path, history: &SavedHistory) -> Result<(), StoreError> {
+    let saved = match history.to_value(&folder.draft) {
+        Ok(saved) => Some(saved),
+        Err(error) => {
+            cutlass_logger::warn!("the undo history was not saved: {error}");
+            None
+        }
+    };
+    folder.save_with_history(path, saved.as_ref())
+}
+
 /// An autosave in flight and the revision it writes.
 struct Saving {
     revision: u64,
@@ -13224,6 +13273,133 @@ mod tests {
         let mut reopened = shell();
         reopened.open_folder(&temp.path).unwrap();
         assert_eq!(reopened.draft().unwrap().materials.videos.len(), 2);
+    }
+
+    /// A red clip on a row of its own at 0 for 2 s.
+    fn red(id: &str) -> cutlass_session::Request {
+        cutlass_session::Request::AddColor {
+            track_id: format!("{id}-row").into(),
+            segment_id: id.into(),
+            material_id: format!("{id}-colour").into(),
+            start: Micros(0),
+            duration: Micros(2_000_000),
+            color: "#FF0000".to_owned(),
+        }
+    }
+
+    fn opacity(id: &str, opacity: f64) -> cutlass_session::Request {
+        cutlass_session::Request::SetOpacity {
+            segment_id: id.into(),
+            opacity,
+        }
+    }
+
+    fn clip_ids(desktop: &Shell) -> Vec<String> {
+        desktop
+            .draft()
+            .unwrap()
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .map(|segment| segment.id.as_str().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn closing_and_opening_a_project_again_keeps_undo_and_redo() {
+        let temp = Temp::new();
+        empty_project(&temp.path);
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.apply(red("one")).unwrap();
+        desktop.apply(opacity("one", 0.4)).unwrap();
+        desktop.apply(red("two")).unwrap();
+        desktop.undo().unwrap();
+        let dimmed = desktop.draft().unwrap().clone();
+        // The autosave writes it as a save does.
+        std::thread::sleep(super::AUTOSAVE_GAP);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while let Some(wait) = desktop.autosave() {
+            assert!(
+                std::time::Instant::now() < until,
+                "the autosave never landed"
+            );
+            std::thread::sleep(wait);
+        }
+        assert!(!desktop.unsaved());
+        drop(desktop);
+
+        let mut reopened = shell();
+        reopened.open_folder(&temp.path).unwrap();
+        assert_eq!(reopened.draft().unwrap(), &dimmed);
+        assert!(reopened.can_undo());
+        reopened.redo().unwrap();
+        assert_eq!(clip_ids(&reopened), ["two", "one"]);
+        reopened.undo().unwrap();
+        reopened.undo().unwrap();
+        let one = reopened.draft().unwrap().tracks[0].segments[0].clip.alpha;
+        assert!((one - 1.0).abs() < 1e-9, "{one}");
+        reopened.undo().unwrap();
+        assert!(clip_ids(&reopened).is_empty());
+        assert!(matches!(
+            reopened.undo(),
+            Err(ShellError::Edit(EditError::EmptyUndo))
+        ));
+        // Opened again after those undos, it is where they left it, with
+        // all three ahead to redo.
+        reopened.save().unwrap();
+        drop(reopened);
+        let mut again = shell();
+        again.open_folder(&temp.path).unwrap();
+        assert!(clip_ids(&again).is_empty());
+        for _ in 0..3 {
+            again.redo().unwrap();
+        }
+        assert_eq!(clip_ids(&again), ["two", "one"]);
+    }
+
+    #[test]
+    fn clearing_the_undo_history_takes_the_saved_steps_out_of_the_folder() {
+        let temp = Temp::new();
+        empty_project(&temp.path);
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.apply(red("kept")).unwrap();
+        desktop.apply(red("secret")).unwrap();
+        desktop.undo().unwrap();
+        desktop.save().unwrap();
+        let history = temp.path.join("Timelines/draft/cutlass_history.json");
+        let saved = std::fs::read_to_string(&history).unwrap();
+        assert!(saved.contains("secret"), "{saved}");
+        desktop.clear_undo_history().unwrap();
+        assert!(!desktop.can_undo() && !desktop.can_redo());
+        assert!(!desktop.unsaved());
+        let saved = std::fs::read_to_string(&history).unwrap();
+        assert!(!saved.contains("secret"), "{saved}");
+        drop(desktop);
+        let mut reopened = shell();
+        reopened.open_folder(&temp.path).unwrap();
+        assert_eq!(clip_ids(&reopened), ["kept"]);
+        assert!(!reopened.can_undo() && !reopened.can_redo());
+    }
+
+    #[test]
+    fn a_draft_changed_outside_starts_undo_fresh() {
+        let temp = Temp::new();
+        empty_project(&temp.path);
+        let mut desktop = shell();
+        desktop.open_folder(&temp.path).unwrap();
+        desktop.apply(red("one")).unwrap();
+        desktop.save().unwrap();
+        drop(desktop);
+        // Another app writes the draft and not the history.
+        let mut folder = Folder::read(&temp.path).unwrap();
+        folder.draft.name = "Changed".to_owned();
+        folder.save(&temp.path).unwrap();
+        let mut reopened = shell();
+        reopened.open_folder(&temp.path).unwrap();
+        assert_eq!(clip_ids(&reopened), ["one"]);
+        assert!(!reopened.can_undo());
     }
 
     #[test]

@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use cutlass_model::{Draft, MaterialId, MaterialRef, Micros, SegmentId};
-use cutlass_session::{Request, Session};
+use cutlass_session::{EditError, Request, SavedHistory, Session};
 
 use super::{Shell, ShellError, locate};
 
@@ -288,6 +288,30 @@ impl Shell {
         Some(draft)
     }
 
+    /// The project's undo history as a save writes it beside
+    /// [`Self::root_draft`]: the project session's, and while a compound
+    /// clip is open, one more step back to that session's draft, the step
+    /// Back would make.
+    pub(super) fn root_history(&self) -> Option<SavedHistory> {
+        match self.outer.first() {
+            None => Some(self.session.as_ref()?.history_to_save()),
+            Some(root) => Some(
+                root.session
+                    .history_to_save()
+                    .with_draft(root.session.draft().clone()),
+            ),
+        }
+    }
+
+    /// Forget the undo history of every level a compound clip was opened
+    /// from.
+    pub(super) fn clear_outer_histories(&mut self) -> Result<(), EditError> {
+        for outer in &mut self.outer {
+            outer.session.clear_history()?;
+        }
+        Ok(())
+    }
+
     /// The window shows another session now: what it drew and played for
     /// the last one goes.
     fn swapped(&mut self, playhead: Micros) {
@@ -339,6 +363,40 @@ mod tests {
             .iter()
             .map(|segment| segment.id.as_str().to_owned())
             .collect()
+    }
+
+    #[test]
+    fn a_save_inside_a_compound_clip_keeps_the_way_back_out_and_past_it() {
+        let temp = Temp::new();
+        let mut desktop = project(&temp);
+        let before = desktop.draft().unwrap().clone();
+        desktop.select(Some(SegmentId::new("a")));
+        desktop.toggle_selected(SegmentId::new("b"));
+        desktop.create_compound().unwrap();
+        let grouped = desktop.draft().unwrap().clone();
+        desktop.open_compound().unwrap();
+        desktop
+            .apply(cutlass_session::Request::SetOpacity {
+                segment_id: SegmentId::new("a"),
+                opacity: 0.5,
+            })
+            .unwrap();
+        desktop.save().unwrap();
+        drop(desktop);
+
+        let mut reopened = shell();
+        reopened.open_folder(&temp.path).unwrap();
+        // The project opens with the inside as it was saved, and one undo
+        // goes back to before the change inside, as Back then undo would.
+        let saved = reopened.draft().unwrap().clone();
+        assert_ne!(saved, grouped);
+        reopened.undo().unwrap();
+        assert_eq!(reopened.draft().unwrap(), &grouped);
+        reopened.undo().unwrap();
+        assert_eq!(reopened.draft().unwrap(), &before);
+        reopened.redo().unwrap();
+        reopened.redo().unwrap();
+        assert_eq!(reopened.draft().unwrap(), &saved);
     }
 
     #[test]

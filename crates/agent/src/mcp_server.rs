@@ -463,7 +463,9 @@ pub(crate) fn input_hint(tool: &str) -> &'static str {
         "draft.query" => {
             "project | full | track <id> | segment <id> | range <start_us> <end_us> | materials | material <id> | ops | ops <kind> ..."
         }
-        "draft.undo" | "draft.redo" => "<revision>: the revision draft_query returned",
+        "draft.undo" | "draft.redo" | "draft.clear_history" => {
+            "<revision>: the revision draft_query returned"
+        }
         "player.seek" => "<time_us>",
         "player.look" => {
             "[<time_us>] [size=<short side px>|size=canvas]; nothing is a small look at the playhead"

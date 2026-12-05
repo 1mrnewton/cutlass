@@ -646,6 +646,12 @@ impl DraftTools {
         self.session.redo().map_err(map_redo)
     }
 
+    /// Forget every undo and redo step. The draft stays; the revision
+    /// advances.
+    pub fn clear_history(&mut self) -> Result<u64, EditError> {
+        self.session.clear_history()
+    }
+
     fn apply_fresh(
         &mut self,
         expected: u64,

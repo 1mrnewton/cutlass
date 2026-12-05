@@ -33,6 +33,7 @@ pub const TOOL_NAMES: &[&str] = &[
     "draft.apply",
     "draft.undo",
     "draft.redo",
+    "draft.clear_history",
     "settings.get",
     "settings.set",
     "player.seek",
@@ -314,6 +315,9 @@ pub enum Invocation {
     DraftUndo { expected: u64 },
     /// Redo the combo that undo removed, on the revision the caller read.
     DraftRedo { expected: u64 },
+    /// Forget every undo and redo step, on the revision the caller read,
+    /// once the user allows it.
+    DraftClearHistory { expected: u64 },
     /// Read the settings generation and the switches that leave the machine.
     SettingsGet,
     /// Write settings when `expected` is the current generation.
@@ -657,6 +661,21 @@ where
                     .map(|revision| format!("revision={revision}"))
                     .map_err(ToolError::Draft)
             }
+            Invocation::DraftClearHistory { expected } => {
+                same_revision(&self.draft, expected)?;
+                authorize(
+                    &mut self.approver,
+                    ApprovalAction::ClearUndoHistory,
+                    MODEL_SAYS_APPROVED,
+                )
+                .map_err(ToolError::Approval)?;
+                self.draft
+                    .clear_history()
+                    .map(|revision| format!("revision={revision} cleared: nothing to undo or redo"))
+                    .map_err(|error| {
+                        ToolError::Host(format!("the undo history was not cleared: {error}"))
+                    })
+            }
             Invocation::SettingsGet => Ok(show_settings(&self.settings)),
             Invocation::SettingsSet { expected, settings } => {
                 set_settings(&mut self.settings, &mut self.approver, expected, *settings)
@@ -834,6 +853,8 @@ where
                 .map(|expected| Invocation::DraftUndo { expected }),
             "draft.redo" => revision_arg(arguments, "draft.redo")
                 .map(|expected| Invocation::DraftRedo { expected }),
+            "draft.clear_history" => revision_arg(arguments, "draft.clear_history")
+                .map(|expected| Invocation::DraftClearHistory { expected }),
             "settings.get" => bare(arguments, "settings.get", Invocation::SettingsGet),
             "settings.set" => parse_settings_set(self.settings.settings(), arguments),
             "player.seek" => {
@@ -1101,12 +1122,19 @@ fn description(name: &str) -> &'static str {
              \"requests\":[{\"op\":\"move\",...}], \"dry_run\":false, \"request_id\":\"...\"}."
         }
         "draft.undo" => {
-            "Restore the draft from before the last committed combo. Input: the revision \
-             draft.query returned, so an edit made since, by anyone, is not undone unseen."
+            "Restore the draft from before the last committed combo. Undo reaches back past \
+             closing and opening the project again: its steps are saved with it. Input: the \
+             revision draft.query returned, so an edit made since, by anyone, is not undone \
+             unseen."
         }
         "draft.redo" => {
             "Reapply the combo that undo removed. Input: the revision draft.query or undo \
              returned."
+        }
+        "draft.clear_history" => {
+            "Forget every undo and redo step, the saved ones too, so what was deleted from the \
+             project leaves its folder. It cannot be undone, and the user is asked first: call \
+             it only when the user asks. Input: the revision draft.query returned."
         }
         "settings.get" => {
             "The user's settings as JSON, with the generation to send back. An MCP server's \
@@ -2952,6 +2980,7 @@ mod tests {
                 "draft.apply",
                 "draft.undo",
                 "draft.redo",
+                "draft.clear_history",
                 "settings.get",
                 "settings.set",
                 "player.seek",
@@ -2973,7 +3002,7 @@ mod tests {
                 "mcp.call",
             ]
         );
-        assert_eq!(TOOL_NAMES.len(), 23);
+        assert_eq!(TOOL_NAMES.len(), 24);
     }
 
     #[test]
@@ -3238,6 +3267,58 @@ mod tests {
                 segment_id: "s".into()
             }]
         );
+    }
+
+    #[test]
+    fn clearing_the_undo_history_asks_the_user_and_keeps_the_draft() {
+        let temp = Temp::new();
+        let edited = |approver: Gate| {
+            let mut registry = open(&temp, approver);
+            registry
+                .invoke(Invocation::DraftApply(ApplyInput {
+                    expected_revision: 0,
+                    requests: vec![place()],
+                    mode: ApplyMode::Commit,
+                    request_id: None,
+                }))
+                .unwrap();
+            registry
+        };
+        assert_eq!(
+            edited(Gate::refuse())
+                .parse("draft.clear_history", "1")
+                .unwrap(),
+            Invocation::DraftClearHistory { expected: 1 }
+        );
+        // Refused, nothing is forgotten, and the answer says where the user
+        // can do it.
+        let mut refused = edited(Gate::refuse());
+        let error = refused
+            .invoke(Invocation::DraftClearHistory { expected: 1 })
+            .unwrap_err();
+        assert!(
+            matches!(&error, ToolError::Approval(refused) if refused.action == ApprovalAction::ClearUndoHistory),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains("Edit menu"), "{error}");
+        assert!(refused.draft.session().can_undo());
+        // A stale revision is refused before the user is asked.
+        let mut stale = edited(Gate::allow());
+        assert!(matches!(
+            stale.invoke(Invocation::DraftClearHistory { expected: 0 }),
+            Err(ToolError::Draft(_))
+        ));
+        assert!(stale.approver.actions.is_empty());
+        // Allowed, undo and redo have nothing, and the draft stays.
+        let mut allowed = edited(Gate::allow());
+        let draft = allowed.draft.session().draft().clone();
+        let said = allowed
+            .invoke(Invocation::DraftClearHistory { expected: 1 })
+            .unwrap();
+        assert_eq!(said, "revision=2 cleared: nothing to undo or redo");
+        assert_eq!(allowed.approver.actions, [ApprovalAction::ClearUndoHistory]);
+        assert!(!allowed.draft.session().can_undo());
+        assert_eq!(allowed.draft.session().draft(), &draft);
     }
 
     #[test]

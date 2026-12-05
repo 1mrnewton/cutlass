@@ -430,8 +430,9 @@ key_pose: Change a clip's pose at offset microseconds from its start; x and y as
 {"op":"key_pose","segment_id":"a","offset":1000000,"x":0.2,"y":0.0,"scale":1.2,"rotation":0.0}
 {"op":"key_pose","segment_id":"a","offset":0,"scale":0.2,"key":true}
 
-import: Add a media file to the draft's library without placing it (then use place); the id must be new. medium is video (also pictures, type "video" or "photo") with id, type, path, width, height, duration in microseconds and has_audio, or audio with id, type such as "music", path, duration.
+import: Add a media file to the draft's library without placing it (then use place); the id must be new. medium is video (also pictures, type "video" or "photo") with id, type, path, width, height, duration in microseconds and has_audio, or audio with id, type such as "music", path, duration. Leave type, width, height or duration out and the import takes the file's as media.probe reads them (with duration left out, has_audio too); a duration stated longer than the file's is refused.
 {"op":"import","medium":{"video":{"id":"m-d","type":"video","path":"/Users/me/Movies/beach.mp4","width":1920,"height":1080,"duration":8000000,"has_audio":true}}}
+{"op":"import","medium":{"video":{"id":"m-e","path":"/Users/me/Movies/pier.mp4"}}}
 
 create_compound: Make clips one compound clip segment_id playing a draft of its own, stored as material material_id; it goes on the top video row among those clips; when none is on a video row, on the nearest video overlay free over that time with nothing drawn between, else on a new video row in their place; it runs from the first clip's start to the last one's end. An effect clip bound to one of the clips (bind_effect) goes in with them, and its span counts, so it keeps drawing on that clip. Inside, the rows keep their order, so it draws as the clips did. ungroup puts the clips back.
 {"op":"create_compound","segment_ids":["a","b"],"segment_id":"compound-1","material_id":"compound-1-draft"}

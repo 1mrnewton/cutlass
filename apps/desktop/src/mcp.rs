@@ -1271,6 +1271,71 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_is_undone_after_the_project_is_opened_again() {
+        let project = Project::new("undo-reopen");
+        let (client, heard, host) = typed_host(&project.0);
+        let opened_at = read_revision(&client, &heard, 1, || {});
+        let red = json!({
+            "expected_revision": opened_at,
+            "requests": [{
+                "op": "add_color", "track_id": "tint", "segment_id": "red",
+                "material_id": "red-colour", "start": 0, "duration": 1_000_000,
+                "color": "#FF0000",
+            }],
+        });
+        client.send(call_line(2, "draft_apply", red)).unwrap();
+        assert_eq!(
+            said(&heard.answer(2, || {})),
+            format!("revision={} committed=true", opened_at + 1)
+        );
+        drop(client);
+        host.join().unwrap().unwrap();
+        let clips = || {
+            cutlass_store::open(&project.0)
+                .unwrap()
+                .folder
+                .draft
+                .tracks
+                .iter()
+                .map(|track| track.segments.len())
+                .sum::<usize>()
+        };
+        assert_eq!(clips(), 1);
+
+        // Another client opens the project and takes the edit back.
+        let (client, heard, host) = typed_host(&project.0);
+        let reopened_at = read_revision(&client, &heard, 1, || {});
+        client
+            .send(call_line(
+                2,
+                "draft_undo",
+                json!({"input": reopened_at.to_string()}),
+            ))
+            .unwrap();
+        let undone = heard.answer(2, || {});
+        assert_eq!(undone["result"]["isError"], false, "{undone}");
+        drop(client);
+        host.join().unwrap().unwrap();
+        assert_eq!(clips(), 0);
+
+        // And a third puts it back.
+        let (client, heard, host) = typed_host(&project.0);
+        let again = read_revision(&client, &heard, 1, || {});
+        client
+            .send(call_line(
+                2,
+                "draft_redo",
+                json!({"input": again.to_string()}),
+            ))
+            .unwrap();
+        let redone = heard.answer(2, || {});
+        assert_eq!(redone["result"]["isError"], false, "{redone}");
+        drop(client);
+        host.join().unwrap().unwrap();
+        assert_eq!(clips(), 1);
+    }
+
+    #[test]
     fn the_probe_names_the_import_type_and_a_movies_sound() {
         use cutlass_agent::Media;
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates");

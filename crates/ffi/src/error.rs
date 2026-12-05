@@ -137,6 +137,7 @@ fn edit_cause(error: &EditError) -> String {
         EditError::DuplicateBeat => "a beat is already there".to_owned(),
         EditError::NotAudio => "a beat belongs on audio".to_owned(),
         EditError::NotVideo => "an extract belongs on video".to_owned(),
+        EditError::NoSize => "the media has no size to frame it by".to_owned(),
         EditError::NoSound => "the clip has no sound".to_owned(),
         EditError::AlreadyExtracted => "the sound is already on its own clip".to_owned(),
         EditError::SoundNotSeparate => "the clip still has its sound".to_owned(),

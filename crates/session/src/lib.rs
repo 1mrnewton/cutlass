@@ -7,6 +7,7 @@
 
 mod edit;
 mod history;
+mod patch;
 mod request;
 mod session;
 
@@ -20,7 +21,7 @@ pub use edit::{
     SPREAD_BLUR, TextPattern, canvas_for, follow_first_picture, grade_parts, lane_fits,
     new_lane_index, ratio_request, text_range_color, text_range_pattern, unlocked,
 };
-pub use history::{UNDO_BYTES, UNDO_LIMIT};
+pub use history::{SAVED_BYTES, SavedHistory, UNDO_BYTES, UNDO_LIMIT};
 pub use request::{
     Arrange, CanvasFit, HeardBy, ImportedMedium, Request, SubtitleCue, TrackedMask, TrimEdge,
 };

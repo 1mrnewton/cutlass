@@ -1,7 +1,8 @@
 use cutlass_model::{Draft, LinkageSettings};
+use serde_json::Value;
 
 use crate::edit::{EditError, apply_all};
-use crate::history::History;
+use crate::history::{History, SavedHistory};
 use crate::request::Request;
 
 /// The open draft, the revision a write must name, and one undo stack.
@@ -98,6 +99,8 @@ impl Session {
     /// is cleared and the revision advances, as for [`Self::apply`]. With no
     /// undo step yet this is [`Self::apply`].
     pub fn fold(&mut self, expected: u64, requests: &[Request]) -> Result<u64, EditError> {
+        // A saved last step starts from the draft as it is now.
+        self.history.hold_top(&self.draft);
         if !self.history.can_undo() {
             return self.apply(expected, requests);
         }
@@ -136,7 +139,10 @@ impl Session {
         if self.history.is_open() {
             return Err(EditError::HistoryOpen);
         }
-        let previous = self.history.pop_undo().ok_or(EditError::EmptyUndo)?;
+        let previous = self
+            .history
+            .pop_undo(&self.draft)
+            .ok_or(EditError::EmptyUndo)?;
         let current = std::mem::replace(&mut self.draft, previous);
         self.history.push_redo(current);
         self.revision = self.revision.saturating_add(1);
@@ -149,7 +155,10 @@ impl Session {
         if self.history.is_open() {
             return Err(EditError::HistoryOpen);
         }
-        let next = self.history.pop_redo().ok_or(EditError::EmptyRedo)?;
+        let next = self
+            .history
+            .pop_redo(&self.draft)
+            .ok_or(EditError::EmptyRedo)?;
         let current = std::mem::replace(&mut self.draft, next);
         self.history.push_undo(current);
         self.revision = self.revision.saturating_add(1);
@@ -220,6 +229,28 @@ impl Session {
     #[must_use]
     pub fn recorded_steps(&self) -> usize {
         self.history.recorded_steps()
+    }
+
+    /// The history to write beside this session's draft, its steps shared
+    /// with this one; [`SavedHistory::to_value`] works out what is written.
+    #[must_use]
+    pub fn history_to_save(&self) -> SavedHistory {
+        self.history.to_save(&self.draft)
+    }
+
+    /// Take the history a save wrote beside this session's draft, read
+    /// back when the project opens again, in place of this one. Its steps
+    /// stay patches until they are undone or redone. The host checks that
+    /// the history ends at this draft first: a patch put on another draft
+    /// does not fit, and the undo it was for is refused as empty.
+    pub fn load_history(&mut self, saved: &Value) -> Result<(), serde_json::Error> {
+        self.history.load(saved)
+    }
+
+    /// Forget every undo and redo step. The draft stays and the revision
+    /// does not move. Refused while a transaction is open.
+    pub fn clear_history(&mut self) -> Result<(), EditError> {
+        self.history.clear()
     }
 
     #[must_use]

@@ -782,7 +782,15 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
             segment_id,
             speed_id,
             points,
-        } => speed::set_curve_speed(draft, segment_id, speed_id, points),
+            ease,
+        } => {
+            if *ease {
+                let eased = cutlass_model::eased_curve(points);
+                speed::set_curve_speed(draft, segment_id, speed_id, &eased)
+            } else {
+                speed::set_curve_speed(draft, segment_id, speed_id, points)
+            }
+        }
         Request::SetChangePitch { segment_id, on } => {
             speed::set_change_pitch(draft, segment_id, *on)
         }

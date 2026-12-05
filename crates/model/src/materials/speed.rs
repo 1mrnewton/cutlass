@@ -307,6 +307,58 @@ impl Default for MaterialSpeed {
     }
 }
 
+/// The most points a speed curve holds, as the graph that edits it allows.
+pub const MOST_CURVE_POINTS: usize = 10;
+
+/// `points` with points put between each two at different speeds, so the
+/// speed eases from one to the other along an S, slow to change at both
+/// ends, instead of a straight line. The S is even on the speed graph's
+/// log scale: a share `t` of the way from speed `a` to speed `b` runs at
+/// `a·(b/a)^((1 − cos πt)/2)`. The points stay joined by straight lines,
+/// so the curve plays as any other, and they are at most
+/// [`MOST_CURVE_POINTS`], shared out over the changes in order. With no
+/// room left, two points at one speed, or a speed that is not above 0,
+/// those points come back as they were.
+#[must_use]
+pub fn eased_curve(points: &[SpeedPoint]) -> Vec<SpeedPoint> {
+    let changes = |left: &SpeedPoint, right: &SpeedPoint| {
+        let speeds = [left.y, right.y];
+        right.x > left.x && speeds.iter().all(|y| y.is_finite() && *y > 0.0) && left.y != right.y
+    };
+    let changing = points
+        .windows(2)
+        .filter(|pair| changes(&pair[0], &pair[1]))
+        .count();
+    let room = MOST_CURVE_POINTS.saturating_sub(points.len());
+    if changing == 0 || room == 0 {
+        return points.to_vec();
+    }
+    let (each, more) = (room / changing, room % changing);
+    let mut eased = Vec::with_capacity(points.len() + room);
+    let mut seen = 0;
+    for (index, point) in points.iter().enumerate() {
+        eased.push(point.clone());
+        let Some(next) = points.get(index + 1) else {
+            break;
+        };
+        if !changes(point, next) {
+            continue;
+        }
+        let inner = each + usize::from(seen < more);
+        seen += 1;
+        let parts = (inner + 1) as f64;
+        for step in 1..=inner {
+            let t = step as f64 / parts;
+            let s = (1.0 - (std::f64::consts::PI * t).cos()) / 2.0;
+            eased.push(SpeedPoint::new(
+                point.x + t * (next.x - point.x),
+                point.y * (next.y / point.y).powf(s),
+            ));
+        }
+    }
+    eased
+}
+
 impl SpeedPoint {
     /// A point at `x`, the share of the source, running at `y` times speed.
     #[must_use]
@@ -450,6 +502,68 @@ pub fn segment_speed_curve(
         let points = &speed.curve_speed.as_ref()?.speed_points;
         (speed.mode == SpeedMode::Curve && points.len() >= 2).then(|| points.clone())
     })
+}
+
+#[cfg(test)]
+mod eased_tests {
+    use super::{MOST_CURVE_POINTS, SpeedPoint, eased_curve};
+
+    fn curve(points: &[(f64, f64)]) -> Vec<SpeedPoint> {
+        points.iter().map(|&(x, y)| SpeedPoint::new(x, y)).collect()
+    }
+
+    #[test]
+    fn two_speeds_ease_along_an_s_that_is_slow_to_change_at_both_ends() {
+        let eased = eased_curve(&curve(&[(0.0, 1.0), (1.0, 4.0)]));
+        assert_eq!(eased.len(), MOST_CURVE_POINTS);
+        assert_eq!((eased[0].x, eased[0].y), (0.0, 1.0));
+        assert_eq!((eased[9].x, eased[9].y), (1.0, 4.0));
+        assert!(
+            eased
+                .windows(2)
+                .all(|pair| pair[1].x > pair[0].x && pair[1].y > pair[0].y)
+        );
+        // Halfway is halfway on the log scale.
+        let middle = eased_curve(&curve(&[(0.0, 1.0), (0.5, 2.0), (1.0, 4.0)]));
+        assert!(middle.iter().any(|point| point.x == 0.5 && point.y == 2.0));
+        // The S: the first and last steps change the speed least, the
+        // middle ones most.
+        let step = |i: usize| (eased[i + 1].y / eased[i].y).ln();
+        assert!(step(0) < step(4) / 4.0 && step(8) < step(4) / 4.0);
+        assert!((step(0) - step(8)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_room_is_shared_out_over_the_changes_and_a_held_speed_stays_straight() {
+        let eased = eased_curve(&curve(&[(0.0, 1.0), (0.4, 1.0), (0.7, 3.0), (1.0, 0.5)]));
+        assert_eq!(eased.len(), MOST_CURVE_POINTS);
+        let inside = |from: f64, to: f64| {
+            eased
+                .iter()
+                .filter(|point| point.x > from && point.x < to)
+                .count()
+        };
+        // Six points for two changes, the first taking the odd one out.
+        assert_eq!(
+            (inside(0.0, 0.4), inside(0.4, 0.7), inside(0.7, 1.0)),
+            (0, 3, 3)
+        );
+        let falling = eased_curve(&curve(&[(0.0, 3.0), (1.0, 1.0)]));
+        assert!(falling.windows(2).all(|pair| pair[1].y < pair[0].y));
+    }
+
+    #[test]
+    fn a_full_curve_one_speed_or_an_unreadable_speed_comes_back_as_it_was() {
+        let full: Vec<SpeedPoint> = (0..MOST_CURVE_POINTS)
+            .map(|i| SpeedPoint::new(i as f64 / 9.0, 1.0 + i as f64))
+            .collect();
+        assert_eq!(eased_curve(&full), full);
+        let even = curve(&[(0.0, 2.0), (1.0, 2.0)]);
+        assert_eq!(eased_curve(&even), even);
+        let stopped = curve(&[(0.0, 0.0), (1.0, 2.0)]);
+        assert_eq!(eased_curve(&stopped), stopped);
+        assert!(eased_curve(&[]).is_empty());
+    }
 }
 
 #[cfg(test)]

@@ -209,10 +209,14 @@ pub enum Request {
     /// Set a constant speed. Target duration becomes the source duration mapped by `speed`.
     SetConstantSpeed { segment_id: SegmentId, speed: f64 },
     /// Store a curve. `y` is speed and is linear in `x`. Target duration is the integral.
+    /// With `ease`, points are put between each two at different speeds
+    /// first, so the speed changes along an S ([`cutlass_model::eased_curve`]).
     SetCurveSpeed {
         segment_id: SegmentId,
         speed_id: MaterialId,
         points: Vec<SpeedPoint>,
+        #[serde(default)]
+        ease: bool,
     },
     /// Let the clip's pitch follow its speed (`on`), or keep the pitch as
     /// the speed changes.

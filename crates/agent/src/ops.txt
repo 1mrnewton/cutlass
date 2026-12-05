@@ -37,8 +37,9 @@ set_track_attribute: Turn one lane flag on or off; bit is 1 mute, 2 hide, 4 lock
 set_constant_speed: Play a clip at one speed above 0; 2.0 is twice as fast and halves its length (length is the source length divided by speed); a speed curve on it stops.
 {"op":"set_constant_speed","segment_id":"a","speed":2.0}
 
-set_curve_speed: Give a clip a speed curve; points have x from 0 to 1 across the clip's source and y the speed there (above 0, 1 normal), straight between points and held before the first and after the last; fewer than two points keeps the constant speed; speed_id names the new speed material when the clip has none; the clip's length follows.
+set_curve_speed: Give a clip a speed curve; points have x from 0 to 1 across the clip's source and y the speed there (above 0, 1 normal), straight between points and held before the first and after the last; fewer than two points keeps the constant speed; speed_id names the new speed material when the clip has none; the clip's length follows. With ease true each change between two points at different speeds follows a smooth S, slow to change at both ends, made of points put in between, 10 in all at most; so give two to four points, and a curve already holding 10 stays straight.
 {"op":"set_curve_speed","segment_id":"a","speed_id":"a-speed","points":[{"x":0.0,"y":1.0},{"x":0.5,"y":3.0},{"x":1.0,"y":1.0}]}
+{"op":"set_curve_speed","segment_id":"a","speed_id":"a-speed","points":[{"x":0.0,"y":0.3},{"x":1.0,"y":3.0}],"ease":true}
 
 set_change_pitch: on true lets the pitch rise and fall with the speed; false keeps the pitch as the speed changes.
 {"op":"set_change_pitch","segment_id":"a","on":true}

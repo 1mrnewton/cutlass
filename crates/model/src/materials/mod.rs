@@ -51,9 +51,9 @@ pub use shape::{
     ShapeGlow, ShapeGradient, ShapeKind, ShapePoint, ShapeTrim, StrokeCap, StrokeJoin,
 };
 pub use speed::{
-    ConstantSpeedError, CurveSpeed, MaterialSpeed, SpeedPoint, SpeedPreset,
+    ConstantSpeedError, CurveSpeed, MOST_CURVE_POINTS, MaterialSpeed, SpeedPoint, SpeedPreset,
     constant_target_duration, curve_speed_at, curve_speed_factor, curve_target_duration,
-    segment_speed_curve, split_curve,
+    eased_curve, segment_speed_curve, split_curve,
 };
 pub use text::{
     Bubble, CAPTION_STYLE_KEYS, CARET_WIDTH, MAX_CARET_BLINK, MAX_CARET_WIDTH, MAX_CURVE,

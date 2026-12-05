@@ -5,13 +5,12 @@
 //! A point is `(x, y)`: `x` the share of the clip's source, 0 to 1, and `y`
 //! the speed there. The first point stays at 0 and the last at 1.
 
+pub use cutlass_model::MOST_CURVE_POINTS;
 use cutlass_model::{SpeedPoint, curve_speed_at};
 
 /// The slowest and fastest a curve point runs.
 pub const SLOWEST_CURVE_SPEED: f64 = 0.1;
 pub const FASTEST_CURVE_SPEED: f64 = 10.0;
-/// The most points a curve holds.
-pub const MOST_CURVE_POINTS: usize = 10;
 /// What Custom starts from: even speed, with points to drag.
 pub const EVEN_CURVE: [(f64, f64); 5] =
     [(0.0, 1.0), (0.25, 1.0), (0.5, 1.0), (0.75, 1.0), (1.0, 1.0)];

@@ -5775,6 +5775,7 @@ impl Shell {
             segment_id: segment_id.clone(),
             speed_id,
             points: points.to_vec(),
+            ease: false,
         })?;
         self.speed_changed(segment_id);
         Ok(())

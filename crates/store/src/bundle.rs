@@ -184,8 +184,8 @@ pub fn is_bundle(path: &Path) -> bool {
 }
 
 /// Every regular file under `folder`, as its path relative to `base` with
-/// `/` between parts. A link is refused, so a bundle never carries a file
-/// from elsewhere.
+/// `/` between parts, but an undo history. A link is refused, so a bundle
+/// never carries a file from elsewhere.
 fn collect(base: &Path, folder: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<(), StoreError> {
     let entries = fs::read_dir(folder).map_err(|error| io(folder, &error))?;
     for entry in entries {
@@ -200,7 +200,7 @@ fn collect(base: &Path, folder: &Path, out: &mut Vec<(String, PathBuf)>) -> Resu
         }
         if kind.is_dir() {
             collect(base, &path, out)?;
-        } else if kind.is_file() {
+        } else if kind.is_file() && entry.file_name() != crate::history::HISTORY_FILE {
             let relative = path.strip_prefix(base).unwrap_or(&path);
             let name = relative
                 .components()

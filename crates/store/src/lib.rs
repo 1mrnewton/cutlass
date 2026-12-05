@@ -4,7 +4,9 @@
 //! file becomes one timeline. The top draft replaces the main timeline
 //! only when it is newer and the platform is outside the desktop. Repair
 //! names problems and does not change the loaded draft. Neither pushes
-//! history. The undo stack stays in the session.
+//! history. The undo stack is the session's; the store keeps the history a
+//! session wrote beside its draft, and gives it back while it ends at the
+//! draft opened.
 
 #![forbid(unsafe_code)]
 
@@ -13,6 +15,7 @@ mod backup;
 mod bundle;
 mod enhance;
 mod folder;
+mod history;
 mod hold;
 mod json;
 mod matte;
@@ -39,6 +42,7 @@ pub use folder::{
     DockItem, DraftMeta, Folder, IdMap, IdPair, MaterialBin, Opened, ProjectIndex, TimelineEntry,
     TimelineLayout, open,
 };
+pub use history::{HISTORY_FILE, NoHistory, read_history};
 pub use hold::{Hold, Holder, held_address, hold, holder, name_holder};
 pub use json::{JsonLimit, parse_draft, write_draft};
 pub use matte::{MatteKey, find_matte, matte_file, remove_mattes_but};

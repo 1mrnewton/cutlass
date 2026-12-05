@@ -1499,6 +1499,7 @@ dependencies = [
  "cutlass-motion",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

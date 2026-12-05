@@ -106,9 +106,13 @@ pub fn rename_project(path: &Path, name: &str) -> Result<(), StoreError> {
     if folder.draft.name == name {
         return Ok(());
     }
+    // The undo history goes on from the renamed draft. Its patches leave
+    // the name alone, so an undo keeps the new one.
+    let history =
+        crate::history::read_history(path, &folder.project.main_timeline_id, &folder.draft).ok();
     folder.draft.name = name.to_owned();
     folder.draft.update_time = unix_millis();
-    folder.save(path)
+    folder.save_with_history(path, history.as_ref())
 }
 
 /// Copy the project at `path` beside it, named "… copy" (then "… copy
@@ -160,7 +164,8 @@ pub fn duplicate_project(path: &Path) -> Result<PathBuf, StoreError> {
 
 /// Every file and folder under `from` into a new `to`. A link is not
 /// followed: it would reach outside the project. The hold on the folder
-/// stays with it.
+/// stays with it, and so does the undo history: a copy starts fresh, and
+/// what was deleted from the project does not travel with it.
 pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<(), StoreError> {
     let io = |path: &Path, error: std::io::Error| StoreError::Io {
         path: path.to_path_buf(),
@@ -172,7 +177,9 @@ pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<(), StoreError> {
         let kind = entry
             .file_type()
             .map_err(|error| io(&entry.path(), error))?;
-        if entry.file_name() == crate::hold::LOCK_FILE {
+        if entry.file_name() == crate::hold::LOCK_FILE
+            || entry.file_name() == crate::history::HISTORY_FILE
+        {
             continue;
         }
         let target = to.join(entry.file_name());

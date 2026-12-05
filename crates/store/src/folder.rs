@@ -31,7 +31,7 @@ pub(crate) const DRAFT_FILE: &str = "draft_info.json";
 const PROJECT_FILE: &str = "project.json";
 const LAYOUT_FILE: &str = "timeline_layout.json";
 const META_FILE: &str = "draft_meta_info.json";
-const TIMELINES_DIR: &str = "Timelines";
+pub(crate) const TIMELINES_DIR: &str = "Timelines";
 const ATTACHMENT_DIR: &str = "common_attachment";
 const ID_MAP_FILE: &str = "attachment_id_mapping.json";
 pub(crate) const RESOURCES_DIR: &str = "Resources";
@@ -306,8 +306,22 @@ impl Folder {
             .as_object_mut()
     }
 
-    /// Write the folder. The top draft file is a byte copy of the main timeline.
+    /// Write the folder. The top draft file is a byte copy of the main
+    /// timeline. An undo history saved beside the main timeline stays as
+    /// it is: it is read back only while it ends at the draft on disk.
     pub fn save(&self, path: &Path) -> Result<(), StoreError> {
+        self.save_with_history(path, None)
+    }
+
+    /// Write the folder as [`Self::save`] does, then `history`, the main
+    /// timeline's undo history as the session wrote it, ending at
+    /// [`Self::draft`]. The history goes last, so a crash before it is
+    /// written leaves the old one, which no longer matches the draft.
+    pub fn save_with_history(
+        &self,
+        path: &Path,
+        history: Option<&Value>,
+    ) -> Result<(), StoreError> {
         validate(self)?;
         fs::create_dir_all(path).map_err(|error| io_error(path, error))?;
         let root = canonicalize_root(path)?;
@@ -348,6 +362,9 @@ impl Folder {
             if entry.is_marked_delete {
                 remove_timeline(&root, &entry.id)?;
             }
+        }
+        if let Some(history) = history {
+            crate::history::write_history(&root, main_id, &self.draft, history)?;
         }
         Ok(())
     }
@@ -691,7 +708,7 @@ fn component_ok(name: &str) -> bool {
     !name.contains('/') && !name.contains('\\') && !name.contains('\0')
 }
 
-fn require_component(name: &str) -> Result<(), StoreError> {
+pub(crate) fn require_component(name: &str) -> Result<(), StoreError> {
     if component_ok(name) {
         Ok(())
     } else {
@@ -701,7 +718,7 @@ fn require_component(name: &str) -> Result<(), StoreError> {
     }
 }
 
-fn canonicalize_root(path: &Path) -> Result<PathBuf, StoreError> {
+pub(crate) fn canonicalize_root(path: &Path) -> Result<PathBuf, StoreError> {
     match path.canonicalize() {
         Ok(root) => Ok(root),
         Err(error) if error.kind() == ErrorKind::NotFound => Err(StoreError::MissingDraft {
@@ -757,7 +774,7 @@ fn read_required(path: &Path) -> Result<Vec<u8>, StoreError> {
 }
 
 /// Read a project file, or `None` when there is none.
-fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, StoreError> {
+pub(crate) fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, StoreError> {
     match File::open(path) {
         Ok(file) => read_capped(file, path).map(Some),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),

@@ -658,19 +658,27 @@ impl IsoBmff {
             }
             return Ok(());
         }
-        let mut tail = [0u8; 4];
-        let at = self.file_len - 4;
+        // The index ends the file with an `mfro`: 16 bytes whose last four
+        // are the `mfra`'s size. Without one the last bytes are a sample's,
+        // and a size read from them points into the media.
+        let mut tail = [0u8; 16];
+        let at = self.file_len - 16;
         source.read_exact_at(at, &mut tail)?;
-        let size = u64::from(u32::from_be_bytes(tail));
-        if size < 16 || size > self.file_len || size > MAX_METADATA_BYTES {
+        let mfro = tail[..4] == 16u32.to_be_bytes() && tail[4..8] == *b"mfro";
+        let size = u64::from(u32::from_be_bytes([tail[12], tail[13], tail[14], tail[15]]));
+        if !mfro || size < 16 || size > self.file_len || size > MAX_METADATA_BYTES {
             if let Some(fragments) = &mut self.fragments {
                 fragments.mfra = Some(Vec::new());
             }
             return Ok(());
         }
         let start = self.file_len - size;
-        let header = file_header(source, start, self.file_len)?;
+        // An index that does not read leaves the fragments to be walked.
+        let header = file_header(source, start, self.file_len).ok().flatten();
         let Some(header) = header else {
+            if let Some(fragments) = &mut self.fragments {
+                fragments.mfra = Some(Vec::new());
+            }
             return Ok(());
         };
         if header.kind != *b"mfra" {

@@ -71,6 +71,10 @@ impl std::fmt::Display for GpuError {
 
 impl std::error::Error for GpuError {}
 
+/// The GPU [`Gpu::shared`] opens once for the whole process.
+static SHARED: std::sync::OnceLock<Result<std::sync::Arc<Gpu>, GpuError>> =
+    std::sync::OnceLock::new();
+
 /// A GPU opened for the models, with its shaders built.
 pub struct Gpu {
     device: wgpu::Device,
@@ -203,11 +207,20 @@ impl Gpu {
     ///
     /// [`GpuError::NoDevice`] as [`Self::open`] gives it.
     pub fn shared() -> Result<std::sync::Arc<Self>, GpuError> {
-        static SHARED: std::sync::OnceLock<Result<std::sync::Arc<Gpu>, GpuError>> =
-            std::sync::OnceLock::new();
         SHARED
             .get_or_init(|| Self::open().map(std::sync::Arc::new))
             .clone()
+    }
+
+    /// Frees the buffers the shared GPU keeps for maps to come, when it
+    /// was opened: for after a model's work, so the next model, or the
+    /// CPU, has that memory. A phone stops an app that holds too much.
+    /// Returns the bytes freed.
+    pub fn release_shared() -> u64 {
+        match SHARED.get() {
+            Some(Ok(gpu)) => gpu.pool.release(),
+            _ => 0,
+        }
     }
 
     /// The most floats one tensor can hold here.

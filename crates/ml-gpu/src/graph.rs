@@ -90,6 +90,18 @@ impl Pool {
         Some(free.waiting.remove(at).1)
     }
 
+    /// Frees every buffer kept; those still waiting on unsubmitted work
+    /// stay until it is submitted. Returns the bytes freed.
+    pub(crate) fn release(&self) -> u64 {
+        let Ok(mut free) = self.free.lock() else {
+            return 0;
+        };
+        let bytes = free.bytes;
+        free.sizes.clear();
+        free.bytes = 0;
+        bytes
+    }
+
     /// A new graph's number.
     fn graph(&self) -> u64 {
         self.free.lock().map_or(0, |mut free| {

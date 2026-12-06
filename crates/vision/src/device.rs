@@ -77,6 +77,13 @@ pub const fn gpu_available() -> bool {
     ))
 }
 
+/// Frees the GPU memory the models keep for their next maps: what a job
+/// calls when it is done, so a phone does not stop the app for memory the
+/// next model, or the CPU, needs. Returns the bytes freed.
+pub fn release_gpu_memory() -> u64 {
+    cutlass_ml_gpu::Gpu::release_shared()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

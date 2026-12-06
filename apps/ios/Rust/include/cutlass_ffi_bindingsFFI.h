@@ -1486,6 +1486,11 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_func_notices(RustCallStatus *_Nonnull 
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_PROJECT_CARD
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_PROJECT_CARD
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_project_card(RustBuffer project, RustBuffer font_folders, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_RENAME_PROJECT
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_RENAME_PROJECT
 void uniffi_cutlass_ffi_bindings_fn_func_rename_project(RustBuffer root, RustBuffer project, RustBuffer name, RustCallStatus *_Nonnull out_status
@@ -2131,6 +2136,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_notice_text(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_NOTICES
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_NOTICES
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_notices(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_PROJECT_CARD
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_PROJECT_CARD
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_project_card(void
     
 );
 #endif

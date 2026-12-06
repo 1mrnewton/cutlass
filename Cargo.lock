@@ -561,6 +561,7 @@ dependencies = [
  "cutlass-adts",
  "cutlass-agent",
  "cutlass-agent-cloud",
+ "cutlass-ai",
  "cutlass-aiff",
  "cutlass-alac",
  "cutlass-audio",

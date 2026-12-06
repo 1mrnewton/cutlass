@@ -5,14 +5,13 @@
 //! around its subject as soon as the job lands. Another shape or setting,
 //! a trim or a split reuses the track, since it covers the whole file.
 
+use cutlass_ai::AiModel;
 use cutlass_eval::{ReframeAsk, reframe_ask};
 use cutlass_model::{MaterialRef, Reframe, SegmentId};
 use cutlass_session::Request;
-use cutlass_store::{load_subject_path, save_subject_path};
-use cutlass_vision::{DEPTH_WEIGHTS, DepthModel, EnhanceJobError, find_subjects};
+use cutlass_store::load_subject_path;
 
-use super::enhance::model_dir;
-use super::relight::RELIGHT_FOLDER;
+use super::enhance::ai_model_dir;
 use super::{Landing, Shell, ShellError};
 
 /// The job's label, which the inspector looks for to show its progress.
@@ -83,33 +82,29 @@ impl Shell {
         root: std::path::PathBuf,
         ask: ReframeAsk,
     ) -> Result<(), ShellError> {
-        let dir = model_dir(RELIGHT_FOLDER, DEPTH_WEIGHTS);
-        if !dir.join(DEPTH_WEIGHTS).is_file() {
+        if !ai_model_dir(AiModel::Depth)
+            .join(AiModel::Depth.weights())
+            .is_file()
+        {
             return Err(ShellError::Unavailable(format!(
                 "the {REFRAME_JOB} model is not on this machine"
             )));
         }
         let readers = self.readers.clone();
         self.start_job(REFRAME_JOB, move |progress| {
-            progress.stage("Loading the model");
             let compute = crate::gpu_trust::compute();
-            let found = DepthModel::load(&dir, compute)
-                .map_err(|error| Some(error.to_string()))
-                .and_then(|model| {
-                    progress.stage("Processing");
-                    find_subjects(&readers, &model, &ask, &mut |done| {
-                        progress.fraction(done);
-                        !progress.cancelled()
-                    })
-                    .map_err(|error| match error {
-                        EnhanceJobError::Stopped => None,
-                        error => Some(error.to_string()),
-                    })
-                })
-                .and_then(|path| {
-                    save_subject_path(&root, &ask.key(), &path)
-                        .map_err(|error| Some(error.to_string()))
-                });
+            let found = cutlass_ai::depth::make_subject(
+                &readers,
+                &ai_model_dir,
+                compute,
+                &ask,
+                &root,
+                progress,
+            )
+            .map_err(|error| match error {
+                cutlass_ai::JobError::Stopped => None,
+                cutlass_ai::JobError::Failed(reason) => Some(reason),
+            });
             let landing: Landing = Box::new(move |shell: &mut Shell| match found {
                 Ok(()) => {
                     shell.redraw_preview();

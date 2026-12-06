@@ -12,20 +12,17 @@
 
 use std::path::Path;
 
+use cutlass_ai::AiModel;
 use cutlass_eval::{RelightAsk, relight_ask};
 use cutlass_model::{MaterialRef, Relight, SegmentId};
 use cutlass_session::Request;
 use cutlass_store::find_relight;
-use cutlass_vision::{DEPTH_WEIGHTS, DepthModel, EnhanceJobError, relight_clip};
 
-use super::enhance::model_dir;
+use super::enhance::ai_model_dir;
 use super::{KeyedSetting, Landing, Shell, ShellError};
 
 /// The job's label, which the inspector looks for to show its progress.
 pub(crate) const RELIGHT_JOB: &str = "Relight";
-
-/// The folder in `Models` holding the depth model.
-pub(super) const RELIGHT_FOLDER: &str = "relight";
 
 /// The key a depth whose job failed is remembered by, so a sweep does not
 /// start it again.
@@ -157,8 +154,10 @@ impl Shell {
     /// Guess `ask`'s depth on a job, which redraws the preview when it
     /// lands. The GPU is used when this build has one; the CPU is slower.
     fn start_depth(&mut self, root: std::path::PathBuf, ask: RelightAsk) -> Result<(), ShellError> {
-        let dir = model_dir(RELIGHT_FOLDER, DEPTH_WEIGHTS);
-        if !dir.join(DEPTH_WEIGHTS).is_file() {
+        if !ai_model_dir(AiModel::Depth)
+            .join(AiModel::Depth.weights())
+            .is_file()
+        {
             return Err(ShellError::Unavailable(format!(
                 "the {RELIGHT_JOB} model is not on this machine"
             )));
@@ -167,22 +166,20 @@ impl Shell {
         let encoders = self.encoders.clone();
         let tried = failure_key(&ask);
         self.start_job(RELIGHT_JOB, move |progress| {
-            progress.stage("Loading the model");
             let compute = crate::gpu_trust::compute();
-            let made = DepthModel::load(&dir, compute)
-                .map_err(|error| Some(error.to_string()))
-                .and_then(|model| {
-                    progress.stage("Processing");
-                    relight_clip(&readers, &encoders, &model, &ask, &root, &mut |done| {
-                        progress.fraction(done);
-                        !progress.cancelled()
-                    })
-                    .map(|_| ())
-                    .map_err(|error| match error {
-                        EnhanceJobError::Stopped => None,
-                        error => Some(error.to_string()),
-                    })
-                });
+            let made = cutlass_ai::depth::make_depth(
+                &readers,
+                &encoders,
+                &ai_model_dir,
+                compute,
+                &ask,
+                &root,
+                progress,
+            )
+            .map_err(|error| match error {
+                cutlass_ai::JobError::Stopped => None,
+                cutlass_ai::JobError::Failed(reason) => Some(reason),
+            });
             let landing: Landing = Box::new(move |shell: &mut Shell| match made {
                 Ok(()) => {
                     shell.redraw_preview();

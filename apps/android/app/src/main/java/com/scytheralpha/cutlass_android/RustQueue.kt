@@ -3,11 +3,10 @@ package com.scytheralpha.cutlass_android
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
-import java.util.concurrent.Callable
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
-import uniffi.cutlass_ffi_bindings.Editor
+import uniffi.cutlass_ffi_bindings.EditorInterface
 
 /**
  * The one road from the main thread to the Rust editor.
@@ -18,7 +17,16 @@ import uniffi.cutlass_ffi_bindings.Editor
  * them in the order they were sent, so a read sent after an edit sees it,
  * and hands each answer back on the main thread in that same order.
  */
-class RustQueue(val editor: Editor) {
+class RustQueue(val editor: EditorInterface) {
+    /**
+     * Whether Rust took the preview move begun last, so the drags after it
+     * are sent and its end is saved. Read and written on the queue only.
+     */
+    var stageHeld = false
+
+    /** Whether Rust took the mask knob grabbed last. Queue only. */
+    var maskHeld = false
+
     private val worker: ExecutorService = Executors.newSingleThreadExecutor { work ->
         Thread({
             // Above the default, as the editor thread is: the interface waits on it.
@@ -32,28 +40,16 @@ class RustQueue(val editor: Editor) {
      * Run `work` after every call sent before it, then give its answer to
      * `then` on the main thread, after the answers to every call before it.
      */
-    fun <T> send(work: (Editor) -> T, then: (Result<T>) -> Unit) {
+    fun <T> send(work: (RustQueue) -> T, then: (Result<T>) -> Unit) {
         run {
-            val answer = runCatching { work(editor) }
+            val answer = runCatching { work(this) }.recoverCatching { throw it.rustError }
             main.post { then(answer) }
         }
     }
 
     /** Run `work` after every call sent before it; nothing waits for it, and a refusal is dropped. */
-    fun post(work: (Editor) -> Unit) {
-        run { runCatching { work(editor) } }
-    }
-
-    /**
-     * Run `work` after every call sent before it and wait here for its
-     * answer. Only for the few calls whose caller needs the answer at once
-     * (a gesture deciding whether it takes hold) and only while nothing long
-     * is queued; never from the queue's own thread.
-     */
-    fun <T> await(work: (Editor) -> T): Result<T> = try {
-        worker.submit(Callable { runCatching { work(editor) } }).get()
-    } catch (error: Exception) {
-        Result.failure(error)
+    fun post(work: (RustQueue) -> Unit) {
+        run { runCatching { work(this) } }
     }
 
     /** Stop taking calls; those already sent still run. */
@@ -68,4 +64,10 @@ class RustQueue(val editor: Editor) {
             // Closed: the project is gone.
         }
     }
+}
+
+/** What a typing session added, kept on the queue so each letter typed goes into the clip the first one made, however fast they come. */
+class TypingTarget(clip: String?) {
+    /** Read and written on the queue only, once the session starts. */
+    @Volatile var clip: String? = clip
 }

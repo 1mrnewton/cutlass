@@ -242,7 +242,6 @@ fun TimelineStrip(
             LaunchedEffect(model.playheadUs, model.pixelSize, model.lanes, middle) {
                 model.refreshStrip(middle.toDouble())
             }
-            LaunchedEffect(model.edits) { model.readTimeline() }
             // Time sliding under a held edge moves the edge too.
             LaunchedEffect(model.playheadUs) { if (state.trimming != null) askTrimFilm(model, state) }
             var seenRows by remember { mutableStateOf(false) }

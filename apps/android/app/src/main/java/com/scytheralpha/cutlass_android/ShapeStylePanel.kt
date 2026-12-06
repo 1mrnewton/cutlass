@@ -61,7 +61,7 @@ internal val shapeColors: List<String> by lazy { textColors() }
 internal val shapeRanges: ShapeStyleRanges by lazy { shapeStyleRanges() }
 
 /** How `clip` looks, or null when it is not a shape or pen drawing. */
-fun EditorModel.shapeStyle(clip: String): ShapeStyle? = runCatching { editor?.shapeStyle(clip) }.getOrNull()
+fun EditorModel.shapeStyle(clip: String): ShapeStyle? = selectionShape.takeIf { selectionRead == clip }
 
 /**
  * Change how shape `clip` looks. Changes while `live` join one undo step and
@@ -85,7 +85,7 @@ private enum class ShapePart(val label: String) {
 @Composable
 fun ShapeStylePanel(model: EditorModel, clip: String, close: () -> Unit) {
     var part by remember(clip) { mutableStateOf(ShapePart.FILL) }
-    val style = remember(clip, model.edits) { model.shapeStyle(clip) }
+    val style = model.shapeStyle(clip)
     LaunchedEffect(style) {
         if (style == null) {
             close()

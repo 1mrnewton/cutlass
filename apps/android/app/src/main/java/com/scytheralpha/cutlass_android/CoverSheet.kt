@@ -61,7 +61,7 @@ import kotlinx.coroutines.withContext
 import uniffi.cutlass_ffi_bindings.ProjectCover
 import uniffi.cutlass_ffi_bindings.clock
 
-fun EditorModel.cover(): ProjectCover? = runCatching { editor?.cover() }.getOrNull()
+fun EditorModel.cover(): ProjectCover? = reading("cover", fallback = null) { it.cover() }
 
 fun EditorModel.setCoverFrame(time: Long) {
     pause()
@@ -90,7 +90,7 @@ fun CoverSheet(model: EditorModel, close: () -> Unit) {
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var page by remember { mutableStateOf(CoverPage.FRAME) }
-    val cover = remember(model.edits) { model.cover() }
+    val cover = model.cover()
     val chooser = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) usePicked(context, model, scope, uri)
     }

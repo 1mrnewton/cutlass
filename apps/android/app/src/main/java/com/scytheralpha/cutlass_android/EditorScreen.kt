@@ -206,6 +206,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
     // A tapped cut opens the transitions; any other panel lets the cut go.
     LaunchedEffect(model.selectedCut) { if (model.selectedCut != null) panel = Panel.Transitions }
     LaunchedEffect(panel) { if (panel != Panel.Transitions) model.selectedCut = null }
+    LaunchedEffect(panel) { panel?.let { RustGuard.panelOpened(it.toString()) } }
 
     Box(
         Modifier

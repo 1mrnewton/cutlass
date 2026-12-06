@@ -56,7 +56,7 @@ import uniffi.cutlass_ffi_bindings.FilterChoice
 @Composable
 fun FiltersPanel(model: EditorModel, done: () -> Unit) {
     val clip = model.selectedClip
-    val kept = remember(clip, model.edits) { clip?.let(model::clipFilter) }
+    val kept = clip?.let(model::clipFilter)
     val categories = remember { model.filters.map { it.category }.distinct() }
     var category by remember {
         mutableStateOf(
@@ -187,7 +187,7 @@ private fun LookTile(
  */
 @Composable
 fun AdjustPanel(model: EditorModel, clip: String, done: () -> Unit) {
-    val sliders = remember(clip, model.edits) { model.adjustSliders(clip).orEmpty() }
+    val sliders = model.adjustSliders(clip).orEmpty()
     var key by remember(clip) { mutableStateOf("brightness") }
     val current = sliders.firstOrNull { it.key == key } ?: sliders.firstOrNull()
     var value by remember(clip, current?.key) { mutableDoubleStateOf(current?.value ?: 0.0) }

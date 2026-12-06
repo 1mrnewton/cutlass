@@ -57,24 +57,23 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import uniffi.cutlass_ffi_bindings.CaptionCase
-import uniffi.cutlass_ffi_bindings.Editor
 import uniffi.cutlass_ffi_bindings.CaptionLine
 import uniffi.cutlass_ffi_bindings.CaptionPresetCard
 import uniffi.cutlass_ffi_bindings.captionPresetCategories
 import uniffi.cutlass_ffi_bindings.captionPresets
 
 fun EditorModel.captionLines(clip: String): List<CaptionLine> =
-    runCatching { editor?.captionLines(clip) }.getOrNull() ?: emptyList()
+    reading("captionLines:$clip", fallback = emptyList()) { it.captionLines(clip) }
 
 fun EditorModel.isMainCaption(clip: String): Boolean =
-    runCatching { editor?.isMainCaption(clip) }.getOrNull() ?: false
+    reading("isMainCaption:$clip", fallback = false) { it.isMainCaption(clip) }
 
-/** Whether a caption's change reaches every main caption. */
-fun EditorModel.allCaptions(): Boolean = runCatching { editor?.allCaptions() }.getOrNull() ?: true
-
-fun EditorModel.setAllCaptions(on: Boolean) {
-    editor?.let { editor -> runCatching { editor.setAllCaptions(on) }.onFailure { show(it) } }
+/** Hand `then` whether a caption's change reaches every main caption. */
+fun EditorModel.allCaptions(then: (Boolean) -> Unit) {
+    ask({ it.allCaptions() }) { then(it.getOrNull() ?: true) }
 }
+
+fun EditorModel.setAllCaptions(on: Boolean) = tell { it.setAllCaptions(on) }
 
 fun EditorModel.setCaptionLine(clip: String, text: String) = edit { it.setCaptionLine(clip, text) }
 
@@ -106,7 +105,7 @@ fun EditorModel.replaceInCaptions(clip: String, find: String, with: String, repl
     }
 
 fun EditorModel.captionPreset(clip: String): String? =
-    runCatching { editor?.captionPresetOf(clip) }.getOrNull()
+    reading("captionPreset:$clip", fallback = null) { it.captionPresetOf(clip) }
 
 fun EditorModel.setCaptionPreset(clip: String, id: String?) {
     if (id != null) edit { it.setCaptionPreset(clip, id) } else edit { it.clearCaptionPreset(clip) }
@@ -118,9 +117,10 @@ fun EditorModel.setCaptionPreset(clip: String, id: String?) {
  */
 @Composable
 private fun AllCaptionsToggle(model: EditorModel, clip: String) {
-    val main = remember(clip, model.edits) { model.isMainCaption(clip) }
+    val main = model.isMainCaption(clip)
     if (!main) return
-    var on by remember { mutableStateOf(model.allCaptions()) }
+    var on by remember { mutableStateOf(true) }
+    LaunchedEffect(model) { model.allCaptions { on = it } }
     Row(
         Modifier
             .fillMaxWidth()
@@ -160,7 +160,7 @@ fun CaptionListPanel(model: EditorModel, clip: String, close: () -> Unit) {
     var with by remember { mutableStateOf("") }
     // What is being typed over each line, before it is kept.
     val typed = remember { mutableStateMapOf<String, String>() }
-    val lines = remember(clip, model.edits) { model.captionLines(clip) }
+    val lines = model.captionLines(clip)
     val words = query.trim()
     val shown = lines.filter { words.isEmpty() || it.text.contains(words, ignoreCase = true) }
     val focus = LocalFocusManager.current
@@ -407,7 +407,7 @@ private val presetGroups: List<String> by lazy { captionPresetCategories() }
 @Composable
 fun CaptionPresetsPanel(model: EditorModel, clip: String, close: () -> Unit) {
     var group by remember { mutableStateOf(presetGroups.firstOrNull() ?: "") }
-    val chosen = remember(clip, model.edits) { model.captionPreset(clip) }
+    val chosen = model.captionPreset(clip)
     PanelFrame(title = "Caption presets", close = close) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(

@@ -43,7 +43,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -78,11 +77,11 @@ import uniffi.cutlass_ffi_bindings.TemplateView
 
 /** The clip as a template; null for any other clip. */
 fun EditorModel.templateView(clip: String): TemplateView? =
-    runCatching { editor?.templateView(clip) }.getOrNull()
+    reading("templateView:$clip", fallback = null) { it.templateView(clip) }
 
-/** The picture of what fills `slot` now, drawn by Rust, or null. Slow: call it off the main thread. */
+/** The picture of what fills `slot` now, drawn by Rust on the queue, or null until it lands. */
 fun EditorModel.templatePoster(clip: String, slot: String): ImageBitmap? =
-    runCatching { editor?.templatePoster(clip, slot, 160u)?.bitmap() }.getOrNull()
+    reading("templatePoster:$clip:$slot", fallback = null) { it.templatePoster(clip, slot, 160u)?.bitmap() }
 
 fun EditorModel.fillTemplateSlot(clip: String, slot: String, path: String) =
     edit { it.fillTemplateSlot(clip, slot, path) }
@@ -106,7 +105,7 @@ fun EditorModel.removeTemplatePlace(clip: String, slot: String) =
     edit { it.removeTemplatePlace(clip, slot) }
 
 fun EditorModel.templateMark(clip: String): TemplateMarkKind =
-    runCatching { editor?.templateMark(clip) }.getOrNull() ?: TemplateMarkKind.NONE
+    reading("templateMark:$clip", fallback = TemplateMarkKind.NONE) { it.templateMark(clip) }
 
 fun EditorModel.setTemplateMark(clip: String, mark: TemplateMarkKind) =
     edit { it.setTemplateMark(clip, mark) }
@@ -144,7 +143,7 @@ private fun usePicked(
  */
 @Composable
 fun TemplatePanel(model: EditorModel, clip: String, close: () -> Unit) = key(clip) {
-    val view = remember(model.edits) { model.templateView(clip) }
+    val view = model.templateView(clip)
     val context = LocalContext.current
     val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
@@ -265,10 +264,8 @@ private fun PlaceTile(
     pick: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
-    // Drawn again when what fills the place changes.
-    val poster by produceState<ImageBitmap?>(null, clip, place.slotId, place.file, place.posterUs) {
-        value = withContext(Dispatchers.Default) { model.templatePoster(clip, place.slotId) }
-    }
+    // Drawn again after each edit, so when what fills the place changes.
+    val poster = model.templatePoster(clip, place.slotId)
     val shape = RoundedCornerShape(6.dp)
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Box {
@@ -349,7 +346,7 @@ private val marks = listOf(
  */
 @Composable
 fun TemplateMarkPanel(model: EditorModel, clip: String, close: () -> Unit) = key(clip) {
-    val mark = remember(model.edits) { model.templateMark(clip) }
+    val mark = model.templateMark(clip)
     PanelFrame(title = "Template mark", close = close) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for ((kind, label) in marks) {

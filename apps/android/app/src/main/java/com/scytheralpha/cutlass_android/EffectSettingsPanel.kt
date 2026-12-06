@@ -47,7 +47,7 @@ import uniffi.cutlass_ffi_bindings.EffectControl
 
 /** The effect clip's own controls at the playhead; null when it is not an effect. */
 fun EditorModel.effectControls(clip: String): List<EffectControl>? =
-    runCatching { editor?.effectControls(clip, playheadUs) }.getOrNull()
+    playheadUs.let { at -> reading("effectControls:$clip", atPlayhead = true, fallback = null) { it.effectControls(clip, at) } }
 
 fun EditorModel.setEffectControl(clip: String, control: String, value: Double) {
     pause()
@@ -57,17 +57,17 @@ fun EditorModel.setEffectControl(clip: String, control: String, value: Double) {
 
 /** How many effects Save as preset keeps together. */
 fun EditorModel.effectPresetSize(clip: String): Int =
-    runCatching { editor?.effectPresetSize(clip, playheadUs)?.toInt() }.getOrNull() ?: 0
+    playheadUs.let { at -> reading("effectPresetSize:$clip", atPlayhead = true, fallback = 0) { it.effectPresetSize(clip, at).toInt() } }
 
 /** Keep the effect as a preset; `saved` hears when it was kept. */
 fun EditorModel.saveEffectPreset(clip: String, name: String, saved: () -> Unit) {
-    val editor = editor ?: return
-    runCatching { editor.saveEffectPreset(clip, playheadUs, name) }
-        .onSuccess { kept ->
+    val at = playheadUs
+    ask({ it.saveEffectPreset(clip, at, name) }) { result ->
+        result.onSuccess { kept ->
             say("Saved $kept to Yours in Effects")
             saved()
-        }
-        .onFailure(::show)
+        }.onFailure(::show)
+    }
 }
 
 /**
@@ -80,7 +80,7 @@ fun EffectSettingsPanel(model: EditorModel, clip: String, done: () -> Unit) {
     // The slider values while a finger is on them, by control id.
     val moving = remember(clip) { mutableStateMapOf<String, Double>() }
     var name by remember(clip) { mutableStateOf("") }
-    val controls = remember(clip, model.edits, model.playheadUs) { model.effectControls(clip) }
+    val controls = model.effectControls(clip)
 
     // The name keyboard pushes the panel up instead of covering it.
     Box(Modifier.background(Palette.tools).imePadding()) { SettingsBody(model, clip, controls, moving, name, { name = it }, done) }
@@ -207,7 +207,7 @@ private fun SettingRow(
 /** A name field and Save as preset; a note when it keeps several effects. */
 @Composable
 private fun SavePreset(model: EditorModel, clip: String, name: String, rename: (String) -> Unit) {
-    val size = remember(clip, model.edits, model.playheadUs) { model.effectPresetSize(clip) }
+    val size = model.effectPresetSize(clip)
     val focus = LocalFocusManager.current
     val enabled = name.isNotBlank() && size > 0
     val save = {

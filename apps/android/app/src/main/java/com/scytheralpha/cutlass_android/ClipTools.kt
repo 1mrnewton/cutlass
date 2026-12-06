@@ -1,7 +1,7 @@
 package com.scytheralpha.cutlass_android
 
 import uniffi.cutlass_ffi_bindings.ClipBlend
-import uniffi.cutlass_ffi_bindings.Editor
+import uniffi.cutlass_ffi_bindings.EditorInterface
 import uniffi.cutlass_ffi_bindings.ToolItem
 import uniffi.cutlass_ffi_bindings.ToolKind
 
@@ -18,7 +18,7 @@ import uniffi.cutlass_ffi_bindings.ToolKind
  * Where `edit` takes `then` itself (edits queued off the main thread),
  * this is `edit(then = then, change = change)`.
  */
-internal fun <T> EditorModel.editThen(change: (Editor) -> T, then: (T) -> Unit) {
+internal fun <T> EditorModel.editThen(change: (EditorInterface) -> T, then: (T) -> Unit) {
     edit(then = then, change = change)
 }
 
@@ -34,32 +34,23 @@ fun EditorModel.setCrop(ratio: String) {
     edit { it.setCrop(clip, ratio) }
 }
 
-/** The selected clip's crop ratio: empty for the whole frame. */
+/** The selected clip's crop ratio, as last read: empty for the whole frame. */
 val EditorModel.selectionCrop: String
     get() = selectedClip?.let { clipState(it)?.crop } ?: ""
-
-/** The selected clip is linked to the main clip under it. */
-val EditorModel.selectionLinked: Boolean
-    get() {
-        val clip = selectedClip ?: return false
-        return runCatching { editor?.clipLinked(clip) }.getOrNull() ?: false
-    }
 
 /** Link the selected clip, or unlink it when it is linked. */
 fun EditorModel.toggleLink() {
     val clip = selectedClip ?: return
-    val linked = selectionLinked
     editThen({
+        val linked = it.clipLinked(clip)
         it.toggleLink(clip)
-        it.clipLinked(clip)
-    }) { now -> if (now != linked) say(if (linked) "Unlinked" else "Linked") }
+        linked to it.clipLinked(clip)
+    }) { (linked, now) -> if (now != linked) say(if (linked) "Unlinked" else "Linked") }
 }
 
 /** The selection bar's tools, the link tool saying Unlink on a linked clip. */
 fun EditorModel.selectionTools(tools: List<ToolItem>): List<ToolItem> {
-    // Read again after every edit, so the label follows a link or an undo.
-    @Suppress("UNUSED_VARIABLE")
-    val edited = edits
+    // The link is read again after every edit, so the label follows a link or an undo.
     if (tools.none { it.kind == ToolKind.UNLINK } || !selectionLinked) return tools
     return tools.map { if (it.kind == ToolKind.UNLINK) it.copy(label = "Unlink") else it }
 }
@@ -68,9 +59,11 @@ fun EditorModel.selectionTools(tools: List<ToolItem>): List<ToolItem> {
 fun EditorModel.reverseSelected() {
     val clip = selectedClip ?: return
     pause()
-    val backward = !(clipState(clip)?.reversed ?: false)
-    edit { it.toggleReverse(clip) }
-    say(if (backward) "The clip plays backward" else "The clip plays forward")
+    val at = playheadUs
+    editThen({
+        it.toggleReverse(clip)
+        it.clipState(clip, at)?.reversed ?: false
+    }) { backward -> say(if (backward) "The clip plays backward" else "The clip plays forward") }
 }
 
 /** Hold the frame under the playhead as a still there, and select it. */
@@ -97,12 +90,12 @@ fun EditorModel.duplicateSelected() {
  */
 fun EditorModel.extractOrRecoverAudio() {
     val clip = selectedClip ?: return
-    if (clipState(clip)?.extracted == true) {
-        edit { it.recoverAudio(clip) }
-        say("The clip has its sound again")
-    } else {
-        edit { it.extractAudio(clip) }
-    }
+    val at = playheadUs
+    editThen({
+        val extracted = it.clipState(clip, at)?.extracted == true
+        if (extracted) it.recoverAudio(clip) else it.extractAudio(clip)
+        extracted
+    }) { recovered -> if (recovered) say("The clip has its sound again") }
 }
 
 /** Bring in the sound of a picked video at the end of the sound row, and select it. */
@@ -117,7 +110,7 @@ fun EditorModel.replaceSelected(path: String) {
 }
 
 /** The picture's blend mode and switch; null for a clip that takes none. */
-fun EditorModel.blend(clip: String): ClipBlend? = runCatching { editor?.blend(clip) }.getOrNull()
+fun EditorModel.blend(clip: String): ClipBlend? = reading("blend:$clip", fallback = null) { it.blend(clip) }
 
 fun EditorModel.setBlend(clip: String, index: Int) = edit { it.setBlend(clip, index.toUInt()) }
 

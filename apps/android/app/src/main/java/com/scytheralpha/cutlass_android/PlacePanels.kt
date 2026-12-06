@@ -48,7 +48,10 @@ import uniffi.cutlass_ffi_bindings.PlaceChange
 import uniffi.cutlass_ffi_bindings.placeScaleRange
 
 /** Where `clip` sits at the playhead; null for a clip with no place on the canvas. */
-fun EditorModel.place(clip: String): ClipPlace? = runCatching { editor?.place(clip, playheadUs) }.getOrNull()
+fun EditorModel.place(clip: String): ClipPlace? {
+    val at = playheadUs
+    return reading("place:$clip", atPlayhead = true, fallback = null) { it.place(clip, at) }
+}
 
 fun EditorModel.setPlace(clip: String, change: PlaceChange) {
     pause()
@@ -72,7 +75,7 @@ private val placeScales: List<Double> by lazy { placeScaleRange() }
  */
 @Composable
 fun BasicPanel(model: EditorModel, clip: String, close: () -> Unit) {
-    val place = remember(clip, model.edits, model.playheadUs) { model.place(clip) }
+    val place = model.place(clip)
     // The slider values while a finger is on them.
     var scale by remember { mutableStateOf<Double?>(null) }
     var turn by remember { mutableStateOf<Double?>(null) }

@@ -16,7 +16,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -56,14 +55,15 @@ private val steadyScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 val EditorModel.steadying: Steadying? get() = steadyJobs[this]
 
 /** The clip's Stabilize level, 0 when off; null for a clip that is not a video. */
-fun EditorModel.stableLevel(clip: String): Long? = runCatching { editor?.stableLevel(clip) }.getOrNull()
+fun EditorModel.stableLevel(clip: String): Long? = reading("stableLevel:$clip", fallback = null) { it.stableLevel(clip) }
 
 /**
  * Steady the clip at `level`, or stop at 0. A clip not yet measured is
  * measured off the main thread first; the level lands when it is done.
  */
 fun EditorModel.stabilize(clip: String, level: Long) {
-    val editor = editor ?: return
+    // A long job, on a thread of its own, as the measuring may take minutes.
+    val editor = offMain ?: return
     if (steadying != null) {
         say("Stabilize is already working")
         return
@@ -101,7 +101,8 @@ fun EditorModel.stabilize(clip: String, level: Long) {
             edit(save = false) {}
             if (level > 0) say("Stabilized")
         }.onFailure { error ->
-            if (error is EditorException.Failed && error.message == "stopped") return@onFailure
+            val cause = error.rustError
+            if (cause is EditorException.Failed && cause.message == "stopped") return@onFailure
             show(error)
         }
     }
@@ -121,7 +122,7 @@ private val stableLevels = listOf(0L to "Off", 1L to "Least crop", 2L to "Recomm
 @Composable
 fun StabilizePanel(model: EditorModel, clip: String, done: () -> Unit) {
     val work = model.steadying
-    val level = remember(clip, model.edits, work) { model.stableLevel(clip) }
+    val level = model.stableLevel(clip)
     // The screen stays on while the camera is measured.
     val view = LocalView.current
     DisposableEffect(view, work != null) {

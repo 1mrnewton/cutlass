@@ -76,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import uniffi.cutlass_ffi_bindings.TextCatalog
+import uniffi.cutlass_ffi_bindings.FontAxis
 import uniffi.cutlass_ffi_bindings.TextPattern
 import uniffi.cutlass_ffi_bindings.TextStyleChange
 import uniffi.cutlass_ffi_bindings.TextStyleRanges
@@ -106,7 +107,11 @@ private enum class TextTab(val title: String) {
 fun TextPanel(model: EditorModel, clip: String?, done: () -> Unit) {
     // The clip the words go into: `clip`, or the one the first letter added.
     var typed by remember { mutableStateOf(clip) }
-    val start = remember { clip?.let { model.text(it) } }
+    // The same clip as the Rust queue knows it, so letters typed before the
+    // first one's clip comes back still go into that clip.
+    val target = remember { TypingTarget(clip) }
+    // The selection's read, when it is this clip; else it is read on open.
+    val start = remember { clip?.takeIf { it == model.selectionRead }?.let { model.selectionText } }
     // The words with the letters selected in them, the caret at the end.
     var field by remember {
         val content = start?.content ?: ""
@@ -119,6 +124,10 @@ fun TextPanel(model: EditorModel, clip: String?, done: () -> Unit) {
     // nothing shows it once the keyboard has left the field.
     var typing by remember { mutableStateOf(false) }
     val typingFocus = remember { FocusRequester() }
+    // What the buttons show (every selected letter's pattern, or the
+    // title's own) and the axes its face varies along, read off the main thread.
+    var pattern by remember { mutableStateOf<TextPattern?>(null) }
+    var axes by remember { mutableStateOf(emptyList<FontAxis>()) }
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
 
@@ -136,6 +145,27 @@ fun TextPanel(model: EditorModel, clip: String?, done: () -> Unit) {
         if (clip == null) {
             typingFocus.requestFocus()
             keyboard?.show()
+        } else if (field.text.isEmpty()) {
+            model.textOf(clip) { text ->
+                if (text == null || field.text.isNotEmpty() || text.content.isEmpty()) return@textOf
+                field = TextFieldValue(text.content, TextRange(text.content.length))
+                face = text.face
+            }
+        }
+    }
+
+    val marked = if (typing) letters(words, field.selection) else null
+    LaunchedEffect(typed, marked, model.edits) {
+        val id = typed
+        if (id == null) {
+            pattern = null
+            axes = emptyList()
+            return@LaunchedEffect
+        }
+        model.readText(id, marked) { read ->
+            if (id != typed) return@readText
+            pattern = read?.let { it.pattern ?: TextPattern(it.style.bold, it.style.italic, it.style.underline) }
+            axes = read?.axes.orEmpty()
         }
     }
 
@@ -159,7 +189,7 @@ fun TextPanel(model: EditorModel, clip: String?, done: () -> Unit) {
                     onValueChange = { changed ->
                         val edited = changed.text != words
                         field = changed
-                        if (edited) typed = model.typeText(typed, changed.text, face)
+                        if (edited) model.typeText(target, changed.text, face) { typed = it }
                     },
                     modifier = Modifier
                         .weight(1f)
@@ -216,7 +246,9 @@ fun TextPanel(model: EditorModel, clip: String?, done: () -> Unit) {
                     clip = typed,
                     face = face,
                     pick = ::pick,
-                    letters = if (typing) letters(words, field.selection) else null,
+                    letters = marked,
+                    pattern = pattern,
+                    axes = axes,
                 )
                 into == null -> Text(
                     "Type some words to style them.",
@@ -250,16 +282,7 @@ fun letters(words: String, selection: TextRange): IntRange? {
  * one undo step.
  */
 @Composable
-private fun PatternToggles(model: EditorModel, clip: String?, letters: IntRange?) {
-    val pattern = remember(clip, letters, model.edits) {
-        clip?.let { id ->
-            if (letters != null) {
-                model.textPattern(id, letters.first, letters.last + 1)
-            } else {
-                model.text(id)?.style?.let { TextPattern(it.bold, it.italic, it.underline) }
-            }
-        }
-    }
+private fun PatternToggles(model: EditorModel, clip: String?, letters: IntRange?, pattern: TextPattern?) {
     fun set(bold: Boolean? = null, italic: Boolean? = null, underline: Boolean? = null) {
         if (clip == null || pattern == null) return
         if (letters != null) {
@@ -307,9 +330,18 @@ private fun FontsTab(
     face: String,
     pick: (String) -> Unit,
     letters: IntRange?,
+    pattern: TextPattern?,
+    axes: List<FontAxis>,
 ) {
     var query by remember { mutableStateOf("") }
-    val found = remember(query, model.fonts) { model.fontsMatching(query) }
+    var found by remember { mutableStateOf(model.fonts) }
+    LaunchedEffect(query, model.fonts) {
+        val asked = query
+        model.fontsMatching(asked) { matched ->
+            // An older search that lands late is dropped.
+            if (asked == query) found = matched
+        }
+    }
     val row = rememberLazyListState()
     // A search shows its faces from the first; the whole list shows the
     // chosen face again.
@@ -322,7 +354,7 @@ private fun FontsTab(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            PatternToggles(model, clip, letters)
+            PatternToggles(model, clip, letters, pattern)
             FontSearch(query, Modifier.weight(1f)) { query = it }
         }
         if (found.isEmpty()) {
@@ -356,7 +388,7 @@ private fun FontsTab(
                 }
             }
         }
-        if (clip != null) AxisSliders(model, clip, face)
+        if (clip != null) AxisSliders(model, clip, face, axes)
     }
 }
 
@@ -414,8 +446,8 @@ private fun FontSearch(query: String, modifier: Modifier, change: (String) -> Un
  * than two scroll inside the room two take.
  */
 @Composable
-private fun AxisSliders(model: EditorModel, clip: String, face: String) {
-    val axes = remember(clip, face, model.edits) { model.textFontAxes(clip).filter { it.min < it.max } }
+private fun AxisSliders(model: EditorModel, clip: String, face: String, read: List<FontAxis>) {
+    val axes = read.filter { it.min < it.max }
     if (axes.isEmpty()) return
     Column(
         Modifier
@@ -511,7 +543,11 @@ private val SLIDERS_HEIGHT = 94.dp
 @Composable
 private fun StylesTab(model: EditorModel, clip: String) {
     var part by remember { mutableStateOf(StylePart.Presets) }
-    val style = remember(clip, model.edits) { model.text(clip)?.style }
+    var read by remember(clip) {
+        mutableStateOf(model.selectionText?.takeIf { model.selectionRead == clip }?.style)
+    }
+    LaunchedEffect(clip, model.edits) { model.textOf(clip) { read = it?.style } }
+    val style = read
 
     fun send(change: TextStyleChange, live: Boolean) = model.styleText(clip, change, live)
 

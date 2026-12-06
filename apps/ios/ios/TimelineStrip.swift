@@ -33,6 +33,10 @@ struct TimelineStrip: View {
     @State private var scrollY: CGFloat = 0
     /// Where `scrollY` was when a mostly upright drag began.
     @State private var scrollStart: CGFloat?
+    /// The playhead when a clip move or trim began; time slid under the
+    /// finger since then counts toward the drag.
+    @State private var heldAt: Int64?
+    @State private var stripWidth: CGFloat = 0
 
     private let rulerHeight: CGFloat = 26
     private let laneGap: CGFloat = 8
@@ -98,6 +102,7 @@ struct TimelineStrip: View {
                 model.selectedClip = nil
             }
             .onAppear {
+                stripWidth = geometry.size.width
                 model.refreshStrip(halfWidth: middle)
                 showMain(shown: shown)
             }
@@ -109,7 +114,10 @@ struct TimelineStrip: View {
                 if before.isEmpty { showMain(shown: shown) }
             }
             .onChange(of: shown) { scrollY = clamped(scrollY, shown: shown) }
-            .onChange(of: geometry.size.width) { model.refreshStrip(halfWidth: middle) }
+            .onChange(of: geometry.size.width) {
+                stripWidth = geometry.size.width
+                model.refreshStrip(halfWidth: middle)
+            }
         }
     }
 
@@ -152,6 +160,33 @@ struct TimelineStrip: View {
         guard let index = model.lanes.firstIndex(where: \.main) else { return }
         let bottom = model.lanes[...index].reduce(0) { $0 + rowHeight($1) + laneGap }
         if bottom + scrollY > shown { scrollY = clamped(shown - bottom, shown: shown) }
+    }
+
+    /// Points time has slid under a held clip or edge since it was taken.
+    private var slid: CGFloat {
+        heldAt.map { x(model.playheadUs - $0) } ?? 0
+    }
+
+    /// Slide time while a held clip or edge is within `edgeReach` points
+    /// of a side of the strip, faster the nearer the side.
+    private func slideNear(_ fingerX: CGFloat) {
+        let right = stripWidth - fingerX
+        if right < edgeReach {
+            model.edgeSlide(edgePace(right))
+        } else if fingerX < edgeReach {
+            model.edgeSlide(-edgePace(fingerX))
+        } else {
+            model.edgeSlide(0)
+        }
+    }
+
+    private let edgeReach: CGFloat = 50
+
+    /// 240 points a second at the reach's inner end, rising to 1200 at the
+    /// side: 4 to 20 points a frame at 60 frames a second.
+    private func edgePace(_ distance: CGFloat) -> Double {
+        let inside = Double(edgeReach - min(max(distance, 0), edgeReach)) / Double(edgeReach)
+        return 240 + 960 * inside
     }
 
     private func movingIn(_ lane: Lane) -> Bool {
@@ -203,20 +238,21 @@ struct TimelineStrip: View {
         var shown = clip.durationUs
         if let trim = trimming, trim.id == clip.id {
             if trim.startEdge {
-                let dx = min(trim.dx, width - 4)
+                let dx = min(trim.dx + slid, width - 4)
                 left += dx
                 width -= dx
             } else {
-                width = max(width + trim.dx, 4)
+                width = max(width + trim.dx + slid, 4)
             }
             shown = micros(width)
         }
-        let moved = moving?.id == clip.id ? moving?.offset ?? .zero : .zero
+        var moved = moving?.id == clip.id ? moving?.offset ?? .zero : .zero
+        if moving?.id == clip.id { moved.width += slid }
         return ClipBlock(
             clip: clip, kind: lane.kind, selected: selected || picked, height: height,
             tiles: model.films[clip.id] ?? [], thumbs: model.thumbs, wave: model.waves[clip.id],
             trimmedLeft: trimming?.id == clip.id && trimming?.startEdge == true
-                ? min(trimming?.dx ?? 0, x(clip.durationUs) - 4) : 0
+                ? min((trimming?.dx ?? 0) + slid, x(clip.durationUs) - 4) : 0
         )
         .frame(width: max(width - 2, 2), height: height)
         // A clip that shows its name keeps the length below it.
@@ -375,19 +411,27 @@ struct TimelineStrip: View {
         .highPriorityGesture(
             DragGesture(minimumDistance: 1, coordinateSpace: .named("strip"))
                 .onChanged { drag in
-                    if trimming == nil { model.pause() }
+                    if trimming == nil {
+                        model.pause()
+                        heldAt = model.playheadUs
+                    }
                     trimming = (clip.id, startEdge, drag.translation.width)
+                    slideNear(drag.location.x)
                 }
                 .onEnded { drag in
+                    model.edgeSlide(0)
                     let edge = startEdge ? clip.startUs : clip.endUs
                     let ended = trimming
                     // The edge stays where the finger left it until the
                     // trimmed clip is read back, so it does not jump back.
                     model.trim(
                         clip.id, startEdge: startEdge,
-                        timeUs: edge + micros(drag.translation.width), snapUs: snapUs
+                        timeUs: edge + micros(drag.translation.width + slid), snapUs: snapUs
                     ) {
-                        if let now = trimming, let ended, now == ended { trimming = nil }
+                        if let now = trimming, let ended, now == ended {
+                            trimming = nil
+                            heldAt = nil
+                        }
                     }
                 }
         )
@@ -412,21 +456,26 @@ struct TimelineStrip: View {
 
     // MARK: Move off main
 
-    /// Hold, then drag a clip to another time or row.
+    /// Hold, then drag a clip to another time or row. Held near a side of
+    /// the strip, time slides under it.
     private func move(_ clip: Clip, row: Int) -> some Gesture {
         LongPressGesture(minimumDuration: 0.3)
-            .sequenced(before: DragGesture(minimumDistance: 0))
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("strip")))
             .onChanged { value in
                 guard case .second(true, let drag) = value else { return }
                 if moving == nil {
                     model.pause()
                     model.selectedClip = clip.id
+                    heldAt = model.playheadUs
                 }
                 moving = (clip.id, drag?.translation ?? .zero)
+                if let drag { slideNear(drag.location.x) }
             }
             .onEnded { value in
+                model.edgeSlide(0)
                 guard case .second(true, let drag?) = value else {
                     moving = nil
+                    heldAt = nil
                     return
                 }
                 let ended = moving
@@ -434,9 +483,12 @@ struct TimelineStrip: View {
                 // back in its new place, so it does not jump back.
                 model.moveClip(
                     clip.id, row: targetRow(from: row, dy: drag.translation.height),
-                    startUs: clip.startUs + micros(drag.translation.width), snapUs: snapUs
+                    startUs: clip.startUs + micros(drag.translation.width + slid), snapUs: snapUs
                 ) {
-                    if let now = moving, let ended, now == ended { moving = nil }
+                    if let now = moving, let ended, now == ended {
+                        moving = nil
+                        heldAt = nil
+                    }
                 }
             }
     }

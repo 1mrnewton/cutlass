@@ -186,6 +186,10 @@ final class EditorModel {
     private var playback: Task<Void, Never>?
     /// The strip sliding on after a swipe.
     private var coasting: Task<Void, Never>?
+    /// Time sliding under a clip or edge held near a side of the strip, and
+    /// how fast, in points a second.
+    private var edgeSliding: Task<Void, Never>?
+    private var edgeSpeed: Double = 0
     /// The window the ticks and tiles cover, and the edit they were read for.
     private var stripWindow: (from: Int64, to: Int64, pixelSize: Double, edit: Int)?
     /// Counts the project's changes, so a panel showing a clip rereads it.
@@ -277,6 +281,35 @@ final class EditorModel {
                 let target = playheadUs - Int64(step.distance / pixelSize)
                 seek(target)
                 if target <= 0 || target >= durationUs { return }
+            }
+        }
+    }
+
+    /// While a dragged clip or edge is held near a side of the strip, slide
+    /// time under it at `speed` points a second, later in time when
+    /// positive. 0 stops. A new speed takes over the running slide.
+    func edgeSlide(_ speed: Double) {
+        edgeSpeed = speed
+        guard speed != 0 else {
+            edgeSliding?.cancel()
+            edgeSliding = nil
+            return
+        }
+        guard edgeSliding == nil else { return }
+        stopCoast()
+        edgeSliding = Task { [weak self] in
+            let beat = Duration.microseconds(16_667)
+            var last = ContinuousClock.now
+            var next = last
+            while true {
+                next = max(next + beat, ContinuousClock.now)
+                try? await Task.sleep(until: next, clock: .continuous)
+                guard let self, !Task.isCancelled else { return }
+                let now = ContinuousClock.now
+                let elapsed = (now - last).components
+                last = now
+                let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+                seek(playheadUs + Int64(edgeSpeed * seconds / pixelSize))
             }
         }
     }

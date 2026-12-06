@@ -15,6 +15,7 @@
 #![forbid(unsafe_code)]
 
 pub mod beats;
+pub mod bench;
 pub mod copies;
 pub mod depth;
 pub mod models;

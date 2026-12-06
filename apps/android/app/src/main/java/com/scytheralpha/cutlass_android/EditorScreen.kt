@@ -641,8 +641,9 @@ private fun useTool(
         ToolKind.CAPTION_PRESETS -> setPanel(Panel.CaptionPresets)
         ToolKind.FILTERS -> setPanel(Panel.Filters)
         ToolKind.ADJUST -> {
+            // The new layer is selected once the queued add lands; the panel waits for it.
             if (model.selectedClip == null) model.addAdjustment()
-            if (model.selectedClip != null) setPanel(Panel.Adjust)
+            setPanel(Panel.Adjust)
         }
         ToolKind.STICKERS -> setPanel(Panel.Stickers)
         ToolKind.DRAW -> {

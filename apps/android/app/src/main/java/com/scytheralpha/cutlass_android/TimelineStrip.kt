@@ -291,6 +291,7 @@ private fun LaneRow(
             for (clip in lane.clips) {
                 key(clip.id) { ClipView(model, state, clip, lane, index, origin, stripWidth) }
             }
+            CutButtons(model, lane, origin, height)
             if (lane.main && lane.clips.isEmpty()) {
                 Text(
                     "Tap + to add a photo or video",

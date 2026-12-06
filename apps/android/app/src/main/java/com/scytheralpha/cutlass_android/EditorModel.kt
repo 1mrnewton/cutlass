@@ -118,6 +118,9 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
             }
         }
 
+    /** The cut between main clips the transitions panel edits, by its outgoing clip. */
+    var selectedCut by mutableStateOf<String?>(null)
+
     /**
      * The selected picture clip's box on the canvas, as the picture on
      * screen shows it. Text and sound have none.

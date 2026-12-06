@@ -59,17 +59,29 @@ import androidx.compose.ui.unit.sp
 import java.util.Locale
 import kotlinx.coroutines.delay
 import uniffi.cutlass_ffi_bindings.AnimationPreset
+import uniffi.cutlass_ffi_bindings.AnimationSide
 import uniffi.cutlass_ffi_bindings.ClipAnimations
+import uniffi.cutlass_ffi_bindings.animationChoices
+
+/** Give the selected clip `side`'s animation `id`, or clear that side with an empty id. */
+fun EditorModel.setAnimation(side: AnimationSide, id: String, durationUs: Long) {
+    val clip = selectedClip ?: return
+    pause()
+    edit { it.setAnimationOn(clip, side, id, durationUs) }
+}
 
 /**
- * The selected clip's In and Out animations: a tab for each side, None and
- * that side's presets in a row, and a length slider for the chosen one. A
- * tap sets the side at once, and letting go of the slider sets its length,
- * each as one undo step.
+ * The selected clip's animations: a tab for each side (In, Out, and Loop
+ * on a title), None and that side's presets in a row, and a length slider
+ * for the chosen one. What each side offers is Rust's, so a title also
+ * gets the animations that move its letters. A tap sets the side at once,
+ * and letting go of the slider sets its length, each as one undo step.
  */
 @Composable
 fun AnimationsPanel(model: EditorModel, done: () -> Unit) {
-    var enter by remember { mutableStateOf(true) }
+    var side by remember { mutableStateOf(AnimationSide.IN) }
+    val title = model.animations?.title == true
+    LaunchedEffect(title) { if (!title && side == AnimationSide.LOOP) side = AnimationSide.IN }
     // The slider's length while a finger is on it.
     val dragging = remember { mutableStateOf<Float?>(null) }
 
@@ -79,25 +91,25 @@ fun AnimationsPanel(model: EditorModel, done: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            AnimationsPanelSides(enter = enter) {
-                if (it != enter) {
-                    enter = it
+            AnimationsPanelSides(side = side, title = title) {
+                if (it != side) {
+                    side = it
                     dragging.value = null
                 }
             }
             val animations = model.animations
             if (animations != null) {
-                val side = animationsPanelSide(animations, enter)
                 AnimationsPanelTiles(
                     model = model,
-                    enter = enter,
-                    chosen = side.first,
+                    side = side,
+                    title = animations.title,
+                    chosen = animationsPanelSide(animations, side).first,
                     onTap = { dragging.value = null },
                 )
                 AnimationsPanelLength(
                     model = model,
                     animations = animations,
-                    enter = enter,
+                    side = side,
                     dragging = dragging,
                 )
             } else {
@@ -114,8 +126,12 @@ fun AnimationsPanel(model: EditorModel, done: () -> Unit) {
 }
 
 /** The chosen side's id and length; an empty id is None. */
-private fun animationsPanelSide(animations: ClipAnimations, enter: Boolean): Pair<String, Long> =
-    if (enter) animations.inId to animations.inUs else animations.outId to animations.outUs
+private fun animationsPanelSide(animations: ClipAnimations, side: AnimationSide): Pair<String, Long> =
+    when (side) {
+        AnimationSide.IN -> animations.inId to animations.inUs
+        AnimationSide.OUT -> animations.outId to animations.outUs
+        AnimationSide.LOOP -> animations.loopId to animations.loopUs
+    }
 
 /** A panel over the tool bar: a title, the control, and a check that closes it. */
 @Composable
@@ -145,9 +161,14 @@ private fun AnimationsPanelFrame(title: String, close: () -> Unit, content: @Com
     }
 }
 
-/** In and Out as a segmented control, the chosen side raised. */
+/** In, Out and a title's Loop as a segmented control, the chosen side raised. */
 @Composable
-private fun AnimationsPanelSides(enter: Boolean, choose: (Boolean) -> Unit) {
+private fun AnimationsPanelSides(side: AnimationSide, title: Boolean, choose: (AnimationSide) -> Unit) {
+    val sides = buildList {
+        add("In" to AnimationSide.IN)
+        add("Out" to AnimationSide.OUT)
+        if (title) add("Loop" to AnimationSide.LOOP)
+    }
     BoxWithConstraints(
         Modifier
             .fillMaxWidth()
@@ -155,8 +176,9 @@ private fun AnimationsPanelSides(enter: Boolean, choose: (Boolean) -> Unit) {
             .background(Color(0x3D767680), RoundedCornerShape(8.dp))
             .padding(2.dp),
     ) {
-        val half = maxWidth / 2
-        val knob by animateDpAsState(if (enter) 0.dp else half, label = "animationSide")
+        val half = maxWidth / sides.size
+        val place = sides.indexOfFirst { it.second == side }.coerceAtLeast(0)
+        val knob by animateDpAsState(half * place, label = "animationSide")
         Box(
             Modifier
                 .offset(x = knob)
@@ -165,22 +187,22 @@ private fun AnimationsPanelSides(enter: Boolean, choose: (Boolean) -> Unit) {
                 .background(Color(0xFF636366), RoundedCornerShape(7.dp)),
         )
         Row(Modifier.fillMaxSize()) {
-            for ((label, side) in listOf("In" to true, "Out" to false)) {
+            for ((label, each) in sides) {
                 Box(
                     Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .clickable { choose(side) }
+                        .clickable { choose(each) }
                         .semantics {
                             role = Role.Tab
-                            selected = enter == side
+                            selected = side == each
                         },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         label,
                         fontSize = 13.sp,
-                        fontWeight = if (enter == side) FontWeight.SemiBold else FontWeight.Normal,
+                        fontWeight = if (side == each) FontWeight.SemiBold else FontWeight.Normal,
                         color = Color.White,
                     )
                 }
@@ -191,21 +213,29 @@ private fun AnimationsPanelSides(enter: Boolean, choose: (Boolean) -> Unit) {
 
 /** None, then the presets for the side, scrolling sideways. */
 @Composable
-private fun AnimationsPanelTiles(model: EditorModel, enter: Boolean, chosen: String, onTap: () -> Unit) {
+private fun AnimationsPanelTiles(
+    model: EditorModel,
+    side: AnimationSide,
+    title: Boolean,
+    chosen: String,
+    onTap: () -> Unit,
+) {
+    val presets = remember(side, title) { animationChoices(side, title) }
+    val looped = side == AnimationSide.LOOP
     Row(
         Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        AnimationsPanelTile(name = "None", preset = null, chosen = chosen.isEmpty()) {
+        AnimationsPanelTile(name = "None", preset = null, looped = looped, chosen = chosen.isEmpty()) {
             onTap()
-            model.setAnimation(enter, "", 0)
+            model.setAnimation(side, "", 0)
         }
-        for (preset in model.animationList.filter { it.enter == enter }) {
-            AnimationsPanelTile(name = preset.name, preset = preset, chosen = chosen == preset.id) {
+        for (preset in presets) {
+            AnimationsPanelTile(name = preset.name, preset = preset, looped = looped, chosen = chosen == preset.id) {
                 onTap()
-                model.setAnimation(enter, preset.id, preset.durationUs)
+                model.setAnimation(side, preset.id, preset.durationUs)
             }
         }
     }
@@ -213,25 +243,29 @@ private fun AnimationsPanelTiles(model: EditorModel, enter: Boolean, chosen: Str
 
 /**
  * The chosen animation's length, from a tenth of a second to what the clip
- * has left beside its other side.
+ * has left beside its other side; a loop's round, up to the clip.
  */
 @Composable
 private fun AnimationsPanelLength(
     model: EditorModel,
     animations: ClipAnimations,
-    enter: Boolean,
+    side: AnimationSide,
     dragging: MutableState<Float?>,
 ) {
-    val side = animationsPanelSide(animations, enter)
-    val other = if (enter) animations.outUs else animations.inUs
+    val picked = animationsPanelSide(animations, side)
+    val other = when (side) {
+        AnimationSide.IN -> animations.outUs
+        AnimationSide.OUT -> animations.inUs
+        AnimationSide.LOOP -> 0L
+    }
     val longest = (maxOf(animations.lengthUs - other, 100_000L) / 1e6).toFloat()
     // The Material slider is taller than the iOS one; the empty row matches it so the panel keeps its height.
     Box(Modifier.fillMaxWidth().height(48.dp), contentAlignment = Alignment.CenterStart) {
-        if (side.first.isNotEmpty() && longest > 0.1f) {
+        if (picked.first.isNotEmpty() && longest > 0.1f) {
             val held = dragging.value
-            val shown = (held ?: (side.second / 1e6).toFloat()).coerceIn(0.1f, longest)
+            val shown = (held ?: (picked.second / 1e6).toFloat()).coerceIn(0.1f, longest)
             val commit = { seconds: Float ->
-                model.setAnimation(enter, side.first, Math.round(seconds.toDouble() * 10) * 100_000L)
+                model.setAnimation(side, picked.first, Math.round(seconds.toDouble() * 10) * 100_000L)
                 dragging.value = null
             }
             Row(
@@ -270,7 +304,13 @@ private fun AnimationsPanelLength(
 
 /** One animation: a small drawing of its motion, and its name under it. */
 @Composable
-private fun AnimationsPanelTile(name: String, preset: AnimationPreset?, chosen: Boolean, onClick: () -> Unit) {
+private fun AnimationsPanelTile(
+    name: String,
+    preset: AnimationPreset?,
+    looped: Boolean,
+    chosen: Boolean,
+    onClick: () -> Unit,
+) {
     val ink = if (chosen) Palette.accent else Palette.text
     Column(
         Modifier
@@ -286,7 +326,7 @@ private fun AnimationsPanelTile(name: String, preset: AnimationPreset?, chosen: 
         verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
     ) {
         Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
-            AnimationsPanelGlyph(name = preset?.name ?: "", ink = ink)
+            AnimationsPanelGlyph(name = preset?.name ?: "", none = preset == null, looped = looped, ink = ink)
         }
         Text(
             name,
@@ -302,10 +342,11 @@ private fun AnimationsPanelTile(name: String, preset: AnimationPreset?, chosen: 
 
 /**
  * A fade is a square going from clear to solid, a slide an arrow its way,
- * a zoom two nested squares, and None a cross.
+ * a zoom two nested squares, a loop a circling arrow, any other motion
+ * sparks, and None a cross.
  */
 @Composable
-private fun AnimationsPanelGlyph(name: String, ink: Color) {
+private fun AnimationsPanelGlyph(name: String, none: Boolean, looped: Boolean, ink: Color) {
     when {
         name.startsWith("Fade") -> Canvas(Modifier.fillMaxSize()) {
             val entering = name.endsWith("In")
@@ -334,7 +375,8 @@ private fun AnimationsPanelGlyph(name: String, ink: Color) {
                 inset(8.dp.toPx()) { drawRoundRect(ink, cornerRadius = corner, style = line) }
             }
         }
-        else -> HugeIcon("close", size = 20.dp, tint = ink)
+        none -> HugeIcon("close", size = 20.dp, tint = ink)
+        else -> HugeIcon(if (looped) "reset" else "effects", size = 18.dp, tint = ink)
     }
 }
 

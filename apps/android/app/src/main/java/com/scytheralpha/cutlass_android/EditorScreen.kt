@@ -241,7 +241,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
                             .padding(end = 6.dp)
                             .height(30.dp)
                             .background(Palette.export, CircleShape)
-                            .clickable(enabled = enabled) {
+                            .clickable(role = Role.Button, enabled = enabled) {
                                 model.pause()
                                 exporting = true
                             }

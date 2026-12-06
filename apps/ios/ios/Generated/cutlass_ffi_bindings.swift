@@ -13097,6 +13097,10 @@ nonisolated public enum PickBenchModel: Equatable, Hashable {
     case auto(side: UInt32
     )
     /**
+     * Portrait matting, MODNet.
+     */
+    case portrait
+    /**
      * MobileSAM: reading a frame, and a click.
      */
     case select
@@ -13136,13 +13140,15 @@ nonisolated public struct FfiConverterTypePickBenchModel: FfiConverterRustBuffer
         case 1: return .auto(side: try FfiConverterUInt32.read(from: &buf)
         )
         
-        case 2: return .select
+        case 2: return .portrait
         
-        case 3: return .follow
+        case 3: return .select
         
-        case 4: return .inpaint
+        case 4: return .follow
         
-        case 5: return .face
+        case 5: return .inpaint
+        
+        case 6: return .face
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -13157,20 +13163,24 @@ nonisolated public struct FfiConverterTypePickBenchModel: FfiConverterRustBuffer
             FfiConverterUInt32.write(side, into: &buf)
             
         
-        case .select:
+        case .portrait:
             writeInt(&buf, Int32(2))
         
         
-        case .follow:
+        case .select:
             writeInt(&buf, Int32(3))
         
         
-        case .inpaint:
+        case .follow:
             writeInt(&buf, Int32(4))
         
         
-        case .face:
+        case .inpaint:
             writeInt(&buf, Int32(5))
+        
+        
+        case .face:
+            writeInt(&buf, Int32(6))
         
         }
     }

@@ -16057,6 +16057,12 @@ sealed class PickBenchModel {
     }
     
     /**
+     * Portrait matting, MODNet.
+     */
+    object Portrait : PickBenchModel()
+    
+    
+    /**
      * MobileSAM: reading a frame, and a click.
      */
     object Select : PickBenchModel()
@@ -16099,10 +16105,11 @@ public object FfiConverterTypePickBenchModel : FfiConverterRustBuffer<PickBenchM
             1 -> PickBenchModel.Auto(
                 FfiConverterUInt.read(buf),
                 )
-            2 -> PickBenchModel.Select
-            3 -> PickBenchModel.Follow
-            4 -> PickBenchModel.Inpaint
-            5 -> PickBenchModel.Face
+            2 -> PickBenchModel.Portrait
+            3 -> PickBenchModel.Select
+            4 -> PickBenchModel.Follow
+            5 -> PickBenchModel.Inpaint
+            6 -> PickBenchModel.Face
             else -> throw RuntimeException("invalid enum value, something is very wrong!!")
         }
     }
@@ -16113,6 +16120,12 @@ public object FfiConverterTypePickBenchModel : FfiConverterRustBuffer<PickBenchM
             (
                 4UL
                 + FfiConverterUInt.allocationSize(value.`side`)
+            )
+        }
+        is PickBenchModel.Portrait -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
             )
         }
         is PickBenchModel.Select -> {
@@ -16148,20 +16161,24 @@ public object FfiConverterTypePickBenchModel : FfiConverterRustBuffer<PickBenchM
                 FfiConverterUInt.write(value.`side`, buf)
                 Unit
             }
-            is PickBenchModel.Select -> {
+            is PickBenchModel.Portrait -> {
                 buf.putInt(2)
                 Unit
             }
-            is PickBenchModel.Follow -> {
+            is PickBenchModel.Select -> {
                 buf.putInt(3)
                 Unit
             }
-            is PickBenchModel.Inpaint -> {
+            is PickBenchModel.Follow -> {
                 buf.putInt(4)
                 Unit
             }
-            is PickBenchModel.Face -> {
+            is PickBenchModel.Inpaint -> {
                 buf.putInt(5)
+                Unit
+            }
+            is PickBenchModel.Face -> {
+                buf.putInt(6)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }

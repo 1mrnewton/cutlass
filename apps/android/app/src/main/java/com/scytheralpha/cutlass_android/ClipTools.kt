@@ -59,6 +59,9 @@ fun EditorModel.toggleLink() {
 
 /** The selection bar's tools, the link tool saying Unlink on a linked clip. */
 fun EditorModel.selectionTools(tools: List<ToolItem>): List<ToolItem> {
+    // Read again after every edit, so the label follows a link or an undo.
+    @Suppress("UNUSED_VARIABLE")
+    val edited = edits
     if (tools.none { it.kind == ToolKind.UNLINK } || !selectionLinked) return tools
     return tools.map { if (it.kind == ToolKind.UNLINK) it.copy(label = "Unlink") else it }
 }

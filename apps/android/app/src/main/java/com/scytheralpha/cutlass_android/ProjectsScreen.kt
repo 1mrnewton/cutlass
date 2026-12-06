@@ -54,7 +54,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -337,9 +339,14 @@ private fun NameDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 message?.let { Text(it) }
+                // The cursor starts after the name, ready to change it.
+                var field by remember { mutableStateOf(TextFieldValue(name, TextRange(name.length))) }
                 OutlinedTextField(
-                    value = name,
-                    onValueChange = setName,
+                    value = field,
+                    onValueChange = {
+                        field = it
+                        setName(it.text)
+                    },
                     singleLine = true,
                     placeholder = { Text("Name") },
                     colors = OutlinedTextFieldDefaults.colors(

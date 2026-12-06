@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
@@ -198,7 +199,8 @@ fun ExportSheet(model: EditorModel, name: String, onDismiss: () -> Unit) {
         Box(
             Modifier
                 .fillMaxWidth()
-                .height(if (phase == ExportSheetPhase.Choosing) 400.dp else 280.dp),
+                // As tall as the choices need, never under the progress's height.
+                .heightIn(min = 280.dp),
         ) {
             if (!busy) {
                 Box(

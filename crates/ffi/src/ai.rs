@@ -77,6 +77,15 @@ pub fn download_ai_model(
         .map_err(refused)
 }
 
+/// The Relight presets as id and name, in the order the desktop lists them.
+#[must_use]
+pub fn relight_presets() -> Vec<(&'static str, &'static str)> {
+    cutlass_effects::RELIGHT_PRESETS
+        .iter()
+        .map(|preset| (preset.id, preset.name))
+        .collect()
+}
+
 /// Which of a clip's copy levels a change sets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CopyKind {

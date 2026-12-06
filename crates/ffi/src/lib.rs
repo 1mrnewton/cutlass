@@ -53,7 +53,10 @@ mod transition;
 mod writer;
 
 pub use about::{PHONE_LICENSE, PhoneNotice, notice_text, phone_notices};
-pub use ai::{CopyKind, PhoneAiJob, ai_compute, ai_model_ready, download_ai_model, set_ai_device};
+pub use ai::{
+    CopyKind, PhoneAiJob, ai_compute, ai_model_ready, download_ai_model, relight_presets,
+    set_ai_device,
+};
 pub use animate::{
     AnimationSide, PhoneAnimation, PhoneAnimationPreset, PhoneAnimations, animation_choices,
     animation_presets,
@@ -70,6 +73,7 @@ pub use clip::{CROP_RATIOS, PhoneClipState, clip_state, clockwise_quarter, crop_
 pub use codecs::{decoders, readers};
 pub use compound::PhoneCompoundText;
 pub use cover::PhoneCover;
+pub use cutlass_ai::bench::time_model as time_ai_model;
 pub use cutlass_ai::copies::ClipLevels;
 pub use cutlass_ai::{AiModel, Job as AiJobProgress};
 pub use cutlass_editor::{
@@ -93,6 +97,7 @@ pub use cutlass_store::{
     duplicate_project, list_projects, list_templates, rename_project, save_as_template,
     use_template,
 };
+pub use cutlass_vision::Compute;
 pub use effect::{
     NEW_EFFECT_LENGTH, PhoneEffect, PhoneEffectControl, phone_effect_categories, phone_effects,
     phone_effects_in,

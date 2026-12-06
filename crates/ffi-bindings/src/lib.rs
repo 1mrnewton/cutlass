@@ -19,6 +19,7 @@ use cutlass_ffi::{Micros, SegmentId};
 
 uniffi::setup_scaffolding!();
 
+mod ai;
 mod blend;
 mod captions;
 mod chroma;

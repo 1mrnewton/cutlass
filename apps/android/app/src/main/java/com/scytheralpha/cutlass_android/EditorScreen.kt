@@ -737,13 +737,16 @@ private fun ToolLabel(label: String, room: Dp) {
     val style = LocalTextStyle.current
     val density = LocalDensity.current
     val size = remember(label, style, density) {
-        val full = measurer.measure(label, style.copy(fontSize = 11.sp), maxLines = 1, softWrap = false).size.width
-        val space = with(density) { room.toPx() }
-        if (full <= space) {
-            11f
-        } else {
-            // Down to the 0.2 step below the fit, as the search did.
-            (floor(11f * space / full / 0.2f) * 0.2f).coerceAtLeast(8.8f)
+        // Kept for the run: the bars show the same few names again and again.
+        labelSizes.getOrPut(Triple(label, density.density, density.fontScale)) {
+            val full = measurer.measure(label, style.copy(fontSize = 11.sp), maxLines = 1, softWrap = false).size.width
+            val space = with(density) { room.toPx() }
+            if (full <= space) {
+                11f
+            } else {
+                // Down to the 0.2 step below the fit, as the search did.
+                (floor(11f * space / full / 0.2f) * 0.2f).coerceAtLeast(8.8f)
+            }
         }
     }
     Text(
@@ -755,6 +758,9 @@ private fun ToolLabel(label: String, room: Dp) {
         color = Color.White,
     )
 }
+
+/** Each tool name's font size, by name and screen, once measured. */
+private val labelSizes = HashMap<Triple<String, Float, Float>, Float>()
 
 /** The name in `crates/icons/icons.txt`. */
 val ToolKind.icon: String

@@ -103,6 +103,8 @@ sealed interface Panel {
     data object Fade : Panel
     data object Opacity : Panel
     data object Mask : Panel
+    data object Template : Panel
+    data object TemplateMark : Panel
 
     /** Add text, or change the text clip with this id. */
     data class Text(val clip: String?) : Panel
@@ -443,6 +445,8 @@ private fun Bottom(
             panel == Panel.Fade && selection != null -> FadePanel(model, selection, done)
             panel == Panel.Opacity && selection != null -> OpacityPanel(model, selection, done)
             panel == Panel.Mask && selection != null -> MaskPanel(model, done)
+            panel == Panel.Template && selection != null -> TemplatePanel(model, selection.id, done)
+            panel == Panel.TemplateMark && selection != null -> TemplateMarkPanel(model, selection.id, done)
             selectionBar != null -> ToolBarView(
                 tools = toolBar(selectionBar),
                 back = { model.selectedClip = null },
@@ -515,6 +519,8 @@ private fun useTool(
             if (model.selectedClip == null) model.addAdjustment()
             if (model.selectedClip != null) setPanel(Panel.Adjust)
         }
+        ToolKind.TEMPLATE -> setPanel(Panel.Template)
+        ToolKind.TEMPLATE_MARK -> setPanel(Panel.TemplateMark)
         else -> model.say("${tool.label} is coming soon")
     }
 }
@@ -775,7 +781,7 @@ private fun importPicked(
     }
 }
 
-private fun copyOut(context: Context, uri: Uri): File {
+internal fun copyOut(context: Context, uri: Uri): File {
     val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
         ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
         ?.replace('/', '_')

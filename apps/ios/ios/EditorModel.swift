@@ -196,6 +196,10 @@ final class EditorModel {
     private var edgeSpeed: Double = 0
     /// The window the ticks and tiles cover, and the edit they were read for.
     private var stripWindow: (from: Int64, to: Int64, pixelSize: Double, edit: Int)?
+    /// The tiles of the window last read, and the zoom and cut `films` and
+    /// `ticks` were laid out at.
+    private var readFilm: [String: [Tile]] = [:]
+    private var layoutOf: (size: Double, edit: Int)?
     /// Counts the project's changes, so a panel showing a clip rereads it.
     private(set) var edits = 0
     private var stripRetry: Task<Void, Never>?
@@ -1680,8 +1684,7 @@ final class EditorModel {
                 case let .success(read):
                     let films = Dictionary(read.films.map { ($0.clipId, $0.tiles) }, uniquingKeysWith: { a, _ in a })
                     let waves = Dictionary(read.waves.map { ($0.clipId, $0) }, uniquingKeysWith: { a, _ in a })
-                    if self.ticks != read.ticks { self.ticks = read.ticks }
-                    if self.films != films { self.films = films }
+                    self.keepLayout(size: size, edit: edit, ruler: read.ticks, film: films)
                     if self.waves != waves { self.waves = waves }
                     self.fetchThumbs()
                 case let .failure(error):
@@ -1690,6 +1693,44 @@ final class EditorModel {
             }
         }
     }
+
+    /// Lay the window just read over the ticks and tiles already laid out
+    /// at the same zoom and cut, so a part of the cut seen before draws at
+    /// once when the strip comes back to it: the next window read waits its
+    /// turn on the editor thread, behind a picture being decoded, for up to
+    /// a second where it takes 5 to 15 ms.
+    private func keepLayout(size: Double, edit: Int, ruler: [Tick], film: [String: [Tile]]) {
+        readFilm = film
+        let laidOut = films.values.reduce(0) { $0 + $1.count } + ticks.count
+        let same = layoutOf.map { $0.size == size && $0.edit == edit } == true && laidOut < Self.maxLaidOut
+        layoutOf = (size, edit)
+        guard same else {
+            if ticks != ruler { ticks = ruler }
+            if films != film { films = film }
+            return
+        }
+        if let first = ruler.first, let last = ruler.last {
+            let kept = ticks.filter { $0.timeUs < first.timeUs || $0.timeUs > last.timeUs }
+            let merged = (kept + ruler).sorted { $0.timeUs < $1.timeUs }
+            if ticks != merged { ticks = merged }
+        }
+        var laid = films
+        for (id, tiles) in film {
+            guard let old = laid[id], !old.isEmpty, let first = tiles.first, let last = tiles.last else {
+                if !tiles.isEmpty || laid[id] == nil { laid[id] = tiles }
+                continue
+            }
+            let from = first.left
+            let to = last.left + last.width
+            let kept = old.filter { $0.left + $0.width <= from + 0.5 || $0.left >= to - 0.5 }
+            laid[id] = (kept + tiles).sorted { $0.left < $1.left }
+        }
+        if films != laid { films = laid }
+    }
+
+    /// Ticks and tiles kept laid out past the window read, before starting
+    /// over from the window.
+    private static let maxLaidOut = 6000
 
     /// While an edge of `clip` is dragged to `timeUs`, read the clip's tiles
     /// as the trim would leave it, so the frames follow the finger. One read
@@ -1744,7 +1785,9 @@ final class EditorModel {
     /// decoded, read the tiles again shortly.
     private func fetchThumbs() {
         guard let editor else { return }
-        let tiles = Array(films.values.joined()) + (trimFilm?.tiles ?? [])
+        // The window last read, not all that is laid out: a tile kept from an
+        // earlier read may say it is not ready long after it is.
+        let tiles = Array(readFilm.values.joined()) + (trimFilm?.tiles ?? [])
         let shown = tiles.map(\.key)
         // A read marks the shown tiles as the most recently used.
         for key in shown { touchThumb(key) }

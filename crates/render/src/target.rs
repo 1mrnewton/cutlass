@@ -65,7 +65,7 @@ impl Canvas {
     pub(crate) fn read(
         &self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        submit: &dyn Fn(wgpu::CommandBuffer),
     ) -> Result<Vec<u8>, RenderError> {
         let row = self.width as usize * 4;
         let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize;
@@ -86,7 +86,7 @@ impl Canvas {
             })
             .clone();
         drop(kept);
-        let read = self.copy_out(device, queue, &buffer, padded);
+        let read = self.copy_out(device, submit, &buffer, padded);
         if read.is_err() {
             // A failed read may leave the buffer mapped; the next read
             // starts with a new one.
@@ -101,7 +101,7 @@ impl Canvas {
     fn copy_out(
         &self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        submit: &dyn Fn(wgpu::CommandBuffer),
         buffer: &wgpu::Buffer,
         padded: usize,
     ) -> Result<Vec<u8>, RenderError> {
@@ -131,7 +131,7 @@ impl Canvas {
                 depth_or_array_layers: 1,
             },
         );
-        queue.submit([encoder.finish()]);
+        submit(encoder.finish());
         let slice = buffer.slice(..);
         let (send, receive) = std::sync::mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |result| {

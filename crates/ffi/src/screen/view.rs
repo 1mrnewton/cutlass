@@ -278,7 +278,7 @@ impl<V: View> Shower<V> {
             .is_none_or(|config| (config.width, config.height) != size);
         if stale {
             let config = configuration(&surface.get_capabilities(adapter), size)?;
-            surface.configure(renderer.device(), &config);
+            renderer.configure(surface, &config);
             self.configured = Some(config);
         }
         Ok(surface)

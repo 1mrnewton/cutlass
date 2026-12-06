@@ -109,6 +109,10 @@ pub struct Renderer {
     pool: std::sync::Arc<pool::Pool>,
     /// The instance and adapter [`Renderer::headless`] opened the device on.
     opened: Option<(wgpu::Instance, wgpu::Adapter)>,
+    /// Held while work goes to the GPU, and while a view is set up: wgpu
+    /// refuses to set a view up when work arrives from another thread
+    /// while it waits for the GPU to go idle.
+    submitting: std::sync::Mutex<()>,
 }
 
 /// Imports a platform surface on `device` as two textures the layer shader
@@ -219,6 +223,7 @@ impl Renderer {
             import: None,
             pool,
             opened: None,
+            submitting: std::sync::Mutex::new(()),
         }
     }
 
@@ -344,7 +349,7 @@ impl Renderer {
             });
         let size = canvas.size();
         self.draw_into(&mut encoder, canvas.view(), size, layers, size)?;
-        self.queue.submit([encoder.finish()]);
+        self.submit(encoder.finish());
         self.pool.recycle();
         Ok(())
     }
@@ -364,7 +369,7 @@ impl Renderer {
                 label: Some("cutlass-render scaled frame"),
             });
         self.draw_into(&mut encoder, canvas.view(), canvas.size(), layers, full)?;
-        self.queue.submit([encoder.finish()]);
+        self.submit(encoder.finish());
         self.pool.recycle();
         Ok(())
     }
@@ -976,7 +981,28 @@ impl Renderer {
 
     /// The canvas as premultiplied RGBA bytes, row by row with no padding.
     pub fn read(&self, canvas: &Canvas) -> Result<Vec<u8>, RenderError> {
-        canvas.read(&self.device, &self.queue)
+        canvas.read(&self.device, &|commands| self.submit(commands))
+    }
+
+    /// Send `commands` to the GPU, never while a view is being set up.
+    pub(crate) fn submit(&self, commands: wgpu::CommandBuffer) {
+        let _held = self
+            .submitting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.queue.submit([commands]);
+    }
+
+    /// Set `surface` up as `config` says, for this renderer's device to
+    /// draw into. Work this renderer sends from other threads waits
+    /// meanwhile: wgpu refuses the set-up, as a validation error, when work
+    /// arrives while it waits for the GPU to go idle.
+    pub fn configure(&self, surface: &wgpu::Surface<'_>, config: &wgpu::SurfaceConfiguration) {
+        let _held = self
+            .submitting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        surface.configure(&self.device, config);
     }
 
     /// Bytes of the working textures kept from the last frame for the

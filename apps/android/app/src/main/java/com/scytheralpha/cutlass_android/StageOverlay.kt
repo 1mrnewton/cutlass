@@ -16,6 +16,7 @@ import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -85,7 +86,10 @@ fun StageOverlay(model: EditorModel, editText: (String) -> Unit) {
         val rect = fitted(canvas, constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
         val fit = StageFit(rect, (rect.width / canvas.first).toFloat())
         val current = rememberUpdatedState(fit)
-        val stage = shownStage(model)
+        // Read through a derived state: play moves the playhead every frame,
+        // and this box should change only when the box shown does.
+        val shownBox = remember(model) { derivedStateOf { shownStage(model) } }
+        val stage = shownBox.value
         val area = Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
         val controlHalf = with(density) { (CONTROL / 2).dp.toPx() }
         val currentArea = rememberUpdatedState(area)

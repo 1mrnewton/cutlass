@@ -56,6 +56,7 @@ struct EditorScreen: View {
         case filters, adjust, clipEffects
         case stickers, draw, transitions, shapeStyle
         case basic, layers, effectSettings, chromaKey, stabilize, template, templateMark
+        case enhance, relight, reframe
         case captionList, captionPresets
         /// Add text, or change the text clip with this id.
         case text(String?)
@@ -70,7 +71,10 @@ struct EditorScreen: View {
     var body: some View {
         editor
         #if DEBUG
-            .task { if Bench.project != nil { await Bench.run(model) } }
+            .task {
+                if Bench.project != nil { await Bench.run(model) }
+                if AIBench.steps != nil { await AIBench.run(model) }
+            }
         #endif
     }
 
@@ -119,10 +123,13 @@ struct EditorScreen: View {
         .overlay(alignment: .top) {
             VStack(spacing: 0) {
                 SpeechBanner(model: model)
+                AIBanner(model: model)
                 notice
             }
         }
         .animation(.easeOut(duration: 0.2), value: model.speech?.stage)
+        .animation(.easeOut(duration: 0.2), value: model.ai?.stage)
+        .modifier(AIModelAlert(model: model))
         .confirmationDialog("Captions", isPresented: $choosingCaptions, titleVisibility: .visible) {
             Button("Auto captions") { model.autoCaptions() }
             Button("Import captions") { pickingCaptions = true }
@@ -423,6 +430,18 @@ struct EditorScreen: View {
             StabilizePanel(model: model, clip: clip) { self.panel = nil }
                 .id(clip)
                 .transition(.move(edge: .bottom))
+        } else if panel == .enhance, let clip = model.selectedClip {
+            EnhancePanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .relight, let clip = model.selectedClip {
+            RelightPanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .reframe, let clip = model.selectedClip {
+            ReframePanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
         } else if panel == .template, let clip = model.selectedClip {
             TemplatePanel(model: model, clip: clip) { self.panel = nil }
                 .id(clip)
@@ -463,7 +482,7 @@ struct EditorScreen: View {
                 case .text, .effects, .ratio, .background, .graphs, .animations, .mask,
                      .filters, .adjust, .clipEffects, .stickers, .draw, .transitions, .shapeStyle,
                      .basic, .layers, .effectSettings, .chromaKey, .stabilize, .template,
-                     .templateMark, .captionList, .captionPresets:
+                     .templateMark, .captionList, .captionPresets, .enhance, .relight, .reframe:
                     EmptyView()
                 }
             }
@@ -569,6 +588,10 @@ struct EditorScreen: View {
         case .effectSettings: panel = .effectSettings
         case .chromaKey: panel = .chromaKey
         case .stabilize: panel = .stabilize
+        case .enhance: panel = .enhance
+        case .relight: panel = .relight
+        case .autoReframe: panel = .reframe
+        case .autoBeats: model.autoBeats()
         case .template: panel = .template
         case .templateMark: panel = .templateMark
         case .captionList: panel = .captionList

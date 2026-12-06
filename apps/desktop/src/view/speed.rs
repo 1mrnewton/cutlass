@@ -8,8 +8,8 @@
 use egui::{Color32, CornerRadius, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2, pos2};
 
 use cutlass_editor::{
-    EVEN_CURVE as EVEN, add_curve_point, curve_height as height_of, curve_speed_of_height,
-    drag_curve_point, remove_curve_point,
+    EVEN_CURVE as EVEN, add_curve_point, curve_height as height_of, curve_line,
+    curve_speed_of_height, drag_curve_point, remove_curve_point,
 };
 use cutlass_model::{SpeedPoint, SpeedPreset};
 
@@ -265,6 +265,15 @@ impl Frame {
         )
     }
 
+    /// Where `(x, height)` from [`curve_line`] sits on screen.
+    #[allow(clippy::cast_possible_truncation)]
+    fn place(&self, (x, up): (f64, f64)) -> Pos2 {
+        pos2(
+            self.rect.min.x + x as f32 * self.rect.width(),
+            self.rect.max.y - up as f32 * self.rect.height(),
+        )
+    }
+
     fn curve(&self, pos: Pos2) -> (f64, f64) {
         let x = f64::from((pos.x - self.rect.min.x) / self.rect.width()).clamp(0.0, 1.0);
         let up = f64::from((self.rect.max.y - pos.y) / self.rect.height());
@@ -305,7 +314,10 @@ fn draw(ui: &Ui, frame: &Frame, points: &[(f64, f64)]) {
             tokens::FAINT,
         );
     }
-    let line: Vec<Pos2> = points.iter().map(|point| frame.screen(*point)).collect();
+    let line: Vec<Pos2> = curve_line(points)
+        .into_iter()
+        .map(|point| frame.place(point))
+        .collect();
     painter.add(Shape::line(line, Stroke::new(2.0, LINE)));
     for point in points {
         painter.circle_filled(frame.screen(*point), 4.5, Color32::WHITE);

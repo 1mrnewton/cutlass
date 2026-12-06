@@ -2,8 +2,13 @@
 //! scale its points sit on, what Custom starts from, and how a point is
 //! dragged, added or taken away.
 //!
-//! A point is `(x, y)`: `x` the share of the clip's source, 0 to 1, and `y`
-//! the speed there. The first point stays at 0 and the last at 1.
+//! A point is `(x, y)`: `x` the share of the clip's time on the timeline,
+//! 0 to 1, and `y` the speed there. The first point stays at 0 and the last
+//! at 1. The graph draws the way between two points as an S, level at
+//! each point, so a point reads as a peak, a dip or a shelf:
+//! [`curve_line`]. Playback is not that S: the speed runs straight between
+//! points, so the clip's length is its source over the points' average
+//! speed.
 
 pub use cutlass_model::MOST_CURVE_POINTS;
 use cutlass_model::{SpeedPoint, curve_speed_at};
@@ -33,6 +38,43 @@ pub fn curve_height(speed: f64) -> f64 {
 pub fn curve_speed_of_height(height: f64) -> f64 {
     let speed = 10_f64.powf(height.clamp(0.0, 1.0) * 2.0 - 1.0);
     ((speed * 10.0).round() / 10.0).clamp(SLOWEST_CURVE_SPEED, FASTEST_CURVE_SPEED)
+}
+
+/// How many steps [`curve_line`] takes across the whole graph.
+const LINE_STEPS: f64 = 96.0;
+
+/// The line the curve draws, as `(x, height)` pairs from 0 to 1. Between
+/// two points it eases from one height to the next, level at both, and it
+/// passes every point.
+#[must_use]
+pub fn curve_line(points: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut sorted: Vec<(f64, f64)> = points
+        .iter()
+        .map(|&(x, y)| (x.clamp(0.0, 1.0), curve_height(y)))
+        .collect();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (Some(&first), Some(&last)) = (sorted.first(), sorted.last()) else {
+        return vec![(0.0, 0.5), (1.0, 0.5)];
+    };
+    let mut line = Vec::new();
+    if first.0 > 0.0 {
+        line.push((0.0, first.1));
+    }
+    line.push(first);
+    for pair in sorted.windows(2) {
+        let ((x0, h0), (x1, h1)) = (pair[0], pair[1]);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let steps = ((x1 - x0) * LINE_STEPS).ceil().max(1.0) as usize;
+        for step in 1..=steps {
+            let t = step as f64 / steps as f64;
+            let eased = t * t * (3.0 - 2.0 * t);
+            line.push((x0 + (x1 - x0) * t, h0 + (h1 - h0) * eased));
+        }
+    }
+    if last.0 < 1.0 {
+        line.push((1.0, last.1));
+    }
+    line
 }
 
 /// Move point `index` to `(x, y)`. The ends keep their `x`; a point between
@@ -147,6 +189,30 @@ mod tests {
         assert!(remove_curve_point(&added, 2).is_none());
         assert_eq!(remove_curve_point(&added, 1).unwrap(), line);
         assert!(remove_curve_point(&line, 1).is_none());
+    }
+
+    #[test]
+    fn the_line_passes_every_point_and_eases_level_into_each() {
+        let ramp = vec![(0.0, 1.0), (0.3, 1.0), (1.0, 10.0)];
+        let line = curve_line(&ramp);
+        assert_eq!(line.first().copied(), Some((0.0, 0.5)));
+        assert_eq!(line.last().copied(), Some((1.0, 1.0)));
+        assert!(
+            line.iter()
+                .any(|&(x, y)| x == 0.3 && (y - 0.5).abs() < 1e-12)
+        );
+        assert!(line.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        let at = |x: f64| {
+            line.iter()
+                .min_by(|a, b| (a.0 - x).abs().total_cmp(&(b.0 - x).abs()))
+                .unwrap()
+                .1
+        };
+        // Halfway between the points it is halfway up, and it leaves and
+        // meets each point level.
+        assert!((at(0.65) - 0.75).abs() < 0.01, "{}", at(0.65));
+        assert!(at(0.31) - 0.5 < 0.002);
+        assert!(1.0 - at(0.99) < 0.002);
     }
 
     #[test]

@@ -869,6 +869,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_curve_height(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_curve_line(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_curve_point_near(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_curve_speed_of_height(
@@ -1866,6 +1868,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_curve_height(`speed`: Double,uniffi_out_err: UniffiRustCallStatus, 
     ): Double
+    external fun uniffi_cutlass_ffi_bindings_fn_func_curve_line(`points`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_curve_point_near(`points`: RustBuffer.ByValue,`x`: Double,`reach`: Double,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_curve_speed_of_height(`height`: Double,uniffi_out_err: UniffiRustCallStatus, 
@@ -2184,6 +2188,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_curve_height() and 0xFFFF) != 44343) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_curve_line() and 0xFFFF) != 4580) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_curve_point_near() and 0xFFFF) != 3656) {
@@ -17996,6 +18003,22 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     
         
         FfiConverterDouble.lower(`speed`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The line the curve graph draws: `x` along, and `y` the height up the
+         * graph, 0 to 1. It passes every point and eases between them, level at
+         * each.
+         */ fun `curveLine`(`points`: List<CurvePoint>): List<CurvePoint> {
+            return FfiConverterSequenceTypeCurvePoint.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_curve_line(
+    
+        
+        FfiConverterSequenceTypeCurvePoint.lower(`points`),_status)
 }
     )
     }

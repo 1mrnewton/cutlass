@@ -100,6 +100,11 @@ pub fn set_curve_speed(
     if !super::magnet::packs(draft.config.maintrack_adsorb, &draft.tracks[track_index]) {
         ensure_clear(&draft.tracks[track_index], &next, segment_id)?;
     }
+    // The format stores a curve's mean speed as its speed, on the clip and
+    // beside the points; a curve too short to play keeps the number it has.
+    if let Ok(mean) = cutlass_model::curve_mean_speed(points) {
+        next.speed = mean;
+    }
     draft.tracks[track_index].segments[segment_index] = next;
     write_curve(draft, track_index, segment_index, speed_id, points)
 }
@@ -130,6 +135,9 @@ fn write_curve(
             .find(|speed| speed.id == own)
             .ok_or(EditError::MissingMaterial)?;
         material.mode = SpeedMode::Curve;
+        if let Ok(mean) = cutlass_model::curve_mean_speed(points) {
+            material.speed = mean;
+        }
         let curve = material.curve_speed.get_or_insert_with(CurveSpeed::default);
         curve.speed_points = points.to_vec();
         return Ok(());

@@ -70,7 +70,7 @@ pub use compound::PhoneCompoundText;
 pub use cover::PhoneCover;
 pub use cutlass_editor::{
     Bar, CAPTION_PRESETS, CaptionRow, EVEN_CURVE, LetterCase, PRESET_CATEGORIES, Tool, ToolId,
-    add_curve_point, clock, curve_height, curve_point_near, curve_speed_of_height,
+    add_curve_point, clock, curve_height, curve_line, curve_point_near, curve_speed_of_height,
     drag_curve_point, fling_start, fling_step, remove_curve_point, speed_at, speed_position, tools,
     volume_at, volume_position,
 };

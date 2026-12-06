@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -588,7 +589,8 @@ fun ToolBarView(tools: List<ToolItem>, back: (() -> Unit)?, tap: (ToolItem) -> U
                         HugeIcon(tool.kind.icon)
                         Text(
                             tool.label,
-                            fontSize = 11.sp,
+                            // One line, shrinking to 0.8 of its size before it is cut, as on iOS.
+                            autoSize = TextAutoSize.StepBased(minFontSize = 8.8.sp, maxFontSize = 11.sp, stepSize = 0.2.sp),
                             maxLines = 1,
                             textAlign = TextAlign.Center,
                             color = Color.White,

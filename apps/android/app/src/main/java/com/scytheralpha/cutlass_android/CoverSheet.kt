@@ -54,7 +54,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.File
-import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -94,6 +93,8 @@ fun CoverSheet(model: EditorModel, close: () -> Unit) {
     val chooser = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) usePicked(context, model, scope, uri)
     }
+    // The Frame page shows the still at the playhead: on the render branch,
+    // DisposableEffect(Unit) { model.holdStill(); onDispose { model.releaseStill() } } goes here.
     val hide: () -> Unit = {
         scope.launch { sheetState.hide() }.invokeOnCompletion {
             if (!sheetState.isVisible) close()
@@ -275,7 +276,7 @@ private fun CoverSheetTextButton(
     }
 }
 
-/** Copy the picked picture out of the picker, make it the cover, and drop the copy. */
+/** Copy the picked picture out of the picker and make it the cover. */
 private fun usePicked(
     context: Context,
     model: EditorModel,
@@ -285,7 +286,12 @@ private fun usePicked(
     scope.launch {
         val copy = withContext(Dispatchers.IO) {
             runCatching {
-                val folder = File(context.cacheDir, UUID.randomUUID().toString()).apply { mkdirs() }
+                // Cleared at the next pick, not after the edit: a queued edit
+                // may read the copy after setCoverImage returns.
+                val folder = File(context.cacheDir, "cover-pick").apply {
+                    deleteRecursively()
+                    mkdirs()
+                }
                 // Rust reads the picture by its extension.
                 val type = context.contentResolver.getType(uri)
                 val extension = type?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) } ?: "jpg"
@@ -296,9 +302,6 @@ private fun usePicked(
                 file
             }
         }
-        copy.onSuccess { file ->
-            model.setCoverImage(file.path)
-            file.parentFile?.deleteRecursively()
-        }.onFailure { model.show(it) }
+        copy.onSuccess { file -> model.setCoverImage(file.path) }.onFailure { model.show(it) }
     }
 }

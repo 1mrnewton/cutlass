@@ -103,6 +103,8 @@ sealed interface Panel {
     data object Fade : Panel
     data object Opacity : Panel
     data object Mask : Panel
+    data object Basic : Panel
+    data object Layers : Panel
 
     /** Add text, or change the text clip with this id. */
     data class Text(val clip: String?) : Panel
@@ -443,6 +445,8 @@ private fun Bottom(
             panel == Panel.Fade && selection != null -> FadePanel(model, selection, done)
             panel == Panel.Opacity && selection != null -> OpacityPanel(model, selection, done)
             panel == Panel.Mask && selection != null -> MaskPanel(model, done)
+            panel == Panel.Basic && selection != null -> BasicPanel(model, selection.id, done)
+            panel == Panel.Layers && selection != null -> LayersPanel(model, selection.id, done)
             selectionBar != null -> ToolBarView(
                 tools = toolBar(selectionBar),
                 back = { model.selectedClip = null },
@@ -480,6 +484,8 @@ private fun useTool(
         ToolKind.SPEED -> setPanel(Panel.Speed)
         ToolKind.ANIMATIONS -> setPanel(Panel.Animations)
         ToolKind.DELETE -> model.deleteClip()
+        ToolKind.BASIC -> setPanel(Panel.Basic)
+        ToolKind.LAYERS -> setPanel(Panel.Layers)
         ToolKind.ADD_TEXT -> setPanel(Panel.Text(null))
         ToolKind.EDIT_TEXT -> setPanel(Panel.Text(model.selectedClip))
         ToolKind.MIRROR -> model.selectedClip?.let(model::toggleMirror)

@@ -176,12 +176,6 @@ impl Preview {
         self.reads
     }
 
-    /// Whether a view is attached to show pictures on.
-    #[must_use]
-    pub fn has_screen(&self) -> bool {
-        self.screen.is_some()
-    }
-
     /// Draw the picture at `time` and show it on the attached view, drawn
     /// no larger than the view and never read back. `patient` waits for
     /// every clip's picture, as [`Self::frame`] does; otherwise as
@@ -201,6 +195,12 @@ impl Preview {
                 reason: "no view is attached to show the picture on".to_owned(),
             });
         };
+        if target.0 == 0 || target.1 == 0 {
+            return Err(drawing(RenderError::Size {
+                width: target.0,
+                height: target.1,
+            }));
+        }
         let key = self.key(session, time, Some(target))?;
         if patient
             && let Some((shown, size)) = &self.on_screen
@@ -220,6 +220,7 @@ impl Preview {
                 height: size.1,
             }));
         };
+        self.on_screen = None;
         screen.show(&renderer, canvas).map_err(drawing)?;
         self.pending = stale;
         self.on_screen = (!stale).then_some((key, size));

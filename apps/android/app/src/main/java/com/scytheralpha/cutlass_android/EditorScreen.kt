@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -70,6 +71,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -139,8 +141,8 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
         ActivityResultContracts.PickMultipleVisualMedia(),
     ) { uris -> importPicked(context, model, scope, uris) }
     val overlayPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia(),
-    ) { uri -> importPicked(context, model, scope, listOfNotNull(uri), overlay = true) }
+        ActivityResultContracts.PickMultipleVisualMedia(),
+    ) { uris -> importPicked(context, model, scope, uris, overlay = true) }
     val soundPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
     ) { uri -> importPicked(context, model, scope, listOfNotNull(uri)) }
@@ -203,12 +205,15 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
                         fontSize = 15.sp,
                         modifier = Modifier
                             .alpha(if (model.hasClips) 1f else 0.4f)
+                            .padding(end = 6.dp)
+                            .height(30.dp)
                             .background(Palette.export, CircleShape)
                             .clickable(enabled = enabled) {
                                 model.pause()
                                 exporting = true
                             }
-                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                            .wrapContentHeight()
+                            .padding(horizontal = 12.dp),
                     )
                 },
             )
@@ -216,7 +221,12 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
             // beside it on a phone held sideways, where a preview on top
             // would leave the timeline one row tall.
             val controls: @Composable ColumnScope.() -> Unit = {
-                Transport(model) { panel = Panel.Graphs }
+                Transport(
+                    model,
+                    openGraphs = { panel = Panel.Graphs },
+                    // The full-screen preview comes with the render piece.
+                    openFullScreen = { model.say("Full screen is coming soon") },
+                )
                 TimelineStrip(
                     model = model,
                     onAdd = {
@@ -320,7 +330,7 @@ private fun Preview(
  * is between two of its keyframes.
  */
 @Composable
-private fun Transport(model: EditorModel, openGraphs: () -> Unit) {
+private fun Transport(model: EditorModel, openGraphs: () -> Unit, openFullScreen: () -> Unit) {
     CompositionLocalProvider(LocalContentColor provides Color.White) {
         Box(
             Modifier
@@ -328,6 +338,10 @@ private fun Transport(model: EditorModel, openGraphs: () -> Unit) {
                 .padding(horizontal = 16.dp, vertical = 10.dp),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.alpha(if (model.hasClips) 1f else 0.4f)) {
+                    IconButton("fullScreen", "Full screen", size = 20, enabled = model.hasClips, onClick = openFullScreen)
+                }
+                Spacer(Modifier.width(10.dp))
                 Text(
                     clock(model.playheadUs) + " / " + clock(model.durationUs),
                     color = Color.White.copy(alpha = 0.7f),
@@ -356,6 +370,24 @@ private fun Transport(model: EditorModel, openGraphs: () -> Unit) {
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
                                 .offset(x = 5.dp, y = (-5).dp),
+                        )
+                    }
+                    Spacer(Modifier.width(16.dp))
+                }
+                if (keys == null) {
+                    val linkage = model.rememberLinkage()
+                    Box(
+                        Modifier
+                            .clickable { model.toggleLinkage(!linkage) }
+                            .padding(2.dp)
+                            .semantics {
+                                contentDescription = "Linkage"
+                                stateDescription = if (linkage) "On" else "Off"
+                            },
+                    ) {
+                        HugeIcon(
+                            if (linkage) "linkage" else "unlink",
+                            tint = if (linkage) Palette.accent else Color.White,
                         )
                     }
                     Spacer(Modifier.width(16.dp))
@@ -779,7 +811,10 @@ private fun copyOut(context: Context, uri: Uri): File {
     val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
         ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
         ?.replace('/', '_')
-        ?: "picked"
+        // No name: keep the kind's extension, so Rust knows what it reads.
+        ?: ("picked" + (context.contentResolver.getType(uri)
+            ?.let { android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
+            ?.let { ".$it" } ?: ""))
     val folder = File(context.cacheDir, UUID.randomUUID().toString()).apply { mkdirs() }
     val file = File(folder, name)
     val input = context.contentResolver.openInputStream(uri)

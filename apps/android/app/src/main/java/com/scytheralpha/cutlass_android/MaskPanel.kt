@@ -46,14 +46,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.PI
@@ -74,23 +77,36 @@ enum class MaskTool { HANDLES, PAINT, ERASE, PEN }
  */
 @Composable
 fun MaskPanel(model: EditorModel, done: () -> Unit) {
-    PanelFrame(title = "Mask", close = done) {
+    // Another mask in hand starts with the handles and no pen outline.
+    LaunchedEffect(model.maskIndex) {
+        model.maskTool = MaskTool.HANDLES
+        model.penPoints = emptyList()
+    }
+    val close = {
+        model.maskTool = MaskTool.HANDLES
+        model.penPoints = emptyList()
+        done()
+    }
+    PanelFrame(title = "Mask", close = close) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             for (shape in model.maskShapeList) {
                 Column(
                     Modifier
-                        .size(width = 64.dp, height = 56.dp)
+                        .size(width = 60.dp, height = 64.dp)
                         .clickable { model.addMask(shape.key) }
                         .semantics { contentDescription = "Add ${shape.label} mask" },
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+                    verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
                 ) {
-                    MaskGlyph(shape.key, 24.dp.value)
+                    Box(Modifier.size(width = 44.dp, height = 36.dp), contentAlignment = Alignment.Center) {
+                        MaskGlyph(shape.key, 22.dp.value)
+                    }
                     Text(shape.label, fontSize = 11.sp, maxLines = 1, color = Color.White)
                 }
             }
@@ -206,7 +222,7 @@ private fun TextRow(model: EditorModel, mask: ClipMask) {
             ),
             modifier = Modifier
                 .weight(1f)
-                .semantics { contentDescription = "Mask text" },
+                .semantics { contentDescription = "Text" },
         )
         Chip("Set", false, enabled = words.isNotEmpty()) { model.setMaskText(words) }
     }
@@ -321,7 +337,7 @@ private fun MaskSlider(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(name, fontSize = 13.sp, color = Color.White.copy(alpha = 0.7f), modifier = Modifier.width(64.dp))
+        Text(name, fontSize = 13.sp, color = Color.White.copy(alpha = 0.75f), maxLines = 1, modifier = Modifier.width(72.dp))
         Slider(
             value = value.toFloat(),
             onValueChange = {
@@ -346,7 +362,14 @@ private fun MaskSlider(
                     stateDescription = shown(value)
                 },
         )
-        Text(shown(value), fontSize = 12.sp, color = Color.White.copy(alpha = 0.5f), modifier = Modifier.width(40.dp))
+        Text(
+            shown(value),
+            fontSize = 12.sp,
+            color = Color.White.copy(alpha = 0.6f),
+            textAlign = TextAlign.End,
+            maxLines = 1,
+            modifier = Modifier.width(36.dp),
+        )
     }
 }
 
@@ -408,14 +431,25 @@ fun MaskOverlay(model: EditorModel) {
         Box(
             Modifier
                 .fillMaxSize()
-                .semantics { contentDescription = "Mask on the preview" }
+                .semantics { contentDescription = "Mask area" }
                 .pointerInput(model) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         when (model.maskTool) {
                             MaskTool.PEN -> {
-                                model.penPoints = model.penPoints + toCanvas(down.position)
+                                // A tap, not a drag, puts a corner down where the finger lifts.
                                 down.consume()
+                                var last = down.position
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    last = change.position
+                                    change.consume()
+                                    if (!change.pressed) break
+                                }
+                                if ((last - down.position).getDistance() < 10.dp.toPx()) {
+                                    model.penPoints = model.penPoints + toCanvas(last)
+                                }
                             }
                             MaskTool.PAINT, MaskTool.ERASE -> {
                                 var points = listOf(down.position)
@@ -433,13 +467,16 @@ fun MaskOverlay(model: EditorModel) {
                                 model.paintMask(points.map(toCanvas), erase = model.maskTool == MaskTool.ERASE)
                             }
                             MaskTool.HANDLES -> {
-                                if (!model.beginMaskDrag(toCanvas(down.position))) return@awaitEachGesture
+                                var holding = true
+                                if (!model.beginMaskDrag(toCanvas(down.position)) { holding = false }) {
+                                    return@awaitEachGesture
+                                }
                                 down.consume()
                                 while (true) {
                                     val event = awaitPointerEvent()
                                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                     if (!change.pressed) break
-                                    if (change.position != change.previousPosition) {
+                                    if (holding && change.position != change.previousPosition) {
                                         model.dragMask(toCanvas(change.position))
                                     }
                                     change.consume()
@@ -459,7 +496,7 @@ fun MaskOverlay(model: EditorModel) {
                 val view = { x: Double, y: Double ->
                     Offset(rect.left + x.toFloat() * scale, rect.top + y.toFloat() * scale)
                 }
-                if (handles != null && tool != MaskTool.PEN) drawHandles(handles, view)
+                if (handles != null) drawHandles(handles, view)
                 if (trail.size > 1) {
                     val path = Path().apply {
                         moveTo(trail[0].x, trail[0].y)
@@ -467,8 +504,12 @@ fun MaskOverlay(model: EditorModel) {
                     }
                     drawPath(
                         path,
-                        if (tool == MaskTool.ERASE) Color.Red.copy(alpha = 0.5f) else Palette.accent.copy(alpha = 0.5f),
-                        style = Stroke(width = (brush * scale).toFloat(), cap = StrokeCap.Round),
+                        Palette.accent.copy(alpha = 0.8f),
+                        style = Stroke(
+                            width = maxOf(brush * scale, 1.0).toFloat(),
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round,
+                        ),
                     )
                 }
                 if (pen.isNotEmpty()) {
@@ -477,8 +518,8 @@ fun MaskOverlay(model: EditorModel) {
                         moveTo(points[0].x, points[0].y)
                         for (point in points.drop(1)) lineTo(point.x, point.y)
                     }
-                    drawPath(path, Palette.accent, style = Stroke(width = 1.5.dp.toPx()))
-                    for (point in points) drawCircle(Palette.accent, 4.dp.toPx(), point)
+                    drawPath(path, Palette.accent, style = Stroke(width = 2.dp.toPx()))
+                    for (point in points) drawKnob(point, Palette.accent)
                 }
             }
         }
@@ -486,24 +527,33 @@ fun MaskOverlay(model: EditorModel) {
 }
 
 private fun DrawScope.drawHandles(handles: MaskHandles, view: (Double, Double) -> Offset) {
-    val knob = 6.dp.toPx()
-    val dashed = Stroke(width = 1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f)))
+    val dashed = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()))
     val corners = handles.corners.chunked(2).filter { it.size == 2 }.map { view(it[0], it[1]) }
-    if (handles.line.size >= 4) {
-        val ends = handles.line.chunked(2).filter { it.size == 2 }.map { view(it[0], it[1]) }
-        for (pair in ends.chunked(2).filter { it.size == 2 }) {
-            drawLine(Color.White, pair[0], pair[1], 1.5.dp.toPx(), pathEffect = dashed.pathEffect)
-        }
-    } else if (corners.size == 4) {
-        val path = Path().apply {
-            moveTo(corners[0].x, corners[0].y)
-            for (point in corners.drop(1)) lineTo(point.x, point.y)
-            close()
-        }
-        drawPath(path, Color.White, style = dashed)
-        for (point in corners) drawCircle(Color.White, knob, point)
+    val path = Path()
+    if (corners.isNotEmpty()) {
+        path.moveTo(corners[0].x, corners[0].y)
+        for (point in corners.drop(1)) path.lineTo(point.x, point.y)
+        path.close()
     }
-    drawCircle(Palette.white(0.6), knob, view(handles.middleX, handles.middleY))
-    drawCircle(Palette.accent, knob, view(handles.turnX, handles.turnY))
-    drawCircle(Color(0xFFFFCC00), knob, view(handles.featherX, handles.featherY))
+    if (handles.line.size == 4) {
+        val from = view(handles.line[0], handles.line[1])
+        val to = view(handles.line[2], handles.line[3])
+        path.moveTo(from.x, from.y)
+        path.lineTo(to.x, to.y)
+    }
+    // A dark edge under the dashes, so they show on a white picture.
+    translate(0f, 0.5.dp.toPx()) {
+        drawPath(path, Color.Black.copy(alpha = 0.5f), style = Stroke(width = 1.5.dp.toPx(), pathEffect = dashed))
+    }
+    drawPath(path, Color.White, style = Stroke(width = 1.5.dp.toPx(), pathEffect = dashed))
+    for (point in corners) drawKnob(point, Color.White)
+    drawKnob(view(handles.turnX, handles.turnY), Palette.accent)
+    drawKnob(view(handles.featherX, handles.featherY), Color(0xFFFFCC00))
+    drawKnob(view(handles.middleX, handles.middleY), Color.White.copy(alpha = 0.6f))
+}
+
+/** A 12 knob, ringed in dark so it shows on any picture. */
+private fun DrawScope.drawKnob(at: Offset, color: Color) {
+    drawCircle(color, 6.dp.toPx(), at)
+    drawCircle(Color.Black.copy(alpha = 0.5f), 6.dp.toPx(), at, style = Stroke(width = 1.dp.toPx()))
 }

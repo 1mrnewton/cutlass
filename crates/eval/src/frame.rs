@@ -2633,6 +2633,57 @@ mod tests {
         );
     }
 
+    /// The Fade panel's fade on a main still: nothing of it at its start,
+    /// half of it midway through the fade in, all of it once the fade is
+    /// over, and nothing again at its end.
+    #[test]
+    fn a_still_with_a_fade_fades_in_and_out() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../engine/fixtures/pattern.png");
+        let mut draft = Draft::empty("draft");
+        draft.canvas_config.width = 16;
+        draft.canvas_config.height = 16;
+        let mut video = MaterialVideo::new("still");
+        video.path = path.display().to_string();
+        draft.materials.videos.push(video);
+        draft
+            .materials
+            .audio_fades
+            .push(cutlass_model::MaterialAudioFade {
+                id: "fade".into(),
+                fade_type: 2,
+                fade_in_duration: Micros(800_000),
+                fade_out_duration: Micros(800_000),
+                ..cutlass_model::MaterialAudioFade::default()
+            });
+        let mut segment = Segment::new("still", "still", TimeRange::new(0, 4_000_000));
+        segment.source_range = Some(TimeRange::new(0, 4_000_000));
+        segment.extra_material_refs.push("fade".into());
+        draft.tracks[0].segments.push(segment);
+        let media = stills();
+        let at = |time: i64| {
+            let mut device = SoftwareDevice::new();
+            let mut clips = OpenClips::new();
+            frame(
+                &Snapshot::new(&draft),
+                Micros(time),
+                &mut device,
+                &media,
+                &mut clips,
+                0,
+            )
+            .expect("frame")
+            .rgba
+        };
+        let lit = |rgba: &[u8]| rgba.chunks(4).map(|px| u64::from(px[3])).sum::<u64>();
+        let full = at(2_000_000);
+        assert_eq!(lit(&full), 255 * 256);
+        assert_eq!(lit(&at(0)), 0);
+        let half = lit(&at(400_000));
+        assert!((120 * 256..=136 * 256).contains(&half), "{half}");
+        assert_eq!(at(1_000_000), full);
+        assert!(lit(&at(3_999_999)) < 256);
+    }
+
     /// set_fit's fill: a picture cropped to the canvas's shape covers the
     /// canvas at scale 1, where the whole picture fitted inside it leaves
     /// bars. A square pattern on a 1:2 canvas keeps its middle columns.

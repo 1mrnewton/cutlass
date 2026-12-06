@@ -521,14 +521,43 @@ pub fn animated_at(draft: &Draft, segment: &Segment, time: Micros) -> Option<(Cl
     if segment.blend_off {
         clip.alpha = 1.0;
     }
+    let offset = time.0.saturating_sub(segment.target.start.0);
+    let length = segment.target.duration.0;
+    clip.alpha *= fade_at(draft, segment, offset, length);
     if let Some(group) = segment_animations(draft, segment) {
-        let offset = time.0.saturating_sub(segment.target.start.0);
-        let length = segment.target.duration.0;
         for (animation, preset) in played(group) {
             animate(&mut clip, &mut uniform, animation, preset, offset, length);
         }
     }
     Some((clip, uniform))
+}
+
+/// How far the clip's stored fade lets its picture through at `offset` from
+/// its start, `length` long: a straight ramp up over its fade in and down
+/// over its fade out, 1 between them and for a clip with no fade. The same
+/// record fades the clip's sound.
+fn fade_at(draft: &Draft, segment: &Segment, offset: i64, length: i64) -> f64 {
+    let Some((fade_in, fade_out)) =
+        segment
+            .extra_material_refs
+            .iter()
+            .find_map(|id| match draft.materials.get(id.as_str()) {
+                Some(MaterialRef::Fade(fade)) => {
+                    Some((fade.fade_in_duration.0, fade.fade_out_duration.0))
+                }
+                _ => None,
+            })
+    else {
+        return 1.0;
+    };
+    let ramp = |into: i64, over: i64| {
+        if over <= 0 {
+            1.0
+        } else {
+            (into as f64 / over as f64).clamp(0.0, 1.0)
+        }
+    };
+    ramp(offset, fade_in) * ramp(length.saturating_sub(offset), fade_out)
 }
 
 /// Move `clip` by one animation at `offset` from the segment's start. An
@@ -751,6 +780,42 @@ mod tests {
         let (clip, _) = animated_at(&draft, &segment, Micros(500_000)).expect("clip");
         assert!((clip.transform.y - 0.04).abs() < 1e-9);
         assert!(letters_at(&draft, &segment, Micros(0)).is_empty());
+    }
+
+    #[test]
+    fn a_clips_fade_in_and_fade_out_fade_its_picture() {
+        let mut draft = Draft::empty("D");
+        draft
+            .materials
+            .audio_fades
+            .push(crate::materials::MaterialAudioFade {
+                id: "fade".into(),
+                fade_type: 2,
+                fade_in_duration: Micros(800_000),
+                fade_out_duration: Micros(400_000),
+                ..crate::materials::MaterialAudioFade::default()
+            });
+        let mut segment = Segment::new(
+            "still",
+            "photo",
+            crate::TimeRange::new(1_000_000, 4_000_000),
+        );
+        segment.extra_material_refs.push("fade".into());
+        let alpha = |segment: &Segment, time: i64| {
+            animated_at(&draft, segment, Micros(time))
+                .expect("clip")
+                .0
+                .alpha
+        };
+        assert_eq!(alpha(&segment, 1_000_000), 0.0);
+        assert!((alpha(&segment, 1_400_000) - 0.5).abs() < 1e-9);
+        assert_eq!(alpha(&segment, 1_800_000), 1.0);
+        assert_eq!(alpha(&segment, 3_000_000), 1.0);
+        assert!((alpha(&segment, 4_800_000) - 0.5).abs() < 1e-9);
+        assert_eq!(alpha(&segment, 5_000_000), 0.0);
+        // The fade multiplies the clip's own opacity.
+        segment.clip.alpha = 0.5;
+        assert!((alpha(&segment, 1_400_000) - 0.25).abs() < 1e-9);
     }
 
     #[test]

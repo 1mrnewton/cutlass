@@ -30,6 +30,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import uniffi.cutlass_ffi_bindings.EditorInterface
+import uniffi.cutlass_ffi_bindings.Font
 import org.junit.runner.RunWith
 import uniffi.cutlass_ffi_bindings.createProject
 
@@ -54,17 +56,32 @@ class TextPanelTest {
         Places.set(target)
         compose.runOnUiThread { model = EditorModel(createProject(Places.root), scope) }
         compose.waitUntil(30_000) { !model.isOpening }
-        compose.runOnUiThread {
-            val added = model.typeText(null, "Hello world", INTER)
-            assertNotNull(model.notice?.text ?: "no title was added", added)
-            title = added!!
-        }
+        var added: String? = null
+        compose.runOnUiThread { model.typeText(TypingTarget(null), "Hello world", INTER) { added = it } }
+        // Typing runs on the Rust queue; the new title's id comes back after.
+        compose.waitUntil(10_000) { added != null || model.notice != null }
+        assertNotNull(model.notice?.text ?: "no title was added", added)
+        title = added!!
     }
 
     @After
     fun close() {
         scope.cancel()
     }
+
+    /** Read Rust in turn on the queue, after every call sent before, and wait for the answer. */
+    private fun <T> read(work: (EditorInterface) -> T): T {
+        var answer: Result<T>? = null
+        compose.runOnUiThread { model.ask(work) { answer = it } }
+        compose.waitUntil(10_000) { answer != null }
+        return answer!!.getOrThrow()
+    }
+
+    private fun pattern(start: Int, end: Int) = read { it.textRangePattern(title, start.toUInt(), end.toUInt()) }!!
+
+    private fun style() = read { it.text(title) }!!.style
+
+    private fun axes() = read { it.textFontAxes(title) }
 
     private fun show() {
         compose.setContent { TextPanel(model, title) {} }
@@ -84,7 +101,10 @@ class TextPanelTest {
 
         compose.onNodeWithContentDescription("Search fonts").performTextInput(last.label.uppercase())
         compose.waitForIdle()
-        val found = model.fontsMatching(last.label)
+        var matched: List<Font>? = null
+        compose.runOnUiThread { model.fontsMatching(last.label) { matched = it } }
+        compose.waitUntil(5_000) { matched != null }
+        val found = matched!!
         assertTrue("${found.size} of ${model.fonts.size}", found.isNotEmpty() && found.size < model.fonts.size)
         compose.onAllNodesWithText(found.first().label).onFirst().assertIsDisplayed()
         if (found.none { it.label == first.label }) {
@@ -98,7 +118,10 @@ class TextPanelTest {
         compose.onNodeWithContentDescription("Clear search").performClick()
         compose.waitForIdle()
         compose.onAllNodesWithText(first.label).onFirst().assertIsDisplayed()
-        assertEquals(model.fonts, model.fontsMatching(""))
+        var all: List<Font>? = null
+        compose.runOnUiThread { model.fontsMatching("") { all = it } }
+        compose.waitUntil(5_000) { all != null }
+        assertEquals(model.fonts, all)
     }
 
     @Test
@@ -111,11 +134,9 @@ class TextPanelTest {
         compose.onNodeWithContentDescription("Bold").performClick()
         compose.waitForIdle()
 
-        compose.runOnUiThread {
-            assertTrue(model.notice?.text ?: "", model.textPattern(title, 0, 5)!!.bold)
-            assertFalse("the second word stays plain", model.textPattern(title, 6, 11)!!.bold)
-            assertFalse("not every letter is bold", model.textPattern(title, 0, 11)!!.bold)
-        }
+        assertTrue(model.notice?.text ?: "", pattern(0, 5).bold)
+        assertFalse("the second word stays plain", pattern(6, 11).bold)
+        assertFalse("not every letter is bold", pattern(0, 11).bold)
         compose.onNodeWithContentDescription("Bold").assertIsOn()
         compose.onNodeWithContentDescription("Italic").assertIsOff()
 
@@ -126,10 +147,8 @@ class TextPanelTest {
         compose.onNodeWithContentDescription("Underline").performClick()
         compose.waitForIdle()
         compose.onNodeWithContentDescription("Underline").assertIsOn()
-        compose.runOnUiThread {
-            assertTrue(model.textPattern(title, 6, 11)!!.underline)
-            assertFalse(model.textPattern(title, 0, 5)!!.underline)
-        }
+        assertTrue(pattern(6, 11).underline)
+        assertFalse(pattern(0, 5).underline)
 
         // A caret alone is the title itself again: italic becomes its own
         // pattern, as on the desktop and the iPhone, and every letter has it.
@@ -139,30 +158,25 @@ class TextPanelTest {
         compose.onNodeWithContentDescription("Italic").performClick()
         compose.waitForIdle()
         compose.onNodeWithContentDescription("Italic").assertIsOn()
-        compose.runOnUiThread {
-            assertTrue(model.textPattern(title, 0, 11)!!.italic)
-            assertTrue(model.text(title)!!.style.italic)
-            assertFalse(model.text(title)!!.style.bold)
-            // Each tap was one undo step.
-            model.undo()
-            assertFalse(model.textPattern(title, 0, 11)!!.italic)
-            assertTrue(model.textPattern(title, 6, 11)!!.underline)
-            model.undo()
-            assertFalse(model.textPattern(title, 6, 11)!!.underline)
-            assertTrue(model.textPattern(title, 0, 5)!!.bold)
-        }
+        assertTrue(pattern(0, 11).italic)
+        assertTrue(style().italic)
+        assertFalse(style().bold)
+        // Each tap was one undo step.
+        compose.runOnUiThread { model.undo() }
+        assertFalse(pattern(0, 11).italic)
+        assertTrue(pattern(6, 11).underline)
+        compose.runOnUiThread { model.undo() }
+        assertFalse(pattern(6, 11).underline)
+        assertTrue(pattern(0, 5).bold)
     }
 
     @Test
     fun a_face_that_varies_has_a_slider_for_each_axis_and_another_has_none() {
         show()
-        val axes = compose.runOnUiThread<List<String>> { model.textFontAxes(title).map { it.name } }
-        assertEquals(listOf("Optical size", "Weight"), axes)
+        assertEquals(listOf("Optical size", "Weight"), axes().map { it.name })
         compose.onNodeWithContentDescription("Optical size").assertIsDisplayed()
         compose.onNodeWithContentDescription("Weight").assertIsDisplayed()
-        fun weight() = compose.runOnUiThread<Double> {
-            model.textFontAxes(title).first { it.tag == "wght" }.value
-        }
+        fun weight() = axes().first { it.tag == "wght" }.value
         assertEquals(400.0, weight(), 0.0)
 
         // Moving the thumb and letting go is one undo step.
@@ -174,11 +188,9 @@ class TextPanelTest {
         assertEquals(400.0, weight(), 0.0)
 
         // A face with one fixed design has no axes, so no sliders.
-        val fixed = compose.runOnUiThread<String?> {
-            model.fonts.map { it.name }.filter { '[' !in it && '@' !in it }.firstOrNull { face ->
-                model.setTextFont(title, face)
-                model.textFontAxes(title).isEmpty()
-            }
+        val fixed = model.fonts.map { it.name }.filter { '[' !in it && '@' !in it }.firstOrNull { face ->
+            compose.runOnUiThread { model.setTextFont(title, face) }
+            axes().isEmpty()
         }
         assertNotNull("no face without axes was found", fixed)
         compose.waitForIdle()

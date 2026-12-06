@@ -29,10 +29,10 @@ fn focus(uv: vec2<f32>) -> vec4<f32> {
     let shrink = max(fx.b.y, 1.0);
     let coarse = select(0.0, smoothstep(4.0, 8.0, wide), shrink > 1.0);
     if (coarse < 1.0) {
-        sum = disc(source, uv, reach) * (1.0 - coarse);
+        sum = disc(false, uv, reach) * (1.0 - coarse);
     }
     if (coarse > 0.0) {
-        sum = sum + disc(other, uv, reach) * coarse;
+        sum = sum + disc(true, uv, reach) * coarse;
     }
     return sum;
 }

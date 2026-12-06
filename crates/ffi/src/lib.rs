@@ -96,7 +96,7 @@ pub use error::FfiError;
 pub use export::{
     PHONE_EXPORT_RATES, PHONE_EXPORT_SIDES, PhoneExport, PhoneExportOptions, PhoneQuality, encoders,
 };
-pub use gpu::{wait_for_gpu, warm_up_gpu};
+pub use gpu::{guard_gpu_pipelines, wait_for_gpu, warm_up_gpu};
 pub use grade::{
     CURVE_SAMPLES, PhoneCurve, PhoneGrade, PhoneWheel, curve_shape, grade_add_point,
     grade_curve_points, grade_move_point, grade_remove_point, hsl_colors,
@@ -119,6 +119,10 @@ pub use project::Project;
 #[cfg(target_vendor = "apple")]
 pub use screen::LayerScreen;
 pub use screen::Screen;
+#[cfg(target_os = "android")]
+pub use screen::WindowScreen;
+#[cfg(any(target_vendor = "apple", target_os = "android"))]
+pub use screen::{View, ViewScreen};
 pub use shape::{PhoneShapeStyle, SHAPE_STYLE_RANGES, ShapeStyleChange, ShapeStyleRanges};
 pub use speech::{
     PhoneHearing, SPEECH_MODEL_QUESTION, download_speech_model, load_speech_model,
@@ -3934,7 +3938,8 @@ mod tests {
         let (first, _) = two_stills(&mut host);
         let size = 0.000_05;
         let films = host.film(Micros(0), Micros(30_000_000), size, 40.0);
-        let width = |tiles: &[crate::strip::PhoneTile]| tiles.last().map_or(0.0, |t| t.left + t.width);
+        let width =
+            |tiles: &[crate::strip::PhoneTile]| tiles.last().map_or(0.0, |t| t.left + t.width);
         let shown = width(&films[0].tiles);
         let end = host
             .draft()
@@ -3953,7 +3958,15 @@ mod tests {
             playhead: Micros(0),
         };
         let (edge, shorter) = host
-            .trim_film(&first, false, drag, Micros(0), Micros(30_000_000), size, 40.0)
+            .trim_film(
+                &first,
+                false,
+                drag,
+                Micros(0),
+                Micros(30_000_000),
+                size,
+                40.0,
+            )
             .unwrap();
         let shorter = shorter.expect("a still shows tiles");
         assert_eq!(edge, Micros(end - 1_000_000));
@@ -3974,7 +3987,15 @@ mod tests {
             ..drag
         };
         let (edge, _) = host
-            .trim_film(&first, false, drag, Micros(0), Micros(30_000_000), size, 40.0)
+            .trim_film(
+                &first,
+                false,
+                drag,
+                Micros(0),
+                Micros(30_000_000),
+                size,
+                40.0,
+            )
             .unwrap();
         assert_eq!(edge, Micros(end));
     }

@@ -296,16 +296,20 @@ struct TimelineStrip: View {
         var moved = moving?.id == clip.id ? moving?.offset ?? .zero : .zero
         if moving?.id == clip.id { moved.width += slid }
         let cutLeft = left - x(clip.startUs)
-        // While an edge is dragged, the frames the trim would show, from
-        // where the edge lands (`edgeUs`, which stops where the media does);
-        // until they come, the clip's own, slid along.
+        // While an edge is dragged, the frames the trim would show; until
+        // they come, the clip's own, slid along. They are read from the
+        // trimmed clip's left edge: where a dragged start lands (`edgeUs`,
+        // which stops where the media does), or the clip's own start while
+        // its end is dragged.
         let preview = trimming?.id == clip.id
             ? model.trimFilm.flatMap { $0.id == clip.id ? $0 : nil } : nil
+        let previewStart = trimming?.startEdge == true ? preview?.edgeUs : clip.startUs
         return ClipBlock(
             clip: clip, kind: lane.kind, selected: selected || picked, height: height,
             tiles: preview?.tiles ?? model.films[clip.id] ?? [], thumbs: model.thumbs,
             wave: model.waves[clip.id],
-            trimmedLeft: preview.map { cutLeft - x($0.edgeUs - clip.startUs) } ?? cutLeft,
+            trimmedLeft: preview != nil
+                ? cutLeft - x((previewStart ?? clip.startUs) - clip.startUs) : cutLeft,
             waveLeft: cutLeft
         )
         .frame(width: max(width - 2, 2), height: height)

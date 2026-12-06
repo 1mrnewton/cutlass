@@ -15,6 +15,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -74,11 +75,14 @@ class MasksTest {
                 // The middle knob moves the mask; the drag is one undo step.
                 val handles = model.maskHandles!!
                 val middle = Offset(handles.middleX.toFloat(), handles.middleY.toFloat())
-                assertTrue(model.beginMaskDrag(middle))
+                var refused = false
+                assertTrue(model.beginMaskDrag(middle) { refused = true })
                 model.dragMask(middle + Offset(10f, 0f))
                 model.dragMask(middle + Offset(40f, 0f))
                 model.endMaskDrag()
-                assertTrue(model.maskInHand!!.x > before.x)
+                // The drag runs on the Rust queue; its answer lands after.
+                until("the mask moves") { refused || model.maskInHand!!.x > before.x }
+                assertFalse("Rust took the drag", refused)
                 model.undo()
                 assertEquals(before.x, model.maskInHand!!.x, 1e-6)
 

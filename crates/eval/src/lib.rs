@@ -87,11 +87,14 @@ pub use track::{
     track_clip,
 };
 
-/// The source timestamp Freeze stores so the clip keeps showing `time`.
+/// The source timestamp Freeze stores for the frame the clip shows at
+/// `time`: where that frame sits in the clip's forward file, which the
+/// still is read from.
 ///
-/// The stored value is the position before reverse. Playback flips it when
-/// the clip is reversed, and a stored freeze replaces this map. `None` when
-/// `time` is outside the clip or the clip has no source range.
+/// Speed and a curve follow the playback map, and a reversed clip's time is
+/// flipped inside its source range, so a still of a reversed clip holds the
+/// frame under the playhead. `None` when `time` is outside the clip or the
+/// clip has no source range.
 #[must_use]
 pub fn freeze_timestamp(
     draft: &cutlass_model::Draft,
@@ -100,7 +103,8 @@ pub fn freeze_timestamp(
 ) -> Option<Micros> {
     let mut map = cutlass_engine::placement_of(draft, segment).ok()?;
     map.freeze = None;
-    map.reverse = false;
+    // A reversed file of its own still names the forward file's frame.
+    map.reverse = segment.reverse;
     cutlass_engine::map_timeline(&map, time).ok()
 }
 
@@ -156,7 +160,7 @@ mod tests {
     use super::{clip_point, freeze_timestamp};
 
     #[test]
-    fn a_freeze_timestamp_follows_speed_and_stays_before_reverse() {
+    fn a_freeze_timestamp_follows_speed_and_reverse() {
         let draft = Draft::empty("D");
         let mut segment = Segment::new("a", "media", TimeRange::new(0, 2_000_000));
         segment.source_range = Some(TimeRange::new(0, 2_000_000));
@@ -177,7 +181,7 @@ mod tests {
         segment.source_range = Some(TimeRange::new(0, 1_000));
         assert_eq!(
             freeze_timestamp(&draft, &segment, Micros(250)),
-            Some(Micros(250))
+            Some(Micros(749))
         );
     }
 

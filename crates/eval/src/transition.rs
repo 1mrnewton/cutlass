@@ -7,8 +7,8 @@
 //! ranges. A duration of 0, a negative duration, a gap, or a missing incoming
 //! segment is a hard cut.
 //!
-//! Before the cut, the incoming picture is sampled from the incoming head.
-//! After the cut, the outgoing picture holds its last frame. A built-in
+//! Before the cut, the incoming picture holds its first frame. After the
+//! cut, the outgoing picture holds its last frame. A built-in
 //! transition (`cutlass_effects::TransitionKind`), or the fade package as a
 //! dissolve, mixes those two pictures. A missing package, an unreadable
 //! package, or any other package stays the hard cut: the segment that covers the time, alone.
@@ -263,11 +263,10 @@ impl Window {
         } else {
             self.cut.checked_sub(1)?
         };
-        let incoming_time = if time >= self.cut {
-            time
-        } else {
-            self.cut.checked_add(time.checked_sub(self.start)?)?
-        };
+        // Before the cut the incoming clip holds its first frame, as the
+        // outgoing one holds its last after it, so the picture runs on
+        // across the cut instead of jumping back by the window's length.
+        let incoming_time = time.max(self.cut);
         let cover = if time < self.cut {
             self.outgoing
         } else {
@@ -420,7 +419,8 @@ mod tests {
         assert_eq!(cut.numer, 5);
         assert_eq!(cut.denom, 10);
         assert_eq!(cut.outgoing_time, Micros(95));
-        assert_eq!(cut.incoming_time, Micros(105));
+        // The incoming clip holds its first frame until the cut.
+        assert_eq!(cut.incoming_time, Micros(100));
         assert_eq!(cut.cover_segment, 0);
         assert!(cuts_at(&draft, Micros(89)).is_empty());
         assert!(cuts_at(&draft, Micros(100)).is_empty());
@@ -430,11 +430,11 @@ mod tests {
     }
 
     #[test]
-    fn overlap_holds_the_outgoing_frame_after_the_cut() {
+    fn overlap_holds_each_side_at_the_cut_so_neither_jumps() {
         let draft = two_colors(100, 100, 10, true);
         let before = &cuts_at(&draft, Micros(99))[0];
         assert_eq!(before.outgoing_time, Micros(99));
-        assert_eq!(before.incoming_time, Micros(104));
+        assert_eq!(before.incoming_time, Micros(100));
         assert_eq!((before.numer, before.denom), (4, 10));
         let after = &cuts_at(&draft, Micros(100))[0];
         assert_eq!(after.outgoing_time, Micros(99));
@@ -451,7 +451,7 @@ mod tests {
         assert_eq!(early.incoming_time, Micros(100));
         assert_eq!(early.denom, 30);
         let late = &cuts_at(&draft, Micros(99))[0];
-        assert_eq!(late.incoming_time, Micros(129));
+        assert_eq!(late.incoming_time, Micros(100));
         assert!(cuts_at(&draft, Micros(69)).is_empty());
     }
 
@@ -468,6 +468,33 @@ mod tests {
         draft.materials.transitions[0].name = "Dissolve".to_owned();
         let middle = pixels(&draft, None, 95);
         assert!(middle[0] > 100 && middle[2] > 100, "{middle:?}");
+    }
+
+    #[test]
+    fn long_dips_and_dissolves_are_halfway_at_their_middle() {
+        // Ten-second clips, a 3.1 s dip on the outgoing side of the cut.
+        let mut draft = palette(100, 100, 31, false);
+        for segment in &mut draft.tracks[0].segments {
+            segment.target.start.0 *= 100_000;
+            segment.target.duration.0 *= 100_000;
+        }
+        draft.materials.transitions[0].duration.0 *= 100_000;
+        draft.materials.transitions[0].effect_id = "cutlass-dip".to_owned();
+        assert_eq!(pixels(&draft, None, 8_450_000), [0, 0, 0, 255]);
+        assert_eq!(pixels(&draft, None, 6_850_000), [255, 0, 0, 255]);
+        let late = pixels(&draft, None, 9_999_999);
+        assert!(late[2] > 250 && late[0] < 5, "{late:?}");
+        assert_eq!(pixels(&draft, None, 10_000_000), [0, 0, 255, 255]);
+        // A 5 s dissolve across the cut is half of each at the cut.
+        draft.materials.transitions[0].effect_id = "cutlass-dissolve".to_owned();
+        draft.materials.transitions[0].duration.0 = 5_000_000;
+        draft.materials.transitions[0].is_overlap = true;
+        let middle = pixels(&draft, None, 10_000_000);
+        assert!(
+            middle[0].abs_diff(128) <= 2 && middle[2].abs_diff(127) <= 2,
+            "{middle:?}"
+        );
+        assert_eq!(pixels(&draft, None, 7_400_000), [255, 0, 0, 255]);
     }
 
     #[test]

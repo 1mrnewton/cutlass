@@ -1976,7 +1976,8 @@ impl Shell {
     }
 
     /// Take the selected caption's preset off: the plain style, no
-    /// stagger and no caption animation, on every main caption while
+    /// stagger, no caption animation and a new caption's white letters
+    /// with no outline, shadow or glow, on every main caption while
     /// "Apply to all main captions" is on. One undo restores it.
     pub fn clear_caption_preset(&mut self) -> Result<(), ShellError> {
         let segment_id = self.text_segment()?;

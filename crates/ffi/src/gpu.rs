@@ -125,10 +125,25 @@ fn warm_rest(renderer: &Arc<Renderer>) {
                 started.elapsed(),
                 times.join(", ")
             );
+            let off = cutlass_render::pipelines_turned_off();
+            if !off.is_empty() {
+                cutlass_logger::warn!(
+                    "pipelines turned off because their build crashed twice in a row: {}",
+                    off.join(", ")
+                );
+            }
         });
     if let Err(error) = spawned {
         cutlass_logger::warn!("the pipelines were not warmed: {error}");
     }
+}
+
+/// Keep marks of pipeline builds in `folder`, so a group whose build
+/// killed the process twice in a row (a GPU driver's shader compiler can
+/// crash) is left out from then on instead of the app dying at every
+/// launch. Call before [`warm_up_gpu`].
+pub fn guard_gpu_pipelines(folder: &std::path::Path) {
+    cutlass_render::guard_pipelines(folder);
 }
 
 /// Start opening this process's GPU on a thread of its own, if it is not

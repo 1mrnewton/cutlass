@@ -25,7 +25,7 @@ fn glow_bright(uv: vec2<f32>) -> vec4<f32> {
 // One level of the glow on its way back up: the coarser levels, brought
 // up and weighed by `fx.a.y`, and this level's own, weighed by `fx.a.x`.
 fn glow_up(uv: vec2<f32>) -> vec4<f32> {
-    return bspline(source, uv) * fx.a.y + textureSampleLevel(other, linear_sampler, uv, 0.0) * fx.a.x;
+    return bspline(false, uv) * fx.a.y + textureSampleLevel(other, linear_sampler, uv, 0.0) * fx.a.x;
 }
 
 // The glow laid over the picture: its levels, brought up to size, scaled
@@ -34,6 +34,6 @@ fn glow_up(uv: vec2<f32>) -> vec4<f32> {
 // chain.
 fn glow_add(uv: vec2<f32>) -> vec4<f32> {
     let c = fetch(uv);
-    let glow = bspline(other, uv).rgb * fx.a.x * fx.a.yzw;
+    let glow = bspline(true, uv).rgb * fx.a.x * fx.a.yzw;
     return vec4<f32>(c.rgb + glow, c.a);
 }

@@ -255,7 +255,7 @@ fun TimelineStrip(
             state.rowsHeight = rowsHeight(model)
             LaunchedEffect(model, middle) {
                 snapshotFlow { Triple(model.playheadUs, model.pixelSize, model.lanes) }.collect { (playhead, _, _) ->
-                    if (abs(model.stripX(playhead - state.anchorUs)) > middle / 2) state.anchorUs = playhead
+                    if (abs(model.stripX(playhead - state.anchorUs)) > middle) state.anchorUs = playhead
                     model.refreshStrip(middle.toDouble())
                     // Time sliding under a held edge moves the edge too.
                     if (state.trimming != null) askTrimFilm(model, state)

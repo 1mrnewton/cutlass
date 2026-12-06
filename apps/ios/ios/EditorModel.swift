@@ -129,6 +129,12 @@ final class EditorModel {
     private(set) var waves: [String: Wave] = [:]
     /// Filmstrip pictures by tile key.
     private(set) var thumbs: [String: CGImage] = [:]
+    /// While an edge is dragged: the clip's tiles as the trim would leave
+    /// it, and where that edge lands, held by the media's length.
+    private(set) var trimFilm: (id: String, edgeUs: Int64, tiles: [Tile])?
+    /// The latest edge asked for, and whether a read is out.
+    private var trimAsk: (id: String, startEdge: Bool, timeUs: Int64)?
+    private var trimReading = false
 
     struct Notice: Equatable {
         let id = UUID()
@@ -1658,6 +1664,52 @@ final class EditorModel {
         }
     }
 
+    /// While an edge of `clip` is dragged to `timeUs`, read the clip's tiles
+    /// as the trim would leave it, so the frames follow the finger. One read
+    /// is out at a time; the latest ask is read next.
+    func trimPreview(_ clip: String, startEdge: Bool, timeUs: Int64) {
+        trimAsk = (clip, startEdge, timeUs)
+        readTrimFilm()
+    }
+
+    /// The edge was let go and its clip read back.
+    func endTrimPreview() {
+        trimAsk = nil
+        trimFilm = nil
+    }
+
+    private func readTrimFilm() {
+        guard !trimReading, let ask = trimAsk, let editor, lastHalfWidth > 0 else { return }
+        trimReading = true
+        let size = pixelSize
+        let height = Self.filmHeight
+        let at = playheadUs
+        let reach = Int64(lastHalfWidth / size) * 3
+        Task.detached(priority: .userInitiated) {
+            let read = try? editor.trimFilm(
+                clipId: ask.id, startEdge: ask.startEdge, timeUs: ask.timeUs, playheadUs: at,
+                fromUs: max(at - reach, 0), toUs: at + reach, pixelSize: size, height: height)
+            await MainActor.run {
+                self.trimReading = false
+                guard let now = self.trimAsk, now.id == ask.id else { return }
+                if let read, size == self.pixelSize {
+                    self.trimFilm = (ask.id, read.edgeUs, read.tiles)
+                    self.fetchThumbs()
+                }
+                if now != ask {
+                    self.readTrimFilm()
+                } else if read?.tiles.contains(where: { !$0.ready }) == true {
+                    // Pictures still decoding: ask again shortly.
+                    Task { [weak self] in
+                        try? await Task.sleep(for: .milliseconds(150))
+                        guard let self, let again = self.trimAsk, again == ask else { return }
+                        self.readTrimFilm()
+                    }
+                }
+            }
+        }
+    }
+
     /// Tile height the filmstrip asks for, in points.
     static let filmHeight: Double = 52
 
@@ -1665,7 +1717,7 @@ final class EditorModel {
     /// decoded, read the tiles again shortly.
     private func fetchThumbs() {
         guard let editor else { return }
-        let tiles = films.values.joined()
+        let tiles = Array(films.values.joined()) + (trimFilm?.tiles ?? [])
         let wanted = tiles.filter { $0.ready && thumbs[$0.key] == nil && !fetching.contains($0.key) }
         for tile in wanted {
             fetching.insert(tile.key)

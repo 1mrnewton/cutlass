@@ -107,6 +107,8 @@ struct TimelineStrip: View {
                 showMain(shown: shown)
             }
             .onChange(of: model.pixelSize) { model.refreshStrip(halfWidth: middle) }
+            // Time sliding under a held edge moves the edge too.
+            .onChange(of: model.playheadUs) { if trimming != nil { askTrimFilm() } }
             .onChange(of: model.lanes) { before, _ in
                 model.refreshStrip(halfWidth: middle)
                 scrollY = clamped(scrollY, shown: shown)
@@ -209,6 +211,15 @@ struct TimelineStrip: View {
         return cut.outgoingId == id || cut.atUs == clip.startUs
     }
 
+    /// Ask for the dragged clip's frames at the edge's time now.
+    private func askTrimFilm() {
+        guard let trim = trimming,
+              let clip = model.lanes.lazy.flatMap(\.clips).first(where: { $0.id == trim.id })
+        else { return }
+        let edge = trim.startEdge ? clip.startUs : clip.endUs
+        model.trimPreview(trim.id, startEdge: trim.startEdge, timeUs: edge + micros(trim.dx + slid))
+    }
+
     private func movingIn(_ lane: Lane) -> Bool {
         guard let id = moving?.id else { return false }
         return lane.clips.contains { $0.id == id }
@@ -268,11 +279,18 @@ struct TimelineStrip: View {
         }
         var moved = moving?.id == clip.id ? moving?.offset ?? .zero : .zero
         if moving?.id == clip.id { moved.width += slid }
+        let cutLeft = left - x(clip.startUs)
+        // While an edge is dragged, the frames the trim would show, from
+        // where the edge lands (`edgeUs`, which stops where the media does);
+        // until they come, the clip's own, slid along.
+        let preview = trimming?.id == clip.id
+            ? model.trimFilm.flatMap { $0.id == clip.id ? $0 : nil } : nil
         return ClipBlock(
             clip: clip, kind: lane.kind, selected: selected || picked, height: height,
-            tiles: model.films[clip.id] ?? [], thumbs: model.thumbs, wave: model.waves[clip.id],
-            trimmedLeft: trimming?.id == clip.id && trimming?.startEdge == true
-                ? min((trimming?.dx ?? 0) + slid, x(clip.durationUs) - 4) : 0
+            tiles: preview?.tiles ?? model.films[clip.id] ?? [], thumbs: model.thumbs,
+            wave: model.waves[clip.id],
+            trimmedLeft: preview.map { cutLeft - x($0.edgeUs - clip.startUs) } ?? cutLeft,
+            waveLeft: cutLeft
         )
         .frame(width: max(width - 2, 2), height: height)
         // A clip that shows its name keeps the length below it.
@@ -437,6 +455,7 @@ struct TimelineStrip: View {
                     }
                     trimming = (clip.id, startEdge, drag.translation.width)
                     slideNear(drag.location.x)
+                    askTrimFilm()
                 }
                 .onEnded { drag in
                     model.edgeSlide(0)
@@ -451,6 +470,7 @@ struct TimelineStrip: View {
                         if let now = trimming, let ended, now == ended {
                             trimming = nil
                             heldAt = nil
+                            model.endTrimPreview()
                         }
                     }
                 }
@@ -660,8 +680,12 @@ struct ClipBlock: View {
     let tiles: [Tile]
     let thumbs: [String: CGImage]
     let wave: Wave?
-    /// Points cut off the left while the start edge is dragged.
+    /// Points the filmstrip is slid left: those cut off the left while the
+    /// start edge is dragged, less any the tiles were already read without.
     let trimmedLeft: CGFloat
+    /// Points cut off the left while the start edge is dragged, for the
+    /// sound, which is read for the clip as it stands.
+    var waveLeft: CGFloat = 0
 
     /// The band a video's sound draws in over the foot of its picture.
     static let band: CGFloat = 16
@@ -720,7 +744,7 @@ struct ClipBlock: View {
             let tall = under ? Self.band : height
             Canvas { context, size in
                 var path = Path()
-                let left = CGFloat(wave.first) - trimmedLeft
+                let left = CGFloat(wave.first) - waveLeft
                 for (index, level) in wave.levels.enumerated() {
                     let x = left + CGFloat(index)
                     guard x >= -1, x <= size.width else { continue }

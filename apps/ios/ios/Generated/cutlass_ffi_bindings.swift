@@ -1376,6 +1376,14 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     func trim(clipId: String, startEdge: Bool, timeUs: Int64, snapUs: Int64, playheadUs: Int64) throws  -> Int64
     
     /**
+     * Where dragging the start or end edge of `clip_id` to `time_us` would
+     * land it, and the clip's filmstrip tiles from `from_us` to `to_us` as
+     * that trim would leave it, from the clip's left edge then. Nothing is
+     * recorded. No tiles when the clip shows no pictures there.
+     */
+    func trimFilm(clipId: String, startEdge: Bool, timeUs: Int64, playheadUs: Int64, fromUs: Int64, toUs: Int64, pixelSize: Double, height: Double) throws  -> TrimFilm
+    
+    /**
      * Turn the picture a quarter turn clockwise. One undo step.
      */
     func turn(clipId: String) throws 
@@ -3559,6 +3567,29 @@ nonisolated open func trim(clipId: String, startEdge: Bool, timeUs: Int64, snapU
         FfiConverterInt64.lower(timeUs),
         FfiConverterInt64.lower(snapUs),
         FfiConverterInt64.lower(playheadUs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Where dragging the start or end edge of `clip_id` to `time_us` would
+     * land it, and the clip's filmstrip tiles from `from_us` to `to_us` as
+     * that trim would leave it, from the clip's left edge then. Nothing is
+     * recorded. No tiles when the clip shows no pictures there.
+     */
+nonisolated open func trimFilm(clipId: String, startEdge: Bool, timeUs: Int64, playheadUs: Int64, fromUs: Int64, toUs: Int64, pixelSize: Double, height: Double)throws  -> TrimFilm  {
+    return try  FfiConverterTypeTrimFilm_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_trim_film(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterBool.lower(startEdge),
+        FfiConverterInt64.lower(timeUs),
+        FfiConverterInt64.lower(playheadUs),
+        FfiConverterInt64.lower(fromUs),
+        FfiConverterInt64.lower(toUs),
+        FfiConverterDouble.lower(pixelSize),
+        FfiConverterDouble.lower(height),uniffiCallStatus
     )
 })
 }
@@ -10337,6 +10368,75 @@ nonisolated public func FfiConverterTypeTransitionChoice_lower(_ value: Transiti
 
 
 /**
+ * A clip's filmstrip as a trim being dragged would leave it.
+ */
+nonisolated public struct TrimFilm: Equatable, Hashable {
+    /**
+     * Where the dragged edge would land, held by the media's length.
+     */
+    public var edgeUs: Int64
+    /**
+     * The tiles, in points from the clip's left edge then.
+     */
+    public var tiles: [Tile]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Where the dragged edge would land, held by the media's length.
+         */edgeUs: Int64, 
+        /**
+         * The tiles, in points from the clip's left edge then.
+         */tiles: [Tile]) {
+        self.edgeUs = edgeUs
+        self.tiles = tiles
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension TrimFilm: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeTrimFilm: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TrimFilm {
+        return
+            try TrimFilm(
+                edgeUs: FfiConverterInt64.read(from: &buf), 
+                tiles: FfiConverterSequenceTypeTile.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TrimFilm, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.edgeUs, into: &buf)
+        FfiConverterSequenceTypeTile.write(value.tiles, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeTrimFilm_lift(_ buf: RustBuffer) throws -> TrimFilm {
+    return try FfiConverterTypeTrimFilm.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeTrimFilm_lower(_ value: TrimFilm) -> RustBuffer {
+    return FfiConverterTypeTrimFilm.lower(value)
+}
+
+
+/**
  * One clip's sound: a level, 0 to 1, per point from `first`, points from
  * the clip's left edge. `ready` is false while the file is still read.
  */
@@ -15543,6 +15643,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_trim() != 7512) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_trim_film() != 26996) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_turn() != 38996) {

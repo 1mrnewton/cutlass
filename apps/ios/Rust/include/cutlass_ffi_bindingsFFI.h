@@ -909,6 +909,11 @@ void uniffi_cutlass_ffi_bindings_fn_method_editor_transition_everywhere(uint64_t
 int64_t uniffi_cutlass_ffi_bindings_fn_method_editor_trim(uint64_t ptr, RustBuffer clip_id, int8_t start_edge, int64_t time_us, int64_t snap_us, int64_t playhead_us, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_TRIM_FILM
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_TRIM_FILM
+RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_trim_film(uint64_t ptr, RustBuffer clip_id, int8_t start_edge, int64_t time_us, int64_t playhead_us, int64_t from_us, int64_t to_us, double pixel_size, double height, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_TURN
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_TURN
 void uniffi_cutlass_ffi_bindings_fn_method_editor_turn(uint64_t ptr, RustBuffer clip_id, RustCallStatus *_Nonnull out_status
@@ -3109,6 +3114,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_transition_everywher
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_TRIM
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_TRIM
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_trim(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_TRIM_FILM
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_TRIM_FILM
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_trim_film(void
     
 );
 #endif

@@ -1548,6 +1548,37 @@ impl PhoneHost {
         )
     }
 
+    /// Where dragging the start or end edge of `segment_id` to `drag.time`
+    /// would land it, held by the media's length, and the clip's filmstrip
+    /// tiles over `from` to `to` as that trim would leave it, from the
+    /// clip's left edge then. Nothing is recorded. No tiles when the clip
+    /// shows no pictures there.
+    #[allow(clippy::too_many_arguments)]
+    pub fn trim_film(
+        &mut self,
+        segment_id: &SegmentId,
+        start: bool,
+        drag: Drag,
+        from: Micros,
+        to: Micros,
+        pixel_size: f64,
+        height: f64,
+    ) -> Result<(Micros, Option<PhoneFilm>), FfiError> {
+        let (request, edge) = timeline::trim_request(self.draft(), segment_id, start, drag)?;
+        let draft = self.commands.session().preview(&[request])?;
+        let film = self.strip.film_of(
+            &draft,
+            self.project.root(),
+            self.preview.readers(),
+            segment_id,
+            from,
+            to,
+            pixel_size,
+            height,
+        );
+        Ok((edge, film))
+    }
+
     /// The waveforms of the clips with sound that meet `from` to `to`.
     pub fn waves(&mut self, from: Micros, to: Micros, pixel_size: f64) -> Vec<PhoneWave> {
         let draft = self.commands.draft();
@@ -3891,6 +3922,59 @@ mod tests {
                 .is_empty()
         );
         assert!(host.film(Micros(0), Micros(1), 0.0, 40.0).is_empty());
+    }
+
+    #[test]
+    fn a_trim_film_shows_the_dragged_length_and_records_nothing() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let (first, _) = two_stills(&mut host);
+        let size = 0.000_05;
+        let films = host.film(Micros(0), Micros(30_000_000), size, 40.0);
+        let width = |tiles: &[crate::strip::PhoneTile]| tiles.last().map_or(0.0, |t| t.left + t.width);
+        let shown = width(&films[0].tiles);
+        let end = host
+            .draft()
+            .tracks
+            .iter()
+            .flat_map(|track| &track.segments)
+            .find(|segment| segment.id == first)
+            .map(|segment| segment.target.start.0 + segment.target.duration.0)
+            .unwrap();
+        let before = host.draft().clone();
+        let revision = host.revision();
+        let drag = crate::timeline::Drag {
+            row: 0,
+            time: Micros(end - 1_000_000),
+            snap: Micros(0),
+            playhead: Micros(0),
+        };
+        let (edge, shorter) = host
+            .trim_film(&first, false, drag, Micros(0), Micros(30_000_000), size, 40.0)
+            .unwrap();
+        let shorter = shorter.expect("a still shows tiles");
+        assert_eq!(edge, Micros(end - 1_000_000));
+        assert_eq!(shorter.id, first);
+        assert!(
+            (width(&shorter.tiles) - (shown - 1_000_000.0 * size)).abs() < 1.0,
+            "tiles stop at the dragged end: {} then {}",
+            shown,
+            width(&shorter.tiles)
+        );
+        assert_eq!(host.draft(), &before);
+        assert_eq!(host.revision(), revision);
+        // The names the full read handed out still name pictures.
+        assert!(host.strip.keys.contains_key(&films[1].tiles[0].key));
+        // Past the still's length the edge stops where the media does.
+        let drag = crate::timeline::Drag {
+            time: Micros(end + 5_000_000),
+            ..drag
+        };
+        let (edge, _) = host
+            .trim_film(&first, false, drag, Micros(0), Micros(30_000_000), size, 40.0)
+            .unwrap();
+        assert_eq!(edge, Micros(end));
     }
 
     #[test]

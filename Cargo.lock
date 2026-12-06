@@ -603,6 +603,7 @@ dependencies = [
  "cutlass-ogg",
  "cutlass-opus",
  "cutlass-pcm",
+ "cutlass-picks",
  "cutlass-picture",
  "cutlass-platform-apple",
  "cutlass-platform-windows",
@@ -1259,6 +1260,21 @@ version = "0.8.0"
 dependencies = [
  "cutlass-decode",
  "cutlass-encode",
+]
+
+[[package]]
+name = "cutlass-picks"
+version = "0.8.0"
+dependencies = [
+ "cutlass-download",
+ "cutlass-effects",
+ "cutlass-engine",
+ "cutlass-eval",
+ "cutlass-logger",
+ "cutlass-model",
+ "cutlass-picture",
+ "cutlass-vision",
+ "serde_json",
 ]
 
 [[package]]

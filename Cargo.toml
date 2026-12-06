@@ -66,6 +66,7 @@ members = [
     "crates/ml",
     "crates/ml-gpu",
     "crates/model",
+    "crates/picks",
     "crates/picture",
     "crates/platform-android",
     "crates/platform-apple",

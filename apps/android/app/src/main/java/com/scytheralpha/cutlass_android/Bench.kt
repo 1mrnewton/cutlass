@@ -438,10 +438,12 @@ object Bench {
         delay(800)
         val strip = spot("strip") ?: return say("zoom: no strip")
         val row = mainRow(model) ?: return say("zoom: no main row")
-        val center = Offset(strip.center.x, row.center.y)
         val zoomed = model.pixelSize
         probe.resume()
-        repeat(2) {
+        // First on the ruler, then on the clips of the main row: a pinch must zoom on either.
+        for (y in listOf(strip.top + context.dp(13f), row.center.y)) {
+            val center = Offset(strip.center.x, y)
+            val before = model.pixelSize
             val apart = context.dp(50f)
             context.touch.down(listOf(center - Offset(apart, 0f), center + Offset(apart, 0f)))
             glide(1_000) {
@@ -454,6 +456,7 @@ object Bench {
             }
             context.touch.up(last)
             delay(300)
+            say("zoom at y=${y.roundToInt()}: pixel size ${before * 1e6} -> ${model.pixelSize * 1e6} dp a second" + if (model.pixelSize == before) " (WARNING the pinch did not zoom)" else "")
         }
         delay(500)
         probe.pause()

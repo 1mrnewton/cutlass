@@ -1268,6 +1268,7 @@ version = "0.8.0"
 dependencies = [
  "cutlass-download",
  "cutlass-effects",
+ "cutlass-encode",
  "cutlass-engine",
  "cutlass-eval",
  "cutlass-logger",

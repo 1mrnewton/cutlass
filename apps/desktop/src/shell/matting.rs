@@ -16,7 +16,6 @@ use cutlass_eval::{MatteAsk, matte_ask, matte_ask_with, subject_ask, subject_mat
 use cutlass_model::{MaterialId, MaterialRef, Micros, SegmentId};
 use cutlass_session::Request;
 use cutlass_store::find_matte;
-use cutlass_vision::{Compute, EnhanceJobError, Follower, Matter, follow_clip, matte_clip};
 
 pub(super) use cutlass_picks::pick::{merge_pick, unit_of_clip};
 
@@ -41,11 +40,6 @@ pub(super) use cutlass_picks::models::{
 };
 pub(super) const AUTO_WEIGHTS: &str = cutlass_vision::MATTING_WEIGHTS;
 pub(super) const FOLLOW_WEIGHTS: &str = cutlass_vision::FOLLOW_WEIGHTS;
-
-/// The square Auto removal's model reads frames at, as it was trained.
-/// 768 takes about half the time, but on a busy room it kept a blanket and
-/// part of a couch that 1024 takes off.
-pub(super) const AUTO_SIDE: u32 = cutlass_vision::MATTING_SIDE;
 
 /// What the page says before a Remove BG model downloads; the button
 /// under it is the yes.
@@ -74,22 +68,8 @@ pub(super) fn install_weights(published: &Path, folder: &Path, custom: bool) -> 
 #[cfg(test)]
 pub(super) use cutlass_picks::pick::BRUSH_SMALLEST;
 
-/// Auto removal's model, BiRefNet_lite, loaded from `dir`.
-fn load_matter(dir: &Path, compute: Compute) -> Result<Box<dyn Matter + Send>, String> {
-    let model = cutlass_vision::Matting::load_at(dir, compute, AUTO_SIDE)
-        .map_err(|error| error.to_string())?;
-    Ok(Box::new(model))
-}
-
-/// Custom removal's follower, SAM 2.1 tiny, loaded from `dir`.
-pub(super) fn load_follower(
-    dir: &Path,
-    compute: Compute,
-) -> Result<Box<dyn Follower + Send>, String> {
-    let model =
-        cutlass_vision::FollowModel::load(dir, compute).map_err(|error| error.to_string())?;
-    Ok(Box::new(model))
-}
+#[cfg(test)]
+use cutlass_picks::jobs::{load_follower, load_matter};
 
 /// Add the matte each clip in `draft` and its compound clips draws with to
 /// `keep`. `false` when that cannot be told for some clip.
@@ -556,32 +536,29 @@ impl Shell {
                 progress.fraction(done);
                 !progress.cancelled()
             };
-            let made = if custom {
-                load_follower(&dir, compute)
-                    .map_err(Some)
-                    .and_then(|mut follower| {
-                        progress.stage("Following the subject");
-                        follow_clip(
-                            &readers,
-                            &encoders,
-                            follower.as_mut(),
-                            &ask,
-                            &root,
-                            &mut tell,
-                        )
-                        .map(|_| ())
-                        .map_err(stopped_or)
-                    })
+            let (auto_dir, follow_dir) = if custom {
+                (PathBuf::new(), dir)
             } else {
-                load_matter(&dir, compute)
-                    .map_err(Some)
-                    .and_then(|mut matter| {
-                        progress.stage("Finding the subject");
-                        matte_clip(&readers, &encoders, matter.as_mut(), &ask, &root, &mut tell)
-                            .map(|_| ())
-                            .map_err(stopped_or)
-                    })
+                (dir, PathBuf::new())
             };
+            let made = cutlass_picks::jobs::make_matte(
+                &auto_dir,
+                &follow_dir,
+                compute,
+                &readers,
+                &encoders,
+                &ask,
+                &root,
+                &mut || {
+                    progress.stage(if custom {
+                        "Following the subject"
+                    } else {
+                        "Finding the subject"
+                    });
+                },
+                &mut tell,
+            )
+            .map(|_| ());
             let landing: Landing = Box::new(move |shell: &mut Shell| match made {
                 Ok(()) => {
                     shell.redraw_preview();
@@ -947,13 +924,6 @@ impl Shell {
 /// What a matte is made from, as one string, to remember a failed job by.
 fn failure_key(ask: &MatteAsk) -> String {
     format!("{:?} {:?}", ask.key(), ask.range)
-}
-
-pub(super) fn stopped_or(error: EnhanceJobError) -> Option<String> {
-    match error {
-        EnhanceJobError::Stopped => None,
-        error => Some(error.to_string()),
-    }
 }
 
 #[cfg(test)]

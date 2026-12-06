@@ -9,6 +9,7 @@ description = "What the user picks on the preview, shared by every shell: Remove
 [dependencies]
 cutlass-download = { path = "../download", version = "0.8.0", features = ["http"] }
 cutlass-effects = { path = "../effects", version = "0.8.0" }
+cutlass-encode = { path = "../encode", version = "0.8.0" }
 cutlass-engine = { path = "../engine", version = "0.8.0" }
 cutlass-eval = { path = "../eval", version = "0.8.0" }
 cutlass-logger = { path = "../logger", version = "0.8.0" }

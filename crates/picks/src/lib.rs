@@ -13,6 +13,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod jobs;
 pub mod models;
 pub mod pick;
 pub mod select;

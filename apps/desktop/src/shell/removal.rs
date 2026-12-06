@@ -18,12 +18,11 @@ use cutlass_eval::{RemoveAsk, removal_ask, removal_ask_with};
 use cutlass_model::{MaterialId, Micros, SegmentId};
 use cutlass_session::Request;
 use cutlass_store::find_removed;
-use cutlass_vision::{INPAINT_WEIGHTS, Inpainter, remove_clip};
+use cutlass_vision::INPAINT_WEIGHTS;
 
 use super::enhance::model_dir;
 use super::matting::{
-    FOLLOW_DOWNLOAD, FOLLOW_FOLDER, FOLLOW_WEIGHTS, PickRow, follow_model_here, load_follower,
-    merge_pick, stopped_or,
+    FOLLOW_DOWNLOAD, FOLLOW_FOLDER, FOLLOW_WEIGHTS, PickRow, follow_model_here, merge_pick,
 };
 use super::speech_model::fetch_model;
 use super::{Landing, Shell, ShellError};
@@ -463,27 +462,18 @@ impl Shell {
                 progress.fraction(done);
                 !progress.cancelled()
             };
-            let made = load_follower(&follow_dir, compute)
-                .and_then(|follower| {
-                    Inpainter::load(&fill_dir, compute)
-                        .map(|fill| (follower, fill))
-                        .map_err(|error| error.to_string())
-                })
-                .map_err(Some)
-                .and_then(|(mut follower, fill)| {
-                    progress.stage("Removing the object");
-                    remove_clip(
-                        &readers,
-                        &encoders,
-                        follower.as_mut(),
-                        &fill,
-                        &ask,
-                        &root,
-                        &mut tell,
-                    )
-                    .map(|_| ())
-                    .map_err(stopped_or)
-                });
+            let made = cutlass_picks::jobs::make_removed(
+                &follow_dir,
+                &fill_dir,
+                compute,
+                &readers,
+                &encoders,
+                &ask,
+                &root,
+                &mut || progress.stage("Removing the object"),
+                &mut tell,
+            )
+            .map(|_| ());
             let landing: Landing = Box::new(move |shell: &mut Shell| match made {
                 Ok(()) => {
                     shell.redraw_preview();

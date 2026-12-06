@@ -6,7 +6,6 @@
 //! anchor from there, and the new path replaces the old one on that side.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
 
 use cutlass_eval::{Finders, TrackAsk, TrackError, TrackSpan, track_clip};
 use cutlass_model::{
@@ -42,34 +41,10 @@ fn track_model_dir() -> Option<PathBuf> {
         })
 }
 
-/// The box tracker's network, loaded the first time a job finds its files
-/// and shared by every job after; `None` while the files are missing, when
-/// tracking is the points' alone.
-fn box_tracker() -> Option<Arc<cutlass_vision::NanoTrack>> {
-    static NET: Mutex<Option<Arc<cutlass_vision::NanoTrack>>> = Mutex::new(None);
-    let mut net = NET.lock().ok()?;
-    if net.is_none() {
-        let folder = track_model_dir()?;
-        match cutlass_vision::NanoTrack::load(&folder) {
-            Ok(loaded) => *net = Some(Arc::new(loaded)),
-            Err(error) => {
-                cutlass_logger::warn!("the box tracker did not load: {error}");
-                return None;
-            }
-        }
-    }
-    net.clone()
-}
-
 /// Runs `track` with the box tracker to steer the points when its files
 /// are here.
 fn with_box_tracker<T>(track: impl FnOnce(Option<Finders<'_>>) -> T) -> T {
-    match box_tracker() {
-        Some(net) => track(Some(&|| {
-            Box::new(cutlass_vision::NanoFinder::new(Arc::clone(&net)))
-        })),
-        None => track(None),
-    }
+    cutlass_picks::jobs::with_box_tracker(track_model_dir().as_deref(), track)
 }
 
 /// The smallest box side, in canvas pixels.

@@ -231,7 +231,7 @@ fun GradeCurvesPage(model: EditorModel, clip: String) {
                 "Reset",
                 fontSize = 13.sp,
                 color = if (canReset) Palette.accent else Color.White.copy(alpha = 0.3f),
-                modifier = Modifier.clickable(enabled = canReset) { model.setCurve(clip, channel, emptyList()) },
+                modifier = Modifier.clickable(role = Role.Button, enabled = canReset) { model.setCurve(clip, channel, emptyList()) },
             )
         }
         Canvas(

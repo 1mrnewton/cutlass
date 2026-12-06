@@ -541,7 +541,11 @@ private fun TemplateCard(template: TemplateSummary, use: () -> Unit, delete: () 
                 .clip(shape)
                 .background(Palette.bar)
                 .border(1.dp, Palette.accent.copy(alpha = 0.5f), shape)
-                .combinedClickable(onClick = use, onLongClick = { menu = true })
+                .combinedClickable(
+                    onClickLabel = "Starts a new project from this template",
+                    onClick = use,
+                    onLongClick = { menu = true },
+                )
                 .padding(12.dp)
                 .width(150.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),

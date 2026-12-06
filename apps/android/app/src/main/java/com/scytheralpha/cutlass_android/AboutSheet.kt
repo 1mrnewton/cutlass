@@ -40,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -156,7 +157,7 @@ private fun AboutBar(title: String, back: (() -> Unit)?, done: () -> Unit) {
             fontSize = 17.sp,
             modifier = Modifier
                 .align(Alignment.CenterEnd)
-                .clickable(onClick = done)
+                .clickable(role = Role.Button, onClick = done)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
         )
     }

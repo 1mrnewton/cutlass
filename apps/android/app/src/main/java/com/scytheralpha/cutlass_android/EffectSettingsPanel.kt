@@ -33,7 +33,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
@@ -163,9 +166,9 @@ private fun SettingRow(
                         onLongClick = { menu = true },
                     ),
             )
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Palette.bar) {
                 DropdownMenuItem(
-                    text = { Text("Reset") },
+                    text = { Text("Reset", color = Color.White) },
                     onClick = {
                         menu = false
                         model.setEffectControl(clip, control.id, control.default)
@@ -191,6 +194,13 @@ private fun SettingRow(
                 .semantics {
                     contentDescription = control.name
                     stateDescription = control.label
+                    // iOS's menu is on the whole row, so VoiceOver offers Reset on the slider.
+                    customActions = listOf(
+                        CustomAccessibilityAction("Reset") {
+                            model.setEffectControl(clip, control.id, control.default)
+                            true
+                        },
+                    )
                 },
         )
         Text(
@@ -199,7 +209,14 @@ private fun SettingRow(
             style = TextStyle(fontFeatureSettings = "tnum"),
             textAlign = TextAlign.End,
             maxLines = 1,
-            modifier = Modifier.width(52.dp),
+            modifier = Modifier
+                .width(52.dp)
+                .combinedClickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                    onLongClick = { menu = true },
+                ),
         )
     }
 }
@@ -237,7 +254,7 @@ private fun SavePreset(model: EditorModel, clip: String, name: String, rename: (
                 fontWeight = FontWeight.SemiBold,
                 color = if (enabled) Palette.accent else Color.White.copy(alpha = 0.3f),
                 modifier = Modifier
-                    .clickable(enabled = enabled) { save() }
+                    .clickable(role = Role.Button, enabled = enabled) { save() }
                     .padding(vertical = 6.dp),
             )
         }

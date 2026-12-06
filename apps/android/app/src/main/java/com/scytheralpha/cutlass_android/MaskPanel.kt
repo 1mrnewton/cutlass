@@ -222,7 +222,7 @@ private fun TextRow(model: EditorModel, mask: ClipMask) {
             ),
             modifier = Modifier
                 .weight(1f)
-                .semantics { contentDescription = "Mask text" },
+                .semantics { contentDescription = "Text" },
         )
         Chip("Set", false, enabled = words.isNotEmpty()) { model.setMaskText(words) }
     }
@@ -431,7 +431,7 @@ fun MaskOverlay(model: EditorModel) {
         Box(
             Modifier
                 .fillMaxSize()
-                .semantics { contentDescription = "Mask on the preview" }
+                .semantics { contentDescription = "Mask area" }
                 .pointerInput(model) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)

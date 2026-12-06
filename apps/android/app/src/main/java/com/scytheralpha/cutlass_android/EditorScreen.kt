@@ -248,7 +248,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
                             .padding(end = 6.dp)
                             .height(30.dp)
                             .background(Palette.export, CircleShape)
-                            .clickable(enabled = enabled) {
+                            .clickable(role = Role.Button, enabled = enabled) {
                                 model.pause()
                                 exporting = true
                             }
@@ -264,6 +264,8 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
             // room the timeline had, so a panel's search keeps its tiles in
             // view above the keyboard, as on the iPhone.
             val keyboardUp = WindowInsets.isImeVisible
+            val sideways = LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp }
+            val sizer = rememberPreviewSizer()
             val controls: @Composable ColumnScope.() -> Unit = {
                 Transport(
                     model,
@@ -271,6 +273,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
                     openFullScreen = { fullScreen = true },
                 )
                 CompoundStrip(model)
+                if (!sideways && !keyboardUp) TimelineGrip(sizer)
                 TimelineStrip(
                     model = model,
                     onAdd = {
@@ -281,6 +284,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
                     modifier = Modifier
                         .then(if (keyboardUp) Modifier.height(0.dp) else Modifier.weight(1f))
                         .fillMaxWidth()
+                        .measuredFor(sizer, preview = false)
                         .background(Palette.strip),
                     openCover = {
                         model.pause()
@@ -304,8 +308,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
                     pick = pick,
                 )
             }
-            val configuration = LocalConfiguration.current
-            if (configuration.screenWidthDp > configuration.screenHeightDp) {
+            if (sideways) {
                 Row(Modifier.weight(1f).fillMaxWidth()) {
                     Preview(model, Modifier.weight(0.42f).fillMaxHeight(), panel == Panel.Mask, panel == Panel.Draw) { panel = Panel.Text(it) }
                     Column(Modifier.weight(0.58f).fillMaxHeight(), content = controls)
@@ -316,6 +319,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
                     area = if (keyboardUp) Modifier.fillMaxWidth().weight(1f) else null,
                     masking = panel == Panel.Mask,
                     drawing = panel == Panel.Draw,
+                    sizer = sizer,
                 ) { panel = Panel.Text(it) }
                 controls()
             }
@@ -353,6 +357,7 @@ private fun Preview(
     area: Modifier? = null,
     masking: Boolean = false,
     drawing: Boolean = false,
+    sizer: PreviewSizer? = null,
     editText: (String) -> Unit,
 ) {
     val tallest = (LocalConfiguration.current.screenHeightDp * 0.45f).dp
@@ -362,7 +367,8 @@ private fun Preview(
         Box(
             Modifier
                 .fillMaxWidth()
-                .then(if (area == null) Modifier.height(minOf(maxWidth / 1.6f, tallest)) else Modifier.fillMaxHeight())
+                .then(if (area == null) Modifier.height(sizer?.height ?: minOf(maxWidth / 1.6f, tallest)) else Modifier.fillMaxHeight())
+                .then(if (sizer != null) Modifier.measuredFor(sizer, preview = true) else Modifier)
                 // A box larger than the preview stays inside it.
                 .clipToBounds()
                 .background(Palette.editor),
@@ -652,8 +658,9 @@ private fun useTool(
         ToolKind.CAPTION_PRESETS -> setPanel(Panel.CaptionPresets)
         ToolKind.FILTERS -> setPanel(Panel.Filters)
         ToolKind.ADJUST -> {
+            // The new layer is selected once the queued add lands; the panel waits for it.
             if (model.selectedClip == null) model.addAdjustment()
-            if (model.selectedClip != null) setPanel(Panel.Adjust)
+            setPanel(Panel.Adjust)
         }
         ToolKind.STICKERS -> setPanel(Panel.Stickers)
         ToolKind.DRAW -> {
@@ -707,11 +714,13 @@ fun ToolBarView(tools: List<ToolItem>, back: (() -> Unit)?, tap: (ToolItem) -> U
                         Modifier
                             .size(width = 68.dp, height = 52.dp)
                             .alpha(if (tool.ready) 1f else 0.4f)
-                            .clickable { tap(tool) },
+                            .clickable(role = Role.Button) { tap(tool) }
+                            .semantics { if (!tool.ready) stateDescription = "Not available yet" },
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
                     ) {
-                        HugeIcon(tool.kind.icon)
+                        // Link shows a whole link; Unlink, on a linked clip, a broken one.
+                        HugeIcon(if (tool.kind == ToolKind.UNLINK && tool.label == "Link") "linkage" else tool.kind.icon)
                         Text(
                             tool.label,
                             // One line, shrinking to 0.8 of its size before it is cut, as on iOS.

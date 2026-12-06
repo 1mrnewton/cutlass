@@ -195,13 +195,14 @@ fun TextPanel(model: EditorModel, clip: String?, done: () -> Unit) {
                         .weight(1f)
                         .focusRequester(typingFocus)
                         .onFocusChanged { typing = it.isFocused }
-                        .semantics { contentDescription = "Words" },
+                        // iOS reads the placeholder.
+                        .semantics { contentDescription = "Enter text" },
                     textStyle = TextStyle(color = Color.White, fontSize = 17.sp),
+                    // Return starts a new line, as in the iPhone's vertical
+                    // field; the done button beside it ends the typing.
                     keyboardOptions = KeyboardOptions(
                         capitalization = KeyboardCapitalization.Sentences,
-                        imeAction = ImeAction.Done,
                     ),
-                    keyboardActions = KeyboardActions(onDone = { stopTyping() }),
                     singleLine = false,
                     minLines = 1,
                     maxLines = 3,

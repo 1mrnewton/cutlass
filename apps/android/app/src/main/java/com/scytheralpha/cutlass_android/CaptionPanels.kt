@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -290,7 +291,7 @@ private fun CaptionRow(
             style = TextStyle(fontFeatureSettings = "tnum"),
             modifier = Modifier
                 .width(44.dp)
-                .clickable {
+                .clickable(role = Role.Button) {
                     model.selectedClip = line.clipId
                     model.seek(line.startUs)
                 }

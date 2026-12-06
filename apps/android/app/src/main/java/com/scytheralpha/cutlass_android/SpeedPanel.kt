@@ -182,7 +182,8 @@ internal fun <T> Segmented(choices: List<T>, chosen: T, label: (T) -> String, ch
 @Composable
 private fun LengthLine(before: Long, after: Long, trailing: String?) {
     Row(
-        Modifier.fillMaxWidth(),
+        // Read as one line, as iOS combines it.
+        Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {

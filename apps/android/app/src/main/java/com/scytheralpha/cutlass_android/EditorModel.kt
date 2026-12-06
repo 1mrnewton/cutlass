@@ -771,13 +771,9 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
 
     /** Drop a beat on the sound at the playhead, or take away the one there. */
     fun toggleBeat(clip: String) {
+        pause()
         val at = playheadUs
-        edit(then = { here: Boolean? ->
-            here?.let { say(if (it) "Beat added" else "Beat removed") }
-        }) { editor ->
-            editor.toggleBeat(clip, at)
-            runCatching { editor.clipState(clip, at)?.beatHere }.getOrNull()
-        }
+        edit { it.toggleBeat(clip, at) }
     }
 
     /** The clip's fade in and fade out, or none. */

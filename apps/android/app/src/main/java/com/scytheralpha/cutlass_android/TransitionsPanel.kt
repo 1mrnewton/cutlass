@@ -218,7 +218,7 @@ fun TransitionsPanel(model: EditorModel, done: () -> Unit) {
                     color = Palette.accent,
                     modifier = Modifier
                         .background(Palette.white(0.2), CircleShape)
-                        .clickable { model.transitionEverywhere() }
+                        .clickable(role = Role.Button) { model.transitionEverywhere() }
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                 )
             }

@@ -247,7 +247,7 @@ private fun EffectsTile(effect: EffectChoice, tap: () -> Unit, forget: () -> Uni
                 modifier = Modifier.clearAndSetSemantics {},
             )
         }
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Palette.bar) {
             DropdownMenuItem(
                 text = { Text("Delete", color = Color(0xFFFF453A)) },
                 onClick = {

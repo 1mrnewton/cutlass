@@ -59,7 +59,8 @@ private fun takeOne(
         val copy = withContext(Dispatchers.IO) { runCatching { copyOut(context, uri) } }
         copy.onSuccess { file ->
             use(file.path)
-            file.parentFile?.deleteRecursively()
+            // Rust reads the copy once the edit runs: drop it after.
+            model.afterEdits { file.parentFile?.deleteRecursively() }
         }.onFailure { model.show(it) }
         model.endImport()
     }

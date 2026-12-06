@@ -143,6 +143,10 @@ stabilize      CameraTripodIcon
 removeBg       UserSquareIcon
 aiRemove       EraserAutoIcon
 tracking       FocusPointIcon
+enhance        ImageUpscaleIcon
+relight        Sun03Icon
+autoReframe    CenterFocusIcon
+autoBeats      MusicNoteSquare01Icon
 compound       GroupItemsIcon
 openCompound   Login03Icon
 ungroup        ArrowExpandIcon

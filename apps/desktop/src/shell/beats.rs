@@ -7,147 +7,23 @@
 
 use std::path::PathBuf;
 
-use cutlass_codec::access::{ChannelLayout, Pcm};
-use cutlass_engine::{Media, ReaderFactory};
-use cutlass_model::{
-    MaterialId, Micros, SegmentId, beats_to_mark, segment_beats, track_holds_beats, user_beats,
-};
-use cutlass_session::Request;
+use cutlass_ai::AiModel;
+use cutlass_ai::beats::{beat_requests, hearable, sources_of};
+use cutlass_engine::ReaderFactory;
+use cutlass_model::{MaterialId, SegmentId, track_holds_beats};
 use cutlass_transcription::HeardClip;
-use cutlass_vision::{BEATS_MAX_SAMPLES, BEATS_MIN_SAMPLES, BEATS_RATE, BEATS_WEIGHTS, BeatModel};
+use cutlass_vision::BEATS_WEIGHTS;
 
-use super::enhance::model_dir;
+use super::enhance::ai_model_dir;
 use super::{Shell, ShellError, placed};
 use crate::jobs::Progress;
 
 /// The job's label.
 pub(crate) const BEATS_JOB: &str = "Auto beats";
 
-/// The folder in `Models` holding the beat model.
-pub(super) const BEATS_FOLDER: &str = "beats";
-
-/// The sound resampled at a time: half a minute, so a long file is never
-/// held whole at its own rate.
-const PIECE: i64 = 30_000_000;
-
-/// The most sample frames asked of the file in one read: the engine's own
-/// limit is 480,000, ten seconds at 48 kHz.
-const WINDOW: u32 = 240_000;
-
-/// The share of the job that is reading the file; the rest is the model.
-const READING: f32 = 0.2;
-
-/// The samples `micros` of sound take at `rate`.
-fn samples_at(micros: i64, rate: u32) -> usize {
-    let micros = u64::try_from(micros).unwrap_or(0);
-    usize::try_from(micros.saturating_mul(u64::from(rate)) / 1_000_000).unwrap_or(usize::MAX)
-}
-
-/// The samples `micros` of sound take at the model's rate.
-fn samples_in(micros: i64) -> usize {
-    samples_at(micros, BEATS_RATE)
-}
-
-/// `samples` at `rate`, at the model's rate.
-fn at_model_rate(rate: u32, samples: Vec<f32>) -> Option<Vec<f32>> {
-    if rate == BEATS_RATE {
-        return Some(samples);
-    }
-    let pcm = Pcm::from_f32(rate, ChannelLayout::mono(), samples).ok()?;
-    let fitted = cutlass_audio::resample(&pcm, BEATS_RATE).ok()?;
-    fitted.as_f32().map(<[f32]>::to_vec)
-}
-
-/// `pcm` as one channel: the mean of each frame's channels.
-fn mono(pcm: &Pcm) -> Option<Vec<f32>> {
-    let channels = pcm.layout.len();
-    let samples = pcm.as_f32()?;
-    if channels == 0 {
-        return None;
-    }
-    Some(
-        samples
-            .chunks_exact(channels)
-            .map(|frame| frame.iter().sum::<f32>() / channels as f32)
-            .collect(),
-    )
-}
-
-/// The stretch of its file `clip` plays, mono at the model's rate.
-///
-/// The file is read as the player reads it, so a beat is found where it
-/// is heard: a decoder's start-up samples are already gone. Sound that
-/// cannot be read is silence, so the rest keeps its time. `None` when
-/// none of it could be read, or the job was cancelled.
-fn clip_sound(media: &mut Media, clip: &HeardClip, progress: &Progress) -> Option<Vec<f32>> {
-    let rate = media
-        .info()
-        .streams
-        .iter()
-        .find_map(|stream| stream.sample_rate.filter(|rate| *rate > 0))?;
-    let length = clip.range.duration.0;
-    let total = samples_at(length, rate);
-    let piece = samples_at(PIECE, rate).max(1);
-    let mut sound: Vec<f32> = Vec::with_capacity(samples_in(length));
-    // Sound at the file's rate, waiting to be fitted to the model's.
-    let mut waiting: Vec<f32> = Vec::with_capacity(piece.min(total));
-    let mut heard = false;
-    let mut read = 0_usize;
-    while read < total {
-        if progress.cancelled() {
-            return None;
-        }
-        let frames = u32::try_from(total - read).unwrap_or(WINDOW).min(WINDOW);
-        // Each read starts on the sample the last one ended on, which the
-        // engine continues without a seek.
-        let offset = i64::try_from(read as u128 * 1_000_000 / u128::from(rate)).ok()?;
-        let start = Micros(clip.range.start.0.saturating_add(offset));
-        let window = media
-            .audio_from(start, frames)
-            .ok()
-            .filter(|pcm| pcm.rate == rate)
-            .and_then(|pcm| mono(&pcm));
-        let end = waiting.len() + frames as usize;
-        if let Some(samples) = window {
-            heard = true;
-            waiting.extend_from_slice(&samples[..samples.len().min(frames as usize)]);
-        }
-        waiting.resize(end, 0.0);
-        read += frames as usize;
-        if waiting.len() >= piece || read >= total {
-            // Each piece ends on the sample its time ends on, so rounding
-            // never adds up along the clip.
-            let done = i64::try_from(read as u128 * 1_000_000 / u128::from(rate)).ok()?;
-            let end = if read >= total {
-                samples_in(length)
-            } else {
-                samples_in(done)
-            };
-            if let Some(fitted) = at_model_rate(rate, std::mem::take(&mut waiting)) {
-                let room = end.saturating_sub(sound.len());
-                sound.extend_from_slice(&fitted[..fitted.len().min(room)]);
-            }
-            sound.resize(end, 0.0);
-        }
-        progress.fraction(READING * read as f32 / total as f32);
-    }
-    heard.then_some(sound)
-}
-
-/// `beats`, times from the start of the sound `clip` plays, as times in
-/// its file. A clip played backwards meets its last beat first.
-fn sources_of(clip: &HeardClip, beats: &[i64]) -> Vec<i64> {
-    beats
-        .iter()
-        .filter_map(|beat| {
-            let offset = if clip.reverse {
-                clip.range.duration.0.saturating_sub(*beat)
-            } else {
-                *beat
-            };
-            clip.range.start.0.checked_add(offset)
-        })
-        .collect()
+/// The beat model's folder, as the app finds it.
+fn beats_dir() -> PathBuf {
+    ai_model_dir(AiModel::Beats)
 }
 
 /// What the job found: the beats, in microseconds from the start of the
@@ -161,28 +37,19 @@ fn find_beats(
     clip: &HeardClip,
     progress: &Progress,
 ) -> Found {
-    progress.stage("Listening to the clip");
-    let sound = readers
-        .open(file)
-        .ok()
-        .and_then(|mut media| clip_sound(&mut media, clip, progress));
-    let Some(sound) = sound else {
-        if progress.cancelled() {
-            return Ok(None);
-        }
-        return Err("the clip's sound could not be read".to_owned());
-    };
-    progress.stage("Loading the model");
     let compute = crate::gpu_trust::compute();
-    let model = BeatModel::load(dir, compute).map_err(|error| error.to_string())?;
-    progress.stage("Finding the beats");
-    let found = model
-        .find(&sound, &mut |done| {
-            progress.fraction(READING + (1.0 - READING) * done);
-            !progress.cancelled()
-        })
-        .map_err(|error| error.to_string())?;
-    Ok(found.map(|found| found.beats))
+    match cutlass_ai::beats::find_beats(
+        readers,
+        file,
+        &|_| dir.to_path_buf(),
+        compute,
+        clip,
+        progress,
+    ) {
+        Ok(beats) => Ok(Some(beats)),
+        Err(cutlass_ai::JobError::Stopped) => Ok(None),
+        Err(cutlass_ai::JobError::Failed(reason)) => Err(reason),
+    }
 }
 
 impl Shell {
@@ -213,22 +80,7 @@ impl Shell {
         }
         self.refuse_locked(&segment_id)?;
         let clip = self.heard_clip(&segment_id)?;
-        if !clip.speed_holds {
-            return Err(ShellError::Unavailable(
-                "the clip does not play at one speed".to_owned(),
-            ));
-        }
-        let samples = samples_in(clip.range.duration.0);
-        if samples < BEATS_MIN_SAMPLES {
-            return Err(ShellError::Unavailable(
-                "the clip is too short to have beats".to_owned(),
-            ));
-        }
-        if samples > BEATS_MAX_SAMPLES {
-            return Err(ShellError::Unavailable(
-                "the clip is too long to find its beats".to_owned(),
-            ));
-        }
+        hearable(&clip).map_err(|why| ShellError::Unavailable(why.to_owned()))?;
         Ok(clip)
     }
 
@@ -241,7 +93,7 @@ impl Shell {
     /// Find the selected audio clip's beats and mark them, as a job. The
     /// marks land in one undo step, unless the clip changed meanwhile.
     pub fn auto_beats(&mut self) -> Result<(), ShellError> {
-        self.auto_beats_with(model_dir(BEATS_FOLDER, BEATS_WEIGHTS))
+        self.auto_beats_with(beats_dir())
     }
 
     /// [`Self::auto_beats`] with the model in folder `dir`.
@@ -269,7 +121,7 @@ impl Shell {
     /// each beat is in the clip's file, the source times a beat mark
     /// stores. The agent's `beats.mark` marks them through its own draft.
     pub fn find_clip_beats(&self, segment_id: &SegmentId) -> Result<Vec<i64>, ShellError> {
-        self.find_clip_beats_with(segment_id, &model_dir(BEATS_FOLDER, BEATS_WEIGHTS))
+        self.find_clip_beats_with(segment_id, &beats_dir())
     }
 
     /// [`Self::find_clip_beats`] with the model in folder `dir`.
@@ -301,17 +153,15 @@ impl Shell {
     fn land_beats(&mut self, clip: &HeardClip, beats: &[i64]) -> Result<(), ShellError> {
         self.still_heard(clip)?;
         self.refuse_locked(&clip.source_id)?;
+        // The first beat makes the clip's beats material when it has none.
+        let material_id = MaterialId::new(self.fresh("beats"));
         let draft = self.session_draft()?;
-        let Some((segment, _)) = placed(draft, &clip.source_id) else {
+        let Some(requests) = beat_requests(draft, clip, beats, &material_id) else {
             return Err(ShellError::Unavailable(
                 "the clip changed while it was heard".to_owned(),
             ));
         };
-        let marked = segment_beats(&draft.materials, segment)
-            .map(user_beats)
-            .unwrap_or_default();
-        let sources = beats_to_mark(segment, &marked, &sources_of(clip, beats));
-        if sources.is_empty() {
+        if requests.is_empty() {
             self.set_notice(if beats.is_empty() {
                 "No beats were found in the clip"
             } else {
@@ -319,18 +169,8 @@ impl Shell {
             });
             return Ok(());
         }
-        // The first beat makes the clip's beats material when it has none.
-        let material_id = MaterialId::new(self.fresh("beats"));
-        let requests: Vec<Request> = sources
-            .iter()
-            .map(|source| Request::AddBeat {
-                segment_id: clip.source_id.clone(),
-                source: Micros(*source),
-                material_id: material_id.clone(),
-            })
-            .collect();
         self.apply_requests(&requests)?;
-        let count = sources.len();
+        let count = requests.len();
         self.set_notice(format!(
             "Marked {count} beat{}",
             if count == 1 { "" } else { "s" }
@@ -350,8 +190,8 @@ mod tests {
     use cutlass_store::Folder;
     use cutlass_vision::BEATS_WEIGHTS;
 
-    use super::BEATS_RATE;
     use crate::shell::tests::{Temp, land_job, shell};
+    use cutlass_vision::BEATS_RATE;
 
     const RATE: u32 = 22_050;
     const SECONDS: u32 = 20;
@@ -596,7 +436,7 @@ mod tests {
         write_wav(&file, 48_000, &fast);
         let progress = crate::jobs::Progress::default();
         let mut media = desktop.readers.open(&file).unwrap();
-        let sound = super::clip_sound(&mut media, &clip, &progress).unwrap();
+        let sound = cutlass_ai::beats::clip_sound(&mut media, &clip, &progress).unwrap();
         assert_eq!(sound.len(), 10 * BEATS_RATE as usize);
         // The clip starts two seconds in, so its first click, at 2.25 s of
         // the file, is a quarter second into what the model hears.
@@ -613,7 +453,7 @@ mod tests {
         let mut long = clip.clone();
         long.range = TimeRange::new(15_000_000, 10_000_000);
         let mut media = desktop.readers.open(&file).unwrap();
-        let sound = super::clip_sound(&mut media, &long, &progress).unwrap();
+        let sound = cutlass_ai::beats::clip_sound(&mut media, &long, &progress).unwrap();
         assert_eq!(sound.len(), 10 * BEATS_RATE as usize);
         assert!(
             sound[6 * BEATS_RATE as usize..]

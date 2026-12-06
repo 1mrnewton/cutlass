@@ -181,8 +181,8 @@ fn a_light_set_by_a_request_has_its_depth_guessed_by_the_next_poll_once() {
     light_by_request(&mut shell, 0.6);
     assert!(shell.job().is_none(), "a request starts no job itself");
     let started = shell.poll_job();
-    let model = model_dir(RELIGHT_FOLDER, DEPTH_WEIGHTS)
-        .join(DEPTH_WEIGHTS)
+    let model = ai_model_dir(AiModel::Depth)
+        .join(cutlass_vision::DEPTH_WEIGHTS)
         .is_file();
     assert_eq!(
         started, model,

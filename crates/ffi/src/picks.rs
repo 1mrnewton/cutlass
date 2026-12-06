@@ -147,13 +147,6 @@ pub fn download_pick_models(
     Ok(())
 }
 
-/// Where the models run on this phone: the GPU once it is trusted, else
-/// the CPU.
-#[must_use]
-pub fn pick_compute() -> Compute {
-    Compute::best()
-}
-
 /// One pick as the panel lists it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PhonePickRow {

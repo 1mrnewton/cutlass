@@ -104,6 +104,20 @@ impl Progress {
     }
 }
 
+impl cutlass_ai::Job for Progress {
+    fn stage(&self, text: &str) {
+        Self::stage(self, text);
+    }
+
+    fn fraction(&self, done: f32) {
+        Self::fraction(self, done);
+    }
+
+    fn cancelled(&self) -> bool {
+        Self::cancelled(self)
+    }
+}
+
 /// A job started on its own thread, handing back an `L` when it ends.
 pub struct Job<L> {
     label: String,

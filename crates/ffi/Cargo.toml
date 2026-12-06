@@ -27,6 +27,7 @@ cutlass-eval = { path = "../eval", version = "0.8.0" }
 cutlass-picks = { path = "../picks", version = "0.8.0" }
 cutlass-vision = { path = "../vision", version = "0.8.0" }
 cutlass-download = { path = "../download", version = "0.8.0", features = ["http"] }
+cutlass-ai = { path = "../ai", version = "0.8.0" }
 cutlass-engine = { path = "../engine", version = "0.8.0" }
 cutlass-render = { path = "../render", version = "0.8.0" }
 cutlass-renderer-software = { path = "../renderer-software", version = "0.8.0" }

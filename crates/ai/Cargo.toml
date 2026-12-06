@@ -1,0 +1,24 @@
+[package]
+name = "cutlass-ai"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "The on-device AI tools shared by the desktop and the phones: their models' downloads, a phone's GPU trust, and the jobs that make a clip's copy, depth, subject or beats."
+
+[dependencies]
+cutlass-audio = { path = "../audio", version = "0.8.0" }
+cutlass-codec = { path = "../codec", version = "0.8.0" }
+cutlass-download = { path = "../download", version = "0.8.0", features = ["http"] }
+cutlass-encode = { path = "../encode", version = "0.8.0" }
+cutlass-engine = { path = "../engine", version = "0.8.0" }
+cutlass-eval = { path = "../eval", version = "0.8.0" }
+cutlass-logger = { path = "../logger", version = "0.8.0" }
+cutlass-model = { path = "../model", version = "0.8.0" }
+cutlass-session = { path = "../session", version = "0.8.0" }
+cutlass-store = { path = "../store", version = "0.8.0" }
+cutlass-transcription = { path = "../transcription", version = "0.8.0" }
+cutlass-vision = { path = "../vision", version = "0.8.0" }
+
+[lints]
+workspace = true

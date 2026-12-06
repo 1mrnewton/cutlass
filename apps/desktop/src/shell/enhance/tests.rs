@@ -405,9 +405,9 @@ fn remove_flicker_takes_its_copy_at_once_and_undo_returns() {
         shell.draft().unwrap(),
         Some(&temp),
         &"v".into(),
-        &CopyLevels {
+        &cutlass_eval::CopyLevels {
             deflicker: Algorithm::DEFLICKER_ON,
-            ..CopyLevels::default()
+            ..cutlass_eval::CopyLevels::default()
         },
     )
     .unwrap();

@@ -19,6 +19,7 @@ use cutlass_ffi::{Micros, SegmentId};
 
 uniffi::setup_scaffolding!();
 
+mod ai;
 mod blend;
 mod captions;
 mod chroma;
@@ -1435,6 +1436,10 @@ pub enum ToolKind {
     RemoveBg,
     AiRemove,
     Tracking,
+    Enhance,
+    Relight,
+    AutoReframe,
+    AutoBeats,
     Template,
     TemplateMark,
     Compound,
@@ -1568,6 +1573,10 @@ fn tool_kind(id: cutlass_ffi::ToolId) -> ToolKind {
         T::RemoveBg => ToolKind::RemoveBg,
         T::AiRemove => ToolKind::AiRemove,
         T::Tracking => ToolKind::Tracking,
+        T::Enhance => ToolKind::Enhance,
+        T::Relight => ToolKind::Relight,
+        T::AutoReframe => ToolKind::AutoReframe,
+        T::AutoBeats => ToolKind::AutoBeats,
         T::Template => ToolKind::Template,
         T::TemplateMark => ToolKind::TemplateMark,
         T::Compound => ToolKind::Compound,

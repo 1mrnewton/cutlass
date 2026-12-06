@@ -561,6 +561,7 @@ dependencies = [
  "cutlass-adts",
  "cutlass-agent",
  "cutlass-agent-cloud",
+ "cutlass-ai",
  "cutlass-aiff",
  "cutlass-alac",
  "cutlass-audio",
@@ -690,6 +691,24 @@ dependencies = [
  "cutlass-download",
  "cutlass-settings",
  "serde_json",
+]
+
+[[package]]
+name = "cutlass-ai"
+version = "0.8.0"
+dependencies = [
+ "cutlass-audio",
+ "cutlass-codec",
+ "cutlass-download",
+ "cutlass-encode",
+ "cutlass-engine",
+ "cutlass-eval",
+ "cutlass-logger",
+ "cutlass-model",
+ "cutlass-session",
+ "cutlass-store",
+ "cutlass-transcription",
+ "cutlass-vision",
 ]
 
 [[package]]
@@ -943,6 +962,7 @@ dependencies = [
  "cutlass-aac",
  "cutlass-ac3",
  "cutlass-adts",
+ "cutlass-ai",
  "cutlass-aiff",
  "cutlass-alac",
  "cutlass-av1",

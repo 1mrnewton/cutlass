@@ -448,3 +448,86 @@ fn the_real_weights_leave_a_still_frame_still() {
     let mean = moved as f64 / rgb.len() as f64;
     assert!(mean < 0.25, "a still frame moved by {mean} on average");
 }
+
+/// A zip holding `files` stored (not deflated), as the reader needs it.
+fn stored_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut zip = Vec::new();
+    let mut central = Vec::new();
+    for (name, data) in files {
+        let at = u32::try_from(zip.len()).unwrap();
+        let size = u32::try_from(data.len()).unwrap();
+        let name_len = u16::try_from(name.len()).unwrap();
+        zip.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        zip.extend_from_slice(&[0; 4]);
+        zip.extend_from_slice(&size.to_le_bytes());
+        zip.extend_from_slice(&size.to_le_bytes());
+        zip.extend_from_slice(&name_len.to_le_bytes());
+        zip.extend_from_slice(&0_u16.to_le_bytes());
+        zip.extend_from_slice(name.as_bytes());
+        zip.extend_from_slice(data);
+        central.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02, 20, 0, 20, 0, 0, 0, 0, 0]);
+        central.extend_from_slice(&[0; 8]);
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&name_len.to_le_bytes());
+        central.extend_from_slice(&[0; 12]);
+        central.extend_from_slice(&at.to_le_bytes());
+        central.extend_from_slice(name.as_bytes());
+    }
+    let start = u32::try_from(zip.len()).unwrap();
+    let length = u32::try_from(central.len()).unwrap();
+    let count = u16::try_from(files.len()).unwrap();
+    zip.extend_from_slice(&central);
+    zip.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0]);
+    zip.extend_from_slice(&count.to_le_bytes());
+    zip.extend_from_slice(&count.to_le_bytes());
+    zip.extend_from_slice(&length.to_le_bytes());
+    zip.extend_from_slice(&start.to_le_bytes());
+    zip.extend_from_slice(&0_u16.to_le_bytes());
+    zip
+}
+
+#[test]
+fn an_archive_without_usable_weights_is_refused_and_leaves_nothing() {
+    let dir = scratch("archive-bad");
+    let zip = dir.join(INTERPOLATE_ARCHIVE);
+    std::fs::write(&zip, b"not a zip").unwrap();
+    assert!(matches!(
+        prepare_interpolate(&zip, &dir),
+        Err(VisionError::Weights { .. })
+    ));
+    std::fs::write(&zip, stored_zip(&[(ARCHIVED, b"not a pickle")])).unwrap();
+    assert!(prepare_interpolate(&zip, &dir).is_err());
+    std::fs::write(&zip, stored_zip(&[("elsewhere/flownet.pkl", b"x")])).unwrap();
+    assert!(prepare_interpolate(&zip, &dir).is_err());
+    assert!(!dir.join(INTERPOLATE_WEIGHTS).exists());
+    assert!(!dir.join(format!("{INTERPOLATE_WEIGHTS}.part")).exists());
+    // A refused archive stays, so the download is not lost to a bug here.
+    assert!(zip.is_file());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_published_archive_gives_the_published_weights() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../local-files/models/interpolate")
+        .join(INTERPOLATE_WEIGHTS);
+    let Ok(weights) = std::fs::read(&source) else {
+        return;
+    };
+    let dir = scratch("archive");
+    let zip = dir.join(INTERPOLATE_ARCHIVE);
+    std::fs::write(
+        &zip,
+        stored_zip(&[("RIFEv4.26_0921/", b""), (ARCHIVED, &weights)]),
+    )
+    .unwrap();
+    prepare_interpolate(&zip, &dir).unwrap();
+    assert_eq!(
+        std::fs::read(dir.join(INTERPOLATE_WEIGHTS)).unwrap(),
+        weights
+    );
+    assert!(!zip.exists());
+    assert!(Interpolator::load(&dir, Compute::Cpu).is_ok());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

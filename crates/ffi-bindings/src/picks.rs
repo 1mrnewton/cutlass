@@ -7,7 +7,7 @@
 //! MobileSAM loads once and keeps the frame it read, so after the first tap
 //! on a frame each tap answers at once.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -17,7 +17,7 @@ use cutlass_ffi::{
 };
 
 use crate::stable::JobProgress;
-use crate::{CanvasPoint, Editor, EditorError};
+use crate::{CanvasPoint, Editor, EditorError, open_home};
 
 fn failed(message: impl Into<String>) -> EditorError {
     EditorError::Failed {
@@ -220,48 +220,47 @@ pub fn download_pick_models(
     Ok(())
 }
 
-/// Where the picking models run: 0 as this phone allows (the GPU once it
-/// is trusted), 1 the CPU, 2 the GPU. For benches.
-static COMPUTE: AtomicU8 = AtomicU8::new(0);
+/// Whether the picking models are held to the CPU, for benches; else
+/// they run where this phone allows (the GPU once it passed the check).
+static ON_CPU: AtomicBool = AtomicBool::new(false);
 
-fn compute() -> Compute {
-    match COMPUTE.load(Ordering::Relaxed) {
-        1 => Compute::Cpu,
-        2 => Compute::Gpu,
-        _ => cutlass_ffi::pick_compute(),
+fn compute(home: &Home) -> Compute {
+    if ON_CPU.load(Ordering::Relaxed) {
+        Compute::Cpu
+    } else {
+        cutlass_ffi::ai_compute(home)
     }
 }
 
-/// Run the picking models on the CPU (`Some(false)`), the GPU
-/// (`Some(true)`), or as this phone allows (`None`). A selection model
+fn compute_name(compute: Compute) -> &'static str {
+    match compute {
+        Compute::Gpu => "gpu",
+        Compute::Cpu => "cpu",
+    }
+}
+
+/// Hold the picking models to the CPU, or let them run where this phone
+/// allows: on its GPU once that passed the check. A selection model
 /// already loaded is loaded again.
 #[uniffi::export]
-pub fn set_pick_compute(gpu: Option<bool>) {
-    COMPUTE.store(
-        match gpu {
-            None => 0,
-            Some(false) => 1,
-            Some(true) => 2,
-        },
-        Ordering::Relaxed,
-    );
+pub fn set_picks_on_cpu(cpu: bool) {
+    ON_CPU.store(cpu, Ordering::Relaxed);
     if let Ok(mut held) = SELECT.lock() {
         *held = None;
     }
 }
 
-/// Where the picking models run now: "gpu" or "cpu".
+/// Where the picking models run now in the Cutlass folder at `root`: "gpu"
+/// or "cpu". The first call on a device checks its GPU (a few seconds):
+/// call it off the main thread.
 #[uniffi::export]
-#[must_use]
-pub fn pick_compute_name() -> String {
-    match compute() {
-        Compute::Gpu => "gpu".to_owned(),
-        Compute::Cpu => "cpu".to_owned(),
-    }
+pub fn pick_compute_name(root: String) -> Result<String, EditorError> {
+    let home = open_home(&root)?;
+    Ok(compute_name(compute(&home)).to_owned())
 }
 
 /// MobileSAM, loaded once for the process, with the folder it came from.
-static SELECT: Mutex<Option<(std::path::PathBuf, SelectModel)>> = Mutex::new(None);
+static SELECT: Mutex<Option<(std::path::PathBuf, Compute, SelectModel)>> = Mutex::new(None);
 
 /// Run `use_model` with MobileSAM from `home`, loading it the first time.
 fn with_select_model<T>(
@@ -272,24 +271,32 @@ fn with_select_model<T>(
         .lock()
         .map_err(|_| failed("the selection model is busy"))?;
     let models = home.models();
-    if held.as_ref().is_none_or(|(at, _)| at != &models) {
+    let on = compute(home);
+    if held
+        .as_ref()
+        .is_none_or(|(at, was, _)| at != &models || *was != on)
+    {
         let started = Instant::now();
-        let model = cutlass_ffi::load_select_model(home, compute())?;
+        let model = cutlass_ffi::load_select_model(home, on)?;
         cutlass_logger::info!(
             "picks: MobileSAM loaded on the {} in {} ms",
-            pick_compute_name(),
+            compute_name(on),
             started.elapsed().as_millis()
         );
-        *held = Some((models, model));
+        *held = Some((models, on, model));
     }
-    let (_, model) = held
+    let (_, _, model) = held
         .as_mut()
         .ok_or_else(|| failed("the selection model did not load"))?;
     use_model(model)
 }
 
 /// Runs `job` with `progress`; a stopped job is "stopped".
-fn run_job(job: Option<PhonePickJob>, progress: &Arc<dyn JobProgress>) -> Result<(), EditorError> {
+fn run_job(
+    home: &Home,
+    job: Option<PhonePickJob>,
+    progress: &Arc<dyn JobProgress>,
+) -> Result<(), EditorError> {
     let Some(job) = job else {
         return Ok(());
     };
@@ -299,15 +306,16 @@ fn run_job(job: Option<PhonePickJob>, progress: &Arc<dyn JobProgress>) -> Result
         "Remove BG"
     };
     let started = Instant::now();
+    let on = compute(home);
     let mut loaded_at = None;
     job.run(
-        compute(),
+        on,
         &mut || loaded_at = Some(started.elapsed()),
         &mut |done| progress.fraction(done),
     )?;
     cutlass_logger::info!(
         "picks: {what} on the {} took {} ms ({} ms loading the models)",
-        pick_compute_name(),
+        compute_name(on),
         started.elapsed().as_millis(),
         loaded_at.map_or(0, |at| at.as_millis())
     );
@@ -381,7 +389,7 @@ impl Editor {
         let home = self.home.clone();
         let job =
             self.run(move |host| host.set_auto_removal(&home, &SegmentId::new(clip_id), on))??;
-        run_job(job, &progress)
+        run_job(&self.home, job, &progress)
     }
 
     /// Soften (`feather`) and pull in (`clean_up`) the cut edge, each 0 to 1.
@@ -420,7 +428,7 @@ impl Editor {
         let home = self.home.clone();
         let job =
             self.run(move |host| host.set_removal_grow(&home, &SegmentId::new(clip_id), grow))??;
-        run_job(job, &progress)
+        run_job(&self.home, job, &progress)
     }
 
     /// Select what `taps` land on in the clip's frame at `time_us` and show
@@ -442,7 +450,7 @@ impl Editor {
         cutlass_logger::info!(
             "picks: select by {} taps on the {} took {took} ms",
             selecting.taps.len(),
-            pick_compute_name()
+            compute_name(compute(&self.home))
         );
         self.run(move |host| host.land_selection(&selecting, selection))??;
         Ok(took)
@@ -479,7 +487,7 @@ impl Editor {
                 &strokes,
             )
         })??;
-        run_job(job, &progress)
+        run_job(&self.home, job, &progress)
     }
 
     /// Take the pick on source frame `frame_us` out, one undo step, and
@@ -500,7 +508,7 @@ impl Editor {
                 Micros(frame_us),
             )
         })??;
-        run_job(job, &progress)
+        run_job(&self.home, job, &progress)
     }
 
     /// Make the clip's matte and filled video when the project lacks them,
@@ -514,8 +522,8 @@ impl Editor {
         let id = SegmentId::new(clip_id);
         let (matte, removed) =
             self.run(move |host| (host.matte_job(&home, &id), host.removed_job(&home, &id)))?;
-        run_job(matte?, &progress)?;
-        run_job(removed?, &progress)
+        run_job(&self.home, matte?, &progress)?;
+        run_job(&self.home, removed?, &progress)
     }
 
     /// What the item follows, when it follows a track.

@@ -1,6 +1,8 @@
 //! VideoToolbox, AudioToolbox, and ImageIO behind [`cutlass_decode::Decoder`]
 //! and [`cutlass_encode::Encoder`]. The preview output queue is Core Audio.
 //! Playback calls that safe queue. This crate does not mix samples.
+//! [`MetalLayer`] holds a shell's `CAMetalLayer` and makes the wgpu surface
+//! the live preview is shown on.
 //!
 //! The desktop registers these openers first. An opener that this framework
 //! cannot run returns [`cutlass_decode::CodecError::Unsupported`], and the
@@ -23,8 +25,8 @@ pub use apple::{
 
 #[cfg(target_vendor = "apple")]
 pub use apple::{
-    OutputQueue, QueueError, StreamSink, decode_file, encode_file, import_surface, release_buffer,
-    run_at_interface_priority, to_cpu, with_pixel_buffer,
+    MetalLayer, OutputQueue, QueueError, StreamSink, decode_file, encode_file, import_surface,
+    release_buffer, run_at_interface_priority, to_cpu, with_pixel_buffer,
 };
 #[cfg(target_os = "macos")]
 pub use apple::{

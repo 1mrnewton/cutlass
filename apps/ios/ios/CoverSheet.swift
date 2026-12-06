@@ -65,6 +65,9 @@ struct CoverSheet: View {
             }
         }
         .preferredColorScheme(.dark)
+        // The Frame page shows the still at the playhead.
+        .onAppear { model.holdStill() }
+        .onDisappear { model.releaseStill() }
         .photosPicker(
             isPresented: $choosing, selection: $picked, maxSelectionCount: 1, matching: .images,
             preferredItemEncoding: .current)

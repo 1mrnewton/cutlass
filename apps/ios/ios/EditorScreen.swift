@@ -41,6 +41,7 @@ struct EditorScreen: View {
     /// The preview's height when the grip's drag began.
     @State private var resizeFrom: CGFloat?
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.scenePhase) private var scenePhase
 
     /// The height last dragged to, kept while the app runs, so the next
     /// project opens with it, as the desktop keeps its split.
@@ -194,6 +195,14 @@ struct EditorScreen: View {
             if open != .transitions { model.selectedCut = nil }
         }
         .onDisappear { model.pause() }
+        .onChange(of: scenePhase) { _, phase in
+            // iOS refuses GPU work in the background: let the layer go.
+            if phase == .background {
+                model.inBackground(true)
+            } else if phase == .active {
+                model.inBackground(false)
+            }
+        }
         .sheet(isPresented: $exporting) {
             ExportSheet(model: model, name: name)
         }
@@ -229,11 +238,8 @@ struct EditorScreen: View {
             Color(white: 0.06)
             Color.black
                 .aspectRatio(model.canvasAspect, contentMode: .fit)
-            if let picture = model.picture {
-                Image(decorative: picture, scale: 1)
-                    .resizable()
-                    .aspectRatio(model.canvasAspect, contentMode: .fit)
-            }
+            PreviewLayer(model: model)
+                .aspectRatio(model.canvasAspect, contentMode: .fit)
             if panel == .draw {
                 DrawOverlay(model: model)
             } else if panel == .mask, model.selectedClip != nil {

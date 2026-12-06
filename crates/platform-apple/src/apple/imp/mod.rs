@@ -3,6 +3,7 @@
 mod audio;
 mod cf;
 mod image;
+mod layer;
 #[cfg(target_os = "macos")]
 mod menu;
 mod metal;
@@ -18,6 +19,7 @@ use cutlass_decode::{CodecId, DecodeFactory};
 use cutlass_encode::EncodeFactory;
 
 pub use image::{decode_file, encode_file};
+pub use layer::MetalLayer;
 #[cfg(target_os = "macos")]
 pub use menu::menu_keys_shown_only;
 pub use metal::import_surface;

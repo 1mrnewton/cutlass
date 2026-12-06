@@ -759,6 +759,15 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func append(materialId: String) throws  -> String
     
     /**
+     * Show the live picture on the `CAMetalLayer` at the address `layer`,
+     * laid out at `width` by `height` pixels, in place of the view attached
+     * before. The caller keeps the layer alive until this returns; it is
+     * held from then on, until [`Self::detach_preview`] or the next attach.
+     * Does not wait for the editor.
+     */
+    func attachPreview(layer: UInt64, width: UInt32, height: UInt32) throws 
+    
+    /**
      * What fills the canvas around the main pictures.
      */
     func background() throws  -> Background
@@ -784,6 +793,12 @@ public protocol EditorProtocol: AnyObject, Sendable {
      * The cuts between touching clips on the main row, earliest first.
      */
     func cuts() throws  -> [Cut]
+    
+    /**
+     * Stop showing on the attached view and let its layer go. Does not
+     * wait for the editor; calls after it see it detached.
+     */
+    func detachPreview() throws 
     
     /**
      * Make the pen mask at `index` the outline through the canvas points
@@ -995,6 +1010,19 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func playStep(elapsedUs: Int64) throws  -> PlayStep
     
     /**
+     * Show the picture at `time_us` on the attached view, as [`Self::frame`]
+     * draws it but never read back. The first one waits for the GPU to
+     * open, on the calling thread.
+     */
+    func presentFrame(timeUs: Int64) throws  -> Shown
+    
+    /**
+     * [`Self::play_step`], with the picture shown on the attached view
+     * instead of read back.
+     */
+    func presentStep(elapsedUs: Int64) throws  -> PresentStep
+    
+    /**
      * The canvas ratios, Original first.
      */
     func ratios() throws  -> [CanvasRatio]
@@ -1040,6 +1068,12 @@ public protocol EditorProtocol: AnyObject, Sendable {
      * a photo or video, a sound a sound.
      */
     func replaceFile(clipId: String, path: String) throws 
+    
+    /**
+     * The attached view was laid out at `width` by `height` pixels. Does
+     * not wait for the editor.
+     */
+    func resizePreview(width: UInt32, height: UInt32) throws 
     
     /**
      * Ruler ticks from `from_us` through `to_us` at `pixel_size` points per
@@ -2017,6 +2051,24 @@ open func append(materialId: String)throws  -> String  {
 }
     
     /**
+     * Show the live picture on the `CAMetalLayer` at the address `layer`,
+     * laid out at `width` by `height` pixels, in place of the view attached
+     * before. The caller keeps the layer alive until this returns; it is
+     * held from then on, until [`Self::detach_preview`] or the next attach.
+     * Does not wait for the editor.
+     */
+open func attachPreview(layer: UInt64, width: UInt32, height: UInt32)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_attach_preview(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(layer),
+        FfiConverterUInt32.lower(width),
+        FfiConverterUInt32.lower(height),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * What fills the canvas around the main pictures.
      */
 open func background()throws  -> Background  {
@@ -2080,6 +2132,18 @@ open func cuts()throws  -> [Cut]  {
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * Stop showing on the attached view and let its layer go. Does not
+     * wait for the editor; calls after it see it detached.
+     */
+open func detachPreview()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_detach_preview(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
 }
     
     /**
@@ -2610,6 +2674,35 @@ open func playStep(elapsedUs: Int64)throws  -> PlayStep  {
 }
     
     /**
+     * Show the picture at `time_us` on the attached view, as [`Self::frame`]
+     * draws it but never read back. The first one waits for the GPU to
+     * open, on the calling thread.
+     */
+open func presentFrame(timeUs: Int64)throws  -> Shown  {
+    return try  FfiConverterTypeShown_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_present_frame(
+            self.uniffiCloneHandle(),
+        FfiConverterInt64.lower(timeUs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * [`Self::play_step`], with the picture shown on the attached view
+     * instead of read back.
+     */
+open func presentStep(elapsedUs: Int64)throws  -> PresentStep  {
+    return try  FfiConverterTypePresentStep_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_present_step(
+            self.uniffiCloneHandle(),
+        FfiConverterInt64.lower(elapsedUs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The canvas ratios, Original first.
      */
 open func ratios()throws  -> [CanvasRatio]  {
@@ -2725,6 +2818,20 @@ open func replaceFile(clipId: String, path: String)throws   {try rustCallWithErr
             self.uniffiCloneHandle(),
         FfiConverterString.lower(clipId),
         FfiConverterString.lower(path),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The attached view was laid out at `width` by `height` pixels. Does
+     * not wait for the editor.
+     */
+open func resizePreview(width: UInt32, height: UInt32)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_resize_preview(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt32.lower(width),
+        FfiConverterUInt32.lower(height),uniffiCallStatus
     )
 }
 }
@@ -8307,6 +8414,81 @@ public func FfiConverterTypePlayStep_lower(_ value: PlayStep) -> RustBuffer {
 
 
 /**
+ * One screen frame of play shown on the attached preview view: where the
+ * playhead went, whether play goes on, and the size the picture was drawn
+ * at.
+ */
+public struct PresentStep: Equatable, Hashable {
+    public var timeUs: Int64
+    /**
+     * False once play stopped at the end of the cut.
+     */
+    public var playing: Bool
+    /**
+     * None when the picture could not be drawn or shown; play goes on.
+     */
+    public var shown: Shown?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(timeUs: Int64, 
+        /**
+         * False once play stopped at the end of the cut.
+         */playing: Bool, 
+        /**
+         * None when the picture could not be drawn or shown; play goes on.
+         */shown: Shown?) {
+        self.timeUs = timeUs
+        self.playing = playing
+        self.shown = shown
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PresentStep: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePresentStep: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PresentStep {
+        return
+            try PresentStep(
+                timeUs: FfiConverterInt64.read(from: &buf), 
+                playing: FfiConverterBool.read(from: &buf), 
+                shown: FfiConverterOptionTypeShown.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PresentStep, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.timeUs, into: &buf)
+        FfiConverterBool.write(value.playing, into: &buf)
+        FfiConverterOptionTypeShown.write(value.shown, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePresentStep_lift(_ buf: RustBuffer) throws -> PresentStep {
+    return try FfiConverterTypePresentStep.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePresentStep_lower(_ value: PresentStep) -> RustBuffer {
+    return FfiConverterTypePresentStep.lower(value)
+}
+
+
+/**
  * One saved project in the launch list. `modified_ms` is milliseconds
  * since 1970.
  */
@@ -8654,6 +8836,64 @@ public func FfiConverterTypeShapeStyleRanges_lift(_ buf: RustBuffer) throws -> S
 #endif
 public func FfiConverterTypeShapeStyleRanges_lower(_ value: ShapeStyleRanges) -> RustBuffer {
     return FfiConverterTypeShapeStyleRanges.lower(value)
+}
+
+
+/**
+ * The size a picture shown on the attached preview view was drawn at,
+ * in pixels: the canvas fitted inside the view, never larger than either.
+ */
+public struct Shown: Equatable, Hashable {
+    public var width: UInt32
+    public var height: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(width: UInt32, height: UInt32) {
+        self.width = width
+        self.height = height
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Shown: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeShown: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Shown {
+        return
+            try Shown(
+                width: FfiConverterUInt32.read(from: &buf), 
+                height: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Shown, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.width, into: &buf)
+        FfiConverterUInt32.write(value.height, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeShown_lift(_ buf: RustBuffer) throws -> Shown {
+    return try FfiConverterTypeShown.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeShown_lower(_ value: Shown) -> RustBuffer {
+    return FfiConverterTypeShown.lower(value)
 }
 
 
@@ -12424,6 +12664,30 @@ fileprivate struct FfiConverterOptionTypeShapeStyle: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeShown: FfiConverterRustBuffer {
+    typealias SwiftType = Shown?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeShown.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeShown.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeStage: FfiConverterRustBuffer {
     typealias SwiftType = Stage?
 
@@ -14822,6 +15086,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_append() != 14214) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_attach_preview() != 50312) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_background() != 32988) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -14835,6 +15102,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_cuts() != 46999) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_detach_preview() != 901) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_draw_mask_outline() != 15175) {
@@ -14945,6 +15215,12 @@ private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_play_step() != 48222) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_present_frame() != 16630) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_present_step() != 29613) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_ratios() != 56006) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -14973,6 +15249,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_replace_file() != 25348) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_resize_preview() != 21703) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_ruler() != 61631) {

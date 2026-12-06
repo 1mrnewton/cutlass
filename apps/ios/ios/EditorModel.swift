@@ -136,8 +136,6 @@ final class EditorModel {
     }
 
     private static let log = Logger(subsystem: "cutlass", category: "editor")
-    /// Where the system keeps the faces text can be set in.
-    nonisolated private static let fontFolders = ["/System/Library/Fonts"]
     /// The faces text can be set in, as Rust found them.
     private(set) var fonts: [Font] = []
     /// The Rust editor once open, for work already off the main thread.
@@ -201,7 +199,7 @@ final class EditorModel {
         Task.detached(priority: .userInitiated) { [weak self] in
             let opened = Result {
                 let editor = try Editor.open(root: root, bundle: bundle, project: project)
-                try editor.setFontFolders(folders: Self.fontFolders)
+                try editor.setFontFolders(folders: Places.fontFolders)
                 return (editor, (try? editor.fonts()) ?? [])
             }
             await MainActor.run {

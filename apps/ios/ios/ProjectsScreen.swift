@@ -8,6 +8,8 @@ enum Places {
         .appending(path: "Cutlass").path(percentEncoded: false)
     /// The app's read-only resources.
     static let bundle = Bundle.main.resourceURL?.path(percentEncoded: false) ?? root
+    /// Where the system keeps the faces text can be set in.
+    nonisolated static let fontFolders = ["/System/Library/Fonts"]
 }
 
 /// The whole app: the project list, or one open project in the editor.
@@ -112,14 +114,16 @@ struct ProjectsScreen: View {
                     }
                     LazyVGrid(columns: columns, spacing: 12) {
                         ForEach(projects, id: \.path) { project in
-                            ZStack(alignment: .topTrailing) {
+                            // The more button sits beside the name and date, off
+                            // the picture.
+                            ZStack(alignment: .bottomTrailing) {
                                 Button { onOpen(project) } label: { ProjectCard(project: project) }
                                     .buttonStyle(.plain)
                                     .contextMenu { actions(for: project) }
                                 Menu { actions(for: project) } label: {
                                     HugeIcon("more", size: 18)
                                         .foregroundStyle(Palette.muted)
-                                        .frame(width: 40, height: 36)
+                                        .frame(width: 40, height: ProjectCard.footHeight)
                                         .contentShape(Rectangle())
                                 }
                                 .accessibilityLabel("More for \(project.name)")
@@ -305,26 +309,55 @@ extension TitleBar where Leading == EmptyView {
     }
 }
 
-/// One saved project: its name, then its length and the day it changed.
+/// One saved project: its first frame over its name, then its length and
+/// the day it changed, as on the desktop. Until the picture is drawn a
+/// quiet field shows there instead.
 struct ProjectCard: View {
     let project: ProjectSummary
+    @State private var picture: UIImage?
+
+    /// The desktop card's picture shape, 220 by 124.
+    private static let pictureShape: CGFloat = 220.0 / 124.0
+    /// The height of the name and date under the picture.
+    static let footHeight: CGFloat = 60
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(project.name)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(Palette.text)
-                .lineLimit(1)
-                // Room for the card's more button.
-                .padding(.trailing, 24)
-            Text(meta)
-                .font(.caption)
-                .foregroundStyle(Palette.muted)
+        VStack(alignment: .leading, spacing: 0) {
+            Palette.lane
+                .aspectRatio(Self.pictureShape, contentMode: .fit)
+                .overlay {
+                    if let picture {
+                        Image(uiImage: picture)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        HugeIcon("media", size: 22)
+                            .foregroundStyle(Palette.faint)
+                    }
+                }
+                .clipped()
+            VStack(alignment: .leading, spacing: 6) {
+                Text(project.name)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Palette.text)
+                    .lineLimit(1)
+                Text(meta)
+                    .font(.caption)
+                    .foregroundStyle(Palette.muted)
+                    .lineLimit(1)
+            }
+            // Room for the card's more button.
+            .padding(.leading, 14)
+            .padding(.trailing, 38)
+            .frame(maxWidth: .infinity, minHeight: Self.footHeight, alignment: .leading)
         }
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .padding(14)
-        .background(Palette.bar, in: RoundedRectangle(cornerRadius: 12))
+        .background(Palette.bar)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
         .contentShape(RoundedRectangle(cornerRadius: 12))
+        // Asked again after each save, which may have drawn a new picture.
+        .task(id: project.modifiedMs) {
+            picture = await ProjectPictures.picture(of: project.path)
+        }
     }
 
     private var meta: String {
@@ -350,6 +383,24 @@ struct ProjectCard: View {
         formatter.timeZone = TimeZone(identifier: "UTC")
         return formatter
     }()
+}
+
+/// The pictures on the project cards, drawn by Rust one after another on a
+/// queue of their own, so the list never waits for one and the editor's
+/// queue never waits behind them.
+nonisolated enum ProjectPictures {
+    private static let queue = DispatchQueue(label: "cutlass.project-pictures", qos: .utility)
+
+    /// The card picture of the project at `path`, drawn first when it is
+    /// missing or older than the project's last save.
+    static func picture(of path: String) async -> UIImage? {
+        await withCheckedContinuation { done in
+            queue.async {
+                let file = projectCard(project: path, fontFolders: Places.fontFolders)
+                done.resume(returning: file.flatMap { UIImage(contentsOfFile: $0)?.preparingForDisplay() })
+            }
+        }
+    }
 }
 
 /// One saved template: its name, how many places it has and its length.
@@ -382,6 +433,9 @@ enum Palette {
     static let exportInk = Color(red: 0x06 / 255, green: 0x22 / 255, blue: 0x26 / 255)
     static let text = Color(red: 0xf3 / 255, green: 0xf3 / 255, blue: 0xf3 / 255)
     static let muted = Color(red: 0xa3 / 255, green: 0xa3 / 255, blue: 0xa3 / 255)
+    static let faint = Color(red: 0x73 / 255, green: 0x73 / 255, blue: 0x73 / 255)
+    /// A project card's picture before it is drawn.
+    static let lane = Color(red: 0x24 / 255, green: 0x24 / 255, blue: 0x24 / 255)
     /// Sliders, the selected control, and other live accents.
     static let accent = export
 }

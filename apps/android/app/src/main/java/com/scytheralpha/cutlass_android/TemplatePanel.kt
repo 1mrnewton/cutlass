@@ -36,6 +36,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -62,6 +63,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -109,22 +111,25 @@ fun EditorModel.setTemplateMark(clip: String, mark: TemplateMarkKind) =
     edit { it.setTemplateMark(clip, mark) }
 
 /**
- * Copy the picked item out of the system picker, hand its path to `use`,
- * then drop the copy: Rust has read it by then.
+ * Copy the picked item out of the system picker into a folder of its own,
+ * kept in `copies`, and hand its path to `use`. The panel drops the copies
+ * when it closes: an edit may be queued, so Rust may read the file after
+ * `use` returns.
  */
 private fun usePicked(
     context: Context,
     model: EditorModel,
     scope: CoroutineScope,
     uri: Uri?,
+    copies: MutableList<File>,
     use: (String) -> Unit,
 ) {
     uri ?: return
     scope.launch {
         val copy = withContext(Dispatchers.IO) { runCatching { copyOut(context, uri) } }
         copy.onSuccess { file ->
+            file.parentFile?.let(copies::add)
             use(file.path)
-            file.parentFile?.deleteRecursively()
         }.onFailure { model.show(it) }
     }
 }
@@ -145,12 +150,14 @@ fun TemplatePanel(model: EditorModel, clip: String, close: () -> Unit) = key(cli
     val words = remember { mutableStateMapOf<String, String>() }
     var volume by remember { mutableDoubleStateOf(view?.musicVolume ?: 1.0) }
 
+    val copies = remember { mutableListOf<File>() }
+    DisposableEffect(Unit) { onDispose { copies.forEach { it.deleteRecursively() } } }
     val placePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         val slot = filling ?: return@rememberLauncherForActivityResult
-        usePicked(context, model, scope, uri) { model.fillTemplateSlot(clip, slot, it) }
+        usePicked(context, model, scope, uri, copies) { model.fillTemplateSlot(clip, slot, it) }
     }
     val musicPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        usePicked(context, model, scope, uri) { model.setTemplateMusic(clip, it) }
+        usePicked(context, model, scope, uri, copies) { model.setTemplateMusic(clip, it) }
     }
 
     PanelFrame(title = view?.badge ?: "Template", close = close) {

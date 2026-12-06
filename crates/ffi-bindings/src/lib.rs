@@ -76,6 +76,26 @@ pub struct PlayStep {
     pub frame: Option<Frame>,
 }
 
+/// The size a picture shown on the attached preview view was drawn at,
+/// in pixels: the canvas fitted inside the view, never larger than either.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct Shown {
+    pub width: u32,
+    pub height: u32,
+}
+
+/// One screen frame of play shown on the attached preview view: where the
+/// playhead went, whether play goes on, and the size the picture was drawn
+/// at.
+#[derive(Clone, Copy, Debug, uniffi::Record)]
+pub struct PresentStep {
+    pub time_us: i64,
+    /// False once play stopped at the end of the cut.
+    pub playing: bool,
+    /// None when the picture could not be drawn or shown; play goes on.
+    pub shown: Option<Shown>,
+}
+
 /// One clip on a row.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct Clip {
@@ -2634,6 +2654,57 @@ impl Editor {
         })
     }
 
+    /// Show the live picture on the `CAMetalLayer` at the address `layer`,
+    /// laid out at `width` by `height` pixels, in place of the view attached
+    /// before. The caller keeps the layer alive until this returns; it is
+    /// held from then on, until [`Self::detach_preview`] or the next attach.
+    /// Does not wait for the editor.
+    pub fn attach_preview(&self, layer: u64, width: u32, height: u32) -> Result<(), EditorError> {
+        let screen = preview_screen(layer, width, height)?;
+        self.post(move |host| host.attach_screen(Some(screen)))
+    }
+
+    /// The attached view was laid out at `width` by `height` pixels. Does
+    /// not wait for the editor.
+    pub fn resize_preview(&self, width: u32, height: u32) -> Result<(), EditorError> {
+        self.post(move |host| host.resize_screen(width, height))
+    }
+
+    /// Stop showing on the attached view and let its layer go. Does not
+    /// wait for the editor; calls after it see it detached.
+    pub fn detach_preview(&self) -> Result<(), EditorError> {
+        self.post(|host| host.attach_screen(None))
+    }
+
+    /// Show the picture at `time_us` on the attached view, as [`Self::frame`]
+    /// draws it but never read back. The first one waits for the GPU to
+    /// open, on the calling thread.
+    pub fn present_frame(&self, time_us: i64) -> Result<Shown, EditorError> {
+        cutlass_ffi::wait_for_gpu();
+        let (width, height) = self
+            .run(move |host| host.present(Micros(time_us)))?
+            .map_err(EditorError::from)?;
+        Ok(Shown { width, height })
+    }
+
+    /// [`Self::play_step`], with the picture shown on the attached view
+    /// instead of read back.
+    pub fn present_step(&self, elapsed_us: i64) -> Result<PresentStep, EditorError> {
+        cutlass_ffi::wait_for_gpu();
+        self.run(move |host| {
+            let time = host.tick(elapsed_us);
+            let shown = host
+                .present(time)
+                .ok()
+                .map(|(width, height)| Shown { width, height });
+            PresentStep {
+                time_us: time.0,
+                playing: host.is_playing(),
+                shown,
+            }
+        })
+    }
+
     /// Cut a clip at `at_us`. Returns the right piece's id.
     pub fn split(&self, clip_id: String, at_us: i64) -> Result<String, EditorError> {
         self.run(move |host| host.split(&SegmentId::new(clip_id), Micros(at_us)))?
@@ -3226,6 +3297,32 @@ impl Editor {
     }
 }
 
+/// The view at `layer` the preview is shown on.
+#[cfg(target_vendor = "apple")]
+fn preview_screen(
+    layer: u64,
+    width: u32,
+    height: u32,
+) -> Result<Box<dyn cutlass_ffi::Screen>, EditorError> {
+    let screen = cutlass_ffi::LayerScreen::retain(layer, width, height).ok_or_else(|| {
+        EditorError::Failed {
+            message: "the preview view is not a Metal layer".to_owned(),
+        }
+    })?;
+    Ok(Box::new(screen))
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn preview_screen(
+    _layer: u64,
+    _width: u32,
+    _height: u32,
+) -> Result<Box<dyn cutlass_ffi::Screen>, EditorError> {
+    Err(EditorError::Failed {
+        message: "this phone shows the preview as a picture".to_owned(),
+    })
+}
+
 fn closed() -> EditorError {
     EditorError::Failed {
         message: "the project is closed".to_owned(),
@@ -3691,6 +3788,27 @@ mod tests {
         let clips = &opened.lanes().unwrap()[0].clips;
         assert_eq!(clips.len(), 1);
         assert_eq!(clips[0].duration_us, 300_000);
+    }
+
+    #[test]
+    fn with_no_view_attached_nothing_is_shown_and_the_read_back_still_draws() {
+        let temp = Temp::new();
+        let editor = temp.open();
+        let material = editor.import(pattern()).unwrap();
+        editor.append(material).unwrap();
+        // Address zero is no layer, and nothing is attached.
+        assert!(editor.attach_preview(0, 100, 100).is_err());
+        assert!(editor.present_frame(500_000).is_err());
+        editor.play().unwrap();
+        let step = editor.present_step(40_000).unwrap();
+        assert_eq!(step.time_us, 40_000);
+        assert!(step.playing);
+        assert!(step.shown.is_none());
+        editor.pause().unwrap();
+        editor.resize_preview(10, 10).unwrap();
+        editor.detach_preview().unwrap();
+        let frame = editor.frame(500_000).unwrap();
+        assert!(!frame.rgba.is_empty());
     }
 
     #[test]

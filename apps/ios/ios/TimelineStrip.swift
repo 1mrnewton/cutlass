@@ -369,18 +369,26 @@ struct TimelineStrip: View {
             Capsule().fill(.black.opacity(0.45)).frame(width: 2, height: 16)
         }
         .contentShape(Rectangle().inset(by: -8))
+        // Measured in the strip, which stays put: the grip itself moves
+        // with the edge, and a drag read in its own space would feed that
+        // move back in and shake the edge. Pause once, at the start.
         .highPriorityGesture(
-            DragGesture(minimumDistance: 1)
+            DragGesture(minimumDistance: 1, coordinateSpace: .named("strip"))
                 .onChanged { drag in
-                    model.pause()
+                    if trimming == nil { model.pause() }
                     trimming = (clip.id, startEdge, drag.translation.width)
                 }
                 .onEnded { drag in
-                    trimming = nil
                     let edge = startEdge ? clip.startUs : clip.endUs
+                    let ended = trimming
+                    // The edge stays where the finger left it until the
+                    // trimmed clip is read back, so it does not jump back.
                     model.trim(
                         clip.id, startEdge: startEdge,
-                        timeUs: edge + micros(drag.translation.width), snapUs: snapUs)
+                        timeUs: edge + micros(drag.translation.width), snapUs: snapUs
+                    ) {
+                        if let now = trimming, let ended, now == ended { trimming = nil }
+                    }
                 }
         )
         .accessibilityLabel(startEdge ? "Trim start" : "Trim end")
@@ -417,11 +425,19 @@ struct TimelineStrip: View {
                 moving = (clip.id, drag?.translation ?? .zero)
             }
             .onEnded { value in
-                moving = nil
-                guard case .second(true, let drag?) = value else { return }
+                guard case .second(true, let drag?) = value else {
+                    moving = nil
+                    return
+                }
+                let ended = moving
+                // The clip stays where the finger left it until it is read
+                // back in its new place, so it does not jump back.
                 model.moveClip(
                     clip.id, row: targetRow(from: row, dy: drag.translation.height),
-                    startUs: clip.startUs + micros(drag.translation.width), snapUs: snapUs)
+                    startUs: clip.startUs + micros(drag.translation.width), snapUs: snapUs
+                ) {
+                    if let now = moving, let ended, now == ended { moving = nil }
+                }
             }
     }
 

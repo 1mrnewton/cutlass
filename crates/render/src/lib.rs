@@ -34,6 +34,7 @@ mod on_use;
 mod package;
 mod pool;
 mod relight;
+mod show;
 mod stack;
 mod target;
 mod transition;
@@ -45,6 +46,7 @@ pub use cutlass_effects::{Block, Recipe, Step};
 pub use cutlass_gpu::{Affine, Placement, Projective};
 pub use layer::{Layer, Plane, PlaneSource, Planes, Rgba};
 pub use relight::Relit;
+pub use show::fitted_rect;
 pub use target::Canvas;
 pub use wgpu;
 
@@ -102,8 +104,11 @@ pub struct Renderer {
     mix: on_use::OnUse<mix::Mix>,
     transition: on_use::OnUse<transition::Transition>,
     vector: on_use::OnUse<vector::Vector>,
+    show: on_use::OnUse<show::Show>,
     import: Option<SurfaceImport>,
     pool: std::sync::Arc<pool::Pool>,
+    /// The instance and adapter [`Renderer::headless`] opened the device on.
+    opened: Option<(wgpu::Instance, wgpu::Adapter)>,
 }
 
 /// Imports a platform surface on `device` as two textures the layer shader
@@ -191,6 +196,10 @@ impl Renderer {
                 vector::Vector::new(&device, std::sync::Arc::clone(&pool))
             })
         };
+        let show = {
+            let device = device.clone();
+            on_use::OnUse::new("show", move || show::Show::new(&device))
+        };
         Self {
             device,
             queue,
@@ -206,8 +215,10 @@ impl Renderer {
             mix,
             transition,
             vector,
+            show,
             import: None,
             pool,
+            opened: None,
         }
     }
 
@@ -228,6 +239,7 @@ impl Renderer {
         let _ = self.relights.get();
         let _ = self.packages.get();
         let _ = self.effects.get();
+        let _ = self.show.get();
     }
 
     /// Each pipeline group built so far and how long its build took.
@@ -246,6 +258,7 @@ impl Renderer {
             (self.mix.name(), self.mix.took()),
             (self.transition.name(), self.transition.took()),
             (self.vector.name(), self.vector.took()),
+            (self.show.name(), self.show.took()),
         ]
         .into_iter()
         .filter_map(|(name, took)| took.map(|took| (name, took)))
@@ -277,7 +290,9 @@ impl Renderer {
             ..wgpu::DeviceDescriptor::default()
         }))
         .map_err(|error| RenderError::NoDevice(error.to_string()))?;
-        Ok(Self::new(device, queue))
+        let mut renderer = Self::new(device, queue);
+        renderer.opened = Some((instance, adapter));
+        Ok(renderer)
     }
 
     /// A headless renderer for a test. `Ok(None)` means this machine has no
@@ -298,6 +313,21 @@ impl Renderer {
     #[must_use]
     pub fn queue(&self) -> &wgpu::Queue {
         &self.queue
+    }
+
+    /// The instance [`Self::headless`] opened the device on, which a
+    /// window's surface is made on so this device can draw to it. `None`
+    /// on a device someone else opened.
+    #[must_use]
+    pub fn instance(&self) -> Option<&wgpu::Instance> {
+        self.opened.as_ref().map(|(instance, _)| instance)
+    }
+
+    /// The adapter [`Self::headless`] opened the device on, which says
+    /// what a surface made on [`Self::instance`] takes.
+    #[must_use]
+    pub fn adapter(&self) -> Option<&wgpu::Adapter> {
+        self.opened.as_ref().map(|(_, adapter)| adapter)
     }
 
     /// A canvas of `width` by `height` pixels.

@@ -41,6 +41,7 @@ struct EditorScreen: View {
     /// The preview's height when the grip's drag began.
     @State private var resizeFrom: CGFloat?
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.scenePhase) private var scenePhase
 
     /// The height last dragged to, kept while the app runs, so the next
     /// project opens with it, as the desktop keeps its split.
@@ -67,6 +68,13 @@ struct EditorScreen: View {
     }
 
     var body: some View {
+        editor
+        #if DEBUG
+            .task { if Bench.project != nil { await Bench.run(model) } }
+        #endif
+    }
+
+    private var editor: some View {
         VStack(spacing: 0) {
             TitleBar(title: name, background: Color(white: 0.06)) {
                 Button {
@@ -181,12 +189,24 @@ struct EditorScreen: View {
             ]
             if id == nil, let open = panel, !stays.contains(open) { panel = nil }
             if id != nil, panel == .transitions { panel = nil }
-            if panel == .shapeStyle, id.flatMap(model.shapeStyle(of:)) == nil { panel = nil }
+        }
+        // The selection is read off the main thread: close Shape style
+        // once it says the clip is no shape.
+        .onChange(of: model.selectionRead) { _, _ in
+            if panel == .shapeStyle, model.selectionShape == nil { panel = nil }
         }
         .onChange(of: panel) { _, open in
             if open != .transitions { model.selectedCut = nil }
         }
         .onDisappear { model.pause() }
+        .onChange(of: scenePhase) { _, phase in
+            // iOS refuses GPU work in the background: let the layer go.
+            if phase == .background {
+                model.inBackground(true)
+            } else if phase == .active {
+                model.inBackground(false)
+            }
+        }
         .sheet(isPresented: $exporting) {
             ExportSheet(model: model, name: name)
         }
@@ -222,11 +242,8 @@ struct EditorScreen: View {
             Color(white: 0.06)
             Color.black
                 .aspectRatio(model.canvasAspect, contentMode: .fit)
-            if let picture = model.picture {
-                Image(decorative: picture, scale: 1)
-                    .resizable()
-                    .aspectRatio(model.canvasAspect, contentMode: .fit)
-            }
+            PreviewLayer(model: model)
+                .aspectRatio(model.canvasAspect, contentMode: .fit)
             if panel == .draw {
                 DrawOverlay(model: model)
             } else if panel == .mask, model.selectedClip != nil {
@@ -388,7 +405,7 @@ struct EditorScreen: View {
             DrawPanel(model: model) { self.panel = nil }
                 .transition(.move(edge: .bottom))
         } else if panel == .shapeStyle, let clip = model.selectedClip,
-                  model.shapeStyle(of: clip) != nil {
+                  model.selectionShape != nil {
             ShapeStylePanel(model: model, clip: clip) { self.panel = nil }
                 .id(clip)
                 .transition(.move(edge: .bottom))
@@ -465,7 +482,7 @@ struct EditorScreen: View {
             )
             .id("picked")
         } else if let bar = model.selectionBar {
-            let linked = model.selectedClip.map(model.clipLinked) ?? false
+            let linked = model.selectionLinked
             ToolBarView(
                 tools: toolBar(bar: bar).map { tool in
                     var tool = tool
@@ -598,11 +615,12 @@ struct EditorScreen: View {
             do {
                 let file = try await PickedFile.load(item)
                 use(file)
-                try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+                // Rust reads the copy off the main thread: drop it after.
+                model.afterSent { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
             } catch {
                 model.show(error)
             }
-            model.endImport()
+            model.afterSent { model.endImport() }
         }
     }
 
@@ -616,12 +634,12 @@ struct EditorScreen: View {
                 do {
                     let file = try await PickedFile.load(item)
                     model.addOverlay(at: file)
-                    try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+                    model.afterSent { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
                 } catch {
                     model.show(error)
                 }
             }
-            model.endImport()
+            model.afterSent { model.endImport() }
         }
     }
 
@@ -634,12 +652,12 @@ struct EditorScreen: View {
                 do {
                     let file = try await PickedFile.load(item)
                     model.importFile(at: file)
-                    try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+                    model.afterSent { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
                 } catch {
                     model.show(error)
                 }
             }
-            model.endImport()
+            model.afterSent { model.endImport() }
         }
     }
 }

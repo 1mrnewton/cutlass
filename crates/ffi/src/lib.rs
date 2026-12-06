@@ -35,6 +35,7 @@ mod place;
 mod player;
 mod preview;
 mod project;
+mod screen;
 mod shape;
 mod speech;
 mod speed;
@@ -45,6 +46,7 @@ mod template;
 mod text;
 mod text_catalog;
 mod timeline;
+pub mod timing;
 mod transition;
 mod writer;
 
@@ -112,6 +114,9 @@ pub use place::{LARGEST_SCALE, PhonePlace, PlaceChange, SMALLEST_SCALE};
 pub use player::PhonePlayer;
 pub use preview::{Picture, Preview};
 pub use project::Project;
+#[cfg(target_vendor = "apple")]
+pub use screen::LayerScreen;
+pub use screen::Screen;
 pub use shape::{PhoneShapeStyle, SHAPE_STYLE_RANGES, ShapeStyleChange, ShapeStyleRanges};
 pub use speech::{
     PhoneHearing, SPEECH_MODEL_QUESTION, download_speech_model, load_speech_model,
@@ -802,18 +807,46 @@ impl PhoneHost {
     /// the last included microsecond, as the desktop does: play stopped
     /// there, or a playhead held there, shows the last picture, not black.
     pub fn frame(&mut self, time: Micros) -> Result<Picture, FfiError> {
-        let end = self.draft().duration.0;
-        let time = if end > 0 && time.0 == end {
-            Micros(end - 1)
-        } else {
-            time
-        };
+        let time = self.shown_time(time);
         let session = self.commands.session();
         let root = self.project.root();
         if self.player.is_playing() {
             self.preview.playing_frame(session, root, &self.faces, time)
         } else {
             self.preview.frame(session, root, &self.faces, time)
+        }
+    }
+
+    /// The picture at `time`, as [`Self::frame`] draws it, shown on the
+    /// view attached with [`Self::attach_screen`] instead of read back.
+    /// Returns the size the canvas was drawn at, no larger than the view.
+    pub fn present(&mut self, time: Micros) -> Result<(u32, u32), FfiError> {
+        let time = self.shown_time(time);
+        let session = self.commands.session();
+        let root = self.project.root();
+        let patient = !self.player.is_playing();
+        self.preview
+            .present(session, root, &self.faces, time, patient)
+    }
+
+    /// Show the live picture on `screen` from now on, in place of any view
+    /// attached before; `None` detaches it.
+    pub fn attach_screen(&mut self, screen: Option<Box<dyn Screen>>) {
+        self.preview.set_screen(screen);
+    }
+
+    /// The attached view was laid out at `width` by `height` pixels.
+    pub fn resize_screen(&mut self, width: u32, height: u32) {
+        self.preview.resize_screen(width, height);
+    }
+
+    /// `time`, with the cut's end held to its last microsecond.
+    fn shown_time(&self, time: Micros) -> Micros {
+        let end = self.draft().duration.0;
+        if end > 0 && time.0 == end {
+            Micros(end - 1)
+        } else {
+            time
         }
     }
 
@@ -4032,6 +4065,79 @@ mod tests {
         assert_eq!(error.to_string(), "the media is not in the library");
         assert_eq!(host.draft(), &before);
         assert_eq!(host.revision(), 0);
+    }
+
+    #[test]
+    fn the_view_shows_the_picture_the_frame_reads_back_without_reading_it_back() {
+        use crate::screen::kept::Kept;
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        host.apply(
+            0,
+            &[Request::SetCanvasSize {
+                width: 16,
+                height: 16,
+                ratio: "1:1".to_owned(),
+            }],
+        )
+        .unwrap();
+        let id = host
+            .import_probed(&fixture("pattern.png"), still(1_000_000))
+            .unwrap();
+        host.append(&id).unwrap();
+        // Nothing attached: nothing to show on.
+        assert!(matches!(
+            host.present(Micros(500_000)),
+            Err(FfiError::Frame { .. })
+        ));
+        let (screen, shown) = Kept::new(16, 16);
+        host.attach_screen(Some(Box::new(screen)));
+        assert_eq!(host.present(Micros(500_000)).unwrap(), (16, 16));
+        assert_eq!(host.preview.reads(), 0);
+        assert_eq!(shown.lock().unwrap().len(), 1);
+        // The view shows what the read-back path reads, pixel for pixel.
+        let read = host.frame(Micros(500_000)).unwrap();
+        assert_eq!(host.preview.reads(), 1);
+        assert_eq!(shown.lock().unwrap()[0], read.rgba);
+
+        // The same ask on the same view is not drawn again; an edit is.
+        assert_eq!(host.present(Micros(500_000)).unwrap(), (16, 16));
+        assert_eq!(shown.lock().unwrap().len(), 1);
+        host.apply(
+            host.revision(),
+            &[Request::SetCanvasSize {
+                width: 32,
+                height: 16,
+                ratio: "2:1".to_owned(),
+            }],
+        )
+        .unwrap();
+        assert_eq!(host.present(Micros(500_000)).unwrap(), (16, 8));
+        assert_eq!(shown.lock().unwrap().len(), 2);
+        // Fitted to the view, centred, the rest clear.
+        let wide = shown.lock().unwrap()[1].clone();
+        let row = |y: usize| &wide[y * 16 * 4..(y + 1) * 16 * 4];
+        assert!(row(0).iter().all(|byte| *byte == 0), "the bar above");
+        assert!(row(15).iter().all(|byte| *byte == 0), "the bar below");
+        assert!(row(8).iter().any(|byte| *byte != 0), "the picture");
+
+        // A larger view draws the canvas whole, never grown past it.
+        host.resize_screen(64, 64);
+        assert_eq!(host.present(Micros(500_000)).unwrap(), (32, 16));
+        assert_eq!(shown.lock().unwrap().len(), 3);
+        assert!(matches!(
+            host.present(Micros(-1)),
+            Err(FfiError::Frame { .. })
+        ));
+
+        // A view of no size shows nothing, and detached, nothing is drawn.
+        host.resize_screen(0, 0);
+        assert!(host.present(Micros(500_000)).is_err());
+        host.attach_screen(None);
+        assert!(host.present(Micros(500_000)).is_err());
+        assert_eq!(shown.lock().unwrap().len(), 3);
+        assert_eq!(host.preview.reads(), 1);
     }
 
     #[test]

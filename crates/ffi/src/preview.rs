@@ -10,17 +10,22 @@
 //! is most of a phone's play time.
 //! Every preview in the process draws on the one renderer [`crate::gpu`]
 //! opens.
+//!
+//! The live picture goes another way: [`Preview::present`] draws it onto a
+//! view the shell attached, a [`Screen`], on the same GPU, and nothing is
+//! read back. The read-back stays for stills, thumbnails and Android.
 
 use std::path::Path;
 use std::sync::Arc;
 
-use cutlass_eval::{Fonts, ReaderFactory};
+use cutlass_eval::{Fonts, FrameLayers, ReaderFactory};
 use cutlass_playback::FrameCache;
 use cutlass_render::{Canvas, RenderError, Renderer};
 use cutlass_renderer_software::SoftwareDevice;
 use cutlass_session::{Micros, Session};
 
 use crate::error::FfiError;
+use crate::screen::Screen;
 
 /// A composited picture, eight-bit premultiplied RGBA, rows top to bottom.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,13 +51,22 @@ pub struct Preview {
     cache: FrameCache,
     /// The process's renderer, taken on the first frame.
     renderer: Option<Arc<Renderer>>,
-    canvas: Option<Canvas>,
+    canvas: Option<Arc<Canvas>>,
     last: Option<(Drawn, Picture)>,
     /// The last picture showed a clip early. See [`Preview::pending`].
     pending: bool,
     /// The most pixels the shell shows the picture at, each way; `None`
     /// draws the whole canvas.
     shown: Option<(u32, u32)>,
+    /// The view the live picture is shown on, if the shell attached one.
+    screen: Option<Box<dyn Screen>>,
+    /// The canvas drawn for the view, the size it shows the picture at.
+    screen_canvas: Option<Arc<Canvas>>,
+    /// What the view shows, and the size it was drawn at.
+    on_screen: Option<(Drawn, (u32, u32))>,
+    /// Canvases read back, so a test sees the view's path reads none.
+    #[cfg(test)]
+    reads: u32,
 }
 
 impl Preview {
@@ -72,6 +86,11 @@ impl Preview {
             last: None,
             pending: false,
             shown: None,
+            screen: None,
+            screen_canvas: None,
+            on_screen: None,
+            #[cfg(test)]
+            reads: 0,
         }
     }
 
@@ -134,6 +153,137 @@ impl Preview {
         self.pending
     }
 
+    /// Attach the view the live picture is shown on, or detach it with
+    /// `None`. Only one is shown on at a time; the one before is let go.
+    pub fn set_screen(&mut self, screen: Option<Box<dyn Screen>>) {
+        self.screen = screen;
+        self.on_screen = None;
+    }
+
+    /// The attached view was laid out at `width` by `height` pixels.
+    pub fn resize_screen(&mut self, width: u32, height: u32) {
+        if let Some(screen) = self.screen.as_mut()
+            && screen.size() != (width, height)
+        {
+            screen.resize(width, height);
+            self.on_screen = None;
+        }
+    }
+
+    /// Canvases read back so far.
+    #[cfg(test)]
+    pub(crate) fn reads(&self) -> u32 {
+        self.reads
+    }
+
+    /// Draw the picture at `time` and show it on the attached view, drawn
+    /// no larger than the view and never read back. `patient` waits for
+    /// every clip's picture, as [`Self::frame`] does; otherwise as
+    /// [`Self::playing_frame`]. Returns the size the canvas was drawn at.
+    /// The same ask on the same view is not drawn again: the view still
+    /// shows it.
+    pub fn present(
+        &mut self,
+        session: &Session,
+        root: &Path,
+        fonts: &dyn Fonts,
+        time: Micros,
+        patient: bool,
+    ) -> Result<(u32, u32), FfiError> {
+        let Some(target) = self.screen.as_ref().map(|screen| screen.size()) else {
+            return Err(FfiError::Frame {
+                reason: "no view is attached to show the picture on".to_owned(),
+            });
+        };
+        if target.0 == 0 || target.1 == 0 {
+            return Err(drawing(RenderError::Size {
+                width: target.0,
+                height: target.1,
+            }));
+        }
+        let key = self.key(session, time, Some(target))?;
+        if patient
+            && let Some((shown, size)) = &self.on_screen
+            && *shown == key
+        {
+            self.pending = false;
+            return Ok(*size);
+        }
+        let (layers, stale) = self.layers(session, root, fonts, time, patient)?;
+        let renderer = self.open()?;
+        let size = fitted((layers.width, layers.height), Some(target));
+        let draw_timer = crate::timing::Timer::start(("preview", "draw"));
+        draw_into(&renderer, &mut self.screen_canvas, &layers, size)?;
+        drop(draw_timer);
+        let (Some(canvas), Some(screen)) = (self.screen_canvas.as_ref(), self.screen.as_mut())
+        else {
+            return Err(drawing(RenderError::Size {
+                width: size.0,
+                height: size.1,
+            }));
+        };
+        self.on_screen = None;
+        let show_timer = crate::timing::Timer::start(("preview", "show on screen"));
+        screen.show(&renderer, canvas).map_err(drawing)?;
+        drop(show_timer);
+        self.pending = stale;
+        self.on_screen = (!stale).then_some((key, size));
+        Ok(size)
+    }
+
+    /// What a picture at `time` drawn for `shown` is known by.
+    fn key(
+        &self,
+        session: &Session,
+        time: Micros,
+        shown: Option<(u32, u32)>,
+    ) -> Result<Drawn, FfiError> {
+        if time.0 < 0 {
+            return Err(FfiError::Frame {
+                reason: "the time is before the start".to_owned(),
+            });
+        }
+        Ok(Drawn {
+            draft: session.draft().id.to_string(),
+            revision: session.revision(),
+            time,
+            shown,
+        })
+    }
+
+    /// The layers at `time`, and whether a clip showed an earlier picture
+    /// because play did not wait for it.
+    fn layers(
+        &mut self,
+        session: &Session,
+        root: &Path,
+        fonts: &dyn Fonts,
+        time: Micros,
+        patient: bool,
+    ) -> Result<(FrameLayers, bool), FfiError> {
+        // Eval's CPU device draws the layers the GPU does not, such as text.
+        let mut device = SoftwareDevice::new();
+        self.cache.set_patient(patient);
+        let _timer = crate::timing::Timer::start(("preview", "layers"));
+        let layers = self
+            .cache
+            .layers(session, &mut device, time, &self.readers, Some(root), fonts)
+            .map_err(|error| FfiError::Frame {
+                reason: error.to_string(),
+            })?;
+        Ok((layers, self.cache.take_stale()))
+    }
+
+    /// The process's renderer, taken on the first frame.
+    fn open(&mut self) -> Result<Arc<Renderer>, FfiError> {
+        if let Some(renderer) = &self.renderer {
+            return Ok(Arc::clone(renderer));
+        }
+        let renderer = crate::gpu::renderer()?;
+        self.renderer = Some(Arc::clone(&renderer));
+        Ok(renderer)
+    }
+
     fn draw(
         &mut self,
         session: &Session,
@@ -142,70 +292,66 @@ impl Preview {
         time: Micros,
         patient: bool,
     ) -> Result<Picture, FfiError> {
-        if time.0 < 0 {
-            return Err(FfiError::Frame {
-                reason: "the time is before the start".to_owned(),
-            });
-        }
-        let key = Drawn {
-            draft: session.draft().id.to_string(),
-            revision: session.revision(),
-            time,
-            shown: self.shown,
-        };
+        let key = self.key(session, time, self.shown)?;
         if let Some((drawn, picture)) = &self.last
             && *drawn == key
         {
             self.pending = false;
             return Ok(picture.clone());
         }
-        // Eval's CPU device draws the layers the GPU does not, such as text.
-        let mut device = SoftwareDevice::new();
-        self.cache.set_patient(patient);
-        let layers = self
-            .cache
-            .layers(session, &mut device, time, &self.readers, Some(root), fonts)
-            .map_err(|error| FfiError::Frame {
-                reason: error.to_string(),
-            })?;
-        let stale = self.cache.take_stale();
-        if self.renderer.is_none() {
-            self.renderer = Some(crate::gpu::renderer()?);
-        }
-        let Some(renderer) = self.renderer.as_deref() else {
-            return Err(drawing(RenderError::NoDevice("not opened".to_owned())));
-        };
+        let (layers, stale) = self.layers(session, root, fonts, time, patient)?;
+        let renderer = self.open()?;
         let size = fitted((layers.width, layers.height), self.shown);
-        if self
-            .canvas
-            .as_ref()
-            .is_none_or(|canvas| canvas.size() != size)
-        {
-            self.canvas = Some(renderer.canvas(size.0, size.1).map_err(drawing)?);
-        }
+        let draw_timer = crate::timing::Timer::start(("preview", "draw"));
+        draw_into(&renderer, &mut self.canvas, &layers, size)?;
+        drop(draw_timer);
         let Some(canvas) = self.canvas.as_ref() else {
             return Err(drawing(RenderError::Size {
                 width: size.0,
                 height: size.1,
             }));
         };
-        if size == (layers.width, layers.height) {
-            renderer.draw_frame(canvas, &layers).map_err(drawing)?;
-        } else {
-            renderer
-                .draw_frame_scaled(canvas, &layers)
-                .map_err(drawing)?;
+        #[cfg(test)]
+        {
+            self.reads += 1;
         }
         let picture = Picture {
             width: size.0,
             height: size.1,
-            rgba: renderer.read(canvas).map_err(drawing)?,
+            rgba: {
+                let _timer = crate::timing::Timer::start(("preview", "read back"));
+                renderer.read(canvas).map_err(drawing)?
+            },
         };
         self.pending = stale;
         // Play never asks for the same time twice, so only a paused
         // picture is worth its copy.
         self.last = (!stale && patient).then(|| (key, picture.clone()));
         Ok(picture)
+    }
+}
+
+/// Draw `layers` into the canvas in `slot`, made again when it is not
+/// `size`; shrunk when `size` is smaller than the layers' canvas.
+fn draw_into(
+    renderer: &Renderer,
+    slot: &mut Option<Arc<Canvas>>,
+    layers: &FrameLayers,
+    size: (u32, u32),
+) -> Result<(), FfiError> {
+    if slot.as_ref().is_none_or(|canvas| canvas.size() != size) {
+        *slot = Some(Arc::new(renderer.canvas(size.0, size.1).map_err(drawing)?));
+    }
+    let Some(canvas) = slot.as_ref() else {
+        return Err(drawing(RenderError::Size {
+            width: size.0,
+            height: size.1,
+        }));
+    };
+    if size == (layers.width, layers.height) {
+        renderer.draw_frame(canvas, layers).map_err(drawing)
+    } else {
+        renderer.draw_frame_scaled(canvas, layers).map_err(drawing)
     }
 }
 

@@ -4,11 +4,15 @@ import UIKit
 extension EditorModel {
     /// The selected clip's chroma key at the playhead, when it has one.
     func chroma(_ clip: String) -> ClipChroma? {
-        (try? editor?.chroma(clipId: clip, atUs: playheadUs)) ?? nil
+        let at = playheadUs
+        return reading("chroma:" + clip, atPlayhead: true, or: nil) {
+            try $0.chroma(clipId: clip, atUs: at)
+        }
     }
 
     func setChroma(_ clip: String, _ chroma: ClipChroma) {
-        edit { try $0.setChroma(clipId: clip, atUs: playheadUs, chroma: chroma) }
+        let at = playheadUs
+        edit { try $0.setChroma(clipId: clip, atUs: at, chroma: chroma) }
     }
 }
 
@@ -53,8 +57,8 @@ struct ChromaPanel: View {
             }
         }
         .onAppear { load(chroma) }
-        .onChange(of: model.edits) { _, _ in load(model.chroma(clip)) }
-        .onChange(of: model.playheadUs) { _, _ in load(model.chroma(clip)) }
+        // The key is read off the main thread: load it as it lands.
+        .onChange(of: chroma) { _, chroma in load(chroma) }
         .onChange(of: custom) { _, color in put(Self.hex(color)) }
     }
 

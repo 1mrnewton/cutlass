@@ -3,12 +3,14 @@ import SwiftUI
 extension EditorModel {
     /// The selected picture's HSL, curves and wheels at the playhead.
     func grade(_ clip: String) -> ClipGrade? {
-        (try? editor?.grade(clipId: clip, atUs: playheadUs)) ?? nil
+        let at = playheadUs
+        return reading("grade:" + clip, atPlayhead: true, or: nil) { try $0.grade(clipId: clip, atUs: at) }
     }
 
     func setHsl(_ clip: String, _ color: Int, _ value: HslColor) {
         pause()
-        edit { try $0.setHsl(clipId: clip, atUs: self.playheadUs, color: UInt8(color), value: value) }
+        let at = playheadUs
+        edit { try $0.setHsl(clipId: clip, atUs: at, color: UInt8(color), value: value) }
     }
 
     func setCurve(_ clip: String, _ channel: Int, _ points: [GradePoint]) {
@@ -18,7 +20,8 @@ extension EditorModel {
 
     func setWheel(_ clip: String, _ wheel: Int, _ value: GradeWheel) {
         pause()
-        edit { try $0.setWheel(clipId: clip, atUs: self.playheadUs, wheel: UInt8(wheel), value: value) }
+        let at = playheadUs
+        edit { try $0.setWheel(clipId: clip, atUs: at, wheel: UInt8(wheel), value: value) }
     }
 }
 

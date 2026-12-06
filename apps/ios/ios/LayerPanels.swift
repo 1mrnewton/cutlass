@@ -90,8 +90,7 @@ struct StickersPanel: View {
                             .accessibilityLabel(sticker.name)
                             .contextMenu {
                                 Button("Delete", role: .destructive) {
-                                    model.removeOwnSticker(sticker.fileName)
-                                    mine = model.ownStickers()
+                                    model.removeOwnSticker(sticker.fileName) { mine = $0 }
                                 }
                             }
                         }
@@ -111,7 +110,7 @@ struct StickersPanel: View {
         .padding(.top, 10)
         .padding(.bottom, 12)
         .background(Color(white: 0.11))
-        .onAppear { mine = model.ownStickers() }
+        .onAppear { model.ownStickers { mine = $0 } }
         .fileImporter(
             isPresented: $importing,
             allowedContentTypes: [.png, .gif, .webP, .json],
@@ -119,8 +118,7 @@ struct StickersPanel: View {
         ) { result in
             switch result {
             case let .success(urls):
-                model.importOwnStickers(urls)
-                mine = model.ownStickers()
+                model.importOwnStickers(urls) { mine = $0 }
             case let .failure(error): model.show(error)
             }
         }

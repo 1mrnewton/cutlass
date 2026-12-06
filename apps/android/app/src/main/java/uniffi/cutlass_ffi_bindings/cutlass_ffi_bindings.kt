@@ -1053,6 +1053,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_mask_text(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_moving(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_opacity(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_ratio(
@@ -1483,6 +1485,8 @@ internal object UniffiLib {
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_linkage_enabled(`ptr`: Long,`on`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_mask_text(`ptr`: Long,`clipId`: RustBuffer.ByValue,`color`: Byte,`index`: Int,`text`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_moving(`ptr`: Long,`moving`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_opacity(`ptr`: Long,`clipId`: RustBuffer.ByValue,`opacity`: Double,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
@@ -2452,6 +2456,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_mask_text() and 0xFFFF) != 63790) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_moving() and 0xFFFF) != 23606) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_opacity() and 0xFFFF) != 19016) {
@@ -3845,6 +3852,15 @@ public interface EditorInterface {
      * Spell the text mask at `index` `text`. One undo step.
      */
     fun `setMaskText`(`clipId`: kotlin.String, `color`: kotlin.Boolean, `index`: kotlin.UInt, `text`: kotlin.String)
+    
+    /**
+     * Whether the timeline is sliding under a finger or a fling. While it
+     * is, [`Self::present_frame`] shows a clip's last decoded picture
+     * instead of waiting for a far jump to decode, so the strip's reads do
+     * not stand behind it. Set false when the motion ends, then present
+     * again for the exact picture. Does not wait for the editor.
+     */
+    fun `setMoving`(`moving`: kotlin.Boolean)
     
     /**
      * Make the picture `opacity` solid, 0 to 1. One undo step.
@@ -6187,6 +6203,27 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
         FfiConverterBoolean.lower(`color`),
         FfiConverterUInt.lower(`index`),
         FfiConverterString.lower(`text`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Whether the timeline is sliding under a finger or a fling. While it
+     * is, [`Self::present_frame`] shows a clip's last decoded picture
+     * instead of waiting for a far jump to decode, so the strip's reads do
+     * not stand behind it. Set false when the motion ends, then present
+     * again for the exact picture. Does not wait for the editor.
+     */
+    @Throws(EditorException::class)override fun `setMoving`(`moving`: kotlin.Boolean)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_set_moving(
+        it,
+        
+        FfiConverterBoolean.lower(`moving`),_status)
 }
     }
     

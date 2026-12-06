@@ -2616,6 +2616,15 @@ impl Editor {
         self.run(PhoneHost::pause)
     }
 
+    /// Whether the timeline is sliding under a finger or a fling. While it
+    /// is, [`Self::present_frame`] shows a clip's last decoded picture
+    /// instead of waiting for a far jump to decode, so the strip's reads do
+    /// not stand behind it. Set false when the motion ends, then present
+    /// again for the exact picture. Does not wait for the editor.
+    pub fn set_moving(&self, moving: bool) -> Result<(), EditorError> {
+        self.post(move |host| host.set_moving(moving))
+    }
+
     /// Move the playhead to `time_us`, held inside the project. Playing
     /// goes on from there. It does not wait for the editor: a scrub sends
     /// one each screen frame and must not stand behind a picture being

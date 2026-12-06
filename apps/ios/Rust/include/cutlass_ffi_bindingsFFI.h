@@ -619,6 +619,11 @@ void uniffi_cutlass_ffi_bindings_fn_method_editor_recover_audio(uint64_t ptr, Ru
 void uniffi_cutlass_ffi_bindings_fn_method_editor_redo(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_RELEASE_PREVIEW
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_RELEASE_PREVIEW
+void uniffi_cutlass_ffi_bindings_fn_method_editor_release_preview(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_REMOVE
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_REMOVE
 void uniffi_cutlass_ffi_bindings_fn_method_editor_remove(uint64_t ptr, RustBuffer clip_id, RustCallStatus *_Nonnull out_status
@@ -722,6 +727,11 @@ void uniffi_cutlass_ffi_bindings_fn_method_editor_set_linkage_enabled(uint64_t p
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_MASK_TEXT
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_MASK_TEXT
 void uniffi_cutlass_ffi_bindings_fn_method_editor_set_mask_text(uint64_t ptr, RustBuffer clip_id, int8_t color, uint32_t index, RustBuffer text, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_MOVING
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_MOVING
+void uniffi_cutlass_ffi_bindings_fn_method_editor_set_moving(uint64_t ptr, int8_t moving, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_OPACITY
@@ -2780,6 +2790,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_redo(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_RELEASE_PREVIEW
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_RELEASE_PREVIEW
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_release_preview(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_REMOVE
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_REMOVE
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_remove(void
@@ -2903,6 +2919,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_set_linkage_enabled(
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_MASK_TEXT
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_MASK_TEXT
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_set_mask_text(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_MOVING
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_MOVING
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_set_moving(void
     
 );
 #endif

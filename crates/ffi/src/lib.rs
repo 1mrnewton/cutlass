@@ -200,6 +200,9 @@ pub struct PhoneHost {
     project: Project,
     commands: Commands,
     player: PhonePlayer,
+    /// The timeline is sliding under a finger or a fling: pictures do not
+    /// wait for decoding, as in play. See [`Self::set_moving`].
+    moving: bool,
     cache: ResourceCache,
     preview: Preview,
     strip: Strip,
@@ -257,6 +260,7 @@ impl PhoneHost {
             project,
             commands,
             player: PhonePlayer::new(),
+            moving: false,
             cache,
             preview: Preview::new(),
             strip: Strip::default(),
@@ -403,6 +407,16 @@ impl PhoneHost {
     pub fn pause(&mut self) {
         self.player.pause();
         self.strip.set_paused(false);
+    }
+
+    /// While `moving`, the timeline slides under a finger or a fling and
+    /// [`Self::present`] shows a clip's last decoded picture instead of
+    /// waiting for the one asked for, as in play: a far jump decodes for
+    /// hundreds of milliseconds, and everything else the editor is asked
+    /// (the strip's ruler and filmstrips) waited behind it. Set it false
+    /// when the motion ends and present again for the exact picture.
+    pub fn set_moving(&mut self, moving: bool) {
+        self.moving = moving;
     }
 
     /// Move the playhead, held inside the cut. Playing goes on from there.
@@ -830,7 +844,7 @@ impl PhoneHost {
         let time = self.shown_time(time);
         let session = self.commands.session();
         let root = self.project.root();
-        let patient = !self.player.is_playing();
+        let patient = !self.player.is_playing() && !self.moving;
         self.preview
             .present(session, root, &self.faces, time, patient)
     }

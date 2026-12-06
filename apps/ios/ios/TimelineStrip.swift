@@ -753,6 +753,7 @@ struct TimelineStrip: View {
                     } else {
                         model.stopCoast()
                         model.pause()
+                        model.startMoving()
                         dragStart = model.playheadUs
                     }
                 }

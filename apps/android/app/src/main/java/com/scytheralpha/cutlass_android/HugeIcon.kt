@@ -29,11 +29,17 @@ fun HugeIcon(
 ) {
     val context = LocalContext.current
     val id = remember(name) {
-        context.resources.getIdentifier(assetName(name), "drawable", context.packageName)
+        iconIds.getOrPut(name) { context.resources.getIdentifier(assetName(name), "drawable", context.packageName) }
     }
     val painter = if (id != 0) painterResource(id) else ColorPainter(Color.Transparent)
     Icon(painter, contentDescription = null, modifier = modifier.size(size), tint = tint)
 }
+
+/**
+ * Drawable ids by icon name, found once for the whole app: looking one up
+ * by name is slow, and a panel opening asks for a dozen at once.
+ */
+private val iconIds = HashMap<String, Int>()
 
 /** `textVideo` becomes `icon_text_video`, as in `cutlass_icons::asset_name`. */
 fun assetName(name: String): String = buildString {

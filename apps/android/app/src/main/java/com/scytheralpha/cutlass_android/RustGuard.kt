@@ -47,19 +47,47 @@ object RustGuard {
     private fun watchLooper() {
         if (looperWatched) return
         looperWatched = true
-        var began = 0L
         Looper.getMainLooper().setMessageLogging(
             Printer { line ->
                 if (line.startsWith(">>>>> Dispatching")) {
                     began = SystemClock.elapsedRealtimeNanos()
                 } else if (line.startsWith("<<<<< Finished") && began != 0L) {
                     val ms = (SystemClock.elapsedRealtimeNanos() - began) / 1e6
+                    began = 0L
                     if (ms > longest) longest = ms
                     if (ms > 32) Log.d(TAG, "main thread busy %.1f ms".format(ms))
                 }
             },
         )
+        watchStalls()
     }
+
+    /** When the current main-thread message began, or 0 between messages. */
+    @Volatile private var began = 0L
+
+    /**
+     * Look at the main thread every 25 ms and, once a message has run past
+     * [STALL_MS], log where it is, once per message: a long wait that is
+     * not a Rust call (a heavy composition, a file read) names itself.
+     */
+    private fun watchStalls() {
+        val main = Looper.getMainLooper().thread
+        Thread({
+            var reported = 0L
+            while (true) {
+                Thread.sleep(25)
+                val start = began
+                if (start == 0L || start == reported) continue
+                if ((SystemClock.elapsedRealtimeNanos() - start) / 1e6 < STALL_MS) continue
+                reported = start
+                val stall = Throwable("main thread past $STALL_MS ms, at")
+                stall.stackTrace = main.stackTrace
+                Log.d(TAG, "main thread stall", stall)
+            }
+        }, "cutlass-stall-watch").apply { isDaemon = true }.start()
+    }
+
+    private const val STALL_MS = 150
 
     /**
      * Log how a panel opened: the time from its first composition to the

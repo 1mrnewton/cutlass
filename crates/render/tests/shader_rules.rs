@@ -49,7 +49,10 @@ fn parameter_lists(source: &str) -> Vec<(String, String)> {
             break;
         };
         if open < close {
-            lists.push((rest[..open].trim().to_owned(), rest[open + 1..close].to_owned()));
+            lists.push((
+                rest[..open].trim().to_owned(),
+                rest[open + 1..close].to_owned(),
+            ));
         }
     }
     lists

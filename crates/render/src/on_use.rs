@@ -18,6 +18,9 @@ pub(crate) struct OnUse<T> {
     value: OnceLock<T>,
     took: OnceLock<Duration>,
     build: Build<T>,
+    /// For a group a frame can draw without: whether it may be built,
+    /// decided once by [`crate::guard`].
+    guarded: Option<OnceLock<bool>>,
 }
 
 impl<T> OnUse<T> {
@@ -27,7 +30,39 @@ impl<T> OnUse<T> {
             value: OnceLock::new(),
             took: OnceLock::new(),
             build: Box::new(build),
+            guarded: None,
         }
+    }
+
+    /// A group a frame can draw without, built under [`crate::guard`]: when
+    /// its build killed the process twice in a row it is never built, and
+    /// [`Self::ready`] gives `None`.
+    pub(crate) fn guarded(
+        name: &'static str,
+        build: impl Fn() -> T + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            guarded: Some(OnceLock::new()),
+            ..Self::new(name, build)
+        }
+    }
+
+    /// The value, built now if nothing has, or `None` for a guarded group
+    /// that is turned off.
+    pub(crate) fn ready(&self) -> Option<&T> {
+        if let Some(value) = self.value.get() {
+            return Some(value);
+        }
+        let Some(decided) = &self.guarded else {
+            return Some(self.get());
+        };
+        let allowed = *decided.get_or_init(|| crate::guard::Guard::new(self.name).allows());
+        if !allowed {
+            return None;
+        }
+        let value = self.get();
+        crate::guard::Guard::new(self.name).built();
+        Some(value)
     }
 
     /// The value, built now if nothing has built it.

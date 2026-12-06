@@ -134,9 +134,18 @@ impl Strip {
         pixel_size: f64,
         height: f64,
     ) -> Option<PhoneFilm> {
-        self.tiles(draft, project, readers, Some(id), from, to, pixel_size, height)
-            .into_iter()
-            .next()
+        self.tiles(
+            draft,
+            project,
+            readers,
+            Some(id),
+            from,
+            to,
+            pixel_size,
+            height,
+        )
+        .into_iter()
+        .next()
     }
 
     #[allow(clippy::too_many_arguments)]

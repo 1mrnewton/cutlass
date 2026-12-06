@@ -1590,6 +1590,7 @@ pub fn start(root: String) -> Result<(), EditorError> {
     cutlass_ffi::start_log(&home.logs()).map_err(|error| EditorError::Failed {
         message: error.to_string(),
     })?;
+    cutlass_ffi::guard_gpu_pipelines(&home.gpu_checks());
     cutlass_ffi::warm_up_gpu();
     Ok(())
 }

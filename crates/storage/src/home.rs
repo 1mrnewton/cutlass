@@ -98,6 +98,14 @@ impl Home {
         self.root.join(CACHE)
     }
 
+    /// Marks of GPU pipeline builds under way, kept across launches so a
+    /// build that kills the process is not tried forever (under the cache,
+    /// so clearing it tries every one again).
+    #[must_use]
+    pub fn gpu_checks(&self) -> PathBuf {
+        self.cache().join("GPU")
+    }
+
     /// Timeline stretches drawn ahead for the preview, inside the cache.
     #[must_use]
     pub fn renders(&self) -> PathBuf {

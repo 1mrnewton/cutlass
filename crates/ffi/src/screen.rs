@@ -81,12 +81,12 @@ impl<T> Latest<T> {
 
 #[cfg(any(target_vendor = "apple", target_os = "android"))]
 mod view;
-#[cfg(any(target_vendor = "apple", target_os = "android"))]
-pub use view::{View, ViewScreen};
 #[cfg(target_vendor = "apple")]
 pub use view::LayerScreen;
 #[cfg(target_os = "android")]
 pub use view::WindowScreen;
+#[cfg(any(target_vendor = "apple", target_os = "android"))]
+pub use view::{View, ViewScreen};
 
 /// A screen for tests: it draws what it is shown into a canvas of its own
 /// and keeps the bytes, read back by the test, not by the preview.

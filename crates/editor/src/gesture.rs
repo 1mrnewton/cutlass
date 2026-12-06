@@ -226,7 +226,8 @@ fn clamp_trim(
     let start = segment.target.start.0;
     let end = segment.target.end().0;
     let mut time = time.0;
-    if let Some((earliest, latest)) = media_window(draft, segment) {
+    let window = media_window(draft, segment);
+    if let Some((earliest, latest)) = window {
         match edge {
             TrimEdge::Start => time = time.max(earliest),
             TrimEdge::End => time = time.min(latest),
@@ -238,7 +239,14 @@ fn clamp_trim(
             if !packed && let Some(limit) = previous_end(track, segment) {
                 time = time.max(limit);
             }
-            time = time.max(0).min(end.saturating_sub(1));
+            // On a packed row the start may reach before 0 or the clip
+            // before: the session keeps the clip's place and the row packs
+            // again, so the first clip can show earlier footage. Only the
+            // footage bounds it, so without a known window it stays at 0.
+            if !packed || window.is_none() {
+                time = time.max(0);
+            }
+            time = time.min(end.saturating_sub(1));
         }
         TrimEdge::End => {
             if !packed && let Some(limit) = next_start(track, segment) {
@@ -252,8 +260,9 @@ fn clamp_trim(
 
 /// Earliest timeline start and latest timeline end the source can show.
 ///
-/// The start cannot reveal media before the source origin. The end cannot
-/// pass the material. A clip played backward has the two the other way
+/// The start cannot reveal media before the source origin, and may land
+/// before 0, which only a packed row allows. The end cannot pass the
+/// material. A clip played backward has the two the other way
 /// round. A missing source, a missing duration, or a curve
 /// leaves both edges to the caller.
 fn media_window(draft: &Draft, segment: &Segment) -> Option<(i64, i64)> {
@@ -266,9 +275,8 @@ fn media_window(draft: &Draft, segment: &Segment) -> Option<(i64, i64)> {
         // How long the clip can be with one edge held: its start grows
         // into the material after its source, its end back to the origin.
         let longest = |room: i64| largest_duration(room, speed);
-        let earliest = longest(material.saturating_sub(source.start.0)).map_or(start, |duration| {
-            end.saturating_sub(duration).clamp(0, start)
-        });
+        let earliest = longest(material.saturating_sub(source.start.0))
+            .map_or(start, |duration| end.saturating_sub(duration).min(start));
         let latest = longest(source.start.0.saturating_add(source.duration.0))
             .map_or(end, |duration| start.saturating_add(duration).max(end));
         return Some((earliest, latest));
@@ -278,7 +286,7 @@ fn media_window(draft: &Draft, segment: &Segment) -> Option<(i64, i64)> {
         .0
         .checked_neg()
         .and_then(|min_mapped| smallest_delta(min_mapped, speed))
-        .map_or(start, |delta| start.saturating_add(delta).clamp(0, start));
+        .map_or(start, |delta| start.saturating_add(delta).min(start));
     let room = material.saturating_sub(source.start.0);
     let latest = largest_duration(room, speed)
         .map_or(end, |duration| start.saturating_add(duration).max(end));
@@ -1133,6 +1141,29 @@ mod tests {
         let segment = &session.draft().tracks[0].segments[0];
         assert_eq!(segment.target, TimeRange::new(0, 2_000_000));
         assert_eq!(segment.source_range, Some(TimeRange::new(0, 4_000_000)));
+    }
+
+    #[test]
+    fn the_first_packed_clip_grows_its_start_into_earlier_footage() {
+        // 1 s of footage before the clip, which sits at the row's start.
+        let mut draft = Draft::empty("D");
+        draft.config.maintrack_adsorb = true;
+        draft.materials.videos.push(video("media", 4_000_000));
+        let mut segment = Segment::new("a", "media", TimeRange::new(0, 2_000_000));
+        segment.source_range = Some(TimeRange::new(1_000_000, 2_000_000));
+        draft.tracks[0].segments.push(segment);
+        let plan = trim_gesture(&draft, &trim_at("a", TrimEdge::Start, -5e6, 0)).unwrap();
+        assert_eq!(plan.time, Micros(-1_000_000));
+        // The row packs from 0 again, with the earlier second shown.
+        let mut session = Session::open(draft.clone());
+        session.apply(0, &[plan.request()]).unwrap();
+        let segment = &session.draft().tracks[0].segments[0];
+        assert_eq!(segment.target, TimeRange::new(0, 3_000_000));
+        assert_eq!(segment.source_range, Some(TimeRange::new(0, 3_000_000)));
+        // Off the magnet the start still stops at 0.
+        draft.config.maintrack_adsorb = false;
+        let plan = trim_gesture(&draft, &trim_at("a", TrimEdge::Start, -5e6, 0)).unwrap();
+        assert_eq!(plan.time, Micros(0));
     }
 
     #[test]

@@ -20,7 +20,13 @@ pub fn trim(
     let backward = current.plays_backward(&draft.materials);
     apply_edge(&mut next, edge, time, speed, backward)?;
     within_media(draft, &next, edge, backward)?;
-    if !super::magnet::packs(draft.config.maintrack_adsorb, &draft.tracks[track_index]) {
+    if super::magnet::packs(draft.config.maintrack_adsorb, &draft.tracks[track_index]) {
+        // The packed row sets every start, so only the length and the
+        // footage change: the clip keeps its place in the order, and its
+        // start may reach before the row's start or the clip before it,
+        // which is how the first clip shows earlier footage.
+        next.target.start = current.target.start;
+    } else {
         ensure_clear(&draft.tracks[track_index], &next, segment_id)?;
     }
     draft.tracks[track_index].segments[segment_index] = next;
@@ -273,5 +279,97 @@ mod tests {
             .apply(0, &[trim(TrimEdge::Start, 2_500_000)])
             .unwrap();
         assert_eq!(range(&session), Some(TimeRange::new(1_500_000, 1_500_000)));
+    }
+
+    /// The magnet on, with two clips packed on the main row: `a` shows 1 s
+    /// to 3 s of a 4 s video from 0, and `b` 3 s to 4 s of it from 2 s.
+    fn packed() -> Session {
+        let mut draft = Draft::empty("D");
+        draft.config.maintrack_adsorb = true;
+        draft.tracks[0].id = "main".into();
+        draft.materials.videos.push(MaterialVideo {
+            id: "v".into(),
+            duration: Micros(4_000_000),
+            ..MaterialVideo::default()
+        });
+        let mut session = Session::open(draft);
+        let mut a = Segment::new("a", "v", TimeRange::new(0, 2_000_000));
+        a.source_range = Some(TimeRange::new(1_000_000, 2_000_000));
+        let mut b = Segment::new("b", "v", TimeRange::new(2_000_000, 1_000_000));
+        b.source_range = Some(TimeRange::new(3_000_000, 1_000_000));
+        let place = |segment: Segment| Request::Place {
+            track_id: "main".into(),
+            segment: Box::new(segment),
+        };
+        session.apply(0, &[place(a), place(b)]).unwrap();
+        session
+    }
+
+    fn spans(session: &Session) -> Vec<(String, TimeRange, Option<TimeRange>)> {
+        session.draft().tracks[0]
+            .segments
+            .iter()
+            .map(|segment| {
+                (
+                    segment.id.to_string(),
+                    segment.target.clone(),
+                    segment.source_range.clone(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_first_packed_clip_shows_earlier_footage_from_the_row_start() {
+        let mut session = packed();
+        session
+            .apply(1, &[trim(TrimEdge::Start, -1_000_000)])
+            .unwrap();
+        assert_eq!(
+            spans(&session),
+            [
+                (
+                    "a".into(),
+                    TimeRange::new(0, 3_000_000),
+                    Some(TimeRange::new(0, 3_000_000))
+                ),
+                (
+                    "b".into(),
+                    TimeRange::new(3_000_000, 1_000_000),
+                    Some(TimeRange::new(3_000_000, 1_000_000))
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_packed_start_reaching_past_the_clip_before_keeps_the_order() {
+        let mut session = packed();
+        session
+            .apply(
+                1,
+                &[Request::Trim {
+                    segment_id: "b".into(),
+                    edge: TrimEdge::Start,
+                    // Before the start of `a`, which once took `b` ahead.
+                    time: Micros(-500_000),
+                }],
+            )
+            .unwrap();
+        assert_eq!(
+            spans(&session),
+            [
+                (
+                    "a".into(),
+                    TimeRange::new(0, 2_000_000),
+                    Some(TimeRange::new(1_000_000, 2_000_000))
+                ),
+                (
+                    "b".into(),
+                    TimeRange::new(2_000_000, 3_500_000),
+                    Some(TimeRange::new(500_000, 3_500_000))
+                ),
+            ]
+        );
     }
 }

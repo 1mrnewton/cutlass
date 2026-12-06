@@ -8,11 +8,24 @@ fn halve(uv: vec2<f32>) -> vec4<f32> {
         + fetch(uv + vec2<f32>(-d.x, d.y)) + fetch(uv + vec2<f32>(d.x, d.y))) * 0.25;
 }
 
-// `picture`, smaller than the one drawn, at `uv` through a cubic B-spline:
-// four bilinear samples, so no seam of its texels shows when it is
-// brought up to size.
-fn bspline(picture: texture_2d<f32>, uv: vec2<f32>) -> vec4<f32> {
-    let dims = vec2<f32>(textureDimensions(picture));
+// `source`, or `other` when `from_other`, at `at` with no mip. Helpers pick
+// the global by a flag rather than taking a texture argument: some GPU
+// drivers' shader compilers crash on textures passed to functions.
+fn sample_either(from_other: bool, at: vec2<f32>) -> vec4<f32> {
+    if (from_other) {
+        return textureSampleLevel(other, linear_sampler, at, 0.0);
+    }
+    return textureSampleLevel(source, linear_sampler, at, 0.0);
+}
+
+// The picture (`source`, or `other` when `from_other`), smaller than the one
+// drawn, at `uv` through a cubic B-spline: four bilinear samples, so no seam
+// of its texels shows when it is brought up to size.
+fn bspline(from_other: bool, uv: vec2<f32>) -> vec4<f32> {
+    var dims = vec2<f32>(textureDimensions(source));
+    if (from_other) {
+        dims = vec2<f32>(textureDimensions(other));
+    }
     let p = uv * dims - vec2<f32>(0.5);
     let i = floor(p);
     let f = p - i;
@@ -26,13 +39,13 @@ fn bspline(picture: texture_2d<f32>, uv: vec2<f32>) -> vec4<f32> {
     let g1 = w2 + w3;
     let low = (i - vec2<f32>(1.0) + w1 / g0 + vec2<f32>(0.5)) / dims;
     let high = (i + vec2<f32>(1.0) + w3 / g1 + vec2<f32>(0.5)) / dims;
-    return (textureSampleLevel(picture, linear_sampler, vec2<f32>(low.x, low.y), 0.0) * g0.x
-        + textureSampleLevel(picture, linear_sampler, vec2<f32>(high.x, low.y), 0.0) * g1.x) * g0.y
-        + (textureSampleLevel(picture, linear_sampler, vec2<f32>(low.x, high.y), 0.0) * g0.x
-        + textureSampleLevel(picture, linear_sampler, vec2<f32>(high.x, high.y), 0.0) * g1.x) * g1.y;
+    return (sample_either(from_other, vec2<f32>(low.x, low.y)) * g0.x
+        + sample_either(from_other, vec2<f32>(high.x, low.y)) * g1.x) * g0.y
+        + (sample_either(from_other, vec2<f32>(low.x, high.y)) * g0.x
+        + sample_either(from_other, vec2<f32>(high.x, high.y)) * g1.x) * g1.y;
 }
 
 // The picture read, smaller than the one drawn, brought up to its size.
 fn smooth_up(uv: vec2<f32>) -> vec4<f32> {
-    return bspline(source, uv);
+    return bspline(false, uv);
 }

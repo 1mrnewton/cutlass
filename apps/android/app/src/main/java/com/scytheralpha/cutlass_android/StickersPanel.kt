@@ -91,20 +91,27 @@ val shapeList: List<ShapeChoice> by lazy { shapeChoices() }
 /** The shipped sticker sets, the shelf's categories. */
 private val stickerSetList: List<String> by lazy { stickerSets() }
 
+/**
+ * Run `change` as one edit, then select the clip it made. Rust's answer is
+ * only used in `then`, so this holds when edits are queued off the main
+ * thread: there the body becomes `edit(then = { added -> ... }, change = change)`.
+ */
+private fun EditorModel.addThenSelect(change: (uniffi.cutlass_ffi_bindings.Editor) -> String) {
+    var added: String? = null
+    edit { added = change(it) }
+    added?.let { selectedClip = it }
+}
+
 /** Put a sticker at the playhead and select it. */
 fun EditorModel.addSticker(id: String) {
     val at = playheadUs
-    var added: String? = null
-    edit { added = it.addSticker(id, at) }
-    added?.let { selectedClip = it }
+    addThenSelect { it.addSticker(id, at) }
 }
 
 /** Put a shape at the playhead and select it. */
 fun EditorModel.addShape(id: String) {
     val at = playheadUs
-    var added: String? = null
-    edit { added = it.addShape(id, at) }
-    added?.let { selectedClip = it }
+    addThenSelect { it.addShape(id, at) }
 }
 
 /** Your own stickers, kept for every project. */
@@ -114,9 +121,7 @@ fun EditorModel.ownStickers(): List<OwnStickerChoice> =
 /** Put one of your own stickers at the playhead and select it. */
 fun EditorModel.addOwnSticker(fileName: String) {
     val at = playheadUs
-    var added: String? = null
-    edit { added = it.addOwnSticker(fileName, at) }
-    added?.let { selectedClip = it }
+    addThenSelect { it.addOwnSticker(fileName, at) }
 }
 
 /** Forget one of your own stickers; hands back the ones left. */

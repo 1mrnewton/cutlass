@@ -692,6 +692,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "cutlass-ai"
+version = "0.8.0"
+dependencies = [
+ "cutlass-audio",
+ "cutlass-codec",
+ "cutlass-download",
+ "cutlass-encode",
+ "cutlass-engine",
+ "cutlass-eval",
+ "cutlass-logger",
+ "cutlass-model",
+ "cutlass-store",
+ "cutlass-transcription",
+ "cutlass-vision",
+]
+
+[[package]]
 name = "cutlass-aiff"
 version = "0.8.0"
 dependencies = [

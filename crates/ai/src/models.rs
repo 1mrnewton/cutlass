@@ -1,0 +1,258 @@
+//! The AI tools' models a device downloads: each one's folder in `Models`,
+//! where it comes from, and getting it.
+//!
+//! Every file comes from its authors' own release at a fixed revision and
+//! is checked against a pinned SHA-256 by `cutlass-download`, as the speech
+//! model is. A stopped download keeps its pieces and the next one goes on
+//! from them. All are under licences the core may ship (BSD, MIT,
+//! Apache-2.0).
+
+use std::path::{Path, PathBuf};
+
+use cutlass_download::{ModelFile, fetch_model};
+use cutlass_vision::{
+    BEATS_WEIGHTS, DENOISE_WEIGHTS, DEPTH_WEIGHTS, ENHANCE_WEIGHTS, INTERPOLATE_ARCHIVE,
+    INTERPOLATE_WEIGHTS,
+};
+
+/// A model one of the AI tools loads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AiModel {
+    /// Real-ESRGAN's realesr-general-x4v3 (BSD-3-Clause): Enhance quality.
+    Enhance,
+    /// FastDVDnet (MIT): Reduce image noise.
+    Denoise,
+    /// RIFE v4.26 (MIT): Optical flow.
+    Interpolate,
+    /// Depth Anything V2 Small (Apache-2.0): Relight and Auto reframe.
+    Depth,
+    /// Beat This!'s small model (MIT): Auto beats.
+    Beats,
+}
+
+const ENHANCE: ModelFile = ModelFile {
+    folder: "enhance",
+    file: ENHANCE_WEIGHTS,
+    url: "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/\
+          realesr-general-x4v3.pth",
+    sha256: "8dc7edb9ac80ccdc30c3a5dca6616509367f05fbc184ad95b731f05bece96292",
+    bytes: 4_885_111,
+};
+
+const DENOISE: ModelFile = ModelFile {
+    folder: "denoise",
+    file: DENOISE_WEIGHTS,
+    url: "https://raw.githubusercontent.com/m-tassano/fastdvdnet/\
+          c8fdf6182a0340e89dd18f5df25b47337cbede6f/model_clipped_noise.pth",
+    sha256: "8118974ac7defaa5037f73caf87e0cb53efcfa49ae77d55c05ab187f59e55949",
+    bytes: 9_971_551,
+};
+
+/// RIFE's author publishes v4.26 as an archive; the weights are taken out
+/// of it once it is in ([`cutlass_vision::prepare_interpolate`]).
+const INTERPOLATE: ModelFile = ModelFile {
+    folder: "interpolate",
+    file: INTERPOLATE_ARCHIVE,
+    url: "https://huggingface.co/hzwer/RIFE/resolve/\
+          01fdc7e97404120c243c3ea7b427046e5dc7643e/RIFEv4.26_0921.zip",
+    sha256: "1fa9b9cda3d9b8c3e301359e2595960902f97bf926c08598b0e9957a3f3f760e",
+    bytes: 22_869_906,
+};
+
+/// The `model.safetensors` published for `transformers`, saved under the
+/// name the vision crate reads.
+const DEPTH: ModelFile = ModelFile {
+    folder: "relight",
+    file: DEPTH_WEIGHTS,
+    url: "https://huggingface.co/depth-anything/Depth-Anything-V2-Small-hf/resolve/\
+          5426e4f0f36572d16453bbda7a8389317b1bef99/model.safetensors",
+    sha256: "3152477ce0d8d6978d76b995120de97cb5b928701fd0f817769f59e249a16b70",
+    bytes: 99_173_660,
+};
+
+const BEATS: ModelFile = ModelFile {
+    folder: "beats",
+    file: BEATS_WEIGHTS,
+    url: "https://cloud.cp.jku.at/public.php/dav/files/7ik4RrBKTS273gp/small0.ckpt",
+    sha256: "6074be2c4d490c5f6101fcc374a1ec72ae93456e23bb6019783b849f5dc7d47b",
+    bytes: 8_451_101,
+};
+
+impl AiModel {
+    /// Every model, in the order the tools list them.
+    pub const ALL: [Self; 5] = [
+        Self::Enhance,
+        Self::Denoise,
+        Self::Interpolate,
+        Self::Depth,
+        Self::Beats,
+    ];
+
+    /// The file downloaded for it.
+    #[must_use]
+    pub const fn download(self) -> ModelFile {
+        match self {
+            Self::Enhance => ENHANCE,
+            Self::Denoise => DENOISE,
+            Self::Interpolate => INTERPOLATE,
+            Self::Depth => DEPTH,
+            Self::Beats => BEATS,
+        }
+    }
+
+    /// Its folder inside `Models`.
+    #[must_use]
+    pub const fn folder(self) -> &'static str {
+        self.download().folder
+    }
+
+    /// The file it loads from its folder.
+    #[must_use]
+    pub const fn weights(self) -> &'static str {
+        match self {
+            Self::Enhance => ENHANCE_WEIGHTS,
+            Self::Denoise => DENOISE_WEIGHTS,
+            Self::Interpolate => INTERPOLATE_WEIGHTS,
+            Self::Depth => DEPTH_WEIGHTS,
+            Self::Beats => BEATS_WEIGHTS,
+        }
+    }
+
+    /// The tools that use it, as the user knows them.
+    #[must_use]
+    pub const fn tools(self) -> &'static str {
+        match self {
+            Self::Enhance => "Enhance quality",
+            Self::Denoise => "Reduce image noise",
+            Self::Interpolate => "Optical flow",
+            Self::Depth => "Relight and Auto reframe",
+            Self::Beats => "Auto beats",
+        }
+    }
+
+    /// Its folder in the `Models` folder `models`.
+    #[must_use]
+    pub fn dir(self, models: &Path) -> PathBuf {
+        models.join(self.folder())
+    }
+
+    /// Whether it is in the `Models` folder `models`, ready to load.
+    #[must_use]
+    pub fn ready(self, models: &Path) -> bool {
+        self.dir(models).join(self.weights()).is_file()
+    }
+
+    /// What to ask before it downloads.
+    #[must_use]
+    pub fn question(self) -> String {
+        let megabytes = self.download().bytes.div_ceil(1_000_000);
+        format!(
+            "{} needs a model of {megabytes} MB. Download it now? It is kept on this device.",
+            self.tools()
+        )
+    }
+
+    /// Download it into the `Models` folder `models` and make it ready.
+    /// `cancelled` is asked about ten times a second, and stops the
+    /// download when it says yes, keeping what came in; `fraction` hears
+    /// how much is in, 0 to 1. Slow: call it off the interface's thread.
+    ///
+    /// # Errors
+    ///
+    /// Why it stopped or failed.
+    pub fn fetch(
+        self,
+        models: &Path,
+        cancelled: &dyn Fn() -> bool,
+        fraction: &dyn Fn(f32),
+    ) -> Result<(), String> {
+        if self.ready(models) {
+            return Ok(());
+        }
+        let file = fetch_model(&self.download(), models, cancelled, fraction)?;
+        if self == Self::Interpolate {
+            cutlass_vision::prepare_interpolate(&file, &self.dir(models))
+                .map_err(|error| error.to_string())?;
+        }
+        if self.ready(models) {
+            Ok(())
+        } else {
+            Err(format!("the {} model did not land", self.tools()))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_model_has_its_own_folder_and_a_pinned_https_download() {
+        let mut folders: Vec<&str> = AiModel::ALL.iter().map(|model| model.folder()).collect();
+        folders.sort_unstable();
+        folders.dedup();
+        assert_eq!(folders.len(), AiModel::ALL.len());
+        for model in AiModel::ALL {
+            let download = model.download();
+            assert!(download.url.starts_with("https://"), "{model:?}");
+            assert!(!download.url.contains(' '), "{model:?}");
+            assert_eq!(download.sha256.len(), 64, "{model:?}");
+            assert!(download.bytes > 1_000_000, "{model:?}");
+            // Only the archive is saved under another name than it loads.
+            assert_eq!(
+                download.file == model.weights(),
+                model != AiModel::Interpolate,
+                "{model:?}"
+            );
+        }
+        // The desktop's debug builds and tests find them under these names.
+        assert_eq!(AiModel::Depth.folder(), "relight");
+        assert_eq!(AiModel::Beats.folder(), "beats");
+    }
+
+    #[test]
+    fn a_model_is_ready_only_once_its_weights_are_in_its_folder() {
+        let models = std::env::temp_dir().join(format!("cutlass-ai-models-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&models);
+        assert!(!AiModel::Enhance.ready(&models));
+        let dir = AiModel::Enhance.dir(&models);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("realesr-general-x4v3.pth.partial"), b"half").unwrap();
+        assert!(!AiModel::Enhance.ready(&models));
+        std::fs::write(dir.join(ENHANCE_WEIGHTS), b"weights").unwrap();
+        assert!(AiModel::Enhance.ready(&models));
+        // A ready model is not fetched again: nothing is asked of the web.
+        assert!(AiModel::Enhance.fetch(&models, &|| true, &|_| {}).is_ok());
+        assert!(!AiModel::Interpolate.ready(&models));
+        std::fs::remove_dir_all(&models).unwrap();
+    }
+
+    #[test]
+    fn the_question_names_the_tool_and_its_size() {
+        assert_eq!(
+            AiModel::Depth.question(),
+            "Relight and Auto reframe needs a model of 100 MB. Download it now? \
+             It is kept on this device."
+        );
+        assert!(AiModel::Enhance.question().contains("5 MB"));
+    }
+
+    /// Downloads every model from its source and checks it loads: run with
+    /// `cargo test -p cutlass-ai fetches_every_model -- --ignored`.
+    #[test]
+    #[ignore = "downloads about 145 MB"]
+    fn fetches_every_model() {
+        let models = std::env::temp_dir().join(format!("cutlass-ai-fetch-{}", std::process::id()));
+        for model in AiModel::ALL {
+            model.fetch(&models, &|| false, &|_| {}).unwrap();
+            assert!(model.ready(&models), "{model:?}");
+        }
+        let cpu = cutlass_vision::Compute::Cpu;
+        cutlass_vision::Interpolator::load(&AiModel::Interpolate.dir(&models), cpu).unwrap();
+        cutlass_vision::Enhancer::load(&AiModel::Enhance.dir(&models), cpu).unwrap();
+        cutlass_vision::Denoiser::load(&AiModel::Denoise.dir(&models), cpu).unwrap();
+        cutlass_vision::DepthModel::load(&AiModel::Depth.dir(&models), cpu).unwrap();
+        cutlass_vision::BeatModel::load(&AiModel::Beats.dir(&models), cpu).unwrap();
+        std::fs::remove_dir_all(&models).unwrap();
+    }
+}

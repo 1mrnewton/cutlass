@@ -4,6 +4,7 @@ members = [
     "apps/desktop",
     "crates/agent",
     "crates/agent-cloud",
+    "crates/ai",
     "crates/audio",
     "crates/captions",
     "crates/codec",

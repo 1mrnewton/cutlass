@@ -15,6 +15,8 @@ use crate::StorageError;
 const PROJECTS: &str = "Projects";
 const TEMPLATES: &str = "Templates";
 const CACHE: &str = "Cache";
+/// Filmstrip thumbnails kept between runs, inside the cache.
+pub const THUMBNAILS: &str = "Thumbnails";
 const RENDERS: &str = "Renders";
 const UPDATES: &str = "Updates";
 const DOWNLOADS: &str = "Downloads";
@@ -96,6 +98,13 @@ impl Home {
     #[must_use]
     pub fn cache(&self) -> PathBuf {
         self.root.join(CACHE)
+    }
+
+    /// Filmstrip thumbnails kept between runs, inside the cache, so a
+    /// project opened again shows its filmstrips without decoding them.
+    #[must_use]
+    pub fn thumbnails(&self) -> PathBuf {
+        self.cache().join(THUMBNAILS)
     }
 
     /// Marks of GPU pipeline builds under way, kept across launches so a

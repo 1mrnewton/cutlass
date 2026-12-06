@@ -255,6 +255,7 @@ impl PhoneHost {
         limit: u64,
     ) -> Result<Self, FfiError> {
         let commands = Commands::open(project.draft().clone(), project.stored_linkage());
+        let thumbnails = cache.join(cutlass_storage::THUMBNAILS);
         let cache = ResourceCache::open(bundle, cache, limit)?;
         Ok(Self {
             project,
@@ -263,7 +264,7 @@ impl PhoneHost {
             moving: false,
             cache,
             preview: Preview::new(),
-            strip: Strip::default(),
+            strip: Strip::kept_in(thumbnails),
             faces: shipped_faces(FaceTable::default()),
             live: None,
             mask_live: None,
@@ -1616,6 +1617,13 @@ impl PhoneHost {
     #[must_use]
     pub fn thumb(&self, key: &str) -> Option<Picture> {
         self.strip.thumb(key)
+    }
+
+    /// The pictures of the tiles named in `keys` that are stored, each with
+    /// its name, in one call.
+    #[must_use]
+    pub fn thumbs(&self, keys: &[String]) -> Vec<(String, Picture)> {
+        self.strip.thumbs(keys)
     }
 
     /// Remove one clip. Its dependents go with it when linkage follow is on.

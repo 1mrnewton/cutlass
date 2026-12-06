@@ -206,6 +206,9 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     /** Filmstrip pictures by tile key. */
     val thumbs = mutableStateMapOf<String, ImageBitmap>()
 
+    /** The held pictures' sizes and order of use, for dropping the oldest. */
+    internal val thumbLedger = ThumbLedger()
+
     data class Notice(val text: String, val id: String = UUID.randomUUID().toString())
 
     /** The faces text can be set in, as Rust found them. */
@@ -260,6 +263,10 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     private data class StripWindow(val from: Long, val to: Long, val pixelSize: Double, val edit: Int)
 
     private var stripWindow: StripWindow? = null
+
+    /** The tiles of the window last read, and the zoom and cut `films` and `ticks` were laid out at. */
+    private var readFilm = emptyMap<String, List<Tile>>()
+    private var layoutOf: Pair<Double, Int>? = null
 
     /** Counts the project's changes, so a panel showing a clip rereads it. */
     var edits by mutableIntStateOf(0)
@@ -1460,7 +1467,8 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         val wideFrom = (playheadUs - 3 * reach).coerceAtLeast(0)
         val wideTo = playheadUs + 3 * reach
         val size = pixelSize
-        stripWindow = StripWindow(wideFrom, wideTo, size, edits)
+        val edit = edits
+        stripWindow = StripWindow(wideFrom, wideTo, size, edit)
         stripReading = true
         rust.send({ queue ->
             val editor = queue.editor
@@ -1472,8 +1480,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         }) { read ->
             stripReading = false
             read.onSuccess { (ruler, film, wave) ->
-                ticks = ruler
-                films = film
+                keepLayout(size, edit, ruler, film)
                 waves = wave
                 fetchThumbs()
             }.onFailure {
@@ -1487,24 +1494,94 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         }
     }
 
-    /** Fetch the stored pictures not yet held. While some are still being decoded, read the tiles again shortly. */
-    private fun fetchThumbs() {
+    /**
+     * Fetch the stored pictures of `tiles` not yet held, all in one call, and
+     * keep the least recently shown within [THUMB_BYTES]: the tiles in `shown`
+     * are never dropped. Pictures scrolled away stay, so a part of the cut
+     * visited before shows at once.
+     */
+    internal fun fetchThumbs(tiles: List<Tile>, fetching: MutableSet<String>, shown: Collection<String>) {
+        // A read marks the shown tiles as the most recently used.
+        for (key in shown) thumbLedger.use[key]
+        trimThumbs(shown)
         val editor = offMain ?: return
-        val tiles = films.values.flatten()
-        val wanted = tiles.filter { it.ready && thumbs[it.key] == null && it.key !in fetching }
-        for (tile in wanted) {
-            val key = tile.key
-            fetching += key
-            scope.launch {
-                val image = withContext(Dispatchers.Default) {
-                    runCatching { editor.thumb(key)?.bitmap() }.getOrNull()
-                }
-                fetching -= key
-                if (image != null) thumbs[key] = image
+        val wanted = tiles.filter { it.ready && thumbs[it.key] == null && it.key !in fetching }.map { it.key }.distinct()
+        if (wanted.isEmpty()) return
+        fetching += wanted
+        scope.launch {
+            val pictures = withContext(Dispatchers.Default) {
+                runCatching { editor.thumbs(wanted).mapNotNull { named -> named.frame.bitmap()?.let { named.key to it } } }
+                    .getOrDefault(emptyList())
+            }
+            fetching -= wanted.toSet()
+            for ((key, image) in pictures) {
+                thumbs[key] = image
+                val bytes = image.width * image.height * 4
+                thumbLedger.use.put(key, bytes)?.let { thumbLedger.bytes -= it }
+                thumbLedger.bytes += bytes
+            }
+            trimThumbs(shown)
+        }
+    }
+
+    /** Drop the least recently shown pictures past [THUMB_BYTES], never one of `shown`. */
+    private fun trimThumbs(shown: Collection<String>) {
+        if (thumbLedger.bytes <= THUMB_BYTES) return
+        val keep = shown.toHashSet()
+        val entries = thumbLedger.use.entries.iterator()
+        while (thumbLedger.bytes > THUMB_BYTES && entries.hasNext()) {
+            val (key, bytes) = entries.next()
+            if (key in keep) continue
+            entries.remove()
+            thumbLedger.bytes -= bytes
+            thumbs.remove(key)
+        }
+    }
+
+    /**
+     * Lay the window just read over the ticks and tiles already laid out at
+     * the same zoom and cut, so a part of the cut seen before draws at once
+     * when the strip comes back to it: the next window read waits its turn
+     * on the editor thread, behind a picture being decoded, for up to a
+     * second where it takes 5 to 15 ms.
+     */
+    private fun keepLayout(size: Double, edit: Int, ruler: List<Tick>, film: Map<String, List<Tile>>) {
+        readFilm = film
+        val same = layoutOf == Pair(size, edit) && films.values.sumOf { it.size } + ticks.size < MAX_LAID_OUT
+        layoutOf = Pair(size, edit)
+        if (!same) {
+            ticks = ruler
+            films = film
+            return
+        }
+        ticks = if (ruler.isEmpty()) {
+            ticks
+        } else {
+            val from = ruler.first().timeUs
+            val to = ruler.last().timeUs
+            (ticks.filter { it.timeUs < from || it.timeUs > to } + ruler).sortedBy { it.timeUs }
+        }
+        val laid = films.toMutableMap()
+        for ((id, tiles) in film) {
+            val old = laid[id]
+            laid[id] = if (old.isNullOrEmpty() || tiles.isEmpty()) {
+                tiles.ifEmpty { old.orEmpty() }
+            } else {
+                val from = tiles.first().left
+                val to = tiles.last().let { it.left + it.width }
+                (old.filter { it.left + it.width <= from + 0.5 || it.left >= to - 0.5 } + tiles).sortedBy { it.left }
             }
         }
-        // About 180 KB a tile at the worker's height.
-        if (thumbs.size > 300) thumbs.clear()
+        films = laid
+    }
+
+    /** Fetch the stored pictures not yet held. While some are still being decoded, read the tiles again shortly. */
+    private fun fetchThumbs() {
+        // The window last read, not all that is laid out: a tile kept from
+        // an earlier read may say it is not ready long after it is.
+        val tiles = readFilm.values.flatten()
+        val shown = tiles.map { it.key }
+        fetchThumbs(tiles, fetching, shown)
         stripRetry?.cancel()
         if (tiles.any { !it.ready } || waves.values.any { !it.ready }) {
             stripRetry = scope.launch {
@@ -1801,6 +1878,18 @@ data class Fade(val inUs: Long, val outUs: Long)
 val Clip.endUs: Long get() = startUs + durationUs
 
 fun Clip.covers(time: Long): Boolean = time in startUs until endUs
+
+/** Bytes of filmstrip pictures held to draw, past which the least recently shown go. */
+private const val THUMB_BYTES = 64L shl 20
+
+/** Ticks and tiles kept laid out past the window read, before starting over from the window. */
+private const val MAX_LAID_OUT = 6000
+
+/** What the held filmstrip pictures weigh, kept beside [EditorModel.thumbs]. */
+class ThumbLedger {
+    val use = LinkedHashMap<String, Int>(64, 0.75f, true)
+    var bytes = 0L
+}
 
 /** The premultiplied RGBA bytes as an image, or null when the size and bytes disagree. */
 fun Frame.bitmap(): ImageBitmap? {

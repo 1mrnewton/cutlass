@@ -8,7 +8,7 @@
 //! way, through the code the desktop draws its waves with.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use cutlass_editor::{Zoom, ZoomBounds, ruler_ticks};
 use cutlass_eval::ReaderFactory;
@@ -96,11 +96,24 @@ pub fn zoom(draft: &Draft, pixel_size: f64, factor: f64, lane_width: f64) -> f64
 #[derive(Default)]
 pub struct Strip {
     thumbnails: Option<Thumbnails>,
+    /// Where thumbnails are kept between runs; only in memory with none.
+    kept: Option<PathBuf>,
     pub(crate) keys: HashMap<String, ThumbKey>,
     waveforms: Option<Waveforms>,
 }
 
 impl Strip {
+    /// A strip that keeps its thumbnails under `folder` between runs, as
+    /// the desktop does, so a project opened again shows its filmstrips
+    /// without decoding them.
+    #[must_use]
+    pub fn kept_in(folder: PathBuf) -> Self {
+        Self {
+            kept: Some(folder),
+            ..Self::default()
+        }
+    }
+
     /// The tiles of every picture clip that meets `from` to `to`, each tile
     /// `height` points tall. Pictures not stored yet are asked for, the
     /// nearest first.
@@ -163,9 +176,13 @@ impl Strip {
         if !pixel_size.is_finite() || pixel_size <= 0.0 || to.0 < from.0 {
             return Vec::new();
         }
-        let thumbnails = self
-            .thumbnails
-            .get_or_insert_with(|| Thumbnails::start(readers.clone(), || {}));
+        let kept = self.kept.clone();
+        let thumbnails = self.thumbnails.get_or_insert_with(|| {
+            let cache = kept.map(|folder| -> Box<dyn cutlass_engine::ThumbCache> {
+                Box::new(cutlass_playback::FilmCache::new(folder))
+            });
+            Thumbnails::start_with(readers.clone(), cache, || {})
+        });
         let mut asks = Vec::new();
         let mut films = Vec::new();
         for track in draft
@@ -223,6 +240,16 @@ impl Strip {
         }
         thumbnails.want(asks);
         films
+    }
+
+    /// The stored pictures of the tiles named in `keys`, each with its name;
+    /// names not stored yet are left out. One call for a window's tiles,
+    /// where one each stood in line behind the preview's pictures.
+    #[must_use]
+    pub fn thumbs(&self, keys: &[String]) -> Vec<(String, Picture)> {
+        keys.iter()
+            .filter_map(|key| self.thumb(key).map(|picture| (key.clone(), picture)))
+            .collect()
     }
 
     /// The stored picture a tile named, or `None` before it is stored or for

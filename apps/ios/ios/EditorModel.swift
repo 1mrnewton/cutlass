@@ -196,6 +196,10 @@ final class EditorModel {
     private var edgeSpeed: Double = 0
     /// The window the ticks and tiles cover, and the edit they were read for.
     private var stripWindow: (from: Int64, to: Int64, pixelSize: Double, edit: Int)?
+    /// The tiles of the window last read, and the zoom and cut `films` and
+    /// `ticks` were laid out at.
+    private var readFilm: [String: [Tile]] = [:]
+    private var layoutOf: (size: Double, edit: Int)?
     /// Counts the project's changes, so a panel showing a clip rereads it.
     private(set) var edits = 0
     private var stripRetry: Task<Void, Never>?
@@ -1680,8 +1684,7 @@ final class EditorModel {
                 case let .success(read):
                     let films = Dictionary(read.films.map { ($0.clipId, $0.tiles) }, uniquingKeysWith: { a, _ in a })
                     let waves = Dictionary(read.waves.map { ($0.clipId, $0) }, uniquingKeysWith: { a, _ in a })
-                    if self.ticks != read.ticks { self.ticks = read.ticks }
-                    if self.films != films { self.films = films }
+                    self.keepLayout(size: size, edit: edit, ruler: read.ticks, film: films)
                     if self.waves != waves { self.waves = waves }
                     self.fetchThumbs()
                 case let .failure(error):
@@ -1690,6 +1693,44 @@ final class EditorModel {
             }
         }
     }
+
+    /// Lay the window just read over the ticks and tiles already laid out
+    /// at the same zoom and cut, so a part of the cut seen before draws at
+    /// once when the strip comes back to it: the next window read waits its
+    /// turn on the editor thread, behind a picture being decoded, for up to
+    /// a second where it takes 5 to 15 ms.
+    private func keepLayout(size: Double, edit: Int, ruler: [Tick], film: [String: [Tile]]) {
+        readFilm = film
+        let laidOut = films.values.reduce(0) { $0 + $1.count } + ticks.count
+        let same = layoutOf.map { $0.size == size && $0.edit == edit } == true && laidOut < Self.maxLaidOut
+        layoutOf = (size, edit)
+        guard same else {
+            if ticks != ruler { ticks = ruler }
+            if films != film { films = film }
+            return
+        }
+        if let first = ruler.first, let last = ruler.last {
+            let kept = ticks.filter { $0.timeUs < first.timeUs || $0.timeUs > last.timeUs }
+            let merged = (kept + ruler).sorted { $0.timeUs < $1.timeUs }
+            if ticks != merged { ticks = merged }
+        }
+        var laid = films
+        for (id, tiles) in film {
+            guard let old = laid[id], !old.isEmpty, let first = tiles.first, let last = tiles.last else {
+                if !tiles.isEmpty || laid[id] == nil { laid[id] = tiles }
+                continue
+            }
+            let from = first.left
+            let to = last.left + last.width
+            let kept = old.filter { $0.left + $0.width <= from + 0.5 || $0.left >= to - 0.5 }
+            laid[id] = (kept + tiles).sorted { $0.left < $1.left }
+        }
+        if films != laid { films = laid }
+    }
+
+    /// Ticks and tiles kept laid out past the window read, before starting
+    /// over from the window.
+    private static let maxLaidOut = 6000
 
     /// While an edge of `clip` is dragged to `timeUs`, read the clip's tiles
     /// as the trim would leave it, so the frames follow the finger. One read
@@ -1744,21 +1785,38 @@ final class EditorModel {
     /// decoded, read the tiles again shortly.
     private func fetchThumbs() {
         guard let editor else { return }
-        let tiles = Array(films.values.joined()) + (trimFilm?.tiles ?? [])
-        let wanted = tiles.filter { $0.ready && thumbs[$0.key] == nil && !fetching.contains($0.key) }
-        for tile in wanted {
-            fetching.insert(tile.key)
-            let key = tile.key
+        // The window last read, not all that is laid out: a tile kept from an
+        // earlier read may say it is not ready long after it is.
+        let tiles = Array(readFilm.values.joined()) + (trimFilm?.tiles ?? [])
+        let shown = tiles.map(\.key)
+        // A read marks the shown tiles as the most recently used.
+        for key in shown { touchThumb(key) }
+        trimThumbs(keeping: Set(shown))
+        var seen = Set<String>()
+        let wanted = tiles.filter { tile in
+            tile.ready && seen.insert(tile.key).inserted && thumbs[tile.key] == nil
+                && !fetching.contains(tile.key)
+        }.map(\.key)
+        if !wanted.isEmpty {
+            fetching.formUnion(wanted)
+            // One call for the window's pictures, where one each stood in
+            // line behind the preview's.
             Task.detached(priority: .utility) {
-                let image = (try? editor.thumb(key: key))??.image
+                let pictures = ((try? editor.thumbs(keys: wanted)) ?? []).compactMap { named in
+                    named.frame.image.map { (named.key, $0) }
+                }
                 await MainActor.run {
-                    self.fetching.remove(key)
-                    if let image { self.thumbs[key] = image }
+                    self.fetching.subtract(wanted)
+                    for (key, image) in pictures {
+                        self.thumbs[key] = image
+                        self.thumbBytes += image.bytesPerRow * image.height - (self.thumbSizes[key] ?? 0)
+                        self.thumbSizes[key] = image.bytesPerRow * image.height
+                        self.touchThumb(key)
+                    }
+                    self.trimThumbs(keeping: Set(shown))
                 }
             }
         }
-        // About 180 KB a tile at the worker's height.
-        if thumbs.count > 300 { thumbs.removeAll() }
         stripRetry?.cancel()
         if tiles.contains(where: { !$0.ready }) || waves.values.contains(where: { !$0.ready }) {
             stripRetry = Task { [weak self] in
@@ -1772,6 +1830,37 @@ final class EditorModel {
 
     /// The half width the strip last drew at, for a retry.
     var lastHalfWidth: Double = 0
+
+    /// Bytes of filmstrip pictures held to draw, past which the least
+    /// recently shown go. Pictures scrolled away stay, so a part of the
+    /// cut visited before shows at once.
+    private static let thumbBudget = 64 << 20
+
+    /// Each held picture's bytes, and the keys from least to most recently
+    /// shown, with their total.
+    private var thumbSizes: [String: Int] = [:]
+    private var thumbOrder: [String: Int] = [:]
+    private var thumbClock = 0
+    private var thumbBytes = 0
+
+    private func touchThumb(_ key: String) {
+        thumbClock += 1
+        thumbOrder[key] = thumbClock
+    }
+
+    /// Drop the least recently shown pictures past the budget, never one
+    /// of `shown`.
+    private func trimThumbs(keeping shown: Set<String>) {
+        guard thumbBytes > Self.thumbBudget else { return }
+        let oldest = thumbSizes.keys.filter { !shown.contains($0) }
+            .sorted { (thumbOrder[$0] ?? 0) < (thumbOrder[$1] ?? 0) }
+        for key in oldest {
+            guard thumbBytes > Self.thumbBudget else { break }
+            thumbBytes -= thumbSizes.removeValue(forKey: key) ?? 0
+            thumbOrder[key] = nil
+            thumbs[key] = nil
+        }
+    }
 
     // MARK: Picture
 

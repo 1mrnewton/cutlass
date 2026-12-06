@@ -65,6 +65,13 @@ pub struct Frame {
     pub rgba: Vec<u8>,
 }
 
+/// A filmstrip tile's picture with the name [`Editor::film`] gave it.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct NamedFrame {
+    pub key: String,
+    pub frame: Frame,
+}
+
 /// One screen frame of play: where the playhead went, whether play goes
 /// on, and the picture there.
 #[derive(Clone, Debug, uniffi::Record)]
@@ -3263,6 +3270,24 @@ impl Editor {
                 under_picture: wave.under_picture,
                 muted: wave.muted,
                 ready: wave.ready,
+            })
+            .collect())
+    }
+
+    /// The stored pictures of the tiles named in `keys`, each with its
+    /// name; names not stored yet are left out. One call for a window's
+    /// tiles, where one call each stood in line behind the preview.
+    pub fn thumbs(&self, keys: Vec<String>) -> Result<Vec<NamedFrame>, EditorError> {
+        let pictures = self.run(move |host| host.thumbs(&keys))?;
+        Ok(pictures
+            .into_iter()
+            .map(|(key, picture)| NamedFrame {
+                key,
+                frame: Frame {
+                    width: picture.width,
+                    height: picture.height,
+                    rgba: picture.rgba,
+                },
             })
             .collect())
     }

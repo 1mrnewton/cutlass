@@ -174,18 +174,5 @@ private fun EditorModel.readTrimFilm() {
 
 /** Fetch the stored pictures of a trim's tiles not yet held. */
 private fun EditorModel.fetchTrimThumbs(tiles: List<Tile>) {
-    val editor = offMain ?: return
-    val state = timeline
-    for (tile in tiles) {
-        val key = tile.key
-        if (!tile.ready || thumbs[key] != null || key in state.fetching) continue
-        state.fetching += key
-        state.scope.launch {
-            val image = withContext(Dispatchers.Default) {
-                runCatching { editor.thumb(key)?.bitmap() }.getOrNull()
-            }
-            state.fetching -= key
-            if (image != null) thumbs[key] = image
-        }
-    }
+    fetchThumbs(tiles, timeline.fetching, tiles.map { it.key })
 }

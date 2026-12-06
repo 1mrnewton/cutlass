@@ -1279,7 +1279,7 @@ impl Shell {
     /// so a project opened again shows its filmstrips without decoding
     /// them; a test keeps none unless it names a folder.
     pub fn start_thumbnails(&mut self, ready: impl Fn() + Send + 'static) {
-        let kept = (!cfg!(test)).then(|| Self::home().cache().join(FILM_CACHE_FOLDER));
+        let kept = (!cfg!(test)).then(|| Self::home().thumbnails());
         self.start_thumbnails_in(kept, ready);
     }
 
@@ -10213,9 +10213,6 @@ struct RunningJob {
     project: Option<PathBuf>,
     stopping: bool,
 }
-
-/// The folder of the Cutlass cache that holds filmstrip thumbnails.
-const FILM_CACHE_FOLDER: &str = "Thumbnails";
 
 /// The requests that point every material stored at `missing` at the file
 /// stored at `stored`, which probed as `probed`. A movie takes a movie, a

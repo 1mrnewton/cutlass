@@ -61,6 +61,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -149,8 +150,10 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
             if (keptPlayhead > 0) model.seek(keptPlayhead)
         }
     }
-    LaunchedEffect(model.playheadUs) {
-        if (restored) keptPlayhead = model.playheadUs
+    // Kept from a flow, not read in the screen's body, so the screen does
+    // not compose again on every frame while playing.
+    LaunchedEffect(model) {
+        snapshotFlow { model.playheadUs }.collect { if (restored) keptPlayhead = it }
     }
     var panel by remember { mutableStateOf<Panel?>(null) }
     // The bar shown while nothing is selected.

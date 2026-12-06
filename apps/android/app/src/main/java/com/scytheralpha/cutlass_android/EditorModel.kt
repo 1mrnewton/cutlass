@@ -118,6 +118,9 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
             }
         }
 
+    /** The clips picked with Multi-select, in the order picked; null when not picking. A tap on a clip adds or drops it. */
+    var picked by mutableStateOf<List<String>?>(null)
+
     /**
      * The selected picture clip's box on the canvas, as the picture on
      * screen shows it. Text and sound have none.

@@ -390,7 +390,7 @@ private fun ClipView(
                 detectTapGestures(
                     onTap = {
                         model.stopCoast()
-                        model.selectedClip = clip.id
+                        if (model.picked != null) model.togglePicked(clip.id) else model.selectedClip = clip.id
                     },
                 )
             }
@@ -399,7 +399,7 @@ private fun ClipView(
         ClipBlock(
             clip = clip,
             kind = lane.kind,
-            selected = selected,
+            selected = selected || model.picked?.contains(clip.id) == true,
             height = height,
             tiles = model.films[clip.id].orEmpty(),
             thumbs = model.thumbs,

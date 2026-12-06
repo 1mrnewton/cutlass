@@ -158,10 +158,15 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
     DisposableEffect(model) { onDispose { model.pause() } }
     // System back steps out one layer at a time: the open panel, then the
     // selection, then a sub bar. Only then does it leave for the projects.
-    BackHandler(enabled = panel != null || model.selectedClip != null || openBar != ToolBar.ROOT) {
+    BackHandler(
+        enabled = panel != null || model.selectedClip != null || model.picked != null ||
+            openBar != ToolBar.ROOT || model.compoundDepth > 0,
+    ) {
         when {
             panel != null -> panel = null
             model.selectedClip != null -> model.selectedClip = null
+            model.picked != null -> model.picked = null
+            model.compoundDepth > 0 && openBar == ToolBar.ROOT -> model.leaveCompound()
             else -> openBar = ToolBar.ROOT
         }
     }
@@ -219,6 +224,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
             // would leave the timeline one row tall.
             val controls: @Composable ColumnScope.() -> Unit = {
                 Transport(model) { panel = Panel.Graphs }
+                CompoundStrip(model)
                 TimelineStrip(
                     model = model,
                     onAdd = {
@@ -417,6 +423,7 @@ private fun Bottom(
         panel is Panel.Text -> "text:${panel.clip}"
         panel != null && panel !is Panel.Volume && panel !is Panel.Speed -> panel
         panel != null && selection != null -> panel
+        model.picked != null -> "picked"
         selectionBar != null -> selectionBar
         else -> "open:$openBar"
     }
@@ -447,6 +454,13 @@ private fun Bottom(
             panel == Panel.Mask && selection != null -> MaskPanel(model, done)
             panel == Panel.Basic && selection != null -> BasicPanel(model, selection.id, done)
             panel == Panel.Layers && selection != null -> LayersPanel(model, selection.id, done)
+            model.picked != null -> ToolBarView(
+                tools = toolBar(ToolBar.PICKED).map { tool ->
+                    if (tool.kind == ToolKind.DESELECT_ALL) tool.copy(label = "${tool.label} (${model.picked?.size ?: 0})") else tool
+                },
+                back = { model.picked = null },
+                tap = use,
+            )
             selectionBar != null -> ToolBarView(
                 tools = toolBar(selectionBar),
                 back = { model.selectedClip = null },
@@ -483,7 +497,12 @@ private fun useTool(
         ToolKind.VOLUME -> setPanel(Panel.Volume)
         ToolKind.SPEED -> setPanel(Panel.Speed)
         ToolKind.ANIMATIONS -> setPanel(Panel.Animations)
-        ToolKind.DELETE -> model.deleteClip()
+        ToolKind.DELETE -> if (model.picked != null) model.deletePicked() else model.deleteClip()
+        ToolKind.MULTI_SELECT -> model.startPicking()
+        ToolKind.DESELECT_ALL -> model.picked = null
+        ToolKind.COMPOUND -> model.compoundPicked()
+        ToolKind.OPEN_COMPOUND -> model.openCompound()
+        ToolKind.UNGROUP -> model.ungroupSelected()
         ToolKind.BASIC -> setPanel(Panel.Basic)
         ToolKind.LAYERS -> setPanel(Panel.Layers)
         ToolKind.ADD_TEXT -> setPanel(Panel.Text(null))
@@ -503,7 +522,7 @@ private fun useTool(
             model.maskTool = MaskTool.HANDLES
             setPanel(Panel.Mask)
         }
-        ToolKind.DUPLICATE -> model.selectedClip?.let(model::duplicate)
+        ToolKind.DUPLICATE -> if (model.picked != null) model.duplicatePicked() else model.selectedClip?.let(model::duplicate)
         ToolKind.ADD_OVERLAY -> pick(Pick.OVERLAY)
         ToolKind.IMPORT_SOUND -> pick(Pick.SOUND)
         ToolKind.VIDEO_EFFECTS -> setPanel(Panel.Effects)

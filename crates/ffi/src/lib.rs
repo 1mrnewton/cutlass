@@ -119,6 +119,10 @@ pub use project::Project;
 #[cfg(target_vendor = "apple")]
 pub use screen::LayerScreen;
 pub use screen::Screen;
+#[cfg(target_os = "android")]
+pub use screen::WindowScreen;
+#[cfg(any(target_vendor = "apple", target_os = "android"))]
+pub use screen::{View, ViewScreen};
 pub use shape::{PhoneShapeStyle, SHAPE_STYLE_RANGES, ShapeStyleChange, ShapeStyleRanges};
 pub use speech::{
     PhoneHearing, SPEECH_MODEL_QUESTION, download_speech_model, load_speech_model,

@@ -15,7 +15,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -62,7 +61,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -133,6 +131,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
     // The bar shown while nothing is selected.
     var openBar by remember { mutableStateOf(ToolBar.ROOT) }
     var exporting by remember { mutableStateOf(false) }
+    var fullScreen by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
     val picker = rememberLauncherForActivityResult(
@@ -153,7 +152,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
         }
     }
 
-    DisposableEffect(model) { onDispose { model.pause() } }
+    DisposableEffect(model) { onDispose { model.close() } }
     // System back steps out one layer at a time: the open panel, then the
     // selection, then a sub bar. Only then does it leave for the projects.
     BackHandler(enabled = panel != null || model.selectedClip != null || openBar != ToolBar.ROOT) {
@@ -216,7 +215,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
             // beside it on a phone held sideways, where a preview on top
             // would leave the timeline one row tall.
             val controls: @Composable ColumnScope.() -> Unit = {
-                Transport(model) { panel = Panel.Graphs }
+                Transport(model, openFullScreen = { fullScreen = true }) { panel = Panel.Graphs }
                 TimelineStrip(
                     model = model,
                     onAdd = {
@@ -258,6 +257,9 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
     if (exporting) {
         ExportSheet(model = model, name = project.name, onDismiss = { exporting = false })
     }
+    if (fullScreen) {
+        FullScreenPreview(model) { fullScreen = false }
+    }
 }
 
 /**
@@ -292,14 +294,7 @@ private fun Preview(
                     .aspectRatio(model.canvasAspect, matchHeightConstraintsFirst = canvasFirst)
                     .background(Color.Black),
             ) {
-                model.picture?.let {
-                    Image(
-                        it,
-                        contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
+                PreviewSurface(model, Modifier.fillMaxSize())
                 if (masking) {
                     MaskOverlay(model)
                 } else if (!model.isPlaying) {
@@ -320,7 +315,7 @@ private fun Preview(
  * is between two of its keyframes.
  */
 @Composable
-private fun Transport(model: EditorModel, openGraphs: () -> Unit) {
+private fun Transport(model: EditorModel, openFullScreen: () -> Unit, openGraphs: () -> Unit) {
     CompositionLocalProvider(LocalContentColor provides Color.White) {
         Box(
             Modifier
@@ -328,6 +323,10 @@ private fun Transport(model: EditorModel, openGraphs: () -> Unit) {
                 .padding(horizontal = 16.dp, vertical = 10.dp),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.alpha(if (model.hasClips) 1f else 0.4f)) {
+                    IconButton("fullScreen", "Full screen", size = 20, enabled = model.hasClips, onClick = openFullScreen)
+                }
+                Spacer(Modifier.width(10.dp))
                 Text(
                     clock(model.playheadUs) + " / " + clock(model.durationUs),
                     color = Color.White.copy(alpha = 0.7f),

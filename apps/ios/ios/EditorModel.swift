@@ -1088,7 +1088,7 @@ final class EditorModel {
     }
 
     /// What about the selected clip follows the playhead, as one read.
-    private struct AtPlayhead {
+    nonisolated private struct AtPlayhead {
         var stage: Stage?
         var keys: Keyframes?
         var state: ClipState?

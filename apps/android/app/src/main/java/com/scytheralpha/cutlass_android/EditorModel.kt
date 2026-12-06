@@ -914,24 +914,50 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         return true
     }
 
-    /** Place the clip being moved. Rust snaps it and keeps one undo step. */
+    /** A place for the clip being moved, from where the gesture began. */
+    private class StageMove(val shiftX: Double, val shiftY: Double, val pinch: Double, val turn: Double)
+
+    /** The newest place not yet sent, and whether one is on the queue. */
+    private var nextMove: StageMove? = null
+    private var moveSent = false
+
+    /**
+     * Place the clip being moved. Rust snaps it and keeps one undo step.
+     * One place is on the queue at a time and only the newest waits: a
+     * finger moves about 120 times a second and each place waits behind a
+     * frame drawn, so sending every one backed the queue up and the clip
+     * trailed the finger by up to two seconds on a Pixel 6 Pro. Each place
+     * counts from where the gesture began, so skipping one loses nothing.
+     */
     fun moveStage(shiftX: Double, shiftY: Double, pinch: Double, turn: Double) {
+        nextMove = StageMove(shiftX, shiftY, pinch, turn)
+        if (!moveSent) sendMove()
+    }
+
+    private fun sendMove() {
         val rust = rust ?: return
+        val move = nextMove ?: return
+        nextMove = null
+        moveSent = true
         val clip = selectedClip
         rust.send({ queue ->
-            if (queue.stageHeld) queue.editor.stageMove(shiftX, shiftY, pinch, turn) else null
+            if (queue.stageHeld) queue.editor.stageMove(move.shiftX, move.shiftY, move.pinch, move.turn) else null
         }) { moved ->
+            moveSent = false
             moved.onSuccess { box ->
-                if (box == null) return@onSuccess
-                placed = clip to box
-                draw()
+                if (box != null) {
+                    placed = clip to box
+                    draw()
+                }
             }.onFailure { show(it) }
+            sendMove()
         }
     }
 
-    /** End the preview gesture and save. */
+    /** End the preview gesture and save, after the last place. */
     fun endStage() {
         val queue = rust ?: return
+        sendMove()
         edit { _ ->
             if (queue.stageHeld) {
                 queue.stageHeld = false

@@ -1590,12 +1590,40 @@ impl Placed<'_> {
             Backdrop::Blur(radius) => (None, Some(*radius)),
             Backdrop::Image(_) => return None,
         };
-        let gpu = gpu_samples(self.source.decoded_at(time).ok()?)?;
-        let tone = yuv_tone(gpu.primaries, gpu.transfer, gpu.matrix, gpu.full_range)?;
-        let (width, height, samples) = (gpu.width, gpu.height, gpu.samples);
-        if width % 2 != 0 || height % 2 != 0 {
-            return None;
-        }
+        let (source, width, height) = match self.source.decoded_at(time).ok()? {
+            // A still is the RGBA its CPU path draws, converted once and
+            // kept by its source: placed on the GPU, a drag no longer
+            // reads it again for every canvas pixel each frame, up to 64
+            // reads a pixel for a picture larger than the canvas. Its
+            // blurred backdrop, relighting and matte cut stay the CPU's: an
+            // RGBA layer has no backdrop, and the GPU passes are checked
+            // against the CPU for video only.
+            DecodedFrame::Still(_) => {
+                if blur.is_some() || self.relight.is_some() || self.matte.is_some() {
+                    return None;
+                }
+                let Picture::Cpu(picture) = self.source.picture_at(time).ok()? else {
+                    return None;
+                };
+                let (width, height) = (picture.width(), picture.height());
+                (GpuSource::Rgba(picture), width, height)
+            }
+            frame => {
+                let gpu = gpu_samples(frame)?;
+                let tone = yuv_tone(gpu.primaries, gpu.transfer, gpu.matrix, gpu.full_range)?;
+                let (width, height, samples) = (gpu.width, gpu.height, gpu.samples);
+                if width % 2 != 0 || height % 2 != 0 {
+                    return None;
+                }
+                let source = GpuSource::Yuv {
+                    width,
+                    height,
+                    samples,
+                    tone,
+                };
+                (source, width, height)
+            }
+        };
         let display = self.source.display();
         let oriented = match display {
             DisplayQuarter::Zero | DisplayQuarter::Half => (width, height),
@@ -1617,12 +1645,6 @@ impl Placed<'_> {
             oriented,
             to_texture: gpu_turn(display, width, height),
             opacity: f64::from(self.transform.opacity) / 255.0,
-        };
-        let source = GpuSource::Yuv {
-            width,
-            height,
-            samples,
-            tone,
         };
         let mut layers: Vec<GpuLayer> = backdrop.into_iter().collect();
         let lit = self.lit_depth(time);

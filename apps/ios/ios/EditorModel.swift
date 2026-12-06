@@ -1131,25 +1131,43 @@ final class EditorModel {
     /// The move is sent without waiting; its box is read after it and shows
     /// with the picture drawn after it.
     func moveStage(shift: CGSize, pinch: Double, turn: Double) {
-        guard let rust else { return }
+        nextMove = (shift, pinch, turn)
+        if !moveSent { sendMove() }
+    }
+
+    /// The newest place not yet sent, from where the gesture began, and
+    /// whether one is on the queue. One place is on the queue at a time
+    /// and only the newest waits: each waits behind a frame drawn, so
+    /// sending every finger move backed the queue up and the clip trailed
+    /// the finger. Skipping one loses nothing.
+    private var nextMove: (shift: CGSize, pinch: Double, turn: Double)?
+    private var moveSent = false
+
+    private func sendMove() {
+        guard let rust, let move = nextMove else { return }
+        nextMove = nil
+        moveSent = true
         rust.send({ rust in
             guard rust.stageHeld else { return }
             try rust.editor.stageDrag(
-                shiftX: shift.width, shiftY: shift.height, pinch: pinch, turn: turn)
+                shiftX: move.shift.width, shiftY: move.shift.height, pinch: move.pinch, turn: move.turn)
         }, then: { [weak self] moved in
             guard let self else { return }
+            moveSent = false
             if case let .failure(error) = moved {
                 show(error)
-                return
+            } else {
+                refreshAtPlayhead()
+                draw()
             }
-            refreshAtPlayhead()
-            draw()
+            sendMove()
         })
     }
 
-    /// End the preview gesture and save.
+    /// End the preview gesture and save, after the last place.
     func endStage() {
         guard let rust else { return }
+        sendMove()
         edit { _ in
             guard rust.stageHeld else { return }
             rust.stageHeld = false

@@ -558,14 +558,18 @@ struct TimelineStrip: View {
             .onChanged { value in
                 guard case .second(true, let drag) = value else { return }
                 if reordering == nil {
+                    // The hold ends before the finger moves, so there is no
+                    // drag location yet: the squares gather on the middle of
+                    // the held clip's part on screen.
                     model.pause()
                     model.selectedClip = clip.id
-                    let x = drag?.startLocation.x ?? 0
+                    let x = shownMiddle(of: clip)
                     withAnimation(.easeOut(duration: 0.18)) {
                         reordering = (clip.id, x, x)
                     }
-                } else if let drag, let current = reordering {
-                    reordering = (current.id, current.pressX, drag.location.x)
+                } else if let current = reordering {
+                    let moved = drag.map { $0.location.x - $0.startLocation.x } ?? 0
+                    reordering = (current.id, current.pressX, current.pressX + moved)
                 }
             }
             .onEnded { _ in
@@ -580,6 +584,29 @@ struct TimelineStrip: View {
                     model.reorder(current.id, place: place)
                 }
             }
+    }
+
+    /// Where the held square starts: the middle of the part of `clip` inside
+    /// the strip, slid so the whole row of squares stays clear of the edges
+    /// and the add button when it fits.
+    private func shownMiddle(of clip: Clip) -> CGFloat {
+        let origin = stripWidth / 2 - x(model.playheadUs)
+        let left = max(origin + x(clip.startUs), 0)
+        let right = min(origin + x(clip.startUs + clip.durationUs), stripWidth)
+        var middle = right > left ? (left + right) / 2 : stripWidth / 2
+        guard let main = model.lanes.first(where: \.main),
+            let index = main.clips.firstIndex(where: { $0.id == clip.id })
+        else { return middle }
+        let step = square + 6
+        let margin: CGFloat = 8
+        let room = stripWidth - 60
+        let rowLeft = middle - CGFloat(index) * step - square / 2
+        let rowRight = rowLeft + CGFloat(main.clips.count) * step - 6
+        if rowRight > room - margin { middle -= rowRight - (room - margin) }
+        if middle - CGFloat(index) * step - square / 2 < margin {
+            middle = margin + CGFloat(index) * step + square / 2
+        }
+        return middle
     }
 
     /// The place the held clip lands in the order without it.
@@ -778,23 +805,23 @@ struct SquareClip: View {
     let thumbs: [String: CGImage]
 
     var body: some View {
-        Group {
-            if let key = tile?.key, let image = thumbs[key] {
-                Image(decorative: image, scale: 1)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-            } else {
-                Color(red: 30 / 255, green: 76 / 255, blue: 81 / 255)
-                    .overlay {
-                        Text(clip.name)
-                            .font(.system(size: 9))
-                            .foregroundStyle(.white.opacity(0.8))
-                            .lineLimit(2)
-                            .padding(3)
-                    }
+        // The square sets the size; a tall or wide frame fills it and is cut
+        // to it rather than spilling past.
+        Color(red: 30 / 255, green: 76 / 255, blue: 81 / 255)
+            .overlay {
+                if let key = tile?.key, let image = thumbs[key] {
+                    Image(decorative: image, scale: 1)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                } else {
+                    Text(clip.name)
+                        .font(.system(size: 9))
+                        .foregroundStyle(.white.opacity(0.8))
+                        .lineLimit(2)
+                        .padding(3)
+                }
             }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 6))
+            .clipShape(RoundedRectangle(cornerRadius: 6))
     }
 }
 

@@ -71,11 +71,12 @@ private val captionScope = MainScope()
  * the Captions tool asks first.
  */
 @Composable
-fun CaptionsChooser(model: EditorModel, close: () -> Unit) {
+fun CaptionsChooser(model: EditorModel, open: Boolean, close: () -> Unit) {
     val context = LocalContext.current
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) model.importCaptions(context, uri)
     }
+    if (!open) return
     AlertDialog(
         onDismissRequest = close,
         containerColor = Palette.panel,

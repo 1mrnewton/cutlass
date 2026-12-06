@@ -259,9 +259,8 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
             NoticeBanner(model, Modifier)
         }
     }
-    if (panel == Panel.CaptionsChoice) {
-        CaptionsChooser(model) { panel = null }
-    }
+    // Always here, so its file picker still hears the file after the question closes.
+    CaptionsChooser(model, open = panel == Panel.CaptionsChoice) { panel = null }
     if (model.askSpeechModel) {
         SpeechModelQuestion(model)
     }

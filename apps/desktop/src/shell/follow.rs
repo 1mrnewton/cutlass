@@ -424,34 +424,19 @@ impl Shell {
             ));
         };
         let draft = self.session_draft()?;
-        let Some(segment) = super::placed(draft, &tracking.segment_id).map(|(s, _)| s) else {
+        if super::placed(draft, &tracking.segment_id).is_none() {
             self.tracking = None;
             return Err(ShellError::Unavailable(
                 "the clip is not on the timeline".to_owned(),
             ));
-        };
-        let canvas = (
-            u32::try_from(draft.canvas_config.width.max(1)).unwrap_or(1),
-            u32::try_from(draft.canvas_config.height.max(1)).unwrap_or(1),
-        );
-        let mut corners = [(0.0, 0.0); 4];
-        for (corner, (x, y)) in corners.iter_mut().zip([
-            (low.0, low.1),
-            (high.0, low.1),
-            (high.0, high.1),
-            (low.0, high.1),
-        ]) {
-            *corner = cutlass_eval::clip_point(draft, segment, tracking.time, canvas, x, y)
-                .ok_or_else(|| ShellError::Unavailable("the clip is not drawn there".to_owned()))?;
         }
-        let (u, v) = corners
-            .iter()
-            .fold((0.0, 0.0), |s, p| (s.0 + p.0 / 4.0, s.1 + p.1 / 4.0));
-        if !((-1.0..=1.0).contains(&u) && (-1.0..=1.0).contains(&v)) {
-            return Err(ShellError::Unavailable(
-                "draw the box on the clip".to_owned(),
-            ));
-        }
+        let corners = cutlass_picks::track::box_corners(
+            draft,
+            &tracking.segment_id,
+            tracking.time,
+            (low, high),
+        )
+        .map_err(|refused| ShellError::Unavailable(refused.0))?;
         let fps = draft.fps;
         let with = tracking.with;
         if let Some(lock) = tracking.camera {
@@ -1187,29 +1172,13 @@ impl Shell {
     }
 }
 
-/// The box a new motion track starts with, where the item sits: a square
-/// a side as long as the item's shorter side, kept between an eighth and a
-/// third of the canvas's short side and inside the canvas, so it can be
-/// dragged onto the subject.
+/// The box a new motion track starts with, where the item sits:
+/// [`cutlass_picks::track::first_box`].
 fn first_box(stage: &cutlass_editor::StageBox, canvas: (f64, f64)) -> ((f64, f64), (f64, f64)) {
-    let short = canvas.0.min(canvas.1);
-    let own = stage.width.abs().min(stage.height.abs());
-    let side = if own.is_finite() {
-        own.clamp(short / 8.0, short / 3.0)
-    } else {
-        short / 5.0
-    };
-    let centre = |at: f64, side: f64| if at.is_finite() { at } else { side / 2.0 };
-    let stage_x = centre(stage.center_x, canvas.0);
-    let stage_y = centre(stage.center_y, canvas.1);
-    let half = side / 2.0;
-    let middle = (
-        stage_x.clamp(half, (canvas.0 - half).max(half)),
-        stage_y.clamp(half, (canvas.1 - half).max(half)),
-    );
-    (
-        (middle.0 - half, middle.1 - half),
-        (middle.0 + half, middle.1 + half),
+    cutlass_picks::track::first_box(
+        (stage.center_x, stage.center_y),
+        (stage.width, stage.height),
+        canvas,
     )
 }
 
@@ -1217,72 +1186,13 @@ fn nothing_selected() -> ShellError {
     ShellError::Unavailable("select a text, sticker or shape".to_owned())
 }
 
-/// The `video_tracking` record clip `id` lists.
-fn followed_record<'a>(draft: &'a Draft, id: &SegmentId) -> Option<&'a RawMaterial> {
-    let (segment, _) = super::placed(draft, id)?;
-    draft
-        .materials
-        .video_trackings
-        .iter()
-        .find(|raw| raw.kind == VIDEO_TRACKING && segment.extra_material_refs.contains(&raw.id))
-}
+pub(super) use cutlass_picks::track::record_path;
+use cutlass_picks::track::{canvas_size, followed_record, record_with};
 
-/// The video clip drawn nearest below clip `id` at `time`, in the order
-/// clips are drawn ([`cutlass_model::PaintLayers`]).
+/// The video clip drawn nearest below clip `id` at `time`.
 fn video_below(draft: &Draft, id: &SegmentId, time: Micros) -> Result<SegmentId, ShellError> {
-    let painted = cutlass_model::PaintLayers::of(draft);
-    let key = |t: usize, s: usize| painted.order(t, s);
-    let mut own = None;
-    for (t, track) in draft.tracks.iter().enumerate() {
-        if let Some(s) = track.segments.iter().position(|segment| &segment.id == id) {
-            own = Some((t, s));
-        }
-    }
-    let (t, s) =
-        own.ok_or_else(|| ShellError::Unavailable("the clip is not on the timeline".to_owned()))?;
-    if !matches!(
-        draft.tracks[t].kind,
-        TrackType::Text | TrackType::Sticker | TrackType::Video
-    ) {
-        return Err(ShellError::Unavailable(
-            "only a text, sticker or shape can follow".to_owned(),
-        ));
-    }
-    let on = |segment: &cutlass_model::Segment| {
-        (segment.target.start.0..segment.target.end().0).contains(&time.0)
-    };
-    if !on(&draft.tracks[t].segments[s]) {
-        return Err(ShellError::Unavailable(
-            "move the playhead onto the clip".to_owned(),
-        ));
-    }
-    let mine = key(t, s);
-    draft
-        .tracks
-        .iter()
-        .enumerate()
-        .filter(|(_, track)| track.kind == TrackType::Video)
-        .flat_map(|(ti, track)| {
-            track
-                .segments
-                .iter()
-                .enumerate()
-                .map(move |(si, seg)| (ti, si, seg))
-        })
-        .filter(|(ti, si, segment)| {
-            &segment.id != id
-                && on(segment)
-                && key(*ti, *si) < mine
-                && matches!(
-                    draft.materials.get(segment.material_id.as_str()),
-                    Some(MaterialRef::Video(video)) if video.kind != "photo"
-                )
-        })
-        .max_by_key(|(ti, si, _)| key(*ti, *si))
-        .map(|(_, _, segment)| segment.id.clone())
-        .ok_or_else(|| {
-            ShellError::Unavailable("put it over a video clip at the playhead".to_owned())
-        })
+    cutlass_picks::track::video_below(draft, id, time)
+        .map_err(|refused| ShellError::Unavailable(refused.0))
 }
 
 /// Which way to track a fix at `time` of a track anchored at `anchor`:
@@ -1322,46 +1232,6 @@ fn joined(old: &TrackPath, new: TrackPath, at: Micros, span: TrackSpan) -> Track
     }
 }
 
-/// What a `video_tracking` record's followers take from the target: both
-/// when it does not say.
-fn record_with(record: &RawMaterial) -> FollowWith {
-    let on = |key: &str| {
-        record
-            .fields
-            .get(key)
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(true)
-    };
-    FollowWith {
-        scale: on("enable_scale"),
-        distance: on("enable_relative_distance"),
-    }
-}
-
-/// A `video_tracking` record's path, in canvas units.
-pub(super) fn record_path(record: &RawMaterial) -> Option<TrackPath> {
-    let mode = match record.fields.get("tracker_type").and_then(|v| v.as_i64()) {
-        Some(1) => TrackMode::Plane,
-        _ => TrackMode::Object,
-    };
-    let samples = record
-        .fields
-        .get("path")?
-        .as_array()?
-        .iter()
-        .filter_map(|row| {
-            let row = row.as_array()?;
-            let time = Micros(row.first()?.as_i64()?);
-            let mut corners = [(0.0, 0.0); 4];
-            for (i, corner) in corners.iter_mut().enumerate() {
-                *corner = (row.get(1 + 2 * i)?.as_f64()?, row.get(2 + 2 * i)?.as_f64()?);
-            }
-            Some(TrackSample { time, corners })
-        })
-        .collect::<Vec<_>>();
-    (!samples.is_empty()).then_some(TrackPath { mode, samples })
-}
-
 /// `path` in canvas pixels on a `canvas`-sized canvas.
 fn pixels(path: &TrackPath, canvas: (f64, f64)) -> TrackedPath {
     let (w, h) = canvas;
@@ -1379,13 +1249,6 @@ fn pixels(path: &TrackPath, canvas: (f64, f64)) -> TrackedPath {
             })
             .collect(),
     }
-}
-
-fn canvas_size(draft: &Draft) -> (f64, f64) {
-    (
-        f64::from(draft.canvas_config.width.max(1)),
-        f64::from(draft.canvas_config.height.max(1)),
-    )
 }
 
 /// `path`, in canvas units, in clip `id`'s own frame over its span: where

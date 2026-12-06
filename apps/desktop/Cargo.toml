@@ -29,6 +29,7 @@ cutlass-audio = { path = "../../crates/audio", version = "0.8.0" }
 cutlass-speech = { path = "../../crates/speech", version = "0.8.0" }
 cutlass-transcription = { path = "../../crates/transcription", version = "0.8.0" }
 cutlass-vision = { path = "../../crates/vision", version = "0.8.0" }
+cutlass-picks = { path = "../../crates/picks", version = "0.8.0" }
 cutlass-font = { path = "../../crates/font", version = "0.8.0" }
 cutlass-icons = { path = "../../crates/icons", version = "0.8.0" }
 cutlass-agent = { path = "../../crates/agent", version = "0.8.0", features = ["script"] }

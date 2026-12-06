@@ -542,10 +542,13 @@ fn downloaded_weights_are_loaded_as_published() {
     std::fs::create_dir_all(&folder).unwrap();
     let download = folder.join(AUTO_DOWNLOAD.file);
     std::fs::copy(&published, &download).unwrap();
-    std::fs::write(folder.join(AUTO_CONVERTED), b"old").unwrap();
+    std::fs::write(folder.join("birefnet_lite.bpk"), b"old").unwrap();
     install_weights(&download, &folder, false).unwrap();
     assert!(download.exists(), "the download is the weights");
-    assert!(!folder.join(AUTO_CONVERTED).exists(), "the old file goes");
+    assert!(
+        !folder.join("birefnet_lite.bpk").exists(),
+        "the old file goes"
+    );
     assert!(load_matter(&folder, Compute::Cpu).is_ok());
     let _ = std::fs::remove_dir_all(&folder);
 }

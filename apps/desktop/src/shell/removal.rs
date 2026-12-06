@@ -18,12 +18,12 @@ use cutlass_eval::{RemoveAsk, removal_ask, removal_ask_with};
 use cutlass_model::{MaterialId, Micros, SegmentId};
 use cutlass_session::Request;
 use cutlass_store::find_removed;
-use cutlass_vision::{INPAINT_SOURCE, INPAINT_WEIGHTS, Inpainter, prepare_inpaint, remove_clip};
+use cutlass_vision::{INPAINT_WEIGHTS, Inpainter, remove_clip};
 
 use super::enhance::model_dir;
 use super::matting::{
-    FOLLOW_DOWNLOAD, FOLLOW_FOLDER, FOLLOW_WEIGHTS, PickRow, follow_model_here, install_weights,
-    load_follower, merge_pick, stopped_or,
+    FOLLOW_DOWNLOAD, FOLLOW_FOLDER, FOLLOW_WEIGHTS, PickRow, follow_model_here, load_follower,
+    merge_pick, stopped_or,
 };
 use super::speech_model::fetch_model;
 use super::{Landing, Shell, ShellError};
@@ -34,24 +34,8 @@ pub(crate) const REMOVE_JOB: &str = "AI remove";
 /// The model download's label.
 const REMOVE_MODEL_JOB: &str = "Download the AI remove models";
 
-/// The folder in `Models` holding the fill model.
-pub(super) const INPAINT_FOLDER: &str = "inpaint";
-
-/// big-lama as its authors publish it (Samsung AI Center, Apache-2.0),
-/// the zip of the checkpoint from the Hugging Face copy at a pinned
-/// commit, checked by its SHA-256. [`prepare_inpaint`] takes the generator
-/// out of it into [`INPAINT_WEIGHTS`], and the zip goes.
-pub(super) const INPAINT_DOWNLOAD: ModelFile = ModelFile {
-    folder: INPAINT_FOLDER,
-    file: INPAINT_SOURCE,
-    url: "https://huggingface.co/smartywu/big-lama/resolve/\
-          05cb2be7f8dbe6ca7c6e78f4fc827a4b2baaa4a9/big-lama.zip",
-    sha256: "f1b358ca24093b93a106183b98a3dea6e8ed09f3b43ea7251eb2c81e7b4575f6",
-    bytes: 381_428_720,
-};
-
-/// The fill model Cutlass used before LaMa, taken out once LaMa is ready.
-const OLD_INPAINT_WEIGHTS: &str = "migan_512_places2.pt";
+/// The folder in `Models` holding the fill model, and big-lama's download.
+pub(super) use cutlass_picks::models::{INPAINT_DOWNLOAD, INPAINT_FOLDER};
 
 /// Which tool the preview's picks and brush strokes go to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -390,13 +374,7 @@ impl Shell {
                 result = fetch_model(model, &root, progress).and_then(|published| {
                     progress.stage("Preparing the model");
                     let folder = root.join(model.folder);
-                    if model.folder == FOLLOW_FOLDER {
-                        install_weights(&published, &folder, true)
-                    } else {
-                        prepare_inpaint(&published, &folder).map_err(|error| error.to_string())?;
-                        let _ = std::fs::remove_file(folder.join(OLD_INPAINT_WEIGHTS));
-                        Ok(())
-                    }
+                    cutlass_picks::models::install(model, &published, &folder)
                 });
                 if result.is_err() {
                     break;

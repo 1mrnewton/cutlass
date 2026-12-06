@@ -189,6 +189,17 @@ struct TimelineStrip: View {
         return 240 + 960 * inside
     }
 
+    /// While the end of a main clip is dragged, how far what sits at `time`
+    /// or later on that row moves with it: the main row stays packed, as it
+    /// will be when the finger lifts.
+    private func pushed(at time: Int64, in lane: Lane) -> CGFloat {
+        guard lane.main, let trim = trimming, !trim.startEdge,
+              let held = lane.clips.first(where: { $0.id == trim.id }),
+              time >= held.endUs
+        else { return 0 }
+        return max(trim.dx + slid, 4 - x(held.durationUs))
+    }
+
     private func movingIn(_ lane: Lane) -> Bool {
         guard let id = moving?.id else { return false }
         return lane.clips.contains { $0.id == id }
@@ -208,7 +219,7 @@ struct TimelineStrip: View {
             if lane.main {
                 ForEach(model.cuts, id: \.outgoingId) { cut in
                     junction(cut)
-                        .offset(x: x(cut.atUs) - 11, y: (height - 22) / 2)
+                        .offset(x: x(cut.atUs) - 11 + pushed(at: cut.atUs, in: lane), y: (height - 22) / 2)
                 }
             }
             if lane.main && !lane.clips.isEmpty {
@@ -303,7 +314,7 @@ struct TimelineStrip: View {
         }
         .scaleEffect(moving?.id == clip.id ? 1.04 : 1)
         .shadow(radius: moving?.id == clip.id ? 6 : 0)
-        .offset(x: left + 1 + moved.width, y: moved.height)
+        .offset(x: left + 1 + moved.width + (trimming?.id == clip.id ? 0 : pushed(at: clip.startUs, in: lane)), y: moved.height)
         .onTapGesture {
             model.stopCoast()
             if model.picked != nil {

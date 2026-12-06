@@ -369,10 +369,13 @@ struct TimelineStrip: View {
             Capsule().fill(.black.opacity(0.45)).frame(width: 2, height: 16)
         }
         .contentShape(Rectangle().inset(by: -8))
+        // Measured in the strip, which stays put: the grip itself moves
+        // with the edge, and a drag read in its own space would feed that
+        // move back in and shake the edge. Pause once, at the start.
         .highPriorityGesture(
-            DragGesture(minimumDistance: 1)
+            DragGesture(minimumDistance: 1, coordinateSpace: .named("strip"))
                 .onChanged { drag in
-                    model.pause()
+                    if trimming == nil { model.pause() }
                     trimming = (clip.id, startEdge, drag.translation.width)
                 }
                 .onEnded { drag in

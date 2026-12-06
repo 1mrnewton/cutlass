@@ -26,6 +26,7 @@ mod compound;
 mod cover;
 mod effect;
 mod grade;
+mod picks;
 mod place;
 mod speed;
 mod stable;

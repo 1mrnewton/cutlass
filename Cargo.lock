@@ -1007,6 +1007,7 @@ name = "cutlass-ffi-bindings"
 version = "0.8.0"
 dependencies = [
  "cutlass-ffi",
+ "cutlass-logger",
  "uniffi",
 ]
 

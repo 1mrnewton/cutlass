@@ -15,7 +15,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -62,7 +61,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -153,7 +151,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
         }
     }
 
-    DisposableEffect(model) { onDispose { model.pause() } }
+    DisposableEffect(model) { onDispose { model.close() } }
     // System back steps out one layer at a time: the open panel, then the
     // selection, then a sub bar. Only then does it leave for the projects.
     BackHandler(enabled = panel != null || model.selectedClip != null || openBar != ToolBar.ROOT) {
@@ -292,14 +290,7 @@ private fun Preview(
                     .aspectRatio(model.canvasAspect, matchHeightConstraintsFirst = canvasFirst)
                     .background(Color.Black),
             ) {
-                model.picture?.let {
-                    Image(
-                        it,
-                        contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
+                PreviewSurface(model, Modifier.fillMaxSize())
                 if (masking) {
                     MaskOverlay(model)
                 } else if (!model.isPlaying) {

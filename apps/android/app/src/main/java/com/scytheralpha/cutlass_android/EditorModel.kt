@@ -368,9 +368,13 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
      * second, finger right being back in time. Rust steps the slowing.
      */
     fun coast(velocity: Double) {
-        stopCoast()
+        coasting?.cancel()
+        coasting = null
         var speed = flingStart(velocity)
-        if (speed == 0.0) return
+        if (speed == 0.0) {
+            stopMoving()
+            return
+        }
         coasting = scope.launch {
             var last = System.nanoTime()
             while (speed != 0.0 && isActive) {
@@ -381,7 +385,11 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
                 speed = step.velocity
                 val target = playheadUs - (step.distance / pixelSize).toLong()
                 seek(target)
-                if (target <= 0 || target >= durationUs) return@launch
+                if (target <= 0 || target >= durationUs) break
+            }
+            if (isActive) {
+                coasting = null
+                stopMoving()
             }
         }
     }
@@ -390,6 +398,30 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     fun stopCoast() {
         coasting?.cancel()
         coasting = null
+        stopMoving()
+    }
+
+    /** Whether Rust was told the timeline is sliding under a finger or a fling. */
+    private var moving = false
+
+    /**
+     * The timeline starts sliding under a finger: until [stopMoving], the
+     * preview shows a clip's last decoded picture instead of waiting for a
+     * far jump to decode, so the strip's ruler and filmstrips, read on the
+     * same Rust thread, keep up with a fast swipe.
+     */
+    fun startMoving() {
+        if (moving) return
+        moving = true
+        rust?.post { it.editor.setMoving(true) }
+    }
+
+    /** The slide ended: the preview waits for the exact picture again. */
+    fun stopMoving() {
+        if (!moving) return
+        moving = false
+        rust?.post { it.editor.setMoving(false) }
+        draw()
     }
 
     fun togglePlay() = if (isPlaying) pause() else play()

@@ -1215,8 +1215,12 @@ private suspend fun PointerInputScope.scrubAndZoom(model: EditorModel, state: St
                         tracker.addPosition(it.uptimeMillis, it.position)
                     }
                     model.coast((tracker.calculateVelocity().x / density).toDouble())
-                } else if (!taken && pinchFrom == null && scrollFrom == null && event.changes.none { it.isConsumed }) {
-                    model.selectedClip = null
+                } else {
+                    // A scrub a pinch took over ends here.
+                    model.stopMoving()
+                    if (!taken && pinchFrom == null && scrollFrom == null && event.changes.none { it.isConsumed }) {
+                        model.selectedClip = null
+                    }
                 }
                 break
             }
@@ -1251,6 +1255,7 @@ private suspend fun PointerInputScope.scrubAndZoom(model: EditorModel, state: St
                     scrollFrom = state.scrollY
                 } else {
                     model.pause()
+                    model.startMoving()
                     scrubFrom = model.playheadUs
                 }
             }

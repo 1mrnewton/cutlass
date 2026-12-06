@@ -539,7 +539,7 @@ impl EnhanceFrames {
         let held = self
             .media
             .decode_at(time, &self.range)
-            .map_err(|_| unreadable("could not be decoded"))?;
+            .map_err(|error| unreadable(&format!("could not be decoded: {error}")))?;
         let Ok(Picture::Cpu(picture)) = decoded_picture(&held.frame) else {
             return Err(unreadable("is not in memory"));
         };

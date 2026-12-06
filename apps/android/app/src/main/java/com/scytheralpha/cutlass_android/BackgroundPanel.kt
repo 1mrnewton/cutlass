@@ -70,6 +70,8 @@ fun BackgroundPanel(model: EditorModel, done: () -> Unit) {
     var tab by remember {
         mutableStateOf(if (model.background is Background.Blur) BackgroundFillTab.BLUR else BackgroundFillTab.COLOR)
     }
+    // holdStill: the blur tiles show the still at the playhead; call
+    // model.holdStill() on open and model.releaseStill() on close, as iOS does.
 
     PanelFrame(title = "Background", close = done) {
         BackgroundTabs(tab) { tab = it }

@@ -73,13 +73,14 @@ fun EditorModel.cut(): Cut? {
     return cuts().firstOrNull { it.outgoingId == outgoing }
 }
 
-/** Put transition `id` on the selected cut, or take it off for null. */
+/**
+ * Put transition `id` on the selected cut, or take it off for null. The
+ * panel plays the cut once the project reads back with it.
+ */
 fun EditorModel.setTransition(id: String?) {
     val outgoing = selectedCut ?: return
     pause()
     edit { if (id != null) it.setTransition(outgoing, id) else it.removeTransition(outgoing) }
-    // Play the cut so the transition shows.
-    cut()?.let { seek(maxOf(it.atUs - it.durationUs, 0)) }
 }
 
 fun EditorModel.setTransitionLength(us: Long) {
@@ -112,6 +113,19 @@ fun TransitionsPanel(model: EditorModel, done: () -> Unit) {
     var seconds by remember { mutableDoubleStateOf((cut?.durationUs ?: 0) / 1e6) }
     LaunchedEffect(cut?.durationUs) { cut?.durationUs?.let { seconds = it / 1e6 } }
     val shown = remember(category) { transitionList.filter { it.category == category } }
+    // Set by a tap, so the cut plays once the edit has landed, whether the
+    // edit ran at once or was queued.
+    var playCut by remember { mutableStateOf(false) }
+    LaunchedEffect(model.edits) {
+        if (playCut) {
+            playCut = false
+            cut?.let { model.seek(maxOf(it.atUs - it.durationUs, 0)) }
+        }
+    }
+    val pick = { id: String? ->
+        playCut = true
+        model.setTransition(id)
+    }
 
     PanelFrame(title = "Transitions", close = done) {
         Row(
@@ -149,7 +163,7 @@ fun TransitionsPanel(model: EditorModel, done: () -> Unit) {
                         description = "No transition",
                         chosen = !kept,
                         enabled = kept,
-                        tap = { model.setTransition(null) },
+                        tap = { pick(null) },
                     ) {
                         Box(
                             Modifier
@@ -164,7 +178,7 @@ fun TransitionsPanel(model: EditorModel, done: () -> Unit) {
                         name = transition.name,
                         description = transition.name,
                         chosen = cut?.transition == transition.id,
-                        tap = { model.setTransition(transition.id) },
+                        tap = { pick(transition.id) },
                     ) { LoopingVideo(transition.preview, Modifier.size(60.dp)) }
                 }
             }

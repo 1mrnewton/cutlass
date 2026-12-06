@@ -264,6 +264,10 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
 
     private var stripWindow: StripWindow? = null
 
+    /** The tiles of the window last read, and the zoom and cut `films` and `ticks` were laid out at. */
+    private var readFilm = emptyMap<String, List<Tile>>()
+    private var layoutOf: Pair<Double, Int>? = null
+
     /** Counts the project's changes, so a panel showing a clip rereads it. */
     var edits by mutableIntStateOf(0)
         private set
@@ -1463,7 +1467,8 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         val wideFrom = (playheadUs - 3 * reach).coerceAtLeast(0)
         val wideTo = playheadUs + 3 * reach
         val size = pixelSize
-        stripWindow = StripWindow(wideFrom, wideTo, size, edits)
+        val edit = edits
+        stripWindow = StripWindow(wideFrom, wideTo, size, edit)
         stripReading = true
         rust.send({ queue ->
             val editor = queue.editor
@@ -1475,8 +1480,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         }) { read ->
             stripReading = false
             read.onSuccess { (ruler, film, wave) ->
-                ticks = ruler
-                films = film
+                keepLayout(size, edit, ruler, film)
                 waves = wave
                 fetchThumbs()
             }.onFailure {
@@ -1534,9 +1538,48 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         }
     }
 
+    /**
+     * Lay the window just read over the ticks and tiles already laid out at
+     * the same zoom and cut, so a part of the cut seen before draws at once
+     * when the strip comes back to it: the next window read waits its turn
+     * on the editor thread, behind a picture being decoded, for up to a
+     * second where it takes 5 to 15 ms.
+     */
+    private fun keepLayout(size: Double, edit: Int, ruler: List<Tick>, film: Map<String, List<Tile>>) {
+        readFilm = film
+        val same = layoutOf == Pair(size, edit) && films.values.sumOf { it.size } + ticks.size < MAX_LAID_OUT
+        layoutOf = Pair(size, edit)
+        if (!same) {
+            ticks = ruler
+            films = film
+            return
+        }
+        ticks = if (ruler.isEmpty()) {
+            ticks
+        } else {
+            val from = ruler.first().timeUs
+            val to = ruler.last().timeUs
+            (ticks.filter { it.timeUs < from || it.timeUs > to } + ruler).sortedBy { it.timeUs }
+        }
+        val laid = films.toMutableMap()
+        for ((id, tiles) in film) {
+            val old = laid[id]
+            laid[id] = if (old.isNullOrEmpty() || tiles.isEmpty()) {
+                tiles.ifEmpty { old.orEmpty() }
+            } else {
+                val from = tiles.first().left
+                val to = tiles.last().let { it.left + it.width }
+                (old.filter { it.left + it.width <= from + 0.5 || it.left >= to - 0.5 } + tiles).sortedBy { it.left }
+            }
+        }
+        films = laid
+    }
+
     /** Fetch the stored pictures not yet held. While some are still being decoded, read the tiles again shortly. */
     private fun fetchThumbs() {
-        val tiles = films.values.flatten()
+        // The window last read, not all that is laid out: a tile kept from
+        // an earlier read may say it is not ready long after it is.
+        val tiles = readFilm.values.flatten()
         val shown = tiles.map { it.key }
         fetchThumbs(tiles, fetching, shown)
         stripRetry?.cancel()
@@ -1838,6 +1881,9 @@ fun Clip.covers(time: Long): Boolean = time in startUs until endUs
 
 /** Bytes of filmstrip pictures held to draw, past which the least recently shown go. */
 private const val THUMB_BYTES = 64L shl 20
+
+/** Ticks and tiles kept laid out past the window read, before starting over from the window. */
+private const val MAX_LAID_OUT = 6000
 
 /** What the held filmstrip pictures weigh, kept beside [EditorModel.thumbs]. */
 class ThumbLedger {

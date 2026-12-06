@@ -35,6 +35,7 @@ import kotlin.math.sin
 import kotlin.random.Random
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.cutlass_ffi_bindings.Editor
 import uniffi.cutlass_ffi_bindings.Lane
 import uniffi.cutlass_ffi_bindings.Stage
@@ -172,18 +173,29 @@ object Bench {
         flush(model)
         for (run in 1..runs) {
             for (scenario in chosen) {
+                // Another app over this one (the phone is shared) makes the numbers mean nothing: wait for the front.
+                if (!view.hasWindowFocus()) {
+                    say("WARNING not in front; waiting")
+                    while (!view.hasWindowFocus()) delay(500)
+                    say("in front again")
+                }
                 restore(model, setPanel)
                 delay(1500)
                 flush(model)
                 val from = logLength()
                 val probe = Probe(window)
                 say("start ${scenario.name} run $run")
-                runCatching { scenario.body(context, probe) }.onFailure { say("${scenario.name} failed: $it") }
+                runCatching {
+                    // A scenario that cannot finish (the app sent to the back, a gesture never taken) gives up.
+                    withTimeoutOrNull(120_000) { scenario.body(context, probe) } ?: say("${scenario.name} timed out")
+                }.onFailure { say("${scenario.name} failed: $it") }
+                if (current?.held == true) current?.cancel()
                 probe.pause()
                 // What the scenario left on the queue lands in its own window.
                 delay(5500)
                 flush(model)
                 probe.stop()
+                if (!view.hasWindowFocus()) say("WARNING ${scenario.name} run $run ended with another window in front")
                 probe.report(scenario.name, run)
                 rust(scenario.name, run, from)
             }
@@ -488,8 +500,12 @@ object Bench {
 
     /** The main clip under the playhead, on screen. */
     private fun mainRow(model: EditorModel): Rect? {
-        val clip = model.lanes.firstOrNull { it.main }?.clips?.firstOrNull { it.covers(model.playheadUs) } ?: return null
-        return spot("clip:${clip.id}")
+        val clips = model.lanes.firstOrNull { it.main }?.clips ?: return null
+        val under = clips.firstOrNull { it.covers(model.playheadUs) }
+        under?.let { clip -> spot("clip:${clip.id}")?.let { return it } }
+        // Only the row's height is needed: any main clip on screen gives it.
+        return clips.firstNotNullOfOrNull { spot("clip:${it.id}") }
+            ?: say("main row: none of ${clips.size} clips placed (${spots.keys.count { it.startsWith("clip:") }} spots)").let { null }
     }
 
     private fun spot(key: String): Rect? = spots[key]?.takeIf { it.isAttached }?.boundsInWindow()?.takeIf { it.width > 0 }
@@ -508,7 +524,7 @@ object Bench {
         val started = SystemClock.uptimeMillis()
         var last: List<Offset>
         while (true) {
-            withFrameNanos { }
+            withTimeoutOrNull(100) { withFrameNanos { } }
             val progress = ((SystemClock.uptimeMillis() - started).toFloat() / millis).coerceAtMost(1f)
             last = at(progress)
             touch.move(last)
@@ -764,8 +780,17 @@ object Bench {
             event.recycle()
         }
 
+        var held = false
+
+        /** Lift every finger without a release, as the system does when a gesture is taken away. */
+        fun cancel() {
+            send(MotionEvent.ACTION_CANCEL, listOf(Offset.Zero))
+            held = false
+        }
+
         fun down(points: List<Offset>) {
             current = this
+            held = true
             downTime = SystemClock.uptimeMillis()
             send(MotionEvent.ACTION_DOWN, listOf(points[0]))
             if (points.size > 1) send(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), points)
@@ -775,6 +800,7 @@ object Bench {
 
         fun up(points: List<Offset>) {
             if (points.isEmpty()) return
+            held = false
             if (points.size > 1) send(MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), points)
             send(MotionEvent.ACTION_UP, listOf(points[0]))
         }

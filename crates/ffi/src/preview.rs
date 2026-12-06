@@ -51,7 +51,7 @@ pub struct Preview {
     cache: FrameCache,
     /// The process's renderer, taken on the first frame.
     renderer: Option<Arc<Renderer>>,
-    canvas: Option<Canvas>,
+    canvas: Option<Arc<Canvas>>,
     last: Option<(Drawn, Picture)>,
     /// The last picture showed a clip early. See [`Preview::pending`].
     pending: bool,
@@ -61,7 +61,7 @@ pub struct Preview {
     /// The view the live picture is shown on, if the shell attached one.
     screen: Option<Box<dyn Screen>>,
     /// The canvas drawn for the view, the size it shows the picture at.
-    screen_canvas: Option<Canvas>,
+    screen_canvas: Option<Arc<Canvas>>,
     /// What the view shows, and the size it was drawn at.
     on_screen: Option<(Drawn, (u32, u32))>,
     /// Canvases read back, so a test sees the view's path reads none.
@@ -335,12 +335,12 @@ impl Preview {
 /// `size`; shrunk when `size` is smaller than the layers' canvas.
 fn draw_into(
     renderer: &Renderer,
-    slot: &mut Option<Canvas>,
+    slot: &mut Option<Arc<Canvas>>,
     layers: &FrameLayers,
     size: (u32, u32),
 ) -> Result<(), FfiError> {
     if slot.as_ref().is_none_or(|canvas| canvas.size() != size) {
-        *slot = Some(renderer.canvas(size.0, size.1).map_err(drawing)?);
+        *slot = Some(Arc::new(renderer.canvas(size.0, size.1).map_err(drawing)?));
     }
     let Some(canvas) = slot.as_ref() else {
         return Err(drawing(RenderError::Size {

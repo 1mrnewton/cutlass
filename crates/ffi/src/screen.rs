@@ -5,6 +5,8 @@
 //! says its size in pixels each time it is laid out, and detaches it before
 //! the view goes. A wgpu surface on the process's own device draws into it.
 
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+
 use cutlass_render::{Canvas, RenderError, Renderer};
 
 /// A target the preview shows its pictures on.
@@ -16,18 +18,82 @@ pub trait Screen: Send {
     fn resize(&mut self, width: u32, height: u32);
 
     /// Draw `canvas` onto the screen, fitted and centred, and show it.
-    fn show(&mut self, renderer: &Renderer, canvas: &Canvas) -> Result<(), RenderError>;
+    /// A screen may show it after this returns; a later draw into the same
+    /// canvas then shows the later picture, which is the one wanted.
+    fn show(&mut self, renderer: &Arc<Renderer>, canvas: &Arc<Canvas>) -> Result<(), RenderError>;
 }
 
-/// A shell's `CAMetalLayer`, and the surface made on it the first time a
-/// picture is shown, once the GPU is open.
+/// The newest value waiting for a thread that takes them one at a time.
+/// A value put while another waits replaces it: only the newest is wanted.
+pub(crate) struct Latest<T> {
+    slot: Mutex<(Option<T>, bool)>,
+    ready: Condvar,
+}
+
+impl<T> Latest<T> {
+    pub(crate) const fn new() -> Self {
+        Self {
+            slot: Mutex::new((None, false)),
+            ready: Condvar::new(),
+        }
+    }
+
+    /// Leave `value` for the taker, in place of any it has not taken.
+    /// Returns whether one was replaced.
+    pub(crate) fn put(&self, value: T) -> bool {
+        let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        let replaced = slot.0.replace(value).is_some();
+        self.ready.notify_one();
+        replaced
+    }
+
+    /// The next value, waiting for one; `None` once closed.
+    pub(crate) fn take(&self) -> Option<T> {
+        let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if slot.1 {
+                return None;
+            }
+            if let Some(value) = slot.0.take() {
+                return Some(value);
+            }
+            slot = self
+                .ready
+                .wait(slot)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// No more values: the taker's next take returns `None`.
+    pub(crate) fn close(&self) {
+        let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        slot.1 = true;
+        slot.0 = None;
+        self.ready.notify_all();
+    }
+}
+
+/// A shell's `CAMetalLayer`, shown on from a thread of its own.
+///
+/// Taking a drawable waits for the display when every drawable is in use,
+/// as it is once play keeps pace with the screen: about a frame each time.
+/// That wait used to hold the editor's thread, and every call behind it.
+/// Now the editor draws the canvas and leaves it here; the screen's thread
+/// waits for the drawable, draws the canvas onto it and presents it. When
+/// pictures come faster than the display takes them, the newest is shown.
 #[cfg(target_vendor = "apple")]
 pub struct LayerScreen {
-    layer: cutlass_platform_apple::MetalLayer,
     size: (u32, u32),
-    surface: Option<wgpu::Surface<'static>>,
-    /// What the surface was last configured with.
-    configured: Option<wgpu::SurfaceConfiguration>,
+    waiting: Arc<Latest<Job>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+/// One picture for the screen's thread to show.
+#[cfg(target_vendor = "apple")]
+struct Job {
+    renderer: Arc<Renderer>,
+    canvas: Arc<Canvas>,
+    size: (u32, u32),
 }
 
 #[cfg(target_vendor = "apple")]
@@ -40,17 +106,113 @@ impl LayerScreen {
     /// layer alive until this returns; it is held from then on.
     #[must_use]
     pub fn retain(address: u64, width: u32, height: u32) -> Option<Self> {
+        let layer = cutlass_platform_apple::MetalLayer::retain(address)?;
+        let waiting = Arc::new(Latest::new());
+        let taken = Arc::clone(&waiting);
+        let thread = std::thread::Builder::new()
+            .name("cutlass-present".to_owned())
+            .spawn(move || {
+                crate::serve_the_interface();
+                let mut shower = Shower {
+                    layer,
+                    surface: None,
+                    configured: None,
+                    failed: None,
+                };
+                while let Some(job) = taken.take() {
+                    shower.show(&job);
+                }
+            })
+            .ok()?;
         Some(Self {
-            layer: cutlass_platform_apple::MetalLayer::retain(address)?,
             size: (width, height),
-            surface: None,
-            configured: None,
+            waiting,
+            thread: Some(thread),
         })
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+impl Drop for LayerScreen {
+    fn drop(&mut self) {
+        // The thread lets the layer go before the shell's view does.
+        self.waiting.close();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// The screen's thread: the layer, and the surface made on it the first
+/// time a picture is shown.
+#[cfg(target_vendor = "apple")]
+struct Shower {
+    layer: cutlass_platform_apple::MetalLayer,
+    surface: Option<wgpu::Surface<'static>>,
+    /// What the surface was last configured with.
+    configured: Option<wgpu::SurfaceConfiguration>,
+    /// The last failure written to the log, so a failing view writes once.
+    failed: Option<String>,
+}
+
+#[cfg(target_vendor = "apple")]
+impl Shower {
+    fn show(&mut self, job: &Job) {
+        match self.try_show(job) {
+            Ok(()) => self.failed = None,
+            Err(error) => {
+                let error = error.to_string();
+                if self.failed.as_deref() != Some(error.as_str()) {
+                    cutlass_logger::warn!("the preview was not shown: {error}");
+                    self.failed = Some(error);
+                }
+            }
+        }
+    }
+
+    fn try_show(&mut self, job: &Job) -> Result<(), RenderError> {
+        let renderer = &job.renderer;
+        let size = job.size;
+        let surface = self.ready(renderer, size)?;
+        let waited = crate::timing::Timer::start(("screen", "drawable wait"));
+        let acquired = surface.get_current_texture();
+        drop(waited);
+        let texture = match acquired {
+            wgpu::CurrentSurfaceTexture::Success(texture)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
+            wgpu::CurrentSurfaceTexture::Outdated => {
+                // Configured again on the next picture.
+                self.configured = None;
+                return Err(RenderError::NoDevice("the view changed".to_owned()));
+            }
+            wgpu::CurrentSurfaceTexture::Lost => {
+                // Made again on the next picture.
+                self.surface = None;
+                self.configured = None;
+                return Err(RenderError::NoDevice("the view was lost".to_owned()));
+            }
+            other => {
+                return Err(RenderError::NoDevice(format!(
+                    "the view took no picture: {other:?}"
+                )));
+            }
+        };
+        let format = texture.texture.format();
+        let view = texture
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        renderer.show(&job.canvas, &view, format, size)?;
+        renderer.queue().present(texture);
+        Ok(())
     }
 
     /// The surface, made on the renderer's own instance so its device can
-    /// draw into it, and configured for the size laid out.
-    fn ready(&mut self, renderer: &Renderer) -> Result<&wgpu::Surface<'static>, RenderError> {
+    /// draw into it, and configured for `size`.
+    fn ready(
+        &mut self,
+        renderer: &Renderer,
+        size: (u32, u32),
+    ) -> Result<&wgpu::Surface<'static>, RenderError> {
         let (Some(instance), Some(adapter)) = (renderer.instance(), renderer.adapter()) else {
             return Err(RenderError::NoDevice(
                 "the renderer has no instance to show on".to_owned(),
@@ -72,7 +234,7 @@ impl LayerScreen {
         let Some(surface) = self.surface.as_ref() else {
             return Err(RenderError::NoDevice("no surface".to_owned()));
         };
-        let (width, height) = self.size;
+        let (width, height) = size;
         if width == 0 || height == 0 {
             return Err(RenderError::Size { width, height });
         }
@@ -83,9 +245,9 @@ impl LayerScreen {
         let stale = self
             .configured
             .as_ref()
-            .is_none_or(|config| (config.width, config.height) != self.size);
+            .is_none_or(|config| (config.width, config.height) != size);
         if stale {
-            let config = configuration(&surface.get_capabilities(adapter), self.size)?;
+            let config = configuration(&surface.get_capabilities(adapter), size)?;
             surface.configure(renderer.device(), &config);
             self.configured = Some(config);
         }
@@ -142,35 +304,16 @@ impl Screen for LayerScreen {
         self.size = (width, height);
     }
 
-    fn show(&mut self, renderer: &Renderer, canvas: &Canvas) -> Result<(), RenderError> {
-        let size = self.size;
-        let surface = self.ready(renderer)?;
-        let texture = match surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(texture)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
-            wgpu::CurrentSurfaceTexture::Outdated => {
-                // Configured again on the next picture.
-                self.configured = None;
-                return Err(RenderError::NoDevice("the view changed".to_owned()));
-            }
-            wgpu::CurrentSurfaceTexture::Lost => {
-                // Made again on the next picture.
-                self.surface = None;
-                self.configured = None;
-                return Err(RenderError::NoDevice("the view was lost".to_owned()));
-            }
-            other => {
-                return Err(RenderError::NoDevice(format!(
-                    "the view took no picture: {other:?}"
-                )));
-            }
-        };
-        let format = texture.texture.format();
-        let view = texture
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        renderer.show(canvas, &view, format, size)?;
-        renderer.queue().present(texture);
+    fn show(&mut self, renderer: &Arc<Renderer>, canvas: &Arc<Canvas>) -> Result<(), RenderError> {
+        let (width, height) = self.size;
+        if width == 0 || height == 0 {
+            return Err(RenderError::Size { width, height });
+        }
+        self.waiting.put(Job {
+            renderer: Arc::clone(renderer),
+            canvas: Arc::clone(canvas),
+            size: self.size,
+        });
         Ok(())
     }
 }
@@ -211,7 +354,11 @@ pub(crate) mod kept {
             self.size = (width, height);
         }
 
-        fn show(&mut self, renderer: &Renderer, canvas: &Canvas) -> Result<(), RenderError> {
+        fn show(
+            &mut self,
+            renderer: &Arc<Renderer>,
+            canvas: &Arc<Canvas>,
+        ) -> Result<(), RenderError> {
             let target = renderer.canvas(self.size.0, self.size.1)?;
             renderer.show(
                 canvas,
@@ -262,3 +409,53 @@ mod tests {
         assert!(configuration(&caps(&[]), (1, 1)).is_err());
     }
 }
+
+#[cfg(test)]
+mod latest_tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use super::Latest;
+
+    #[test]
+    fn the_taker_gets_only_the_newest_value() {
+        let latest = Latest::new();
+        assert!(!latest.put(1));
+        assert!(latest.put(2));
+        assert!(latest.put(3));
+        assert_eq!(latest.take(), Some(3));
+    }
+
+    #[test]
+    fn a_waiting_taker_wakes_for_a_value_and_ends_when_closed() {
+        let latest = Arc::new(Latest::new());
+        let taker = Arc::clone(&latest);
+        let thread = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            while let Some(value) = taker.take() {
+                seen.push(value);
+            }
+            seen
+        });
+        latest.put(7);
+        // Give the taker time to take it before the close.
+        let started = std::time::Instant::now();
+        while started.elapsed() < Duration::from_secs(5) {
+            if latest.slot.lock().unwrap().0.is_none() {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        latest.close();
+        assert_eq!(thread.join().unwrap(), vec![7]);
+    }
+
+    #[test]
+    fn a_closed_slot_drops_what_was_waiting() {
+        let latest = Latest::new();
+        latest.put(1);
+        latest.close();
+        assert_eq!(latest.take(), None);
+    }
+}
+

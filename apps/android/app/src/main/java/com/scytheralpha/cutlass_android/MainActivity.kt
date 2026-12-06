@@ -58,6 +58,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         Places.set(this)
         Bench.read(this, intent)
+        PicksBench.read(this, intent)
         try {
             start(Places.root)
         } catch (error: Exception) {
@@ -89,7 +90,7 @@ class MainActivity : ComponentActivity() {
  */
 @Composable
 fun AppScreen() {
-    var openPath by rememberSaveable { mutableStateOf(Bench.openPath()) }
+    var openPath by rememberSaveable { mutableStateOf(PicksBench.openPath() ?: Bench.openPath()) }
     AnimatedContent(
         targetState = openPath,
         transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(200)) },

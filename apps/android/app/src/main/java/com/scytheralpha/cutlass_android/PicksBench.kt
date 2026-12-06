@@ -1,0 +1,229 @@
+package com.scytheralpha.cutlass_android
+
+import android.content.Context
+import android.content.Intent
+import android.util.Log
+import androidx.compose.ui.geometry.Offset
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import uniffi.cutlass_ffi_bindings.BodyPart
+import uniffi.cutlass_ffi_bindings.JobProgress
+import uniffi.cutlass_ffi_bindings.PickFeature
+import uniffi.cutlass_ffi_bindings.PickTarget
+import uniffi.cutlass_ffi_bindings.createProject
+import uniffi.cutlass_ffi_bindings.downloadPickModels
+import uniffi.cutlass_ffi_bindings.listProjects
+import uniffi.cutlass_ffi_bindings.pickComputeName
+import uniffi.cutlass_ffi_bindings.pickModelsReady
+import uniffi.cutlass_ffi_bindings.renameProject
+import uniffi.cutlass_ffi_bindings.setPicksOnCpu
+
+/**
+ * Remove BG, AI remove and Tracking tried on the phone without a hand on
+ * it, in any build, as the iPhone's `PicksBench.swift`.
+ *
+ * Launched with the extra `cutlassPicks <steps>`, the app opens (or makes)
+ * the project "AI test picks", brings in `picks/picks-clip.mp4` from the
+ * app's external files when it has no clip yet, and runs each step named
+ * (joined by commas) through the same calls the panels make: `cpu`,
+ * `download`, `select`, `auto`, `custom`, `remove`, `track` and `off`, as
+ * the iPhone's. Every line goes to the `cutlass-picks` log tag. It does
+ * not quit: the app is left open on the project.
+ */
+object PicksBench {
+    private const val TAG = "cutlass-picks"
+    private const val PROJECT = "AI test picks"
+
+    var steps: List<String>? = null
+        private set
+    val on: Boolean get() = steps != null
+    private var media: File? = null
+
+    fun read(context: Context, intent: Intent?) {
+        steps = intent?.getStringExtra("cutlassPicks")?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: return
+        media = context.getExternalFilesDir("picks")
+        say("asked: $steps media=$media")
+    }
+
+    /** The test project's path, made the first time; null when no run was asked for. */
+    fun openPath(): String? {
+        if (steps == null) return null
+        val root = Places.root
+        listProjects(root).firstOrNull { it.name == PROJECT }?.let { return it.path }
+        return runCatching {
+            val path = createProject(root)
+            renameProject(root, path, PROJECT)
+            path
+        }.onFailure { say("could not make the project: $it") }.getOrNull()
+    }
+
+    private fun say(line: String) {
+        Log.i(TAG, line)
+    }
+
+    private suspend fun waitFor(until: () -> Boolean) {
+        repeat(400) {
+            if (until()) return
+            delay(50)
+        }
+    }
+
+    suspend fun run(model: EditorModel) {
+        val steps = steps ?: return
+        waitFor { !model.isOpening }
+        val root = Places.root
+        if ("cpu" in steps) setPicksOnCpu(true)
+        val started = System.nanoTime()
+        val processor = withContext(Dispatchers.Default) { runCatching { pickComputeName(root) }.getOrElse { "error $it" } }
+        say("processor $processor, settled in ${(System.nanoTime() - started) / 1_000_000} ms")
+        if ("download" in steps) download(root)
+        if (model.lanes.flatMap { it.clips }.isEmpty()) {
+            val clip = File(media, "picks-clip.mp4")
+            model.importFile(clip.path)
+            waitFor { model.lanes.flatMap { it.clips }.isNotEmpty() }
+        }
+        val video = model.lanes.firstOrNull { it.main }?.clips?.firstOrNull()?.id
+        if (video == null) {
+            say("no video clip")
+            say("DONE")
+            return
+        }
+        model.selectedClip = video
+        val middle = model.canvasSize?.let { Offset((it.first / 2).toFloat(), (it.second / 2).toFloat()) } ?: Offset(540f, 960f)
+        for (step in steps) {
+            when (step) {
+                "select" -> select(model, video, middle)
+                "auto" -> {
+                    model.setAutoRemoval(video, true)
+                    settle(model, "auto")
+                    say("remove bg: ${state(model, video)}")
+                }
+                "custom" -> pick(model, video, middle, PickTarget.KEEP)
+                "remove" -> pick(model, video, middle, PickTarget.REMOVE)
+                "track" -> track(model)
+                "off" -> {
+                    model.clearRemoveBg(video)
+                    model.clearAiRemove(video)
+                    delay(1000)
+                    say("off: ${state(model, video)}")
+                }
+            }
+        }
+        model.picks.reset()
+        model.selectedClip = video
+        model.seek(1_000_000)
+        say("DONE")
+    }
+
+    private suspend fun state(model: EditorModel, clip: String): String {
+        val editor = model.offMain ?: return "no editor"
+        return withContext(Dispatchers.Default) {
+            runCatching { "${editor.removeBgState(clip)} ${editor.aiRemoveState(clip)}" }.getOrElse { it.toString() }
+        }
+    }
+
+    private suspend fun download(root: String) {
+        val features = listOf(PickFeature.AUTO_REMOVAL, PickFeature.CUSTOM_REMOVAL, PickFeature.AI_REMOVE, PickFeature.TRACKING)
+        val progress = object : JobProgress {
+            override fun fraction(done: Float) = true
+        }
+        for (feature in features) {
+            if (pickModelsReady(root, feature)) continue
+            val started = System.nanoTime()
+            val result = withContext(Dispatchers.Default) { runCatching { downloadPickModels(root, feature, progress) } }
+            say("download $feature: ${result.exceptionOrNull() ?: "ok"} in ${(System.nanoTime() - started) / 1_000_000} ms")
+        }
+        for (feature in features) say("ready $feature: ${pickModelsReady(root, feature)}")
+    }
+
+    /** Wait until the job under way ends, accepting any download asked. */
+    private suspend fun settle(model: EditorModel, what: String) {
+        delay(200)
+        val state = model.picks
+        while (state.work != null || state.ask != null) {
+            if (state.ask != null) {
+                say("$what: asked to download; accepting")
+                model.acceptPickModels()
+            }
+            delay(100)
+        }
+        state.took?.let { (tool, ms, landed) -> say("$what: $tool ${if (landed) "landed" else "failed"} in $ms ms") }
+        model.notice?.let { say("$what: notice $it") }
+        state.took = null
+        delay(300)
+    }
+
+    private suspend fun tap(model: EditorModel, clip: String, at: Offset) {
+        model.pickTap(clip, at)
+        delay(50)
+        waitFor { !model.picks.selecting }
+    }
+
+    private suspend fun select(model: EditorModel, clip: String, middle: Offset) {
+        model.seek(1_000_000)
+        delay(500)
+        model.startPicking(PickTarget.KEEP)
+        settle(model, "select models")
+        model.picks.finger = PickFinger.SELECT
+        model.picks.lastSelectMs = null
+        tap(model, clip, middle)
+        say("select first tap (reads the frame): ${model.picks.lastSelectMs?.let { "$it ms" } ?: "failed"}")
+        for ((index, offset) in listOf(2 to 80f, 3 to -80f, 4 to 40f)) {
+            tap(model, clip, Offset(middle.x + offset, middle.y - offset))
+            say("select tap $index: ${model.picks.lastSelectMs?.let { "$it ms" } ?: "failed"}")
+        }
+        model.clearPickMarks(clip)
+        model.picks.finger = null
+        delay(300)
+    }
+
+    private suspend fun pick(model: EditorModel, clip: String, middle: Offset, target: PickTarget) {
+        val what = if (target == PickTarget.KEEP) "custom" else "remove"
+        model.seek(1_000_000)
+        delay(500)
+        model.startPicking(target)
+        settle(model, "$what models")
+        model.picks.finger = PickFinger.SELECT
+        tap(model, clip, middle)
+        say("$what tap: ${model.picks.lastSelectMs?.let { "$it ms" } ?: "failed"}")
+        model.applyPicks(clip, target)
+        settle(model, what)
+        say("$what: ${state(model, clip)}")
+    }
+
+    private suspend fun track(model: EditorModel) {
+        model.seek(1_000_000)
+        delay(500)
+        val shape = shapeList.firstOrNull() ?: return say("track: no shape to add")
+        val before = model.lanes.flatMap { it.clips }.map { it.id }.toSet()
+        model.selectedClip = null
+        model.addShape(shape.id)
+        waitFor { model.lanes.flatMap { it.clips }.size > before.size }
+        val item = model.lanes.flatMap { it.clips }.map { it.id }.firstOrNull { it !in before }
+            ?: return say("track: the shape did not land")
+        model.selectedClip = item
+        val state = model.picks
+        for (part in listOf(BodyPart.FACE, BodyPart.BODY, BodyPart.HAND)) {
+            state.box = null
+            val started = System.nanoTime()
+            model.findTrackPart(item, part)
+            settle(model, "track $part models")
+            delay(50)
+            waitFor { !state.finding }
+            say("track find $part: ${state.box} in ${(System.nanoTime() - started) / 1_000_000} ms")
+            if (state.box != null) break
+        }
+        if (state.box == null) {
+            model.startTrackBox(item)
+            waitFor { state.box != null }
+            say("track box around the shape: ${state.box}")
+        }
+        model.trackItem(item)
+        settle(model, "track")
+        val editor = model.offMain
+        val following = withContext(Dispatchers.Default) { runCatching { editor?.following(item) }.getOrNull() }
+        say("track: follows $following")
+    }
+}

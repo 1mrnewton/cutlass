@@ -24,7 +24,7 @@ use cutlass_picks::pick::{PickRow, clip_point_on, unit_of_clip};
 use cutlass_picks::select::{ClipClick, FrameKey, SelectModel};
 use cutlass_session::{Request, SegmentId};
 use cutlass_storage::Home;
-use cutlass_store::{find_matte, find_removed};
+use cutlass_store::find_removed;
 use cutlass_vision::Compute;
 
 use crate::{FfiError, PhoneHost, clip, media};
@@ -61,13 +61,18 @@ pub enum PhonePickFeature {
     Tracking,
 }
 
+/// Auto removal's model on a phone: portrait matting, which runs on every
+/// frame there in a fraction of the time the desktop's model takes (on a
+/// Pixel 6 Pro, BiRefNet_lite took 19 s a 720 by 1280 frame on its CPU).
+pub const PHONE_AUTO: PickModel = PickModel::Portrait;
+
 impl PhonePickFeature {
     /// The models it needs.
     #[must_use]
     pub fn models(self) -> &'static [PickModel] {
         use cutlass_vision::Part;
         match self {
-            Self::AutoRemoval => &[PickModel::Auto],
+            Self::AutoRemoval => &[PHONE_AUTO],
             Self::CustomRemoval => &[PickModel::Select, PickModel::Follow],
             Self::AiRemove => &[PickModel::Select, PickModel::Follow, PickModel::Inpaint],
             Self::Tracking => &[
@@ -250,7 +255,8 @@ impl PhonePickJob {
         let encoders = crate::encoders();
         let made = match &self.making {
             Making::Matte(ask) => cutlass_picks::jobs::make_matte(
-                &dir(PickModel::Auto),
+                &dir(PHONE_AUTO),
+                cutlass_picks::jobs::AutoMatter::Portrait,
                 &dir(PickModel::Follow),
                 compute,
                 &self.readers,
@@ -369,7 +375,7 @@ impl PhoneHost {
         let made = matting.as_ref().is_some_and(|matting| {
             matting.ready()
                 && cutlass_eval::matte_ask(draft, Some(self.root()), segment_id)
-                    .is_ok_and(|ask| find_matte(self.root(), &ask.key(), &ask.range).is_some())
+                    .is_ok_and(|ask| cutlass_eval::made_matte(self.root(), &ask).is_some())
         });
         Some(match matting {
             None => PhoneMatting {
@@ -455,11 +461,11 @@ impl PhoneHost {
         }
         let ask = cutlass_eval::matte_ask(draft, Some(self.root()), segment_id)
             .map_err(|error| refused(error.to_string()))?;
-        if find_matte(self.root(), &ask.key(), &ask.range).is_some() {
+        if cutlass_eval::made_matte(self.root(), &ask).is_some() {
             return Ok(None);
         }
         let model = match ask.matting.mode {
-            MattingMode::Auto => PickModel::Auto,
+            MattingMode::Auto => PHONE_AUTO,
             MattingMode::Custom => PickModel::Follow,
         };
         if !model.ready(&home.models()) {
@@ -527,7 +533,7 @@ impl PhoneHost {
             )
             .map_err(|error| refused(error.to_string()))?;
             let model = match matting.mode {
-                MattingMode::Auto => PickModel::Auto,
+                MattingMode::Auto => PHONE_AUTO,
                 MattingMode::Custom => PickModel::Follow,
             };
             if !model.ready(&home.models()) {

@@ -17,6 +17,8 @@ use crate::PickModel;
 pub enum Bench {
     /// Auto removal's BiRefNet_lite, reading squares of this side.
     Auto(u32),
+    /// Portrait matting, MODNet.
+    Portrait,
     /// MobileSAM: reading a frame, then a selection from one click.
     Select,
     /// The follower, SAM 2.1 tiny: one frame of a run.
@@ -81,6 +83,16 @@ pub fn time_pick_model(
         Bench::Auto(side) => {
             let mut matter = cutlass_vision::Matting::load_at(&dir(PickModel::Auto), compute, side)
                 .map_err(text)?;
+            load = started.elapsed();
+            for at in 0..runs {
+                let run = Instant::now();
+                matter.matte(&image(at)).map_err(text)?;
+                times.push(run.elapsed());
+            }
+        }
+        Bench::Portrait => {
+            let mut matter =
+                cutlass_vision::Portrait::load(&dir(PickModel::Portrait), compute).map_err(text)?;
             load = started.elapsed();
             for at in 0..runs {
                 let run = Instant::now();
@@ -177,6 +189,7 @@ mod tests {
         let nowhere = std::env::temp_dir().join("cutlass-picks-bench-none");
         for bench in [
             Bench::Auto(512),
+            Bench::Portrait,
             Bench::Select,
             Bench::Follow,
             Bench::Inpaint,

@@ -33,7 +33,7 @@ use cutlass_effects::{Brush, Pick};
 use cutlass_eval::{EnhanceError, EnhanceFrames, MatteAsk, ReaderFactory};
 use cutlass_export::{ExportError, PictureMovie, video_bitrate, write_pictures_at};
 use cutlass_model::{Micros, TimeRange};
-use cutlass_store::matte_file;
+use cutlass_store::{MatteKey, matte_file};
 use image::codecs::png::PngEncoder;
 use image::imageops::{self, FilterType};
 use image::{ExtendedColorType, GrayImage, ImageBuffer, ImageEncoder, Luma};
@@ -65,6 +65,21 @@ pub fn matte_clip(
     project: &Path,
     progress: &mut dyn FnMut(f32) -> bool,
 ) -> Result<PathBuf, EnhanceJobError> {
+    let key = ask.key();
+    matte_clip_as(readers, encoders, matter, ask, &key, project, progress)
+}
+
+/// [`matte_clip`], keeping the matte video under `key`: as the model that
+/// made it, where that is not `ask`'s own (the phones' portrait matting).
+pub fn matte_clip_as(
+    readers: &ReaderFactory,
+    encoders: &cutlass_encode::EncodeFactory,
+    matter: &mut dyn Matter,
+    ask: &MatteAsk,
+    key: &MatteKey,
+    project: &Path,
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Result<PathBuf, EnhanceJobError> {
     let (mut frames, stretch) = open_frames(readers, ask)?;
     let count = frames.len();
     let mut last: Option<Vec<u8>> = None;
@@ -86,9 +101,15 @@ pub fn matte_clip(
         Ok(matte)
     };
     let total = count as f32;
-    write_mattes(encoders, ask, project, &stretch, &mut make, &mut |done| {
-        progress(done as f32 / total)
-    })
+    write_mattes(
+        encoders,
+        ask,
+        key,
+        project,
+        &stretch,
+        &mut make,
+        &mut |done| progress(done as f32 / total),
+    )
 }
 
 /// Make `ask`'s matte video for Custom removal with `follower`, from the
@@ -115,7 +136,16 @@ pub fn follow_clip(
         Matte::new(*width, *height, packed.unpack()).ok_or_else(|| lost(k))
     };
     // Every frame was read and followed above; writing only encodes.
-    write_mattes(encoders, ask, project, &stretch, &mut make, &mut |_| true)
+    let key = ask.key();
+    write_mattes(
+        encoders,
+        ask,
+        &key,
+        project,
+        &stretch,
+        &mut make,
+        &mut |_| true,
+    )
 }
 
 /// What `follower` finds on every frame of `frames` from `picks`, each
@@ -484,6 +514,7 @@ pub fn matte_size(width: u32, height: u32) -> (u32, u32) {
 fn write_mattes(
     encoders: &cutlass_encode::EncodeFactory,
     ask: &MatteAsk,
+    key: &MatteKey,
     project: &Path,
     stretch: &Stretch,
     make: &mut dyn FnMut(usize) -> Result<Matte, EnhanceJobError>,
@@ -498,7 +529,7 @@ fn write_mattes(
     }
     let (width, height) = matte_size(first.width, first.height);
     if ask.still {
-        let file = write_still(ask, project, &first, (width, height))?;
+        let file = write_still(ask, key, project, &first, (width, height))?;
         progress(1);
         return Ok(file);
     }
@@ -516,7 +547,7 @@ fn write_mattes(
         frames: count as u64,
     };
     let reach = times.last().map_or(0, |end| end.0);
-    let file = matte_file(project, &ask.key(), &TimeRange::new(start.0, reach))
+    let file = matte_file(project, key, &TimeRange::new(start.0, reach))
         .map_err(|error| EnhanceJobError::Store(error.to_string()))?;
     let mut first = Some(first);
     let mut failed = None;
@@ -592,6 +623,7 @@ pub(crate) fn matte_times(
 /// never found.
 fn write_still(
     ask: &MatteAsk,
+    key: &MatteKey,
     project: &Path,
     matte: &Matte,
     size: (u32, u32),
@@ -606,7 +638,7 @@ fn write_still(
     PngEncoder::new(&mut bytes)
         .write_image(&grey, size.0, size.1, ExtendedColorType::L8)
         .map_err(|error| EnhanceJobError::Store(error.to_string()))?;
-    let file = matte_file(project, &ask.key(), &ask.range)
+    let file = matte_file(project, key, &ask.range)
         .map_err(|error| EnhanceJobError::Store(error.to_string()))?;
     let part = file.with_extension("part");
     let stored =

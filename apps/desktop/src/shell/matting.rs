@@ -543,6 +543,7 @@ impl Shell {
             };
             let made = cutlass_picks::jobs::make_matte(
                 &auto_dir,
+                cutlass_picks::jobs::AutoMatter::Subject,
                 &follow_dir,
                 compute,
                 &readers,

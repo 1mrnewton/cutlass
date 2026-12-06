@@ -48,9 +48,20 @@ pub fn load_follower(dir: &Path, compute: Compute) -> Result<Box<dyn Follower + 
     Ok(Box::new(model))
 }
 
-/// Make `ask`'s matte in the project at `root`: Auto removal's model from
-/// `auto_dir`, or the follower from `follow_dir` for Custom removal.
-/// `loaded` hears when the model is in and the clip is being read.
+/// Which model makes Auto removal's mattes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoMatter {
+    /// BiRefNet_lite, as the desktop makes them.
+    Subject,
+    /// Portrait matting (MODNet): many times lighter, for the phones,
+    /// made for people. Its mattes are kept as its own.
+    Portrait,
+}
+
+/// Make `ask`'s matte in the project at `root`: Auto removal's model, as
+/// `auto` says, from `auto_dir`, or the follower from `follow_dir` for
+/// Custom removal. `loaded` hears when the model is in and the clip is
+/// being read.
 ///
 /// # Errors
 ///
@@ -59,6 +70,7 @@ pub fn load_follower(dir: &Path, compute: Compute) -> Result<Box<dyn Follower + 
 #[allow(clippy::too_many_arguments)]
 pub fn make_matte(
     auto_dir: &Path,
+    auto: AutoMatter,
     follow_dir: &Path,
     compute: Compute,
     readers: &ReaderFactory,
@@ -72,6 +84,13 @@ pub fn make_matte(
         let mut follower = load_follower(follow_dir, compute).map_err(Some)?;
         loaded();
         cutlass_vision::follow_clip(readers, encoders, follower.as_mut(), ask, root, progress)
+            .map_err(stopped_or)
+    } else if auto == AutoMatter::Portrait {
+        let mut matter = cutlass_vision::Portrait::load(auto_dir, compute)
+            .map_err(|error| Some(error.to_string()))?;
+        loaded();
+        let key = ask.key_by(cutlass_eval::MATTE_PORTRAIT_MODEL);
+        cutlass_vision::matte_clip_as(readers, encoders, &mut matter, ask, &key, root, progress)
             .map_err(stopped_or)
     } else {
         let mut matter = load_matter(auto_dir, compute).map_err(Some)?;

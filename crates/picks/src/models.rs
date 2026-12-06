@@ -39,6 +39,21 @@ pub const AUTO_DOWNLOAD: ModelFile = ModelFile {
     bytes: 177_634_392,
 };
 
+/// The folder holding the phones' portrait matting model.
+pub const PORTRAIT_FOLDER: &str = "portrait";
+
+/// Portrait matting, MODNet, as its ONNX export is published (Apache-2.0),
+/// loaded as it comes: the phones' Auto removal, light enough to run on
+/// every frame there.
+pub const PORTRAIT_DOWNLOAD: ModelFile = ModelFile {
+    folder: PORTRAIT_FOLDER,
+    file: cutlass_vision::PORTRAIT_WEIGHTS,
+    url: "https://huggingface.co/Xenova/modnet/resolve/\
+          fa2fa546052fba4c08921230a26cc69a333fca12/onnx/model.onnx",
+    sha256: "07c308cf0fc7e6e8b2065a12ed7fc07e1de8febb7dc7839d7b7f15dd66584df9",
+    bytes: 25_888_640,
+};
+
 /// The follower as Meta publishes it (Apache-2.0); it lands under its
 /// published name and [`install`] renames it to
 /// [`cutlass_vision::FOLLOW_WEIGHTS`] once the model has read it.
@@ -156,6 +171,8 @@ pub const TRACK_DOWNLOADS: [ModelFile; 2] = [
 pub enum PickModel {
     /// Remove BG's Auto removal.
     Auto,
+    /// Portrait matting: Auto removal on the phones.
+    Portrait,
     /// The follower Custom removal and AI remove carry picks with.
     Follow,
     /// AI remove's fill.
@@ -174,6 +191,7 @@ impl PickModel {
     pub fn downloads(self) -> &'static [ModelFile] {
         match self {
             Self::Auto => std::slice::from_ref(&AUTO_DOWNLOAD),
+            Self::Portrait => std::slice::from_ref(&PORTRAIT_DOWNLOAD),
             Self::Follow => std::slice::from_ref(&FOLLOW_DOWNLOAD),
             Self::Inpaint => std::slice::from_ref(&INPAINT_DOWNLOAD),
             Self::Select => std::slice::from_ref(&SELECT_DOWNLOAD),
@@ -189,6 +207,7 @@ impl PickModel {
     pub fn folder(self) -> &'static str {
         match self {
             Self::Auto => AUTO_FOLDER,
+            Self::Portrait => PORTRAIT_FOLDER,
             Self::Follow => FOLLOW_FOLDER,
             Self::Inpaint => INPAINT_FOLDER,
             Self::Select => SELECT_FOLDER,
@@ -202,6 +221,7 @@ impl PickModel {
     pub fn loads(self) -> &'static [&'static str] {
         match self {
             Self::Auto => &[cutlass_vision::MATTING_WEIGHTS],
+            Self::Portrait => &[cutlass_vision::PORTRAIT_WEIGHTS],
             Self::Follow => &[cutlass_vision::FOLLOW_WEIGHTS],
             Self::Inpaint => &[cutlass_vision::INPAINT_WEIGHTS],
             Self::Select => &[cutlass_vision::MOBILE_SAM_WEIGHTS],
@@ -239,6 +259,7 @@ impl PickModel {
     pub fn described(self) -> &'static str {
         match self {
             Self::Auto => "BiRefNet_lite to find the subject (178 MB, from Hugging Face, MIT)",
+            Self::Portrait => "MODNet to find the people (26 MB, from Hugging Face, Apache-2.0)",
             Self::Follow => {
                 "SAM 2.1 tiny to follow it through the clip (156 MB, from Hugging Face, Apache-2.0)"
             }

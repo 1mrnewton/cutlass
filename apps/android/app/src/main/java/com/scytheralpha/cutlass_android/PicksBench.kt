@@ -145,6 +145,7 @@ object PicksBench {
     private val benches = listOf(
         Triple(PickBenchModel.Select, 4u, 3u),
         Triple(PickBenchModel.Face, 4u, 0u),
+        Triple(PickBenchModel.Portrait, 4u, 3u),
         Triple(PickBenchModel.Auto(512u), 4u, 2u),
         Triple(PickBenchModel.Auto(768u), 3u, 2u),
         Triple(PickBenchModel.Auto(1024u), 3u, 2u),

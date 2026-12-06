@@ -69,8 +69,8 @@ pub use gpu::{
 pub use heard::{ClipAsk, Heard};
 pub use mask_art::text_mask_art;
 pub use matte::{
-    MATTE_AUTO_MODEL, MATTE_FOLLOW_MODEL, MatteAsk, matte_ask, matte_ask_with, subject_ask,
-    subject_matting,
+    MATTE_AUTO_MODEL, MATTE_FOLLOW_MODEL, MATTE_PORTRAIT_MODEL, MatteAsk, made_matte, matte_ask,
+    matte_ask_with, subject_ask, subject_matting,
 };
 pub use media::OpenClips;
 pub use reframe::{REFRAME_MODEL, REFRAME_RATE, ReframeAsk, reframe_ask};

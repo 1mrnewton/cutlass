@@ -49,9 +49,9 @@ fn with_its_model_here_auto_removal_lands_in_one_step_and_asks_for_its_matte() {
     let mut host = roots.create();
     let home = home(&temp);
     // A stand-in file: the job is only made here, not run.
-    let dir = home.models().join(PickModel::Auto.folder());
+    let dir = home.models().join(PHONE_AUTO.folder());
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join(cutlass_vision::MATTING_WEIGHTS), b"x").unwrap();
+    std::fs::write(dir.join(cutlass_vision::PORTRAIT_WEIGHTS), b"x").unwrap();
     let id = host
         .import_probed(&fixture("pattern.png"), still(2_000_000))
         .unwrap();

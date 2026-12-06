@@ -126,6 +126,7 @@ enum PicksBench {
     private static let benches: [(PickBenchModel, UInt32, UInt32)] = [
         (.select, 4, 3),
         (.face, 4, 0),
+        (.portrait, 4, 3),
         (.auto(side: 512), 4, 2),
         (.auto(side: 768), 3, 2),
         (.auto(side: 1024), 3, 2),

@@ -631,6 +631,8 @@ impl Editor {
 pub enum PickBenchModel {
     /// Auto removal's model, reading squares of `side` pixels.
     Auto { side: u32 },
+    /// Portrait matting, MODNet.
+    Portrait,
     /// MobileSAM: reading a frame, and a click.
     Select,
     /// The follower: one frame of a run.
@@ -664,6 +666,7 @@ pub fn pick_bench(
     };
     let bench = match model {
         PickBenchModel::Auto { side } => cutlass_ffi::PickBench::Auto(side),
+        PickBenchModel::Portrait => cutlass_ffi::PickBench::Portrait,
         PickBenchModel::Select => cutlass_ffi::PickBench::Select,
         PickBenchModel::Follow => cutlass_ffi::PickBench::Follow,
         PickBenchModel::Inpaint => cutlass_ffi::PickBench::Inpaint,

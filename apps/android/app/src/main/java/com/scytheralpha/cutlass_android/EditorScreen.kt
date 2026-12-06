@@ -111,6 +111,11 @@ sealed interface Panel {
     data object Layers : Panel
     data object Template : Panel
     data object TemplateMark : Panel
+    data object CaptionList : Panel
+    data object CaptionPresets : Panel
+
+    /** The Captions tool's question: hear the speech, or bring in a file. */
+    data object CaptionsChoice : Panel
 
     /** Add text, or change the text clip with this id. */
     data class Text(val clip: String?) : Panel
@@ -285,9 +290,13 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
                 controls()
             }
         }
-        NoticeBanner(model, Modifier.align(Alignment.TopCenter))
-        SpeechBanner(model, Modifier.align(Alignment.TopCenter))
+        Column(Modifier.align(Alignment.TopCenter), horizontalAlignment = Alignment.CenterHorizontally) {
+            SpeechBanner(model)
+            NoticeBanner(model, Modifier)
+        }
     }
+    // Always here, so its file picker still hears the file after the question closes.
+    CaptionsChooser(model, open = panel == Panel.CaptionsChoice) { panel = null }
     if (model.askSpeechModel) {
         SpeechModelQuestion(model)
     }
@@ -511,6 +520,8 @@ private fun Bottom(
             panel == Panel.Layers && selection != null -> LayersPanel(model, selection.id, done)
             panel == Panel.Template && selection != null -> TemplatePanel(model, selection.id, done)
             panel == Panel.TemplateMark && selection != null -> TemplateMarkPanel(model, selection.id, done)
+            panel == Panel.CaptionList && selection != null -> CaptionListPanel(model, selection.id, done)
+            panel == Panel.CaptionPresets && selection != null -> CaptionPresetsPanel(model, selection.id, done)
             model.picked != null -> ToolBarView(
                 tools = toolBar(ToolBar.PICKED).map { tool ->
                     if (tool.kind == ToolKind.DESELECT_ALL) tool.copy(label = "${tool.label} (${model.picked?.size ?: 0})") else tool
@@ -591,7 +602,9 @@ private fun useTool(
             model.selectedClip = null
             setPanel(Panel.Background)
         }
-        ToolKind.CAPTIONS -> model.captions()
+        ToolKind.CAPTIONS -> setPanel(Panel.CaptionsChoice)
+        ToolKind.CAPTION_LIST -> setPanel(Panel.CaptionList)
+        ToolKind.CAPTION_PRESETS -> setPanel(Panel.CaptionPresets)
         ToolKind.FILTERS -> setPanel(Panel.Filters)
         ToolKind.ADJUST -> {
             if (model.selectedClip == null) model.addAdjustment()
@@ -722,95 +735,6 @@ val ToolKind.icon: String
         ToolKind.CAPTION_LIST -> "subtitles"
         ToolKind.CAPTION_PRESETS -> "captionPresets"
     }
-
-/** Rust's question before the speech model's download. */
-@Composable
-private fun SpeechModelQuestion(model: EditorModel) {
-    AlertDialog(
-        onDismissRequest = model::declineSpeechModel,
-        containerColor = Palette.panel,
-        titleContentColor = Palette.text,
-        textContentColor = Palette.muted,
-        title = { Text("Captions") },
-        text = { Text(model.speechQuestion) },
-        confirmButton = {
-            TextButton(onClick = model::acceptSpeechModel) { Text("Download", color = Palette.accent) }
-        },
-        dismissButton = {
-            TextButton(onClick = model::declineSpeechModel) { Text("Not now", color = Palette.text) }
-        },
-    )
-}
-
-/** What hearing speech is doing, with the download's share and a Stop while it downloads. The screen stays on meanwhile. */
-@Composable
-private fun SpeechBanner(model: EditorModel, modifier: Modifier) {
-    val work = model.speech ?: return
-    val view = LocalView.current
-    DisposableEffect(view) {
-        view.keepScreenOn = true
-        onDispose { view.keepScreenOn = false }
-    }
-    val downloading = work.stage == SpeechStage.DOWNLOADING
-    Column(
-        modifier
-            .padding(top = 8.dp, start = 16.dp, end = 16.dp)
-            .width(280.dp)
-            .background(Palette.panel, RoundedCornerShape(12.dp))
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                when (work.stage) {
-                    SpeechStage.DOWNLOADING -> "Downloading the speech model"
-                    SpeechStage.PREPARING -> "Preparing the speech model"
-                    SpeechStage.LOADING -> "Loading the speech model"
-                    SpeechStage.LISTENING -> "Listening for speech"
-                },
-                color = Palette.text,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.weight(1f),
-            )
-            if (downloading) {
-                Text(
-                    "Stop",
-                    color = Palette.text,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .clickable(onClick = model::stopSpeech)
-                        .semantics { role = Role.Button }
-                        .padding(start = 12.dp),
-                )
-            }
-        }
-        val share = work.fraction
-        if (downloading && share != null) {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(4.dp)
-                    .background(Palette.raised, CircleShape),
-            ) {
-                Box(
-                    Modifier
-                        .fillMaxWidth(share.coerceIn(0f, 1f))
-                        .fillMaxHeight()
-                        .background(Palette.accent, CircleShape),
-                )
-            }
-            Text(
-                // Tenths, so a slow line still shows it moving.
-                "%.1f%%".format(share * 100),
-                color = Palette.muted,
-                fontSize = 12.sp,
-                style = TextStyle(fontFeatureSettings = "tnum"),
-            )
-        }
-    }
-}
 
 @Composable
 private fun NoticeBanner(model: EditorModel, modifier: Modifier) {

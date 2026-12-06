@@ -1,4 +1,5 @@
 import PhotosUI
+import QuartzCore
 import SwiftUI
 
 /// The rows under a fixed playhead in the middle of the strip.
@@ -29,6 +30,10 @@ struct TimelineStrip: View {
     @State private var trimming: (id: String, startEdge: Bool, dx: CGFloat)?
     /// A main clip being reordered: where the finger went down and where it is.
     @State private var reordering: (id: String, pressX: CGFloat, fingerX: CGFloat)?
+    /// How far the squares have scrolled right while a main clip is held
+    /// near a side, in points; the loop that scrolls them.
+    @State private var rowShift: CGFloat = 0
+    @State private var rowScroll: Task<Void, Never>?
     /// How far the rows are scrolled up, in points: 0 or less.
     @State private var scrollY: CGFloat = 0
     /// Where `scrollY` was when a mostly upright drag began.
@@ -578,22 +583,29 @@ struct TimelineStrip: View {
                     MoveBench.begin(clips: model.lanes.first(where: \.main)?.clips.count ?? 0)
                     #endif
                     let x = shownMiddle(of: clip)
+                    rowShift = 0
                     withAnimation(.easeOut(duration: 0.18)) {
                         reordering = (clip.id, x, x)
                     }
+                    startRowScroll()
                 } else if let current = reordering {
                     let moved = drag.map { $0.location.x - $0.startLocation.x } ?? 0
                     reordering = (current.id, current.pressX, current.pressX + moved)
                 }
             }
             .onEnded { _ in
+                rowScroll?.cancel()
+                rowScroll = nil
                 guard let current = reordering, let main = model.lanes.first(where: \.main)
                 else {
                     reordering = nil
                     return
                 }
                 let place = landing(current, count: main.clips.count, from: main)
-                withAnimation(.easeOut(duration: 0.18)) { reordering = nil }
+                withAnimation(.easeOut(duration: 0.18)) {
+                    reordering = nil
+                    rowShift = 0
+                }
                 let moved = place != main.clips.firstIndex(where: { $0.id == current.id })
                 let commit = { (read: @escaping () -> Void) in
                     if moved { model.reorder(current.id, place: place, read: read) }
@@ -620,6 +632,11 @@ struct TimelineStrip: View {
         let step = square + 6
         let margin: CGFloat = 8
         let room = stripWidth - 60
+        // A row too long for the strip is not slid, so the held square starts
+        // where the finger pressed; holding it near a side scrolls the rest in.
+        guard CGFloat(main.clips.count) * step - 6 <= room - 2 * margin else {
+            return min(max(middle, margin + square / 2), room - margin - square / 2)
+        }
         let rowLeft = middle - CGFloat(index) * step - square / 2
         let rowRight = rowLeft + CGFloat(main.clips.count) * step - 6
         if rowRight > room - margin { middle -= rowRight - (room - margin) }
@@ -634,8 +651,55 @@ struct TimelineStrip: View {
         _ held: (id: String, pressX: CGFloat, fingerX: CGFloat), count: Int, from lane: Lane
     ) -> Int {
         let start = lane.clips.firstIndex { $0.id == held.id } ?? 0
-        let steps = Int(((held.fingerX - held.pressX) / (square + 6)).rounded())
+        let steps = Int(((heldMiddle(held) - held.pressX - rowShift) / (square + 6)).rounded())
         return min(max(start + steps, 0), max(count - 1, 0))
+    }
+
+    /// The middle of the held square: it follows the finger but stays on
+    /// screen, clear of the add button.
+    private func heldMiddle(_ held: (id: String, pressX: CGFloat, fingerX: CGFloat)) -> CGFloat {
+        min(max(held.fingerX, square / 2 + 2), stripWidth - 60 - square / 2)
+    }
+
+    /// While a main clip is held, scroll the squares at the screen's pace
+    /// when the held one is near a side and more squares lie past it.
+    private func startRowScroll() {
+        rowScroll?.cancel()
+        rowScroll = Task { @MainActor in
+            var last = CACurrentMediaTime()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .microseconds(16_667))
+                let now = CACurrentMediaTime()
+                scrollRow(seconds: now - last)
+                last = now
+            }
+        }
+    }
+
+    private func scrollRow(seconds: Double) {
+        guard let held = reordering, let main = model.lanes.first(where: \.main),
+            let start = main.clips.firstIndex(where: { $0.id == held.id })
+        else { return }
+        let step = square + 6
+        let margin: CGFloat = 8
+        let room = stripWidth - 60
+        // The row may slide until its first square reaches the left margin
+        // or its last one the add button's.
+        let first = held.pressX - CGFloat(start) * step - square / 2
+        let end = held.pressX + CGFloat(main.clips.count - 1 - start) * step + square / 2
+        let most = max(margin - first, 0)
+        let least = min(room - margin - end, 0)
+        let middle = heldMiddle(held)
+        let left = middle - square / 2
+        let right = room - (middle + square / 2)
+        var speed: CGFloat = 0
+        if left < edgeReach {
+            speed = CGFloat(edgePace(left)) / 2
+        } else if right < edgeReach {
+            speed = -CGFloat(edgePace(right)) / 2
+        }
+        let shifted = min(max(rowShift + speed * seconds, least), most)
+        if shifted != rowShift { rowShift = shifted }
     }
 
     private func squares(
@@ -645,7 +709,7 @@ struct TimelineStrip: View {
         let place = landing(held, count: lane.clips.count, from: lane)
         let others = lane.clips.filter { $0.id != held.id }
         let slot = { (index: Int) -> CGFloat in
-            held.pressX + CGFloat(index - start) * (square + 6) - square / 2
+            held.pressX + rowShift + CGFloat(index - start) * (square + 6) - square / 2
         }
         return ZStack(alignment: .topLeading) {
             Color.clear.frame(height: rowHeight(lane))
@@ -662,7 +726,7 @@ struct TimelineStrip: View {
                     }
                     .scaleEffect(1.08)
                     .shadow(radius: 6)
-                    .offset(x: held.fingerX - square / 2, y: 2)
+                    .offset(x: heldMiddle(held) - square / 2, y: 2)
                     .zIndex(1)
             }
         }

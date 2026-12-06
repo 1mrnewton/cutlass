@@ -160,11 +160,13 @@ fun StageOverlay(model: EditorModel, editText: (String) -> Unit) {
                     },
                 )
                 StageControl(
-                    icon = "rotate",
+                    icon = "scaleCorner",
                     label = "Scale and turn",
                     at = corner(boxCenter, box, stage.turn, 1f),
                     turn = stage.turn,
                     modifier = Modifier,
+                    // Mirrored, its arrows point up-left and down-right, along the drag, as on the iPhone.
+                    mirror = true,
                 )
             }
         }
@@ -176,7 +178,14 @@ fun StageOverlay(model: EditorModel, editText: (String) -> Unit) {
  * that stays upright. The corner handle's fingers are read by the overlay.
  */
 @Composable
-private fun StageControl(icon: String, label: String, at: Offset, turn: Double, modifier: Modifier) {
+private fun StageControl(
+    icon: String,
+    label: String,
+    at: Offset,
+    turn: Double,
+    modifier: Modifier,
+    mirror: Boolean = false,
+) {
     Box(
         Modifier
             .offset {
@@ -195,7 +204,12 @@ private fun StageControl(icon: String, label: String, at: Offset, turn: Double, 
                 .background(Color.White, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            HugeIcon(icon, size = 12.dp, tint = Color.Black)
+            HugeIcon(
+                icon,
+                size = 12.dp,
+                tint = Color.Black,
+                modifier = if (mirror) Modifier.graphicsLayer { scaleX = -1f } else Modifier,
+            )
         }
     }
 }

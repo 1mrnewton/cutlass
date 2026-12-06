@@ -40,10 +40,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -169,6 +171,14 @@ private class StripState(val scope: CoroutineScope) {
     /** How far the rows are scrolled up, in dp: 0 or less. */
     var scrollY by mutableFloatStateOf(0f)
 
+    /**
+     * The time the rows and the ruler are laid out around. Play and a scrub
+     * slide them by a translation from here to the playhead, so a moving
+     * playhead neither lays out nor redraws them; they are laid out again
+     * only when the playhead strays half a strip from it.
+     */
+    var anchorUs by mutableLongStateOf(0L)
+
     /** The playhead when a clip move or trim began; time slid under the finger since counts toward the drag. */
     var heldAt by mutableStateOf<Long?>(null)
 
@@ -236,15 +246,23 @@ fun TimelineStrip(
             val width = maxWidth.value
             val middle = width / 2
             val shown = maxHeight.value - RULER_HEIGHT - 6
-            val origin = middle - model.stripX(model.playheadUs)
+            // Laid out around the anchor; the playhead is read only where
+            // the rows and the ruler are slid, so play recomposes nothing here.
+            val origin = middle - model.stripX(state.anchorUs)
             state.stripWidth = width
             state.shown = shown
             state.rowsHeight = rowsHeight(model)
-            LaunchedEffect(model.playheadUs, model.pixelSize, model.lanes, middle) {
-                model.refreshStrip(middle.toDouble())
+            LaunchedEffect(model, middle) {
+                snapshotFlow { Triple(model.playheadUs, model.pixelSize, model.lanes) }.collect { (playhead, _, _) ->
+                    if (abs(model.stripX(playhead - state.anchorUs)) > middle / 2) state.anchorUs = playhead
+                    model.refreshStrip(middle.toDouble())
+                    // Time sliding under a held edge moves the edge too.
+                    if (state.trimming != null) askTrimFilm(model, state)
+                }
             }
-            // Time sliding under a held edge moves the edge too.
-            LaunchedEffect(model.playheadUs) { if (state.trimming != null) askTrimFilm(model, state) }
+            val slide = Modifier.graphicsLayer {
+                translationX = model.stripX(state.anchorUs - model.playheadUs).dp.toPx()
+            }
             var seenRows by remember { mutableStateOf(false) }
             LaunchedEffect(model.lanes, shown) {
                 state.scrollY = clamped(state.scrollY, state)
@@ -254,7 +272,7 @@ fun TimelineStrip(
                     showMain(model, state)
                 }
             }
-            Ruler(model, origin, Modifier.fillMaxWidth().height(RULER_HEIGHT.dp))
+            Ruler(model, origin, slide.fillMaxWidth().height(RULER_HEIGHT.dp))
             Box(
                 Modifier
                     .padding(top = (RULER_HEIGHT + 6).dp)
@@ -265,6 +283,7 @@ fun TimelineStrip(
                 Column(
                     Modifier
                         .offset { IntOffset(0, state.scrollY.dp.roundToPx()) }
+                        .then(slide)
                         .fillMaxWidth()
                         .wrapContentHeight(Alignment.Top, unbounded = true),
                     verticalArrangement = Arrangement.spacedBy(LANE_GAP.dp),
@@ -412,7 +431,8 @@ private fun Ruler(model: EditorModel, origin: Float, modifier: Modifier) {
         var last = Float.NEGATIVE_INFINITY
         for (tick in ticks) {
             val position = origin + (tick.timeUs * pixelSize).toFloat()
-            if (position <= -40f || position >= width + 40f) continue
+            // The ruler slides up to half its width either way before it is drawn again.
+            if (position <= -width - 40f || position >= 2 * width + 40f) continue
             if (!tick.major) {
                 if (position - last < 14f) continue
                 if (labels.any { abs(it - position) < 22f }) continue
@@ -700,8 +720,10 @@ private fun ClipView(
     // The whole clip, then the part of it drawn: the strip and a little more.
     val clipLeft = left + 1 + moved.x + push
     val clipWidth = max(width - 2, 2f)
-    val from = max(clipLeft, -REACH)
-    val to = min(clipLeft + clipWidth, stripWidth + REACH)
+    // The rows slide up to half a strip from where they were laid out, so a
+    // strip's width more each side is drawn.
+    val from = max(clipLeft, -stripWidth - REACH)
+    val to = min(clipLeft + clipWidth, 2 * stripWidth + REACH)
     val cut = from - clipLeft
     val drawn = max(to - from, 0f)
     val placed = remember { Placed() }

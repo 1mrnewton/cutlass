@@ -815,10 +815,11 @@ private fun importPicked(
             val copy = withContext(Dispatchers.IO) { runCatching { copyOut(context, uri) } }
             copy.onSuccess { file ->
                 if (overlay) model.importOverlay(file.path) else model.importFile(file.path)
-                file.parentFile?.deleteRecursively()
+                // The import runs on the Rust queue: the copy goes once it was read.
+                model.afterSent { file.parentFile?.deleteRecursively() }
             }.onFailure { model.show(it) }
         }
-        model.endImport()
+        model.afterSent { model.endImport() }
     }
 }
 

@@ -379,6 +379,11 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_animations(uint64_t ptr,
 RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_append(uint64_t ptr, RustBuffer material_id, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_ATTACH_PREVIEW
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_ATTACH_PREVIEW
+void uniffi_cutlass_ffi_bindings_fn_method_editor_attach_preview(uint64_t ptr, uint64_t layer, uint32_t width, uint32_t height, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_BACKGROUND
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_BACKGROUND
 RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_background(uint64_t ptr, RustCallStatus *_Nonnull out_status
@@ -402,6 +407,11 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_clip_state(uint64_t ptr,
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_CUTS
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_CUTS
 RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_cuts(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_DETACH_PREVIEW
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_DETACH_PREVIEW
+void uniffi_cutlass_ffi_bindings_fn_method_editor_detach_preview(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_DRAW_MASK_OUTLINE
@@ -584,6 +594,16 @@ void uniffi_cutlass_ffi_bindings_fn_method_editor_play(uint64_t ptr, RustCallSta
 RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_play_step(uint64_t ptr, int64_t elapsed_us, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_PRESENT_FRAME
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_PRESENT_FRAME
+RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_present_frame(uint64_t ptr, int64_t time_us, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_PRESENT_STEP
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_PRESENT_STEP
+RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_present_step(uint64_t ptr, int64_t elapsed_us, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_RATIOS
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_RATIOS
 RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_ratios(uint64_t ptr, RustCallStatus *_Nonnull out_status
@@ -632,6 +652,11 @@ void uniffi_cutlass_ffi_bindings_fn_method_editor_reorder(uint64_t ptr, RustBuff
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_REPLACE_FILE
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_REPLACE_FILE
 void uniffi_cutlass_ffi_bindings_fn_method_editor_replace_file(uint64_t ptr, RustBuffer clip_id, RustBuffer path, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_RESIZE_PREVIEW
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_RESIZE_PREVIEW
+void uniffi_cutlass_ffi_bindings_fn_method_editor_resize_preview(uint64_t ptr, uint32_t width, uint32_t height, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_RULER
@@ -2446,6 +2471,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_append(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_ATTACH_PREVIEW
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_ATTACH_PREVIEW
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_attach_preview(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_BACKGROUND
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_BACKGROUND
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_background(void
@@ -2473,6 +2504,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_clip_state(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_CUTS
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_CUTS
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_cuts(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_DETACH_PREVIEW
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_DETACH_PREVIEW
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_detach_preview(void
     
 );
 #endif
@@ -2692,6 +2729,18 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_play_step(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_PRESENT_FRAME
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_PRESENT_FRAME
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_present_frame(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_PRESENT_STEP
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_PRESENT_STEP
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_present_step(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_RATIOS
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_RATIOS
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_ratios(void
@@ -2749,6 +2798,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_reorder(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_REPLACE_FILE
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_REPLACE_FILE
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_replace_file(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_RESIZE_PREVIEW
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_RESIZE_PREVIEW
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_resize_preview(void
     
 );
 #endif

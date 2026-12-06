@@ -1916,6 +1916,11 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_func_hsl_color_names(RustCallStatus *_
 void uniffi_cutlass_ffi_bindings_fn_func_download_pick_models(RustBuffer root, RustBuffer feature, uint64_t progress, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_PICK_BENCH
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_PICK_BENCH
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_pick_bench(RustBuffer root, RustBuffer model, int8_t gpu, uint32_t width, uint32_t height, uint32_t runs, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_PICK_COMPUTE_NAME
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_PICK_COMPUTE_NAME
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_pick_compute_name(RustBuffer root, RustCallStatus *_Nonnull out_status
@@ -2670,6 +2675,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_hsl_color_names(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_DOWNLOAD_PICK_MODELS
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_DOWNLOAD_PICK_MODELS
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_download_pick_models(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_PICK_BENCH
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_PICK_BENCH
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_pick_bench(void
     
 );
 #endif

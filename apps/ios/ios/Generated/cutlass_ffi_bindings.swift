@@ -13086,6 +13086,114 @@ nonisolated public func FfiConverterTypeLayerStep_lower(_ value: LayerStep) -> R
 
 
 /**
+ * A picking model to time on the phone.
+ */
+
+nonisolated public enum PickBenchModel: Equatable, Hashable {
+    
+    /**
+     * Auto removal's model, reading squares of `side` pixels.
+     */
+    case auto(side: UInt32
+    )
+    /**
+     * MobileSAM: reading a frame, and a click.
+     */
+    case select
+    /**
+     * The follower: one frame of a run.
+     */
+    case follow
+    /**
+     * LaMa: one frame filled.
+     */
+    case inpaint
+    /**
+     * The face detector.
+     */
+    case face
+
+
+
+
+
+}
+
+#if compiler(>=6)
+nonisolated extension PickBenchModel: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypePickBenchModel: FfiConverterRustBuffer {
+    typealias SwiftType = PickBenchModel
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PickBenchModel {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .auto(side: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 2: return .select
+        
+        case 3: return .follow
+        
+        case 4: return .inpaint
+        
+        case 5: return .face
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PickBenchModel, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .auto(side):
+            writeInt(&buf, Int32(1))
+            FfiConverterUInt32.write(side, into: &buf)
+            
+        
+        case .select:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .follow:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .inpaint:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .face:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypePickBenchModel_lift(_ buf: RustBuffer) throws -> PickBenchModel {
+    return try FfiConverterTypePickBenchModel.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypePickBenchModel_lower(_ value: PickBenchModel) -> RustBuffer {
+    return FfiConverterTypePickBenchModel.lower(value)
+}
+
+
+
+/**
  * A feature whose models download together.
  */
 
@@ -17645,6 +17753,24 @@ nonisolated public func downloadPickModels(root: String, feature: PickFeature, p
 }
 }
 /**
+ * Time `model` in the Cutlass folder at `root` on this phone's GPU or
+ * CPU, on a `width` by `height` frame, `runs` times: one line for a
+ * bench. Slow: call it off the main thread.
+ */
+nonisolated public func pickBench(root: String, model: PickBenchModel, gpu: Bool, width: UInt32, height: UInt32, runs: UInt32)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_pick_bench(
+        FfiConverterString.lower(root),
+        FfiConverterTypePickBenchModel_lower(model),
+        FfiConverterBool.lower(gpu),
+        FfiConverterUInt32.lower(width),
+        FfiConverterUInt32.lower(height),
+        FfiConverterUInt32.lower(runs),uniffiCallStatus
+    )
+})
+}
+/**
  * Where the picking models run now in the Cutlass folder at `root`: "gpu"
  * or "cpu". The first call on a device checks its GPU (a few seconds):
  * call it off the main thread.
@@ -18067,6 +18193,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_download_pick_models() != 31372) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_pick_bench() != 35662) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_pick_compute_name() != 41499) {

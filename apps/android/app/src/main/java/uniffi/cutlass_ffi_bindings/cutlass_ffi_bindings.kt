@@ -911,6 +911,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_download_pick_models(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_pick_bench(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_pick_compute_name(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_pick_models_question(
@@ -2057,6 +2059,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_download_pick_models(`root`: RustBuffer.ByValue,`feature`: RustBuffer.ByValue,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_func_pick_bench(`root`: RustBuffer.ByValue,`model`: RustBuffer.ByValue,`gpu`: Byte,`width`: Int,`height`: Int,`runs`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_pick_compute_name(`root`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_pick_models_question(`root`: RustBuffer.ByValue,`feature`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2412,6 +2416,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_download_pick_models() and 0xFFFF) != 31372) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_pick_bench() and 0xFFFF) != 35662) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_pick_compute_name() and 0xFFFF) != 41499) {
@@ -16033,6 +16040,139 @@ public object FfiConverterTypeLayerStep: FfiConverterRustBuffer<LayerStep> {
 
 
 /**
+ * A picking model to time on the phone.
+ */
+sealed class PickBenchModel {
+    
+    /**
+     * Auto removal's model, reading squares of `side` pixels.
+     */
+    data class Auto(
+        val `side`: kotlin.UInt) : PickBenchModel()
+        
+    {
+        
+
+        companion object
+    }
+    
+    /**
+     * MobileSAM: reading a frame, and a click.
+     */
+    object Select : PickBenchModel()
+    
+    
+    /**
+     * The follower: one frame of a run.
+     */
+    object Follow : PickBenchModel()
+    
+    
+    /**
+     * LaMa: one frame filled.
+     */
+    object Inpaint : PickBenchModel()
+    
+    
+    /**
+     * The face detector.
+     */
+    object Face : PickBenchModel()
+    
+    
+
+    
+
+    
+    
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePickBenchModel : FfiConverterRustBuffer<PickBenchModel>{
+    override fun read(buf: ByteBuffer): PickBenchModel {
+        return when(buf.getInt()) {
+            1 -> PickBenchModel.Auto(
+                FfiConverterUInt.read(buf),
+                )
+            2 -> PickBenchModel.Select
+            3 -> PickBenchModel.Follow
+            4 -> PickBenchModel.Inpaint
+            5 -> PickBenchModel.Face
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: PickBenchModel): ULong = when(value) {
+        is PickBenchModel.Auto -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterUInt.allocationSize(value.`side`)
+            )
+        }
+        is PickBenchModel.Select -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is PickBenchModel.Follow -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is PickBenchModel.Inpaint -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is PickBenchModel.Face -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+    }
+
+    override fun write(value: PickBenchModel, buf: ByteBuffer) {
+        when(value) {
+            is PickBenchModel.Auto -> {
+                buf.putInt(1)
+                FfiConverterUInt.write(value.`side`, buf)
+                Unit
+            }
+            is PickBenchModel.Select -> {
+                buf.putInt(2)
+                Unit
+            }
+            is PickBenchModel.Follow -> {
+                buf.putInt(3)
+                Unit
+            }
+            is PickBenchModel.Inpaint -> {
+                buf.putInt(4)
+                Unit
+            }
+            is PickBenchModel.Face -> {
+                buf.putInt(5)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+/**
  * A feature whose models download together.
  */
 
@@ -20704,6 +20844,28 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
         FfiConverterTypeJobProgress.lower(`progress`),_status)
 }
     
+    
+
+        /**
+         * Time `model` in the Cutlass folder at `root` on this phone's GPU or
+         * CPU, on a `width` by `height` frame, `runs` times: one line for a
+         * bench. Slow: call it off the main thread.
+         */
+    @Throws(EditorException::class) fun `pickBench`(`root`: kotlin.String, `model`: PickBenchModel, `gpu`: kotlin.Boolean, `width`: kotlin.UInt, `height`: kotlin.UInt, `runs`: kotlin.UInt): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_pick_bench(
+    
+        
+        FfiConverterString.lower(`root`),
+        FfiConverterTypePickBenchModel.lower(`model`),
+        FfiConverterBoolean.lower(`gpu`),
+        FfiConverterUInt.lower(`width`),
+        FfiConverterUInt.lower(`height`),
+        FfiConverterUInt.lower(`runs`),_status)
+}
+    )
+    }
     
 
         /**

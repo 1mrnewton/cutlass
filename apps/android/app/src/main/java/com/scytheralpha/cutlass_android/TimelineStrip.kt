@@ -397,7 +397,8 @@ private fun askTrimFilm(model: EditorModel, state: StripState) {
  */
 @Composable
 private fun Ruler(model: EditorModel, origin: Float, modifier: Modifier) {
-    val measurer = rememberTextMeasurer()
+    // Every label of the window read stays measured, so a moving ruler never measures again.
+    val measurer = rememberTextMeasurer(cacheSize = 64)
     val style = remember {
         TextStyle(color = Color.White.copy(alpha = 0.55f), fontSize = 10.sp, fontFeatureSettings = "tnum")
     }

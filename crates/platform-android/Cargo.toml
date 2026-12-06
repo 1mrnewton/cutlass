@@ -12,6 +12,9 @@ cutlass-decode = { path = "../decode", version = "0.8.0" }
 cutlass-encode = { path = "../encode", version = "0.8.0" }
 cutlass-color = { path = "../color", version = "0.8.0" }
 
+[target.'cfg(target_os = "android")'.dependencies]
+wgpu = "30.0.1"
+
 [dev-dependencies]
 cutlass-h264 = { path = "../codecs/h264", version = "0.8.0" }
 cutlass-av1 = { path = "../codecs/av1", version = "0.8.0" }

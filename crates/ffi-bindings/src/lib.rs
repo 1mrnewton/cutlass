@@ -2680,6 +2680,11 @@ impl Editor {
     /// before. The caller keeps the layer alive until this returns; it is
     /// held from then on, until [`Self::detach_preview`] or the next attach.
     /// Does not wait for the editor.
+    //
+    // On Android `layer` is an `ANativeWindow` from the app's
+    // `PreviewWindow.acquire`, whose reference this takes over, attached or
+    // not. (Kept out of the doc above, which the bindings' checksum covers,
+    // so the committed Swift bindings stay valid.)
     pub fn attach_preview(&self, layer: u64, width: u32, height: u32) -> Result<(), EditorError> {
         let screen = preview_screen(layer, width, height)?;
         self.post(move |host| host.attach_screen(Some(screen)))
@@ -2695,6 +2700,14 @@ impl Editor {
     /// wait for the editor; calls after it see it detached.
     pub fn detach_preview(&self) -> Result<(), EditorError> {
         self.post(|host| host.attach_screen(None))
+    }
+
+    /// [`Self::detach_preview`], returning once the view is let go and
+    /// nothing draws into it: for a view that goes as soon as the caller
+    /// returns, as Android's `Surface` does after `surfaceDestroyed`. Waits
+    /// for the editor.
+    pub fn release_preview(&self) -> Result<(), EditorError> {
+        self.run(|host| host.attach_screen(None))
     }
 
     /// Show the picture at `time_us` on the attached view, as [`Self::frame`]
@@ -3378,7 +3391,23 @@ fn preview_screen(
     Ok(Box::new(screen))
 }
 
-#[cfg(not(target_vendor = "apple"))]
+/// The `ANativeWindow` at `layer`, from the shell's `PreviewWindow.acquire`,
+/// the preview is shown on. Its reference is let go if this fails.
+#[cfg(target_os = "android")]
+fn preview_screen(
+    layer: u64,
+    width: u32,
+    height: u32,
+) -> Result<Box<dyn cutlass_ffi::Screen>, EditorError> {
+    let screen = cutlass_ffi::WindowScreen::adopt(layer, width, height).ok_or_else(|| {
+        EditorError::Failed {
+            message: "the preview view has no window".to_owned(),
+        }
+    })?;
+    Ok(Box::new(screen))
+}
+
+#[cfg(not(any(target_vendor = "apple", target_os = "android")))]
 fn preview_screen(
     _layer: u64,
     _width: u32,
@@ -3991,6 +4020,7 @@ mod tests {
         editor.pause().unwrap();
         editor.resize_preview(10, 10).unwrap();
         editor.detach_preview().unwrap();
+        editor.release_preview().unwrap();
         let frame = editor.frame(500_000).unwrap();
         assert!(!frame.rgba.is_empty());
     }

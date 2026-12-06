@@ -1009,6 +1009,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_redo(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_release_preview(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_remove(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_remove_clips(
@@ -1437,6 +1439,8 @@ internal object UniffiLib {
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_recover_audio(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_redo(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_release_preview(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_remove(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
@@ -2382,6 +2386,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_redo() and 0xFFFF) != 49063) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_release_preview() and 0xFFFF) != 30291) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_remove() and 0xFFFF) != 65039) {
@@ -3711,6 +3718,14 @@ public interface EditorInterface {
     fun `recoverAudio`(`clipId`: kotlin.String)
     
     fun `redo`()
+    
+    /**
+     * [`Self::detach_preview`], returning once the view is let go and
+     * nothing draws into it: for a view that goes as soon as the caller
+     * returns, as Android's `Surface` does after `surfaceDestroyed`. Waits
+     * for the editor.
+     */
+    fun `releasePreview`()
     
     fun `remove`(`clipId`: kotlin.String)
     
@@ -5757,6 +5772,25 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
     callWithHandle {
     uniffiRustCallWithError(EditorException) { _status ->
     UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_redo(
+        it,
+        _status)
+}
+    }
+    
+    
+
+    
+    /**
+     * [`Self::detach_preview`], returning once the view is let go and
+     * nothing draws into it: for a view that goes as soon as the caller
+     * returns, as Android's `Surface` does after `surfaceDestroyed`. Waits
+     * for the editor.
+     */
+    @Throws(EditorException::class)override fun `releasePreview`()
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_release_preview(
         it,
         _status)
 }

@@ -2,7 +2,6 @@ package com.scytheralpha.cutlass_android
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.EaseOut
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -14,12 +13,13 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -39,9 +39,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,16 +57,20 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.ViewConfiguration
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -83,7 +88,13 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import uniffi.cutlass_ffi_bindings.Clip
+import uniffi.cutlass_ffi_bindings.Cut
 import uniffi.cutlass_ffi_bindings.Lane
 import uniffi.cutlass_ffi_bindings.LaneKind
 import uniffi.cutlass_ffi_bindings.Tile
@@ -105,6 +116,15 @@ private const val SNAP = 10f
 
 /** A keyframe mark's side. */
 private const val DIAMOND = 11f
+
+/** A "+ Add" row's height. */
+private const val ADD_ROW = 34f
+
+/**
+ * How near a side of the strip a held clip or edge slides time, in dp.
+ * 240 dp a second at the inner end, rising to 1200 at the side.
+ */
+private const val EDGE_REACH = 50f
 
 /**
  * How far past each side of the strip a clip is still drawn. A long clip
@@ -128,33 +148,77 @@ private data class StripTrim(val id: String, val startEdge: Boolean, val dx: Flo
 private data class StripHold(val id: String, val pressX: Float, val fingerX: Float)
 
 /** The squares as the finger left them, kept while they fade out. */
-private data class StripFold(val held: StripHold, val lane: Lane)
+private data class StripFold(val held: StripHold, val lane: Lane, val shift: Float)
 
-/** What the fingers are doing to the clips. */
-private class StripState {
+/** Where an element sits, so a finger on it can be read in the strip's own space. */
+private class Placed {
+    var coordinates: LayoutCoordinates? = null
+}
+
+/** What the fingers are doing to the clips, and how the rows sit. */
+private class StripState(val scope: CoroutineScope) {
     var moving by mutableStateOf<StripMove?>(null)
     var trimming by mutableStateOf<StripTrim?>(null)
     var reordering by mutableStateOf<StripHold?>(null)
     var parting by mutableStateOf<StripFold?>(null)
 
+    /** How far the squares have scrolled right while a main clip is held near a side, in dp. */
+    var rowShift by mutableFloatStateOf(0f)
+    var rowScroll: Job? = null
+
+    /** How far the rows are scrolled up, in dp: 0 or less. */
+    var scrollY by mutableFloatStateOf(0f)
+
+    /** The playhead when a clip move or trim began; time slid under the finger since counts toward the drag. */
+    var heldAt by mutableStateOf<Long?>(null)
+
     /** A grip has the finger, so the clip under it does not lift. */
     var gripHeld = false
+
+    /** The strip's width, the rows' shown height and their whole height, in dp. */
+    var stripWidth = 0f
+    var shown = 0f
+    var rowsHeight = 0f
+
+    /** The strip's own place, for reading fingers in it. */
+    val strip = Placed()
+
+    /** `local` on the element at `own`, in strip dp. */
+    fun inStrip(own: Placed, local: Offset, density: Float): Offset? {
+        val strip = strip.coordinates?.takeIf { it.isAttached } ?: return null
+        val mine = own.coordinates?.takeIf { it.isAttached } ?: return null
+        return strip.localPositionOf(mine, local) / density
+    }
 }
 
 /**
  * The rows under a fixed playhead in the middle of the strip.
  *
  * Dragging sideways moves time under the playhead, and a swipe let go
- * slides on and slows to a stop until a finger lands; a pinch zooms. Picture
- * clips show a filmstrip. A tap selects a clip and a tap on empty space
- * clears it. A selected clip shows its length and a grip at each end to
- * trim it. A long press on a main clip folds the main row into squares to
- * reorder; on any other row it moves the clip in time or to another row.
- * Rust places, snaps and packs when the finger lifts.
+ * slides on and slows to a stop until a finger lands; a pinch zooms; a
+ * mostly upright drag scrolls the rows when they are taller than the strip.
+ * Picture clips show a filmstrip. A tap selects a clip and a tap on empty
+ * space clears it. A selected clip shows its length and a grip at each end
+ * to trim it. A long press on a main clip folds the main row into squares
+ * to reorder; on any other row it moves the clip in time or to another row.
+ * A clip or edge held near a side slides time under it. Rust places, snaps
+ * and packs when the finger lifts.
  */
 @Composable
-fun TimelineStrip(model: EditorModel, onAdd: () -> Unit, modifier: Modifier = Modifier) {
-    val state = remember { StripState() }
+fun TimelineStrip(
+    model: EditorModel,
+    onAdd: () -> Unit,
+    modifier: Modifier = Modifier,
+    /** A tap on the button between two main clips, with the clip before it. */
+    openCut: (String) -> Unit = {},
+    /** A tap on Cover, left of the main row. */
+    openCover: () -> Unit = {},
+    /** A tap on "+ Add audio" or "+ Add text", shown while no row holds that kind. */
+    addAudio: () -> Unit = {},
+    addText: () -> Unit = {},
+) {
+    val scope = rememberCoroutineScope()
+    val state = remember { StripState(scope) }
     val base = LocalViewConfiguration.current
     val configuration = remember(base) {
         object : ViewConfiguration by base {
@@ -165,24 +229,57 @@ fun TimelineStrip(model: EditorModel, onAdd: () -> Unit, modifier: Modifier = Mo
         BoxWithConstraints(
             modifier
                 .clipToBounds()
-                .pointerInput(model) { scrubAndZoom(model) },
+                .onPlaced { state.strip.coordinates = it }
+                .pointerInput(model) { scrubAndZoom(model, state) },
         ) {
             val width = maxWidth.value
             val middle = width / 2
+            val shown = maxHeight.value - RULER_HEIGHT - 6
             val origin = middle - model.stripX(model.playheadUs)
+            state.stripWidth = width
+            state.shown = shown
+            state.rowsHeight = rowsHeight(model)
             LaunchedEffect(model.playheadUs, model.pixelSize, model.lanes, middle) {
                 model.refreshStrip(middle.toDouble())
             }
+            LaunchedEffect(model.edits) { model.readTimeline() }
+            // Time sliding under a held edge moves the edge too.
+            LaunchedEffect(model.playheadUs) { if (state.trimming != null) askTrimFilm(model, state) }
+            var seenRows by remember { mutableStateOf(false) }
+            LaunchedEffect(model.lanes, shown) {
+                state.scrollY = clamped(state.scrollY, state)
+                // A project's rows come after the strip shows.
+                if (!seenRows && model.lanes.isNotEmpty()) {
+                    seenRows = true
+                    showMain(model, state)
+                }
+            }
             Ruler(model, origin, Modifier.fillMaxWidth().height(RULER_HEIGHT.dp))
-            Column(
+            Box(
                 Modifier
-                    .fillMaxWidth()
-                    .wrapContentHeight(Alignment.Top, unbounded = true)
-                    .padding(top = (RULER_HEIGHT + 6).dp),
-                verticalArrangement = Arrangement.spacedBy(LANE_GAP.dp),
+                    .padding(top = (RULER_HEIGHT + 6).dp)
+                    .fillMaxSize()
+                    .clipToBounds(),
             ) {
-                model.lanes.forEachIndexed { index, lane ->
-                    key(index) { LaneRow(model, state, lane, index, origin, width) }
+                // The rows scroll up and down under the ruler, which stays.
+                Column(
+                    Modifier
+                        .offset { IntOffset(0, state.scrollY.dp.roundToPx()) }
+                        .fillMaxWidth()
+                        .wrapContentHeight(Alignment.Top, unbounded = true),
+                    verticalArrangement = Arrangement.spacedBy(LANE_GAP.dp),
+                ) {
+                    model.lanes.forEachIndexed { index, lane ->
+                        key(index) {
+                            LaneRow(model, state, lane, index, origin, width, openCut, openCover)
+                        }
+                    }
+                    if (addRows(model) > 0 && model.lanes.none { it.kind == LaneKind.AUDIO }) {
+                        AddRow("Add audio", "audio", origin, addAudio)
+                    }
+                    if (addRows(model) > 0 && model.lanes.none { it.kind == LaneKind.TEXT }) {
+                        AddRow("Add text", "text", origin, addText)
+                    }
                 }
             }
             Box(
@@ -208,6 +305,88 @@ private fun EditorModel.stripX(time: Long): Float = (time * pixelSize).toFloat()
 private fun EditorModel.micros(points: Float): Long = (points / pixelSize).toLong()
 
 private fun rowHeight(lane: Lane): Float = if (lane.main) 56f else 40f
+
+/** How many "+ Add" rows show under the others. */
+private fun addRows(model: EditorModel): Int {
+    if (!model.hasClips) return 0
+    return (if (model.lanes.any { it.kind == LaneKind.AUDIO }) 0 else 1) +
+        (if (model.lanes.any { it.kind == LaneKind.TEXT }) 0 else 1)
+}
+
+/** The rows' whole height, with a gap below the last. */
+private fun rowsHeight(model: EditorModel): Float =
+    model.lanes.sumOf { (rowHeight(it) + LANE_GAP).toDouble() }.toFloat() + addRows(model) * (ADD_ROW + LANE_GAP)
+
+/** `offset` kept between the top row at the top and the last row at the bottom of the shown dp. */
+private fun clamped(offset: Float, state: StripState): Float =
+    min(0f, max(offset, min(0f, state.shown - state.rowsHeight)))
+
+/** Scroll just far enough that the main row is in full view. */
+private fun showMain(model: EditorModel, state: StripState) {
+    val index = model.lanes.indexOfFirst { it.main }
+    if (index < 0) return
+    val bottom = model.lanes.take(index + 1).sumOf { (rowHeight(it) + LANE_GAP).toDouble() }.toFloat()
+    if (bottom + state.scrollY > state.shown) state.scrollY = clamped(state.shown - bottom, state)
+}
+
+/** Dp time has slid under a held clip or edge since it was taken. */
+private fun slid(model: EditorModel, state: StripState): Float =
+    state.heldAt?.let { model.stripX(model.playheadUs - it) } ?: 0f
+
+/** Slide time while a held clip or edge is within reach of a side of the strip, faster the nearer the side. */
+private fun slideNear(model: EditorModel, state: StripState, fingerX: Float) {
+    val right = state.stripWidth - fingerX
+    when {
+        right < EDGE_REACH -> model.edgeSlide(edgePace(right))
+        fingerX < EDGE_REACH -> model.edgeSlide(-edgePace(fingerX))
+        else -> model.edgeSlide(0.0)
+    }
+}
+
+/** 240 dp a second at the reach's inner end, rising to 1200 at the side: 4 to 20 dp a frame at 60 a second. */
+private fun edgePace(distance: Float): Double {
+    val inside = (EDGE_REACH - distance.coerceIn(0f, EDGE_REACH)) / EDGE_REACH
+    return 240.0 + 960.0 * inside
+}
+
+/**
+ * While the start of the first main clip is dragged out past the row's
+ * start, how far left its edge has gone, so Cover and Sound stay beside it
+ * rather than over the footage it shows.
+ */
+private fun leadingPull(model: EditorModel, state: StripState, lane: Lane): Float {
+    val trim = state.trimming ?: return 0f
+    if (!lane.main || !trim.startEdge || trim.id != lane.clips.firstOrNull()?.id) return 0f
+    return min(trim.dx + slid(model, state), 0f)
+}
+
+/**
+ * While the end of a main clip is dragged, how far what sits at `time` or
+ * later on that row moves with it: the main row stays packed, as it will be
+ * when the finger lifts.
+ */
+private fun pushed(model: EditorModel, state: StripState, time: Long, lane: Lane): Float {
+    val trim = state.trimming ?: return 0f
+    if (!lane.main || trim.startEdge) return 0f
+    val held = lane.clips.firstOrNull { it.id == trim.id } ?: return 0f
+    if (time < held.endUs) return 0f
+    return max(trim.dx + slid(model, state), 4 - model.stripX(held.durationUs))
+}
+
+/** Whether `cut` sits on an edge of the selected main clip. Its button would cover that edge's grip, so it hides. */
+private fun onSelectedEdge(model: EditorModel, cut: Cut, lane: Lane): Boolean {
+    val id = model.selectedClip ?: return false
+    val clip = lane.clips.firstOrNull { it.id == id } ?: return false
+    return cut.outgoingId == id || cut.atUs == clip.startUs
+}
+
+/** Ask for the dragged clip's frames at the edge's time now. */
+private fun askTrimFilm(model: EditorModel, state: StripState) {
+    val trim = state.trimming ?: return
+    val clip = model.lanes.asSequence().flatMap { it.clips }.firstOrNull { it.id == trim.id } ?: return
+    val edge = if (trim.startEdge) clip.startUs else clip.endUs
+    model.trimPreview(trim.id, trim.startEdge, edge + model.micros(trim.dx + slid(model, state)))
+}
 
 // Ruler
 
@@ -269,6 +448,8 @@ private fun LaneRow(
     index: Int,
     origin: Float,
     stripWidth: Float,
+    openCut: (String) -> Unit,
+    openCover: () -> Unit,
 ) {
     val height = rowHeight(lane)
     val held = state.reordering
@@ -291,6 +472,20 @@ private fun LaneRow(
             for (clip in lane.clips) {
                 key(clip.id) { ClipView(model, state, clip, lane, index, origin, stripWidth) }
             }
+            if (lane.main) {
+                for (cut in model.cuts) {
+                    if (onSelectedEdge(model, cut, lane)) continue
+                    key(cut.outgoingId) {
+                        val x = origin + model.stripX(cut.atUs) - 11 + pushed(model, state, cut.atUs, lane)
+                        Junction(model, cut, openCut, Modifier.offset(x = (x - 6).dp, y = ((height - 22) / 2 - 6).dp))
+                    }
+                }
+            }
+            if (lane.main && lane.clips.isNotEmpty()) {
+                val lead = leadingPull(model, state, lane)
+                CoverButton(model.coverImage, openCover, Modifier.offset(x = (origin - 96 + lead).dp, y = ((height - 40) / 2).dp))
+                MuteButton(lane, { model.setMuted(lane, !lane.muted) }, Modifier.offset(x = (origin - 50 + lead).dp, y = ((height - 40) / 2).dp))
+            }
             if (lane.main && lane.clips.isEmpty()) {
                 Text(
                     "Tap + to add a photo or video",
@@ -309,8 +504,8 @@ private fun LaneRow(
                 enter = fadeIn(tween(180, easing = EaseOut)),
                 exit = fadeOut(tween(180, easing = EaseOut)),
             ) {
-                val fold = state.reordering?.let { StripFold(it, lane) } ?: state.parting
-                if (fold != null) Squares(model, fold, Modifier.fillMaxSize())
+                val fold = state.reordering?.let { StripFold(it, lane, state.rowShift) } ?: state.parting
+                if (fold != null) Squares(model, state, fold, Modifier.fillMaxSize())
             }
         }
     }
@@ -330,6 +525,136 @@ private fun FreeRow(modifier: Modifier, content: @Composable () -> Unit) {
     }
 }
 
+/** A row with nothing on it yet: a button that adds the first clip of its kind, from time zero. */
+@Composable
+private fun AddRow(label: String, icon: String, origin: Float, action: () -> Unit) {
+    FreeRow(Modifier.fillMaxWidth().height(ADD_ROW.dp)) {
+        Row(
+            Modifier
+                .offset(x = origin.dp)
+                .height(ADD_ROW.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(Palette.white(0.15))
+                .clickable(onClick = action)
+                .padding(horizontal = 12.dp)
+                .semantics {
+                    contentDescription = label
+                    role = Role.Button
+                },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            val ink = Color.White.copy(alpha = 0.75f)
+            HugeIcon(icon, size = 16.dp, tint = ink)
+            Text("+ $label", color = ink, fontSize = 13.sp)
+        }
+    }
+}
+
+/**
+ * The button on a cut between two main clips: white, marked when the cut
+ * has a transition. A tap opens the transitions. It takes touches 6 dp past
+ * its 22 dp square.
+ */
+@Composable
+private fun Junction(model: EditorModel, cut: Cut, openCut: (String) -> Unit, modifier: Modifier) {
+    val chosen = model.selectedCut == cut.outgoingId
+    val shape = RoundedCornerShape(5.dp)
+    Box(
+        modifier
+            .size(34.dp)
+            .clickable(
+                interactionSource = null,
+                indication = null,
+            ) {
+                model.stopCoast()
+                model.pause()
+                model.selectedClip = null
+                model.selectedCut = cut.outgoingId
+                openCut(cut.outgoingId)
+            }
+            .semantics {
+                contentDescription = if (cut.name.isEmpty()) "Add transition" else "Transition ${cut.name}"
+                role = Role.Button
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .size(22.dp)
+                .shadow(2.dp, shape, ambientColor = Color.Black.copy(alpha = 0.4f), spotColor = Color.Black.copy(alpha = 0.4f))
+                .background(if (chosen) Color.Cyan else Color.White, shape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (cut.transition != null || cut.name.isNotEmpty()) {
+                BothWays(Modifier.size(width = 12.dp, height = 8.dp))
+            } else {
+                Box(Modifier.size(width = 2.dp, height = 10.dp).background(Color.Black))
+            }
+        }
+    }
+}
+
+/** A small black arrow pointing both ways, the mark of a cut with a transition. */
+@Composable
+private fun BothWays(modifier: Modifier) {
+    Canvas(modifier) {
+        val stroke = 1.6.dp.toPx()
+        val y = size.height / 2
+        val head = size.height / 2
+        drawLine(Color.Black, Offset(0f, y), Offset(size.width, y), stroke, StrokeCap.Round)
+        drawLine(Color.Black, Offset(0f, y), Offset(head, y - head), stroke, StrokeCap.Round)
+        drawLine(Color.Black, Offset(0f, y), Offset(head, y + head), stroke, StrokeCap.Round)
+        drawLine(Color.Black, Offset(size.width, y), Offset(size.width - head, y - head), stroke, StrokeCap.Round)
+        drawLine(Color.Black, Offset(size.width, y), Offset(size.width - head, y + head), stroke, StrokeCap.Round)
+    }
+}
+
+/** Cover, left of the sound switch: the cover when there is one. */
+@Composable
+private fun CoverButton(image: ImageBitmap?, openCover: () -> Unit, modifier: Modifier) {
+    Box(
+        modifier
+            .size(40.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(Palette.white(0.17))
+            .clickable(onClick = openCover)
+            .semantics {
+                contentDescription = "Cover"
+                role = Role.Button
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (image != null) {
+            Image(image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)))
+        }
+        Text("Cover", color = Color.White.copy(alpha = 0.9f), fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/** The main row's sound switch, left of time zero; it scrolls away with the rows. */
+@Composable
+private fun MuteButton(lane: Lane, toggle: () -> Unit, modifier: Modifier) {
+    val ink = Color.White.copy(alpha = 0.85f)
+    Column(
+        modifier
+            .size(40.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(Palette.white(0.17))
+            .clickable(onClick = toggle)
+            .semantics {
+                contentDescription = if (lane.muted) "Unmute clip audio" else "Mute clip audio"
+                role = Role.Button
+            },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+    ) {
+        HugeIcon(if (lane.muted) "volumeOff" else "volume", size = 18.dp, tint = ink)
+        Text(if (lane.muted) "Muted" else "Sound", color = ink, fontSize = 9.sp, lineHeight = 10.sp)
+    }
+}
+
 @Composable
 private fun ClipView(
     model: EditorModel,
@@ -342,42 +667,55 @@ private fun ClipView(
 ) {
     val height = rowHeight(lane)
     val selected = model.selectedClip == clip.id
+    val slid = slid(model, state)
     var left = origin + model.stripX(clip.startUs)
     var width = model.stripX(clip.durationUs)
     var shownUs = clip.durationUs
-    var trimmedLeft = 0f
     val trim = state.trimming?.takeIf { it.id == clip.id }
     if (trim != null) {
         if (trim.startEdge) {
-            val dx = min(trim.dx, width - 4f)
+            val dx = min(trim.dx + slid, width - 4f)
             left += dx
             width -= dx
-            trimmedLeft = dx
         } else {
-            width = max(width + trim.dx, 4f)
+            width = max(width + trim.dx + slid, 4f)
         }
         shownUs = model.micros(width)
     }
     val moving = state.moving?.takeIf { it.id == clip.id }
-    val moved = moving?.offset ?: Offset.Zero
+    val moved = moving?.offset?.let { it.copy(x = it.x + slid) } ?: Offset.Zero
+    // Dp cut off the left by a start trim being dragged.
+    val cutLeft = left - (origin + model.stripX(clip.startUs))
+    // While an edge is dragged, the frames the trim would show, from where
+    // the edge lands (which stops where the media does); until they come,
+    // the clip's own, slid along.
+    val preview = if (trim != null) model.trimFilm?.takeIf { it.id == clip.id } else null
+    val filmLeft = if (preview != null && trim?.startEdge == true) {
+        cutLeft - model.stripX(preview.edgeUs - clip.startUs)
+    } else {
+        cutLeft
+    }
+    val push = if (trim != null) 0f else pushed(model, state, clip.startUs, lane)
     // The whole clip, then the part of it drawn: the strip and a little more.
-    val clipLeft = left + 1 + moved.x
+    val clipLeft = left + 1 + moved.x + push
     val clipWidth = max(width - 2, 2f)
     val from = max(clipLeft, -REACH)
     val to = min(clipLeft + clipWidth, stripWidth + REACH)
     val cut = from - clipLeft
     val drawn = max(to - from, 0f)
-    val drawnLeft = rememberUpdatedState(from)
+    val placed = remember { Placed() }
+    val tiles = preview?.tiles ?: model.films[clip.id].orEmpty()
 
     val gestures = when {
         lane.locked -> Modifier
-        lane.main -> Modifier.pointerInput(clip) { reorder(model, state, clip) { drawnLeft.value } }
-        else -> Modifier.pointerInput(clip, index) { move(model, state, clip, index) }
+        lane.main -> Modifier.pointerInput(clip) { reorder(model, state, clip, placed) }
+        else -> Modifier.pointerInput(clip, index) { move(model, state, clip, index, placed) }
     }
     Box(
         Modifier
             .offset { IntOffset(from.dp.roundToPx(), moved.y.dp.roundToPx()) }
             .size(drawn.dp, height.dp)
+            .onPlaced { placed.coordinates = it }
             .graphicsLayer {
                 if (moving != null) {
                     scaleX = 1.04f
@@ -401,16 +739,19 @@ private fun ClipView(
             kind = lane.kind,
             selected = selected,
             height = height,
-            tiles = model.films[clip.id].orEmpty(),
+            tiles = tiles,
             thumbs = model.thumbs,
             wave = model.waves[clip.id],
-            beats = model.beats[clip.id].orEmpty().map { model.stripX(it - clip.startUs) },
-            shift = trimmedLeft + cut,
+            beats = clip.beatsUs.map { model.stripX(it - clip.startUs) },
+            shift = filmLeft + cut,
+            waveShift = cutLeft + cut,
             nameLeft = -cut,
             nameWidth = clipWidth,
             modifier = Modifier.fillMaxSize(),
         )
         if (selected) {
+            // A clip that shows its name keeps the length below it.
+            val filmed = model.films[clip.id]?.isNotEmpty() == true
             Text(
                 String.format(Locale.ROOT, "%.1fs", shownUs / 1_000_000.0),
                 color = Color.White,
@@ -420,13 +761,14 @@ private fun ClipView(
                 maxLines = 1,
                 softWrap = false,
                 modifier = Modifier
-                    .offset(x = (-cut + if (lane.locked) 4f else 16f).dp, y = 4.dp)
+                    .align(if (filmed) Alignment.TopStart else Alignment.BottomStart)
+                    .offset(x = (-cut + if (lane.locked) 4f else 16f).dp, y = (if (filmed) 4f else -4f).dp)
                     .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(3.dp))
                     .padding(horizontal = 4.dp, vertical = 1.dp),
             )
         }
         if (selected && !lane.locked) {
-            Grip(model, state, clip, startEdge = true, Modifier.offset(x = (-cut).dp))
+            Grip(model, state, clip, startEdge = true, Modifier.offset(x = (-cut - 8).dp))
             Grip(model, state, clip, startEdge = false, Modifier.offset(x = (-cut + clipWidth - 20).dp))
         }
         val keys = model.keys
@@ -435,7 +777,7 @@ private fun ClipView(
                 KeyDiamond(
                     Modifier
                         .align(Alignment.CenterStart)
-                        .offset(x = (model.stripX(time - clip.startUs) - 1 - DIAMOND / 2 - cut).dp),
+                        .offset(x = (model.stripX(time - clip.startUs) - 1 - DIAMOND / 2 - cut - cutLeft).dp),
                 )
             }
         }
@@ -444,7 +786,8 @@ private fun ClipView(
 
 /**
  * A white tab on one end of the selected clip. Dragging it trims that end.
- * It takes the finger at once, before the strip or the clip can.
+ * It takes the finger at once, before the strip or the clip can, in a box
+ * 8 dp wider than the tab on its inner and outer side.
  */
 @Composable
 private fun Grip(model: EditorModel, state: StripState, clip: Clip, startEdge: Boolean, modifier: Modifier) {
@@ -453,17 +796,18 @@ private fun Grip(model: EditorModel, state: StripState, clip: Clip, startEdge: B
     } else {
         RoundedCornerShape(topEnd = 6.dp, bottomEnd = 6.dp)
     }
-    // The touch area reaches 8 dp into the clip past the 12 dp tab.
+    val placed = remember { Placed() }
     Box(
         modifier
-            .width(20.dp)
+            .width(28.dp)
             .fillMaxHeight()
-            .pointerInput(clip, startEdge) { trimEdge(model, state, clip, startEdge) }
+            .onPlaced { placed.coordinates = it }
+            .pointerInput(clip, startEdge) { trimEdge(model, state, clip, startEdge, placed) }
             .semantics { contentDescription = if (startEdge) "Trim start" else "Trim end" },
-        contentAlignment = if (startEdge) Alignment.CenterStart else Alignment.CenterEnd,
     ) {
         Box(
             Modifier
+                .offset(x = 8.dp)
                 .width(12.dp)
                 .fillMaxHeight()
                 .background(Color.White, shape),
@@ -503,81 +847,110 @@ private fun AddButton(enabled: Boolean, onAdd: () -> Unit, modifier: Modifier) {
 
 // Trim
 
+/**
+ * Drag an edge. The finger is read in the strip, which stays put: the grip
+ * itself moves with the edge, and a drag read in its own space would feed
+ * that move back in and shake the edge. Pause once, at the start.
+ */
 private suspend fun PointerInputScope.trimEdge(
     model: EditorModel,
     state: StripState,
     clip: Clip,
     startEdge: Boolean,
+    placed: Placed,
 ) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
         down.consume()
         state.gripHeld = true
+        val start = state.inStrip(placed, down.position, density)
         var dx = 0f
         var dragged = false
         try {
-            while (true) {
+            while (start != null) {
                 val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                if (!change.pressed) {
-                    change.consume()
-                    break
-                }
-                val step = change.positionChange().x
                 change.consume()
-                if (!dragged && step == 0f) continue
+                if (!change.pressed) break
+                val at = state.inStrip(placed, change.position, density) ?: continue
+                if (!dragged && abs(at.x - start.x) < 1f) continue
                 if (!dragged) {
                     dragged = true
                     model.pause()
+                    state.heldAt = model.playheadUs
                 }
-                dx += step / density
+                dx = at.x - start.x
                 state.trimming = StripTrim(clip.id, startEdge, dx)
+                slideNear(model, state, at.x)
+                askTrimFilm(model, state)
+            }
+            if (dragged) {
+                model.edgeSlide(0.0)
+                val edge = if (startEdge) clip.startUs else clip.endUs
+                model.trim(clip.id, startEdge, edge + model.micros(dx + slid(model, state)), model.micros(SNAP))
             }
         } finally {
             state.gripHeld = false
-            if (dragged) state.trimming = null
-        }
-        if (dragged) {
-            val edge = if (startEdge) clip.startUs else clip.endUs
-            model.trim(clip.id, startEdge, edge + model.micros(dx), model.micros(SNAP))
+            if (dragged) {
+                model.edgeSlide(0.0)
+                state.trimming = null
+                state.heldAt = null
+                model.endTrimPreview()
+            }
         }
     }
 }
 
 // Move off main
 
-/** Hold, then drag a clip to another time or row. */
-private suspend fun PointerInputScope.move(model: EditorModel, state: StripState, clip: Clip, row: Int) {
-    detectDragGesturesAfterLongPress(
-        onDragStart = {
-            if (!state.gripHeld) {
-                model.pause()
-                model.selectedClip = clip.id
-                state.moving = StripMove(clip.id, Offset.Zero)
+/** Hold, then drag a clip to another time or row. Held near a side of the strip, time slides under it. */
+private suspend fun PointerInputScope.move(
+    model: EditorModel,
+    state: StripState,
+    clip: Clip,
+    row: Int,
+    placed: Placed,
+) {
+    awaitEachGesture {
+        val down = awaitFirstDown()
+        val long = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+        if (state.gripHeld) return@awaitEachGesture
+        val start = state.inStrip(placed, long.position, density) ?: return@awaitEachGesture
+        long.consume()
+        model.pause()
+        model.selectedClip = clip.id
+        state.heldAt = model.playheadUs
+        state.moving = StripMove(clip.id, Offset.Zero)
+        var landed = false
+        try {
+            while (true) {
+                val change = awaitPointerEvent().changes.firstOrNull { it.id == long.id } ?: break
+                change.consume()
+                if (!change.pressed) {
+                    landed = true
+                    break
+                }
+                val at = state.inStrip(placed, change.position, density) ?: continue
+                state.moving = StripMove(clip.id, at - start)
+                slideNear(model, state, at.x)
             }
-        },
-        onDragEnd = {
-            val moving = state.moving?.takeIf { it.id == clip.id }
-            if (moving != null) {
-                state.moving = null
+            model.edgeSlide(0.0)
+            val offset = state.moving?.takeIf { it.id == clip.id }?.offset
+            if (landed && offset != null) {
+                // The clip stays where the finger left it until the rows
+                // are read back with it in its new place.
                 model.moveClip(
                     clip.id,
-                    row = targetRow(model.lanes, row, moving.offset.y),
-                    startUs = clip.startUs + model.micros(moving.offset.x),
+                    row = targetRow(model.lanes, row, offset.y),
+                    startUs = clip.startUs + model.micros(offset.x + slid(model, state)),
                     snapUs = model.micros(SNAP),
                 )
             }
-        },
-        onDragCancel = {
+        } finally {
+            model.edgeSlide(0.0)
             if (state.moving?.id == clip.id) state.moving = null
-        },
-        onDrag = { change, amount ->
-            val moving = state.moving?.takeIf { it.id == clip.id }
-            if (moving != null) {
-                change.consume()
-                state.moving = moving.copy(offset = moving.offset + amount / density)
-            }
-        },
-    )
+            state.heldAt = null
+        }
+    }
 }
 
 /** The row a vertical drag of `dy` dp from `row` lands on. */
@@ -598,36 +971,49 @@ private fun targetRow(lanes: List<Lane>, row: Int, dy: Float): Int {
 
 /**
  * Hold a main clip: the row folds into squares, the held one follows the
- * finger, and the others make room where it would land. `drawnLeft` is
- * where the clip's drawn box starts in the strip, in dp.
+ * finger, and the others make room where it would land. Held near a side
+ * with more squares past it, the squares scroll.
  */
 private suspend fun PointerInputScope.reorder(
     model: EditorModel,
     state: StripState,
     clip: Clip,
-    drawnLeft: () -> Float,
+    placed: Placed,
 ) {
-    detectDragGesturesAfterLongPress(
-        onDragStart = { at ->
-            if (!state.gripHeld) {
-                model.pause()
-                model.selectedClip = clip.id
-                val x = drawnLeft() + at.x / density
-                state.reordering = StripHold(clip.id, x, x)
-            }
-        },
-        onDragEnd = { landReorder(model, state, clip.id) },
-        onDragCancel = {
-            if (state.reordering?.id == clip.id) state.reordering = null
-        },
-        onDrag = { change, amount ->
-            val held = state.reordering?.takeIf { it.id == clip.id }
-            if (held != null) {
+    awaitEachGesture {
+        val down = awaitFirstDown()
+        val long = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+        if (state.gripHeld) return@awaitEachGesture
+        val start = state.inStrip(placed, long.position, density) ?: return@awaitEachGesture
+        long.consume()
+        // The squares gather on the middle of the held clip's part on
+        // screen, not under the finger.
+        model.pause()
+        model.selectedClip = clip.id
+        val x = shownMiddle(model, state, clip)
+        state.rowShift = 0f
+        state.parting = null
+        state.reordering = StripHold(clip.id, x, x)
+        startRowScroll(model, state)
+        var landed = false
+        try {
+            while (true) {
+                val change = awaitPointerEvent().changes.firstOrNull { it.id == long.id } ?: break
                 change.consume()
-                state.reordering = held.copy(fingerX = held.fingerX + amount.x / density)
+                if (!change.pressed) {
+                    landed = true
+                    break
+                }
+                val at = state.inStrip(placed, change.position, density) ?: continue
+                val held = state.reordering ?: break
+                state.reordering = held.copy(fingerX = held.pressX + (at.x - start.x))
             }
-        },
-    )
+        } finally {
+            state.rowScroll?.cancel()
+            state.rowScroll = null
+            if (landed) landReorder(model, state, clip.id) else state.reordering = null
+        }
+    }
 }
 
 private fun landReorder(model: EditorModel, state: StripState, id: String) {
@@ -637,33 +1023,108 @@ private fun landReorder(model: EditorModel, state: StripState, id: String) {
         state.reordering = null
         return
     }
-    val place = landing(held, main)
-    state.parting = StripFold(held, main)
+    val place = landing(held, main, state)
+    state.parting = StripFold(held, main, state.rowShift)
     state.reordering = null
+    state.rowShift = 0f
     if (place != main.clips.indexOfFirst { it.id == held.id }) model.reorder(held.id, place)
 }
 
+/**
+ * Where the held square starts: the middle of the part of `clip` inside the
+ * strip, slid so the whole row of squares stays clear of the edges and the
+ * add button when it fits.
+ */
+private fun shownMiddle(model: EditorModel, state: StripState, clip: Clip): Float {
+    val stripWidth = state.stripWidth
+    val origin = stripWidth / 2 - model.stripX(model.playheadUs)
+    val left = max(origin + model.stripX(clip.startUs), 0f)
+    val right = min(origin + model.stripX(clip.startUs + clip.durationUs), stripWidth)
+    var middle = if (right > left) (left + right) / 2 else stripWidth / 2
+    val main = model.lanes.firstOrNull { it.main } ?: return middle
+    val index = main.clips.indexOfFirst { it.id == clip.id }
+    if (index < 0) return middle
+    val step = SQUARE + 6
+    val margin = 8f
+    val room = stripWidth - 60
+    // A row too long for the strip is not slid, so the held square starts
+    // where the finger pressed; holding it near a side scrolls the rest in.
+    if (main.clips.size * step - 6 > room - 2 * margin) {
+        return min(max(middle, margin + SQUARE / 2), room - margin - SQUARE / 2)
+    }
+    val rowLeft = middle - index * step - SQUARE / 2
+    val rowRight = rowLeft + main.clips.size * step - 6
+    if (rowRight > room - margin) middle -= rowRight - (room - margin)
+    if (middle - index * step - SQUARE / 2 < margin) middle = margin + index * step + SQUARE / 2
+    return middle
+}
+
+/** The middle of the held square: it follows the finger but stays on screen, clear of the add button. */
+private fun heldMiddle(held: StripHold, stripWidth: Float): Float =
+    min(max(held.fingerX, SQUARE / 2 + 2), stripWidth - 60 - SQUARE / 2)
+
 /** The place the held clip lands in the order without it. */
-private fun landing(held: StripHold, lane: Lane): Int {
+private fun landing(held: StripHold, lane: Lane, state: StripState, shift: Float = state.rowShift): Int {
     val start = lane.clips.indexOfFirst { it.id == held.id }.coerceAtLeast(0)
-    val steps = ((held.fingerX - held.pressX) / (SQUARE + 6)).roundToInt()
+    val steps = ((heldMiddle(held, state.stripWidth) - held.pressX - shift) / (SQUARE + 6)).roundToInt()
     return (start + steps).coerceIn(0, max(lane.clips.size - 1, 0))
 }
 
+/** While a main clip is held, scroll the squares at the screen's pace when the held one is near a side and more squares lie past it. */
+private fun startRowScroll(model: EditorModel, state: StripState) {
+    state.rowScroll?.cancel()
+    state.rowScroll = state.scope.launch {
+        var last = System.nanoTime()
+        while (isActive) {
+            delay(16)
+            val now = System.nanoTime()
+            scrollRow(model, state, (now - last) / 1e9f)
+            last = now
+        }
+    }
+}
+
+private fun scrollRow(model: EditorModel, state: StripState, seconds: Float) {
+    val held = state.reordering ?: return
+    val main = model.lanes.firstOrNull { it.main } ?: return
+    val start = main.clips.indexOfFirst { it.id == held.id }
+    if (start < 0) return
+    val step = SQUARE + 6
+    val margin = 8f
+    val room = state.stripWidth - 60
+    // The row may slide until its first square reaches the left margin or
+    // its last one the add button's.
+    val first = held.pressX - start * step - SQUARE / 2
+    val end = held.pressX + (main.clips.size - 1 - start) * step + SQUARE / 2
+    val most = max(margin - first, 0f)
+    val least = min(room - margin - end, 0f)
+    val middle = heldMiddle(held, state.stripWidth)
+    val left = middle - SQUARE / 2
+    val right = room - (middle + SQUARE / 2)
+    val speed = when {
+        left < EDGE_REACH -> edgePace(left).toFloat() / 2
+        right < EDGE_REACH -> -edgePace(right).toFloat() / 2
+        else -> 0f
+    }
+    val shifted = (state.rowShift + speed * seconds).coerceIn(least, most)
+    if (shifted != state.rowShift) state.rowShift = shifted
+}
+
 @Composable
-private fun Squares(model: EditorModel, fold: StripFold, modifier: Modifier) {
+private fun Squares(model: EditorModel, state: StripState, fold: StripFold, modifier: Modifier) {
     val held = fold.held
     val lane = fold.lane
     val start = lane.clips.indexOfFirst { it.id == held.id }.coerceAtLeast(0)
-    val place = landing(held, lane)
+    val place = landing(held, lane, state, fold.shift)
     val others = lane.clips.filter { it.id != held.id }
     val shape = RoundedCornerShape(6.dp)
     FreeRow(modifier) {
         others.forEachIndexed { index, clip ->
             key(clip.id) {
                 val slot = if (index < place) index else index + 1
-                val x by animateDpAsState(
-                    (held.pressX + (slot - start) * (SQUARE + 6) - SQUARE / 2).dp,
+                // The place eases; the row's scroll follows at once.
+                val step by animateFloatAsState(
+                    (slot - start).toFloat(),
                     tween(150, easing = EaseOut),
                     label = "slot",
                 )
@@ -672,7 +1133,7 @@ private fun Squares(model: EditorModel, fold: StripFold, modifier: Modifier) {
                     model.films[clip.id]?.firstOrNull(),
                     model.thumbs,
                     Modifier
-                        .offset(x = x, y = 2.dp)
+                        .offset(x = (held.pressX + fold.shift + step * (SQUARE + 6) - SQUARE / 2).dp, y = 2.dp)
                         .size(SQUARE.dp),
                 )
             }
@@ -685,7 +1146,7 @@ private fun Squares(model: EditorModel, fold: StripFold, modifier: Modifier) {
                 model.thumbs,
                 Modifier
                     .zIndex(1f)
-                    .offset(x = (held.fingerX - SQUARE / 2).dp, y = 2.dp)
+                    .offset(x = (heldMiddle(held, state.stripWidth) - SQUARE / 2).dp, y = 2.dp)
                     .graphicsLayer {
                         scaleX = 1.08f
                         scaleY = 1.08f
@@ -702,17 +1163,19 @@ private fun Squares(model: EditorModel, fold: StripFold, modifier: Modifier) {
 // Scrub and zoom
 
 /**
- * One finger scrubs and coasts when let go; two pinch. A finger landing
+ * One finger scrubs and coasts when let go, or, mostly upright, scrolls the
+ * rows when they are taller than the strip; two pinch. A finger landing
  * stops a coast. A tap nothing else took clears the selection. A clip, a
- * grip or the add button that took the finger keeps it.
+ * grip or a button that took the finger keeps it.
  */
-private suspend fun PointerInputScope.scrubAndZoom(model: EditorModel) {
+private suspend fun PointerInputScope.scrubAndZoom(model: EditorModel, state: StripState) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
         model.stopCoast()
         val tracker = VelocityTracker()
         tracker.addPosition(down.uptimeMillis, down.position)
         var scrubFrom: Long? = null
+        var scrollFrom: Float? = null
         var pinchFrom: Double? = null
         var pinchSpan = 0f
         var taken = false
@@ -725,19 +1188,20 @@ private suspend fun PointerInputScope.scrubAndZoom(model: EditorModel) {
                         tracker.addPosition(it.uptimeMillis, it.position)
                     }
                     model.coast((tracker.calculateVelocity().x / density).toDouble())
-                } else if (!taken && pinchFrom == null && event.changes.none { it.isConsumed }) {
+                } else if (!taken && pinchFrom == null && scrollFrom == null && event.changes.none { it.isConsumed }) {
                     model.selectedClip = null
                 }
                 break
             }
-            if (scrubFrom == null && event.changes.any { it.isConsumed }) taken = true
-            if (taken) continue
+            if (scrubFrom == null && scrollFrom == null && event.changes.any { it.isConsumed }) taken = true
+            if (taken || state.reordering != null) continue
             if (pressed.size >= 2) {
                 val span = (pressed[0].position - pressed[1].position).getDistance()
                 val start = pinchFrom ?: model.pixelSize.also {
                     pinchFrom = it
                     pinchSpan = span
                     scrubFrom = null
+                    scrollFrom = null
                 }
                 if (pinchSpan > 0f && span > 0f) {
                     model.zoom(start, (span / pinchSpan).toDouble(), (size.width / density).toDouble())
@@ -748,14 +1212,25 @@ private suspend fun PointerInputScope.scrubAndZoom(model: EditorModel) {
             if (pinchFrom != null) continue
             val change = pressed.firstOrNull { it.id == down.id } ?: continue
             tracker.addPosition(change.uptimeMillis, change.position)
-            if (scrubFrom == null) {
-                if ((change.position - down.position).getDistance() < viewConfiguration.touchSlop) continue
-                model.pause()
-                scrubFrom = model.playheadUs
+            val travel = change.position - down.position
+            if (scrubFrom == null && scrollFrom == null) {
+                if (travel.getDistance() < viewConfiguration.touchSlop) continue
+                val upright = abs(travel.y) > abs(travel.x)
+                if (upright && state.rowsHeight > state.shown) {
+                    scrollFrom = state.scrollY
+                } else {
+                    model.pause()
+                    scrubFrom = model.playheadUs
+                }
             }
-            val from = scrubFrom ?: continue
-            model.seek(from - model.micros((change.position.x - down.position.x) / density))
-            change.consume()
+            scrollFrom?.let { from ->
+                state.scrollY = clamped(from + travel.y / density, state)
+                change.consume()
+            }
+            scrubFrom?.let { from ->
+                model.seek(from - model.micros(travel.x / density))
+                change.consume()
+            }
         }
     }
 }
@@ -764,8 +1239,10 @@ private suspend fun PointerInputScope.scrubAndZoom(model: EditorModel) {
 
 /**
  * One clip: a filmstrip for a picture, else its colour by kind and its
- * name, with a white frame when selected. `shift` is the dp cut off its
- * left, by a start trim and by the strip's edge; `nameLeft` and
+ * name, with a white frame when selected. `shift` is the dp the filmstrip
+ * is slid left: those cut off by a start trim and by the strip's edge, less
+ * any a trim preview's tiles were read without; `waveShift` is the same for
+ * the sound, which is read for the clip as it stands. `nameLeft` and
  * `nameWidth` place the name on the whole clip.
  */
 @Composable
@@ -779,6 +1256,7 @@ private fun ClipBlock(
     wave: Wave?,
     beats: List<Float>,
     shift: Float,
+    waveShift: Float,
     nameLeft: Float,
     nameWidth: Float,
     modifier: Modifier,
@@ -800,31 +1278,33 @@ private fun ClipBlock(
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
-                    .offset(x = (nameLeft + 6).dp, y = 4.dp)
+                    .offset(x = (nameLeft + if (selected) 16 else 6).dp, y = 4.dp)
                     .wrapContentWidth(Alignment.Start, unbounded = true)
-                    .widthIn(max = (nameWidth - 12).coerceIn(0f, 4_000f).dp),
+                    .widthIn(max = (nameWidth - if (selected) 22 else 12).coerceIn(0f, 4_000f).dp),
             )
         } else {
             Film(tiles, thumbs, shift, Modifier.fillMaxSize())
         }
-        Sound(wave, height, shift, Modifier.align(Alignment.BottomStart))
-        if (beats.isNotEmpty()) Beats(beats, shift, Modifier.fillMaxSize())
+        Sound(wave, height, waveShift, Modifier.align(Alignment.BottomStart))
+        if (beats.isNotEmpty()) Beats(beats, waveShift, Modifier.fillMaxSize())
     }
 }
 
-/** A dot along the bottom of a sound for each beat, `beats` dp from the clip's start. */
+/** A yellow dot near the foot of the clip for each beat, `beats` dp from the clip's start. */
 @Composable
 private fun Beats(beats: List<Float>, shift: Float, modifier: Modifier) {
     Canvas(modifier) {
-        val radius = 2.5.dp.toPx()
-        val y = size.height - radius * 2
+        val radius = 3.dp.toPx()
+        val y = size.height - 2 * radius
         for (beat in beats) {
             val x = (beat - shift).dp.toPx()
             if (x < -radius || x > size.width + radius) continue
-            drawCircle(Color.White, radius, Offset(x, y))
+            drawCircle(BEAT, radius, Offset(x, y))
         }
     }
 }
+
+private val BEAT = Color(1f, 0.82f, 0.2f)
 
 /** The tiles as Rust laid them out, each picture filling its tile. */
 @Composable

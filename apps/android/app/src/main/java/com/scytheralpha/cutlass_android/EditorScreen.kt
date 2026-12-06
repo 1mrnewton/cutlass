@@ -132,6 +132,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
     var openBar by remember { mutableStateOf(ToolBar.ROOT) }
     var exporting by remember { mutableStateOf(false) }
     var fullScreen by remember { mutableStateOf(false) }
+    var covering by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
     val picker = rememberLauncherForActivityResult(
@@ -227,6 +228,18 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
                         .weight(1f)
                         .fillMaxWidth()
                         .background(Palette.strip),
+                    openCover = {
+                        model.pause()
+                        covering = true
+                    },
+                    addAudio = {
+                        model.selectedClip = null
+                        openBar = ToolBar.AUDIO
+                    },
+                    addText = {
+                        model.selectedClip = null
+                        panel = Panel.Text(null)
+                    },
                 )
                 Bottom(
                     model = model,
@@ -259,6 +272,9 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
     }
     if (fullScreen) {
         FullScreenPreview(model) { fullScreen = false }
+    }
+    if (covering) {
+        CoverSheet(model) { covering = false }
     }
 }
 

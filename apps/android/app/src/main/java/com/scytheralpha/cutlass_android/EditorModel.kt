@@ -102,7 +102,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         private set(value) {
             if (value != playheadValue) {
                 playheadValue = value
-                if (selectedClip != null) refreshAtPlayhead()
+                if (selectedClip != null) followPlayhead()
             }
         }
     var picture by mutableStateOf<ImageBitmap?>(null)
@@ -420,6 +420,8 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         playback?.stop()
         playback = null
         isPlaying = false
+        // Read where play left the selection, which play read only now and then.
+        if (selectedClip != null) refreshAtPlayhead()
     }
 
     /** One step of play, on the main thread, from the player that took it. */
@@ -963,6 +965,24 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
      * playhead waits, and a read begun before a selection read is dropped.
      * The box still waits for the next picture.
      */
+    /** When the selection was last read for a playhead moved by play, in ns. */
+    private var playReadAt = 0L
+
+    /**
+     * The playhead moved: read what follows it. While playing, at most
+     * every [PLAY_READ_NS], not every frame, so play's own steps on the
+     * editor thread do not queue behind five reads each frame; the rest is
+     * read when play stops.
+     */
+    private fun followPlayhead() {
+        if (isPlaying) {
+            val now = System.nanoTime()
+            if (now - playReadAt < PLAY_READ_NS) return
+            playReadAt = now
+        }
+        refreshAtPlayhead()
+    }
+
     private fun refreshAtPlayhead() {
         val rust = rust ?: return
         if (readingPlayhead) {
@@ -1725,6 +1745,9 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     companion object {
         /** Tile height the filmstrip asks for, in dp. */
         const val FILM_HEIGHT = 52.0
+
+        /** How often play reads the selection's box, keys and masks again: 5 times a second. */
+        private const val PLAY_READ_NS = 200_000_000L
     }
 }
 

@@ -184,7 +184,6 @@ private final class Refreshes: NSObject {
         link = nil
     }
 }
-#endif
 
 /// Asks the main thread to answer every 5 ms from a thread of its own, and
 /// keeps each answer more than 20 ms late: the main thread was busy then.
@@ -254,3 +253,4 @@ private enum Sampler {
         return (0..<Int(count)).map { String(cString: symbols[$0]!) }
     }
 }
+#endif

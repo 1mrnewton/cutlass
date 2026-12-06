@@ -18,6 +18,13 @@ import SwiftUI
         WindowGroup {
             AppScreen()
                 .preferredColorScheme(.dark)
+                .onAppear { UIApplication.shared.isIdleTimerDisabled = StayAwake.always }
         }
     }
+}
+
+/// Launched with `-cutlassStayAwake`, the screen never dims while the app
+/// is in front: for unattended device tests and benches.
+enum StayAwake {
+    static let always = ProcessInfo.processInfo.arguments.contains("-cutlassStayAwake")
 }

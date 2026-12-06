@@ -1197,9 +1197,13 @@ private suspend fun PointerInputScope.scrubAndZoom(model: EditorModel, state: St
                 }
                 break
             }
-            if (scrubFrom == null && scrollFrom == null && event.changes.any { it.isConsumed }) taken = true
-            if (taken || state.reordering != null) continue
-            if (pressed.size >= 2) {
+            // Two fingers pinch wherever they land: a second finger on a clip
+            // has its press taken by the clip's tap, which must not stop the zoom.
+            val pinching = pressed.size >= 2 && scrollFrom == null &&
+                state.reordering == null && state.moving == null && !state.gripHeld
+            if (!pinching && scrubFrom == null && scrollFrom == null && event.changes.any { it.isConsumed }) taken = true
+            if (!pinching && (taken || state.reordering != null)) continue
+            if (pinching) {
                 val span = (pressed[0].position - pressed[1].position).getDistance()
                 val start = pinchFrom ?: model.pixelSize.also {
                     pinchFrom = it

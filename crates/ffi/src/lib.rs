@@ -32,6 +32,7 @@ mod link;
 mod look;
 mod mask;
 mod media;
+mod picks;
 mod place;
 mod player;
 mod preview;
@@ -48,6 +49,7 @@ mod text;
 mod text_catalog;
 mod timeline;
 pub mod timing;
+mod track;
 mod transition;
 mod writer;
 
@@ -74,11 +76,13 @@ pub use cutlass_editor::{
     drag_curve_point, fling_start, fling_step, remove_curve_point, speed_at, speed_position, tools,
     volume_at, volume_position,
 };
+pub use cutlass_effects::MattingMode;
 pub use cutlass_effects::{bundled_look, look_poster};
 pub use cutlass_export::video_bitrate;
 pub use cutlass_logger::InitError as LogError;
 pub use cutlass_model::TrackType;
 pub use cutlass_model::{PatternChange, SlotTakes};
+pub use cutlass_picks::select::SelectModel;
 pub use cutlass_playback::AudioHost;
 pub use cutlass_probe::{ProbeError, Probed};
 pub use cutlass_session::{Arrange, Micros, SegmentId, TrackId};
@@ -88,6 +92,7 @@ pub use cutlass_store::{
     duplicate_project, list_projects, list_templates, rename_project, save_as_template,
     use_template,
 };
+pub use cutlass_vision::{Compute, Part};
 pub use effect::{
     NEW_EFFECT_LENGTH, PhoneEffect, PhoneEffectControl, phone_effect_categories, phone_effects,
     phone_effects_in,
@@ -112,6 +117,11 @@ pub use look::{
     PhoneAdjust, PhoneClipFilter, PhoneFilter, adjust_sliders, clip_filter, phone_filters,
 };
 pub use mask::{PhoneBrush, PhoneMask, PhoneMaskHandles, PhoneMaskShape, mask_shapes};
+pub use picks::{
+    PhoneMatting, PhonePickFeature, PhonePickFor, PhonePickJob, PhonePickRow, PhoneRemoval,
+    PhoneSelecting, PhoneStroke, PhoneTap, download_pick_models, load_select_model, pick_compute,
+    pick_models_question, pick_models_ready,
+};
 pub use place::{LARGEST_SCALE, PhonePlace, PlaceChange, SMALLEST_SCALE};
 pub use player::PhonePlayer;
 pub use preview::{Picture, Preview};
@@ -142,6 +152,7 @@ pub use text_catalog::{
     text_presets,
 };
 pub use timeline::{Drag, PhoneClip, PhoneLane, phone_lanes};
+pub use track::{PhoneFinding, PhoneFollowing, PhoneTrackStart, PhoneTracking, load_detector};
 pub use transition::{
     PhoneCut, PhoneTransition, phone_cuts, phone_transition_categories, phone_transitions,
 };

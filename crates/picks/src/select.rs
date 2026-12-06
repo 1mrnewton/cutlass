@@ -294,7 +294,7 @@ pub fn canvas_of_clip(
     segment: &Segment,
     time: Micros,
     canvas: (u32, u32),
-) -> Option<impl Fn((f64, f64)) -> (f64, f64) + Send + 'static> {
+) -> Option<impl Fn((f64, f64)) -> (f64, f64) + Send + use<>> {
     let at = |x, y| cutlass_eval::clip_point(draft, segment, time, canvas, x, y);
     let o = at(0.0, 0.0)?;
     let ex = at(1.0, 0.0)?;

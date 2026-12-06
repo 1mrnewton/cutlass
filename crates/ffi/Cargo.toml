@@ -24,6 +24,9 @@ cutlass-stickers = { path = "../stickers", version = "0.8.0" }
 cutlass-licenses = { path = "../licenses", version = "0.8.0" }
 cutlass-effects = { path = "../effects", version = "0.8.0" }
 cutlass-eval = { path = "../eval", version = "0.8.0" }
+cutlass-picks = { path = "../picks", version = "0.8.0" }
+cutlass-vision = { path = "../vision", version = "0.8.0" }
+cutlass-download = { path = "../download", version = "0.8.0", features = ["http"] }
 cutlass-engine = { path = "../engine", version = "0.8.0" }
 cutlass-render = { path = "../render", version = "0.8.0" }
 cutlass-renderer-software = { path = "../renderer-software", version = "0.8.0" }

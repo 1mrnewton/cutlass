@@ -5,7 +5,9 @@
 //! says its size in pixels each time it is laid out, and detaches it before
 //! the view goes. A wgpu surface on the process's own device draws into it.
 
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::Arc;
+#[cfg(any(target_vendor = "apple", test))]
+use std::sync::{Condvar, Mutex, PoisonError};
 
 use cutlass_render::{Canvas, RenderError, Renderer};
 
@@ -25,11 +27,13 @@ pub trait Screen: Send {
 
 /// The newest value waiting for a thread that takes them one at a time.
 /// A value put while another waits replaces it: only the newest is wanted.
+#[cfg(any(target_vendor = "apple", test))]
 pub(crate) struct Latest<T> {
     slot: Mutex<(Option<T>, bool)>,
     ready: Condvar,
 }
 
+#[cfg(any(target_vendor = "apple", test))]
 impl<T> Latest<T> {
     pub(crate) const fn new() -> Self {
         Self {
@@ -458,4 +462,3 @@ mod latest_tests {
         assert_eq!(latest.take(), None);
     }
 }
-

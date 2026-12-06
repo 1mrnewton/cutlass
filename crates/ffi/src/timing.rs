@@ -81,7 +81,8 @@ impl Table {
         kept.total += took;
         kept.longest = kept.longest.max(took);
         if kept.micros.len() < KEPT {
-            kept.micros.push(u32::try_from(took.as_micros()).unwrap_or(u32::MAX));
+            kept.micros
+                .push(u32::try_from(took.as_micros()).unwrap_or(u32::MAX));
         }
     }
 

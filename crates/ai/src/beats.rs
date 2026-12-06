@@ -9,7 +9,8 @@ use std::path::Path;
 
 use cutlass_codec::access::{ChannelLayout, Pcm};
 use cutlass_engine::{Media, ReaderFactory};
-use cutlass_model::Micros;
+use cutlass_model::{Draft, MaterialId, Micros, beats_to_mark, segment_beats, user_beats};
+use cutlass_session::Request;
 use cutlass_transcription::HeardClip;
 use cutlass_vision::{BEATS_MAX_SAMPLES, BEATS_MIN_SAMPLES, BEATS_RATE, BeatModel, Compute};
 
@@ -163,6 +164,38 @@ pub fn sources_of(clip: &HeardClip, beats: &[i64]) -> Vec<i64> {
             clip.range.start.0.checked_add(offset)
         })
         .collect()
+}
+
+/// The requests that mark `beats`, found in `clip`, on it: one for each
+/// beat not marked yet, the first making the clip's beats material
+/// `material_id` when it has none. `None` when the clip is no longer in
+/// `draft`.
+#[must_use]
+pub fn beat_requests(
+    draft: &Draft,
+    clip: &HeardClip,
+    beats: &[i64],
+    material_id: &MaterialId,
+) -> Option<Vec<Request>> {
+    let segment = draft
+        .tracks
+        .iter()
+        .flat_map(|track| &track.segments)
+        .find(|segment| segment.id == clip.source_id)?;
+    let marked = segment_beats(&draft.materials, segment)
+        .map(user_beats)
+        .unwrap_or_default();
+    let sources = beats_to_mark(segment, &marked, &sources_of(clip, beats));
+    Some(
+        sources
+            .iter()
+            .map(|source| Request::AddBeat {
+                segment_id: clip.source_id.clone(),
+                source: Micros(*source),
+                material_id: material_id.clone(),
+            })
+            .collect(),
+    )
 }
 
 /// Hear `clip`, whose file is `file`, with the beat model from `dirs` on

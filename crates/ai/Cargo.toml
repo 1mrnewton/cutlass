@@ -15,6 +15,7 @@ cutlass-engine = { path = "../engine", version = "0.8.0" }
 cutlass-eval = { path = "../eval", version = "0.8.0" }
 cutlass-logger = { path = "../logger", version = "0.8.0" }
 cutlass-model = { path = "../model", version = "0.8.0" }
+cutlass-session = { path = "../session", version = "0.8.0" }
 cutlass-store = { path = "../store", version = "0.8.0" }
 cutlass-transcription = { path = "../transcription", version = "0.8.0" }
 cutlass-vision = { path = "../vision", version = "0.8.0" }

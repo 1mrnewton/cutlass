@@ -8,12 +8,9 @@
 use std::path::PathBuf;
 
 use cutlass_ai::AiModel;
-use cutlass_ai::beats::{hearable, sources_of};
+use cutlass_ai::beats::{beat_requests, hearable, sources_of};
 use cutlass_engine::ReaderFactory;
-use cutlass_model::{
-    MaterialId, Micros, SegmentId, beats_to_mark, segment_beats, track_holds_beats, user_beats,
-};
-use cutlass_session::Request;
+use cutlass_model::{MaterialId, SegmentId, track_holds_beats};
 use cutlass_transcription::HeardClip;
 use cutlass_vision::BEATS_WEIGHTS;
 
@@ -156,17 +153,15 @@ impl Shell {
     fn land_beats(&mut self, clip: &HeardClip, beats: &[i64]) -> Result<(), ShellError> {
         self.still_heard(clip)?;
         self.refuse_locked(&clip.source_id)?;
+        // The first beat makes the clip's beats material when it has none.
+        let material_id = MaterialId::new(self.fresh("beats"));
         let draft = self.session_draft()?;
-        let Some((segment, _)) = placed(draft, &clip.source_id) else {
+        let Some(requests) = beat_requests(draft, clip, beats, &material_id) else {
             return Err(ShellError::Unavailable(
                 "the clip changed while it was heard".to_owned(),
             ));
         };
-        let marked = segment_beats(&draft.materials, segment)
-            .map(user_beats)
-            .unwrap_or_default();
-        let sources = beats_to_mark(segment, &marked, &sources_of(clip, beats));
-        if sources.is_empty() {
+        if requests.is_empty() {
             self.set_notice(if beats.is_empty() {
                 "No beats were found in the clip"
             } else {
@@ -174,18 +169,8 @@ impl Shell {
             });
             return Ok(());
         }
-        // The first beat makes the clip's beats material when it has none.
-        let material_id = MaterialId::new(self.fresh("beats"));
-        let requests: Vec<Request> = sources
-            .iter()
-            .map(|source| Request::AddBeat {
-                segment_id: clip.source_id.clone(),
-                source: Micros(*source),
-                material_id: material_id.clone(),
-            })
-            .collect();
         self.apply_requests(&requests)?;
-        let count = sources.len();
+        let count = requests.len();
         self.set_notice(format!(
             "Marked {count} beat{}",
             if count == 1 { "" } else { "s" }

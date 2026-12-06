@@ -704,6 +704,7 @@ dependencies = [
  "cutlass-eval",
  "cutlass-logger",
  "cutlass-model",
+ "cutlass-session",
  "cutlass-store",
  "cutlass-transcription",
  "cutlass-vision",

@@ -11,7 +11,9 @@ import kotlinx.coroutines.withContext
 import uniffi.cutlass_ffi_bindings.BodyPart
 import uniffi.cutlass_ffi_bindings.JobProgress
 import uniffi.cutlass_ffi_bindings.PickFeature
+import uniffi.cutlass_ffi_bindings.PickBenchModel
 import uniffi.cutlass_ffi_bindings.PickTarget
+import uniffi.cutlass_ffi_bindings.pickBench
 import uniffi.cutlass_ffi_bindings.createProject
 import uniffi.cutlass_ffi_bindings.downloadPickModels
 import uniffi.cutlass_ffi_bindings.listProjects
@@ -28,7 +30,7 @@ import uniffi.cutlass_ffi_bindings.setPicksOnCpu
  * the project "AI test picks", brings in `picks/picks-clip.mp4` from the
  * app's external files when it has no clip yet, and runs each step named
  * (joined by commas) through the same calls the panels make: `cpu`,
- * `download`, `select`, `auto`, `custom`, `remove`, `track` and `off`, as
+ * `download`, `bench`, `select`, `auto`, `custom`, `remove`, `track` and `off`, as
  * the iPhone's. Every line goes to the `cutlass-picks` log tag. It does
  * not quit: the app is left open on the project.
  */
@@ -79,6 +81,7 @@ object PicksBench {
         val processor = withContext(Dispatchers.Default) { runCatching { pickComputeName(root) }.getOrElse { "error $it" } }
         say("processor $processor, settled in ${(System.nanoTime() - started) / 1_000_000} ms")
         if ("download" in steps) download(root)
+        if ("bench" in steps) bench(root)
         if (model.lanes.flatMap { it.clips }.isEmpty()) {
             val clip = File(media, "picks-clip.mp4")
             model.importFile(clip.path)
@@ -136,6 +139,31 @@ object PicksBench {
             say("download $feature: ${result.exceptionOrNull() ?: "ok"} in ${(System.nanoTime() - started) / 1_000_000} ms")
         }
         for (feature in features) say("ready $feature: ${pickModelsReady(root, feature)}")
+    }
+
+    /** Each picking model on each processor: (model, GPU runs, CPU runs), on a 720 by 1280 frame. */
+    private val benches = listOf(
+        Triple(PickBenchModel.Select, 4u, 3u),
+        Triple(PickBenchModel.Face, 4u, 0u),
+        Triple(PickBenchModel.Auto(512u), 4u, 2u),
+        Triple(PickBenchModel.Auto(768u), 3u, 2u),
+        Triple(PickBenchModel.Auto(1024u), 3u, 2u),
+        Triple(PickBenchModel.Follow, 4u, 3u),
+        Triple(PickBenchModel.Inpaint, 3u, 2u),
+    )
+
+    private suspend fun bench(root: String) {
+        for ((kind, gpuRuns, cpuRuns) in benches) {
+            for (gpu in listOf(true, false)) {
+                val runs = if (gpu) gpuRuns else cpuRuns
+                if (runs == 0u) continue
+                val line = withContext(Dispatchers.Default) {
+                    runCatching { pickBench(root, kind, gpu, 720u, 1280u, runs) }
+                        .getOrElse { "$kind on the ${if (gpu) "GPU" else "CPU"}: $it" }
+                }
+                say("bench $line")
+            }
+        }
     }
 
     /** Wait until the job under way ends, accepting any download asked. */

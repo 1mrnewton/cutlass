@@ -91,6 +91,7 @@ pub use cutlass_logger::InitError as LogError;
 pub use cutlass_model::TrackType;
 pub use cutlass_model::{PatternChange, SlotTakes};
 pub use cutlass_model::{Reframe, Relight};
+pub use cutlass_picks::bench::{Bench as PickBench, time_pick_model};
 pub use cutlass_picks::select::SelectModel;
 pub use cutlass_playback::AudioHost;
 pub use cutlass_probe::{ProbeError, Probed};

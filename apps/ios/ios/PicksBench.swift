@@ -12,6 +12,8 @@ import SwiftUI
 ///
 /// - `cpu`: holds the picking models to the CPU for the steps after.
 /// - `download`: downloads every picking model not on the phone yet.
+/// - `bench`: times each picking model on the GPU and the CPU on a made-up
+///   720 by 1280 frame.
 /// - `select`: taps the middle of the frame at 1 s, then a second tap,
 ///   and says how long each selection took (the first reads the frame).
 /// - `auto`: turns Auto removal on and makes the matte.
@@ -64,6 +66,7 @@ enum PicksBench {
         let processor = await Task.detached { (try? pickComputeName(root: root)) ?? "error" }.value
         say("processor \(processor), settled in \(ContinuousClock.now - started)")
         if steps.contains("download") { await download(root) }
+        if steps.contains("bench") { await bench(root) }
         guard let video = await video(model) else {
             say("no video clip")
             say("DONE")
@@ -115,6 +118,35 @@ enum PicksBench {
         }
         for feature in features {
             say("ready \(feature): \(pickModelsReady(root: root, feature: feature))")
+        }
+    }
+
+    /// Each picking model on each processor: (model, GPU runs, CPU runs),
+    /// on a 720 by 1280 frame, as the test clip's.
+    private static let benches: [(PickBenchModel, UInt32, UInt32)] = [
+        (.select, 4, 3),
+        (.face, 4, 0),
+        (.auto(side: 512), 4, 2),
+        (.auto(side: 768), 3, 2),
+        (.auto(side: 1024), 3, 2),
+        (.follow, 4, 3),
+        (.inpaint, 3, 2),
+    ]
+
+    private static func bench(_ root: String) async {
+        for (kind, gpuRuns, cpuRuns) in benches {
+            for gpu in [true, false] where (gpu ? gpuRuns : cpuRuns) > 0 {
+                let line = await Task.detached {
+                    do {
+                        return try pickBench(
+                            root: root, model: kind, gpu: gpu, width: 720, height: 1280,
+                            runs: gpu ? gpuRuns : cpuRuns)
+                    } catch {
+                        return "\(kind) on the \(gpu ? "GPU" : "CPU"): \(error)"
+                    }
+                }.value
+                say("bench " + line)
+            }
         }
     }
 

@@ -625,3 +625,58 @@ impl Editor {
         Ok(())
     }
 }
+
+/// A picking model to time on the phone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum PickBenchModel {
+    /// Auto removal's model, reading squares of `side` pixels.
+    Auto { side: u32 },
+    /// MobileSAM: reading a frame, and a click.
+    Select,
+    /// The follower: one frame of a run.
+    Follow,
+    /// LaMa: one frame filled.
+    Inpaint,
+    /// The face detector.
+    Face,
+}
+
+/// Time `model` in the Cutlass folder at `root` on this phone's GPU or
+/// CPU, on a `width` by `height` frame, `runs` times: one line for a
+/// bench. Slow: call it off the main thread.
+#[uniffi::export]
+pub fn pick_bench(
+    root: String,
+    model: PickBenchModel,
+    gpu: bool,
+    width: u32,
+    height: u32,
+    runs: u32,
+) -> Result<String, EditorError> {
+    let home = open_home(&root)?;
+    let compute = if gpu {
+        match cutlass_ffi::ai_compute(&home) {
+            Compute::Gpu => Compute::Gpu,
+            Compute::Cpu => return Err(failed("this phone's GPU did not pass the check")),
+        }
+    } else {
+        Compute::Cpu
+    };
+    let bench = match model {
+        PickBenchModel::Auto { side } => cutlass_ffi::PickBench::Auto(side),
+        PickBenchModel::Select => cutlass_ffi::PickBench::Select,
+        PickBenchModel::Follow => cutlass_ffi::PickBench::Follow,
+        PickBenchModel::Inpaint => cutlass_ffi::PickBench::Inpaint,
+        PickBenchModel::Face => cutlass_ffi::PickBench::Face,
+    };
+    let line = cutlass_ffi::time_pick_model(
+        &home.models(),
+        bench,
+        compute,
+        (width, height),
+        runs as usize,
+    )
+    .map_err(|message| EditorError::Failed { message })?;
+    cutlass_logger::info!("picks: bench {line}");
+    Ok(line)
+}

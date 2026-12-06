@@ -330,3 +330,6 @@ impl PhoneHost {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

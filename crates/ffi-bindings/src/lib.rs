@@ -258,6 +258,15 @@ pub struct Film {
     pub tiles: Vec<Tile>,
 }
 
+/// A clip's filmstrip as a trim being dragged would leave it.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct TrimFilm {
+    /// Where the dragged edge would land, held by the media's length.
+    pub edge_us: i64,
+    /// The tiles, in points from the clip's left edge then.
+    pub tiles: Vec<Tile>,
+}
+
 /// A finished export.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct Exported {
@@ -3163,6 +3172,55 @@ impl Editor {
                     .collect(),
             })
             .collect())
+    }
+
+    /// Where dragging the start or end edge of `clip_id` to `time_us` would
+    /// land it, and the clip's filmstrip tiles from `from_us` to `to_us` as
+    /// that trim would leave it, from the clip's left edge then. Nothing is
+    /// recorded. No tiles when the clip shows no pictures there.
+    #[allow(clippy::too_many_arguments)]
+    pub fn trim_film(
+        &self,
+        clip_id: String,
+        start_edge: bool,
+        time_us: i64,
+        playhead_us: i64,
+        from_us: i64,
+        to_us: i64,
+        pixel_size: f64,
+        height: f64,
+    ) -> Result<TrimFilm, EditorError> {
+        let drag = Drag {
+            row: 0,
+            time: Micros(time_us),
+            snap: Micros(0),
+            playhead: Micros(playhead_us),
+        };
+        let (edge, film) = self.run(move |host| {
+            host.trim_film(
+                &SegmentId::new(clip_id),
+                start_edge,
+                drag,
+                Micros(from_us),
+                Micros(to_us),
+                pixel_size,
+                height,
+            )
+        })??;
+        Ok(TrimFilm {
+            edge_us: edge.0,
+            tiles: film.map_or_else(Vec::new, |film| {
+                film.tiles
+                    .into_iter()
+                    .map(|tile| Tile {
+                        left: tile.left,
+                        width: tile.width,
+                        key: tile.key,
+                        ready: tile.ready,
+                    })
+                    .collect()
+            }),
+        })
     }
 
     /// The waveforms of the clips with sound from `from_us` to `to_us`.

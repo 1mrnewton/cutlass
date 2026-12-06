@@ -96,7 +96,7 @@ pub fn zoom(draft: &Draft, pixel_size: f64, factor: f64, lane_width: f64) -> f64
 #[derive(Default)]
 pub struct Strip {
     thumbnails: Option<Thumbnails>,
-    keys: HashMap<String, ThumbKey>,
+    pub(crate) keys: HashMap<String, ThumbKey>,
     waveforms: Option<Waveforms>,
 }
 
@@ -115,13 +115,48 @@ impl Strip {
         pixel_size: f64,
         height: f64,
     ) -> Vec<PhoneFilm> {
+        self.keys.clear();
+        self.tiles(draft, project, readers, None, from, to, pixel_size, height)
+    }
+
+    /// The tiles of the one clip `id` in `draft`, over `from` to `to`, as
+    /// [`Self::film`] reads them. `draft` may be one a gesture would leave,
+    /// not the open one. The names [`Self::film`] handed out stay good.
+    #[allow(clippy::too_many_arguments)]
+    pub fn film_of(
+        &mut self,
+        draft: &Draft,
+        project: &Path,
+        readers: &ReaderFactory,
+        id: &SegmentId,
+        from: Micros,
+        to: Micros,
+        pixel_size: f64,
+        height: f64,
+    ) -> Option<PhoneFilm> {
+        self.tiles(draft, project, readers, Some(id), from, to, pixel_size, height)
+            .into_iter()
+            .next()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn tiles(
+        &mut self,
+        draft: &Draft,
+        project: &Path,
+        readers: &ReaderFactory,
+        only: Option<&SegmentId>,
+        from: Micros,
+        to: Micros,
+        pixel_size: f64,
+        height: f64,
+    ) -> Vec<PhoneFilm> {
         if !pixel_size.is_finite() || pixel_size <= 0.0 || to.0 < from.0 {
             return Vec::new();
         }
         let thumbnails = self
             .thumbnails
             .get_or_insert_with(|| Thumbnails::start(readers.clone(), || {}));
-        self.keys.clear();
         let mut asks = Vec::new();
         let mut films = Vec::new();
         for track in draft
@@ -130,6 +165,9 @@ impl Strip {
             .filter(|track| track.kind == TrackType::Video)
         {
             for segment in &track.segments {
+                if only.is_some_and(|id| id != &segment.id) {
+                    continue;
+                }
                 let start = segment.target.start.0;
                 let end = start.saturating_add(segment.target.duration.0);
                 if end < from.0 || start > to.0 {

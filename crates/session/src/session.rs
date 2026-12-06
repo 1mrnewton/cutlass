@@ -94,6 +94,15 @@ impl Session {
         Ok(self.revision)
     }
 
+    /// The draft as `requests` would leave it, with nothing recorded: the
+    /// draft, revision and history stay as they are. A gesture shows its
+    /// outcome from it while the finger is down.
+    pub fn preview(&self, requests: &[Request]) -> Result<Draft, EditError> {
+        let mut next = self.draft.clone();
+        apply_all(&mut next, requests, &self.linkage)?;
+        Ok(next)
+    }
+
     /// Apply every request into the last undo step instead of a new one, so
     /// a gesture that changes the draft many times undoes in one go. Redo
     /// is cleared and the revision advances, as for [`Self::apply`]. With no
@@ -353,6 +362,20 @@ mod tests {
         ));
         session.undo().unwrap();
         assert_eq!(session.draft().tracks[0].segments.len(), 1);
+    }
+
+    #[test]
+    fn a_preview_shows_the_outcome_and_records_nothing() {
+        let (mut session, track) = session();
+        session.apply(0, &[place(&track, "a", 0, 10)]).unwrap();
+        let before = session.draft().clone();
+        let seen = session.preview(&[place(&track, "b", 10, 10)]).unwrap();
+        assert_eq!(seen.tracks[0].segments.len(), 2);
+        assert_eq!(session.draft(), &before);
+        assert_eq!(session.revision(), 1);
+        session.undo().unwrap();
+        assert!(session.draft().tracks[0].segments.is_empty());
+        assert!(!session.can_undo());
     }
 
     #[test]

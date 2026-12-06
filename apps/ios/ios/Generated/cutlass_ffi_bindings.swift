@@ -14449,6 +14449,22 @@ nonisolated public func notices() -> [Notice]  {
 })
 }
 /**
+ * The picture on the card of the project at `project`: its first frame,
+ * the same file the desktop's list shows. It is drawn first when it is
+ * missing or older than the project's last save, with text set in the
+ * faces in `font_folders`, so call it off the main thread. `None` when the
+ * folder holds no project or the picture did not draw.
+ */
+nonisolated public func projectCard(project: String, fontFolders: [String]) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_project_card(
+        FfiConverterString.lower(project),
+        FfiConverterSequenceString.lower(fontFolders),uniffiCallStatus
+    )
+})
+}
+/**
  * Give project `project` in the Cutlass folder at `root` the name
  * `name`. Its folder keeps its own name. An empty name is refused.
  */
@@ -15054,6 +15070,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_notices() != 20508) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_project_card() != 26975) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_rename_project() != 53408) {

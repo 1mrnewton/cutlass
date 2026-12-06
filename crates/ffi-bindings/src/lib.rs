@@ -1666,6 +1666,18 @@ pub fn list_projects(root: String) -> Vec<ProjectSummary> {
         .collect()
 }
 
+/// The picture on the card of the project at `project`: its first frame,
+/// the same file the desktop's list shows. It is drawn first when it is
+/// missing or older than the project's last save, with text set in the
+/// faces in `font_folders`, so call it off the main thread. `None` when the
+/// folder holds no project or the picture did not draw.
+#[uniffi::export]
+#[must_use]
+pub fn project_card(project: String, font_folders: Vec<String>) -> Option<String> {
+    let folders: Vec<PathBuf> = font_folders.into_iter().map(Into::into).collect();
+    cutlass_ffi::project_card(Path::new(&project), &folders).map(|file| file.display().to_string())
+}
+
 /// Write a new empty project in the Cutlass folder at `root`, named like the
 /// desktop's, and return its folder.
 #[uniffi::export]

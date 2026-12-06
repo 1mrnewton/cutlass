@@ -927,6 +927,7 @@ dependencies = [
  "cutlass-riff",
  "cutlass-session",
  "cutlass-still",
+ "cutlass-store",
  "cutlass-vorbis",
  "cutlass-vp8",
  "cutlass-webp",

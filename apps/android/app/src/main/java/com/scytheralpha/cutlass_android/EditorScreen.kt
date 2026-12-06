@@ -52,6 +52,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableStateOf
@@ -116,13 +117,16 @@ sealed interface Panel {
 
     /** The Captions tool's question: hear the speech, or bring in a file. */
     data object CaptionsChoice : Panel
+    data object Crop : Panel
+    data object ChromaKey : Panel
+    data object Stabilize : Panel
 
     /** Add text, or change the text clip with this id. */
     data class Text(val clip: String?) : Panel
 }
 
 /** What a tool asks the system to pick. */
-enum class Pick { OVERLAY, SOUND }
+enum class Pick { OVERLAY, SOUND, REPLACE, REPLACE_SOUND, EXTRACT_SOUND }
 
 /** The editor: preview on top, the transport, the timeline, then the tools. */
 @Composable
@@ -159,12 +163,14 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
     val soundPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
     ) { uri -> importPicked(context, model, scope, listOfNotNull(uri)) }
+    val clipPick = rememberClipPickers(model)
     val pick = { what: Pick ->
         when (what) {
             Pick.OVERLAY -> overlayPicker.launch(
                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
             )
             Pick.SOUND -> soundPicker.launch("audio/*")
+            else -> clipPick(what)
         }
     }
 
@@ -522,6 +528,9 @@ private fun Bottom(
             panel == Panel.TemplateMark && selection != null -> TemplateMarkPanel(model, selection.id, done)
             panel == Panel.CaptionList && selection != null -> CaptionListPanel(model, selection.id, done)
             panel == Panel.CaptionPresets && selection != null -> CaptionPresetsPanel(model, selection.id, done)
+            panel == Panel.Crop && selection != null -> CropPanel(model, done)
+            panel == Panel.ChromaKey && selection != null -> key(selection.id) { ChromaPanel(model, selection.id, done) }
+            panel == Panel.Stabilize && selection != null -> key(selection.id) { StabilizePanel(model, selection.id, done) }
             model.picked != null -> ToolBarView(
                 tools = toolBar(ToolBar.PICKED).map { tool ->
                     if (tool.kind == ToolKind.DESELECT_ALL) tool.copy(label = "${tool.label} (${model.picked?.size ?: 0})") else tool
@@ -530,7 +539,7 @@ private fun Bottom(
                 tap = use,
             )
             selectionBar != null -> ToolBarView(
-                tools = toolBar(selectionBar),
+                tools = model.selectionTools(toolBar(selectionBar)),
                 back = { model.selectedClip = null },
                 tap = use,
             )
@@ -577,10 +586,11 @@ private fun useTool(
         ToolKind.EDIT_TEXT -> setPanel(Panel.Text(model.selectedClip))
         ToolKind.MIRROR -> model.selectedClip?.let(model::toggleMirror)
         ToolKind.ROTATE -> model.selectedClip?.let(model::turn)
-        ToolKind.REVERSE -> model.selectedClip?.let(model::toggleReverse)
-        ToolKind.CROP -> model.selectedClip?.let(model::toggleCrop)
-        ToolKind.FREEZE -> model.selectedClip?.let(model::freeze)
-        ToolKind.EXTRACT_AUDIO -> model.selectedClip?.let(model::extractAudio)
+        ToolKind.REVERSE -> model.reverseSelected()
+        ToolKind.CROP -> setPanel(Panel.Crop)
+        ToolKind.FREEZE -> model.freezeSelected()
+        // The Audio bar takes a video's sound; a clip gives up its own.
+        ToolKind.EXTRACT_AUDIO -> if (model.selectedClip == null) pick(Pick.EXTRACT_SOUND) else model.extractOrRecoverAudio()
         ToolKind.BEATS -> model.selectedClip?.let(model::toggleBeat)
         ToolKind.SPLICE -> model.selectedClip?.let(model::toMain)
         ToolKind.FADE -> setPanel(Panel.Fade)
@@ -590,7 +600,11 @@ private fun useTool(
             model.maskTool = MaskTool.HANDLES
             setPanel(Panel.Mask)
         }
-        ToolKind.DUPLICATE -> if (model.picked != null) model.duplicatePicked() else model.selectedClip?.let(model::duplicate)
+        ToolKind.DUPLICATE -> if (model.picked != null) model.duplicatePicked() else model.duplicateSelected()
+        ToolKind.UNLINK -> model.toggleLink()
+        ToolKind.REPLACE -> pick(if (model.selectionBar == ToolBar.AUDIO_CLIP) Pick.REPLACE_SOUND else Pick.REPLACE)
+        ToolKind.CHROMA_KEY -> setPanel(Panel.ChromaKey)
+        ToolKind.STABILIZE -> setPanel(Panel.Stabilize)
         ToolKind.ADD_OVERLAY -> pick(Pick.OVERLAY)
         ToolKind.IMPORT_SOUND -> pick(Pick.SOUND)
         ToolKind.VIDEO_EFFECTS -> setPanel(Panel.Effects)

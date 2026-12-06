@@ -105,15 +105,6 @@ fun EditorModel.replaceInCaptions(clip: String, find: String, with: String, repl
         replaced()
     }
 
-/**
- * One edit whose result `then` hears on the main thread once it is done.
- * Here the edit runs at once; where `edit` is queued and takes `then`,
- * this body becomes `edit(then = then, change = change)`.
- */
-private fun <T> EditorModel.editThen(change: (Editor) -> T, then: (T) -> Unit) {
-    edit(then = then, change = change)
-}
-
 fun EditorModel.captionPreset(clip: String): String? =
     runCatching { editor?.captionPresetOf(clip) }.getOrNull()
 

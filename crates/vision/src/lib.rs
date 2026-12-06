@@ -104,7 +104,10 @@ pub use humanseg::{
 pub use inpaint::{
     INPAINT_MAX_SIDE, INPAINT_SIDE, INPAINT_SOURCE, INPAINT_WEIGHTS, Inpainter, prepare_inpaint,
 };
-pub use interpolate::{INTERPOLATE_MAX_SIDE, INTERPOLATE_WEIGHTS, Interpolator, Prepared};
+pub use interpolate::{
+    INTERPOLATE_ARCHIVE, INTERPOLATE_MAX_SIDE, INTERPOLATE_WEIGHTS, Interpolator, Prepared,
+    prepare_interpolate,
+};
 pub use job::{JobError, SelectJob};
 pub use mask::Mask;
 pub use matte::{Follower, Matte, Matter, Prompt};

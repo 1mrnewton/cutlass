@@ -1661,6 +1661,112 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     func setWheel(clipId: String, atUs: Int64, wheel: UInt8, value: GradeWheel) throws 
     
     /**
+     * Add what was tapped and painted on the clip's frame at `time_us` to
+     * its Custom removal (`Keep`) or AI remove (`Remove`), one undo step,
+     * then follow it through the clip. Slow: call it off the main thread.
+     */
+    func addPick(clipId: String, timeUs: Int64, target: PickTarget, taps: [PickTap], strokes: [PickStroke], progress: JobProgress) throws 
+    
+    /**
+     * The clip's AI remove; nil when it is not a video.
+     */
+    func aiRemoveState(clipId: String) throws  -> AiRemoveState?
+    
+    /**
+     * Take AI remove off the clip, one undo step.
+     */
+    func clearAiRemove(clipId: String) throws 
+    
+    /**
+     * Take the selection shown while tapping off the clip, one undo step.
+     */
+    func clearPickSelection(clipId: String) throws 
+    
+    /**
+     * Take Remove BG off the clip, one undo step.
+     */
+    func clearRemoveBg(clipId: String) throws 
+    
+    /**
+     * Find `part` in the video under the item at `time_us`: the box around
+     * the one nearest the item, nil when there is none. Call it off the
+     * main thread.
+     */
+    func findTrackPart(itemId: String, timeUs: Int64, part: BodyPart) throws  -> CanvasRect?
+    
+    /**
+     * What the item follows, when it follows a track.
+     */
+    func following(itemId: String) throws  -> FollowState?
+    
+    /**
+     * Make the clip's matte and filled video when the project lacks them,
+     * as after a stopped job or a wider trim. Slow: off the main thread.
+     */
+    func makePicked(clipId: String, progress: JobProgress) throws 
+    
+    /**
+     * The clip's Remove BG; nil when it is not a video or a photo.
+     */
+    func removeBgState(clipId: String) throws  -> RemoveBgState?
+    
+    /**
+     * Take the pick on source frame `frame_us` out, one undo step, and
+     * follow what is left. Slow: call it off the main thread.
+     */
+    func removePick(clipId: String, target: PickTarget, frameUs: Int64, progress: JobProgress) throws 
+    
+    /**
+     * Select what `taps` land on in the clip's frame at `time_us` and show
+     * it on the clip, one undo step. The first tap on a frame reads it;
+     * later taps there answer at once. Call it off the main thread.
+     * Returns how long the model took, in milliseconds.
+     */
+    func selectByTaps(clipId: String, timeUs: Int64, taps: [PickTap]) throws  -> UInt64
+    
+    /**
+     * Grow the hole AI remove fills, 0 to 1, and fill the clip again.
+     * Slow: call it off the main thread.
+     */
+    func setAiRemoveGrow(clipId: String, grow: Double, progress: JobProgress) throws 
+    
+    /**
+     * Turn Auto removal on (one undo step) and make the clip's matte, or
+     * take Remove BG off. Slow the first time: call it off the main
+     * thread. A stopped matte leaves the setting, and the clip uncut.
+     */
+    func setAutoRemoval(clipId: String, on: Bool, progress: JobProgress) throws 
+    
+    /**
+     * Soften (`feather`) and pull in (`clean_up`) the cut edge, each 0 to 1.
+     */
+    func setRemoveBgEdge(clipId: String, feather: Double, cleanUp: Double) throws 
+    
+    /**
+     * Stop the item following its track, one undo step.
+     */
+    func stopFollowing(itemId: String) throws 
+    
+    /**
+     * The box around the object tapped at canvas `x`, `y` in the video
+     * under the item, found with MobileSAM. Call it off the main thread.
+     */
+    func tapTrackBox(itemId: String, timeUs: Int64, x: Double, y: Double) throws  -> CanvasRect
+    
+    /**
+     * Track what `rect` holds in the video under the item at `time_us`
+     * through that video, and make the item follow it: one undo step.
+     * Slow: call it off the main thread.
+     */
+    func trackItem(itemId: String, timeUs: Int64, rect: CanvasRect, progress: JobProgress) throws 
+    
+    /**
+     * The box a new track for the item starts with at `time_us`: around
+     * where it sits, over the video it will follow.
+     */
+    func trackStart(itemId: String, timeUs: Int64) throws  -> CanvasRect
+    
+    /**
      * Move the clip up or down among those it overlaps. One undo step.
      */
     func arrange(clipId: String, step: LayerStep) throws 
@@ -4290,6 +4396,271 @@ nonisolated open func setWheel(clipId: String, atUs: Int64, wheel: UInt8, value:
 }
     
     /**
+     * Add what was tapped and painted on the clip's frame at `time_us` to
+     * its Custom removal (`Keep`) or AI remove (`Remove`), one undo step,
+     * then follow it through the clip. Slow: call it off the main thread.
+     */
+nonisolated open func addPick(clipId: String, timeUs: Int64, target: PickTarget, taps: [PickTap], strokes: [PickStroke], progress: JobProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_add_pick(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterInt64.lower(timeUs),
+        FfiConverterTypePickTarget_lower(target),
+        FfiConverterSequenceTypePickTap.lower(taps),
+        FfiConverterSequenceTypePickStroke.lower(strokes),
+        FfiConverterTypeJobProgress_lower(progress),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The clip's AI remove; nil when it is not a video.
+     */
+nonisolated open func aiRemoveState(clipId: String)throws  -> AiRemoveState?  {
+    return try  FfiConverterOptionTypeAiRemoveState.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_ai_remove_state(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Take AI remove off the clip, one undo step.
+     */
+nonisolated open func clearAiRemove(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_clear_ai_remove(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Take the selection shown while tapping off the clip, one undo step.
+     */
+nonisolated open func clearPickSelection(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_clear_pick_selection(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Take Remove BG off the clip, one undo step.
+     */
+nonisolated open func clearRemoveBg(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_clear_remove_bg(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Find `part` in the video under the item at `time_us`: the box around
+     * the one nearest the item, nil when there is none. Call it off the
+     * main thread.
+     */
+nonisolated open func findTrackPart(itemId: String, timeUs: Int64, part: BodyPart)throws  -> CanvasRect?  {
+    return try  FfiConverterOptionTypeCanvasRect.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_find_track_part(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(itemId),
+        FfiConverterInt64.lower(timeUs),
+        FfiConverterTypeBodyPart_lower(part),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * What the item follows, when it follows a track.
+     */
+nonisolated open func following(itemId: String)throws  -> FollowState?  {
+    return try  FfiConverterOptionTypeFollowState.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_following(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(itemId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Make the clip's matte and filled video when the project lacks them,
+     * as after a stopped job or a wider trim. Slow: off the main thread.
+     */
+nonisolated open func makePicked(clipId: String, progress: JobProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_make_picked(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterTypeJobProgress_lower(progress),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The clip's Remove BG; nil when it is not a video or a photo.
+     */
+nonisolated open func removeBgState(clipId: String)throws  -> RemoveBgState?  {
+    return try  FfiConverterOptionTypeRemoveBgState.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_remove_bg_state(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Take the pick on source frame `frame_us` out, one undo step, and
+     * follow what is left. Slow: call it off the main thread.
+     */
+nonisolated open func removePick(clipId: String, target: PickTarget, frameUs: Int64, progress: JobProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_remove_pick(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterTypePickTarget_lower(target),
+        FfiConverterInt64.lower(frameUs),
+        FfiConverterTypeJobProgress_lower(progress),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Select what `taps` land on in the clip's frame at `time_us` and show
+     * it on the clip, one undo step. The first tap on a frame reads it;
+     * later taps there answer at once. Call it off the main thread.
+     * Returns how long the model took, in milliseconds.
+     */
+nonisolated open func selectByTaps(clipId: String, timeUs: Int64, taps: [PickTap])throws  -> UInt64  {
+    return try  FfiConverterUInt64.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_select_by_taps(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterInt64.lower(timeUs),
+        FfiConverterSequenceTypePickTap.lower(taps),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Grow the hole AI remove fills, 0 to 1, and fill the clip again.
+     * Slow: call it off the main thread.
+     */
+nonisolated open func setAiRemoveGrow(clipId: String, grow: Double, progress: JobProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_ai_remove_grow(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterDouble.lower(grow),
+        FfiConverterTypeJobProgress_lower(progress),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Turn Auto removal on (one undo step) and make the clip's matte, or
+     * take Remove BG off. Slow the first time: call it off the main
+     * thread. A stopped matte leaves the setting, and the clip uncut.
+     */
+nonisolated open func setAutoRemoval(clipId: String, on: Bool, progress: JobProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_auto_removal(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterBool.lower(on),
+        FfiConverterTypeJobProgress_lower(progress),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Soften (`feather`) and pull in (`clean_up`) the cut edge, each 0 to 1.
+     */
+nonisolated open func setRemoveBgEdge(clipId: String, feather: Double, cleanUp: Double)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_remove_bg_edge(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterDouble.lower(feather),
+        FfiConverterDouble.lower(cleanUp),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Stop the item following its track, one undo step.
+     */
+nonisolated open func stopFollowing(itemId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_stop_following(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(itemId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The box around the object tapped at canvas `x`, `y` in the video
+     * under the item, found with MobileSAM. Call it off the main thread.
+     */
+nonisolated open func tapTrackBox(itemId: String, timeUs: Int64, x: Double, y: Double)throws  -> CanvasRect  {
+    return try  FfiConverterTypeCanvasRect_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_tap_track_box(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(itemId),
+        FfiConverterInt64.lower(timeUs),
+        FfiConverterDouble.lower(x),
+        FfiConverterDouble.lower(y),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Track what `rect` holds in the video under the item at `time_us`
+     * through that video, and make the item follow it: one undo step.
+     * Slow: call it off the main thread.
+     */
+nonisolated open func trackItem(itemId: String, timeUs: Int64, rect: CanvasRect, progress: JobProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_track_item(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(itemId),
+        FfiConverterInt64.lower(timeUs),
+        FfiConverterTypeCanvasRect_lower(rect),
+        FfiConverterTypeJobProgress_lower(progress),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The box a new track for the item starts with at `time_us`: around
+     * where it sits, over the video it will follow.
+     */
+nonisolated open func trackStart(itemId: String, timeUs: Int64)throws  -> CanvasRect  {
+    return try  FfiConverterTypeCanvasRect_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_track_start(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(itemId),
+        FfiConverterInt64.lower(timeUs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Move the clip up or down among those it overlaps. One undo step.
      */
 nonisolated open func arrange(clipId: String, step: LayerStep)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
@@ -5465,6 +5836,77 @@ nonisolated public func FfiConverterTypeAdjustSlider_lower(_ value: AdjustSlider
 
 
 /**
+ * A clip's AI remove.
+ */
+nonisolated public struct AiRemoveState: Equatable, Hashable {
+    public var on: Bool
+    public var grow: Double
+    public var picks: [PickRowInfo]
+    /**
+     * The filled video is in the project.
+     */
+    public var made: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(on: Bool, grow: Double, picks: [PickRowInfo], 
+        /**
+         * The filled video is in the project.
+         */made: Bool) {
+        self.on = on
+        self.grow = grow
+        self.picks = picks
+        self.made = made
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension AiRemoveState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeAiRemoveState: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AiRemoveState {
+        return
+            try AiRemoveState(
+                on: FfiConverterBool.read(from: &buf), 
+                grow: FfiConverterDouble.read(from: &buf), 
+                picks: FfiConverterSequenceTypePickRowInfo.read(from: &buf), 
+                made: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AiRemoveState, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.on, into: &buf)
+        FfiConverterDouble.write(value.grow, into: &buf)
+        FfiConverterSequenceTypePickRowInfo.write(value.picks, into: &buf)
+        FfiConverterBool.write(value.made, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeAiRemoveState_lift(_ buf: RustBuffer) throws -> AiRemoveState {
+    return try FfiConverterTypeAiRemoveState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeAiRemoveState_lower(_ value: AiRemoveState) -> RustBuffer {
+    return FfiConverterTypeAiRemoveState.lower(value)
+}
+
+
+/**
  * One animation in the Animations panel.
  */
 nonisolated public struct AnimationPreset: Equatable, Hashable {
@@ -5665,6 +6107,71 @@ nonisolated public func FfiConverterTypeCanvasRatio_lift(_ buf: RustBuffer) thro
 #endif
 nonisolated public func FfiConverterTypeCanvasRatio_lower(_ value: CanvasRatio) -> RustBuffer {
     return FfiConverterTypeCanvasRatio.lower(value)
+}
+
+
+/**
+ * A box on the canvas: top left and bottom right, in canvas pixels.
+ */
+nonisolated public struct CanvasRect: Equatable, Hashable {
+    public var x0: Double
+    public var y0: Double
+    public var x1: Double
+    public var y1: Double
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(x0: Double, y0: Double, x1: Double, y1: Double) {
+        self.x0 = x0
+        self.y0 = y0
+        self.x1 = x1
+        self.y1 = y1
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension CanvasRect: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeCanvasRect: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CanvasRect {
+        return
+            try CanvasRect(
+                x0: FfiConverterDouble.read(from: &buf), 
+                y0: FfiConverterDouble.read(from: &buf), 
+                x1: FfiConverterDouble.read(from: &buf), 
+                y1: FfiConverterDouble.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CanvasRect, into buf: inout [UInt8]) {
+        FfiConverterDouble.write(value.x0, into: &buf)
+        FfiConverterDouble.write(value.y0, into: &buf)
+        FfiConverterDouble.write(value.x1, into: &buf)
+        FfiConverterDouble.write(value.y1, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeCanvasRect_lift(_ buf: RustBuffer) throws -> CanvasRect {
+    return try FfiConverterTypeCanvasRect.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeCanvasRect_lower(_ value: CanvasRect) -> RustBuffer {
+    return FfiConverterTypeCanvasRect.lower(value)
 }
 
 
@@ -7518,6 +8025,69 @@ nonisolated public func FfiConverterTypeFling_lower(_ value: Fling) -> RustBuffe
 
 
 /**
+ * What a clip follows.
+ */
+nonisolated public struct FollowState: Equatable, Hashable {
+    /**
+     * The video clip tracked.
+     */
+    public var targetId: String
+    public var byMask: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The video clip tracked.
+         */targetId: String, byMask: Bool) {
+        self.targetId = targetId
+        self.byMask = byMask
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension FollowState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeFollowState: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FollowState {
+        return
+            try FollowState(
+                targetId: FfiConverterString.read(from: &buf), 
+                byMask: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FollowState, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.targetId, into: &buf)
+        FfiConverterBool.write(value.byMask, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeFollowState_lift(_ buf: RustBuffer) throws -> FollowState {
+    return try FfiConverterTypeFollowState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeFollowState_lower(_ value: FollowState) -> RustBuffer {
+    return FfiConverterTypeFollowState.lower(value)
+}
+
+
+/**
  * A face text can be set in. `name` is what a clip stores; `label` is for
  * people.
  */
@@ -8518,6 +9088,227 @@ nonisolated public func FfiConverterTypeOwnStickerChoice_lower(_ value: OwnStick
 
 
 /**
+ * One pick as a panel lists it.
+ */
+nonisolated public struct PickRowInfo: Equatable, Hashable {
+    /**
+     * The source time of the frame picked on.
+     */
+    public var frameUs: Int64
+    /**
+     * Where the timeline shows that frame, when it does.
+     */
+    public var atUs: Int64?
+    public var taps: UInt32
+    public var strokes: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The source time of the frame picked on.
+         */frameUs: Int64, 
+        /**
+         * Where the timeline shows that frame, when it does.
+         */atUs: Int64?, taps: UInt32, strokes: UInt32) {
+        self.frameUs = frameUs
+        self.atUs = atUs
+        self.taps = taps
+        self.strokes = strokes
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension PickRowInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypePickRowInfo: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PickRowInfo {
+        return
+            try PickRowInfo(
+                frameUs: FfiConverterInt64.read(from: &buf), 
+                atUs: FfiConverterOptionInt64.read(from: &buf), 
+                taps: FfiConverterUInt32.read(from: &buf), 
+                strokes: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PickRowInfo, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.frameUs, into: &buf)
+        FfiConverterOptionInt64.write(value.atUs, into: &buf)
+        FfiConverterUInt32.write(value.taps, into: &buf)
+        FfiConverterUInt32.write(value.strokes, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypePickRowInfo_lift(_ buf: RustBuffer) throws -> PickRowInfo {
+    return try FfiConverterTypePickRowInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypePickRowInfo_lower(_ value: PickRowInfo) -> RustBuffer {
+    return FfiConverterTypePickRowInfo.lower(value)
+}
+
+
+/**
+ * A stroke painted on the preview, in canvas pixels.
+ */
+nonisolated public struct PickStroke: Equatable, Hashable {
+    public var points: [CanvasPoint]
+    /**
+     * The brush's size, 0 (smallest) to 1.
+     */
+    public var size: Double
+    /**
+     * Paint in, or erase.
+     */
+    public var keep: Bool
+    /**
+     * The model finds the edge of what the brush touches.
+     */
+    public var smart: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(points: [CanvasPoint], 
+        /**
+         * The brush's size, 0 (smallest) to 1.
+         */size: Double, 
+        /**
+         * Paint in, or erase.
+         */keep: Bool, 
+        /**
+         * The model finds the edge of what the brush touches.
+         */smart: Bool) {
+        self.points = points
+        self.size = size
+        self.keep = keep
+        self.smart = smart
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension PickStroke: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypePickStroke: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PickStroke {
+        return
+            try PickStroke(
+                points: FfiConverterSequenceTypeCanvasPoint.read(from: &buf), 
+                size: FfiConverterDouble.read(from: &buf), 
+                keep: FfiConverterBool.read(from: &buf), 
+                smart: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PickStroke, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeCanvasPoint.write(value.points, into: &buf)
+        FfiConverterDouble.write(value.size, into: &buf)
+        FfiConverterBool.write(value.keep, into: &buf)
+        FfiConverterBool.write(value.smart, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypePickStroke_lift(_ buf: RustBuffer) throws -> PickStroke {
+    return try FfiConverterTypePickStroke.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypePickStroke_lower(_ value: PickStroke) -> RustBuffer {
+    return FfiConverterTypePickStroke.lower(value)
+}
+
+
+/**
+ * A tap on the preview: keep what is under it, or take it out.
+ */
+nonisolated public struct PickTap: Equatable, Hashable {
+    public var x: Double
+    public var y: Double
+    public var keep: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(x: Double, y: Double, keep: Bool) {
+        self.x = x
+        self.y = y
+        self.keep = keep
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension PickTap: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypePickTap: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PickTap {
+        return
+            try PickTap(
+                x: FfiConverterDouble.read(from: &buf), 
+                y: FfiConverterDouble.read(from: &buf), 
+                keep: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PickTap, into buf: inout [UInt8]) {
+        FfiConverterDouble.write(value.x, into: &buf)
+        FfiConverterDouble.write(value.y, into: &buf)
+        FfiConverterBool.write(value.keep, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypePickTap_lift(_ buf: RustBuffer) throws -> PickTap {
+    return try FfiConverterTypePickTap.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypePickTap_lower(_ value: PickTap) -> RustBuffer {
+    return FfiConverterTypePickTap.lower(value)
+}
+
+
+/**
  * One screen frame of play: where the playhead went, whether play goes
  * on, and the picture there.
  */
@@ -8729,6 +9520,81 @@ nonisolated public func FfiConverterTypeProjectSummary_lift(_ buf: RustBuffer) t
 #endif
 nonisolated public func FfiConverterTypeProjectSummary_lower(_ value: ProjectSummary) -> RustBuffer {
     return FfiConverterTypeProjectSummary.lower(value)
+}
+
+
+/**
+ * A clip's Remove BG.
+ */
+nonisolated public struct RemoveBgState: Equatable, Hashable {
+    public var mode: RemoveBgMode
+    public var feather: Double
+    public var cleanUp: Double
+    public var picks: [PickRowInfo]
+    /**
+     * The matte is in the project: the clip is cut.
+     */
+    public var made: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(mode: RemoveBgMode, feather: Double, cleanUp: Double, picks: [PickRowInfo], 
+        /**
+         * The matte is in the project: the clip is cut.
+         */made: Bool) {
+        self.mode = mode
+        self.feather = feather
+        self.cleanUp = cleanUp
+        self.picks = picks
+        self.made = made
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension RemoveBgState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeRemoveBgState: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RemoveBgState {
+        return
+            try RemoveBgState(
+                mode: FfiConverterTypeRemoveBgMode.read(from: &buf), 
+                feather: FfiConverterDouble.read(from: &buf), 
+                cleanUp: FfiConverterDouble.read(from: &buf), 
+                picks: FfiConverterSequenceTypePickRowInfo.read(from: &buf), 
+                made: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RemoveBgState, into buf: inout [UInt8]) {
+        FfiConverterTypeRemoveBgMode.write(value.mode, into: &buf)
+        FfiConverterDouble.write(value.feather, into: &buf)
+        FfiConverterDouble.write(value.cleanUp, into: &buf)
+        FfiConverterSequenceTypePickRowInfo.write(value.picks, into: &buf)
+        FfiConverterBool.write(value.made, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeRemoveBgState_lift(_ buf: RustBuffer) throws -> RemoveBgState {
+    return try FfiConverterTypeRemoveBgState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeRemoveBgState_lower(_ value: RemoveBgState) -> RustBuffer {
+    return FfiConverterTypeRemoveBgState.lower(value)
 }
 
 
@@ -10807,6 +11673,82 @@ nonisolated public func FfiConverterTypeBackground_lower(_ value: Background) ->
 
 
 /**
+ * What a track starts from.
+ */
+
+nonisolated public enum BodyPart: Equatable, Hashable {
+    
+    case face
+    case body
+    case hand
+
+
+
+
+
+}
+
+#if compiler(>=6)
+nonisolated extension BodyPart: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeBodyPart: FfiConverterRustBuffer {
+    typealias SwiftType = BodyPart
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BodyPart {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .face
+        
+        case 2: return .body
+        
+        case 3: return .hand
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: BodyPart, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .face:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .body:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .hand:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeBodyPart_lift(_ buf: RustBuffer) throws -> BodyPart {
+    return try FfiConverterTypeBodyPart.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeBodyPart_lower(_ value: BodyPart) -> RustBuffer {
+    return FfiConverterTypeBodyPart.lower(value)
+}
+
+
+
+/**
  * A letter case to rewrite caption words in.
  */
 
@@ -11240,6 +12182,176 @@ nonisolated public func FfiConverterTypeLayerStep_lower(_ value: LayerStep) -> R
 
 
 /**
+ * A feature whose models download together.
+ */
+
+nonisolated public enum PickFeature: Equatable, Hashable {
+    
+    /**
+     * Remove BG's Auto removal.
+     */
+    case autoRemoval
+    /**
+     * Remove BG's Custom removal: select by taps or paint, followed.
+     */
+    case customRemoval
+    /**
+     * AI remove: select or paint, follow, fill.
+     */
+    case aiRemove
+    /**
+     * Tracking: face, body and hand detectors, the box tracker, a tap.
+     */
+    case tracking
+
+
+
+
+
+}
+
+#if compiler(>=6)
+nonisolated extension PickFeature: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypePickFeature: FfiConverterRustBuffer {
+    typealias SwiftType = PickFeature
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PickFeature {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .autoRemoval
+        
+        case 2: return .customRemoval
+        
+        case 3: return .aiRemove
+        
+        case 4: return .tracking
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PickFeature, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .autoRemoval:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .customRemoval:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .aiRemove:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .tracking:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypePickFeature_lift(_ buf: RustBuffer) throws -> PickFeature {
+    return try FfiConverterTypePickFeature.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypePickFeature_lower(_ value: PickFeature) -> RustBuffer {
+    return FfiConverterTypePickFeature.lower(value)
+}
+
+
+
+/**
+ * Which tool picks go to.
+ */
+
+nonisolated public enum PickTarget: Equatable, Hashable {
+    
+    /**
+     * Remove BG's Custom removal: what to keep.
+     */
+    case keep
+    /**
+     * AI remove: what to take out.
+     */
+    case remove
+
+
+
+
+
+}
+
+#if compiler(>=6)
+nonisolated extension PickTarget: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypePickTarget: FfiConverterRustBuffer {
+    typealias SwiftType = PickTarget
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PickTarget {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .keep
+        
+        case 2: return .remove
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PickTarget, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .keep:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .remove:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypePickTarget_lift(_ buf: RustBuffer) throws -> PickTarget {
+    return try FfiConverterTypePickTarget.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypePickTarget_lower(_ value: PickTarget) -> RustBuffer {
+    return FfiConverterTypePickTarget.lower(value)
+}
+
+
+
+/**
  * One change on the Basic page.
  */
 
@@ -11409,6 +12521,82 @@ nonisolated public func FfiConverterTypeProjectCover_lift(_ buf: RustBuffer) thr
 #endif
 nonisolated public func FfiConverterTypeProjectCover_lower(_ value: ProjectCover) -> RustBuffer {
     return FfiConverterTypeProjectCover.lower(value)
+}
+
+
+
+/**
+ * How a clip's background is removed.
+ */
+
+nonisolated public enum RemoveBgMode: Equatable, Hashable {
+    
+    case off
+    case auto
+    case custom
+
+
+
+
+
+}
+
+#if compiler(>=6)
+nonisolated extension RemoveBgMode: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeRemoveBgMode: FfiConverterRustBuffer {
+    typealias SwiftType = RemoveBgMode
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RemoveBgMode {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .off
+        
+        case 2: return .auto
+        
+        case 3: return .custom
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: RemoveBgMode, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .off:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .auto:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .custom:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeRemoveBgMode_lift(_ buf: RustBuffer) throws -> RemoveBgMode {
+    return try FfiConverterTypeRemoveBgMode.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeRemoveBgMode_lower(_ value: RemoveBgMode) -> RustBuffer {
+    return FfiConverterTypeRemoveBgMode.lower(value)
 }
 
 
@@ -12252,6 +13440,9 @@ nonisolated public enum ToolKind: Equatable, Hashable {
     case effectSettings
     case chromaKey
     case stabilize
+    case removeBg
+    case aiRemove
+    case tracking
     case template
     case templateMark
     case compound
@@ -12369,21 +13560,27 @@ nonisolated public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
         
         case 44: return .stabilize
         
-        case 45: return .template
+        case 45: return .removeBg
         
-        case 46: return .templateMark
+        case 46: return .aiRemove
         
-        case 47: return .compound
+        case 47: return .tracking
         
-        case 48: return .openCompound
+        case 48: return .template
         
-        case 49: return .ungroup
+        case 49: return .templateMark
         
-        case 50: return .captionList
+        case 50: return .compound
         
-        case 51: return .captionPresets
+        case 51: return .openCompound
         
-        case 52: return .deselectAll
+        case 52: return .ungroup
+        
+        case 53: return .captionList
+        
+        case 54: return .captionPresets
+        
+        case 55: return .deselectAll
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -12569,36 +13766,48 @@ nonisolated public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
             writeInt(&buf, Int32(44))
         
         
-        case .template:
+        case .removeBg:
             writeInt(&buf, Int32(45))
         
         
-        case .templateMark:
+        case .aiRemove:
             writeInt(&buf, Int32(46))
         
         
-        case .compound:
+        case .tracking:
             writeInt(&buf, Int32(47))
         
         
-        case .openCompound:
+        case .template:
             writeInt(&buf, Int32(48))
         
         
-        case .ungroup:
+        case .templateMark:
             writeInt(&buf, Int32(49))
         
         
-        case .captionList:
+        case .compound:
             writeInt(&buf, Int32(50))
         
         
-        case .captionPresets:
+        case .openCompound:
             writeInt(&buf, Int32(51))
         
         
-        case .deselectAll:
+        case .ungroup:
             writeInt(&buf, Int32(52))
+        
+        
+        case .captionList:
+            writeInt(&buf, Int32(53))
+        
+        
+        case .captionPresets:
+            writeInt(&buf, Int32(54))
+        
+        
+        case .deselectAll:
+            writeInt(&buf, Int32(55))
         
         }
     }
@@ -12711,6 +13920,54 @@ nonisolated fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer 
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterString.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterOptionTypeAiRemoveState: FfiConverterRustBuffer {
+    typealias SwiftType = AiRemoveState?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeAiRemoveState.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeAiRemoveState.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterOptionTypeCanvasRect: FfiConverterRustBuffer {
+    typealias SwiftType = CanvasRect?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeCanvasRect.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeCanvasRect.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -12935,6 +14192,30 @@ nonisolated fileprivate struct FfiConverterOptionTypeCurveEdit: FfiConverterRust
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+nonisolated fileprivate struct FfiConverterOptionTypeFollowState: FfiConverterRustBuffer {
+    typealias SwiftType = FollowState?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeFollowState.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeFollowState.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 nonisolated fileprivate struct FfiConverterOptionTypeFrame: FfiConverterRustBuffer {
     typealias SwiftType = Frame?
 
@@ -12999,6 +14280,30 @@ nonisolated fileprivate struct FfiConverterOptionTypeMaskHandles: FfiConverterRu
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeMaskHandles.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterOptionTypeRemoveBgState: FfiConverterRustBuffer {
+    typealias SwiftType = RemoveBgState?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeRemoveBgState.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeRemoveBgState.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -14096,6 +15401,81 @@ nonisolated fileprivate struct FfiConverterSequenceTypeOwnStickerChoice: FfiConv
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+nonisolated fileprivate struct FfiConverterSequenceTypePickRowInfo: FfiConverterRustBuffer {
+    typealias SwiftType = [PickRowInfo]
+
+    public static func write(_ value: [PickRowInfo], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePickRowInfo.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PickRowInfo] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PickRowInfo]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePickRowInfo.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterSequenceTypePickStroke: FfiConverterRustBuffer {
+    typealias SwiftType = [PickStroke]
+
+    public static func write(_ value: [PickStroke], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePickStroke.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PickStroke] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PickStroke]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePickStroke.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterSequenceTypePickTap: FfiConverterRustBuffer {
+    typealias SwiftType = [PickTap]
+
+    public static func write(_ value: [PickTap], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePickTap.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PickTap] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PickTap]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePickTap.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 nonisolated fileprivate struct FfiConverterSequenceTypeProjectSummary: FfiConverterRustBuffer {
     typealias SwiftType = [ProjectSummary]
 
@@ -15090,6 +16470,66 @@ nonisolated public func hslColorNames() -> [String]  {
 })
 }
 /**
+ * Download the models `feature` lacks into the Cutlass folder at `root`,
+ * each from its pinned source and checked. Call it off the main thread;
+ * stopped, it keeps what came in.
+ */
+nonisolated public func downloadPickModels(root: String, feature: PickFeature, progress: JobProgress)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_download_pick_models(
+        FfiConverterString.lower(root),
+        FfiConverterTypePickFeature_lower(feature),
+        FfiConverterTypeJobProgress_lower(progress),uniffiCallStatus
+    )
+}
+}
+/**
+ * Where the picking models run now: "gpu" or "cpu".
+ */
+nonisolated public func pickComputeName() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_pick_compute_name(uniffiCallStatus
+    )
+})
+}
+/**
+ * What to ask before `feature`'s models download; nil when they are in.
+ */
+nonisolated public func pickModelsQuestion(root: String, feature: PickFeature) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_pick_models_question(
+        FfiConverterString.lower(root),
+        FfiConverterTypePickFeature_lower(feature),uniffiCallStatus
+    )
+})
+}
+/**
+ * Every model `feature` needs is in the Cutlass folder at `root`.
+ */
+nonisolated public func pickModelsReady(root: String, feature: PickFeature) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_pick_models_ready(
+        FfiConverterString.lower(root),
+        FfiConverterTypePickFeature_lower(feature),uniffiCallStatus
+    )
+})
+}
+/**
+ * Run the picking models on the CPU (`Some(false)`), the GPU
+ * (`Some(true)`), or as this phone allows (`None`). A selection model
+ * already loaded is loaded again.
+ */
+nonisolated public func setPickCompute(gpu: Bool?)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_set_pick_compute(
+        FfiConverterOptionBool.lower(gpu),uniffiCallStatus
+    )
+}
+}
+/**
  * The smallest and largest scale the Basic page sets.
  */
 nonisolated public func placeScaleRange() -> [Double]  {
@@ -15433,6 +16873,21 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_hsl_color_names() != 4597) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_download_pick_models() != 31372) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_pick_compute_name() != 40896) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_pick_models_question() != 1037) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_pick_models_ready() != 54100) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_set_pick_compute() != 54398) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_place_scale_range() != 28328) {
@@ -15979,6 +17434,60 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_wheel() != 2656) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_add_pick() != 47870) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_ai_remove_state() != 3571) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_clear_ai_remove() != 3241) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_clear_pick_selection() != 39477) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_clear_remove_bg() != 63584) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_find_track_part() != 57418) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_following() != 35283) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_make_picked() != 16434) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_remove_bg_state() != 65386) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_remove_pick() != 19186) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_select_by_taps() != 28810) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_ai_remove_grow() != 48256) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_auto_removal() != 62167) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_remove_bg_edge() != 15908) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_stop_following() != 19851) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_tap_track_box() != 41214) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_track_item() != 46744) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_track_start() != 63083) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_arrange() != 45982) {

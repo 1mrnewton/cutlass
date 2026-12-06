@@ -489,7 +489,7 @@ pub fn shape_choices() -> Vec<ShapeChoice> {
 }
 
 /// A point on the canvas, in canvas pixels from the top left, y down.
-#[derive(Clone, Copy, Debug, uniffi::Record)]
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
 pub struct CanvasPoint {
     pub x: f64,
     pub y: f64,

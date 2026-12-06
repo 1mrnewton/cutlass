@@ -17,7 +17,7 @@ use cutlass_ffi::{
 };
 
 use crate::stable::JobProgress;
-use crate::{Editor, EditorError};
+use crate::{CanvasPoint, Editor, EditorError};
 
 fn failed(message: impl Into<String>) -> EditorError {
     EditorError::Failed {
@@ -83,13 +83,6 @@ impl From<BodyPart> for Part {
             BodyPart::Hand => Self::Hand,
         }
     }
-}
-
-/// A point on the canvas, in canvas pixels.
-#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
-pub struct CanvasPoint {
-    pub x: f64,
-    pub y: f64,
 }
 
 /// A box on the canvas: top left and bottom right, in canvas pixels.

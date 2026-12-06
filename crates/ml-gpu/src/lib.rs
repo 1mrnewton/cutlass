@@ -71,6 +71,9 @@ impl std::fmt::Display for GpuError {
 
 impl std::error::Error for GpuError {}
 
+/// Arm's PCI vendor id, which wgpu reports for a Mali GPU.
+const ARM: u32 = 0x13B5;
+
 /// The GPU [`Gpu::shared`] opens once for the whole process.
 static SHARED: std::sync::OnceLock<Result<std::sync::Arc<Gpu>, GpuError>> =
     std::sync::OnceLock::new();
@@ -93,6 +96,9 @@ pub struct Gpu {
     plain: [std::sync::OnceLock<std::sync::Arc<graph::Pipelines>>; 2],
     /// Buffers no tensor holds any more, kept to be used again.
     pool: std::sync::Arc<graph::Pool>,
+    /// Whether the convolutions keep fewer sums an invocation: on Arm's
+    /// Mali GPUs, whose invocations hold fewer registers.
+    small_tiles: bool,
 }
 
 /// Floats on the GPU.
@@ -197,6 +203,8 @@ impl Gpu {
             #[cfg(test)]
             plain: [std::sync::OnceLock::new(), std::sync::OnceLock::new()],
             pool: std::sync::Arc::default(),
+            small_tiles: info.vendor == ARM
+                || std::env::var_os("CUTLASS_ML_GPU_SMALL_TILES").is_some(),
         })
     }
 

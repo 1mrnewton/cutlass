@@ -1624,3 +1624,16 @@ fn one_a_is_used_for_every_b() {
         });
     }
 }
+
+#[test]
+fn small_tiles_change_every_line_they_name() {
+    let small = super::conv4_body(true);
+    assert!(small.contains("@workgroup_size(8, 32)"));
+    assert!(small.contains("if (index < 128u)"));
+    assert!(small.contains("// unroll q 1"));
+    assert!(small.contains("i * 32u"));
+    assert!(!small.contains("// unroll r 8"));
+    assert!(!small.contains("r * 16u"));
+    assert!(!small.contains("array<vec4<f32>, 16>"));
+    assert_eq!(super::conv4_body(false), super::CONV4);
+}

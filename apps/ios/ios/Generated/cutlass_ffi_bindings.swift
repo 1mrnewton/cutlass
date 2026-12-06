@@ -15124,6 +15124,19 @@ nonisolated public func curveHeight(speed: Double) -> Double  {
 })
 }
 /**
+ * The line the curve graph draws: `x` along, and `y` the height up the
+ * graph, 0 to 1. It passes every point and bends between them as the log
+ * scale bends a straight change of speed.
+ */
+nonisolated public func curveLine(points: [CurvePoint]) -> [CurvePoint]  {
+    return try!  FfiConverterSequenceTypeCurvePoint.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_curve_line(
+        FfiConverterSequenceTypeCurvePoint.lower(points),uniffiCallStatus
+    )
+})
+}
+/**
  * The point within `reach` of `x`, a share of the clip.
  */
 nonisolated public func curvePointNear(points: [CurvePoint], x: Double, reach: Double) -> UInt32?  {
@@ -15429,6 +15442,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_curve_height() != 44343) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_curve_line() != 2038) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_curve_point_near() != 3656) {

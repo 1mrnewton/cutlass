@@ -1701,6 +1701,11 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_func_add_curve_point(RustBuffer points
 double uniffi_cutlass_ffi_bindings_fn_func_curve_height(double speed, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_CURVE_LINE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_CURVE_LINE
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_curve_line(RustBuffer points, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_CURVE_POINT_NEAR
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_CURVE_POINT_NEAR
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_curve_point_near(RustBuffer points, double x, double reach, RustCallStatus *_Nonnull out_status
@@ -2372,6 +2377,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_add_curve_point(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_CURVE_HEIGHT
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_CURVE_HEIGHT
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_curve_height(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_CURVE_LINE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_CURVE_LINE
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_curve_line(void
     
 );
 #endif

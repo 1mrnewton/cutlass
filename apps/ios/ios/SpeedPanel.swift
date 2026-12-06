@@ -327,10 +327,11 @@ private struct CurvePage: View {
         .accessibilityAddTraits(chosen ? .isSelected : [])
     }
 
+    /// The curve's line, sampled in Rust so it bends as the log scale bends it.
     private func line(_ points: [CurvePoint], in rect: CGRect) -> Path {
         var path = Path()
-        for (index, point) in points.enumerated() {
-            let at = place(point, in: rect)
+        for (index, step) in curveLine(points: points).enumerated() {
+            let at = CGPoint(x: rect.minX + step.x * rect.width, y: rect.maxY - step.y * rect.height)
             if index == 0 { path.move(to: at) } else { path.addLine(to: at) }
         }
         return path

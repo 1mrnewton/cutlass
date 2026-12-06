@@ -73,6 +73,15 @@ pub fn curve_height(speed: f64) -> f64 {
     cutlass_ffi::curve_height(speed)
 }
 
+/// The line the curve graph draws: `x` along, and `y` the height up the
+/// graph, 0 to 1. It passes every point and bends between them as the log
+/// scale bends a straight change of speed.
+#[uniffi::export]
+#[must_use]
+pub fn curve_line(points: Vec<CurvePoint>) -> Vec<CurvePoint> {
+    out(&cutlass_ffi::curve_line(&into(&points)))
+}
+
 /// The speed at `height` up the curve graph, rounded to a tenth.
 #[uniffi::export]
 #[must_use]

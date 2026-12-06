@@ -171,7 +171,8 @@ pub use shape_shelf::{DRAW_CARD, PEN_CARD, SHAPE_CARD_PREFIX, shape_cards, shape
 pub use snap::{SnapKind, SnapTarget, snap, snap_span, transition_middle};
 pub use speed_graph::{
     EVEN_CURVE, FASTEST_CURVE_SPEED, MOST_CURVE_POINTS, SLOWEST_CURVE_SPEED, add_curve_point,
-    curve_height, curve_point_near, curve_speed_of_height, drag_curve_point, remove_curve_point,
+    curve_height, curve_line, curve_point_near, curve_speed_of_height, drag_curve_point,
+    remove_curve_point,
 };
 pub use stable_level::stable_level;
 pub use stage::{

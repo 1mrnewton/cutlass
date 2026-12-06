@@ -2,8 +2,10 @@
 //! scale its points sit on, what Custom starts from, and how a point is
 //! dragged, added or taken away.
 //!
-//! A point is `(x, y)`: `x` the share of the clip's source, 0 to 1, and `y`
-//! the speed there. The first point stays at 0 and the last at 1.
+//! A point is `(x, y)`: `x` the share of the clip's time on the timeline,
+//! 0 to 1, and `y` the speed there. The first point stays at 0 and the last
+//! at 1. The speed runs straight between points, so on the graph's log
+//! scale the line between them bends: [`curve_line`] samples it.
 
 pub use cutlass_model::MOST_CURVE_POINTS;
 use cutlass_model::{SpeedPoint, curve_speed_at};
@@ -33,6 +35,26 @@ pub fn curve_height(speed: f64) -> f64 {
 pub fn curve_speed_of_height(height: f64) -> f64 {
     let speed = 10_f64.powf(height.clamp(0.0, 1.0) * 2.0 - 1.0);
     ((speed * 10.0).round() / 10.0).clamp(SLOWEST_CURVE_SPEED, FASTEST_CURVE_SPEED)
+}
+
+/// How many steps [`curve_line`] takes across the whole graph.
+const LINE_STEPS: usize = 96;
+
+/// The line the curve draws, as `(x, height)` pairs from 0 to 1: every
+/// point, and enough steps between them that the bend the log scale puts
+/// in a straight change of speed looks smooth.
+#[must_use]
+pub fn curve_line(points: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let shared: Vec<SpeedPoint> = points.iter().map(|&(x, y)| SpeedPoint::new(x, y)).collect();
+    let mut xs: Vec<f64> = (0..=LINE_STEPS)
+        .map(|step| step as f64 / LINE_STEPS as f64)
+        .collect();
+    xs.extend(points.iter().map(|point| point.0.clamp(0.0, 1.0)));
+    xs.sort_by(f64::total_cmp);
+    xs.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    xs.into_iter()
+        .map(|x| (x, curve_height(curve_speed_at(&shared, x))))
+        .collect()
 }
 
 /// Move point `index` to `(x, y)`. The ends keep their `x`; a point between
@@ -147,6 +169,26 @@ mod tests {
         assert!(remove_curve_point(&added, 2).is_none());
         assert_eq!(remove_curve_point(&added, 1).unwrap(), line);
         assert!(remove_curve_point(&line, 1).is_none());
+    }
+
+    #[test]
+    fn the_line_passes_every_point_and_bends_between_them() {
+        let ramp = vec![(0.0, 1.0), (0.3, 1.0), (1.0, 10.0)];
+        let line = curve_line(&ramp);
+        assert_eq!(line.first().copied(), Some((0.0, 0.5)));
+        assert_eq!(line.last().copied(), Some((1.0, 1.0)));
+        assert!(
+            line.iter()
+                .any(|&(x, y)| x == 0.3 && (y - 0.5).abs() < 1e-12)
+        );
+        assert!(line.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        // Halfway from 1× to 10× in speed is 5.5×, well above halfway up a
+        // log scale: the line bows up rather than running straight.
+        let middle = line
+            .iter()
+            .find(|point| (point.0 - 0.65).abs() < 0.006)
+            .unwrap();
+        assert!(middle.1 > curve_height(5.0), "{middle:?}");
     }
 
     #[test]

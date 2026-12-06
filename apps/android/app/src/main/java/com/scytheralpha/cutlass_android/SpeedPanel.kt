@@ -68,6 +68,7 @@ import uniffi.cutlass_ffi_bindings.ClipSpeed
 import uniffi.cutlass_ffi_bindings.CurvePoint
 import uniffi.cutlass_ffi_bindings.addCurvePoint
 import uniffi.cutlass_ffi_bindings.curveHeight
+import uniffi.cutlass_ffi_bindings.curveLine
 import uniffi.cutlass_ffi_bindings.curvePointNear
 import uniffi.cutlass_ffi_bindings.curveSpeedOfHeight
 import uniffi.cutlass_ffi_bindings.dragCurvePoint
@@ -476,10 +477,12 @@ private fun curvePlace(point: CurvePoint, rect: Rect): Offset = Offset(
     rect.bottom - curveHeight(point.y).toFloat() * rect.height,
 )
 
+/** The curve's line, sampled in Rust so it bends as the log scale bends it. */
 private fun curvePath(points: List<CurvePoint>, rect: Rect): Path = Path().apply {
-    points.forEachIndexed { index, point ->
-        val at = curvePlace(point, rect)
-        if (index == 0) moveTo(at.x, at.y) else lineTo(at.x, at.y)
+    curveLine(points).forEachIndexed { index, step ->
+        val x = rect.left + step.x.toFloat() * rect.width
+        val y = rect.bottom - step.y.toFloat() * rect.height
+        if (index == 0) moveTo(x, y) else lineTo(x, y)
     }
 }
 

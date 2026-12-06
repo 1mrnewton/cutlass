@@ -220,6 +220,9 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     /** The half width the strip last drew at, for a retry. */
     var lastHalfWidth = 0.0
 
+    /** The strip's cuts, cover, trim frames and edge slide (TimelineModel.kt). */
+    internal val timeline = TimelineState(scope)
+
     init {
         val root = Places.root
         val bundle = Places.bundle

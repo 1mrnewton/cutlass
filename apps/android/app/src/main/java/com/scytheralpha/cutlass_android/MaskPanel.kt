@@ -467,13 +467,16 @@ fun MaskOverlay(model: EditorModel) {
                                 model.paintMask(points.map(toCanvas), erase = model.maskTool == MaskTool.ERASE)
                             }
                             MaskTool.HANDLES -> {
-                                if (!model.beginMaskDrag(toCanvas(down.position))) return@awaitEachGesture
+                                var holding = true
+                                if (!model.beginMaskDrag(toCanvas(down.position)) { holding = false }) {
+                                    return@awaitEachGesture
+                                }
                                 down.consume()
                                 while (true) {
                                     val event = awaitPointerEvent()
                                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                     if (!change.pressed) break
-                                    if (change.position != change.previousPosition) {
+                                    if (holding && change.position != change.previousPosition) {
                                         model.dragMask(toCanvas(change.position))
                                     }
                                     change.consume()

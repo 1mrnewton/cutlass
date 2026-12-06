@@ -77,7 +77,7 @@ fun EditorModel.addClipEffect(effect: String) {
 
 /** Forget one of your own effect presets, in every project. */
 fun EditorModel.forgetEffectPreset(id: String) {
-    runCatching { editor?.forgetEffectPreset(id) }.onFailure(::show)
+    tell { it.forgetEffectPreset(id) }
 }
 
 /**

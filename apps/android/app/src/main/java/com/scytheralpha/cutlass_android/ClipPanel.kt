@@ -135,7 +135,7 @@ private fun accentSlider() = SliderDefaults.colors(
 @Composable
 fun FadePanel(model: EditorModel, clip: Clip, done: () -> Unit) {
     val longest = minOf(clip.durationUs / 2_000_000.0, 10.0)
-    val stored = remember(clip.id, model.edits) { model.fade(clip.id) }
+    val stored = model.fade(clip.id)
     var fadeIn by remember { mutableDoubleStateOf(stored.inUs / 1_000_000.0) }
     var fadeOut by remember { mutableDoubleStateOf(stored.outUs / 1_000_000.0) }
     LaunchedEffect(stored) {
@@ -195,8 +195,8 @@ private val blendModeNames: List<String> by lazy { blendModes() }
  */
 @Composable
 fun OpacityPanel(model: EditorModel, clip: Clip, done: () -> Unit) {
-    val stored = remember(clip.id, model.edits) { model.opacity(clip.id) }
-    val blend = remember(clip.id, model.edits) { model.blend(clip.id) }
+    val stored = model.opacity(clip.id)
+    val blend = model.blend(clip.id)
     var opacity by remember { mutableDoubleStateOf(stored) }
     LaunchedEffect(stored) { opacity = stored }
     val percent = "${(opacity * 100).roundToInt()}%"

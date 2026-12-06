@@ -64,13 +64,10 @@ import uniffi.cutlass_ffi_bindings.transitionChoices
 private val transitionList: List<TransitionChoice> by lazy { transitionChoices() }
 private val transitionTabs: List<String> by lazy { transitionCategories() }
 
-/** The cuts between touching main clips, with their transitions. */
-fun EditorModel.cuts(): List<Cut> = runCatching { editor?.cuts() }.getOrNull().orEmpty()
-
 /** The cut the transitions panel edits. */
 fun EditorModel.cut(): Cut? {
     val outgoing = selectedCut ?: return null
-    return cuts().firstOrNull { it.outgoingId == outgoing }
+    return cuts.firstOrNull { it.outgoingId == outgoing }
 }
 
 /**

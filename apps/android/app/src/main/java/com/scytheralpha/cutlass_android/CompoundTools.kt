@@ -51,10 +51,7 @@ fun EditorModel.duplicatePicked() {
 
 /** How many compound clips deep the editor is: 0 on the project. Read again after each edit. */
 val EditorModel.compoundDepth: Int
-    get() {
-        edits
-        return runCatching { editor?.compoundDepth()?.toInt() }.getOrNull() ?: 0
-    }
+    get() = reading("compoundDepth", fallback = 0) { it.compoundDepth().toInt() }
 
 /** Put the clips picked with Multi-select together as one compound clip, and select it. */
 fun EditorModel.compoundPicked() {

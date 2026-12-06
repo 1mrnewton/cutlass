@@ -52,8 +52,10 @@ import kotlin.math.roundToInt
 import uniffi.cutlass_ffi_bindings.ClipChroma
 
 /** The clip's chroma key at the playhead, when it has one. */
-fun EditorModel.chroma(clip: String): ClipChroma? =
-    runCatching { editor?.chroma(clip, playheadUs) }.getOrNull()
+fun EditorModel.chroma(clip: String): ClipChroma? {
+    val at = playheadUs
+    return reading("chroma:$clip", atPlayhead = true, fallback = null) { it.chroma(clip, at) }
+}
 
 fun EditorModel.setChroma(clip: String, chroma: ClipChroma) {
     val at = playheadUs
@@ -74,7 +76,7 @@ private val chromaTile = 36.dp
  */
 @Composable
 fun ChromaPanel(model: EditorModel, clip: String, done: () -> Unit) {
-    val chroma = remember(clip, model.edits, model.playheadUs) { model.chroma(clip) }
+    val chroma = model.chroma(clip)
     val parts = remember { mutableStateListOf(0.5, 0.0, 0.0, 0.0) }
     var picking by remember { mutableStateOf(false) }
     LaunchedEffect(chroma) {

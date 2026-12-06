@@ -63,7 +63,10 @@ import uniffi.cutlass_ffi_bindings.gradeRemovePoint
 import uniffi.cutlass_ffi_bindings.hslColorNames
 
 /** The selected picture's HSL, curves and wheels at the playhead. */
-fun EditorModel.grade(clip: String): ClipGrade? = runCatching { editor?.grade(clip, playheadUs) }.getOrNull()
+fun EditorModel.grade(clip: String): ClipGrade? {
+    val at = playheadUs
+    return reading("grade:$clip", atPlayhead = true, fallback = null) { it.grade(clip, at) }
+}
 
 fun EditorModel.setHsl(clip: String, color: Int, value: HslColor) {
     pause()
@@ -84,7 +87,7 @@ fun EditorModel.setWheel(clip: String, wheel: Int, value: GradeWheel) {
 
 @Composable
 private fun rememberGrade(model: EditorModel, clip: String): ClipGrade? =
-    remember(clip, model.edits, model.playheadUs) { model.grade(clip) }
+    model.grade(clip)
 
 private fun hex(value: Long): Color = Color(0xFF000000 or value)
 

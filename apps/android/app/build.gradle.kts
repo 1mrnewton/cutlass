@@ -72,6 +72,8 @@ android {
     }
     buildFeatures {
         compose = true
+        // BuildConfig.DEBUG turns on the debug build's watch on Rust calls made on the main thread.
+        buildConfig = true
     }
     // The device tests read the engine's small test pictures.
     sourceSets.getByName("androidTest").assets.srcDir("../../../crates/engine/fixtures")

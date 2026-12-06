@@ -78,11 +78,11 @@ import uniffi.cutlass_ffi_bindings.speedCurvePresets
 import uniffi.cutlass_ffi_bindings.speedPosition
 
 /** How `clip` plays, or null for a clip with no speed. */
-fun EditorModel.clipSpeed(clip: String): ClipSpeed? = runCatching { editor?.speed(clip) }.getOrNull()
+fun EditorModel.clipSpeed(clip: String): ClipSpeed? = reading("speed:$clip", fallback = null) { it.speed(clip) }
 
 /** How long `clip` would run on `curve`; null when it cannot. */
 fun EditorModel.speedLength(clip: String, curve: List<CurvePoint>): Long? =
-    runCatching { editor?.speedLength(clip, curve) }.getOrNull()
+    reading("speedLength:$clip", also = curve, fallback = null) { it.speedLength(clip, curve) }
 
 fun EditorModel.setSpeedCurve(clip: String, curve: List<CurvePoint>) {
     pause()
@@ -106,7 +106,7 @@ private enum class SpeedTab(val label: String) { NORMAL("Normal"), CURVE("Curve"
 @Composable
 fun SpeedPanel(model: EditorModel, clip: Clip, done: () -> Unit) {
     // Read again after every edit, undo included.
-    val speed = remember(clip.id, model.edits) { model.clipSpeed(clip.id) }
+    val speed = model.clipSpeed(clip.id)
     var tab by remember(clip.id) {
         mutableStateOf(if (speed?.curve?.isNotEmpty() == true) SpeedTab.CURVE else SpeedTab.NORMAL)
     }

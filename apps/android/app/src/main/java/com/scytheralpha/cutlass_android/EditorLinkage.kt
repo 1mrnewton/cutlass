@@ -1,12 +1,10 @@
 package com.scytheralpha.cutlass_android
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 
-/** Whether text, stickers and effects move and delete with the main clip under them, read again after each edit. */
+/** Whether text, stickers and effects move and delete with the main clip under them, as the project read after each edit has it. */
 @Composable
-fun EditorModel.rememberLinkage(): Boolean =
-    remember(edits, exporting) { runCatching { editor?.linkageEnabled() }.getOrNull() ?: false }
+fun EditorModel.rememberLinkage(): Boolean = linkage
 
 /** Turn linkage on or off, saying what it means. */
 fun EditorModel.toggleLinkage(on: Boolean) {

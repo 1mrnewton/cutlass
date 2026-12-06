@@ -160,11 +160,13 @@ fun StageOverlay(model: EditorModel, editText: (String) -> Unit) {
                     },
                 )
                 StageControl(
-                    icon = "rotate",
+                    icon = "scaleCorner",
                     label = "Scale and turn",
                     at = corner(boxCenter, box, stage.turn, 1f),
                     turn = stage.turn,
                     modifier = Modifier,
+                    // Mirrored, its arrows point up-left and down-right, along the drag, as on the iPhone.
+                    mirror = true,
                 )
             }
         }
@@ -176,7 +178,14 @@ fun StageOverlay(model: EditorModel, editText: (String) -> Unit) {
  * that stays upright. The corner handle's fingers are read by the overlay.
  */
 @Composable
-private fun StageControl(icon: String, label: String, at: Offset, turn: Double, modifier: Modifier) {
+private fun StageControl(
+    icon: String,
+    label: String,
+    at: Offset,
+    turn: Double,
+    modifier: Modifier,
+    mirror: Boolean = false,
+) {
     Box(
         Modifier
             .offset {
@@ -195,7 +204,12 @@ private fun StageControl(icon: String, label: String, at: Offset, turn: Double, 
                 .background(Color.White, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            HugeIcon(icon, size = 12.dp, tint = Color.Black)
+            HugeIcon(
+                icon,
+                size = 12.dp,
+                tint = Color.Black,
+                modifier = if (mirror) Modifier.graphicsLayer { scaleX = -1f } else Modifier,
+            )
         }
     }
 }
@@ -256,7 +270,11 @@ private suspend fun AwaitPointerEventScope.moveAndTwist(
                     twisting = true
                     val clip = model.selectedClip
                     if (!started && shownStage(model) != null && clip != null) {
-                        started = model.beginStage(clip)
+                        started = model.beginStage(clip) {
+                            // Rust would not move it: the gesture sends nothing more.
+                            started = false
+                            setLive(false)
+                        }
                         setLive(started)
                     }
                 }
@@ -275,7 +293,11 @@ private suspend fun AwaitPointerEventScope.moveAndTwist(
                 if (moved.getDistance() < slop) continue
                 dragging = true
                 if (!started) {
-                    started = start(model, fit(), down.position)
+                    started = start(model, fit(), down.position) {
+                        // Rust would not move it: the gesture sends nothing more.
+                        started = false
+                        setLive(false)
+                    }
                     setLive(started)
                 }
             }
@@ -300,7 +322,8 @@ private suspend fun AwaitPointerEventScope.scaleAndTurn(
 ) {
     val clip = model.selectedClip ?: return
     down.consume()
-    if (!model.beginStage(clip)) return
+    var held = true
+    if (!model.beginStage(clip) { held = false; setLive(false) }) return
     setLive(true)
     // Where the drag started, from the box centre, in view pixels.
     val from = down.position - center
@@ -313,7 +336,7 @@ private suspend fun AwaitPointerEventScope.scaleAndTurn(
             val to = change.position - center
             val pinch = (to.getDistance() / from.getDistance()).toDouble()
             val turn = (atan2(to.y, to.x) - atan2(from.y, from.x)) * 180.0 / PI
-            model.moveStage(0.0, 0.0, pinch, turn)
+            if (held) model.moveStage(0.0, 0.0, pinch, turn)
         }
     } finally {
         model.endStage()
@@ -323,18 +346,18 @@ private suspend fun AwaitPointerEventScope.scaleAndTurn(
 
 /**
  * Begin on the selected picture when the finger starts in its box, else
- * on the picture under the finger.
+ * on the picture under the finger. Rust answers off the main thread; the
+ * gesture goes on until `refused` hears it said no.
  */
-private fun Density.start(model: EditorModel, fit: StageFit, position: Offset): Boolean {
+private fun Density.start(model: EditorModel, fit: StageFit, position: Offset, refused: () -> Unit): Boolean {
     val point = fit.canvasPoint(position)
     val stage = shownStage(model)
-    val clip = if (stage != null && contains(stage, point, boxSize(stage, fit.scale) / fit.scale)) {
-        model.selectedClip
+    val clip = model.selectedClip
+    return if (stage != null && clip != null && contains(stage, point, boxSize(stage, fit.scale) / fit.scale)) {
+        model.beginStage(clip, refused)
     } else {
-        model.pick(point)
-        if (shownStage(model) == null) null else model.selectedClip
+        model.beginStage(point, refused)
     }
-    return clip != null && model.beginStage(clip)
 }
 
 // Geometry

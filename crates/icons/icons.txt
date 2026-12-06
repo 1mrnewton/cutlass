@@ -146,5 +146,8 @@ ungroup        ArrowExpandIcon
 leaveCompound  Logout03Icon
 
 captionPresets TextFontIcon
+# The stage box's corner handle, which scales and turns: arrows to two
+# corners. Phones draw it mirrored so they point up-left and down-right.
+scaleCorner    ArrowExpand01Icon
 # Custom marks.
 blade          custom

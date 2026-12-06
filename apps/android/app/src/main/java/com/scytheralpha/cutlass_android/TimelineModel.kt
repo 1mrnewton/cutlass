@@ -40,7 +40,6 @@ class TimelineState(internal val scope: CoroutineScope) {
     var trimFilm by mutableStateOf<TrimFilmShown?>(null)
         internal set
 
-    internal var readEdit = -1
     internal var coverRead: Pair<String, Long>? = null
     internal var trimAsk: TrimAsk? = null
     internal var trimReading = false
@@ -67,28 +66,24 @@ val EditorModel.coverImage: ImageBitmap? get() = timeline.coverImage
 val EditorModel.trimFilm: TrimFilmShown? get() = timeline.trimFilm
 
 /**
- * Read the cuts and the cover after an edit; the strip calls it each time
- * the edit count moves. The cover is decoded only when it is a new file or
- * was written again.
+ * Show the cuts and the cover as the project read after an edit has them,
+ * as on iOS. The cover is decoded only when it is a new file or was
+ * written again: every edit asks, and few change it.
  */
-fun EditorModel.readTimeline() {
-    val editor = editor ?: return
-    if (timeline.readEdit == edits) return
-    timeline.readEdit = edits
-    val cuts = runCatching { editor.cuts() }.getOrDefault(emptyList())
+internal fun EditorModel.showTimeline(cuts: List<Cut>, path: String?) {
     if (timeline.cuts != cuts) timeline.cuts = cuts
     val selected = timeline.selectedCut
     if (selected != null && cuts.none { it.outgoingId == selected }) timeline.selectedCut = null
-    val path = runCatching { editor.coverFile() }.getOrNull()
     if (path == null) {
         timeline.coverRead = null
         timeline.coverImage = null
         return
     }
-    val read = path to File(path).lastModified()
-    if (timeline.coverRead == read && timeline.coverImage != null) return
-    timeline.coverRead = read
     timeline.scope.launch {
+        // The file's date is read off the main thread too.
+        val read = withContext(Dispatchers.IO) { path to File(path).lastModified() }
+        if (timeline.coverRead == read && timeline.coverImage != null) return@launch
+        timeline.coverRead = read
         val image = withContext(Dispatchers.IO) {
             runCatching { BitmapFactory.decodeFile(path)?.asImageBitmap() }.getOrNull()
         }
@@ -145,7 +140,7 @@ fun EditorModel.endTrimPreview() {
 private fun EditorModel.readTrimFilm() {
     val state = timeline
     val ask = state.trimAsk ?: return
-    val editor = editor ?: return
+    val editor = offMain ?: return
     if (state.trimReading || lastHalfWidth <= 0) return
     state.trimReading = true
     val size = pixelSize
@@ -179,7 +174,7 @@ private fun EditorModel.readTrimFilm() {
 
 /** Fetch the stored pictures of a trim's tiles not yet held. */
 private fun EditorModel.fetchTrimThumbs(tiles: List<Tile>) {
-    val editor = editor ?: return
+    val editor = offMain ?: return
     val state = timeline
     for (tile in tiles) {
         val key = tile.key

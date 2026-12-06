@@ -25,7 +25,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -59,6 +61,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -132,6 +135,7 @@ sealed interface Panel {
 enum class Pick { OVERLAY, SOUND, REPLACE, REPLACE_SOUND, EXTRACT_SOUND }
 
 /** The editor: preview on top, the transport, the timeline, then the tools. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
     val scope = rememberCoroutineScope()
@@ -146,8 +150,10 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
             if (keptPlayhead > 0) model.seek(keptPlayhead)
         }
     }
-    LaunchedEffect(model.playheadUs) {
-        if (restored) keptPlayhead = model.playheadUs
+    // Kept from a flow, not read in the screen's body, so the screen does
+    // not compose again on every frame while playing.
+    LaunchedEffect(model) {
+        snapshotFlow { model.playheadUs }.collect { if (restored) keptPlayhead = it }
     }
     var panel by remember { mutableStateOf<Panel?>(null) }
     // The bar shown while nothing is selected.
@@ -206,6 +212,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
     // A tapped cut opens the transitions; any other panel lets the cut go.
     LaunchedEffect(model.selectedCut) { if (model.selectedCut != null) panel = Panel.Transitions }
     LaunchedEffect(panel) { if (panel != Panel.Transitions) model.selectedCut = null }
+    LaunchedEffect(panel) { panel?.let { RustGuard.panelOpened(it.toString()) } }
 
     Box(
         Modifier
@@ -253,6 +260,10 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
             // The transport, timeline and tool bar under the preview, or
             // beside it on a phone held sideways, where a preview on top
             // would leave the timeline one row tall.
+            // While the keyboard is up the preview gives the panel the
+            // room the timeline had, so a panel's search keeps its tiles in
+            // view above the keyboard, as on the iPhone.
+            val keyboardUp = WindowInsets.isImeVisible
             val controls: @Composable ColumnScope.() -> Unit = {
                 Transport(
                     model,
@@ -268,7 +279,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
                         )
                     },
                     modifier = Modifier
-                        .weight(1f)
+                        .then(if (keyboardUp) Modifier.height(0.dp) else Modifier.weight(1f))
                         .fillMaxWidth()
                         .background(Palette.strip),
                     openCover = {
@@ -300,7 +311,12 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
                     Column(Modifier.weight(0.58f).fillMaxHeight(), content = controls)
                 }
             } else {
-                Preview(model, masking = panel == Panel.Mask, drawing = panel == Panel.Draw) { panel = Panel.Text(it) }
+                Preview(
+                    model,
+                    area = if (keyboardUp) Modifier.fillMaxWidth().weight(1f) else null,
+                    masking = panel == Panel.Mask,
+                    drawing = panel == Panel.Draw,
+                ) { panel = Panel.Text(it) }
                 controls()
             }
         }

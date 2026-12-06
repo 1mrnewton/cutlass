@@ -29,6 +29,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -61,31 +62,28 @@ import uniffi.cutlass_ffi_bindings.textPresetLooks
 
 /** The tile of `catalog` the title wears: "none" for no effect, empty for a look no tile is, null when it is not a title. */
 fun EditorModel.wornTextCatalog(clip: String, catalog: TextCatalog): String? =
-    runCatching { editor?.wornTextCatalog(clip, catalog) }.getOrNull()
+    reading("wornTextCatalog:$catalog:$clip", fallback = null) { it.wornTextCatalog(clip, catalog) }
 
 fun EditorModel.setTextCatalog(clip: String, catalog: TextCatalog, id: String) =
     edit { it.setTextCatalog(clip, catalog, id) }
 
 fun EditorModel.setTextPreset(clip: String, index: Int) = edit { it.setTextPreset(clip, index.toUInt()) }
 
-/** The looks saved with "Save as preset", oldest first; every project shares them. */
-fun EditorModel.savedLooks(): List<TextPresetLook> =
-    runCatching { editor?.savedLooks() }.getOrNull() ?: emptyList()
-
-/** Keep the title's look; returns the saved looks after it. */
-fun EditorModel.saveLook(clip: String): List<TextPresetLook> {
-    editor?.let { editor ->
-        runCatching { editor.saveLook(clip) }
-            .onSuccess { say("Saved $it") }
-            .onFailure { show(it) }
-    }
-    return savedLooks()
+/** Hand `then` the looks saved with "Save as preset", oldest first; every project shares them. */
+fun EditorModel.savedLooks(then: (List<TextPresetLook>) -> Unit) {
+    ask({ it.savedLooks() }) { then(it.getOrNull() ?: emptyList()) }
 }
 
-/** Forget saved look `index`; returns the looks left. */
-fun EditorModel.forgetLook(index: Int): List<TextPresetLook> {
-    editor?.let { editor -> runCatching { editor.forgetLook(index.toUInt()) }.onFailure { show(it) } }
-    return savedLooks()
+/** Keep the title's look; `then` hears the saved looks after it. */
+fun EditorModel.saveLook(clip: String, then: (List<TextPresetLook>) -> Unit) {
+    ask({ it.saveLook(clip) }) { saved -> saved.onSuccess { say("Saved $it") }.onFailure(::show) }
+    savedLooks(then)
+}
+
+/** Forget saved look `index`; `then` hears the looks left. */
+fun EditorModel.forgetLook(index: Int, then: (List<TextPresetLook>) -> Unit) {
+    tell { it.forgetLook(index.toUInt()) }
+    savedLooks(then)
 }
 
 fun EditorModel.setSavedLook(clip: String, index: Int) = edit { it.setSavedLook(clip, index.toUInt()) }
@@ -102,7 +100,8 @@ private val tileScope = MainScope()
 fun EditorModel.textTile(catalog: TextCatalog, id: String): ImageBitmap? {
     val key = "$catalog:$id"
     textTiles[key]?.let { return it }
-    val editor = editor ?: return null
+    // Drawn on a thread of its own, as on iOS: a tile is slow and never edits.
+    val editor = offMain ?: return null
     if (drawingTextTiles.add(key)) {
         tileScope.launch {
             val image = withContext(Dispatchers.Default) {
@@ -123,7 +122,7 @@ fun EditorModel.textTile(catalog: TextCatalog, id: String): ImageBitmap? {
 fun TextCatalogPage(model: EditorModel, clip: String, catalog: TextCatalog) {
     var query by remember(catalog) { mutableStateOf("") }
     var category by remember(catalog) { mutableStateOf("") }
-    val worn = remember(clip, catalog, model.edits) { model.wornTextCatalog(clip, catalog) }
+    val worn = model.wornTextCatalog(clip, catalog)
     val items = remember(catalog, query, category) { textCatalog(catalog, query, category) }
     val categories = remember(catalog) { textCatalogCategories(catalog) }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -268,7 +267,8 @@ private val presetLooks: List<TextPresetLook> by lazy { textPresetLooks() }
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TextPresetRow(model: EditorModel, clip: String) {
-    var mine by remember { mutableStateOf(model.savedLooks()) }
+    var mine by remember { mutableStateOf(emptyList<TextPresetLook>()) }
+    LaunchedEffect(model) { model.savedLooks { mine = it } }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
             Modifier
@@ -296,7 +296,7 @@ fun TextPresetRow(model: EditorModel, clip: String) {
                     .size(48.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(Palette.raised)
-                    .clickable { mine = model.saveLook(clip) }
+                    .clickable { model.saveLook(clip) { mine = it } }
                     .semantics { contentDescription = "Save as preset" },
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
@@ -324,7 +324,7 @@ fun TextPresetRow(model: EditorModel, clip: String) {
                             text = { Text("Delete", color = Color(0xFFFF453A)) },
                             onClick = {
                                 menu = false
-                                mine = model.forgetLook(index)
+                                model.forgetLook(index) { mine = it }
                             },
                         )
                     }

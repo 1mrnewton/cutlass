@@ -96,7 +96,7 @@ private val stickerSetList: List<String> by lazy { stickerSets() }
  * only used in `then`, so this holds when edits are queued off the main
  * thread: there the body becomes `edit(then = { added -> ... }, change = change)`.
  */
-private fun EditorModel.addThenSelect(change: (uniffi.cutlass_ffi_bindings.Editor) -> String) {
+private fun EditorModel.addThenSelect(change: (uniffi.cutlass_ffi_bindings.EditorInterface) -> String) {
     edit(then = { added -> selectedClip = added }, change = change)
 }
 
@@ -112,9 +112,10 @@ fun EditorModel.addShape(id: String) {
     addThenSelect { it.addShape(id, at) }
 }
 
-/** Your own stickers, kept for every project. */
-fun EditorModel.ownStickers(): List<OwnStickerChoice> =
-    runCatching { editor?.ownStickers() }.getOrNull() ?: emptyList()
+/** Hand `then` your own stickers, kept for every project. */
+fun EditorModel.ownStickers(then: (List<OwnStickerChoice>) -> Unit) {
+    ask({ it.ownStickers() }) { then(it.getOrNull() ?: emptyList()) }
+}
 
 /** Put one of your own stickers at the playhead and select it. */
 fun EditorModel.addOwnSticker(fileName: String) {
@@ -122,14 +123,10 @@ fun EditorModel.addOwnSticker(fileName: String) {
     addThenSelect { it.addOwnSticker(fileName, at) }
 }
 
-/** Forget one of your own stickers; hands back the ones left. */
-fun EditorModel.removeOwnSticker(fileName: String): List<OwnStickerChoice> {
-    try {
-        editor?.removeOwnSticker(fileName)
-    } catch (error: Exception) {
-        show(error)
-    }
-    return ownStickers()
+/** Forget one of your own stickers; `then` hears the ones left. */
+fun EditorModel.removeOwnSticker(fileName: String, then: (List<OwnStickerChoice>) -> Unit) {
+    tell { it.removeOwnSticker(fileName) }
+    ownStickers(then)
 }
 
 /**
@@ -146,20 +143,21 @@ fun EditorModel.importOwnStickers(
 ) {
     if (uris.isEmpty()) return
     scope.launch {
-        var added = 0
-        for (uri in uris) {
-            val copy = withContext(Dispatchers.IO) { runCatching { copyPicked(context, uri) } }
-            copy.onSuccess { file ->
-                try {
-                    editor?.importOwnSticker(file.path)?.let { added += 1 }
-                } catch (error: Exception) {
-                    show(error)
-                }
-                file.parentFile?.deleteRecursively()
-            }.onFailure { show(it) }
+        val files = uris.mapNotNull { uri ->
+            withContext(Dispatchers.IO) { runCatching { copyPicked(context, uri) } }.onFailure { show(it) }.getOrNull()
         }
-        if (added > 0) say(if (added == 1) "Added 1 sticker to Yours" else "Added $added stickers to Yours")
-        then(ownStickers())
+        ask({ editor ->
+            files.map { file -> runCatching { editor.importOwnSticker(file.path) } }
+        }) { kept ->
+            // Rust keeps its own copy: the picked ones go.
+            for (file in files) file.parentFile?.deleteRecursively()
+            var added = 0
+            for (result in kept.getOrNull().orEmpty()) {
+                result.onSuccess { added += 1 }.onFailure { show(it) }
+            }
+            if (added > 0) say(if (added == 1) "Added 1 sticker to Yours" else "Added $added stickers to Yours")
+            ownStickers(then)
+        }
     }
 }
 
@@ -204,7 +202,8 @@ private fun EditorModel.stickerPoster(scope: CoroutineScope, id: String): ImageB
 private fun EditorModel.ownStickerPoster(scope: CoroutineScope, sticker: OwnStickerChoice): ImageBitmap? {
     val key = "own-sticker:" + sticker.path
     StickerPosters.images[key]?.let { return it }
-    val editor = editor ?: return null
+    // Drawn on a thread of its own, as on iOS: a tile is slow and never edits.
+    val editor = offMain ?: return null
     if (StickerPosters.drawing.add(key)) {
         scope.launch {
             val image = withContext(Dispatchers.Default) {
@@ -253,7 +252,7 @@ fun StickersPanel(model: EditorModel, close: () -> Unit) {
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         model.importOwnStickers(context, scope, uris) { mine = it }
     }
-    LaunchedEffect(model) { mine = model.ownStickers() }
+    LaunchedEffect(model) { model.ownStickers { mine = it } }
 
     CompositionLocalProvider(LocalContentColor provides Color.White) {
         Column(
@@ -356,7 +355,7 @@ fun StickersPanel(model: EditorModel, close: () -> Unit) {
                                         text = { Text("Delete", color = Color(0xFFFF453A)) },
                                         onClick = {
                                             menu = false
-                                            mine = model.removeOwnSticker(sticker.fileName)
+                                            model.removeOwnSticker(sticker.fileName) { mine = it }
                                         },
                                     )
                                 }

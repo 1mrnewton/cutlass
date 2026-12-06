@@ -1111,6 +1111,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_thumb(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_thumbs(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_tick(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_to_main(
@@ -1543,6 +1545,8 @@ internal object UniffiLib {
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_text_range_pattern(`ptr`: Long,`clipId`: RustBuffer.ByValue,`start`: Int,`end`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_thumb(`ptr`: Long,`key`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_thumbs(`ptr`: Long,`keys`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_tick(`ptr`: Long,`elapsedUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
@@ -2543,6 +2547,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_thumb() and 0xFFFF) != 28776) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_thumbs() and 0xFFFF) != 30702) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_tick() and 0xFFFF) != 60373) {
@@ -4028,6 +4035,13 @@ public interface EditorInterface {
      * The picture of a tile [`Self::film`] named, once stored.
      */
     fun `thumb`(`key`: kotlin.String): Frame?
+    
+    /**
+     * The stored pictures of the tiles named in `keys`, each with its
+     * name; names not stored yet are left out. One call for a window's
+     * tiles, where one call each stood in line behind the preview.
+     */
+    fun `thumbs`(`keys`: List<kotlin.String>): List<NamedFrame>
     
     /**
      * Move a playing playhead by `elapsed_us` with the heard sound and
@@ -6769,6 +6783,26 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
         it,
         
         FfiConverterString.lower(`key`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The stored pictures of the tiles named in `keys`, each with its
+     * name; names not stored yet are left out. One call for a window's
+     * tiles, where one call each stood in line behind the preview.
+     */
+    @Throws(EditorException::class)override fun `thumbs`(`keys`: List<kotlin.String>): List<NamedFrame> {
+            return FfiConverterSequenceTypeNamedFrame.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_thumbs(
+        it,
+        
+        FfiConverterSequenceString.lower(`keys`),_status)
 }
     }
     )
@@ -11708,6 +11742,47 @@ public object FfiConverterTypeMaskShapeChoice: FfiConverterRustBuffer<MaskShapeC
 
 
 /**
+ * A filmstrip tile's picture with the name [`Editor::film`] gave it.
+ */
+data class NamedFrame (
+    var `key`: kotlin.String
+    , 
+    var `frame`: Frame
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeNamedFrame: FfiConverterRustBuffer<NamedFrame> {
+    override fun read(buf: ByteBuffer): NamedFrame {
+        return NamedFrame(
+            FfiConverterString.read(buf),
+            FfiConverterTypeFrame.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: NamedFrame) = (
+            FfiConverterString.allocationSize(value.`key`) +
+            FfiConverterTypeFrame.allocationSize(value.`frame`)
+    )
+
+    override fun write(value: NamedFrame, buf: ByteBuffer) {
+            FfiConverterString.write(value.`key`, buf)
+            FfiConverterTypeFrame.write(value.`frame`, buf)
+    }
+}
+
+
+
+/**
  * One line on the About page: a sticker set or a crate the app is built
  * from.
  */
@@ -16577,6 +16652,34 @@ public object FfiConverterSequenceTypeMaskShapeChoice: FfiConverterRustBuffer<Li
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeMaskShapeChoice.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeNamedFrame: FfiConverterRustBuffer<List<NamedFrame>> {
+    override fun read(buf: ByteBuffer): List<NamedFrame> {
+        val len = buf.getInt()
+        return List<NamedFrame>(len) {
+            FfiConverterTypeNamedFrame.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<NamedFrame>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeNamedFrame.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<NamedFrame>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeNamedFrame.write(it, buf)
         }
     }
 }

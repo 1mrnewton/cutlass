@@ -206,6 +206,9 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     /** Filmstrip pictures by tile key. */
     val thumbs = mutableStateMapOf<String, ImageBitmap>()
 
+    /** The held pictures' sizes and order of use, for dropping the oldest. */
+    internal val thumbLedger = ThumbLedger()
+
     data class Notice(val text: String, val id: String = UUID.randomUUID().toString())
 
     /** The faces text can be set in, as Rust found them. */
@@ -1487,24 +1490,55 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         }
     }
 
+    /**
+     * Fetch the stored pictures of `tiles` not yet held, all in one call, and
+     * keep the least recently shown within [THUMB_BYTES]: the tiles in `shown`
+     * are never dropped. Pictures scrolled away stay, so a part of the cut
+     * visited before shows at once.
+     */
+    internal fun fetchThumbs(tiles: List<Tile>, fetching: MutableSet<String>, shown: Collection<String>) {
+        // A read marks the shown tiles as the most recently used.
+        for (key in shown) thumbLedger.use[key]
+        trimThumbs(shown)
+        val editor = offMain ?: return
+        val wanted = tiles.filter { it.ready && thumbs[it.key] == null && it.key !in fetching }.map { it.key }.distinct()
+        if (wanted.isEmpty()) return
+        fetching += wanted
+        scope.launch {
+            val pictures = withContext(Dispatchers.Default) {
+                runCatching { editor.thumbs(wanted).mapNotNull { named -> named.frame.bitmap()?.let { named.key to it } } }
+                    .getOrDefault(emptyList())
+            }
+            fetching -= wanted.toSet()
+            for ((key, image) in pictures) {
+                thumbs[key] = image
+                val bytes = image.width * image.height * 4
+                thumbLedger.use.put(key, bytes)?.let { thumbLedger.bytes -= it }
+                thumbLedger.bytes += bytes
+            }
+            trimThumbs(shown)
+        }
+    }
+
+    /** Drop the least recently shown pictures past [THUMB_BYTES], never one of `shown`. */
+    private fun trimThumbs(shown: Collection<String>) {
+        if (thumbLedger.bytes <= THUMB_BYTES) return
+        val keep = shown.toHashSet()
+        val entries = thumbLedger.use.entries.iterator()
+        while (thumbLedger.bytes > THUMB_BYTES && entries.hasNext()) {
+            val (key, bytes) = entries.next()
+            if (key in keep) continue
+            entries.remove()
+            thumbLedger.bytes -= bytes
+            thumbs.remove(key)
+        }
+    }
+
     /** Fetch the stored pictures not yet held. While some are still being decoded, read the tiles again shortly. */
     private fun fetchThumbs() {
-        val editor = offMain ?: return
         val tiles = films.values.flatten()
-        val wanted = tiles.filter { it.ready && thumbs[it.key] == null && it.key !in fetching }
-        for (tile in wanted) {
-            val key = tile.key
-            fetching += key
-            scope.launch {
-                val image = withContext(Dispatchers.Default) {
-                    runCatching { editor.thumb(key)?.bitmap() }.getOrNull()
-                }
-                fetching -= key
-                if (image != null) thumbs[key] = image
-            }
-        }
-        // About 180 KB a tile at the worker's height.
-        if (thumbs.size > 300) thumbs.clear()
+        val shown = tiles.map { it.key }
+        fetchThumbs(tiles, fetching, shown)
         stripRetry?.cancel()
         if (tiles.any { !it.ready } || waves.values.any { !it.ready }) {
             stripRetry = scope.launch {
@@ -1801,6 +1835,15 @@ data class Fade(val inUs: Long, val outUs: Long)
 val Clip.endUs: Long get() = startUs + durationUs
 
 fun Clip.covers(time: Long): Boolean = time in startUs until endUs
+
+/** Bytes of filmstrip pictures held to draw, past which the least recently shown go. */
+private const val THUMB_BYTES = 64L shl 20
+
+/** What the held filmstrip pictures weigh, kept beside [EditorModel.thumbs]. */
+class ThumbLedger {
+    val use = LinkedHashMap<String, Int>(64, 0.75f, true)
+    var bytes = 0L
+}
 
 /** The premultiplied RGBA bytes as an image, or null when the size and bytes disagree. */
 fun Frame.bitmap(): ImageBitmap? {

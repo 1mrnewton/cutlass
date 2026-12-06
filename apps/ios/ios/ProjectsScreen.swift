@@ -28,6 +28,9 @@ struct AppScreen: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: open?.path)
+        #if DEBUG
+        .onAppear { if open == nil { open = Bench.summary() } }
+        #endif
     }
 }
 

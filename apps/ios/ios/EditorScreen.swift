@@ -67,6 +67,13 @@ struct EditorScreen: View {
     }
 
     var body: some View {
+        editor
+        #if DEBUG
+            .task { if Bench.project != nil { await Bench.run(model) } }
+        #endif
+    }
+
+    private var editor: some View {
         VStack(spacing: 0) {
             TitleBar(title: name, background: Color(white: 0.06)) {
                 Button {

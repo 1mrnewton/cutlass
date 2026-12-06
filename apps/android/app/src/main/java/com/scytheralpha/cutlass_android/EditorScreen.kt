@@ -51,6 +51,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -424,8 +425,10 @@ private fun Transport(model: EditorModel, openGraphs: () -> Unit, openFullScreen
                     IconButton("fullScreen", "Full screen", size = 20, enabled = model.hasClips, onClick = openFullScreen)
                 }
                 Spacer(Modifier.width(10.dp))
+                // The clock shows whole seconds, so play recomposes it once a second, not every frame.
+                val second by remember(model) { derivedStateOf { model.playheadUs / 1_000_000 } }
                 Text(
-                    clock(model.playheadUs) + " / " + clock(model.durationUs),
+                    clock(second * 1_000_000) + " / " + clock(model.durationUs),
                     color = Color.White.copy(alpha = 0.7f),
                     fontSize = 13.sp,
                     style = androidx.compose.ui.text.TextStyle(

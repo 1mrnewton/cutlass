@@ -299,7 +299,7 @@ struct MaskOverlay: View {
                                 let from = CGPoint(
                                     x: (value.startLocation.x - origin.x) / scale,
                                     y: (value.startLocation.y - origin.y) / scale)
-                                holding = model.beginMaskDrag(at: from)
+                                holding = model.beginMaskDrag(at: from) { holding = false }
                             }
                             if holding { model.dragMask(to: at) }
                         case .brush:

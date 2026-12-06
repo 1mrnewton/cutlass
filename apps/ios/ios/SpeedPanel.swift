@@ -3,12 +3,15 @@ import SwiftUI
 extension EditorModel {
     /// How `clip` plays, or nil for a clip with no speed.
     func clipSpeed(_ clip: String) -> ClipSpeed? {
-        (try? editor?.speed(clipId: clip)) ?? nil
+        reading("speed:" + clip, or: nil) { try $0.speed(clipId: clip) }
     }
 
-    /// How long `clip` would run on `curve`; nil when it cannot.
+    /// How long `clip` would run on `curve`; nil when it cannot. Until the
+    /// length for this curve lands, the last one read shows.
     func speedLength(_ clip: String, curve: [CurvePoint]) -> Int64? {
-        try? editor?.speedLength(clipId: clip, curve: curve)
+        reading("speedLength:" + clip, also: curve, or: nil) {
+            try $0.speedLength(clipId: clip, curve: curve)
+        }
     }
 
     func setSpeedCurve(_ clip: String, _ curve: [CurvePoint]) {
@@ -72,6 +75,11 @@ struct SpeedPanel: View {
                 .font(.footnote)
                 .tint(Palette.accent)
             }
+        }
+        // The speed is read off the main thread: a curve read for the
+        // first time opens on Curve, as one known at the start does.
+        .onChange(of: speed) { old, new in
+            if old == nil, new?.curve.isEmpty == false { tab = .curve }
         }
     }
 }

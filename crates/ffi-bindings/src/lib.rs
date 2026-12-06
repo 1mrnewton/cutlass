@@ -124,6 +124,26 @@ pub enum LaneKind {
     Other,
 }
 
+/// What the phone redraws after an edit, read in one trip; see
+/// [`Editor::snapshot`].
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct Snapshot {
+    /// The rows to draw, top first.
+    pub lanes: Vec<Lane>,
+    /// The cuts between touching clips on the main row, earliest first.
+    pub cuts: Vec<Cut>,
+    /// The end of the last clip, in microseconds.
+    pub duration_us: i64,
+    /// The canvas ratios, Original first.
+    pub ratios: Vec<CanvasRatio>,
+    /// What fills the canvas around the main pictures.
+    pub background: Background,
+    /// Whether clips on other rows go with the main clip they sit on.
+    pub linkage_enabled: bool,
+    /// The cover's JPEG file; nil when there is no cover or no file.
+    pub cover_file: Option<String>,
+}
+
 /// One timeline row, top first.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct Lane {
@@ -2292,19 +2312,7 @@ impl Editor {
 
     /// The cuts between touching clips on the main row, earliest first.
     pub fn cuts(&self) -> Result<Vec<Cut>, EditorError> {
-        let cuts = self.run(|host| host.cuts())?;
-        Ok(cuts
-            .into_iter()
-            .map(|cut| Cut {
-                outgoing_id: cut.outgoing_id.as_str().to_owned(),
-                at_us: cut.at.0,
-                transition: cut.transition,
-                name: cut.name,
-                duration_us: cut.duration.0,
-                shortest_us: cut.shortest.0,
-                longest_us: cut.longest.0,
-            })
-            .collect())
+        self.run(|host| cuts_of(host))
     }
 
     /// Put transition `transition_id` on the cut after `outgoing_id`,
@@ -2421,30 +2429,7 @@ impl Editor {
 
     /// The rows to draw, top first.
     pub fn lanes(&self) -> Result<Vec<Lane>, EditorError> {
-        let lanes = self.run(|host| host.lanes())?;
-        Ok(lanes
-            .into_iter()
-            .map(|lane| Lane {
-                id: lane.track_id.as_str().to_owned(),
-                kind: lane_kind(lane.kind),
-                main: lane.main,
-                locked: lane.locked,
-                muted: lane.muted,
-                clips: lane
-                    .clips
-                    .into_iter()
-                    .map(|clip| Clip {
-                        id: clip.id.as_str().to_owned(),
-                        name: clip.name,
-                        start_us: clip.start.0,
-                        duration_us: clip.duration.0,
-                        volume: clip.volume,
-                        speed: clip.speed,
-                        beats_us: clip.beats.iter().map(|beat| beat.0).collect(),
-                    })
-                    .collect(),
-            })
-            .collect())
+        self.run(|host| lanes_of(host))
     }
 
     /// How `clip_id` stands at `at_us`, for its clip tools. `None` when no
@@ -2583,6 +2568,21 @@ impl Editor {
     /// The end of the last clip, in microseconds.
     pub fn duration_us(&self) -> Result<i64, EditorError> {
         self.run(|host| host.draft().duration.0)
+    }
+
+    /// Everything a screen redraws after an edit, read in one trip to the
+    /// editor's thread: the rows, the cuts, the length, the ratios, the
+    /// background, linkage and the cover file. One wait, not seven.
+    pub fn snapshot(&self) -> Result<Snapshot, EditorError> {
+        self.run(|host| Snapshot {
+            lanes: lanes_of(host),
+            cuts: cuts_of(host),
+            duration_us: host.draft().duration.0,
+            ratios: ratios_of(host),
+            background: host.background().into(),
+            linkage_enabled: host.linkage_enabled(),
+            cover_file: host.cover_file().map(|file| file.display().to_string()),
+        })
     }
 
     /// Play from the playhead with sound. An empty project does not play.
@@ -3065,17 +3065,7 @@ impl Editor {
 
     /// The canvas ratios, Original first.
     pub fn ratios(&self) -> Result<Vec<CanvasRatio>, EditorError> {
-        let ratios = self.run(|host| host.ratios())?;
-        Ok(ratios
-            .into_iter()
-            .map(|ratio| CanvasRatio {
-                ratio: ratio.ratio,
-                label: ratio.label,
-                width: ratio.width,
-                height: ratio.height,
-                chosen: ratio.chosen,
-            })
-            .collect())
+        self.run(|host| ratios_of(host))
     }
 
     /// What fills the canvas around the main pictures.
@@ -3335,6 +3325,60 @@ fn closed() -> EditorError {
     }
 }
 
+fn lanes_of(host: &PhoneHost) -> Vec<Lane> {
+    host.lanes()
+        .into_iter()
+        .map(|lane| Lane {
+            id: lane.track_id.as_str().to_owned(),
+            kind: lane_kind(lane.kind),
+            main: lane.main,
+            locked: lane.locked,
+            muted: lane.muted,
+            clips: lane
+                .clips
+                .into_iter()
+                .map(|clip| Clip {
+                    id: clip.id.as_str().to_owned(),
+                    name: clip.name,
+                    start_us: clip.start.0,
+                    duration_us: clip.duration.0,
+                    volume: clip.volume,
+                    speed: clip.speed,
+                    beats_us: clip.beats.iter().map(|beat| beat.0).collect(),
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+fn cuts_of(host: &PhoneHost) -> Vec<Cut> {
+    host.cuts()
+        .into_iter()
+        .map(|cut| Cut {
+            outgoing_id: cut.outgoing_id.as_str().to_owned(),
+            at_us: cut.at.0,
+            transition: cut.transition,
+            name: cut.name,
+            duration_us: cut.duration.0,
+            shortest_us: cut.shortest.0,
+            longest_us: cut.longest.0,
+        })
+        .collect()
+}
+
+fn ratios_of(host: &PhoneHost) -> Vec<CanvasRatio> {
+    host.ratios()
+        .into_iter()
+        .map(|ratio| CanvasRatio {
+            ratio: ratio.ratio,
+            label: ratio.label,
+            width: ratio.width,
+            height: ratio.height,
+            chosen: ratio.chosen,
+        })
+        .collect()
+}
+
 fn lane_kind(kind: cutlass_ffi::TrackType) -> LaneKind {
     use cutlass_ffi::TrackType;
     match kind {
@@ -3403,6 +3447,70 @@ mod tests {
             .join("../engine/fixtures/pattern.png")
             .display()
             .to_string()
+    }
+
+    #[test]
+    fn a_snapshot_reads_what_the_single_calls_read() {
+        let temp = Temp::new();
+        let editor = temp.open();
+        let empty = editor.snapshot().unwrap();
+        assert!(empty.lanes.iter().all(|lane| lane.clips.is_empty()));
+        assert!(empty.cuts.is_empty());
+        assert_eq!(empty.duration_us, 0);
+        assert_eq!(empty.cover_file, None);
+
+        let first = editor.append(editor.import(pattern()).unwrap()).unwrap();
+        editor.append(editor.import(pattern()).unwrap()).unwrap();
+        editor.set_linkage_enabled(true).unwrap();
+        editor.set_ratio("1:1".to_owned()).unwrap();
+        let snapshot = editor.snapshot().unwrap();
+        let ids = |lanes: &[super::Lane]| {
+            lanes
+                .iter()
+                .flat_map(|lane| lane.clips.iter().map(|clip| clip.id.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&snapshot.lanes), ids(&editor.lanes().unwrap()));
+        assert_eq!(ids(&snapshot.lanes).len(), 2);
+        assert_eq!(snapshot.cuts.len(), editor.cuts().unwrap().len());
+        assert_eq!(snapshot.cuts[0].outgoing_id, first);
+        assert_eq!(snapshot.duration_us, editor.duration_us().unwrap());
+        let ratios = |ratios: &[super::CanvasRatio]| {
+            ratios
+                .iter()
+                .map(|ratio| (ratio.ratio.clone(), ratio.width, ratio.height, ratio.chosen))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ratios(&snapshot.ratios), ratios(&editor.ratios().unwrap()));
+        assert!(
+            snapshot
+                .ratios
+                .iter()
+                .any(|ratio| ratio.chosen && ratio.ratio == "1:1")
+        );
+        assert_eq!(snapshot.background, editor.background().unwrap());
+        assert!(snapshot.linkage_enabled);
+        assert_eq!(snapshot.cover_file, editor.cover_file().unwrap());
+    }
+
+    #[test]
+    fn a_snapshot_after_a_refused_edit_shows_the_project_unchanged() {
+        let temp = Temp::new();
+        let editor = temp.open();
+        editor.append(editor.import(pattern()).unwrap()).unwrap();
+        let before = editor.snapshot().unwrap();
+        assert!(editor.split("nothing".to_owned(), 0).is_err());
+        let after = editor.snapshot().unwrap();
+        assert_eq!(after.duration_us, before.duration_us);
+        assert_eq!(after.lanes.len(), before.lanes.len());
+        assert_eq!(
+            after
+                .lanes
+                .iter()
+                .map(|lane| lane.clips.len())
+                .sum::<usize>(),
+            1
+        );
     }
 
     #[test]

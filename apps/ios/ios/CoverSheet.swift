@@ -3,7 +3,7 @@ import SwiftUI
 
 extension EditorModel {
     func cover() -> ProjectCover? {
-        (try? editor?.cover()) ?? nil
+        reading("cover", or: nil) { try $0.cover() }
     }
 
     func setCoverFrame(_ time: Int64) {
@@ -13,7 +13,8 @@ extension EditorModel {
     }
 
     func setCoverImage(_ url: URL) {
-        edit { try $0.setCoverImage(path: url.path) }
+        let path = url.path
+        edit { try $0.setCoverImage(path: path) }
         say("Cover saved")
     }
 
@@ -146,7 +147,7 @@ struct CoverSheet: View {
             do {
                 let file = try await PickedFile.load(item)
                 model.setCoverImage(file)
-                try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+                model.afterSent { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
             } catch {
                 model.show(error)
             }

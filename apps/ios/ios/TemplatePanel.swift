@@ -4,15 +4,18 @@ import SwiftUI
 extension EditorModel {
     /// The clip as a template; nil for any other clip.
     func templateView(_ clip: String) -> TemplateView? {
-        (try? editor?.templateView(clipId: clip)) ?? nil
+        reading("templateView:" + clip, or: nil) { try $0.templateView(clipId: clip) }
     }
 
     func templatePoster(_ clip: String, _ slot: String) -> CGImage? {
-        ((try? editor?.templatePoster(clipId: clip, slotId: slot, side: 160)) ?? nil)?.image
+        reading("templatePoster:\(clip):\(slot)", or: nil) {
+            try $0.templatePoster(clipId: clip, slotId: slot, side: 160)
+        }?.image
     }
 
     func fillTemplateSlot(_ clip: String, _ slot: String, with url: URL) {
-        edit { try $0.fillTemplateSlot(clipId: clip, slotId: slot, path: url.path(percentEncoded: false)) }
+        let path = url.path(percentEncoded: false)
+        edit { try $0.fillTemplateSlot(clipId: clip, slotId: slot, path: path) }
     }
 
     func setTemplateText(_ clip: String, _ text: String, _ words: String) {
@@ -21,8 +24,11 @@ extension EditorModel {
 
     func setTemplateMusic(_ clip: String, with url: URL) {
         let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        edit { try $0.setTemplateMusic(clipId: clip, path: url.path(percentEncoded: false)) }
+        let path = url.path(percentEncoded: false)
+        // The file stays open to the app until Rust has read it.
+        edit { try $0.setTemplateMusic(clipId: clip, path: path) } then: {
+            if scoped { url.stopAccessingSecurityScopedResource() }
+        }
     }
 
     func setTemplateMusicVolume(_ clip: String, _ volume: Double) {
@@ -42,7 +48,7 @@ extension EditorModel {
     }
 
     func templateMark(_ clip: String) -> TemplateMarkKind {
-        (try? editor?.templateMark(clipId: clip)) ?? .none
+        reading("templateMark:" + clip, or: .none) { try $0.templateMark(clipId: clip) }
     }
 
     func setTemplateMark(_ clip: String, _ mark: TemplateMarkKind) {
@@ -196,7 +202,7 @@ struct TemplatePanel: View {
             do {
                 let file = try await PickedFile.load(item)
                 model.fillTemplateSlot(clip, slot, with: file)
-                try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+                model.afterSent { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
             } catch {
                 model.show(error)
             }

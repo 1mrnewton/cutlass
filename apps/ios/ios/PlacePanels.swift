@@ -4,12 +4,14 @@ extension EditorModel {
     /// Where the selected clip sits at the playhead; nil for a clip with no
     /// place on the canvas.
     func place(of clip: String) -> ClipPlace? {
-        (try? editor?.place(clipId: clip, atUs: playheadUs)) ?? nil
+        let at = playheadUs
+        return reading("place:" + clip, atPlayhead: true, or: nil) { try $0.place(clipId: clip, atUs: at) }
     }
 
     func setPlace(_ clip: String, _ change: PlaceChange) {
         pause()
-        edit { try $0.setPlace(clipId: clip, atUs: self.playheadUs, change: change) }
+        let at = playheadUs
+        edit { try $0.setPlace(clipId: clip, atUs: at, change: change) }
     }
 
     func arrange(_ clip: String, _ step: LayerStep) {

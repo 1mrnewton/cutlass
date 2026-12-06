@@ -130,7 +130,7 @@ struct OpacityPanel: View {
 extension EditorModel {
     /// The picture's blend mode and switch; nil for a clip that takes none.
     func blend(_ clip: String) -> ClipBlend? {
-        (try? editor?.blend(clipId: clip)) ?? nil
+        reading("blend:" + clip, or: nil) { try $0.blend(clipId: clip) }
     }
 
     func setBlend(_ clip: String, _ index: Int) {
@@ -199,16 +199,15 @@ struct FadePanel: View {
 }
 
 extension EditorModel {
-    func clipLinked(_ clip: String) -> Bool {
-        let _ = edits
-        return (try? editor?.clipLinked(clipId: clip)) ?? false
-    }
-
     /// Link the selected clip, or unlink it when it is linked.
     func toggleLink() {
         guard let clip = selectedClip else { return }
-        let linked = clipLinked(clip)
-        edit { try $0.toggleLink(clipId: clip) }
-        if clipLinked(clip) != linked { say(linked ? "Unlinked" : "Linked") }
+        let linked = selectionLinked
+        edit {
+            try $0.toggleLink(clipId: clip)
+            return try $0.clipLinked(clipId: clip)
+        } then: { now in
+            if now != linked { self.say(linked ? "Unlinked" : "Linked") }
+        }
     }
 }

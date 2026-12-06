@@ -180,7 +180,7 @@ struct StageOverlay: View {
                 if !twisting {
                     twisting = true
                     if !live, shown != nil, let clip = model.selectedClip {
-                        live = model.beginStage(clip)
+                        live = model.beginStage(clip, refused: refused)
                     }
                 }
                 guard live else { return }
@@ -208,7 +208,7 @@ struct StageOverlay: View {
                     y: rect.minY + stage.centerY * scale
                 )
                 if cornerStart == nil {
-                    guard model.beginStage(clip) else { return }
+                    guard model.beginStage(clip, refused: refused) else { return }
                     live = true
                     cornerStart = value.startLocation - center
                 }
@@ -222,18 +222,21 @@ struct StageOverlay: View {
     }
 
     /// Begin on the selected picture when the finger starts in its box,
-    /// else on the picture under the finger.
+    /// else on the picture under the finger. Rust answers off the main
+    /// thread; the gesture goes on until it says no.
     private func start(at point: CGPoint, scale: CGFloat) -> Bool {
-        let clip: String?
-        if let stage = shown, contains(stage, point, size: boxSize(stage, scale: scale) / scale) {
-            clip = model.selectedClip
+        if let stage = shown, contains(stage, point, size: boxSize(stage, scale: scale) / scale),
+           let clip = model.selectedClip {
+            live = model.beginStage(clip, refused: refused)
         } else {
-            model.pick(at: point)
-            clip = shown == nil ? nil : model.selectedClip
+            live = model.beginStage(at: point, refused: refused)
         }
-        guard let clip else { return false }
-        live = model.beginStage(clip)
         return live
+    }
+
+    /// Rust would not move the clip: the gesture sends nothing more.
+    private func refused() {
+        live = false
     }
 
     private func send() {

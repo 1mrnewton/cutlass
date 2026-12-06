@@ -794,6 +794,11 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_shape_style(uint64_t ptr
 void uniffi_cutlass_ffi_bindings_fn_method_editor_show_preview_at(uint64_t ptr, uint32_t width, uint32_t height, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SNAPSHOT
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SNAPSHOT
+RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_snapshot(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SPLIT
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SPLIT
 RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_split(uint64_t ptr, RustBuffer clip_id, int64_t at_us, RustCallStatus *_Nonnull out_status
@@ -2966,6 +2971,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_shape_style(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SHOW_PREVIEW_AT
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SHOW_PREVIEW_AT
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_show_preview_at(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SNAPSHOT
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SNAPSHOT
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_snapshot(void
     
 );
 #endif

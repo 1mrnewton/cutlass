@@ -4,7 +4,9 @@ extension EditorModel {
     /// The tile of `catalog` the title wears: "none" for no effect, empty
     /// for a look no tile is, nil when it is not a title.
     func wornTextCatalog(_ clip: String, _ catalog: TextCatalog) -> String? {
-        (try? editor?.wornTextCatalog(clipId: clip, catalog: catalog)) ?? nil
+        reading("wornTextCatalog:\(catalog):" + clip, or: nil) {
+            try $0.wornTextCatalog(clipId: clip, catalog: catalog)
+        }
     }
 
     func setTextCatalog(_ clip: String, _ catalog: TextCatalog, _ id: String) {
@@ -15,28 +17,27 @@ extension EditorModel {
         edit { try $0.setTextPreset(clipId: clip, index: UInt32(index)) }
     }
 
-    /// The looks saved with "Save as preset", oldest first; every project
-    /// shares them.
-    func savedLooks() -> [TextPresetLook] {
-        (try? editor?.savedLooks()) ?? []
+    /// Hand `then` the looks saved with "Save as preset", oldest first;
+    /// every project shares them.
+    func savedLooks(then: @escaping ([TextPresetLook]) -> Void) {
+        ask({ try $0.savedLooks() }) { then((try? $0.get()) ?? []) }
     }
 
-    func saveLook(_ clip: String) {
-        guard let editor else { return }
-        do {
-            say("Saved \(try editor.saveLook(clipId: clip))")
-        } catch {
-            show(error)
+    /// Keep the title's look; `then` hears the saved looks after it.
+    func saveLook(_ clip: String, then: @escaping ([TextPresetLook]) -> Void) {
+        ask({ try $0.saveLook(clipId: clip) }) { [weak self] saved in
+            switch saved {
+            case let .success(name): self?.say("Saved \(name)")
+            case let .failure(error): self?.show(error)
+            }
         }
+        savedLooks(then: then)
     }
 
-    func forgetLook(_ index: Int) {
-        guard let editor else { return }
-        do {
-            try editor.forgetLook(index: UInt32(index))
-        } catch {
-            show(error)
-        }
+    /// Forget saved look `index`; `then` hears the looks left.
+    func forgetLook(_ index: Int, then: @escaping ([TextPresetLook]) -> Void) {
+        tell { try $0.forgetLook(index: UInt32(index)) }
+        savedLooks(then: then)
     }
 
     func setSavedLook(_ clip: String, _ index: Int) {
@@ -168,8 +169,7 @@ struct TextPresetRow: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     Button {
-                        model.saveLook(clip)
-                        mine = model.savedLooks()
+                        model.saveLook(clip) { mine = $0 }
                     } label: {
                         ZStack {
                             RoundedRectangle(cornerRadius: 8).fill(Color(white: 0.17))
@@ -189,8 +189,7 @@ struct TextPresetRow: View {
                         .accessibilityLabel(look.name)
                         .contextMenu {
                             Button("Delete", role: .destructive) {
-                                model.forgetLook(index)
-                                mine = model.savedLooks()
+                                model.forgetLook(index) { mine = $0 }
                             }
                         }
                     }
@@ -198,7 +197,7 @@ struct TextPresetRow: View {
                 .padding(.horizontal, 2)
             }
         }
-        .onAppear { mine = model.savedLooks() }
+        .onAppear { model.savedLooks { mine = $0 } }
     }
 }
 

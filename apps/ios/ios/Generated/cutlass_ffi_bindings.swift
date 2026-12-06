@@ -1201,6 +1201,13 @@ public protocol EditorProtocol: AnyObject, Sendable {
     func showPreviewAt(width: UInt32, height: UInt32) throws 
     
     /**
+     * Everything a screen redraws after an edit, read in one trip to the
+     * editor's thread: the rows, the cuts, the length, the ratios, the
+     * background, linkage and the cover file. One wait, not seven.
+     */
+    func snapshot() throws  -> Snapshot
+    
+    /**
      * Cut a clip at `at_us`. Returns the right piece's id.
      */
     func split(clipId: String, atUs: Int64) throws  -> String
@@ -3112,6 +3119,20 @@ open func showPreviewAt(width: UInt32, height: UInt32)throws   {try rustCallWith
         FfiConverterUInt32.lower(height),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * Everything a screen redraws after an edit, read in one trip to the
+     * editor's thread: the rows, the cuts, the length, the ratios, the
+     * background, linkage and the cover file. One wait, not seven.
+     */
+open func snapshot()throws  -> Snapshot  {
+    return try  FfiConverterTypeSnapshot_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_snapshot(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
 }
     
     /**
@@ -8654,6 +8675,126 @@ public func FfiConverterTypeShapeStyleRanges_lift(_ buf: RustBuffer) throws -> S
 #endif
 public func FfiConverterTypeShapeStyleRanges_lower(_ value: ShapeStyleRanges) -> RustBuffer {
     return FfiConverterTypeShapeStyleRanges.lower(value)
+}
+
+
+/**
+ * What the phone redraws after an edit, read in one trip; see
+ * [`Editor::snapshot`].
+ */
+public struct Snapshot: Equatable, Hashable {
+    /**
+     * The rows to draw, top first.
+     */
+    public var lanes: [Lane]
+    /**
+     * The cuts between touching clips on the main row, earliest first.
+     */
+    public var cuts: [Cut]
+    /**
+     * The end of the last clip, in microseconds.
+     */
+    public var durationUs: Int64
+    /**
+     * The canvas ratios, Original first.
+     */
+    public var ratios: [CanvasRatio]
+    /**
+     * What fills the canvas around the main pictures.
+     */
+    public var background: Background
+    /**
+     * Whether clips on other rows go with the main clip they sit on.
+     */
+    public var linkageEnabled: Bool
+    /**
+     * The cover's JPEG file; nil when there is no cover or no file.
+     */
+    public var coverFile: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The rows to draw, top first.
+         */lanes: [Lane], 
+        /**
+         * The cuts between touching clips on the main row, earliest first.
+         */cuts: [Cut], 
+        /**
+         * The end of the last clip, in microseconds.
+         */durationUs: Int64, 
+        /**
+         * The canvas ratios, Original first.
+         */ratios: [CanvasRatio], 
+        /**
+         * What fills the canvas around the main pictures.
+         */background: Background, 
+        /**
+         * Whether clips on other rows go with the main clip they sit on.
+         */linkageEnabled: Bool, 
+        /**
+         * The cover's JPEG file; nil when there is no cover or no file.
+         */coverFile: String?) {
+        self.lanes = lanes
+        self.cuts = cuts
+        self.durationUs = durationUs
+        self.ratios = ratios
+        self.background = background
+        self.linkageEnabled = linkageEnabled
+        self.coverFile = coverFile
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Snapshot: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSnapshot: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Snapshot {
+        return
+            try Snapshot(
+                lanes: FfiConverterSequenceTypeLane.read(from: &buf), 
+                cuts: FfiConverterSequenceTypeCut.read(from: &buf), 
+                durationUs: FfiConverterInt64.read(from: &buf), 
+                ratios: FfiConverterSequenceTypeCanvasRatio.read(from: &buf), 
+                background: FfiConverterTypeBackground.read(from: &buf), 
+                linkageEnabled: FfiConverterBool.read(from: &buf), 
+                coverFile: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Snapshot, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeLane.write(value.lanes, into: &buf)
+        FfiConverterSequenceTypeCut.write(value.cuts, into: &buf)
+        FfiConverterInt64.write(value.durationUs, into: &buf)
+        FfiConverterSequenceTypeCanvasRatio.write(value.ratios, into: &buf)
+        FfiConverterTypeBackground.write(value.background, into: &buf)
+        FfiConverterBool.write(value.linkageEnabled, into: &buf)
+        FfiConverterOptionString.write(value.coverFile, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSnapshot_lift(_ buf: RustBuffer) throws -> Snapshot {
+    return try FfiConverterTypeSnapshot.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSnapshot_lower(_ value: Snapshot) -> RustBuffer {
+    return FfiConverterTypeSnapshot.lower(value)
 }
 
 
@@ -15054,6 +15195,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_show_preview_at() != 60770) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_snapshot() != 34682) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_split() != 36702) {

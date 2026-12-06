@@ -52,8 +52,8 @@ pub use shape::{
 };
 pub use speed::{
     ConstantSpeedError, CurveSpeed, MOST_CURVE_POINTS, MaterialSpeed, SpeedPoint, SpeedPreset,
-    constant_target_duration, curve_speed_at, curve_speed_factor, curve_target_duration,
-    eased_curve, segment_speed_curve, split_curve,
+    constant_target_duration, curve_mean_speed, curve_source_share, curve_speed_at,
+    curve_speed_factor, curve_target_duration, eased_curve, segment_speed_curve, split_curve,
 };
 pub use text::{
     Bubble, CAPTION_STYLE_KEYS, CARET_WIDTH, MAX_CARET_BLINK, MAX_CARET_WIDTH, MAX_CURVE,

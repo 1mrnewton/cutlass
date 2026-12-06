@@ -241,6 +241,7 @@ fun TimelineStrip(
                 .clipToBounds()
                 .onPlaced { state.strip.coordinates = it }
                 .benchSpot("strip")
+                .benchDraw("strip")
                 .pointerInput(model) { scrubAndZoom(model, state) },
         ) {
             val width = maxWidth.value
@@ -272,7 +273,7 @@ fun TimelineStrip(
                     showMain(model, state)
                 }
             }
-            Ruler(model, origin, slide.fillMaxWidth().height(RULER_HEIGHT.dp))
+            Ruler(model, origin, slide.benchDraw("ruler").fillMaxWidth().height(RULER_HEIGHT.dp))
             Box(
                 Modifier
                     .padding(top = (RULER_HEIGHT + 6).dp)
@@ -740,6 +741,7 @@ private fun ClipView(
             .size(drawn.dp, height.dp)
             .onPlaced { placed.coordinates = it }
             .benchSpot("clip:${clip.id}")
+            .benchDraw("clip")
             .graphicsLayer {
                 if (moving != null) {
                     scaleX = 1.04f
@@ -1338,7 +1340,7 @@ private val BEAT = Color(1f, 0.82f, 0.2f)
 /** The tiles as Rust laid them out, each picture filling its tile. */
 @Composable
 private fun Film(tiles: List<Tile>, thumbs: Map<String, ImageBitmap>, shift: Float, modifier: Modifier) {
-    Canvas(modifier) {
+    Canvas(modifier.benchDraw("film")) {
         val empty = Palette.white(0.16)
         for (tile in tiles) {
             val left = (tile.left.toFloat() - shift).dp.toPx()

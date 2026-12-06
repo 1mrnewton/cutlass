@@ -18,6 +18,7 @@ import android.view.View
 import android.view.Window
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -821,3 +822,17 @@ object Bench {
 
 /** Keep where this element sits, by `key`, for the bench's touches; nothing outside a bench. */
 fun Modifier.benchSpot(key: String): Modifier = if (!Bench.on) this else onPlaced { Bench.spots[key] = it }
+
+/**
+ * Names the time drawing this element takes in a system trace, while a
+ * bench runs: a Perfetto capture then shows which part of the screen a
+ * slow interface frame spent its recording on.
+ */
+fun Modifier.benchDraw(name: String): Modifier = if (!Bench.on) this else drawWithContent {
+    android.os.Trace.beginSection(name)
+    try {
+        drawContent()
+    } finally {
+        android.os.Trace.endSection()
+    }
+}

@@ -418,6 +418,7 @@ private fun Transport(model: EditorModel, openGraphs: () -> Unit, openFullScreen
         Box(
             Modifier
                 .fillMaxWidth()
+                .benchDraw("transport")
                 .padding(horizontal = 16.dp, vertical = 10.dp),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -538,6 +539,7 @@ private fun Bottom(
     }
     AnimatedContent(
         targetState = key,
+        modifier = Modifier.benchDraw("bottom"),
         transitionSpec = {
             (slideInVertically(tween(200)) { it / 3 } + fadeIn(tween(200))) togetherWith
                 fadeOut(tween(120))

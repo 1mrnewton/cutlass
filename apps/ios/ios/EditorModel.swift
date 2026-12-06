@@ -1439,8 +1439,8 @@ final class EditorModel {
     }
 
     /// Put a main clip at `place` in the main row's order.
-    func reorder(_ clip: String, place: Int) {
-        edit { try $0.reorder(clipId: clip, place: UInt32(max(place, 0))) }
+    func reorder(_ clip: String, place: Int, read: @escaping () -> Void = {}) {
+        edit({ try $0.reorder(clipId: clip, place: UInt32(max(place, 0))) }, read: read)
     }
 
     func undo() { edit { try $0.undo() } }

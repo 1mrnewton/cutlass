@@ -574,6 +574,9 @@ struct TimelineStrip: View {
                     // the held clip's part on screen.
                     model.pause()
                     model.selectedClip = clip.id
+                    #if DEBUG
+                    MoveBench.begin(clips: model.lanes.first(where: \.main)?.clips.count ?? 0)
+                    #endif
                     let x = shownMiddle(of: clip)
                     withAnimation(.easeOut(duration: 0.18)) {
                         reordering = (clip.id, x, x)
@@ -591,9 +594,15 @@ struct TimelineStrip: View {
                 }
                 let place = landing(current, count: main.clips.count, from: main)
                 withAnimation(.easeOut(duration: 0.18)) { reordering = nil }
-                if place != main.clips.firstIndex(where: { $0.id == current.id }) {
-                    model.reorder(current.id, place: place)
+                let moved = place != main.clips.firstIndex(where: { $0.id == current.id })
+                let commit = { (read: @escaping () -> Void) in
+                    if moved { model.reorder(current.id, place: place, read: read) }
                 }
+                #if DEBUG
+                MoveBench.end(commit)
+                #else
+                commit {}
+                #endif
             }
     }
 

@@ -92,7 +92,7 @@ enum Bench {
         exit(0)
     }
 
-    private static func report(_ name: String, _ refreshes: Refreshes) {
+    fileprivate static func report(_ name: String, _ refreshes: Refreshes) {
         let gaps = refreshes.gaps.sorted()
         guard !gaps.isEmpty else {
             print("BENCH \(name): no refreshes")
@@ -110,6 +110,47 @@ enum Bench {
                 + "longest \(ms(gaps.last!)) ms, \(late) over 34 ms, \(frozen) over 100 ms"
         )
         print("BENCH \(name) late at: " + refreshes.late.map { String(format: "%.2f", $0) }.joined(separator: " "))
+    }
+}
+
+/// With `-cutlassBenchMove`, each hold-to-move on the main row is timed:
+/// every screen refresh from the hold to a second after the release, how
+/// late the main thread answered, and how long the reorder took from the
+/// release until the project was read again.
+@MainActor
+enum MoveBench {
+    static let on = ProcessInfo.processInfo.arguments.contains("-cutlassBenchMove")
+    private static var refreshes: Refreshes?
+    private static var watch: MainWatch?
+    private static var count = 0
+
+    /// The main row folded into squares.
+    static func begin(clips: Int) {
+        guard on, refreshes == nil else { return }
+        count += 1
+        print("BENCH move \(count) held, \(clips) clips on the main row")
+        refreshes = Refreshes()
+        watch = MainWatch()
+    }
+
+    /// The finger lifted; `commit` runs the reorder, if any, and calls its
+    /// argument once the project is read again.
+    static func end(_ commit: (@escaping () -> Void) -> Void) {
+        guard on, let refreshes, let watch else { return commit {} }
+        let lifted = CACurrentMediaTime()
+        commit {
+            print(String(format: "BENCH move reorder read back %.1f ms after release",
+                         (CACurrentMediaTime() - lifted) * 1000))
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(1))
+            refreshes.stop()
+            Bench.report("move", refreshes)
+            print("BENCH move main thread late (ms at s): " + watch.stop()
+                .map { String(format: "%.0f@%.2f", $0.late * 1000, $0.at) }.joined(separator: " "))
+            Self.refreshes = nil
+            Self.watch = nil
+        }
     }
 }
 

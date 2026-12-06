@@ -140,6 +140,13 @@ object RustGuard {
         } as EditorInterface
     }
 
+    /** Log a picture asked of the preview (tag `cutlass-preview`): when, how long, and what came of it. */
+    fun drew(timeUs: Long, ms: Double, presented: Result<*>?) {
+        if (!BuildConfig.DEBUG) return
+        val what = presented?.fold({ "shown $it" }, { "failed: ${it.rustError.message}" }) ?: "not on a view"
+        Log.d("cutlass-preview", "picture at $timeUs us in %.1f ms, $what".format(ms))
+    }
+
     /**
      * A main-thread wait that is not a Rust call: logged the same way, so
      * the log shows every time the interface stood still for the editor.

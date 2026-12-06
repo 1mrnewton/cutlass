@@ -1576,15 +1576,21 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         waiting = null
         val onView = toldView != null
         val still = stillHolds > 0
-        if (!onView && !still) return
+        if (!onView && !still) {
+            // No picture to wait for: the box shows at once.
+            if (placed.first == selectedClip && stage != placed.second) stage = placed.second
+            return
+        }
         drawing = true
         val box = placed
         scope.launch {
+            val began = System.nanoTime()
             val presented = if (onView) {
                 withContext(Dispatchers.Default) { runCatching { editor.presentFrame(time) } }
             } else {
                 null
             }
+            RustGuard.drew(time, (System.nanoTime() - began) / 1e6, presented)
             val read = if (still) {
                 withContext(Dispatchers.Default) {
                     runCatching {

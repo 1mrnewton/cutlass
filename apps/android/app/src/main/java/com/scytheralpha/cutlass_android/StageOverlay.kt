@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -85,6 +86,9 @@ fun StageOverlay(model: EditorModel, editText: (String) -> Unit) {
         val fit = StageFit(rect, (rect.width / canvas.first).toFloat())
         val current = rememberUpdatedState(fit)
         val stage = shownStage(model)
+        val area = Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
+        val controlHalf = with(density) { (CONTROL / 2).dp.toPx() }
+        val currentArea = rememberUpdatedState(area)
 
         // Both centre lines together, so a haptic marks each new snap.
         val snapped = live && stage != null && (stage.verticalGuide || stage.horizontalGuide)
@@ -105,10 +109,10 @@ fun StageOverlay(model: EditorModel, editText: (String) -> Unit) {
                             val box = boxSize(shown, at.scale)
                             val half = (CONTROL / 2).dp.toPx()
                             // The delete button has this finger.
-                            if (near(down.position, corner(center, box, shown.turn, -1f), half)) {
+                            if (near(down.position, inside(corner(center, box, shown.turn, -1f), currentArea.value, half), half)) {
                                 return@awaitEachGesture
                             }
-                            if (near(down.position, corner(center, box, shown.turn, 1f), half)) {
+                            if (near(down.position, inside(corner(center, box, shown.turn, 1f), currentArea.value, half), half)) {
                                 scaleAndTurn(model, down, center) { live = it }
                                 return@awaitEachGesture
                             }
@@ -153,7 +157,7 @@ fun StageOverlay(model: EditorModel, editText: (String) -> Unit) {
                 StageControl(
                     icon = "close",
                     label = "Delete clip",
-                    at = corner(boxCenter, box, stage.turn, -1f),
+                    at = inside(corner(boxCenter, box, stage.turn, -1f), area, controlHalf),
                     turn = stage.turn,
                     modifier = Modifier.clickable(interactionSource = null, indication = null) {
                         model.deleteClip()
@@ -162,7 +166,7 @@ fun StageOverlay(model: EditorModel, editText: (String) -> Unit) {
                 StageControl(
                     icon = "scaleCorner",
                     label = "Scale and turn",
-                    at = corner(boxCenter, box, stage.turn, 1f),
+                    at = inside(corner(boxCenter, box, stage.turn, 1f), area, controlHalf),
                     turn = stage.turn,
                     modifier = Modifier,
                     // Mirrored, its arrows point up-left and down-right, along the drag, as on the iPhone.
@@ -193,6 +197,8 @@ private fun StageControl(
                 IntOffset((at.x - half).roundToInt(), (at.y - half).roundToInt())
             }
             .size(CONTROL.dp)
+            // The phone's edge swipe (back) leaves a handle at the screen's side alone.
+            .systemGestureExclusion()
             .then(modifier)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
@@ -395,6 +401,16 @@ private fun corner(center: Offset, box: Size, turn: Double, sign: Float): Offset
         center.y + (x * sin(radians) + y * cos(radians)).toFloat(),
     )
 }
+
+/**
+ * A control's centre kept far enough inside the overlay that its whole
+ * touch square shows: a clip as wide as the canvas would otherwise put the
+ * corner handle half off the screen's edge.
+ */
+private fun inside(at: Offset, area: Size, half: Float): Offset = Offset(
+    at.x.coerceIn(half, maxOf(half, area.width - half)),
+    at.y.coerceIn(half, maxOf(half, area.height - half)),
+)
 
 /** Whether `point` is in the upright square `half` pixels each side of `at`. */
 private fun near(point: Offset, at: Offset, half: Float): Boolean =

@@ -54,6 +54,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -145,6 +146,7 @@ private fun usePicked(
 fun TemplatePanel(model: EditorModel, clip: String, close: () -> Unit) = key(clip) {
     val view = remember(model.edits) { model.templateView(clip) }
     val context = LocalContext.current
+    val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     var filling by remember { mutableStateOf<String?>(null) }
     val words = remember { mutableStateMapOf<String, String>() }
@@ -191,6 +193,7 @@ fun TemplatePanel(model: EditorModel, clip: String, close: () -> Unit) = key(cli
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = {
                         words[text.textId]?.let { model.setTemplateText(clip, text.textId, it) }
+                        focus.clearFocus()
                     }),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = Color.White,

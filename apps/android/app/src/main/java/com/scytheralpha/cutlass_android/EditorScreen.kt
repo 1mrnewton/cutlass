@@ -253,6 +253,8 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
             // The transport, timeline and tool bar under the preview, or
             // beside it on a phone held sideways, where a preview on top
             // would leave the timeline one row tall.
+            val sideways = LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp }
+            val sizer = rememberPreviewSizer()
             val controls: @Composable ColumnScope.() -> Unit = {
                 Transport(
                     model,
@@ -260,6 +262,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
                     openFullScreen = { fullScreen = true },
                 )
                 CompoundStrip(model)
+                if (!sideways) TimelineGrip(sizer)
                 TimelineStrip(
                     model = model,
                     onAdd = {
@@ -270,6 +273,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
+                        .measuredFor(sizer, preview = false)
                         .background(Palette.strip),
                     openCover = {
                         model.pause()
@@ -293,14 +297,13 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
                     pick = pick,
                 )
             }
-            val configuration = LocalConfiguration.current
-            if (configuration.screenWidthDp > configuration.screenHeightDp) {
+            if (sideways) {
                 Row(Modifier.weight(1f).fillMaxWidth()) {
                     Preview(model, Modifier.weight(0.42f).fillMaxHeight(), panel == Panel.Mask, panel == Panel.Draw) { panel = Panel.Text(it) }
                     Column(Modifier.weight(0.58f).fillMaxHeight(), content = controls)
                 }
             } else {
-                Preview(model, masking = panel == Panel.Mask, drawing = panel == Panel.Draw) { panel = Panel.Text(it) }
+                Preview(model, masking = panel == Panel.Mask, drawing = panel == Panel.Draw, sizer = sizer) { panel = Panel.Text(it) }
                 controls()
             }
         }
@@ -337,6 +340,7 @@ private fun Preview(
     area: Modifier? = null,
     masking: Boolean = false,
     drawing: Boolean = false,
+    sizer: PreviewSizer? = null,
     editText: (String) -> Unit,
 ) {
     val tallest = (LocalConfiguration.current.screenHeightDp * 0.45f).dp
@@ -346,7 +350,8 @@ private fun Preview(
         Box(
             Modifier
                 .fillMaxWidth()
-                .then(if (area == null) Modifier.height(minOf(maxWidth / 1.6f, tallest)) else Modifier.fillMaxHeight())
+                .then(if (area == null) Modifier.height(sizer?.height ?: minOf(maxWidth / 1.6f, tallest)) else Modifier.fillMaxHeight())
+                .then(if (sizer != null) Modifier.measuredFor(sizer, preview = true) else Modifier)
                 // A box larger than the preview stays inside it.
                 .clipToBounds()
                 .background(Palette.editor),

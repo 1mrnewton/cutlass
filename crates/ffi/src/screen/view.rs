@@ -77,7 +77,7 @@ impl<V: View> ViewScreen<V> {
                     view,
                 };
                 while let Some(job) = taken.take() {
-                    shower.show(&job);
+                    shower.show_kept_alive(&job);
                 }
             })
             .ok()?;
@@ -140,8 +140,36 @@ struct Shower<V: View> {
 }
 
 impl<V: View> Shower<V> {
+    /// Show `job`, and stay alive whatever happens: a panic here would end
+    /// the thread, and the view would show nothing new until the shell
+    /// made it again. The surface is made again for the next picture.
+    fn show_kept_alive(&mut self, job: &Job) {
+        let shown = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.show(job)));
+        if shown.is_err() {
+            self.surface = None;
+            self.configured = None;
+        }
+    }
+
+    /// Show `job`, trying again when the view was being set up while
+    /// another thread drew: the editor's own frames go to the GPU from its
+    /// thread while this one sets the surface up for a new size, and
+    /// wgpu refuses a set-up that does not find the GPU idle. A picture
+    /// given up on is not shown, though the editor thinks it is, so the
+    /// view would keep the one before.
     fn show(&mut self, job: &Job) {
-        match self.try_show(job) {
+        let mut tries = 0;
+        let outcome = loop {
+            tries += 1;
+            match self.try_show(job) {
+                Err(Missed::Again(_)) if tries < SHOW_TRIES => {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                Err(Missed::Again(error) | Missed::Given(error)) => break Err(error),
+                Ok(()) => break Ok(()),
+            }
+        };
+        match outcome {
             Ok(()) => self.failed = None,
             Err(error) => {
                 let error = error.to_string();
@@ -153,10 +181,26 @@ impl<V: View> Shower<V> {
         }
     }
 
-    fn try_show(&mut self, job: &Job) -> Result<(), RenderError> {
+    /// One try at showing `job`. wgpu's errors on this thread are caught
+    /// here instead of ending the thread.
+    fn try_show(&mut self, job: &Job) -> Result<(), Missed> {
+        let scope = job
+            .renderer
+            .device()
+            .push_error_scope(wgpu::ErrorFilter::Validation);
+        let shown = self.draw_on_view(job);
+        if let Some(error) = ready(scope.pop()).flatten() {
+            // Set up again for the next try.
+            self.configured = None;
+            return Err(Missed::Again(RenderError::NoDevice(error.to_string())));
+        }
+        shown
+    }
+
+    fn draw_on_view(&mut self, job: &Job) -> Result<(), Missed> {
         let renderer = &job.renderer;
         let size = job.size;
-        let surface = self.ready(renderer, size)?;
+        let surface = self.ready(renderer, size).map_err(Missed::Given)?;
         let waited = crate::timing::Timer::start(("screen", "drawable wait"));
         let acquired = surface.get_current_texture();
         drop(waited);
@@ -164,27 +208,33 @@ impl<V: View> Shower<V> {
             wgpu::CurrentSurfaceTexture::Success(texture)
             | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
             wgpu::CurrentSurfaceTexture::Outdated => {
-                // Configured again on the next picture.
+                // Configured again on the next try.
                 self.configured = None;
-                return Err(RenderError::NoDevice("the view changed".to_owned()));
+                return Err(Missed::Again(RenderError::NoDevice(
+                    "the view changed".to_owned(),
+                )));
             }
             wgpu::CurrentSurfaceTexture::Lost => {
-                // Made again on the next picture.
+                // Made again on the next try.
                 self.surface = None;
                 self.configured = None;
-                return Err(RenderError::NoDevice("the view was lost".to_owned()));
+                return Err(Missed::Again(RenderError::NoDevice(
+                    "the view was lost".to_owned(),
+                )));
             }
             other => {
-                return Err(RenderError::NoDevice(format!(
+                return Err(Missed::Given(RenderError::NoDevice(format!(
                     "the view took no picture: {other:?}"
-                )));
+                ))));
             }
         };
         let format = texture.texture.format();
         let view = texture
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        renderer.show(&job.canvas, &view, format, size)?;
+        renderer
+            .show(&job.canvas, &view, format, size)
+            .map_err(Missed::Given)?;
         renderer.queue().present(texture);
         Ok(())
     }
@@ -202,10 +252,7 @@ impl<V: View> Shower<V> {
             ));
         };
         if self.surface.is_none() {
-            let surface = self
-                .view
-                .surface(instance)
-                .map_err(RenderError::NoDevice)?;
+            let surface = self.view.surface(instance).map_err(RenderError::NoDevice)?;
             if !adapter.is_surface_supported(&surface) {
                 return Err(RenderError::NoDevice(
                     "the GPU cannot draw to this view".to_owned(),
@@ -231,10 +278,32 @@ impl<V: View> Shower<V> {
             .is_none_or(|config| (config.width, config.height) != size);
         if stale {
             let config = configuration(&surface.get_capabilities(adapter), size)?;
-            surface.configure(renderer.device(), &config);
+            renderer.configure(surface, &config);
             self.configured = Some(config);
         }
         Ok(surface)
+    }
+}
+
+/// Tries at one picture before it is given up on.
+const SHOW_TRIES: u32 = 4;
+
+/// Why a try did not show the picture.
+enum Missed {
+    /// The view was changing or busy: the next try may show it.
+    Again(RenderError),
+    /// Trying again would fail the same way.
+    Given(RenderError),
+}
+
+/// The value of `future` if it has one now. wgpu's own backend answers a
+/// popped error scope at once, so nothing waits.
+fn ready<T>(future: impl Future<Output = T>) -> Option<T> {
+    let future = std::pin::pin!(future);
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    match future.poll(&mut context) {
+        std::task::Poll::Ready(value) => Some(value),
+        std::task::Poll::Pending => None,
     }
 }
 
@@ -299,12 +368,62 @@ impl<V: View> Screen for ViewScreen<V> {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
-    use cutlass_render::wgpu;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::{Duration, Instant};
 
-    use super::configuration;
+    use cutlass_render::{Renderer, wgpu};
+
+    use super::{View, ViewScreen, configuration};
+    use crate::screen::Screen;
+
+    /// A view whose first surface panics and whose later ones are refused,
+    /// counting each time one is asked for.
+    struct Faulty(Arc<AtomicU32>);
+
+    impl View for Faulty {
+        fn surface(&self, _: &wgpu::Instance) -> Result<wgpu::Surface<'static>, String> {
+            if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("the view broke");
+            }
+            Err("no window in a test".to_owned())
+        }
+    }
+
+    fn asked_until(count: &AtomicU32, at_least: u32) -> u32 {
+        let started = Instant::now();
+        while count.load(Ordering::SeqCst) < at_least && started.elapsed() < Duration::from_secs(10)
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        count.load(Ordering::SeqCst)
+    }
+
+    #[test]
+    fn a_picture_that_fails_to_show_does_not_stop_the_next_one() {
+        let Some(renderer) = Renderer::for_test().expect("a GPU is required") else {
+            eprintln!("skipped: no GPU");
+            return;
+        };
+        let renderer = Arc::new(renderer);
+        let canvas = Arc::new(renderer.canvas(4, 4).unwrap());
+        let asked = Arc::new(AtomicU32::new(0));
+        let mut screen = ViewScreen::new(Faulty(Arc::clone(&asked)), 4, 4).unwrap();
+
+        // The first picture panics on the screen's thread.
+        screen.show(&renderer, &canvas).unwrap();
+        assert_eq!(asked_until(&asked, 1), 1);
+        // The thread is still there for the next picture, and makes the
+        // surface again for it.
+        screen.show(&renderer, &canvas).unwrap();
+        assert!(
+            asked_until(&asked, 2) >= 2,
+            "the screen's thread ended with the panic"
+        );
+        drop(screen);
+    }
 
     fn caps(formats: &[wgpu::TextureFormat]) -> wgpu::SurfaceCapabilities {
         wgpu::SurfaceCapabilities {
@@ -336,4 +455,3 @@ mod tests {
         assert!(configuration(&caps(&[]), (1, 1)).is_err());
     }
 }
-

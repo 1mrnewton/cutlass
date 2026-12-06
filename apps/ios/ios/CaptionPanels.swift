@@ -2,19 +2,20 @@ import SwiftUI
 
 extension EditorModel {
     func captionLines(_ clip: String) -> [CaptionLine] {
-        (try? editor?.captionLines(clipId: clip)) ?? []
+        reading("captionLines:" + clip, or: []) { try $0.captionLines(clipId: clip) }
     }
 
     func isMainCaption(_ clip: String) -> Bool {
-        (try? editor?.isMainCaption(clipId: clip)) ?? false
+        reading("isMainCaption:" + clip, or: false) { try $0.isMainCaption(clipId: clip) }
     }
 
-    var allCaptions: Bool {
-        (try? editor?.allCaptions()) ?? true
+    /// Hand `then` whether a caption's change reaches every main caption.
+    func allCaptions(then: @escaping (Bool) -> Void) {
+        ask({ try $0.allCaptions() }) { then((try? $0.get()) ?? true) }
     }
 
     func setAllCaptions(_ on: Bool) {
-        try? editor?.setAllCaptions(on: on)
+        ask({ try $0.setAllCaptions(on: on) }) { _ in }
     }
 
     func setCaptionLine(_ clip: String, _ text: String) {
@@ -23,9 +24,7 @@ extension EditorModel {
 
     /// Add a caption after `clip` and select it.
     func addCaption(after clip: String) {
-        var made: String?
-        edit { made = try $0.addCaptionAfter(clipId: clip) }
-        if let made { selectedClip = made }
+        edit { try $0.addCaptionAfter(clipId: clip) } then: { self.selectedClip = $0 }
     }
 
     /// Take caption `clip` off; the caption before or after it is selected,
@@ -44,17 +43,19 @@ extension EditorModel {
         edit { try $0.setCaptionCase(clipId: clip, letters: letters) }
     }
 
-    /// Whether anything was replaced.
-    @discardableResult
-    func replaceInCaptions(_ clip: String, find: String, with: String) -> Bool {
-        var count: UInt32 = 0
-        edit { count = try $0.replaceInCaptions(clipId: clip, find: find, with: with) }
-        if count > 0 { say(count == 1 ? "Replaced 1" : "Replaced \(count)") }
-        return count > 0
+    /// `replaced` hears when anything was.
+    func replaceInCaptions(
+        _ clip: String, find: String, with: String, replaced: @escaping () -> Void = {}
+    ) {
+        edit { try $0.replaceInCaptions(clipId: clip, find: find, with: with) } then: { count in
+            guard count > 0 else { return }
+            self.say(count == 1 ? "Replaced 1" : "Replaced \(count)")
+            replaced()
+        }
     }
 
     func captionPreset(_ clip: String) -> String? {
-        (try? editor?.captionPresetOf(clipId: clip)) ?? nil
+        reading("captionPreset:" + clip, or: nil) { try $0.captionPresetOf(clipId: clip) }
     }
 
     func setCaptionPreset(_ clip: String, _ id: String?) {
@@ -78,7 +79,7 @@ private struct AllCaptionsToggle: View {
             Toggle("Apply to all main captions", isOn: $on)
                 .font(.footnote)
                 .tint(Palette.accent)
-                .onAppear { on = model.allCaptions }
+                .onAppear { model.allCaptions { on = $0 } }
                 .onChange(of: on) { _, value in model.setAllCaptions(value) }
         }
     }
@@ -156,7 +157,7 @@ struct CaptionListPanel: View {
                 .textInputAutocapitalization(.never)
                 .accessibilityLabel("Replace with")
             Button {
-                if model.replaceInCaptions(clip, find: query, with: with) {
+                model.replaceInCaptions(clip, find: query, with: with) {
                     // Show every line again, the replaced ones among them.
                     query = ""
                     replacing = false

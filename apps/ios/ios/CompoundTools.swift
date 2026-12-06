@@ -3,20 +3,18 @@ import SwiftUI
 extension EditorModel {
     /// How many compound clips deep the editor is: 0 on the project.
     var compoundDepth: Int {
-        _ = edits
-        return Int((try? editor?.compoundDepth()) ?? 0)
+        Int(reading("compoundDepth", or: 0) { try $0.compoundDepth() })
     }
 
     /// Put the clips picked with Multi-select together as one compound
     /// clip, and select it.
     func compoundPicked() {
         guard let list = picked, list.count > 0 else { return say("Pick clips to put together") }
-        var made: String?
-        edit { made = try $0.createCompound(clipIds: list) }
-        guard let made else { return }
-        picked = nil
-        selectedClip = made
-        say("Compound clip made")
+        edit { try $0.createCompound(clipIds: list) } then: { made in
+            self.picked = nil
+            self.selectedClip = made
+            self.say("Compound clip made")
+        }
     }
 
     /// Edit inside the selected compound clip.
@@ -31,19 +29,14 @@ extension EditorModel {
     /// Go back out of the open compound clip, keeping what changed inside,
     /// and select it again.
     func leaveCompound() {
-        guard let editor else { return }
         pause()
         selectedClip = nil
-        var back: String?
-        do {
-            back = try editor.closeCompound()
-            try editor.save()
-        } catch {
-            show(error)
+        edit {
+            (back: try $0.closeCompound(), playhead: try? $0.playheadUs())
+        } then: { left in
+            if let playhead = left.playhead { self.seek(playhead) }
+            self.selectedClip = left.back
         }
-        reload()
-        if let playhead = try? editor.playheadUs() { seek(playhead) }
-        selectedClip = back
     }
 
     /// Put the selected compound clip's clips back on the timeline.

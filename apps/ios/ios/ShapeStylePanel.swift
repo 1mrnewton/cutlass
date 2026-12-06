@@ -53,9 +53,16 @@ struct ShapeStylePanel: View {
         .onChange(of: model.edits) { _, _ in read() }
     }
 
+    /// Read the shape off the main thread; it shows when it lands.
     private func read() {
-        style = model.shapeStyle(of: clip)
-        if let style, style.line, part == .fill || part == .corners { part = .outline }
+        // The selection's own read shows until then.
+        if style == nil, model.selectionRead == clip { show(model.selectionShape) }
+        model.readShapeStyle(clip) { show($0) }
+    }
+
+    private func show(_ read: ShapeStyle?) {
+        style = read
+        if let read, read.line, part == .fill || part == .corners { part = .outline }
     }
 
     private func send(_ change: ShapeStyleChange, live: Bool) {

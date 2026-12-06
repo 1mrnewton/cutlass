@@ -181,7 +181,11 @@ struct EditorScreen: View {
             ]
             if id == nil, let open = panel, !stays.contains(open) { panel = nil }
             if id != nil, panel == .transitions { panel = nil }
-            if panel == .shapeStyle, id.flatMap(model.shapeStyle(of:)) == nil { panel = nil }
+        }
+        // The selection is read off the main thread: close Shape style
+        // once it says the clip is no shape.
+        .onChange(of: model.selectionRead) { _, _ in
+            if panel == .shapeStyle, model.selectionShape == nil { panel = nil }
         }
         .onChange(of: panel) { _, open in
             if open != .transitions { model.selectedCut = nil }
@@ -388,7 +392,7 @@ struct EditorScreen: View {
             DrawPanel(model: model) { self.panel = nil }
                 .transition(.move(edge: .bottom))
         } else if panel == .shapeStyle, let clip = model.selectedClip,
-                  model.shapeStyle(of: clip) != nil {
+                  model.selectionShape != nil {
             ShapeStylePanel(model: model, clip: clip) { self.panel = nil }
                 .id(clip)
                 .transition(.move(edge: .bottom))
@@ -465,7 +469,7 @@ struct EditorScreen: View {
             )
             .id("picked")
         } else if let bar = model.selectionBar {
-            let linked = model.selectedClip.map(model.clipLinked) ?? false
+            let linked = model.selectionLinked
             ToolBarView(
                 tools: toolBar(bar: bar).map { tool in
                     var tool = tool
@@ -598,11 +602,12 @@ struct EditorScreen: View {
             do {
                 let file = try await PickedFile.load(item)
                 use(file)
-                try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+                // Rust reads the copy off the main thread: drop it after.
+                model.afterSent { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
             } catch {
                 model.show(error)
             }
-            model.endImport()
+            model.afterSent { model.endImport() }
         }
     }
 
@@ -616,12 +621,12 @@ struct EditorScreen: View {
                 do {
                     let file = try await PickedFile.load(item)
                     model.addOverlay(at: file)
-                    try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+                    model.afterSent { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
                 } catch {
                     model.show(error)
                 }
             }
-            model.endImport()
+            model.afterSent { model.endImport() }
         }
     }
 
@@ -634,12 +639,12 @@ struct EditorScreen: View {
                 do {
                     let file = try await PickedFile.load(item)
                     model.importFile(at: file)
-                    try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+                    model.afterSent { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
                 } catch {
                     model.show(error)
                 }
             }
-            model.endImport()
+            model.afterSent { model.endImport() }
         }
     }
 }

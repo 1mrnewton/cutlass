@@ -1071,7 +1071,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     }
 
     /** Read the project again off the main thread, and redraw. */
-    private fun reload() {
+    internal fun reload() {
         val rust = rust ?: return
         rust.send({ it.snapshot() }) { applySnapshot(it) }
     }

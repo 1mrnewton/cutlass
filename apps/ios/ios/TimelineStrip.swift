@@ -191,6 +191,16 @@ struct TimelineStrip: View {
         return 240 + 960 * inside
     }
 
+    /// While the start of the first main clip is dragged out past the row's
+    /// start, how far left its edge has gone, so Cover and Sound stay beside
+    /// it rather than over the footage it shows.
+    private func leadingPull(in lane: Lane) -> CGFloat {
+        guard lane.main, let trim = trimming, trim.startEdge,
+            trim.id == lane.clips.first?.id
+        else { return 0 }
+        return min(trim.dx + slid, 0)
+    }
+
     /// While the end of a main clip is dragged, how far what sits at `time`
     /// or later on that row moves with it: the main row stays packed, as it
     /// will be when the finger lifts.
@@ -243,10 +253,11 @@ struct TimelineStrip: View {
                 }
             }
             if lane.main && !lane.clips.isEmpty {
+                let lead = leadingPull(in: lane)
                 coverButton
-                    .offset(x: -96, y: (height - 40) / 2)
+                    .offset(x: -96 + lead, y: (height - 40) / 2)
                 muteButton(lane)
-                    .offset(x: -50, y: (height - 40) / 2)
+                    .offset(x: -50 + lead, y: (height - 40) / 2)
             }
             if lane.main && lane.clips.isEmpty {
                 Text("Tap + to add a photo or video")

@@ -32,6 +32,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -134,7 +135,7 @@ fun BasicPanel(model: EditorModel, clip: String, close: () -> Unit) {
                     fontSize = 13.sp,
                     color = Palette.accent,
                     modifier = Modifier
-                        .clickable { model.setPlace(clip, PlaceChange.Reset) }
+                        .clickable(role = Role.Button) { model.setPlace(clip, PlaceChange.Reset) }
                         .padding(4.dp),
                 )
             }

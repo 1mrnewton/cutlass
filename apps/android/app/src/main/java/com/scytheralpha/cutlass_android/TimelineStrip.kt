@@ -837,7 +837,7 @@ private fun AddButton(enabled: Boolean, onAdd: () -> Unit, modifier: Modifier) {
             )
             .background(Color.White, shape)
             .clip(shape)
-            .clickable(enabled = enabled, onClick = onAdd)
+            .clickable(role = Role.Button, enabled = enabled, onClick = onAdd)
             .semantics { contentDescription = "Add media" },
         contentAlignment = Alignment.Center,
     ) {

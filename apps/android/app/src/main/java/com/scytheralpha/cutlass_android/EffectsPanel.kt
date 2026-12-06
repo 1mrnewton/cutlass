@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -108,6 +109,8 @@ fun EffectsPanel(
             Modifier
                 .fillMaxWidth()
                 .background(Palette.tools)
+                // The search keyboard pushes the panel up instead of covering it.
+                .imePadding()
                 .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {

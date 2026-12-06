@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -81,6 +82,20 @@ fun EffectSettingsPanel(model: EditorModel, clip: String, done: () -> Unit) {
     var name by remember(clip) { mutableStateOf("") }
     val controls = remember(clip, model.edits, model.playheadUs) { model.effectControls(clip) }
 
+    // The name keyboard pushes the panel up instead of covering it.
+    Box(Modifier.background(Palette.tools).imePadding()) { SettingsBody(model, clip, controls, moving, name, { name = it }, done) }
+}
+
+@Composable
+private fun SettingsBody(
+    model: EditorModel,
+    clip: String,
+    controls: List<EffectControl>?,
+    moving: MutableMap<String, Double>,
+    name: String,
+    rename: (String) -> Unit,
+    done: () -> Unit,
+) {
     PanelFrame(title = "Settings", close = done) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (controls != null) {
@@ -103,7 +118,7 @@ fun EffectSettingsPanel(model: EditorModel, clip: String, done: () -> Unit) {
                         SettingRow(model, clip, control, moving)
                     }
                 }
-                SavePreset(model, clip, name) { name = it }
+                SavePreset(model, clip, name, rename)
             } else {
                 Box(Modifier.fillMaxWidth().height(64.dp), contentAlignment = Alignment.Center) {
                     Text(

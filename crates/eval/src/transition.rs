@@ -471,6 +471,33 @@ mod tests {
     }
 
     #[test]
+    fn long_dips_and_dissolves_are_halfway_at_their_middle() {
+        // Ten-second clips, a 3.1 s dip on the outgoing side of the cut.
+        let mut draft = palette(100, 100, 31, false);
+        for segment in &mut draft.tracks[0].segments {
+            segment.target.start.0 *= 100_000;
+            segment.target.duration.0 *= 100_000;
+        }
+        draft.materials.transitions[0].duration.0 *= 100_000;
+        draft.materials.transitions[0].effect_id = "cutlass-dip".to_owned();
+        assert_eq!(pixels(&draft, None, 8_450_000), [0, 0, 0, 255]);
+        assert_eq!(pixels(&draft, None, 6_850_000), [255, 0, 0, 255]);
+        let late = pixels(&draft, None, 9_999_999);
+        assert!(late[2] > 250 && late[0] < 5, "{late:?}");
+        assert_eq!(pixels(&draft, None, 10_000_000), [0, 0, 255, 255]);
+        // A 5 s dissolve across the cut is half of each at the cut.
+        draft.materials.transitions[0].effect_id = "cutlass-dissolve".to_owned();
+        draft.materials.transitions[0].duration.0 = 5_000_000;
+        draft.materials.transitions[0].is_overlap = true;
+        let middle = pixels(&draft, None, 10_000_000);
+        assert!(
+            middle[0].abs_diff(128) <= 2 && middle[2].abs_diff(127) <= 2,
+            "{middle:?}"
+        );
+        assert_eq!(pixels(&draft, None, 7_400_000), [255, 0, 0, 255]);
+    }
+
+    #[test]
     fn each_side_of_a_transition_keeps_its_own_mask() {
         // A red clip dissolving into a blue one cut to a circle.
         let mut draft = two_colors(100, 100, 10, true);

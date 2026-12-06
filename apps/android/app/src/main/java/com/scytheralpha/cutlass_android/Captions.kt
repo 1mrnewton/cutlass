@@ -144,6 +144,8 @@ fun SpeechBanner(model: EditorModel, modifier: Modifier = Modifier) {
         Row(
             Modifier
                 .padding(top = 8.dp)
+                // Read as one, as iOS combines it; Stop stays its own button.
+                .semantics(mergeDescendants = true) {}
                 .background(Color.White, CircleShape)
                 .padding(horizontal = 14.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),

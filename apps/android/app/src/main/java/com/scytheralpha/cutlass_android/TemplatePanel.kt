@@ -55,6 +55,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -216,7 +217,7 @@ fun TemplatePanel(model: EditorModel, clip: String, close: () -> Unit) = key(cli
                         Modifier
                             .height(30.dp)
                             .background(Palette.white(0.2), RoundedCornerShape(6.dp))
-                            .clickable { musicPicker.launch("audio/*") }
+                            .clickable(role = Role.Button) { musicPicker.launch("audio/*") }
                             .padding(horizontal = 10.dp),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -311,7 +312,7 @@ private fun PlaceTile(
                     },
                 )
                 DropdownMenuItem(
-                    text = { Text("Take this place out", color = Color.Red) },
+                    text = { Text("Take this place out", color = Color(0xFFFF453A)) },
                     onClick = {
                         menu = false
                         model.removeTemplatePlace(clip, place.slotId)

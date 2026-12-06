@@ -57,6 +57,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import uniffi.cutlass_ffi_bindings.CaptionCase
+import uniffi.cutlass_ffi_bindings.Editor
 import uniffi.cutlass_ffi_bindings.CaptionLine
 import uniffi.cutlass_ffi_bindings.CaptionPresetCard
 import uniffi.cutlass_ffi_bindings.captionPresetCategories
@@ -78,11 +79,8 @@ fun EditorModel.setAllCaptions(on: Boolean) {
 fun EditorModel.setCaptionLine(clip: String, text: String) = edit { it.setCaptionLine(clip, text) }
 
 /** Add a caption after `clip` and select it. */
-fun EditorModel.addCaption(after: String) {
-    var added: String? = null
-    edit { added = it.addCaptionAfter(after) }
-    added?.let { selectedClip = it }
-}
+fun EditorModel.addCaption(after: String) =
+    editThen({ it.addCaptionAfter(after) }) { selectedClip = it }
 
 /** Take caption `clip` off; the caption before or after it is selected, so the list stays open. */
 fun EditorModel.removeCaption(clip: String) {
@@ -100,12 +98,22 @@ fun EditorModel.removeCaption(clip: String) {
 fun EditorModel.setCaptionCase(clip: String, letters: CaptionCase) = edit { it.setCaptionCase(clip, letters) }
 
 /** Replace `find` with `with` in every caption of the lane; `replaced` hears when anything was. */
-fun EditorModel.replaceInCaptions(clip: String, find: String, with: String, replaced: () -> Unit = {}) {
-    var count = 0u
-    edit { count = it.replaceInCaptions(clip, find, with) }
-    if (count == 0u) return
-    say(if (count == 1u) "Replaced 1" else "Replaced $count")
-    replaced()
+fun EditorModel.replaceInCaptions(clip: String, find: String, with: String, replaced: () -> Unit = {}) =
+    editThen({ it.replaceInCaptions(clip, find, with) }) { count ->
+        if (count == 0u) return@editThen
+        say(if (count == 1u) "Replaced 1" else "Replaced $count")
+        replaced()
+    }
+
+/**
+ * One edit whose result `then` hears on the main thread once it is done.
+ * Here the edit runs at once; where `edit` is queued and takes `then`,
+ * this body becomes `edit(then = then, change = change)`.
+ */
+private fun <T> EditorModel.editThen(change: (Editor) -> T, then: (T) -> Unit) {
+    var result: Result<T>? = null
+    edit { result = Result.success(change(it)) }
+    result?.getOrNull()?.let(then)
 }
 
 fun EditorModel.captionPreset(clip: String): String? =

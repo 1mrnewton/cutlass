@@ -184,6 +184,10 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
     }
 
     DisposableEffect(model) { onDispose { model.close() } }
+    if (Bench.on) {
+        val view = LocalView.current
+        LaunchedEffect(model) { Bench.run(model, view) { panel = it } }
+    }
     // System back steps out one layer at a time: the open panel, then the
     // selection, then a sub bar. Only then does it leave for the projects.
     BackHandler(
@@ -378,7 +382,8 @@ private fun Preview(
             Box(
                 Modifier
                     .aspectRatio(model.canvasAspect, matchHeightConstraintsFirst = canvasFirst)
-                    .background(Color.Black),
+                    .background(Color.Black)
+                    .benchSpot("stage"),
             ) {
                 PreviewSurface(model, Modifier.fillMaxSize())
                 if (drawing) {

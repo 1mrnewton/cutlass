@@ -230,6 +230,7 @@ fun TimelineStrip(
             modifier
                 .clipToBounds()
                 .onPlaced { state.strip.coordinates = it }
+                .benchSpot("strip")
                 .pointerInput(model) { scrubAndZoom(model, state) },
         ) {
             val width = maxWidth.value
@@ -395,7 +396,8 @@ private fun askTrimFilm(model: EditorModel, state: StripState) {
  */
 @Composable
 private fun Ruler(model: EditorModel, origin: Float, modifier: Modifier) {
-    val measurer = rememberTextMeasurer()
+    // Every label of the window read stays measured, so a moving ruler never measures again.
+    val measurer = rememberTextMeasurer(cacheSize = 64)
     val style = remember {
         TextStyle(color = Color.White.copy(alpha = 0.55f), fontSize = 10.sp, fontFeatureSettings = "tnum")
     }
@@ -715,6 +717,7 @@ private fun ClipView(
             .offset { IntOffset(from.dp.roundToPx(), moved.y.dp.roundToPx()) }
             .size(drawn.dp, height.dp)
             .onPlaced { placed.coordinates = it }
+            .benchSpot("clip:${clip.id}")
             .graphicsLayer {
                 if (moving != null) {
                     scaleX = 1.04f
@@ -801,6 +804,7 @@ private fun Grip(model: EditorModel, state: StripState, clip: Clip, startEdge: B
             .width(28.dp)
             .fillMaxHeight()
             .onPlaced { placed.coordinates = it }
+            .benchSpot("grip:${clip.id}:$startEdge")
             .pointerInput(clip, startEdge) { trimEdge(model, state, clip, startEdge, placed) }
             .semantics { contentDescription = if (startEdge) "Trim start" else "Trim end" },
     ) {
@@ -1192,9 +1196,13 @@ private suspend fun PointerInputScope.scrubAndZoom(model: EditorModel, state: St
                 }
                 break
             }
-            if (scrubFrom == null && scrollFrom == null && event.changes.any { it.isConsumed }) taken = true
-            if (taken || state.reordering != null) continue
-            if (pressed.size >= 2) {
+            // Two fingers pinch wherever they land: a second finger on a clip
+            // has its press taken by the clip's tap, which must not stop the zoom.
+            val pinching = pressed.size >= 2 && scrollFrom == null &&
+                state.reordering == null && state.moving == null && !state.gripHeld
+            if (!pinching && scrubFrom == null && scrollFrom == null && event.changes.any { it.isConsumed }) taken = true
+            if (!pinching && (taken || state.reordering != null)) continue
+            if (pinching) {
                 val span = (pressed[0].position - pressed[1].position).getDistance()
                 val start = pinchFrom ?: model.pixelSize.also {
                     pinchFrom = it

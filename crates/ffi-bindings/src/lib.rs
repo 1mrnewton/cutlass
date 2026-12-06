@@ -3214,15 +3214,21 @@ impl Editor {
         &self,
         job: impl FnOnce(&mut PhoneHost) -> T + Send + 'static,
     ) -> Result<T, EditorError> {
+        let name = cutlass_ffi::timing::short_name(std::any::type_name_of_val(&job));
+        let sent = std::time::Instant::now();
         let (reply, answer) = mpsc::sync_channel(1);
         self.jobs
             .as_ref()
             .ok_or_else(closed)?
             .send(Box::new(move |host| {
+                cutlass_ffi::timing::record(("queue wait", name), sent.elapsed());
+                let _timer = cutlass_ffi::timing::Timer::start(("call", name));
                 let _ = reply.send(job(host));
             }))
             .map_err(|_| closed())?;
-        answer.recv().map_err(|_| closed())
+        let answer = answer.recv().map_err(|_| closed());
+        cutlass_ffi::timing::record(("caller blocked", name), sent.elapsed());
+        answer
     }
 }
 

@@ -162,12 +162,14 @@ impl Preview {
         // Eval's CPU device draws the layers the GPU does not, such as text.
         let mut device = SoftwareDevice::new();
         self.cache.set_patient(patient);
+        let layers_timer = crate::timing::Timer::start(("preview", "layers"));
         let layers = self
             .cache
             .layers(session, &mut device, time, &self.readers, Some(root), fonts)
             .map_err(|error| FfiError::Frame {
                 reason: error.to_string(),
             })?;
+        drop(layers_timer);
         let stale = self.cache.take_stale();
         if self.renderer.is_none() {
             self.renderer = Some(crate::gpu::renderer()?);
@@ -189,6 +191,7 @@ impl Preview {
                 height: size.1,
             }));
         };
+        let draw_timer = crate::timing::Timer::start(("preview", "draw"));
         if size == (layers.width, layers.height) {
             renderer.draw_frame(canvas, &layers).map_err(drawing)?;
         } else {
@@ -196,11 +199,14 @@ impl Preview {
                 .draw_frame_scaled(canvas, &layers)
                 .map_err(drawing)?;
         }
+        drop(draw_timer);
+        let read_timer = crate::timing::Timer::start(("preview", "read back"));
         let picture = Picture {
             width: size.0,
             height: size.1,
             rgba: renderer.read(canvas).map_err(drawing)?,
         };
+        drop(read_timer);
         self.pending = stale;
         // Play never asks for the same time twice, so only a paused
         // picture is worth its copy.

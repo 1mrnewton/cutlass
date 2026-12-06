@@ -45,6 +45,7 @@ mod template;
 mod text;
 mod text_catalog;
 mod timeline;
+pub mod timing;
 mod transition;
 mod writer;
 

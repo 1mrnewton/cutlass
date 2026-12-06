@@ -1394,7 +1394,9 @@ dependencies = [
 name = "cutlass-render"
 version = "0.8.0"
 dependencies = [
+ "cutlass-codec",
  "cutlass-compositor",
+ "cutlass-container",
  "cutlass-decode",
  "cutlass-effects",
  "cutlass-encode",
@@ -1408,6 +1410,7 @@ dependencies = [
  "cutlass-png",
  "cutlass-renderer-software",
  "cutlass-session",
+ "cutlass-still",
  "cutlass-storage",
  "naga",
  "pollster",

@@ -120,6 +120,9 @@ sealed interface Panel {
     data object Crop : Panel
     data object ChromaKey : Panel
     data object Stabilize : Panel
+    data object ClipEffects : Panel
+    data object EffectSettings : Panel
+    data object Transitions : Panel
 
     /** Add text, or change the text clip with this id. */
     data class Text(val clip: String?) : Panel
@@ -193,11 +196,16 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
         if (model.selectedClip == null && panel !is Panel.Text && panel != Panel.Effects &&
             panel != Panel.Filters &&
             panel != Panel.Ratio && panel != Panel.Background &&
-            panel != Panel.Stickers && panel != Panel.Draw
+            panel != Panel.Stickers && panel != Panel.Draw &&
+            panel != Panel.Transitions
         ) {
             panel = null
         }
+        if (model.selectedClip != null && panel == Panel.Transitions) panel = null
     }
+    // A tapped cut opens the transitions; any other panel lets the cut go.
+    LaunchedEffect(model.selectedCut) { if (model.selectedCut != null) panel = Panel.Transitions }
+    LaunchedEffect(panel) { if (panel != Panel.Transitions) model.selectedCut = null }
 
     Box(
         Modifier
@@ -531,6 +539,13 @@ private fun Bottom(
             panel == Panel.Crop && selection != null -> CropPanel(model, done)
             panel == Panel.ChromaKey && selection != null -> key(selection.id) { ChromaPanel(model, selection.id, done) }
             panel == Panel.Stabilize && selection != null -> key(selection.id) { StabilizePanel(model, selection.id, done) }
+            panel == Panel.ClipEffects && selection != null -> key(selection.id) {
+                EffectsPanel(model, done, title = "Effects", pick = model::addClipEffect)
+            }
+            panel == Panel.EffectSettings && selection != null -> key(selection.id) {
+                EffectSettingsPanel(model, selection.id, done)
+            }
+            panel == Panel.Transitions && model.selectedCut != null -> TransitionsPanel(model, done)
             model.picked != null -> ToolBarView(
                 tools = toolBar(ToolBar.PICKED).map { tool ->
                     if (tool.kind == ToolKind.DESELECT_ALL) tool.copy(label = "${tool.label} (${model.picked?.size ?: 0})") else tool
@@ -633,6 +648,8 @@ private fun useTool(
         ToolKind.SHAPE_STYLE -> setPanel(Panel.ShapeStyle)
         ToolKind.TEMPLATE -> setPanel(Panel.Template)
         ToolKind.TEMPLATE_MARK -> setPanel(Panel.TemplateMark)
+        ToolKind.EFFECTS -> setPanel(Panel.ClipEffects)
+        ToolKind.EFFECT_SETTINGS -> setPanel(Panel.EffectSettings)
         else -> model.say("${tool.label} is coming soon")
     }
 }

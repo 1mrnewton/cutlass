@@ -44,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
+import uniffi.cutlass_ffi_bindings.AdjustSlider
 import uniffi.cutlass_ffi_bindings.FilterChoice
 
 /**
@@ -192,58 +193,105 @@ fun AdjustPanel(model: EditorModel, clip: String, done: () -> Unit) {
     var value by remember(clip, current?.key) { mutableDoubleStateOf(current?.value ?: 0.0) }
     LaunchedEffect(current?.value) { current?.value?.let { value = it } }
 
+    var page by remember(clip) { mutableStateOf(AdjustPage.BASIC) }
+
     PanelFrame(title = "Adjust", close = done) {
-        LazyRow(
+        Row(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            items(sliders, key = { it.key }) { slider ->
-                val on = slider.key == current?.key
-                Column(
-                    Modifier
-                        .width(64.dp)
-                        .clickable(role = Role.Button) {
-                            key = slider.key
-                            value = slider.value
-                        }
-                        .semantics {
-                            contentDescription = slider.label
-                            selected = on
-                        },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Box(
-                        Modifier
-                            .size(40.dp)
-                            .background(if (on) Palette.accent.copy(alpha = 0.25f) else Palette.white(0.18), CircleShape)
-                            .border(1.5.dp, if (on) Palette.accent else Color.Transparent, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(amount(slider.value), fontSize = 11.sp)
-                    }
-                    Text(slider.label, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
+            for (each in AdjustPage.entries) {
+                val on = page == each
+                Text(
+                    each.title,
+                    fontSize = 13.sp,
+                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (on) Color.White else Color.White.copy(alpha = 0.5f),
+                    modifier = Modifier
+                        .clickable(role = Role.Tab) { page = each }
+                        .semantics { selected = on }
+                        .padding(vertical = 4.dp),
+                )
             }
         }
-        if (current != null) {
-            val shown = amount(value)
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+        when (page) {
+            AdjustPage.HSL -> GradeHslPage(model, clip)
+            AdjustPage.CURVES -> GradeCurvesPage(model, clip)
+            AdjustPage.WHEELS -> GradeWheelsPage(model, clip)
+            AdjustPage.BASIC -> AdjustBasic(model, clip, sliders, current, value, { key = it }, { value = it })
+        }
+    }
+}
+
+/** Adjust's pages: the sliders, then the grade's HSL, curves and wheels. */
+private enum class AdjustPage(val title: String) {
+    BASIC("Adjust"),
+    HSL("HSL"),
+    CURVES("Curves"),
+    WHEELS("Wheels"),
+}
+
+/** One chip per slider, and the chosen slider below. */
+@Composable
+private fun AdjustBasic(
+    model: EditorModel,
+    clip: String,
+    sliders: List<AdjustSlider>,
+    current: AdjustSlider?,
+    value: Double,
+    choose: (String) -> Unit,
+    change: (Double) -> Unit,
+) {
+    LazyRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items(sliders, key = { it.key }) { slider ->
+            val on = slider.key == current?.key
+            Column(
+                Modifier
+                    .width(64.dp)
+                    .clickable(role = Role.Button) {
+                        choose(slider.key)
+                        change(slider.value)
+                    }
+                    .semantics {
+                        contentDescription = slider.label
+                        selected = on
+                    },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                LookSlider(
-                    value = value,
-                    range = current.min..1.0,
-                    change = { value = it },
-                    finished = { model.setAdjust(clip, current.key, value) },
-                    label = current.label,
-                    spoken = shown,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(shown, fontSize = 13.sp, textAlign = TextAlign.End, modifier = Modifier.width(36.dp))
+                Box(
+                    Modifier
+                        .size(40.dp)
+                        .background(if (on) Palette.accent.copy(alpha = 0.25f) else Palette.white(0.18), CircleShape)
+                        .border(1.5.dp, if (on) Palette.accent else Color.Transparent, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(amount(slider.value), fontSize = 11.sp)
+                }
+                Text(slider.label, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+        }
+    }
+    if (current != null) {
+        val shown = amount(value)
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            LookSlider(
+                value = value,
+                range = current.min..1.0,
+                change = change,
+                finished = { model.setAdjust(clip, current.key, value) },
+                label = current.label,
+                spoken = shown,
+                modifier = Modifier.weight(1f),
+            )
+            Text(shown, fontSize = 13.sp, textAlign = TextAlign.End, modifier = Modifier.width(36.dp))
         }
     }
 }

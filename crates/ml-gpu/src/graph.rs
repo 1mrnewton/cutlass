@@ -483,57 +483,6 @@ fn narrow(rows: usize, cols: usize, fours: bool) -> String {
     )
 }
 
-/// conv4.wgsl with four rows an invocation where `small` asks, not
-/// eight: the same 128 by 64 tile in a workgroup of 256, half the sums an
-/// invocation. Eight rows and their sixteen columns hold 64 sums, over
-/// what a Mali GPU keeps in registers for one invocation (64 words in
-/// all), and spill to memory: Real-ESRGAN ran a 640 by 360 frame in 11 s
-/// on a Pixel 6 Pro's Mali-G78 that way.
-fn conv4_body(small: bool) -> String {
-    if !small {
-        return CONV4.to_owned();
-    }
-    let mut body = CONV4.to_owned();
-    for (old, new) in [
-        (
-            "@compute @workgroup_size(8, 16)",
-            "@compute @workgroup_size(8, 32)",
-        ),
-        (
-            "    {\n        let r = row0 + index;",
-            "    if (index < 128u) {\n        let r = row0 + index;",
-        ),
-        (
-            "// unroll q 4\n        {\n            let at = index + q * 128u;",
-            "// unroll q 2\n        {\n            let at = index + q * 256u;",
-        ),
-        (
-            "// unroll q 2\n        {\n            let at = index + q * 128u;\n            let along",
-            "// unroll q 1\n        {\n            let at = index + q * 256u;\n            let along",
-        ),
-        (
-            "var acc: array<vec4<f32>, 16>;",
-            "var acc: array<vec4<f32>, 8>;",
-        ),
-        (
-            "var part: array<vec4<hf>, 16>;",
-            "var part: array<vec4<hf>, 8>;",
-        ),
-        ("var a: array<vec4<hf>, 8>;", "var a: array<vec4<hf>, 4>;"),
-        (
-            "// unroll i 8\n    {\n        let row = row0 + local.y + i * 16u;",
-            "// unroll i 4\n    {\n        let row = row0 + local.y + i * 32u;",
-        ),
-        ("// unroll i 16", "// unroll i 8"),
-        ("// unroll r 8", "// unroll r 4"),
-        ("(local.y + r * 16u)", "(local.y + r * 32u)"),
-    ] {
-        debug_assert!(body.contains(old), "conv4.wgsl changed: {old}");
-        body = body.replace(old, new);
-    }
-    body
-}
-
 /// `body` with its `hf` in half precision, or in f32. A line ending
 /// `// in half` is kept only in half, one ending `// in f32` only in f32.
 fn typed(body: &str, half: bool) -> String {
@@ -587,14 +536,7 @@ impl Pipelines {
     /// Every graph pipeline, its tiles in f16 where `half` asks (the
     /// second of each pair), its maps stored in f16 when `store_half`,
     /// and reducing through subgroups where `subgroups`.
-    fn new(
-        device: &wgpu::Device,
-        half: bool,
-        store_half: bool,
-        subgroups: bool,
-        small: bool,
-    ) -> Self {
-        let conv4 = conv4_body(small);
+    fn new(device: &wgpu::Device, half: bool, store_half: bool, subgroups: bool) -> Self {
         let build = |label: &str, body: &str, finish: bool| {
             let body = stored(&chosen(body, subgroups), store_half);
             // Directives such as `enable f16;` come before everything,
@@ -616,8 +558,8 @@ impl Pipelines {
                 build("graph conv half", &typed(CONV, half), true),
             ],
             conv4: [
-                build("graph conv4", &typed(&conv4, false), true),
-                build("graph conv4 half", &typed(&conv4, half), true),
+                build("graph conv4", &typed(CONV4, false), true),
+                build("graph conv4 half", &typed(CONV4, half), true),
             ],
             conv_rows: build(
                 "graph conv rows",
@@ -1070,13 +1012,7 @@ impl GpuGraph {
         if self.plain {
             let plain = &gpu.plain[usize::from(self.half_store)];
             return Arc::clone(plain.get_or_init(|| {
-                Arc::new(Pipelines::new(
-                    &gpu.device,
-                    half,
-                    self.half_store,
-                    false,
-                    gpu.small_tiles,
-                ))
+                Arc::new(Pipelines::new(&gpu.device, half, self.half_store, false))
             }));
         }
         let subgroups = features.contains(wgpu::Features::SUBGROUP);
@@ -1091,7 +1027,6 @@ impl GpuGraph {
                 half,
                 self.half_store,
                 subgroups,
-                gpu.small_tiles,
             ))
         }))
     }

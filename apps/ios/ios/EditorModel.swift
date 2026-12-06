@@ -1,5 +1,6 @@
 import AVFAudio
 import CoreGraphics
+import QuartzCore
 import Foundation
 import UIKit
 import ImageIO
@@ -12,6 +13,8 @@ import os
 /// history. This model keeps what the screens draw: the rows, the length,
 /// the playhead, and the picture at the playhead. A picture is drawn off the
 /// main thread; while one draws, only the newest time asked for waits.
+/// Rust draws the live picture straight into the preview's Metal layer; a
+/// still is read back only while a sheet that shows one is open.
 @MainActor
 @Observable
 final class EditorModel {
@@ -28,6 +31,9 @@ final class EditorModel {
             if selectedClip != nil { refreshAtPlayhead() }
         }
     }
+    /// The picture at the playhead as a still, read back only while a
+    /// sheet showing it holds it (see `holdStill`); the preview itself is
+    /// drawn by Rust into its layer.
     private(set) var picture: CGImage?
     /// The project's cover picture, read again after each edit.
     private(set) var coverImage: UIImage?
@@ -141,6 +147,17 @@ final class EditorModel {
     private var fullBox: (width: UInt32, height: UInt32)?
     /// The box Rust was last told, so it is told only of a change.
     private var toldBox: (width: UInt32, height: UInt32) = (0, 0)
+    /// The preview's layer and the full screen's, with their size in
+    /// pixels. Rust shows on the full screen's while it is open.
+    private var inlineView: PreviewView?
+    private var fullView: PreviewView?
+    /// The layer Rust shows on now, and the size it was told.
+    private var toldView: PreviewView?
+    /// In the background Rust shows on no layer: iOS refuses GPU work then.
+    private var inBackground = false
+    /// Sheets showing the still; while any is open each picture is also
+    /// read back.
+    private var stillHolds = 0
     private var playback: Task<Void, Never>?
     /// The strip sliding on after a swipe.
     private var coasting: Task<Void, Never>?
@@ -167,6 +184,7 @@ final class EditorModel {
                 switch opened {
                 case let .success(editor):
                     self.opened = editor
+                    self.tellView()
                     self.fonts = (try? editor.fonts()) ?? []
                     self.reload()
                 case let .failure(error):
@@ -290,17 +308,15 @@ final class EditorModel {
                 let micros = elapsed.seconds * 1_000_000 + elapsed.attoseconds / 1_000_000_000_000
                 let resize = await MainActor.run { self?.boxToTell() } ?? nil
                 if let resize { try? editor.showPreviewAt(width: resize.width, height: resize.height) }
-                guard let step = try? editor.playStep(elapsedUs: micros) else {
+                guard let step = try? editor.presentStep(elapsedUs: micros) else {
                     await MainActor.run { self?.stopped() }
                     return
                 }
-                let image = step.frame?.image
-                let aspect = step.frame.map { CGFloat($0.width) / CGFloat(max($0.height, 1)) }
+                let aspect = step.shown.map { CGFloat($0.width) / CGFloat(max($0.height, 1)) }
                 let going = await MainActor.run { () -> Bool in
                     guard let self, self.isPlaying else { return false }
                     self.playheadUs = step.timeUs
-                    if let image, let aspect, !self.drawing {
-                        self.picture = image
+                    if let aspect, !self.drawing {
                         if self.canvasAspect != aspect { self.canvasAspect = aspect }
                         if self.placed.clip == self.selectedClip, self.stage != self.placed.stage {
                             self.stage = self.placed.stage
@@ -1377,6 +1393,66 @@ final class EditorModel {
         if shown != toldBox { draw() }
     }
 
+    /// The preview's layer was laid out at `pixels`, or left the screen
+    /// with nil. `full` for the full screen's.
+    func previewLaidOut(_ layer: CAMetalLayer, pixels: CGSize?, full: Bool) {
+        let view = pixels.map { pixels in
+            PreviewView(
+                layer: layer,
+                width: UInt32(max(0, pixels.width.rounded())),
+                height: UInt32(max(0, pixels.height.rounded())))
+        }
+        if full {
+            if view != nil || fullView?.layer === layer { fullView = view }
+        } else if view != nil || inlineView?.layer === layer {
+            inlineView = view
+        }
+        tellView()
+    }
+
+    /// The app went to the background, or came back.
+    func inBackground(_ background: Bool) {
+        inBackground = background
+        tellView()
+    }
+
+    /// A sheet showing the still opened; it is read back from now on.
+    func holdStill() {
+        stillHolds += 1
+        if stillHolds == 1 { draw() }
+    }
+
+    /// A sheet showing the still closed.
+    func releaseStill() {
+        stillHolds = max(0, stillHolds - 1)
+    }
+
+    /// Tell Rust which layer to show on, and its size, if that changed,
+    /// and show the picture there. Neither call waits for the editor.
+    private func tellView() {
+        guard let editor = opened else { return }
+        let want = inBackground ? nil : fullView ?? inlineView
+        guard want != toldView else { return }
+        let before = toldView
+        toldView = want
+        if let want, let before, want.layer === before.layer {
+            try? editor.resizePreview(width: want.width, height: want.height)
+        } else if let want {
+            let address = UInt64(UInt(bitPattern: Unmanaged.passUnretained(want.layer).toOpaque()))
+            do {
+                try editor.attachPreview(layer: address, width: want.width, height: want.height)
+            } catch {
+                toldView = nil
+                show(error)
+                return
+            }
+        } else {
+            try? editor.detachPreview()
+            return
+        }
+        if !isPlaying { draw() }
+    }
+
     private func draw() {
         waiting = playheadUs
         guard !drawing, let editor, let time = waiting else { return }
@@ -1386,18 +1462,32 @@ final class EditorModel {
         let shown = fullBox ?? inlineBox
         let resize = shown != toldBox ? shown : nil
         toldBox = shown
+        let onView = toldView != nil
+        let still = stillHolds > 0
         Task.detached(priority: .userInitiated) {
             if let resize { try? editor.showPreviewAt(width: resize.width, height: resize.height) }
-            let result = Result { try editor.frame(timeUs: time) }
+            let presented = onView ? Result { try editor.presentFrame(timeUs: time) } : nil
+            let read = still ? Result { try editor.frame(timeUs: time) } : nil
             await MainActor.run {
-                switch result {
+                switch presented {
+                case let .success(size):
+                    self.canvasAspect = CGFloat(size.width) / CGFloat(max(size.height, 1))
+                case let .failure(error):
+                    // A layer let go meanwhile has nothing to show on.
+                    if self.toldView != nil { self.show(error) }
+                case nil: break
+                }
+                switch read {
                 case let .success(frame):
                     if let image = frame.image {
                         self.picture = image
-                        self.canvasAspect = CGFloat(frame.width) / CGFloat(max(frame.height, 1))
+                        if !onView {
+                            self.canvasAspect = CGFloat(frame.width) / CGFloat(max(frame.height, 1))
+                        }
                     }
                 case let .failure(error):
                     self.show(error)
+                case nil: break
                 }
                 if box.clip == self.selectedClip, self.stage != box.stage { self.stage = box.stage }
                 self.drawing = false
@@ -1412,6 +1502,17 @@ extension Clip {
 
     func covers(_ time: Int64) -> Bool {
         time >= startUs && time < endUs
+    }
+}
+
+/// A layer the live picture is shown on, and its size in pixels.
+struct PreviewView: Equatable {
+    let layer: CAMetalLayer
+    let width: UInt32
+    let height: UInt32
+
+    static func == (a: PreviewView, b: PreviewView) -> Bool {
+        a.layer === b.layer && a.width == b.width && a.height == b.height
     }
 }
 

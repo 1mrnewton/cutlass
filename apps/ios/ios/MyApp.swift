@@ -9,6 +9,7 @@ import SwiftUI
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         do {
             try start(root: Places.root)
+            setAiDevice(device: AIDevice.name)
         } catch {
             Logger(subsystem: "cutlass", category: "app").error("\(error.localizedDescription)")
         }

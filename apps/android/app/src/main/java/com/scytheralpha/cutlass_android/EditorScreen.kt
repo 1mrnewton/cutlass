@@ -697,11 +697,13 @@ fun ToolBarView(tools: List<ToolItem>, back: (() -> Unit)?, tap: (ToolItem) -> U
                         Modifier
                             .size(width = 68.dp, height = 52.dp)
                             .alpha(if (tool.ready) 1f else 0.4f)
-                            .clickable { tap(tool) },
+                            .clickable(role = Role.Button) { tap(tool) }
+                            .semantics { if (!tool.ready) stateDescription = "Not available yet" },
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
                     ) {
-                        HugeIcon(tool.kind.icon)
+                        // Link shows a whole link; Unlink, on a linked clip, a broken one.
+                        HugeIcon(if (tool.kind == ToolKind.UNLINK && tool.label == "Link") "linkage" else tool.kind.icon)
                         Text(
                             tool.label,
                             // One line, shrinking to 0.8 of its size before it is cut, as on iOS.

@@ -1024,6 +1024,10 @@ mod tests {
         };
         assert_eq!(draft.tracks[0].segments[0].target.duration, length(&eased));
         assert_ne!(length(&eased), length(&points));
+        // Its mean speed is stored as the speed, on the clip and the curve.
+        let mean = cutlass_model::curve_mean_speed(&eased).unwrap();
+        assert_eq!(draft.tracks[0].segments[0].speed, mean);
+        assert_eq!(draft.materials.speeds[0].speed, mean);
         session.undo().unwrap();
         assert_eq!(session.draft(), &before);
     }
@@ -1148,7 +1152,7 @@ mod tests {
     }
 
     #[test]
-    fn a_curve_speed_maps_duration_by_the_integral_and_trim_uses_that_factor() {
+    fn a_curve_speed_maps_duration_by_its_mean_and_trim_uses_that_factor() {
         let (mut session, track) = session();
         let mut segment = Segment::new("a", "media", TimeRange::new(0, 2_000_000));
         segment.source_range = Some(TimeRange::new(0, 2_000_000));
@@ -1174,7 +1178,8 @@ mod tests {
             )
             .unwrap();
         let segment = &session.draft().tracks[0].segments[0];
-        assert_eq!(segment.speed, 1.0);
+        // The curve's mean speed is the clip's speed, as the format stores it.
+        assert_eq!(segment.speed, 2.0);
         assert_eq!(segment.volume, 0.4);
         assert_eq!(segment.target, TimeRange::new(0, 1_000_000));
         assert_eq!(segment.source_range, Some(TimeRange::new(0, 2_000_000)));

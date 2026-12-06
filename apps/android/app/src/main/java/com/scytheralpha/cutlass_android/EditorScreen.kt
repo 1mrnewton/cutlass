@@ -103,6 +103,9 @@ sealed interface Panel {
     data object Fade : Panel
     data object Opacity : Panel
     data object Mask : Panel
+    data object Stickers : Panel
+    data object Draw : Panel
+    data object ShapeStyle : Panel
 
     /** Add text, or change the text clip with this id. */
     data class Text(val clip: String?) : Panel
@@ -166,7 +169,8 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
     LaunchedEffect(model.selectedClip) {
         if (model.selectedClip == null && panel !is Panel.Text && panel != Panel.Effects &&
             panel != Panel.Filters &&
-            panel != Panel.Ratio && panel != Panel.Background
+            panel != Panel.Ratio && panel != Panel.Background &&
+            panel != Panel.Stickers && panel != Panel.Draw
         ) {
             panel = null
         }
@@ -241,11 +245,11 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
             val configuration = LocalConfiguration.current
             if (configuration.screenWidthDp > configuration.screenHeightDp) {
                 Row(Modifier.weight(1f).fillMaxWidth()) {
-                    Preview(model, Modifier.weight(0.42f).fillMaxHeight(), panel == Panel.Mask) { panel = Panel.Text(it) }
+                    Preview(model, Modifier.weight(0.42f).fillMaxHeight(), panel == Panel.Mask, panel == Panel.Draw) { panel = Panel.Text(it) }
                     Column(Modifier.weight(0.58f).fillMaxHeight(), content = controls)
                 }
             } else {
-                Preview(model, masking = panel == Panel.Mask) { panel = Panel.Text(it) }
+                Preview(model, masking = panel == Panel.Mask, drawing = panel == Panel.Draw) { panel = Panel.Text(it) }
                 controls()
             }
         }
@@ -271,6 +275,7 @@ private fun Preview(
     model: EditorModel,
     area: Modifier? = null,
     masking: Boolean = false,
+    drawing: Boolean = false,
     editText: (String) -> Unit,
 ) {
     val tallest = (LocalConfiguration.current.screenHeightDp * 0.45f).dp
@@ -300,7 +305,9 @@ private fun Preview(
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
-                if (masking) {
+                if (drawing) {
+                    DrawOverlay(model)
+                } else if (masking) {
                     MaskOverlay(model)
                 } else if (!model.isPlaying) {
                     StageOverlay(model = model, editText = editText)
@@ -443,6 +450,9 @@ private fun Bottom(
             panel == Panel.Fade && selection != null -> FadePanel(model, selection, done)
             panel == Panel.Opacity && selection != null -> OpacityPanel(model, selection, done)
             panel == Panel.Mask && selection != null -> MaskPanel(model, done)
+            panel == Panel.Stickers -> StickersPanel(model, done)
+            panel == Panel.Draw -> DrawPanel(model, done)
+            panel == Panel.ShapeStyle && selection != null -> ShapeStylePanel(model, selection.id, done)
             selectionBar != null -> ToolBarView(
                 tools = toolBar(selectionBar),
                 back = { model.selectedClip = null },
@@ -515,6 +525,13 @@ private fun useTool(
             if (model.selectedClip == null) model.addAdjustment()
             if (model.selectedClip != null) setPanel(Panel.Adjust)
         }
+        ToolKind.STICKERS -> setPanel(Panel.Stickers)
+        ToolKind.DRAW -> {
+            model.pause()
+            model.selectedClip = null
+            setPanel(Panel.Draw)
+        }
+        ToolKind.SHAPE_STYLE -> setPanel(Panel.ShapeStyle)
         else -> model.say("${tool.label} is coming soon")
     }
 }

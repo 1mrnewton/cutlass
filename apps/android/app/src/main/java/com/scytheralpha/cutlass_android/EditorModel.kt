@@ -1584,11 +1584,13 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         drawing = true
         val box = placed
         scope.launch {
+            val began = System.nanoTime()
             val presented = if (onView) {
                 withContext(Dispatchers.Default) { runCatching { editor.presentFrame(time) } }
             } else {
                 null
             }
+            RustGuard.drew(time, (System.nanoTime() - began) / 1e6, presented)
             val read = if (still) {
                 withContext(Dispatchers.Default) {
                     runCatching {

@@ -30,6 +30,7 @@ struct AppScreen: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: open?.path)
+        .onAppear { if open == nil { open = PicksBench.summary() } }
         #if DEBUG
         .onAppear { if open == nil { open = Bench.summary() } }
         #endif

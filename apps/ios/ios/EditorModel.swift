@@ -127,6 +127,8 @@ final class EditorModel {
     /// The last AI tool to end: its name, how long it took, and whether it
     /// landed.
     var aiTook: (tool: String, took: Duration, landed: Bool)?
+    /// What Remove BG, AI remove and Tracking pick on the preview.
+    let picks = PicksState()
     /// Filter tile pictures by filter id, drawn by Rust once each.
     private(set) var posters: [String: CGImage] = [:]
 

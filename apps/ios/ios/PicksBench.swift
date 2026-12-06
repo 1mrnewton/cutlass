@@ -1,0 +1,231 @@
+import Foundation
+import os
+import SwiftUI
+
+/// Remove BG, AI remove and Tracking tried on the phone without a hand on
+/// it, in any build.
+///
+/// Launched with `-cutlassPicks <steps>`, the app opens (or makes) the
+/// project "AI test picks", brings in `Documents/picks-clip.mp4` when it
+/// has no clip yet, and runs each step named (joined by commas) through
+/// the same calls the panels make:
+///
+/// - `cpu`: holds the picking models to the CPU for the steps after.
+/// - `download`: downloads every picking model not on the phone yet.
+/// - `select`: taps the middle of the frame at 1 s, then a second tap,
+///   and says how long each selection took (the first reads the frame).
+/// - `auto`: turns Auto removal on and makes the matte.
+/// - `custom`: Custom removal from a tap in the middle at 1 s.
+/// - `remove`: AI remove from a tap in the middle at 1 s.
+/// - `track`: puts a shape over the video, finds a face (else a body,
+///   else the box around the shape) and makes the shape follow it.
+/// - `off`: takes Remove BG and AI remove off again.
+///
+/// Every line it prints starts with `PICKS`, and also goes to the Cutlass
+/// log. It does not quit: the app is left open on the project.
+@MainActor
+enum PicksBench {
+    static let steps: [String]? = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let at = arguments.firstIndex(of: "-cutlassPicks"), at + 1 < arguments.count else {
+            return nil
+        }
+        return arguments[at + 1].split(separator: ",").map(String.init)
+    }()
+
+    static let projectName = "AI test picks"
+    private static let log = Logger(subsystem: "cutlass", category: "picks")
+
+    /// The test project, made the first time.
+    static func summary() -> ProjectSummary? {
+        guard steps != nil else { return nil }
+        let root = Places.root
+        if let found = listProjects(root: root).first(where: { $0.name == projectName }) {
+            return found
+        }
+        guard let path = try? createProject(root: root) else { return nil }
+        try? renameProject(root: root, project: path, name: projectName)
+        return listProjects(root: root).first { $0.name == projectName }
+    }
+
+    static func say(_ text: String) {
+        print("PICKS " + text)
+        log.notice("PICKS \(text, privacy: .public)")
+    }
+
+    static func run(_ model: EditorModel) async {
+        guard let steps else { return }
+        while model.isOpening {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        let root = Places.root
+        if steps.contains("cpu") { setPicksOnCpu(cpu: true) }
+        let started = ContinuousClock.now
+        let processor = await Task.detached { (try? pickComputeName(root: root)) ?? "error" }.value
+        say("processor \(processor), settled in \(ContinuousClock.now - started)")
+        if steps.contains("download") { await download(root) }
+        guard let video = await video(model) else {
+            say("no video clip")
+            say("DONE")
+            return
+        }
+        model.selectedClip = video
+        let middle = model.canvasSize.map { CGPoint(x: $0.width / 2, y: $0.height / 2) }
+            ?? CGPoint(x: 540, y: 960)
+        for step in steps {
+            switch step {
+            case "select": await select(model, video, middle)
+            case "auto":
+                model.setAutoRemoval(video, true)
+                await settle(model, "auto")
+                say("remove bg: \(String(describing: state(model, video)))")
+            case "custom": await pick(model, video, middle, .keep)
+            case "remove": await pick(model, video, middle, .remove)
+            case "track": await track(model, video)
+            case "off":
+                model.clearRemoveBg(video)
+                model.clearAiRemove(video)
+                try? await Task.sleep(for: .seconds(1))
+                say("off: \(String(describing: state(model, video)))")
+            default: break
+            }
+        }
+        model.picks.reset()
+        model.selectedClip = video
+        model.seek(1_000_000)
+        say("DONE")
+    }
+
+    private static func state(_ model: EditorModel, _ clip: String) -> (RemoveBgState?, AiRemoveState?) {
+        guard let editor = model.editor else { return (nil, nil) }
+        return (
+            (try? editor.removeBgState(clipId: clip)).flatMap { $0 },
+            (try? editor.aiRemoveState(clipId: clip)).flatMap { $0 })
+    }
+
+    private static func download(_ root: String) async {
+        let features: [PickFeature] = [.autoRemoval, .customRemoval, .aiRemove, .tracking]
+        for feature in features where !pickModelsReady(root: root, feature: feature) {
+            let started = ContinuousClock.now
+            let listener = AIListener { _, _ in }
+            let result = await Task.detached {
+                Result { try downloadPickModels(root: root, feature: feature, progress: listener) }
+            }.value
+            say("download \(feature): \(result.map { "ok" }) in \(ContinuousClock.now - started)")
+        }
+        for feature in features {
+            say("ready \(feature): \(pickModelsReady(root: root, feature: feature))")
+        }
+    }
+
+    private static func wait(_ until: () -> Bool) async {
+        for _ in 0..<400 where !until() {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    /// The project's video, brought in the first time.
+    private static func video(_ model: EditorModel) async -> String? {
+        if model.lanes.flatMap(\.clips).isEmpty {
+            model.importFile(at: URL.documentsDirectory.appending(path: "picks-clip.mp4"))
+            await wait { !model.lanes.flatMap(\.clips).isEmpty }
+        }
+        return model.lanes.first(where: \.main)?.clips.first?.id
+    }
+
+    /// Wait until the job under way ends, accepting any download asked.
+    private static func settle(_ model: EditorModel, _ what: String) async {
+        try? await Task.sleep(for: .milliseconds(200))
+        while model.ai != nil || model.picks.ask != nil || model.aiAsk != nil {
+            if model.picks.ask != nil {
+                say("\(what): asked to download; accepting")
+                model.acceptPickModels()
+            }
+            if model.aiAsk != nil { model.acceptAIModel() }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        if let took = model.aiTook {
+            say("\(what): \(took.tool) \(took.landed ? "landed" : "failed") in \(took.took)")
+        }
+        if let notice = model.notice { say("\(what): notice \(notice.text)") }
+        model.aiTook = nil
+        try? await Task.sleep(for: .milliseconds(300))
+    }
+
+    private static func tap(_ model: EditorModel, _ clip: String, _ at: CGPoint) async {
+        model.pickTap(clip, at)
+        try? await Task.sleep(for: .milliseconds(50))
+        await wait { !model.picks.selecting }
+    }
+
+    private static func select(_ model: EditorModel, _ clip: String, _ middle: CGPoint) async {
+        model.seek(1_000_000)
+        try? await Task.sleep(for: .milliseconds(500))
+        model.startPicking(clip, .keep)
+        await settle(model, "select models")
+        model.picks.finger = .select
+        model.picks.lastSelectMs = nil
+        await tap(model, clip, middle)
+        say("select first tap (reads the frame): \(model.picks.lastSelectMs.map { "\($0) ms" } ?? "failed")")
+        for (index, offset) in [(2, 80.0), (3, -80.0), (4, 40.0)] {
+            await tap(model, clip, CGPoint(x: middle.x + offset, y: middle.y - offset))
+            say("select tap \(index): \(model.picks.lastSelectMs.map { "\($0) ms" } ?? "failed")")
+        }
+        model.clearPickMarks(clip)
+        model.picks.finger = nil
+        try? await Task.sleep(for: .milliseconds(300))
+    }
+
+    private static func pick(
+        _ model: EditorModel, _ clip: String, _ middle: CGPoint, _ target: PickTarget
+    ) async {
+        let what = target == .keep ? "custom" : "remove"
+        model.seek(1_000_000)
+        try? await Task.sleep(for: .milliseconds(500))
+        model.startPicking(clip, target)
+        await settle(model, "\(what) models")
+        model.picks.finger = .select
+        await tap(model, clip, middle)
+        say("\(what) tap: \(model.picks.lastSelectMs.map { "\($0) ms" } ?? "failed")")
+        model.applyPicks(clip, target)
+        await settle(model, what)
+        say("\(what): \(String(describing: state(model, clip)))")
+    }
+
+    private static func track(_ model: EditorModel, _ video: String) async {
+        model.seek(1_000_000)
+        try? await Task.sleep(for: .milliseconds(500))
+        guard let shape = model.shapeList.first else {
+            say("track: no shape to add")
+            return
+        }
+        let before = Set(model.lanes.flatMap(\.clips).map(\.id))
+        model.selectedClip = nil
+        model.addShape(shape.id)
+        await wait { model.lanes.flatMap(\.clips).count > before.count }
+        guard let item = model.lanes.flatMap(\.clips).map(\.id).first(where: { !before.contains($0) })
+        else {
+            say("track: the shape did not land")
+            return
+        }
+        model.selectedClip = item
+        for part in [BodyPart.face, .body, .hand] {
+            model.picks.box = nil
+            let started = ContinuousClock.now
+            model.findTrackPart(item, part)
+            await settle(model, "track \(part) models")
+            await wait { !model.picks.finding }
+            say("track find \(part): \(String(describing: model.picks.box)) in \(ContinuousClock.now - started)")
+            if model.picks.box != nil { break }
+        }
+        if model.picks.box == nil {
+            model.startTrackBox(item)
+            await wait { model.picks.box != nil }
+            say("track box around the shape: \(String(describing: model.picks.box))")
+        }
+        model.trackItem(item)
+        await settle(model, "track")
+        let following = (try? model.editor?.following(itemId: item)).flatMap { $0 }
+        say("track: follows \(String(describing: following))")
+    }
+}

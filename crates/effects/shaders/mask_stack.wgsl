@@ -18,11 +18,15 @@ struct MaskStack {
     masks: array<StackMask, 8>,
 }
 
-fn stack_art_at(atlas: texture_2d<f32>, x: i32, y: i32) -> f32 {
+// The atlas is the including shader's global `atlas`, read directly: a
+// texture handed to a function as an argument crashes Mali's Vulkan shader
+// compiler (Pixel 6 Pro, spir2lir::image_addr_is_yuv) while it builds the
+// pipeline.
+fn stack_art_at(x: i32, y: i32) -> f32 {
     return textureLoad(atlas, vec2<i32>(x, y), 0).r;
 }
 
-fn stack_art(m: StackMask, atlas: texture_2d<f32>, pixel: vec2<f32>) -> f32 {
+fn stack_art(m: StackMask, pixel: vec2<f32>) -> f32 {
     let point = mask_frame_point(m.frame0, m.frame1, m.frame2, pixel);
     let u = point.x;
     let v = point.y;
@@ -47,10 +51,10 @@ fn stack_art(m: StackMask, atlas: texture_2d<f32>, pixel: vec2<f32>) -> f32 {
         let fx = px - f32(x0);
         let fy = py - f32(y0);
         let row = i32(m.art0.w);
-        let top = stack_art_at(atlas, x0, row + y0)
-            + (stack_art_at(atlas, x1, row + y0) - stack_art_at(atlas, x0, row + y0)) * fx;
-        let bottom = stack_art_at(atlas, x0, row + y1)
-            + (stack_art_at(atlas, x1, row + y1) - stack_art_at(atlas, x0, row + y1)) * fx;
+        let top = stack_art_at(x0, row + y0)
+            + (stack_art_at(x1, row + y0) - stack_art_at(x0, row + y0)) * fx;
+        let bottom = stack_art_at(x0, row + y1)
+            + (stack_art_at(x1, row + y1) - stack_art_at(x0, row + y1)) * fx;
         keep = top + (bottom - top) * fy;
     }
     if (m.frame1.w > 0.5) {
@@ -59,17 +63,17 @@ fn stack_art(m: StackMask, atlas: texture_2d<f32>, pixel: vec2<f32>) -> f32 {
     return clamp(keep, 0.0, 1.0);
 }
 
-fn stack_one(m: StackMask, atlas: texture_2d<f32>, pixel: vec2<f32>) -> f32 {
+fn stack_one(m: StackMask, pixel: vec2<f32>) -> f32 {
     if (m.art0.y > 1.5) {
         return select(0.0, 1.0, m.frame1.w > 0.5);
     }
     if (m.art0.y > 0.5) {
-        return stack_art(m, atlas, pixel);
+        return stack_art(m, pixel);
     }
     return mask_coverage(CanvasMask(m.frame0, m.frame1, m.shape0, m.shape1, m.frame2), pixel);
 }
 
-fn mask_stack(stack: MaskStack, atlas: texture_2d<f32>, pixel: vec2<f32>) -> f32 {
+fn mask_stack(stack: MaskStack, pixel: vec2<f32>) -> f32 {
     let count = u32(stack.head.x + 0.5);
     if (count == 0u) {
         return 1.0;
@@ -82,7 +86,7 @@ fn mask_stack(stack: MaskStack, atlas: texture_2d<f32>, pixel: vec2<f32>) -> f32
     var kept = stack.head.y;
     for (var index = 0u; index < min(count, 8u); index = index + 1u) {
         let m = stack.masks[index];
-        let cover = clamp(stack_one(m, atlas, pixel), 0.0, 1.0);
+        let cover = clamp(stack_one(m, pixel), 0.0, 1.0);
         let mode = u32(m.art0.x + 0.5);
         if (mode == 0u) {
             kept = kept + cover - kept * cover;

@@ -19,5 +19,5 @@ fn vs(@builtin(vertex_index) index: u32) -> Out {
 @fragment
 fn fs_stack(in: Out) -> @location(0) vec4<f32> {
     let c = textureLoad(picture, vec2<i32>(in.position.xy), 0);
-    return c * mask_stack(stack, atlas, in.position.xy);
+    return c * mask_stack(stack, in.position.xy);
 }

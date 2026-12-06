@@ -399,12 +399,32 @@ private fun Preview(
                     StageOverlay(model = model, editText = editText)
                 }
             }
-            if (model.isOpening || model.isImporting) {
+            if (shownAfterWait(model.isOpening || model.isImporting)) {
                 CircularProgressIndicator(color = Color.White, modifier = Modifier.size(32.dp))
             }
         }
     }
 }
+
+/**
+ * Whether a wait that is still `busy` has lasted [SPINNER_WAIT_MS]: a
+ * project opens on a Pixel 6 Pro in about 0.1 s, and a spinner shown for
+ * that long only flashes.
+ */
+@Composable
+private fun shownAfterWait(busy: Boolean): Boolean {
+    var waited by remember { mutableStateOf(false) }
+    LaunchedEffect(busy) {
+        waited = false
+        if (busy) {
+            delay(SPINNER_WAIT_MS)
+            waited = true
+        }
+    }
+    return busy && waited
+}
+
+private const val SPINNER_WAIT_MS = 300L
 
 /**
  * The clock on the left, play pinned to the middle so it never moves with

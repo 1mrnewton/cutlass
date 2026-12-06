@@ -251,9 +251,7 @@ struct EditorScreen: View {
             } else if !model.isPlaying {
                 StageOverlay(model: model) { panel = .text($0) }
             }
-            if model.isOpening || model.isImporting {
-                ProgressView().tint(.white)
-            }
+            WaitSpinner(busy: model.isOpening || model.isImporting)
         }
         .frame(maxWidth: .infinity)
         .modifier(PreviewBox(height: previewHeight))
@@ -671,6 +669,30 @@ private struct PreviewBox: ViewModifier {
             content.frame(height: height)
         } else {
             content.aspectRatio(16 / 10, contentMode: .fit)
+        }
+    }
+}
+
+/// A spinner shown once a wait that is still `busy` has lasted 0.3 s: a
+/// project opens in about 0.1 s, and a spinner shown for that long only
+/// flashes.
+private struct WaitSpinner: View {
+    let busy: Bool
+    @State private var waited = false
+
+    var body: some View {
+        ZStack {
+            Color.clear
+            if busy && waited {
+                ProgressView().tint(.white)
+            }
+        }
+        .allowsHitTesting(false)
+        .task(id: busy) {
+            waited = false
+            guard busy else { return }
+            try? await Task.sleep(for: .milliseconds(300))
+            if !Task.isCancelled { waited = true }
         }
     }
 }

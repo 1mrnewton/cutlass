@@ -41,7 +41,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -59,6 +58,11 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Dp
+import kotlin.math.floor
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -712,19 +716,44 @@ fun ToolBarView(tools: List<ToolItem>, back: (() -> Unit)?, tap: (ToolItem) -> U
                         verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
                     ) {
                         HugeIcon(tool.kind.icon)
-                        Text(
-                            tool.label,
-                            // One line, shrinking to 0.8 of its size before it is cut, as on iOS.
-                            autoSize = TextAutoSize.StepBased(minFontSize = 8.8.sp, maxFontSize = 11.sp, stepSize = 0.2.sp),
-                            maxLines = 1,
-                            textAlign = TextAlign.Center,
-                            color = Color.White,
-                        )
+                        ToolLabel(tool.label, room = 68.dp)
                     }
                 }
             }
         }
     }
+}
+
+/**
+ * A tool's name on one line, shrinking to 0.8 of its size before it is
+ * cut, as on iOS. It is measured once at full size and the size worked out
+ * from that, rather than by a step-by-step search, which laid out each
+ * label up to a dozen times whenever the bar came back (200 ms a panel
+ * close on the Note10+).
+ */
+@Composable
+private fun ToolLabel(label: String, room: Dp) {
+    val measurer = rememberTextMeasurer()
+    val style = LocalTextStyle.current
+    val density = LocalDensity.current
+    val size = remember(label, style, density) {
+        val full = measurer.measure(label, style.copy(fontSize = 11.sp), maxLines = 1, softWrap = false).size.width
+        val space = with(density) { room.toPx() }
+        if (full <= space) {
+            11f
+        } else {
+            // Down to the 0.2 step below the fit, as the search did.
+            (floor(11f * space / full / 0.2f) * 0.2f).coerceAtLeast(8.8f)
+        }
+    }
+    Text(
+        label,
+        fontSize = size.sp,
+        maxLines = 1,
+        softWrap = false,
+        textAlign = TextAlign.Center,
+        color = Color.White,
+    )
 }
 
 /** The name in `crates/icons/icons.txt`. */

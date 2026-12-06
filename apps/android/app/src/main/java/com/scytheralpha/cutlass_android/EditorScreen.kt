@@ -51,6 +51,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableStateOf
@@ -103,6 +104,9 @@ sealed interface Panel {
     data object Fade : Panel
     data object Opacity : Panel
     data object Mask : Panel
+    data object ClipEffects : Panel
+    data object EffectSettings : Panel
+    data object Transitions : Panel
 
     /** Add text, or change the text clip with this id. */
     data class Text(val clip: String?) : Panel
@@ -166,11 +170,15 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
     LaunchedEffect(model.selectedClip) {
         if (model.selectedClip == null && panel !is Panel.Text && panel != Panel.Effects &&
             panel != Panel.Filters &&
-            panel != Panel.Ratio && panel != Panel.Background
+            panel != Panel.Ratio && panel != Panel.Background && panel != Panel.Transitions
         ) {
             panel = null
         }
+        if (model.selectedClip != null && panel == Panel.Transitions) panel = null
     }
+    // A tapped cut opens the transitions; any other panel lets the cut go.
+    LaunchedEffect(model.selectedCut) { if (model.selectedCut != null) panel = Panel.Transitions }
+    LaunchedEffect(panel) { if (panel != Panel.Transitions) model.selectedCut = null }
 
     Box(
         Modifier
@@ -443,6 +451,13 @@ private fun Bottom(
             panel == Panel.Fade && selection != null -> FadePanel(model, selection, done)
             panel == Panel.Opacity && selection != null -> OpacityPanel(model, selection, done)
             panel == Panel.Mask && selection != null -> MaskPanel(model, done)
+            panel == Panel.ClipEffects && selection != null -> key(selection.id) {
+                EffectsPanel(model, done, title = "Effects", pick = model::addClipEffect)
+            }
+            panel == Panel.EffectSettings && selection != null -> key(selection.id) {
+                EffectSettingsPanel(model, selection.id, done)
+            }
+            panel == Panel.Transitions && model.selectedCut != null -> TransitionsPanel(model, done)
             selectionBar != null -> ToolBarView(
                 tools = toolBar(selectionBar),
                 back = { model.selectedClip = null },
@@ -515,6 +530,8 @@ private fun useTool(
             if (model.selectedClip == null) model.addAdjustment()
             if (model.selectedClip != null) setPanel(Panel.Adjust)
         }
+        ToolKind.EFFECTS -> setPanel(Panel.ClipEffects)
+        ToolKind.EFFECT_SETTINGS -> setPanel(Panel.EffectSettings)
         else -> model.say("${tool.label} is coming soon")
     }
 }

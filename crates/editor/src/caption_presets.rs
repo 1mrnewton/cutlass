@@ -744,8 +744,9 @@ pub fn caption_preset_requests(
 }
 
 /// The requests that take caption `segment_id`'s preset off: the plain
-/// style, no stagger and no caption animation. The letters keep their
-/// color and outline. With `all` and the caption on a subtitle lane, every
+/// style, no stagger and no caption animation, and the look a new caption
+/// has, white letters with no outline, shadow or glow. The face and the
+/// words stay. With `all` and the caption on a subtitle lane, every
 /// caption on that lane is plain again.
 #[must_use]
 pub fn plain_caption_requests(draft: &Draft, segment_id: &SegmentId, all: bool) -> Vec<Request> {
@@ -768,6 +769,33 @@ pub fn plain_caption_requests(draft: &Draft, segment_id: &SegmentId, all: bool) 
                 Request::SetCaptionStagger {
                     segment_id: clip.clone(),
                     millis: 0,
+                },
+                // An empty color is a new caption's own white.
+                Request::SetTextColor {
+                    segment_id: clip.clone(),
+                    color: String::new(),
+                    face: String::new(),
+                },
+                Request::SetTextOutline {
+                    segment_id: clip.clone(),
+                    color: String::new(),
+                    width: 0.0,
+                },
+                Request::SetTextShadow {
+                    segment_id: clip.clone(),
+                    color: String::new(),
+                    distance: 0.0,
+                    angle: 0.0,
+                    blur: 0.0,
+                },
+                Request::SetTextGlow {
+                    segment_id: clip.clone(),
+                    glow_id: MaterialId::new(""),
+                    color: String::new(),
+                    strength: 0.0,
+                    range: 0.0,
+                    rays: None,
+                    lean: None,
                 },
                 Request::SetAnimation {
                     segment_id: clip.clone(),
@@ -1038,39 +1066,52 @@ mod tests {
     }
 
     #[test]
-    fn none_takes_the_preset_off_and_keeps_the_letters() {
+    fn none_takes_the_preset_off_and_its_look_with_it() {
         let mut session = session();
         let ids = clips(&session);
-        let pop = caption_preset("cutlass-caption-pop").unwrap();
-        let revision = session.revision();
-        let requests = caption_preset_requests(session.draft(), &ids[0], pop, true, &mut glows());
-        session.apply(revision, &requests).unwrap();
-        let revision = session.revision();
-        let requests = plain_caption_requests(session.draft(), &ids[0], true);
-        session.apply(revision, &requests).unwrap();
-        for id in &ids {
-            assert_eq!(caption_preset_of(session.draft(), id), None);
-            let segment = session
-                .draft()
-                .tracks
-                .iter()
-                .flat_map(|track| &track.segments)
-                .find(|segment| &segment.id == id)
-                .unwrap();
-            let text = session
-                .draft()
-                .materials
-                .texts
-                .iter()
-                .find(|text| text.id == segment.material_id)
-                .unwrap();
-            assert!(text.caption_style.is_empty());
-            assert_eq!(text.caption_stagger_ms, 0);
-            assert_eq!(text.text_color, pop.color);
-            assert!(
-                segment_animations(session.draft(), segment)
-                    .is_none_or(|row| row.animations.iter().all(|a| a.kind != "caption"))
-            );
+        let mut glows = glows();
+        // Sunny paints the letters yellow with an ink outline; Ocean lights
+        // a cyan glow. None takes either look off and keeps the face.
+        for id in ["cutlass-caption-sunny", "cutlass-caption-ocean"] {
+            let preset = caption_preset(id).unwrap();
+            let revision = session.revision();
+            let requests =
+                caption_preset_requests(session.draft(), &ids[0], preset, true, &mut glows);
+            session.apply(revision, &requests).unwrap();
+            let face = session.draft().materials.texts[0].font_path.clone();
+            let revision = session.revision();
+            let requests = plain_caption_requests(session.draft(), &ids[0], true);
+            session.apply(revision, &requests).unwrap();
+            for clip in &ids {
+                assert_eq!(caption_preset_of(session.draft(), clip), None);
+                let draft = session.draft();
+                let segment = draft
+                    .tracks
+                    .iter()
+                    .flat_map(|track| &track.segments)
+                    .find(|segment| &segment.id == clip)
+                    .unwrap();
+                let text = draft
+                    .materials
+                    .texts
+                    .iter()
+                    .find(|text| text.id == segment.material_id)
+                    .unwrap();
+                assert!(text.caption_style.is_empty());
+                assert_eq!(text.caption_stagger_ms, 0);
+                assert_eq!(text.text_color, "", "{id}");
+                assert_eq!(text.border_color, "", "{id}");
+                assert_eq!(text.shadow_color, "", "{id}");
+                assert!(
+                    cutlass_model::segment_bloom(&draft.materials, segment).is_none(),
+                    "{id} keeps its glow"
+                );
+                assert!(
+                    segment_animations(draft, segment)
+                        .is_none_or(|row| row.animations.iter().all(|a| a.kind != "caption"))
+                );
+            }
+            assert_eq!(session.draft().materials.texts[0].font_path, face);
         }
     }
 }

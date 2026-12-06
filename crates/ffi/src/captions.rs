@@ -179,8 +179,9 @@ impl PhoneHost {
         Ok(())
     }
 
-    /// Take caption `segment_id`'s preset off: the plain style, no stagger
-    /// and no caption animation; every caption on its lane while "Apply to
+    /// Take caption `segment_id`'s preset off: the plain style, no stagger,
+    /// no caption animation and a new caption's white letters with no
+    /// outline, shadow or glow; every caption on its lane while "Apply to
     /// all main captions" is on. One undo step.
     pub fn clear_caption_preset(&mut self, segment_id: &SegmentId) -> Result<(), FfiError> {
         if self.caption_rows(segment_id).is_empty() {

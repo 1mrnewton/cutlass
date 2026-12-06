@@ -107,6 +107,8 @@ sealed interface Panel {
     data object ShapeStyle : Panel
     data object Basic : Panel
     data object Layers : Panel
+    data object Template : Panel
+    data object TemplateMark : Panel
 
     /** Add text, or change the text clip with this id. */
     data class Text(val clip: String?) : Panel
@@ -480,6 +482,8 @@ private fun Bottom(
             panel == Panel.ShapeStyle && selection != null -> ShapeStylePanel(model, selection.id, done)
             panel == Panel.Basic && selection != null -> BasicPanel(model, selection.id, done)
             panel == Panel.Layers && selection != null -> LayersPanel(model, selection.id, done)
+            panel == Panel.Template && selection != null -> TemplatePanel(model, selection.id, done)
+            panel == Panel.TemplateMark && selection != null -> TemplateMarkPanel(model, selection.id, done)
             model.picked != null -> ToolBarView(
                 tools = toolBar(ToolBar.PICKED).map { tool ->
                     if (tool.kind == ToolKind.DESELECT_ALL) tool.copy(label = "${tool.label} (${model.picked?.size ?: 0})") else tool
@@ -573,6 +577,8 @@ private fun useTool(
             setPanel(Panel.Draw)
         }
         ToolKind.SHAPE_STYLE -> setPanel(Panel.ShapeStyle)
+        ToolKind.TEMPLATE -> setPanel(Panel.Template)
+        ToolKind.TEMPLATE_MARK -> setPanel(Panel.TemplateMark)
         else -> model.say("${tool.label} is coming soon")
     }
 }
@@ -834,7 +840,7 @@ private fun importPicked(
     }
 }
 
-private fun copyOut(context: Context, uri: Uri): File {
+internal fun copyOut(context: Context, uri: Uri): File {
     val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
         ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
         ?.replace('/', '_')

@@ -444,19 +444,22 @@ object Bench {
         for (y in listOf(strip.top + context.dp(13f), row.center.y)) {
             val center = Offset(strip.center.x, y)
             val before = model.pixelSize
+            var peak = before
             val apart = context.dp(50f)
             context.touch.down(listOf(center - Offset(apart, 0f), center + Offset(apart, 0f)))
             glide(1_000) {
+                peak = maxOf(peak, model.pixelSize)
                 val spread = apart + context.dp(100f) * it
                 listOf(center - Offset(spread, 0f), center + Offset(spread, 0f))
             }
+            peak = maxOf(peak, model.pixelSize)
             val last = glide(1_000) {
                 val spread = apart + context.dp(100f) - context.dp(130f) * it
                 listOf(center - Offset(spread, 0f), center + Offset(spread, 0f))
             }
             context.touch.up(last)
             delay(300)
-            say("zoom at y=${y.roundToInt()}: pixel size ${before * 1e6} -> ${model.pixelSize * 1e6} dp a second" + if (model.pixelSize == before) " (WARNING the pinch did not zoom)" else "")
+            say("zoom at y=${y.roundToInt()}: ${before * 1e6} dp a second, spread to ${peak * 1e6}, back to ${model.pixelSize * 1e6}" + if (peak == before) " (WARNING the pinch did not zoom)" else "")
         }
         delay(500)
         probe.pause()

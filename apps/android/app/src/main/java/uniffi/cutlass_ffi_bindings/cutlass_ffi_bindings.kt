@@ -797,6 +797,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_notices(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_project_card(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_rename_project(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_save_as_template(
@@ -911,6 +913,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_append(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_attach_preview(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_background(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_clip_bar(
@@ -920,6 +924,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_clip_state(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_cuts(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_detach_preview(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_draw_mask_outline(
     ): Int
@@ -993,6 +999,10 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_play_step(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_present_frame(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_present_step(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_ratios(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_recover_audio(
@@ -1012,6 +1022,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_reorder(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_replace_file(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_resize_preview(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_ruler(
     ): Int
@@ -1067,6 +1079,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_show_preview_at(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_snapshot(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_split(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_stage(
@@ -1110,6 +1124,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_transition_everywhere(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_trim(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_trim_film(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_turn(
     ): Int
@@ -1326,6 +1342,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_append(`ptr`: Long,`materialId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_attach_preview(`ptr`: Long,`layer`: Long,`width`: Int,`height`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_background(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_clip_bar(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1336,6 +1354,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_cuts(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_detach_preview(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_draw_mask_outline(`ptr`: Long,`clipId`: RustBuffer.ByValue,`color`: Byte,`index`: Int,`atUs`: Long,`corners`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_draw_stroke(`ptr`: Long,`trace`: RustBuffer.ByValue,`atUs`: Long,`color`: RustBuffer.ByValue,`width`: Double,uniffi_out_err: UniffiRustCallStatus, 
@@ -1408,6 +1428,10 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_play_step(`ptr`: Long,`elapsedUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_present_frame(`ptr`: Long,`timeUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_present_step(`ptr`: Long,`elapsedUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_ratios(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_recover_audio(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1427,6 +1451,8 @@ internal object UniffiLib {
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_reorder(`ptr`: Long,`clipId`: RustBuffer.ByValue,`place`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_replace_file(`ptr`: Long,`clipId`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_resize_preview(`ptr`: Long,`width`: Int,`height`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_ruler(`ptr`: Long,`pixelSize`: Double,`fromUs`: Long,`toUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -1482,6 +1508,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_show_preview_at(`ptr`: Long,`width`: Int,`height`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_snapshot(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_split(`ptr`: Long,`clipId`: RustBuffer.ByValue,`atUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_stage(`ptr`: Long,`clipId`: RustBuffer.ByValue,`atUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1526,6 +1554,8 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_trim(`ptr`: Long,`clipId`: RustBuffer.ByValue,`startEdge`: Byte,`timeUs`: Long,`snapUs`: Long,`playheadUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_trim_film(`ptr`: Long,`clipId`: RustBuffer.ByValue,`startEdge`: Byte,`timeUs`: Long,`playheadUs`: Long,`fromUs`: Long,`toUs`: Long,`pixelSize`: Double,`height`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_turn(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_type_text(`ptr`: Long,`clipId`: RustBuffer.ByValue,`content`: RustBuffer.ByValue,`face`: RustBuffer.ByValue,`atUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1751,6 +1781,8 @@ internal object UniffiLib {
     external fun uniffi_cutlass_ffi_bindings_fn_func_notice_text(`index`: Int,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_notices(uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_project_card(`project`: RustBuffer.ByValue,`fontFolders`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_rename_project(`root`: RustBuffer.ByValue,`project`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
@@ -2034,6 +2066,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_notices() and 0xFFFF) != 20508) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_project_card() and 0xFFFF) != 26975) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_rename_project() and 0xFFFF) != 53408) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2205,6 +2240,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_append() and 0xFFFF) != 14214) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_attach_preview() and 0xFFFF) != 50312) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_background() and 0xFFFF) != 32988) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2218,6 +2256,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_cuts() and 0xFFFF) != 46999) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_detach_preview() and 0xFFFF) != 901) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_draw_mask_outline() and 0xFFFF) != 15175) {
@@ -2328,6 +2369,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_play_step() and 0xFFFF) != 48222) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_present_frame() and 0xFFFF) != 16630) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_present_step() and 0xFFFF) != 29613) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_ratios() and 0xFFFF) != 56006) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2356,6 +2403,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_replace_file() and 0xFFFF) != 25348) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_resize_preview() and 0xFFFF) != 21703) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_ruler() and 0xFFFF) != 61631) {
@@ -2439,6 +2489,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_show_preview_at() and 0xFFFF) != 60770) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_snapshot() and 0xFFFF) != 34682) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_split() and 0xFFFF) != 36702) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2503,6 +2556,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_trim() and 0xFFFF) != 7512) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_trim_film() and 0xFFFF) != 26996) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_turn() and 0xFFFF) != 38996) {
@@ -3381,6 +3437,15 @@ public interface EditorInterface {
     fun `append`(`materialId`: kotlin.String): kotlin.String
     
     /**
+     * Show the live picture on the `CAMetalLayer` at the address `layer`,
+     * laid out at `width` by `height` pixels, in place of the view attached
+     * before. The caller keeps the layer alive until this returns; it is
+     * held from then on, until [`Self::detach_preview`] or the next attach.
+     * Does not wait for the editor.
+     */
+    fun `attachPreview`(`layer`: kotlin.ULong, `width`: kotlin.UInt, `height`: kotlin.UInt)
+    
+    /**
      * What fills the canvas around the main pictures.
      */
     fun `background`(): Background
@@ -3406,6 +3471,12 @@ public interface EditorInterface {
      * The cuts between touching clips on the main row, earliest first.
      */
     fun `cuts`(): List<Cut>
+    
+    /**
+     * Stop showing on the attached view and let its layer go. Does not
+     * wait for the editor; calls after it see it detached.
+     */
+    fun `detachPreview`()
     
     /**
      * Make the pen mask at `index` the outline through the canvas points
@@ -3617,6 +3688,19 @@ public interface EditorInterface {
     fun `playStep`(`elapsedUs`: kotlin.Long): PlayStep
     
     /**
+     * Show the picture at `time_us` on the attached view, as [`Self::frame`]
+     * draws it but never read back. The first one waits for the GPU to
+     * open, on the calling thread.
+     */
+    fun `presentFrame`(`timeUs`: kotlin.Long): Shown
+    
+    /**
+     * [`Self::play_step`], with the picture shown on the attached view
+     * instead of read back.
+     */
+    fun `presentStep`(`elapsedUs`: kotlin.Long): PresentStep
+    
+    /**
      * The canvas ratios, Original first.
      */
     fun `ratios`(): List<CanvasRatio>
@@ -3662,6 +3746,12 @@ public interface EditorInterface {
      * a photo or video, a sound a sound.
      */
     fun `replaceFile`(`clipId`: kotlin.String, `path`: kotlin.String)
+    
+    /**
+     * The attached view was laid out at `width` by `height` pixels. Does
+     * not wait for the editor.
+     */
+    fun `resizePreview`(`width`: kotlin.UInt, `height`: kotlin.UInt)
     
     /**
      * Ruler ticks from `from_us` through `to_us` at `pixel_size` points per
@@ -3823,6 +3913,13 @@ public interface EditorInterface {
     fun `showPreviewAt`(`width`: kotlin.UInt, `height`: kotlin.UInt)
     
     /**
+     * Everything a screen redraws after an edit, read in one trip to the
+     * editor's thread: the rows, the cuts, the length, the ratios, the
+     * background, linkage and the cover file. One wait, not seven.
+     */
+    fun `snapshot`(): Snapshot
+    
+    /**
      * Cut a clip at `at_us`. Returns the right piece's id.
      */
     fun `split`(`clipId`: kotlin.String, `atUs`: kotlin.Long): kotlin.String
@@ -3955,6 +4052,14 @@ public interface EditorInterface {
      * step. Returns where the edge landed.
      */
     fun `trim`(`clipId`: kotlin.String, `startEdge`: kotlin.Boolean, `timeUs`: kotlin.Long, `snapUs`: kotlin.Long, `playheadUs`: kotlin.Long): kotlin.Long
+    
+    /**
+     * Where dragging the start or end edge of `clip_id` to `time_us` would
+     * land it, and the clip's filmstrip tiles from `from_us` to `to_us` as
+     * that trim would leave it, from the clip's left edge then. Nothing is
+     * recorded. No tiles when the clip shows no pictures there.
+     */
+    fun `trimFilm`(`clipId`: kotlin.String, `startEdge`: kotlin.Boolean, `timeUs`: kotlin.Long, `playheadUs`: kotlin.Long, `fromUs`: kotlin.Long, `toUs`: kotlin.Long, `pixelSize`: kotlin.Double, `height`: kotlin.Double): TrimFilm
     
     /**
      * Turn the picture a quarter turn clockwise. One undo step.
@@ -4739,6 +4844,29 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
 
     
     /**
+     * Show the live picture on the `CAMetalLayer` at the address `layer`,
+     * laid out at `width` by `height` pixels, in place of the view attached
+     * before. The caller keeps the layer alive until this returns; it is
+     * held from then on, until [`Self::detach_preview`] or the next attach.
+     * Does not wait for the editor.
+     */
+    @Throws(EditorException::class)override fun `attachPreview`(`layer`: kotlin.ULong, `width`: kotlin.UInt, `height`: kotlin.UInt)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_attach_preview(
+        it,
+        
+        FfiConverterULong.lower(`layer`),
+        FfiConverterUInt.lower(`width`),
+        FfiConverterUInt.lower(`height`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * What fills the canvas around the main pictures.
      */
     @Throws(EditorException::class)override fun `background`(): Background {
@@ -4826,6 +4954,23 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
     }
     )
     }
+    
+
+    
+    /**
+     * Stop showing on the attached view and let its layer go. Does not
+     * wait for the editor; calls after it see it detached.
+     */
+    @Throws(EditorException::class)override fun `detachPreview`()
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_detach_preview(
+        it,
+        _status)
+}
+    }
+    
     
 
     
@@ -5535,6 +5680,45 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
 
     
     /**
+     * Show the picture at `time_us` on the attached view, as [`Self::frame`]
+     * draws it but never read back. The first one waits for the GPU to
+     * open, on the calling thread.
+     */
+    @Throws(EditorException::class)override fun `presentFrame`(`timeUs`: kotlin.Long): Shown {
+            return FfiConverterTypeShown.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_present_frame(
+        it,
+        
+        FfiConverterLong.lower(`timeUs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * [`Self::play_step`], with the picture shown on the attached view
+     * instead of read back.
+     */
+    @Throws(EditorException::class)override fun `presentStep`(`elapsedUs`: kotlin.Long): PresentStep {
+            return FfiConverterTypePresentStep.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_present_step(
+        it,
+        
+        FfiConverterLong.lower(`elapsedUs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * The canvas ratios, Original first.
      */
     @Throws(EditorException::class)override fun `ratios`(): List<CanvasRatio> {
@@ -5698,6 +5882,25 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
         
         FfiConverterString.lower(`clipId`),
         FfiConverterString.lower(`path`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * The attached view was laid out at `width` by `height` pixels. Does
+     * not wait for the editor.
+     */
+    @Throws(EditorException::class)override fun `resizePreview`(`width`: kotlin.UInt, `height`: kotlin.UInt)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_resize_preview(
+        it,
+        
+        FfiConverterUInt.lower(`width`),
+        FfiConverterUInt.lower(`height`),_status)
 }
     }
     
@@ -6225,6 +6428,25 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
 
     
     /**
+     * Everything a screen redraws after an edit, read in one trip to the
+     * editor's thread: the rows, the cuts, the length, the ratios, the
+     * background, linkage and the cover file. One wait, not seven.
+     */
+    @Throws(EditorException::class)override fun `snapshot`(): Snapshot {
+            return FfiConverterTypeSnapshot.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_snapshot(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Cut a clip at `at_us`. Returns the right piece's id.
      */
     @Throws(EditorException::class)override fun `split`(`clipId`: kotlin.String, `atUs`: kotlin.Long): kotlin.String {
@@ -6648,6 +6870,34 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
         FfiConverterLong.lower(`timeUs`),
         FfiConverterLong.lower(`snapUs`),
         FfiConverterLong.lower(`playheadUs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Where dragging the start or end edge of `clip_id` to `time_us` would
+     * land it, and the clip's filmstrip tiles from `from_us` to `to_us` as
+     * that trim would leave it, from the clip's left edge then. Nothing is
+     * recorded. No tiles when the clip shows no pictures there.
+     */
+    @Throws(EditorException::class)override fun `trimFilm`(`clipId`: kotlin.String, `startEdge`: kotlin.Boolean, `timeUs`: kotlin.Long, `playheadUs`: kotlin.Long, `fromUs`: kotlin.Long, `toUs`: kotlin.Long, `pixelSize`: kotlin.Double, `height`: kotlin.Double): TrimFilm {
+            return FfiConverterTypeTrimFilm.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_trim_film(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterBoolean.lower(`startEdge`),
+        FfiConverterLong.lower(`timeUs`),
+        FfiConverterLong.lower(`playheadUs`),
+        FfiConverterLong.lower(`fromUs`),
+        FfiConverterLong.lower(`toUs`),
+        FfiConverterDouble.lower(`pixelSize`),
+        FfiConverterDouble.lower(`height`),_status)
 }
     }
     )
@@ -11540,6 +11790,60 @@ public object FfiConverterTypePlayStep: FfiConverterRustBuffer<PlayStep> {
 
 
 /**
+ * One screen frame of play shown on the attached preview view: where the
+ * playhead went, whether play goes on, and the size the picture was drawn
+ * at.
+ */
+data class PresentStep (
+    var `timeUs`: kotlin.Long
+    , 
+    /**
+     * False once play stopped at the end of the cut.
+     */
+    var `playing`: kotlin.Boolean
+    , 
+    /**
+     * None when the picture could not be drawn or shown; play goes on.
+     */
+    var `shown`: Shown?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePresentStep: FfiConverterRustBuffer<PresentStep> {
+    override fun read(buf: ByteBuffer): PresentStep {
+        return PresentStep(
+            FfiConverterLong.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalTypeShown.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: PresentStep) = (
+            FfiConverterLong.allocationSize(value.`timeUs`) +
+            FfiConverterBoolean.allocationSize(value.`playing`) +
+            FfiConverterOptionalTypeShown.allocationSize(value.`shown`)
+    )
+
+    override fun write(value: PresentStep, buf: ByteBuffer) {
+            FfiConverterLong.write(value.`timeUs`, buf)
+            FfiConverterBoolean.write(value.`playing`, buf)
+            FfiConverterOptionalTypeShown.write(value.`shown`, buf)
+    }
+}
+
+
+
+/**
  * One saved project in the launch list. `modified_ms` is milliseconds
  * since 1970.
  */
@@ -11824,6 +12128,136 @@ public object FfiConverterTypeShapeStyleRanges: FfiConverterRustBuffer<ShapeStyl
             FfiConverterDouble.write(value.`penMin`, buf)
             FfiConverterDouble.write(value.`penMax`, buf)
             FfiConverterDouble.write(value.`penStart`, buf)
+    }
+}
+
+
+
+/**
+ * The size a picture shown on the attached preview view was drawn at,
+ * in pixels: the canvas fitted inside the view, never larger than either.
+ */
+data class Shown (
+    var `width`: kotlin.UInt
+    , 
+    var `height`: kotlin.UInt
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeShown: FfiConverterRustBuffer<Shown> {
+    override fun read(buf: ByteBuffer): Shown {
+        return Shown(
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: Shown) = (
+            FfiConverterUInt.allocationSize(value.`width`) +
+            FfiConverterUInt.allocationSize(value.`height`)
+    )
+
+    override fun write(value: Shown, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`width`, buf)
+            FfiConverterUInt.write(value.`height`, buf)
+    }
+}
+
+
+
+/**
+ * What the phone redraws after an edit, read in one trip; see
+ * [`Editor::snapshot`].
+ */
+data class Snapshot (
+    /**
+     * The rows to draw, top first.
+     */
+    var `lanes`: List<Lane>
+    , 
+    /**
+     * The cuts between touching clips on the main row, earliest first.
+     */
+    var `cuts`: List<Cut>
+    , 
+    /**
+     * The end of the last clip, in microseconds.
+     */
+    var `durationUs`: kotlin.Long
+    , 
+    /**
+     * The canvas ratios, Original first.
+     */
+    var `ratios`: List<CanvasRatio>
+    , 
+    /**
+     * What fills the canvas around the main pictures.
+     */
+    var `background`: Background
+    , 
+    /**
+     * Whether clips on other rows go with the main clip they sit on.
+     */
+    var `linkageEnabled`: kotlin.Boolean
+    , 
+    /**
+     * The cover's JPEG file; nil when there is no cover or no file.
+     */
+    var `coverFile`: kotlin.String?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSnapshot: FfiConverterRustBuffer<Snapshot> {
+    override fun read(buf: ByteBuffer): Snapshot {
+        return Snapshot(
+            FfiConverterSequenceTypeLane.read(buf),
+            FfiConverterSequenceTypeCut.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterSequenceTypeCanvasRatio.read(buf),
+            FfiConverterTypeBackground.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: Snapshot) = (
+            FfiConverterSequenceTypeLane.allocationSize(value.`lanes`) +
+            FfiConverterSequenceTypeCut.allocationSize(value.`cuts`) +
+            FfiConverterLong.allocationSize(value.`durationUs`) +
+            FfiConverterSequenceTypeCanvasRatio.allocationSize(value.`ratios`) +
+            FfiConverterTypeBackground.allocationSize(value.`background`) +
+            FfiConverterBoolean.allocationSize(value.`linkageEnabled`) +
+            FfiConverterOptionalString.allocationSize(value.`coverFile`)
+    )
+
+    override fun write(value: Snapshot, buf: ByteBuffer) {
+            FfiConverterSequenceTypeLane.write(value.`lanes`, buf)
+            FfiConverterSequenceTypeCut.write(value.`cuts`, buf)
+            FfiConverterLong.write(value.`durationUs`, buf)
+            FfiConverterSequenceTypeCanvasRatio.write(value.`ratios`, buf)
+            FfiConverterTypeBackground.write(value.`background`, buf)
+            FfiConverterBoolean.write(value.`linkageEnabled`, buf)
+            FfiConverterOptionalString.write(value.`coverFile`, buf)
     }
 }
 
@@ -12891,6 +13325,53 @@ public object FfiConverterTypeTransitionChoice: FfiConverterRustBuffer<Transitio
             FfiConverterString.write(value.`name`, buf)
             FfiConverterString.write(value.`category`, buf)
             FfiConverterString.write(value.`preview`, buf)
+    }
+}
+
+
+
+/**
+ * A clip's filmstrip as a trim being dragged would leave it.
+ */
+data class TrimFilm (
+    /**
+     * Where the dragged edge would land, held by the media's length.
+     */
+    var `edgeUs`: kotlin.Long
+    , 
+    /**
+     * The tiles, in points from the clip's left edge then.
+     */
+    var `tiles`: List<Tile>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeTrimFilm: FfiConverterRustBuffer<TrimFilm> {
+    override fun read(buf: ByteBuffer): TrimFilm {
+        return TrimFilm(
+            FfiConverterLong.read(buf),
+            FfiConverterSequenceTypeTile.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: TrimFilm) = (
+            FfiConverterLong.allocationSize(value.`edgeUs`) +
+            FfiConverterSequenceTypeTile.allocationSize(value.`tiles`)
+    )
+
+    override fun write(value: TrimFilm, buf: ByteBuffer) {
+            FfiConverterLong.write(value.`edgeUs`, buf)
+            FfiConverterSequenceTypeTile.write(value.`tiles`, buf)
     }
 }
 
@@ -14875,6 +15356,38 @@ public object FfiConverterOptionalTypeShapeStyle: FfiConverterRustBuffer<ShapeSt
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeShown: FfiConverterRustBuffer<Shown?> {
+    override fun read(buf: ByteBuffer): Shown? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeShown.read(buf)
+    }
+
+    override fun allocationSize(value: Shown?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeShown.allocationSize(value)
+        }
+    }
+
+    override fun write(value: Shown?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeShown.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeStage: FfiConverterRustBuffer<Stage?> {
     override fun read(buf: ByteBuffer): Stage? {
         if (buf.get().toInt() == 0) {
@@ -16773,6 +17286,25 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_notices(
     
         _status)
+}
+    )
+    }
+    
+
+        /**
+         * The picture on the card of the project at `project`: its first frame,
+         * the same file the desktop's list shows. It is drawn first when it is
+         * missing or older than the project's last save, with text set in the
+         * faces in `font_folders`, so call it off the main thread. `None` when the
+         * folder holds no project or the picture did not draw.
+         */ fun `projectCard`(`project`: kotlin.String, `fontFolders`: List<kotlin.String>): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_project_card(
+    
+        
+        FfiConverterString.lower(`project`),
+        FfiConverterSequenceString.lower(`fontFolders`),_status)
 }
     )
     }

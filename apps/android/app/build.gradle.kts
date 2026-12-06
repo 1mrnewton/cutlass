@@ -52,7 +52,10 @@ android {
         // A debug build installs beside the store build instead of replacing
         // it, so testing on a phone never wipes its projects.
         debug {
-            applicationIdSuffix = ".dev"
+            // -Pcutlass.variant=<name> installs a second debug build beside
+            // this one, so builds of separate branches can share a phone.
+            val variant = (project.findProperty("cutlass.variant") as String?)?.takeIf { it.isNotBlank() }
+            applicationIdSuffix = if (variant == null) ".dev" else ".dev.$variant"
         }
         release {
             signingConfig = signingConfigs.findByName("release")

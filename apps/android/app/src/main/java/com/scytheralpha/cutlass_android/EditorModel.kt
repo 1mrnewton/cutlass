@@ -191,9 +191,11 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
 
     /**
      * The Rust editor once open. Hidden while an export holds its thread,
-     * so nothing here waits on it.
+     * so nothing here waits on it. Panels in other files (extension
+     * functions, one file per feature, as on iOS) read it and edit through
+     * [edit].
      */
-    private val editor: Editor? get() = if (exporting) null else opened
+    internal val editor: Editor? get() = if (exporting) null else opened
     private var opened: Editor? = null
     var exporting by mutableStateOf(false)
         private set
@@ -885,7 +887,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
     fun show(error: Throwable) = say(error.message ?: error.toString())
 
     /** Run one edit, save the project, and redraw. A refusal shows its reason and leaves the project as it was. */
-    private fun edit(save: Boolean = true, change: (Editor) -> Unit) {
+    internal fun edit(save: Boolean = true, change: (Editor) -> Unit) {
         val editor = editor ?: return
         try {
             change(editor)

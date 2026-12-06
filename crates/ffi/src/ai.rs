@@ -170,6 +170,12 @@ impl PhoneAiJob {
                 )
             }
         };
+        // The models are gone; what the GPU kept for them goes too, or the
+        // phone may stop the app when the next model, or the CPU, needs it.
+        let freed = cutlass_vision::release_gpu_memory();
+        if freed > 0 {
+            cutlass_logger::info!("freed {} MB the models kept on the GPU", freed >> 20);
+        }
         ran.map_err(|error| match error {
             JobError::Stopped => refused("stopped"),
             JobError::Failed(reason) => refused(reason),

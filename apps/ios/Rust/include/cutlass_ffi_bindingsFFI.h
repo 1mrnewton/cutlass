@@ -874,6 +874,11 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_text_range_pattern(uint6
 RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_thumb(uint64_t ptr, RustBuffer key, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_THUMBS
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_THUMBS
+RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_thumbs(uint64_t ptr, RustBuffer keys, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_TICK
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_TICK
 int64_t uniffi_cutlass_ffi_bindings_fn_method_editor_tick(uint64_t ptr, int64_t elapsed_us, RustCallStatus *_Nonnull out_status
@@ -3093,6 +3098,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_text_range_pattern(v
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_THUMB
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_THUMB
 uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_thumb(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_THUMBS
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_THUMBS
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_thumbs(void
     
 );
 #endif

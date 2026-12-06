@@ -1338,6 +1338,13 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     func thumb(key: String) throws  -> Frame?
     
     /**
+     * The stored pictures of the tiles named in `keys`, each with its
+     * name; names not stored yet are left out. One call for a window's
+     * tiles, where one call each stood in line behind the preview.
+     */
+    func thumbs(keys: [String]) throws  -> [NamedFrame]
+    
+    /**
      * Move a playing playhead by `elapsed_us` with the heard sound and
      * return it. Call once per screen frame while playing.
      */
@@ -3487,6 +3494,21 @@ nonisolated open func thumb(key: String)throws  -> Frame?  {
     uniffi_cutlass_ffi_bindings_fn_method_editor_thumb(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(key),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The stored pictures of the tiles named in `keys`, each with its
+     * name; names not stored yet are left out. One call for a window's
+     * tiles, where one call each stood in line behind the preview.
+     */
+nonisolated open func thumbs(keys: [String])throws  -> [NamedFrame]  {
+    return try  FfiConverterSequenceTypeNamedFrame.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_thumbs(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(keys),uniffiCallStatus
     )
 })
 }
@@ -8306,6 +8328,63 @@ nonisolated public func FfiConverterTypeMaskShapeChoice_lift(_ buf: RustBuffer) 
 #endif
 nonisolated public func FfiConverterTypeMaskShapeChoice_lower(_ value: MaskShapeChoice) -> RustBuffer {
     return FfiConverterTypeMaskShapeChoice.lower(value)
+}
+
+
+/**
+ * A filmstrip tile's picture with the name [`Editor::film`] gave it.
+ */
+nonisolated public struct NamedFrame: Equatable, Hashable {
+    public var key: String
+    public var frame: Frame
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(key: String, frame: Frame) {
+        self.key = key
+        self.frame = frame
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension NamedFrame: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeNamedFrame: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NamedFrame {
+        return
+            try NamedFrame(
+                key: FfiConverterString.read(from: &buf), 
+                frame: FfiConverterTypeFrame.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: NamedFrame, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.key, into: &buf)
+        FfiConverterTypeFrame.write(value.frame, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeNamedFrame_lift(_ buf: RustBuffer) throws -> NamedFrame {
+    return try FfiConverterTypeNamedFrame.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeNamedFrame_lower(_ value: NamedFrame) -> RustBuffer {
+    return FfiConverterTypeNamedFrame.lower(value)
 }
 
 
@@ -13942,6 +14021,31 @@ nonisolated fileprivate struct FfiConverterSequenceTypeMaskShapeChoice: FfiConve
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+nonisolated fileprivate struct FfiConverterSequenceTypeNamedFrame: FfiConverterRustBuffer {
+    typealias SwiftType = [NamedFrame]
+
+    public static func write(_ value: [NamedFrame], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeNamedFrame.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [NamedFrame] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [NamedFrame]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeNamedFrame.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 nonisolated fileprivate struct FfiConverterSequenceTypeNotice: FfiConverterRustBuffer {
     typealias SwiftType = [Notice]
 
@@ -15688,6 +15792,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_thumb() != 28776) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_thumbs() != 30702) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_tick() != 60373) {

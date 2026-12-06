@@ -1745,20 +1745,35 @@ final class EditorModel {
     private func fetchThumbs() {
         guard let editor else { return }
         let tiles = Array(films.values.joined()) + (trimFilm?.tiles ?? [])
-        let wanted = tiles.filter { $0.ready && thumbs[$0.key] == nil && !fetching.contains($0.key) }
-        for tile in wanted {
-            fetching.insert(tile.key)
-            let key = tile.key
+        let shown = tiles.map(\.key)
+        // A read marks the shown tiles as the most recently used.
+        for key in shown { touchThumb(key) }
+        trimThumbs(keeping: Set(shown))
+        var seen = Set<String>()
+        let wanted = tiles.filter { tile in
+            tile.ready && seen.insert(tile.key).inserted && thumbs[tile.key] == nil
+                && !fetching.contains(tile.key)
+        }.map(\.key)
+        if !wanted.isEmpty {
+            fetching.formUnion(wanted)
+            // One call for the window's pictures, where one each stood in
+            // line behind the preview's.
             Task.detached(priority: .utility) {
-                let image = (try? editor.thumb(key: key))??.image
+                let pictures = ((try? editor.thumbs(keys: wanted)) ?? []).compactMap { named in
+                    named.frame.image.map { (named.key, $0) }
+                }
                 await MainActor.run {
-                    self.fetching.remove(key)
-                    if let image { self.thumbs[key] = image }
+                    self.fetching.subtract(wanted)
+                    for (key, image) in pictures {
+                        self.thumbs[key] = image
+                        self.thumbBytes += image.bytesPerRow * image.height - (self.thumbSizes[key] ?? 0)
+                        self.thumbSizes[key] = image.bytesPerRow * image.height
+                        self.touchThumb(key)
+                    }
+                    self.trimThumbs(keeping: Set(shown))
                 }
             }
         }
-        // About 180 KB a tile at the worker's height.
-        if thumbs.count > 300 { thumbs.removeAll() }
         stripRetry?.cancel()
         if tiles.contains(where: { !$0.ready }) || waves.values.contains(where: { !$0.ready }) {
             stripRetry = Task { [weak self] in
@@ -1772,6 +1787,37 @@ final class EditorModel {
 
     /// The half width the strip last drew at, for a retry.
     var lastHalfWidth: Double = 0
+
+    /// Bytes of filmstrip pictures held to draw, past which the least
+    /// recently shown go. Pictures scrolled away stay, so a part of the
+    /// cut visited before shows at once.
+    private static let thumbBudget = 64 << 20
+
+    /// Each held picture's bytes, and the keys from least to most recently
+    /// shown, with their total.
+    private var thumbSizes: [String: Int] = [:]
+    private var thumbOrder: [String: Int] = [:]
+    private var thumbClock = 0
+    private var thumbBytes = 0
+
+    private func touchThumb(_ key: String) {
+        thumbClock += 1
+        thumbOrder[key] = thumbClock
+    }
+
+    /// Drop the least recently shown pictures past the budget, never one
+    /// of `shown`.
+    private func trimThumbs(keeping shown: Set<String>) {
+        guard thumbBytes > Self.thumbBudget else { return }
+        let oldest = thumbSizes.keys.filter { !shown.contains($0) }
+            .sorted { (thumbOrder[$0] ?? 0) < (thumbOrder[$1] ?? 0) }
+        for key in oldest {
+            guard thumbBytes > Self.thumbBudget else { break }
+            thumbBytes -= thumbSizes.removeValue(forKey: key) ?? 0
+            thumbOrder[key] = nil
+            thumbs[key] = nil
+        }
+    }
 
     // MARK: Picture
 

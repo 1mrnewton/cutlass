@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
@@ -65,7 +66,10 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.cutlass_ffi_bindings.ExportOptions
 import uniffi.cutlass_ffi_bindings.ExportProgress
+import uniffi.cutlass_ffi_bindings.ExportQuality
+import uniffi.cutlass_ffi_bindings.exportRates
 import uniffi.cutlass_ffi_bindings.exportSides
 
 /**
@@ -83,9 +87,13 @@ fun ExportSheet(model: EditorModel, name: String, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val sides = remember { exportSides() }
+    val rates = remember { exportRates() }
     val folder = remember { File(context.cacheDir, "exports") }
     val exportRun = remember { ExportSheetRun() }
     var side by remember { mutableStateOf(1080u) }
+    // Frames a second; 0 keeps the project's own.
+    var rate by remember { mutableStateOf(0u) }
+    var quality by remember { mutableStateOf(ExportQuality.RECOMMENDED) }
     var phase by remember { mutableStateOf<ExportSheetPhase>(ExportSheetPhase.Choosing) }
     val busy = phase is ExportSheetPhase.Writing || phase is ExportSheetPhase.Saving
     val busyNow = rememberUpdatedState(busy)
@@ -136,7 +144,7 @@ fun ExportSheet(model: EditorModel, name: String, onDismiss: () -> Unit) {
         }
         removeExportFolder(folder)
         val file = exportFileNamed(folder, name)
-        val chosen = side
+        val options = ExportOptions(shortSide = side, frameRate = rate, quality = quality)
         phase = ExportSheetPhase.Writing(0.0)
         val listener = ExportSheetListener { share ->
             ExportService.progress(context, share)
@@ -157,7 +165,7 @@ fun ExportSheet(model: EditorModel, name: String, onDismiss: () -> Unit) {
             // sheet goes away; only then is the editor handed back.
             val written = try {
                 withContext(Dispatchers.Default) {
-                    runCatching { editor.export(file.path, chosen, listener) }
+                    runCatching { editor.exportWith(file.path, options, listener) }
                 }
             } finally {
                 ExportService.end(context)
@@ -191,7 +199,8 @@ fun ExportSheet(model: EditorModel, name: String, onDismiss: () -> Unit) {
         Box(
             Modifier
                 .fillMaxWidth()
-                .height(280.dp),
+                // As tall as the choices need, never under the progress's height.
+                .heightIn(min = 280.dp),
         ) {
             if (!busy) {
                 Box(
@@ -214,7 +223,12 @@ fun ExportSheet(model: EditorModel, name: String, onDismiss: () -> Unit) {
                     ExportSheetPhase.Choosing -> ExportSheetChoosing(
                         sides = sides,
                         side = side,
-                        choose = { side = it },
+                        chooseSide = { side = it },
+                        rates = rates,
+                        rate = rate,
+                        chooseRate = { rate = it },
+                        quality = quality,
+                        chooseQuality = { quality = it },
                         start = { start() },
                     )
                     is ExportSheetPhase.Writing -> ExportSheetWriting(
@@ -291,7 +305,12 @@ private fun ExportSheetHeader(busy: Boolean, close: () -> Unit) {
 private fun ExportSheetChoosing(
     sides: List<UInt>,
     side: UInt,
-    choose: (UInt) -> Unit,
+    chooseSide: (UInt) -> Unit,
+    rates: List<UInt>,
+    rate: UInt,
+    chooseRate: (UInt) -> Unit,
+    quality: ExportQuality,
+    chooseQuality: (ExportQuality) -> Unit,
     start: () -> Unit,
 ) {
     Column(
@@ -299,15 +318,40 @@ private fun ExportSheetChoosing(
         verticalArrangement = Arrangement.spacedBy(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        ExportSidePicker(sides = sides, chosen = side, choose = choose)
+        ExportOption("Resolution") {
+            ExportSegments(sides.map { it to exportSideLabel(it) }, side, chooseSide)
+        }
+        ExportOption("Frame rate") {
+            ExportSegments(listOf(0u to "Auto") + rates.map { it to "$it" }, rate, chooseRate)
+        }
+        ExportOption("Quality") {
+            ExportSegments(
+                listOf(
+                    ExportQuality.LOWER to "Lower",
+                    ExportQuality.RECOMMENDED to "Recommended",
+                    ExportQuality.HIGHER to "Higher",
+                ),
+                quality,
+                chooseQuality,
+            )
+        }
         Text("H.264 and AAC, saved to Movies", color = Palette.muted, fontSize = 13.sp)
         ExportWideButton("Export", start)
     }
 }
 
-/** The resolutions side by side, the chosen one raised, like a segmented picker. */
+/** A labelled segmented picker. */
 @Composable
-private fun ExportSidePicker(sides: List<UInt>, chosen: UInt, choose: (UInt) -> Unit) {
+private fun ExportOption(title: String, picker: @Composable () -> Unit) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(title, color = Palette.muted, fontSize = 13.sp)
+        picker()
+    }
+}
+
+/** The choices side by side, the chosen one raised, like a segmented picker. */
+@Composable
+private fun <T> ExportSegments(choices: List<Pair<T, String>>, chosen: T, choose: (T) -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -316,19 +360,19 @@ private fun ExportSidePicker(sides: List<UInt>, chosen: UInt, choose: (UInt) -> 
             .padding(2.dp)
             .selectableGroup(),
     ) {
-        for (side in sides) {
-            val on = side == chosen
+        for ((choice, label) in choices) {
+            val on = choice == chosen
             Box(
                 Modifier
                     .weight(1f)
                     .fillMaxHeight()
                     .clip(CircleShape)
                     .background(if (on) Palette.white(0.36) else Palette.raised)
-                    .selectable(selected = on, role = Role.Tab, onClick = { choose(side) }),
+                    .selectable(selected = on, role = Role.Tab, onClick = { choose(choice) }),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    exportSideLabel(side),
+                    label,
                     color = Palette.text,
                     fontSize = 13.sp,
                     fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,

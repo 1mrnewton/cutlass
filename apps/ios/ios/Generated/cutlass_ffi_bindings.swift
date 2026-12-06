@@ -1034,6 +1034,14 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     
     func redo() throws 
     
+    /**
+     * [`Self::detach_preview`], returning once the view is let go and
+     * nothing draws into it: for a view that goes as soon as the caller
+     * returns, as Android's `Surface` does after `surfaceDestroyed`. Waits
+     * for the editor.
+     */
+    func releasePreview() throws 
+    
     func remove(clipId: String) throws 
     
     /**
@@ -1152,6 +1160,15 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
      * Spell the text mask at `index` `text`. One undo step.
      */
     func setMaskText(clipId: String, color: Bool, index: UInt32, text: String) throws 
+    
+    /**
+     * Whether the timeline is sliding under a finger or a fling. While it
+     * is, [`Self::present_frame`] shows a clip's last decoded picture
+     * instead of waiting for a far jump to decode, so the strip's reads do
+     * not stand behind it. Set false when the motion ends, then present
+     * again for the exact picture. Does not wait for the editor.
+     */
+    func setMoving(moving: Bool) throws 
     
     /**
      * Make the picture `opacity` solid, 0 to 1. One undo step.
@@ -2749,6 +2766,20 @@ nonisolated open func redo()throws   {try rustCallWithError(FfiConverterTypeEdit
 }
 }
     
+    /**
+     * [`Self::detach_preview`], returning once the view is let go and
+     * nothing draws into it: for a view that goes as soon as the caller
+     * returns, as Android's `Surface` does after `surfaceDestroyed`. Waits
+     * for the editor.
+     */
+nonisolated open func releasePreview()throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_release_preview(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
 nonisolated open func remove(clipId: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_method_editor_remove(
@@ -3034,6 +3065,22 @@ nonisolated open func setMaskText(clipId: String, color: Bool, index: UInt32, te
         FfiConverterBool.lower(color),
         FfiConverterUInt32.lower(index),
         FfiConverterString.lower(text),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Whether the timeline is sliding under a finger or a fling. While it
+     * is, [`Self::present_frame`] shows a clip's last decoded picture
+     * instead of waiting for a far jump to decode, so the strip's reads do
+     * not stand behind it. Set false when the motion ends, then present
+     * again for the exact picture. Does not wait for the editor.
+     */
+nonisolated open func setMoving(moving: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_moving(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(moving),uniffiCallStatus
     )
 }
 }
@@ -15490,6 +15537,9 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_redo() != 49063) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_release_preview() != 30291) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_remove() != 65039) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -15551,6 +15601,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_mask_text() != 63790) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_moving() != 23606) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_opacity() != 19016) {

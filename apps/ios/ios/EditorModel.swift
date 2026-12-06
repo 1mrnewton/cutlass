@@ -265,9 +265,13 @@ final class EditorModel {
     /// Let the strip slide on after a swipe let go at `velocity` points a
     /// second, finger right being back in time. Rust steps the slowing.
     func coast(from velocity: Double) {
-        stopCoast()
+        coasting?.cancel()
+        coasting = nil
         var speed = flingStart(velocity: velocity)
-        guard speed != 0 else { return }
+        guard speed != 0 else {
+            stopMoving()
+            return
+        }
         coasting = Task { [weak self] in
             let beat = Duration.microseconds(16_667)
             var last = ContinuousClock.now
@@ -284,8 +288,11 @@ final class EditorModel {
                 speed = step.velocity
                 let target = playheadUs - Int64(step.distance / pixelSize)
                 seek(target)
-                if target <= 0 || target >= durationUs { return }
+                if target <= 0 || target >= durationUs { break }
             }
+            guard let self, !Task.isCancelled else { return }
+            coasting = nil
+            stopMoving()
         }
     }
 
@@ -322,6 +329,28 @@ final class EditorModel {
     func stopCoast() {
         coasting?.cancel()
         coasting = nil
+        stopMoving()
+    }
+
+    /// Whether Rust was told the timeline is sliding under a finger or a fling.
+    private var moving = false
+
+    /// The timeline starts sliding under a finger: until `stopMoving`, the
+    /// preview shows a clip's last decoded picture instead of waiting for a
+    /// far jump to decode, so the strip's ruler and filmstrips, read on the
+    /// same Rust thread, keep up with a fast swipe.
+    func startMoving() {
+        guard !moving else { return }
+        moving = true
+        rust?.post { try? $0.editor.setMoving(moving: true) }
+    }
+
+    /// The slide ended: the preview waits for the exact picture again.
+    func stopMoving() {
+        guard moving else { return }
+        moving = false
+        rust?.post { try? $0.editor.setMoving(moving: false) }
+        draw()
     }
 
     func togglePlay() {

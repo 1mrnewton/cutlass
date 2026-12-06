@@ -128,6 +128,9 @@ sealed interface Panel {
     data object Crop : Panel
     data object ChromaKey : Panel
     data object Stabilize : Panel
+    data object Enhance : Panel
+    data object Relight : Panel
+    data object Reframe : Panel
     data object ClipEffects : Panel
     data object EffectSettings : Panel
     data object Transitions : Panel
@@ -192,6 +195,9 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
     if (Bench.on) {
         val view = LocalView.current
         LaunchedEffect(model) { Bench.run(model, view) { panel = it } }
+    }
+    if (AIBench.on) {
+        LaunchedEffect(model) { AIBench.run(model) }
     }
     // System back steps out one layer at a time: the open panel, then the
     // selection, then a sub bar. Only then does it leave for the projects.
@@ -335,6 +341,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
         }
         Column(Modifier.align(Alignment.TopCenter), horizontalAlignment = Alignment.CenterHorizontally) {
             SpeechBanner(model)
+            AIBanner(model)
             NoticeBanner(model, Modifier)
         }
     }
@@ -343,6 +350,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
     if (model.askSpeechModel) {
         SpeechModelQuestion(model)
     }
+    AIModelQuestion(model)
     if (exporting) {
         ExportSheet(model = model, name = project.name, onDismiss = { exporting = false })
     }
@@ -595,6 +603,9 @@ private fun Bottom(
             panel == Panel.Crop && selection != null -> CropPanel(model, done)
             panel == Panel.ChromaKey && selection != null -> key(selection.id) { ChromaPanel(model, selection.id, done) }
             panel == Panel.Stabilize && selection != null -> key(selection.id) { StabilizePanel(model, selection.id, done) }
+            panel == Panel.Enhance && selection != null -> key(selection.id) { EnhancePanel(model, selection.id, done) }
+            panel == Panel.Relight && selection != null -> key(selection.id) { RelightPanel(model, selection.id, done) }
+            panel == Panel.Reframe && selection != null -> key(selection.id) { ReframePanel(model, selection.id, done) }
             panel == Panel.ClipEffects && selection != null -> key(selection.id) {
                 EffectsPanel(model, done, title = "Effects", pick = model::addClipEffect)
             }
@@ -676,6 +687,10 @@ private fun useTool(
         ToolKind.REPLACE -> pick(if (model.selectionBar == ToolBar.AUDIO_CLIP) Pick.REPLACE_SOUND else Pick.REPLACE)
         ToolKind.CHROMA_KEY -> setPanel(Panel.ChromaKey)
         ToolKind.STABILIZE -> setPanel(Panel.Stabilize)
+        ToolKind.ENHANCE -> setPanel(Panel.Enhance)
+        ToolKind.RELIGHT -> setPanel(Panel.Relight)
+        ToolKind.AUTO_REFRAME -> setPanel(Panel.Reframe)
+        ToolKind.AUTO_BEATS -> model.autoBeats()
         ToolKind.ADD_OVERLAY -> pick(Pick.OVERLAY)
         ToolKind.IMPORT_SOUND -> pick(Pick.SOUND)
         ToolKind.VIDEO_EFFECTS -> setPanel(Panel.Effects)
@@ -849,6 +864,10 @@ val ToolKind.icon: String
         ToolKind.EFFECT_SETTINGS -> "settings"
         ToolKind.CHROMA_KEY -> "chromaKey"
         ToolKind.STABILIZE -> "stabilize"
+        ToolKind.ENHANCE -> "enhance"
+        ToolKind.RELIGHT -> "relight"
+        ToolKind.AUTO_REFRAME -> "autoReframe"
+        ToolKind.AUTO_BEATS -> "autoBeats"
         ToolKind.TEMPLATE, ToolKind.TEMPLATE_MARK -> "templates"
         ToolKind.COMPOUND -> "compound"
         ToolKind.OPEN_COMPOUND -> "openCompound"

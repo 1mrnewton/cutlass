@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use cutlass_engine::Thumb;
+use cutlass_export::{on_black, shrink};
 use cutlass_model::{COVER_FILE, Cover, Draft, Micros};
 use cutlass_playback::FrameCache;
 use cutlass_renderer_software::SoftwareDevice;
@@ -396,74 +397,6 @@ fn draw_strip(
             return;
         }
     }
-}
-
-/// A straight-alpha still laid on black, as the JPEG cover is, and shrunk
-/// to at most `rows` rows.
-pub(super) fn on_black(width: u32, height: u32, mut rgba: Vec<u8>, rows: u32) -> Option<Thumb> {
-    for pixel in rgba.as_chunks_mut::<4>().0 {
-        let alpha = u32::from(pixel[3]);
-        for channel in &mut pixel[..3] {
-            *channel = (u32::from(*channel) * alpha / 255) as u8;
-        }
-        pixel[3] = 255;
-    }
-    shrink(width, height, &rgba, rows)
-}
-
-/// `rgba`, `width` by `height`, averaged down to `rows` rows with its
-/// shape kept. A picture no taller is copied.
-pub(super) fn shrink(width: u32, height: u32, rgba: &[u8], rows: u32) -> Option<Thumb> {
-    if width == 0 || height == 0 || rgba.len() != width as usize * height as usize * 4 {
-        return None;
-    }
-    if height <= rows {
-        return Some(Thumb {
-            width,
-            height,
-            rgba: rgba.to_vec(),
-        });
-    }
-    let out_h = rows.max(1);
-    let out_w = u32::try_from(
-        (u64::from(width) * u64::from(out_h) + u64::from(height) / 2) / u64::from(height),
-    )
-    .ok()?
-    .max(1);
-    let mut out = Vec::with_capacity(out_w as usize * out_h as usize * 4);
-    for y in 0..out_h {
-        let y0 = (u64::from(y) * u64::from(height) / u64::from(out_h)) as usize;
-        let y1 = ((u64::from(y + 1) * u64::from(height) / u64::from(out_h)) as usize).max(y0 + 1);
-        for x in 0..out_w {
-            let x0 = (u64::from(x) * u64::from(width) / u64::from(out_w)) as usize;
-            let x1 =
-                ((u64::from(x + 1) * u64::from(width) / u64::from(out_w)) as usize).max(x0 + 1);
-            let mut sum = [0_u32; 4];
-            for row in y0..y1 {
-                let line = row * width as usize * 4;
-                for column in x0..x1 {
-                    let at = line + column * 4;
-                    for (channel, total) in sum.iter_mut().enumerate() {
-                        *total += u32::from(rgba[at + channel]);
-                    }
-                }
-            }
-            let count = ((y1 - y0) * (x1 - x0)) as u32;
-            for total in sum {
-                out.push(((total + count / 2) / count) as u8);
-            }
-        }
-    }
-    Some(Thumb {
-        width: out_w,
-        height: out_h,
-        rgba: out,
-    })
-}
-
-/// `picture` as a JPEG file, as the shared cover is written.
-pub(super) fn jpeg(picture: &Thumb) -> Result<Vec<u8>, ShellError> {
-    cutlass_export::picture_jpeg(picture).map_err(export_failure)
 }
 
 #[cfg(test)]

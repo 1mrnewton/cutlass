@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import os
 import SwiftUI
 
 /// The AI tools tried on the phone without a hand on it, for Debug builds.
@@ -26,6 +27,20 @@ enum AIBench {
         }
         return arguments[at + 1].split(separator: ",").map(String.init)
     }()
+
+    /// `-cutlassAIModels denoise,depth` benches only those models.
+    static let only: [String]? = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let at = arguments.firstIndex(of: "-cutlassAIModels"), at + 1 < arguments.count else {
+            return nil
+        }
+        return arguments[at + 1].split(separator: ",").map(String.init)
+    }()
+
+    /// What the system still lets the app take before it is stopped.
+    static var headroom: String {
+        "\(os_proc_available_memory() / 1_048_576) MB free"
+    }
 
     static let projectName = "AI test enhance"
 
@@ -86,8 +101,10 @@ enum AIBench {
     ]
 
     private static func bench(_ root: String) async {
-        for (kind, width, height, gpuRuns, cpuRuns) in benches {
+        for (kind, width, height, gpuRuns, cpuRuns) in benches
+        where only.map({ $0.contains("\(kind)") }) ?? true {
             for gpu in [true, false] {
+                say("bench \(kind) on the \(gpu ? "GPU" : "CPU") at \(width)x\(height): \(headroom)")
                 let line = await Task.detached {
                     do {
                         return try aiBench(
@@ -97,7 +114,7 @@ enum AIBench {
                         return "\(kind) on the \(gpu ? "GPU" : "CPU"): \(error)"
                     }
                 }.value
-                say("bench " + line)
+                say("bench " + line + ", then \(headroom)")
             }
         }
     }

@@ -36,7 +36,7 @@ import uniffi.cutlass_ffi_bindings.renameProject
  * - `tools`: brings in `ai-clip.mp4` and `ai-song.wav` from the app's
  *   external `ai` folder when the project has no clip yet, then runs each
  *   tool on them through the same calls the panels make, and reads back
- *   what landed.
+ *   what landed. `cutlassAISkip enhance,denoise` leaves those tools out.
  *
  * Every line goes to the `cutlass-ai-bench` log tag. The app is left open
  * on the project.
@@ -47,6 +47,7 @@ object AIBench {
 
     private var steps: List<String>? = null
     private var only: List<String>? = null
+    private var skip: List<String> = emptyList()
     private var media: File? = null
     private var memory: ActivityManager? = null
 
@@ -56,6 +57,7 @@ object AIBench {
         if (!BuildConfig.BENCH || intent == null) return
         steps = intent.getStringExtra("cutlassAI")?.split(',')?.map { it.trim() } ?: return
         only = intent.getStringExtra("cutlassAIModels")?.split(',')?.map { it.trim() }
+        skip = intent.getStringExtra("cutlassAISkip")?.split(',')?.map { it.trim() }.orEmpty()
         media = context.getExternalFilesDir("ai")
         memory = context.getSystemService(ActivityManager::class.java)
         say("asked: steps=$steps only=$only media=$media")
@@ -185,12 +187,13 @@ object AIBench {
             settle(model, "off $tool")
         }
         // A stopped job changes nothing.
-        model.setCopyLevel(video, CopyTool.ENHANCE, 2)
+        model.setCopyLevel(video, CopyTool.DEFLICKER, 1)
         delay(3000)
         model.stopAI()
-        settle(model, "stopped enhance UHD")
+        settle(model, "stopped deflicker")
         say("after stop: ${levels()}")
         for ((tool, level) in listOf(CopyTool.DEFLICKER to 1L, CopyTool.DENOISE to 1L, CopyTool.INTERPOLATE to 60L, CopyTool.ENHANCE to 1L)) {
+            if (tool.name.lowercase() in skip) continue
             model.setCopyLevel(video, tool, level)
             settle(model, "$tool $level")
             say("levels: ${levels()}")

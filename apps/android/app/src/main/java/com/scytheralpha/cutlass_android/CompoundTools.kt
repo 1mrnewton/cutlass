@@ -44,9 +44,7 @@ fun EditorModel.deletePicked() {
 fun EditorModel.duplicatePicked() {
     val list = picked
     if (list.isNullOrEmpty()) return say("Pick clips to duplicate")
-    var copies: List<String>? = null
-    edit { copies = it.duplicateClips(list) }
-    copies?.let { picked = it }
+    edit(then = { copies: List<String> -> picked = copies }) { it.duplicateClips(list) }
 }
 
 // Compound clips
@@ -62,13 +60,11 @@ val EditorModel.compoundDepth: Int
 fun EditorModel.compoundPicked() {
     val list = picked
     if (list.isNullOrEmpty()) return say("Pick clips to put together")
-    var made: String? = null
-    edit { made = it.createCompound(list) }
-    made?.let {
+    edit(then = { made: String ->
         picked = null
-        selectedClip = it
+        selectedClip = made
         say("Compound clip made")
-    }
+    }) { it.createCompound(list) }
 }
 
 /** Edit inside the selected compound clip. */
@@ -84,14 +80,10 @@ fun EditorModel.openCompound() {
 fun EditorModel.leaveCompound() {
     pause()
     selectedClip = null
-    var back: String? = null
-    var playhead: Long? = null
-    edit {
-        back = it.closeCompound()
-        playhead = runCatching { it.playheadUs() }.getOrNull()
-    }
-    playhead?.let(::seek)
-    back?.let { selectedClip = it }
+    edit(then = { left: Pair<String, Long?> ->
+        left.second?.let(::seek)
+        selectedClip = left.first
+    }) { it.closeCompound() to runCatching { it.playheadUs() }.getOrNull() }
 }
 
 /** Put the selected compound clip's clips back on the timeline. */

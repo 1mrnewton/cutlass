@@ -889,16 +889,23 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
 
     fun show(error: Throwable) = say(error.message ?: error.toString())
 
-    /** Run one edit, save the project, and redraw. A refusal shows its reason and leaves the project as it was. */
-    internal fun edit(save: Boolean = true, change: (Editor) -> Unit) {
+    /**
+     * Run one edit, save the project, and redraw, then hand `then` what the
+     * edit returned. A refusal shows its reason, leaves the project as it
+     * was, and skips `then`. The same shape as the queued edit, so callers
+     * read results in `then`, never from state set inside `change`.
+     */
+    internal fun <T> edit(save: Boolean = true, then: (T) -> Unit = {}, change: (Editor) -> T) {
         val editor = editor ?: return
-        try {
-            change(editor)
-            if (save) editor.save()
+        val result = try {
+            change(editor).also { if (save) editor.save() }
         } catch (error: Exception) {
             show(error)
+            reload()
+            return
         }
         reload()
+        then(result)
     }
 
     private fun reload() {

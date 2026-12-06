@@ -477,7 +477,7 @@ private fun curvePlace(point: CurvePoint, rect: Rect): Offset = Offset(
     rect.bottom - curveHeight(point.y).toFloat() * rect.height,
 )
 
-/** The curve's line, sampled in Rust so it bends as the log scale bends it. */
+/** The curve's line, from Rust: an S between points, level at each. */
 private fun curvePath(points: List<CurvePoint>, rect: Rect): Path = Path().apply {
     curveLine(points).forEachIndexed { index, step ->
         val x = rect.left + step.x.toFloat() * rect.width

@@ -74,8 +74,8 @@ pub fn curve_height(speed: f64) -> f64 {
 }
 
 /// The line the curve graph draws: `x` along, and `y` the height up the
-/// graph, 0 to 1. It passes every point and bends between them as the log
-/// scale bends a straight change of speed.
+/// graph, 0 to 1. It passes every point and eases between them, level at
+/// each.
 #[uniffi::export]
 #[must_use]
 pub fn curve_line(points: Vec<CurvePoint>) -> Vec<CurvePoint> {

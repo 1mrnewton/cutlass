@@ -15125,8 +15125,8 @@ nonisolated public func curveHeight(speed: Double) -> Double  {
 }
 /**
  * The line the curve graph draws: `x` along, and `y` the height up the
- * graph, 0 to 1. It passes every point and bends between them as the log
- * scale bends a straight change of speed.
+ * graph, 0 to 1. It passes every point and eases between them, level at
+ * each.
  */
 nonisolated public func curveLine(points: [CurvePoint]) -> [CurvePoint]  {
     return try!  FfiConverterSequenceTypeCurvePoint.lift(try! rustCall() {
@@ -15444,7 +15444,7 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_func_curve_height() != 44343) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_func_curve_line() != 2038) {
+    if (uniffi_cutlass_ffi_bindings_checksum_func_curve_line() != 4580) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_curve_point_near() != 3656) {

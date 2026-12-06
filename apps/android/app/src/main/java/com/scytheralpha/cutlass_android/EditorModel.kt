@@ -1415,8 +1415,15 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         val reach = (halfWidth / pixelSize).toLong()
         val from = playheadUs - reach
         val to = playheadUs + reach
+        // A screen's margin each side, so the next window is read before the
+        // strip reaches the edge of this one; the window starts no earlier
+        // than zero, so near the start it is not read again every frame.
         stripWindow?.let { window ->
-            if (window.pixelSize == pixelSize && window.edit == edits && window.from <= from && window.to >= to) return
+            if (window.pixelSize == pixelSize && window.edit == edits &&
+                window.from <= (from - reach).coerceAtLeast(0) && window.to >= to + reach
+            ) {
+                return
+            }
         }
         val wideFrom = (playheadUs - 3 * reach).coerceAtLeast(0)
         val wideTo = playheadUs + 3 * reach

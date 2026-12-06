@@ -36,7 +36,7 @@ import kotlin.random.Random
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
-import uniffi.cutlass_ffi_bindings.Editor
+import uniffi.cutlass_ffi_bindings.EditorInterface
 import uniffi.cutlass_ffi_bindings.Lane
 import uniffi.cutlass_ffi_bindings.Stage
 import uniffi.cutlass_ffi_bindings.createProject
@@ -490,7 +490,7 @@ object Bench {
         delay(500)
     }
 
-    private fun mainClips(editor: Editor) = editor.snapshot().lanes.first { it.main }.clips
+    private fun mainClips(editor: EditorInterface) = editor.snapshot().lanes.first { it.main }.clips
 
     // Helpers
 
@@ -582,10 +582,10 @@ object Bench {
     }
 
     /** Ask Rust on the model's queue and wait here without holding the main thread. */
-    private suspend fun <T> ask(model: EditorModel, work: (Editor) -> T): Result<T> =
+    private suspend fun <T> ask(model: EditorModel, work: (EditorInterface) -> T): Result<T> =
         suspendCancellableCoroutine { going ->
             val rust = model.rust
-            if (rust == null) going.resume(Result.failure(IllegalStateException("closed"))) else rust.send(work) { going.resume(it) }
+            if (rust == null) going.resume(Result.failure(IllegalStateException("closed"))) else rust.send({ work(it.editor) }) { going.resume(it) }
         }
 
     // Rust's timings

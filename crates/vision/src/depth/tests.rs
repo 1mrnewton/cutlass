@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Instant;
 
 use super::*;
@@ -7,7 +7,7 @@ use crate::made_up::{Made, gpu_or_skip, made_up};
 const REQUIRE: &str = "CUTLASS_REQUIRE_DEPTH_MODEL";
 
 fn local_models() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../local-files/models/relight")
+    crate::matte_frame::real::models("relight")
 }
 
 fn scratch(name: &str) -> PathBuf {
@@ -296,7 +296,9 @@ fn depth_1080p_on_the_cpu() {
 
 /// Where a 1080p frame's time goes on the GPU at `DEPTH_PROFILE_SIDE`
 /// (default 280), by kind of operation, each waited for; and the run
-/// unwaited, recorded against submitted and finished.
+/// unwaited, recorded against submitted and finished. `DEPTH_PROFILE_HALF`
+/// keeps the maps in f16, as the model runs where the GPU is trusted with
+/// half.
 #[test]
 #[ignore = "a profile on made-up weights; run with --release --ignored --nocapture"]
 fn depth_profile_on_the_gpu() {
@@ -316,9 +318,20 @@ fn depth_profile_on_the_gpu() {
     let rgb = frame(1920, 1080);
     let values = scaled(&image(1920, 1080, &rgb), h, w);
     let shape = Shape::image(h, w, 3);
-    let mut plain = Place::graph(&gpu, Half::NONE);
+    let half = if std::env::var_os("DEPTH_PROFILE_HALF").is_some() {
+        Half::STORE
+    } else {
+        Half::NONE
+    };
+    eprintln!(
+        "{}, maps in {}",
+        gpu.name(),
+        if half.store { "f16" } else { "f32" }
+    );
+    let mut plain = Place::graph(&gpu, half);
     let net = Net::new(&mut plain, &weights).unwrap();
     for _ in 0..4 {
+        let before = plain.dispatches();
         let started = Instant::now();
         let x = plain.tensor(&values, shape).unwrap();
         let depth = net.forward(&mut plain, &x).unwrap();
@@ -327,11 +340,12 @@ fn depth_profile_on_the_gpu() {
         let submitted = started.elapsed();
         plain.read(&depth).unwrap();
         eprintln!(
-            "{h}x{w}: recorded in {recorded:?}, submitted in {submitted:?}, ran in {:?}",
+            "{h}x{w}: {} dispatches recorded in {recorded:?}, submitted in {submitted:?}, ran in {:?}",
+            plain.dispatches() - before,
             started.elapsed()
         );
     }
-    let mut graph = Place::graph(&gpu, Half::NONE);
+    let mut graph = Place::graph(&gpu, half);
     let sync = graph.tensor(&[0.0], Shape::image(1, 1, 1)).unwrap();
     let mut b = Timed {
         b: &mut graph,

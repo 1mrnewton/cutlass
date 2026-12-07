@@ -752,6 +752,9 @@ fn time_a_720p_convolution() {
     } else {
         GpuGraph::new(Arc::clone(&gpu))
     };
+    if std::env::var_os("STORE_HALF").is_some() {
+        b = b.storing_half();
+    }
     let post = Post {
         act: Act::Prelu,
         slopes: Some(noise(64, 3)),
@@ -789,8 +792,25 @@ fn time_a_720p_convolution() {
 #[ignore = "a timing, not a check"]
 fn time_attention_products() {
     let Some(gpu) = gpu() else { return };
+    if let Ok(mali) = std::env::var("CUTLASS_MALI") {
+        gpu.mali
+            .store(mali == "1", std::sync::atomic::Ordering::Relaxed);
+    }
     let mut b = GpuGraph::new(Arc::clone(&gpu));
-    for (batch, m, n, k) in [(1, 1167, 28_736, 256), (4, 2048, 4096, 96)] {
+    if std::env::var_os("STORE_HALF").is_some() {
+        b = b.storing_half();
+    }
+    let only = std::env::var("CUTLASS_PRODUCTS_M").ok();
+    for (batch, m, n, k) in [
+        (1, 1167, 28_736, 256),
+        (4, 2048, 4096, 96),
+        // Depth Anything's heads at 518 by 924, and Beat This!'s.
+        (6, 2442, 2442, 64),
+        (4, 1500, 1500, 32),
+    ] {
+        if only.as_ref().is_some_and(|o| *o != m.to_string()) {
+            continue;
+        }
         let q = b
             .tensor(&noise(batch * m * k, 1), Shape::new(1, batch, m, k))
             .unwrap();
@@ -857,7 +877,20 @@ fn time_transformer_linears() {
     } else {
         GpuGraph::new(Arc::clone(&gpu))
     };
+    if std::env::var_os("STORE_HALF").is_some() {
+        b = b.storing_half();
+    }
+    let only = std::env::var("CUTLASS_LINEARS_ROWS").ok();
     for (rows, inputs, outputs) in [
+        // Depth Anything's at 518 by 924.
+        (2443, 384, 1536),
+        (2443, 1536, 384),
+        (2443, 384, 1152),
+        (2443, 384, 384),
+        // Beat This!'s.
+        (1500, 128, 384),
+        (1500, 128, 512),
+        (1500, 512, 128),
         (17_689, 128, 512),
         (17_689, 512, 128),
         (4096, 320, 1280),
@@ -878,6 +911,9 @@ fn time_transformer_linears() {
         (37249, 96, 96),
         (37249, 96, 288),
     ] {
+        if only.as_ref().is_some_and(|r| *r != rows.to_string()) {
+            continue;
+        }
         let spec = ConvSpec::square(inputs, outputs, 1, 1, 0);
         let conv = b
             .conv_weights(
@@ -890,21 +926,25 @@ fn time_transformer_linears() {
         let x = b
             .tensor(&noise(rows * inputs, 4), Shape::rows(rows, inputs))
             .unwrap();
-        let mut y = b.conv(&conv, &x, None).unwrap();
-        b.read(&y).unwrap();
-        let runs = 16;
-        let start = std::time::Instant::now();
-        for _ in 0..runs {
-            y = b.conv(&conv, &x, None).unwrap();
+        for linear4 in [false, true] {
+            b.linear4 = linear4;
+            let mut y = b.conv(&conv, &x, None).unwrap();
+            b.read(&y).unwrap();
+            let runs = 16;
+            let start = std::time::Instant::now();
+            for _ in 0..runs {
+                y = b.conv(&conv, &x, None).unwrap();
+            }
+            b.read(&y).unwrap();
+            let each = start.elapsed().as_secs_f64() / f64::from(runs);
+            let flops = 2.0 * (rows * inputs * outputs) as f64;
+            eprintln!(
+                "{rows} x {inputs} to {outputs}{}: {:.3} ms, {:.2} TFLOP/s",
+                if linear4 { " as linear4" } else { "" },
+                each * 1e3,
+                flops / each / 1e12
+            );
         }
-        b.read(&y).unwrap();
-        let each = start.elapsed().as_secs_f64() / f64::from(runs);
-        let flops = 2.0 * (rows * inputs * outputs) as f64;
-        eprintln!(
-            "{rows} x {inputs} to {outputs}: {:.3} ms, {:.2} TFLOP/s",
-            each * 1e3,
-            flops / each / 1e12
-        );
     }
 }
 
@@ -1167,6 +1207,11 @@ fn attention_matches_the_cpu() {
 #[ignore = "timing"]
 fn time_attention() {
     let Some(gpu) = gpu() else { return };
+    // CUTLASS_MALI=1 or 0 runs the products as on a Mali GPU or not.
+    if let Ok(mali) = std::env::var("CUTLASS_MALI") {
+        gpu.mali
+            .store(mali == "1", std::sync::atomic::Ordering::Relaxed);
+    }
     // (windows, heads, queries, keys, width, extras)
     let cases = [
         (1, 6, 1369, 1369, 64, 0),
@@ -1192,8 +1237,17 @@ fn time_attention() {
         (1, 1, 4, 16_400, 256, 0),
     ];
     let only = std::env::var("CUTLASS_ATTENTION_WIDTH").ok();
+    let only_queries = std::env::var("CUTLASS_ATTENTION_QUERIES").ok();
+    let rounds = std::env::var("CUTLASS_ATTENTION_ROUNDS")
+        .ok()
+        .and_then(|r| r.parse().ok())
+        .unwrap_or(11);
     for (windows, heads, queries, keys, width, extras) in cases {
-        if only.as_ref().is_some_and(|w| *w != width.to_string()) {
+        if only.as_ref().is_some_and(|w| *w != width.to_string())
+            || only_queries
+                .as_ref()
+                .is_some_and(|q| *q != queries.to_string())
+        {
             continue;
         }
         let q_shape = Shape::new(windows, heads, queries, width);
@@ -1215,7 +1269,7 @@ fn time_attention() {
             .tensor(&mask, Shape::new(windows, 1, queries, keys))
             .unwrap();
         let maps = [&bias, &mask];
-        let tiled = super::tiled_for(width, queries, extras);
+        let tiled = super::tiled_for(width, queries, extras, super::gpu_is_mali(&gpu));
         let one = super::ATTENTION_WIDTHS.iter().position(|&w| w == width);
         let repeats = if queries * keys * width > 1 << 28 {
             3
@@ -1225,7 +1279,7 @@ fn time_attention() {
         // In tiles and in passes as a GPU without subgroups runs them.
         let mut plain = GpuGraph::without_subgroups(Arc::clone(&gpu));
         let mut best = [std::time::Duration::MAX; 7];
-        for round in 0..11 {
+        for round in 0..rounds {
             for (way, best) in best.iter_mut().enumerate() {
                 if ((way == 2 || way == 5) && tiled.is_none())
                     || (way == 3 && one.is_none())
@@ -1549,6 +1603,9 @@ fn time_lama_convolutions() {
     } else {
         GpuGraph::new(Arc::clone(&gpu))
     };
+    if std::env::var_os("STORE_HALF").is_some() {
+        b = b.storing_half();
+    }
     // (name, height, width, spec), the input already padded.
     let layers = [
         (
@@ -1642,4 +1699,114 @@ fn releasing_frees_the_kept_buffers_and_the_next_run_makes_its_own() {
     assert!(freed > 0);
     assert_eq!(gpu.pool.kept(), 0);
     assert!(run().iter().all(|&v| v == 2.0));
+}
+
+/// Linear layers over rows run as on a Mali GPU make what the CPU makes:
+/// bias, activation and a residual, rows not a whole four, and maps kept
+/// in f32 and in f16.
+#[test]
+fn linear_layers_as_on_a_mali_gpu_match_the_cpu() {
+    let Some(gpu) = gpu() else { return };
+    for (rows, inputs, outputs) in [(1, 4, 4), (7, 12, 8), (61, 64, 36), (130, 384, 128)] {
+        let spec = ConvSpec::square(inputs, outputs, 1, 1, 0);
+        let weight = noise(spec.weights(), 1);
+        let bias = noise(outputs, 2);
+        let x = noise(rows * inputs, 3);
+        let residual = noise(rows * outputs, 4);
+        fn run<B: Backend>(
+            b: &mut B,
+            spec: ConvSpec,
+            (weight, bias, x, residual): (&[f32], &[f32], &[f32], &[f32]),
+        ) -> Vec<f32> {
+            let conv = b
+                .conv_weights(spec, weight, Some(bias), Post::act(Act::Gelu))
+                .unwrap();
+            let x = b
+                .tensor(x, Shape::rows(x.len() / spec.inputs, spec.inputs))
+                .unwrap();
+            let r = b
+                .tensor(
+                    residual,
+                    Shape::rows(residual.len() / spec.outputs, spec.outputs),
+                )
+                .unwrap();
+            let y = b.conv(&conv, &x, Some(&r)).unwrap();
+            b.read(&y).unwrap()
+        }
+        let maps = (&weight[..], &bias[..], &x[..], &residual[..]);
+        let want = run(&mut Cpu, spec, maps);
+        let mut b = GpuGraph::new(Arc::clone(&gpu)).linear4(true);
+        let got = run(&mut b, spec, maps);
+        assert!(
+            worst(&got, &want) < 1e-5,
+            "{rows}x{inputs}->{outputs}: {}",
+            worst(&got, &want)
+        );
+        let mut b = GpuGraph::new(Arc::clone(&gpu)).storing_half().linear4(true);
+        let got = run(&mut b, spec, maps);
+        assert!(
+            worst(&got, &want) < HALF_STORED,
+            "{rows}x{inputs}->{outputs} in f16: {}",
+            worst(&got, &want)
+        );
+    }
+}
+
+/// Products run as on a Mali GPU make what the CPU makes: `b` as it is and
+/// transposed, batches, rows not a whole four, maps in f32 and in f16.
+#[test]
+fn products_as_on_a_mali_gpu_match_the_cpu() {
+    let Some(gpu) = gpu() else { return };
+    gpu.mali.store(true, std::sync::atomic::Ordering::Relaxed);
+    for (batch, m, n, k) in [
+        (1, 1, 4, 4),
+        (3, 7, 8, 12),
+        (6, 61, 36, 64),
+        (2, 130, 128, 32),
+        // Rows not on whole fours, which run as elsewhere.
+        (2, 33, 13, 7),
+        (3, 66, 61, 64),
+        (1, 9, 32, 41),
+    ] {
+        for transposed in [false, true] {
+            let a = noise(batch * m * k, 1);
+            let b_values = noise(batch * n * k, 2);
+            let b_shape = if transposed {
+                Shape::new(1, batch, n, k)
+            } else {
+                Shape::new(1, batch, k, n)
+            };
+            fn run<B: Backend>(
+                b: &mut B,
+                (a, a_shape): (&[f32], Shape),
+                (values, shape): (&[f32], Shape),
+                transposed: bool,
+            ) -> Vec<f32> {
+                let a = b.tensor(a, a_shape).unwrap();
+                let other = b.tensor(values, shape).unwrap();
+                let c = b.matmul(&a, &other, transposed).unwrap();
+                b.read(&c).unwrap()
+            }
+            let a_in = (&a[..], Shape::new(1, batch, m, k));
+            let b_in = (&b_values[..], b_shape);
+            let want = run(&mut Cpu, a_in, b_in, transposed);
+            let got = run(&mut GpuGraph::new(Arc::clone(&gpu)), a_in, b_in, transposed);
+            assert!(
+                worst(&got, &want) < 1e-5,
+                "{batch}x{m}x{n}x{k} {transposed}: {}",
+                worst(&got, &want)
+            );
+            let got = run(
+                &mut GpuGraph::new(Arc::clone(&gpu)).storing_half(),
+                a_in,
+                b_in,
+                transposed,
+            );
+            assert!(
+                worst(&got, &want) < HALF_STORED,
+                "{batch}x{m}x{n}x{k} {transposed} in f16: {}",
+                worst(&got, &want)
+            );
+        }
+    }
 }

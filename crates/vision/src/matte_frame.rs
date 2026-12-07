@@ -85,8 +85,12 @@ pub(crate) mod real {
     }
 
     /// `local-files/models/<name>` beside the repository, found from any
-    /// checkout, a worktree under `.claude/worktrees` too.
+    /// checkout, a worktree under `.claude/worktrees` too; or
+    /// `$CUTLASS_LOCAL_MODELS/<name>`, as on a phone the tests are pushed to.
     pub(crate) fn models(name: &str) -> PathBuf {
+        if let Some(dir) = std::env::var_os("CUTLASS_LOCAL_MODELS") {
+            return PathBuf::from(dir).join(name);
+        }
         let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         here.ancestors()
             .map(|dir| dir.join("local-files"))

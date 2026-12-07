@@ -232,7 +232,7 @@ pub(crate) fn follow_packed(
 /// One step of `follower` on frame `k`, with `prompt` when the frame was
 /// picked. A pick's plain brush strokes paint the answer exactly, and the
 /// painted answer is given back so the follower carries it on.
-fn prompted_step(
+pub(crate) fn prompted_step(
     follower: &mut dyn Follower,
     image: &Image<'_>,
     prompt: Option<&PickPrompt>,
@@ -287,7 +287,7 @@ fn prompted_step(
 
 /// A pick, ready for the follower: the frame's clicks and strokes, in
 /// unit coordinates until the frame's size is known.
-struct PickPrompt {
+pub(crate) struct PickPrompt {
     pick: Pick,
 }
 
@@ -401,7 +401,7 @@ fn distance_to_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
 /// Each pick's frame index among frames starting at `times`: the one
 /// showing at its source time. In order; two picks on one frame keep the
 /// later.
-fn picked_frames(picks: &[Pick], times: &[Micros]) -> Vec<(usize, PickPrompt)> {
+pub(crate) fn picked_frames(picks: &[Pick], times: &[Micros]) -> Vec<(usize, PickPrompt)> {
     let mut out: Vec<(usize, PickPrompt)> = Vec::new();
     if times.is_empty() {
         return out;

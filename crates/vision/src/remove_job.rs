@@ -47,7 +47,8 @@ use cutlass_model::TimeRange;
 use cutlass_motion::{Backdrop, Gray, Plane, align, shrink};
 use cutlass_store::removed_file;
 use image::codecs::png::PngEncoder;
-use image::{ExtendedColorType, ImageEncoder};
+use image::imageops::{self, FilterType};
+use image::{ExtendedColorType, GrayImage, ImageEncoder};
 
 use crate::matte_job::{follow_packed, lost, matte_times, open_frames, read_rgb};
 use crate::{EnhanceJobError, Follower, Image, Inpainter, VisionError};
@@ -536,6 +537,17 @@ pub(crate) fn remove_with(
 ) -> Result<PathBuf, EnhanceJobError> {
     let hole_ask = ask.hole();
     let (mut frames, stretch) = open_frames(readers, &hole_ask)?;
+    if ask.still {
+        return fill_still(
+            &mut frames,
+            &stretch,
+            follower,
+            invent,
+            ask,
+            project,
+            progress,
+        );
+    }
     let count = frames.len();
     // Following is the first half of the work, filling the second.
     let followed = follow_packed(
@@ -555,9 +567,9 @@ pub(crate) fn remove_with(
         }));
     }
     let grow = ask.removal.grow_pixels(width, height);
+    let (w, h) = (width as usize, height as usize);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let margin = (LEND_MARGIN * f64::from(width.min(height))).round() as usize;
-    let (w, h) = (width as usize, height as usize);
     // Each frame's hole, and where it may not lend.
     let hole_of = |k: usize| -> Result<Holes, EnhanceJobError> {
         let (packed, fw, fh) = followed.get(k).ok_or_else(|| lost(k))?;
@@ -659,12 +671,6 @@ pub(crate) fn remove_with(
         before = Some(filled);
         Ok(rgba)
     };
-    if ask.still {
-        let rgba = make(0)?;
-        let file = write_still(ask, project, &rgba, (out_w, out_h))?;
-        progress(1.0);
-        return Ok(file);
-    }
     let (start, times) = matte_times(&stretch, &ask.range)?;
     let movie = PictureMovie {
         width: out_w,
@@ -711,24 +717,132 @@ pub(crate) fn remove_with(
     }
 }
 
-/// A photo's filled picture, `rgba` at `size`, as a PNG where `ask`'s
+/// A photo's one frame filled: the follower finds the pick on a copy at
+/// most [`STILL_FOLLOW_SIDE`] long (it reads frames smaller still), its
+/// answer is stretched back, grown as a movie frame's is, and all of it
+/// invented, since no other frame lends. Only the photo, its hole and the
+/// fill are held at full size, so a phone's full-size photo fits in its
+/// memory.
+fn fill_still(
+    frames: &mut cutlass_eval::EnhanceFrames,
+    stretch: &crate::matte_job::Stretch,
+    follower: &mut dyn Follower,
+    invent: &mut Invent<'_>,
+    ask: &RemoveAsk,
+    project: &Path,
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Result<PathBuf, EnhanceJobError> {
+    let (rgb, width, height) = read_rgb(frames, 0)?;
+    if width < 2 || height < 2 {
+        return Err(EnhanceJobError::Clip(cutlass_eval::EnhanceError::Frame {
+            reason: format!("a {width}x{height} frame is too small"),
+        }));
+    }
+    let (w, h) = (width as usize, height as usize);
+    let picks = crate::matte_job::picked_frames(&ask.removal.picks, &stretch.times);
+    let Some((_, prompt)) = picks.last() else {
+        return Err(EnhanceJobError::Clip(cutlass_eval::EnhanceError::Clip {
+            reason: "AI remove has nothing picked yet".into(),
+        }));
+    };
+    let longer = width.max(height);
+    let soft: Vec<u8> = if longer > STILL_FOLLOW_SIDE {
+        let scale = f64::from(STILL_FOLLOW_SIDE) / f64::from(longer);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let side = |v: u32| ((f64::from(v) * scale).round() as u32).max(2);
+        let (sw, sh) = (side(width), side(height));
+        let photo = image::RgbImage::from_raw(width, height, rgb).ok_or_else(|| lost(0))?;
+        let small = imageops::resize(&photo, sw, sh, FilterType::Triangle);
+        follower.reset();
+        let image = Image {
+            width: sw,
+            height: sh,
+            rgb: small.as_raw(),
+        };
+        let matte = crate::matte_job::prompted_step(follower, &image, Some(prompt), 0)?;
+        drop(small);
+        let found = GrayImage::from_raw(sw, sh, matte.alpha).ok_or_else(|| lost(0))?;
+        let soft = imageops::resize(&found, width, height, FilterType::Triangle).into_raw();
+        return finish_still(
+            photo.into_raw(),
+            soft,
+            (w, h),
+            invent,
+            ask,
+            project,
+            progress,
+        );
+    } else {
+        follower.reset();
+        let image = Image {
+            width,
+            height,
+            rgb: &rgb,
+        };
+        crate::matte_job::prompted_step(follower, &image, Some(prompt), 0)?.alpha
+    };
+    finish_still(rgb, soft, (w, h), invent, ask, project, progress)
+}
+
+/// [`fill_still`] once the follower answered: `soft`, at the photo's
+/// size, grown and invented in `rgb`, then kept.
+fn finish_still(
+    rgb: Vec<u8>,
+    soft: Vec<u8>,
+    (w, h): (usize, usize),
+    invent: &mut Invent<'_>,
+    ask: &RemoveAsk,
+    project: &Path,
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Result<PathBuf, EnhanceJobError> {
+    if !progress(0.5) {
+        return Err(EnhanceJobError::Stopped);
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let grow = ask.removal.grow_pixels(w as u32, h as u32);
+    let mut left: Vec<u8> = soft
+        .iter()
+        .map(|v| if *v >= HOLE_LEVEL { 255 } else { 0 })
+        .collect();
+    drop(soft);
+    grow_hole(&mut left, w, h, grow);
+    if left.contains(&255) {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let r = (FILL_GROW * w.min(h) as f64).round() as usize;
+        grow_hole(&mut left, w, h, r);
+    }
+    let borrowed = Borrowed {
+        rgb,
+        left,
+        still_before: false,
+    };
+    let filled = finish_frame(borrowed, (w, h), None, invent).map_err(EnhanceJobError::Vision)?;
+    if !progress(0.9) {
+        return Err(EnhanceJobError::Stopped);
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let file = write_still(ask, project, &filled.rgb, (w as u32, h as u32))?;
+    progress(1.0);
+    Ok(file)
+}
+
+/// The longest side a photo is followed at: the follower reads a frame
+/// at 1024 a side, so a phone's 24 megapixel photo is cut down first
+/// rather than held at full size on the GPU.
+const STILL_FOLLOW_SIDE: u32 = 2048;
+
+/// A photo's filled picture, `rgb` at `size`, as a PNG where `ask`'s
 /// filled video would be. It is written beside and then moved in, so a
 /// half-written one is never found.
 fn write_still(
     ask: &RemoveAsk,
     project: &Path,
-    rgba: &[u8],
+    rgb: &[u8],
     size: (u32, u32),
 ) -> Result<PathBuf, EnhanceJobError> {
-    let rgb: Vec<u8> = rgba
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
-        .collect();
     let mut bytes = Vec::new();
     PngEncoder::new(&mut bytes)
-        .write_image(&rgb, size.0, size.1, ExtendedColorType::Rgb8)
+        .write_image(rgb, size.0, size.1, ExtendedColorType::Rgb8)
         .map_err(|error| EnhanceJobError::Store(error.to_string()))?;
     let file = removed_file(project, &ask.key(), &ask.range)
         .map_err(|error| EnhanceJobError::Store(error.to_string()))?;

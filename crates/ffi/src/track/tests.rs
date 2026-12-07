@@ -79,3 +79,36 @@ fn a_text_over_a_photo_has_nothing_to_follow() {
     assert!(host.track_target(&text, Micros(500_000)).is_err());
     assert!(host.track_start(&text, Micros(500_000)).is_err());
 }
+
+/// A second item tracked in a project gets a tracking id of its own: an
+/// iPhone was refused with "the material id is already in a pool".
+#[test]
+fn two_items_tracked_in_one_project_each_get_their_own_tracking() {
+    let temp = Temp::new();
+    let roots = Roots::new(&temp);
+    let mut host = roots.create();
+    let home = Home::at(temp.path.join("home")).unwrap();
+    let id = host
+        .import_probed(&fixture("pattern.png"), movie(3_000_000))
+        .unwrap();
+    let video = host.append(&id).unwrap();
+    let path = TrackPath {
+        mode: TrackMode::Object,
+        samples: [0, 1_000_000]
+            .into_iter()
+            .map(|time| TrackSample {
+                time: Micros(time),
+                corners: [(-0.1, 0.1), (0.1, 0.1), (0.1, -0.1), (-0.1, -0.1)],
+            })
+            .collect(),
+    };
+    for word in ["One", "Two"] {
+        let text = host.add_text(word, "", Micros(0)).unwrap();
+        let start = host.track_start(&text, Micros(500_000)).unwrap();
+        let tracking = host
+            .tracking(&home, &text, Micros(500_000), start.high, start.low)
+            .unwrap();
+        host.land_tracking(&tracking, path.clone()).unwrap();
+        assert_eq!(host.following(&text).unwrap().target, video);
+    }
+}

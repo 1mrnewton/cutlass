@@ -247,6 +247,19 @@ pub(crate) fn room(
     (track_id, segment_id, taken)
 }
 
+/// A material id `prefix-N` no pool of `draft` holds: [`ids`] misses
+/// some pools (the masks', the trackings'), so each is asked as well.
+pub(crate) fn fresh_material(draft: &Draft, prefix: &str) -> MaterialId {
+    let mut taken = ids(draft);
+    loop {
+        let id = fresh(&taken, prefix);
+        if draft.materials.get(&id).is_none() {
+            return MaterialId::new(id);
+        }
+        taken.insert(id);
+    }
+}
+
 /// `prefix-N` for the first N not in `taken`.
 pub(crate) fn fresh(taken: &HashSet<String>, prefix: &str) -> String {
     (1_u64..)

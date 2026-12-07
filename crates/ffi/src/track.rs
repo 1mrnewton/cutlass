@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use cutlass_engine::ReaderFactory;
 use cutlass_eval::{TrackAsk, TrackError, TrackSpan};
-use cutlass_model::{Draft, FollowWith, MaterialId, Micros, TrackMode, TrackPath};
+use cutlass_model::{Draft, FollowWith, Micros, TrackMode, TrackPath};
 use cutlass_picks::PickModel;
 use cutlass_picks::select::{CanvasBox, ClipBox, FrameKey};
 use cutlass_session::{Request, SegmentId};
@@ -295,7 +295,7 @@ impl PhoneHost {
         if path.samples.is_empty() {
             return Err(refused("the target was lost at once; draw the box again"));
         }
-        let tracking_id = MaterialId::new(media::fresh(&media::ids(self.draft()), "tracking"));
+        let tracking_id = media::fresh_material(self.draft(), "tracking");
         self.apply(
             self.revision(),
             &[Request::Track {

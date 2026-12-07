@@ -309,3 +309,44 @@ fn the_phones_auto_cutout_against_the_desktops() {
         }
     }
 }
+
+/// A phone's Auto cutout of a photo (`CUTLASS_PHONE_MATTE`, the matte it
+/// kept) against the desktop's model on the photo itself
+/// (`CUTLASS_PHONE_PHOTO`), its matte scaled to the phone's: agreement and
+/// mean difference.
+#[test]
+#[ignore = "compares a phone's matte with the real desktop model; run by hand"]
+fn a_phones_photo_cutout_against_the_desktops() {
+    let (Ok(kept), Ok(photo)) = (
+        std::env::var("CUTLASS_PHONE_MATTE"),
+        std::env::var("CUTLASS_PHONE_PHOTO"),
+    ) else {
+        return;
+    };
+    let phone = image::open(&kept).unwrap().to_luma8();
+    let picture = image::open(&photo).unwrap().to_rgb8();
+    let (w, h) = picture.dimensions();
+    let mut desktop = crate::Matting::load(&real::models("matting"), Compute::Gpu).unwrap();
+    let theirs = desktop.matte(&image(w, h, picture.as_raw())).unwrap();
+    let theirs = image::GrayImage::from_raw(w, h, theirs.alpha).unwrap();
+    let theirs = image::imageops::resize(
+        &theirs,
+        phone.width(),
+        phone.height(),
+        image::imageops::FilterType::Triangle,
+    );
+    let (mut both, mut either, mut diff) = (0_u64, 0_u64, 0_u64);
+    for (a, b) in phone.as_raw().iter().zip(theirs.as_raw()) {
+        let (a_in, b_in) = (*a >= 128, *b >= 128);
+        both += u64::from(a_in && b_in);
+        either += u64::from(a_in || b_in);
+        diff += u64::from(a.abs_diff(*b));
+    }
+    println!(
+        "phone against desktop at {}x{}: IoU {:.3}, mean grey difference {:.1}/255",
+        phone.width(),
+        phone.height(),
+        both as f64 / either.max(1) as f64,
+        diff as f64 / phone.as_raw().len() as f64,
+    );
+}

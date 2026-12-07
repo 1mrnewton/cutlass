@@ -806,6 +806,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cutlass-content"
+version = "0.8.0"
+dependencies = [
+ "cutlass-download",
+ "ring",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cutlass-decode"
 version = "0.8.0"
 dependencies = [

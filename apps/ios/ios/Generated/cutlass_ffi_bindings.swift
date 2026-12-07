@@ -16382,6 +16382,31 @@ nonisolated fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffe
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+nonisolated fileprivate struct FfiConverterSequenceData: FfiConverterRustBuffer {
+    typealias SwiftType = [Data]
+
+    public static func write(_ value: [Data], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterData.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [Data] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [Data]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterData.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 nonisolated fileprivate struct FfiConverterSequenceTypeAdjustSlider: FfiConverterRustBuffer {
     typealias SwiftType = [AdjustSlider]
 
@@ -17666,6 +17691,22 @@ nonisolated public func downloadSpeechModel(root: String, progress: SpeechProgre
 }
 }
 /**
+ * Each picker tile of `ids` (effect ids from the effects picker, card ids
+ * from the transitions picker) as it shows after playing for
+ * `elapsed_us`: opaque RGBA, [`tile_side`] square, top row first; empty
+ * for one with no picture. It waits for the GPU: call it off the main
+ * thread.
+ */
+nonisolated public func drawTiles(ids: [String], elapsedUs: Int64) -> [Data]  {
+    return try!  FfiConverterSequenceData.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_draw_tiles(
+        FfiConverterSequenceString.lower(ids),
+        FfiConverterInt64.lower(elapsedUs),uniffiCallStatus
+    )
+})
+}
+/**
  * Copy project `project` in the Cutlass folder at `root`, media and all,
  * as "… copy", and return the copy's folder.
  */
@@ -18013,6 +18054,16 @@ nonisolated public func textStyleRanges() -> TextStyleRanges  {
     return try!  FfiConverterTypeTextStyleRanges_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_text_style_ranges(uniffiCallStatus
+    )
+})
+}
+/**
+ * The pixels on a side of a picker tile [`draw_tiles`] draws.
+ */
+nonisolated public func tileSide() -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_tile_side(uniffiCallStatus
     )
 })
 }
@@ -18689,6 +18740,9 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_func_download_speech_model() != 59676) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_draw_tiles() != 24264) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_func_duplicate_project() != 36546) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -18777,6 +18831,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_text_style_ranges() != 50735) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_tile_side() != 59523) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_tool_bar() != 18374) {

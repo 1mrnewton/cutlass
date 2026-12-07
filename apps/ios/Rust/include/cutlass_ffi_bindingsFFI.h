@@ -1669,6 +1669,11 @@ void uniffi_cutlass_ffi_bindings_fn_func_delete_template(RustBuffer root, RustBu
 void uniffi_cutlass_ffi_bindings_fn_func_download_speech_model(RustBuffer root, uint64_t progress, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_DRAW_TILES
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_DRAW_TILES
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_draw_tiles(RustBuffer ids, int64_t elapsed_us, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_DUPLICATE_PROJECT
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_DUPLICATE_PROJECT
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_duplicate_project(RustBuffer root, RustBuffer project, RustCallStatus *_Nonnull out_status
@@ -1830,6 +1835,12 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_func_text_colors(RustCallStatus *_Nonn
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_TEXT_STYLE_RANGES
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_TEXT_STYLE_RANGES
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_text_style_ranges(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_TILE_SIDE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_TILE_SIDE
+uint32_t uniffi_cutlass_ffi_bindings_fn_func_tile_side(RustCallStatus *_Nonnull out_status
     
 );
 #endif
@@ -2441,6 +2452,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_download_speech_model(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_DRAW_TILES
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_DRAW_TILES
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_draw_tiles(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_DUPLICATE_PROJECT
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_DUPLICATE_PROJECT
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_duplicate_project(void
@@ -2618,6 +2635,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_text_colors(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_TEXT_STYLE_RANGES
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_TEXT_STYLE_RANGES
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_text_style_ranges(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_TILE_SIDE
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_TILE_SIDE
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_tile_side(void
     
 );
 #endif

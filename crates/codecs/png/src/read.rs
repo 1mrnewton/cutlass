@@ -108,7 +108,16 @@ fn parse(bytes: &[u8]) -> Result<Parsed, CodecError> {
             return Err(truncated(at, "chunk"));
         }
         let len = u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
-        if u64::from(len) > MAX_CHUNK as u64 {
+        // Image data may come as one chunk as long as all of it (an encoder
+        // such as the `image` crate's writes a 24 megapixel photo as one
+        // 25 MB IDAT); its sum is held to MAX_IDAT below. The file is
+        // already in memory, so a long chunk allocates nothing more.
+        let most = if bytes.get(at + 4..at + 8) == Some(b"IDAT") {
+            MAX_IDAT
+        } else {
+            MAX_CHUNK
+        };
+        if u64::from(len) > most as u64 {
             return Err(CodecError::Limit { what: "png chunk" });
         }
         let len = len as usize;

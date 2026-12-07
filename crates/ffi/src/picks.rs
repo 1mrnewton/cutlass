@@ -20,6 +20,7 @@ use cutlass_engine::ReaderFactory;
 use cutlass_eval::{MatteAsk, RemoveAsk};
 use cutlass_model::{MaterialId, MaterialRef, Micros};
 use cutlass_picks::PickModel;
+use cutlass_picks::jobs::FollowAt;
 use cutlass_picks::pick::{PickRow, clip_point_on, unit_of_clip};
 use cutlass_picks::select::{ClipClick, FrameKey, SelectModel};
 use cutlass_session::{Request, SegmentId};
@@ -79,6 +80,78 @@ pub const PHONE_AUTO_PHOTO: PickModel = PickModel::Auto;
 #[must_use]
 pub const fn phone_auto(still: bool) -> PickModel {
     if still { PHONE_AUTO_PHOTO } else { PHONE_AUTO }
+}
+
+/// The most a phone may take to follow one frame of a video for Custom
+/// removal to be offered on videos there: a ten-second clip at 30 frames
+/// a second then takes about two minutes. Photos are one frame and are
+/// always offered.
+pub const FOLLOW_LIMIT_MS: f64 = 400.0;
+
+/// Where this phone's follower speed is kept, beside its GPU check.
+fn follow_record(folder: &Path) -> PathBuf {
+    let device: String = crate::ai::device_name()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    folder.join(format!("follow-{device}.txt"))
+}
+
+fn read_follow(folder: &Path) -> Option<f64> {
+    std::fs::read_to_string(follow_record(folder))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// How long this phone took to follow a frame of a video, in ms, once it
+/// was measured.
+#[must_use]
+pub fn follow_ms(home: &Home) -> Option<f64> {
+    read_follow(&home.gpu_checks())
+}
+
+/// Whether Custom removal is offered on a video on this phone: until it
+/// is measured it is, and then only within [`FOLLOW_LIMIT_MS`].
+#[must_use]
+pub fn custom_on_video(home: &Home) -> bool {
+    follow_ms(home).is_none_or(|ms| ms <= FOLLOW_LIMIT_MS)
+}
+
+/// Measures how long this phone takes to follow a frame of a video, as
+/// Custom removal follows one, and keeps it: a few seconds. `None` while
+/// the follower is not on the phone.
+#[must_use]
+pub fn check_follow(home: &Home) -> Option<f64> {
+    let models = home.models();
+    if !PickModel::Follow.ready(&models) {
+        return None;
+    }
+    measure_follow(&models, &home.gpu_checks(), crate::ai_compute(home))
+}
+
+fn measure_follow(models: &Path, folder: &Path, compute: Compute) -> Option<f64> {
+    match cutlass_picks::bench::follow_frame_ms(models, compute, FollowAt::PHONE_VIDEO) {
+        Ok(ms) => {
+            cutlass_logger::info!(
+                "picks: this phone follows a video frame in {ms:.0} ms on the {compute:?}; \
+                 Custom removal on videos is {}",
+                if ms <= FOLLOW_LIMIT_MS {
+                    "offered"
+                } else {
+                    "not offered"
+                }
+            );
+            let _ = std::fs::create_dir_all(folder);
+            let _ = std::fs::write(follow_record(folder), format!("{ms:.1}"));
+            Some(ms)
+        }
+        Err(error) => {
+            cutlass_logger::warn!("picks: the follower could not be timed: {error}");
+            None
+        }
+    }
 }
 
 impl PhonePickFeature {
@@ -200,6 +273,9 @@ pub struct PhoneMatting {
     pub picks: Vec<PhonePickRow>,
     /// The matte is in the project, so the clip is cut.
     pub made: bool,
+    /// The clip is a photo: Custom removal is always offered on one, and
+    /// on a video only where [`custom_on_video`] says.
+    pub photo: bool,
 }
 
 /// A clip's AI remove as the panel shows it.
@@ -244,6 +320,8 @@ pub struct PhonePickJob {
     making: Making,
     root: PathBuf,
     models: PathBuf,
+    /// The GPU checks folder, where the follower's speed is kept.
+    checks: PathBuf,
     readers: ReaderFactory,
 }
 
@@ -268,6 +346,22 @@ impl PhonePickJob {
         progress: &mut dyn FnMut(f32) -> bool,
     ) -> Result<(), FfiError> {
         let dir = |model: PickModel| self.models.join(model.folder());
+        if let Making::Matte(ask) = &self.making
+            && ask.matting.mode == MattingMode::Custom
+            && !ask.still
+        {
+            // Followed once on this phone before its first video: one too
+            // slow for it is refused rather than left running for long.
+            let ms = read_follow(&self.checks)
+                .or_else(|| measure_follow(&self.models, &self.checks, compute));
+            if let Some(ms) = ms.filter(|ms| *ms > FOLLOW_LIMIT_MS) {
+                return Err(refused(format!(
+                    "this phone takes {:.1} s a frame to follow a video, too slow for Custom \
+                     removal here; it works on photos, and Auto removal works on videos",
+                    ms / 1000.0
+                )));
+            }
+        }
         let encoders = crate::encoders();
         // The GPU's kept buffers go back to the phone before and after:
         // what an earlier job kept, and this one's, would otherwise stay
@@ -282,6 +376,11 @@ impl PhonePickJob {
                     cutlass_picks::jobs::AutoMatter::Portrait
                 },
                 &dir(PickModel::Follow),
+                if ask.still {
+                    FollowAt::TRAINED
+                } else {
+                    FollowAt::PHONE_VIDEO
+                },
                 compute,
                 &self.readers,
                 &encoders,
@@ -410,6 +509,7 @@ impl PhoneHost {
                 && cutlass_eval::matte_ask(draft, Some(self.root()), segment_id)
                     .is_ok_and(|ask| cutlass_eval::made_matte(self.root(), &ask).is_some())
         });
+        let photo = clip::shows_photo(draft, segment);
         Some(match matting {
             None => PhoneMatting {
                 mode: None,
@@ -417,6 +517,7 @@ impl PhoneHost {
                 clean_up: 0.0,
                 picks: Vec::new(),
                 made: false,
+                photo,
             },
             Some(matting) => PhoneMatting {
                 mode: Some(matting.mode),
@@ -427,6 +528,7 @@ impl PhoneHost {
                     .map(PhonePickRow::from)
                     .collect(),
                 made,
+                photo,
             },
         })
     }
@@ -502,6 +604,7 @@ impl PhoneHost {
             making: Making::Matte(ask),
             root: self.root().to_path_buf(),
             models: home.models(),
+            checks: home.gpu_checks(),
             readers: self.preview.readers().clone(),
         }))
     }
@@ -540,6 +643,7 @@ impl PhoneHost {
             making: Making::Removed(ask),
             root: self.root().to_path_buf(),
             models,
+            checks: home.gpu_checks(),
             readers: self.preview.readers().clone(),
         }))
     }
@@ -568,6 +672,11 @@ impl PhoneHost {
             };
             if !model.ready(&home.models()) {
                 return Err(refused("the Remove BG model is not on this phone"));
+            }
+            if matting.mode == MattingMode::Custom && !ask.still && !custom_on_video(home) {
+                return Err(refused(
+                    "Custom removal follows a video too slowly on this phone; it works on photos",
+                ));
             }
         }
         before.push(Request::SetMatting {

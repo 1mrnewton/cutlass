@@ -163,6 +163,9 @@ pub struct RemoveBgState {
     pub picks: Vec<PickRowInfo>,
     /// The matte is in the project: the clip is cut.
     pub made: bool,
+    /// Custom removal is offered: always on a photo, and on a video
+    /// where this phone follows one quickly enough.
+    pub custom_offered: bool,
 }
 
 /// A clip's AI remove.
@@ -220,7 +223,24 @@ pub fn download_pick_models(
             }
         },
     )?;
+    // Once the follower is here, how fast this phone follows a video is
+    // measured, so Custom removal is offered on videos only where it is
+    // quick enough.
+    if matches!(feature, PickFeature::CustomRemoval | PickFeature::AiRemove)
+        && cutlass_ffi::follow_ms(&home).is_none()
+    {
+        let _ = cutlass_ffi::check_follow(&home);
+    }
     Ok(())
+}
+
+/// How long this phone takes to follow a frame of a video for Custom
+/// removal, in ms, measuring it (a few seconds, off the interface's
+/// thread) the first time the follower is here; nil while it is not.
+#[uniffi::export]
+pub fn pick_follow_ms(root: String) -> Option<f64> {
+    let home = Home::at(root).ok()?;
+    cutlass_ffi::follow_ms(&home).or_else(|| cutlass_ffi::check_follow(&home))
 }
 
 /// Whether the picking models are held to the CPU, for benches; else
@@ -375,6 +395,7 @@ fn strokes(strokes: &[PickStroke]) -> Vec<PhoneStroke> {
 impl Editor {
     /// The clip's Remove BG; nil when it is not a video or a photo.
     pub fn remove_bg_state(&self, clip_id: String) -> Result<Option<RemoveBgState>, EditorError> {
+        let quick = cutlass_ffi::custom_on_video(&self.home);
         self.run(move |host| {
             host.matting_of(&SegmentId::new(clip_id))
                 .map(|state| RemoveBgState {
@@ -387,6 +408,7 @@ impl Editor {
                     clean_up: state.clean_up,
                     picks: rows(state.picks),
                     made: state.made,
+                    custom_offered: state.photo || quick,
                 })
         })
     }

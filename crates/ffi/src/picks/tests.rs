@@ -328,3 +328,60 @@ fn a_tap_selects_the_object_under_it_on_a_real_frame() {
         cutlass_picks::placed(host.draft(), &clip).unwrap().0
     ));
 }
+
+/// Custom removal on a video is offered until this phone's follower is
+/// timed, then only if it follows a frame within the limit; a photo is
+/// always offered it.
+#[test]
+fn custom_removal_on_a_video_waits_on_how_fast_this_phone_follows() {
+    let temp = Temp::new();
+    let roots = Roots::new(&temp);
+    let mut host = roots.create();
+    let home = home(&temp);
+    let dir = home.models().join(PickModel::Follow.folder());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(cutlass_vision::FOLLOW_WEIGHTS), b"x").unwrap();
+    let photo = host
+        .import_probed(&fixture("pattern.png"), still(2_000_000))
+        .unwrap();
+    let photo = host.append(&photo).unwrap();
+    let movie = host
+        .import_probed(
+            &fixture("pattern.png"),
+            crate::Probed::Video {
+                meta: cutlass_model::MetaType::Video,
+                width: 16,
+                height: 16,
+                duration: 2_000_000,
+                has_audio: false,
+            },
+        )
+        .unwrap();
+    let movie = host.append(&movie).unwrap();
+    assert!(host.matting_of(&photo).unwrap().photo);
+    assert!(!host.matting_of(&movie).unwrap().photo);
+    assert_eq!(follow_ms(&home), None);
+    assert!(custom_on_video(&home));
+    let canvas = cutlass_editor::canvas_size(host.draft());
+    let middle = PhoneTap {
+        x: canvas.0 / 2.0,
+        y: canvas.1 / 2.0,
+        keep: true,
+    };
+    let pick = |host: &mut PhoneHost, clip: &SegmentId, at: i64| {
+        host.add_pick(&home, clip, Micros(at), PhonePickFor::Keep, &[middle], &[])
+    };
+    // Too slow: refused on the video, not on the photo.
+    std::fs::create_dir_all(home.gpu_checks()).unwrap();
+    std::fs::write(follow_record(&home.gpu_checks()), "1436.1").unwrap();
+    assert_eq!(follow_ms(&home), Some(1436.1));
+    assert!(!custom_on_video(&home));
+    let before = host.revision();
+    assert!(pick(&mut host, &movie, 2_500_000).is_err());
+    assert_eq!(host.revision(), before);
+    assert!(pick(&mut host, &photo, 0).unwrap().is_some());
+    // Quick enough: the video takes it too.
+    std::fs::write(follow_record(&home.gpu_checks()), "390.0").unwrap();
+    assert!(custom_on_video(&home));
+    assert!(pick(&mut host, &movie, 2_500_000).unwrap().is_some());
+}

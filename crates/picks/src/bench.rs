@@ -197,6 +197,58 @@ pub fn time_pick_model(
     ))
 }
 
+/// How long the follower in `models` takes a frame on `compute` once its
+/// memory is full, reading frames as `at` says: a run of 720 by 1280
+/// frames, the middle of the frames after the memory filled, in ms. What
+/// a phone decides by whether its Custom removal can follow a video.
+///
+/// # Errors
+///
+/// Why the model did not load or run.
+pub fn follow_frame_ms(
+    models: &Path,
+    compute: Compute,
+    at: crate::jobs::FollowAt,
+) -> Result<f64, String> {
+    let (width, height) = (720, 1280);
+    let text = |error: cutlass_vision::VisionError| error.to_string();
+    let frames: Vec<Vec<u8>> = (0..2).map(|at| pattern(width, height, at * 3)).collect();
+    let mut follower = cutlass_vision::FollowModel::load_sized(
+        &models.join(PickModel::Follow.folder()),
+        compute,
+        at.side,
+        at.recent,
+    )
+    .map_err(text)?;
+    let prompt = Prompt {
+        clicks: vec![Click {
+            x: (width / 2) as f32,
+            y: (height / 2) as f32,
+            keep: true,
+        }],
+        mask: None,
+    };
+    let full = at.recent + 1;
+    let mut times = Vec::new();
+    for k in 0..full + 4 {
+        let image = Image {
+            width,
+            height,
+            rgb: &frames[k % 2],
+        };
+        let run = Instant::now();
+        follower
+            .step(&image, (k == 0).then_some(&prompt))
+            .map_err(text)?;
+        if k >= full {
+            times.push(run.elapsed());
+        }
+    }
+    drop(follower);
+    cutlass_vision::let_go_of_gpu_memory();
+    Ok(ms(median(times)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

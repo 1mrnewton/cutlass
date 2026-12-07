@@ -45,6 +45,11 @@ pub fn set_ai_device(device: &str) {
     let _ = DEVICE.set(device.to_owned());
 }
 
+/// This phone's name and system version, as the shell gave them.
+pub(crate) fn device_name() -> &'static str {
+    DEVICE.get().map_or("phone", String::as_str)
+}
+
 /// Where the AI models run on this phone, running the GPU check the first
 /// time on a device (a few seconds): call it from a job.
 #[must_use]

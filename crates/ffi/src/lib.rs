@@ -128,9 +128,9 @@ pub use look::{
 };
 pub use mask::{PhoneBrush, PhoneMask, PhoneMaskHandles, PhoneMaskShape, mask_shapes};
 pub use picks::{
-    PhoneMatting, PhonePickFeature, PhonePickFor, PhonePickJob, PhonePickRow, PhoneRemoval,
-    PhoneSelecting, PhoneStroke, PhoneTap, download_pick_models, load_select_model,
-    pick_models_question, pick_models_ready,
+    FOLLOW_LIMIT_MS, PhoneMatting, PhonePickFeature, PhonePickFor, PhonePickJob, PhonePickRow,
+    PhoneRemoval, PhoneSelecting, PhoneStroke, PhoneTap, check_follow, custom_on_video,
+    download_pick_models, follow_ms, load_select_model, pick_models_question, pick_models_ready,
 };
 pub use place::{LARGEST_SCALE, PhonePlace, PlaceChange, SMALLEST_SCALE};
 pub use player::PhonePlayer;

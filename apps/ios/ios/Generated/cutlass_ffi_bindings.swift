@@ -14357,6 +14357,12 @@ nonisolated public enum SpeechStage: Equatable, Hashable {
      */
     case preparing
     case loading
+    /**
+     * This device readies the model for itself before its first use (on
+     * Apple's devices, Core ML compiling Whisper's encoder and checking
+     * it), 20 to 35 s once; later loads skip it.
+     */
+    case readyingOnDevice
     case listening
 
 
@@ -14385,7 +14391,9 @@ nonisolated public struct FfiConverterTypeSpeechStage: FfiConverterRustBuffer {
         
         case 3: return .loading
         
-        case 4: return .listening
+        case 4: return .readyingOnDevice
+        
+        case 5: return .listening
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -14407,8 +14415,12 @@ nonisolated public struct FfiConverterTypeSpeechStage: FfiConverterRustBuffer {
             writeInt(&buf, Int32(3))
         
         
-        case .listening:
+        case .readyingOnDevice:
             writeInt(&buf, Int32(4))
+        
+        
+        case .listening:
+            writeInt(&buf, Int32(5))
         
         }
     }

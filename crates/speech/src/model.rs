@@ -318,13 +318,34 @@ impl SpeechModel {
     ///
     /// Why the model did not load.
     pub fn load(&self, dir: &Path, owned: bool) -> Result<Speech, ModelError> {
+        self.load_telling(dir, owned, &|| {})
+    }
+
+    /// [`Self::load`], calling `first_time` before work this device does
+    /// only on a model's first load: on Apple's devices, Core ML compiling
+    /// Whisper's encoder for the Neural Engine and the check of its rows
+    /// against ours ([`crate::fast`]), 20 to 35 s, so a shell can say why
+    /// the load takes long. Later loads, and every load elsewhere, never
+    /// call it.
+    ///
+    /// # Errors
+    ///
+    /// Why the model did not load.
+    pub fn load_telling(
+        &self,
+        dir: &Path,
+        owned: bool,
+        first_time: &dyn Fn(),
+    ) -> Result<Speech, ModelError> {
+        #[cfg(not(target_vendor = "apple"))]
+        let _ = first_time;
         match self.kind {
             Kind::Parakeet => {
                 load_parakeet(dir, owned).map(|model| Speech::Parakeet(Box::new(model)))
             }
             Kind::Whisper => {
                 #[cfg(target_vendor = "apple")]
-                if let Some(model) = whisper_on_core_ml(dir, owned) {
+                if let Some(model) = whisper_on_core_ml(dir, owned, first_time) {
                     return Ok(Speech::Whisper(Box::new(model)));
                 }
                 let gpu = if GPU_FIRST {
@@ -505,9 +526,11 @@ const DEFAULT_UNITS: cutlass_platform_apple::ComputeUnits =
 /// Whisper with its encoder on Core ML, when the compiled encoder is in
 /// `dir`'s [`crate::fast::FOLDER`] and its rows have matched ours on this
 /// device ([`crate::fast::trusted`], remembered when `owned`). `None`
-/// sends the caller to our own encoder.
+/// sends the caller to our own encoder. `first_time` is called before a
+/// load whose check has not run for this case, the load that compiles the
+/// encoder for this device.
 #[cfg(target_vendor = "apple")]
-fn whisper_on_core_ml(dir: &Path, owned: bool) -> Option<Whisper> {
+fn whisper_on_core_ml(dir: &Path, owned: bool, first_time: &dyn Fn()) -> Option<Whisper> {
     use crate::fast;
 
     let path = fast::folder(dir).join(fast::MODEL);
@@ -527,6 +550,9 @@ fn whisper_on_core_ml(dir: &Path, owned: bool) -> Option<Whisper> {
         .is_some_and(|found| found.same_case(&case) && found.verdict != fast::Verdict::Passed)
     {
         return None;
+    }
+    if fast::first_time(dir, &case) {
+        first_time();
     }
     let started = std::time::Instant::now();
     let encoder = crate::coreml::CoreMlEncoder::load(&path, units).ok()?;
@@ -741,12 +767,22 @@ mod tests {
             return;
         }
         let _ = std::fs::remove_file(crate::fast::folder(&dir).join("checked.txt"));
-        let speech = super::WHISPER.load(&dir, true).unwrap();
+        let firsts = std::cell::Cell::new(0);
+        let speech = super::WHISPER
+            .load_telling(&dir, true, &|| firsts.set(firsts.get() + 1))
+            .unwrap();
         assert!(
             speech.engine().starts_with("coreml-"),
             "{}",
             speech.engine()
         );
+        assert_eq!(firsts.get(), 1, "the first load says it is the first");
+        drop(
+            super::WHISPER
+                .load_telling(&dir, true, &|| firsts.set(firsts.get() + 1))
+                .unwrap(),
+        );
+        assert_eq!(firsts.get(), 1, "a later load does not");
         let record = crate::fast::read_record(&dir).unwrap();
         assert_eq!(record.verdict, crate::fast::Verdict::Passed);
         assert!(record.relative <= crate::fast::LIMIT);

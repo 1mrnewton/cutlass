@@ -130,7 +130,9 @@ impl Editor {
         let segment = SegmentId::new(clip_id);
         let hearing = self.run(move |host| host.hearing(&segment))??;
         progress.stage(SpeechStage::Loading);
-        let speech = cutlass_ffi::load_speech(&self.home, &model, &language)?;
+        let speech = cutlass_ffi::load_speech(&self.home, &model, &language, &|| {
+            progress.stage(SpeechStage::ReadyingOnDevice);
+        })?;
         progress.stage(SpeechStage::Listening);
         let words = hearing.hear(&speech);
         let heard = speech.heard_by();

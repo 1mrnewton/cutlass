@@ -38,10 +38,15 @@ pub(super) fn speech_model_here(model: &SpeechModel) -> bool {
 
 /// Load `model` from wherever it is on this machine. Old files are
 /// cleared only from Cutlass's own folder, never from `local-files`.
-pub(super) fn load_speech_model(model: &SpeechModel) -> Result<Speech, ModelError> {
+/// `first_time` is called when this machine readies the model for itself
+/// before its first use ([`SpeechModel::load_telling`]).
+pub(super) fn load_speech_model(
+    model: &SpeechModel,
+    first_time: &dyn Fn(),
+) -> Result<Speech, ModelError> {
     let dir = speech_model_dir(model);
     let owned = dir == model.folder(&Shell::home().models());
-    model.load(&dir, owned)
+    model.load_telling(&dir, owned, first_time)
 }
 
 /// Fetch `model` into `models/<folder>/<file>` as a job's work.

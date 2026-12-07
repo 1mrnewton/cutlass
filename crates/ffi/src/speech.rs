@@ -189,19 +189,26 @@ pub fn download_speech_model_of(
 }
 
 /// Load speech model `id` from the phone's `Models` folder, to hear
-/// `language` (empty for the model to tell).
+/// `language` (empty for the model to tell). `first_time` is called when
+/// this phone readies the model for itself before its first use, a wait
+/// of 20 to 35 s ([`cutlass_speech::model::SpeechModel::load_telling`]).
 ///
 /// # Errors
 ///
 /// [`FfiError::Refused`] when it is not on the phone or does not load.
-pub fn load_speech(home: &Home, id: &str, language: &str) -> Result<Speech, FfiError> {
+pub fn load_speech(
+    home: &Home,
+    id: &str,
+    language: &str,
+    first_time: &dyn Fn(),
+) -> Result<Speech, FfiError> {
     let model = model_of(id)?;
     let dir = model.folder(&home.models());
     if !model.present(&dir) {
         return Err(refused(format!("{} is not on this phone", model.name)));
     }
     let mut speech = model
-        .load(&dir, true)
+        .load_telling(&dir, true, first_time)
         .map_err(|_| refused("the speech model could not be loaded"))?;
     speech.set_language(Some(language).filter(|code| !code.is_empty()));
     Ok(speech)
@@ -464,7 +471,7 @@ mod tests {
         set_speech_choice(&home, parakeet, "").unwrap();
         assert_eq!(speech_choice(&home), (parakeet.to_owned(), String::new()));
         assert!(matches!(
-            load_speech(&home, whisper, ""),
+            load_speech(&home, whisper, "", &|| {}),
             Err(FfiError::Refused { reason }) if reason.contains("is not on this phone")
         ));
     }

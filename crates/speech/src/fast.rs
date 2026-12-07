@@ -174,6 +174,14 @@ pub fn fingerprint(model: &Path) -> Option<String> {
     Some(Checksum::of(summary.as_bytes()).to_hex())
 }
 
+/// Whether no check has been recorded in `dir` for `case`: the load ahead
+/// is this device's first with this model, system, compute units and
+/// build, and it compiles the model and checks it ([`trusted`]).
+#[must_use]
+pub fn first_time(dir: &Path, case: &Record) -> bool {
+    !read_record(dir).is_some_and(|found| found.same_case(case))
+}
+
 /// Whether to use the fast path for `case` (a record with any verdict),
 /// running `check` when no record of the same case exists and keeping
 /// what it finds when `remember` (a folder Cutlass owns; elsewhere, such
@@ -289,6 +297,20 @@ mod tests {
         let record = read_record(&dir).unwrap();
         assert_eq!(record.verdict, Verdict::Passed);
         assert!((record.relative - 0.2).abs() < 1e-6);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_a_case_with_no_check_recorded_is_a_first_time() {
+        let dir = scratch("first");
+        assert!(first_time(&dir, &case()));
+        assert!(trusted(&dir, &case(), true, || apart(0.2)));
+        assert!(!first_time(&dir, &case()));
+        let newer = Record {
+            system: "Version 27.0".to_owned(),
+            ..case()
+        };
+        assert!(first_time(&dir, &newer));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

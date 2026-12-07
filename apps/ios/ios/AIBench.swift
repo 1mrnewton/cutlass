@@ -219,6 +219,8 @@ enum AIBench {
     /// playback.
     private static func elsewhere(_ model: EditorModel, make: Bool) async {
         guard let editor = model.editor else { return }
+        // The project's clips show a moment after it opens.
+        await wait { !model.lanes.flatMap(\.clips).isEmpty }
         if model.lanes.flatMap(\.clips).isEmpty {
             model.importFile(at: URL.documentsDirectory.appending(path: "ai-short.mp4"))
             await wait { !model.lanes.flatMap(\.clips).isEmpty }
@@ -236,6 +238,8 @@ enum AIBench {
                 Result { try editor.testDenoiseAsAComputer(clipId: video, denoise: 1, progress: listener) }
             }.value
             say("elsewhere: denoise as a computer \(result.map { "ok" }) in \(ContinuousClock.now - started)")
+            // Kept in the project, as a computer would have left it.
+            say("elsewhere: saved \(Result { try editor.save() }.map { "ok" })")
             #else
             say("elsewhere: this build cannot set levels as a computer")
             #endif
@@ -252,8 +256,10 @@ enum AIBench {
         model.selectedClip = nil
         model.seek(0)
         model.play()
-        try? await Task.sleep(for: .seconds(1))
-        say("elsewhere: playing \(model.isPlaying), at \(model.playheadUs) us")
+        for wait in [250, 1000] {
+            try? await Task.sleep(for: .milliseconds(wait))
+            say("elsewhere: playing \(model.isPlaying), at \(model.playheadUs) us")
+        }
         model.pause()
         model.selectedClip = video
     }

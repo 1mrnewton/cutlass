@@ -227,6 +227,8 @@ object AIBench {
     /** A clip with levels only a computer sets: its copy, the refusal and playback. */
     private suspend fun elsewhere(model: EditorModel, make: Boolean) {
         val folder = media ?: return say("elsewhere: no media folder")
+        // The project's clips show a moment after it opens.
+        waitFor { model.lanes.flatMap { it.clips }.isNotEmpty() }
         if (model.lanes.flatMap { it.clips }.isEmpty()) {
             model.importFile(File(folder, "ai-short.mp4").path)
             waitFor { model.lanes.flatMap { it.clips }.isNotEmpty() }
@@ -248,6 +250,9 @@ object AIBench {
             }
             val outcome = result.fold({ "ok" }, { "failed ${it.cause ?: it}" })
             say("elsewhere: denoise as a computer $outcome in ${SystemClock.elapsedRealtime() - started} ms")
+            // Kept in the project, as a computer would have left it.
+            val saved = withContext(Dispatchers.Default) { runCatching { editor.save() } }
+            say("elsewhere: saved ${saved.fold({ "ok" }, { "failed $it" })}")
         }
         val found = flicker()
         say("elsewhere: flicker $found")
@@ -259,8 +264,10 @@ object AIBench {
         model.selectedClip = null
         model.seek(0)
         model.play()
-        delay(1000)
-        say("elsewhere: playing ${model.isPlaying}, at ${model.playheadUs} us")
+        for (wait in listOf(250L, 1000L)) {
+            delay(wait)
+            say("elsewhere: playing ${model.isPlaying}, at ${model.playheadUs} us")
+        }
         model.pause()
         model.selectedClip = video
     }

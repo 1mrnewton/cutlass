@@ -177,6 +177,29 @@ fn taps_and_strokes_become_one_pick_and_take_the_selection_off() {
 }
 
 #[test]
+fn a_fresh_mask_material_never_takes_an_id_one_already_has() {
+    let temp = Temp::new();
+    let roots = Roots::new(&temp);
+    let mut host = roots.create();
+    let photo = host
+        .import_probed(&fixture("pattern.png"), still(2_000_000))
+        .unwrap();
+    let photo = host.append(&photo).unwrap();
+    let removal = Removal::default();
+    host.apply(
+        host.revision(),
+        &[Request::SetRemoval {
+            segment_id: photo,
+            material_id: MaterialId::new("removal-1"),
+            removal: Some(removal),
+        }],
+    )
+    .unwrap();
+    assert!(host.draft().materials.get("removal-1").is_some());
+    assert_eq!(host.fresh_material("removal").as_str(), "removal-2");
+}
+
+#[test]
 fn on_a_phone_ai_remove_takes_a_photo_and_not_a_video() {
     let temp = Temp::new();
     let roots = Roots::new(&temp);

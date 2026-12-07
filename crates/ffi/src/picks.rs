@@ -427,8 +427,18 @@ impl PhoneHost {
         })
     }
 
+    /// A material id no row, clip or material holds yet, the selection,
+    /// matting and removal pools included.
     fn fresh_material(&self, prefix: &str) -> MaterialId {
-        MaterialId::new(media::fresh(&media::ids(self.draft()), prefix))
+        let draft = self.draft();
+        let mut taken = media::ids(draft);
+        loop {
+            let id = media::fresh(&taken, prefix);
+            if draft.materials.get(&id).is_none() {
+                return MaterialId::new(id);
+            }
+            taken.insert(id);
+        }
     }
 
     /// The job making clip `segment_id`'s matte when the project lacks it

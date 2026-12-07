@@ -39,6 +39,13 @@ import uniffi.cutlass_ffi_bindings.renameProject
  *   tool on them through the same calls the panels make, and reads back
  *   what landed. `cutlassAISkip deflicker` leaves Remove flicker out.
  *
+ * - `elsewhere`: brings in `ai-short.mp4` when the project has no clip yet,
+ *   sets Reduce image noise on it as a computer would (only with a library
+ *   built with the `ai-test-levels` feature), then checks that the phone
+ *   keeps the copy, refuses Remove flicker plainly and plays.
+ * - `elsewhere-check`: on a later launch, checks the clip still has its
+ *   copy and plays.
+ *
  * Every line goes to the `cutlass-ai-bench` log tag. The app is left open
  * on the project.
  */
@@ -102,6 +109,8 @@ object AIBench {
         if ("download" in steps) download(root)
         if ("bench" in steps) bench(root)
         if ("tools" in steps) tools(model)
+        if ("elsewhere" in steps) elsewhere(model, make = true)
+        if ("elsewhere-check" in steps) elsewhere(model, make = false)
         say("DONE")
     }
 
@@ -213,5 +222,46 @@ object AIBench {
         // The picture with every tool on, at a second in.
         model.selectedClip = video
         model.seek(1_000_000)
+    }
+
+    /** A clip with levels only a computer sets: its copy, the refusal and playback. */
+    private suspend fun elsewhere(model: EditorModel, make: Boolean) {
+        val folder = media ?: return say("elsewhere: no media folder")
+        if (model.lanes.flatMap { it.clips }.isEmpty()) {
+            model.importFile(File(folder, "ai-short.mp4").path)
+            waitFor { model.lanes.flatMap { it.clips }.isNotEmpty() }
+        }
+        val video = model.lanes.firstOrNull { it.main }?.clips?.firstOrNull()?.id
+            ?: return say("elsewhere: no video clip")
+        val editor = model.offMain ?: return say("elsewhere: no editor")
+        suspend fun flicker() = withContext(Dispatchers.Default) { runCatching { editor.flickerOf(video) }.getOrNull() }
+        if (make) {
+            // Only in a library built with `ai-test-levels`: found by name, so
+            // the bindings without it still build this.
+            val started = SystemClock.elapsedRealtime()
+            val result = withContext(Dispatchers.Default) {
+                runCatching {
+                    val call = editor.javaClass.methods.firstOrNull { it.name == "testDenoiseAsAComputer" }
+                        ?: error("this build cannot set levels as a computer")
+                    call.invoke(editor, video, 1L, quiet)
+                }
+            }
+            val outcome = result.fold({ "ok" }, { "failed ${it.cause ?: it}" })
+            say("elsewhere: denoise as a computer $outcome in ${SystemClock.elapsedRealtime() - started} ms")
+        }
+        val found = flicker()
+        say("elsewhere: flicker $found")
+        found?.copy?.let { say("elsewhere: copy on disk ${File(it).exists()}") }
+        model.clearNotice()
+        model.setDeflicker(video, 1)
+        settle(model, "elsewhere flicker on")
+        say("elsewhere: flicker after ${flicker()?.level}")
+        model.selectedClip = null
+        model.seek(0)
+        model.play()
+        delay(1000)
+        say("elsewhere: playing ${model.isPlaying}, at ${model.playheadUs} us")
+        model.pause()
+        model.selectedClip = video
     }
 }

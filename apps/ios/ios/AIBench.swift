@@ -17,6 +17,13 @@ import SwiftUI
 ///   when the project has no clip yet, then runs each tool on them through
 ///   the same calls the panels make, and reads back what landed.
 ///
+/// - `elsewhere`: brings in `Documents/ai-short.mp4` when the project has
+///   no clip yet, sets Reduce image noise on it as a computer would (only in
+///   builds with `AI_TEST_LEVELS`), then checks that the phone keeps the
+///   copy, refuses Remove flicker plainly and plays.
+/// - `elsewhere-check`: on a later launch, checks the clip still has its
+///   copy and plays.
+///
 /// Every line it prints starts with `AIBENCH`. It does not quit: the app is
 /// left open on the project.
 @MainActor
@@ -84,6 +91,8 @@ enum AIBench {
         if steps.contains("download") { await download(root) }
         if steps.contains("bench") { await bench(root) }
         if steps.contains("tools") { await tools(model) }
+        if steps.contains("elsewhere") { await elsewhere(model, make: true) }
+        if steps.contains("elsewhere-check") { await elsewhere(model, make: false) }
         say("DONE")
     }
 
@@ -204,6 +213,49 @@ enum AIBench {
         // The picture with every tool on, at a second in.
         model.selectedClip = video
         model.seek(1_000_000)
+    }
+
+    /// A clip with levels only a computer sets: its copy, the refusal and
+    /// playback.
+    private static func elsewhere(_ model: EditorModel, make: Bool) async {
+        guard let editor = model.editor else { return }
+        if model.lanes.flatMap(\.clips).isEmpty {
+            model.importFile(at: URL.documentsDirectory.appending(path: "ai-short.mp4"))
+            await wait { !model.lanes.flatMap(\.clips).isEmpty }
+        }
+        guard let video = model.lanes.first(where: \.main)?.clips.first?.id else {
+            say("elsewhere: no video clip")
+            return
+        }
+        let flicker = { (try? editor.flickerOf(clipId: video)).flatMap { $0 } }
+        if make {
+            #if AI_TEST_LEVELS
+            let started = ContinuousClock.now
+            let listener = AIListener { _, _ in }
+            let result = await Task.detached {
+                Result { try editor.testDenoiseAsAComputer(clipId: video, denoise: 1, progress: listener) }
+            }.value
+            say("elsewhere: denoise as a computer \(result.map { "ok" }) in \(ContinuousClock.now - started)")
+            #else
+            say("elsewhere: this build cannot set levels as a computer")
+            #endif
+        }
+        let found = flicker()
+        say("elsewhere: flicker \(String(describing: found))")
+        if let copy = found?.copy {
+            say("elsewhere: copy on disk \(FileManager.default.fileExists(atPath: copy))")
+        }
+        model.clearNotice()
+        model.setDeflicker(video, 1)
+        await settle(model, "elsewhere flicker on")
+        say("elsewhere: flicker after \(String(describing: flicker()))")
+        model.selectedClip = nil
+        model.seek(0)
+        model.play()
+        try? await Task.sleep(for: .seconds(1))
+        say("elsewhere: playing \(model.isPlaying), at \(model.playheadUs) us")
+        model.pause()
+        model.selectedClip = video
     }
 }
 #endif

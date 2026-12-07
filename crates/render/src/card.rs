@@ -4,74 +4,71 @@
 use cutlass_effects::{Recipe, TransitionKind};
 use cutlass_model::Micros;
 
-use crate::{Canvas, Layer, Placement, RenderError, Renderer, Rgba};
+use crate::{Batch, Canvas, Layer, Pixels, Placement, RenderError};
 
 /// A card's scene: opaque RGBA, and the person cut from it as premultiplied
-/// RGBA at the same size when the scene has one.
+/// RGBA at the same size when the scene has one. Either may be bytes or a
+/// picture kept on the GPU, which a card drawn again and again should use.
 #[derive(Clone, Copy, Debug)]
 pub struct CardScene<'a> {
-    pub width: u32,
-    pub height: u32,
-    pub rgba: &'a [u8],
-    pub subject: Option<&'a [u8]>,
+    pub picture: Pixels<'a>,
+    pub subject: Option<Pixels<'a>>,
+}
+
+/// The layer that shows `pixels` over the whole of a canvas their size.
+fn whole(pixels: Pixels<'_>) -> Layer<'_> {
+    let (width, height) = pixels.size();
+    let place = Placement::canvas(width, height);
+    match pixels {
+        Pixels::Bytes(rgba) => Layer::Rgba(rgba, place),
+        Pixels::Kept(picture) => Layer::Picture(picture, place),
+    }
 }
 
 /// Draw `recipe` at its own `time` over `scene` on `canvas`, the scene's
-/// size.
+/// size, as part of `batch`.
 ///
 /// # Errors
 /// When the GPU refuses the draw.
 pub fn draw_effect_card(
-    renderer: &Renderer,
+    batch: &mut Batch<'_>,
     canvas: &Canvas,
     recipe: &Recipe,
     scene: CardScene<'_>,
     time: Micros,
 ) -> Result<(), RenderError> {
     let steps = recipe.steps_at(time);
-    let place = Placement::canvas(scene.width, scene.height);
-    let picture = |bytes| Rgba {
-        width: scene.width,
-        height: scene.height,
-        bytes,
-    };
     let effect = match scene.subject {
         Some(subject) if recipe.reads_subject() => Layer::BodyEffect {
             steps: &steps,
-            subject: vec![Layer::Rgba(picture(subject), place)],
+            subject: vec![whole(subject)],
             mask: None,
         },
         _ => Layer::Effect(&steps, None),
     };
-    renderer.draw(canvas, &[Layer::Rgba(picture(scene.rgba), place), effect])
+    batch.draw(canvas, &[whole(scene.picture), effect])
 }
 
-/// Draw `kind` at `t` (0 to 1) from the picture `from` to `to`, both
-/// `width` by `height` opaque RGBA, on `canvas`, their size.
+/// Draw `kind` at `t` (0 to 1) from the picture `from` to `to`, both opaque
+/// and the size of `canvas`, as part of `batch`.
 ///
 /// # Errors
 /// When the GPU refuses the draw.
 pub fn draw_transition_card(
-    renderer: &Renderer,
+    batch: &mut Batch<'_>,
     canvas: &Canvas,
     kind: TransitionKind,
-    (width, height): (u32, u32),
-    from: &[u8],
-    to: &[u8],
+    from: Pixels<'_>,
+    to: Pixels<'_>,
     t: f32,
 ) -> Result<(), RenderError> {
-    let picture = |bytes| Rgba {
-        width,
-        height,
-        bytes,
-    };
-    renderer.draw(
+    batch.draw(
         canvas,
         &[Layer::Transition {
             kind,
             t,
-            outgoing: picture(from),
-            incoming: picture(to),
+            outgoing: from,
+            incoming: to,
         }],
     )
 }
@@ -96,8 +93,16 @@ pub fn middle_square(width: u32, height: u32, rgba: &[u8], side: u32) -> Option<
 mod tests {
     use cutlass_model::Micros;
 
-    use super::{CardScene, draw_effect_card, middle_square};
-    use crate::Renderer;
+    use super::{CardScene, draw_effect_card, draw_transition_card, middle_square};
+    use crate::{Pixels, Renderer, Rgba};
+
+    fn rgba(width: u32, height: u32, bytes: &[u8]) -> Pixels<'_> {
+        Pixels::Bytes(Rgba {
+            width,
+            height,
+            bytes,
+        })
+    }
 
     #[test]
     fn cards_drawn_from_two_threads_at_once_do_not_share_a_frames_textures() {
@@ -113,9 +118,11 @@ mod tests {
         assert_eq!(blurs.len(), 3);
         let rgba = vec![128u8; 64 * 64 * 4];
         let scene = CardScene {
-            width: 64,
-            height: 64,
-            rgba: &rgba,
+            picture: Pixels::Bytes(Rgba {
+                width: 64,
+                height: 64,
+                bytes: &rgba,
+            }),
             subject: None,
         };
         std::thread::scope(|scope| {
@@ -125,7 +132,11 @@ mod tests {
                     for step in 0..60 {
                         for recipe in &blurs {
                             let time = Micros(step * 50_000);
-                            draw_effect_card(&renderer, &canvas, recipe, scene, time).unwrap();
+                            renderer
+                                .batch(|batch| {
+                                    draw_effect_card(batch, &canvas, recipe, scene, time)
+                                })
+                                .unwrap();
                         }
                         renderer.read(&canvas).unwrap();
                     }
@@ -141,18 +152,18 @@ mod tests {
         };
         let canvases: Vec<_> = (0..3).map(|_| renderer.canvas(70, 40).unwrap()).collect();
         for (shade, canvas) in canvases.iter().enumerate() {
-            let rgba = vec![40 + 60 * shade as u8; 70 * 40 * 4]
+            let bytes = vec![40 + 60 * shade as u8; 70 * 40 * 4]
                 .chunks(4)
                 .flat_map(|pixel| [pixel[0], 20, 200, 255])
                 .collect::<Vec<_>>();
             let scene = CardScene {
-                width: 70,
-                height: 40,
-                rgba: &rgba,
+                picture: rgba(70, 40, &bytes),
                 subject: None,
             };
             let recipe = &cutlass_effects::bundled()[shade];
-            draw_effect_card(&renderer, canvas, recipe, scene, Micros(300_000)).unwrap();
+            renderer
+                .batch(|batch| draw_effect_card(batch, canvas, recipe, scene, Micros(300_000)))
+                .unwrap();
         }
         let each: Vec<_> = canvases
             .iter()
@@ -164,6 +175,96 @@ mod tests {
         assert_eq!(all, each);
         assert_eq!(all[0].len(), 70 * 40 * 4);
         assert!(renderer.read_all(&[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn cards_batched_over_kept_pictures_match_cards_drawn_alone_from_bytes() {
+        let Some(renderer) = Renderer::for_test().expect("a GPU is required") else {
+            return;
+        };
+        let (width, height) = (48, 32);
+        let scene: Vec<u8> = (0..width * height)
+            .flat_map(|i| [(i % 251) as u8, (i * 7 % 253) as u8, 90, 255])
+            .collect();
+        let other: Vec<u8> = scene.iter().map(|byte| 255 - byte).collect();
+        // A person in the middle, premultiplied.
+        let subject: Vec<u8> = (0..width * height)
+            .flat_map(|i| {
+                let (x, y) = (i % width, i / width);
+                if (16..32).contains(&x) && (8..24).contains(&y) {
+                    [200, 120, 60, 255]
+                } else {
+                    [0, 0, 0, 0]
+                }
+            })
+            .collect();
+        let kept = |bytes: &[u8]| {
+            renderer
+                .picture(&Rgba {
+                    width,
+                    height,
+                    bytes,
+                })
+                .unwrap()
+        };
+        let (kept_scene, kept_other, kept_subject) = (kept(&scene), kept(&other), kept(&subject));
+        let body = cutlass_effects::bundled()
+            .iter()
+            .find(|recipe| recipe.reads_subject())
+            .unwrap();
+        let recipes = [
+            &cutlass_effects::bundled()[0],
+            &cutlass_effects::bundled()[5],
+            body,
+        ];
+        let kind = cutlass_effects::TransitionKind::Dissolve;
+        let time = Micros(400_000);
+
+        let alone: Vec<Vec<u8>> = recipes
+            .iter()
+            .map(|recipe| {
+                let canvas = renderer.canvas(width, height).unwrap();
+                let card = CardScene {
+                    picture: rgba(width, height, &scene),
+                    subject: Some(rgba(width, height, &subject)),
+                };
+                renderer
+                    .batch(|batch| draw_effect_card(batch, &canvas, recipe, card, time))
+                    .unwrap();
+                renderer.read(&canvas).unwrap()
+            })
+            .chain(std::iter::once({
+                let canvas = renderer.canvas(width, height).unwrap();
+                let (from, to) = (rgba(width, height, &scene), rgba(width, height, &other));
+                renderer
+                    .batch(|batch| draw_transition_card(batch, &canvas, kind, from, to, 0.4))
+                    .unwrap();
+                renderer.read(&canvas).unwrap()
+            }))
+            .collect();
+
+        let canvases: Vec<_> = (0..4)
+            .map(|_| renderer.canvas(width, height).unwrap())
+            .collect();
+        renderer
+            .batch(|batch| {
+                for (recipe, canvas) in recipes.iter().zip(&canvases) {
+                    let card = CardScene {
+                        picture: Pixels::Kept(&kept_scene),
+                        subject: Some(Pixels::Kept(&kept_subject)),
+                    };
+                    draw_effect_card(batch, canvas, recipe, card, time)?;
+                }
+                let (from, to) = (Pixels::Kept(&kept_scene), Pixels::Kept(&kept_other));
+                draw_transition_card(batch, &canvases[3], kind, from, to, 0.4)
+            })
+            .unwrap();
+        let together = renderer
+            .read_all(&canvases.iter().collect::<Vec<_>>())
+            .unwrap();
+        for (index, (together, alone)) in together.iter().zip(&alone).enumerate() {
+            assert!(together == alone, "card {index} differs");
+        }
     }
 
     #[test]

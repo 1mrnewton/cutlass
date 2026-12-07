@@ -167,12 +167,14 @@ fn layers_of(frame: &FrameLayers) -> Result<Vec<Layer<'_>>, RenderError> {
                     width: outgoing.width(),
                     height: outgoing.height(),
                     bytes: outgoing.rgba(),
-                },
+                }
+                .into(),
                 incoming: Rgba {
                     width: incoming.width(),
                     height: incoming.height(),
                     bytes: incoming.rgba(),
-                },
+                }
+                .into(),
             },
         });
     }

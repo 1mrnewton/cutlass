@@ -118,6 +118,8 @@ impl<'a> Planes<'a> {
 #[derive(Clone, Debug)]
 pub enum Layer<'a> {
     Rgba(Rgba<'a>, Placement),
+    /// A picture kept on the GPU, placed as [`Self::Rgba`] is.
+    Picture(&'a crate::Picture, Placement),
     Yuv(Planes<'a>, Placement),
     /// A 4:2:0 picture over a blurred copy of itself that covers the canvas.
     /// `cover` maps canvas pixels to the picture for the copy; `radius` is the
@@ -204,8 +206,8 @@ pub enum Layer<'a> {
     Transition {
         kind: cutlass_effects::TransitionKind,
         t: f32,
-        outgoing: Rgba<'a>,
-        incoming: Rgba<'a>,
+        outgoing: crate::Pixels<'a>,
+        incoming: crate::Pixels<'a>,
     },
     /// One moment of a transition recipe from `outgoing` to `incoming`,
     /// both the size of the canvas: each picture through its own steps,
@@ -351,6 +353,29 @@ impl Pipelines {
             tone: YuvTone::NONE,
             interleaved: false,
         })
+    }
+
+    /// A picture drawn as a layer: kept ones as they are, bytes uploaded.
+    pub(crate) fn upload_pixels(
+        pool: &Pool,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pixels: &crate::Pixels<'_>,
+    ) -> Result<Uploaded, RenderError> {
+        match pixels {
+            crate::Pixels::Bytes(rgba) => Self::upload_rgba(pool, device, queue, rgba),
+            crate::Pixels::Kept(picture) => Ok(Uploaded {
+                views: [
+                    picture.view.clone(),
+                    picture.view.clone(),
+                    picture.view.clone(),
+                ],
+                size: picture.size(),
+                yuv: false,
+                tone: YuvTone::NONE,
+                interleaved: false,
+            }),
+        }
     }
 
     /// Upload the three planes of a 4:2:0 picture, or import its surface
@@ -529,22 +554,7 @@ fn upload(
         height,
         bytes,
     } = pixels;
-    let limit = device.limits().max_texture_dimension_2d;
-    if width == 0 || height == 0 || width > limit || height > limit {
-        return Err(RenderError::Size { width, height });
-    }
-    let expected = width as usize * height as usize * texel as usize;
-    if bytes.len() != expected {
-        return Err(RenderError::Bytes {
-            expected,
-            actual: bytes.len(),
-        });
-    }
-    let size = wgpu::Extent3d {
-        width,
-        height,
-        depth_or_array_layers: 1,
-    };
+    check(device, width, height, bytes.len(), texel)?;
     let (texture, view) = pool.texture(
         device,
         "cutlass-render layer",
@@ -554,9 +564,45 @@ fn upload(
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         },
     );
+    write(queue, &texture, width, height, bytes, texel);
+    Ok(view)
+}
+
+/// Refuse a picture of no size, past the GPU's limit, or whose `len` bytes
+/// do not fill `width` by `height` at `texel` bytes each.
+pub(crate) fn check(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+    len: usize,
+    texel: u32,
+) -> Result<(), RenderError> {
+    let limit = device.limits().max_texture_dimension_2d;
+    if width == 0 || height == 0 || width > limit || height > limit {
+        return Err(RenderError::Size { width, height });
+    }
+    let expected = width as usize * height as usize * texel as usize;
+    if len != expected {
+        return Err(RenderError::Bytes {
+            expected,
+            actual: len,
+        });
+    }
+    Ok(())
+}
+
+/// Copy `bytes`, `width` by `height` at `texel` bytes each, into `texture`.
+pub(crate) fn write(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    width: u32,
+    height: u32,
+    bytes: &[u8],
+    texel: u32,
+) {
     queue.write_texture(
         wgpu::TexelCopyTextureInfo {
-            texture: &texture,
+            texture,
             mip_level: 0,
             origin: wgpu::Origin3d::ZERO,
             aspect: wgpu::TextureAspect::All,
@@ -567,7 +613,10 @@ fn upload(
             bytes_per_row: Some(width * texel),
             rows_per_image: Some(height),
         },
-        size,
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
     );
-    Ok(view)
 }

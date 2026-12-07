@@ -9,7 +9,7 @@ use cutlass_effects::{PreviewScene, TransitionKind};
 use cutlass_eval::FrameLayers;
 use cutlass_model::Micros;
 use cutlass_render::{
-    CardScene, Canvas, Recipe, RenderError, Renderer, draw_effect_card,
+    Canvas, CardScene, Pixels, Recipe, RenderError, Renderer, Rgba, draw_effect_card,
     draw_transition_card,
 };
 use eframe::{egui_wgpu, wgpu};
@@ -281,15 +281,8 @@ fn draw_transition(
     to: &PreviewScene,
     t: f32,
 ) -> Result<(), RenderError> {
-    draw_transition_card(
-        renderer,
-        canvas,
-        kind,
-        (from.width, from.height),
-        &from.rgba,
-        &to.rgba,
-        t,
-    )
+    let (from, to) = (scene_pixels(from), scene_pixels(to));
+    renderer.batch(|batch| draw_transition_card(batch, canvas, kind, from, to, t))
 }
 
 fn draw_effect(
@@ -299,11 +292,25 @@ fn draw_effect(
     scene: &PreviewScene,
     time: Micros,
 ) -> Result<(), RenderError> {
+    let subject = cutlass_effects::preview_subject(recipe.preview_scene()).map(|bytes| {
+        Pixels::Bytes(Rgba {
+            width: scene.width,
+            height: scene.height,
+            bytes,
+        })
+    });
     let card = CardScene {
+        picture: scene_pixels(scene),
+        subject,
+    };
+    renderer.batch(|batch| draw_effect_card(batch, canvas, recipe, card, time))
+}
+
+/// A card scene's picture, uploaded with the draw.
+fn scene_pixels(scene: &PreviewScene) -> Pixels<'_> {
+    Pixels::Bytes(Rgba {
         width: scene.width,
         height: scene.height,
-        rgba: &scene.rgba,
-        subject: cutlass_effects::preview_subject(recipe.preview_scene()),
-    };
-    draw_effect_card(renderer, canvas, recipe, card, time)
+        bytes: &scene.rgba,
+    })
 }

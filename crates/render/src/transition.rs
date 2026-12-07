@@ -153,7 +153,7 @@ impl Transition {
 mod tests {
     use cutlass_effects::{TransitionKind, mix_transition};
 
-    use crate::{Layer, Renderer, Rgba};
+    use crate::{Layer, Pixels, Renderer, Rgba};
 
     const W: u32 = 24;
     const H: u32 = 16;
@@ -209,8 +209,8 @@ mod tests {
                     &[Layer::Transition {
                         kind,
                         t,
-                        outgoing: picture(&outgoing),
-                        incoming: picture(&incoming),
+                        outgoing: Pixels::from(picture(&outgoing)),
+                        incoming: Pixels::from(picture(&incoming)),
                     }],
                 )
                 .expect("draw");
@@ -278,8 +278,8 @@ mod tests {
                     &[Layer::Transition {
                         kind,
                         t,
-                        outgoing: picture(&red),
-                        incoming: picture(&blue),
+                        outgoing: Pixels::from(picture(&red)),
+                        incoming: Pixels::from(picture(&blue)),
                     }],
                 )
                 .expect("draw");
@@ -341,8 +341,8 @@ mod tests {
                     &[Layer::Transition {
                         kind,
                         t,
-                        outgoing: picture(&red),
-                        incoming: picture(&blue),
+                        outgoing: Pixels::from(picture(&red)),
+                        incoming: Pixels::from(picture(&blue)),
                     }],
                 )
                 .expect("draw");
@@ -425,8 +425,8 @@ mod tests {
                     &[Layer::Transition {
                         kind,
                         t,
-                        outgoing: picture(&red),
-                        incoming: picture(&blue),
+                        outgoing: Pixels::from(picture(&red)),
+                        incoming: Pixels::from(picture(&blue)),
                     }],
                 )
                 .expect("draw");
@@ -485,16 +485,16 @@ mod tests {
                         &[Layer::Transition {
                             kind,
                             t,
-                            outgoing: Rgba {
+                            outgoing: Pixels::from(Rgba {
                                 width: W,
                                 height: H,
                                 bytes: &outgoing,
-                            },
-                            incoming: Rgba {
+                            }),
+                            incoming: Pixels::from(Rgba {
                                 width: W,
                                 height: H,
                                 bytes: &incoming,
-                            },
+                            }),
                         }],
                     )
                     .expect("draw");
@@ -539,16 +539,16 @@ mod tests {
             &[Layer::Transition {
                 kind: TransitionKind::Dissolve,
                 t: 0.5,
-                outgoing: Rgba {
+                outgoing: Pixels::from(Rgba {
                     width: 1,
                     height: 1,
                     bytes: &small,
-                },
-                incoming: Rgba {
+                }),
+                incoming: Pixels::from(Rgba {
                     width: 1,
                     height: 1,
                     bytes: &small,
-                },
+                }),
             }],
         );
         assert!(error.is_err());

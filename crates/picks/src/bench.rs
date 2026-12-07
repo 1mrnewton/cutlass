@@ -21,8 +21,9 @@ pub enum Bench {
     Portrait,
     /// MobileSAM: reading a frame, then a selection from one click.
     Select,
-    /// The follower, SAM 2.1 tiny: one frame of a run.
-    Follow,
+    /// The follower, SAM 2.1 tiny: one frame of a run, reading squares of
+    /// `side` and looking back at `recent` frames.
+    Follow { side: u32, recent: u32 },
     /// LaMa: one frame filled.
     Inpaint,
     /// A face detector on one frame.
@@ -120,9 +121,14 @@ pub fn time_pick_model(
             }
             also = format!(", a click {:.1} ms", ms(median(clicks)));
         }
-        Bench::Follow => {
-            let mut follower = cutlass_vision::FollowModel::load(&dir(PickModel::Follow), compute)
-                .map_err(text)?;
+        Bench::Follow { side, recent } => {
+            let mut follower = cutlass_vision::FollowModel::load_sized(
+                &dir(PickModel::Follow),
+                compute,
+                side,
+                recent as usize,
+            )
+            .map_err(text)?;
             load = started.elapsed();
             let prompt = Prompt {
                 clicks: vec![Click {
@@ -138,6 +144,15 @@ pub fn time_pick_model(
                     .step(&image(at), (at == 0).then_some(&prompt))
                     .map_err(text)?;
                 times.push(run.elapsed());
+            }
+            // Once it looks back at every frame it keeps, a frame costs
+            // what it will for the rest of a clip.
+            let full = recent as usize + 1;
+            if times.len() > full {
+                also = format!(
+                    ", with a full memory {:.1} ms",
+                    ms(median(times[full..].to_vec()))
+                );
             }
         }
         Bench::Inpaint => {
@@ -191,7 +206,10 @@ mod tests {
             Bench::Auto(512),
             Bench::Portrait,
             Bench::Select,
-            Bench::Follow,
+            Bench::Follow {
+                side: 1024,
+                recent: 6,
+            },
             Bench::Inpaint,
             Bench::Face,
         ] {

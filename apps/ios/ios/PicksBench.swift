@@ -17,6 +17,7 @@ import SwiftUI
 /// - `select`: taps the middle of the frame at 1 s, then a second tap,
 ///   and says how long each selection took (the first reads the frame).
 /// - `auto`: turns Auto removal on and makes the matte.
+/// - `followbench`: times the follower at several sides and memories.
 /// - `photoauto`: brings in the photo and turns Auto removal on there.
 /// - `custom`: Custom removal from a tap in the middle at 1 s.
 /// - `remove`: AI remove from a tap in the middle at 1 s (a phone hides it
@@ -72,6 +73,7 @@ enum PicksBench {
         say("processor \(processor), settled in \(ContinuousClock.now - started)")
         if steps.contains("download") { await download(root) }
         if steps.contains("bench") { await bench(root) }
+        if steps.contains("followbench") { await bench(root, followBenches) }
         guard let video = await video(model) else {
             say("no video clip")
             say("DONE")
@@ -137,11 +139,21 @@ enum PicksBench {
         (.auto(side: 512), 4, 2),
         (.auto(side: 768), 3, 2),
         (.auto(side: 1024), 3, 2),
-        (.follow, 4, 3),
+        (.follow(side: 1024, recent: 6), 4, 3),
         (.inpaint, 3, 2),
     ]
 
-    private static func bench(_ root: String) async {
+    /// The follower at the side and memory it was trained at, and at
+    /// quicker ones, each run long enough to fill its memory.
+    private static let followBenches: [(PickBenchModel, UInt32, UInt32)] = [
+        (.follow(side: 1024, recent: 6), 12, 0),
+        (.follow(side: 768, recent: 6), 12, 0),
+        (.follow(side: 640, recent: 6), 12, 0),
+        (.follow(side: 640, recent: 3), 12, 8),
+        (.follow(side: 512, recent: 3), 12, 8),
+    ]
+
+    private static func bench(_ root: String, _ benches: [(PickBenchModel, UInt32, UInt32)] = benches) async {
         for (kind, gpuRuns, cpuRuns) in benches {
             for gpu in [true, false] where (gpu ? gpuRuns : cpuRuns) > 0 {
                 let line = await Task.detached {

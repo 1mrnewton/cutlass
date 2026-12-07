@@ -30,7 +30,7 @@ import uniffi.cutlass_ffi_bindings.setPicksOnCpu
  * the project "AI test picks", brings in `picks/picks-clip.mp4` from the
  * app's external files when it has no clip yet, and runs each step named
  * (joined by commas) through the same calls the panels make: `cpu`,
- * `download`, `bench`, `select`, `auto`, `custom`, `remove`, `photo`, `photoauto`, `track`
+ * `download`, `bench`, `select`, `auto`, `custom`, `remove`, `photo`, `photoauto`, `followbench`, `track`
  * and `off`, as the iPhone's. `photo` brings in `picks/picks-photo.jpg` after
  * the video and AI removes what a tap in its middle picks, on the GPU, then
  * on the CPU with a new grow, timing each. Every line goes to the `cutlass-picks` log tag. It does
@@ -84,6 +84,7 @@ object PicksBench {
         say("processor $processor, settled in ${(System.nanoTime() - started) / 1_000_000} ms")
         if ("download" in steps) download(root)
         if ("bench" in steps) bench(root)
+        if ("followbench" in steps) bench(root, followBenches)
         if (model.lanes.flatMap { it.clips }.isEmpty()) {
             val clip = File(media, "picks-clip.mp4")
             model.importFile(clip.path)
@@ -153,12 +154,21 @@ object PicksBench {
         Triple(PickBenchModel.Auto(512u), 4u, 2u),
         Triple(PickBenchModel.Auto(768u), 3u, 2u),
         Triple(PickBenchModel.Auto(1024u), 3u, 2u),
-        Triple(PickBenchModel.Follow, 4u, 3u),
+        Triple(PickBenchModel.Follow(1024u, 6u), 4u, 3u),
         Triple(PickBenchModel.Inpaint, 3u, 2u),
     )
 
-    private suspend fun bench(root: String) {
-        for ((kind, gpuRuns, cpuRuns) in benches) {
+    /** The follower at the side and memory it was trained at, and at quicker ones, each run long enough to fill its memory. */
+    private val followBenches = listOf(
+        Triple(PickBenchModel.Follow(1024u, 6u), 12u, 0u),
+        Triple(PickBenchModel.Follow(768u, 6u), 12u, 0u),
+        Triple(PickBenchModel.Follow(640u, 6u), 12u, 0u),
+        Triple(PickBenchModel.Follow(640u, 3u), 12u, 8u),
+        Triple(PickBenchModel.Follow(512u, 3u), 12u, 8u),
+    )
+
+    private suspend fun bench(root: String, list: List<Triple<PickBenchModel, UInt, UInt>> = benches) {
+        for ((kind, gpuRuns, cpuRuns) in list) {
             for (gpu in listOf(true, false)) {
                 val runs = if (gpu) gpuRuns else cpuRuns
                 if (runs == 0u) continue

@@ -662,8 +662,9 @@ pub enum PickBenchModel {
     Portrait,
     /// MobileSAM: reading a frame, and a click.
     Select,
-    /// The follower: one frame of a run.
-    Follow,
+    /// The follower: one frame of a run, reading squares of `side` and
+    /// looking back at `recent` frames.
+    Follow { side: u32, recent: u32 },
     /// LaMa: one frame filled.
     Inpaint,
     /// The face detector.
@@ -695,7 +696,7 @@ pub fn pick_bench(
         PickBenchModel::Auto { side } => cutlass_ffi::PickBench::Auto(side),
         PickBenchModel::Portrait => cutlass_ffi::PickBench::Portrait,
         PickBenchModel::Select => cutlass_ffi::PickBench::Select,
-        PickBenchModel::Follow => cutlass_ffi::PickBench::Follow,
+        PickBenchModel::Follow { side, recent } => cutlass_ffi::PickBench::Follow { side, recent },
         PickBenchModel::Inpaint => cutlass_ffi::PickBench::Inpaint,
         PickBenchModel::Face => cutlass_ffi::PickBench::Face,
     };

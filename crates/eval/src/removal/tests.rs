@@ -134,7 +134,7 @@ fn the_ask_is_the_stretch_the_clip_shows_with_its_removal() {
 }
 
 #[test]
-fn no_removal_no_pick_or_a_photo_is_refused() {
+fn no_removal_or_no_pick_is_refused_and_a_photo_is_filled_as_one_picture() {
     let (temp, draft) = project(None);
     let root = Some(temp.0.as_path());
     assert!(removal_ask(&draft, root, &"v".into()).is_err());
@@ -146,11 +146,9 @@ fn no_removal_no_pick_or_a_photo_is_refused() {
     assert!(reason.contains("nothing picked"), "{reason}");
     let mut photo = draft;
     photo.materials.videos[0].kind = "photo".into();
-    let Err(EnhanceError::Clip { reason }) = removal_ask_with(&photo, root, &"v".into(), picked())
-    else {
-        panic!("a photo was asked for");
-    };
-    assert!(reason.contains("video clips"), "{reason}");
+    let ask = removal_ask_with(&photo, root, &"v".into(), picked()).unwrap();
+    assert!(ask.still && ask.hole().still);
+    assert_eq!(ask.range.start, Micros(0));
 }
 
 #[test]

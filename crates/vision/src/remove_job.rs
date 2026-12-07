@@ -28,6 +28,9 @@
 //! far in front of it (a planter by a far wall) can sit a little off; the
 //! ring check turns such a frame away.
 //!
+//! A photo is one frame with no other to borrow from: LaMa fills it, and
+//! its fill is one PNG where the video would be, like its matte.
+//!
 //! The filled video has a picture for each of the file's own frames at its
 //! time, like a matte, so it fits the clip at any speed and trim, at the
 //! frame's own size cut to even sides. The job needs no session and writes
@@ -43,6 +46,8 @@ use cutlass_export::{ExportError, PictureMovie, video_bitrate, write_pictures_at
 use cutlass_model::TimeRange;
 use cutlass_motion::{Backdrop, Gray, Plane, align, shrink};
 use cutlass_store::removed_file;
+use image::codecs::png::PngEncoder;
+use image::{ExtendedColorType, ImageEncoder};
 
 use crate::matte_job::{follow_packed, lost, matte_times, open_frames, read_rgb};
 use crate::{EnhanceJobError, Follower, Image, Inpainter, VisionError};
@@ -571,22 +576,7 @@ pub(crate) fn remove_with(
         Ok((hole, lend, core))
     };
 
-    let (start, times) = matte_times(&stretch, &ask.range)?;
     let (out_w, out_h) = (width & !1, height & !1);
-    let movie = PictureMovie {
-        width: out_w,
-        height: out_h,
-        // Not read: each picture is at its frame's time.
-        frame_rate: cutlass_model::FrameRate {
-            numerator: 1,
-            denominator: 1,
-        },
-        bitrate: video_bitrate(out_w.min(out_h)).saturating_mul(2),
-        frames: count as u64,
-    };
-    let reach = times.last().map_or(0, |end| end.0);
-    let file = removed_file(project, &ask.key(), &TimeRange::new(start.0, reach))
-        .map_err(|error| EnhanceJobError::Store(error.to_string()))?;
 
     let reach = reach_for(w, h);
     let lends: Vec<usize> = (1..=NEAR).chain(FAR).filter(|d| *d <= reach).collect();
@@ -669,6 +659,27 @@ pub(crate) fn remove_with(
         before = Some(filled);
         Ok(rgba)
     };
+    if ask.still {
+        let rgba = make(0)?;
+        let file = write_still(ask, project, &rgba, (out_w, out_h))?;
+        progress(1.0);
+        return Ok(file);
+    }
+    let (start, times) = matte_times(&stretch, &ask.range)?;
+    let movie = PictureMovie {
+        width: out_w,
+        height: out_h,
+        // Not read: each picture is at its frame's time.
+        frame_rate: cutlass_model::FrameRate {
+            numerator: 1,
+            denominator: 1,
+        },
+        bitrate: video_bitrate(out_w.min(out_h)).saturating_mul(2),
+        frames: count as u64,
+    };
+    let reach = times.last().map_or(0, |end| end.0);
+    let file = removed_file(project, &ask.key(), &TimeRange::new(start.0, reach))
+        .map_err(|error| EnhanceJobError::Store(error.to_string()))?;
     let total = count as f32;
     let written = write_pictures_at(
         encoders,
@@ -698,6 +709,38 @@ pub(crate) fn remove_with(
             Err(failed.unwrap_or(EnhanceJobError::Movie(error)))
         }
     }
+}
+
+/// A photo's filled picture, `rgba` at `size`, as a PNG where `ask`'s
+/// filled video would be. It is written beside and then moved in, so a
+/// half-written one is never found.
+fn write_still(
+    ask: &RemoveAsk,
+    project: &Path,
+    rgba: &[u8],
+    size: (u32, u32),
+) -> Result<PathBuf, EnhanceJobError> {
+    let rgb: Vec<u8> = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
+        .collect();
+    let mut bytes = Vec::new();
+    PngEncoder::new(&mut bytes)
+        .write_image(&rgb, size.0, size.1, ExtendedColorType::Rgb8)
+        .map_err(|error| EnhanceJobError::Store(error.to_string()))?;
+    let file = removed_file(project, &ask.key(), &ask.range)
+        .map_err(|error| EnhanceJobError::Store(error.to_string()))?;
+    let part = file.with_extension("part");
+    let stored =
+        |error: std::io::Error| EnhanceJobError::Store(format!("{}: {error}", file.display()));
+    std::fs::write(&part, &bytes).map_err(stored)?;
+    std::fs::rename(&part, &file).map_err(|error| {
+        let _ = std::fs::remove_file(&part);
+        stored(error)
+    })?;
+    Ok(file)
 }
 
 /// Frame `k` of `window` with what the frames near it (`lends` away) show

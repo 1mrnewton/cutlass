@@ -10,6 +10,9 @@ use cutlass_isobmff::IsoBmffFile;
 use cutlass_model::{Draft, FrameRate, MaterialVideo, Micros, RawMaterial, Segment};
 use cutlass_store::find_removed;
 
+use image::codecs::png::PngEncoder;
+use image::{ExtendedColorType, ImageEncoder};
+
 use super::*;
 use crate::{Matte, Prompt};
 
@@ -637,6 +640,70 @@ fn the_job_writes_a_filled_video_its_clip_finds() {
         "{:?}",
         &rgba[corner..corner + 4]
     );
+}
+
+#[test]
+fn a_photo_is_filled_as_one_picture_its_clip_finds_however_it_is_trimmed() {
+    let (temp, mut draft) = project(&picked());
+    let rgb: Vec<u8> = (0..W * H).flat_map(|_| [90, 120, 150]).collect();
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png)
+        .write_image(&rgb, W as u32, H as u32, ExtendedColorType::Rgb8)
+        .unwrap();
+    fs::write(temp.0.join("photo.png"), png).unwrap();
+    let video = &mut draft.materials.videos[0];
+    video.kind = "photo".into();
+    video.path = "photo.png".into();
+    video.duration = Micros(10_800_000_000);
+    // Picked where the playhead stood, past the photo's one picture.
+    let mut removal = picked();
+    removal.picks[0].frame = Micros(1_700_000);
+    draft.materials.common_mask[0].fields = removal.to_fields();
+    let ask = cutlass_eval::removal_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
+    assert!(ask.still);
+    let readers = crate::matte_job::tests::readers_with_stills();
+    let mut heard = Vec::new();
+    let mut asked = 0;
+    let file = remove_with(
+        &readers,
+        &encoders(),
+        &mut Middle,
+        &mut green(&mut asked),
+        &ask,
+        &temp.0,
+        &mut |done| {
+            heard.push(done);
+            true
+        },
+    )
+    .unwrap();
+    // No other frame to borrow from: all of the hole is invented.
+    assert!(asked > 0);
+    assert_eq!(heard.last().copied(), Some(1.0));
+    let (found, _) = find_removed(&temp.0, &ask.key(), &ask.range).unwrap();
+    assert_eq!(found.canonicalize().unwrap(), file.canonicalize().unwrap());
+    let mut media = readers.open(&file).unwrap();
+    let held = media.decode_at(Micros(0), &ask.range).unwrap();
+    let Ok(cutlass_picture::Picture::Cpu(picture)) = decoded_picture(&held.frame) else {
+        panic!("not in memory");
+    };
+    assert_eq!((picture.width(), picture.height()), (W as u32, H as u32));
+    let rgba = picture.rgba();
+    let middle = (16 * W + 24) * 4;
+    let corner = (2 * W + 2) * 4;
+    assert!(
+        rgba[middle + 1] > 200 && rgba[middle] < 60,
+        "{:?}",
+        &rgba[middle..middle + 4]
+    );
+    assert_eq!(&rgba[corner..corner + 3], &[90, 120, 150]);
+    let leftovers = fs::read_dir(file.parent().unwrap()).unwrap().count();
+    assert_eq!(leftovers, 1, "no part file is left");
+
+    // Trimmed elsewhere, the photo keeps its fill.
+    draft.tracks[0].segments[0].source_range = Some(TimeRange::new(5_000_000, 2_000_000));
+    let trimmed = cutlass_eval::removal_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
+    assert_eq!((trimmed.key(), trimmed.range), (ask.key(), ask.range));
 }
 
 #[test]

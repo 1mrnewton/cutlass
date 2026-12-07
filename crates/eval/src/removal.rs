@@ -9,6 +9,9 @@
 //! clip draws from it in preview and export alike, at any speed and
 //! trim; until then it draws its own file. A clip with an enhanced copy
 //! draws the copy for now.
+//!
+//! A photo's fill is one picture, a PNG where the video would be, made
+//! from its one frame: it draws the photo wherever the clip is trimmed.
 
 use std::path::{Path, PathBuf};
 
@@ -36,6 +39,9 @@ pub struct RemoveAsk {
     pub rate: f64,
     /// The clip's settings when the job was asked for.
     pub removal: Removal,
+    /// The file is a still picture: its fill is one picture, made from
+    /// [`Self::range`], its first frame, whatever stretch the clip shows.
+    pub still: bool,
 }
 
 impl RemoveAsk {
@@ -62,7 +68,7 @@ impl RemoveAsk {
                 picks: self.removal.picks.clone(),
                 ..Matting::default()
             },
-            still: false,
+            still: self.still,
         }
     }
 
@@ -75,7 +81,7 @@ impl RemoveAsk {
 }
 
 /// What filling clip `segment_id` reads. Refused when the clip has no
-/// removal, nothing is picked yet, or the clip is a photo.
+/// removal or nothing is picked yet.
 pub fn removal_ask(
     draft: &Draft,
     root: Option<&Path>,
@@ -97,14 +103,18 @@ pub fn removal_ask_with(
     removal: Removal,
 ) -> Result<RemoveAsk, EnhanceError> {
     let (source, range, rate, segment) = clip_stretch(draft, root, segment_id, "filled")?;
-    if matches!(
+    let still = matches!(
         draft.materials.get(segment.material_id.as_str()),
-        Some(MaterialRef::Video(video)) if video.kind == "photo"
-    ) {
-        return Err(EnhanceError::Clip {
-            reason: "AI remove works on video clips for now".into(),
-        });
-    }
+        Some(MaterialRef::Video(video)) if video.is_still()
+    );
+    // A photo shows one picture however long the clip: one fill draws it
+    // wherever it is trimmed, as its matte does.
+    #[allow(clippy::cast_possible_truncation)]
+    let range = if still {
+        TimeRange::new(0, (1e6 / rate).ceil().max(1.0) as i64)
+    } else {
+        range
+    };
     if !removal.ready() {
         return Err(EnhanceError::Clip {
             reason: "AI remove has nothing picked yet".into(),
@@ -115,6 +125,7 @@ pub fn removal_ask_with(
         range,
         rate,
         removal,
+        still,
     })
 }
 

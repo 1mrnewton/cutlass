@@ -318,7 +318,7 @@ fn a_movies_matte_is_kept_whatever_the_projects_rate() {
 }
 
 /// Movies and still pictures.
-fn readers_with_stills() -> ReaderFactory {
+pub(crate) fn readers_with_stills() -> ReaderFactory {
     let mut readers = readers();
     readers.register_container(
         |header: &[u8]| -> ProbeResult { cutlass_still::StillProbe.probe(header) },

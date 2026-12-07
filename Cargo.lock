@@ -1578,6 +1578,7 @@ version = "0.8.0"
 dependencies = [
  "cutlass-container",
  "cutlass-decode",
+ "cutlass-logger",
  "cutlass-ml",
  "cutlass-ml-gpu",
  "cutlass-model",

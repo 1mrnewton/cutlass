@@ -63,6 +63,7 @@ enum Shelf {
     Audio,
     Text,
     Stickers,
+    Shapes,
     Effects,
     Transitions,
     Filters,
@@ -72,11 +73,12 @@ enum Shelf {
 }
 
 impl Shelf {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Media,
         Self::Audio,
         Self::Text,
         Self::Stickers,
+        Self::Shapes,
         Self::Effects,
         Self::Transitions,
         Self::Filters,
@@ -91,6 +93,7 @@ impl Shelf {
             Self::Audio => "Audio",
             Self::Text => "Text",
             Self::Stickers => "Stickers",
+            Self::Shapes => "Shapes",
             Self::Effects => "Effects",
             Self::Transitions => "Transitions",
             Self::Filters => "Filters",
@@ -106,6 +109,7 @@ impl Shelf {
             Self::Audio => "Search audio",
             Self::Text => "Search text",
             Self::Stickers => "Search stickers",
+            Self::Shapes => "Search shapes",
             Self::Effects => "Search effects",
             Self::Transitions => "Search transitions",
             Self::Filters => "Search filters",
@@ -121,6 +125,7 @@ impl Shelf {
             Self::Audio => "audio",
             Self::Text => "text",
             Self::Stickers => "stickers",
+            Self::Shapes => "shapes",
             Self::Effects => "effects",
             Self::Transitions => "transitions",
             Self::Filters => "filters",
@@ -136,6 +141,7 @@ impl Shelf {
             Self::Audio => "No audio yet. Use File › Import.",
             Self::Text => "No title matches the search.",
             Self::Stickers => "No stickers.",
+            Self::Shapes => "No shapes.",
             Self::Effects => "No effect matches the search.",
             Self::Transitions => "No transitions in this project.",
             Self::Filters => "No filters in this project.",
@@ -4668,6 +4674,7 @@ fn bin_cards(
                 });
             }
         }
+        Shelf::Shapes => cards.extend(shape_cards(&query)),
         Shelf::Camera => {
             for (id, preset) in cutlass_editor::camera_cards() {
                 if !query.is_empty() && !preset.name.to_lowercase().contains(&query) {
@@ -15189,6 +15196,34 @@ mod tests {
     }
 
     #[test]
+    fn the_shape_shelf_lists_every_shape_then_the_pen_and_the_brush() {
+        let draft = cutlass_model::Draft::empty("draft");
+        let kinds = cutlass_model::ShapeKind::ALL;
+        let cards = top_cards(&draft, Shelf::Shapes, "");
+        assert_eq!(cards.len(), kinds.len() + 2);
+        for (card, kind) in cards.iter().zip(kinds) {
+            assert_eq!(card.name, kind.name());
+            assert_eq!(card.look, CardLook::Shape(kind));
+            assert_eq!(cutlass_editor::shape_of_card(&card.id), Some(kind));
+        }
+        assert_eq!(cards[kinds.len()].id, cutlass_editor::PEN_CARD);
+        assert_eq!(cards[kinds.len()].look, CardLook::Pen);
+        assert_eq!(cards[kinds.len() + 1].id, cutlass_editor::DRAW_CARD);
+        assert_eq!(cards[kinds.len() + 1].look, CardLook::Brush);
+        // A search finds a shape or a tool in whatever case it is typed.
+        let found = top_cards(&draft, Shelf::Shapes, " Rect ");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "Rectangle");
+        let pen = top_cards(&draft, Shelf::Shapes, "PEN");
+        assert_eq!(pen.len(), 1);
+        assert_eq!(pen[0].id, cutlass_editor::PEN_CARD);
+        let brush = top_cards(&draft, Shelf::Shapes, "Draw");
+        assert_eq!(brush.len(), 1);
+        assert_eq!(brush[0].id, cutlass_editor::DRAW_CARD);
+        assert!(top_cards(&draft, Shelf::Shapes, "nope").is_empty());
+    }
+
+    #[test]
     fn a_video_on_the_main_lane_is_a_media_card() {
         let mut draft = cutlass_model::Draft::empty("draft");
         let mut video = cutlass_model::MaterialVideo::new("mat");
@@ -24013,6 +24048,10 @@ mod tests {
             picture(&mut harness, name);
         }
         harness.state_mut().1.library_query.clear();
+        // The shape shelf: the shapes, the pen and the brush.
+        harness.state_mut().1.library_shelf = Shelf::Shapes;
+        harness.run_steps(4);
+        picture(&mut harness, "shapes");
         // A search with no match: the empty shelf's line has a glyph the
         // test fonts lack.
         harness.state_mut().1.library_shelf = Shelf::Media;

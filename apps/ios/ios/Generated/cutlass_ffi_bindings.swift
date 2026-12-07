@@ -11264,6 +11264,11 @@ nonisolated public struct SpeechModelCard: Equatable, Hashable {
      * What to ask before it downloads.
      */
     public var question: String
+    /**
+     * What to ask before its faster encoder downloads, when it is here
+     * without it and the user has not turned that down; empty otherwise.
+     */
+    public var speedup: String
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -11276,7 +11281,11 @@ nonisolated public struct SpeechModelCard: Equatable, Hashable {
          */ready: Bool, 
         /**
          * What to ask before it downloads.
-         */question: String) {
+         */question: String, 
+        /**
+         * What to ask before its faster encoder downloads, when it is here
+         * without it and the user has not turned that down; empty otherwise.
+         */speedup: String) {
         self.id = id
         self.name = name
         self.short = short
@@ -11286,6 +11295,7 @@ nonisolated public struct SpeechModelCard: Equatable, Hashable {
         self.languages = languages
         self.ready = ready
         self.question = question
+        self.speedup = speedup
     }
 
     
@@ -11312,7 +11322,8 @@ nonisolated public struct FfiConverterTypeSpeechModelCard: FfiConverterRustBuffe
                 bytes: FfiConverterUInt64.read(from: &buf), 
                 languages: FfiConverterSequenceTypeSpeechLanguage.read(from: &buf), 
                 ready: FfiConverterBool.read(from: &buf), 
-                question: FfiConverterString.read(from: &buf)
+                question: FfiConverterString.read(from: &buf), 
+                speedup: FfiConverterString.read(from: &buf)
         )
     }
 
@@ -11326,6 +11337,7 @@ nonisolated public struct FfiConverterTypeSpeechModelCard: FfiConverterRustBuffe
         FfiConverterSequenceTypeSpeechLanguage.write(value.languages, into: &buf)
         FfiConverterBool.write(value.ready, into: &buf)
         FfiConverterString.write(value.question, into: &buf)
+        FfiConverterString.write(value.speedup, into: &buf)
     }
 }
 
@@ -18434,6 +18446,18 @@ nonisolated public func maxMoveBlur() -> Double  {
 })
 }
 /**
+ * The user said Not now to speech model `model`'s faster encoder in the
+ * Cutlass folder at `root`: it is not offered again.
+ */
+nonisolated public func declineSpeechSpeedup(root: String, model: String)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_decline_speech_speedup(
+        FfiConverterString.lower(root),
+        FfiConverterString.lower(model),uniffiCallStatus
+    )
+}
+}
+/**
  * Download speech model `model` into the Cutlass folder at `root`, and
  * prepare it when it is Parakeet. Slow; call it off the main thread.
  * Stopped, it keeps what came in for the next try.
@@ -18878,6 +18902,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_max_move_blur() != 51672) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_decline_speech_speedup() != 19858) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_download_speech_model_of() != 20731) {

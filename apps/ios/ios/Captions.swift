@@ -50,7 +50,9 @@ extension EditorModel {
             return
         }
         pause()
-        if !chosenSpeechModel.ready {
+        let chosen = chosenSpeechModel
+        if !chosen.ready || !chosen.speedup.isEmpty {
+            // Missing, or here without its faster encoder: ask first.
             speechClip = clip.id
             askSpeechModel = true
             return
@@ -78,12 +80,33 @@ extension EditorModel {
     }
 
     /// Rust's question before the chosen model's download, with its size
-    /// and license.
-    var speechQuestion: String { chosenSpeechModel.question }
+    /// and license: the faster encoder's when only that is missing.
+    var speechQuestion: String {
+        let chosen = chosenSpeechModel
+        return chosen.ready ? chosen.speedup : chosen.question
+    }
 
+    /// The title over `speechQuestion`.
+    var speechTitle: String {
+        chosenSpeechModel.ready ? "Download the faster speech encoder?" : "Download the speech model?"
+    }
+
+    /// Not now. For the faster encoder the no is kept and the clip is
+    /// heard on the encoder the phone has.
     func declineSpeechModel() {
         askSpeechModel = false
+        let chosen = chosenSpeechModel
+        guard chosen.ready, let clip = speechClip else {
+            speechClip = nil
+            return
+        }
         speechClip = nil
+        do {
+            try declineSpeechSpeedup(root: Places.root, model: chosen.id)
+        } catch {
+            show(error)
+        }
+        transcribe(clip)
     }
 
     /// Download the model, then hear the clip that waited for it.

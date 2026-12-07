@@ -154,8 +154,8 @@ pub use shape::{PhoneShapeStyle, SHAPE_STYLE_RANGES, ShapeStyleChange, ShapeStyl
 pub use slip::PhoneSlip;
 pub use speech::{
     DEFAULT_SPEECH_MODEL, PhoneHearing, PhoneSpeechModel, SPEECH_MODEL_QUESTION,
-    download_speech_model, download_speech_model_of, load_speech, load_speech_model,
-    set_speech_choice, speech_choice, speech_model_ready, speech_models,
+    decline_speech_speedup, download_speech_model, download_speech_model_of, load_speech,
+    load_speech_model, set_speech_choice, speech_choice, speech_model_ready, speech_models,
 };
 pub use speed::{PhoneSpeed, PhoneSpeedPreset, speed_presets};
 pub use stable::PhoneSteadying;
@@ -2183,8 +2183,7 @@ mod tests {
     /// The few stickers of each published set the stickers crate keeps for
     /// tests, read in as a phone reads its downloaded sets.
     pub(crate) fn read_test_sticker_sets() {
-        let sets = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../stickers/testdata/sets");
+        let sets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../stickers/testdata/sets");
         let problems = cutlass_stickers::load_sets(&sets);
         assert!(problems.is_empty(), "{problems:?}");
     }

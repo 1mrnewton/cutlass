@@ -28,6 +28,8 @@ struct TimelineStrip: View {
     @State private var moving: (id: String, offset: CGSize)?
     /// The edge being trimmed and how far it has gone, in points.
     @State private var trimming: (id: String, startEdge: Bool, dx: CGFloat)?
+    /// The clip whose media a slip is sliding, and how far the finger has gone.
+    @State private var slipping: (id: String, dx: CGFloat)?
     /// A main clip being reordered: where the finger went down and where it is.
     @State private var reordering: (id: String, pressX: CGFloat, fingerX: CGFloat)?
     /// How far the squares have scrolled right while a main clip is held
@@ -304,9 +306,14 @@ struct TimelineStrip: View {
         let preview = trimming?.id == clip.id
             ? model.trimFilm.flatMap { $0.id == clip.id ? $0 : nil } : nil
         let previewStart = trimming?.startEdge == true ? preview?.edgeUs : clip.startUs
+        // While a slip is dragged, the frames the slid media would show.
+        let slipTiles = slipping?.id == clip.id
+            ? model.slipLook.flatMap { $0.id == clip.id && !$0.look.tiles.isEmpty ? $0.look.tiles : nil }
+            : nil
+        let slipMode = selected && model.slipClip == clip.id && !lane.locked
         return ClipBlock(
             clip: clip, kind: lane.kind, selected: selected || picked, height: height,
-            tiles: preview?.tiles ?? model.films[clip.id] ?? [], thumbs: model.thumbs,
+            tiles: slipTiles ?? preview?.tiles ?? model.films[clip.id] ?? [], thumbs: model.thumbs,
             wave: model.waves[clip.id],
             trimmedLeft: preview != nil
                 ? cutLeft - x((previewStart ?? clip.startUs) - clip.startUs) : cutLeft,
@@ -326,8 +333,28 @@ struct TimelineStrip: View {
                     .padding(.vertical, 4)
             }
         }
+        .overlay(alignment: .top) {
+            // Slip shows the stretch of the media the clip plays.
+            if slipMode, let look = model.slipLook.flatMap({ $0.id == clip.id ? $0.look : nil }) {
+                Text("\(slipClock(look.startUs)) – \(slipClock(look.startUs + look.lengthUs))")
+                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Palette.accent, in: RoundedRectangle(cornerRadius: 3))
+                    .padding(.top, 4)
+                    .allowsHitTesting(false)
+            }
+        }
         .overlay {
-            if selected && !lane.locked {
+            if slipMode {
+                RoundedRectangle(cornerRadius: 4)
+                    .strokeBorder(Palette.accent, style: StrokeStyle(lineWidth: 2, dash: [5, 3]))
+                    .allowsHitTesting(false)
+            }
+        }
+        .overlay {
+            if selected && !lane.locked && !slipMode {
                 HStack(spacing: 0) {
                     grip(clip, startEdge: true)
                     Spacer(minLength: 0)
@@ -370,6 +397,7 @@ struct TimelineStrip: View {
                 model.selectedClip = clip.id
             }
         }
+        .highPriorityGesture(slipMode ? slipDrag(clip) : nil)
         .gesture(lane.locked ? nil : (lane.main ? reorder(clip) : nil))
         .gesture(lane.locked || lane.main ? nil : move(clip, row: index))
     }
@@ -449,6 +477,26 @@ struct TimelineStrip: View {
             .clipShape(RoundedRectangle(cornerRadius: 6))
         }
         .accessibilityLabel("Cover")
+    }
+
+    /// In slip mode, a drag on the clip slides its media under it: right
+    /// shows earlier footage, left later. Rust shows the frames as the
+    /// finger goes and records one slip when it lifts.
+    private func slipDrag(_ clip: Clip) -> some Gesture {
+        DragGesture(minimumDistance: 1, coordinateSpace: .named("strip"))
+            .onChanged { drag in
+                if slipping == nil { model.pause() }
+                slipping = (clip.id, drag.translation.width)
+                model.slipPreview(clip.id, movedUs: micros(drag.translation.width))
+            }
+            .onEnded { drag in
+                let ended = slipping
+                model.slip(clip.id, movedUs: micros(drag.translation.width)) {
+                    if let now = slipping, let ended, now == ended { slipping = nil }
+                    // The page reads the stretch the clip plays now.
+                    model.slipPreview(clip.id, movedUs: 0)
+                }
+            }
     }
 
     /// A white tab on one end of the selected clip. Dragging it trims that end.

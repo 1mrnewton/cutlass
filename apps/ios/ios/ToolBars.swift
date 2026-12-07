@@ -115,6 +115,8 @@ extension ToolKind {
         case .compound: "compound"
         case .openCompound: "openCompound"
         case .ungroup: "ungroup"
+        case .slip: "slip"
+        case .frameless: "frameless"
         case .captionList: "subtitles"
         case .captionPresets: "captionPresets"
         }

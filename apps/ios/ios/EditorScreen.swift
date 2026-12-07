@@ -59,6 +59,7 @@ struct EditorScreen: View {
         case deflicker, reframe
         case removeBg, aiRemove, tracking
         case captionList, captionPresets
+        case slip, frameless
         /// Add text, or change the text clip with this id.
         case text(String?)
     }
@@ -76,6 +77,7 @@ struct EditorScreen: View {
             .task {
                 if Bench.project != nil { await Bench.run(model) }
                 if AIBench.steps != nil { await AIBench.run(model) }
+                if GapsBench.steps != nil { await GapsBench.run(model) }
             }
         #endif
     }
@@ -198,7 +200,7 @@ struct EditorScreen: View {
                 .text(nil), .effects, .ratio, .background, .filters, .stickers, .draw, .transitions,
             ]
             if id == nil, let open = panel, !stays.contains(open) { panel = nil }
-            if id != nil, panel == .transitions { panel = nil }
+            if id != nil, panel == .transitions || panel == .slip { panel = nil }
         }
         // The selection is read off the main thread: close Shape style
         // once it says the clip is no shape.
@@ -428,6 +430,14 @@ struct EditorScreen: View {
             BasicPanel(model: model, clip: clip) { self.panel = nil }
                 .id(clip)
                 .transition(.move(edge: .bottom))
+        } else if panel == .slip, let clip = model.selection {
+            SlipPanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip.id)
+                .transition(.move(edge: .bottom))
+        } else if panel == .frameless, let clip = model.selectedClip {
+            FramelessPanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
         } else if panel == .layers, let clip = model.selectedClip {
             LayersPanel(model: model, clip: clip) { self.panel = nil }
                 .id(clip)
@@ -497,7 +507,7 @@ struct EditorScreen: View {
                      .filters, .adjust, .clipEffects, .stickers, .draw, .transitions, .shapeStyle,
                      .basic, .layers, .effectSettings, .chromaKey, .stabilize, .template,
                      .templateMark, .captionList, .captionPresets, .deflicker, .reframe,
-                     .removeBg, .aiRemove, .tracking:
+                     .removeBg, .aiRemove, .tracking, .slip, .frameless:
                     EmptyView()
                 }
             }
@@ -560,6 +570,16 @@ struct EditorScreen: View {
         case .compound: model.compoundPicked()
         case .openCompound: model.openCompound()
         case .ungroup: model.ungroupSelected()
+        case .slip:
+            guard let clip = model.selectedClip else { break }
+            model.ask({ try $0.canSlip(clipId: clip) }) { can in
+                if (try? can.get()) == true, model.selectedClip == clip {
+                    panel = .slip
+                } else {
+                    model.say("Only a video or sound clip slips")
+                }
+            }
+        case .frameless: panel = .frameless
         case .addText: panel = .text(nil)
         case .editText: panel = .text(model.selectedClip)
         case .videoEffects: panel = .effects

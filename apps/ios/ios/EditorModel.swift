@@ -148,6 +148,13 @@ final class EditorModel {
     /// The latest edge asked for, and whether a read is out.
     private var trimAsk: (id: String, startEdge: Bool, timeUs: Int64)?
     private var trimReading = false
+    /// The clip the Slip page has open: a drag on it slides its media.
+    var slipClip: String?
+    /// While a slip is dragged: where it would leave the media, and the
+    /// clip's tiles then. The latest move asked for, and whether a read is out.
+    var slipLook: (id: String, look: SlipLook)?
+    @ObservationIgnored var slipAsk: (id: String, movedUs: Int64)?
+    @ObservationIgnored var slipReading = false
 
     struct Notice: Equatable {
         let id = UUID()
@@ -1814,11 +1821,12 @@ final class EditorModel {
 
     /// Fetch the stored pictures not yet held. While some are still being
     /// decoded, read the tiles again shortly.
-    private func fetchThumbs() {
+    func fetchThumbs() {
         guard let editor else { return }
         // The window last read, not all that is laid out: a tile kept from an
         // earlier read may say it is not ready long after it is.
         let tiles = Array(readFilm.values.joined()) + (trimFilm?.tiles ?? [])
+            + (slipLook?.look.tiles ?? [])
         let shown = tiles.map(\.key)
         // A read marks the shown tiles as the most recently used.
         for key in shown { touchThumb(key) }

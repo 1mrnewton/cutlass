@@ -32,8 +32,10 @@ struct BasicPanel: View {
     /// The slider values while a finger is on them.
     @State private var scale: Double?
     @State private var turn: Double?
+    @State private var blur: Double?
 
     private static let scales = placeScaleRange()
+    private static let mostBlur = maxMoveBlur()
 
     var body: some View {
         let _ = model.edits
@@ -69,6 +71,21 @@ struct BasicPanel: View {
                             model.setPlace(clip, .rotation(degrees: value.rounded()))
                         }
                     }
+                    // How much of its own travel smears the clip: 100% is
+                    // a frame's, as on the desktop.
+                    if let moveBlur = model.moveBlur(clip) {
+                        row("Move blur", shown: "\(Int(((blur ?? moveBlur) * 100).rounded()))%") {
+                            Slider(
+                                value: Binding(get: { blur ?? moveBlur }, set: { blur = $0 }),
+                                in: 0...Self.mostBlur
+                            ) { editing in
+                                guard !editing, let value = blur else { return }
+                                blur = nil
+                                model.setMoveBlur(clip, (value * 100).rounded() / 100)
+                            }
+                            .accessibilityLabel("Move blur")
+                        }
+                    }
                     HStack {
                         Spacer()
                         Button("Reset") { model.setPlace(clip, .reset) }
@@ -86,7 +103,7 @@ struct BasicPanel: View {
 
     private func row(_ label: String, shown: String, @ViewBuilder slider: () -> some View) -> some View {
         HStack(spacing: 12) {
-            Text(label).font(.footnote).frame(width: 52, alignment: .leading)
+            Text(label).font(.footnote).frame(width: 64, alignment: .leading)
             slider().tint(Palette.accent)
             Text(shown).font(.footnote.monospacedDigit()).frame(width: 48, alignment: .trailing)
         }

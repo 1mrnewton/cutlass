@@ -314,10 +314,28 @@ fn run_job(
     let started = Instant::now();
     let on = compute(home);
     let mut loaded_at = None;
+    // Each tenth of the way is logged, so a job the phone stops shows
+    // how far it came.
+    let mut tenths = 0;
     job.run(
         on,
-        &mut || loaded_at = Some(started.elapsed()),
-        &mut |done| progress.fraction(done),
+        &mut || {
+            loaded_at = Some(started.elapsed());
+            cutlass_logger::info!("picks: {what} loaded its models");
+        },
+        &mut |done| {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let now = (done * 10.0).floor() as u32;
+            if now > tenths {
+                tenths = now;
+                cutlass_logger::info!(
+                    "picks: {what} {}% done at {} ms",
+                    now * 10,
+                    started.elapsed().as_millis()
+                );
+            }
+            progress.fraction(done)
+        },
     )?;
     cutlass_logger::info!(
         "picks: {what} on the {} took {} ms ({} ms loading the models)",

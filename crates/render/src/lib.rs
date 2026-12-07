@@ -20,6 +20,7 @@
 #![forbid(unsafe_code)]
 
 mod blur;
+mod card;
 mod body;
 mod colour;
 mod cross;
@@ -41,6 +42,7 @@ mod target;
 mod transition;
 mod vector;
 
+pub use card::{CardScene, draw_effect_card, middle_square};
 pub use cut::Selected;
 pub use cutlass_decode::Surface;
 pub use cutlass_effects::{Block, Recipe, Step};

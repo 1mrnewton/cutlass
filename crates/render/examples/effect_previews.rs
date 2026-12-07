@@ -25,7 +25,7 @@ use cutlass_isobmff::{
     CodecId as BoxCodec, ColorTags, IsoBmffMux, Mux, MuxOptions, Packet, StreamParams, Timescale,
 };
 use cutlass_model::Micros;
-use cutlass_render::{Layer, Placement, Renderer, Rgba};
+use cutlass_render::{CardScene, Renderer, draw_effect_card};
 
 /// Square, a multiple of 16, about the size of a picker tile at 3x.
 const SIDE: u32 = 192;
@@ -84,29 +84,13 @@ fn preview(
     let mut packets = Vec::new();
     for index in 0..RATE * SECONDS {
         let time = Micros(i64::from(index) * 1_000_000 / i64::from(RATE));
-        let steps = recipe.steps_at(time);
-        let picture = Rgba {
+        let card = CardScene {
             width: SIDE,
             height: SIDE,
-            bytes: scene,
+            rgba: scene,
+            subject,
         };
-        let place = Placement::canvas(SIDE, SIDE);
-        let effect = match subject {
-            Some(bytes) => Layer::BodyEffect {
-                steps: &steps,
-                subject: vec![Layer::Rgba(
-                    Rgba {
-                        width: SIDE,
-                        height: SIDE,
-                        bytes,
-                    },
-                    place,
-                )],
-                mask: None,
-            },
-            None => Layer::Effect(&steps, None),
-        };
-        renderer.draw(&canvas, &[Layer::Rgba(picture, place), effect])?;
+        draw_effect_card(renderer, &canvas, recipe, card, time)?;
         let rgba = renderer.read(&canvas)?;
         packets.extend(encoder.push(&VideoInput {
             picture: yuv(SIDE, SIDE, &rgba)?,
@@ -185,14 +169,6 @@ fn yuv(width: u32, height: u32, rgba: &[u8]) -> Result<Yuv420p, Failure> {
 
 /// The middle `side` by `side` pixels of a `width` by `height` picture.
 fn middle_square(width: u32, height: u32, rgba: &[u8], side: u32) -> Result<Vec<u8>, Failure> {
-    if width < side || height < side {
-        return Err("a scene is smaller than a preview".into());
-    }
-    let (left, top) = ((width - side) / 2, (height - side) / 2);
-    let mut square = Vec::with_capacity((side * side * 4) as usize);
-    for y in top..top + side {
-        let start = ((y * width + left) * 4) as usize;
-        square.extend_from_slice(&rgba[start..start + (side * 4) as usize]);
-    }
-    Ok(square)
+    cutlass_render::middle_square(width, height, rgba, side)
+        .ok_or_else(|| "a scene is smaller than a preview".into())
 }

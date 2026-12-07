@@ -8,7 +8,9 @@ use std::sync::Arc;
 use cutlass_effects::{PreviewScene, TransitionKind};
 use cutlass_eval::FrameLayers;
 use cutlass_model::Micros;
-use cutlass_render::{Canvas, Layer, Placement, Recipe, RenderError, Renderer, Rgba};
+use cutlass_render::{
+    CardScene, Canvas, Layer, Recipe, RenderError, Renderer, Rgba, draw_effect_card,
+};
 use eframe::{egui_wgpu, wgpu};
 use egui::mutex::RwLock;
 
@@ -305,28 +307,11 @@ fn draw_effect(
     scene: &PreviewScene,
     time: Micros,
 ) -> Result<(), RenderError> {
-    let steps = recipe.steps_at(time);
-    let place = Placement::canvas(scene.width, scene.height);
-    let picture = Rgba {
+    let card = CardScene {
         width: scene.width,
         height: scene.height,
-        bytes: &scene.rgba,
+        rgba: &scene.rgba,
+        subject: cutlass_effects::preview_subject(recipe.preview_scene()),
     };
-    // A body effect lights the person its scene holds.
-    let effect = match cutlass_effects::preview_subject(recipe.preview_scene()) {
-        Some(subject) if recipe.reads_subject() => Layer::BodyEffect {
-            steps: &steps,
-            subject: vec![Layer::Rgba(
-                Rgba {
-                    width: scene.width,
-                    height: scene.height,
-                    bytes: subject,
-                },
-                place,
-            )],
-            mask: None,
-        },
-        _ => Layer::Effect(&steps, None),
-    };
-    renderer.draw(canvas, &[Layer::Rgba(picture, place), effect])
+    draw_effect_card(renderer, canvas, recipe, card, time)
 }

@@ -244,6 +244,30 @@ impl Recorder<'_> {
         let fours =
             size.m > 64 && size.k.is_multiple_of(4) && whole(a.1) && (!b_transposed || whole(b.1));
         let products = products.unwrap_or(&self.gpu.pipelines.products);
+        // On a Mali GPU, four steps and four columns a load where every row
+        // starts on a whole four: the beat model's attention products over
+        // 1500 frames took 11.0 and 5.6 ms on a Pixel 6 Pro this way,
+        // where matmul4.wgsl took 23.5 and 36.
+        if self.gpu.mali.load(std::sync::atomic::Ordering::Relaxed)
+            && size.k.is_multiple_of(4)
+            && size.n.is_multiple_of(4)
+            && whole(a.1)
+            && whole(b.1)
+            && whole(c.1)
+        {
+            let groups = (
+                self.gpu.groups(size.n.div_ceil(4 * 16))?,
+                self.gpu.groups(size.m.div_ceil(4 * 16))?,
+                self.gpu.groups(size.batch)?,
+            );
+            self.dispatch(
+                &products.mali,
+                &[&a.0.buffer, &b.0.buffer, &c.0.buffer],
+                &params,
+                groups,
+            );
+            return Ok(());
+        }
         let (rows, pipeline) = if fours {
             (128, &products.matmul4[usize::from(b_transposed)])
         } else {

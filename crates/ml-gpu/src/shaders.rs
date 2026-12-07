@@ -37,6 +37,9 @@ pub(crate) struct Products {
     /// The product four steps at a time, for rows of whole fours: with
     /// `b` as it is, and transposed.
     pub(crate) matmul4: [wgpu::ComputePipeline; 2],
+    /// The product for a Mali GPU, four by four an invocation, for rows
+    /// on whole fours.
+    pub(crate) mali: wgpu::ComputePipeline,
 }
 
 /// matmul4.wgsl without the lines ending `drop`, its loops written out.
@@ -63,6 +66,10 @@ impl Products {
                 build("cutlass-ml-gpu matmul4", &matmul4("// down")),
                 build("cutlass-ml-gpu matmul4 transposed", &matmul4("// across")),
             ],
+            mali: build(
+                "cutlass-ml-gpu matmul mali",
+                include_str!("../shaders/matmul_mali.wgsl"),
+            ),
         }
     }
 }

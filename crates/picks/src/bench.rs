@@ -187,6 +187,8 @@ pub fn time_pick_model(
         }
     }
     let first = times.remove(0);
+    // What the GPU kept for these runs goes back to the phone.
+    cutlass_vision::let_go_of_gpu_memory();
     Ok(format!(
         "{bench:?} on the {compute:?} at {width}x{height}: load {:.0} ms, first {:.0} ms, then {:.1} ms{also}",
         ms(load),

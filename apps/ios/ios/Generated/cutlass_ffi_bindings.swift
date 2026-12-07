@@ -7739,6 +7739,10 @@ nonisolated public struct ClipState: Equatable, Hashable {
      * A photo: on a phone AI remove fills photos only.
      */
     public var canAiRemove: Bool
+    /**
+     * A photo: Remove BG's Auto is `PickFeature::AutoRemovalPhoto` there.
+     */
+    public var isPhoto: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -7770,7 +7774,10 @@ nonisolated public struct ClipState: Equatable, Hashable {
          */canSplice: Bool, 
         /**
          * A photo: on a phone AI remove fills photos only.
-         */canAiRemove: Bool) {
+         */canAiRemove: Bool, 
+        /**
+         * A photo: Remove BG's Auto is `PickFeature::AutoRemovalPhoto` there.
+         */isPhoto: Bool) {
         self.picture = picture
         self.mirrored = mirrored
         self.rotation = rotation
@@ -7789,6 +7796,7 @@ nonisolated public struct ClipState: Equatable, Hashable {
         self.onMain = onMain
         self.canSplice = canSplice
         self.canAiRemove = canAiRemove
+        self.isPhoto = isPhoto
     }
 
     
@@ -7824,7 +7832,8 @@ nonisolated public struct FfiConverterTypeClipState: FfiConverterRustBuffer {
                 beatHere: FfiConverterBool.read(from: &buf), 
                 onMain: FfiConverterBool.read(from: &buf), 
                 canSplice: FfiConverterBool.read(from: &buf), 
-                canAiRemove: FfiConverterBool.read(from: &buf)
+                canAiRemove: FfiConverterBool.read(from: &buf), 
+                isPhoto: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -7847,6 +7856,7 @@ nonisolated public struct FfiConverterTypeClipState: FfiConverterRustBuffer {
         FfiConverterBool.write(value.onMain, into: &buf)
         FfiConverterBool.write(value.canSplice, into: &buf)
         FfiConverterBool.write(value.canAiRemove, into: &buf)
+        FfiConverterBool.write(value.isPhoto, into: &buf)
     }
 }
 
@@ -13115,9 +13125,11 @@ nonisolated public enum PickBenchModel: Equatable, Hashable {
      */
     case select
     /**
-     * The follower: one frame of a run.
+     * The follower: one frame of a run, reading squares of `side` and
+     * looking back at `recent` frames.
      */
-    case follow
+    case follow(side: UInt32, recent: UInt32
+    )
     /**
      * LaMa: one frame filled.
      */
@@ -13154,7 +13166,8 @@ nonisolated public struct FfiConverterTypePickBenchModel: FfiConverterRustBuffer
         
         case 3: return .select
         
-        case 4: return .follow
+        case 4: return .follow(side: try FfiConverterUInt32.read(from: &buf), recent: try FfiConverterUInt32.read(from: &buf)
+        )
         
         case 5: return .inpaint
         
@@ -13181,9 +13194,11 @@ nonisolated public struct FfiConverterTypePickBenchModel: FfiConverterRustBuffer
             writeInt(&buf, Int32(3))
         
         
-        case .follow:
+        case let .follow(side,recent):
             writeInt(&buf, Int32(4))
-        
+            FfiConverterUInt32.write(side, into: &buf)
+            FfiConverterUInt32.write(recent, into: &buf)
+            
         
         case .inpaint:
             writeInt(&buf, Int32(5))
@@ -13220,9 +13235,13 @@ nonisolated public func FfiConverterTypePickBenchModel_lower(_ value: PickBenchM
 nonisolated public enum PickFeature: Equatable, Hashable {
     
     /**
-     * Remove BG's Auto removal.
+     * Remove BG's Auto removal on a video.
      */
     case autoRemoval
+    /**
+     * Remove BG's Auto removal on a photo, by the desktop's model.
+     */
+    case autoRemovalPhoto
     /**
      * Remove BG's Custom removal: select by taps or paint, followed.
      */
@@ -13258,11 +13277,13 @@ nonisolated public struct FfiConverterTypePickFeature: FfiConverterRustBuffer {
         
         case 1: return .autoRemoval
         
-        case 2: return .customRemoval
+        case 2: return .autoRemovalPhoto
         
-        case 3: return .aiRemove
+        case 3: return .customRemoval
         
-        case 4: return .tracking
+        case 4: return .aiRemove
+        
+        case 5: return .tracking
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -13276,16 +13297,20 @@ nonisolated public struct FfiConverterTypePickFeature: FfiConverterRustBuffer {
             writeInt(&buf, Int32(1))
         
         
-        case .customRemoval:
+        case .autoRemovalPhoto:
             writeInt(&buf, Int32(2))
         
         
-        case .aiRemove:
+        case .customRemoval:
             writeInt(&buf, Int32(3))
         
         
-        case .tracking:
+        case .aiRemove:
             writeInt(&buf, Int32(4))
+        
+        
+        case .tracking:
+            writeInt(&buf, Int32(5))
         
         }
     }

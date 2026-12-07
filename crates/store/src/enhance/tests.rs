@@ -131,7 +131,7 @@ fn no_folder_strange_names_and_bad_stretches_find_nothing() {
         .parent()
         .unwrap()
         .to_path_buf();
-    let stem = key.stem().unwrap();
+    let stem = key.stems(&temp.0).unwrap()[0].clone();
     for name in [
         format!("{stem}-0-1000000.mov"),
         format!("{stem}-x-1000000.mp4"),
@@ -158,7 +158,7 @@ fn a_folder_that_leads_out_of_the_project_is_refused() {
     std::os::unix::fs::symlink(&outside.0, temp.0.join("Resources/video_enhance")).unwrap();
     let range = TimeRange::new(0, 1_000_000);
     assert!(enhanced_file(&temp.0, &key, &range).is_err());
-    let stem = key.stem().unwrap();
+    let stem = key.stems(&temp.0).unwrap()[0].clone();
     fs::write(outside.0.join(format!("{stem}-0-1000000.mp4")), b"x").unwrap();
     assert_eq!(find_enhanced(&temp.0, &key, &range), None);
 }
@@ -222,7 +222,10 @@ fn a_copy_that_is_only_deflickered_keeps_its_own_folder_and_name() {
         deflicker: 1,
         ..plain.clone()
     };
-    assert_ne!(plain.stem().unwrap(), both.stem().unwrap());
+    assert_ne!(
+        plain.stems(&temp.0).unwrap()[0].clone(),
+        both.stems(&temp.0).unwrap()[0].clone()
+    );
     assert!(
         keep(&temp, &both, &range)
             .parent()
@@ -235,7 +238,7 @@ fn a_copy_that_is_only_deflickered_keeps_its_own_folder_and_name() {
 fn a_copy_that_is_only_enhanced_keeps_the_name_it_had_before_denoising() {
     // The hash as it was before keys had a noise level, which copies made
     // then are named by.
-    let (_temp, key) = project();
+    let (temp, key) = project();
     let meta = fs::metadata(&key.source).unwrap();
     let modified = meta
         .modified()
@@ -255,7 +258,37 @@ fn a_copy_that_is_only_enhanced_keeps_the_name_it_had_before_denoising() {
     let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
     });
-    assert_eq!(key.stem().unwrap(), format!("{hash:016x}"));
+    // The whole path's name, as copies were named before, is still looked up.
+    assert_eq!(key.stems(&temp.0).unwrap()[1], format!("{hash:016x}"));
+}
+
+#[test]
+fn a_project_that_moves_keeps_its_copies_and_finds_those_named_before() {
+    let (temp, mut key) = project();
+    let range = TimeRange::new(0, 1_000_000);
+    let made = keep(&temp, &key, &range);
+    // The app's files move, as a phone moves them on an update.
+    let moved = Temp::new();
+    fs::remove_dir_all(&moved.0).unwrap();
+    fs::rename(&temp.0, &moved.0).unwrap();
+    key.source = moved.0.join("walk.mp4");
+    let (found, held) = find_enhanced(&moved.0, &key, &range).unwrap();
+    assert_eq!(found.file_name(), made.file_name());
+    assert_eq!(held, range);
+    // A copy named from the whole path, before, is found too.
+    fs::remove_file(&found).unwrap();
+    let before = key.stems(&moved.0).unwrap()[1].clone();
+    fs::write(
+        found.with_file_name(format!("{before}-0-1000000.mp4")),
+        b"x",
+    )
+    .unwrap();
+    assert!(find_enhanced(&moved.0, &key, &range).is_some());
+    // A source outside the project has only its whole path's name.
+    let outside = Temp::new();
+    key.source = outside.0.join("far.mp4");
+    fs::write(&key.source, b"far").unwrap();
+    assert_eq!(key.stems(&moved.0).unwrap().len(), 1);
 }
 
 #[test]
@@ -299,7 +332,10 @@ fn a_copy_that_is_only_interpolated_has_its_own_folder_and_name() {
             .unwrap()
             .ends_with("Resources/video_enhance")
     );
-    assert_ne!(both.stem().unwrap(), key.stem().unwrap());
+    assert_ne!(
+        both.stems(&temp.0).unwrap()[0].clone(),
+        key.stems(&temp.0).unwrap()[0].clone()
+    );
     let denoised = EnhanceKey {
         level: 0,
         denoise: 1,
@@ -323,12 +359,18 @@ fn a_blurred_copy_has_its_own_name_and_one_only_blurred_its_own_folder() {
         motion_blur: "b1.000-m0.000-d0-x1".into(),
         ..key.clone()
     };
-    assert_ne!(blurred.stem().unwrap(), key.stem().unwrap());
+    assert_ne!(
+        blurred.stems(&temp.0).unwrap()[0].clone(),
+        key.stems(&temp.0).unwrap()[0].clone()
+    );
     let other = EnhanceKey {
         motion_blur: "b0.500-m0.000-d0-x1".into(),
         ..key.clone()
     };
-    assert_ne!(blurred.stem().unwrap(), other.stem().unwrap());
+    assert_ne!(
+        blurred.stems(&temp.0).unwrap()[0].clone(),
+        other.stems(&temp.0).unwrap()[0].clone()
+    );
     let only = EnhanceKey {
         level: 0,
         ..blurred

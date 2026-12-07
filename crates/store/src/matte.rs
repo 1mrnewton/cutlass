@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use cutlass_model::TimeRange;
 
 use crate::StoreError;
-use crate::enhance::{copy_file, find_copy, source_stem};
+use crate::enhance::{copy_file, find_any, source_stems};
 use crate::folder::{RESOURCES_DIR, io_error, stay_inside};
 
 const MATTE_DIR: &str = "video_matte";
@@ -34,14 +34,14 @@ pub struct MatteKey {
 }
 
 impl MatteKey {
-    fn stem(&self) -> Result<String, StoreError> {
+    fn stems(&self, project: &Path) -> Result<Vec<String>, StoreError> {
         let mut bytes = b"matte\0".to_vec();
         bytes.extend_from_slice(self.model.as_bytes());
         bytes.push(0);
         bytes.extend_from_slice(&self.rate.to_bits().to_le_bytes());
         bytes.push(0);
         bytes.extend_from_slice(self.picks.as_bytes());
-        source_stem(&self.source, &bytes)
+        source_stems(project, &self.source, &bytes)
     }
 }
 
@@ -52,7 +52,7 @@ pub fn matte_file(
     key: &MatteKey,
     range: &TimeRange,
 ) -> Result<PathBuf, StoreError> {
-    copy_file(project, &key.stem()?, MATTE_DIR, range)
+    copy_file(project, &key.stems(project)?[0], MATTE_DIR, range)
 }
 
 /// The shortest matte video made as `key` says whose stretch covers
@@ -64,7 +64,7 @@ pub fn find_matte(
     key: &MatteKey,
     range: &TimeRange,
 ) -> Option<(PathBuf, TimeRange)> {
-    find_copy(project, &key.stem().ok()?, MATTE_DIR, range)
+    find_any(project, &key.stems(project).ok()?, MATTE_DIR, range)
 }
 
 /// Remove every matte video in the project at `project` but those in

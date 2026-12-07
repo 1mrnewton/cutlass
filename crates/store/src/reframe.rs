@@ -16,7 +16,7 @@ use cutlass_motion::Subject;
 use serde::{Deserialize, Serialize};
 
 use crate::StoreError;
-use crate::enhance::source_stem;
+use crate::enhance::source_stems;
 use crate::folder::{RESOURCES_DIR, io_error, stay_inside, write_bytes};
 
 const REFRAME_DIR: &str = "video_reframe";
@@ -62,18 +62,24 @@ struct Stored {
 }
 
 impl ReframeKey {
-    fn file(&self, project: &Path) -> Result<PathBuf, StoreError> {
+    /// Where its path is kept, then where it was kept before (see
+    /// `source_stems`).
+    fn files(&self, project: &Path) -> Result<Vec<PathBuf>, StoreError> {
         let mut bytes = b"reframe\0".to_vec();
         bytes.extend_from_slice(&self.range.start.0.to_le_bytes());
         bytes.extend_from_slice(&self.range.duration.0.to_le_bytes());
         bytes.extend_from_slice(self.model.as_bytes());
         bytes.push(0);
         bytes.extend_from_slice(&self.rate.to_bits().to_le_bytes());
-        let stem = source_stem(&self.source, &bytes)?;
-        Ok(project
-            .join(RESOURCES_DIR)
-            .join(REFRAME_DIR)
-            .join(format!("{stem}.json")))
+        Ok(source_stems(project, &self.source, &bytes)?
+            .into_iter()
+            .map(|stem| {
+                project
+                    .join(RESOURCES_DIR)
+                    .join(REFRAME_DIR)
+                    .join(format!("{stem}.json"))
+            })
+            .collect())
     }
 }
 
@@ -87,7 +93,7 @@ pub fn save_subject_path(
     let project = project
         .canonicalize()
         .map_err(|error| io_error(project, error))?;
-    let file = key.file(&project)?;
+    let file = key.files(&project)?.swap_remove(0);
     let subjects = path
         .subjects
         .iter()
@@ -119,10 +125,16 @@ pub fn save_subject_path(
 #[must_use]
 pub fn load_subject_path(project: &Path, key: &ReframeKey) -> Option<SubjectPath> {
     let project = project.canonicalize().ok()?;
-    let file = key.file(&project).ok()?;
-    stay_inside(&project, &file).ok()?;
+    key.files(&project)
+        .ok()?
+        .iter()
+        .find_map(|file| load_from(&project, file))
+}
+
+fn load_from(project: &Path, file: &Path) -> Option<SubjectPath> {
+    stay_inside(project, file).ok()?;
     let mut bytes = Vec::new();
-    File::open(&file)
+    File::open(file)
         .ok()?
         .take(MAX_BYTES + 1)
         .read_to_end(&mut bytes)

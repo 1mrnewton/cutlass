@@ -30,7 +30,7 @@ import uniffi.cutlass_ffi_bindings.setPicksOnCpu
  * the project "AI test picks", brings in `picks/picks-clip.mp4` from the
  * app's external files when it has no clip yet, and runs each step named
  * (joined by commas) through the same calls the panels make: `cpu`,
- * `download`, `bench`, `select`, `auto`, `custom`, `custom2`, `remove`, `photo`, `photoauto`, `followbench`, `track`, `pull`, `pushfill`
+ * `download`, `bench`, `select`, `auto`, `custom`, `custom2`, `remove`, `photo`, `photoauto`, `photopaint`, `followbench`, `track`, `pull`, `pushfill`
  * and `off`, as the iPhone's. `photo` brings in `picks/picks-photo.jpg` after
  * the video and AI removes what a tap in its middle (or at `cutlassPicksPhotoAt x,y`, shares of the canvas) picks, on the GPU, then
  * on the CPU with a new grow, timing each. Every line goes to the `cutlass-picks` log tag. It does
@@ -117,6 +117,7 @@ object PicksBench {
                 "remove" -> pick(model, video, middle, PickTarget.REMOVE)
                 "photo" -> photo(model, video, photoAt?.let { (x, y) -> Offset(middle.x * 2 * x, middle.y * 2 * y) } ?: middle)
                 "photoauto" -> photoAuto(model)
+                "photopaint" -> photoPaint(model, middle)
                 "track" -> track(model)
                 "pull" -> pull()
                 "pushfill" -> pushFill()
@@ -283,6 +284,25 @@ object PicksBench {
         model.setAutoRemoval(clip.id, true)
         settle(model, "photo auto")
         say("photo auto: ${state(model, clip.id)}")
+    }
+
+    /** Custom Remove BG on a new photo from one smart keep stroke down its middle, as Paint makes it. */
+    private suspend fun photoPaint(model: EditorModel, middle: Offset) {
+        val clip = importPhoto(model, "photo paint") ?: return
+        val at = clip.startUs + clip.durationUs / 2
+        model.selectedClip = clip.id
+        model.seek(at)
+        delay(500)
+        model.startPicking(PickTarget.KEEP)
+        settle(model, "photo paint models")
+        model.picks.finger = PickFinger.PAINT
+        model.picks.keep = true
+        model.picks.smart = true
+        val stroke = (0..20).map { Offset(middle.x * 1.1f, middle.y * (0.5f + it * 0.05f)) }
+        model.pickStroke(stroke)
+        model.applyPicks(clip.id, PickTarget.KEEP)
+        settle(model, "photo paint")
+        say("photo paint: ${state(model, clip.id)}")
     }
 
     private suspend fun photo(model: EditorModel, video: String, middle: Offset) {

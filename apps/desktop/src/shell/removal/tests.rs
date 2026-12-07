@@ -188,8 +188,12 @@ fn opening_a_project_takes_out_the_filled_videos_no_clip_draws_from() {
 
 #[test]
 fn the_fill_model_downloads_from_its_pinned_file() {
-    assert_eq!(INPAINT_DOWNLOAD.file, INPAINT_SOURCE);
-    assert!(INPAINT_DOWNLOAD.url.ends_with(INPAINT_SOURCE));
+    assert_eq!(INPAINT_DOWNLOAD.file, cutlass_vision::INPAINT_SOURCE);
+    assert!(
+        INPAINT_DOWNLOAD
+            .url
+            .ends_with(cutlass_vision::INPAINT_SOURCE)
+    );
     assert!(!INPAINT_DOWNLOAD.url.contains(char::is_whitespace));
     assert_eq!(INPAINT_DOWNLOAD.folder, INPAINT_FOLDER);
     assert_eq!(INPAINT_DOWNLOAD.sha256.len(), 64);

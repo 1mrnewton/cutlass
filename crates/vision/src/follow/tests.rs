@@ -673,23 +673,52 @@ fn sync(b: &mut GpuGraph, t: &<GpuGraph as Backend>::Tensor) {
 #[test]
 #[ignore = "a profile on the real weights; run with --release --ignored --nocapture"]
 fn follow_profile_on_the_gpu() {
-    let Ok(mut model) = FollowModel::load(&local_models(), Compute::Gpu) else {
+    // `CUTLASS_FOLLOW_AT` (`side/recent`) profiles a quicker setting.
+    let (side, recent) = std::env::var("CUTLASS_FOLLOW_AT")
+        .ok()
+        .and_then(|at| {
+            let (side, recent) = at.split_once('/')?;
+            Some((side.parse().ok()?, recent.parse().ok()?))
+        })
+        .unwrap_or((FOLLOW_SIDE, MEMORIES - 1));
+    let Ok(mut model) = FollowModel::load_sized(&local_models(), Compute::Gpu, side, recent, false)
+    else {
         return;
     };
-    let side = FOLLOW_SIDE as usize;
-    let rgb = frame(FOLLOW_SIDE, FOLLOW_SIDE);
-    let still = image(FOLLOW_SIDE, FOLLOW_SIDE, &rgb);
-    let prompt = clicked(vec![click(600.0, 600.0, true)]);
-    model.step(&still, Some(&prompt)).unwrap();
+    // A frame as a phone's video gives it: the step scales it in and the
+    // answer back out.
+    let rgb = frame(720, 1280);
+    let shot = image(720, 1280, &rgb);
+    let prompt = clicked(vec![click(360.0, 640.0, true)]);
+    model.step(&shot, Some(&prompt)).unwrap();
     for _ in 0..POINTERS {
-        model.step(&still, None).unwrap();
+        model.step(&shot, None).unwrap();
     }
+    let mut steps = Vec::new();
+    let mut advances = Vec::new();
+    for _ in 0..5 {
+        let started = Instant::now();
+        model.step(&shot, None).unwrap();
+        steps.push(started.elapsed());
+        let started = Instant::now();
+        model.advance(&shot, None).unwrap();
+        advances.push(started.elapsed());
+    }
+    real::say(&format!(
+        "sam2 at {side}/{recent} on a 720x1280 frame: a step {:?} (its answer scaled to the \
+         frame), the model alone {:?}",
+        steps.iter().sum::<std::time::Duration>() / 5,
+        advances.iter().sum::<std::time::Duration>() / 5
+    ));
+    let side = side as usize;
+    let still_rgb = frame(side as u32, side as u32);
+    let still = image(side as u32, side as u32, &still_rgb);
     let remembered = model.gather(model.next);
-    let Net::Gpu { gpu, sam } = &mut model.net else {
+    let Net::Gpu { gpu, half, sam } = &mut model.net else {
         return;
     };
-    let pixels = pixels(&still, FOLLOW_SIDE).unwrap();
-    let mut b = Place::graph(gpu, Half::NONE);
+    let pixels = pixels(&still, side as u32).unwrap();
+    let mut b = Place::graph(gpu, *half);
     let tokens = (side / TOKEN) * (side / TOKEN);
     let rows = MEMORIES * tokens + POINTERS * 4;
     let gathered = Gathered {
@@ -760,5 +789,93 @@ fn follow_profile_on_the_gpu() {
              decoder {decoder:?}, memory encoder {remember:?} ({} values)",
             memory.len()
         ));
+    }
+}
+
+/// Follows the clip in `CUTLASS_MATTE_FRAMES` (its first frame clicked
+/// where `CUTLASS_FOLLOW_CLICK` says, `x,y` shares, the middle if unset) at the trained side, then at each side and memory in
+/// `CUTLASS_FOLLOW_TRIES` (`side/recent`, split by `,`), saying how each
+/// agrees with the trained run frame by frame and how long a frame takes.
+#[test]
+#[ignore = "a real clip; run with --release --ignored --nocapture"]
+fn quicker_follows_against_the_trained_one() {
+    let frames = real::frames();
+    if frames.is_empty() {
+        return;
+    }
+    let weights = read_weights(&local_models().join(FOLLOW_WEIGHTS), "").unwrap();
+    let spot: (f32, f32) = std::env::var("CUTLASS_FOLLOW_CLICK")
+        .ok()
+        .and_then(|spot| {
+            let (x, y) = spot.split_once(',')?;
+            Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+        })
+        .unwrap_or((0.5, 0.5));
+    let run = |side: usize, recent: usize, half: Half| {
+        let mut model = FollowModel::from_half(&weights, Compute::Gpu, side, half).unwrap();
+        model.set_recent(recent);
+        let mut mattes = Vec::new();
+        let mut times = Vec::new();
+        for (i, frame) in frames.iter().enumerate() {
+            let image = image(frame.width, frame.height, &frame.rgb);
+            let (w, h) = (frame.width as f32, frame.height as f32);
+            let prompt = clicked(vec![click(spot.0 * w, spot.1 * h, true)]);
+            let started = Instant::now();
+            let matte = model.step(&image, (i == 0).then_some(&prompt)).unwrap();
+            times.push(started.elapsed().as_secs_f64() * 1e3);
+            mattes.push(matte);
+        }
+        let steady = &times[MEMORIES.min(times.len() - 1)..];
+        (mattes, steady.iter().sum::<f64>() / steady.len() as f64)
+    };
+    let (trained, ms) = run(FOLLOW_SIDE as usize, MEMORIES - 1, Half::NONE);
+    real::say(&format!("follow 1024/6: {ms:.1} ms a frame"));
+    let iou = |a: &Matte, b: &Matte| {
+        let (mut both, mut either) = (0_u64, 0_u64);
+        for (x, y) in a.alpha.iter().zip(&b.alpha) {
+            let (x, y) = (*x >= 128, *y >= 128);
+            both += u64::from(x && y);
+            either += u64::from(x || y);
+        }
+        if either == 0 {
+            1.0
+        } else {
+            both as f64 / either as f64
+        }
+    };
+    let tries = std::env::var("CUTLASS_FOLLOW_TRIES").unwrap_or_else(|_| "512/6".into());
+    for spec in tries.split(',') {
+        // `side/recent`, or `side/recent/half` with half `m` (multiplies),
+        // `s` (stores) or `a` (all) in 16-bit floats.
+        let mut parts = spec.split('/');
+        let (Some(side), Some(recent)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let half = match parts.next().map(str::trim) {
+            Some("m") => Half::MULTIPLY,
+            Some("s") => Half::STORE,
+            Some("a") => Half::ALL,
+            _ => Half::NONE,
+        };
+        let (side, recent) = (side.trim().parse().unwrap(), recent.trim().parse().unwrap());
+        let (mattes, ms) = run(side, recent, half);
+        let ious: Vec<f64> = trained
+            .iter()
+            .zip(&mattes)
+            .map(|(a, b)| iou(a, b))
+            .collect();
+        let mean = ious.iter().sum::<f64>() / ious.len() as f64;
+        let worst = ious.iter().copied().fold(1.0, f64::min);
+        let last = ious.last().copied().unwrap_or(1.0);
+        real::say(&format!(
+            "follow {spec}: {ms:.1} ms a frame; against 1024/6 IoU mean {mean:.3}, \
+             worst {worst:.3}, last {last:.3}"
+        ));
+        if let Some(matte) = mattes.last() {
+            real::save("last", &format!("follow-{side}-{recent}"), matte);
+        }
+    }
+    if let Some(matte) = trained.last() {
+        real::save("last", "follow-1024-6", matte);
     }
 }

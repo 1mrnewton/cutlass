@@ -659,6 +659,12 @@ internal interface UniffiCallbackInterfaceSpeechProgressMethod0 : com.sun.jna.Ca
 internal interface UniffiCallbackInterfaceSpeechProgressMethod1 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`done`: Float,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,)
 }
+internal interface UniffiCallbackInterfaceAiProgressMethod0 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`text`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceAiProgressMethod1 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`done`: Float,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,)
+}
 internal interface UniffiCallbackInterfaceJobProgressMethod0 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`done`: Float,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,)
 }
@@ -696,6 +702,28 @@ internal open class UniffiVTableCallbackInterfaceSpeechProgress(
     ): UniffiVTableCallbackInterfaceSpeechProgress(`uniffiFree`,`uniffiClone`,`stage`,`fraction`,), Structure.ByValue
 
    internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceSpeechProgress) {
+        `uniffiFree` = other.`uniffiFree`
+        `uniffiClone` = other.`uniffiClone`
+        `stage` = other.`stage`
+        `fraction` = other.`fraction`
+    }
+
+}
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "stage", "fraction")
+internal open class UniffiVTableCallbackInterfaceAiProgress(
+    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+    @JvmField internal var `stage`: UniffiCallbackInterfaceAiProgressMethod0? = null,
+    @JvmField internal var `fraction`: UniffiCallbackInterfaceAiProgressMethod1? = null,
+) : Structure() {
+    class UniffiByValue(
+        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+        `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+        `stage`: UniffiCallbackInterfaceAiProgressMethod0? = null,
+        `fraction`: UniffiCallbackInterfaceAiProgressMethod1? = null,
+    ): UniffiVTableCallbackInterfaceAiProgress(`uniffiFree`,`uniffiClone`,`stage`,`fraction`,), Structure.ByValue
+
+   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceAiProgress) {
         `uniffiFree` = other.`uniffiFree`
         `uniffiClone` = other.`uniffiClone`
         `stage` = other.`stage`
@@ -841,6 +869,20 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_volume_position(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_ai_bench(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_ai_model_question(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_ai_model_ready(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_ai_processor(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_download_ai_model(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_reframe_ratios(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_set_ai_device(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_blend_modes(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_caption_preset_categories(
@@ -862,6 +904,20 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_func_grade_remove_point(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_hsl_color_names(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_download_pick_models(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_pick_bench(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_pick_compute_name(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_pick_follow_ms(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_pick_models_question(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_pick_models_ready(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_set_picks_on_cpu(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_place_scale_range(
     ): Int
@@ -1145,6 +1201,18 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_zoom(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_auto_beats(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_can_auto_beats(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_flicker_of(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_reframe(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_reframe_of(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_deflicker(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_blend(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_clip_linked(
@@ -1227,6 +1295,42 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_wheel(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_add_pick(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_ai_remove_state(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_clear_ai_remove(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_clear_pick_selection(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_clear_remove_bg(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_find_track_part(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_following(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_make_picked(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_remove_bg_state(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_remove_pick(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_select_by_taps(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_ai_remove_grow(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_auto_removal(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_remove_bg_edge(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_stop_following(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_tap_track_box(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_track_item(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_track_start(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_arrange(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_place(
@@ -1291,6 +1395,10 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_speechprogress_fraction(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_aiprogress_stage(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_aiprogress_fraction(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_jobprogress_fraction(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_constructor_editor_open(
@@ -1311,6 +1419,7 @@ internal object UniffiLib {
 
     init {
         Native.register(UniffiLib::class.java, findLibraryName(componentName = "cutlass_ffi_bindings"))
+        uniffiCallbackInterfaceAiProgress.register(this)
         uniffiCallbackInterfaceExportProgress.register(this)
         uniffiCallbackInterfaceJobProgress.register(this)
         uniffiCallbackInterfaceSpeechProgress.register(this)
@@ -1580,6 +1689,18 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_zoom(`ptr`: Long,`pixelSize`: Double,`factor`: Double,`laneWidth`: Double,uniffi_out_err: UniffiRustCallStatus, 
     ): Double
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_auto_beats(`ptr`: Long,`clipId`: RustBuffer.ByValue,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_can_auto_beats(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_flicker_of(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_reframe(`ptr`: Long,`clipId`: RustBuffer.ByValue,`ratio`: RustBuffer.ByValue,`stability`: Long,`speed`: Long,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_reframe_of(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_deflicker(`ptr`: Long,`clipId`: RustBuffer.ByValue,`level`: Long,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_blend(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_clip_linked(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1662,6 +1783,42 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_wheel(`ptr`: Long,`clipId`: RustBuffer.ByValue,`atUs`: Long,`wheel`: Byte,`value`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_add_pick(`ptr`: Long,`clipId`: RustBuffer.ByValue,`timeUs`: Long,`target`: RustBuffer.ByValue,`taps`: RustBuffer.ByValue,`strokes`: RustBuffer.ByValue,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_ai_remove_state(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_clear_ai_remove(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_clear_pick_selection(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_clear_remove_bg(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_find_track_part(`ptr`: Long,`itemId`: RustBuffer.ByValue,`timeUs`: Long,`part`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_following(`ptr`: Long,`itemId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_make_picked(`ptr`: Long,`clipId`: RustBuffer.ByValue,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_remove_bg_state(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_remove_pick(`ptr`: Long,`clipId`: RustBuffer.ByValue,`target`: RustBuffer.ByValue,`frameUs`: Long,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_select_by_taps(`ptr`: Long,`clipId`: RustBuffer.ByValue,`timeUs`: Long,`taps`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_ai_remove_grow(`ptr`: Long,`clipId`: RustBuffer.ByValue,`grow`: Double,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_auto_removal(`ptr`: Long,`clipId`: RustBuffer.ByValue,`on`: Byte,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_remove_bg_edge(`ptr`: Long,`clipId`: RustBuffer.ByValue,`feather`: Double,`cleanUp`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_stop_following(`ptr`: Long,`itemId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_tap_track_box(`ptr`: Long,`itemId`: RustBuffer.ByValue,`timeUs`: Long,`x`: Double,`y`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_track_item(`ptr`: Long,`itemId`: RustBuffer.ByValue,`timeUs`: Long,`rect`: RustBuffer.ByValue,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_track_start(`ptr`: Long,`itemId`: RustBuffer.ByValue,`timeUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_arrange(`ptr`: Long,`clipId`: RustBuffer.ByValue,`step`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_place(`ptr`: Long,`clipId`: RustBuffer.ByValue,`atUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1737,6 +1894,16 @@ internal object UniffiLib {
     external fun uniffi_cutlass_ffi_bindings_fn_method_speechprogress_stage(`ptr`: Long,`stage`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_speechprogress_fraction(`ptr`: Long,`done`: Float,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
+    external fun uniffi_cutlass_ffi_bindings_fn_clone_aiprogress(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    external fun uniffi_cutlass_ffi_bindings_fn_free_aiprogress(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_init_callback_vtable_aiprogress(`vtable`: UniffiVTableCallbackInterfaceAiProgress,
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_aiprogress_stage(`ptr`: Long,`text`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_aiprogress_fraction(`ptr`: Long,`done`: Float,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
     external fun uniffi_cutlass_ffi_bindings_fn_clone_jobprogress(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
@@ -1840,6 +2007,20 @@ internal object UniffiLib {
     ): Double
     external fun uniffi_cutlass_ffi_bindings_fn_func_volume_position(`volume`: Double,uniffi_out_err: UniffiRustCallStatus, 
     ): Double
+    external fun uniffi_cutlass_ffi_bindings_fn_func_ai_bench(`root`: RustBuffer.ByValue,`model`: RustBuffer.ByValue,`gpu`: Byte,`width`: Int,`height`: Int,`runs`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_ai_model_question(`model`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_ai_model_ready(`root`: RustBuffer.ByValue,`model`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
+    external fun uniffi_cutlass_ffi_bindings_fn_func_ai_processor(`root`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_download_ai_model(`root`: RustBuffer.ByValue,`model`: RustBuffer.ByValue,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_func_reframe_ratios(uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_set_ai_device(`device`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_func_blend_modes(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_caption_preset_categories(uniffi_out_err: UniffiRustCallStatus, 
@@ -1862,6 +2043,20 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_hsl_color_names(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_download_pick_models(`root`: RustBuffer.ByValue,`feature`: RustBuffer.ByValue,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_func_pick_bench(`root`: RustBuffer.ByValue,`model`: RustBuffer.ByValue,`gpu`: Byte,`width`: Int,`height`: Int,`runs`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_pick_compute_name(`root`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_pick_follow_ms(`root`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_pick_models_question(`root`: RustBuffer.ByValue,`feature`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_pick_models_ready(`root`: RustBuffer.ByValue,`feature`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
+    external fun uniffi_cutlass_ffi_bindings_fn_func_set_picks_on_cpu(`cpu`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_func_place_scale_range(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_add_curve_point(`points`: RustBuffer.ByValue,`x`: Double,uniffi_out_err: UniffiRustCallStatus, 
@@ -2148,6 +2343,27 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_volume_position() and 0xFFFF) != 27181) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_ai_bench() and 0xFFFF) != 55693) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_ai_model_question() and 0xFFFF) != 28249) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_ai_model_ready() and 0xFFFF) != 26011) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_ai_processor() and 0xFFFF) != 36602) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_download_ai_model() and 0xFFFF) != 17674) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_reframe_ratios() and 0xFFFF) != 44945) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_set_ai_device() and 0xFFFF) != 18823) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_blend_modes() and 0xFFFF) != 59731) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2179,6 +2395,27 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_hsl_color_names() and 0xFFFF) != 4597) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_download_pick_models() and 0xFFFF) != 31372) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_pick_bench() and 0xFFFF) != 35662) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_pick_compute_name() and 0xFFFF) != 41499) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_pick_follow_ms() and 0xFFFF) != 39616) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_pick_models_question() and 0xFFFF) != 1037) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_pick_models_ready() and 0xFFFF) != 54100) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_set_picks_on_cpu() and 0xFFFF) != 28395) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_place_scale_range() and 0xFFFF) != 28328) {
@@ -2604,6 +2841,24 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_zoom() and 0xFFFF) != 36237) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_auto_beats() and 0xFFFF) != 34288) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_can_auto_beats() and 0xFFFF) != 31345) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_flicker_of() and 0xFFFF) != 27745) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_reframe() and 0xFFFF) != 9987) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_reframe_of() and 0xFFFF) != 48999) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_deflicker() and 0xFFFF) != 49229) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_blend() and 0xFFFF) != 8787) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2727,6 +2982,60 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_wheel() and 0xFFFF) != 2656) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_add_pick() and 0xFFFF) != 47870) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_ai_remove_state() and 0xFFFF) != 3571) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_clear_ai_remove() and 0xFFFF) != 3241) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_clear_pick_selection() and 0xFFFF) != 39477) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_clear_remove_bg() and 0xFFFF) != 63584) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_find_track_part() and 0xFFFF) != 57418) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_following() and 0xFFFF) != 35283) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_make_picked() and 0xFFFF) != 16434) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_remove_bg_state() and 0xFFFF) != 65386) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_remove_pick() and 0xFFFF) != 19186) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_select_by_taps() and 0xFFFF) != 28810) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_ai_remove_grow() and 0xFFFF) != 48256) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_auto_removal() and 0xFFFF) != 62167) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_remove_bg_edge() and 0xFFFF) != 15908) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_stop_following() and 0xFFFF) != 19851) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_tap_track_box() and 0xFFFF) != 41214) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_track_item() and 0xFFFF) != 46744) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_track_start() and 0xFFFF) != 63083) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_arrange() and 0xFFFF) != 45982) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2821,6 +3130,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_speechprogress_fraction() and 0xFFFF) != 41652) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_aiprogress_stage() and 0xFFFF) != 32121) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_aiprogress_fraction() and 0xFFFF) != 8011) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_jobprogress_fraction() and 0xFFFF) != 50612) {
@@ -3278,6 +3593,356 @@ public object FfiConverterByteArray: FfiConverterRustBuffer<ByteArray> {
     override fun write(value: ByteArray, buf: ByteBuffer) {
         buf.putInt(value.size)
         buf.put(value)
+    }
+}
+
+
+// This template implements a class for working with a Rust struct via a handle
+// to the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its handle should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the handle, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
+/**
+ * Hears an AI job or a model's download. `stage` names each step for the
+ * user; `fraction` is how much of it is done, 0 to 1, and returning false
+ * stops it.
+ */
+public interface AiProgress {
+    
+    fun `stage`(`text`: kotlin.String)
+    
+    fun `fraction`(`done`: kotlin.Float): kotlin.Boolean
+    
+    companion object
+}
+
+/**
+ * Hears an AI job or a model's download. `stage` names each step for the
+ * user; `fraction` is how much of it is done, 0 to 1, and returning false
+ * stops it.
+ */
+open class AiProgressImpl: Disposable, AutoCloseable, AiProgress
+{
+
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
+    }
+
+    /**
+     * @suppress
+     *
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
+    }
+
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    /**
+     * Whether the current object has been destroyed and its reference is gone in the Rust side.
+     */
+    val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the handle being freed concurrently.
+        try {
+            return block(this.uniffiCloneHandle())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
+        override fun run() {
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_cutlass_ffi_bindings_fn_free_aiprogress(handle, status)
+            }
+        }
+    }
+
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
+        return uniffiRustCall() { status ->
+            UniffiLib.uniffi_cutlass_ffi_bindings_fn_clone_aiprogress(handle, status)
+        }
+    }
+
+    override fun `stage`(`text`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_aiprogress_stage(
+        it,
+        
+        FfiConverterString.lower(`text`),_status)
+}
+    }
+    
+    
+
+    override fun `fraction`(`done`: kotlin.Float): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_aiprogress_fraction(
+        it,
+        
+        FfiConverterFloat.lower(`done`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+
+    
+
+
+    
+    
+    /**
+     * @suppress
+     */
+    companion object
+    
+}
+
+
+
+// Put the implementation in an object so we don't pollute the top-level namespace
+internal object uniffiCallbackInterfaceAiProgress {
+    internal object `stage`: UniffiCallbackInterfaceAiProgressMethod0 {
+        override fun callback(`uniffiHandle`: Long,`text`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeAiProgress.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`stage`(
+                    FfiConverterString.lift(`text`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+    internal object `fraction`: UniffiCallbackInterfaceAiProgressMethod1 {
+        override fun callback(`uniffiHandle`: Long,`done`: Float,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeAiProgress.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`fraction`(
+                    FfiConverterFloat.lift(`done`),
+                )
+            }
+            val writeReturn = { value: kotlin.Boolean -> uniffiOutReturn.setValue(FfiConverterBoolean.lower(value)) }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+
+    internal object uniffiFree: UniffiCallbackInterfaceFree {
+        override fun callback(handle: Long) {
+            FfiConverterTypeAiProgress.handleMap.remove(handle)
+        }
+    }
+
+    internal object uniffiClone: UniffiCallbackInterfaceClone {
+        override fun callback(handle: Long): Long {
+            return FfiConverterTypeAiProgress.handleMap.clone(handle)
+        }
+    }
+
+    internal var vtable = UniffiVTableCallbackInterfaceAiProgress.UniffiByValue(
+        uniffiFree,
+        uniffiClone,
+        `stage`,
+        `fraction`,
+    )
+
+    // Registers the foreign callback with the Rust side.
+    // This method is generated for each callback interface.
+    internal fun register(lib: UniffiLib) {
+        lib.uniffi_cutlass_ffi_bindings_fn_init_callback_vtable_aiprogress(vtable)
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAiProgress: FfiConverter<AiProgress, Long> {
+    internal val handleMap = UniffiHandleMap<AiProgress>()
+
+    override fun lower(value: AiProgress): Long {
+        if (value is AiProgressImpl) {
+             // Rust-implemented object.  Clone the handle and return it
+            return value.uniffiCloneHandle()
+         } else {
+            // Kotlin object, generate a new vtable handle and return that.
+            return handleMap.insert(value)
+         }
+    }
+
+    override fun lift(value: Long): AiProgress {
+        if ((value and 1.toLong()) == 0.toLong()) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return AiProgressImpl(UniffiWithHandle, value)
+        } else {
+            // Kotlin-generated handle, get the object from the handle map
+            return handleMap.remove(value)
+        }
+    }
+
+    override fun read(buf: ByteBuffer): AiProgress {
+        return lift(buf.getLong())
+    }
+
+    override fun allocationSize(value: AiProgress) = 8UL
+
+    override fun write(value: AiProgress, buf: ByteBuffer) {
+        buf.putLong(lower(value))
     }
 }
 
@@ -4140,6 +4805,44 @@ public interface EditorInterface {
     fun `zoom`(`pixelSize`: kotlin.Double, `factor`: kotlin.Double, `laneWidth`: kotlin.Double): kotlin.Double
     
     /**
+     * Find the audio clip's beats and mark those not marked yet, one undo
+     * step. Slow: call it off the main thread. Returns how many were
+     * marked.
+     */
+    fun `autoBeats`(`clipId`: kotlin.String, `progress`: AiProgress): kotlin.Long
+    
+    /**
+     * Whether the clip's beats can be found: an audio clip at one speed,
+     * of a length the model hears.
+     */
+    fun `canAutoBeats`(`clipId`: kotlin.String): kotlin.Boolean
+    
+    /**
+     * The clip's Remove flicker; nil when it is not a video clip.
+     */
+    fun `flickerOf`(`clipId`: kotlin.String): ClipFlicker?
+    
+    /**
+     * Cut the clip to `ratio` (from `reframe_ratios`) around its subject,
+     * or stop with an empty ratio: one undo step. The clip's subject is
+     * found first when the project has not yet, which is slow: call it
+     * off the main thread.
+     */
+    fun `reframe`(`clipId`: kotlin.String, `ratio`: kotlin.String, `stability`: kotlin.Long, `speed`: kotlin.Long, `progress`: AiProgress)
+    
+    /**
+     * The clip's Auto reframe; nil when it is off.
+     */
+    fun `reframeOf`(`clipId`: kotlin.String): ClipReframe?
+    
+    /**
+     * Turn Remove flicker on the clip on (1) or off (0): one undo step.
+     * When the project lacks the clip's copy without flicker, the copy is
+     * made first, which is slow: call it off the main thread.
+     */
+    fun `setDeflicker`(`clipId`: kotlin.String, `level`: kotlin.Long, `progress`: AiProgress)
+    
+    /**
      * The picture's blend; nil for a clip that takes none.
      */
     fun `blend`(`clipId`: kotlin.String): ClipBlend?
@@ -4365,6 +5068,112 @@ public interface EditorInterface {
      * keyed. One undo step.
      */
     fun `setWheel`(`clipId`: kotlin.String, `atUs`: kotlin.Long, `wheel`: kotlin.UByte, `value`: GradeWheel)
+    
+    /**
+     * Add what was tapped and painted on the clip's frame at `time_us` to
+     * its Custom removal (`Keep`) or AI remove (`Remove`), one undo step,
+     * then follow it through the clip. Slow: call it off the main thread.
+     */
+    fun `addPick`(`clipId`: kotlin.String, `timeUs`: kotlin.Long, `target`: PickTarget, `taps`: List<PickTap>, `strokes`: List<PickStroke>, `progress`: JobProgress)
+    
+    /**
+     * The clip's AI remove; nil when it is not a video.
+     */
+    fun `aiRemoveState`(`clipId`: kotlin.String): AiRemoveState?
+    
+    /**
+     * Take AI remove off the clip, one undo step.
+     */
+    fun `clearAiRemove`(`clipId`: kotlin.String)
+    
+    /**
+     * Take the selection shown while tapping off the clip, one undo step.
+     */
+    fun `clearPickSelection`(`clipId`: kotlin.String)
+    
+    /**
+     * Take Remove BG off the clip, one undo step.
+     */
+    fun `clearRemoveBg`(`clipId`: kotlin.String)
+    
+    /**
+     * Find `part` in the video under the item at `time_us`: the box around
+     * the one nearest the item, nil when there is none. Call it off the
+     * main thread.
+     */
+    fun `findTrackPart`(`itemId`: kotlin.String, `timeUs`: kotlin.Long, `part`: BodyPart): CanvasRect?
+    
+    /**
+     * What the item follows, when it follows a track.
+     */
+    fun `following`(`itemId`: kotlin.String): FollowState?
+    
+    /**
+     * Make the clip's matte and filled video when the project lacks them,
+     * as after a stopped job or a wider trim. Slow: off the main thread.
+     */
+    fun `makePicked`(`clipId`: kotlin.String, `progress`: JobProgress)
+    
+    /**
+     * The clip's Remove BG; nil when it is not a video or a photo.
+     */
+    fun `removeBgState`(`clipId`: kotlin.String): RemoveBgState?
+    
+    /**
+     * Take the pick on source frame `frame_us` out, one undo step, and
+     * follow what is left. Slow: call it off the main thread.
+     */
+    fun `removePick`(`clipId`: kotlin.String, `target`: PickTarget, `frameUs`: kotlin.Long, `progress`: JobProgress)
+    
+    /**
+     * Select what `taps` land on in the clip's frame at `time_us` and show
+     * it on the clip, one undo step. The first tap on a frame reads it;
+     * later taps there answer at once. Call it off the main thread.
+     * Returns how long the model took, in milliseconds.
+     */
+    fun `selectByTaps`(`clipId`: kotlin.String, `timeUs`: kotlin.Long, `taps`: List<PickTap>): kotlin.ULong
+    
+    /**
+     * Grow the hole AI remove fills, 0 to 1, and fill the clip again.
+     * Slow: call it off the main thread.
+     */
+    fun `setAiRemoveGrow`(`clipId`: kotlin.String, `grow`: kotlin.Double, `progress`: JobProgress)
+    
+    /**
+     * Turn Auto removal on (one undo step) and make the clip's matte, or
+     * take Remove BG off. Slow the first time: call it off the main
+     * thread. A stopped matte leaves the setting, and the clip uncut.
+     */
+    fun `setAutoRemoval`(`clipId`: kotlin.String, `on`: kotlin.Boolean, `progress`: JobProgress)
+    
+    /**
+     * Soften (`feather`) and pull in (`clean_up`) the cut edge, each 0 to 1.
+     */
+    fun `setRemoveBgEdge`(`clipId`: kotlin.String, `feather`: kotlin.Double, `cleanUp`: kotlin.Double)
+    
+    /**
+     * Stop the item following its track, one undo step.
+     */
+    fun `stopFollowing`(`itemId`: kotlin.String)
+    
+    /**
+     * The box around the object tapped at canvas `x`, `y` in the video
+     * under the item, found with MobileSAM. Call it off the main thread.
+     */
+    fun `tapTrackBox`(`itemId`: kotlin.String, `timeUs`: kotlin.Long, `x`: kotlin.Double, `y`: kotlin.Double): CanvasRect
+    
+    /**
+     * Track what `rect` holds in the video under the item at `time_us`
+     * through that video, and make the item follow it: one undo step.
+     * Slow: call it off the main thread.
+     */
+    fun `trackItem`(`itemId`: kotlin.String, `timeUs`: kotlin.Long, `rect`: CanvasRect, `progress`: JobProgress)
+    
+    /**
+     * The box a new track for the item starts with at `time_us`: around
+     * where it sits, over the video it will follow.
+     */
+    fun `trackStart`(`itemId`: kotlin.String, `timeUs`: kotlin.Long): CanvasRect
     
     /**
      * Move the clip up or down among those it overlaps. One undo step.
@@ -7113,6 +7922,127 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
 
     
     /**
+     * Find the audio clip's beats and mark those not marked yet, one undo
+     * step. Slow: call it off the main thread. Returns how many were
+     * marked.
+     */
+    @Throws(EditorException::class)override fun `autoBeats`(`clipId`: kotlin.String, `progress`: AiProgress): kotlin.Long {
+            return FfiConverterLong.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_auto_beats(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterTypeAiProgress.lower(`progress`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Whether the clip's beats can be found: an audio clip at one speed,
+     * of a length the model hears.
+     */
+    @Throws(EditorException::class)override fun `canAutoBeats`(`clipId`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_can_auto_beats(
+        it,
+        
+        FfiConverterString.lower(`clipId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The clip's Remove flicker; nil when it is not a video clip.
+     */
+    @Throws(EditorException::class)override fun `flickerOf`(`clipId`: kotlin.String): ClipFlicker? {
+            return FfiConverterOptionalTypeClipFlicker.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_flicker_of(
+        it,
+        
+        FfiConverterString.lower(`clipId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Cut the clip to `ratio` (from `reframe_ratios`) around its subject,
+     * or stop with an empty ratio: one undo step. The clip's subject is
+     * found first when the project has not yet, which is slow: call it
+     * off the main thread.
+     */
+    @Throws(EditorException::class)override fun `reframe`(`clipId`: kotlin.String, `ratio`: kotlin.String, `stability`: kotlin.Long, `speed`: kotlin.Long, `progress`: AiProgress)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_reframe(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterString.lower(`ratio`),
+        FfiConverterLong.lower(`stability`),
+        FfiConverterLong.lower(`speed`),
+        FfiConverterTypeAiProgress.lower(`progress`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * The clip's Auto reframe; nil when it is off.
+     */
+    @Throws(EditorException::class)override fun `reframeOf`(`clipId`: kotlin.String): ClipReframe? {
+            return FfiConverterOptionalTypeClipReframe.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_reframe_of(
+        it,
+        
+        FfiConverterString.lower(`clipId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Turn Remove flicker on the clip on (1) or off (0): one undo step.
+     * When the project lacks the clip's copy without flicker, the copy is
+     * made first, which is slow: call it off the main thread.
+     */
+    @Throws(EditorException::class)override fun `setDeflicker`(`clipId`: kotlin.String, `level`: kotlin.Long, `progress`: AiProgress)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_set_deflicker(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterLong.lower(`level`),
+        FfiConverterTypeAiProgress.lower(`progress`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * The picture's blend; nil for a clip that takes none.
      */
     @Throws(EditorException::class)override fun `blend`(`clipId`: kotlin.String): ClipBlend? {
@@ -7870,6 +8800,361 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
 }
     }
     
+    
+
+    
+    /**
+     * Add what was tapped and painted on the clip's frame at `time_us` to
+     * its Custom removal (`Keep`) or AI remove (`Remove`), one undo step,
+     * then follow it through the clip. Slow: call it off the main thread.
+     */
+    @Throws(EditorException::class)override fun `addPick`(`clipId`: kotlin.String, `timeUs`: kotlin.Long, `target`: PickTarget, `taps`: List<PickTap>, `strokes`: List<PickStroke>, `progress`: JobProgress)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_add_pick(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterLong.lower(`timeUs`),
+        FfiConverterTypePickTarget.lower(`target`),
+        FfiConverterSequenceTypePickTap.lower(`taps`),
+        FfiConverterSequenceTypePickStroke.lower(`strokes`),
+        FfiConverterTypeJobProgress.lower(`progress`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * The clip's AI remove; nil when it is not a video.
+     */
+    @Throws(EditorException::class)override fun `aiRemoveState`(`clipId`: kotlin.String): AiRemoveState? {
+            return FfiConverterOptionalTypeAiRemoveState.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_ai_remove_state(
+        it,
+        
+        FfiConverterString.lower(`clipId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Take AI remove off the clip, one undo step.
+     */
+    @Throws(EditorException::class)override fun `clearAiRemove`(`clipId`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_clear_ai_remove(
+        it,
+        
+        FfiConverterString.lower(`clipId`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Take the selection shown while tapping off the clip, one undo step.
+     */
+    @Throws(EditorException::class)override fun `clearPickSelection`(`clipId`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_clear_pick_selection(
+        it,
+        
+        FfiConverterString.lower(`clipId`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Take Remove BG off the clip, one undo step.
+     */
+    @Throws(EditorException::class)override fun `clearRemoveBg`(`clipId`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_clear_remove_bg(
+        it,
+        
+        FfiConverterString.lower(`clipId`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Find `part` in the video under the item at `time_us`: the box around
+     * the one nearest the item, nil when there is none. Call it off the
+     * main thread.
+     */
+    @Throws(EditorException::class)override fun `findTrackPart`(`itemId`: kotlin.String, `timeUs`: kotlin.Long, `part`: BodyPart): CanvasRect? {
+            return FfiConverterOptionalTypeCanvasRect.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_find_track_part(
+        it,
+        
+        FfiConverterString.lower(`itemId`),
+        FfiConverterLong.lower(`timeUs`),
+        FfiConverterTypeBodyPart.lower(`part`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * What the item follows, when it follows a track.
+     */
+    @Throws(EditorException::class)override fun `following`(`itemId`: kotlin.String): FollowState? {
+            return FfiConverterOptionalTypeFollowState.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_following(
+        it,
+        
+        FfiConverterString.lower(`itemId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Make the clip's matte and filled video when the project lacks them,
+     * as after a stopped job or a wider trim. Slow: off the main thread.
+     */
+    @Throws(EditorException::class)override fun `makePicked`(`clipId`: kotlin.String, `progress`: JobProgress)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_make_picked(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterTypeJobProgress.lower(`progress`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * The clip's Remove BG; nil when it is not a video or a photo.
+     */
+    @Throws(EditorException::class)override fun `removeBgState`(`clipId`: kotlin.String): RemoveBgState? {
+            return FfiConverterOptionalTypeRemoveBgState.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_remove_bg_state(
+        it,
+        
+        FfiConverterString.lower(`clipId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Take the pick on source frame `frame_us` out, one undo step, and
+     * follow what is left. Slow: call it off the main thread.
+     */
+    @Throws(EditorException::class)override fun `removePick`(`clipId`: kotlin.String, `target`: PickTarget, `frameUs`: kotlin.Long, `progress`: JobProgress)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_remove_pick(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterTypePickTarget.lower(`target`),
+        FfiConverterLong.lower(`frameUs`),
+        FfiConverterTypeJobProgress.lower(`progress`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Select what `taps` land on in the clip's frame at `time_us` and show
+     * it on the clip, one undo step. The first tap on a frame reads it;
+     * later taps there answer at once. Call it off the main thread.
+     * Returns how long the model took, in milliseconds.
+     */
+    @Throws(EditorException::class)override fun `selectByTaps`(`clipId`: kotlin.String, `timeUs`: kotlin.Long, `taps`: List<PickTap>): kotlin.ULong {
+            return FfiConverterULong.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_select_by_taps(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterLong.lower(`timeUs`),
+        FfiConverterSequenceTypePickTap.lower(`taps`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Grow the hole AI remove fills, 0 to 1, and fill the clip again.
+     * Slow: call it off the main thread.
+     */
+    @Throws(EditorException::class)override fun `setAiRemoveGrow`(`clipId`: kotlin.String, `grow`: kotlin.Double, `progress`: JobProgress)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_set_ai_remove_grow(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterDouble.lower(`grow`),
+        FfiConverterTypeJobProgress.lower(`progress`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Turn Auto removal on (one undo step) and make the clip's matte, or
+     * take Remove BG off. Slow the first time: call it off the main
+     * thread. A stopped matte leaves the setting, and the clip uncut.
+     */
+    @Throws(EditorException::class)override fun `setAutoRemoval`(`clipId`: kotlin.String, `on`: kotlin.Boolean, `progress`: JobProgress)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_set_auto_removal(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterBoolean.lower(`on`),
+        FfiConverterTypeJobProgress.lower(`progress`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Soften (`feather`) and pull in (`clean_up`) the cut edge, each 0 to 1.
+     */
+    @Throws(EditorException::class)override fun `setRemoveBgEdge`(`clipId`: kotlin.String, `feather`: kotlin.Double, `cleanUp`: kotlin.Double)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_set_remove_bg_edge(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterDouble.lower(`feather`),
+        FfiConverterDouble.lower(`cleanUp`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Stop the item following its track, one undo step.
+     */
+    @Throws(EditorException::class)override fun `stopFollowing`(`itemId`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_stop_following(
+        it,
+        
+        FfiConverterString.lower(`itemId`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * The box around the object tapped at canvas `x`, `y` in the video
+     * under the item, found with MobileSAM. Call it off the main thread.
+     */
+    @Throws(EditorException::class)override fun `tapTrackBox`(`itemId`: kotlin.String, `timeUs`: kotlin.Long, `x`: kotlin.Double, `y`: kotlin.Double): CanvasRect {
+            return FfiConverterTypeCanvasRect.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_tap_track_box(
+        it,
+        
+        FfiConverterString.lower(`itemId`),
+        FfiConverterLong.lower(`timeUs`),
+        FfiConverterDouble.lower(`x`),
+        FfiConverterDouble.lower(`y`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Track what `rect` holds in the video under the item at `time_us`
+     * through that video, and make the item follow it: one undo step.
+     * Slow: call it off the main thread.
+     */
+    @Throws(EditorException::class)override fun `trackItem`(`itemId`: kotlin.String, `timeUs`: kotlin.Long, `rect`: CanvasRect, `progress`: JobProgress)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_track_item(
+        it,
+        
+        FfiConverterString.lower(`itemId`),
+        FfiConverterLong.lower(`timeUs`),
+        FfiConverterTypeCanvasRect.lower(`rect`),
+        FfiConverterTypeJobProgress.lower(`progress`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * The box a new track for the item starts with at `time_us`: around
+     * where it sits, over the video it will follow.
+     */
+    @Throws(EditorException::class)override fun `trackStart`(`itemId`: kotlin.String, `timeUs`: kotlin.Long): CanvasRect {
+            return FfiConverterTypeCanvasRect.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_track_start(
+        it,
+        
+        FfiConverterString.lower(`itemId`),
+        FfiConverterLong.lower(`timeUs`),_status)
+}
+    }
+    )
+    }
     
 
     
@@ -9520,6 +10805,60 @@ public object FfiConverterTypeAdjustSlider: FfiConverterRustBuffer<AdjustSlider>
 
 
 /**
+ * A clip's AI remove.
+ */
+data class AiRemoveState (
+    var `on`: kotlin.Boolean
+    , 
+    var `grow`: kotlin.Double
+    , 
+    var `picks`: List<PickRowInfo>
+    , 
+    /**
+     * The filled video is in the project.
+     */
+    var `made`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAiRemoveState: FfiConverterRustBuffer<AiRemoveState> {
+    override fun read(buf: ByteBuffer): AiRemoveState {
+        return AiRemoveState(
+            FfiConverterBoolean.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterSequenceTypePickRowInfo.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AiRemoveState) = (
+            FfiConverterBoolean.allocationSize(value.`on`) +
+            FfiConverterDouble.allocationSize(value.`grow`) +
+            FfiConverterSequenceTypePickRowInfo.allocationSize(value.`picks`) +
+            FfiConverterBoolean.allocationSize(value.`made`)
+    )
+
+    override fun write(value: AiRemoveState, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`on`, buf)
+            FfiConverterDouble.write(value.`grow`, buf)
+            FfiConverterSequenceTypePickRowInfo.write(value.`picks`, buf)
+            FfiConverterBoolean.write(value.`made`, buf)
+    }
+}
+
+
+
+/**
  * One animation in the Animations panel.
  */
 data class AnimationPreset (
@@ -9669,6 +11008,57 @@ public object FfiConverterTypeCanvasRatio: FfiConverterRustBuffer<CanvasRatio> {
             FfiConverterInt.write(value.`width`, buf)
             FfiConverterInt.write(value.`height`, buf)
             FfiConverterBoolean.write(value.`chosen`, buf)
+    }
+}
+
+
+
+/**
+ * A box on the canvas: top left and bottom right, in canvas pixels.
+ */
+data class CanvasRect (
+    var `x0`: kotlin.Double
+    , 
+    var `y0`: kotlin.Double
+    , 
+    var `x1`: kotlin.Double
+    , 
+    var `y1`: kotlin.Double
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCanvasRect: FfiConverterRustBuffer<CanvasRect> {
+    override fun read(buf: ByteBuffer): CanvasRect {
+        return CanvasRect(
+            FfiConverterDouble.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterDouble.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: CanvasRect) = (
+            FfiConverterDouble.allocationSize(value.`x0`) +
+            FfiConverterDouble.allocationSize(value.`y0`) +
+            FfiConverterDouble.allocationSize(value.`x1`) +
+            FfiConverterDouble.allocationSize(value.`y1`)
+    )
+
+    override fun write(value: CanvasRect, buf: ByteBuffer) {
+            FfiConverterDouble.write(value.`x0`, buf)
+            FfiConverterDouble.write(value.`y0`, buf)
+            FfiConverterDouble.write(value.`x1`, buf)
+            FfiConverterDouble.write(value.`y1`, buf)
     }
 }
 
@@ -10138,6 +11528,62 @@ public object FfiConverterTypeClipFilter: FfiConverterRustBuffer<ClipFilter> {
 
 
 /**
+ * A clip's Remove flicker on a phone.
+ */
+data class ClipFlicker (
+    /**
+     * 0 off, 1 on.
+     */
+    var `level`: kotlin.Long
+    , 
+    /**
+     * The clip's other enhancements were made on a computer: the phone
+     * keeps them and their copy, and leaves Remove flicker as it is.
+     */
+    var `madeElsewhere`: kotlin.Boolean
+    , 
+    /**
+     * The copy the clip plays, when it has one in the project.
+     */
+    var `copy`: kotlin.String?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeClipFlicker: FfiConverterRustBuffer<ClipFlicker> {
+    override fun read(buf: ByteBuffer): ClipFlicker {
+        return ClipFlicker(
+            FfiConverterLong.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ClipFlicker) = (
+            FfiConverterLong.allocationSize(value.`level`) +
+            FfiConverterBoolean.allocationSize(value.`madeElsewhere`) +
+            FfiConverterOptionalString.allocationSize(value.`copy`)
+    )
+
+    override fun write(value: ClipFlicker, buf: ByteBuffer) {
+            FfiConverterLong.write(value.`level`, buf)
+            FfiConverterBoolean.write(value.`madeElsewhere`, buf)
+            FfiConverterOptionalString.write(value.`copy`, buf)
+    }
+}
+
+
+
+/**
  * A clip's grade: HSL for each colour of `hsl_color_names`, the RGB, red,
  * green and blue curves, and the lift, gamma and gain wheels.
  */
@@ -10337,6 +11783,58 @@ public object FfiConverterTypeClipPlace: FfiConverterRustBuffer<ClipPlace> {
 
 
 /**
+ * A clip's Auto reframe.
+ */
+data class ClipReframe (
+    var `ratio`: kotlin.String
+    , 
+    /**
+     * 1 Flexible, 2 Default, 3 Stable.
+     */
+    var `stability`: kotlin.Long
+    , 
+    /**
+     * 1 Fast, 2 Default, 3 Slow.
+     */
+    var `speed`: kotlin.Long
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeClipReframe: FfiConverterRustBuffer<ClipReframe> {
+    override fun read(buf: ByteBuffer): ClipReframe {
+        return ClipReframe(
+            FfiConverterString.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ClipReframe) = (
+            FfiConverterString.allocationSize(value.`ratio`) +
+            FfiConverterLong.allocationSize(value.`stability`) +
+            FfiConverterLong.allocationSize(value.`speed`)
+    )
+
+    override fun write(value: ClipReframe, buf: ByteBuffer) {
+            FfiConverterString.write(value.`ratio`, buf)
+            FfiConverterLong.write(value.`stability`, buf)
+            FfiConverterLong.write(value.`speed`, buf)
+    }
+}
+
+
+
+/**
  * How a clip plays its source.
  */
 data class ClipSpeed (
@@ -10476,6 +11974,16 @@ data class ClipState (
      * A picture on another row, which can move to main.
      */
     var `canSplice`: kotlin.Boolean
+    , 
+    /**
+     * A photo: on a phone AI remove fills photos only.
+     */
+    var `canAiRemove`: kotlin.Boolean
+    , 
+    /**
+     * A photo: Remove BG's Auto is `PickFeature::AutoRemovalPhoto` there.
+     */
+    var `isPhoto`: kotlin.Boolean
     
 ){
     
@@ -10509,6 +12017,8 @@ public object FfiConverterTypeClipState: FfiConverterRustBuffer<ClipState> {
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -10529,7 +12039,9 @@ public object FfiConverterTypeClipState: FfiConverterRustBuffer<ClipState> {
             FfiConverterBoolean.allocationSize(value.`canBeat`) +
             FfiConverterBoolean.allocationSize(value.`beatHere`) +
             FfiConverterBoolean.allocationSize(value.`onMain`) +
-            FfiConverterBoolean.allocationSize(value.`canSplice`)
+            FfiConverterBoolean.allocationSize(value.`canSplice`) +
+            FfiConverterBoolean.allocationSize(value.`canAiRemove`) +
+            FfiConverterBoolean.allocationSize(value.`isPhoto`)
     )
 
     override fun write(value: ClipState, buf: ByteBuffer) {
@@ -10550,6 +12062,8 @@ public object FfiConverterTypeClipState: FfiConverterRustBuffer<ClipState> {
             FfiConverterBoolean.write(value.`beatHere`, buf)
             FfiConverterBoolean.write(value.`onMain`, buf)
             FfiConverterBoolean.write(value.`canSplice`, buf)
+            FfiConverterBoolean.write(value.`canAiRemove`, buf)
+            FfiConverterBoolean.write(value.`isPhoto`, buf)
     }
 }
 
@@ -11113,6 +12627,50 @@ public object FfiConverterTypeFling: FfiConverterRustBuffer<Fling> {
     override fun write(value: Fling, buf: ByteBuffer) {
             FfiConverterDouble.write(value.`distance`, buf)
             FfiConverterDouble.write(value.`velocity`, buf)
+    }
+}
+
+
+
+/**
+ * What a clip follows.
+ */
+data class FollowState (
+    /**
+     * The video clip tracked.
+     */
+    var `targetId`: kotlin.String
+    , 
+    var `byMask`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFollowState: FfiConverterRustBuffer<FollowState> {
+    override fun read(buf: ByteBuffer): FollowState {
+        return FollowState(
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FollowState) = (
+            FfiConverterString.allocationSize(value.`targetId`) +
+            FfiConverterBoolean.allocationSize(value.`byMask`)
+    )
+
+    override fun write(value: FollowState, buf: ByteBuffer) {
+            FfiConverterString.write(value.`targetId`, buf)
+            FfiConverterBoolean.write(value.`byMask`, buf)
     }
 }
 
@@ -11890,6 +13448,169 @@ public object FfiConverterTypeOwnStickerChoice: FfiConverterRustBuffer<OwnSticke
 
 
 /**
+ * One pick as a panel lists it.
+ */
+data class PickRowInfo (
+    /**
+     * The source time of the frame picked on.
+     */
+    var `frameUs`: kotlin.Long
+    , 
+    /**
+     * Where the timeline shows that frame, when it does.
+     */
+    var `atUs`: kotlin.Long?
+    , 
+    var `taps`: kotlin.UInt
+    , 
+    var `strokes`: kotlin.UInt
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePickRowInfo: FfiConverterRustBuffer<PickRowInfo> {
+    override fun read(buf: ByteBuffer): PickRowInfo {
+        return PickRowInfo(
+            FfiConverterLong.read(buf),
+            FfiConverterOptionalLong.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: PickRowInfo) = (
+            FfiConverterLong.allocationSize(value.`frameUs`) +
+            FfiConverterOptionalLong.allocationSize(value.`atUs`) +
+            FfiConverterUInt.allocationSize(value.`taps`) +
+            FfiConverterUInt.allocationSize(value.`strokes`)
+    )
+
+    override fun write(value: PickRowInfo, buf: ByteBuffer) {
+            FfiConverterLong.write(value.`frameUs`, buf)
+            FfiConverterOptionalLong.write(value.`atUs`, buf)
+            FfiConverterUInt.write(value.`taps`, buf)
+            FfiConverterUInt.write(value.`strokes`, buf)
+    }
+}
+
+
+
+/**
+ * A stroke painted on the preview, in canvas pixels.
+ */
+data class PickStroke (
+    var `points`: List<CanvasPoint>
+    , 
+    /**
+     * The brush's size, 0 (smallest) to 1.
+     */
+    var `size`: kotlin.Double
+    , 
+    /**
+     * Paint in, or erase.
+     */
+    var `keep`: kotlin.Boolean
+    , 
+    /**
+     * The model finds the edge of what the brush touches.
+     */
+    var `smart`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePickStroke: FfiConverterRustBuffer<PickStroke> {
+    override fun read(buf: ByteBuffer): PickStroke {
+        return PickStroke(
+            FfiConverterSequenceTypeCanvasPoint.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: PickStroke) = (
+            FfiConverterSequenceTypeCanvasPoint.allocationSize(value.`points`) +
+            FfiConverterDouble.allocationSize(value.`size`) +
+            FfiConverterBoolean.allocationSize(value.`keep`) +
+            FfiConverterBoolean.allocationSize(value.`smart`)
+    )
+
+    override fun write(value: PickStroke, buf: ByteBuffer) {
+            FfiConverterSequenceTypeCanvasPoint.write(value.`points`, buf)
+            FfiConverterDouble.write(value.`size`, buf)
+            FfiConverterBoolean.write(value.`keep`, buf)
+            FfiConverterBoolean.write(value.`smart`, buf)
+    }
+}
+
+
+
+/**
+ * A tap on the preview: keep what is under it, or take it out.
+ */
+data class PickTap (
+    var `x`: kotlin.Double
+    , 
+    var `y`: kotlin.Double
+    , 
+    var `keep`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePickTap: FfiConverterRustBuffer<PickTap> {
+    override fun read(buf: ByteBuffer): PickTap {
+        return PickTap(
+            FfiConverterDouble.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: PickTap) = (
+            FfiConverterDouble.allocationSize(value.`x`) +
+            FfiConverterDouble.allocationSize(value.`y`) +
+            FfiConverterBoolean.allocationSize(value.`keep`)
+    )
+
+    override fun write(value: PickTap, buf: ByteBuffer) {
+            FfiConverterDouble.write(value.`x`, buf)
+            FfiConverterDouble.write(value.`y`, buf)
+            FfiConverterBoolean.write(value.`keep`, buf)
+    }
+}
+
+
+
+/**
  * One screen frame of play: where the playhead went, whether play goes
  * on, and the picture there.
  */
@@ -12043,6 +13764,74 @@ public object FfiConverterTypeProjectSummary: FfiConverterRustBuffer<ProjectSumm
             FfiConverterString.write(value.`name`, buf)
             FfiConverterLong.write(value.`durationUs`, buf)
             FfiConverterLong.write(value.`modifiedMs`, buf)
+    }
+}
+
+
+
+/**
+ * A clip's Remove BG.
+ */
+data class RemoveBgState (
+    var `mode`: RemoveBgMode
+    , 
+    var `feather`: kotlin.Double
+    , 
+    var `cleanUp`: kotlin.Double
+    , 
+    var `picks`: List<PickRowInfo>
+    , 
+    /**
+     * The matte is in the project: the clip is cut.
+     */
+    var `made`: kotlin.Boolean
+    , 
+    /**
+     * Custom removal is offered: always on a photo, and on a video
+     * where this phone follows one quickly enough.
+     */
+    var `customOffered`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRemoveBgState: FfiConverterRustBuffer<RemoveBgState> {
+    override fun read(buf: ByteBuffer): RemoveBgState {
+        return RemoveBgState(
+            FfiConverterTypeRemoveBgMode.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterSequenceTypePickRowInfo.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: RemoveBgState) = (
+            FfiConverterTypeRemoveBgMode.allocationSize(value.`mode`) +
+            FfiConverterDouble.allocationSize(value.`feather`) +
+            FfiConverterDouble.allocationSize(value.`cleanUp`) +
+            FfiConverterSequenceTypePickRowInfo.allocationSize(value.`picks`) +
+            FfiConverterBoolean.allocationSize(value.`made`) +
+            FfiConverterBoolean.allocationSize(value.`customOffered`)
+    )
+
+    override fun write(value: RemoveBgState, buf: ByteBuffer) {
+            FfiConverterTypeRemoveBgMode.write(value.`mode`, buf)
+            FfiConverterDouble.write(value.`feather`, buf)
+            FfiConverterDouble.write(value.`cleanUp`, buf)
+            FfiConverterSequenceTypePickRowInfo.write(value.`picks`, buf)
+            FfiConverterBoolean.write(value.`made`, buf)
+            FfiConverterBoolean.write(value.`customOffered`, buf)
     }
 }
 
@@ -13593,6 +15382,49 @@ public object FfiConverterTypeWave: FfiConverterRustBuffer<Wave> {
 
 
 /**
+ * A model the AI tools download.
+ */
+
+enum class AiModelKind {
+    
+    /**
+     * Auto reframe.
+     */
+    DEPTH,
+    /**
+     * Auto beats.
+     */
+    BEATS;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAiModelKind: FfiConverterRustBuffer<AiModelKind> {
+    override fun read(buf: ByteBuffer) = try {
+        AiModelKind.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: AiModelKind) = 4UL
+
+    override fun write(value: AiModelKind, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
  * A side of the Animation panel.
  */
 
@@ -13735,6 +15567,44 @@ public object FfiConverterTypeBackground : FfiConverterRustBuffer<Background>{
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+/**
+ * What a track starts from.
+ */
+
+enum class BodyPart {
+    
+    FACE,
+    BODY,
+    HAND;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeBodyPart: FfiConverterRustBuffer<BodyPart> {
+    override fun read(buf: ByteBuffer) = try {
+        BodyPart.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: BodyPart) = 4UL
+
+    override fun write(value: BodyPart, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
     }
 }
 
@@ -13955,6 +15825,273 @@ public object FfiConverterTypeLayerStep: FfiConverterRustBuffer<LayerStep> {
 
 
 /**
+ * A picking model to time on the phone.
+ */
+sealed class PickBenchModel {
+    
+    /**
+     * Auto removal's model, reading squares of `side` pixels.
+     */
+    data class Auto(
+        val `side`: kotlin.UInt) : PickBenchModel()
+        
+    {
+        
+
+        companion object
+    }
+    
+    /**
+     * Portrait matting, MODNet.
+     */
+    object Portrait : PickBenchModel()
+    
+    
+    /**
+     * MobileSAM: reading a frame, and a click.
+     */
+    object Select : PickBenchModel()
+    
+    
+    /**
+     * The follower: one frame of a run, reading squares of `side` and
+     * looking back at `recent` frames, in 16-bit floats when `half`.
+     */
+    data class Follow(
+        val `side`: kotlin.UInt, 
+        val `recent`: kotlin.UInt, 
+        val `half`: kotlin.Boolean) : PickBenchModel()
+        
+    {
+        
+
+        companion object
+    }
+    
+    /**
+     * LaMa: one frame filled.
+     */
+    object Inpaint : PickBenchModel()
+    
+    
+    /**
+     * The face detector.
+     */
+    object Face : PickBenchModel()
+    
+    
+
+    
+
+    
+    
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePickBenchModel : FfiConverterRustBuffer<PickBenchModel>{
+    override fun read(buf: ByteBuffer): PickBenchModel {
+        return when(buf.getInt()) {
+            1 -> PickBenchModel.Auto(
+                FfiConverterUInt.read(buf),
+                )
+            2 -> PickBenchModel.Portrait
+            3 -> PickBenchModel.Select
+            4 -> PickBenchModel.Follow(
+                FfiConverterUInt.read(buf),
+                FfiConverterUInt.read(buf),
+                FfiConverterBoolean.read(buf),
+                )
+            5 -> PickBenchModel.Inpaint
+            6 -> PickBenchModel.Face
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: PickBenchModel): ULong = when(value) {
+        is PickBenchModel.Auto -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterUInt.allocationSize(value.`side`)
+            )
+        }
+        is PickBenchModel.Portrait -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is PickBenchModel.Select -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is PickBenchModel.Follow -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterUInt.allocationSize(value.`side`)
+                + FfiConverterUInt.allocationSize(value.`recent`)
+                + FfiConverterBoolean.allocationSize(value.`half`)
+            )
+        }
+        is PickBenchModel.Inpaint -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is PickBenchModel.Face -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+    }
+
+    override fun write(value: PickBenchModel, buf: ByteBuffer) {
+        when(value) {
+            is PickBenchModel.Auto -> {
+                buf.putInt(1)
+                FfiConverterUInt.write(value.`side`, buf)
+                Unit
+            }
+            is PickBenchModel.Portrait -> {
+                buf.putInt(2)
+                Unit
+            }
+            is PickBenchModel.Select -> {
+                buf.putInt(3)
+                Unit
+            }
+            is PickBenchModel.Follow -> {
+                buf.putInt(4)
+                FfiConverterUInt.write(value.`side`, buf)
+                FfiConverterUInt.write(value.`recent`, buf)
+                FfiConverterBoolean.write(value.`half`, buf)
+                Unit
+            }
+            is PickBenchModel.Inpaint -> {
+                buf.putInt(5)
+                Unit
+            }
+            is PickBenchModel.Face -> {
+                buf.putInt(6)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+/**
+ * A feature whose models download together.
+ */
+
+enum class PickFeature {
+    
+    /**
+     * Remove BG's Auto removal on a video.
+     */
+    AUTO_REMOVAL,
+    /**
+     * Remove BG's Auto removal on a photo, by the desktop's model.
+     */
+    AUTO_REMOVAL_PHOTO,
+    /**
+     * Remove BG's Custom removal: select by taps or paint, followed.
+     */
+    CUSTOM_REMOVAL,
+    /**
+     * AI remove: select or paint, follow, fill.
+     */
+    AI_REMOVE,
+    /**
+     * Tracking: face, body and hand detectors, the box tracker, a tap.
+     */
+    TRACKING;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePickFeature: FfiConverterRustBuffer<PickFeature> {
+    override fun read(buf: ByteBuffer) = try {
+        PickFeature.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: PickFeature) = 4UL
+
+    override fun write(value: PickFeature, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
+ * Which tool picks go to.
+ */
+
+enum class PickTarget {
+    
+    /**
+     * Remove BG's Custom removal: what to keep.
+     */
+    KEEP,
+    /**
+     * AI remove: what to take out.
+     */
+    REMOVE;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePickTarget: FfiConverterRustBuffer<PickTarget> {
+    override fun read(buf: ByteBuffer) = try {
+        PickTarget.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: PickTarget) = 4UL
+
+    override fun write(value: PickTarget, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
  * One change on the Basic page.
  */
 sealed class PlaceChange {
@@ -14160,6 +16297,44 @@ public object FfiConverterTypeProjectCover : FfiConverterRustBuffer<ProjectCover
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+/**
+ * How a clip's background is removed.
+ */
+
+enum class RemoveBgMode {
+    
+    OFF,
+    AUTO,
+    CUSTOM;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRemoveBgMode: FfiConverterRustBuffer<RemoveBgMode> {
+    override fun read(buf: ByteBuffer) = try {
+        RemoveBgMode.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: RemoveBgMode) = 4UL
+
+    override fun write(value: RemoveBgMode, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
     }
 }
 
@@ -14924,6 +17099,12 @@ enum class ToolKind {
     EFFECT_SETTINGS,
     CHROMA_KEY,
     STABILIZE,
+    REMOVE_BG,
+    AI_REMOVE,
+    TRACKING,
+    DEFLICKER,
+    AUTO_REFRAME,
+    AUTO_BEATS,
     TEMPLATE,
     TEMPLATE_MARK,
     COMPOUND,
@@ -15029,6 +17210,38 @@ public object FfiConverterOptionalLong: FfiConverterRustBuffer<kotlin.Long?> {
 /**
  * @suppress
  */
+public object FfiConverterOptionalDouble: FfiConverterRustBuffer<kotlin.Double?> {
+    override fun read(buf: ByteBuffer): kotlin.Double? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterDouble.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.Double?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterDouble.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.Double?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterDouble.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalBoolean: FfiConverterRustBuffer<kotlin.Boolean?> {
     override fun read(buf: ByteBuffer): kotlin.Boolean? {
         if (buf.get().toInt() == 0) {
@@ -15083,6 +17296,70 @@ public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?>
         } else {
             buf.put(1)
             FfiConverterString.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeAiRemoveState: FfiConverterRustBuffer<AiRemoveState?> {
+    override fun read(buf: ByteBuffer): AiRemoveState? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeAiRemoveState.read(buf)
+    }
+
+    override fun allocationSize(value: AiRemoveState?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeAiRemoveState.allocationSize(value)
+        }
+    }
+
+    override fun write(value: AiRemoveState?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeAiRemoveState.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeCanvasRect: FfiConverterRustBuffer<CanvasRect?> {
+    override fun read(buf: ByteBuffer): CanvasRect? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeCanvasRect.read(buf)
+    }
+
+    override fun allocationSize(value: CanvasRect?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeCanvasRect.allocationSize(value)
+        }
+    }
+
+    override fun write(value: CanvasRect?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeCanvasRect.write(value, buf)
         }
     }
 }
@@ -15221,6 +17498,38 @@ public object FfiConverterOptionalTypeClipFilter: FfiConverterRustBuffer<ClipFil
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeClipFlicker: FfiConverterRustBuffer<ClipFlicker?> {
+    override fun read(buf: ByteBuffer): ClipFlicker? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeClipFlicker.read(buf)
+    }
+
+    override fun allocationSize(value: ClipFlicker?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeClipFlicker.allocationSize(value)
+        }
+    }
+
+    override fun write(value: ClipFlicker?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeClipFlicker.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeClipGrade: FfiConverterRustBuffer<ClipGrade?> {
     override fun read(buf: ByteBuffer): ClipGrade? {
         if (buf.get().toInt() == 0) {
@@ -15275,6 +17584,38 @@ public object FfiConverterOptionalTypeClipPlace: FfiConverterRustBuffer<ClipPlac
         } else {
             buf.put(1)
             FfiConverterTypeClipPlace.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeClipReframe: FfiConverterRustBuffer<ClipReframe?> {
+    override fun read(buf: ByteBuffer): ClipReframe? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeClipReframe.read(buf)
+    }
+
+    override fun allocationSize(value: ClipReframe?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeClipReframe.allocationSize(value)
+        }
+    }
+
+    override fun write(value: ClipReframe?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeClipReframe.write(value, buf)
         }
     }
 }
@@ -15381,6 +17722,38 @@ public object FfiConverterOptionalTypeCurveEdit: FfiConverterRustBuffer<CurveEdi
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeFollowState: FfiConverterRustBuffer<FollowState?> {
+    override fun read(buf: ByteBuffer): FollowState? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeFollowState.read(buf)
+    }
+
+    override fun allocationSize(value: FollowState?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeFollowState.allocationSize(value)
+        }
+    }
+
+    override fun write(value: FollowState?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeFollowState.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeFrame: FfiConverterRustBuffer<Frame?> {
     override fun read(buf: ByteBuffer): Frame? {
         if (buf.get().toInt() == 0) {
@@ -15467,6 +17840,38 @@ public object FfiConverterOptionalTypeMaskHandles: FfiConverterRustBuffer<MaskHa
         } else {
             buf.put(1)
             FfiConverterTypeMaskHandles.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeRemoveBgState: FfiConverterRustBuffer<RemoveBgState?> {
+    override fun read(buf: ByteBuffer): RemoveBgState? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeRemoveBgState.read(buf)
+    }
+
+    override fun allocationSize(value: RemoveBgState?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeRemoveBgState.allocationSize(value)
+        }
+    }
+
+    override fun write(value: RemoveBgState?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeRemoveBgState.write(value, buf)
         }
     }
 }
@@ -16753,6 +19158,90 @@ public object FfiConverterSequenceTypeOwnStickerChoice: FfiConverterRustBuffer<L
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypePickRowInfo: FfiConverterRustBuffer<List<PickRowInfo>> {
+    override fun read(buf: ByteBuffer): List<PickRowInfo> {
+        val len = buf.getInt()
+        return List<PickRowInfo>(len) {
+            FfiConverterTypePickRowInfo.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<PickRowInfo>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypePickRowInfo.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<PickRowInfo>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypePickRowInfo.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypePickStroke: FfiConverterRustBuffer<List<PickStroke>> {
+    override fun read(buf: ByteBuffer): List<PickStroke> {
+        val len = buf.getInt()
+        return List<PickStroke>(len) {
+            FfiConverterTypePickStroke.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<PickStroke>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypePickStroke.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<PickStroke>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypePickStroke.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypePickTap: FfiConverterRustBuffer<List<PickTap>> {
+    override fun read(buf: ByteBuffer): List<PickTap> {
+        val len = buf.getInt()
+        return List<PickTap>(len) {
+            FfiConverterTypePickTap.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<PickTap>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypePickTap.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<PickTap>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypePickTap.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeProjectSummary: FfiConverterRustBuffer<List<ProjectSummary>> {
     override fun read(buf: ByteBuffer): List<ProjectSummary> {
         val len = buf.getInt()
@@ -17805,6 +20294,117 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     
 
         /**
+         * Time `model` in the Cutlass folder at `root` on this phone's GPU or CPU,
+         * on a `width` by `height` frame, `runs` times: one line for a bench.
+         * Slow: call it off the main thread.
+         */
+    @Throws(EditorException::class) fun `aiBench`(`root`: kotlin.String, `model`: AiModelKind, `gpu`: kotlin.Boolean, `width`: kotlin.UInt, `height`: kotlin.UInt, `runs`: kotlin.UInt): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_ai_bench(
+    
+        
+        FfiConverterString.lower(`root`),
+        FfiConverterTypeAiModelKind.lower(`model`),
+        FfiConverterBoolean.lower(`gpu`),
+        FfiConverterUInt.lower(`width`),
+        FfiConverterUInt.lower(`height`),
+        FfiConverterUInt.lower(`runs`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * What to ask before `model` downloads.
+         */ fun `aiModelQuestion`(`model`: AiModelKind): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_ai_model_question(
+    
+        
+        FfiConverterTypeAiModelKind.lower(`model`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The model `model` is in the Cutlass folder at `root`.
+         */ fun `aiModelReady`(`root`: kotlin.String, `model`: AiModelKind): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_ai_model_ready(
+    
+        
+        FfiConverterString.lower(`root`),
+        FfiConverterTypeAiModelKind.lower(`model`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Where the AI models run on this phone, "GPU" or "CPU", checking the GPU
+         * the first time on a device (a few seconds): call it off the main thread.
+         */
+    @Throws(EditorException::class) fun `aiProcessor`(`root`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_ai_processor(
+    
+        
+        FfiConverterString.lower(`root`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Download `model` into the Cutlass folder at `root`. Slow: call it off
+         * the main thread. Stopped, it keeps what came in for the next try.
+         */
+    @Throws(EditorException::class) fun `downloadAiModel`(`root`: kotlin.String, `model`: AiModelKind, `progress`: AiProgress)
+        = 
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_download_ai_model(
+    
+        
+        FfiConverterString.lower(`root`),
+        FfiConverterTypeAiModelKind.lower(`model`),
+        FfiConverterTypeAiProgress.lower(`progress`),_status)
+}
+    
+    
+
+        /**
+         * The shapes Auto reframe offers, the project's own first.
+         */ fun `reframeRatios`(): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_reframe_ratios(
+    
+        _status)
+}
+    )
+    }
+    
+
+        /**
+         * Name this phone and its system version, once at launch: the GPU check
+         * runs again on a new one.
+         */ fun `setAiDevice`(`device`: kotlin.String)
+        = 
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_set_ai_device(
+    
+        
+        FfiConverterString.lower(`device`),_status)
+}
+    
+    
+
+        /**
          * The blend modes' names in picker order, Normal first.
          */ fun `blendModes`(): List<kotlin.String> {
             return FfiConverterSequenceString.lift(
@@ -17963,6 +20563,124 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
 }
     )
     }
+    
+
+        /**
+         * Download the models `feature` lacks into the Cutlass folder at `root`,
+         * each from its pinned source and checked. Call it off the main thread;
+         * stopped, it keeps what came in.
+         */
+    @Throws(EditorException::class) fun `downloadPickModels`(`root`: kotlin.String, `feature`: PickFeature, `progress`: JobProgress)
+        = 
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_download_pick_models(
+    
+        
+        FfiConverterString.lower(`root`),
+        FfiConverterTypePickFeature.lower(`feature`),
+        FfiConverterTypeJobProgress.lower(`progress`),_status)
+}
+    
+    
+
+        /**
+         * Time `model` in the Cutlass folder at `root` on this phone's GPU or
+         * CPU, on a `width` by `height` frame, `runs` times: one line for a
+         * bench. Slow: call it off the main thread.
+         */
+    @Throws(EditorException::class) fun `pickBench`(`root`: kotlin.String, `model`: PickBenchModel, `gpu`: kotlin.Boolean, `width`: kotlin.UInt, `height`: kotlin.UInt, `runs`: kotlin.UInt): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_pick_bench(
+    
+        
+        FfiConverterString.lower(`root`),
+        FfiConverterTypePickBenchModel.lower(`model`),
+        FfiConverterBoolean.lower(`gpu`),
+        FfiConverterUInt.lower(`width`),
+        FfiConverterUInt.lower(`height`),
+        FfiConverterUInt.lower(`runs`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Where the picking models run now in the Cutlass folder at `root`: "gpu"
+         * or "cpu". The first call on a device checks its GPU (a few seconds):
+         * call it off the main thread.
+         */
+    @Throws(EditorException::class) fun `pickComputeName`(`root`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_pick_compute_name(
+    
+        
+        FfiConverterString.lower(`root`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * How long this phone takes to follow a frame of a video for Custom
+         * removal, in ms, measuring it (a few seconds, off the interface's
+         * thread) the first time the follower is here; nil while it is not.
+         */ fun `pickFollowMs`(`root`: kotlin.String): kotlin.Double? {
+            return FfiConverterOptionalDouble.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_pick_follow_ms(
+    
+        
+        FfiConverterString.lower(`root`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * What to ask before `feature`'s models download; nil when they are in.
+         */ fun `pickModelsQuestion`(`root`: kotlin.String, `feature`: PickFeature): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_pick_models_question(
+    
+        
+        FfiConverterString.lower(`root`),
+        FfiConverterTypePickFeature.lower(`feature`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Every model `feature` needs is in the Cutlass folder at `root`.
+         */ fun `pickModelsReady`(`root`: kotlin.String, `feature`: PickFeature): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_pick_models_ready(
+    
+        
+        FfiConverterString.lower(`root`),
+        FfiConverterTypePickFeature.lower(`feature`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Hold the picking models to the CPU, or let them run where this phone
+         * allows: on its GPU once that passed the check. A selection model
+         * already loaded is loaded again.
+         */ fun `setPicksOnCpu`(`cpu`: kotlin.Boolean)
+        = 
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_set_picks_on_cpu(
+    
+        
+        FfiConverterBoolean.lower(`cpu`),_status)
+}
+    
     
 
         /**

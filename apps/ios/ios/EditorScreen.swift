@@ -56,6 +56,8 @@ struct EditorScreen: View {
         case filters, adjust, clipEffects
         case stickers, draw, transitions, shapeStyle
         case basic, layers, effectSettings, chromaKey, stabilize, template, templateMark
+        case deflicker, reframe
+        case removeBg, aiRemove, tracking
         case captionList, captionPresets
         /// Add text, or change the text clip with this id.
         case text(String?)
@@ -69,8 +71,12 @@ struct EditorScreen: View {
 
     var body: some View {
         editor
+            .task { if PicksBench.steps != nil { await PicksBench.run(model) } }
         #if DEBUG
-            .task { if Bench.project != nil { await Bench.run(model) } }
+            .task {
+                if Bench.project != nil { await Bench.run(model) }
+                if AIBench.steps != nil { await AIBench.run(model) }
+            }
         #endif
     }
 
@@ -119,10 +125,14 @@ struct EditorScreen: View {
         .overlay(alignment: .top) {
             VStack(spacing: 0) {
                 SpeechBanner(model: model)
+                AIBanner(model: model)
                 notice
             }
         }
         .animation(.easeOut(duration: 0.2), value: model.speech?.stage)
+        .animation(.easeOut(duration: 0.2), value: model.ai?.stage)
+        .modifier(AIModelAlert(model: model))
+        .modifier(PicksModelAlert(model: model))
         .confirmationDialog("Captions", isPresented: $choosingCaptions, titleVisibility: .visible) {
             Button("Auto captions") { model.autoCaptions() }
             Button("Import captions") { pickingCaptions = true }
@@ -248,6 +258,9 @@ struct EditorScreen: View {
                 DrawOverlay(model: model)
             } else if panel == .mask, model.selectedClip != nil {
                 MaskOverlay(model: model)
+            } else if model.picks.finger != nil, model.selectedClip != nil,
+                      panel == .removeBg || panel == .aiRemove || panel == .tracking {
+                PicksOverlay(model: model)
             } else if !model.isPlaying {
                 StageOverlay(model: model) { panel = .text($0) }
             }
@@ -423,6 +436,26 @@ struct EditorScreen: View {
             StabilizePanel(model: model, clip: clip) { self.panel = nil }
                 .id(clip)
                 .transition(.move(edge: .bottom))
+        } else if panel == .deflicker, let clip = model.selectedClip {
+            DeflickerPanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .reframe, let clip = model.selectedClip {
+            ReframePanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .removeBg, let clip = model.selectedClip {
+            RemoveBgPanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .aiRemove, let clip = model.selectedClip {
+            AiRemovePanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .tracking, let clip = model.selectedClip {
+            TrackingPanel(model: model, item: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
         } else if panel == .template, let clip = model.selectedClip {
             TemplatePanel(model: model, clip: clip) { self.panel = nil }
                 .id(clip)
@@ -463,7 +496,8 @@ struct EditorScreen: View {
                 case .text, .effects, .ratio, .background, .graphs, .animations, .mask,
                      .filters, .adjust, .clipEffects, .stickers, .draw, .transitions, .shapeStyle,
                      .basic, .layers, .effectSettings, .chromaKey, .stabilize, .template,
-                     .templateMark, .captionList, .captionPresets:
+                     .templateMark, .captionList, .captionPresets, .deflicker, .reframe,
+                     .removeBg, .aiRemove, .tracking:
                     EmptyView()
                 }
             }
@@ -481,8 +515,11 @@ struct EditorScreen: View {
             .id("picked")
         } else if let bar = model.selectionBar {
             let linked = model.selectionLinked
+            // AI remove shows on a photo only: filling every frame of a
+            // video is too heavy for a phone.
+            let photo = model.selectionRead == model.selectedClip && model.clipState?.canAiRemove == true
             ToolBarView(
-                tools: toolBar(bar: bar).map { tool in
+                tools: toolBar(bar: bar).filter { photo || $0.kind != .aiRemove }.map { tool in
                     var tool = tool
                     if tool.kind == .unlink, linked { tool.label = "Unlink" }
                     return tool
@@ -569,6 +606,18 @@ struct EditorScreen: View {
         case .effectSettings: panel = .effectSettings
         case .chromaKey: panel = .chromaKey
         case .stabilize: panel = .stabilize
+        case .deflicker: panel = .deflicker
+        case .autoReframe: panel = .reframe
+        case .removeBg:
+            model.pause()
+            panel = .removeBg
+        case .aiRemove:
+            model.pause()
+            panel = .aiRemove
+        case .tracking:
+            model.pause()
+            panel = .tracking
+        case .autoBeats: model.autoBeats()
         case .template: panel = .template
         case .templateMark: panel = .templateMark
         case .captionList: panel = .captionList

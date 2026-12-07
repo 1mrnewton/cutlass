@@ -128,6 +128,11 @@ sealed interface Panel {
     data object Crop : Panel
     data object ChromaKey : Panel
     data object Stabilize : Panel
+    data object RemoveBg : Panel
+    data object AiRemove : Panel
+    data object Tracking : Panel
+    data object Deflicker : Panel
+    data object Reframe : Panel
     data object ClipEffects : Panel
     data object EffectSettings : Panel
     data object Transitions : Panel
@@ -135,6 +140,9 @@ sealed interface Panel {
     /** Add text, or change the text clip with this id. */
     data class Text(val clip: String?) : Panel
 }
+
+/** Whether this panel picks on the preview. */
+val Panel?.picks: Boolean get() = this == Panel.RemoveBg || this == Panel.AiRemove || this == Panel.Tracking
 
 /** What a tool asks the system to pick. */
 enum class Pick { OVERLAY, SOUND, REPLACE, REPLACE_SOUND, EXTRACT_SOUND }
@@ -189,9 +197,15 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
     }
 
     DisposableEffect(model) { onDispose { model.close() } }
+    if (PicksBench.on) {
+        LaunchedEffect(model) { PicksBench.run(model) }
+    }
     if (Bench.on) {
         val view = LocalView.current
         LaunchedEffect(model) { Bench.run(model, view) { panel = it } }
+    }
+    if (AIBench.on) {
+        LaunchedEffect(model) { AIBench.run(model) }
     }
     // System back steps out one layer at a time: the open panel, then the
     // selection, then a sub bar. Only then does it leave for the projects.
@@ -319,7 +333,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
             }
             if (sideways) {
                 Row(Modifier.weight(1f).fillMaxWidth()) {
-                    Preview(model, Modifier.weight(0.42f).fillMaxHeight(), panel == Panel.Mask, panel == Panel.Draw) { panel = Panel.Text(it) }
+                    Preview(model, Modifier.weight(0.42f).fillMaxHeight(), panel == Panel.Mask, panel == Panel.Draw, picking = panel.picks) { panel = Panel.Text(it) }
                     Column(Modifier.weight(0.58f).fillMaxHeight(), content = controls)
                 }
             } else {
@@ -328,6 +342,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
                     area = if (keyboardUp) Modifier.fillMaxWidth().weight(1f) else null,
                     masking = panel == Panel.Mask,
                     drawing = panel == Panel.Draw,
+                    picking = panel.picks,
                     sizer = sizer,
                 ) { panel = Panel.Text(it) }
                 controls()
@@ -335,14 +350,17 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
         }
         Column(Modifier.align(Alignment.TopCenter), horizontalAlignment = Alignment.CenterHorizontally) {
             SpeechBanner(model)
+            AIBanner(model)
             NoticeBanner(model, Modifier)
         }
     }
     // Always here, so its file picker still hears the file after the question closes.
     CaptionsChooser(model, open = panel == Panel.CaptionsChoice) { panel = null }
+    PicksModelQuestion(model)
     if (model.askSpeechModel) {
         SpeechModelQuestion(model)
     }
+    AIModelQuestion(model)
     if (exporting) {
         ExportSheet(model = model, name = project.name, onDismiss = { exporting = false })
     }
@@ -366,6 +384,7 @@ private fun Preview(
     area: Modifier? = null,
     masking: Boolean = false,
     drawing: Boolean = false,
+    picking: Boolean = false,
     sizer: PreviewSizer? = null,
     editText: (String) -> Unit,
 ) {
@@ -395,6 +414,8 @@ private fun Preview(
                     DrawOverlay(model)
                 } else if (masking) {
                     MaskOverlay(model)
+                } else if (picking && model.picks.finger != null && model.selectedClip != null) {
+                    PicksOverlay(model)
                 } else if (!model.isPlaying) {
                     StageOverlay(model = model, editText = editText)
                 }
@@ -595,6 +616,11 @@ private fun Bottom(
             panel == Panel.Crop && selection != null -> CropPanel(model, done)
             panel == Panel.ChromaKey && selection != null -> key(selection.id) { ChromaPanel(model, selection.id, done) }
             panel == Panel.Stabilize && selection != null -> key(selection.id) { StabilizePanel(model, selection.id, done) }
+            panel == Panel.RemoveBg && selection != null -> key(selection.id) { RemoveBgPanel(model, selection.id, done) }
+            panel == Panel.AiRemove && selection != null -> key(selection.id) { AiRemovePanel(model, selection.id, done) }
+            panel == Panel.Tracking && selection != null -> key(selection.id) { TrackingPanel(model, selection.id, done) }
+            panel == Panel.Deflicker && selection != null -> key(selection.id) { DeflickerPanel(model, selection.id, done) }
+            panel == Panel.Reframe && selection != null -> key(selection.id) { ReframePanel(model, selection.id, done) }
             panel == Panel.ClipEffects && selection != null -> key(selection.id) {
                 EffectsPanel(model, done, title = "Effects", pick = model::addClipEffect)
             }
@@ -676,6 +702,21 @@ private fun useTool(
         ToolKind.REPLACE -> pick(if (model.selectionBar == ToolBar.AUDIO_CLIP) Pick.REPLACE_SOUND else Pick.REPLACE)
         ToolKind.CHROMA_KEY -> setPanel(Panel.ChromaKey)
         ToolKind.STABILIZE -> setPanel(Panel.Stabilize)
+        ToolKind.REMOVE_BG -> {
+            model.pause()
+            setPanel(Panel.RemoveBg)
+        }
+        ToolKind.AI_REMOVE -> {
+            model.pause()
+            setPanel(Panel.AiRemove)
+        }
+        ToolKind.TRACKING -> {
+            model.pause()
+            setPanel(Panel.Tracking)
+        }
+        ToolKind.DEFLICKER -> setPanel(Panel.Deflicker)
+        ToolKind.AUTO_REFRAME -> setPanel(Panel.Reframe)
+        ToolKind.AUTO_BEATS -> model.autoBeats()
         ToolKind.ADD_OVERLAY -> pick(Pick.OVERLAY)
         ToolKind.IMPORT_SOUND -> pick(Pick.SOUND)
         ToolKind.VIDEO_EFFECTS -> setPanel(Panel.Effects)
@@ -849,6 +890,12 @@ val ToolKind.icon: String
         ToolKind.EFFECT_SETTINGS -> "settings"
         ToolKind.CHROMA_KEY -> "chromaKey"
         ToolKind.STABILIZE -> "stabilize"
+        ToolKind.REMOVE_BG -> "removeBg"
+        ToolKind.AI_REMOVE -> "aiRemove"
+        ToolKind.TRACKING -> "tracking"
+        ToolKind.DEFLICKER -> "deflicker"
+        ToolKind.AUTO_REFRAME -> "autoReframe"
+        ToolKind.AUTO_BEATS -> "autoBeats"
         ToolKind.TEMPLATE, ToolKind.TEMPLATE_MARK -> "templates"
         ToolKind.COMPOUND -> "compound"
         ToolKind.OPEN_COMPOUND -> "openCompound"

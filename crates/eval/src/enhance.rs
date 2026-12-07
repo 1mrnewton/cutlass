@@ -359,7 +359,7 @@ fn slowest_speed(draft: &Draft, segment: &cutlass_model::Segment) -> f64 {
 /// The copy that draws `segment_id` and where in the file it starts, when
 /// the clip asks for a level that makes a copy and its copy is in the
 /// project.
-pub(crate) fn enhanced_copy(
+pub fn enhanced_copy(
     draft: &Draft,
     root: Option<&Path>,
     segment_id: &SegmentId,
@@ -539,7 +539,7 @@ impl EnhanceFrames {
         let held = self
             .media
             .decode_at(time, &self.range)
-            .map_err(|_| unreadable("could not be decoded"))?;
+            .map_err(|error| unreadable(&format!("could not be decoded: {error}")))?;
         let Ok(Picture::Cpu(picture)) = decoded_picture(&held.frame) else {
             return Err(unreadable("is not in memory"));
         };

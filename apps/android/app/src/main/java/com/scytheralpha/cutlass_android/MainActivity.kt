@@ -24,6 +24,7 @@ import androidx.compose.runtime.setValue
 import java.io.File
 import uniffi.cutlass_ffi_bindings.ProjectSummary
 import uniffi.cutlass_ffi_bindings.listProjects
+import uniffi.cutlass_ffi_bindings.setAiDevice
 import uniffi.cutlass_ffi_bindings.start
 
 /**
@@ -58,8 +59,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         Places.set(this)
         Bench.read(this, intent)
+        PicksBench.read(this, intent)
+        AIBench.read(this, intent)
         try {
             start(Places.root)
+            setAiDevice(aiDeviceName)
         } catch (error: Exception) {
             Log.e("cutlass", error.message ?: "start failed")
         }
@@ -89,7 +93,9 @@ class MainActivity : ComponentActivity() {
  */
 @Composable
 fun AppScreen() {
-    var openPath by rememberSaveable { mutableStateOf(Bench.openPath()) }
+    var openPath by rememberSaveable {
+        mutableStateOf(PicksBench.openPath() ?: Bench.openPath() ?: AIBench.openPath())
+    }
     AnimatedContent(
         targetState = openPath,
         transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(200)) },

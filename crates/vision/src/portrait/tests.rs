@@ -250,3 +250,103 @@ fn portrait_real_frames_on_the_gpu() {
 fn portrait_real_frames_on_the_cpu() {
     time_real_frames(Compute::Cpu);
 }
+
+/// The phones' Auto removal (MODNet) against the desktop's (BiRefNet_lite
+/// at its own side) on the same pictures: how much of what each keeps the
+/// other keeps too (intersection over union at half grey), and the mean
+/// difference in grey. `CUTLASS_COMPARE_FRAMES` lists the pictures, comma
+/// separated; `CUTLASS_COMPARE_OUT`, when set, gets each picture's two
+/// mattes side by side.
+#[test]
+#[ignore = "runs both real models on real pictures; run with --release --ignored --nocapture"]
+fn the_phones_auto_cutout_against_the_desktops() {
+    let Ok(list) = std::env::var("CUTLASS_COMPARE_FRAMES") else {
+        return;
+    };
+    let compute = Compute::Gpu;
+    let mut phone = Portrait::load(&local_models(), compute).unwrap();
+    let mut desktop = crate::Matting::load(&real::models("matting"), compute).unwrap();
+    let out = std::env::var("CUTLASS_COMPARE_OUT").ok().map(PathBuf::from);
+    for path in list.split(',') {
+        let picture = image::open(path).unwrap().to_rgb8();
+        let (w, h) = picture.dimensions();
+        let frame = image(w, h, picture.as_raw());
+        let mine = phone.matte(&frame).unwrap();
+        let theirs = desktop.matte(&frame).unwrap();
+        assert_eq!((mine.width, mine.height), (theirs.width, theirs.height));
+        let (mut both, mut either, mut diff) = (0_u64, 0_u64, 0_u64);
+        let (mut kept_phone, mut kept_desktop) = (0_u64, 0_u64);
+        for (a, b) in mine.alpha.iter().zip(&theirs.alpha) {
+            let (a_in, b_in) = (*a >= 128, *b >= 128);
+            both += u64::from(a_in && b_in);
+            either += u64::from(a_in || b_in);
+            kept_phone += u64::from(a_in);
+            kept_desktop += u64::from(b_in);
+            diff += u64::from(a.abs_diff(*b));
+        }
+        let n = mine.alpha.len() as f64;
+        println!(
+            "{path}: {w}x{h}, IoU {:.3}, mean grey difference {:.1}/255, kept: phone {:.1}%, desktop {:.1}%",
+            both as f64 / either.max(1) as f64,
+            diff as f64 / n,
+            100.0 * kept_phone as f64 / n,
+            100.0 * kept_desktop as f64 / n,
+        );
+        if let Some(out) = &out {
+            let mut side = image::GrayImage::new(mine.width * 2, mine.height);
+            for (at, (a, b)) in mine.alpha.iter().zip(&theirs.alpha).enumerate() {
+                let (x, y) = ((at as u32) % mine.width, (at as u32) / mine.width);
+                side.put_pixel(x, y, image::Luma([*a]));
+                side.put_pixel(x + mine.width, y, image::Luma([*b]));
+            }
+            let name = Path::new(path)
+                .file_stem()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            side.save(out.join(format!("{name}-phone-desktop.png")))
+                .unwrap();
+        }
+    }
+}
+
+/// A phone's Auto cutout of a photo (`CUTLASS_PHONE_MATTE`, the matte it
+/// kept) against the desktop's model on the photo itself
+/// (`CUTLASS_PHONE_PHOTO`), its matte scaled to the phone's: agreement and
+/// mean difference.
+#[test]
+#[ignore = "compares a phone's matte with the real desktop model; run by hand"]
+fn a_phones_photo_cutout_against_the_desktops() {
+    let (Ok(kept), Ok(photo)) = (
+        std::env::var("CUTLASS_PHONE_MATTE"),
+        std::env::var("CUTLASS_PHONE_PHOTO"),
+    ) else {
+        return;
+    };
+    let phone = image::open(&kept).unwrap().to_luma8();
+    let picture = image::open(&photo).unwrap().to_rgb8();
+    let (w, h) = picture.dimensions();
+    let mut desktop = crate::Matting::load(&real::models("matting"), Compute::Gpu).unwrap();
+    let theirs = desktop.matte(&image(w, h, picture.as_raw())).unwrap();
+    let theirs = image::GrayImage::from_raw(w, h, theirs.alpha).unwrap();
+    let theirs = image::imageops::resize(
+        &theirs,
+        phone.width(),
+        phone.height(),
+        image::imageops::FilterType::Triangle,
+    );
+    let (mut both, mut either, mut diff) = (0_u64, 0_u64, 0_u64);
+    for (a, b) in phone.as_raw().iter().zip(theirs.as_raw()) {
+        let (a_in, b_in) = (*a >= 128, *b >= 128);
+        both += u64::from(a_in && b_in);
+        either += u64::from(a_in || b_in);
+        diff += u64::from(a.abs_diff(*b));
+    }
+    println!(
+        "phone against desktop at {}x{}: IoU {:.3}, mean grey difference {:.1}/255",
+        phone.width(),
+        phone.height(),
+        both as f64 / either.max(1) as f64,
+        diff as f64 / phone.as_raw().len() as f64,
+    );
+}

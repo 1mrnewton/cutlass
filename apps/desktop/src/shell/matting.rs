@@ -16,10 +16,10 @@ use cutlass_eval::{MatteAsk, matte_ask, matte_ask_with, subject_ask, subject_mat
 use cutlass_model::{MaterialId, MaterialRef, Micros, SegmentId};
 use cutlass_session::Request;
 use cutlass_store::find_matte;
-use cutlass_vision::{Compute, EnhanceJobError, Follower, Matter, follow_clip, matte_clip};
+
+pub(super) use cutlass_picks::pick::{merge_pick, unit_of_clip};
 
 use super::enhance::model_dir;
-use cutlass_download::ModelFile;
 
 use super::speech_model::fetch_model;
 use super::{Landing, Shell, ShellError};
@@ -35,41 +35,11 @@ pub(crate) const SUBJECT_JOB: &str = "Finding the person";
 const MODEL_JOB: &str = "Download the Remove BG model";
 
 /// The folder in `Models` holding Auto removal's model, and its weights.
-pub(super) const AUTO_FOLDER: &str = "matting";
+pub(super) use cutlass_picks::models::{
+    AUTO_DOWNLOAD, AUTO_FOLDER, FOLLOW_DOWNLOAD, FOLLOW_FOLDER,
+};
 pub(super) const AUTO_WEIGHTS: &str = cutlass_vision::MATTING_WEIGHTS;
-
-/// The folder in `Models` holding Custom removal's follower, and its
-/// weights.
-pub(super) const FOLLOW_FOLDER: &str = "follow";
 pub(super) const FOLLOW_WEIGHTS: &str = cutlass_vision::FOLLOW_WEIGHTS;
-
-/// The square Auto removal's model reads frames at, as it was trained.
-/// 768 takes about half the time, but on a busy room it kept a blanket and
-/// part of a couch that 1024 takes off.
-pub(super) const AUTO_SIDE: u32 = cutlass_vision::MATTING_SIDE;
-
-/// Auto removal's model as BiRefNet_lite's authors publish it (MIT),
-/// pinned to a revision and its SHA-256; loaded as it comes.
-pub(super) const AUTO_DOWNLOAD: ModelFile = ModelFile {
-    folder: AUTO_FOLDER,
-    file: AUTO_WEIGHTS,
-    url: "https://huggingface.co/ZhengPeng7/BiRefNet_lite/resolve/\
-          aa62cd87eafb9cc43056d08ef3615a14628b831d/model.safetensors",
-    sha256: "4417d89795250e698c3cb0ae8df15743810065f646f48a694fdfa7ca052d0815",
-    bytes: 177_634_392,
-};
-
-/// Custom removal's follower as Meta publishes it (Apache-2.0), pinned the
-/// same way; it lands under its published name and is renamed to
-/// [`FOLLOW_WEIGHTS`] once the model has read it.
-pub(super) const FOLLOW_DOWNLOAD: ModelFile = ModelFile {
-    folder: FOLLOW_FOLDER,
-    file: "model.safetensors",
-    url: "https://huggingface.co/facebook/sam2.1-hiera-tiny/resolve/\
-          de431c4043854a71d8101e17995dfe596bf101a5/model.safetensors",
-    sha256: "48c14467e5cf9e51870511feb72c89688e82dd74523142c0538b663e193ac2a7",
-    bytes: 155_908_064,
-};
 
 /// What the page says before a Remove BG model downloads; the button
 /// under it is the yes.
@@ -84,51 +54,22 @@ pub fn matte_model_question(custom: bool) -> &'static str {
     }
 }
 
-/// Auto removal's weights as earlier versions converted them, dropped once
-/// the published file is in.
-const AUTO_CONVERTED: &str = "birefnet_lite.bpk";
-
-/// The follower's weights as earlier versions converted them, dropped the
-/// same way.
-const FOLLOW_CONVERTED: &str = "sam2.1_hiera_tiny.bpk";
-
 /// Make the downloaded `published` weights the ones the model loads, in
-/// `folder`. Both models load their weights as they are published, so
-/// only the old converted file goes. Auto removal's stay where they
-/// landed; the follower's are read through once and then renamed to
-/// [`FOLLOW_WEIGHTS`], so a file that does not read is never taken for
-/// the model.
+/// `folder`: [`cutlass_picks::models::install`].
 pub(super) fn install_weights(published: &Path, folder: &Path, custom: bool) -> Result<(), String> {
-    if !custom {
-        let _ = std::fs::remove_file(folder.join(AUTO_CONVERTED));
-        return Ok(());
-    }
-    cutlass_vision::check_follow_weights(published).map_err(|error| error.to_string())?;
-    std::fs::rename(published, folder.join(FOLLOW_WEIGHTS)).map_err(|error| error.to_string())?;
-    let _ = std::fs::remove_file(folder.join(FOLLOW_CONVERTED));
-    Ok(())
+    let model = if custom {
+        &FOLLOW_DOWNLOAD
+    } else {
+        &AUTO_DOWNLOAD
+    };
+    cutlass_picks::models::install(model, published, folder)
 }
 
-/// The smallest and largest brush, as a share of the frame's short side.
-const BRUSH_SMALLEST: f64 = 0.005;
-const BRUSH_LARGEST: f64 = 0.1;
+#[cfg(test)]
+pub(super) use cutlass_picks::pick::BRUSH_SMALLEST;
 
-/// Auto removal's model, BiRefNet_lite, loaded from `dir`.
-fn load_matter(dir: &Path, compute: Compute) -> Result<Box<dyn Matter + Send>, String> {
-    let model = cutlass_vision::Matting::load_at(dir, compute, AUTO_SIDE)
-        .map_err(|error| error.to_string())?;
-    Ok(Box::new(model))
-}
-
-/// Custom removal's follower, SAM 2.1 tiny, loaded from `dir`.
-pub(super) fn load_follower(
-    dir: &Path,
-    compute: Compute,
-) -> Result<Box<dyn Follower + Send>, String> {
-    let model =
-        cutlass_vision::FollowModel::load(dir, compute).map_err(|error| error.to_string())?;
-    Ok(Box::new(model))
-}
+#[cfg(test)]
+use cutlass_picks::jobs::{load_follower, load_matter};
 
 /// Add the matte each clip in `draft` and its compound clips draws with to
 /// `keep`. `false` when that cannot be told for some clip.
@@ -216,7 +157,7 @@ impl Painting {
     /// The brush's radius, as a share of the frame's short side.
     #[must_use]
     pub fn radius(&self) -> f64 {
-        BRUSH_SMALLEST + (BRUSH_LARGEST - BRUSH_SMALLEST) * self.size.clamp(0.0, 1.0)
+        cutlass_picks::pick::brush_radius(self.size)
     }
 }
 
@@ -595,32 +536,31 @@ impl Shell {
                 progress.fraction(done);
                 !progress.cancelled()
             };
-            let made = if custom {
-                load_follower(&dir, compute)
-                    .map_err(Some)
-                    .and_then(|mut follower| {
-                        progress.stage("Following the subject");
-                        follow_clip(
-                            &readers,
-                            &encoders,
-                            follower.as_mut(),
-                            &ask,
-                            &root,
-                            &mut tell,
-                        )
-                        .map(|_| ())
-                        .map_err(stopped_or)
-                    })
+            let (auto_dir, follow_dir) = if custom {
+                (PathBuf::new(), dir)
             } else {
-                load_matter(&dir, compute)
-                    .map_err(Some)
-                    .and_then(|mut matter| {
-                        progress.stage("Finding the subject");
-                        matte_clip(&readers, &encoders, matter.as_mut(), &ask, &root, &mut tell)
-                            .map(|_| ())
-                            .map_err(stopped_or)
-                    })
+                (dir, PathBuf::new())
             };
+            let made = cutlass_picks::jobs::make_matte(
+                &auto_dir,
+                cutlass_picks::jobs::AutoMatter::Subject,
+                &follow_dir,
+                cutlass_picks::jobs::FollowAt::TRAINED,
+                compute,
+                &readers,
+                &encoders,
+                &ask,
+                &root,
+                &mut || {
+                    progress.stage(if custom {
+                        "Following the subject"
+                    } else {
+                        "Finding the subject"
+                    });
+                },
+                &mut tell,
+            )
+            .map(|_| ());
             let landing: Landing = Box::new(move |shell: &mut Shell| match made {
                 Ok(()) => {
                     shell.redraw_preview();
@@ -986,38 +926,6 @@ impl Shell {
 /// What a matte is made from, as one string, to remember a failed job by.
 fn failure_key(ask: &MatteAsk) -> String {
     format!("{:?} {:?}", ask.key(), ask.range)
-}
-
-/// Map a point of a clip's picture, -1 to 1 with y up, to unit coordinates
-/// of its frame, 0 to 1 with y down.
-fn unit_of_clip((u, v): (f64, f64)) -> (f64, f64) {
-    (
-        ((u + 1.0) * 0.5).clamp(0.0, 1.0),
-        ((1.0 - v) * 0.5).clamp(0.0, 1.0),
-    )
-}
-
-/// Put `pick` among `picks` in source time order. A pick on a frame that
-/// already has one adds its clicks and strokes to it.
-pub(super) fn merge_pick(picks: &mut Vec<Pick>, pick: Pick) {
-    match picks.binary_search_by_key(&pick.frame, |kept| kept.frame) {
-        Ok(at) => {
-            let kept = &mut picks[at];
-            kept.clicks.extend(pick.clicks);
-            kept.clicks
-                .truncate(cutlass_effects::matting::MAX_PICK_CLICKS);
-            kept.brushes.extend(pick.brushes);
-            kept.brushes.truncate(cutlass_effects::matting::MAX_BRUSHES);
-        }
-        Err(at) => picks.insert(at, pick),
-    }
-}
-
-pub(super) fn stopped_or(error: EnhanceJobError) -> Option<String> {
-    match error {
-        EnhanceJobError::Stopped => None,
-        error => Some(error.to_string()),
-    }
 }
 
 #[cfg(test)]

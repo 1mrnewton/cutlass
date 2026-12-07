@@ -116,6 +116,19 @@ final class EditorModel {
     var steadying: (clip: String, fraction: Double)?
     /// Hears the Stabilize job under way, and keeps its Stop.
     var steadyListener: JobListener?
+    /// The AI tool or model download under way, for its banner and panel.
+    var ai: AIWork?
+    /// Hears the AI work under way, and keeps its Stop.
+    var aiListener: AIListener?
+    /// A model an AI tool waits for: ask before its download.
+    var aiAsk: AIAsk?
+    /// The AI tool that runs once the model asked about is in.
+    var aiWaiting: (() -> Void)?
+    /// The last AI tool to end: its name, how long it took, and whether it
+    /// landed.
+    var aiTook: (tool: String, took: Duration, landed: Bool)?
+    /// What Remove BG, AI remove and Tracking pick on the preview.
+    let picks = PicksState()
     /// Filter tile pictures by filter id, drawn by Rust once each.
     private(set) var posters: [String: CGImage] = [:]
 

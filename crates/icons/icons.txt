@@ -140,6 +140,12 @@ multiSelect    CheckmarkSquare02Icon
 deselectAll    CancelSquareIcon
 chromaKey      DropperIcon
 stabilize      CameraTripodIcon
+removeBg       UserSquareIcon
+aiRemove       EraserAutoIcon
+tracking       FocusPointIcon
+deflicker      FlashOffIcon
+autoReframe    CenterFocusIcon
+autoBeats      MusicNoteSquare01Icon
 compound       GroupItemsIcon
 openCompound   Login03Icon
 ungroup        ArrowExpandIcon

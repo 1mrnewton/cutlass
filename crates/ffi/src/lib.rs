@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 mod about;
+mod ai;
 mod animate;
 mod blend;
 mod cache;
@@ -32,6 +33,7 @@ mod link;
 mod look;
 mod mask;
 mod media;
+mod picks;
 mod place;
 mod player;
 mod preview;
@@ -48,10 +50,15 @@ mod text;
 mod text_catalog;
 mod timeline;
 pub mod timing;
+mod track;
 mod transition;
 mod writer;
 
 pub use about::{PHONE_LICENSE, PhoneNotice, notice_text, phone_notices};
+pub use ai::{
+    Flicker, MADE_ELSEWHERE, PhoneAiJob, ai_compute, ai_model_ready, download_ai_model,
+    set_ai_device,
+};
 pub use animate::{
     AnimationSide, PhoneAnimation, PhoneAnimationPreset, PhoneAnimations, animation_choices,
     animation_presets,
@@ -68,17 +75,23 @@ pub use clip::{CROP_RATIOS, PhoneClipState, clip_state, clockwise_quarter, crop_
 pub use codecs::{decoders, readers};
 pub use compound::PhoneCompoundText;
 pub use cover::PhoneCover;
+pub use cutlass_ai::bench::time_model as time_ai_model;
+pub use cutlass_ai::{AiModel, AiTool, Device as AiDevice, Job as AiJobProgress};
 pub use cutlass_editor::{
     Bar, CAPTION_PRESETS, CaptionRow, EVEN_CURVE, LetterCase, PRESET_CATEGORIES, Tool, ToolId,
     add_curve_point, clock, curve_height, curve_line, curve_point_near, curve_speed_of_height,
     drag_curve_point, fling_start, fling_step, remove_curve_point, speed_at, speed_position, tools,
     volume_at, volume_position,
 };
+pub use cutlass_effects::MattingMode;
 pub use cutlass_effects::{bundled_look, look_poster};
 pub use cutlass_export::video_bitrate;
 pub use cutlass_logger::InitError as LogError;
+pub use cutlass_model::Reframe;
 pub use cutlass_model::TrackType;
 pub use cutlass_model::{PatternChange, SlotTakes};
+pub use cutlass_picks::bench::{Bench as PickBench, time_pick_model};
+pub use cutlass_picks::select::SelectModel;
 pub use cutlass_playback::AudioHost;
 pub use cutlass_probe::{ProbeError, Probed};
 pub use cutlass_session::{Arrange, Micros, SegmentId, TrackId};
@@ -88,6 +101,7 @@ pub use cutlass_store::{
     duplicate_project, list_projects, list_templates, rename_project, save_as_template,
     use_template,
 };
+pub use cutlass_vision::{Compute, Part};
 pub use effect::{
     NEW_EFFECT_LENGTH, PhoneEffect, PhoneEffectControl, phone_effect_categories, phone_effects,
     phone_effects_in,
@@ -112,6 +126,11 @@ pub use look::{
     PhoneAdjust, PhoneClipFilter, PhoneFilter, adjust_sliders, clip_filter, phone_filters,
 };
 pub use mask::{PhoneBrush, PhoneMask, PhoneMaskHandles, PhoneMaskShape, mask_shapes};
+pub use picks::{
+    FOLLOW_LIMIT_MS, PhoneMatting, PhonePickFeature, PhonePickFor, PhonePickJob, PhonePickRow,
+    PhoneRemoval, PhoneSelecting, PhoneStroke, PhoneTap, check_follow, custom_on_video,
+    download_pick_models, follow_ms, load_select_model, pick_models_question, pick_models_ready,
+};
 pub use place::{LARGEST_SCALE, PhonePlace, PlaceChange, SMALLEST_SCALE};
 pub use player::PhonePlayer;
 pub use preview::{Picture, Preview};
@@ -142,6 +161,7 @@ pub use text_catalog::{
     text_presets,
 };
 pub use timeline::{Drag, PhoneClip, PhoneLane, phone_lanes};
+pub use track::{PhoneFinding, PhoneFollowing, PhoneTrackStart, PhoneTracking, load_detector};
 pub use transition::{
     PhoneCut, PhoneTransition, phone_cuts, phone_transition_categories, phone_transitions,
 };

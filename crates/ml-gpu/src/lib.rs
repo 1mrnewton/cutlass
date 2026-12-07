@@ -71,6 +71,10 @@ impl std::fmt::Display for GpuError {
 
 impl std::error::Error for GpuError {}
 
+/// The GPU [`Gpu::shared`] opens once for the whole process.
+static SHARED: std::sync::OnceLock<Result<std::sync::Arc<Gpu>, GpuError>> =
+    std::sync::OnceLock::new();
+
 /// A GPU opened for the models, with its shaders built.
 pub struct Gpu {
     device: wgpu::Device,
@@ -78,6 +82,11 @@ pub struct Gpu {
     pipelines: Pipelines,
     limits: wgpu::Limits,
     name: String,
+    /// Whether it is a Mali GPU (Arm's vendor id), whose shaders want few
+    /// registers an invocation and gain nothing from shared memory: its
+    /// products and linear layers run as matmul_mali.wgsl and
+    /// graph/linear4.wgsl. The timings set it either way.
+    mali: std::sync::atomic::AtomicBool,
     /// One word, bound where a shader's input goes unread.
     nothing: wgpu::Buffer,
     /// The graph operations' pipelines, built when first asked for: for
@@ -187,6 +196,7 @@ impl Gpu {
             pipelines,
             limits,
             name: format!("{} ({:?})", info.name, info.backend),
+            mali: std::sync::atomic::AtomicBool::new(info.vendor == 0x13B5),
             nothing,
             graph: std::sync::OnceLock::new(),
             graph_half: std::sync::OnceLock::new(),
@@ -203,11 +213,20 @@ impl Gpu {
     ///
     /// [`GpuError::NoDevice`] as [`Self::open`] gives it.
     pub fn shared() -> Result<std::sync::Arc<Self>, GpuError> {
-        static SHARED: std::sync::OnceLock<Result<std::sync::Arc<Gpu>, GpuError>> =
-            std::sync::OnceLock::new();
         SHARED
             .get_or_init(|| Self::open().map(std::sync::Arc::new))
             .clone()
+    }
+
+    /// Frees the buffers the shared GPU keeps for maps to come, when it
+    /// was opened: for after a model's work, so the next model, or the
+    /// CPU, has that memory. A phone stops an app that holds too much.
+    /// Returns the bytes freed.
+    pub fn release_shared() -> u64 {
+        match SHARED.get() {
+            Some(Ok(gpu)) => gpu.pool.release(),
+            _ => 0,
+        }
     }
 
     /// The most floats one tensor can hold here.

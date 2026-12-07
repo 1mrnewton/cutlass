@@ -119,7 +119,7 @@ extension EditorModel {
                 try editor.save()
             }
             await MainActor.run {
-                UIApplication.shared.isIdleTimerDisabled = false
+                UIApplication.shared.isIdleTimerDisabled = StayAwake.always
                 self.speech = nil
                 self.speechListener = nil
                 switch result {

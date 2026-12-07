@@ -9,6 +9,7 @@ import SwiftUI
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         do {
             try start(root: Places.root)
+            setAiDevice(device: AIDevice.name)
         } catch {
             Logger(subsystem: "cutlass", category: "app").error("\(error.localizedDescription)")
         }
@@ -18,6 +19,13 @@ import SwiftUI
         WindowGroup {
             AppScreen()
                 .preferredColorScheme(.dark)
+                .onAppear { UIApplication.shared.isIdleTimerDisabled = StayAwake.always }
         }
     }
+}
+
+/// Launched with `-cutlassStayAwake`, the screen never dims while the app
+/// is in front: for unattended device tests and benches.
+enum StayAwake {
+    static let always = ProcessInfo.processInfo.arguments.contains("-cutlassStayAwake")
 }

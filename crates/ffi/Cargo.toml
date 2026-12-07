@@ -8,6 +8,9 @@ description = "The calls the phone shells make."
 
 [features]
 public-release = ["cutlass-logger/public-release"]
+# A call that stands in for a computer setting levels a phone does not
+# (`PhoneHost::denoising_as_a_computer`), for the phones' test builds only.
+ai-test-levels = []
 
 [dependencies]
 cutlass-session = { path = "../session", version = "0.8.0" }
@@ -24,6 +27,10 @@ cutlass-stickers = { path = "../stickers", version = "0.8.0" }
 cutlass-licenses = { path = "../licenses", version = "0.8.0" }
 cutlass-effects = { path = "../effects", version = "0.8.0" }
 cutlass-eval = { path = "../eval", version = "0.8.0" }
+cutlass-picks = { path = "../picks", version = "0.8.0" }
+cutlass-vision = { path = "../vision", version = "0.8.0" }
+cutlass-download = { path = "../download", version = "0.8.0", features = ["http"] }
+cutlass-ai = { path = "../ai", version = "0.8.0" }
 cutlass-engine = { path = "../engine", version = "0.8.0" }
 cutlass-render = { path = "../render", version = "0.8.0" }
 cutlass-renderer-software = { path = "../renderer-software", version = "0.8.0" }

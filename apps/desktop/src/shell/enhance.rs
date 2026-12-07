@@ -16,14 +16,13 @@
 
 use std::path::{Path, PathBuf};
 
-use cutlass_eval::{CopyLevels, EnhanceAsk, clip_copy_ask};
-use cutlass_model::{Algorithm, Draft, MaterialRef, MotionBlur, SegmentId, TrackAttribute};
+use cutlass_ai::AiModel;
+use cutlass_ai::copies::{ClipLevels as Levels, clip_levels as levels_of, movie_clips};
+use cutlass_eval::{EnhanceAsk, clip_copy_ask};
+use cutlass_model::{Algorithm, MaterialRef, MotionBlur, SegmentId};
 use cutlass_session::Request;
 use cutlass_store::find_enhanced;
-use cutlass_vision::{
-    Compute, CopyModels, DENOISE_WEIGHTS, Denoiser, ENHANCE_WEIGHTS, EnhanceJobError, Enhancer,
-    INTERPOLATE_WEIGHTS, Interpolator, enhance_clip,
-};
+use cutlass_vision::Compute;
 
 use super::{KeyedSetting, Landing, Shell, ShellError};
 
@@ -36,11 +35,6 @@ pub(crate) const DENOISE_JOB: &str = "Reduce image noise";
 pub(crate) const DEFLICKER_JOB: &str = "Remove flicker";
 pub(crate) const INTERPOLATE_JOB: &str = "Optical flow";
 pub(crate) const MOTION_BLUR_JOB: &str = "Motion blur";
-
-/// The folders in `Models` holding each model.
-const ENHANCE_FOLDER: &str = "enhance";
-const DENOISE_FOLDER: &str = "denoise";
-const INTERPOLATE_FOLDER: &str = "interpolate";
 
 /// The folder holding a model: the one in `Models`, or in a debug build
 /// the checkout's `local-files` copy when `Models` has none.
@@ -61,6 +55,11 @@ pub(super) fn model_dir(folder: &str, weights: &str) -> PathBuf {
     installed
 }
 
+/// The folder holding one of the AI tools' models, as [`model_dir`] finds it.
+pub(super) fn ai_model_dir(model: AiModel) -> PathBuf {
+    model_dir(model.folder(), model.weights())
+}
+
 /// Which of the levels a change sets.
 #[derive(Clone, PartialEq)]
 enum Copied {
@@ -71,72 +70,10 @@ enum Copied {
     MotionBlur(Option<MotionBlur>),
 }
 
-/// A clip's levels: Enhance quality, Reduce image noise, Remove flicker,
-/// the Optical flow frame rate and Motion blur.
-#[derive(Clone, Default, PartialEq)]
-struct Levels {
-    enhance: i64,
-    denoise: i64,
-    deflicker: i64,
-    interpolate: i64,
-    motion_blur: Option<MotionBlur>,
-}
-
-impl Levels {
-    fn copy(&self) -> CopyLevels<'_> {
-        CopyLevels {
-            level: self.enhance,
-            denoise: self.denoise,
-            deflicker: self.deflicker,
-            interpolate: self.interpolate,
-            motion_blur: self.motion_blur.as_ref(),
-        }
-    }
-
-    fn any(&self) -> bool {
-        self.copy().any()
-    }
-}
-
-/// Clip `segment_id`'s levels in `draft`, all 0 when it is not a movie.
-fn levels_of(draft: &Draft, segment_id: &SegmentId) -> Levels {
-    let Some((segment, _)) = super::placed(draft, segment_id) else {
-        return Levels::default();
-    };
-    let Some(MaterialRef::Video(video)) = draft.materials.get(segment.material_id.as_str()) else {
-        return Levels::default();
-    };
-    let level = |algorithm: Option<&Algorithm>| algorithm.map_or(0, |algorithm| algorithm.level);
-    Levels {
-        enhance: level(video.enhance()),
-        denoise: level(video.denoise()),
-        deflicker: level(video.deflicker()),
-        interpolate: level(video.interpolate()),
-        motion_blur: video.motion_blur(),
-    }
-}
-
 /// The key a copy whose job failed is remembered by, so a sweep does not
 /// start it again.
 fn failure_key(ask: &EnhanceAsk) -> String {
     format!("copy {:?} {:?}", ask.key(), ask.range)
-}
-
-/// Every movie clip on an unlocked lane, in lane order.
-fn movie_clips(draft: &Draft) -> Vec<SegmentId> {
-    draft
-        .tracks
-        .iter()
-        .filter(|track| !track.attribute.contains(TrackAttribute::LOCK))
-        .flat_map(|track| &track.segments)
-        .filter(|segment| {
-            matches!(
-                draft.materials.get(segment.material_id.as_str()),
-                Some(MaterialRef::Video(video)) if video.kind != "photo"
-            )
-        })
-        .map(|segment| segment.id.clone())
-        .collect()
 }
 
 impl Shell {
@@ -358,31 +295,8 @@ impl Shell {
             ShellError::Unavailable("save the project before enhancing a clip".to_owned())
         })?;
         let draft = self.session_draft()?;
-        let wanted: Vec<_> = clips.iter().filter(|(_, levels)| levels.any()).collect();
-        let mut asks: Vec<EnhanceAsk> = Vec::new();
-        let (mut asked, mut refused) = (0, None);
-        for (segment_id, levels) in &wanted {
-            let ask = clip_copy_ask(draft, Some(&root), segment_id, &levels.copy());
-            match ask {
-                Ok(ask) => {
-                    asked += 1;
-                    if !asks.contains(&ask)
-                        && find_enhanced(&root, &ask.key(), &ask.range).is_none()
-                    {
-                        asks.push(ask);
-                    }
-                }
-                Err(error) => {
-                    cutlass_logger::warn!("{segment_id}: {error}");
-                    refused = Some(ShellError::Unavailable(error.to_string()));
-                }
-            }
-        }
-        if let Some(error) = refused
-            && (wanted.len() == 1 || asked == 0)
-        {
-            return Err(error);
-        }
+        let asks = cutlass_ai::copies::missing_copies(draft, &root, clips)
+            .map_err(ShellError::Unavailable)?;
         if asks.is_empty() {
             return Ok(());
         }
@@ -442,84 +356,51 @@ impl Shell {
             [ask] if ask.interpolate <= 0 && ask.motion_blur.is_some() => MOTION_BLUR_JOB,
             _ => INTERPOLATE_JOB,
         };
-        let enhance = asks.iter().any(|ask| ask.level > 0);
-        let denoise = asks.iter().any(|ask| ask.denoise > 0);
-        let interpolate = asks
-            .iter()
-            .any(|ask| ask.interpolate > 0 || ask.motion_blur.is_some());
+        let wanted = cutlass_ai::copies::copy_models(&asks);
         // Remove flicker alone loads no model and runs anywhere.
-        let models = enhance || denoise || interpolate;
+        let models = !wanted.is_empty();
         if models && !cutlass_vision::gpu_available() {
             return Err(ShellError::Unavailable(format!(
                 "{label} needs a GPU this build can use"
             )));
         }
-        let enhance_dir = model_dir(ENHANCE_FOLDER, ENHANCE_WEIGHTS);
-        let denoise_dir = model_dir(DENOISE_FOLDER, DENOISE_WEIGHTS);
-        let interpolate_dir = model_dir(INTERPOLATE_FOLDER, INTERPOLATE_WEIGHTS);
-        let missing = |name: &str| {
-            ShellError::Unavailable(format!("the {name} model is not on this machine"))
-        };
-        if enhance && !enhance_dir.join(ENHANCE_WEIGHTS).is_file() {
-            return Err(missing(ENHANCE_JOB));
-        }
-        if denoise && !denoise_dir.join(DENOISE_WEIGHTS).is_file() {
-            return Err(missing(DENOISE_JOB));
-        }
-        if interpolate && !interpolate_dir.join(INTERPOLATE_WEIGHTS).is_file() {
-            return Err(missing(INTERPOLATE_JOB));
+        if let Some(model) = wanted
+            .iter()
+            .find(|model| !ai_model_dir(**model).join(model.weights()).is_file())
+        {
+            let name = match model {
+                AiModel::Enhance => ENHANCE_JOB,
+                AiModel::Denoise => DENOISE_JOB,
+                _ => INTERPOLATE_JOB,
+            };
+            return Err(ShellError::Unavailable(format!(
+                "the {name} model is not on this machine"
+            )));
         }
         let readers = self.readers.clone();
         let encoders = self.encoders.clone();
         let tried: Vec<String> = asks.iter().map(failure_key).collect();
         self.start_job(label, move |progress| {
-            if models {
-                progress.stage("Loading the model");
-            }
             let trusted = !models || crate::gpu_trust::compute() == Compute::Gpu;
-            let loaded = (|| {
-                if !trusted {
-                    return Err(format!(
-                        "{label} needs a GPU, and this machine's did not pass the GPU check"
-                    ));
-                }
-                let text = |error: cutlass_vision::VisionError| error.to_string();
-                let enhancer = enhance
-                    .then(|| Enhancer::load(&enhance_dir, Compute::Gpu))
-                    .transpose()
-                    .map_err(text)?;
-                let denoiser = denoise
-                    .then(|| Denoiser::load(&denoise_dir, Compute::Gpu))
-                    .transpose()
-                    .map_err(text)?;
-                let interpolator = interpolate
-                    .then(|| Interpolator::load(&interpolate_dir, Compute::Gpu))
-                    .transpose()
-                    .map_err(text)?;
-                Ok((enhancer, denoiser, interpolator))
-            })();
-            let made = loaded
-                .map_err(Some)
-                .and_then(|(enhancer, denoiser, interpolator)| {
-                    progress.stage("Processing");
-                    let models = CopyModels {
-                        enhancer: enhancer.as_ref(),
-                        denoiser: denoiser.as_ref(),
-                        interpolator: interpolator.as_ref(),
-                    };
-                    let share = 1.0 / asks.len() as f32;
-                    for (index, ask) in asks.iter().enumerate() {
-                        enhance_clip(&readers, &encoders, models, ask, &root, &mut |done| {
-                            progress.fraction((index as f32 + done) * share);
-                            !progress.cancelled()
-                        })
-                        .map_err(|error| match error {
-                            EnhanceJobError::Stopped => None,
-                            error => Some(error.to_string()),
-                        })?;
-                    }
-                    Ok(())
-                });
+            let made = if trusted {
+                cutlass_ai::copies::make_copies(
+                    &readers,
+                    &encoders,
+                    &ai_model_dir,
+                    Compute::Gpu,
+                    &asks,
+                    &root,
+                    progress,
+                )
+                .map_err(|error| match error {
+                    cutlass_ai::JobError::Stopped => None,
+                    cutlass_ai::JobError::Failed(reason) => Some(reason),
+                })
+            } else {
+                Err(Some(format!(
+                    "{label} needs a GPU, and this machine's did not pass the GPU check"
+                )))
+            };
             let landing: Landing = Box::new(move |shell: &mut Shell| match made {
                 Ok(()) => {
                     shell.redraw_preview();

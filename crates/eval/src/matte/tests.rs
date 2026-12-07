@@ -726,3 +726,19 @@ fn the_preview_draws_on_while_the_finder_loads_and_export_waits_for_it() {
     );
     assert_eq!(loading.read.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn a_phone_portrait_matte_cuts_until_the_auto_model_makes_its_own() {
+    let (temp, draft) = project(Some(&Matting::auto()));
+    let ask = matte_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
+    assert!(made_matte(&temp.0, &ask).is_none());
+    let portrait = ask.key_by(MATTE_PORTRAIT_MODEL);
+    assert_ne!(portrait, ask.key());
+    let file = matte_file(&temp.0, &portrait, &ask.range).unwrap();
+    fs::write(&file, grey_png(16, 16, &[255; 256])).unwrap();
+    assert_eq!(made_matte(&temp.0, &ask).unwrap().0, file);
+    // The Auto removal model's own matte comes first once it is made.
+    let own = matte_file(&temp.0, &ask.key(), &ask.range).unwrap();
+    fs::write(&own, grey_png(16, 16, &[255; 256])).unwrap();
+    assert_eq!(made_matte(&temp.0, &ask).unwrap().0, own);
+}

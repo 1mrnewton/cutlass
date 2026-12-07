@@ -45,7 +45,9 @@ const F16_WORST: f32 = 3e-2;
 /// What the GPU passed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GpuCheck {
-    /// Models may run in 16-bit floats on it, for speed. Only on the Mac:
+    /// Models may run in 16-bit floats on it, for speed. Only on Apple's
+    /// GPUs, the Mac's and the iPhone's, which share Metal and its shader
+    /// compiler:
     /// on Vulkan (lavapipe) Enhance quality in half floats came out 8 levels
     /// from PyTorch where Metal's are 2, though this check's own network
     /// differed alike on both, so a Vulkan GPU keeps 32-bit floats until
@@ -71,7 +73,7 @@ pub fn check_gpu() -> Result<GpuCheck, VisionError> {
         });
     }
     Ok(GpuCheck {
-        half: cfg!(target_os = "macos") && half.is_some_and(|half| half <= F16_WORST),
+        half: cfg!(target_vendor = "apple") && half.is_some_and(|half| half <= F16_WORST),
     })
 }
 

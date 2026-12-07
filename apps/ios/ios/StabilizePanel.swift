@@ -56,7 +56,7 @@ extension EditorModel {
                 try editor.save()
             }
             await MainActor.run {
-                UIApplication.shared.isIdleTimerDisabled = false
+                UIApplication.shared.isIdleTimerDisabled = StayAwake.always
                 self.steadying = nil
                 self.steadyListener = nil
                 switch result {

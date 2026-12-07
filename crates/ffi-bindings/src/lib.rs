@@ -19,6 +19,7 @@ use cutlass_ffi::{Micros, SegmentId};
 
 uniffi::setup_scaffolding!();
 
+mod ai;
 mod blend;
 mod captions;
 mod chroma;
@@ -26,6 +27,7 @@ mod compound;
 mod cover;
 mod effect;
 mod grade;
+mod picks;
 mod place;
 mod speed;
 mod stable;
@@ -192,6 +194,10 @@ pub struct ClipState {
     pub on_main: bool,
     /// A picture on another row, which can move to main.
     pub can_splice: bool,
+    /// A photo: on a phone AI remove fills photos only.
+    pub can_ai_remove: bool,
+    /// A photo: Remove BG's Auto is `PickFeature::AutoRemovalPhoto` there.
+    pub is_photo: bool,
 }
 
 impl From<cutlass_ffi::PhoneClipState> for ClipState {
@@ -214,6 +220,8 @@ impl From<cutlass_ffi::PhoneClipState> for ClipState {
             beat_here: state.beat_here,
             on_main: state.on_main,
             can_splice: state.can_splice,
+            can_ai_remove: state.can_ai_remove,
+            is_photo: state.is_photo,
         }
     }
 }
@@ -488,7 +496,7 @@ pub fn shape_choices() -> Vec<ShapeChoice> {
 }
 
 /// A point on the canvas, in canvas pixels from the top left, y down.
-#[derive(Clone, Copy, Debug, uniffi::Record)]
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
 pub struct CanvasPoint {
     pub x: f64,
     pub y: f64,
@@ -1431,6 +1439,12 @@ pub enum ToolKind {
     EffectSettings,
     ChromaKey,
     Stabilize,
+    RemoveBg,
+    AiRemove,
+    Tracking,
+    Deflicker,
+    AutoReframe,
+    AutoBeats,
     Template,
     TemplateMark,
     Compound,
@@ -1561,6 +1575,12 @@ fn tool_kind(id: cutlass_ffi::ToolId) -> ToolKind {
         T::EffectSettings => ToolKind::EffectSettings,
         T::ChromaKey => ToolKind::ChromaKey,
         T::Stabilize => ToolKind::Stabilize,
+        T::RemoveBg => ToolKind::RemoveBg,
+        T::AiRemove => ToolKind::AiRemove,
+        T::Tracking => ToolKind::Tracking,
+        T::Deflicker => ToolKind::Deflicker,
+        T::AutoReframe => ToolKind::AutoReframe,
+        T::AutoBeats => ToolKind::AutoBeats,
         T::Template => ToolKind::Template,
         T::TemplateMark => ToolKind::TemplateMark,
         T::Compound => ToolKind::Compound,
@@ -3967,6 +3987,24 @@ mod tests {
             root.iter()
                 .any(|tool| tool.kind == ToolKind::Audio && tool.opens == Some(ToolBar::Audio))
         );
+    }
+
+    #[test]
+    fn the_phone_bars_offer_exactly_the_phones_ai_tools() {
+        use super::{ToolBar, tool_bar};
+        use cutlass_ffi::{AiDevice, AiTool};
+        let labels: Vec<String> = [ToolBar::MainClip, ToolBar::OverlayClip, ToolBar::AudioClip]
+            .into_iter()
+            .flat_map(tool_bar)
+            .map(|tool| tool.label)
+            .collect();
+        for tool in AiTool::ALL {
+            assert_eq!(
+                labels.iter().any(|label| label == tool.name()),
+                AiDevice::Phone.offers(tool),
+                "{tool:?}"
+            );
+        }
     }
 
     #[test]

@@ -561,6 +561,7 @@ dependencies = [
  "cutlass-adts",
  "cutlass-agent",
  "cutlass-agent-cloud",
+ "cutlass-ai",
  "cutlass-aiff",
  "cutlass-alac",
  "cutlass-audio",
@@ -603,6 +604,7 @@ dependencies = [
  "cutlass-ogg",
  "cutlass-opus",
  "cutlass-pcm",
+ "cutlass-picks",
  "cutlass-picture",
  "cutlass-platform-apple",
  "cutlass-platform-windows",
@@ -689,6 +691,24 @@ dependencies = [
  "cutlass-download",
  "cutlass-settings",
  "serde_json",
+]
+
+[[package]]
+name = "cutlass-ai"
+version = "0.8.0"
+dependencies = [
+ "cutlass-audio",
+ "cutlass-codec",
+ "cutlass-download",
+ "cutlass-encode",
+ "cutlass-engine",
+ "cutlass-eval",
+ "cutlass-logger",
+ "cutlass-model",
+ "cutlass-session",
+ "cutlass-store",
+ "cutlass-transcription",
+ "cutlass-vision",
 ]
 
 [[package]]
@@ -942,6 +962,7 @@ dependencies = [
  "cutlass-aac",
  "cutlass-ac3",
  "cutlass-adts",
+ "cutlass-ai",
  "cutlass-aiff",
  "cutlass-alac",
  "cutlass-av1",
@@ -950,6 +971,7 @@ dependencies = [
  "cutlass-codec",
  "cutlass-container",
  "cutlass-decode",
+ "cutlass-download",
  "cutlass-editor",
  "cutlass-effects",
  "cutlass-encode",
@@ -976,6 +998,7 @@ dependencies = [
  "cutlass-ogg",
  "cutlass-opus",
  "cutlass-pcm",
+ "cutlass-picks",
  "cutlass-platform-android",
  "cutlass-platform-apple",
  "cutlass-playback",
@@ -992,6 +1015,7 @@ dependencies = [
  "cutlass-storage",
  "cutlass-store",
  "cutlass-transcription",
+ "cutlass-vision",
  "cutlass-vorbis",
  "cutlass-vp8",
  "cutlass-vp9",
@@ -1003,6 +1027,7 @@ name = "cutlass-ffi-bindings"
 version = "0.8.0"
 dependencies = [
  "cutlass-ffi",
+ "cutlass-logger",
  "uniffi",
 ]
 
@@ -1259,6 +1284,22 @@ version = "0.8.0"
 dependencies = [
  "cutlass-decode",
  "cutlass-encode",
+]
+
+[[package]]
+name = "cutlass-picks"
+version = "0.8.0"
+dependencies = [
+ "cutlass-download",
+ "cutlass-effects",
+ "cutlass-encode",
+ "cutlass-engine",
+ "cutlass-eval",
+ "cutlass-logger",
+ "cutlass-model",
+ "cutlass-picture",
+ "cutlass-vision",
+ "serde_json",
 ]
 
 [[package]]

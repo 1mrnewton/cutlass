@@ -242,7 +242,10 @@ fun EditorModel.runPicks(
 
 fun EditorModel.setAutoRemoval(clip: String, on: Boolean) {
     if (on) {
-        runPicks("Remove BG", clip, PickFeature.AUTO_REMOVAL) { editor, progress ->
+        // A photo is cut by the desktop's model, a video by the lighter
+        // portrait one.
+        val feature = if (clipState(clip)?.isPhoto == true) PickFeature.AUTO_REMOVAL_PHOTO else PickFeature.AUTO_REMOVAL
+        runPicks("Remove BG", clip, feature) { editor, progress ->
             editor.setAutoRemoval(clip, true, progress)
         }
     } else {

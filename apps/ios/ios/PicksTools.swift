@@ -179,7 +179,10 @@ extension EditorModel {
     /// Turn Auto removal on, which cuts the clip, or take Remove BG off.
     func setAutoRemoval(_ clip: String, _ on: Bool) {
         if on {
-            runPicks("Remove BG", clip: clip, feature: .autoRemoval) { editor, listener in
+            // A photo is cut by the desktop's model, a video by the
+            // lighter portrait one.
+            let photo = selectionRead == clip && clipState?.isPhoto == true
+            runPicks("Remove BG", clip: clip, feature: photo ? .autoRemovalPhoto : .autoRemoval) { editor, listener in
                 try editor.setAutoRemoval(clipId: clip, on: true, progress: listener)
             }
         } else {

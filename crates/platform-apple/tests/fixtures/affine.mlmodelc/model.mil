@@ -1,0 +1,14 @@
+program(1.0)
+[buildInfo = dict<tensor<string, []>, tensor<string, []>>({{"coremlc-component-MIL", "3605.1.1"}, {"coremlc-version", "3600.25.1"}, {"coremltools-component-torch", "2.7.0"}, {"coremltools-source-dialect", "TorchScript"}, {"coremltools-version", "9.0"}})]
+{
+    func main<ios17>(tensor<fp32, [2, 3]> x) {
+            tensor<string, []> x_to_fp16_dtype_0 = const()[name = tensor<string, []>("x_to_fp16_dtype_0"), val = tensor<string, []>("fp16")];
+            tensor<fp16, []> var_2_promoted_to_fp16 = const()[name = tensor<string, []>("op_2_promoted_to_fp16"), val = tensor<fp16, []>(0x1p+1)];
+            tensor<fp16, [2, 3]> x_to_fp16 = cast(dtype = x_to_fp16_dtype_0, x = x)[name = tensor<string, []>("cast_1")];
+            tensor<fp16, [2, 3]> var_3_cast_fp16 = mul(x = x_to_fp16, y = var_2_promoted_to_fp16)[name = tensor<string, []>("op_3_cast_fp16")];
+            tensor<fp16, []> var_5_promoted_to_fp16 = const()[name = tensor<string, []>("op_5_promoted_to_fp16"), val = tensor<fp16, []>(0x1p+0)];
+            tensor<fp16, [2, 3]> var_6_cast_fp16 = add(x = var_3_cast_fp16, y = var_5_promoted_to_fp16)[name = tensor<string, []>("op_6_cast_fp16")];
+            tensor<string, []> var_6_cast_fp16_to_fp32_dtype_0 = const()[name = tensor<string, []>("op_6_cast_fp16_to_fp32_dtype_0"), val = tensor<string, []>("fp32")];
+            tensor<fp32, [2, 3]> y = cast(dtype = var_6_cast_fp16_to_fp32_dtype_0, x = var_6_cast_fp16)[name = tensor<string, []>("cast_0")];
+        } -> (y);
+}

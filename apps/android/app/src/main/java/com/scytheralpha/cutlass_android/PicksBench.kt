@@ -30,7 +30,7 @@ import uniffi.cutlass_ffi_bindings.setPicksOnCpu
  * the project "AI test picks", brings in `picks/picks-clip.mp4` from the
  * app's external files when it has no clip yet, and runs each step named
  * (joined by commas) through the same calls the panels make: `cpu`,
- * `download`, `bench`, `select`, `auto`, `custom`, `custom2`, `remove`, `photo`, `photoauto`, `followbench`, `track`
+ * `download`, `bench`, `select`, `auto`, `custom`, `custom2`, `remove`, `photo`, `photoauto`, `followbench`, `track`, `pull`, `pushfill`
  * and `off`, as the iPhone's. `photo` brings in `picks/picks-photo.jpg` after
  * the video and AI removes what a tap in its middle picks, on the GPU, then
  * on the CPU with a new grow, timing each. Every line goes to the `cutlass-picks` log tag. It does
@@ -113,6 +113,8 @@ object PicksBench {
                 "photo" -> photo(model, video, middle)
                 "photoauto" -> photoAuto(model)
                 "track" -> track(model)
+                "pull" -> pull()
+                "pushfill" -> pushFill()
                 "off" -> {
                     model.clearRemoveBg(video)
                     model.clearAiRemove(video)
@@ -125,6 +127,30 @@ object PicksBench {
         model.selectedClip = video
         model.seek(1_000_000)
         say("DONE")
+    }
+
+    /** Copies the test project's made fills and mattes, and the logs, out to `media`/pulled, where adb can read them. */
+    private suspend fun pull() {
+        val project = openPath() ?: return say("pull: no project")
+        val out = File(media, "pulled").apply { deleteRecursively(); mkdirs() }
+        withContext(Dispatchers.IO) {
+            for (folder in listOf("video_removed", "video_matte")) {
+                File(project, "Resources/$folder").listFiles()?.forEach { it.copyTo(File(out, "$folder-${it.name}"), true) }
+            }
+            File(Places.root, "Logs").listFiles()?.forEach { it.copyTo(File(out, "log-${it.name}"), true) }
+        }
+        say("pull: ${out.list()?.toList()}")
+    }
+
+    /** Puts `media`/fill over every made fill of the test project, to see how the preview draws another picture. */
+    private suspend fun pushFill() {
+        val project = openPath() ?: return say("pushfill: no project")
+        val fill = File(media, "fill")
+        if (!fill.isFile) return say("pushfill: no fill")
+        val over = withContext(Dispatchers.IO) {
+            File(project, "Resources/video_removed").listFiles()?.map { fill.copyTo(it, true).name }
+        }
+        say("pushfill: $over")
     }
 
     private suspend fun state(model: EditorModel, clip: String): String {

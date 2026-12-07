@@ -167,6 +167,8 @@ fun SpeechBanner(model: EditorModel, modifier: Modifier = Modifier) {
                         SpeechStage.DOWNLOADING -> "Downloading the speech model"
                         SpeechStage.PREPARING -> "Preparing the speech model"
                         SpeechStage.LOADING -> "Loading the speech model"
+                        SpeechStage.READYING_ON_DEVICE ->
+                            "Getting the speech model ready on this device, the first time only"
                         SpeechStage.LISTENING -> "Listening for speech"
                     },
                     color = Color.Black,

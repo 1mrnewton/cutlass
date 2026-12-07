@@ -403,6 +403,71 @@ impl Gpu {
         Ok(values)
     }
 
+    /// `count` marks, for a pass submitted in `count` parts to tell
+    /// whether every part ran to its end ([`Self::submit_marked`]).
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError::Shape`] when `count` words do not fit one binding.
+    pub fn marks(&self, count: usize) -> Result<Marks, GpuError> {
+        Ok(Marks {
+            words: self.zeros(count)?.buffer,
+            set: self.storage(&MARK.to_le_bytes())?,
+            count,
+        })
+    }
+
+    /// Clear `marks` for the parts of the next pass. Runs before what is
+    /// submitted next.
+    pub fn clear_marks(&self, marks: &Marks) {
+        if marks.count > 0 {
+            self.queue
+                .write_buffer(&marks.words, 0, &vec![0; marks.count * 4]);
+        }
+    }
+
+    /// [`Self::submit`], then set mark `at` once all of it has run. A
+    /// command buffer the system ends before its end, which on Apple's
+    /// GPUs it does to one that runs too long and which wgpu does not
+    /// report, leaves its mark clear.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError::Shape`] when `at` is not one of `marks`.
+    pub fn submit_marked(
+        &self,
+        recorder: Recorder<'_>,
+        marks: &Marks,
+        at: usize,
+    ) -> Result<(), GpuError> {
+        if at >= marks.count {
+            return Err(GpuError::Shape);
+        }
+        let Recorder {
+            pass, mut encoder, ..
+        } = recorder;
+        drop(pass);
+        let offset = u64::try_from(at * 4).map_err(|_| GpuError::Shape)?;
+        encoder.copy_buffer_to_buffer(&marks.set, 0, &marks.words, offset, 4);
+        self.queue.submit([encoder.finish()]);
+        Ok(())
+    }
+
+    /// Whether every part marked since [`Self::clear_marks`] ran to its
+    /// end. Waits for them.
+    ///
+    /// # Errors
+    ///
+    /// [`GpuError::Lost`] when the read back did not finish.
+    pub fn marked(&self, marks: &Marks) -> Result<bool, GpuError> {
+        let bytes = self.read_bytes(&marks.words, marks.count * 4)?;
+        Ok(bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|word| u32::from_le_bytes(*word) == MARK))
+    }
+
     /// A new pass to record operations into.
     #[must_use]
     pub fn record(&self) -> Recorder<'_> {
@@ -441,6 +506,16 @@ impl Gpu {
         }
         Ok(count)
     }
+}
+
+/// What a part that ran to its end leaves in its mark.
+const MARK: u32 = 1;
+
+/// Words a pass's parts set as each runs to its end: [`Gpu::marks`].
+pub struct Marks {
+    words: wgpu::Buffer,
+    set: wgpu::Buffer,
+    count: usize,
 }
 
 /// Operations recorded for one submission, every dispatch in one compute

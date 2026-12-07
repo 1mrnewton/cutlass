@@ -1725,6 +1725,15 @@
       "version": "0.2.2"
     },
     {
+      "license": "Zlib OR Apache-2.0 OR MIT",
+      "name": "objc2-core-ml",
+      "repository": "https://github.com/madsmtm/objc2",
+      "texts": [
+        0
+      ],
+      "version": "0.3.2"
+    },
+    {
       "license": "MIT",
       "name": "objc2-encode",
       "repository": "https://github.com/madsmtm/objc2",

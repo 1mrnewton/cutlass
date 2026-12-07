@@ -1,7 +1,9 @@
 //! Whisper's encoder: two convolutions with GELU, which halve 3,000 mel
 //! frames to 1,500, learned positions, 32 pre-norm blocks of attention and
 //! feed-forward, and a last norm. The convolutions run on `cutlass-ml`;
-//! the blocks there too, or on the GPU ([`GpuEncoder`]).
+//! the blocks there too, or on the GPU ([`GpuEncoder`]). Or the whole
+//! encoder runs on a platform's fast path ([`FastEncoder`], Core ML on
+//! Apple's devices) once its output has been checked against ours.
 
 use cutlass_ml::{Linear, Precision};
 
@@ -105,9 +107,39 @@ enum Blocks {
     Gpu(Box<GpuEncoder>),
 }
 
-pub(crate) struct Encoder {
+/// Our own encoder: the front, then the blocks on the CPU or the GPU.
+pub(crate) struct Ours {
     front: Front,
     blocks: Blocks,
+}
+
+/// A whole encoder run outside our engine, such as a Core ML model: a
+/// window of [`WINDOW`] mel frames of [`MELS`] values each, frame by frame
+/// as the log-mel front lays them out, in; [`FRAMES`] rows of [`WIDTH`]
+/// out, the rows our encoder gives.
+pub trait FastEncoder: Send + Sync {
+    /// Where it runs, for a log, such as `coreml-ane`.
+    fn name(&self) -> &str;
+
+    /// The encoding of one window.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::Fast`] when it did not run, [`ModelError::Shape`]
+    /// when its output is not [`FRAMES`] rows of [`WIDTH`].
+    fn encode(&self, mel: &[f32]) -> Result<Vec<f32>, ModelError>;
+}
+
+/// The values one window of mels holds: what [`FastEncoder::encode`]
+/// takes.
+pub const MEL_WINDOW: usize = WINDOW * MELS;
+/// The values one window's encoding holds: what [`FastEncoder::encode`]
+/// returns.
+pub const ENCODED_WINDOW: usize = FRAMES * WIDTH;
+
+pub(crate) enum Encoder {
+    Ours(Box<Ours>),
+    Fast(Box<dyn FastEncoder>),
 }
 
 /// A convolution's weight `[outputs, inputs, TAPS]` as a layer over
@@ -180,7 +212,7 @@ impl Front {
     }
 }
 
-impl Encoder {
+impl Ours {
     pub(crate) fn load(weights: &SafeFile, precision: Precision) -> Result<Self, ModelError> {
         let blocks = (0..BLOCKS)
             .map(|at| {
@@ -233,6 +265,32 @@ impl Encoder {
             }
             Blocks::Gpu(encoder) => encoder.encode(&hidden),
         }
+    }
+}
+
+impl Encoder {
+    /// Where it runs: `cpu`, the GPU's name, or the fast path's name.
+    pub(crate) fn engine(&self) -> &str {
+        match self {
+            Self::Ours(ours) => ours.engine(),
+            Self::Fast(fast) => fast.name(),
+        }
+    }
+
+    /// The encoding of a window of [`WINDOW`] mel frames: [`FRAMES`] rows
+    /// of [`WIDTH`].
+    pub(crate) fn encode(&self, mel: &[f32]) -> Result<Vec<f32>, ModelError> {
+        if mel.len() != MEL_WINDOW {
+            return Err(ModelError::Shape);
+        }
+        let encoded = match self {
+            Self::Ours(ours) => ours.encode(mel)?,
+            Self::Fast(fast) => fast.encode(mel)?,
+        };
+        if encoded.len() != ENCODED_WINDOW || !encoded.iter().all(|value| value.is_finite()) {
+            return Err(ModelError::Shape);
+        }
+        Ok(encoded)
     }
 }
 

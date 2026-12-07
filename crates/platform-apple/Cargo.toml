@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "VideoToolbox, AudioToolbox, and ImageIO."
+description = "VideoToolbox, AudioToolbox, ImageIO, and Core ML."
 
 [dependencies]
 cutlass-decode = { path = "../decode", version = "0.8.0" }
@@ -15,12 +15,16 @@ cutlass-mpeg4 = { path = "../codecs/mpeg4", version = "0.8.0" }
 pollster = "1.0"
 
 # The preview imports a decoded IOSurface into the renderer's Metal device,
-# and the Core Audio queue plays the shared held stream.
+# the Core Audio queue plays the shared held stream, and Core ML runs a
+# converted model.
 [target.'cfg(target_vendor = "apple")'.dependencies]
 cutlass-audio-stream = { path = "../audio-stream", version = "0.8.0" }
 wgpu = "30.0.1"
 objc2 = "0.6"
 objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLAllocation", "MTLDevice", "MTLPixelFormat", "MTLResource", "MTLTexture"] }
+objc2-core-ml = { version = "=0.3.2", default-features = false, features = ["std", "block2", "MLModel", "MLModelConfiguration", "MLMultiArray", "MLFeatureProvider", "MLDictionaryFeatureProvider", "MLFeatureValue"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSError", "NSProcessInfo", "NSString", "NSURL", "NSValue"] }
+block2 = "0.6.2"
 
 # Cargo cannot mix `workspace = true` with one overridden lint, and `forbid`
 # cannot be allowed in a module. These are the workspace lints with

@@ -1637,6 +1637,10 @@ pub enum SpeechStage {
     /// The download is in; Cutlass writes its own smaller file from it.
     Preparing,
     Loading,
+    /// This device readies the model for itself before its first use (on
+    /// Apple's devices, Core ML compiling Whisper's encoder and checking
+    /// it), 15 to 50 s, in its first launch only.
+    ReadyingOnDevice,
     Listening,
 }
 

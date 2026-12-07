@@ -10273,6 +10273,11 @@ pub struct SelectionMix {
 /// What a finished job does on the window thread.
 pub(crate) type Landing = Box<dyn FnOnce(&mut Shell) -> Result<(), ShellError> + Send>;
 
+/// What a job shows while this machine readies the speech model for
+/// itself before its first use, 15 to 50 s, in its first launch only.
+pub(crate) const FIRST_SPEECH_LOAD: &str =
+    "Getting the speech model ready on this device, the first time only";
+
 /// Load `model` and tell it `language`; slow, so a job does it.
 fn load_speech(
     loaded: Option<cutlass_speech::model::Speech>,
@@ -10284,9 +10289,9 @@ fn load_speech(
         Some(speech) => speech,
         None => {
             progress.stage("Loading the speech model");
-            speech_model::load_speech_model(model).map_err(|_| {
-                ShellError::Unavailable("the speech model could not be loaded".to_owned())
-            })?
+            speech_model::load_speech_model(model, &|| progress.stage(FIRST_SPEECH_LOAD)).map_err(
+                |_| ShellError::Unavailable("the speech model could not be loaded".to_owned()),
+            )?
         }
     };
     speech.set_language(language);

@@ -194,6 +194,7 @@ struct SpeechBanner: View {
         case .downloading: "Downloading the speech model"
         case .preparing: "Preparing the speech model"
         case .loading: "Loading the speech model"
+        case .readyingOnDevice: "Getting the speech model ready on this device, the first time only"
         case .listening: "Listening for speech"
         }
     }

@@ -27,7 +27,8 @@ use serde_json::Value;
 
 use self::audio::{HOP, RATE, WINDOW};
 use self::decoder::{Cache, Decoder, Heard};
-use self::encoder::{Encoder, FRAMES};
+pub use self::encoder::{ENCODED_WINDOW, FastEncoder, MEL_WINDOW};
+use self::encoder::{Encoder, FRAMES, Ours};
 use self::timing::Timed;
 use self::tokens::{
     END, FIRST_LANGUAGE, FIRST_TIME, NO_SPEECH, NO_TIMES, START, START_LM, START_PREVIOUS,
@@ -55,6 +56,74 @@ const NO_SPEECH_CHANCE: f32 = 0.6;
 /// The average log chance a window's tokens need to be kept despite
 /// [`NO_SPEECH_CHANCE`].
 const LIKELY: f32 = -1.0;
+
+/// How far one encoder's rows land from another's.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EncoderDifference {
+    /// The length of the difference over the length of the expected rows.
+    pub relative: f32,
+    /// One less the lowest cosine between a row and its expected row: 0
+    /// when every row points the same way.
+    pub worst_row: f32,
+    /// The largest difference in one value.
+    pub largest: f32,
+}
+
+impl EncoderDifference {
+    /// `got` against `expected`, both rows of the model's width. Rows of
+    /// unequal count, or a value that is not finite, count as wholly
+    /// different.
+    #[must_use]
+    pub fn between(expected: &[f32], got: &[f32]) -> Self {
+        let apart = Self {
+            relative: f32::INFINITY,
+            worst_row: 2.0,
+            largest: f32::INFINITY,
+        };
+        if expected.len() != got.len() || expected.is_empty() || !got.iter().all(|v| v.is_finite())
+        {
+            return apart;
+        }
+        let (mut difference, mut length, mut largest) = (0.0f64, 0.0f64, 0.0f32);
+        let mut worst_row = 0.0f32;
+        for (want, have) in expected
+            .chunks(layers::WIDTH)
+            .zip(got.chunks(layers::WIDTH))
+        {
+            let (mut dot, mut a, mut b) = (0.0f64, 0.0f64, 0.0f64);
+            for (x, y) in want.iter().zip(have) {
+                let (x, y) = (f64::from(*x), f64::from(*y));
+                difference += (x - y) * (x - y);
+                length += x * x;
+                largest = largest.max((x - y).abs() as f32);
+                dot += x * y;
+                a += x * x;
+                b += y * y;
+            }
+            let cosine = if a > 0.0 && b > 0.0 {
+                dot / (a.sqrt() * b.sqrt())
+            } else {
+                0.0
+            };
+            worst_row = worst_row.max((1.0 - cosine) as f32);
+        }
+        Self {
+            relative: (difference.sqrt() / length.sqrt().max(f64::MIN_POSITIVE)) as f32,
+            worst_row,
+            largest,
+        }
+    }
+
+    /// The worse of the two on each measure.
+    #[must_use]
+    pub fn max(self, other: Self) -> Self {
+        Self {
+            relative: self.relative.max(other.relative),
+            worst_row: self.worst_row.max(other.worst_row),
+            largest: self.largest.max(other.largest),
+        }
+    }
+}
 
 /// Where a recognition's time went, for the benches:
 /// [`Whisper::recognize_timed`].
@@ -164,7 +233,7 @@ impl Whisper {
     /// [`ModelError::Shape`] when a tensor is not the turbo model's shape.
     pub fn load(folder: &Path, precision: Precision) -> Result<Self, ModelError> {
         let weights = weights::SafeFile::open(&folder.join("model.safetensors"))?;
-        let encoder = Encoder::load(&weights, precision)?;
+        let encoder = Encoder::Ours(Box::new(Ours::load(&weights, precision)?));
         Self::with_encoder(folder, &weights, encoder, precision)
     }
 
@@ -178,8 +247,139 @@ impl Whisper {
     /// the caller to fall back to [`Self::load`]; else as [`Self::load`].
     pub fn on_gpu(folder: &Path) -> Result<Self, ModelError> {
         let weights = weights::SafeFile::open(&folder.join("model.safetensors"))?;
-        let encoder = Encoder::on_gpu(&weights, crate::unified::checked_gpu()?)?;
+        let encoder = Encoder::Ours(Box::new(Ours::on_gpu(
+            &weights,
+            crate::unified::checked_gpu()?,
+        )?));
         Self::with_encoder(folder, &weights, encoder, Precision::Bytes)
+    }
+
+    /// The model in `folder` with `fast` as its whole encoder, and the
+    /// decoder in bytes on the CPU. Our encoder's weights are not read.
+    /// Trust `fast` first: [`Self::check_fast_encoder`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::load`].
+    pub fn with_fast_encoder(
+        folder: &Path,
+        fast: Box<dyn FastEncoder>,
+    ) -> Result<Self, ModelError> {
+        let weights = weights::SafeFile::open(&folder.join("model.safetensors"))?;
+        Self::with_encoder(folder, &weights, Encoder::Fast(fast), Precision::Bytes)
+    }
+
+    /// How far `fast` lands from our encoder on `windows`, each
+    /// [`MEL_WINDOW`] mels as [`Self::mel_windows`] makes them. Ours runs
+    /// on this machine's GPU when it passes its check, else in bytes on the
+    /// CPU; it is loaded for the check and dropped after it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::load`] for ours, and either encoder's error.
+    pub fn check_fast_encoder(
+        folder: &Path,
+        fast: &dyn FastEncoder,
+        windows: &[Vec<f32>],
+    ) -> Result<EncoderDifference, ModelError> {
+        let weights = weights::SafeFile::open(&folder.join("model.safetensors"))?;
+        let ours = match crate::unified::checked_gpu() {
+            Ok(gpu) => Ours::on_gpu(&weights, gpu)?,
+            Err(_) => Ours::load(&weights, Precision::Bytes)?,
+        };
+        drop(weights);
+        let ours = Encoder::Ours(Box::new(ours));
+        let mut worst = EncoderDifference::default();
+        for window in windows {
+            let expected = ours.encode(window)?;
+            let got = fast.encode(window)?;
+            if got.len() != ENCODED_WINDOW {
+                return Err(ModelError::Shape);
+            }
+            worst = worst.max(EncoderDifference::between(&expected, &got));
+        }
+        Ok(worst)
+    }
+
+    /// Our encoder's rows for each of `windows`: on the GPU after its
+    /// check when `precision` is `None`, else on the CPU at `precision`.
+    /// For the benches.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::load`] and [`Self::on_gpu`].
+    #[doc(hidden)]
+    pub fn our_encodings(
+        folder: &Path,
+        precision: Option<Precision>,
+        windows: &[Vec<f32>],
+    ) -> Result<Vec<Vec<f32>>, ModelError> {
+        let weights = weights::SafeFile::open(&folder.join("model.safetensors"))?;
+        let ours = match precision {
+            None => Ours::on_gpu(&weights, crate::unified::checked_gpu()?)?,
+            Some(precision) => Ours::load(&weights, precision)?,
+        };
+        let ours = Encoder::Ours(Box::new(ours));
+        windows.iter().map(|window| ours.encode(window)).collect()
+    }
+
+    /// 30 s of a made-up voice at 16 kHz, the same on every device: what
+    /// a fast encoder's check hears when no clip is at hand. Syllables of
+    /// a buzz whose pitch glides between 100 and 220 Hz, shaped by three
+    /// moving resonances, with pauses and a little noise.
+    #[must_use]
+    pub fn probe_samples() -> Vec<f32> {
+        let rate = RATE as f32;
+        let mut noise = 0x2545_f491u32;
+        (0..30 * RATE)
+            .map(|at| {
+                let t = at as f32 / rate;
+                // Five syllables a second, one in four left silent.
+                let syllable = (t * 5.0) as u32;
+                let within = t * 5.0 - syllable as f32;
+                let voiced = syllable % 4 != 3;
+                let envelope = if voiced {
+                    (within * std::f32::consts::PI).sin().powi(2)
+                } else {
+                    0.0
+                };
+                let pitch = 160.0 + 60.0 * (t * 0.7).sin();
+                let vowel = (syllable % 5) as f32;
+                let formants = [
+                    300.0 + 120.0 * vowel,
+                    900.0 + 300.0 * ((vowel * 1.3).sin() + 1.0),
+                    2_400.0 + 100.0 * vowel,
+                ];
+                let mut voice = 0.0;
+                let mut harmonic = 1.0;
+                while harmonic * pitch < 4_000.0 {
+                    let frequency = harmonic * pitch;
+                    let gain: f32 = formants
+                        .iter()
+                        .map(|formant| 1.0 / (1.0 + ((frequency - formant) / 120.0).powi(2)))
+                        .sum();
+                    voice += gain * (std::f32::consts::TAU * frequency * t).sin() / harmonic.sqrt();
+                    harmonic += 1.0;
+                }
+                noise ^= noise << 13;
+                noise ^= noise >> 17;
+                noise ^= noise << 5;
+                let hiss = (noise as f32 / u32::MAX as f32 - 0.5) * 0.01;
+                0.08 * envelope * voice + hiss
+            })
+            .collect()
+    }
+
+    /// The mel windows of the first `windows` 30 s of 16 kHz `samples`,
+    /// as the encoder takes them.
+    #[must_use]
+    pub fn mel_windows(samples: &[f32], windows: usize) -> Vec<Vec<f32>> {
+        let mel = audio::log_mel(samples);
+        (0..windows)
+            .map(|at| at * WINDOW)
+            .take_while(|start| *start < mel.content.max(1))
+            .map(|start| mel.window(start, WINDOW.min(mel.content.saturating_sub(start))))
+            .collect()
     }
 
     fn with_encoder(
@@ -780,6 +980,71 @@ mod tests {
         }
         assert_eq!(vocabulary.code(END), None);
         assert_eq!(vocabulary.code(TRANSCRIBE), None);
+    }
+
+    #[test]
+    fn the_difference_of_two_encodings() {
+        let width = layers::WIDTH;
+        let rows: Vec<f32> = (0..2 * width).map(|at| (at % 7) as f32 - 3.0).collect();
+        let same = EncoderDifference::between(&rows, &rows);
+        assert!(same.relative == 0.0 && same.largest == 0.0 && same.worst_row < 1e-6);
+        let doubled: Vec<f32> = rows.iter().map(|v| v * 2.0).collect();
+        let found = EncoderDifference::between(&rows, &doubled);
+        assert!((found.relative - 1.0).abs() < 1e-6);
+        assert!(found.worst_row < 1e-6, "same direction: {found:?}");
+        let mut turned = rows.clone();
+        for value in &mut turned[width..] {
+            *value = -*value;
+        }
+        let found = EncoderDifference::between(&rows, &turned);
+        assert!((found.worst_row - 2.0).abs() < 1e-6);
+        assert_eq!(found.largest, 6.0);
+        // Not comparable: wholly different.
+        for got in [&rows[..width], &[f32::NAN; 2 * 1_280][..]] {
+            let found = EncoderDifference::between(&rows, got);
+            assert!(found.relative.is_infinite() && found.worst_row == 2.0);
+        }
+        assert_eq!(found.max(EncoderDifference::default()), found);
+    }
+
+    #[test]
+    fn the_probe_is_30_seconds_the_same_every_time() {
+        let probe = Whisper::probe_samples();
+        assert_eq!(probe.len(), 30 * RATE);
+        assert_eq!(probe, Whisper::probe_samples());
+        assert!(probe.iter().all(|v| v.is_finite() && v.abs() < 1.0));
+        let windows = Whisper::mel_windows(&probe, 3);
+        // 30 s of sound is one window, however many are asked for.
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].len(), MEL_WINDOW);
+        assert_eq!(Whisper::mel_windows(&[0.0; 16_000 * 61], 5).len(), 3);
+    }
+
+    /// A fast encoder that gives too few rows, or values that are not
+    /// finite, is refused, and so is a window of the wrong size.
+    #[test]
+    fn a_fast_encoders_rows_are_checked() {
+        struct Short(Vec<f32>);
+        impl FastEncoder for Short {
+            fn name(&self) -> &str {
+                "short"
+            }
+            fn encode(&self, _: &[f32]) -> Result<Vec<f32>, ModelError> {
+                Ok(self.0.clone())
+            }
+        }
+        let window = vec![0.0; MEL_WINDOW];
+        for rows in [
+            vec![0.0; ENCODED_WINDOW - 1],
+            vec![f32::NAN; ENCODED_WINDOW],
+        ] {
+            let encoder = Encoder::Fast(Box::new(Short(rows)));
+            assert_eq!(encoder.engine(), "short");
+            assert_eq!(encoder.encode(&window).err(), Some(ModelError::Shape));
+        }
+        let encoder = Encoder::Fast(Box::new(Short(vec![0.5; ENCODED_WINDOW])));
+        assert_eq!(encoder.encode(&window).unwrap().len(), ENCODED_WINDOW);
+        assert_eq!(encoder.encode(&window[1..]).err(), Some(ModelError::Shape));
     }
 
     #[test]

@@ -9,7 +9,8 @@ use cutlass_effects::{PreviewScene, TransitionKind};
 use cutlass_eval::FrameLayers;
 use cutlass_model::Micros;
 use cutlass_render::{
-    CardScene, Canvas, Layer, Recipe, RenderError, Renderer, Rgba, draw_effect_card,
+    CardScene, Canvas, Recipe, RenderError, Renderer, draw_effect_card,
+    draw_transition_card,
 };
 use eframe::{egui_wgpu, wgpu};
 use egui::mutex::RwLock;
@@ -280,24 +281,15 @@ fn draw_transition(
     to: &PreviewScene,
     t: f32,
 ) -> Result<(), RenderError> {
-    renderer.draw(
+    draw_transition_card(
+        renderer,
         canvas,
-        &[Layer::Transition {
-            kind,
-            t,
-            outgoing: scene_picture(from),
-            incoming: scene_picture(to),
-        }],
+        kind,
+        (from.width, from.height),
+        &from.rgba,
+        &to.rgba,
+        t,
     )
-}
-
-/// A card scene as the compositor takes it.
-fn scene_picture(scene: &PreviewScene) -> Rgba<'_> {
-    Rgba {
-        width: scene.width,
-        height: scene.height,
-        bytes: &scene.rgba,
-    }
 }
 
 fn draw_effect(

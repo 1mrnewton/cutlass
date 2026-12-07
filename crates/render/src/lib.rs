@@ -42,7 +42,7 @@ mod target;
 mod transition;
 mod vector;
 
-pub use card::{CardScene, draw_effect_card, middle_square};
+pub use card::{CardScene, draw_effect_card, draw_transition_card, middle_square};
 pub use cut::Selected;
 pub use cutlass_decode::Surface;
 pub use cutlass_effects::{Block, Recipe, Step};
@@ -117,6 +117,10 @@ pub struct Renderer {
     /// refuses to set a view up when work arrives from another thread
     /// while it waits for the GPU to go idle.
     submitting: std::sync::Mutex<()>,
+    /// Held while a frame draws: its working textures come from the pool
+    /// and go back when it ends, so a frame drawn on another thread at the
+    /// same time would be handed the same ones.
+    framing: std::sync::Mutex<()>,
 }
 
 /// Imports a platform surface on `device` as two textures the layer shader
@@ -228,6 +232,7 @@ impl Renderer {
             pool,
             opened: None,
             submitting: std::sync::Mutex::new(()),
+            framing: std::sync::Mutex::new(()),
         }
     }
 
@@ -346,6 +351,7 @@ impl Renderer {
 
     /// Clear `canvas` to transparent and draw `layers` back to front.
     pub fn draw(&self, canvas: &Canvas, layers: &[Layer<'_>]) -> Result<(), RenderError> {
+        let _frame = self.frame();
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -367,6 +373,7 @@ impl Renderer {
         layers: &[Layer<'_>],
         full: (u32, u32),
     ) -> Result<(), RenderError> {
+        let _frame = self.frame();
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1046,6 +1053,13 @@ impl Renderer {
     /// The canvas as premultiplied RGBA bytes, row by row with no padding.
     pub fn read(&self, canvas: &Canvas) -> Result<Vec<u8>, RenderError> {
         canvas.read(&self.device, &|commands| self.submit(commands))
+    }
+
+    /// Hold the frame lock: one frame draws at a time.
+    fn frame(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.framing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Send `commands` to the GPU, never while a view is being set up.

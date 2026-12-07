@@ -2,7 +2,7 @@
 //! as the desktop's shelf, the phone's picker and the preview videos draw
 //! it. A body effect lights the person the scene holds.
 
-use cutlass_effects::Recipe;
+use cutlass_effects::{Recipe, TransitionKind};
 use cutlass_model::Micros;
 
 use crate::{Canvas, Layer, Placement, RenderError, Renderer, Rgba};
@@ -47,6 +47,36 @@ pub fn draw_effect_card(
     renderer.draw(canvas, &[Layer::Rgba(picture(scene.rgba), place), effect])
 }
 
+/// Draw `kind` at `t` (0 to 1) from the picture `from` to `to`, both
+/// `width` by `height` opaque RGBA, on `canvas`, their size.
+///
+/// # Errors
+/// When the GPU refuses the draw.
+pub fn draw_transition_card(
+    renderer: &Renderer,
+    canvas: &Canvas,
+    kind: TransitionKind,
+    (width, height): (u32, u32),
+    from: &[u8],
+    to: &[u8],
+    t: f32,
+) -> Result<(), RenderError> {
+    let picture = |bytes| Rgba {
+        width,
+        height,
+        bytes,
+    };
+    renderer.draw(
+        canvas,
+        &[Layer::Transition {
+            kind,
+            t,
+            outgoing: picture(from),
+            incoming: picture(to),
+        }],
+    )
+}
+
 /// The middle `side` by `side` square of `width` by `height` RGBA, as the
 /// phone's square tiles show a scene; `None` when the picture is smaller.
 #[must_use]
@@ -65,7 +95,45 @@ pub fn middle_square(width: u32, height: u32, rgba: &[u8], side: u32) -> Option<
 
 #[cfg(test)]
 mod tests {
-    use super::middle_square;
+    use cutlass_model::Micros;
+
+    use super::{CardScene, draw_effect_card, middle_square};
+    use crate::Renderer;
+
+    #[test]
+    fn cards_drawn_from_two_threads_at_once_do_not_share_a_frames_textures() {
+        let Some(renderer) = Renderer::for_test().expect("a GPU is required") else {
+            return;
+        };
+        let blurs: Vec<_> = cutlass_effects::bundled()
+            .iter()
+            .filter(|recipe| {
+                ["background-blur", "blur-flash", "blur-out"].contains(&recipe.id.as_str())
+            })
+            .collect();
+        assert_eq!(blurs.len(), 3);
+        let rgba = vec![128u8; 64 * 64 * 4];
+        let scene = CardScene {
+            width: 64,
+            height: 64,
+            rgba: &rgba,
+            subject: None,
+        };
+        std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| {
+                    let canvas = renderer.canvas(64, 64).unwrap();
+                    for step in 0..60 {
+                        for recipe in &blurs {
+                            let time = Micros(step * 50_000);
+                            draw_effect_card(&renderer, &canvas, recipe, scene, time).unwrap();
+                        }
+                        renderer.read(&canvas).unwrap();
+                    }
+                });
+            }
+        });
+    }
 
     #[test]
     fn the_middle_square_is_cut_from_the_centre() {

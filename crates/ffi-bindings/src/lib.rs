@@ -194,6 +194,8 @@ pub struct ClipState {
     pub on_main: bool,
     /// A picture on another row, which can move to main.
     pub can_splice: bool,
+    /// A photo: on a phone AI remove fills photos only.
+    pub can_ai_remove: bool,
 }
 
 impl From<cutlass_ffi::PhoneClipState> for ClipState {
@@ -216,6 +218,7 @@ impl From<cutlass_ffi::PhoneClipState> for ClipState {
             beat_here: state.beat_here,
             on_main: state.on_main,
             can_splice: state.can_splice,
+            can_ai_remove: state.can_ai_remove,
         }
     }
 }

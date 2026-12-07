@@ -398,22 +398,14 @@ impl PhoneHost {
         })
     }
 
-    /// Clip `segment_id`'s AI remove; `None` when it is not a video: a
-    /// photo has none yet.
+    /// Clip `segment_id`'s AI remove; `None` when it is not a photo: on a
+    /// phone AI remove fills photos, since filling every frame of a video
+    /// is too heavy for one.
     #[must_use]
     pub fn removal_of(&self, segment_id: &SegmentId) -> Option<PhoneRemoval> {
         let draft = self.draft();
         let (segment, _) = cutlass_picks::placed(draft, segment_id)?;
-        if !matches!(
-            draft.materials.get(segment.material_id.as_str()),
-            Some(MaterialRef::Video(_))
-        ) {
-            return None;
-        }
-        if matches!(
-            draft.materials.get(segment.material_id.as_str()),
-            Some(MaterialRef::Video(video)) if video.kind == "photo"
-        ) {
+        if !clip::shows_photo(draft, segment) {
             return None;
         }
         let removal = segment_removal(draft, segment);
@@ -494,7 +486,10 @@ impl PhoneHost {
         let Some((segment, _)) = cutlass_picks::placed(draft, segment_id) else {
             return Ok(None);
         };
-        if !segment_removal(draft, segment).is_some_and(|removal| removal.ready()) {
+        // A video's fill is the desktop's to make: too heavy for a phone.
+        if !clip::shows_photo(draft, segment)
+            || !segment_removal(draft, segment).is_some_and(|removal| removal.ready())
+        {
             return Ok(None);
         }
         let ask = cutlass_eval::removal_ask(draft, Some(self.root()), segment_id)
@@ -825,6 +820,9 @@ impl PhoneHost {
         let draft = self.draft();
         let (segment, _) = cutlass_picks::placed(draft, segment_id)
             .ok_or_else(|| refused("the clip is not on the timeline"))?;
+        if to == PhonePickFor::Remove && !clip::shows_photo(draft, segment) {
+            return Err(refused("AI remove on a phone is for photos"));
+        }
         let frame = cutlass_picks::pick::source_at(draft, segment, time).map_err(from_picks)?;
         let clicks: Vec<PickClick> = if taps.is_empty() {
             Vec::new()

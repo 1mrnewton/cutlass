@@ -48,11 +48,17 @@ fun EditorModel.toggleLink() {
     }) { (linked, now) -> if (now != linked) say(if (linked) "Unlinked" else "Linked") }
 }
 
-/** The selection bar's tools, the link tool saying Unlink on a linked clip. */
+/**
+ * The selection bar's tools, the link tool saying Unlink on a linked clip.
+ * AI remove shows on a photo only: filling every frame of a video is too
+ * heavy for a phone.
+ */
 fun EditorModel.selectionTools(tools: List<ToolItem>): List<ToolItem> {
+    val photo = selectedClip?.let { clipState(it)?.canAiRemove } == true
+    val shown = if (photo) tools else tools.filter { it.kind != ToolKind.AI_REMOVE }
     // The link is read again after every edit, so the label follows a link or an undo.
-    if (tools.none { it.kind == ToolKind.UNLINK } || !selectionLinked) return tools
-    return tools.map { if (it.kind == ToolKind.UNLINK) it.copy(label = "Unlink") else it }
+    if (shown.none { it.kind == ToolKind.UNLINK } || !selectionLinked) return shown
+    return shown.map { if (it.kind == ToolKind.UNLINK) it.copy(label = "Unlink") else it }
 }
 
 /** Play the selected clip backward, or forward again, saying which. */

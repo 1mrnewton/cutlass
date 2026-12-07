@@ -519,8 +519,11 @@ struct EditorScreen: View {
             .id("picked")
         } else if let bar = model.selectionBar {
             let linked = model.selectionLinked
+            // AI remove shows on a photo only: filling every frame of a
+            // video is too heavy for a phone.
+            let photo = model.selectionRead == model.selectedClip && model.clipState?.canAiRemove == true
             ToolBarView(
-                tools: toolBar(bar: bar).map { tool in
+                tools: toolBar(bar: bar).filter { photo || $0.kind != .aiRemove }.map { tool in
                     var tool = tool
                     if tool.kind == .unlink, linked { tool.label = "Unlink" }
                     return tool

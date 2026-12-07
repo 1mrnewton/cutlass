@@ -23,8 +23,9 @@ fn a_photo_takes_remove_bg_and_a_text_does_not() {
     let state = host.matting_of(&photo).unwrap();
     assert_eq!(state.mode, None);
     assert!(!state.made);
-    // AI remove is for movies.
-    assert!(host.removal_of(&photo).is_none());
+    // On a phone AI remove is for photos.
+    let removal = host.removal_of(&photo).unwrap();
+    assert!(!removal.on && !removal.made);
     assert!(host.matting_of(&SegmentId::new("gone")).is_none());
 
     // No model on this phone: Auto removal is refused and nothing changes.
@@ -143,20 +144,21 @@ fn taps_and_strokes_become_one_pick_and_take_the_selection_off() {
     assert_eq!(state.picks.len(), 1);
     assert_eq!((state.picks[0].taps, state.picks[0].strokes), (1, 1));
 
-    // AI remove is refused on a photo, and nothing changes.
-    let before = host.revision();
-    assert!(
-        host.add_pick(
+    // AI remove on the photo lands its pick and asks for the fill.
+    let job = host
+        .add_pick(
             &home,
             &photo,
             Micros(0),
             PhonePickFor::Remove,
             &[middle],
-            &[]
+            &[],
         )
-        .is_err()
-    );
-    assert_eq!(host.revision(), before);
+        .unwrap();
+    assert!(job.is_some_and(|job| job.removes()));
+    let removal = host.removal_of(&photo).unwrap();
+    assert!(removal.on && !removal.made);
+    assert_eq!(removal.picks.len(), 1);
     // The pick comes off, and Custom removal with it.
     let frame = state.picks[0].frame;
     assert!(
@@ -172,6 +174,58 @@ fn taps_and_strokes_become_one_pick_and_take_the_selection_off() {
     host.undo().unwrap();
     host.clear_matting(&home, &photo).unwrap();
     assert_eq!(host.matting_of(&photo).unwrap().mode, None);
+}
+
+#[test]
+fn on_a_phone_ai_remove_takes_a_photo_and_not_a_video() {
+    let temp = Temp::new();
+    let roots = Roots::new(&temp);
+    let mut host = roots.create();
+    let home = home(&temp);
+    let photo = host
+        .import_probed(&fixture("pattern.png"), still(2_000_000))
+        .unwrap();
+    let photo = host.append(&photo).unwrap();
+    let movie = host
+        .import_probed(
+            &fixture("pattern.png"),
+            crate::Probed::Video {
+                meta: cutlass_model::MetaType::Video,
+                width: 16,
+                height: 16,
+                duration: 2_000_000,
+                has_audio: false,
+            },
+        )
+        .unwrap();
+    let movie = host.append(&movie).unwrap();
+    let can = |clip: &SegmentId| {
+        clip::clip_state(host.draft(), clip, Micros(0))
+            .unwrap()
+            .can_ai_remove
+    };
+    assert!(can(&photo));
+    assert!(!can(&movie));
+    assert!(host.removal_of(&movie).is_none());
+    let canvas = cutlass_editor::canvas_size(host.draft());
+    let middle = PhoneTap {
+        x: canvas.0 / 2.0,
+        y: canvas.1 / 2.0,
+        keep: true,
+    };
+    let before = host.revision();
+    let Err(FfiError::Refused { reason }) = host.add_pick(
+        &home,
+        &movie,
+        Micros(2_500_000),
+        PhonePickFor::Remove,
+        &[middle],
+        &[],
+    ) else {
+        panic!("AI remove took a video");
+    };
+    assert!(reason.contains("photos"), "{reason}");
+    assert_eq!(host.revision(), before);
 }
 
 #[test]

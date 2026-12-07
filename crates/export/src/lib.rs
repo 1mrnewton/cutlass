@@ -14,6 +14,7 @@ mod card;
 mod config;
 mod cover;
 mod format;
+mod mastering;
 mod movie;
 mod pictures;
 mod prerender;
@@ -35,6 +36,10 @@ pub use config::{
 pub use cover::{COVER_ROWS, cover_image, picture_jpeg, write_cover};
 pub use cutlass_audio::{Levels, MAX_CEILING_DB, MIN_CEILING_DB};
 pub use format::MovieFormat;
+pub use mastering::{
+    GainMeasure, LIMITER_CEILINGS, LOUDNESS_TARGETS, PlayGain, mastered_sound, measure_mix,
+    mix_request,
+};
 pub use movie::{
     MOVIE_SOUND, MovieLayout, MovieSources, part_path, video_bitrate, write_animation, write_movie,
     write_movie_with, write_sound,

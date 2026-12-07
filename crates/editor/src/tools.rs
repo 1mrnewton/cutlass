@@ -120,6 +120,10 @@ pub enum ToolId {
     CaptionList,
     /// Looks that style a caption, or every main caption, at once.
     CaptionPresets,
+    /// Slide a clip's media under it: same place, same length.
+    Slip,
+    /// Draw a compound clip's clips straight onto the canvas.
+    Frameless,
 }
 
 /// A tool as a bar shows it.
@@ -171,7 +175,9 @@ const MAIN_CLIP: &[Tool] = &[
     ready(T::Split, "Split"),
     ready(T::Volume, "Volume"),
     ready(T::Speed, "Speed"),
+    ready(T::Slip, "Slip"),
     ready(T::Animations, "Animations"),
+    ready(T::Basic, "Basic"),
     ready(T::Effects, "Effects"),
     ready(T::Delete, "Delete"),
     ready(T::Duplicate, "Duplicate"),
@@ -202,6 +208,7 @@ const OVERLAY_CLIP: &[Tool] = &[
     ready(T::Split, "Split"),
     ready(T::Volume, "Volume"),
     ready(T::Speed, "Speed"),
+    ready(T::Slip, "Slip"),
     ready(T::Splice, "To main"),
     ready(T::Animations, "Animations"),
     ready(T::Basic, "Basic"),
@@ -235,6 +242,7 @@ const AUDIO_CLIP: &[Tool] = &[
     ready(T::Split, "Split"),
     ready(T::Volume, "Volume"),
     ready(T::Speed, "Speed"),
+    ready(T::Slip, "Slip"),
     ready(T::Fade, "Fade"),
     ready(T::Delete, "Delete"),
     ready(T::Duplicate, "Duplicate"),
@@ -329,10 +337,12 @@ const TEMPLATE_CLIP: &[Tool] = &[
 const COMPOUND_CLIP: &[Tool] = &[
     ready(T::OpenCompound, "Edit inside"),
     ready(T::Ungroup, "Ungroup"),
+    ready(T::Frameless, "Frameless"),
     ready(T::Split, "Split"),
     ready(T::Volume, "Volume"),
     ready(T::Speed, "Speed"),
     ready(T::Animations, "Animations"),
+    ready(T::Basic, "Basic"),
     ready(T::Effects, "Effects"),
     ready(T::Filters, "Filters"),
     ready(T::Adjust, "Adjust"),
@@ -490,6 +500,33 @@ mod tests {
                     "{bar:?} lacks {id:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn clips_with_media_slip_and_compounds_go_frameless() {
+        let has = |bar: Bar, id: ToolId| tools(bar).iter().any(|tool| tool.id == id && tool.ready);
+        for bar in [Bar::MainClip, Bar::OverlayClip, Bar::AudioClip] {
+            assert!(has(bar, ToolId::Slip), "{bar:?} lacks Slip");
+        }
+        for bar in [
+            Bar::TextClip,
+            Bar::StickerClip,
+            Bar::CompoundClip,
+            Bar::TemplateClip,
+        ] {
+            assert!(!has(bar, ToolId::Slip), "{bar:?} has no media to slip");
+        }
+        assert!(has(Bar::CompoundClip, ToolId::Frameless));
+        assert!(!has(Bar::MainClip, ToolId::Frameless));
+        // The Basic page holds Move blur, so every picture bar opens it.
+        for bar in [
+            Bar::MainClip,
+            Bar::OverlayClip,
+            Bar::CompoundClip,
+            Bar::TextClip,
+        ] {
+            assert!(has(bar, ToolId::Basic), "{bar:?} lacks Basic");
         }
     }
 

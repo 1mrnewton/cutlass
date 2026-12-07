@@ -12,8 +12,10 @@ use std::path::{Path, PathBuf};
 
 use cutlass_engine::ReaderFactory;
 use cutlass_model::WordColumns;
+use cutlass_session::HeardBy;
 use cutlass_session::SegmentId;
 use cutlass_speech::MediaSource;
+use cutlass_speech::model::{Speech, SpeechModel};
 use cutlass_storage::Home;
 use cutlass_transcription::{HeardClip, ParakeetUnified, Recognizer};
 
@@ -64,6 +66,145 @@ pub fn load_speech_model(home: &Home) -> Result<ParakeetUnified, FfiError> {
     }
     cutlass_speech::model::load(&dir, true)
         .map_err(|_| refused("the speech model could not be loaded"))
+}
+
+/// The model captions are heard with until another is chosen.
+pub const DEFAULT_SPEECH_MODEL: &str = cutlass_speech::model::PARAKEET.id;
+
+/// A speech model in the catalogue, as the phone's picker shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PhoneSpeechModel {
+    pub id: String,
+    pub name: String,
+    /// Its name where there is little room.
+    pub short: String,
+    /// What it is good at, in a few words.
+    pub note: String,
+    pub license: String,
+    /// Bytes to download.
+    pub bytes: u64,
+    /// The languages it hears, by code and name; one means it hears only
+    /// that.
+    pub languages: Vec<(String, String)>,
+    /// It is on this phone, so it needs no download.
+    pub ready: bool,
+    /// What the user is asked before it downloads.
+    pub question: String,
+}
+
+fn model_of(id: &str) -> Result<&'static SpeechModel, FfiError> {
+    cutlass_speech::model::find(id).ok_or_else(|| refused(format!("there is no speech model {id}")))
+}
+
+/// Every speech model, the default first, and whether each is on the
+/// phone.
+#[must_use]
+pub fn speech_models(home: &Home) -> Vec<PhoneSpeechModel> {
+    cutlass_speech::model::MODELS
+        .iter()
+        .map(|model| PhoneSpeechModel {
+            id: model.id.to_owned(),
+            name: model.name.to_owned(),
+            short: model.short.to_owned(),
+            note: model.note.to_owned(),
+            license: model.license.to_owned(),
+            bytes: model.bytes(),
+            languages: model
+                .languages
+                .iter()
+                .map(|(code, name)| ((*code).to_owned(), (*name).to_owned()))
+                .collect(),
+            ready: model.present(&model.folder(&home.models())),
+            question: model.question(),
+        })
+        .collect()
+}
+
+/// The speech model and language captions are heard with, as the
+/// settings file in the Cutlass folder names them, the desktop's
+/// `speech` settings: the model's id, and the language's code, empty for
+/// the model to tell. A choice a model cannot take falls back as on the
+/// desktop.
+#[must_use]
+pub fn speech_choice(home: &Home) -> (String, String) {
+    let settings = cutlass_settings::load(&home.settings_file())
+        .map(|loaded| loaded.settings)
+        .unwrap_or_default();
+    let (model, language) =
+        cutlass_speech::model::choice(&settings.speech.model, &settings.speech.language);
+    (model.id.to_owned(), language.unwrap_or_default())
+}
+
+/// Keep `model` and `language` (empty for the model to tell) as the
+/// speech choice in the Cutlass folder's settings file. The file's other
+/// settings stay.
+///
+/// # Errors
+///
+/// [`FfiError::Refused`] for a model not in the catalogue, a language it
+/// does not hear, or a settings file that cannot be written.
+pub fn set_speech_choice(home: &Home, model: &str, language: &str) -> Result<(), FfiError> {
+    let found = model_of(model)?;
+    if !language.is_empty() && !found.hears(language) {
+        return Err(refused(format!(
+            "{} does not hear the language {language}",
+            found.name
+        )));
+    }
+    let path = home.settings_file();
+    let (generation, mut settings) = match cutlass_settings::load(&path) {
+        Ok(loaded) => (loaded.generation, loaded.settings),
+        Err(cutlass_settings::SettingsError::Missing { .. }) => {
+            (0, cutlass_settings::Settings::default())
+        }
+        Err(error) => return Err(refused(format!("the settings do not read: {error:?}"))),
+    };
+    found.id.clone_into(&mut settings.speech.model);
+    language.clone_into(&mut settings.speech.language);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| refused(format!("the settings were not saved: {error}")))?;
+    }
+    cutlass_settings::save(&path, generation, &settings)
+        .map(drop)
+        .map_err(|error| refused(format!("the settings were not saved: {error:?}")))
+}
+
+/// Download speech model `id` into the phone's `Models` folder, packed
+/// when it is Parakeet; as [`download_speech_model`].
+///
+/// # Errors
+///
+/// [`FfiError::Refused`] with why it stopped or failed.
+pub fn download_speech_model_of(
+    home: &Home,
+    id: &str,
+    cancelled: &dyn Fn() -> bool,
+    fraction: &dyn Fn(f32),
+    packing: &dyn Fn(),
+) -> Result<(), FfiError> {
+    model_of(id)?
+        .download(&home.models(), cancelled, fraction, packing)
+        .map_err(refused)
+}
+
+/// Load speech model `id` from the phone's `Models` folder, to hear
+/// `language` (empty for the model to tell).
+///
+/// # Errors
+///
+/// [`FfiError::Refused`] when it is not on the phone or does not load.
+pub fn load_speech(home: &Home, id: &str, language: &str) -> Result<Speech, FfiError> {
+    let model = model_of(id)?;
+    let dir = model.folder(&home.models());
+    if !model.present(&dir) {
+        return Err(refused(format!("{} is not on this phone", model.name)));
+    }
+    let mut speech = model
+        .load(&dir, true)
+        .map_err(|_| refused("the speech model could not be loaded"))?;
+    speech.set_language(Some(language).filter(|code| !code.is_empty()));
+    Ok(speech)
 }
 
 /// A clip to hear: its sound file and how it maps onto the timeline.
@@ -127,16 +268,9 @@ impl PhoneHost {
         hearing: &PhoneHearing,
         words: WordColumns,
     ) -> Result<(), FfiError> {
-        let now = heard_clip(self, &hearing.clip.source_id)?;
-        if !cutlass_speech::same_sound(&hearing.clip, &now) {
-            return Err(refused("the clip changed while it was heard"));
-        }
-        let mut fresh = media::fresh_ids(self.draft());
-        // Captions are set in the first face, as a new title is.
-        let face = self.faces.name().to_owned();
-        // The phone hears with Parakeet, which hears English only.
+        // Heard with Parakeet, which hears English only.
         let parakeet = &cutlass_speech::model::PARAKEET;
-        let heard = cutlass_session::HeardBy {
+        let heard = HeardBy {
             model: parakeet.id.to_owned(),
             language: parakeet
                 .languages
@@ -144,12 +278,34 @@ impl PhoneHost {
                 .map(|(code, _)| (*code).to_owned())
                 .unwrap_or_default(),
         };
+        self.land_caption_by(hearing, words, &heard)
+    }
+
+    /// [`Self::land_caption`] for words `heard` by a model and language
+    /// the captions record, so Re-run captions hears with the same.
+    ///
+    /// # Errors
+    ///
+    /// [`FfiError::Refused`] with why; the draft is unchanged.
+    pub fn land_caption_by(
+        &mut self,
+        hearing: &PhoneHearing,
+        words: WordColumns,
+        heard: &HeardBy,
+    ) -> Result<(), FfiError> {
+        let now = heard_clip(self, &hearing.clip.source_id)?;
+        if !cutlass_speech::same_sound(&hearing.clip, &now) {
+            return Err(refused("the clip changed while it was heard"));
+        }
+        let mut fresh = media::fresh_ids(self.draft());
+        // Captions are set in the first face, as a new title is.
+        let face = self.faces.name().to_owned();
         let requests = cutlass_transcription::caption_requests(
             self.draft(),
             &now,
             words,
             &face,
-            &heard,
+            heard,
             &mut fresh,
         )
         .map_err(|miss| refused(cutlass_speech::miss_message(miss)))?;
@@ -273,6 +429,64 @@ mod tests {
         .unwrap();
         assert!(host.hearing(&clip).is_err());
         assert!(host.hearing(&SegmentId::new("nowhere")).is_err());
+    }
+
+    #[test]
+    fn the_speech_choice_is_kept_in_the_settings_file_beside_its_other_settings() {
+        let temp = Temp::new();
+        let home = Home::open(temp.path.join("Cutlass")).unwrap();
+        let parakeet = cutlass_speech::model::PARAKEET.id;
+        let whisper = cutlass_speech::model::WHISPER.id;
+        assert_eq!(speech_choice(&home), (parakeet.to_owned(), String::new()));
+        let models = speech_models(&home);
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].id, parakeet);
+        assert!(models.iter().all(|model| !model.ready));
+        assert!(models[1].languages.len() > 1 && models[1].question.contains("GB"));
+
+        // Another setting in the file stays.
+        let settings = cutlass_settings::Settings {
+            step_cap: 7,
+            ..cutlass_settings::Settings::default()
+        };
+        cutlass_settings::save(&home.settings_file(), 0, &settings).unwrap();
+        set_speech_choice(&home, whisper, "fr").unwrap();
+        assert_eq!(speech_choice(&home), (whisper.to_owned(), "fr".to_owned()));
+        let kept = cutlass_settings::load(&home.settings_file())
+            .unwrap()
+            .settings;
+        assert_eq!(kept.step_cap, 7);
+        assert_eq!(kept.speech.model, whisper);
+
+        assert!(set_speech_choice(&home, parakeet, "fr").is_err());
+        assert!(set_speech_choice(&home, "a newer model", "").is_err());
+        assert_eq!(speech_choice(&home), (whisper.to_owned(), "fr".to_owned()));
+        set_speech_choice(&home, parakeet, "").unwrap();
+        assert_eq!(speech_choice(&home), (parakeet.to_owned(), String::new()));
+        assert!(matches!(
+            load_speech(&home, whisper, ""),
+            Err(FfiError::Refused { reason }) if reason.contains("is not on this phone")
+        ));
+    }
+
+    #[test]
+    fn captions_record_the_model_and_language_they_were_heard_with() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let clip = sound_clip(&mut host, &temp);
+        let hearing = host.hearing(&clip).unwrap();
+        let words = hearing.hear(&Three).unwrap();
+        let heard = HeardBy {
+            model: cutlass_speech::model::WHISPER.id.to_owned(),
+            language: "fr".to_owned(),
+        };
+        host.land_caption_by(&hearing, words, &heard).unwrap();
+        let texts = &host.draft().materials.texts;
+        assert!(!texts.is_empty());
+        for text in texts {
+            assert_eq!(text.speech_model, cutlass_speech::model::WHISPER.id);
+        }
     }
 
     #[test]

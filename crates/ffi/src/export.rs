@@ -148,7 +148,8 @@ fn request_of(draft: &Draft, options: PhoneExportOptions) -> Result<ExportReques
         bitrate: bitrate_of(options.short_side, frame_rate, options.quality),
         frame_rate,
         container: ContainerId::Isobmff,
-        audio: Some(cutlass_export::MOVIE_SOUND),
+        // The project's own limiter and loudness target, as on the desktop.
+        audio: Some(cutlass_export::mastered_sound(&draft.mastering)),
         sidecar: None,
         late_by: 0,
         constant_rate: false,

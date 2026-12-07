@@ -43,7 +43,7 @@ use cutlass_session::{
 };
 use cutlass_settings::{SeekDuringPlayback, Settings};
 use cutlass_storage::Home;
-use cutlass_store::{Folder, Hold, NoHistory, StoreError};
+use cutlass_store::{Folder, Hold, StoreError};
 use cutlass_transcription::{HeardClip, HeardMiss, PcmSource, Recognizer, caption_requests};
 
 mod assistant;
@@ -60,7 +60,6 @@ mod enhance;
 mod hear;
 mod inspector;
 mod listen;
-mod loudness;
 mod masks;
 mod offscreen;
 
@@ -581,10 +580,10 @@ impl SoundFormat {
     pub const SAMPLE_RATES: [u32; 2] = [44_100, 48_000];
     pub const BITRATES: [u32; 3] = [128_000, 192_000, 320_000];
     /// The limiter ceilings the export dialog offers, in dBTP.
-    pub const CEILINGS: [f32; 2] = [-1.0, -2.0];
+    pub const CEILINGS: [f32; 2] = cutlass_export::LIMITER_CEILINGS;
     /// The loudness targets the export dialog offers, in LUFS: online
     /// video, podcasts, and broadcast (EBU R128).
-    pub const LOUDNESS_TARGETS: [f32; 3] = [-14.0, -16.0, -23.0];
+    pub const LOUDNESS_TARGETS: [f32; 3] = cutlass_export::LOUDNESS_TARGETS;
 
     fn export(self) -> cutlass_export::AudioExport {
         cutlass_export::AudioExport {
@@ -885,7 +884,7 @@ pub struct Shell {
     readers: ReaderFactory,
     transport: Transport,
     /// The loudness gain playback plays the project's target at.
-    play_gain: loudness::PlayGain,
+    play_gain: cutlass_export::PlayGain,
     preview_cache: RefCell<FrameCache>,
     /// The mask the Mask page has in hand.
     mask_focus: MaskFocus,
@@ -1142,7 +1141,7 @@ impl Shell {
                 crate::register_codecs_with(&settings.hardware).0,
             ),
             transport: Transport::new(),
-            play_gain: loudness::PlayGain::default(),
+            play_gain: cutlass_export::PlayGain::default(),
             preview_cache: RefCell::new(FrameCache::new()),
             mask_focus: MaskFocus::default(),
             mask_page_seen: false,
@@ -2025,7 +2024,11 @@ impl Shell {
         }
         let mut session = Session::open_project(draft).starting_at(opening_revision());
         session.set_linkage(linkage);
-        read_back_history(path, &opened.folder, &mut session);
+        cutlass_editor::read_back_history(
+            path,
+            &opened.folder.project.main_timeline_id,
+            &mut session,
+        );
         self.outer.clear();
         self.saved = Some((session.revision(), Instant::now()));
         self.session = Some(session);
@@ -2083,7 +2086,7 @@ impl Shell {
             }
         };
         let library = self.library_edits;
-        if let Err(error) = write_folder(&folder, &path, &history) {
+        if let Err(error) = cutlass_editor::write_with_history(&folder, &path, &history) {
             cutlass_logger::error!("save {}: {error}", path.display());
             return Err(ShellError::Store(error));
         }
@@ -2205,7 +2208,7 @@ impl Shell {
         let project = path.clone();
         let spawned = std::thread::Builder::new()
             .name("cutlass autosave".to_owned())
-            .spawn(move || write_folder(&folder, &path, &history));
+            .spawn(move || cutlass_editor::write_with_history(&folder, &path, &history));
         match spawned {
             Ok(handle) => {
                 self.saving = Some(Saving {
@@ -2910,7 +2913,7 @@ impl Shell {
                 session.revision(),
                 session.draft().mastering.loudness.is_some(),
                 || {
-                    Some(loudness::Measure {
+                    Some(cutlass_export::GainMeasure {
                         revision: session.revision(),
                         draft: session.draft().clone(),
                         range: TimeRange::new(0, self.cut_duration().0),
@@ -6356,7 +6359,7 @@ impl Shell {
                         &mut cutlass_speech::MediaSource::new(&readers, &file),
                         &clip,
                     )
-                    .map(|words| (words, heard_by(&recognizer)));
+                    .map(|words| (words, recognizer.heard_by()));
                     (Some(recognizer), words)
                 }
                 Err(error) => (None, Err(error)),
@@ -8859,7 +8862,7 @@ impl Shell {
     ) -> Result<cutlass_export::SoundMeasure, ShellError> {
         let draft = self.session_draft()?.clone();
         let range = self.export_range(&draft, ExportSpan::Whole)?;
-        let request = loudness::mix_request(&draft, range, sound);
+        let request = cutlass_export::mix_request(&draft, range, sound.export());
         let root = self.path.clone();
         let audio = cutlass_export::file_audio(&self.readers, &draft, root.as_deref());
         cutlass_export::measure_sound(&draft, &request, audio, None).map_err(export_failure)
@@ -10290,15 +10293,6 @@ fn load_speech(
     Ok(speech)
 }
 
-/// The model `speech` is and the language it last heard in, for a caption
-/// to record.
-fn heard_by(speech: &cutlass_speech::model::Speech) -> HeardBy {
-    HeardBy {
-        model: speech.model().id.to_owned(),
-        language: speech.heard_language().unwrap_or_default(),
-    }
-}
-
 /// The words of `clip`, heard through the shared speech crate.
 fn heard_words(
     recognizer: &dyn Recognizer,
@@ -10567,38 +10561,6 @@ fn format_timecode(label: TimecodeLabel) -> String {
 
 /// Which request an edit was, and the clip selected for it.
 type HeldEdit = (std::mem::Discriminant<Request>, Option<SegmentId>);
-
-/// Take back the undo history saved beside the main timeline of the
-/// folder just opened, when it ends at `session`'s draft. Any other starts
-/// undo fresh, with a line in the log.
-fn read_back_history(path: &Path, folder: &Folder, session: &mut Session) {
-    let main = &folder.project.main_timeline_id;
-    match cutlass_store::read_history(path, main, session.draft()) {
-        Ok(saved) => match session.load_history(&saved) {
-            Ok(()) => cutlass_logger::info!("undo history read back"),
-            Err(error) => {
-                cutlass_logger::warn!("the saved undo history does not load: {error}");
-            }
-        },
-        Err(NoHistory::None) => {}
-        Err(why) => cutlass_logger::info!("{why}; undo starts fresh"),
-    }
-}
-
-/// Write `folder` at `path`, then its undo history: the patches are worked
-/// out here, on the autosave's thread for an autosave. A history that
-/// cannot be worked out is left out, and the one on disk no longer
-/// matches the draft.
-fn write_folder(folder: &Folder, path: &Path, history: &SavedHistory) -> Result<(), StoreError> {
-    let saved = match history.to_value(&folder.draft) {
-        Ok(saved) => Some(saved),
-        Err(error) => {
-            cutlass_logger::warn!("the undo history was not saved: {error}");
-            None
-        }
-    };
-    folder.save_with_history(path, saved.as_ref())
-}
 
 /// An autosave in flight and the revision it writes.
 struct Saving {

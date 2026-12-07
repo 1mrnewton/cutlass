@@ -34,6 +34,7 @@ mod group_move;
 mod hit;
 mod inside;
 mod inspector;
+mod kept_history;
 mod keys;
 mod lane;
 mod library;
@@ -48,6 +49,7 @@ mod saved_grade;
 mod saved_look;
 mod scene_map;
 mod shape_shelf;
+mod slip_drag;
 mod snap;
 mod speed_graph;
 mod stable_level;
@@ -134,6 +136,7 @@ pub use inspector::{
     TextPreset, canvas_pixels, gain_of_db, is_caption, panel_of, preset_requests, starting,
     stored_position, text_look, text_look_at, volume_db,
 };
+pub use kept_history::{read_back_history, write_with_history};
 pub use keys::{
     ClipKeys, KeyGraph, clip_keys, key_graphs, key_here, move_key, move_keys, remove_key,
     remove_keys, value_keys,
@@ -168,6 +171,7 @@ pub use saved_look::{
 };
 pub use scene_map::{MAP_CAMERA_REACH, MapCamera, MapCard, MapItem, MapView, SceneMap, scene_map};
 pub use shape_shelf::{DRAW_CARD, PEN_CARD, SHAPE_CARD_PREFIX, shape_cards, shape_of_card};
+pub use slip_drag::{SlipWindow, slip_window};
 pub use snap::{SnapKind, SnapTarget, snap, snap_span, transition_middle};
 pub use speed_graph::{
     EVEN_CURVE, FASTEST_CURVE_SPEED, MOST_CURVE_POINTS, SLOWEST_CURVE_SPEED, add_curve_point,

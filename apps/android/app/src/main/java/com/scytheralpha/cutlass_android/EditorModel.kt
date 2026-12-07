@@ -66,9 +66,7 @@ import uniffi.cutlass_ffi_bindings.filterChoices
 import uniffi.cutlass_ffi_bindings.flingStart
 import uniffi.cutlass_ffi_bindings.flingStep
 import uniffi.cutlass_ffi_bindings.maskShapes
-import uniffi.cutlass_ffi_bindings.speechModelQuestion
-import uniffi.cutlass_ffi_bindings.speechModelReady
-import uniffi.cutlass_ffi_bindings.downloadSpeechModel as fetchSpeechModel
+import uniffi.cutlass_ffi_bindings.downloadSpeechModelOf
 import uniffi.cutlass_ffi_bindings.filterPoster as drawFilterPoster
 import uniffi.cutlass_ffi_bindings.Font as FaceInfo
 
@@ -1788,8 +1786,8 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
 
     @Volatile private var speechShown = 0f
 
-    /** Rust's question before the download, with its size. */
-    val speechQuestion: String get() = speechModelQuestion()
+    /** Rust's question before the chosen model's download, with its size and license. */
+    val speechQuestion: String get() = chosenSpeechModel().question
 
     /** Hear the chosen clip's speech into captions, asking for the model first when it is not here. */
     fun captions() {
@@ -1803,7 +1801,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
             return
         }
         pause()
-        if (!speechModelReady(Places.root)) {
+        if (!chosenSpeechModel().ready) {
             speechClip = clip.id
             askSpeechModel = true
             return
@@ -1833,8 +1831,11 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
         speechShown = 0f
         speech = SpeechWork(SpeechStage.DOWNLOADING, 0f)
         val root = Places.root
+        val wanted = chosenSpeechModel().id
         scope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { fetchSpeechModel(root, speechProgress) } }
+            val result = withContext(Dispatchers.IO) {
+                runCatching { downloadSpeechModelOf(root, wanted, speechProgress) }
+            }
             result.onSuccess { transcribe(clip) }.onFailure {
                 speech = null
                 if (speechStop) say("Download stopped. It goes on from here next time.") else show(it)

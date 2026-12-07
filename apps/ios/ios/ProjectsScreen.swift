@@ -33,6 +33,7 @@ struct AppScreen: View {
         .onAppear { if open == nil { open = PicksBench.summary() } }
         #if DEBUG
         .onAppear { if open == nil { open = Bench.summary() } }
+        .task { await GapsBenchB.run() }
         #endif
     }
 }

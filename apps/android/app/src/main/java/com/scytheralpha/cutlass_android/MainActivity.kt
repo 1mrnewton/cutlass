@@ -61,9 +61,12 @@ class MainActivity : ComponentActivity() {
         Bench.read(this, intent)
         PicksBench.read(this, intent)
         AIBench.read(this, intent)
+        GapsBench.read(this, intent)
         try {
             start(Places.root)
             setAiDevice(aiDeviceName)
+            GapsBenchB.read(this, intent)
+            GapsBenchB.run()
         } catch (error: Exception) {
             Log.e("cutlass", error.message ?: "start failed")
         }
@@ -94,7 +97,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun AppScreen() {
     var openPath by rememberSaveable {
-        mutableStateOf(PicksBench.openPath() ?: Bench.openPath() ?: AIBench.openPath())
+        mutableStateOf(PicksBench.openPath() ?: Bench.openPath() ?: AIBench.openPath() ?: GapsBench.openPath())
     }
     AnimatedContent(
         targetState = openPath,

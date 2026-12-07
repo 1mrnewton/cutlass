@@ -20,6 +20,7 @@ cutlass-playback = { path = "../playback", version = "0.8.0" }
 cutlass-logger = { path = "../logger", version = "0.8.0" }
 cutlass-model = { path = "../model", version = "0.8.0" }
 cutlass-speech = { path = "../speech", version = "0.8.0" }
+cutlass-settings = { path = "../settings", version = "0.8.0" }
 cutlass-transcription = { path = "../transcription", version = "0.8.0" }
 cutlass-editor = { path = "../editor", version = "0.8.0" }
 cutlass-fonts = { path = "../fonts", version = "0.8.0" }

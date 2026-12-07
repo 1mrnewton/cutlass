@@ -49,7 +49,7 @@ struct ExportSheet: View {
         .padding(.bottom, 24)
         .frame(maxHeight: .infinity, alignment: .top)
         .background(Palette.panel)
-        .presentationDetents([.height(phase == .choosing ? 400 : 280)])
+        .presentationDetents([.height(phase == .choosing ? 540 : 280)])
         .presentationDragIndicator(busy ? .hidden : .visible)
         .interactiveDismissDisabled(busy)
         .onDisappear { removeFile() }
@@ -103,6 +103,7 @@ struct ExportSheet: View {
                     Text("Higher").tag(ExportQuality.higher)
                 }
             }
+            MasteringRows(model: model)
             Text("H.264 and AAC, saved to Photos")
                 .font(.footnote)
                 .foregroundStyle(Palette.muted)

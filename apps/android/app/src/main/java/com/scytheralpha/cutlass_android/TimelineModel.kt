@@ -40,6 +40,15 @@ class TimelineState(internal val scope: CoroutineScope) {
     var trimFilm by mutableStateOf<TrimFilmShown?>(null)
         internal set
 
+    /** The clip the Slip page has open: a drag on it slides its media. */
+    var slipClip by mutableStateOf<String?>(null)
+
+    /** While Slip is open: where the media sits or a drag would leave it, and the clip's tiles then. */
+    var slipLook by mutableStateOf<SlipLookShown?>(null)
+        internal set
+
+    internal var slipAsk: SlipAsk? = null
+    internal var slipReading = false
     internal var coverRead: Pair<String, Long>? = null
     internal var trimAsk: TrimAsk? = null
     internal var trimReading = false

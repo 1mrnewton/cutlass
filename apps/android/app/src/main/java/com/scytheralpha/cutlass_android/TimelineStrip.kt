@@ -161,6 +161,9 @@ private class Placed {
 private class StripState(val scope: CoroutineScope) {
     var moving by mutableStateOf<StripMove?>(null)
     var trimming by mutableStateOf<StripTrim?>(null)
+
+    /** The clip whose media a slip is sliding, and how far the finger has gone, in dp. */
+    var slipping by mutableStateOf<Pair<String, Float>?>(null)
     var reordering by mutableStateOf<StripHold?>(null)
     var parting by mutableStateOf<StripFold?>(null)
 
@@ -728,10 +731,18 @@ private fun ClipView(
     val cut = from - clipLeft
     val drawn = max(to - from, 0f)
     val placed = remember { Placed() }
-    val tiles = preview?.tiles ?: model.films[clip.id].orEmpty()
+    // While a slip is dragged, the frames the slid media would show.
+    val slipTiles = if (state.slipping?.first == clip.id) {
+        model.slipLook?.takeIf { it.id == clip.id && it.look.tiles.isNotEmpty() }?.look?.tiles
+    } else {
+        null
+    }
+    val slipMode = selected && model.slipClip == clip.id && !lane.locked
+    val tiles = slipTiles ?: preview?.tiles ?: model.films[clip.id].orEmpty()
 
     val gestures = when {
         lane.locked -> Modifier
+        slipMode -> Modifier.pointerInput(clip, "slip") { slipDrag(model, state, clip, placed) }
         lane.main -> Modifier.pointerInput(clip) { reorder(model, state, clip, placed) }
         else -> Modifier.pointerInput(clip, index) { move(model, state, clip, index, placed) }
     }
@@ -793,7 +804,31 @@ private fun ClipView(
                     .padding(horizontal = 4.dp, vertical = 1.dp),
             )
         }
-        if (selected && !lane.locked) {
+        if (slipMode) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .border(2.dp, Palette.accent, RoundedCornerShape(4.dp)),
+            )
+            // Slip shows the stretch of the media the clip plays.
+            model.slipLook?.takeIf { it.id == clip.id }?.look?.let { look ->
+                Text(
+                    "${slipClock(look.startUs)} – ${slipClock(look.startUs + look.lengthUs)}",
+                    color = Color.Black,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .offset(y = 4.dp)
+                        .background(Palette.accent, RoundedCornerShape(3.dp))
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                )
+            }
+        }
+        if (selected && !lane.locked && !slipMode) {
             Grip(model, state, clip, startEdge = true, Modifier.offset(x = (-cut - 8).dp))
             Grip(model, state, clip, startEdge = false, Modifier.offset(x = (-cut + clipWidth - 20).dp))
         }
@@ -922,6 +957,61 @@ private suspend fun PointerInputScope.trimEdge(
                 state.trimming = null
                 state.heldAt = null
                 model.endTrimPreview()
+            }
+        }
+    }
+}
+
+// Slip
+
+/**
+ * In slip mode, a drag on the clip slides its media under it: right shows
+ * earlier footage, left later. Rust shows the frames as the finger goes
+ * and records one slip when it lifts.
+ */
+private suspend fun PointerInputScope.slipDrag(
+    model: EditorModel,
+    state: StripState,
+    clip: Clip,
+    placed: Placed,
+) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        down.consume()
+        val start = state.inStrip(placed, down.position, density)
+        var dx = 0f
+        var dragged = false
+        var lifted = false
+        try {
+            while (start != null) {
+                val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                change.consume()
+                if (!change.pressed) {
+                    lifted = true
+                    break
+                }
+                val at = state.inStrip(placed, change.position, density) ?: continue
+                if (!dragged && abs(at.x - start.x) < 1f) continue
+                if (!dragged) {
+                    dragged = true
+                    model.pause()
+                }
+                dx = at.x - start.x
+                state.slipping = clip.id to dx
+                model.slipPreview(clip.id, model.micros(dx))
+            }
+        } finally {
+            if (dragged && lifted) {
+                val ended = state.slipping
+                model.slip(clip.id, model.micros(dx)) {
+                    if (state.slipping == ended) state.slipping = null
+                    // The page reads the stretch the clip plays now.
+                    model.slipPreview(clip.id, 0)
+                }
+            } else if (dragged) {
+                // A cancelled drag records nothing and shows the clip as it is.
+                state.slipping = null
+                model.slipPreview(clip.id, 0)
             }
         }
     }

@@ -24,6 +24,7 @@ enum Bench {
     /// The project to open at launch, when a bench was asked for.
     static func summary() -> ProjectSummary? {
         if AIBench.steps != nil { return AIBench.summary() }
+        if GapsBench.steps != nil { return GapsBench.summary() }
         guard let name = project else { return nil }
         return listProjects(root: Places.root).first { $0.name == name }
     }

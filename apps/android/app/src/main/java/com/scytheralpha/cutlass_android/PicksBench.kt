@@ -30,7 +30,7 @@ import uniffi.cutlass_ffi_bindings.setPicksOnCpu
  * the project "AI test picks", brings in `picks/picks-clip.mp4` from the
  * app's external files when it has no clip yet, and runs each step named
  * (joined by commas) through the same calls the panels make: `cpu`,
- * `download`, `bench`, `select`, `auto`, `custom`, `remove`, `photo`, `track`
+ * `download`, `bench`, `select`, `auto`, `custom`, `remove`, `photo`, `photoauto`, `track`
  * and `off`, as the iPhone's. `photo` brings in `picks/picks-photo.jpg` after
  * the video and AI removes what a tap in its middle picks, on the GPU, then
  * on the CPU with a new grow, timing each. Every line goes to the `cutlass-picks` log tag. It does
@@ -108,6 +108,7 @@ object PicksBench {
                 "custom" -> pick(model, video, middle, PickTarget.KEEP)
                 "remove" -> pick(model, video, middle, PickTarget.REMOVE)
                 "photo" -> photo(model, video, middle)
+                "photoauto" -> photoAuto(model)
                 "track" -> track(model)
                 "off" -> {
                     model.clearRemoveBg(video)
@@ -131,7 +132,7 @@ object PicksBench {
     }
 
     private suspend fun download(root: String) {
-        val features = listOf(PickFeature.AUTO_REMOVAL, PickFeature.CUSTOM_REMOVAL, PickFeature.AI_REMOVE, PickFeature.TRACKING)
+        val features = listOf(PickFeature.AUTO_REMOVAL, PickFeature.AUTO_REMOVAL_PHOTO, PickFeature.CUSTOM_REMOVAL, PickFeature.AI_REMOVE, PickFeature.TRACKING)
         val progress = object : JobProgress {
             override fun fraction(done: Float) = true
         }
@@ -218,14 +219,32 @@ object PicksBench {
         return model.clipState(clip)?.canAiRemove == true
     }
 
-    private suspend fun photo(model: EditorModel, video: String, middle: Offset) {
-        say("photo: the video offers AI remove: ${offersAiRemove(model, video)}")
+    /** Brings in `picks/picks-photo.jpg` as a new clip on the main row. */
+    private suspend fun importPhoto(model: EditorModel, what: String): uniffi.cutlass_ffi_bindings.Clip? {
         val before = model.lanes.flatMap { it.clips }.map { it.id }.toSet()
         model.selectedClip = null
         model.importFile(File(media, "picks-photo.jpg").path)
         waitFor { model.lanes.flatMap { it.clips }.size > before.size }
         val clip = model.lanes.firstOrNull { it.main }?.clips?.firstOrNull { it.id !in before }
-            ?: return say("photo: it did not land")
+        if (clip == null) say("$what: it did not land")
+        return clip
+    }
+
+    /** Auto removal on a photo, which the desktop's model cuts. */
+    private suspend fun photoAuto(model: EditorModel) {
+        val clip = importPhoto(model, "photo auto") ?: return
+        model.selectedClip = clip.id
+        model.seek(clip.startUs + clip.durationUs / 2)
+        waitFor { model.clipState(clip.id) != null }
+        say("photo auto: a photo: ${model.clipState(clip.id)?.isPhoto == true}")
+        model.setAutoRemoval(clip.id, true)
+        settle(model, "photo auto")
+        say("photo auto: ${state(model, clip.id)}")
+    }
+
+    private suspend fun photo(model: EditorModel, video: String, middle: Offset) {
+        say("photo: the video offers AI remove: ${offersAiRemove(model, video)}")
+        val clip = importPhoto(model, "photo") ?: return
         say("photo: the photo offers AI remove: ${offersAiRemove(model, clip.id)}")
         val at = clip.startUs + clip.durationUs / 2
         pick(model, clip.id, middle, PickTarget.REMOVE, at, "photo gpu")

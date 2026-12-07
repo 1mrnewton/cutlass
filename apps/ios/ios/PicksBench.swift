@@ -17,6 +17,7 @@ import SwiftUI
 /// - `select`: taps the middle of the frame at 1 s, then a second tap,
 ///   and says how long each selection took (the first reads the frame).
 /// - `auto`: turns Auto removal on and makes the matte.
+/// - `photoauto`: brings in the photo and turns Auto removal on there.
 /// - `custom`: Custom removal from a tap in the middle at 1 s.
 /// - `remove`: AI remove from a tap in the middle at 1 s (a phone hides it
 ///   on videos; the step shows that it is refused there).
@@ -89,6 +90,7 @@ enum PicksBench {
             case "custom": await pick(model, video, middle, .keep)
             case "remove": await pick(model, video, middle, .remove)
             case "photo": await photo(model, video, middle)
+            case "photoauto": await photoAuto(model)
             case "track": await track(model, video)
             case "off":
                 model.clearRemoveBg(video)
@@ -112,7 +114,7 @@ enum PicksBench {
     }
 
     private static func download(_ root: String) async {
-        let features: [PickFeature] = [.autoRemoval, .customRemoval, .aiRemove, .tracking]
+        let features: [PickFeature] = [.autoRemoval, .autoRemovalPhoto, .customRemoval, .aiRemove, .tracking]
         for feature in features where !pickModelsReady(root: root, feature: feature) {
             let started = ContinuousClock.now
             let listener = AIListener { _, _ in }
@@ -221,17 +223,35 @@ enum PicksBench {
         return model.clipState?.canAiRemove == true
     }
 
-    private static func photo(_ model: EditorModel, _ video: String, _ middle: CGPoint) async {
-        say("photo: the video offers AI remove: \(await offersAiRemove(model, video))")
+    /// Brings in `Documents/picks-photo.jpg` as a new clip on the main row.
+    private static func importPhoto(_ model: EditorModel, _ what: String) async -> Clip? {
         let before = Set(model.lanes.flatMap(\.clips).map(\.id))
         model.selectedClip = nil
         model.importFile(at: URL.documentsDirectory.appending(path: "picks-photo.jpg"))
         await wait { model.lanes.flatMap(\.clips).count > before.count }
         guard let clip = model.lanes.first(where: \.main)?.clips.first(where: { !before.contains($0.id) })
         else {
-            say("photo: it did not land")
-            return
+            say("\(what): it did not land")
+            return nil
         }
+        return clip
+    }
+
+    /// Auto removal on a photo, which the desktop's model cuts.
+    private static func photoAuto(_ model: EditorModel) async {
+        guard let clip = await importPhoto(model, "photo auto") else { return }
+        model.selectedClip = clip.id
+        model.seek(clip.startUs + clip.durationUs / 2)
+        await wait { model.selectionRead == clip.id && model.clipState != nil }
+        say("photo auto: a photo: \(model.clipState?.isPhoto == true)")
+        model.setAutoRemoval(clip.id, true)
+        await settle(model, "photo auto")
+        say("photo auto: \(String(describing: state(model, clip.id)))")
+    }
+
+    private static func photo(_ model: EditorModel, _ video: String, _ middle: CGPoint) async {
+        say("photo: the video offers AI remove: \(await offersAiRemove(model, video))")
+        guard let clip = await importPhoto(model, "photo") else { return }
         say("photo: the photo offers AI remove: \(await offersAiRemove(model, clip.id))")
         let at = clip.startUs + clip.durationUs / 2
         await pick(model, clip.id, middle, .remove, at: at, what: "photo gpu")

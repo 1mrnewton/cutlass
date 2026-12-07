@@ -7735,6 +7735,10 @@ nonisolated public struct ClipState: Equatable, Hashable {
      * A picture on another row, which can move to main.
      */
     public var canSplice: Bool
+    /**
+     * A photo: on a phone AI remove fills photos only.
+     */
+    public var canAiRemove: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -7763,7 +7767,10 @@ nonisolated public struct ClipState: Equatable, Hashable {
          */beatHere: Bool, onMain: Bool, 
         /**
          * A picture on another row, which can move to main.
-         */canSplice: Bool) {
+         */canSplice: Bool, 
+        /**
+         * A photo: on a phone AI remove fills photos only.
+         */canAiRemove: Bool) {
         self.picture = picture
         self.mirrored = mirrored
         self.rotation = rotation
@@ -7781,6 +7788,7 @@ nonisolated public struct ClipState: Equatable, Hashable {
         self.beatHere = beatHere
         self.onMain = onMain
         self.canSplice = canSplice
+        self.canAiRemove = canAiRemove
     }
 
     
@@ -7815,7 +7823,8 @@ nonisolated public struct FfiConverterTypeClipState: FfiConverterRustBuffer {
                 canBeat: FfiConverterBool.read(from: &buf), 
                 beatHere: FfiConverterBool.read(from: &buf), 
                 onMain: FfiConverterBool.read(from: &buf), 
-                canSplice: FfiConverterBool.read(from: &buf)
+                canSplice: FfiConverterBool.read(from: &buf), 
+                canAiRemove: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -7837,6 +7846,7 @@ nonisolated public struct FfiConverterTypeClipState: FfiConverterRustBuffer {
         FfiConverterBool.write(value.beatHere, into: &buf)
         FfiConverterBool.write(value.onMain, into: &buf)
         FfiConverterBool.write(value.canSplice, into: &buf)
+        FfiConverterBool.write(value.canAiRemove, into: &buf)
     }
 }
 

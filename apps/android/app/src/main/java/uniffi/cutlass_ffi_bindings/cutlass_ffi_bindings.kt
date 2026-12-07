@@ -12056,6 +12056,11 @@ data class ClipState (
      * A picture on another row, which can move to main.
      */
     var `canSplice`: kotlin.Boolean
+    , 
+    /**
+     * A photo: on a phone AI remove fills photos only.
+     */
+    var `canAiRemove`: kotlin.Boolean
     
 ){
     
@@ -12089,6 +12094,7 @@ public object FfiConverterTypeClipState: FfiConverterRustBuffer<ClipState> {
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -12109,7 +12115,8 @@ public object FfiConverterTypeClipState: FfiConverterRustBuffer<ClipState> {
             FfiConverterBoolean.allocationSize(value.`canBeat`) +
             FfiConverterBoolean.allocationSize(value.`beatHere`) +
             FfiConverterBoolean.allocationSize(value.`onMain`) +
-            FfiConverterBoolean.allocationSize(value.`canSplice`)
+            FfiConverterBoolean.allocationSize(value.`canSplice`) +
+            FfiConverterBoolean.allocationSize(value.`canAiRemove`)
     )
 
     override fun write(value: ClipState, buf: ByteBuffer) {
@@ -12130,6 +12137,7 @@ public object FfiConverterTypeClipState: FfiConverterRustBuffer<ClipState> {
             FfiConverterBoolean.write(value.`beatHere`, buf)
             FfiConverterBoolean.write(value.`onMain`, buf)
             FfiConverterBoolean.write(value.`canSplice`, buf)
+            FfiConverterBoolean.write(value.`canAiRemove`, buf)
     }
 }
 

@@ -2160,12 +2160,39 @@ pub struct FollowModel {
     followed: VecDeque<Memory>,
     /// The next frame's place in the run.
     next: usize,
+    /// How many frames before this one it looks back at: [`MEMORIES`] - 1
+    /// as trained, fewer for a quicker run.
+    recent: usize,
 }
 
 impl FollowModel {
     /// Loads [`FOLLOW_WEIGHTS`] from the folder `weights`.
     pub fn load(weights: &Path, compute: Compute) -> Result<Self, VisionError> {
         Self::load_file(&weights.join(FOLLOW_WEIGHTS), compute)
+    }
+
+    /// Loads [`FOLLOW_WEIGHTS`] from the folder `weights`, reading frames
+    /// at `side` (a whole number of 64; [`FOLLOW_SIDE`] as trained) and
+    /// looking back at `recent` frames (6 as trained): a smaller side and
+    /// fewer frames follow quicker, for a phone.
+    pub fn load_sized(
+        weights: &Path,
+        compute: Compute,
+        side: u32,
+        recent: usize,
+    ) -> Result<Self, VisionError> {
+        let path = weights.join(FOLLOW_WEIGHTS);
+        let refused = |message: String| VisionError::Weights {
+            path: path.clone(),
+            message,
+        };
+        if !path.is_file() {
+            return Err(refused("missing".into()));
+        }
+        let file = read_weights(&path, "").map_err(|error| refused(error.to_string()))?;
+        let mut model = Self::from(&file, compute, side as usize)?;
+        model.set_recent(recent);
+        Ok(model)
     }
 
     /// The model from the weights file `path`.
@@ -2218,7 +2245,14 @@ impl FollowModel {
             prompted: Vec::new(),
             followed: VecDeque::new(),
             next: 0,
+            recent: MEMORIES - 1,
         })
+    }
+
+    /// Looks back at only `recent` frames before each one (at least one,
+    /// at most [`MEMORIES`] - 1).
+    pub(crate) fn set_recent(&mut self, recent: usize) {
+        self.recent = recent.clamp(1, MEMORIES - 1);
     }
 
     fn placing(&self) -> &Placing {
@@ -2356,7 +2390,7 @@ impl FollowModel {
         for memory in &self.prompted {
             add(memory, MEMORIES - 1);
         }
-        for back in (1..MEMORIES).rev() {
+        for back in (1..=self.recent).rev() {
             if let Some(memory) = self.followed.iter().find(|m| m.index + back == index) {
                 add(memory, back - 1);
             }

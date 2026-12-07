@@ -305,6 +305,12 @@ fn run_job(
     } else {
         "Remove BG"
     };
+    // The job loads its own models: MobileSAM and the frame it read give
+    // their memory back first, as a phone's full-size photo needs it. The
+    // next tap loads it again.
+    if let Ok(mut held) = SELECT.lock() {
+        *held = None;
+    }
     let started = Instant::now();
     let on = compute(home);
     let mut loaded_at = None;

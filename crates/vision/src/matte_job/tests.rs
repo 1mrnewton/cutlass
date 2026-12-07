@@ -786,3 +786,86 @@ fn a_followers_unsure_greys_are_cut_at_half() {
     harden(&mut matte);
     assert_eq!(matte.alpha, vec![0, 0, 255, 255]);
 }
+
+/// The follower through two seconds of a real clip, as a phone's Custom
+/// removal runs it: how long the whole job takes a frame, and how much of
+/// that is reading the frames. `CUTLASS_FOLLOW_AT` sets the follower's
+/// `side/recent` (`1024/6` if unset).
+#[test]
+#[ignore = "reads a real clip and runs the real model"]
+fn the_follower_follows_a_real_clip() {
+    let local = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../local-files");
+    let clip = local.join("7150172-hd_720_1280_50fps.mp4");
+    let weights = local.join("models/follow");
+    if !clip.is_file() || !weights.join(crate::FOLLOW_WEIGHTS).is_file() {
+        return;
+    }
+    let (side, recent) = std::env::var("CUTLASS_FOLLOW_AT")
+        .ok()
+        .and_then(|at| {
+            let (side, recent) = at.split_once('/')?;
+            Some((side.parse().ok()?, recent.parse().ok()?))
+        })
+        .unwrap_or((1024, 6));
+    let temp = Temp::new();
+    fs::copy(&clip, temp.0.join("party.mp4")).unwrap();
+    let mut draft = Draft::empty("D");
+    draft.fps = 30.0;
+    draft.materials.videos.push(MaterialVideo {
+        id: "m".into(),
+        kind: "video".into(),
+        path: "party.mp4".into(),
+        width: 720,
+        height: 1280,
+        duration: Micros(7_820_000),
+        ..MaterialVideo::default()
+    });
+    let matting = Matting {
+        mode: MattingMode::Custom,
+        picks: vec![Pick {
+            frame: Micros(1_000_000),
+            clicks: vec![PickClick {
+                x: 0.5,
+                y: 0.5,
+                keep: true,
+            }],
+            brushes: Vec::new(),
+        }],
+        ..Matting::auto()
+    };
+    draft.materials.common_mask.push(RawMaterial {
+        id: "r".into(),
+        kind: MATTING.into(),
+        fields: matting.to_fields(),
+    });
+    let mut segment = Segment::new("v", "m", TimeRange::new(0, 2_000_000));
+    segment.source_range = Some(TimeRange::new(0, 2_000_000));
+    segment.extra_material_refs.push("r".into());
+    draft.tracks[0].segments.push(segment);
+    let ask = cutlass_eval::matte_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
+    let started = std::time::Instant::now();
+    let (mut frames, _) = open_frames(&readers(), &ask).unwrap();
+    let count = frames.len();
+    for k in 0..count {
+        read_rgb(&mut frames, k).unwrap();
+    }
+    let reading = started.elapsed();
+    let mut follower =
+        crate::FollowModel::load_sized(&weights, crate::Compute::Gpu, side, recent).unwrap();
+    let started = std::time::Instant::now();
+    follow_clip(
+        &readers(),
+        &encoders(),
+        &mut follower,
+        &ask,
+        &temp.0,
+        &mut |_| true,
+    )
+    .unwrap();
+    let took = started.elapsed();
+    eprintln!(
+        "follow {side}/{recent}: {count} frames in {took:.2?}, {:.0} ms a frame; opening and \
+         reading them alone {reading:.2?}",
+        took.as_secs_f64() * 1e3 / count as f64
+    );
+}

@@ -32,7 +32,7 @@ import uniffi.cutlass_ffi_bindings.setPicksOnCpu
  * (joined by commas) through the same calls the panels make: `cpu`,
  * `download`, `bench`, `select`, `auto`, `custom`, `custom2`, `remove`, `photo`, `photoauto`, `followbench`, `track`, `pull`, `pushfill`
  * and `off`, as the iPhone's. `photo` brings in `picks/picks-photo.jpg` after
- * the video and AI removes what a tap in its middle picks, on the GPU, then
+ * the video and AI removes what a tap in its middle (or at `cutlassPicksPhotoAt x,y`, shares of the canvas) picks, on the GPU, then
  * on the CPU with a new grow, timing each. Every line goes to the `cutlass-picks` log tag. It does
  * not quit: the app is left open on the project.
  */
@@ -45,8 +45,13 @@ object PicksBench {
     val on: Boolean get() = steps != null
     private var media: File? = null
 
+    /** `cutlassPicksPhotoAt x,y`: where `photo` taps, as shares of the canvas; its middle when not given. */
+    private var photoAt: Pair<Float, Float>? = null
+
     fun read(context: Context, intent: Intent?) {
         steps = intent?.getStringExtra("cutlassPicks")?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: return
+        photoAt = intent?.getStringExtra("cutlassPicksPhotoAt")?.split(',')?.mapNotNull { it.trim().toFloatOrNull() }
+            ?.takeIf { it.size == 2 }?.let { it[0] to it[1] }
         media = context.getExternalFilesDir("picks")
         say("asked: $steps media=$media")
     }
@@ -110,7 +115,7 @@ object PicksBench {
                 // Another object (the boy on the right), so a matte made before is not reused.
                 "custom2" -> pick(model, video, Offset(middle.x * 1.6f, middle.y * 1.2f), PickTarget.KEEP, label = "custom2")
                 "remove" -> pick(model, video, middle, PickTarget.REMOVE)
-                "photo" -> photo(model, video, middle)
+                "photo" -> photo(model, video, photoAt?.let { (x, y) -> Offset(middle.x * 2 * x, middle.y * 2 * y) } ?: middle)
                 "photoauto" -> photoAuto(model)
                 "track" -> track(model)
                 "pull" -> pull()

@@ -42,6 +42,17 @@ enum PicksBench {
         return arguments[at + 1].split(separator: ",").map(String.init)
     }()
 
+    /// `-cutlassPicksPhotoAt x,y`: where `photo` taps, as shares of the
+    /// canvas; its middle when not given.
+    static let photoAt: CGPoint? = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let at = arguments.firstIndex(of: "-cutlassPicksPhotoAt"), at + 1 < arguments.count else {
+            return nil
+        }
+        let shares = arguments[at + 1].split(separator: ",").compactMap { Double($0) }
+        return shares.count == 2 ? CGPoint(x: shares[0], y: shares[1]) : nil
+    }()
+
     static let projectName = "AI test picks"
     private static let log = Logger(subsystem: "cutlass", category: "picks")
 
@@ -107,7 +118,9 @@ enum PicksBench {
                     ?? CGPoint(x: 864, y: 1152)
                 await pick(model, video, side, .keep, what: "custom2")
             case "remove": await pick(model, video, middle, .remove)
-            case "photo": await photo(model, video, middle)
+            case "photo":
+                let spot = photoAt.map { CGPoint(x: middle.x * 2 * $0.x, y: middle.y * 2 * $0.y) } ?? middle
+                await photo(model, video, spot)
             case "photoauto": await photoAuto(model)
             case "track": await track(model, video)
             case "off":

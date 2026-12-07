@@ -1155,8 +1155,6 @@ fn the_real_models_fill_a_photo() {
     } else {
         crate::Compute::Cpu
     };
-    let mut follower = crate::FollowModel::load(&follow, compute).unwrap();
-    let inpainter = Inpainter::load(&fill, compute).unwrap();
     let temp = Temp::new();
     fs::copy(&photo, temp.0.join("photo.jpg")).unwrap();
     let (width, height) = image::image_dimensions(&photo).unwrap();
@@ -1196,13 +1194,18 @@ fn the_real_models_fill_a_photo() {
     let mut readers = crate::matte_job::tests::readers_with_stills();
     cutlass_jpeg::register_decoders(readers.decoders_mut());
     let started = std::time::Instant::now();
-    let file = remove_clip(
+    // As a phone runs it: one model at a time.
+    let file = remove_photo(
         &readers,
-        &encoders(),
-        &mut follower,
-        &inpainter,
+        &mut || {
+            let model = crate::FollowModel::load(&follow, compute)?;
+            let boxed: Box<dyn Follower + Send> = Box::new(model);
+            Ok(boxed)
+        },
+        &mut || Inpainter::load(&fill, compute),
         &ask,
         &temp.0,
+        &mut || {},
         &mut |_| true,
     )
     .unwrap();

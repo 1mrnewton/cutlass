@@ -155,6 +155,23 @@ pub fn make_removed(
     loaded: &mut dyn FnMut(),
     progress: &mut dyn FnMut(f32) -> bool,
 ) -> Result<PathBuf, Stopped> {
+    if ask.still {
+        // A photo holds one model at a time beside its full-size picture.
+        return cutlass_vision::remove_photo(
+            readers,
+            &mut || {
+                let model = cutlass_vision::FollowModel::load(follow_dir, compute)?;
+                let boxed: Box<dyn Follower + Send> = Box::new(model);
+                Ok(boxed)
+            },
+            &mut || cutlass_vision::Inpainter::load(fill_dir, compute),
+            ask,
+            root,
+            loaded,
+            progress,
+        )
+        .map_err(stopped_or);
+    }
     let mut follower = load_follower(follow_dir, compute).map_err(Some)?;
     let fill = cutlass_vision::Inpainter::load(fill_dir, compute)
         .map_err(|error| Some(error.to_string()))?;

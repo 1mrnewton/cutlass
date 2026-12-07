@@ -732,51 +732,78 @@ fn fill_still(
     project: &Path,
     progress: &mut dyn FnMut(f32) -> bool,
 ) -> Result<PathBuf, EnhanceJobError> {
+    let (rgb, soft, size) = follow_still(frames, stretch, follower, ask)?;
+    finish_still(rgb, soft, size, invent, ask, project, progress)
+}
+
+/// AI remove on a photo with each model in memory only while it works:
+/// `follower` loads, finds the pick and goes, then `fill` loads and fills,
+/// so a phone never holds both with a full-size photo. `loaded` hears
+/// when the follower is in.
+///
+/// # Errors
+///
+/// As [`remove_clip`]'s, and why a model did not load.
+pub fn remove_photo(
+    readers: &ReaderFactory,
+    follower: &mut dyn FnMut() -> Result<Box<dyn Follower + Send>, VisionError>,
+    fill: &mut dyn FnMut() -> Result<Inpainter, VisionError>,
+    ask: &RemoveAsk,
+    project: &Path,
+    loaded: &mut dyn FnMut(),
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Result<PathBuf, EnhanceJobError> {
+    if !ask.still {
+        return Err(EnhanceJobError::Clip(cutlass_eval::EnhanceError::Clip {
+            reason: "the clip is not a photo".into(),
+        }));
+    }
+    let (mut frames, stretch) = open_frames(readers, &ask.hole())?;
+    let mut model = follower().map_err(EnhanceJobError::Vision)?;
+    loaded();
+    let (rgb, soft, size) = follow_still(&mut frames, &stretch, model.as_mut(), ask)?;
+    drop(model);
+    drop(frames);
+    crate::device::let_go_of_gpu_memory();
+    let fill = fill().map_err(EnhanceJobError::Vision)?;
+    finish_still(
+        rgb,
+        soft,
+        size,
+        &mut |image, hole| fill.fill(image, hole),
+        ask,
+        project,
+        progress,
+    )
+}
+
+/// A photo's picture, the follower's answer at its size, and that size.
+type Followed = (Vec<u8>, Vec<u8>, (usize, usize));
+
+/// The photo's picture and the follower's answer at its size: on a copy
+/// at most [`STILL_FOLLOW_SIDE`] long, stretched back.
+fn follow_still(
+    frames: &mut cutlass_eval::EnhanceFrames,
+    stretch: &crate::matte_job::Stretch,
+    follower: &mut dyn Follower,
+    ask: &RemoveAsk,
+) -> Result<Followed, EnhanceJobError> {
     let (rgb, width, height) = read_rgb(frames, 0)?;
     if width < 2 || height < 2 {
         return Err(EnhanceJobError::Clip(cutlass_eval::EnhanceError::Frame {
             reason: format!("a {width}x{height} frame is too small"),
         }));
     }
-    let (w, h) = (width as usize, height as usize);
+    let size = (width as usize, height as usize);
     let picks = crate::matte_job::picked_frames(&ask.removal.picks, &stretch.times);
     let Some((_, prompt)) = picks.last() else {
         return Err(EnhanceJobError::Clip(cutlass_eval::EnhanceError::Clip {
             reason: "AI remove has nothing picked yet".into(),
         }));
     };
+    follower.reset();
     let longer = width.max(height);
-    let soft: Vec<u8> = if longer > STILL_FOLLOW_SIDE {
-        let scale = f64::from(STILL_FOLLOW_SIDE) / f64::from(longer);
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let side = |v: u32| ((f64::from(v) * scale).round() as u32).max(2);
-        let (sw, sh) = (side(width), side(height));
-        let photo = image::RgbImage::from_raw(width, height, rgb).ok_or_else(|| lost(0))?;
-        let small = imageops::resize(&photo, sw, sh, FilterType::Triangle);
-        follower.reset();
-        let image = Image {
-            width: sw,
-            height: sh,
-            rgb: small.as_raw(),
-        };
-        let matte = crate::matte_job::prompted_step(follower, &image, Some(prompt), 0)?;
-        drop(small);
-        // The follower is done with the photo: the GPU buffers it kept go
-        // before the fill makes its own, a phone's memory being shared.
-        crate::device::let_go_of_gpu_memory();
-        let found = GrayImage::from_raw(sw, sh, matte.alpha).ok_or_else(|| lost(0))?;
-        let soft = imageops::resize(&found, width, height, FilterType::Triangle).into_raw();
-        return finish_still(
-            photo.into_raw(),
-            soft,
-            (w, h),
-            invent,
-            ask,
-            project,
-            progress,
-        );
-    } else {
-        follower.reset();
+    if longer <= STILL_FOLLOW_SIDE {
         let image = Image {
             width,
             height,
@@ -784,9 +811,27 @@ fn fill_still(
         };
         let alpha = crate::matte_job::prompted_step(follower, &image, Some(prompt), 0)?.alpha;
         crate::device::let_go_of_gpu_memory();
-        alpha
+        return Ok((rgb, alpha, size));
+    }
+    let scale = f64::from(STILL_FOLLOW_SIDE) / f64::from(longer);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let side = |v: u32| ((f64::from(v) * scale).round() as u32).max(2);
+    let (sw, sh) = (side(width), side(height));
+    let photo = image::RgbImage::from_raw(width, height, rgb).ok_or_else(|| lost(0))?;
+    let small = imageops::resize(&photo, sw, sh, FilterType::Triangle);
+    let image = Image {
+        width: sw,
+        height: sh,
+        rgb: small.as_raw(),
     };
-    finish_still(rgb, soft, (w, h), invent, ask, project, progress)
+    let matte = crate::matte_job::prompted_step(follower, &image, Some(prompt), 0)?;
+    drop(small);
+    // The follower is done with the photo: the GPU buffers it kept go
+    // before the fill makes its own, a phone's memory being shared.
+    crate::device::let_go_of_gpu_memory();
+    let found = GrayImage::from_raw(sw, sh, matte.alpha).ok_or_else(|| lost(0))?;
+    let soft = imageops::resize(&found, width, height, FilterType::Triangle).into_raw();
+    Ok((photo.into_raw(), soft, size))
 }
 
 /// [`fill_still`] once the follower answered: `soft`, at the photo's

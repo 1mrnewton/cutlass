@@ -6359,7 +6359,7 @@ impl Shell {
                         &mut cutlass_speech::MediaSource::new(&readers, &file),
                         &clip,
                     )
-                    .map(|words| (words, heard_by(&recognizer)));
+                    .map(|words| (words, recognizer.heard_by()));
                     (Some(recognizer), words)
                 }
                 Err(error) => (None, Err(error)),
@@ -10291,15 +10291,6 @@ fn load_speech(
     };
     speech.set_language(language);
     Ok(speech)
-}
-
-/// The model `speech` is and the language it last heard in, for a caption
-/// to record.
-fn heard_by(speech: &cutlass_speech::model::Speech) -> HeardBy {
-    HeardBy {
-        model: speech.model().id.to_owned(),
-        language: speech.heard_language().unwrap_or_default(),
-    }
 }
 
 /// The words of `clip`, heard through the shared speech crate.

@@ -61,10 +61,7 @@ impl Shell {
     /// model does not hear.
     pub fn speech_choice(&self) -> (&'static SpeechModel, Option<String>) {
         let speech = &self.settings.speech;
-        let model = cutlass_speech::model::chosen(&speech.model);
-        let language =
-            Some(speech.language.clone()).filter(|code| model.multilingual() && model.hears(code));
-        (model, language)
+        cutlass_speech::model::choice(&speech.model, &speech.language)
     }
 
     /// The speech model and language asked for by id and code, for one

@@ -96,7 +96,9 @@ pub use cutlass_picks::bench::{Bench as PickBench, time_pick_model};
 pub use cutlass_picks::select::SelectModel;
 pub use cutlass_playback::AudioHost;
 pub use cutlass_probe::{ProbeError, Probed};
+pub use cutlass_session::HeardBy;
 pub use cutlass_session::{Arrange, Micros, SegmentId, TrackId};
+pub use cutlass_speech::model::Speech;
 pub use cutlass_storage::Home;
 pub use cutlass_store::{
     ListedProject, ListedTemplate, create_project, delete_project, delete_template,
@@ -147,8 +149,9 @@ pub use screen::WindowScreen;
 pub use screen::{View, ViewScreen};
 pub use shape::{PhoneShapeStyle, SHAPE_STYLE_RANGES, ShapeStyleChange, ShapeStyleRanges};
 pub use speech::{
-    PhoneHearing, SPEECH_MODEL_QUESTION, download_speech_model, load_speech_model,
-    speech_model_ready,
+    DEFAULT_SPEECH_MODEL, PhoneHearing, PhoneSpeechModel, SPEECH_MODEL_QUESTION,
+    download_speech_model, download_speech_model_of, load_speech, load_speech_model,
+    set_speech_choice, speech_choice, speech_model_ready, speech_models,
 };
 pub use speed::{PhoneSpeed, PhoneSpeedPreset, speed_presets};
 pub use stable::PhoneSteadying;

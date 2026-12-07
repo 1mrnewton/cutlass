@@ -1837,6 +1837,12 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     func createCompound(clipIds: [String]) throws  -> String
     
     /**
+     * Whether the compound clip is drawn frameless, so a clip past its
+     * frame shows uncut; nil for any other clip.
+     */
+    func frameless(clipId: String) throws  -> Bool?
+    
+    /**
      * Whether the clip is a compound clip.
      */
     func isCompound(clipId: String) throws  -> Bool
@@ -1856,6 +1862,12 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
      * Set the words of the title `text_id` inside the compound clip.
      */
     func setCompoundText(clipId: String, textId: String, words: String) throws 
+    
+    /**
+     * Draw the compound clip frameless, or as one picture of its own
+     * canvas. One undo step.
+     */
+    func setFrameless(clipId: String, on: Bool) throws 
     
     /**
      * Put the compound clip's clips back on the timeline in its place.
@@ -2064,6 +2076,37 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
      * that keys its pose.
      */
     func setPlace(clipId: String, atUs: Int64, change: PlaceChange) throws 
+    
+    /**
+     * Whether the clip has a stretch of video or sound to slip.
+     */
+    func canSlip(clipId: String) throws  -> Bool
+    
+    /**
+     * Frames of its own travel that smear the picture, 0 for none; nil
+     * for a clip with no picture that moves.
+     */
+    func moveBlur(clipId: String) throws  -> Double?
+    
+    /**
+     * Smear the picture along its movement by `frames`, 0 up to
+     * `max_move_blur`. One undo step.
+     */
+    func setMoveBlur(clipId: String, frames: Double) throws 
+    
+    /**
+     * Move the clip's media `moved_us` of timeline to the right, its
+     * linked sound with it, as one undo step. Returns its first source
+     * frame now.
+     */
+    func slip(clipId: String, movedUs: Int64) throws  -> Int64
+    
+    /**
+     * Where moving the clip's media `moved_us` of timeline to the right
+     * would leave it, and its filmstrip tiles from `from_us` to `to_us`
+     * then. Nothing is recorded.
+     */
+    func slipLook(clipId: String, movedUs: Int64, fromUs: Int64, toUs: Int64, pixelSize: Double, height: Double) throws  -> SlipLook
     
     /**
      * Let the pitch follow the speed, or keep it. One undo step.
@@ -4508,6 +4551,20 @@ nonisolated open func createCompound(clipIds: [String])throws  -> String  {
 }
     
     /**
+     * Whether the compound clip is drawn frameless, so a clip past its
+     * frame shows uncut; nil for any other clip.
+     */
+nonisolated open func frameless(clipId: String)throws  -> Bool?  {
+    return try  FfiConverterOptionBool.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_frameless(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Whether the clip is a compound clip.
      */
 nonisolated open func isCompound(clipId: String)throws  -> Bool  {
@@ -4555,6 +4612,20 @@ nonisolated open func setCompoundText(clipId: String, textId: String, words: Str
         FfiConverterString.lower(clipId),
         FfiConverterString.lower(textId),
         FfiConverterString.lower(words),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Draw the compound clip frameless, or as one picture of its own
+     * canvas. One undo step.
+     */
+nonisolated open func setFrameless(clipId: String, on: Bool)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_frameless(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterBool.lower(on),uniffiCallStatus
     )
 }
 }
@@ -5074,6 +5145,83 @@ nonisolated open func setPlace(clipId: String, atUs: Int64, change: PlaceChange)
         FfiConverterTypePlaceChange_lower(change),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * Whether the clip has a stretch of video or sound to slip.
+     */
+nonisolated open func canSlip(clipId: String)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_can_slip(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Frames of its own travel that smear the picture, 0 for none; nil
+     * for a clip with no picture that moves.
+     */
+nonisolated open func moveBlur(clipId: String)throws  -> Double?  {
+    return try  FfiConverterOptionDouble.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_move_blur(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Smear the picture along its movement by `frames`, 0 up to
+     * `max_move_blur`. One undo step.
+     */
+nonisolated open func setMoveBlur(clipId: String, frames: Double)throws   {try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_set_move_blur(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterDouble.lower(frames),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Move the clip's media `moved_us` of timeline to the right, its
+     * linked sound with it, as one undo step. Returns its first source
+     * frame now.
+     */
+nonisolated open func slip(clipId: String, movedUs: Int64)throws  -> Int64  {
+    return try  FfiConverterInt64.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_slip(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterInt64.lower(movedUs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Where moving the clip's media `moved_us` of timeline to the right
+     * would leave it, and its filmstrip tiles from `from_us` to `to_us`
+     * then. Nothing is recorded.
+     */
+nonisolated open func slipLook(clipId: String, movedUs: Int64, fromUs: Int64, toUs: Int64, pixelSize: Double, height: Double)throws  -> SlipLook  {
+    return try  FfiConverterTypeSlipLook_lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_method_editor_slip_look(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(clipId),
+        FfiConverterInt64.lower(movedUs),
+        FfiConverterInt64.lower(fromUs),
+        FfiConverterInt64.lower(toUs),
+        FfiConverterDouble.lower(pixelSize),
+        FfiConverterDouble.lower(height),uniffiCallStatus
+    )
+})
 }
     
     /**
@@ -10501,6 +10649,95 @@ nonisolated public func FfiConverterTypeShown_lower(_ value: Shown) -> RustBuffe
 
 
 /**
+ * Where a slip would leave a clip's media, and its filmstrip then.
+ */
+nonisolated public struct SlipLook: Equatable, Hashable {
+    /**
+     * The first source frame the clip would play.
+     */
+    public var startUs: Int64
+    /**
+     * How much source the clip shows.
+     */
+    public var lengthUs: Int64
+    /**
+     * How long the media runs; 0 when the file does not say.
+     */
+    public var mediaUs: Int64
+    /**
+     * The tiles, in points from the clip's left edge; empty for a sound.
+     */
+    public var tiles: [Tile]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The first source frame the clip would play.
+         */startUs: Int64, 
+        /**
+         * How much source the clip shows.
+         */lengthUs: Int64, 
+        /**
+         * How long the media runs; 0 when the file does not say.
+         */mediaUs: Int64, 
+        /**
+         * The tiles, in points from the clip's left edge; empty for a sound.
+         */tiles: [Tile]) {
+        self.startUs = startUs
+        self.lengthUs = lengthUs
+        self.mediaUs = mediaUs
+        self.tiles = tiles
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension SlipLook: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeSlipLook: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SlipLook {
+        return
+            try SlipLook(
+                startUs: FfiConverterInt64.read(from: &buf), 
+                lengthUs: FfiConverterInt64.read(from: &buf), 
+                mediaUs: FfiConverterInt64.read(from: &buf), 
+                tiles: FfiConverterSequenceTypeTile.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SlipLook, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.startUs, into: &buf)
+        FfiConverterInt64.write(value.lengthUs, into: &buf)
+        FfiConverterInt64.write(value.mediaUs, into: &buf)
+        FfiConverterSequenceTypeTile.write(value.tiles, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeSlipLook_lift(_ buf: RustBuffer) throws -> SlipLook {
+    return try FfiConverterTypeSlipLook.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeSlipLook_lower(_ value: SlipLook) -> RustBuffer {
+    return FfiConverterTypeSlipLook.lower(value)
+}
+
+
+/**
  * What the phone redraws after an edit, read in one trip; see
  * [`Editor::snapshot`].
  */
@@ -14222,6 +14459,8 @@ nonisolated public enum ToolKind: Equatable, Hashable {
     case captionList
     case captionPresets
     case deselectAll
+    case slip
+    case frameless
 
 
 
@@ -14358,6 +14597,10 @@ nonisolated public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
         case 57: return .captionPresets
         
         case 58: return .deselectAll
+        
+        case 59: return .slip
+        
+        case 60: return .frameless
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -14597,6 +14840,14 @@ nonisolated public struct FfiConverterTypeToolKind: FfiConverterRustBuffer {
         
         case .deselectAll:
             writeInt(&buf, Int32(58))
+        
+        
+        case .slip:
+            writeInt(&buf, Int32(59))
+        
+        
+        case .frameless:
+            writeInt(&buf, Int32(60))
         
         }
     }
@@ -17522,6 +17773,16 @@ nonisolated public func placeScaleRange() -> [Double]  {
 })
 }
 /**
+ * The most move blur a clip takes, in frames of its own travel.
+ */
+nonisolated public func maxMoveBlur() -> Double  {
+    return try!  FfiConverterDouble.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_max_move_blur(uniffiCallStatus
+    )
+})
+}
+/**
  * The curve with a point added at `x` on its line. `None` at an end, on a
  * point, or when the curve is full.
  */
@@ -17900,6 +18161,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_place_scale_range() != 28328) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_max_move_blur() != 51672) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_add_curve_point() != 15719) {
@@ -18406,6 +18670,9 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_create_compound() != 10749) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_frameless() != 30166) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_is_compound() != 36236) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -18416,6 +18683,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_compound_text() != 49464) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_frameless() != 50065) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_ungroup() != 22249) {
@@ -18524,6 +18794,21 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_place() != 60262) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_can_slip() != 53051) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_move_blur() != 46739) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_move_blur() != 37733) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_slip() != 52528) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_slip_look() != 64310) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_set_change_pitch() != 5180) {

@@ -45,6 +45,13 @@ pub const PORTRAIT_FOLDER: &str = "portrait";
 /// Portrait matting, MODNet, as its ONNX export is published (Apache-2.0),
 /// loaded as it comes: the phones' Auto removal, light enough to run on
 /// every frame there.
+///
+/// The authors' repository (github.com/ZHKKKe/MODNet) releases its code
+/// and models under Apache-2.0 and keeps its weights in a Google Drive
+/// folder linked from `pretrained/README.md`; this file is byte for byte
+/// that folder's `modnet_photographic_portrait_matting.onnx` (the same
+/// SHA-256, checked 7 Dec 2026), fetched from a pinned mirror that does
+/// not need Drive's download page.
 pub const PORTRAIT_DOWNLOAD: ModelFile = ModelFile {
     folder: PORTRAIT_FOLDER,
     file: cutlass_vision::PORTRAIT_WEIGHTS,

@@ -156,17 +156,17 @@ object PicksBench {
         Triple(PickBenchModel.Auto(512u), 4u, 2u),
         Triple(PickBenchModel.Auto(768u), 3u, 2u),
         Triple(PickBenchModel.Auto(1024u), 3u, 2u),
-        Triple(PickBenchModel.Follow(1024u, 6u), 4u, 3u),
+        Triple(PickBenchModel.Follow(1024u, 6u, false), 4u, 3u),
         Triple(PickBenchModel.Inpaint, 3u, 2u),
     )
 
     /** The follower at the side and memory it was trained at, and at quicker ones, each run long enough to fill its memory. */
     private val followBenches = listOf(
-        Triple(PickBenchModel.Follow(1024u, 6u), 12u, 0u),
-        Triple(PickBenchModel.Follow(768u, 6u), 12u, 0u),
-        Triple(PickBenchModel.Follow(640u, 6u), 12u, 0u),
-        Triple(PickBenchModel.Follow(640u, 3u), 12u, 8u),
-        Triple(PickBenchModel.Follow(512u, 3u), 12u, 8u),
+        Triple(PickBenchModel.Follow(1024u, 6u, false), 12u, 0u),
+        Triple(PickBenchModel.Follow(640u, 3u, false), 12u, 0u),
+        Triple(PickBenchModel.Follow(640u, 3u, true), 12u, 0u),
+        Triple(PickBenchModel.Follow(576u, 3u, true), 12u, 0u),
+        Triple(PickBenchModel.Follow(512u, 3u, true), 12u, 0u),
     )
 
     private suspend fun bench(root: String, list: List<Triple<PickBenchModel, UInt, UInt>> = benches) {

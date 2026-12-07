@@ -915,6 +915,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_pick_compute_name(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_pick_follow_ms(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_pick_models_question(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_pick_models_ready(
@@ -2063,6 +2065,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_pick_compute_name(`root`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_pick_follow_ms(`root`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_pick_models_question(`root`: RustBuffer.ByValue,`feature`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_pick_models_ready(`root`: RustBuffer.ByValue,`feature`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2422,6 +2426,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_pick_compute_name() and 0xFFFF) != 41499) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_pick_follow_ms() and 0xFFFF) != 39616) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_pick_models_question() and 0xFFFF) != 1037) {
@@ -12061,6 +12068,11 @@ data class ClipState (
      * A photo: on a phone AI remove fills photos only.
      */
     var `canAiRemove`: kotlin.Boolean
+    , 
+    /**
+     * A photo: Remove BG's Auto is `PickFeature::AutoRemovalPhoto` there.
+     */
+    var `isPhoto`: kotlin.Boolean
     
 ){
     
@@ -12095,6 +12107,7 @@ public object FfiConverterTypeClipState: FfiConverterRustBuffer<ClipState> {
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -12116,7 +12129,8 @@ public object FfiConverterTypeClipState: FfiConverterRustBuffer<ClipState> {
             FfiConverterBoolean.allocationSize(value.`beatHere`) +
             FfiConverterBoolean.allocationSize(value.`onMain`) +
             FfiConverterBoolean.allocationSize(value.`canSplice`) +
-            FfiConverterBoolean.allocationSize(value.`canAiRemove`)
+            FfiConverterBoolean.allocationSize(value.`canAiRemove`) +
+            FfiConverterBoolean.allocationSize(value.`isPhoto`)
     )
 
     override fun write(value: ClipState, buf: ByteBuffer) {
@@ -12138,6 +12152,7 @@ public object FfiConverterTypeClipState: FfiConverterRustBuffer<ClipState> {
             FfiConverterBoolean.write(value.`onMain`, buf)
             FfiConverterBoolean.write(value.`canSplice`, buf)
             FfiConverterBoolean.write(value.`canAiRemove`, buf)
+            FfiConverterBoolean.write(value.`isPhoto`, buf)
     }
 }
 
@@ -13954,6 +13969,12 @@ data class RemoveBgState (
      * The matte is in the project: the clip is cut.
      */
     var `made`: kotlin.Boolean
+    , 
+    /**
+     * Custom removal is offered: always on a photo, and on a video
+     * where this phone follows one quickly enough.
+     */
+    var `customOffered`: kotlin.Boolean
     
 ){
     
@@ -13975,6 +13996,7 @@ public object FfiConverterTypeRemoveBgState: FfiConverterRustBuffer<RemoveBgStat
             FfiConverterDouble.read(buf),
             FfiConverterSequenceTypePickRowInfo.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -13983,7 +14005,8 @@ public object FfiConverterTypeRemoveBgState: FfiConverterRustBuffer<RemoveBgStat
             FfiConverterDouble.allocationSize(value.`feather`) +
             FfiConverterDouble.allocationSize(value.`cleanUp`) +
             FfiConverterSequenceTypePickRowInfo.allocationSize(value.`picks`) +
-            FfiConverterBoolean.allocationSize(value.`made`)
+            FfiConverterBoolean.allocationSize(value.`made`) +
+            FfiConverterBoolean.allocationSize(value.`customOffered`)
     )
 
     override fun write(value: RemoveBgState, buf: ByteBuffer) {
@@ -13992,6 +14015,7 @@ public object FfiConverterTypeRemoveBgState: FfiConverterRustBuffer<RemoveBgStat
             FfiConverterDouble.write(value.`cleanUp`, buf)
             FfiConverterSequenceTypePickRowInfo.write(value.`picks`, buf)
             FfiConverterBoolean.write(value.`made`, buf)
+            FfiConverterBoolean.write(value.`customOffered`, buf)
     }
 }
 
@@ -16077,10 +16101,19 @@ sealed class PickBenchModel {
     
     
     /**
-     * The follower: one frame of a run.
+     * The follower: one frame of a run, reading squares of `side` and
+     * looking back at `recent` frames, in 16-bit floats when `half`.
      */
-    object Follow : PickBenchModel()
-    
+    data class Follow(
+        val `side`: kotlin.UInt, 
+        val `recent`: kotlin.UInt, 
+        val `half`: kotlin.Boolean) : PickBenchModel()
+        
+    {
+        
+
+        companion object
+    }
     
     /**
      * LaMa: one frame filled.
@@ -16115,7 +16148,11 @@ public object FfiConverterTypePickBenchModel : FfiConverterRustBuffer<PickBenchM
                 )
             2 -> PickBenchModel.Portrait
             3 -> PickBenchModel.Select
-            4 -> PickBenchModel.Follow
+            4 -> PickBenchModel.Follow(
+                FfiConverterUInt.read(buf),
+                FfiConverterUInt.read(buf),
+                FfiConverterBoolean.read(buf),
+                )
             5 -> PickBenchModel.Inpaint
             6 -> PickBenchModel.Face
             else -> throw RuntimeException("invalid enum value, something is very wrong!!")
@@ -16146,6 +16183,9 @@ public object FfiConverterTypePickBenchModel : FfiConverterRustBuffer<PickBenchM
             // Add the size for the Int that specifies the variant plus the size needed for all fields
             (
                 4UL
+                + FfiConverterUInt.allocationSize(value.`side`)
+                + FfiConverterUInt.allocationSize(value.`recent`)
+                + FfiConverterBoolean.allocationSize(value.`half`)
             )
         }
         is PickBenchModel.Inpaint -> {
@@ -16179,6 +16219,9 @@ public object FfiConverterTypePickBenchModel : FfiConverterRustBuffer<PickBenchM
             }
             is PickBenchModel.Follow -> {
                 buf.putInt(4)
+                FfiConverterUInt.write(value.`side`, buf)
+                FfiConverterUInt.write(value.`recent`, buf)
+                FfiConverterBoolean.write(value.`half`, buf)
                 Unit
             }
             is PickBenchModel.Inpaint -> {
@@ -16204,9 +16247,13 @@ public object FfiConverterTypePickBenchModel : FfiConverterRustBuffer<PickBenchM
 enum class PickFeature {
     
     /**
-     * Remove BG's Auto removal.
+     * Remove BG's Auto removal on a video.
      */
     AUTO_REMOVAL,
+    /**
+     * Remove BG's Auto removal on a photo, by the desktop's model.
+     */
+    AUTO_REMOVAL_PHOTO,
     /**
      * Remove BG's Custom removal: select by taps or paint, followed.
      */
@@ -17401,6 +17448,38 @@ public object FfiConverterOptionalLong: FfiConverterRustBuffer<kotlin.Long?> {
         } else {
             buf.put(1)
             FfiConverterLong.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalDouble: FfiConverterRustBuffer<kotlin.Double?> {
+    override fun read(buf: ByteBuffer): kotlin.Double? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterDouble.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.Double?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterDouble.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.Double?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterDouble.write(value, buf)
         }
     }
 }
@@ -20902,6 +20981,22 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
             return FfiConverterString.lift(
     uniffiRustCallWithError(EditorException) { _status ->
     UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_pick_compute_name(
+    
+        
+        FfiConverterString.lower(`root`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * How long this phone takes to follow a frame of a video for Custom
+         * removal, in ms, measuring it (a few seconds, off the interface's
+         * thread) the first time the follower is here; nil while it is not.
+         */ fun `pickFollowMs`(`root`: kotlin.String): kotlin.Double? {
+            return FfiConverterOptionalDouble.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_pick_follow_ms(
     
         
         FfiConverterString.lower(`root`),_status)

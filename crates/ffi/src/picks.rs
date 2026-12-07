@@ -88,13 +88,19 @@ pub const fn phone_auto(still: bool) -> PickModel {
 /// always offered.
 pub const FOLLOW_LIMIT_MS: f64 = 400.0;
 
-/// Where this phone's follower speed is kept, beside its GPU check.
+/// Where this phone's follower speed is kept, beside its GPU check: named
+/// for the setting it was timed at, so a new setting is timed again.
 fn follow_record(folder: &Path) -> PathBuf {
     let device: String = crate::ai::device_name()
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
-    folder.join(format!("follow-{device}.txt"))
+    let at = FollowAt::PHONE_VIDEO;
+    let floats = if at.half { 16 } else { 32 };
+    folder.join(format!(
+        "follow-{}-{}-f{floats}-{device}.txt",
+        at.side, at.recent
+    ))
 }
 
 fn read_follow(folder: &Path) -> Option<f64> {

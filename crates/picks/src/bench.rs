@@ -22,8 +22,9 @@ pub enum Bench {
     /// MobileSAM: reading a frame, then a selection from one click.
     Select,
     /// The follower, SAM 2.1 tiny: one frame of a run, reading squares of
-    /// `side` and looking back at `recent` frames.
-    Follow { side: u32, recent: u32 },
+    /// `side` and looking back at `recent` frames, in 16-bit floats when
+    /// `half`.
+    Follow { side: u32, recent: u32, half: bool },
     /// LaMa: one frame filled.
     Inpaint,
     /// A face detector on one frame.
@@ -121,12 +122,13 @@ pub fn time_pick_model(
             }
             also = format!(", a click {:.1} ms", ms(median(clicks)));
         }
-        Bench::Follow { side, recent } => {
+        Bench::Follow { side, recent, half } => {
             let mut follower = cutlass_vision::FollowModel::load_sized(
                 &dir(PickModel::Follow),
                 compute,
                 side,
                 recent as usize,
+                half,
             )
             .map_err(text)?;
             load = started.elapsed();
@@ -218,6 +220,7 @@ pub fn follow_frame_ms(
         compute,
         at.side,
         at.recent,
+        at.half,
     )
     .map_err(text)?;
     let prompt = Prompt {
@@ -263,6 +266,7 @@ mod tests {
             Bench::Follow {
                 side: 1024,
                 recent: 6,
+                half: false,
             },
             Bench::Inpaint,
             Bench::Face,

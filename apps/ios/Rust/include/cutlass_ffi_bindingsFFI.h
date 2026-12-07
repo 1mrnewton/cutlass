@@ -1926,6 +1926,11 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_func_pick_bench(RustBuffer root, RustB
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_pick_compute_name(RustBuffer root, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_PICK_FOLLOW_MS
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_PICK_FOLLOW_MS
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_pick_follow_ms(RustBuffer root, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_PICK_MODELS_QUESTION
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_PICK_MODELS_QUESTION
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_pick_models_question(RustBuffer root, RustBuffer feature, RustCallStatus *_Nonnull out_status
@@ -2687,6 +2692,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_pick_bench(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_PICK_COMPUTE_NAME
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_PICK_COMPUTE_NAME
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_pick_compute_name(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_PICK_FOLLOW_MS
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_PICK_FOLLOW_MS
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_pick_follow_ms(void
     
 );
 #endif

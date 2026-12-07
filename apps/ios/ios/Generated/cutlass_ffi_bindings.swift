@@ -10259,18 +10259,28 @@ nonisolated public struct RemoveBgState: Equatable, Hashable {
      * The matte is in the project: the clip is cut.
      */
     public var made: Bool
+    /**
+     * Custom removal is offered: always on a photo, and on a video
+     * where this phone follows one quickly enough.
+     */
+    public var customOffered: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(mode: RemoveBgMode, feather: Double, cleanUp: Double, picks: [PickRowInfo], 
         /**
          * The matte is in the project: the clip is cut.
-         */made: Bool) {
+         */made: Bool, 
+        /**
+         * Custom removal is offered: always on a photo, and on a video
+         * where this phone follows one quickly enough.
+         */customOffered: Bool) {
         self.mode = mode
         self.feather = feather
         self.cleanUp = cleanUp
         self.picks = picks
         self.made = made
+        self.customOffered = customOffered
     }
 
     
@@ -10293,7 +10303,8 @@ nonisolated public struct FfiConverterTypeRemoveBgState: FfiConverterRustBuffer 
                 feather: FfiConverterDouble.read(from: &buf), 
                 cleanUp: FfiConverterDouble.read(from: &buf), 
                 picks: FfiConverterSequenceTypePickRowInfo.read(from: &buf), 
-                made: FfiConverterBool.read(from: &buf)
+                made: FfiConverterBool.read(from: &buf), 
+                customOffered: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -10303,6 +10314,7 @@ nonisolated public struct FfiConverterTypeRemoveBgState: FfiConverterRustBuffer 
         FfiConverterDouble.write(value.cleanUp, into: &buf)
         FfiConverterSequenceTypePickRowInfo.write(value.picks, into: &buf)
         FfiConverterBool.write(value.made, into: &buf)
+        FfiConverterBool.write(value.customOffered, into: &buf)
     }
 }
 
@@ -13126,9 +13138,9 @@ nonisolated public enum PickBenchModel: Equatable, Hashable {
     case select
     /**
      * The follower: one frame of a run, reading squares of `side` and
-     * looking back at `recent` frames.
+     * looking back at `recent` frames, in 16-bit floats when `half`.
      */
-    case follow(side: UInt32, recent: UInt32
+    case follow(side: UInt32, recent: UInt32, half: Bool
     )
     /**
      * LaMa: one frame filled.
@@ -13166,7 +13178,7 @@ nonisolated public struct FfiConverterTypePickBenchModel: FfiConverterRustBuffer
         
         case 3: return .select
         
-        case 4: return .follow(side: try FfiConverterUInt32.read(from: &buf), recent: try FfiConverterUInt32.read(from: &buf)
+        case 4: return .follow(side: try FfiConverterUInt32.read(from: &buf), recent: try FfiConverterUInt32.read(from: &buf), half: try FfiConverterBool.read(from: &buf)
         )
         
         case 5: return .inpaint
@@ -13194,10 +13206,11 @@ nonisolated public struct FfiConverterTypePickBenchModel: FfiConverterRustBuffer
             writeInt(&buf, Int32(3))
         
         
-        case let .follow(side,recent):
+        case let .follow(side,recent,half):
             writeInt(&buf, Int32(4))
             FfiConverterUInt32.write(side, into: &buf)
             FfiConverterUInt32.write(recent, into: &buf)
+            FfiConverterBool.write(half, into: &buf)
             
         
         case .inpaint:
@@ -14957,6 +14970,30 @@ nonisolated fileprivate struct FfiConverterOptionInt64: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterInt64.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated fileprivate struct FfiConverterOptionDouble: FfiConverterRustBuffer {
+    typealias SwiftType = Double?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterDouble.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterDouble.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -17829,6 +17866,19 @@ nonisolated public func pickComputeName(root: String)throws  -> String  {
 })
 }
 /**
+ * How long this phone takes to follow a frame of a video for Custom
+ * removal, in ms, measuring it (a few seconds, off the interface's
+ * thread) the first time the follower is here; nil while it is not.
+ */
+nonisolated public func pickFollowMs(root: String) -> Double?  {
+    return try!  FfiConverterOptionDouble.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_pick_follow_ms(
+        FfiConverterString.lower(root),uniffiCallStatus
+    )
+})
+}
+/**
  * What to ask before `feature`'s models download; nil when they are in.
  */
 nonisolated public func pickModelsQuestion(root: String, feature: PickFeature) -> String?  {
@@ -18244,6 +18294,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_pick_compute_name() != 41499) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_pick_follow_ms() != 39616) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_pick_models_question() != 1037) {

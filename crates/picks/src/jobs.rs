@@ -52,6 +52,8 @@ pub fn load_follower(dir: &Path, compute: Compute) -> Result<Box<dyn Follower + 
 pub struct FollowAt {
     pub side: u32,
     pub recent: usize,
+    /// In 16-bit floats, on a GPU trusted with them.
+    pub half: bool,
 }
 
 impl FollowAt {
@@ -59,13 +61,16 @@ impl FollowAt {
     pub const TRAINED: Self = Self {
         side: cutlass_vision::FOLLOW_SIDE,
         recent: 6,
+        half: false,
     };
     /// A phone following a video: 640 a side, three frames back, about a
-    /// third of the work. On a real clip it kept what the trained setting
-    /// keeps at IoU 0.94 to 0.98; 512 a side lost an object.
+    /// third of the work, in 16-bit floats. On a real clip it kept what the
+    /// trained setting keeps at IoU 0.94 to 0.98, the same in 16-bit floats
+    /// as in 32; 512 a side lost an object.
     pub const PHONE_VIDEO: Self = Self {
         side: 640,
         recent: 3,
+        half: true,
     };
 }
 
@@ -79,7 +84,7 @@ pub fn load_follower_at(
     compute: Compute,
     at: FollowAt,
 ) -> Result<Box<dyn Follower + Send>, String> {
-    let model = cutlass_vision::FollowModel::load_sized(dir, compute, at.side, at.recent)
+    let model = cutlass_vision::FollowModel::load_sized(dir, compute, at.side, at.recent, at.half)
         .map_err(|error| error.to_string())?;
     Ok(Box::new(model))
 }

@@ -146,18 +146,19 @@ enum PicksBench {
         (.auto(side: 512), 4, 2),
         (.auto(side: 768), 3, 2),
         (.auto(side: 1024), 3, 2),
-        (.follow(side: 1024, recent: 6), 4, 3),
+        (.follow(side: 1024, recent: 6, half: false), 4, 3),
         (.inpaint, 3, 2),
     ]
 
     /// The follower at the side and memory it was trained at, and at
-    /// quicker ones, each run long enough to fill its memory.
+    /// quicker ones, in 32-bit and 16-bit floats, each run long enough to
+    /// fill its memory.
     private static let followBenches: [(PickBenchModel, UInt32, UInt32)] = [
-        (.follow(side: 1024, recent: 6), 12, 0),
-        (.follow(side: 768, recent: 6), 12, 0),
-        (.follow(side: 640, recent: 6), 12, 0),
-        (.follow(side: 640, recent: 3), 12, 8),
-        (.follow(side: 512, recent: 3), 12, 8),
+        (.follow(side: 1024, recent: 6, half: false), 12, 0),
+        (.follow(side: 640, recent: 3, half: false), 12, 0),
+        (.follow(side: 640, recent: 3, half: true), 12, 0),
+        (.follow(side: 576, recent: 3, half: true), 12, 0),
+        (.follow(side: 512, recent: 3, half: true), 12, 0),
     ]
 
     private static func bench(_ root: String, _ benches: [(PickBenchModel, UInt32, UInt32)] = benches) async {

@@ -921,6 +921,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_place_scale_range(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_max_move_blur(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_add_curve_point(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_curve_height(
@@ -1257,6 +1259,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_create_compound(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_frameless(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_is_compound(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_open_compound(
@@ -1264,6 +1268,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_playhead_us(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_compound_text(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_frameless(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_ungroup(
     ): Int
@@ -1336,6 +1342,16 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_place(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_place(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_can_slip(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_move_blur(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_move_blur(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_slip(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_slip_look(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_change_pitch(
     ): Int
@@ -1745,6 +1761,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_create_compound(`ptr`: Long,`clipIds`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_frameless(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_is_compound(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_open_compound(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1752,6 +1770,8 @@ internal object UniffiLib {
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_playhead_us(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_compound_text(`ptr`: Long,`clipId`: RustBuffer.ByValue,`textId`: RustBuffer.ByValue,`words`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_frameless(`ptr`: Long,`clipId`: RustBuffer.ByValue,`on`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_ungroup(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
@@ -1825,6 +1845,16 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_place(`ptr`: Long,`clipId`: RustBuffer.ByValue,`atUs`: Long,`change`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_can_slip(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_move_blur(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_move_blur(`ptr`: Long,`clipId`: RustBuffer.ByValue,`frames`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_slip(`ptr`: Long,`clipId`: RustBuffer.ByValue,`movedUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_slip_look(`ptr`: Long,`clipId`: RustBuffer.ByValue,`movedUs`: Long,`fromUs`: Long,`toUs`: Long,`pixelSize`: Double,`height`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_change_pitch(`ptr`: Long,`clipId`: RustBuffer.ByValue,`on`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_speed_curve(`ptr`: Long,`clipId`: RustBuffer.ByValue,`curve`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2059,6 +2089,8 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_func_place_scale_range(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_max_move_blur(uniffi_out_err: UniffiRustCallStatus, 
+    ): Double
     external fun uniffi_cutlass_ffi_bindings_fn_func_add_curve_point(`points`: RustBuffer.ByValue,`x`: Double,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_curve_height(`speed`: Double,uniffi_out_err: UniffiRustCallStatus, 
@@ -2419,6 +2451,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_place_scale_range() and 0xFFFF) != 28328) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_max_move_blur() and 0xFFFF) != 51672) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_add_curve_point() and 0xFFFF) != 15719) {
@@ -2925,6 +2960,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_create_compound() and 0xFFFF) != 10749) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_frameless() and 0xFFFF) != 30166) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_is_compound() and 0xFFFF) != 36236) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2935,6 +2973,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_compound_text() and 0xFFFF) != 49464) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_frameless() and 0xFFFF) != 50065) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_ungroup() and 0xFFFF) != 22249) {
@@ -3043,6 +3084,21 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_place() and 0xFFFF) != 60262) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_can_slip() and 0xFFFF) != 53051) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_move_blur() and 0xFFFF) != 46739) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_move_blur() and 0xFFFF) != 37733) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_slip() and 0xFFFF) != 52528) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_slip_look() and 0xFFFF) != 64310) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_change_pitch() and 0xFFFF) != 5180) {
@@ -4964,6 +5020,12 @@ public interface EditorInterface {
     fun `createCompound`(`clipIds`: List<kotlin.String>): kotlin.String
     
     /**
+     * Whether the compound clip is drawn frameless, so a clip past its
+     * frame shows uncut; nil for any other clip.
+     */
+    fun `frameless`(`clipId`: kotlin.String): kotlin.Boolean?
+    
+    /**
      * Whether the clip is a compound clip.
      */
     fun `isCompound`(`clipId`: kotlin.String): kotlin.Boolean
@@ -4983,6 +5045,12 @@ public interface EditorInterface {
      * Set the words of the title `text_id` inside the compound clip.
      */
     fun `setCompoundText`(`clipId`: kotlin.String, `textId`: kotlin.String, `words`: kotlin.String)
+    
+    /**
+     * Draw the compound clip frameless, or as one picture of its own
+     * canvas. One undo step.
+     */
+    fun `setFrameless`(`clipId`: kotlin.String, `on`: kotlin.Boolean)
     
     /**
      * Put the compound clip's clips back on the timeline in its place.
@@ -5191,6 +5259,37 @@ public interface EditorInterface {
      * that keys its pose.
      */
     fun `setPlace`(`clipId`: kotlin.String, `atUs`: kotlin.Long, `change`: PlaceChange)
+    
+    /**
+     * Whether the clip has a stretch of video or sound to slip.
+     */
+    fun `canSlip`(`clipId`: kotlin.String): kotlin.Boolean
+    
+    /**
+     * Frames of its own travel that smear the picture, 0 for none; nil
+     * for a clip with no picture that moves.
+     */
+    fun `moveBlur`(`clipId`: kotlin.String): kotlin.Double?
+    
+    /**
+     * Smear the picture along its movement by `frames`, 0 up to
+     * `max_move_blur`. One undo step.
+     */
+    fun `setMoveBlur`(`clipId`: kotlin.String, `frames`: kotlin.Double)
+    
+    /**
+     * Move the clip's media `moved_us` of timeline to the right, its
+     * linked sound with it, as one undo step. Returns its first source
+     * frame now.
+     */
+    fun `slip`(`clipId`: kotlin.String, `movedUs`: kotlin.Long): kotlin.Long
+    
+    /**
+     * Where moving the clip's media `moved_us` of timeline to the right
+     * would leave it, and its filmstrip tiles from `from_us` to `to_us`
+     * then. Nothing is recorded.
+     */
+    fun `slipLook`(`clipId`: kotlin.String, `movedUs`: kotlin.Long, `fromUs`: kotlin.Long, `toUs`: kotlin.Long, `pixelSize`: kotlin.Double, `height`: kotlin.Double): SlipLook
     
     /**
      * Let the pitch follow the speed, or keep it. One undo step.
@@ -8448,6 +8547,25 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
 
     
     /**
+     * Whether the compound clip is drawn frameless, so a clip past its
+     * frame shows uncut; nil for any other clip.
+     */
+    @Throws(EditorException::class)override fun `frameless`(`clipId`: kotlin.String): kotlin.Boolean? {
+            return FfiConverterOptionalBoolean.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_frameless(
+        it,
+        
+        FfiConverterString.lower(`clipId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Whether the clip is a compound clip.
      */
     @Throws(EditorException::class)override fun `isCompound`(`clipId`: kotlin.String): kotlin.Boolean {
@@ -8513,6 +8631,25 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
         FfiConverterString.lower(`clipId`),
         FfiConverterString.lower(`textId`),
         FfiConverterString.lower(`words`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Draw the compound clip frameless, or as one picture of its own
+     * canvas. One undo step.
+     */
+    @Throws(EditorException::class)override fun `setFrameless`(`clipId`: kotlin.String, `on`: kotlin.Boolean)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_set_frameless(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterBoolean.lower(`on`),_status)
 }
     }
     
@@ -9213,6 +9350,108 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
 }
     }
     
+    
+
+    
+    /**
+     * Whether the clip has a stretch of video or sound to slip.
+     */
+    @Throws(EditorException::class)override fun `canSlip`(`clipId`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_can_slip(
+        it,
+        
+        FfiConverterString.lower(`clipId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Frames of its own travel that smear the picture, 0 for none; nil
+     * for a clip with no picture that moves.
+     */
+    @Throws(EditorException::class)override fun `moveBlur`(`clipId`: kotlin.String): kotlin.Double? {
+            return FfiConverterOptionalDouble.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_move_blur(
+        it,
+        
+        FfiConverterString.lower(`clipId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Smear the picture along its movement by `frames`, 0 up to
+     * `max_move_blur`. One undo step.
+     */
+    @Throws(EditorException::class)override fun `setMoveBlur`(`clipId`: kotlin.String, `frames`: kotlin.Double)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_set_move_blur(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterDouble.lower(`frames`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Move the clip's media `moved_us` of timeline to the right, its
+     * linked sound with it, as one undo step. Returns its first source
+     * frame now.
+     */
+    @Throws(EditorException::class)override fun `slip`(`clipId`: kotlin.String, `movedUs`: kotlin.Long): kotlin.Long {
+            return FfiConverterLong.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_slip(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterLong.lower(`movedUs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Where moving the clip's media `moved_us` of timeline to the right
+     * would leave it, and its filmstrip tiles from `from_us` to `to_us`
+     * then. Nothing is recorded.
+     */
+    @Throws(EditorException::class)override fun `slipLook`(`clipId`: kotlin.String, `movedUs`: kotlin.Long, `fromUs`: kotlin.Long, `toUs`: kotlin.Long, `pixelSize`: kotlin.Double, `height`: kotlin.Double): SlipLook {
+            return FfiConverterTypeSlipLook.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_slip_look(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterLong.lower(`movedUs`),
+        FfiConverterLong.lower(`fromUs`),
+        FfiConverterLong.lower(`toUs`),
+        FfiConverterDouble.lower(`pixelSize`),
+        FfiConverterDouble.lower(`height`),_status)
+}
+    }
+    )
+    }
     
 
     
@@ -14118,6 +14357,69 @@ public object FfiConverterTypeShown: FfiConverterRustBuffer<Shown> {
 
 
 /**
+ * Where a slip would leave a clip's media, and its filmstrip then.
+ */
+data class SlipLook (
+    /**
+     * The first source frame the clip would play.
+     */
+    var `startUs`: kotlin.Long
+    , 
+    /**
+     * How much source the clip shows.
+     */
+    var `lengthUs`: kotlin.Long
+    , 
+    /**
+     * How long the media runs; 0 when the file does not say.
+     */
+    var `mediaUs`: kotlin.Long
+    , 
+    /**
+     * The tiles, in points from the clip's left edge; empty for a sound.
+     */
+    var `tiles`: List<Tile>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSlipLook: FfiConverterRustBuffer<SlipLook> {
+    override fun read(buf: ByteBuffer): SlipLook {
+        return SlipLook(
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterSequenceTypeTile.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: SlipLook) = (
+            FfiConverterLong.allocationSize(value.`startUs`) +
+            FfiConverterLong.allocationSize(value.`lengthUs`) +
+            FfiConverterLong.allocationSize(value.`mediaUs`) +
+            FfiConverterSequenceTypeTile.allocationSize(value.`tiles`)
+    )
+
+    override fun write(value: SlipLook, buf: ByteBuffer) {
+            FfiConverterLong.write(value.`startUs`, buf)
+            FfiConverterLong.write(value.`lengthUs`, buf)
+            FfiConverterLong.write(value.`mediaUs`, buf)
+            FfiConverterSequenceTypeTile.write(value.`tiles`, buf)
+    }
+}
+
+
+
+/**
  * What the phone redraws after an edit, read in one trip; see
  * [`Editor::snapshot`].
  */
@@ -17112,7 +17414,9 @@ enum class ToolKind {
     UNGROUP,
     CAPTION_LIST,
     CAPTION_PRESETS,
-    DESELECT_ALL;
+    DESELECT_ALL,
+    SLIP,
+    FRAMELESS;
 
     
 
@@ -20689,6 +20993,19 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
             return FfiConverterSequenceDouble.lift(
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_place_scale_range(
+    
+        _status)
+}
+    )
+    }
+    
+
+        /**
+         * The most move blur a clip takes, in frames of its own travel.
+         */ fun `maxMoveBlur`(): kotlin.Double {
+            return FfiConverterDouble.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_max_move_blur(
     
         _status)
 }

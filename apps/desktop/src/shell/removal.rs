@@ -447,6 +447,7 @@ impl Shell {
     fn start_removal(&mut self, root: PathBuf, ask: RemoveAsk) -> Result<(), ShellError> {
         let follow_dir = model_dir(FOLLOW_FOLDER, FOLLOW_WEIGHTS);
         let fill_dir = model_dir(INPAINT_FOLDER, INPAINT_WEIGHTS);
+        let select_dir = super::select::vision_model_dir();
         if !follow_dir.join(FOLLOW_WEIGHTS).is_file() || !fill_dir.join(INPAINT_WEIGHTS).is_file() {
             return Err(ShellError::Unavailable(
                 "the AI remove models are not on this machine".to_owned(),
@@ -463,6 +464,7 @@ impl Shell {
                 !progress.cancelled()
             };
             let made = cutlass_picks::jobs::make_removed(
+                &select_dir,
                 &follow_dir,
                 &fill_dir,
                 compute,

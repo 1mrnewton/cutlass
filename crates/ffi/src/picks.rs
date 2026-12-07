@@ -405,6 +405,7 @@ impl PhonePickJob {
                 progress,
             ),
             Making::Removed(ask) => cutlass_picks::jobs::make_removed(
+                &dir(PickModel::Select),
                 &dir(PickModel::Follow),
                 &dir(PickModel::Inpaint),
                 compute,

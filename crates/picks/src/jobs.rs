@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use cutlass_effects::MattingMode;
 use cutlass_encode::EncodeFactory;
 use cutlass_eval::{Finders, MatteAsk, ReaderFactory, RemoveAsk};
-use cutlass_vision::{Compute, EnhanceJobError, Follower, Matter};
+use cutlass_vision::{Compute, EnhanceJobError, Follower, Matter, MobileSam};
 
 /// Why a job made nothing: `None` when it was stopped, else what went
 /// wrong.
@@ -152,6 +152,7 @@ pub fn make_matte(
 /// `None` when `progress` stopped it, else why it failed.
 #[allow(clippy::too_many_arguments)]
 pub fn make_removed(
+    select_dir: &Path,
     follow_dir: &Path,
     fill_dir: &Path,
     compute: Compute,
@@ -164,11 +165,23 @@ pub fn make_removed(
 ) -> Result<PathBuf, Stopped> {
     if ask.still {
         // A photo holds one model at a time beside its full-size picture.
+        // Its hole is what the selection model showed while picking, so
+        // the fill takes out what the user saw picked: the follower, given
+        // the same tap, can find another part of it (a face where the
+        // selection was the whole person).
         return cutlass_vision::remove_photo(
             readers,
             &mut || {
-                let model = cutlass_vision::FollowModel::load(follow_dir, compute)?;
-                let boxed: Box<dyn Follower + Send> = Box::new(model);
+                let boxed: Box<dyn Follower + Send> = if select_dir
+                    .join(cutlass_vision::MOBILE_SAM_WEIGHTS)
+                    .is_file()
+                {
+                    Box::new(cutlass_vision::Selected(MobileSam::load(
+                        select_dir, compute,
+                    )?))
+                } else {
+                    Box::new(cutlass_vision::FollowModel::load(follow_dir, compute)?)
+                };
                 Ok(boxed)
             },
             &mut || cutlass_vision::Inpainter::load(fill_dir, compute),

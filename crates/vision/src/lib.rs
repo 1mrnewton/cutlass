@@ -122,7 +122,7 @@ pub use nanotrack::{
 pub use portrait::{PORTRAIT_MODEL, PORTRAIT_SIDE, PORTRAIT_WEIGHTS, Portrait};
 pub use reframe_job::{REFRAME_SIDE, find_subjects, subject_of};
 pub use relight_job::{RELIGHT_SIDE, relight_clip};
-pub use remove_job::{remove_clip, remove_photo};
+pub use remove_job::{Selected, remove_clip, remove_photo};
 
 /// The most clicks one selection takes.
 pub const MAX_CLICKS: usize = 32;

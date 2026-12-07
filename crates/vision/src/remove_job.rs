@@ -51,7 +51,7 @@ use image::imageops::{self, FilterType};
 use image::{ExtendedColorType, GrayImage, ImageEncoder};
 
 use crate::matte_job::{follow_packed, lost, matte_times, open_frames, read_rgb};
-use crate::{EnhanceJobError, Follower, Image, Inpainter, VisionError};
+use crate::{EnhanceJobError, Follower, Image, Inpainter, Matte, Prompt, Selector, VisionError};
 
 /// Every frame this many away or nearer may lend its pixels.
 const NEAR: usize = 8;
@@ -832,6 +832,34 @@ fn follow_still(
     let found = GrayImage::from_raw(sw, sh, matte.alpha).ok_or_else(|| lost(0))?;
     let soft = imageops::resize(&found, width, height, FilterType::Triangle).into_raw();
     Ok((photo.into_raw(), soft, size))
+}
+
+/// A photo's one frame picked with a selection model such as MobileSAM,
+/// as a run of one frame for [`remove_photo`]: its hole is then what the
+/// user saw selected while picking, where the follower, given the same
+/// tap, can find another part (a face where the selection was the whole
+/// person).
+pub struct Selected<S: Selector>(pub S);
+
+impl<S: Selector> Follower for Selected<S> {
+    fn id(&self) -> &str {
+        "selected"
+    }
+
+    fn reset(&mut self) {}
+
+    fn step(&mut self, image: &Image<'_>, prompt: Option<&Prompt>) -> Result<Matte, VisionError> {
+        let Some(prompt) = prompt.filter(|prompt| !prompt.clicks.is_empty()) else {
+            return Err(VisionError::Clicks {
+                reason: "a photo's pick needs a tap to select from",
+            });
+        };
+        self.0.encode(image)?;
+        let mask = self.0.select(&prompt.clicks)?;
+        Matte::new(mask.width, mask.height, mask.alpha).ok_or(VisionError::Clicks {
+            reason: "the selection is not the photo's size",
+        })
+    }
 }
 
 /// [`fill_still`] once the follower answered: `soft`, at the photo's

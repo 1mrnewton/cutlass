@@ -1158,12 +1158,20 @@ fn the_real_models_fill_a_photo() {
     let temp = Temp::new();
     fs::copy(&photo, temp.0.join("photo.jpg")).unwrap();
     let (width, height) = image::image_dimensions(&photo).unwrap();
+    // `CUTLASS_REMOVE_CLICK` (`x,y` shares) taps elsewhere than the middle.
+    let spot: (f64, f64) = std::env::var("CUTLASS_REMOVE_CLICK")
+        .ok()
+        .and_then(|spot| {
+            let (x, y) = spot.split_once(',')?;
+            Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+        })
+        .unwrap_or((0.5, 0.5));
     let removal = Removal {
         picks: vec![Pick {
             frame: Micros(0),
             clicks: vec![PickClick {
-                x: 0.5,
-                y: 0.5,
+                x: spot.0,
+                y: spot.1,
                 keep: true,
             }],
             brushes: Vec::new(),
@@ -1198,8 +1206,15 @@ fn the_real_models_fill_a_photo() {
     let file = remove_photo(
         &readers,
         &mut || {
-            let model = crate::FollowModel::load(&follow, compute)?;
-            let boxed: Box<dyn Follower + Send> = Box::new(model);
+            // `CUTLASS_REMOVE_WITH=follow` finds the hole with the follower,
+            // else with the selection model, as the apps do.
+            let boxed: Box<dyn Follower + Send> =
+                if std::env::var("CUTLASS_REMOVE_WITH").is_ok_and(|with| with == "follow") {
+                    Box::new(crate::FollowModel::load(&follow, compute)?)
+                } else {
+                    let select = crate::matte_frame::real::models("vision");
+                    Box::new(Selected(crate::MobileSam::load(&select, compute)?))
+                };
             Ok(boxed)
         },
         &mut || Inpainter::load(&fill, compute),

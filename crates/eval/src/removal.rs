@@ -27,6 +27,11 @@ use crate::matte::MatteAsk;
 /// video made another way is not used.
 pub const REMOVE_METHOD: &str = "sam2.1-hiera-tiny-1024+big-lama+borrow-3";
 
+/// How a photo's fill is made: its hole is what the selection model shows
+/// for the picks, as the user saw it while picking, filled by the fill
+/// model.
+pub const REMOVE_STILL_METHOD: &str = "mobile-sam+big-lama";
+
 /// What a filled video is made from: a stretch of one file and what is
 /// taken out of it.
 #[derive(Clone, Debug, PartialEq)]
@@ -50,7 +55,12 @@ impl RemoveAsk {
     pub fn key(&self) -> RemoveKey {
         RemoveKey {
             source: self.source.clone(),
-            method: REMOVE_METHOD.into(),
+            method: if self.still {
+                REMOVE_STILL_METHOD
+            } else {
+                REMOVE_METHOD
+            }
+            .into(),
             removal: self.removal.key(),
         }
     }

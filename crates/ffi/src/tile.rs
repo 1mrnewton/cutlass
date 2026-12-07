@@ -12,20 +12,29 @@ use cutlass_effects::{
 };
 use cutlass_model::Micros;
 use cutlass_render::{
-    Canvas, CardScene, Renderer, draw_effect_card, draw_transition_card, middle_square,
+    Batch, Canvas, CardScene, Picture, Pixels, Renderer, Rgba, draw_effect_card,
+    draw_transition_card, middle_square,
 };
+
+/// How many tiles go to the GPU in one list of commands. One list for
+/// every tile spends the least on the CPU, but the GPU starts only once
+/// all are written; a few at a time lets it start on the first while the
+/// next are written.
+pub(crate) const CHUNK: usize = 4;
 
 /// A tile's side in pixels, about a picker tile at 3x.
 pub const TILE_SIDE: u32 = 192;
 
-/// A scene cut to the tile's square, and its person when it has one.
+/// A scene cut to the tile's square, and its person when it has one, both
+/// kept on the GPU so a tile playing never uploads them again.
 struct Square {
-    rgba: Vec<u8>,
-    subject: Option<Vec<u8>>,
+    picture: Picture,
+    subject: Option<Picture>,
 }
 
-/// The square of the scene `name`, cut once and kept.
-fn square(name: &str) -> Option<&'static Square> {
+/// The square of the scene `name`, cut and uploaded once to `renderer`, the
+/// process's one GPU, and kept.
+fn square(renderer: &Renderer, name: &str) -> Option<&'static Square> {
     static SQUARES: OnceLock<Mutex<HashMap<String, Option<&'static Square>>>> = OnceLock::new();
     let mut squares = SQUARES
         .get_or_init(Mutex::default)
@@ -33,10 +42,19 @@ fn square(name: &str) -> Option<&'static Square> {
         .unwrap_or_else(PoisonError::into_inner);
     *squares.entry(name.to_owned()).or_insert_with(|| {
         let scene = preview_scene(name)?;
-        let cut = |bytes: &[u8]| middle_square(scene.width, scene.height, bytes, TILE_SIDE);
-        let rgba = cut(&scene.rgba)?;
-        let subject = preview_subject(name).and_then(cut);
-        Some(&*Box::leak(Box::new(Square { rgba, subject })))
+        let keep = |bytes: &[u8]| {
+            let square = middle_square(scene.width, scene.height, bytes, TILE_SIDE)?;
+            renderer
+                .picture(&Rgba {
+                    width: TILE_SIDE,
+                    height: TILE_SIDE,
+                    bytes: &square,
+                })
+                .ok()
+        };
+        let picture = keep(&scene.rgba)?;
+        let subject = preview_subject(name).and_then(keep);
+        Some(&*Box::leak(Box::new(Square { picture, subject })))
     })
 }
 
@@ -48,13 +66,20 @@ enum Tile {
 
 /// The tile of `id`: an effect id the effects picker lists, or a card id
 /// the transitions picker lists.
-fn tile(id: &str) -> Option<Tile> {
+fn tile(renderer: &Renderer, id: &str) -> Option<Tile> {
     if let Some(recipe) = cutlass_effects::recipe(id) {
-        return Some(Tile::Effect(recipe, square(recipe.preview_scene())?));
+        return Some(Tile::Effect(
+            recipe,
+            square(renderer, recipe.preview_scene())?,
+        ));
     }
     let kind = cutlass_editor::transition_of_card(id)?.kind;
     let (from, to) = transition_scenes(kind);
-    Some(Tile::Transition(kind, square(from)?, square(to)?))
+    Some(Tile::Transition(
+        kind,
+        square(renderer, from)?,
+        square(renderer, to)?,
+    ))
 }
 
 /// The canvases tiles are drawn on, one each for the tiles of one call,
@@ -62,24 +87,21 @@ fn tile(id: &str) -> Option<Tile> {
 /// another.
 static CANVASES: Mutex<Vec<Canvas>> = Mutex::new(Vec::new());
 
-fn draw(renderer: &Renderer, canvas: &Canvas, tile: &Tile, elapsed: Micros) -> bool {
+fn draw(batch: &mut Batch<'_>, canvas: &Canvas, tile: &Tile, elapsed: Micros) -> bool {
     let drawn = match tile {
         Tile::Effect(recipe, square) => {
             let scene = CardScene {
-                width: TILE_SIDE,
-                height: TILE_SIDE,
-                rgba: &square.rgba,
-                subject: square.subject.as_deref(),
+                picture: Pixels::Kept(&square.picture),
+                subject: square.subject.as_ref().map(Pixels::Kept),
             };
-            draw_effect_card(renderer, canvas, recipe, scene, preview_time(elapsed))
+            draw_effect_card(batch, canvas, recipe, scene, preview_time(elapsed))
         }
         Tile::Transition(kind, from, to) => draw_transition_card(
-            renderer,
+            batch,
             canvas,
             *kind,
-            (TILE_SIDE, TILE_SIDE),
-            &from.rgba,
-            &to.rgba,
+            Pixels::Kept(&from.picture),
+            Pixels::Kept(&to.picture),
             transition_preview_t(elapsed),
         ),
     };
@@ -103,11 +125,21 @@ pub fn draw_tiles(ids: &[String], elapsed: Micros) -> Vec<Vec<u8>> {
             Err(_) => return vec![Vec::new(); ids.len()],
         }
     }
-    let drawn: Vec<bool> = ids
-        .iter()
-        .zip(canvases.iter())
-        .map(|(id, canvas)| tile(id).is_some_and(|tile| draw(&renderer, canvas, &tile, elapsed)))
-        .collect();
+    let mut drawn = Vec::with_capacity(ids.len());
+    for (ids, canvases) in ids.chunks(CHUNK).zip(canvases.chunks(CHUNK)) {
+        let chunk: Vec<bool> = renderer
+            .batch(|batch| {
+                Ok(ids
+                    .iter()
+                    .zip(canvases)
+                    .map(|(id, canvas)| {
+                        tile(&renderer, id).is_some_and(|tile| draw(batch, canvas, &tile, elapsed))
+                    })
+                    .collect())
+            })
+            .unwrap_or_default();
+        drawn.extend(chunk);
+    }
     let shown: Vec<&Canvas> = drawn
         .iter()
         .zip(canvases.iter())
@@ -145,9 +177,12 @@ pub fn warm_tiles() {
         .into_iter()
         .map(cutlass_editor::TransitionOffer::card_id);
     for id in effects.chain(transitions) {
-        if let Some(tile) = tile(&id)
-            && draw(&renderer, &canvas, &tile, Micros(0))
-        {
+        let drawn = tile(&renderer, &id).is_some_and(|tile| {
+            renderer
+                .batch(|batch| Ok(draw(batch, &canvas, &tile, Micros(0))))
+                .unwrap_or(false)
+        });
+        if drawn {
             // Reading waits for the GPU, so the warming never runs ahead of
             // what a picker asks for.
             let _ = renderer.read(&canvas);
@@ -163,13 +198,20 @@ mod tests {
 
     #[test]
     fn every_shipped_effect_and_transition_has_a_tile() {
+        let Ok(renderer) = crate::gpu::renderer() else {
+            return;
+        };
         for recipe in cutlass_effects::bundled() {
-            assert!(tile(&recipe.effect_id()).is_some(), "{}", recipe.id);
+            assert!(
+                tile(&renderer, &recipe.effect_id()).is_some(),
+                "{}",
+                recipe.id
+            );
         }
         for offer in cutlass_editor::transition_offers() {
-            assert!(tile(&offer.card_id()).is_some(), "{}", offer.id);
+            assert!(tile(&renderer, &offer.card_id()).is_some(), "{}", offer.id);
         }
-        assert!(tile("my-own").is_none());
+        assert!(tile(&renderer, "my-own").is_none());
     }
 
     #[test]

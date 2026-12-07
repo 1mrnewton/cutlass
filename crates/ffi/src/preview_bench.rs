@@ -9,7 +9,9 @@ use std::time::Instant;
 
 use cutlass_effects::{PREVIEW_RATE, Recipe, bundled, preview_scene, preview_subject};
 use cutlass_model::Micros;
-use cutlass_render::{CardScene, Renderer, draw_effect_card, middle_square};
+use cutlass_render::{
+    Canvas, CardScene, Picture, Pixels, Renderer, Rgba, draw_effect_card, middle_square,
+};
 
 /// A phone tile's side, as `draw_tiles` draws it.
 const SIDE: u32 = 192;
@@ -20,37 +22,54 @@ const GRIDS: [usize; 5] = [1, 4, 8, 12, 20];
 
 struct Tile<'a> {
     recipe: &'a Recipe,
-    rgba: Vec<u8>,
-    subject: Option<Vec<u8>>,
+    picture: Picture,
+    subject: Option<Picture>,
 }
 
 impl Tile<'_> {
     fn scene(&self) -> CardScene<'_> {
         CardScene {
-            width: SIDE,
-            height: SIDE,
-            rgba: &self.rgba,
-            subject: self.subject.as_deref(),
+            picture: Pixels::Kept(&self.picture),
+            subject: self.subject.as_ref().map(Pixels::Kept),
         }
     }
 }
 
-fn tiles() -> Vec<Tile<'static>> {
+/// Every bundled effect's scene cut to a tile and kept on the GPU, as the
+/// phone's tiles keep theirs.
+fn tiles(renderer: &Renderer) -> Vec<Tile<'static>> {
+    let keep = |bytes: &[u8]| {
+        renderer
+            .picture(&Rgba {
+                width: SIDE,
+                height: SIDE,
+                bytes,
+            })
+            .ok()
+    };
     bundled()
         .iter()
         .filter_map(|recipe| {
             let name = recipe.preview_scene();
             let scene = preview_scene(name)?;
-            let rgba = middle_square(scene.width, scene.height, &scene.rgba, SIDE)?;
+            let picture = keep(&middle_square(
+                scene.width,
+                scene.height,
+                &scene.rgba,
+                SIDE,
+            )?)?;
             let subject = match preview_subject(name) {
-                Some(subject) if recipe.reads_subject() => {
-                    Some(middle_square(scene.width, scene.height, subject, SIDE)?)
-                }
+                Some(subject) if recipe.reads_subject() => Some(keep(&middle_square(
+                    scene.width,
+                    scene.height,
+                    subject,
+                    SIDE,
+                )?)?),
                 _ => None,
             };
             Some(Tile {
                 recipe,
-                rgba,
+                picture,
                 subject,
             })
         })
@@ -97,7 +116,7 @@ pub fn bench_live_previews() -> String {
     };
     let _ = writeln!(out, "PREVIEWBENCH gpu open: {:.0} ms", ms(opened));
     let prepared = Instant::now();
-    let tiles = tiles();
+    let tiles = tiles(&renderer);
     let _ = writeln!(
         out,
         "PREVIEWBENCH scenes: {} of {} effects, {SIDE}x{SIDE}, cut in {:.0} ms",
@@ -117,14 +136,17 @@ fn run(renderer: &Renderer, tiles: &[Tile<'_>], out: &mut String) -> Result<(), 
         .map_err(|error| error.to_string())?;
     let still = |tile: &Tile<'_>| -> Result<(f64, f64), String> {
         let started = Instant::now();
-        draw_effect_card(
-            renderer,
-            &canvas,
-            tile.recipe,
-            tile.scene(),
-            tile.recipe.poster_time(),
-        )
-        .map_err(|error| format!("{}: {error}", tile.recipe.id))?;
+        renderer
+            .batch(|batch| {
+                draw_effect_card(
+                    batch,
+                    &canvas,
+                    tile.recipe,
+                    tile.scene(),
+                    tile.recipe.poster_time(),
+                )
+            })
+            .map_err(|error| format!("{}: {error}", tile.recipe.id))?;
         let drawn = ms(started);
         renderer
             .read(&canvas)
@@ -174,41 +196,80 @@ fn run(renderer: &Renderer, tiles: &[Tile<'_>], out: &mut String) -> Result<(), 
         .map(|_| renderer.canvas(SIDE, SIDE))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| error.to_string())?;
-    let ticks = PREVIEW_RATE * PLAY_SECONDS;
     let tick_budget = 1000.0 / f64::from(PREVIEW_RATE);
+    let report = |out: &mut String, what: String, played: Played| {
+        let _ = writeln!(
+            out,
+            "PREVIEWBENCH {what}: tick mean {:.2} ms (drawing {:.2}), p95 {:.2} ms, busy {:.1}% of each {tick_budget:.0} ms step",
+            played.mean,
+            played.drawing,
+            played.p95,
+            played.mean / tick_budget * 100.0,
+        );
+    };
+    // How many tiles go to the GPU in one list of commands: one by one,
+    // a few, or all at once.
+    let shelf: Vec<&Tile<'_>> = tiles.iter().take(12).collect();
+    for chunk in [1, 2, 4, 12] {
+        let played = play(renderer, &shelf, &canvases, chunk)?;
+        report(out, format!("12 tiles in batches of {chunk:>2}"), played);
+    }
     for (label, picked) in [
         ("shelf order", (0..tiles.len()).collect::<Vec<_>>()),
         ("slowest first", order.clone()),
     ] {
         for count in GRIDS {
             let grid: Vec<&Tile<'_>> = picked.iter().take(count).map(|i| &tiles[*i]).collect();
-            let mut per_tick = Vec::with_capacity(ticks as usize);
-            let mut draw_part = Vec::with_capacity(ticks as usize);
-            for tick in 0..ticks {
-                let time = Micros(i64::from(tick) * 1_000_000 / i64::from(PREVIEW_RATE));
-                let started = Instant::now();
-                for (tile, canvas) in grid.iter().zip(&canvases) {
-                    draw_effect_card(renderer, canvas, tile.recipe, tile.scene(), time)
-                        .map_err(|error| error.to_string())?;
-                }
-                draw_part.push(ms(started));
-                let shown: Vec<_> = canvases.iter().take(grid.len()).collect();
-                renderer
-                    .read_all(&shown)
-                    .map_err(|error| error.to_string())?;
-                per_tick.push(ms(started));
-            }
-            let mean = per_tick.iter().sum::<f64>() / per_tick.len() as f64;
-            let mut sorted = per_tick.clone();
-            sorted.sort_by(f64::total_cmp);
-            let _ = writeln!(
-                out,
-                "PREVIEWBENCH grid {count:>2} tiles, {label}: tick mean {mean:.2} ms (drawing {:.2}), p95 {:.2} ms, busy {:.1}% of each {tick_budget:.0} ms step",
-                draw_part.iter().sum::<f64>() / draw_part.len() as f64,
-                at(&sorted, 0.95),
-                mean / tick_budget * 100.0,
-            );
+            let played = play(renderer, &grid, &canvases, crate::tile::CHUNK)?;
+            report(out, format!("grid {count:>2} tiles, {label}"), played);
         }
     }
     Ok(())
+}
+
+/// What playing a grid cost a tick, in milliseconds.
+struct Played {
+    mean: f64,
+    drawing: f64,
+    p95: f64,
+}
+
+/// Play `grid` for [`PLAY_SECONDS`] at the preview rate, `chunk` tiles to
+/// a batch, reading every tile back each tick.
+fn play(
+    renderer: &Renderer,
+    grid: &[&Tile<'_>],
+    canvases: &[Canvas],
+    chunk: usize,
+) -> Result<Played, String> {
+    let ticks = PREVIEW_RATE * PLAY_SECONDS;
+    let mut per_tick = Vec::with_capacity(ticks as usize);
+    let mut drawing = 0.0;
+    for tick in 0..ticks {
+        let time = Micros(i64::from(tick) * 1_000_000 / i64::from(PREVIEW_RATE));
+        let started = Instant::now();
+        for (tiles, canvases) in grid.chunks(chunk).zip(canvases.chunks(chunk)) {
+            renderer
+                .batch(|batch| {
+                    for (tile, canvas) in tiles.iter().zip(canvases) {
+                        draw_effect_card(batch, canvas, tile.recipe, tile.scene(), time)?;
+                    }
+                    Ok(())
+                })
+                .map_err(|error| error.to_string())?;
+        }
+        drawing += ms(started);
+        let shown: Vec<_> = canvases.iter().take(grid.len()).collect();
+        renderer
+            .read_all(&shown)
+            .map_err(|error| error.to_string())?;
+        per_tick.push(ms(started));
+    }
+    let mut sorted = per_tick.clone();
+    sorted.sort_by(f64::total_cmp);
+    Ok(Played {
+        mean: per_tick.iter().sum::<f64>() / per_tick.len() as f64,
+        drawing: drawing / f64::from(ticks),
+        p95: at(&sorted, 0.95),
+    })
 }

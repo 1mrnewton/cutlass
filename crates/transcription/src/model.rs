@@ -244,6 +244,9 @@ pub enum ModelError {
     /// The GPU could not be opened for the model, failed its check, or
     /// stopped while it ran.
     Gpu,
+    /// A platform's fast path (Core ML) failed to run a part handed to
+    /// it.
+    Fast,
 }
 
 #[cfg(test)]

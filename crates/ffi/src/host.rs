@@ -2,7 +2,9 @@
 //!
 //! One apply is one combo. A failed request leaves the draft unchanged.
 
-use cutlass_session::{Draft, LinkageSettings, Request, Session};
+use std::path::Path;
+
+use cutlass_session::{Draft, LinkageSettings, Request, SavedHistory, Session};
 
 use crate::error::FfiError;
 
@@ -113,6 +115,30 @@ impl Commands {
     #[must_use]
     pub fn is_recording(&self) -> bool {
         self.session.is_recording()
+    }
+
+    /// Take back the undo history saved beside timeline `main_timeline`
+    /// of the project at `root`, when it ends at the open draft. Answers
+    /// whether it was taken back.
+    pub fn read_back_history(&mut self, root: &Path, main_timeline: &str) -> bool {
+        cutlass_editor::read_back_history(root, main_timeline, &mut self.session)
+    }
+
+    /// The undo history as a save writes it.
+    #[must_use]
+    pub fn history_to_save(&self) -> SavedHistory {
+        self.session.history_to_save()
+    }
+
+    /// Forget every undo and redo step. The revision advances.
+    pub fn clear_history(&mut self) -> Result<u64, FfiError> {
+        Ok(self.session.clear_history()?)
+    }
+
+    /// Whether there is a step to undo, and one to redo.
+    #[must_use]
+    pub fn can_undo_redo(&self) -> (bool, bool) {
+        (self.session.can_undo(), self.session.can_redo())
     }
 }
 

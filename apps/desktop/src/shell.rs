@@ -43,7 +43,7 @@ use cutlass_session::{
 };
 use cutlass_settings::{SeekDuringPlayback, Settings};
 use cutlass_storage::Home;
-use cutlass_store::{Folder, Hold, NoHistory, StoreError};
+use cutlass_store::{Folder, Hold, StoreError};
 use cutlass_transcription::{HeardClip, HeardMiss, PcmSource, Recognizer, caption_requests};
 
 mod assistant;
@@ -2024,7 +2024,11 @@ impl Shell {
         }
         let mut session = Session::open_project(draft).starting_at(opening_revision());
         session.set_linkage(linkage);
-        read_back_history(path, &opened.folder, &mut session);
+        cutlass_editor::read_back_history(
+            path,
+            &opened.folder.project.main_timeline_id,
+            &mut session,
+        );
         self.outer.clear();
         self.saved = Some((session.revision(), Instant::now()));
         self.session = Some(session);
@@ -2082,7 +2086,7 @@ impl Shell {
             }
         };
         let library = self.library_edits;
-        if let Err(error) = write_folder(&folder, &path, &history) {
+        if let Err(error) = cutlass_editor::write_with_history(&folder, &path, &history) {
             cutlass_logger::error!("save {}: {error}", path.display());
             return Err(ShellError::Store(error));
         }
@@ -2204,7 +2208,7 @@ impl Shell {
         let project = path.clone();
         let spawned = std::thread::Builder::new()
             .name("cutlass autosave".to_owned())
-            .spawn(move || write_folder(&folder, &path, &history));
+            .spawn(move || cutlass_editor::write_with_history(&folder, &path, &history));
         match spawned {
             Ok(handle) => {
                 self.saving = Some(Saving {
@@ -10566,38 +10570,6 @@ fn format_timecode(label: TimecodeLabel) -> String {
 
 /// Which request an edit was, and the clip selected for it.
 type HeldEdit = (std::mem::Discriminant<Request>, Option<SegmentId>);
-
-/// Take back the undo history saved beside the main timeline of the
-/// folder just opened, when it ends at `session`'s draft. Any other starts
-/// undo fresh, with a line in the log.
-fn read_back_history(path: &Path, folder: &Folder, session: &mut Session) {
-    let main = &folder.project.main_timeline_id;
-    match cutlass_store::read_history(path, main, session.draft()) {
-        Ok(saved) => match session.load_history(&saved) {
-            Ok(()) => cutlass_logger::info!("undo history read back"),
-            Err(error) => {
-                cutlass_logger::warn!("the saved undo history does not load: {error}");
-            }
-        },
-        Err(NoHistory::None) => {}
-        Err(why) => cutlass_logger::info!("{why}; undo starts fresh"),
-    }
-}
-
-/// Write `folder` at `path`, then its undo history: the patches are worked
-/// out here, on the autosave's thread for an autosave. A history that
-/// cannot be worked out is left out, and the one on disk no longer
-/// matches the draft.
-fn write_folder(folder: &Folder, path: &Path, history: &SavedHistory) -> Result<(), StoreError> {
-    let saved = match history.to_value(&folder.draft) {
-        Ok(saved) => Some(saved),
-        Err(error) => {
-            cutlass_logger::warn!("the undo history was not saved: {error}");
-            None
-        }
-    };
-    folder.save_with_history(path, saved.as_ref())
-}
 
 /// An autosave in flight and the revision it writes.
 struct Saving {

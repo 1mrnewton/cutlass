@@ -830,8 +830,10 @@ dependencies = [
  "cutlass-captions",
  "cutlass-effects",
  "cutlass-fonts",
+ "cutlass-logger",
  "cutlass-model",
  "cutlass-session",
+ "cutlass-store",
  "serde",
  "serde_json",
 ]

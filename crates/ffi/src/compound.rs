@@ -7,7 +7,7 @@
 //! while inside writes the whole project with the inside as it is now.
 
 use cutlass_model::{Draft, MaterialId, MaterialRef, Micros, SegmentId};
-use cutlass_session::Request;
+use cutlass_session::{Request, SavedHistory};
 
 use crate::host::Commands;
 use crate::{FfiError, PhoneHost, clip};
@@ -202,6 +202,29 @@ impl PhoneHost {
 
     /// The host shows another draft now: what a gesture held for the last
     /// one goes, and the playhead moves to `playhead`.
+    /// The project's undo history as a save writes it: while a compound
+    /// clip is open, the project's own, plus the step back to it as it was
+    /// when the clip was opened, which is the step Back makes.
+    pub(crate) fn root_history(&self) -> SavedHistory {
+        match self.outer.first() {
+            None => self.commands.history_to_save(),
+            Some(root) => root
+                .commands
+                .history_to_save()
+                .with_draft(root.commands.draft().clone()),
+        }
+    }
+
+    /// Forget every undo and redo step, at every level of compound clips
+    /// open.
+    pub(crate) fn clear_every_history(&mut self) -> Result<(), FfiError> {
+        self.commands.clear_history()?;
+        for outer in &mut self.outer {
+            outer.commands.clear_history()?;
+        }
+        Ok(())
+    }
+
     fn left_draft(&mut self, playhead: Micros) {
         self.live = None;
         self.mask_live = None;

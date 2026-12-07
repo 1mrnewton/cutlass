@@ -53,6 +53,7 @@ mod timeline;
 pub mod timing;
 mod track;
 mod transition;
+mod undo;
 mod writer;
 
 pub use about::{PHONE_LICENSE, PhoneNotice, notice_text, phone_notices};
@@ -167,6 +168,7 @@ pub use track::{PhoneFinding, PhoneFollowing, PhoneTrackStart, PhoneTracking, lo
 pub use transition::{
     PhoneCut, PhoneTransition, phone_cuts, phone_transition_categories, phone_transitions,
 };
+pub use undo::CLEAR_UNDO_QUESTION;
 pub use writer::settle_all as settle_saves;
 
 use std::path::{Path, PathBuf};
@@ -216,8 +218,9 @@ pub fn serve_the_interface() {
 
 /// The open project, its session, the playhead, and the resource cache.
 ///
-/// Save writes the session draft into the project folder. The undo stack stays
-/// in the session. A new open starts the revision at zero again.
+/// Save writes the session draft into the project folder, and the undo
+/// history beside it, so a new open takes Undo and Redo back. A new open
+/// starts the revision at zero again.
 pub struct PhoneHost {
     project: Project,
     commands: Commands,
@@ -278,7 +281,9 @@ impl PhoneHost {
         cache: &Path,
         limit: u64,
     ) -> Result<Self, FfiError> {
-        let commands = Commands::open(project.draft().clone(), project.stored_linkage());
+        let mut commands = Commands::open(project.draft().clone(), project.stored_linkage());
+        // Undo and Redo carry on from where they were when it was saved.
+        commands.read_back_history(project.root(), project.main_timeline_id());
         let thumbnails = cache.join(cutlass_storage::THUMBNAILS);
         let cache = ResourceCache::open(bundle, cache, limit)?;
         Ok(Self {
@@ -336,7 +341,7 @@ impl PhoneHost {
     /// Write the session draft into the project folder.
     pub fn save(&mut self) -> Result<(), FfiError> {
         self.project.set_draft(self.root_draft()?);
-        self.project.save()
+        self.project.save(&self.root_history())
     }
 
     /// [`Self::save`] without waiting for the disk: the folder is written on
@@ -344,7 +349,7 @@ impl PhoneHost {
     /// earlier such save that failed. Closing the host waits for the write.
     pub fn save_soon(&mut self) -> Result<(), FfiError> {
         self.project.set_draft(self.root_draft()?);
-        self.project.save_soon()
+        self.project.save_soon(self.root_history())
     }
 
     /// Wait until every save is on the disk.

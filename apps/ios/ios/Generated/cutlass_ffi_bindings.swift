@@ -8374,14 +8374,12 @@ nonisolated public func FfiConverterTypeCut_lower(_ value: Cut) -> RustBuffer {
 
 
 /**
- * An effect the picker shows. `id` is what `add_effect` takes; `preview`
- * is the file name of its looping preview video in the app bundle, empty
- * for your own.
+ * An effect the picker shows. `id` is what `add_effect` takes, and what
+ * `draw_tiles` draws its playing tile from; your own have no tile.
  */
 nonisolated public struct EffectChoice: Equatable, Hashable {
     public var id: String
     public var name: String
-    public var preview: String
     /**
      * Its shelf category; "Yours" for your own.
      */
@@ -8393,7 +8391,7 @@ nonisolated public struct EffectChoice: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, name: String, preview: String, 
+    public init(id: String, name: String, 
         /**
          * Its shelf category; "Yours" for your own.
          */category: String, 
@@ -8402,7 +8400,6 @@ nonisolated public struct EffectChoice: Equatable, Hashable {
          */mine: Bool) {
         self.id = id
         self.name = name
-        self.preview = preview
         self.category = category
         self.mine = mine
     }
@@ -8425,7 +8422,6 @@ nonisolated public struct FfiConverterTypeEffectChoice: FfiConverterRustBuffer {
             try EffectChoice(
                 id: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
-                preview: FfiConverterString.read(from: &buf), 
                 category: FfiConverterString.read(from: &buf), 
                 mine: FfiConverterBool.read(from: &buf)
         )
@@ -8434,7 +8430,6 @@ nonisolated public struct FfiConverterTypeEffectChoice: FfiConverterRustBuffer {
     public static func write(_ value: EffectChoice, into buf: inout [UInt8]) {
         FfiConverterString.write(value.id, into: &buf)
         FfiConverterString.write(value.name, into: &buf)
-        FfiConverterString.write(value.preview, into: &buf)
         FfiConverterString.write(value.category, into: &buf)
         FfiConverterBool.write(value.mine, into: &buf)
     }
@@ -12572,8 +12567,8 @@ nonisolated public func FfiConverterTypeToolItem_lower(_ value: ToolItem) -> Rus
 
 
 /**
- * A transition the shelf shows. `id` is what `set_transition` takes;
- * `preview` is the file name of its looping preview video in the app.
+ * A transition the shelf shows. `id` is what `set_transition` takes, and
+ * what `draw_tiles` draws its playing tile from.
  */
 nonisolated public struct TransitionChoice: Equatable, Hashable {
     public var id: String
@@ -12582,18 +12577,16 @@ nonisolated public struct TransitionChoice: Equatable, Hashable {
      * The shelf tab it sits under.
      */
     public var category: String
-    public var preview: String
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(id: String, name: String, 
         /**
          * The shelf tab it sits under.
-         */category: String, preview: String) {
+         */category: String) {
         self.id = id
         self.name = name
         self.category = category
-        self.preview = preview
     }
 
     
@@ -12614,8 +12607,7 @@ nonisolated public struct FfiConverterTypeTransitionChoice: FfiConverterRustBuff
             try TransitionChoice(
                 id: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
-                category: FfiConverterString.read(from: &buf), 
-                preview: FfiConverterString.read(from: &buf)
+                category: FfiConverterString.read(from: &buf)
         )
     }
 
@@ -12623,7 +12615,6 @@ nonisolated public struct FfiConverterTypeTransitionChoice: FfiConverterRustBuff
         FfiConverterString.write(value.id, into: &buf)
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterString.write(value.category, into: &buf)
-        FfiConverterString.write(value.preview, into: &buf)
     }
 }
 

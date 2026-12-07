@@ -73,8 +73,8 @@ fun EditorModel.forgetEffectPreset(id: String) {
 
 /**
  * Video effects: a search, the shelf's categories with your own under
- * Yours, and a grid of the effects Rust lists, each shipped tile looping
- * its short preview video. Tapping one adds it at the playhead, over every
+ * Yours, and a grid of the effects Rust lists, each shipped tile playing
+ * live, drawn by Rust. Tapping one adds it at the playhead, over every
  * clip below it, or hands it to `pick`. A long press on one of yours
  * deletes it.
  */

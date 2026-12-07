@@ -1,6 +1,5 @@
 //! An effect card's picture: a recipe drawn over the scene its card shows,
-//! as the desktop's shelf, the phone's picker and the preview videos draw
-//! it. A body effect lights the person the scene holds.
+//! as the desktop's shelf and the phone's picker tiles draw it. A body effect lights the person the scene holds.
 
 use cutlass_effects::{Recipe, TransitionKind};
 use cutlass_model::Micros;

@@ -12777,16 +12777,13 @@ public object FfiConverterTypeCut: FfiConverterRustBuffer<Cut> {
 
 
 /**
- * An effect the picker shows. `id` is what `add_effect` takes; `preview`
- * is the file name of its looping preview video in the app bundle, empty
- * for your own.
+ * An effect the picker shows. `id` is what `add_effect` takes, and what
+ * `draw_tiles` draws its playing tile from; your own have no tile.
  */
 data class EffectChoice (
     var `id`: kotlin.String
     , 
     var `name`: kotlin.String
-    , 
-    var `preview`: kotlin.String
     , 
     /**
      * Its shelf category; "Yours" for your own.
@@ -12816,7 +12813,6 @@ public object FfiConverterTypeEffectChoice: FfiConverterRustBuffer<EffectChoice>
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
             FfiConverterBoolean.read(buf),
         )
     }
@@ -12824,7 +12820,6 @@ public object FfiConverterTypeEffectChoice: FfiConverterRustBuffer<EffectChoice>
     override fun allocationSize(value: EffectChoice) = (
             FfiConverterString.allocationSize(value.`id`) +
             FfiConverterString.allocationSize(value.`name`) +
-            FfiConverterString.allocationSize(value.`preview`) +
             FfiConverterString.allocationSize(value.`category`) +
             FfiConverterBoolean.allocationSize(value.`mine`)
     )
@@ -12832,7 +12827,6 @@ public object FfiConverterTypeEffectChoice: FfiConverterRustBuffer<EffectChoice>
     override fun write(value: EffectChoice, buf: ByteBuffer) {
             FfiConverterString.write(value.`id`, buf)
             FfiConverterString.write(value.`name`, buf)
-            FfiConverterString.write(value.`preview`, buf)
             FfiConverterString.write(value.`category`, buf)
             FfiConverterBoolean.write(value.`mine`, buf)
     }
@@ -16058,8 +16052,8 @@ public object FfiConverterTypeToolItem: FfiConverterRustBuffer<ToolItem> {
 
 
 /**
- * A transition the shelf shows. `id` is what `set_transition` takes;
- * `preview` is the file name of its looping preview video in the app.
+ * A transition the shelf shows. `id` is what `set_transition` takes, and
+ * what `draw_tiles` draws its playing tile from.
  */
 data class TransitionChoice (
     var `id`: kotlin.String
@@ -16070,8 +16064,6 @@ data class TransitionChoice (
      * The shelf tab it sits under.
      */
     var `category`: kotlin.String
-    , 
-    var `preview`: kotlin.String
     
 ){
     
@@ -16091,22 +16083,19 @@ public object FfiConverterTypeTransitionChoice: FfiConverterRustBuffer<Transitio
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
         )
     }
 
     override fun allocationSize(value: TransitionChoice) = (
             FfiConverterString.allocationSize(value.`id`) +
             FfiConverterString.allocationSize(value.`name`) +
-            FfiConverterString.allocationSize(value.`category`) +
-            FfiConverterString.allocationSize(value.`preview`)
+            FfiConverterString.allocationSize(value.`category`)
     )
 
     override fun write(value: TransitionChoice, buf: ByteBuffer) {
             FfiConverterString.write(value.`id`, buf)
             FfiConverterString.write(value.`name`, buf)
             FfiConverterString.write(value.`category`, buf)
-            FfiConverterString.write(value.`preview`, buf)
     }
 }
 

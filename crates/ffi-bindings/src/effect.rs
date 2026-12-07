@@ -29,7 +29,6 @@ pub fn effect_choices_in(query: String, category: String) -> Vec<EffectChoice> {
         .map(|effect| EffectChoice {
             id: effect.id,
             name: effect.name,
-            preview: effect.preview,
             category: effect.category,
             mine: effect.mine,
         })

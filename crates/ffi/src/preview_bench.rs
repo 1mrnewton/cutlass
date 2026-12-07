@@ -1,5 +1,5 @@
-//! A bench of drawing effect cards live on this device's GPU, in place of
-//! the preview videos the phone picker loops: what the first still of every
+//! A bench of drawing effect cards live on this device's GPU, as the phone
+//! picker's tiles do: what the first still of every
 //! effect costs, what a still costs once the GPU is warm, and what keeping a
 //! grid of tiles playing at the preview rate costs. Each picture is read
 //! back, as a phone tile showing it would need.
@@ -11,7 +11,7 @@ use cutlass_effects::{PREVIEW_RATE, Recipe, bundled, preview_scene, preview_subj
 use cutlass_model::Micros;
 use cutlass_render::{CardScene, Renderer, draw_effect_card, middle_square};
 
-/// A phone tile's side, as the preview videos are written.
+/// A phone tile's side, as `draw_tiles` draws it.
 const SIDE: u32 = 192;
 /// Seconds each grid plays for.
 const PLAY_SECONDS: u32 = 3;

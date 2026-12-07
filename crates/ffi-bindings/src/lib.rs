@@ -376,7 +376,6 @@ pub fn transition_choices() -> Vec<TransitionChoice> {
             id: item.id,
             name: item.name,
             category: item.category,
-            preview: item.preview,
         })
         .collect()
 }
@@ -1009,29 +1008,26 @@ impl From<cutlass_ffi::PhoneStage> for Stage {
     }
 }
 
-/// An effect the picker shows. `id` is what `add_effect` takes; `preview`
-/// is the file name of its looping preview video in the app bundle, empty
-/// for your own.
+/// An effect the picker shows. `id` is what `add_effect` takes, and what
+/// `draw_tiles` draws its playing tile from; your own have no tile.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct EffectChoice {
     pub id: String,
     pub name: String,
-    pub preview: String,
     /// Its shelf category; "Yours" for your own.
     pub category: String,
     /// Saved with "Save as preset"; it can be deleted.
     pub mine: bool,
 }
 
-/// A transition the shelf shows. `id` is what `set_transition` takes;
-/// `preview` is the file name of its looping preview video in the app.
+/// A transition the shelf shows. `id` is what `set_transition` takes, and
+/// what `draw_tiles` draws its playing tile from.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct TransitionChoice {
     pub id: String,
     pub name: String,
     /// The shelf tab it sits under.
     pub category: String,
-    pub preview: String,
 }
 
 /// A cut between two touching clips on the main row, and its transition.

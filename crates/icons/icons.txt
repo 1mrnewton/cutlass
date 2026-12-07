@@ -149,6 +149,8 @@ autoBeats      MusicNoteSquare01Icon
 compound       GroupItemsIcon
 openCompound   Login03Icon
 ungroup        ArrowExpandIcon
+slip           ArrowLeftRightIcon
+frameless      SquareDashedIcon
 leaveCompound  Logout03Icon
 
 captionPresets TextFontIcon

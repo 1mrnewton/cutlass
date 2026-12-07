@@ -11,9 +11,11 @@ import Foundation
 /// calls the captions panel makes, timed. A mode is a Core ML compute-unit
 /// choice (`ane`, `gpu`, `all`, `cpu`), `ours` for our own encoder, or
 /// `parakeet`. Every line is printed with `COREML` and kept in
-/// `Documents/coremlbench.txt`; Rust's stage times and the Core ML load
-/// and check go to the Cutlass log. Launch once per mode for its memory
-/// peak, which is the process's.
+/// `Documents/coremlbench.txt`, with each stage the banner would show;
+/// Rust's stage times and the Core ML load and check go to the Cutlass log.
+/// Launch once per mode for its memory peak, which is the process's. With
+/// `-cutlassCoreMLFresh` too, Whisper's Core ML check record and Core ML's
+/// compiled cache are deleted first, so the first load's work runs again.
 @MainActor
 enum CoreMLBench {
     static let modes: [String]? = {
@@ -45,6 +47,16 @@ enum CoreMLBench {
         ran = true
         let root = Places.root
         let bundle = Places.bundle
+        if ProcessInfo.processInfo.arguments.contains("-cutlassCoreMLFresh") {
+            let record = URL(filePath: root)
+                .appending(path: "Models/whisper-large-v3-turbo/coreml/checked.txt")
+            let cache = URL.cachesDirectory.appending(path: Bundle.main.bundleIdentifier ?? "")
+                .appending(path: "com.apple.e5rt.e5bundlecache")
+            for gone in [record, cache] {
+                let removed = (try? FileManager.default.removeItem(at: gone)) != nil
+                say("fresh: \(gone.lastPathComponent) \(removed ? "deleted" : "was not there")")
+            }
+        }
         say("start \(modes.joined(separator: ",")), footprint \(megabytes(footprint().now))")
         await Task.detached(priority: .userInitiated) {
             do {
@@ -120,8 +132,9 @@ enum CoreMLBench {
     }
 }
 
+/// Says each stage the captions banner would show, as it starts.
 private final class Quiet: SpeechProgress, @unchecked Sendable {
-    func stage(stage: SpeechStage) {}
+    func stage(stage: SpeechStage) { CoreMLBench.say("stage \(stage)") }
     func fraction(done: Float) -> Bool { true }
 }
 #endif

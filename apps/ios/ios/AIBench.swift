@@ -8,6 +8,7 @@ import SwiftUI
 /// Launched with `-cutlassAI <steps>`, the app opens (or makes) the project
 /// "AI test enhance" and, for each step named (joined by commas):
 ///
+/// - `fresh`: deletes the test project first, so it starts empty.
 /// - `download`: downloads every AI model not on the phone yet, through
 ///   the call the download question makes.
 /// - `bench`: times the Auto reframe and Auto beats models on the GPU and
@@ -58,7 +59,9 @@ enum AIBench {
         guard steps != nil else { return nil }
         let root = Places.root
         if let found = listProjects(root: root).first(where: { $0.name == projectName }) {
-            return found
+            guard steps?.contains("fresh") == true else { return found }
+            // Its clips may carry levels a phone does not set: start clean.
+            try? deleteProject(root: root, project: found.path)
         }
         guard let path = try? createProject(root: root) else { return nil }
         try? renameProject(root: root, project: path, name: projectName)

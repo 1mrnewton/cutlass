@@ -62,110 +62,45 @@ private struct OnlyVideo: View {
     }
 }
 
-/// Enhance: Enhance quality, Reduce image noise, Remove flicker and Optical
-/// flow on the selected video. A level whose copy the project lacks makes
-/// it first, which shows here with a Stop.
-struct EnhancePanel: View {
+/// Remove flicker: Off or On on the selected video. The first time it is
+/// on, the clip's copy without flicker is made, which shows here with a
+/// Stop.
+struct DeflickerPanel: View {
     let model: EditorModel
     let clip: String
     let close: () -> Void
 
-    private static let rows: [(CopyTool, String, [(Int64, String)])] = [
-        (.enhance, "Enhance quality", [(0, "Off"), (1, "HD"), (2, "UHD")]),
-        (.denoise, "Reduce image noise", [(0, "Off"), (1, "Weak"), (2, "Strong")]),
-        (.deflicker, "Remove flicker", [(0, "Off"), (1, "On")]),
-        (.interpolate, "Optical flow", [(0, "Off"), (30, "30 fps"), (50, "50 fps"), (60, "60 fps")]),
-    ]
-
     var body: some View {
         let _ = model.edits
-        let levels = model.copyLevels(clip)
-        PanelFrame(title: "Enhance", close: close) {
-            if levels == nil {
-                OnlyVideo(what: "enhanced")
-            } else if let work = model.ai, work.clip == clip || work.tool == "Download" {
+        let flicker = model.flickerOf(clip)
+        PanelFrame(title: "Remove flicker", close: close) {
+            if let flicker, flicker.madeElsewhere {
+                MadeElsewhere(on: flicker.level != 0)
+            } else if flicker == nil {
+                OnlyVideo(what: "cleared of flicker")
+            } else if let work = model.ai, work.clip == clip {
                 AIProgressRow(model: model, work: work)
-            } else if let levels {
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(Self.rows, id: \.1) { tool, name, choices in
-                        Text(name).font(.caption).foregroundStyle(.white.opacity(0.7))
-                        AIChoices(choices: choices, chosen: level(levels, tool)) {
-                            model.setCopyLevel(clip, tool, $0)
-                        }
-                    }
+            } else {
+                AIChoices(choices: [(Int64(0), "Off"), (1, "On")], chosen: flicker?.level) {
+                    model.setDeflicker(clip, $0)
                 }
             }
-        }
-    }
-
-    private func level(_ levels: CopyLevels, _ tool: CopyTool) -> Int64 {
-        switch tool {
-        case .enhance: levels.enhance
-        case .denoise: levels.denoise
-        case .deflicker: levels.deflicker
-        case .interpolate: levels.interpolate
         }
     }
 }
 
-/// Relight: a light from the clip's guessed depth, and its strength. The
-/// first light on a clip guesses its depth, which shows here with a Stop.
-struct RelightPanel: View {
-    let model: EditorModel
-    let clip: String
-    let close: () -> Void
-    @State private var strength = 0.8
-
-    private static let presets = relightPresets()
+/// A clip whose other enhancements were made on a computer: the phone keeps
+/// them and its copy, and says where they can be changed.
+private struct MadeElsewhere: View {
+    let on: Bool
 
     var body: some View {
-        let _ = model.edits
-        let light = model.relightOf(clip)
-        let video = model.copyLevels(clip) != nil
-        PanelFrame(title: "Relight", close: close) {
-            if !video {
-                OnlyVideo(what: "relit")
-            } else if let work = model.ai, work.clip == clip || work.tool == "Download" {
-                AIProgressRow(model: model, work: work)
-            } else {
-                VStack(spacing: 12) {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            preset("", "None", light == nil)
-                            ForEach(Self.presets, id: \.id) { item in
-                                preset(item.id, item.name, light?.preset == item.id)
-                            }
-                        }
-                    }
-                    if let light {
-                        HStack {
-                            Text("Strength").font(.caption)
-                            Slider(value: $strength, in: 0...1) { editing in
-                                if !editing { model.relight(clip, light.preset, strength) }
-                            }
-                            .tint(Palette.accent)
-                        }
-                        .onAppear { strength = light.strength }
-                    }
-                }
-            }
+        VStack(alignment: .leading, spacing: 6) {
+            Text(on ? "On" : "Off").font(.headline).foregroundStyle(.white)
+            Text("This clip's other enhancements were made on a computer and can be changed there.")
+                .font(.footnote)
+                .foregroundStyle(.white.opacity(0.6))
         }
-    }
-
-    private func preset(_ id: String, _ name: String, _ on: Bool) -> some View {
-        Button {
-            if !on { model.relight(clip, id, strength) }
-        } label: {
-            Text(name)
-                .font(.footnote.weight(on ? .semibold : .regular))
-                .padding(.horizontal, 12)
-                .frame(minHeight: 34)
-                .background(
-                    on ? Palette.accent.opacity(0.25) : Color(white: 0.18),
-                    in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(on ? Palette.accent : .clear))
-        }
-        .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 
@@ -182,7 +117,7 @@ struct ReframePanel: View {
     var body: some View {
         let _ = model.edits
         let reframe = model.reframeOf(clip)
-        let video = model.copyLevels(clip) != nil
+        let video = model.flickerOf(clip) != nil
         PanelFrame(title: "Auto reframe", close: close) {
             if !video {
                 OnlyVideo(what: "reframed")

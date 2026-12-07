@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use cutlass_model::TimeRange;
 
 use crate::StoreError;
-use crate::enhance::{copy_file, find_any, source_stems};
+use crate::enhance::{copy_file, find_copy, source_stems};
 use crate::matte::remove_made_but;
 
 const REMOVED_DIR: &str = "video_removed";
@@ -47,7 +47,7 @@ pub fn removed_file(
     key: &RemoveKey,
     range: &TimeRange,
 ) -> Result<PathBuf, StoreError> {
-    copy_file(project, &key.stems(project)?[0], REMOVED_DIR, range)
+    copy_file(project, &key.stems(project)?, REMOVED_DIR, range)
 }
 
 /// The shortest filled video made as `key` says whose stretch covers
@@ -59,7 +59,7 @@ pub fn find_removed(
     key: &RemoveKey,
     range: &TimeRange,
 ) -> Option<(PathBuf, TimeRange)> {
-    find_any(project, &key.stems(project).ok()?, REMOVED_DIR, range)
+    find_copy(project, &key.stems(project).ok()?, REMOVED_DIR, range)
 }
 
 /// Remove every filled video in the project at `project` but those in

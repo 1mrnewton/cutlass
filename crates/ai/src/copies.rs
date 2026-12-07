@@ -15,7 +15,7 @@ use cutlass_model::{Algorithm, Draft, MaterialRef, MotionBlur, SegmentId, TrackA
 use cutlass_store::find_enhanced;
 use cutlass_vision::{Compute, CopyModels, Denoiser, Enhancer, Interpolator, enhance_clip};
 
-use crate::{AiModel, Job, JobError, LOADING, ModelDirs, PROCESSING, need};
+use crate::{AiModel, Device, Job, JobError, LOADING, ModelDirs, PROCESSING, need};
 
 /// A clip's levels: Enhance quality, Reduce image noise, Remove flicker,
 /// the Optical flow frame rate and Motion blur.
@@ -29,6 +29,31 @@ pub struct ClipLevels {
 }
 
 impl ClipLevels {
+    /// The models a copy at these levels loads.
+    #[must_use]
+    pub fn models(&self) -> Vec<AiModel> {
+        let mut models = Vec::new();
+        if self.enhance > 0 {
+            models.push(AiModel::Enhance);
+        }
+        if self.denoise > 0 {
+            models.push(AiModel::Denoise);
+        }
+        if self.interpolate > 0 || self.motion_blur.is_some() {
+            models.push(AiModel::Interpolate);
+        }
+        models
+    }
+
+    /// Whether these levels were set with tools `device` does not offer,
+    /// so a copy at them cannot be made there: a clip enhanced on a
+    /// computer keeps its levels and its copy on a phone, which leaves
+    /// them, and its Remove flicker, as they are.
+    #[must_use]
+    pub fn made_elsewhere(&self, device: Device) -> bool {
+        self.models().into_iter().any(|model| !device.loads(model))
+    }
+
     /// The levels as an ask reads them.
     #[must_use]
     pub fn copy(&self) -> CopyLevels<'_> {
@@ -236,6 +261,33 @@ mod tests {
         };
         assert!(on.any());
         assert!(copy_models(&[]).is_empty());
+    }
+
+    #[test]
+    fn levels_a_phone_cannot_make_were_made_elsewhere() {
+        let flicker = ClipLevels {
+            deflicker: 1,
+            ..ClipLevels::default()
+        };
+        assert!(flicker.models().is_empty());
+        assert!(!flicker.made_elsewhere(Device::Phone));
+        let denoised = ClipLevels {
+            denoise: 1,
+            ..flicker
+        };
+        assert_eq!(denoised.models(), [AiModel::Denoise]);
+        assert!(denoised.made_elsewhere(Device::Phone));
+        assert!(!denoised.made_elsewhere(Device::Desktop));
+        let blurred = ClipLevels {
+            motion_blur: Some(MotionBlur {
+                blur: 0.5,
+                blend: 0.0,
+                direction: MotionBlur::BOTH,
+                times: 4,
+            }),
+            ..ClipLevels::default()
+        };
+        assert_eq!(blurred.models(), [AiModel::Interpolate]);
     }
 
     #[test]

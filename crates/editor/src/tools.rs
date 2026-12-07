@@ -105,11 +105,8 @@ pub enum ToolId {
     AiRemove,
     /// Follow a face, body, hand or picked region of the video underneath.
     Tracking,
-    /// Enhance quality, Reduce image noise, Remove flicker and Optical
-    /// flow, on a video.
-    Enhance,
-    /// Light a video from its guessed depth.
-    Relight,
+    /// Remove flicker from a video.
+    Deflicker,
     /// Cut a video to another shape around its subject.
     AutoReframe,
     /// Mark a sound's beats.
@@ -189,8 +186,7 @@ const MAIN_CLIP: &[Tool] = &[
     ready(T::Fade, "Fade"),
     ready(T::Reverse, "Reverse"),
     ready(T::Stabilize, "Stabilize"),
-    ready(T::Enhance, "Enhance"),
-    ready(T::Relight, "Relight"),
+    ready(T::Deflicker, "Remove flicker"),
     ready(T::AutoReframe, "Auto reframe"),
     ready(T::Freeze, "Freeze"),
     ready(T::ExtractAudio, "Extract audio"),
@@ -225,8 +221,7 @@ const OVERLAY_CLIP: &[Tool] = &[
     ready(T::Fade, "Fade"),
     ready(T::Reverse, "Reverse"),
     ready(T::Stabilize, "Stabilize"),
-    ready(T::Enhance, "Enhance"),
-    ready(T::Relight, "Relight"),
+    ready(T::Deflicker, "Remove flicker"),
     ready(T::AutoReframe, "Auto reframe"),
     ready(T::Filters, "Filters"),
     ready(T::Adjust, "Adjust"),

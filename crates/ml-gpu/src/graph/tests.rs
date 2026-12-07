@@ -1508,6 +1508,34 @@ fn a_graph_uses_again_at_once_what_only_its_own_work_holds() {
     assert!(pool.take(size, two).is_some());
 }
 
+#[test]
+fn releasing_frees_what_the_pool_keeps_and_not_what_waits() {
+    let Some(gpu) = gpu() else { return };
+    let pool = super::Pool::default();
+    let size = 1 << 20;
+    let buffer = || {
+        gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        })
+    };
+    pool.give(buffer());
+    pool.give(buffer());
+    assert_eq!(pool.release(), 2 * size);
+    assert!(pool.take(size, pool.graph()).is_none());
+    // A buffer still waiting on open work is not freed, and is kept once
+    // that work is submitted.
+    let one = pool.graph();
+    pool.opened(one);
+    pool.give(buffer());
+    assert_eq!(pool.release(), 0);
+    pool.submitted(one);
+    assert!(pool.take(size, pool.graph()).is_some());
+    assert_eq!(pool.release(), 0);
+}
+
 /// How fast the convolutions of LaMa's generator run on a 312 by 512
 /// picture: its 3x3 layers over 512 channels on the 39 by 64 map, one of
 /// its 1x1s there, and its first layer and a stride-2 one at full and half
@@ -1598,7 +1626,7 @@ fn one_a_is_used_for_every_b() {
 }
 
 #[test]
-fn letting_go_frees_the_kept_buffers_and_the_next_run_makes_its_own() {
+fn releasing_frees_the_kept_buffers_and_the_next_run_makes_its_own() {
     let Some(gpu) = gpu() else { return };
     let shape = Shape::rows(1, 1 << 19);
     let ones = vec![1.0; 1 << 19];
@@ -1610,7 +1638,7 @@ fn letting_go_frees_the_kept_buffers_and_the_next_run_makes_its_own() {
     };
     assert!(run().iter().all(|&v| v == 2.0));
     assert!(gpu.pool.kept() > 0, "a finished run keeps its buffers");
-    let freed = gpu.let_go_of_kept();
+    let freed = gpu.pool.release();
     assert!(freed > 0);
     assert_eq!(gpu.pool.kept(), 0);
     assert!(run().iter().all(|&v| v == 2.0));

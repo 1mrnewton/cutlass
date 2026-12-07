@@ -131,6 +131,8 @@ sealed interface Panel {
     data object RemoveBg : Panel
     data object AiRemove : Panel
     data object Tracking : Panel
+    data object Deflicker : Panel
+    data object Reframe : Panel
     data object ClipEffects : Panel
     data object EffectSettings : Panel
     data object Transitions : Panel
@@ -201,6 +203,9 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
     if (Bench.on) {
         val view = LocalView.current
         LaunchedEffect(model) { Bench.run(model, view) { panel = it } }
+    }
+    if (AIBench.on) {
+        LaunchedEffect(model) { AIBench.run(model) }
     }
     // System back steps out one layer at a time: the open panel, then the
     // selection, then a sub bar. Only then does it leave for the projects.
@@ -345,6 +350,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
         }
         Column(Modifier.align(Alignment.TopCenter), horizontalAlignment = Alignment.CenterHorizontally) {
             SpeechBanner(model)
+            AIBanner(model)
             NoticeBanner(model, Modifier)
         }
     }
@@ -354,6 +360,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
     if (model.askSpeechModel) {
         SpeechModelQuestion(model)
     }
+    AIModelQuestion(model)
     if (exporting) {
         ExportSheet(model = model, name = project.name, onDismiss = { exporting = false })
     }
@@ -612,6 +619,8 @@ private fun Bottom(
             panel == Panel.RemoveBg && selection != null -> key(selection.id) { RemoveBgPanel(model, selection.id, done) }
             panel == Panel.AiRemove && selection != null -> key(selection.id) { AiRemovePanel(model, selection.id, done) }
             panel == Panel.Tracking && selection != null -> key(selection.id) { TrackingPanel(model, selection.id, done) }
+            panel == Panel.Deflicker && selection != null -> key(selection.id) { DeflickerPanel(model, selection.id, done) }
+            panel == Panel.Reframe && selection != null -> key(selection.id) { ReframePanel(model, selection.id, done) }
             panel == Panel.ClipEffects && selection != null -> key(selection.id) {
                 EffectsPanel(model, done, title = "Effects", pick = model::addClipEffect)
             }
@@ -705,6 +714,9 @@ private fun useTool(
             model.pause()
             setPanel(Panel.Tracking)
         }
+        ToolKind.DEFLICKER -> setPanel(Panel.Deflicker)
+        ToolKind.AUTO_REFRAME -> setPanel(Panel.Reframe)
+        ToolKind.AUTO_BEATS -> model.autoBeats()
         ToolKind.ADD_OVERLAY -> pick(Pick.OVERLAY)
         ToolKind.IMPORT_SOUND -> pick(Pick.SOUND)
         ToolKind.VIDEO_EFFECTS -> setPanel(Panel.Effects)
@@ -881,8 +893,7 @@ val ToolKind.icon: String
         ToolKind.REMOVE_BG -> "removeBg"
         ToolKind.AI_REMOVE -> "aiRemove"
         ToolKind.TRACKING -> "tracking"
-        ToolKind.ENHANCE -> "enhance"
-        ToolKind.RELIGHT -> "relight"
+        ToolKind.DEFLICKER -> "deflicker"
         ToolKind.AUTO_REFRAME -> "autoReframe"
         ToolKind.AUTO_BEATS -> "autoBeats"
         ToolKind.TEMPLATE, ToolKind.TEMPLATE_MARK -> "templates"

@@ -381,7 +381,7 @@ impl PhonePickJob {
         // The GPU's kept buffers go back to the phone before and after:
         // what an earlier job kept, and this one's, would otherwise stay
         // (up to 2 GB), and a full-size photo, or the next job, needs it.
-        let_go_of_gpu_memory();
+        release_gpu_memory();
         let made = match &self.making {
             Making::Matte(ask) => cutlass_picks::jobs::make_matte(
                 &dir(phone_auto(ask.still)),
@@ -417,7 +417,7 @@ impl PhonePickJob {
                 progress,
             ),
         };
-        let_go_of_gpu_memory();
+        release_gpu_memory();
         made.map(|_| ()).map_err(|stopped| match stopped {
             None => refused("stopped"),
             Some(reason) if self.removes() => {
@@ -433,10 +433,10 @@ impl PhonePickJob {
 }
 
 /// Frees the GPU's kept buffers, saying how much went.
-fn let_go_of_gpu_memory() {
-    let freed = cutlass_vision::let_go_of_gpu_memory();
+fn release_gpu_memory() {
+    let freed = cutlass_vision::release_gpu_memory();
     if freed > 0 {
-        cutlass_logger::info!("picks: the GPU let {} MB go", freed >> 20);
+        cutlass_logger::info!("picks: freed {} MB the models kept on the GPU", freed >> 20);
     }
 }
 

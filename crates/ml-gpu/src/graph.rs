@@ -90,16 +90,20 @@ impl Pool {
         Some(free.waiting.remove(at).1)
     }
 
-    /// Frees every buffer kept to be used again. Those still waiting on
-    /// unsubmitted work stay until it is submitted, then are kept again.
-    pub(crate) fn let_go(&self) {
-        if let Ok(mut free) = self.free.lock() {
-            free.sizes.clear();
-            free.bytes = 0;
-        }
+    /// Frees every buffer kept; those still waiting on unsubmitted work
+    /// stay until it is submitted. Returns the bytes freed.
+    pub(crate) fn release(&self) -> u64 {
+        let Ok(mut free) = self.free.lock() else {
+            return 0;
+        };
+        let bytes = free.bytes;
+        free.sizes.clear();
+        free.bytes = 0;
+        bytes
     }
 
     /// The bytes of the buffers kept to be used again.
+    #[cfg(test)]
     pub(crate) fn kept(&self) -> u64 {
         self.free.lock().map_or(0, |free| free.bytes)
     }

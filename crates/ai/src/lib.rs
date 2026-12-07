@@ -19,9 +19,11 @@ pub mod bench;
 pub mod copies;
 pub mod depth;
 pub mod models;
+pub mod tools;
 pub mod trust;
 
 pub use models::AiModel;
+pub use tools::{AiTool, Device};
 pub use trust::phone_compute;
 
 /// The stage a job is in, as the apps show it.

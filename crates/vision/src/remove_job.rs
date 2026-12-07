@@ -764,7 +764,7 @@ pub fn remove_photo(
     let (rgb, soft, size) = follow_still(&mut frames, &stretch, model.as_mut(), ask)?;
     drop(model);
     drop(frames);
-    crate::device::let_go_of_gpu_memory();
+    crate::device::release_gpu_memory();
     let fill = fill().map_err(EnhanceJobError::Vision)?;
     finish_still(
         rgb,
@@ -810,7 +810,7 @@ fn follow_still(
             rgb: &rgb,
         };
         let alpha = crate::matte_job::prompted_step(follower, &image, Some(prompt), 0)?.alpha;
-        crate::device::let_go_of_gpu_memory();
+        crate::device::release_gpu_memory();
         return Ok((rgb, alpha, size));
     }
     let scale = f64::from(STILL_FOLLOW_SIDE) / f64::from(longer);
@@ -828,7 +828,7 @@ fn follow_still(
     drop(small);
     // The follower is done with the photo: the GPU buffers it kept go
     // before the fill makes its own, a phone's memory being shared.
-    crate::device::let_go_of_gpu_memory();
+    crate::device::release_gpu_memory();
     let found = GrayImage::from_raw(sw, sh, matte.alpha).ok_or_else(|| lost(0))?;
     let soft = imageops::resize(&found, width, height, FilterType::Triangle).into_raw();
     Ok((photo.into_raw(), soft, size))

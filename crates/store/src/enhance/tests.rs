@@ -382,3 +382,52 @@ fn a_blurred_copy_has_its_own_name_and_one_only_blurred_its_own_folder() {
             .ends_with("Resources/video_motion_blur")
     );
 }
+
+#[test]
+fn a_project_keeps_its_copies_when_its_folder_moves() {
+    let (temp, key) = project();
+    let range = TimeRange::new(0, 1_000_000);
+    keep(&temp, &key, &range);
+    // As an iPhone moves an app's folder when the app is updated.
+    let moved = Temp::new();
+    let to = moved.0.join("Project");
+    fs::rename(&temp.0, &to).unwrap();
+    let key = EnhanceKey {
+        source: to.join("walk.mp4"),
+        ..key
+    };
+    let (file, held) = find_enhanced(&to, &key, &range).unwrap();
+    assert!(file.starts_with(to.canonicalize().unwrap()));
+    assert_eq!(held, range);
+    let _ = fs::rename(&to, &temp.0);
+}
+
+#[test]
+fn a_copy_named_by_the_whole_path_is_still_found() {
+    let (temp, key) = project();
+    let range = TimeRange::new(0, 1_000_000);
+    let folder = temp.0.join("Resources/video_enhance");
+    fs::create_dir_all(&folder).unwrap();
+    let old = folder.join(format!("{}-0-1000000.mp4", key.stem().unwrap()));
+    fs::write(&old, b"enhanced").unwrap();
+    assert_eq!(
+        find_enhanced(&temp.0, &key, &range).map(|f| f.0.file_name().map(ToOwned::to_owned)),
+        Some(old.file_name().map(ToOwned::to_owned))
+    );
+    // A new copy takes the name by the path from the project.
+    let new = enhanced_file(&temp.0, &key, &range).unwrap();
+    assert_ne!(new.file_name(), old.file_name());
+}
+
+#[test]
+fn a_source_outside_the_project_is_named_by_its_whole_path() {
+    let (temp, key) = project();
+    let outside = Temp::new();
+    let source = outside.0.join("walk.mp4");
+    fs::write(&source, b"a movie").unwrap();
+    let key = EnhanceKey { source, ..key };
+    assert_eq!(
+        source_stems(&temp.0, &key.source, &key.extra()).unwrap(),
+        vec![key.stem().unwrap()]
+    );
+}

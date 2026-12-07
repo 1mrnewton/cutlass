@@ -5,7 +5,9 @@
 //! done once and kept with the project; the window is planned from it at
 //! draw time, so another shape or setting needs no new search. A file is
 //! named by the source as it is on disk (path, size, last change), the
-//! model and the rate, so a changed source finds none.
+//! model and the rate, so a changed source finds none. A source inside the
+//! project is named by its path from the project's folder, as copies are
+//! (`enhance.rs`); files named by the whole path are still read.
 
 use std::fs::File;
 use std::io::Read;
@@ -62,8 +64,8 @@ struct Stored {
 }
 
 impl ReframeKey {
-    /// Where its path is kept, then where it was kept before (see
-    /// `source_stems`).
+    /// The files this key's path may be kept in, the one a new path is
+    /// written to first.
     fn files(&self, project: &Path) -> Result<Vec<PathBuf>, StoreError> {
         let mut bytes = b"reframe\0".to_vec();
         bytes.extend_from_slice(&self.range.start.0.to_le_bytes());
@@ -71,14 +73,10 @@ impl ReframeKey {
         bytes.extend_from_slice(self.model.as_bytes());
         bytes.push(0);
         bytes.extend_from_slice(&self.rate.to_bits().to_le_bytes());
+        let folder = project.join(RESOURCES_DIR).join(REFRAME_DIR);
         Ok(source_stems(project, &self.source, &bytes)?
             .into_iter()
-            .map(|stem| {
-                project
-                    .join(RESOURCES_DIR)
-                    .join(REFRAME_DIR)
-                    .join(format!("{stem}.json"))
-            })
+            .map(|stem| folder.join(format!("{stem}.json")))
             .collect())
     }
 }
@@ -93,7 +91,11 @@ pub fn save_subject_path(
     let project = project
         .canonicalize()
         .map_err(|error| io_error(project, error))?;
-    let file = key.files(&project)?.swap_remove(0);
+    let file = key
+        .files(&project)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| io_error(&project, std::io::ErrorKind::NotFound.into()))?;
     let subjects = path
         .subjects
         .iter()
@@ -131,6 +133,7 @@ pub fn load_subject_path(project: &Path, key: &ReframeKey) -> Option<SubjectPath
         .find_map(|file| load_from(&project, file))
 }
 
+/// The path kept in `file`, as [`load_subject_path`] reads it.
 fn load_from(project: &Path, file: &Path) -> Option<SubjectPath> {
     stay_inside(project, file).ok()?;
     let mut bytes = Vec::new();

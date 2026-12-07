@@ -1,5 +1,7 @@
-//! The AI tools for the phones: their models' downloads, and the tools
-//! themselves, each a slow job when the project lacks what the clip needs.
+//! The AI tools for the phones, Remove flicker, Auto reframe and Auto
+//! beats: their models' downloads, and the tools themselves, each a slow
+//! job when the project lacks what the clip needs. The heavier tools stay
+//! on the desktop (`cutlass_ffi`'s `ai` module says why).
 //! A job runs on the caller's thread (call it off the main thread) while the
 //! editor answers other calls; it lands its setting in one undo step, and a
 //! stopped job changes nothing.
@@ -7,20 +9,14 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use cutlass_ffi::{AiModel, CopyKind, PhoneAiJob, SegmentId};
+use cutlass_ffi::{AiDevice, AiModel, PhoneAiJob, SegmentId};
 
 use crate::{Editor, EditorError, open_home};
 
 /// A model the AI tools download.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum AiModelKind {
-    /// Enhance quality.
-    Enhance,
-    /// Reduce image noise.
-    Denoise,
-    /// Optical flow.
-    Interpolate,
-    /// Relight and Auto reframe.
+    /// Auto reframe.
     Depth,
     /// Auto beats.
     Beats,
@@ -29,81 +25,22 @@ pub enum AiModelKind {
 impl From<AiModelKind> for AiModel {
     fn from(kind: AiModelKind) -> Self {
         match kind {
-            AiModelKind::Enhance => Self::Enhance,
-            AiModelKind::Denoise => Self::Denoise,
-            AiModelKind::Interpolate => Self::Interpolate,
             AiModelKind::Depth => Self::Depth,
             AiModelKind::Beats => Self::Beats,
         }
     }
 }
 
-impl From<AiModel> for AiModelKind {
-    fn from(model: AiModel) -> Self {
-        match model {
-            AiModel::Enhance => Self::Enhance,
-            AiModel::Denoise => Self::Denoise,
-            AiModel::Interpolate => Self::Interpolate,
-            AiModel::Depth => Self::Depth,
-            AiModel::Beats => Self::Beats,
-        }
-    }
-}
-
-/// Which of a clip's copy levels a change sets.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
-pub enum CopyTool {
-    /// Enhance quality: 1 HD, 2 UHD.
-    Enhance,
-    /// Reduce image noise: 1 Weak, 2 Strong.
-    Denoise,
-    /// Remove flicker: 1.
-    Deflicker,
-    /// Optical flow: the frame rate, 30, 50 or 60.
-    Interpolate,
-}
-
-impl CopyTool {
-    const fn kind(self) -> CopyKind {
-        match self {
-            Self::Enhance => CopyKind::Enhance,
-            Self::Denoise => CopyKind::Denoise,
-            Self::Deflicker => CopyKind::Deflicker,
-            Self::Interpolate => CopyKind::Interpolate,
-        }
-    }
-
-    /// The model it loads, if any.
-    const fn model(self) -> Option<AiModelKind> {
-        match self {
-            Self::Enhance => Some(AiModelKind::Enhance),
-            Self::Denoise => Some(AiModelKind::Denoise),
-            Self::Deflicker => None,
-            Self::Interpolate => Some(AiModelKind::Interpolate),
-        }
-    }
-}
-
-/// A clip's copy levels, 0 where off.
+/// A clip's Remove flicker on a phone.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct CopyLevels {
-    pub enhance: i64,
-    pub denoise: i64,
-    pub deflicker: i64,
-    /// The Optical flow frame rate.
-    pub interpolate: i64,
-}
-
-/// A clip's light.
-#[derive(Clone, Debug, PartialEq, uniffi::Record)]
-pub struct ClipRelight {
-    pub preset: String,
-    /// 0 to 1.
-    pub strength: f64,
-    /// The Custom light's `#rrggbb`, empty for the preset's own.
-    pub color: String,
-    /// The Custom light's direction in degrees.
-    pub angle: f64,
+pub struct ClipFlicker {
+    /// 0 off, 1 on.
+    pub level: i64,
+    /// The clip's other enhancements were made on a computer: the phone
+    /// keeps them and their copy, and leaves Remove flicker as it is.
+    pub made_elsewhere: bool,
+    /// The copy the clip plays, when it has one in the project.
+    pub copy: Option<String>,
 }
 
 /// A clip's Auto reframe.
@@ -114,13 +51,6 @@ pub struct ClipReframe {
     pub stability: i64,
     /// 1 Fast, 2 Default, 3 Slow.
     pub speed: i64,
-}
-
-/// A Relight preset.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct RelightPresetInfo {
-    pub id: String,
-    pub name: String,
 }
 
 /// Hears an AI job or a model's download. `stage` names each step for the
@@ -172,14 +102,7 @@ pub fn ai_model_ready(root: String, model: AiModelKind) -> bool {
 #[uniffi::export]
 #[must_use]
 pub fn ai_model_question(model: AiModelKind) -> String {
-    AiModel::from(model).question()
-}
-
-/// The model a copy tool loads, nil for Remove flicker.
-#[uniffi::export]
-#[must_use]
-pub fn copy_tool_model(tool: CopyTool) -> Option<AiModelKind> {
-    tool.model()
+    AiModel::from(model).question(AiDevice::Phone)
 }
 
 /// Download `model` into the Cutlass folder at `root`. Slow: call it off
@@ -204,19 +127,6 @@ pub fn download_ai_model(
         },
     )?;
     Ok(())
-}
-
-/// The Relight presets, in the order the desktop lists them.
-#[uniffi::export]
-#[must_use]
-pub fn relight_presets() -> Vec<RelightPresetInfo> {
-    cutlass_ffi::relight_presets()
-        .into_iter()
-        .map(|(id, name)| RelightPresetInfo {
-            id: id.to_owned(),
-            name: name.to_owned(),
-        })
-        .collect()
 }
 
 /// The shapes Auto reframe offers, the project's own first.
@@ -293,7 +203,10 @@ impl Editor {
             .find(|model| !cutlass_ffi::ai_model_ready(&self.home, *model))
         {
             return Err(EditorError::Failed {
-                message: format!("the {} model is not on this phone", model.tools()),
+                message: format!(
+                    "the {} model is not on this phone",
+                    model.tools_on(AiDevice::Phone)
+                ),
             });
         }
         if !job.models().is_empty() {
@@ -311,59 +224,27 @@ impl Editor {
 
 #[uniffi::export]
 impl Editor {
-    /// The clip's copy levels; nil when it is not a video clip.
-    pub fn copy_levels(&self, clip_id: String) -> Result<Option<CopyLevels>, EditorError> {
-        let levels = self.run(move |host| host.copy_levels(&SegmentId::new(clip_id)))?;
-        Ok(levels.map(|levels| CopyLevels {
-            enhance: levels.enhance,
-            denoise: levels.denoise,
-            deflicker: levels.deflicker,
-            interpolate: levels.interpolate,
+    /// The clip's Remove flicker; nil when it is not a video clip.
+    pub fn flicker_of(&self, clip_id: String) -> Result<Option<ClipFlicker>, EditorError> {
+        let flicker = self.run(move |host| host.flicker_of(&SegmentId::new(clip_id)))?;
+        Ok(flicker.map(|flicker| ClipFlicker {
+            level: flicker.level,
+            made_elsewhere: flicker.made_elsewhere,
+            copy: flicker.copy.map(|path| path.to_string_lossy().into_owned()),
         }))
     }
 
-    /// Set the clip's `tool` level, or turn it off at 0: one undo step.
-    /// When the project lacks the clip's copy at its new levels, the copy
-    /// is made first, which is slow: call it off the main thread.
-    pub fn set_copy_level(
+    /// Turn Remove flicker on the clip on (1) or off (0): one undo step.
+    /// When the project lacks the clip's copy without flicker, the copy is
+    /// made first, which is slow: call it off the main thread.
+    pub fn set_deflicker(
         &self,
         clip_id: String,
-        tool: CopyTool,
         level: i64,
         progress: Arc<dyn AiProgress>,
     ) -> Result<(), EditorError> {
         let segment = SegmentId::new(clip_id);
-        let job = self.run(move |host| host.copying(&segment, tool.kind(), level))??;
-        self.run_ai(job, progress).map(drop)
-    }
-
-    /// The clip's light; nil when it is not relit.
-    pub fn relight_of(&self, clip_id: String) -> Result<Option<ClipRelight>, EditorError> {
-        let light = self.run(move |host| host.relight_of(&SegmentId::new(clip_id)))?;
-        Ok(light.map(|light| ClipRelight {
-            preset: light.preset,
-            strength: light.strength,
-            color: light.color,
-            angle: light.angle,
-        }))
-    }
-
-    /// Light the clip with `preset` (an id from `relight_presets`) at
-    /// `strength`, or turn it off with an empty preset: one undo step. The
-    /// clip's depth is guessed first when the project lacks it, which is
-    /// slow: call it off the main thread.
-    pub fn relight(
-        &self,
-        clip_id: String,
-        preset: String,
-        strength: f64,
-        color: String,
-        angle: f64,
-        progress: Arc<dyn AiProgress>,
-    ) -> Result<(), EditorError> {
-        let segment = SegmentId::new(clip_id);
-        let job =
-            self.run(move |host| host.relighting(&segment, &preset, strength, &color, angle))??;
+        let job = self.run(move |host| host.deflickering(&segment, level))??;
         self.run_ai(job, progress).map(drop)
     }
 
@@ -414,6 +295,30 @@ impl Editor {
     }
 }
 
+#[cfg(feature = "ai-test-levels")]
+#[uniffi::export]
+impl Editor {
+    /// Stand in for a computer: make the clip's copy with Reduce image
+    /// noise at `denoise`, a level a phone does not set, and store it. Only
+    /// in the phones' test builds (`ai-test-levels`). Downloads the noise
+    /// model first when the phone lacks it. Slow: call it off the main
+    /// thread.
+    pub fn test_denoise_as_a_computer(
+        &self,
+        clip_id: String,
+        denoise: i64,
+        progress: Arc<dyn AiProgress>,
+    ) -> Result<(), EditorError> {
+        if !cutlass_ffi::ai_model_ready(&self.home, AiModel::Denoise) {
+            progress.stage("Downloading".to_owned());
+            cutlass_ffi::download_ai_model(&self.home, AiModel::Denoise, &|| false, &|_| {})?;
+        }
+        let segment = SegmentId::new(clip_id);
+        let job = self.run(move |host| host.denoising_as_a_computer(&segment, denoise))??;
+        self.run_ai(Some(job), progress).map(drop)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -423,21 +328,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_model_crosses_both_ways_and_flicker_needs_none() {
-        for model in AiModel::ALL {
-            assert_eq!(AiModel::from(AiModelKind::from(model)), model);
-        }
-        assert_eq!(copy_tool_model(CopyTool::Deflicker), None);
-        assert_eq!(
-            copy_tool_model(CopyTool::Enhance),
-            Some(AiModelKind::Enhance)
-        );
-        assert!(ai_model_question(AiModelKind::Interpolate).contains("Optical flow"));
-        assert!(
-            relight_presets()
-                .iter()
-                .any(|preset| preset.id == "warm_key")
-        );
+    fn the_phones_models_are_the_reframe_and_beat_models() {
+        assert_eq!(AiModel::from(AiModelKind::Depth), AiModel::Depth);
+        assert_eq!(AiModel::from(AiModelKind::Beats), AiModel::Beats);
+        assert!(ai_model_question(AiModelKind::Beats).contains("Auto beats"));
+        // A phone names only the tools it has.
+        assert!(ai_model_question(AiModelKind::Depth).starts_with("Auto reframe needs"));
         assert_eq!(
             reframe_ratios().first().map(String::as_str),
             Some("original")

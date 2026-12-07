@@ -164,41 +164,18 @@ extension EditorModel {
 
     // MARK: The tools
 
-    /// The clip's copy levels; nil for a clip that is not a video.
-    func copyLevels(_ clip: String) -> CopyLevels? {
-        reading("copyLevels:" + clip, or: nil) { try $0.copyLevels(clipId: clip) }
+    /// The clip's Remove flicker: its level, 0 or 1, and whether its other
+    /// enhancements were made on a computer; nil for a clip that is not a
+    /// video.
+    func flickerOf(_ clip: String) -> ClipFlicker? {
+        reading("flicker:" + clip, or: nil) { try $0.flickerOf(clipId: clip) }
     }
 
-    /// Set the clip's Enhance quality, Reduce image noise, Remove flicker or
-    /// Optical flow level, making its copy first when the project lacks it.
-    func setCopyLevel(_ clip: String, _ tool: CopyTool, _ level: Int64) {
-        let needs = level > 0 ? [copyToolModel(tool: tool)].compactMap { $0 } : []
-        runAI(copyToolName(tool), clip: clip, needs: needs) { editor, listener in
-            try editor.setCopyLevel(clipId: clip, tool: tool, level: level, progress: listener)
-            return 0
-        }
-    }
-
-    func copyToolName(_ tool: CopyTool) -> String {
-        switch tool {
-        case .enhance: "Enhance quality"
-        case .denoise: "Reduce image noise"
-        case .deflicker: "Remove flicker"
-        case .interpolate: "Optical flow"
-        }
-    }
-
-    /// The clip's light; nil when it is not relit.
-    func relightOf(_ clip: String) -> ClipRelight? {
-        reading("relight:" + clip, or: nil) { try $0.relightOf(clipId: clip) }
-    }
-
-    /// Light the clip with `preset` at `strength`, or turn it off with "".
-    func relight(_ clip: String, _ preset: String, _ strength: Double) {
-        runAI("Relight", clip: clip, needs: preset.isEmpty ? [] : [.depth]) { editor, listener in
-            try editor.relight(
-                clipId: clip, preset: preset, strength: strength, color: "", angle: 135,
-                progress: listener)
+    /// Turn Remove flicker on (1) or off (0), making the clip's copy first
+    /// when the project lacks it.
+    func setDeflicker(_ clip: String, _ level: Int64) {
+        runAI("Remove flicker", clip: clip, needs: []) { editor, listener in
+            try editor.setDeflicker(clipId: clip, level: level, progress: listener)
             return 0
         }
     }

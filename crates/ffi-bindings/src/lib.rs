@@ -1442,8 +1442,7 @@ pub enum ToolKind {
     RemoveBg,
     AiRemove,
     Tracking,
-    Enhance,
-    Relight,
+    Deflicker,
     AutoReframe,
     AutoBeats,
     Template,
@@ -1579,8 +1578,7 @@ fn tool_kind(id: cutlass_ffi::ToolId) -> ToolKind {
         T::RemoveBg => ToolKind::RemoveBg,
         T::AiRemove => ToolKind::AiRemove,
         T::Tracking => ToolKind::Tracking,
-        T::Enhance => ToolKind::Enhance,
-        T::Relight => ToolKind::Relight,
+        T::Deflicker => ToolKind::Deflicker,
         T::AutoReframe => ToolKind::AutoReframe,
         T::AutoBeats => ToolKind::AutoBeats,
         T::Template => ToolKind::Template,
@@ -3989,6 +3987,24 @@ mod tests {
             root.iter()
                 .any(|tool| tool.kind == ToolKind::Audio && tool.opens == Some(ToolBar::Audio))
         );
+    }
+
+    #[test]
+    fn the_phone_bars_offer_exactly_the_phones_ai_tools() {
+        use super::{ToolBar, tool_bar};
+        use cutlass_ffi::{AiDevice, AiTool};
+        let labels: Vec<String> = [ToolBar::MainClip, ToolBar::OverlayClip, ToolBar::AudioClip]
+            .into_iter()
+            .flat_map(tool_bar)
+            .map(|tool| tool.label)
+            .collect();
+        for tool in AiTool::ALL {
+            assert_eq!(
+                labels.iter().any(|label| label == tool.name()),
+                AiDevice::Phone.offers(tool),
+                "{tool:?}"
+            );
+        }
     }
 
     #[test]

@@ -10,6 +10,8 @@
 use std::path::{Path, PathBuf};
 
 use cutlass_download::{ModelFile, fetch_model};
+
+use crate::tools::{Device, listed};
 use cutlass_vision::{
     BEATS_WEIGHTS, DENOISE_WEIGHTS, DEPTH_WEIGHTS, ENHANCE_WEIGHTS, INTERPOLATE_ARCHIVE,
     INTERPOLATE_WEIGHTS,
@@ -118,16 +120,23 @@ impl AiModel {
         }
     }
 
-    /// The tools that use it, as the user knows them.
+    /// The tools that use it on the desktop, as the user knows them.
     #[must_use]
-    pub const fn tools(self) -> &'static str {
-        match self {
-            Self::Enhance => "Enhance quality",
-            Self::Denoise => "Reduce image noise",
-            Self::Interpolate => "Optical flow",
-            Self::Depth => "Relight and Auto reframe",
-            Self::Beats => "Auto beats",
-        }
+    pub fn tools(self) -> String {
+        self.tools_on(Device::Desktop)
+    }
+
+    /// The tools that use it on `device`, as the user knows them: a phone
+    /// names only the tools it has.
+    #[must_use]
+    pub fn tools_on(self, device: Device) -> String {
+        let names: Vec<&str> = device
+            .tools()
+            .iter()
+            .filter(|tool| tool.model() == Some(self))
+            .map(|tool| tool.name())
+            .collect();
+        listed(&names)
     }
 
     /// Its folder in the `Models` folder `models`.
@@ -142,13 +151,13 @@ impl AiModel {
         self.dir(models).join(self.weights()).is_file()
     }
 
-    /// What to ask before it downloads.
+    /// What to ask on `device` before it downloads.
     #[must_use]
-    pub fn question(self) -> String {
+    pub fn question(self, device: Device) -> String {
         let megabytes = self.download().bytes.div_ceil(1_000_000);
         format!(
             "{} needs a model of {megabytes} MB. Download it now? It is kept on this device.",
-            self.tools()
+            self.tools_on(device)
         )
     }
 
@@ -230,11 +239,24 @@ mod tests {
     #[test]
     fn the_question_names_the_tool_and_its_size() {
         assert_eq!(
-            AiModel::Depth.question(),
+            AiModel::Depth.question(Device::Desktop),
             "Relight and Auto reframe needs a model of 100 MB. Download it now? \
              It is kept on this device."
         );
-        assert!(AiModel::Enhance.question().contains("5 MB"));
+        assert_eq!(
+            AiModel::Depth.question(Device::Phone),
+            "Auto reframe needs a model of 100 MB. Download it now? \
+             It is kept on this device."
+        );
+        assert!(
+            AiModel::Enhance
+                .question(Device::Desktop)
+                .contains("Enhance quality needs a model of 5 MB")
+        );
+        // Every model is named by some tool on the desktop.
+        for model in AiModel::ALL {
+            assert!(!model.tools().is_empty(), "{model:?}");
+        }
     }
 
     /// Downloads every model from its source and checks it loads: run with

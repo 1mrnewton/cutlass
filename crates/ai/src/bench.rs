@@ -151,6 +151,7 @@ pub fn time_model(
         }
     }
     let first = times.remove(0);
+    cutlass_vision::release_gpu_memory();
     Ok(ModelTimes {
         model,
         compute,

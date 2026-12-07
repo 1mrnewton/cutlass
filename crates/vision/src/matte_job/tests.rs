@@ -790,7 +790,9 @@ fn a_followers_unsure_greys_are_cut_at_half() {
 /// The follower through two seconds of a real clip, as a phone's Custom
 /// removal runs it: how long the whole job takes a frame, and how much of
 /// that is reading the frames. `CUTLASS_FOLLOW_AT` sets the follower's
-/// `side/recent` (`1024/6` if unset).
+/// `side/recent` (`1024/6` if unset), and `CUTLASS_FOLLOW_HALF=1` runs it
+/// in 16-bit floats; it says how long each tenth took, to show a run
+/// slowing as it goes.
 #[test]
 #[ignore = "reads a real clip and runs the real model"]
 fn the_follower_follows_a_real_clip() {
@@ -850,18 +852,26 @@ fn the_follower_follows_a_real_clip() {
         read_rgb(&mut frames, k).unwrap();
     }
     let reading = started.elapsed();
+    let half = std::env::var("CUTLASS_FOLLOW_HALF").is_ok_and(|on| on == "1");
     let mut follower =
-        crate::FollowModel::load_sized(&weights, crate::Compute::Gpu, side, recent, false).unwrap();
+        crate::FollowModel::load_sized(&weights, crate::Compute::Gpu, side, recent, half).unwrap();
     let started = std::time::Instant::now();
+    let mut tenths = Vec::new();
     follow_clip(
         &readers(),
         &encoders(),
         &mut follower,
         &ask,
         &temp.0,
-        &mut |_| true,
+        &mut |done| {
+            if done * 10.0 >= (tenths.len() + 1) as f32 {
+                tenths.push(started.elapsed().as_millis());
+            }
+            true
+        },
     )
     .unwrap();
+    eprintln!("tenths done at {tenths:?} ms");
     let took = started.elapsed();
     eprintln!(
         "follow {side}/{recent}: {count} frames in {took:.2?}, {:.0} ms a frame; opening and \

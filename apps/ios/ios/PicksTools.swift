@@ -28,6 +28,9 @@ struct PicksAsk {
 @Observable
 final class PicksState {
     var finger: PickFinger?
+    /// Whether this phone has been timed following a video, which decides
+    /// whether Custom removal is offered on one.
+    var followTimed = false
     /// New taps and strokes keep (add to) or take out.
     var keep = true
     /// Painting finds the edge of what the brush touches.
@@ -76,7 +79,7 @@ extension EditorModel {
 
     /// The clip's Remove BG; nil for a clip that cannot take it.
     func removeBgState(_ clip: String) -> RemoveBgState? {
-        reading("removeBg:" + clip, or: nil) { try $0.removeBgState(clipId: clip) }
+        reading("removeBg:" + clip, also: picks.followTimed, or: nil) { try $0.removeBgState(clipId: clip) }
     }
 
     /// The clip's AI remove; nil for a clip that is not a video.

@@ -54,6 +54,7 @@ import uniffi.cutlass_ffi_bindings.PickTap
 import uniffi.cutlass_ffi_bindings.PickTarget
 import uniffi.cutlass_ffi_bindings.RemoveBgState
 import uniffi.cutlass_ffi_bindings.downloadPickModels
+import uniffi.cutlass_ffi_bindings.pickFollowMs
 import uniffi.cutlass_ffi_bindings.pickModelsQuestion
 import uniffi.cutlass_ffi_bindings.pickModelsReady
 
@@ -98,6 +99,8 @@ class PicksState {
     var box by mutableStateOf<CanvasRect?>(null)
     var finding by mutableStateOf(false)
     var ask by mutableStateOf<PicksAsk?>(null)
+    /** Whether this phone has been timed following a video, which decides whether Custom removal is offered on one. */
+    var followTimed by mutableStateOf(false)
     var work by mutableStateOf<PicksWork?>(null)
     internal var stop: AtomicBoolean? = null
 
@@ -129,7 +132,7 @@ private val picksScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 // Reading
 
 fun EditorModel.removeBgState(clip: String): RemoveBgState? =
-    reading("removeBg:$clip", fallback = null) { it.removeBgState(clip) }
+    reading("removeBg:$clip", also = picks.followTimed, fallback = null) { it.removeBgState(clip) }
 
 fun EditorModel.aiRemoveState(clip: String): AiRemoveState? =
     reading("aiRemove:$clip", fallback = null) { it.aiRemoveState(clip) }
@@ -141,6 +144,17 @@ fun EditorModel.followState(item: String): FollowState? =
 private fun EditorModel.reload() = edit(save = false) {}
 
 // Models and jobs
+
+/**
+ * Times this phone following a video the first time Remove BG opens with the follower here (a few
+ * seconds, off the main thread), so Custom is offered only where it can follow one.
+ */
+suspend fun EditorModel.timeFollowing() {
+    if (picks.followTimed) return
+    val root = Places.root
+    withContext(Dispatchers.Default) { pickFollowMs(root) }
+    picks.followTimed = true
+}
 
 /** Run `then` once `feature`'s models are on the phone, asking before they download. */
 fun EditorModel.withPickModels(feature: PickFeature, then: () -> Unit) {

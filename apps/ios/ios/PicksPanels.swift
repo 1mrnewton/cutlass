@@ -152,7 +152,8 @@ struct RemoveBgPanel: View {
             } else if let state {
                 VStack(spacing: 12) {
                     AIChoices(
-                        // Custom follows a video only on a phone quick enough for it.
+                        // Custom follows a video only on a phone quick enough for it
+                        // (timed once, as the panel first opens).
                         choices: [(RemoveBgMode.off, "Off"), (.auto, "Auto")]
                             + (state.customOffered || state.mode == .custom ? [(.custom, "Custom")] : []),
                         chosen: model.picks.finger != nil ? .custom : state.mode
@@ -187,6 +188,17 @@ struct RemoveBgPanel: View {
                 }
             }
         }
+        .task { await timeFollowing() }
+    }
+
+    /// Times this phone following a video the first time the panel opens
+    /// with the follower here (a few seconds, off the main thread), so
+    /// Custom is offered only where it can follow one.
+    private func timeFollowing() async {
+        guard !model.picks.followTimed else { return }
+        let root = Places.root
+        _ = await Task.detached { pickFollowMs(root: root) }.value
+        model.picks.followTimed = true
     }
 
     private func done() {

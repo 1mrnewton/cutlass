@@ -233,6 +233,7 @@ fun RemoveBgPanel(model: EditorModel, clip: String, done: () -> Unit) {
         picks.reset()
         done()
     }
+    LaunchedEffect(Unit) { model.timeFollowing() }
     PanelFrame(title = "Remove BG", close = close) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             when {

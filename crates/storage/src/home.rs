@@ -30,6 +30,7 @@ const COLOUR_PRESETS: &str = "colour.json";
 const EFFECT_PRESETS: &str = "Effects";
 const FONTS: &str = "Fonts";
 const STICKERS: &str = "Stickers";
+const CONTENT: &str = "Content";
 const ASSISTANT: &str = "Assistant";
 const NOTES: &str = "notes.md";
 
@@ -214,6 +215,13 @@ impl Home {
         self.root.join(FONTS)
     }
 
+    /// What was downloaded from Cutlass's content: the last index that
+    /// checked, and each sticker set.
+    #[must_use]
+    pub fn content(&self) -> PathBuf {
+        self.root.join(CONTENT)
+    }
+
     /// The stickers the person imports for every project, one file each.
     /// The folder is made when the first is imported.
     #[must_use]
@@ -354,6 +362,7 @@ mod tests {
         assert_eq!(home.effect_presets(), root.join("Presets").join("Effects"));
         assert_eq!(home.fonts(), root.join("Fonts"));
         assert_eq!(home.stickers(), root.join("Stickers"));
+        assert_eq!(home.content(), root.join("Content"));
         assert_eq!(home.templates(), root.join("Templates"));
     }
 

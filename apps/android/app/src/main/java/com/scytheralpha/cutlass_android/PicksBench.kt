@@ -30,7 +30,7 @@ import uniffi.cutlass_ffi_bindings.setPicksOnCpu
  * the project "AI test picks", brings in `picks/picks-clip.mp4` from the
  * app's external files when it has no clip yet, and runs each step named
  * (joined by commas) through the same calls the panels make: `cpu`,
- * `download`, `bench`, `select`, `auto`, `custom`, `remove`, `photo`, `photoauto`, `followbench`, `track`
+ * `download`, `bench`, `select`, `auto`, `custom`, `custom2`, `remove`, `photo`, `photoauto`, `followbench`, `track`
  * and `off`, as the iPhone's. `photo` brings in `picks/picks-photo.jpg` after
  * the video and AI removes what a tap in its middle picks, on the GPU, then
  * on the CPU with a new grow, timing each. Every line goes to the `cutlass-picks` log tag. It does
@@ -107,6 +107,8 @@ object PicksBench {
                     say("remove bg: ${state(model, video)}")
                 }
                 "custom" -> pick(model, video, middle, PickTarget.KEEP)
+                // Another object (the boy on the right), so a matte made before is not reused.
+                "custom2" -> pick(model, video, Offset(middle.x * 1.6f, middle.y * 1.2f), PickTarget.KEEP, label = "custom2")
                 "remove" -> pick(model, video, middle, PickTarget.REMOVE)
                 "photo" -> photo(model, video, middle)
                 "photoauto" -> photoAuto(model)

@@ -20,6 +20,7 @@ import SwiftUI
 /// - `followbench`: times the follower at several sides and memories.
 /// - `photoauto`: brings in the photo and turns Auto removal on there.
 /// - `custom`: Custom removal from a tap in the middle at 1 s.
+/// - `custom2`: the same from a tap on another object.
 /// - `remove`: AI remove from a tap in the middle at 1 s (a phone hides it
 ///   on videos; the step shows that it is refused there).
 /// - `photo`: brings in `Documents/picks-photo.jpg` after the video, and
@@ -90,6 +91,12 @@ enum PicksBench {
                 await settle(model, "auto")
                 say("remove bg: \(String(describing: state(model, video)))")
             case "custom": await pick(model, video, middle, .keep)
+            case "custom2":
+                // Another object (the boy on the right), so a matte made
+                // before is not reused.
+                let side = model.canvasSize.map { CGPoint(x: $0.width * 0.8, y: $0.height * 0.6) }
+                    ?? CGPoint(x: 864, y: 1152)
+                await pick(model, video, side, .keep, what: "custom2")
             case "remove": await pick(model, video, middle, .remove)
             case "photo": await photo(model, video, middle)
             case "photoauto": await photoAuto(model)

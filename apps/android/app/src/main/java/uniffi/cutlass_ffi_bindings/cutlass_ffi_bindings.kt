@@ -927,6 +927,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_max_move_blur(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_decline_speech_speedup(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_download_speech_model_of(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_set_speech_choice(
@@ -2133,6 +2135,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_max_move_blur(uniffi_out_err: UniffiRustCallStatus, 
     ): Double
+    external fun uniffi_cutlass_ffi_bindings_fn_func_decline_speech_speedup(`root`: RustBuffer.ByValue,`model`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_func_download_speech_model_of(`root`: RustBuffer.ByValue,`model`: RustBuffer.ByValue,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_func_set_speech_choice(`root`: RustBuffer.ByValue,`choice`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2512,6 +2516,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_max_move_blur() and 0xFFFF) != 51672) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_decline_speech_speedup() and 0xFFFF) != 19858) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_download_speech_model_of() and 0xFFFF) != 20731) {
@@ -14969,6 +14976,12 @@ data class SpeechModelCard (
      * What to ask before it downloads.
      */
     var `question`: kotlin.String
+    , 
+    /**
+     * What to ask before its faster encoder downloads, when it is here
+     * without it and the user has not turned that down; empty otherwise.
+     */
+    var `speedup`: kotlin.String
     
 ){
     
@@ -14994,6 +15007,7 @@ public object FfiConverterTypeSpeechModelCard: FfiConverterRustBuffer<SpeechMode
             FfiConverterSequenceTypeSpeechLanguage.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
         )
     }
 
@@ -15006,7 +15020,8 @@ public object FfiConverterTypeSpeechModelCard: FfiConverterRustBuffer<SpeechMode
             FfiConverterULong.allocationSize(value.`bytes`) +
             FfiConverterSequenceTypeSpeechLanguage.allocationSize(value.`languages`) +
             FfiConverterBoolean.allocationSize(value.`ready`) +
-            FfiConverterString.allocationSize(value.`question`)
+            FfiConverterString.allocationSize(value.`question`) +
+            FfiConverterString.allocationSize(value.`speedup`)
     )
 
     override fun write(value: SpeechModelCard, buf: ByteBuffer) {
@@ -15019,6 +15034,7 @@ public object FfiConverterTypeSpeechModelCard: FfiConverterRustBuffer<SpeechMode
             FfiConverterSequenceTypeSpeechLanguage.write(value.`languages`, buf)
             FfiConverterBoolean.write(value.`ready`, buf)
             FfiConverterString.write(value.`question`, buf)
+            FfiConverterString.write(value.`speedup`, buf)
     }
 }
 
@@ -21689,6 +21705,22 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
 }
     )
     }
+    
+
+        /**
+         * The user said Not now to speech model `model`'s faster encoder in the
+         * Cutlass folder at `root`: it is not offered again.
+         */
+    @Throws(EditorException::class) fun `declineSpeechSpeedup`(`root`: kotlin.String, `model`: kotlin.String)
+        = 
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_decline_speech_speedup(
+    
+        
+        FfiConverterString.lower(`root`),
+        FfiConverterString.lower(`model`),_status)
+}
+    
     
 
         /**

@@ -32,6 +32,9 @@ pub struct SpeechModelCard {
     pub ready: bool,
     /// What to ask before it downloads.
     pub question: String,
+    /// What to ask before its faster encoder downloads, when it is here
+    /// without it and the user has not turned that down; empty otherwise.
+    pub speedup: String,
 }
 
 /// The model captions are heard with, and the language: empty for the
@@ -65,6 +68,7 @@ pub fn speech_models(root: String) -> Vec<SpeechModelCard> {
                 .collect(),
             ready: model.ready,
             question: model.question,
+            speedup: model.speedup,
         })
         .collect()
 }
@@ -85,6 +89,15 @@ pub fn speech_choice(root: String) -> SpeechChoice {
 pub fn set_speech_choice(root: String, choice: SpeechChoice) -> Result<(), EditorError> {
     let home = open_home(&root)?;
     cutlass_ffi::set_speech_choice(&home, &choice.model, &choice.language)?;
+    Ok(())
+}
+
+/// The user said Not now to speech model `model`'s faster encoder in the
+/// Cutlass folder at `root`: it is not offered again.
+#[uniffi::export]
+pub fn decline_speech_speedup(root: String, model: String) -> Result<(), EditorError> {
+    let home = open_home(&root)?;
+    cutlass_ffi::decline_speech_speedup(&home, &model)?;
     Ok(())
 }
 

@@ -90,6 +90,10 @@ pub struct PhoneSpeechModel {
     pub ready: bool,
     /// What the user is asked before it downloads.
     pub question: String,
+    /// When it is here without its faster encoder and the user has not
+    /// turned that down: what to ask before the encoder downloads (the
+    /// model's own download brings it). Empty otherwise.
+    pub speedup: String,
 }
 
 fn model_of(id: &str) -> Result<&'static SpeechModel, FfiError> {
@@ -116,8 +120,24 @@ pub fn speech_models(home: &Home) -> Vec<PhoneSpeechModel> {
                 .collect(),
             ready: model.present(&model.folder(&home.models())),
             question: model.question(),
+            speedup: model
+                .speedup(&model.folder(&home.models()))
+                .map(|bytes| model.speedup_question(bytes))
+                .unwrap_or_default(),
         })
         .collect()
+}
+
+/// The user turned speech model `id`'s faster encoder down: it is not
+/// offered again ([`cutlass_speech::model::SpeechModel::decline_speedup`]).
+///
+/// # Errors
+///
+/// [`FfiError::Refused`] for a model id not in the catalogue.
+pub fn decline_speech_speedup(home: &Home, id: &str) -> Result<(), FfiError> {
+    let model = model_of(id)?;
+    model.decline_speedup(&model.folder(&home.models()));
+    Ok(())
 }
 
 /// The speech model and language captions are heard with, as the

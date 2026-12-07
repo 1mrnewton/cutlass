@@ -76,49 +76,69 @@ const WHISPER_FILES: &[ModelFile] = &[
     },
 ];
 
-/// Not hosted yet: Whisper's encoder compiled for Core ML has no URL, so
-/// nothing downloads it. Until the cloud assets plan hosts it, it is
-/// copied by hand into `Models/whisper-large-v3-turbo/coreml/`.
-pub const WHISPER_COREML_HOSTED: bool = false;
+/// Whisper's encoder compiled for Core ML is on Cutlass's own server
+/// (`assets.cutlass.sh`, 7 Dec 2026): on Apple's devices it downloads with
+/// Whisper ([`SpeechModel::download`]), and a device that already has
+/// Whisper is offered it once ([`SpeechModel::speedup`]).
+pub const WHISPER_COREML_HOSTED: bool = true;
+
+/// The file in Whisper's `coreml` folder that says the user turned the
+/// faster encoder down, so it is not offered again.
+const NOT_WANTED: &str = "not-wanted";
+
+/// The address of a Core ML encoder file on Cutlass's server: Cutlass made
+/// these files, so its server is their author's address too.
+macro_rules! coreml_url {
+    ($folder:literal, $sha:literal, $file:literal) => {
+        concat!(
+            "https://assets.cutlass.sh/models/whisper-large-v3-turbo/coreml/WhisperEncoder.mlmodelc",
+            $folder,
+            "/",
+            $sha,
+            "/",
+            $file
+        )
+    };
+}
 
 /// Whisper's encoder as `tools/whisper-coreml` converts and compiles it
 /// from the weights above (coremltools 9.0, its default `--layout ane`, 7 Dec
 /// 2026): the five files of
-/// `coreml/WhisperEncoder.mlmodelc` beside Whisper's own, 1.27 GB. The
-/// URLs are empty until it is hosted ([`WHISPER_COREML_HOSTED`]).
+/// `coreml/WhisperEncoder.mlmodelc` beside Whisper's own, 1.27 GB, each with
+/// the MIT License beside it on the server.
 pub const WHISPER_COREML_FILES: &[ModelFile] = &[
     ModelFile {
         folder: "whisper-large-v3-turbo/coreml/WhisperEncoder.mlmodelc/analytics",
         file: "coremldata.bin",
-        url: "",
+        url: coreml_url!("/analytics", "9b39fbaeed1f8f8eceb1a8adddf013952833b28f0e931a744b01a15041f05854", "coremldata.bin"),
         sha256: "9b39fbaeed1f8f8eceb1a8adddf013952833b28f0e931a744b01a15041f05854",
         bytes: 243,
     },
     ModelFile {
         folder: "whisper-large-v3-turbo/coreml/WhisperEncoder.mlmodelc",
         file: "coremldata.bin",
-        url: "",
+        url: coreml_url!("", "d3037e95f6184863fdab2d22a9f741f3e916059e68a516b3bf7759289a2249bb", "coremldata.bin"),
         sha256: "d3037e95f6184863fdab2d22a9f741f3e916059e68a516b3bf7759289a2249bb",
         bytes: 516,
     },
     ModelFile {
         folder: "whisper-large-v3-turbo/coreml/WhisperEncoder.mlmodelc",
         file: "metadata.json",
-        url: "",
+        url: coreml_url!("", "201fab20e3befe338aec1f76be52303f24a13f2abdd5f1d975b11b6c55fa9cc1", "metadata.json"),
         sha256: "201fab20e3befe338aec1f76be52303f24a13f2abdd5f1d975b11b6c55fa9cc1",
         bytes: 2_220,
     },
     ModelFile {
         folder: "whisper-large-v3-turbo/coreml/WhisperEncoder.mlmodelc",
         file: "model.mil",
-        url: "",
+        url: coreml_url!("", "7d33b82c780a03ce6cd3245eb35cee0e84aa27b97c594dec1acbbdf3085d420c", "model.mil"),
         sha256: "7d33b82c780a03ce6cd3245eb35cee0e84aa27b97c594dec1acbbdf3085d420c",
         bytes: 3_695_134,
     },
     ModelFile {
         folder: "whisper-large-v3-turbo/coreml/WhisperEncoder.mlmodelc/weights",
         file: "weight.bin",
-        url: "",
+        url: coreml_url!("/weights", "4e8bcac548d96346230de78ee0333a58b1c40fee18b92bdb01ca184aaa8e6b13", "weight.bin"),
         sha256: "4e8bcac548d96346230de78ee0333a58b1c40fee18b92bdb01ca184aaa8e6b13",
         bytes: 1_273_974_400,
     },
@@ -224,7 +244,64 @@ impl SpeechModel {
     /// Bytes to download.
     #[must_use]
     pub fn bytes(&self) -> u64 {
-        self.files.iter().map(|file| file.bytes).sum()
+        self.files
+            .iter()
+            .chain(self.extra_files())
+            .map(|file| file.bytes)
+            .sum()
+    }
+
+    /// The files that download with the model on this device beyond its
+    /// own: Whisper's Core ML encoder on Apple's devices, once hosted.
+    #[must_use]
+    pub fn extra_files(&self) -> &'static [ModelFile] {
+        if self.kind == Kind::Whisper && cfg!(target_vendor = "apple") && WHISPER_COREML_HOSTED {
+            WHISPER_COREML_FILES
+        } else {
+            &[]
+        }
+    }
+
+    /// When the model in `dir` (its folder in `Models`) is here but its
+    /// faster encoder is not, and the user has not turned it down: the
+    /// bytes still to download. `None` otherwise, and on devices where
+    /// there is no faster encoder.
+    #[must_use]
+    pub fn speedup(&self, dir: &Path) -> Option<u64> {
+        let extra = self.extra_files();
+        if extra.is_empty() || !self.present(dir) || speedup_declined(dir) {
+            return None;
+        }
+        let missing: u64 = extra
+            .iter()
+            .filter(|file| !in_model_folder(file, dir))
+            .map(|file| file.bytes)
+            .sum();
+        (missing > 0).then_some(missing)
+    }
+
+    /// What the user is asked before the faster encoder downloads, for
+    /// `bytes` still to come ([`Self::speedup`]).
+    #[must_use]
+    pub fn speedup_question(&self, bytes: u64) -> String {
+        format!(
+            "{} hears speech several times faster on this device's Neural Engine. That \
+             needs one more download ({:.1} GB, from Cutlass's own server, under the MIT \
+             License). Download it?",
+            self.name,
+            bytes as f64 / 1e9
+        )
+    }
+
+    /// The user turned the faster encoder down for the model in `dir`: it
+    /// is not offered again. Whisper's own download still brings it.
+    pub fn decline_speedup(&self, dir: &Path) {
+        let folder = crate::fast::folder(dir);
+        let written = std::fs::create_dir_all(&folder)
+            .and_then(|()| std::fs::write(folder.join(NOT_WANTED), b""));
+        if let Err(error) = written {
+            cutlass_logger::warn!("the faster encoder's refusal was not kept: {error}");
+        }
     }
 
     /// What the user is asked before the download starts.
@@ -232,6 +309,14 @@ impl SpeechModel {
     pub fn question(&self) -> String {
         match self.kind {
             Kind::Parakeet => QUESTION.to_owned(),
+            Kind::Whisper if !self.extra_files().is_empty() => format!(
+                "Transcripts in this language need the speech model {} ({:.1} GB, from \
+                 Hugging Face, under the {}; that includes a faster encoder for this \
+                 device's Neural Engine). Download it?",
+                self.name,
+                self.bytes() as f64 / 1e9,
+                self.license
+            ),
             Kind::Whisper => format!(
                 "Transcripts in this language need the speech model {} ({:.1} GB, from \
                  Hugging Face, under the {}). Download it?",
@@ -285,9 +370,17 @@ impl SpeechModel {
         fraction: &dyn Fn(f32),
         packing: &dyn Fn(),
     ) -> Result<(), String> {
-        let total = self.bytes().max(1) as f32;
+        // A file already in place came in whole and checked: only the rest
+        // download, so a device that has Whisper fetches just its encoder.
+        let wanted: Vec<&ModelFile> = self
+            .files
+            .iter()
+            .chain(self.extra_files())
+            .filter(|file| !in_place(file, models))
+            .collect();
+        let total = wanted.iter().map(|file| file.bytes).sum::<u64>().max(1) as f32;
         let mut done = 0;
-        for file in self.files {
+        for file in wanted {
             let before = done as f32;
             fetch_model(file, models, cancelled, &|part| {
                 fraction((before + part * file.bytes as f32) / total);
@@ -532,11 +625,44 @@ const DEFAULT_UNITS: cutlass_platform_apple::ComputeUnits =
 /// process ([`crate::fast::first_time`]): a load that compiles the encoder
 /// for this device.
 #[cfg(target_vendor = "apple")]
+/// Whether `file` is in `models` whole: a download is renamed into place
+/// only once its checksum matched, so its size is enough.
+fn in_place(file: &ModelFile, models: &Path) -> bool {
+    std::fs::metadata(models.join(file.folder).join(file.file))
+        .is_ok_and(|found| found.is_file() && found.len() == file.bytes)
+}
+
+/// Whether the user turned the faster encoder down for Whisper in `dir`.
+fn speedup_declined(dir: &Path) -> bool {
+    crate::fast::folder(dir).join(NOT_WANTED).is_file()
+}
+
+/// Whether the Core ML encoder in Whisper's folder `dir` is complete: a
+/// download still coming in leaves files missing, and Core ML is not asked
+/// to load it.
+fn core_ml_complete(dir: &Path) -> bool {
+    WHISPER_COREML_FILES
+        .iter()
+        .all(|file| in_model_folder(file, dir))
+}
+
+/// Whether `file`, one of Whisper's extra files, is whole in Whisper's
+/// folder `dir`, whatever that folder is named.
+fn in_model_folder(file: &ModelFile, dir: &Path) -> bool {
+    let inside = file
+        .folder
+        .strip_prefix(WHISPER.id)
+        .unwrap_or(file.folder)
+        .trim_start_matches('/');
+    std::fs::metadata(dir.join(inside).join(file.file))
+        .is_ok_and(|found| found.is_file() && found.len() == file.bytes)
+}
+
 fn whisper_on_core_ml(dir: &Path, owned: bool, first_time: &dyn Fn()) -> Option<Whisper> {
     use crate::fast;
 
     let path = fast::folder(dir).join(fast::MODEL);
-    if !path.is_dir() {
+    if !path.is_dir() || !core_ml_complete(dir) {
         return None;
     }
     let units = core_ml_units()?;
@@ -661,14 +787,22 @@ mod tests {
         assert!(!PARAKEET.multilingual() && PARAKEET.hears("en"));
         assert!(WHISPER.multilingual() && WHISPER.hears("yue") && !WHISPER.hears("xx"));
         assert_eq!(WHISPER.languages.len(), 100);
-        assert_eq!(WHISPER.bytes(), 1_620_538_973);
-        assert!(WHISPER.question().contains("1.6 GB"));
+        // On Apple's devices Whisper's download brings its Core ML encoder.
+        if cfg!(target_vendor = "apple") {
+            assert_eq!(WHISPER.bytes(), 1_620_538_973 + 1_277_672_513);
+            assert!(WHISPER.question().contains("2.9 GB"));
+            assert!(WHISPER.question().contains("Neural Engine"));
+        } else {
+            assert_eq!(WHISPER.bytes(), 1_620_538_973);
+            assert!(WHISPER.question().contains("1.6 GB"));
+        }
+        assert!(PARAKEET.extra_files().is_empty());
     }
 
     /// The Core ML files sit in Whisper's folder where the loader looks,
-    /// pinned, and are not downloaded until they are hosted.
+    /// pinned, each at its address on Cutlass's server.
     #[test]
-    fn the_core_ml_encoder_files_are_pinned_and_unhosted() {
+    fn the_core_ml_encoder_files_are_pinned_and_hosted() {
         use super::{WHISPER, WHISPER_COREML_FILES, WHISPER_COREML_HOSTED};
 
         let model = format!(
@@ -677,16 +811,59 @@ mod tests {
             crate::fast::FOLDER,
             crate::fast::MODEL
         );
+        const { assert!(WHISPER_COREML_HOSTED) };
         for file in WHISPER_COREML_FILES {
             assert!(file.folder.starts_with(&model), "{}", file.folder);
             assert_eq!(file.sha256.len(), 64);
             assert!(file.bytes > 0);
-            assert_eq!(file.url.is_empty(), !WHISPER_COREML_HOSTED);
+            assert_eq!(
+                file.url,
+                file.mirrored("https://assets.cutlass.sh/models"),
+                "{}",
+                file.file
+            );
         }
         let total: u64 = WHISPER_COREML_FILES.iter().map(|file| file.bytes).sum();
         assert_eq!(total, 1_277_672_513);
         // Not part of what Whisper's download fetches.
         assert!(WHISPER.files.iter().all(|file| file.folder == WHISPER.id));
+    }
+
+    /// A device with Whisper is offered its faster encoder for the files
+    /// still missing, once: turned down, it is not offered again. Where
+    /// there is no faster encoder nothing is offered.
+    #[test]
+    fn whisper_offers_its_faster_encoder_for_what_is_missing_until_turned_down() {
+        use super::{WHISPER, WHISPER_COREML_FILES};
+
+        let dir = scratch("speedup").join(WHISPER.id);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(WHISPER.speedup(&dir), None, "no Whisper, nothing to speed up");
+        for file in WHISPER.files {
+            std::fs::write(dir.join(file.file), b"").unwrap();
+        }
+        if !cfg!(target_vendor = "apple") {
+            assert_eq!(WHISPER.speedup(&dir), None);
+            std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+            return;
+        }
+        let total: u64 = WHISPER_COREML_FILES.iter().map(|file| file.bytes).sum();
+        assert_eq!(WHISPER.speedup(&dir), Some(total));
+        // The small files in place, whole: only the weights are still to come.
+        let models = dir.parent().unwrap();
+        for file in &WHISPER_COREML_FILES[..WHISPER_COREML_FILES.len() - 1] {
+            let folder = models.join(file.folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(file.file), vec![0; file.bytes as usize]).unwrap();
+        }
+        let weights = WHISPER_COREML_FILES.last().unwrap();
+        assert_eq!(WHISPER.speedup(&dir), Some(weights.bytes));
+        assert!(WHISPER.speedup_question(weights.bytes).contains("1.3 GB"));
+        assert!(!super::core_ml_complete(&dir), "Core ML waits for every file");
+        WHISPER.decline_speedup(&dir);
+        assert_eq!(WHISPER.speedup(&dir), None);
+        assert_eq!(super::PARAKEET.speedup(&dir), None);
+        std::fs::remove_dir_all(models).unwrap();
     }
 
     #[test]

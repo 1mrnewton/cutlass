@@ -2014,6 +2014,11 @@ double uniffi_cutlass_ffi_bindings_fn_func_max_move_blur(RustCallStatus *_Nonnul
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_DECLINE_SPEECH_SPEEDUP
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_DECLINE_SPEECH_SPEEDUP
+void uniffi_cutlass_ffi_bindings_fn_func_decline_speech_speedup(RustBuffer root, RustBuffer model, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_DOWNLOAD_SPEECH_MODEL_OF
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_DOWNLOAD_SPEECH_MODEL_OF
 void uniffi_cutlass_ffi_bindings_fn_func_download_speech_model_of(RustBuffer root, RustBuffer model, uint64_t progress, RustCallStatus *_Nonnull out_status
@@ -2816,6 +2821,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_place_scale_range(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_MAX_MOVE_BLUR
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_MAX_MOVE_BLUR
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_max_move_blur(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_DECLINE_SPEECH_SPEEDUP
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_DECLINE_SPEECH_SPEEDUP
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_decline_speech_speedup(void
     
 );
 #endif

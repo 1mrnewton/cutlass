@@ -144,7 +144,7 @@ struct EditorScreen: View {
             Text("Hear the speech in a clip, or bring in an SRT or LRC file.")
         }
         .sheet(isPresented: $choosingSpeechModel) { SpeechModelSheet() }
-        .alert("Download the speech model?", isPresented: Binding(
+        .alert(model.speechTitle, isPresented: Binding(
             get: { model.askSpeechModel },
             set: { if !$0 { model.askSpeechModel = false } }
         )) {

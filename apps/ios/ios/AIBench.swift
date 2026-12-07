@@ -37,6 +37,15 @@ enum AIBench {
         return arguments[at + 1].split(separator: ",").map(String.init)
     }()
 
+    /// `-cutlassAISkip enhance,denoise` leaves those tools out of `tools`.
+    static let skip: [String] = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let at = arguments.firstIndex(of: "-cutlassAISkip"), at + 1 < arguments.count else {
+            return []
+        }
+        return arguments[at + 1].split(separator: ",").map(String.init)
+    }()
+
     /// What the system still lets the app take before it is stopped.
     static var headroom: String {
         "\(os_proc_available_memory() / 1_048_576) MB free"
@@ -132,6 +141,7 @@ enum AIBench {
         if let took = model.aiTook {
             say("\(what): \(took.tool) \(took.landed ? "landed" : "failed") in \(took.took)")
         }
+        say("\(what): \(headroom)")
         if let notice = model.notice { say("\(what): notice \(notice.text)") }
         model.aiTook = nil
         try? await Task.sleep(for: .milliseconds(300))
@@ -174,7 +184,8 @@ enum AIBench {
         model.stopAI()
         await settle(model, "stopped enhance UHD")
         say("after stop: \(String(describing: levels()))")
-        for (tool, level) in [(CopyTool.deflicker, Int64(1)), (.denoise, 1), (.interpolate, 60), (.enhance, 1)] {
+        for (tool, level) in [(CopyTool.deflicker, Int64(1)), (.denoise, 1), (.interpolate, 60), (.enhance, 1)]
+        where !skip.contains("\(tool)") {
             model.setCopyLevel(video, tool, level)
             await settle(model, "\(tool) \(level)")
             say("levels: \(String(describing: levels()))")

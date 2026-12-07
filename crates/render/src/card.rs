@@ -136,13 +136,48 @@ mod tests {
     }
 
     #[test]
+    fn reading_many_canvases_at_once_gives_what_reading_each_gives() {
+        let Some(renderer) = Renderer::for_test().expect("a GPU is required") else {
+            return;
+        };
+        let canvases: Vec<_> = (0..3).map(|_| renderer.canvas(70, 40).unwrap()).collect();
+        for (shade, canvas) in canvases.iter().enumerate() {
+            let rgba = vec![40 + 60 * shade as u8; 70 * 40 * 4]
+                .chunks(4)
+                .flat_map(|pixel| [pixel[0], 20, 200, 255])
+                .collect::<Vec<_>>();
+            let scene = CardScene {
+                width: 70,
+                height: 40,
+                rgba: &rgba,
+                subject: None,
+            };
+            let recipe = &cutlass_effects::bundled()[shade];
+            draw_effect_card(&renderer, canvas, recipe, scene, Micros(300_000)).unwrap();
+        }
+        let each: Vec<_> = canvases
+            .iter()
+            .map(|canvas| renderer.read(canvas).unwrap())
+            .collect();
+        let all = renderer
+            .read_all(&canvases.iter().collect::<Vec<_>>())
+            .unwrap();
+        assert_eq!(all, each);
+        assert_eq!(all[0].len(), 70 * 40 * 4);
+        assert!(renderer.read_all(&[]).unwrap().is_empty());
+    }
+
+    #[test]
     fn the_middle_square_is_cut_from_the_centre() {
         // 4 by 2, each pixel's red its column.
         let rgba: Vec<u8> = (0..2)
             .flat_map(|_| (0..4u8).flat_map(|x| [x, 0, 0, 255]))
             .collect();
         let square = middle_square(4, 2, &rgba, 2).unwrap();
-        assert_eq!(square, [1, 0, 0, 255, 2, 0, 0, 255, 1, 0, 0, 255, 2, 0, 0, 255]);
+        assert_eq!(
+            square,
+            [1, 0, 0, 255, 2, 0, 0, 255, 1, 0, 0, 255, 2, 0, 0, 255]
+        );
         assert_eq!(middle_square(4, 2, &rgba, 3), None);
     }
 }

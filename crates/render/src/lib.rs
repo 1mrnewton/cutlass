@@ -20,8 +20,8 @@
 #![forbid(unsafe_code)]
 
 mod blur;
-mod card;
 mod body;
+mod card;
 mod colour;
 mod cross;
 mod cut;
@@ -1053,6 +1053,15 @@ impl Renderer {
     /// The canvas as premultiplied RGBA bytes, row by row with no padding.
     pub fn read(&self, canvas: &Canvas) -> Result<Vec<u8>, RenderError> {
         canvas.read(&self.device, &|commands| self.submit(commands))
+    }
+
+    /// Every one of `canvases` as [`Renderer::read`] gives it, copied in one
+    /// pass and read after a single wait for the GPU.
+    ///
+    /// # Errors
+    /// When the GPU fails a copy or a buffer cannot be mapped.
+    pub fn read_all(&self, canvases: &[&Canvas]) -> Result<Vec<Vec<u8>>, RenderError> {
+        target::read_all(&self.device, &|commands| self.submit(commands), canvases)
     }
 
     /// Hold the frame lock: one frame draws at a time.

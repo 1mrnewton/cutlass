@@ -119,8 +119,6 @@ pub use export::{
     PHONE_EXPORT_RATES, PHONE_EXPORT_SIDES, PhoneExport, PhoneExportOptions, PhoneQuality, encoders,
 };
 pub use gpu::{guard_gpu_pipelines, wait_for_gpu, warm_up_gpu};
-pub use preview_bench::bench_live_previews;
-pub use tile::{TILE_SIDE, draw_tiles, warm_tiles};
 pub use grade::{
     CURVE_SAMPLES, PhoneCurve, PhoneGrade, PhoneWheel, curve_shape, grade_add_point,
     grade_curve_points, grade_move_point, grade_remove_point, hsl_colors,
@@ -146,6 +144,7 @@ pub use picks::{
 pub use place::{LARGEST_SCALE, PhonePlace, PlaceChange, SMALLEST_SCALE};
 pub use player::PhonePlayer;
 pub use preview::{Picture, Preview};
+pub use preview_bench::bench_live_previews;
 pub use project::Project;
 #[cfg(target_vendor = "apple")]
 pub use screen::LayerScreen;
@@ -174,6 +173,7 @@ pub use text_catalog::{
     PhoneCatalogItem, PhoneTextPreset, TextCatalog, text_catalog, text_catalog_categories,
     text_presets,
 };
+pub use tile::{TILE_SIDE, draw_tiles, warm_tiles};
 pub use timeline::{Drag, PhoneClip, PhoneLane, phone_lanes};
 pub use track::{PhoneFinding, PhoneFollowing, PhoneTrackStart, PhoneTracking, load_detector};
 pub use transition::{

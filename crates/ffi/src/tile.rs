@@ -12,7 +12,7 @@ use cutlass_effects::{
 };
 use cutlass_model::Micros;
 use cutlass_render::{
-    CardScene, Canvas, Renderer, draw_effect_card, draw_transition_card, middle_square,
+    Canvas, CardScene, Renderer, draw_effect_card, draw_transition_card, middle_square,
 };
 
 /// A tile's side in pixels, about a picker tile at 3x.
@@ -108,12 +108,17 @@ pub fn draw_tiles(ids: &[String], elapsed: Micros) -> Vec<Vec<u8>> {
         .zip(canvases.iter())
         .map(|(id, canvas)| tile(id).is_some_and(|tile| draw(&renderer, canvas, &tile, elapsed)))
         .collect();
-    drawn
+    let shown: Vec<&Canvas> = drawn
         .iter()
         .zip(canvases.iter())
-        .map(|(drawn, canvas)| {
+        .filter_map(|(drawn, canvas)| drawn.then_some(canvas))
+        .collect();
+    let mut read = renderer.read_all(&shown).unwrap_or_default().into_iter();
+    drawn
+        .iter()
+        .map(|drawn| {
             if *drawn {
-                renderer.read(canvas).unwrap_or_default()
+                read.next().unwrap_or_default()
             } else {
                 Vec::new()
             }
@@ -169,7 +174,11 @@ mod tests {
 
     #[test]
     fn tiles_are_drawn_square_and_an_unknown_one_is_empty() {
-        if cutlass_render::Renderer::for_test().ok().flatten().is_none() {
+        if cutlass_render::Renderer::for_test()
+            .ok()
+            .flatten()
+            .is_none()
+        {
             return;
         }
         let effect = cutlass_effects::bundled()[0].effect_id();

@@ -162,7 +162,11 @@ fn run(renderer: &Renderer, tiles: &[Tile<'_>], out: &mut String) -> Result<(), 
         .take(8)
         .map(|index| format!("{} {:.2}", tiles[*index].recipe.id, warm[*index]))
         .collect();
-    let _ = writeln!(out, "PREVIEWBENCH slowest stills (ms): {}", slowest.join(", "));
+    let _ = writeln!(
+        out,
+        "PREVIEWBENCH slowest stills (ms): {}",
+        slowest.join(", ")
+    );
 
     // A grid playing: each tick draws every tile at the next step, as tiles
     // on screen would at the preview rate.
@@ -179,6 +183,7 @@ fn run(renderer: &Renderer, tiles: &[Tile<'_>], out: &mut String) -> Result<(), 
         for count in GRIDS {
             let grid: Vec<&Tile<'_>> = picked.iter().take(count).map(|i| &tiles[*i]).collect();
             let mut per_tick = Vec::with_capacity(ticks as usize);
+            let mut draw_part = Vec::with_capacity(ticks as usize);
             for tick in 0..ticks {
                 let time = Micros(i64::from(tick) * 1_000_000 / i64::from(PREVIEW_RATE));
                 let started = Instant::now();
@@ -186,9 +191,11 @@ fn run(renderer: &Renderer, tiles: &[Tile<'_>], out: &mut String) -> Result<(), 
                     draw_effect_card(renderer, canvas, tile.recipe, tile.scene(), time)
                         .map_err(|error| error.to_string())?;
                 }
-                for canvas in canvases.iter().take(grid.len()) {
-                    renderer.read(canvas).map_err(|error| error.to_string())?;
-                }
+                draw_part.push(ms(started));
+                let shown: Vec<_> = canvases.iter().take(grid.len()).collect();
+                renderer
+                    .read_all(&shown)
+                    .map_err(|error| error.to_string())?;
                 per_tick.push(ms(started));
             }
             let mean = per_tick.iter().sum::<f64>() / per_tick.len() as f64;
@@ -196,7 +203,8 @@ fn run(renderer: &Renderer, tiles: &[Tile<'_>], out: &mut String) -> Result<(), 
             sorted.sort_by(f64::total_cmp);
             let _ = writeln!(
                 out,
-                "PREVIEWBENCH grid {count:>2} tiles, {label}: tick mean {mean:.2} ms, p95 {:.2} ms, busy {:.1}% of each {tick_budget:.0} ms step",
+                "PREVIEWBENCH grid {count:>2} tiles, {label}: tick mean {mean:.2} ms (drawing {:.2}), p95 {:.2} ms, busy {:.1}% of each {tick_budget:.0} ms step",
+                draw_part.iter().sum::<f64>() / draw_part.len() as f64,
                 at(&sorted, 0.95),
                 mean / tick_budget * 100.0,
             );

@@ -250,6 +250,10 @@ pub(crate) struct Pipelines {
 
 pub(crate) struct Bound {
     group: wgpu::BindGroup,
+    /// The picture itself and its size when the layer draws it as it is,
+    /// texel for texel over a canvas its size: an RGBA picture at full
+    /// opacity with nothing moved. Painting such a layer alone only copies.
+    pub(crate) plain: Option<(wgpu::TextureView, (u32, u32))>,
 }
 
 impl Pipelines {
@@ -531,7 +535,9 @@ impl Pipelines {
                 (3, Bind::View(t2)),
             ],
         );
-        Bound { group }
+        let plain = (!uploaded.yuv && placement == Placement::canvas(size.0, size.1))
+            .then(|| (uploaded.views[0].clone(), size));
+        Bound { group, plain }
     }
 
     pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, layer: &Bound) {

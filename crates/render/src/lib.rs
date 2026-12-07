@@ -22,6 +22,7 @@
 mod blur;
 mod body;
 mod card;
+mod clock;
 mod colour;
 mod cross;
 mod cut;
@@ -44,6 +45,7 @@ mod transition;
 mod vector;
 
 pub use card::{CardScene, draw_effect_card, draw_transition_card, middle_square};
+pub use clock::GpuClock;
 pub use cut::Selected;
 pub use cutlass_decode::Surface;
 pub use cutlass_effects::{Block, Recipe, Step};
@@ -141,6 +143,10 @@ pub struct Renderer {
     /// and go back when it ends, so a frame drawn on another thread at the
     /// same time would be handed the same ones.
     framing: std::sync::Mutex<()>,
+    /// Whether an effect over a lone plain picture reads it in place, and a
+    /// last effect writes straight into the canvas, instead of copying in
+    /// and out. Off only in tests, to check both draw the same.
+    shortcuts: bool,
 }
 
 /// Imports a platform surface on `device` as two textures the layer shader
@@ -253,6 +259,7 @@ impl Renderer {
             opened: None,
             submitting: std::sync::Mutex::new(()),
             framing: std::sync::Mutex::new(()),
+            shortcuts: true,
         }
     }
 
@@ -318,15 +325,23 @@ impl Renderer {
         )?;
         // Ask for what this adapter has, not wgpu's desktop defaults: the iOS
         // simulator, for one, falls short of them and its device would not open.
+        // GPU timestamps when the adapter has them, for the benches' clock.
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("cutlass-render"),
             required_limits: adapter.limits(),
+            required_features: adapter.features() & clock::FEATURES,
             ..wgpu::DeviceDescriptor::default()
         }))
         .map_err(|error| RenderError::NoDevice(error.to_string()))?;
         let mut renderer = Self::new(device, queue);
         renderer.opened = Some((instance, adapter));
         Ok(renderer)
+    }
+
+    /// Turn the effect shortcuts off or on, to check they draw the same.
+    #[cfg(test)]
+    pub(crate) fn set_shortcuts(&mut self, on: bool) {
+        self.shortcuts = on;
     }
 
     /// A headless renderer for a test. `Ok(None)` means this machine has no
@@ -894,8 +909,28 @@ impl Renderer {
                     // run over, and that result is the bottom layer again.
                     // The steps leave their input as it was, so a masked
                     // effect keeps it as the picture outside the mask.
-                    let first = blur::scratch(&self.pool, device, size);
-                    Self::paint(&self.layers, encoder, &first, &bound);
+                    // A lone plain picture the canvas's size is read in
+                    // place: copying it first would change nothing.
+                    let sole = match bound.as_slice() {
+                        [only] if self.shortcuts => only
+                            .plain
+                            .as_ref()
+                            .filter(|(_, at)| *at == size)
+                            .map(|(view, _)| view.clone()),
+                        _ => None,
+                    };
+                    let first = sole.unwrap_or_else(|| {
+                        let first = blur::scratch(&self.pool, device, size);
+                        Self::paint(&self.layers, encoder, &first, &bound);
+                        first
+                    });
+                    // The last layer, unmasked, writes the canvas itself:
+                    // painting its result there would only copy it.
+                    let last = std::ptr::eq(layer, &layers[layers.len() - 1]);
+                    if self.shortcuts && last && mask.is_none() {
+                        effects.run_into(device, queue, encoder, &first, size, steps, target);
+                        return Ok(());
+                    }
                     let before = mask.map(|_| first.clone());
                     let mut result = effects.run(device, queue, encoder, &first, size, steps);
                     // A masked effect shows only inside its shape.

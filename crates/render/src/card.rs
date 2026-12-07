@@ -268,6 +268,75 @@ mod tests {
     }
 
     #[test]
+    fn every_effect_reads_and_writes_in_place_as_it_draws_through_copies() {
+        let Some(mut renderer) = Renderer::for_test().expect("a GPU is required") else {
+            return;
+        };
+        let (width, height) = (40, 24);
+        let scene: Vec<u8> = (0..width * height)
+            .flat_map(|i| {
+                [
+                    (i * 13 % 256) as u8,
+                    (i * 7 % 251) as u8,
+                    (i % 97) as u8,
+                    255,
+                ]
+            })
+            .collect();
+        let rgba = Rgba {
+            width,
+            height,
+            bytes: &scene,
+        };
+        let kept = renderer.picture(&rgba).unwrap();
+        let place = crate::Placement::canvas(width, height);
+        let canvas = renderer.canvas(width, height).unwrap();
+        let draw_all = |renderer: &Renderer| -> Vec<Vec<u8>> {
+            let mut out = Vec::new();
+            for recipe in cutlass_effects::bundled() {
+                for time in [0, 400_000, 1_300_000] {
+                    let steps = recipe.steps_at(Micros(time));
+                    let lists = [
+                        vec![
+                            crate::Layer::Picture(&kept, place),
+                            crate::Layer::Effect(&steps, None),
+                        ],
+                        vec![
+                            crate::Layer::Rgba(rgba, place),
+                            crate::Layer::Effect(&steps, None),
+                        ],
+                        // Not the last layer: its result is painted under
+                        // what follows.
+                        vec![
+                            crate::Layer::Picture(&kept, place),
+                            crate::Layer::Effect(&steps, None),
+                            crate::Layer::Effect(&[], None),
+                        ],
+                    ];
+                    for layers in lists {
+                        renderer.draw(&canvas, &layers).unwrap();
+                        out.push(renderer.read(&canvas).unwrap());
+                    }
+                }
+            }
+            out
+        };
+        let direct = draw_all(&renderer);
+        renderer.set_shortcuts(false);
+        let copied = draw_all(&renderer);
+        let recipes = cutlass_effects::bundled();
+        for (index, (direct, copied)) in direct.iter().zip(&copied).enumerate() {
+            assert!(
+                direct == copied,
+                "{} at moment {} (list {}) differs",
+                recipes[index / 9].id,
+                index % 9 / 3,
+                index % 3
+            );
+        }
+    }
+
+    #[test]
     fn the_middle_square_is_cut_from_the_centre() {
         // 4 by 2, each pixel's red its column.
         let rgba: Vec<u8> = (0..2)

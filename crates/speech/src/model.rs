@@ -322,11 +322,12 @@ impl SpeechModel {
     }
 
     /// [`Self::load`], calling `first_time` before work this device does
-    /// only on a model's first load: on Apple's devices, Core ML compiling
-    /// Whisper's encoder for the Neural Engine and the check of its rows
-    /// against ours ([`crate::fast`]), 20 to 35 s, so a shell can say why
-    /// the load takes long. Later loads, and every load elsewhere, never
-    /// call it.
+    /// only on a model's first launch: on Apple's devices, Core ML
+    /// compiling Whisper's encoder for the Neural Engine and the check of
+    /// its rows against ours ([`crate::fast`]), 15 to 50 s, which Core ML
+    /// did again on the next load in the same process. A shell can say why
+    /// the load takes long. Loads in later launches, and every load
+    /// elsewhere, never call it.
     ///
     /// # Errors
     ///
@@ -527,8 +528,9 @@ const DEFAULT_UNITS: cutlass_platform_apple::ComputeUnits =
 /// `dir`'s [`crate::fast::FOLDER`] and its rows have matched ours on this
 /// device ([`crate::fast::trusted`], remembered when `owned`). `None`
 /// sends the caller to our own encoder. `first_time` is called before a
-/// load whose check has not run for this case, the load that compiles the
-/// encoder for this device.
+/// load whose check has not been recorded for this case or ran in this
+/// process ([`crate::fast::first_time`]): a load that compiles the encoder
+/// for this device.
 #[cfg(target_vendor = "apple")]
 fn whisper_on_core_ml(dir: &Path, owned: bool, first_time: &dyn Fn()) -> Option<Whisper> {
     use crate::fast;
@@ -782,7 +784,11 @@ mod tests {
                 .load_telling(&dir, true, &|| firsts.set(firsts.get() + 1))
                 .unwrap(),
         );
-        assert_eq!(firsts.get(), 1, "a later load does not");
+        assert_eq!(
+            firsts.get(),
+            2,
+            "a later load in the process that compiled it says so too"
+        );
         let record = crate::fast::read_record(&dir).unwrap();
         assert_eq!(record.verdict, crate::fast::Verdict::Passed);
         assert!(record.relative <= crate::fast::LIMIT);

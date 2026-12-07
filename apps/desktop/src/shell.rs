@@ -10274,7 +10274,7 @@ pub struct SelectionMix {
 pub(crate) type Landing = Box<dyn FnOnce(&mut Shell) -> Result<(), ShellError> + Send>;
 
 /// What a job shows while this machine readies the speech model for
-/// itself before its first use, 20 to 35 s once.
+/// itself before its first use, 15 to 50 s, in its first launch only.
 pub(crate) const FIRST_SPEECH_LOAD: &str =
     "Getting the speech model ready on this device, the first time only";
 

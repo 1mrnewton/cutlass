@@ -17427,7 +17427,7 @@ enum class SpeechStage {
     /**
      * This device readies the model for itself before its first use (on
      * Apple's devices, Core ML compiling Whisper's encoder and checking
-     * it), 20 to 35 s once; later loads skip it.
+     * it), 15 to 50 s, in its first launch only.
      */
     READYING_ON_DEVICE,
     LISTENING;

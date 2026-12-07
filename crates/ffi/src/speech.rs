@@ -191,7 +191,7 @@ pub fn download_speech_model_of(
 /// Load speech model `id` from the phone's `Models` folder, to hear
 /// `language` (empty for the model to tell). `first_time` is called when
 /// this phone readies the model for itself before its first use, a wait
-/// of 20 to 35 s ([`cutlass_speech::model::SpeechModel::load_telling`]).
+/// of 15 to 50 s ([`cutlass_speech::model::SpeechModel::load_telling`]).
 ///
 /// # Errors
 ///

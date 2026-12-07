@@ -174,12 +174,22 @@ pub fn fingerprint(model: &Path) -> Option<String> {
     Some(Checksum::of(summary.as_bytes()).to_hex())
 }
 
-/// Whether no check has been recorded in `dir` for `case`: the load ahead
-/// is this device's first with this model, system, compute units and
-/// build, and it compiles the model and checks it ([`trusted`]).
+/// The cases [`trusted`] checked in this process.
+static CHECKED_HERE: std::sync::Mutex<Vec<Record>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether the load ahead is part of this device's first with this model,
+/// system, compute units and build: no check is recorded in `dir` for
+/// `case`, so the load compiles the model and [`trusted`] checks it; or
+/// the check ran in this process. On the iPhone 16 Pro Max, Core ML
+/// compiled the encoder again on the next load in the process that first
+/// compiled it, without its cache (36 and 40 s, 7 Dec 2026), and loaded
+/// it in 0.3 s from the next launch on.
 #[must_use]
 pub fn first_time(dir: &Path, case: &Record) -> bool {
-    !read_record(dir).is_some_and(|found| found.same_case(case))
+    let here = CHECKED_HERE
+        .lock()
+        .is_ok_and(|checked| checked.iter().any(|found| found.same_case(case)));
+    here || !read_record(dir).is_some_and(|found| found.same_case(case))
 }
 
 /// Whether to use the fast path for `case` (a record with any verdict),
@@ -225,6 +235,9 @@ pub fn trusted(
         },
     );
     let found = check();
+    if let Ok(mut checked) = CHECKED_HERE.lock() {
+        checked.push(case.clone());
+    }
     let relative = found.map_or(f32::INFINITY, |found| found.relative);
     let passed = relative <= LIMIT;
     cutlass_logger::info!(
@@ -303,13 +316,27 @@ mod tests {
     #[test]
     fn only_a_case_with_no_check_recorded_is_a_first_time() {
         let dir = scratch("first");
-        assert!(first_time(&dir, &case()));
-        assert!(trusted(&dir, &case(), true, || apart(0.2)));
-        assert!(!first_time(&dir, &case()));
-        let newer = Record {
-            system: "Version 27.0".to_owned(),
+        let case = Record {
+            fingerprint: "first".to_owned(),
             ..case()
         };
+        assert!(first_time(&dir, &case));
+        // Checked by an earlier launch: not the first.
+        write_record(
+            &dir,
+            &Record {
+                verdict: Verdict::Passed,
+                ..case.clone()
+            },
+        );
+        assert!(!first_time(&dir, &case));
+        let newer = Record {
+            system: "Version 27.0".to_owned(),
+            ..case.clone()
+        };
+        assert!(first_time(&dir, &newer));
+        // Checked in this process: still the first launch's work.
+        assert!(trusted(&dir, &newer, true, || apart(0.2)));
         assert!(first_time(&dir, &newer));
         std::fs::remove_dir_all(dir).unwrap();
     }

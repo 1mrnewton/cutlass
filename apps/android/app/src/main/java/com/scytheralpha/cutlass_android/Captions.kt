@@ -29,6 +29,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -76,7 +80,9 @@ fun CaptionsChooser(model: EditorModel, open: Boolean, close: () -> Unit) {
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) model.importCaptions(context, uri)
     }
+    var choosingModel by remember { mutableStateOf(false) }
     if (!open) return
+    if (choosingModel) return SpeechModelDialog { choosingModel = false }
     AlertDialog(
         onDismissRequest = close,
         containerColor = Palette.panel,
@@ -90,6 +96,9 @@ fun CaptionsChooser(model: EditorModel, open: Boolean, close: () -> Unit) {
                     close()
                     model.captions()
                 }) { Text("Auto captions", color = Palette.accent) }
+                TextButton(onClick = { choosingModel = true }) {
+                    Text("Speech model: ${chosenSpeechModel().short}", color = Palette.accent)
+                }
                 TextButton(onClick = {
                     close()
                     // Subtitle files come under many types; Rust checks the name and words.

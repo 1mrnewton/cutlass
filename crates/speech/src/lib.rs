@@ -9,6 +9,9 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(target_vendor = "apple")]
+pub mod coreml;
+pub mod fast;
 mod hear;
 mod languages;
 pub mod model;

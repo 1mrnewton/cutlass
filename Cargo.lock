@@ -1508,7 +1508,9 @@ version = "0.8.0"
 dependencies = [
  "cutlass-download",
  "cutlass-engine",
+ "cutlass-logger",
  "cutlass-model",
+ "cutlass-platform-apple",
  "cutlass-session",
  "cutlass-transcription",
 ]

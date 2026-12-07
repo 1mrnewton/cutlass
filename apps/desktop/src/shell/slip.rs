@@ -6,7 +6,8 @@
 //! frame of the drag is a slip request, folded into one undo step while
 //! the pointer is held, so the viewer shows the new frames as they come.
 
-use cutlass_model::{MaterialRef, Micros, SegmentId};
+use cutlass_editor::SlipWindow;
+use cutlass_model::{Micros, SegmentId};
 use cutlass_session::Request;
 
 use super::{Shell, ShellError};
@@ -14,16 +15,10 @@ use super::{Shell, ShellError};
 /// A slip under way.
 pub(super) struct SlipDrag {
     id: SegmentId,
-    /// The clip's first source frame when the drag began.
-    from: i64,
+    /// The clip's stretch of media when the drag began.
+    window: SlipWindow,
     /// The source start the last frame of the drag asked for.
     last: i64,
-    /// The latest source start that keeps the clip inside its media.
-    latest: i64,
-    /// Source time per timeline time: the clip's speed.
-    ratio: f64,
-    /// The clip plays its source last frame first.
-    backward: bool,
 }
 
 impl Shell {
@@ -35,42 +30,16 @@ impl Shell {
         if self.refuse_locked(&id).is_err() {
             return false;
         }
-        let Some(draft) = self.draft() else {
-            return false;
-        };
-        let Some(segment) = draft
-            .tracks
-            .iter()
-            .flat_map(|track| &track.segments)
-            .find(|segment| segment.id == id)
+        let Some(window) = self
+            .draft()
+            .and_then(|draft| cutlass_editor::slip_window(draft, &id))
         else {
             return false;
         };
-        let Some(source) = segment.source_range.as_ref() else {
-            return false;
-        };
-        let length = match draft.materials.get(segment.material_id.as_str()) {
-            Some(MaterialRef::Video(video)) if !video.is_still() => video.duration.0,
-            Some(MaterialRef::Audio(audio)) => audio.duration.0,
-            _ => return false,
-        };
-        let target = segment.target.duration.0;
-        if target <= 0 {
-            return false;
-        }
-        let backward = segment.plays_backward(&draft.materials);
-        let latest = if length > 0 {
-            length.saturating_sub(source.duration.0).max(0)
-        } else {
-            i64::MAX
-        };
         self.slip_drag = Some(SlipDrag {
             id,
-            from: source.start.0,
-            last: source.start.0,
-            latest,
-            ratio: source.duration.0 as f64 / target as f64,
-            backward,
+            window,
+            last: window.from.0,
         });
         true
     }
@@ -88,7 +57,7 @@ impl Shell {
         self.slip_drag
             .as_ref()
             .filter(|drag| &drag.id == id)
-            .map(|drag| drag.last - drag.from)
+            .map(|drag| drag.last - drag.window.from.0)
     }
 
     /// Follow the pointer `dx` points right of where the slip began. The
@@ -101,11 +70,9 @@ impl Shell {
         if !dx.is_finite() || !self.pixel_size.is_finite() || self.pixel_size <= 0.0 {
             return Ok(());
         }
-        let moved = (dx / self.pixel_size * drag.ratio).round();
-        // The strip moves with the pointer: forward, the footage left of the
-        // window is earlier; backward, it is later.
-        let moved = if drag.backward { -moved } else { moved };
-        let wanted = (drag.from as f64 - moved).clamp(0.0, drag.latest as f64) as i64;
+        let Some(Micros(wanted)) = drag.window.start_after(dx / self.pixel_size) else {
+            return Ok(());
+        };
         if wanted == drag.last {
             return Ok(());
         }
@@ -130,10 +97,10 @@ impl Shell {
         let Some(drag) = self.slip_drag.take() else {
             return Ok(());
         };
-        if drag.last != drag.from {
+        if drag.last != drag.window.from.0 {
             self.apply(Request::Slip {
                 segment_id: drag.id,
-                source_start: Micros(drag.from),
+                source_start: drag.window.from,
             })?;
         }
         Ok(())

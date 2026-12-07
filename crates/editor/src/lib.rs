@@ -48,6 +48,7 @@ mod saved_grade;
 mod saved_look;
 mod scene_map;
 mod shape_shelf;
+mod slip_drag;
 mod snap;
 mod speed_graph;
 mod stable_level;
@@ -168,6 +169,7 @@ pub use saved_look::{
 };
 pub use scene_map::{MAP_CAMERA_REACH, MapCamera, MapCard, MapItem, MapView, SceneMap, scene_map};
 pub use shape_shelf::{DRAW_CARD, PEN_CARD, SHAPE_CARD_PREFIX, shape_cards, shape_of_card};
+pub use slip_drag::{SlipWindow, slip_window};
 pub use snap::{SnapKind, SnapTarget, snap, snap_span, transition_middle};
 pub use speed_graph::{
     EVEN_CURVE, FASTEST_CURVE_SPEED, MOST_CURVE_POINTS, SLOWEST_CURVE_SPEED, add_curve_point,

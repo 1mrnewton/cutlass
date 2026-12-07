@@ -152,7 +152,9 @@ struct RemoveBgPanel: View {
             } else if let state {
                 VStack(spacing: 12) {
                     AIChoices(
-                        choices: [(RemoveBgMode.off, "Off"), (.auto, "Auto"), (.custom, "Custom")],
+                        // Custom follows a video only on a phone quick enough for it.
+                        choices: [(RemoveBgMode.off, "Off"), (.auto, "Auto")]
+                            + (state.customOffered || state.mode == .custom ? [(.custom, "Custom")] : []),
                         chosen: model.picks.finger != nil ? .custom : state.mode
                     ) { mode in
                         switch mode {

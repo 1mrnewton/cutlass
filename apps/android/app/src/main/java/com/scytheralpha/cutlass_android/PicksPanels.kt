@@ -240,7 +240,12 @@ fun RemoveBgPanel(model: EditorModel, clip: String, done: () -> Unit) {
                 state == null -> Hint("Only a video or a photo can have its background removed")
                 else -> {
                     Choices(
-                        listOf(RemoveBgMode.OFF to "Off", RemoveBgMode.AUTO to "Auto", RemoveBgMode.CUSTOM to "Custom"),
+                        // Custom follows a video only on a phone quick enough for it.
+                        listOfNotNull(
+                            RemoveBgMode.OFF to "Off",
+                            RemoveBgMode.AUTO to "Auto",
+                            (RemoveBgMode.CUSTOM to "Custom").takeIf { state.customOffered || state.mode == RemoveBgMode.CUSTOM },
+                        ),
                         if (picks.finger != null) RemoveBgMode.CUSTOM else state.mode,
                     ) { mode ->
                         when (mode) {

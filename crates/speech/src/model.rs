@@ -154,6 +154,19 @@ pub fn chosen(id: &str) -> &'static SpeechModel {
     find(id).unwrap_or(&PARAKEET)
 }
 
+/// The model a choice of `model` (an id, empty for the default) and
+/// `language` (a code, empty for the model to tell) picks, and the
+/// language it is to hear: `None` for the model's own choice, and for a
+/// language the model does not hear. A choice saved by a newer build
+/// falls back to the default.
+#[must_use]
+pub fn choice(model: &str, language: &str) -> (&'static SpeechModel, Option<String>) {
+    let model = chosen(model);
+    let language =
+        Some(language.to_owned()).filter(|code| model.multilingual() && model.hears(code));
+    (model, language)
+}
+
 /// What the user is asked before Parakeet downloads.
 pub const QUESTION: &str = "Transcripts and the assistant's hearing need the \
     speech model, NVIDIA Parakeet (2.5 GB, from Hugging Face, under the NVIDIA Open Model \
@@ -308,6 +321,16 @@ impl Speech {
         }
     }
 
+    /// The model it is and the language it last heard in, for a caption
+    /// to record, so Re-run captions hears with the same.
+    #[must_use]
+    pub fn heard_by(&self) -> cutlass_session::HeardBy {
+        cutlass_session::HeardBy {
+            model: self.model().id.to_owned(),
+            language: self.heard_language().unwrap_or_default(),
+        }
+    }
+
     /// Hear `language` by its code, or with `None` the model's own choice:
     /// the only language it hears, or the one it tells in the first 30 s.
     /// A code it does not hear changes nothing and answers `false`.
@@ -453,6 +476,14 @@ mod tests {
             assert_eq!(find(model.id), Some(model));
         }
         assert_eq!(chosen("a model from a newer build"), &PARAKEET);
+        assert_eq!(super::choice("", ""), (&PARAKEET, None));
+        assert_eq!(super::choice(PARAKEET.id, "fr"), (&PARAKEET, None));
+        assert_eq!(super::choice(WHISPER.id, ""), (&WHISPER, None));
+        assert_eq!(super::choice(WHISPER.id, "xx"), (&WHISPER, None));
+        assert_eq!(
+            super::choice(WHISPER.id, "fr"),
+            (&WHISPER, Some("fr".to_owned()))
+        );
         assert!(!PARAKEET.multilingual() && PARAKEET.hears("en"));
         assert!(WHISPER.multilingual() && WHISPER.hears("yue") && !WHISPER.hears("xx"));
         assert_eq!(WHISPER.languages.len(), 100);

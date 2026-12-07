@@ -32,6 +32,7 @@ mod layer;
 mod link;
 mod look;
 mod mask;
+mod mastering;
 mod media;
 mod move_blur;
 mod picks;
@@ -54,6 +55,7 @@ mod timeline;
 pub mod timing;
 mod track;
 mod transition;
+mod undo;
 mod writer;
 
 pub use about::{PHONE_LICENSE, PhoneNotice, notice_text, phone_notices};
@@ -87,7 +89,7 @@ pub use cutlass_editor::{
 };
 pub use cutlass_effects::MattingMode;
 pub use cutlass_effects::{bundled_look, look_poster};
-pub use cutlass_export::video_bitrate;
+pub use cutlass_export::{LIMITER_CEILINGS, LOUDNESS_TARGETS, video_bitrate};
 pub use cutlass_logger::InitError as LogError;
 pub use cutlass_model::Reframe;
 pub use cutlass_model::TrackType;
@@ -96,7 +98,9 @@ pub use cutlass_picks::bench::{Bench as PickBench, time_pick_model};
 pub use cutlass_picks::select::SelectModel;
 pub use cutlass_playback::AudioHost;
 pub use cutlass_probe::{ProbeError, Probed};
+pub use cutlass_session::HeardBy;
 pub use cutlass_session::{Arrange, Micros, SegmentId, TrackId};
+pub use cutlass_speech::model::Speech;
 pub use cutlass_storage::Home;
 pub use cutlass_store::{
     ListedProject, ListedTemplate, create_project, delete_project, delete_template,
@@ -128,6 +132,7 @@ pub use look::{
     PhoneAdjust, PhoneClipFilter, PhoneFilter, adjust_sliders, clip_filter, phone_filters,
 };
 pub use mask::{PhoneBrush, PhoneMask, PhoneMaskHandles, PhoneMaskShape, mask_shapes};
+pub use mastering::PhoneMastering;
 pub use move_blur::MAX_MOVE_BLUR;
 pub use picks::{
     FOLLOW_LIMIT_MS, PhoneMatting, PhonePickFeature, PhonePickFor, PhonePickJob, PhonePickRow,
@@ -148,8 +153,9 @@ pub use screen::{View, ViewScreen};
 pub use shape::{PhoneShapeStyle, SHAPE_STYLE_RANGES, ShapeStyleChange, ShapeStyleRanges};
 pub use slip::PhoneSlip;
 pub use speech::{
-    PhoneHearing, SPEECH_MODEL_QUESTION, download_speech_model, load_speech_model,
-    speech_model_ready,
+    DEFAULT_SPEECH_MODEL, PhoneHearing, PhoneSpeechModel, SPEECH_MODEL_QUESTION,
+    download_speech_model, download_speech_model_of, load_speech, load_speech_model,
+    set_speech_choice, speech_choice, speech_model_ready, speech_models,
 };
 pub use speed::{PhoneSpeed, PhoneSpeedPreset, speed_presets};
 pub use stable::PhoneSteadying;
@@ -169,6 +175,7 @@ pub use track::{PhoneFinding, PhoneFollowing, PhoneTrackStart, PhoneTracking, lo
 pub use transition::{
     PhoneCut, PhoneTransition, phone_cuts, phone_transition_categories, phone_transitions,
 };
+pub use undo::CLEAR_UNDO_QUESTION;
 pub use writer::settle_all as settle_saves;
 
 use std::path::{Path, PathBuf};
@@ -218,8 +225,9 @@ pub fn serve_the_interface() {
 
 /// The open project, its session, the playhead, and the resource cache.
 ///
-/// Save writes the session draft into the project folder. The undo stack stays
-/// in the session. A new open starts the revision at zero again.
+/// Save writes the session draft into the project folder, and the undo
+/// history beside it, so a new open takes Undo and Redo back. A new open
+/// starts the revision at zero again.
 pub struct PhoneHost {
     project: Project,
     commands: Commands,
@@ -249,6 +257,8 @@ pub struct PhoneHost {
     all_captions: bool,
     /// How many times a compound clip was opened.
     visits: u64,
+    /// The gain playback plays the project's loudness target at.
+    play_gain: cutlass_export::PlayGain,
 }
 
 impl PhoneHost {
@@ -278,7 +288,9 @@ impl PhoneHost {
         cache: &Path,
         limit: u64,
     ) -> Result<Self, FfiError> {
-        let commands = Commands::open(project.draft().clone(), project.stored_linkage());
+        let mut commands = Commands::open(project.draft().clone(), project.stored_linkage());
+        // Undo and Redo carry on from where they were when it was saved.
+        commands.read_back_history(project.root(), project.main_timeline_id());
         let thumbnails = cache.join(cutlass_storage::THUMBNAILS);
         let cache = ResourceCache::open(bundle, cache, limit)?;
         Ok(Self {
@@ -299,6 +311,7 @@ impl PhoneHost {
             outer: Vec::new(),
             all_captions: true,
             visits: 0,
+            play_gain: cutlass_export::PlayGain::default(),
         })
     }
 
@@ -335,7 +348,7 @@ impl PhoneHost {
     /// Write the session draft into the project folder.
     pub fn save(&mut self) -> Result<(), FfiError> {
         self.project.set_draft(self.root_draft()?);
-        self.project.save()
+        self.project.save(&self.root_history())
     }
 
     /// [`Self::save`] without waiting for the disk: the folder is written on
@@ -343,7 +356,7 @@ impl PhoneHost {
     /// earlier such save that failed. Closing the host waits for the write.
     pub fn save_soon(&mut self) -> Result<(), FfiError> {
         self.project.set_draft(self.root_draft()?);
-        self.project.save_soon()
+        self.project.save_soon(self.root_history())
     }
 
     /// Wait until every save is on the disk.
@@ -423,7 +436,8 @@ impl PhoneHost {
     /// Play from the playhead with sound. An empty cut does not play.
     pub fn play(&mut self) -> Result<(), FfiError> {
         let end = self.draft().duration;
-        let program = program(&self.commands, &self.project, &self.preview);
+        let gain_db = self.play_gain_db();
+        let program = program(&self.commands, &self.project, &self.preview, gain_db);
         self.player.play(program, end)?;
         self.strip.set_paused(self.player.is_playing());
         Ok(())
@@ -447,7 +461,8 @@ impl PhoneHost {
     /// Move the playhead, held inside the cut. Playing goes on from there.
     pub fn seek(&mut self, time: Micros) {
         let end = self.draft().duration;
-        let program = program(&self.commands, &self.project, &self.preview);
+        let gain_db = self.play_gain_db();
+        let program = program(&self.commands, &self.project, &self.preview, gain_db);
         self.player.seek(program, time, end);
     }
 
@@ -456,7 +471,8 @@ impl PhoneHost {
     /// while playing is heard from the playhead on.
     pub fn tick(&mut self, elapsed: i64) -> Micros {
         let end = self.draft().duration;
-        let program = program(&self.commands, &self.project, &self.preview);
+        let gain_db = self.play_gain_db();
+        let program = program(&self.commands, &self.project, &self.preview, gain_db);
         self.player.tick(program, elapsed, end)
     }
 
@@ -2126,16 +2142,21 @@ impl PhoneHost {
     }
 }
 
-/// What playback hears: the session draft, read from the project folder.
-/// The phones measure no loudness target yet, so a target plays at 0 dB;
-/// the limiter is the desktop's.
-fn program<'a>(commands: &'a Commands, project: &'a Project, preview: &'a Preview) -> Program<'a> {
+/// What playback hears: the session draft, read from the project folder,
+/// mastered as the desktop masters it: under the project's limiter, and at
+/// its loudness target by `gain_db` (see [`PhoneHost::play_gain_db`]).
+fn program<'a>(
+    commands: &'a Commands,
+    project: &'a Project,
+    preview: &'a Preview,
+    gain_db: f64,
+) -> Program<'a> {
     Program {
         draft: commands.session().draft(),
         revision: commands.revision(),
         root: Some(project.root()),
         readers: preview.readers(),
-        gain_db: 0.0,
+        gain_db,
     }
 }
 
@@ -2285,7 +2306,7 @@ mod tests {
             PhoneHost::create(&self.project, "D", &self.bundle, &self.cache, 0).unwrap()
         }
 
-        fn open(&self) -> PhoneHost {
+        pub(crate) fn open(&self) -> PhoneHost {
             PhoneHost::open(&self.project, &self.bundle, &self.cache, 0).unwrap()
         }
     }

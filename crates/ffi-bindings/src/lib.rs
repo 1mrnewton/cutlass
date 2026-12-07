@@ -27,13 +27,16 @@ mod compound;
 mod cover;
 mod effect;
 mod grade;
+mod mastering;
 mod picks;
 mod place;
 mod slip;
+mod speech_models;
 mod speed;
 mod stable;
 mod template;
 mod text_catalog;
+mod undo;
 
 /// Why a call left the project as it was.
 #[derive(Debug, uniffi::Error)]
@@ -2015,28 +2018,22 @@ impl Editor {
         }))
     }
 
-    /// Hear clip `clip_id` with the speech model and place its words as
-    /// caption clips lined up with it: one undo step. Slow (about a third
-    /// of the clip's length on a mid-range phone): call it off the main
-    /// thread. The editor answers other calls meanwhile, and a clip
-    /// changed while it was heard is refused. `progress` hears each stage;
-    /// [`SpeechProgress::fraction`] is not called. The model is let go
-    /// afterwards, so its 0.7 GB is not held while the phone edits.
+    /// Hear clip `clip_id` with the speech model and language the
+    /// settings choose ([`speech_models::speech_choice`]) and place its
+    /// words as caption clips lined up with it: one undo step. Slow (about
+    /// a third of the clip's length on a mid-range phone with Parakeet):
+    /// call it off the main thread. The editor answers other calls
+    /// meanwhile, and a clip changed while it was heard is refused.
+    /// `progress` hears each stage; [`SpeechProgress::fraction`] is not
+    /// called. The model is let go afterwards, so it is not held while the
+    /// phone edits.
     pub fn transcribe(
         &self,
         clip_id: String,
         progress: Arc<dyn SpeechProgress>,
     ) -> Result<(), EditorError> {
-        let segment = SegmentId::new(clip_id);
-        let hearing = self.run(move |host| host.hearing(&segment))??;
-        progress.stage(SpeechStage::Loading);
-        let model = cutlass_ffi::load_speech_model(&self.home)?;
-        progress.stage(SpeechStage::Listening);
-        let words = hearing.hear(&model);
-        drop(model);
-        let words = words?;
-        self.run(move |host| host.land_caption(&hearing, words))??;
-        Ok(())
+        let (model, language) = cutlass_ffi::speech_choice(&self.home);
+        self.transcribe_with(clip_id, model, language, progress)
     }
 
     /// Read a picked file, copy it into the project, and add it to the

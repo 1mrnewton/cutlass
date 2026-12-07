@@ -905,6 +905,10 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_hsl_color_names(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_limiter_ceilings(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_loudness_targets(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_download_pick_models(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_pick_bench(
@@ -922,6 +926,14 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_func_place_scale_range(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_max_move_blur(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_download_speech_model_of(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_set_speech_choice(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_speech_choice(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_speech_models(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_add_curve_point(
     ): Int
@@ -946,6 +958,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_func_text_catalog_categories(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_text_preset_looks(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_clear_undo_question(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_add_adjustment(
     ): Int
@@ -1301,6 +1315,12 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_wheel(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_mastering(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_measure_mix(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_mastering(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_add_pick(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_ai_remove_state(
@@ -1353,6 +1373,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_slip_look(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_transcribe_with(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_change_pitch(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_speed_curve(
@@ -1404,6 +1426,10 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_text_catalog_tile(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_worn_text_catalog(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_clear_undo_history(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_undo_state(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_exportprogress_progress(
     ): Int
@@ -1803,6 +1829,12 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_wheel(`ptr`: Long,`clipId`: RustBuffer.ByValue,`atUs`: Long,`wheel`: Byte,`value`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_mastering(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_measure_mix(`ptr`: Long,`mastering`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_mastering(`ptr`: Long,`mastering`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_add_pick(`ptr`: Long,`clipId`: RustBuffer.ByValue,`timeUs`: Long,`target`: RustBuffer.ByValue,`taps`: RustBuffer.ByValue,`strokes`: RustBuffer.ByValue,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_ai_remove_state(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1855,6 +1887,8 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_slip_look(`ptr`: Long,`clipId`: RustBuffer.ByValue,`movedUs`: Long,`fromUs`: Long,`toUs`: Long,`pixelSize`: Double,`height`: Double,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_transcribe_with(`ptr`: Long,`clipId`: RustBuffer.ByValue,`model`: RustBuffer.ByValue,`language`: RustBuffer.ByValue,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_change_pitch(`ptr`: Long,`clipId`: RustBuffer.ByValue,`on`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_speed_curve(`ptr`: Long,`clipId`: RustBuffer.ByValue,`curve`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1906,6 +1940,10 @@ internal object UniffiLib {
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_text_catalog_tile(`ptr`: Long,`catalog`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_worn_text_catalog(`ptr`: Long,`clipId`: RustBuffer.ByValue,`catalog`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_clear_undo_history(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_undo_state(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_clone_exportprogress(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
@@ -2073,6 +2111,10 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_hsl_color_names(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_limiter_ceilings(uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_loudness_targets(uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_download_pick_models(`root`: RustBuffer.ByValue,`feature`: RustBuffer.ByValue,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_func_pick_bench(`root`: RustBuffer.ByValue,`model`: RustBuffer.ByValue,`gpu`: Byte,`width`: Int,`height`: Int,`runs`: Int,uniffi_out_err: UniffiRustCallStatus, 
@@ -2091,6 +2133,14 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_max_move_blur(uniffi_out_err: UniffiRustCallStatus, 
     ): Double
+    external fun uniffi_cutlass_ffi_bindings_fn_func_download_speech_model_of(`root`: RustBuffer.ByValue,`model`: RustBuffer.ByValue,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_func_set_speech_choice(`root`: RustBuffer.ByValue,`choice`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_func_speech_choice(`root`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_speech_models(`root`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_add_curve_point(`points`: RustBuffer.ByValue,`x`: Double,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_curve_height(`speed`: Double,uniffi_out_err: UniffiRustCallStatus, 
@@ -2114,6 +2164,8 @@ internal object UniffiLib {
     external fun uniffi_cutlass_ffi_bindings_fn_func_text_catalog_categories(`catalog`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_text_preset_looks(uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_clear_undo_question(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun ffi_cutlass_ffi_bindings_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2429,6 +2481,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_hsl_color_names() and 0xFFFF) != 4597) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_limiter_ceilings() and 0xFFFF) != 29192) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_loudness_targets() and 0xFFFF) != 37126) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_download_pick_models() and 0xFFFF) != 31372) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2454,6 +2512,18 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_max_move_blur() and 0xFFFF) != 51672) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_download_speech_model_of() and 0xFFFF) != 20731) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_set_speech_choice() and 0xFFFF) != 24939) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_speech_choice() and 0xFFFF) != 45629) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_speech_models() and 0xFFFF) != 35268) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_add_curve_point() and 0xFFFF) != 15719) {
@@ -2490,6 +2560,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_text_preset_looks() and 0xFFFF) != 25231) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_clear_undo_question() and 0xFFFF) != 21848) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_add_adjustment() and 0xFFFF) != 38275) {
@@ -2849,7 +2922,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_toggle_reverse() and 0xFFFF) != 56429) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_transcribe() and 0xFFFF) != 63531) {
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_transcribe() and 0xFFFF) != 20856) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_transition_everywhere() and 0xFFFF) != 8533) {
@@ -3023,6 +3096,15 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_wheel() and 0xFFFF) != 2656) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_mastering() and 0xFFFF) != 29811) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_measure_mix() and 0xFFFF) != 56614) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_mastering() and 0xFFFF) != 43350) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_add_pick() and 0xFFFF) != 47870) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3101,6 +3183,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_slip_look() and 0xFFFF) != 64310) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_transcribe_with() and 0xFFFF) != 22624) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_change_pitch() and 0xFFFF) != 5180) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3177,6 +3262,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_worn_text_catalog() and 0xFFFF) != 32420) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_clear_undo_history() and 0xFFFF) != 59241) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_undo_state() and 0xFFFF) != 21538) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_exportprogress_progress() and 0xFFFF) != 11274) {
@@ -4804,13 +4895,15 @@ public interface EditorInterface {
     fun `toggleReverse`(`clipId`: kotlin.String)
     
     /**
-     * Hear clip `clip_id` with the speech model and place its words as
-     * caption clips lined up with it: one undo step. Slow (about a third
-     * of the clip's length on a mid-range phone): call it off the main
-     * thread. The editor answers other calls meanwhile, and a clip
-     * changed while it was heard is refused. `progress` hears each stage;
-     * [`SpeechProgress::fraction`] is not called. The model is let go
-     * afterwards, so its 0.7 GB is not held while the phone edits.
+     * Hear clip `clip_id` with the speech model and language the
+     * settings choose ([`speech_models::speech_choice`]) and place its
+     * words as caption clips lined up with it: one undo step. Slow (about
+     * a third of the clip's length on a mid-range phone with Parakeet):
+     * call it off the main thread. The editor answers other calls
+     * meanwhile, and a clip changed while it was heard is refused.
+     * `progress` hears each stage; [`SpeechProgress::fraction`] is not
+     * called. The model is let go afterwards, so it is not held while the
+     * phone edits.
      */
     fun `transcribe`(`clipId`: kotlin.String, `progress`: SpeechProgress)
     
@@ -5138,6 +5231,23 @@ public interface EditorInterface {
     fun `setWheel`(`clipId`: kotlin.String, `atUs`: kotlin.Long, `wheel`: kotlin.UByte, `value`: GradeWheel)
     
     /**
+     * The project's limiter ceiling and loudness target.
+     */
+    fun `mastering`(): Mastering
+    
+    /**
+     * Measure the whole cut's mix as `mastering` holds it; no limiter and
+     * no target reads it as it sums. Slow: call it off the main thread.
+     */
+    fun `measureMix`(`mastering`: Mastering): MixLevels
+    
+    /**
+     * Set the project's limiter ceiling and loudness target: one undo
+     * step, none when nothing changes.
+     */
+    fun `setMastering`(`mastering`: Mastering)
+    
+    /**
      * Add what was tapped and painted on the clip's frame at `time_us` to
      * its Custom removal (`Keep`) or AI remove (`Remove`), one undo step,
      * then follow it through the clip. Slow: call it off the main thread.
@@ -5292,6 +5402,14 @@ public interface EditorInterface {
     fun `slipLook`(`clipId`: kotlin.String, `movedUs`: kotlin.Long, `fromUs`: kotlin.Long, `toUs`: kotlin.Long, `pixelSize`: kotlin.Double, `height`: kotlin.Double): SlipLook
     
     /**
+     * Hear clip `clip_id` with speech model `model` in `language` (empty
+     * for the model to tell) and place its words as caption clips, which
+     * record the model and the language heard: one undo step. Slow: call
+     * it off the main thread. The model is let go afterwards.
+     */
+    fun `transcribeWith`(`clipId`: kotlin.String, `model`: kotlin.String, `language`: kotlin.String, `progress`: SpeechProgress)
+    
+    /**
      * Let the pitch follow the speed, or keep it. One undo step.
      */
     fun `setChangePitch`(`clipId`: kotlin.String, `on`: kotlin.Boolean)
@@ -5431,6 +5549,18 @@ public interface EditorInterface {
      * for a look no tile is, nil for a clip that is not a title.
      */
     fun `wornTextCatalog`(`clipId`: kotlin.String, `catalog`: TextCatalog): kotlin.String?
+    
+    /**
+     * Forget every undo and redo step, the ones saved with the project
+     * too, and write the project at once. Ask first
+     * ([`clear_undo_question`]).
+     */
+    fun `clearUndoHistory`()
+    
+    /**
+     * Whether Undo and Redo have a step to take, the saved ones included.
+     */
+    fun `undoState`(): UndoState
     
     companion object
 }
@@ -7833,13 +7963,15 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
 
     
     /**
-     * Hear clip `clip_id` with the speech model and place its words as
-     * caption clips lined up with it: one undo step. Slow (about a third
-     * of the clip's length on a mid-range phone): call it off the main
-     * thread. The editor answers other calls meanwhile, and a clip
-     * changed while it was heard is refused. `progress` hears each stage;
-     * [`SpeechProgress::fraction`] is not called. The model is let go
-     * afterwards, so its 0.7 GB is not held while the phone edits.
+     * Hear clip `clip_id` with the speech model and language the
+     * settings choose ([`speech_models::speech_choice`]) and place its
+     * words as caption clips lined up with it: one undo step. Slow (about
+     * a third of the clip's length on a mid-range phone with Parakeet):
+     * call it off the main thread. The editor answers other calls
+     * meanwhile, and a clip changed while it was heard is refused.
+     * `progress` hears each stage; [`SpeechProgress::fraction`] is not
+     * called. The model is let go afterwards, so it is not held while the
+     * phone edits.
      */
     @Throws(EditorException::class)override fun `transcribe`(`clipId`: kotlin.String, `progress`: SpeechProgress)
         = 
@@ -8941,6 +9073,60 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
 
     
     /**
+     * The project's limiter ceiling and loudness target.
+     */
+    @Throws(EditorException::class)override fun `mastering`(): Mastering {
+            return FfiConverterTypeMastering.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_mastering(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Measure the whole cut's mix as `mastering` holds it; no limiter and
+     * no target reads it as it sums. Slow: call it off the main thread.
+     */
+    @Throws(EditorException::class)override fun `measureMix`(`mastering`: Mastering): MixLevels {
+            return FfiConverterTypeMixLevels.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_measure_mix(
+        it,
+        
+        FfiConverterTypeMastering.lower(`mastering`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Set the project's limiter ceiling and loudness target: one undo
+     * step, none when nothing changes.
+     */
+    @Throws(EditorException::class)override fun `setMastering`(`mastering`: Mastering)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_set_mastering(
+        it,
+        
+        FfiConverterTypeMastering.lower(`mastering`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * Add what was tapped and painted on the clip's frame at `time_us` to
      * its Custom removal (`Keep`) or AI remove (`Remove`), one undo step,
      * then follow it through the clip. Slow: call it off the main thread.
@@ -9456,6 +9642,29 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
 
     
     /**
+     * Hear clip `clip_id` with speech model `model` in `language` (empty
+     * for the model to tell) and place its words as caption clips, which
+     * record the model and the language heard: one undo step. Slow: call
+     * it off the main thread. The model is let go afterwards.
+     */
+    @Throws(EditorException::class)override fun `transcribeWith`(`clipId`: kotlin.String, `model`: kotlin.String, `language`: kotlin.String, `progress`: SpeechProgress)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_transcribe_with(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterString.lower(`model`),
+        FfiConverterString.lower(`language`),
+        FfiConverterTypeSpeechProgress.lower(`progress`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * Let the pitch follow the speed, or keep it. One undo step.
      */
     @Throws(EditorException::class)override fun `setChangePitch`(`clipId`: kotlin.String, `on`: kotlin.Boolean)
@@ -9935,6 +10144,41 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
         
         FfiConverterString.lower(`clipId`),
         FfiConverterTypeTextCatalog.lower(`catalog`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Forget every undo and redo step, the ones saved with the project
+     * too, and write the project at once. Ask first
+     * ([`clear_undo_question`]).
+     */
+    @Throws(EditorException::class)override fun `clearUndoHistory`()
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_clear_undo_history(
+        it,
+        _status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Whether Undo and Redo have a step to take, the saved ones included.
+     */
+    @Throws(EditorException::class)override fun `undoState`(): UndoState {
+            return FfiConverterTypeUndoState.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_undo_state(
+        it,
+        _status)
 }
     }
     )
@@ -13546,6 +13790,111 @@ public object FfiConverterTypeMaskShapeChoice: FfiConverterRustBuffer<MaskShapeC
 
 
 /**
+ * The project's limiter ceiling, in dBTP, and loudness target, in LUFS;
+ * `None` for no limiter, or for the mix's own loudness ("As mixed").
+ */
+data class Mastering (
+    var `ceiling`: kotlin.Float?
+    , 
+    var `loudness`: kotlin.Float?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMastering: FfiConverterRustBuffer<Mastering> {
+    override fun read(buf: ByteBuffer): Mastering {
+        return Mastering(
+            FfiConverterOptionalFloat.read(buf),
+            FfiConverterOptionalFloat.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: Mastering) = (
+            FfiConverterOptionalFloat.allocationSize(value.`ceiling`) +
+            FfiConverterOptionalFloat.allocationSize(value.`loudness`)
+    )
+
+    override fun write(value: Mastering, buf: ByteBuffer) {
+            FfiConverterOptionalFloat.write(value.`ceiling`, buf)
+            FfiConverterOptionalFloat.write(value.`loudness`, buf)
+    }
+}
+
+
+
+/**
+ * How loud a mix measured.
+ */
+data class MixLevels (
+    /**
+     * Integrated loudness, in LUFS; `None` when too short or quiet to read.
+     */
+    var `integrated`: kotlin.Double?
+    , 
+    /**
+     * The true peak, in dBTP.
+     */
+    var `truePeakDb`: kotlin.Double
+    , 
+    /**
+     * The gain, in dB, a loudness target took.
+     */
+    var `gainDb`: kotlin.Double
+    , 
+    /**
+     * Seconds measured.
+     */
+    var `seconds`: kotlin.Double
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMixLevels: FfiConverterRustBuffer<MixLevels> {
+    override fun read(buf: ByteBuffer): MixLevels {
+        return MixLevels(
+            FfiConverterOptionalDouble.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterDouble.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MixLevels) = (
+            FfiConverterOptionalDouble.allocationSize(value.`integrated`) +
+            FfiConverterDouble.allocationSize(value.`truePeakDb`) +
+            FfiConverterDouble.allocationSize(value.`gainDb`) +
+            FfiConverterDouble.allocationSize(value.`seconds`)
+    )
+
+    override fun write(value: MixLevels, buf: ByteBuffer) {
+            FfiConverterOptionalDouble.write(value.`integrated`, buf)
+            FfiConverterDouble.write(value.`truePeakDb`, buf)
+            FfiConverterDouble.write(value.`gainDb`, buf)
+            FfiConverterDouble.write(value.`seconds`, buf)
+    }
+}
+
+
+
+/**
  * A filmstrip tile's picture with the name [`Editor::film`] gave it.
  */
 data class NamedFrame (
@@ -14502,6 +14851,174 @@ public object FfiConverterTypeSnapshot: FfiConverterRustBuffer<Snapshot> {
             FfiConverterTypeBackground.write(value.`background`, buf)
             FfiConverterBoolean.write(value.`linkageEnabled`, buf)
             FfiConverterOptionalString.write(value.`coverFile`, buf)
+    }
+}
+
+
+
+/**
+ * The model captions are heard with, and the language: empty for the
+ * model to tell.
+ */
+data class SpeechChoice (
+    var `model`: kotlin.String
+    , 
+    var `language`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSpeechChoice: FfiConverterRustBuffer<SpeechChoice> {
+    override fun read(buf: ByteBuffer): SpeechChoice {
+        return SpeechChoice(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: SpeechChoice) = (
+            FfiConverterString.allocationSize(value.`model`) +
+            FfiConverterString.allocationSize(value.`language`)
+    )
+
+    override fun write(value: SpeechChoice, buf: ByteBuffer) {
+            FfiConverterString.write(value.`model`, buf)
+            FfiConverterString.write(value.`language`, buf)
+    }
+}
+
+
+
+/**
+ * A language a model hears.
+ */
+data class SpeechLanguage (
+    var `code`: kotlin.String
+    , 
+    var `name`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSpeechLanguage: FfiConverterRustBuffer<SpeechLanguage> {
+    override fun read(buf: ByteBuffer): SpeechLanguage {
+        return SpeechLanguage(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: SpeechLanguage) = (
+            FfiConverterString.allocationSize(value.`code`) +
+            FfiConverterString.allocationSize(value.`name`)
+    )
+
+    override fun write(value: SpeechLanguage, buf: ByteBuffer) {
+            FfiConverterString.write(value.`code`, buf)
+            FfiConverterString.write(value.`name`, buf)
+    }
+}
+
+
+
+/**
+ * A speech model as the picker shows it.
+ */
+data class SpeechModelCard (
+    var `id`: kotlin.String
+    , 
+    var `name`: kotlin.String
+    , 
+    var `short`: kotlin.String
+    , 
+    var `note`: kotlin.String
+    , 
+    var `license`: kotlin.String
+    , 
+    var `bytes`: kotlin.ULong
+    , 
+    /**
+     * One means it hears only that language.
+     */
+    var `languages`: List<SpeechLanguage>
+    , 
+    /**
+     * It is on this phone.
+     */
+    var `ready`: kotlin.Boolean
+    , 
+    /**
+     * What to ask before it downloads.
+     */
+    var `question`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSpeechModelCard: FfiConverterRustBuffer<SpeechModelCard> {
+    override fun read(buf: ByteBuffer): SpeechModelCard {
+        return SpeechModelCard(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterSequenceTypeSpeechLanguage.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: SpeechModelCard) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterString.allocationSize(value.`short`) +
+            FfiConverterString.allocationSize(value.`note`) +
+            FfiConverterString.allocationSize(value.`license`) +
+            FfiConverterULong.allocationSize(value.`bytes`) +
+            FfiConverterSequenceTypeSpeechLanguage.allocationSize(value.`languages`) +
+            FfiConverterBoolean.allocationSize(value.`ready`) +
+            FfiConverterString.allocationSize(value.`question`)
+    )
+
+    override fun write(value: SpeechModelCard, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterString.write(value.`short`, buf)
+            FfiConverterString.write(value.`note`, buf)
+            FfiConverterString.write(value.`license`, buf)
+            FfiConverterULong.write(value.`bytes`, buf)
+            FfiConverterSequenceTypeSpeechLanguage.write(value.`languages`, buf)
+            FfiConverterBoolean.write(value.`ready`, buf)
+            FfiConverterString.write(value.`question`, buf)
     }
 }
 
@@ -15616,6 +16133,47 @@ public object FfiConverterTypeTrimFilm: FfiConverterRustBuffer<TrimFilm> {
     override fun write(value: TrimFilm, buf: ByteBuffer) {
             FfiConverterLong.write(value.`edgeUs`, buf)
             FfiConverterSequenceTypeTile.write(value.`tiles`, buf)
+    }
+}
+
+
+
+/**
+ * Whether Undo and Redo have a step to take.
+ */
+data class UndoState (
+    var `canUndo`: kotlin.Boolean
+    , 
+    var `canRedo`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeUndoState: FfiConverterRustBuffer<UndoState> {
+    override fun read(buf: ByteBuffer): UndoState {
+        return UndoState(
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: UndoState) = (
+            FfiConverterBoolean.allocationSize(value.`canUndo`) +
+            FfiConverterBoolean.allocationSize(value.`canRedo`)
+    )
+
+    override fun write(value: UndoState, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`canUndo`, buf)
+            FfiConverterBoolean.write(value.`canRedo`, buf)
     }
 }
 
@@ -17504,6 +18062,38 @@ public object FfiConverterOptionalLong: FfiConverterRustBuffer<kotlin.Long?> {
         } else {
             buf.put(1)
             FfiConverterLong.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalFloat: FfiConverterRustBuffer<kotlin.Float?> {
+    override fun read(buf: ByteBuffer): kotlin.Float? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterFloat.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.Float?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterFloat.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.Float?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterFloat.write(value, buf)
         }
     }
 }
@@ -19602,6 +20192,62 @@ public object FfiConverterSequenceTypeShapeChoice: FfiConverterRustBuffer<List<S
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeSpeechLanguage: FfiConverterRustBuffer<List<SpeechLanguage>> {
+    override fun read(buf: ByteBuffer): List<SpeechLanguage> {
+        val len = buf.getInt()
+        return List<SpeechLanguage>(len) {
+            FfiConverterTypeSpeechLanguage.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<SpeechLanguage>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeSpeechLanguage.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<SpeechLanguage>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeSpeechLanguage.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeSpeechModelCard: FfiConverterRustBuffer<List<SpeechModelCard>> {
+    override fun read(buf: ByteBuffer): List<SpeechModelCard> {
+        val len = buf.getInt()
+        return List<SpeechModelCard>(len) {
+            FfiConverterTypeSpeechModelCard.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<SpeechModelCard>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeSpeechModelCard.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<SpeechModelCard>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeSpeechModelCard.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeSpeedCurvePreset: FfiConverterRustBuffer<List<SpeedCurvePreset>> {
     override fun read(buf: ByteBuffer): List<SpeedCurvePreset> {
         val len = buf.getInt()
@@ -20870,6 +21516,32 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     
 
         /**
+         * The limiter ceilings offered, in dBTP.
+         */ fun `limiterCeilings`(): List<kotlin.Float> {
+            return FfiConverterSequenceFloat.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_limiter_ceilings(
+    
+        _status)
+}
+    )
+    }
+    
+
+        /**
+         * The loudness targets offered, in LUFS.
+         */ fun `loudnessTargets`(): List<kotlin.Float> {
+            return FfiConverterSequenceFloat.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_loudness_targets(
+    
+        _status)
+}
+    )
+    }
+    
+
+        /**
          * Download the models `feature` lacks into the Cutlass folder at `root`,
          * each from its pinned source and checked. Call it off the main thread;
          * stopped, it keeps what came in.
@@ -21008,6 +21680,67 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_max_move_blur(
     
         _status)
+}
+    )
+    }
+    
+
+        /**
+         * Download speech model `model` into the Cutlass folder at `root`, and
+         * prepare it when it is Parakeet. Slow; call it off the main thread.
+         * Stopped, it keeps what came in for the next try.
+         */
+    @Throws(EditorException::class) fun `downloadSpeechModelOf`(`root`: kotlin.String, `model`: kotlin.String, `progress`: SpeechProgress)
+        = 
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_download_speech_model_of(
+    
+        
+        FfiConverterString.lower(`root`),
+        FfiConverterString.lower(`model`),
+        FfiConverterTypeSpeechProgress.lower(`progress`),_status)
+}
+    
+    
+
+        /**
+         * Keep `choice` in the settings in `root`.
+         */
+    @Throws(EditorException::class) fun `setSpeechChoice`(`root`: kotlin.String, `choice`: SpeechChoice)
+        = 
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_set_speech_choice(
+    
+        
+        FfiConverterString.lower(`root`),
+        FfiConverterTypeSpeechChoice.lower(`choice`),_status)
+}
+    
+    
+
+        /**
+         * The speech model and language the settings in `root` choose.
+         */ fun `speechChoice`(`root`: kotlin.String): SpeechChoice {
+            return FfiConverterTypeSpeechChoice.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_speech_choice(
+    
+        
+        FfiConverterString.lower(`root`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Every speech model in the Cutlass folder at `root`, the default first.
+         */ fun `speechModels`(`root`: kotlin.String): List<SpeechModelCard> {
+            return FfiConverterSequenceTypeSpeechModelCard.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_speech_models(
+    
+        
+        FfiConverterString.lower(`root`),_status)
 }
     )
     }
@@ -21188,6 +21921,19 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
             return FfiConverterSequenceTypeTextPresetLook.lift(
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_text_preset_looks(
+    
+        _status)
+}
+    )
+    }
+    
+
+        /**
+         * What to ask before Clear undo history forgets every step.
+         */ fun `clearUndoQuestion`(): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_clear_undo_question(
     
         _status)
 }

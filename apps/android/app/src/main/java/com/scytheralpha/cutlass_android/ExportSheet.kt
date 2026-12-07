@@ -221,6 +221,7 @@ fun ExportSheet(model: EditorModel, name: String, onDismiss: () -> Unit) {
                 ExportSheetHeader(busy = busy, close = close)
                 when (val now = phase) {
                     ExportSheetPhase.Choosing -> ExportSheetChoosing(
+                        model,
                         sides = sides,
                         side = side,
                         chooseSide = { side = it },
@@ -303,6 +304,7 @@ private fun ExportSheetHeader(busy: Boolean, close: () -> Unit) {
 
 @Composable
 private fun ExportSheetChoosing(
+    model: EditorModel,
     sides: List<UInt>,
     side: UInt,
     chooseSide: (UInt) -> Unit,
@@ -335,6 +337,7 @@ private fun ExportSheetChoosing(
                 chooseQuality,
             )
         }
+        MasteringRows(model)
         Text("H.264 and AAC, saved to Movies", color = Palette.muted, fontSize = 13.sp)
         ExportWideButton("Export", start)
     }
@@ -351,7 +354,7 @@ private fun ExportOption(title: String, picker: @Composable () -> Unit) {
 
 /** The choices side by side, the chosen one raised, like a segmented picker. */
 @Composable
-private fun <T> ExportSegments(choices: List<Pair<T, String>>, chosen: T, choose: (T) -> Unit) {
+internal fun <T> ExportSegments(choices: List<Pair<T, String>>, chosen: T, choose: (T) -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()

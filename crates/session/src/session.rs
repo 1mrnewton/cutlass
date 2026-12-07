@@ -967,6 +967,44 @@ mod tests {
     }
 
     #[test]
+    fn taking_a_curve_away_plays_the_clip_at_normal_speed_and_length() {
+        let (mut session, track) = session();
+        let mut segment = Segment::new("a", "media", TimeRange::new(0, 2_000_000));
+        segment.source_range = Some(TimeRange::new(0, 2_000_000));
+        session
+            .apply(
+                0,
+                &[Request::Place {
+                    track_id: track,
+                    segment: Box::new(segment),
+                }],
+            )
+            .unwrap();
+        let curve = |points: Vec<SpeedPoint>| Request::SetCurveSpeed {
+            segment_id: SegmentId::new("a"),
+            speed_id: MaterialId::new("curve"),
+            points,
+            ease: false,
+        };
+        session
+            .apply(
+                1,
+                &[curve(vec![
+                    SpeedPoint::new(0.0, 1.0),
+                    SpeedPoint::new(1.0, 3.0),
+                ])],
+            )
+            .unwrap();
+        assert_eq!(session.draft().tracks[0].segments[0].speed, 2.0);
+        session.apply(2, &[curve(Vec::new())]).unwrap();
+        let draft = session.draft();
+        let clip = &draft.tracks[0].segments[0];
+        assert_eq!(clip.speed, 1.0);
+        assert_eq!(clip.target.duration, Micros(2_000_000));
+        assert_eq!(draft.materials.speeds[0].speed, 1.0);
+    }
+
+    #[test]
     fn an_eased_curve_stores_its_s_and_the_clip_takes_its_length() {
         let (mut session, track) = session();
         let mut segment = Segment::new("a", "media", TimeRange::new(0, 4_000_000));

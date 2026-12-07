@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 
+use cutlass_session::SavedHistory;
 use cutlass_store::{Folder, StoreError};
 
 /// Saves still to write in this process, for [`settle_all`].
@@ -43,8 +44,9 @@ struct Shared {
 
 #[derive(Debug, Default)]
 struct State {
-    /// The newest folder not yet written.
-    next: Option<Folder>,
+    /// The newest folder not yet written, and the undo history written
+    /// after it.
+    next: Option<(Folder, SavedHistory)>,
     busy: bool,
     failed: Option<StoreError>,
     stop: bool,
@@ -65,17 +67,23 @@ impl Writer {
         Self { shared, thread }
     }
 
-    /// Hand `folder` over to be written, replacing one not yet started.
-    /// Returns the failure of an earlier write, if one failed since the
-    /// last answer; `folder` is still taken. Without a thread, it writes
-    /// here.
-    pub fn save(&self, folder: Folder, root: &std::path::Path) -> Result<(), StoreError> {
+    /// Hand `folder` over to be written, then `history` beside it,
+    /// replacing one not yet started. The history's patches are worked out
+    /// on the writing thread. Returns the failure of an earlier write, if
+    /// one failed since the last answer; `folder` is still taken. Without a
+    /// thread, it writes here.
+    pub fn save(
+        &self,
+        folder: Folder,
+        history: SavedHistory,
+        root: &std::path::Path,
+    ) -> Result<(), StoreError> {
         if self.thread.is_none() {
-            return folder.save(root);
+            return cutlass_editor::write_with_history(&folder, root, &history);
         }
         let mut state = lock(&self.shared.state);
         let earlier = state.failed.take();
-        if state.next.replace(folder).is_none() && !state.busy {
+        if state.next.replace((folder, history)).is_none() && !state.busy {
             *lock(&WRITING) += 1;
         }
         drop(state);
@@ -111,10 +119,10 @@ impl Drop for Writer {
 fn write_loop(shared: &Shared, root: &std::path::Path) {
     let mut state = lock(&shared.state);
     loop {
-        if let Some(folder) = state.next.take() {
+        if let Some((folder, history)) = state.next.take() {
             state.busy = true;
             drop(state);
-            let written = folder.save(root);
+            let written = cutlass_editor::write_with_history(&folder, root, &history);
             state = lock(&shared.state);
             state.busy = false;
             if let Err(error) = written {
@@ -154,7 +162,9 @@ mod tests {
         let root = temp.join("project");
         let writer = Writer::new(root.clone());
         let mut folder = Folder::new(Draft::empty("draft-a"));
-        writer.save(folder.clone(), &root).unwrap();
+        writer
+            .save(folder.clone(), SavedHistory::default(), &root)
+            .unwrap();
         writer.settle().unwrap();
         settle_all();
         assert!(root.join("draft_info.json").exists());
@@ -162,7 +172,9 @@ mod tests {
         // Many saves in a row write the newest last.
         for name in ["one", "two", "three"] {
             folder.draft.name = name.to_owned();
-            writer.save(folder.clone(), &root).unwrap();
+            writer
+                .save(folder.clone(), SavedHistory::default(), &root)
+                .unwrap();
         }
         drop(writer);
         let reopened = cutlass_store::open(&root).unwrap();
@@ -179,12 +191,16 @@ mod tests {
         std::fs::write(&root, b"a file").unwrap();
         let writer = Writer::new(root.clone());
         let folder = Folder::new(Draft::empty("draft-a"));
-        writer.save(folder.clone(), &root).unwrap();
+        writer
+            .save(folder.clone(), SavedHistory::default(), &root)
+            .unwrap();
         assert!(writer.settle().is_err());
         assert!(writer.settle().is_ok(), "a failure is answered once");
-        writer.save(folder.clone(), &root).unwrap();
+        writer
+            .save(folder.clone(), SavedHistory::default(), &root)
+            .unwrap();
         settle_all();
-        assert!(writer.save(folder, &root).is_err());
+        assert!(writer.save(folder, SavedHistory::default(), &root).is_err());
         drop(writer);
         let _ = std::fs::remove_dir_all(&temp);
     }

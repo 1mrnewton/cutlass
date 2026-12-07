@@ -21,6 +21,7 @@ struct EditorScreen: View {
     @State private var pickingCaptions = false
     /// The captions choices are showing.
     @State private var choosingCaptions = false
+    @State private var choosingSpeechModel = false
     /// The picker for what replaces the selected clip is open.
     @State private var pickingReplace = false
     @State private var replacePicked: [PhotosPickerItem] = []
@@ -137,10 +138,12 @@ struct EditorScreen: View {
         .modifier(PicksModelAlert(model: model))
         .confirmationDialog("Captions", isPresented: $choosingCaptions, titleVisibility: .visible) {
             Button("Auto captions") { model.autoCaptions() }
+            Button("Speech model: \(model.chosenSpeechModel.short)") { choosingSpeechModel = true }
             Button("Import captions") { pickingCaptions = true }
         } message: {
             Text("Hear the speech in a clip, or bring in an SRT or LRC file.")
         }
+        .sheet(isPresented: $choosingSpeechModel) { SpeechModelSheet() }
         .alert("Download the speech model?", isPresented: Binding(
             get: { model.askSpeechModel },
             set: { if !$0 { model.askSpeechModel = false } }
@@ -361,6 +364,7 @@ struct EditorScreen: View {
             }
             Button { model.undo() } label: { HugeIcon("undo") }
                 .accessibilityLabel("Undo")
+                .modifier(ClearUndoMenu(model: model))
             Button { model.redo() } label: { HugeIcon("redo") }
                 .accessibilityLabel("Redo")
                 .padding(.leading, 16)

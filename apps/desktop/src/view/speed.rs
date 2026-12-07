@@ -150,8 +150,9 @@ fn curve_page(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspec
             Some(pick) if pick == now => {}
             Some(Pick::None) => {
                 state.speed_drag = None;
-                let speed = inspection.speed;
-                send(shell, |shell| shell.set_speed(speed));
+                // The clip's speed number holds a curve's mean, so None goes
+                // back to normal speed, as the phones do.
+                send(shell, |shell| shell.set_speed(1.0));
             }
             Some(Pick::Preset(preset)) => {
                 state.speed_drag = None;

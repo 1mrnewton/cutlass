@@ -34,6 +34,7 @@ mod group_move;
 mod hit;
 mod inside;
 mod inspector;
+mod kept_history;
 mod keys;
 mod lane;
 mod library;
@@ -135,6 +136,7 @@ pub use inspector::{
     TextPreset, canvas_pixels, gain_of_db, is_caption, panel_of, preset_requests, starting,
     stored_position, text_look, text_look_at, volume_db,
 };
+pub use kept_history::{read_back_history, write_with_history};
 pub use keys::{
     ClipKeys, KeyGraph, clip_keys, key_graphs, key_here, move_key, move_keys, remove_key,
     remove_keys, value_keys,

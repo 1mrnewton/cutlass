@@ -524,7 +524,7 @@ private fun Transport(model: EditorModel, openGraphs: () -> Unit, openFullScreen
                     }
                     Spacer(Modifier.width(16.dp))
                 }
-                IconButton("undo", "Undo") { model.undo() }
+                UndoButton(model)
                 Spacer(Modifier.width(16.dp))
                 IconButton("redo", "Redo") { model.redo() }
             }

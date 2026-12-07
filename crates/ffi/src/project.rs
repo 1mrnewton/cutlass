@@ -6,7 +6,7 @@
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use cutlass_session::LinkageSettings;
+use cutlass_session::{LinkageSettings, SavedHistory};
 use cutlass_store::{Draft, Folder, RepairNote, StoreError};
 
 use crate::FfiError;
@@ -40,19 +40,20 @@ impl Project {
         })
     }
 
-    /// Write the folder now, after any save still being written.
-    pub fn save(&self) -> Result<(), FfiError> {
+    /// Write the folder now, after any save still being written, and
+    /// `history`, the undo history, beside its main timeline.
+    pub fn save(&self, history: &SavedHistory) -> Result<(), FfiError> {
         // This write supersedes theirs; an earlier failure is moot.
         let _ = self.writer.settle();
-        self.folder.save(&self.root)?;
+        cutlass_editor::write_with_history(&self.folder, &self.root, history)?;
         Ok(())
     }
 
     /// Hand the folder to its writing thread and go on: a save syncs about
     /// ten files, too slow for every edit on a phone. Answers an earlier
     /// such write that failed. Dropping the project waits for the write.
-    pub fn save_soon(&self) -> Result<(), FfiError> {
-        self.writer.save(self.folder.clone(), &self.root)?;
+    pub fn save_soon(&self, history: SavedHistory) -> Result<(), FfiError> {
+        self.writer.save(self.folder.clone(), history, &self.root)?;
         Ok(())
     }
 
@@ -293,7 +294,9 @@ mod tests {
                 .map(|draft| draft.name.as_str()),
             Some("Renamed")
         );
-        project.save().unwrap();
+        project
+            .save(&cutlass_session::SavedHistory::default())
+            .unwrap();
         let opened = Project::open(project.root()).unwrap();
         assert_eq!(opened.draft().name, "Renamed");
         assert_eq!(opened.draft().id.as_str(), "D");
@@ -388,7 +391,9 @@ mod tests {
             id: "../outside".to_owned(),
             ..Default::default()
         });
-        let error = project.save().unwrap_err();
+        let error = project
+            .save(&cutlass_session::SavedHistory::default())
+            .unwrap_err();
         assert!(
             matches!(
                 &error,

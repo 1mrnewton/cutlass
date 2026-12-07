@@ -16,6 +16,7 @@ import uniffi.cutlass_ffi_bindings.aiBench
 import uniffi.cutlass_ffi_bindings.aiModelReady
 import uniffi.cutlass_ffi_bindings.aiProcessor
 import uniffi.cutlass_ffi_bindings.createProject
+import uniffi.cutlass_ffi_bindings.deleteProject
 import uniffi.cutlass_ffi_bindings.downloadAiModel
 import uniffi.cutlass_ffi_bindings.listProjects
 import uniffi.cutlass_ffi_bindings.renameProject
@@ -27,6 +28,7 @@ import uniffi.cutlass_ffi_bindings.renameProject
  * Launched with the extra `cutlassAI <steps>`, the app opens (or makes) the
  * project "AI test enhance" and, for each step named (joined by commas):
  *
+ * - `fresh`: deletes the test project first, so it starts empty.
  * - `download`: downloads every AI model not on the phone yet, through the
  *   call the download question makes.
  * - `bench`: times the Auto reframe and Auto beats models on the GPU and
@@ -65,7 +67,11 @@ object AIBench {
     /** The test project's path, made the first time; null when no run was asked for. */
     fun openPath(): String? {
         if (!on) return null
-        listProjects(Places.root).firstOrNull { it.name == PROJECT }?.let { return it.path }
+        listProjects(Places.root).firstOrNull { it.name == PROJECT }?.let { found ->
+            if ("fresh" !in steps.orEmpty()) return found.path
+            // Its clips may carry levels a phone does not set: start clean.
+            runCatching { deleteProject(Places.root, found.path) }
+        }
         return runCatching {
             val path = createProject(Places.root)
             renameProject(Places.root, path, PROJECT)

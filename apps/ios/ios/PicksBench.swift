@@ -68,6 +68,15 @@ enum PicksBench {
             try? await Task.sleep(for: .milliseconds(50))
         }
         let root = Places.root
+        // How hot the phone runs, every 15 s: a run that slows as it goes
+        // may be the phone cooling itself.
+        let heat = Task.detached {
+            while !Task.isCancelled {
+                await say("thermal \(ProcessInfo.processInfo.thermalState.rawValue)")
+                try? await Task.sleep(for: .seconds(15))
+            }
+        }
+        defer { heat.cancel() }
         if steps.contains("cpu") { setPicksOnCpu(cpu: true) }
         let started = ContinuousClock.now
         let processor = await Task.detached { (try? pickComputeName(root: root)) ?? "error" }.value

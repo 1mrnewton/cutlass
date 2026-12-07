@@ -978,7 +978,7 @@ fn sticker_menu(
     ui.menu_button(RichText::new("Sticker…").size(12.0), |ui| {
         ui.set_max_height(320.0);
         egui::ScrollArea::vertical().show(ui, |ui| {
-            for sticker in cutlass_stickers::STICKERS {
+            for sticker in cutlass_stickers::stickers() {
                 if ui
                     .add(ui::Choice::new(false, sticker.name).wide())
                     .clicked()

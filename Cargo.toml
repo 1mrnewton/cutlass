@@ -33,6 +33,7 @@ members = [
     "crates/audio-stream",
     "crates/color",
     "crates/compositor",
+    "crates/content",
     "crates/container",
     "crates/containers/adts",
     "crates/containers/aiff",

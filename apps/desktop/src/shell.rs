@@ -51,6 +51,7 @@ mod beats;
 mod bundled;
 mod camera;
 mod compound;
+mod content;
 mod cover;
 mod effect_preview;
 mod follow;
@@ -1056,6 +1057,7 @@ pub struct Shell {
     wants_speech_model: Option<&'static cutlass_speech::model::SpeechModel>,
     /// The update check, the offer, and the restart after an install.
     updates: update::Updates,
+    content: content::Content,
     /// The MCP servers the assistant has started, kept for its next calls.
     mcp_servers: crate::mcp_servers::McpServers,
     /// The assistant's speech jobs, carried from one tool call to the next.
@@ -1231,6 +1233,7 @@ impl Shell {
             hearings: 0,
             wants_speech_model: None,
             updates: update::Updates::default(),
+            content: content::Content::default(),
             mcp_servers: crate::mcp_servers::McpServers::default(),
             agent_speech_jobs: std::collections::BTreeMap::new(),
             agent_track_jobs: std::collections::BTreeMap::new(),
@@ -15128,7 +15131,63 @@ mod tests {
     }
 
     /// A 64 by 64 project, open, with nothing on it.
+    /// The few stickers of each published set the stickers crate keeps for
+    /// tests, read into the shelf as downloaded sets are.
+    fn read_test_sticker_sets() {
+        let sets =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/stickers/testdata/sets");
+        let problems = cutlass_stickers::load_sets(&sets);
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    #[test]
+    fn the_sticker_sets_in_the_folder_are_listed_and_one_comes_off() {
+        let temp = Temp::new();
+        let sets = temp
+            .path
+            .join("Content")
+            .join(cutlass_content::STICKER_SETS);
+        let fixtures =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/stickers/testdata/sets");
+        for entry in std::fs::read_dir(&fixtures).unwrap() {
+            let from = entry.unwrap().path();
+            if !from.is_dir() {
+                continue;
+            }
+            let to = sets.join(from.file_name().unwrap());
+            std::fs::create_dir_all(&to).unwrap();
+            for file in std::fs::read_dir(&from).unwrap() {
+                let file = file.unwrap().path();
+                std::fs::copy(&file, to.join(file.file_name().unwrap())).unwrap();
+            }
+        }
+        let mut desktop = shell();
+        desktop.keep_content_folder(temp.path.join("Content"));
+        let listed: Vec<_> = desktop
+            .sticker_sets()
+            .into_iter()
+            .map(|set| (set.id, set.installed))
+            .collect();
+        let one = Some("1".to_owned());
+        assert_eq!(
+            listed,
+            [
+                ("cutlass".to_owned(), one.clone()),
+                ("noto-emoji".to_owned(), one.clone()),
+                ("noto-emoji-animation".to_owned(), one.clone()),
+            ]
+        );
+        // No index has come, so nothing can be downloaded.
+        assert!(desktop.download_sticker_set("noto-emoji").is_err());
+        desktop.remove_sticker_set("cutlass").unwrap();
+        assert!(!sets.join("cutlass").exists());
+        assert_eq!(desktop.sticker_sets().len(), 2);
+        // The other tests' sets are read back.
+        read_test_sticker_sets();
+    }
+
     fn sticker_project(temp: &Temp) -> Shell {
+        read_test_sticker_sets();
         let mut draft = Draft::empty("draft");
         draft.canvas_config.width = 64;
         draft.canvas_config.height = 64;
@@ -15153,7 +15212,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bundled_picture_sticker_is_written_as_shipped_and_placed() {
+    fn a_downloaded_picture_sticker_is_written_as_published_and_placed() {
         let temp = Temp::new();
         let mut desktop = sticker_project(&temp);
         let clear = digest(&desktop.preview_bytes().unwrap().rgba);
@@ -15197,7 +15256,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bundled_lottie_sticker_plays_whole_rounds_and_loops() {
+    fn a_downloaded_lottie_sticker_plays_whole_rounds_and_loops() {
         let temp = Temp::new();
         let mut desktop = sticker_project(&temp);
         let sticker = cutlass_stickers::sticker("noto-anim-1f525").unwrap();
@@ -15274,6 +15333,7 @@ mod tests {
     #[test]
     fn a_sticker_lasts_whole_rounds_of_its_animation() {
         use super::{STICKER_LENGTH, sticker_length};
+        read_test_sticker_sets();
         let fire = cutlass_stickers::sticker("noto-anim-1f525").unwrap();
         assert_eq!(sticker_length(fire), Micros(2_166_666));
         // 2.25 s: one round, the most that fits.
@@ -15281,10 +15341,7 @@ mod tests {
         assert_eq!(sticker_length(hundred), Micros(2_250_000));
         let still = cutlass_stickers::sticker("noto-1f525").unwrap();
         assert_eq!(sticker_length(still), STICKER_LENGTH);
-        assert_eq!(
-            sticker_length(&cutlass_stickers::STICKERS[0]),
-            STICKER_LENGTH
-        );
+        assert_eq!(sticker_length(&cutlass_stickers::DRAWN[0]), STICKER_LENGTH);
     }
 
     #[test]

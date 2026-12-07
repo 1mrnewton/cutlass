@@ -2179,6 +2179,15 @@ mod tests {
     use cutlass_storage::StorageError;
 
     use super::PhoneHost;
+
+    /// The few stickers of each published set the stickers crate keeps for
+    /// tests, read in as a phone reads its downloaded sets.
+    pub(crate) fn read_test_sticker_sets() {
+        let sets = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../stickers/testdata/sets");
+        let problems = cutlass_stickers::load_sets(&sets);
+        assert!(problems.is_empty(), "{problems:?}");
+    }
     use crate::{
         AnimationSide, FfiError, PhoneAnimation, animation_choices, animation_presets, start_log,
     };
@@ -2240,6 +2249,7 @@ mod tests {
             import_own_sticker, phone_own_stickers, phone_stickers, phone_stickers_in,
             remove_own_sticker, sticker_sets,
         };
+        read_test_sticker_sets();
         let temp = Temp::new();
         let roots = Roots::new(&temp);
         let mut host = roots.create();
@@ -3524,6 +3534,7 @@ mod tests {
 
     #[test]
     fn stickers_shapes_and_strokes_go_on_a_sticker_row_at_the_playhead() {
+        read_test_sticker_sets();
         let temp = Temp::new();
         let roots = Roots::new(&temp);
         let mut host = roots.create();

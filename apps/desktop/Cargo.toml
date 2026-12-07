@@ -20,6 +20,7 @@ cutlass-effects = { path = "../../crates/effects", version = "0.8.0" }
 cutlass-store = { path = "../../crates/store", version = "0.8.0" }
 cutlass-storage = { path = "../../crates/storage", version = "0.8.0" }
 cutlass-agent-cloud = { path = "../../crates/agent-cloud", version = "0.8.0" }
+cutlass-content = { path = "../../crates/content", version = "0.8.0" }
 cutlass-download = { path = "../../crates/download", version = "0.8.0", features = ["http"] }
 cutlass-session = { path = "../../crates/session", version = "0.8.0" }
 cutlass-eval = { path = "../../crates/eval", version = "0.8.0" }

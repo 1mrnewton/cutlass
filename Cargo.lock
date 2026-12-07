@@ -572,6 +572,7 @@ dependencies = [
  "cutlass-codec",
  "cutlass-color",
  "cutlass-container",
+ "cutlass-content",
  "cutlass-decode",
  "cutlass-download",
  "cutlass-editor",
@@ -803,6 +804,16 @@ name = "cutlass-container"
 version = "0.8.0"
 dependencies = [
  "cutlass-codec",
+]
+
+[[package]]
+name = "cutlass-content"
+version = "0.8.0"
+dependencies = [
+ "cutlass-download",
+ "ring",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1527,6 +1538,7 @@ dependencies = [
  "cutlass-png",
  "cutlass-still",
  "cutlass-webp",
+ "serde",
  "serde_json",
 ]
 

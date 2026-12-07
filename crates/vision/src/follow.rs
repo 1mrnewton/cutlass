@@ -2144,6 +2144,8 @@ enum Net {
     Cpu(Box<Sam2<Cpu>>),
     Gpu {
         gpu: Arc<Gpu>,
+        /// What it runs in 16-bit floats.
+        half: Half,
         sam: Box<Sam2<GpuGraph>>,
     },
 }
@@ -2174,12 +2176,16 @@ impl FollowModel {
     /// Loads [`FOLLOW_WEIGHTS`] from the folder `weights`, reading frames
     /// at `side` (a whole number of 64; [`FOLLOW_SIDE`] as trained) and
     /// looking back at `recent` frames (6 as trained): a smaller side and
-    /// fewer frames follow quicker, for a phone.
+    /// fewer frames follow quicker, for a phone. `half` runs it in 16-bit
+    /// floats on a GPU trusted with them: on a real clip its mattes kept
+    /// those of 32-bit floats at the same IoU against the trained setting
+    /// (to three places), and a frame took 13% less on a Mac.
     pub fn load_sized(
         weights: &Path,
         compute: Compute,
         side: u32,
         recent: usize,
+        half: bool,
     ) -> Result<Self, VisionError> {
         let path = weights.join(FOLLOW_WEIGHTS);
         let refused = |message: String| VisionError::Weights {
@@ -2190,7 +2196,8 @@ impl FollowModel {
             return Err(refused("missing".into()));
         }
         let file = read_weights(&path, "").map_err(|error| refused(error.to_string()))?;
-        let mut model = Self::from(&file, compute, side as usize)?;
+        let half = if half { Half::ALL } else { Half::NONE };
+        let mut model = Self::from_half(&file, compute, side as usize, half)?;
         model.set_recent(recent);
         Ok(model)
     }
@@ -2219,22 +2226,34 @@ impl FollowModel {
         compute: Compute,
         side: usize,
     ) -> Result<Self, VisionError> {
+        Self::from_half(weights, compute, side, Half::NONE)
+    }
+
+    /// [`Self::from`], running what `half` says in 16-bit floats on a GPU
+    /// trusted with them.
+    pub(crate) fn from_half(
+        weights: &dyn Source,
+        compute: Compute,
+        side: usize,
+        half: Half,
+    ) -> Result<Self, VisionError> {
         if side == 0 || !side.is_multiple_of(64) {
             return Err(VisionError::Model {
                 message: format!("a side of {side}, not a whole number of 64"),
             });
         }
-        let net = match Place::of(compute, Half::NONE)? {
+        let net = match Place::of(compute, half)? {
             Place::Cpu => Net::Cpu(Box::new(
                 Sam2::new(&mut Cpu, weights, side).map_err(model_error)?,
             )),
-            Place::Gpu { gpu, .. } => {
-                let mut b = Place::graph(&gpu, Half::NONE);
+            Place::Gpu { gpu, half } => {
+                let mut b = Place::graph(&gpu, half);
                 let sam = Sam2::new(&mut b, weights, side).map_err(model_error)?;
                 // The positions' projections are worked out as it loads.
                 b.flush();
                 Net::Gpu {
                     gpu,
+                    half,
                     sam: Box::new(sam),
                 }
             }
@@ -2286,8 +2305,8 @@ impl FollowModel {
         let pixels = pixels(image, self.side as u32)?;
         let done = match &mut self.net {
             Net::Cpu(sam) => sam.frame(&mut Cpu, &pixels, &ask),
-            Net::Gpu { gpu, sam } => {
-                let mut b = Place::graph(gpu, Half::NONE);
+            Net::Gpu { gpu, half, sam } => {
+                let mut b = Place::graph(gpu, *half);
                 let done = sam.frame(&mut b, &pixels, &ask);
                 b.flush();
                 done

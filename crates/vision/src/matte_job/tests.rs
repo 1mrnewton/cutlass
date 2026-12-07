@@ -851,7 +851,7 @@ fn the_follower_follows_a_real_clip() {
     }
     let reading = started.elapsed();
     let mut follower =
-        crate::FollowModel::load_sized(&weights, crate::Compute::Gpu, side, recent).unwrap();
+        crate::FollowModel::load_sized(&weights, crate::Compute::Gpu, side, recent, false).unwrap();
     let started = std::time::Instant::now();
     follow_clip(
         &readers(),

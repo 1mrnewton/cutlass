@@ -2317,7 +2317,8 @@ fn restart_for_update(shell: &mut Shell, ui: &Ui, view: &mut ViewState) {
 /// A transcript or hearing found no speech model: offer to download it.
 fn speech_model_dialog(shell: &mut Shell, ui: &mut Ui) {
     let mut answer = None;
-    let ((), closed) = widgets::dialog(ui, "Download the speech model?", |ui| {
+    let title = shell.speech_model_title();
+    let ((), closed) = widgets::dialog(ui, title, |ui| {
         ui.horizontal(|ui| {
             ui.add_space(16.0);
             ui.vertical(|ui| {

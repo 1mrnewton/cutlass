@@ -104,6 +104,32 @@ impl PhoneHost {
         Ok(())
     }
 
+    /// Whether compound clip `segment_id` is drawn frameless: its clips
+    /// straight onto the canvas through its pose, so one past its frame
+    /// shows uncut. `None` for any other clip.
+    #[must_use]
+    pub fn frameless(&self, segment_id: &SegmentId) -> Option<bool> {
+        self.compound_of(segment_id)?;
+        clip::locate(self.draft(), segment_id).map(|(segment, _)| segment.frameless)
+    }
+
+    /// Draw compound clip `segment_id` frameless when `on`, or as one
+    /// picture of its own canvas when not. One undo step.
+    pub fn set_frameless(&mut self, segment_id: &SegmentId, on: bool) -> Result<(), FfiError> {
+        if !self.is_compound(segment_id) {
+            return Err(refused("pick a compound clip"));
+        }
+        clip::unlocked(self.draft(), segment_id)?;
+        self.apply(
+            self.revision(),
+            &[Request::SetFrameless {
+                segment_id: segment_id.clone(),
+                on,
+            }],
+        )?;
+        Ok(())
+    }
+
     /// The titles inside compound clip `segment_id`, first first.
     #[must_use]
     pub fn compound_texts(&self, segment_id: &SegmentId) -> Vec<PhoneCompoundText> {
@@ -267,5 +293,31 @@ mod tests {
         assert_eq!(host.draft().tracks[0].segments.len(), 2);
         assert!(host.ungroup(&SegmentId::new("nope")).is_err());
         assert!(host.close_compound().is_err());
+    }
+
+    #[test]
+    fn a_compound_is_drawn_frameless_and_back_one_step_each() {
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let id = host
+            .import_probed(&fixture("pattern.png"), still(2_000_000))
+            .unwrap();
+        let a = host.append(&id).unwrap();
+        let b = host.append(&id).unwrap();
+        assert_eq!(host.frameless(&a), None);
+        let compound = host.create_compound(&[a.clone(), b]).unwrap();
+        assert_eq!(host.frameless(&compound), Some(false));
+        host.set_frameless(&compound, true).unwrap();
+        assert_eq!(host.frameless(&compound), Some(true));
+        host.set_frameless(&compound, false).unwrap();
+        assert_eq!(host.frameless(&compound), Some(false));
+        host.undo().unwrap();
+        assert_eq!(host.frameless(&compound), Some(true));
+        host.undo().unwrap();
+        assert_eq!(host.frameless(&compound), Some(false));
+        let revision = host.revision();
+        assert!(host.set_frameless(&SegmentId::new("nope"), true).is_err());
+        assert_eq!(host.revision(), revision);
     }
 }

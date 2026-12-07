@@ -761,6 +761,9 @@ fn fill_still(
         };
         let matte = crate::matte_job::prompted_step(follower, &image, Some(prompt), 0)?;
         drop(small);
+        // The follower is done with the photo: the GPU buffers it kept go
+        // before the fill makes its own, a phone's memory being shared.
+        crate::device::let_go_of_gpu_memory();
         let found = GrayImage::from_raw(sw, sh, matte.alpha).ok_or_else(|| lost(0))?;
         let soft = imageops::resize(&found, width, height, FilterType::Triangle).into_raw();
         return finish_still(
@@ -779,7 +782,9 @@ fn fill_still(
             height,
             rgb: &rgb,
         };
-        crate::matte_job::prompted_step(follower, &image, Some(prompt), 0)?.alpha
+        let alpha = crate::matte_job::prompted_step(follower, &image, Some(prompt), 0)?.alpha;
+        crate::device::let_go_of_gpu_memory();
+        alpha
     };
     finish_still(rgb, soft, (w, h), invent, ask, project, progress)
 }

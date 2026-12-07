@@ -117,6 +117,8 @@ sealed interface Panel {
     data object Draw : Panel
     data object ShapeStyle : Panel
     data object Basic : Panel
+    data object Slip : Panel
+    data object Frameless : Panel
     data object Layers : Panel
     data object Template : Panel
     data object TemplateMark : Panel
@@ -207,6 +209,9 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
     if (AIBench.on) {
         LaunchedEffect(model) { AIBench.run(model) }
     }
+    if (GapsBench.on) {
+        LaunchedEffect(model) { GapsBench.run(model) }
+    }
     // System back steps out one layer at a time: the open panel, then the
     // selection, then a sub bar. Only then does it leave for the projects.
     BackHandler(
@@ -230,7 +235,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
         ) {
             panel = null
         }
-        if (model.selectedClip != null && panel == Panel.Transitions) panel = null
+        if (model.selectedClip != null && (panel == Panel.Transitions || panel == Panel.Slip)) panel = null
     }
     // A tapped cut opens the transitions; any other panel lets the cut go.
     LaunchedEffect(model.selectedCut) { if (model.selectedCut != null) panel = Panel.Transitions }
@@ -608,6 +613,8 @@ private fun Bottom(
             panel == Panel.Draw -> DrawPanel(model, done)
             panel == Panel.ShapeStyle && selection != null -> ShapeStylePanel(model, selection.id, done)
             panel == Panel.Basic && selection != null -> BasicPanel(model, selection.id, done)
+            panel == Panel.Slip && selection != null -> key(selection.id) { SlipPanel(model, selection.id, done) }
+            panel == Panel.Frameless && selection != null -> key(selection.id) { FramelessPanel(model, selection.id, done) }
             panel == Panel.Layers && selection != null -> LayersPanel(model, selection.id, done)
             panel == Panel.Template && selection != null -> TemplatePanel(model, selection.id, done)
             panel == Panel.TemplateMark && selection != null -> TemplateMarkPanel(model, selection.id, done)
@@ -678,6 +685,16 @@ private fun useTool(
         ToolKind.OPEN_COMPOUND -> model.openCompound()
         ToolKind.UNGROUP -> model.ungroupSelected()
         ToolKind.BASIC -> setPanel(Panel.Basic)
+        ToolKind.SLIP -> model.selectedClip?.let { clip ->
+            model.ask({ it.canSlip(clip) }) { can ->
+                if (can.getOrNull() == true && model.selectedClip == clip) {
+                    setPanel(Panel.Slip)
+                } else {
+                    model.say("Only a video or sound clip slips")
+                }
+            }
+        }
+        ToolKind.FRAMELESS -> setPanel(Panel.Frameless)
         ToolKind.LAYERS -> setPanel(Panel.Layers)
         ToolKind.ADD_TEXT -> setPanel(Panel.Text(null))
         ToolKind.EDIT_TEXT -> setPanel(Panel.Text(model.selectedClip))
@@ -900,6 +917,8 @@ val ToolKind.icon: String
         ToolKind.COMPOUND -> "compound"
         ToolKind.OPEN_COMPOUND -> "openCompound"
         ToolKind.UNGROUP -> "ungroup"
+        ToolKind.SLIP -> "slip"
+        ToolKind.FRAMELESS -> "frameless"
         ToolKind.CAPTION_LIST -> "subtitles"
         ToolKind.CAPTION_PRESETS -> "captionPresets"
     }

@@ -46,6 +46,7 @@ import kotlin.math.roundToInt
 import uniffi.cutlass_ffi_bindings.ClipPlace
 import uniffi.cutlass_ffi_bindings.LayerStep
 import uniffi.cutlass_ffi_bindings.PlaceChange
+import uniffi.cutlass_ffi_bindings.maxMoveBlur
 import uniffi.cutlass_ffi_bindings.placeScaleRange
 
 /** Where `clip` sits at the playhead; null for a clip with no place on the canvas. */
@@ -80,6 +81,8 @@ fun BasicPanel(model: EditorModel, clip: String, close: () -> Unit) {
     // The slider values while a finger is on them.
     var scale by remember { mutableStateOf<Double?>(null) }
     var turn by remember { mutableStateOf<Double?>(null) }
+    var blur by remember { mutableStateOf<Double?>(null) }
+    val moveBlur = model.moveBlur(clip)
 
     PanelFrame(title = "Basic", close = close) {
         if (place == null) {
@@ -131,6 +134,24 @@ fun BasicPanel(model: EditorModel, clip: String, close: () -> Unit) {
                     },
                 )
             }
+            // How much of its own travel smears the clip: 100% is a frame's, as on the desktop.
+            if (moveBlur != null) {
+                val shownBlur = blur ?: moveBlur
+                PlaceRow("Move blur", "${(shownBlur * 100).roundToInt()}%") {
+                    PlaceSlider(
+                        label = "Move blur",
+                        value = shownBlur,
+                        range = 0.0..maxMoveBlur(),
+                        move = { blur = it },
+                        commit = {
+                            blur?.let { value ->
+                                blur = null
+                                model.setMoveBlur(clip, (value * 100).roundToInt() / 100.0)
+                            }
+                        },
+                    )
+                }
+            }
             Row(Modifier.fillMaxWidth()) {
                 Spacer(Modifier.weight(1f))
                 Text(
@@ -153,7 +174,7 @@ private fun PlaceRow(label: String, shown: String, slider: @Composable RowScope.
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(label, fontSize = 13.sp, modifier = Modifier.width(52.dp))
+        Text(label, fontSize = 13.sp, modifier = Modifier.width(64.dp))
         slider()
         Text(
             shown,

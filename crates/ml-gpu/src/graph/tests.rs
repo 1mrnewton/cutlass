@@ -1596,3 +1596,22 @@ fn one_a_is_used_for_every_b() {
         });
     }
 }
+
+#[test]
+fn letting_go_frees_the_kept_buffers_and_the_next_run_makes_its_own() {
+    let Some(gpu) = gpu() else { return };
+    let shape = Shape::rows(1, 1 << 19);
+    let ones = vec![1.0; 1 << 19];
+    let run = || {
+        let mut b = GpuGraph::new(Arc::clone(&gpu));
+        let t = b.tensor(&ones, shape).unwrap();
+        let doubled = b.unary(Act::Affine(2.0, 0.0), &t).unwrap();
+        b.read(&doubled).unwrap()
+    };
+    assert!(run().iter().all(|&v| v == 2.0));
+    assert!(gpu.pool.kept() > 0, "a finished run keeps its buffers");
+    let freed = gpu.let_go_of_kept();
+    assert!(freed > 0);
+    assert_eq!(gpu.pool.kept(), 0);
+    assert!(run().iter().all(|&v| v == 2.0));
+}

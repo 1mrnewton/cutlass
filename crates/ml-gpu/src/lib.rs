@@ -91,6 +91,10 @@ pub struct Gpu {
     pool: std::sync::Arc<graph::Pool>,
 }
 
+/// The GPU opened once for the whole process; see [`Gpu::shared`].
+static SHARED: std::sync::OnceLock<Result<std::sync::Arc<Gpu>, GpuError>> =
+    std::sync::OnceLock::new();
+
 /// Floats on the GPU.
 pub struct Tensor {
     buffer: wgpu::Buffer,
@@ -203,11 +207,29 @@ impl Gpu {
     ///
     /// [`GpuError::NoDevice`] as [`Self::open`] gives it.
     pub fn shared() -> Result<std::sync::Arc<Self>, GpuError> {
-        static SHARED: std::sync::OnceLock<Result<std::sync::Arc<Gpu>, GpuError>> =
-            std::sync::OnceLock::new();
         SHARED
             .get_or_init(|| Self::open().map(std::sync::Arc::new))
             .clone()
+    }
+
+    /// Frees the buffers this GPU keeps to use again (up to 2 GB once a
+    /// big model has run), so the memory goes back to the system: a phone,
+    /// whose GPU shares its memory, needs it for the next job. The next
+    /// run makes its buffers anew. Returns the bytes let go.
+    pub fn let_go_of_kept(&self) -> u64 {
+        let kept = self.pool.kept();
+        self.pool.let_go();
+        kept
+    }
+
+    /// [`Self::let_go_of_kept`] on the shared GPU, if it was opened: it is
+    /// not opened for this.
+    #[must_use]
+    pub fn let_go_of_shared_kept() -> u64 {
+        match SHARED.get() {
+            Some(Ok(gpu)) => gpu.let_go_of_kept(),
+            _ => 0,
+        }
     }
 
     /// The most floats one tensor can hold here.

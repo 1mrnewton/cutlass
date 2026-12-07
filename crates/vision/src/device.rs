@@ -36,6 +36,14 @@ static TRUSTED: AtomicU8 = AtomicU8::new(if cfg!(target_os = "macos") {
     0
 });
 
+/// Frees the buffers the GPU keeps between runs (up to 2 GB once a big
+/// model has run) and returns their bytes: a phone's GPU shares the
+/// phone's memory, and the next job needs it. The GPU is not opened for
+/// this.
+pub fn let_go_of_gpu_memory() -> u64 {
+    cutlass_ml_gpu::Gpu::let_go_of_shared_kept()
+}
+
 /// Trust the GPU as `check` found it, or not at all on `None`: what a
 /// shell calls with [`crate::check_gpu`]'s answer, from a process of its
 /// own. For the whole process.

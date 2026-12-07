@@ -82,6 +82,13 @@ pub fn set_curve_speed(
     }
     let current = draft.tracks[track_index].segments[segment_index].clone();
     let mut next = current.clone();
+    // Taking a curve away plays the clip at normal speed again: its speed
+    // number held the curve's mean, so the speed it had before is gone.
+    let removing = cutlass_model::curve_speed_factor(points).is_err()
+        && curve_points(draft, &current).is_some();
+    if removing {
+        next.speed = 1.0;
+    }
     if let Some(source) = next.source_range.clone() {
         next.target.duration = match cutlass_model::curve_target_duration(source.duration, points) {
             Ok(duration) => duration,
@@ -119,6 +126,7 @@ fn write_curve(
     let refs = draft.tracks[track_index].segments[segment_index]
         .extra_material_refs
         .clone();
+    let segment_speed = draft.tracks[track_index].segments[segment_index].speed;
     if let Some(index) = draft
         .materials
         .speeds
@@ -135,9 +143,7 @@ fn write_curve(
             .find(|speed| speed.id == own)
             .ok_or(EditError::MissingMaterial)?;
         material.mode = SpeedMode::Curve;
-        if let Ok(mean) = cutlass_model::curve_mean_speed(points) {
-            material.speed = mean;
-        }
+        material.speed = cutlass_model::curve_mean_speed(points).unwrap_or(segment_speed);
         let curve = material.curve_speed.get_or_insert_with(CurveSpeed::default);
         curve.speed_points = points.to_vec();
         return Ok(());

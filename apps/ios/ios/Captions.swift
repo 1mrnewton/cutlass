@@ -50,12 +50,21 @@ extension EditorModel {
             return
         }
         pause()
-        if !speechModelReady(root: Places.root) {
+        if !chosenSpeechModel.ready {
             speechClip = clip.id
             askSpeechModel = true
             return
         }
         transcribe(clip.id)
+    }
+
+    /// The speech model the settings choose, and whether it is on the
+    /// phone: Parakeet until another is picked.
+    var chosenSpeechModel: SpeechModelCard {
+        let root = Places.root
+        let models = speechModels(root: root)
+        let choice = speechChoice(root: root)
+        return models.first { $0.id == choice.model } ?? models[0]
     }
 
     /// The selected video or sound, else the main clip under the playhead,
@@ -68,8 +77,9 @@ extension EditorModel {
         return clipUnderPlayhead ?? lanes.first(where: \.main)?.clips.first
     }
 
-    /// Rust's question before the download, with its size.
-    var speechQuestion: String { speechModelQuestion() }
+    /// Rust's question before the chosen model's download, with its size
+    /// and license.
+    var speechQuestion: String { chosenSpeechModel.question }
 
     func declineSpeechModel() {
         askSpeechModel = false
@@ -85,8 +95,11 @@ extension EditorModel {
         let listener = makeSpeechListener()
         speechListener = listener
         let root = Places.root
+        let wanted = chosenSpeechModel.id
         Task.detached(priority: .userInitiated) {
-            let result = Result { try downloadSpeechModel(root: root, progress: listener) }
+            let result = Result {
+                try downloadSpeechModelOf(root: root, model: wanted, progress: listener)
+            }
             await MainActor.run {
                 switch result {
                 case .success: self.transcribe(clip)

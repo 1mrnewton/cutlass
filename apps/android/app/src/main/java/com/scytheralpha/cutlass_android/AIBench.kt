@@ -11,7 +11,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import uniffi.cutlass_ffi_bindings.AiModelKind
 import uniffi.cutlass_ffi_bindings.AiProgress
-import uniffi.cutlass_ffi_bindings.CopyTool
 import uniffi.cutlass_ffi_bindings.LaneKind
 import uniffi.cutlass_ffi_bindings.aiBench
 import uniffi.cutlass_ffi_bindings.aiModelReady
@@ -30,13 +29,13 @@ import uniffi.cutlass_ffi_bindings.renameProject
  *
  * - `download`: downloads every AI model not on the phone yet, through the
  *   call the download question makes.
- * - `bench`: times each model on the GPU and the CPU on a made-up 720p
- *   frame (Auto beats: 30 s of sound). `cutlassAIModels a,b` times only
- *   those models.
+ * - `bench`: times the Auto reframe and Auto beats models on the GPU and
+ *   the CPU, on a made-up 720p frame and 30 s of sound. `cutlassAIModels
+ *   depth` times only those models.
  * - `tools`: brings in `ai-clip.mp4` and `ai-song.wav` from the app's
  *   external `ai` folder when the project has no clip yet, then runs each
  *   tool on them through the same calls the panels make, and reads back
- *   what landed. `cutlassAISkip enhance,denoise` leaves those tools out.
+ *   what landed. `cutlassAISkip deflicker` leaves Remove flicker out.
  *
  * Every line goes to the `cutlass-ai-bench` log tag. The app is left open
  * on the project.
@@ -105,7 +104,7 @@ object AIBench {
         override fun fraction(done: Float) = true
     }
 
-    private val models = listOf(AiModelKind.ENHANCE, AiModelKind.DENOISE, AiModelKind.INTERPOLATE, AiModelKind.DEPTH, AiModelKind.BEATS)
+    private val models = listOf(AiModelKind.DEPTH, AiModelKind.BEATS)
 
     private suspend fun download(root: String) {
         for (kind in models.filter { !aiModelReady(root, it) }) {
@@ -120,10 +119,6 @@ object AIBench {
     private data class Case(val kind: AiModelKind, val width: UInt, val height: UInt, val gpuRuns: UInt, val cpuRuns: UInt)
 
     private val cases = listOf(
-        Case(AiModelKind.ENHANCE, 640u, 360u, 5u, 2u),
-        Case(AiModelKind.ENHANCE, 1280u, 720u, 4u, 2u),
-        Case(AiModelKind.DENOISE, 1280u, 720u, 6u, 3u),
-        Case(AiModelKind.INTERPOLATE, 1280u, 720u, 5u, 3u),
         Case(AiModelKind.DEPTH, 1280u, 720u, 5u, 3u),
         Case(AiModelKind.BEATS, 0u, 0u, 3u, 2u),
     )
@@ -180,27 +175,24 @@ object AIBench {
         val sound = model.lanes.firstOrNull { it.kind == LaneKind.AUDIO }?.clips?.firstOrNull()?.id
         say("tools: video $video, sound $sound")
         val editor = model.offMain ?: return say("tools: no editor")
-        suspend fun levels() = withContext(Dispatchers.Default) { runCatching { editor.copyLevels(video) }.getOrNull() }
-        // Each tool off first, so every run makes its copy again.
-        for (tool in CopyTool.entries) {
-            model.setCopyLevel(video, tool, 0)
-            settle(model, "off $tool")
+        suspend fun flicker() = withContext(Dispatchers.Default) { runCatching { editor.deflickerOf(video) }.getOrNull() }
+        // Off first, so the run makes the copy again.
+        model.setDeflicker(video, 0)
+        settle(model, "flicker off")
+        if ("deflicker" !in skip) {
+            // A stopped job changes nothing.
+            model.setDeflicker(video, 1)
+            delay(300)
+            model.stopAI()
+            settle(model, "stopped flicker")
+            say("after stop: ${flicker()}")
+            model.setDeflicker(video, 1)
+            settle(model, "flicker on")
+            say("flicker: ${flicker()}")
         }
-        // A stopped job changes nothing.
-        model.setCopyLevel(video, CopyTool.DEFLICKER, 1)
-        delay(3000)
-        model.stopAI()
-        settle(model, "stopped deflicker")
-        say("after stop: ${levels()}")
-        for ((tool, level) in listOf(CopyTool.DEFLICKER to 1L, CopyTool.DENOISE to 1L, CopyTool.INTERPOLATE to 60L, CopyTool.ENHANCE to 1L)) {
-            if (tool.name.lowercase() in skip) continue
-            model.setCopyLevel(video, tool, level)
-            settle(model, "$tool $level")
-            say("levels: ${levels()}")
-        }
-        model.relight(video, "warm_key", 0.8)
-        settle(model, "relight warm_key")
-        say("light: ${withContext(Dispatchers.Default) { runCatching { editor.relightOf(video) }.getOrNull() }}")
+        // Off first, so the run finds the subject again only when the project lacks it.
+        model.reframe(video, "")
+        settle(model, "reframe off")
         model.reframe(video, "9:16")
         settle(model, "reframe 9:16")
         say("reframe: ${withContext(Dispatchers.Default) { runCatching { editor.reframeOf(video) }.getOrNull() }}")

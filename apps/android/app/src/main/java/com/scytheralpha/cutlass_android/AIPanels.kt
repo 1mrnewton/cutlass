@@ -15,15 +15,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -39,10 +32,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
-import uniffi.cutlass_ffi_bindings.CopyLevels
-import uniffi.cutlass_ffi_bindings.CopyTool
 import uniffi.cutlass_ffi_bindings.reframeRatios
-import uniffi.cutlass_ffi_bindings.relightPresets
 
 /** One choice of a row, picked or not, as Stabilize draws them. */
 @Composable
@@ -147,87 +137,20 @@ private fun RowName(name: String) {
 /** The job this panel shows: one on its clip, or a download. */
 private fun EditorModel.aiFor(clip: String): AIWork? = ai?.takeIf { it.clip == clip || it.tool == AI_DOWNLOAD }
 
-private val enhanceRows = listOf(
-    Triple(CopyTool.ENHANCE, "Enhance quality", listOf(0L to "Off", 1L to "HD", 2L to "UHD")),
-    Triple(CopyTool.DENOISE, "Reduce image noise", listOf(0L to "Off", 1L to "Weak", 2L to "Strong")),
-    Triple(CopyTool.DEFLICKER, "Remove flicker", listOf(0L to "Off", 1L to "On")),
-    Triple(CopyTool.INTERPOLATE, "Optical flow", listOf(0L to "Off", 30L to "30 fps", 50L to "50 fps", 60L to "60 fps")),
-)
-
-private fun CopyLevels.of(tool: CopyTool): Long = when (tool) {
-    CopyTool.ENHANCE -> enhance
-    CopyTool.DENOISE -> denoise
-    CopyTool.DEFLICKER -> deflicker
-    CopyTool.INTERPOLATE -> interpolate
-}
-
 /**
- * Enhance: Enhance quality, Reduce image noise, Remove flicker and Optical
- * flow on the selected video. A level whose copy the project lacks makes
- * it first, which shows here with a Stop.
+ * Remove flicker: Off or On on the selected video. The first time it is
+ * on, the clip's copy without flicker is made, which shows here with a
+ * Stop.
  */
 @Composable
-fun EnhancePanel(model: EditorModel, clip: String, done: () -> Unit) {
-    val levels = model.copyLevels(clip)
+fun DeflickerPanel(model: EditorModel, clip: String, done: () -> Unit) {
+    val level = model.deflickerOf(clip)
     val work = model.aiFor(clip)
-    PanelFrame(title = "Enhance", close = done) {
+    PanelFrame(title = "Remove flicker", close = done) {
         when {
-            levels == null -> OnlyVideo("enhanced")
+            level == null -> OnlyVideo("cleared of flicker")
             work != null -> AIProgressRow(model, work)
-            else -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                for ((tool, name, choices) in enhanceRows) {
-                    RowName(name)
-                    AIChoices(choices, levels.of(tool)) { model.setCopyLevel(clip, tool, it) }
-                }
-            }
-        }
-    }
-}
-
-private val presets by lazy { relightPresets() }
-
-/**
- * Relight: a light from the clip's guessed depth, and its strength. The
- * first light on a clip guesses its depth, which shows here with a Stop.
- */
-@Composable
-fun RelightPanel(model: EditorModel, clip: String, done: () -> Unit) {
-    val light = model.relightOf(clip)
-    val video = model.copyLevels(clip) != null
-    val work = model.aiFor(clip)
-    var strength by remember { mutableFloatStateOf(0.8f) }
-    LaunchedEffect(light?.strength) { light?.let { strength = it.strength.toFloat() } }
-    PanelFrame(title = "Relight", close = done) {
-        when {
-            !video -> OnlyVideo("relit")
-            work != null -> AIProgressRow(model, work)
-            else -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    AIChoice("None", light == null, Modifier.widthIn(min = 64.dp)) {
-                        model.relight(clip, "", strength.toDouble())
-                    }
-                    for (preset in presets) {
-                        AIChoice(preset.name, light?.preset == preset.id, Modifier.widthIn(min = 64.dp)) {
-                            model.relight(clip, preset.id, strength.toDouble())
-                        }
-                    }
-                }
-                if (light != null) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Strength", fontSize = 12.sp)
-                        Slider(
-                            value = strength,
-                            onValueChange = { strength = it },
-                            onValueChangeFinished = { model.relight(clip, light.preset, strength.toDouble()) },
-                            colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Palette.accent),
-                            modifier = Modifier.padding(start = 12.dp),
-                        )
-                    }
-                }
-            }
+            else -> AIChoices(listOf(0L to "Off", 1L to "On"), level) { model.setDeflicker(clip, it) }
         }
     }
 }
@@ -241,7 +164,7 @@ private val ratios by lazy { listOf("" to "Off") + reframeRatios().filter { it !
 @Composable
 fun ReframePanel(model: EditorModel, clip: String, done: () -> Unit) {
     val reframe = model.reframeOf(clip)
-    val video = model.copyLevels(clip) != null
+    val video = model.deflickerOf(clip) != null
     val work = model.aiFor(clip)
     PanelFrame(title = "Auto reframe", close = done) {
         when {

@@ -140,8 +140,7 @@ multiSelect    CheckmarkSquare02Icon
 deselectAll    CancelSquareIcon
 chromaKey      DropperIcon
 stabilize      CameraTripodIcon
-enhance        ImageUpscaleIcon
-relight        Sun03Icon
+deflicker      FlashOffIcon
 autoReframe    CenterFocusIcon
 autoBeats      MusicNoteSquare01Icon
 compound       GroupItemsIcon

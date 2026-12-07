@@ -56,7 +56,7 @@ struct EditorScreen: View {
         case filters, adjust, clipEffects
         case stickers, draw, transitions, shapeStyle
         case basic, layers, effectSettings, chromaKey, stabilize, template, templateMark
-        case enhance, relight, reframe
+        case deflicker, reframe
         case captionList, captionPresets
         /// Add text, or change the text clip with this id.
         case text(String?)
@@ -430,12 +430,8 @@ struct EditorScreen: View {
             StabilizePanel(model: model, clip: clip) { self.panel = nil }
                 .id(clip)
                 .transition(.move(edge: .bottom))
-        } else if panel == .enhance, let clip = model.selectedClip {
-            EnhancePanel(model: model, clip: clip) { self.panel = nil }
-                .id(clip)
-                .transition(.move(edge: .bottom))
-        } else if panel == .relight, let clip = model.selectedClip {
-            RelightPanel(model: model, clip: clip) { self.panel = nil }
+        } else if panel == .deflicker, let clip = model.selectedClip {
+            DeflickerPanel(model: model, clip: clip) { self.panel = nil }
                 .id(clip)
                 .transition(.move(edge: .bottom))
         } else if panel == .reframe, let clip = model.selectedClip {
@@ -482,7 +478,7 @@ struct EditorScreen: View {
                 case .text, .effects, .ratio, .background, .graphs, .animations, .mask,
                      .filters, .adjust, .clipEffects, .stickers, .draw, .transitions, .shapeStyle,
                      .basic, .layers, .effectSettings, .chromaKey, .stabilize, .template,
-                     .templateMark, .captionList, .captionPresets, .enhance, .relight, .reframe:
+                     .templateMark, .captionList, .captionPresets, .deflicker, .reframe:
                     EmptyView()
                 }
             }
@@ -588,8 +584,7 @@ struct EditorScreen: View {
         case .effectSettings: panel = .effectSettings
         case .chromaKey: panel = .chromaKey
         case .stabilize: panel = .stabilize
-        case .enhance: panel = .enhance
-        case .relight: panel = .relight
+        case .deflicker: panel = .deflicker
         case .autoReframe: panel = .reframe
         case .autoBeats: model.autoBeats()
         case .template: panel = .template

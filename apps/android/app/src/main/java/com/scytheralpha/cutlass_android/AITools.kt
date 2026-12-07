@@ -48,14 +48,10 @@ import kotlinx.coroutines.withContext
 import uniffi.cutlass_ffi_bindings.AiModelKind
 import uniffi.cutlass_ffi_bindings.AiProgress
 import uniffi.cutlass_ffi_bindings.ClipReframe
-import uniffi.cutlass_ffi_bindings.ClipRelight
-import uniffi.cutlass_ffi_bindings.CopyLevels
-import uniffi.cutlass_ffi_bindings.CopyTool
 import uniffi.cutlass_ffi_bindings.EditorException
 import uniffi.cutlass_ffi_bindings.EditorInterface
 import uniffi.cutlass_ffi_bindings.aiModelQuestion
 import uniffi.cutlass_ffi_bindings.aiModelReady
-import uniffi.cutlass_ffi_bindings.copyToolModel
 import uniffi.cutlass_ffi_bindings.downloadAiModel
 
 /** What an AI tool is doing now: which tool, on which clip, the step Rust named and how far it is. */
@@ -201,36 +197,13 @@ fun EditorModel.stopAI() {
 
 // The tools
 
-/** The clip's copy levels; null for a clip that is not a video. */
-fun EditorModel.copyLevels(clip: String): CopyLevels? = reading("copyLevels:$clip", fallback = null) { it.copyLevels(clip) }
+/** The clip's Remove flicker level, 0 or 1; null for a clip that is not a video. */
+fun EditorModel.deflickerOf(clip: String): Long? = reading("deflicker:$clip", fallback = null) { it.deflickerOf(clip) }
 
-fun copyToolName(tool: CopyTool): String = when (tool) {
-    CopyTool.ENHANCE -> "Enhance quality"
-    CopyTool.DENOISE -> "Reduce image noise"
-    CopyTool.DEFLICKER -> "Remove flicker"
-    CopyTool.INTERPOLATE -> "Optical flow"
-}
-
-/**
- * Set the clip's Enhance quality, Reduce image noise, Remove flicker or
- * Optical flow level, making its copy first when the project lacks it.
- */
-fun EditorModel.setCopyLevel(clip: String, tool: CopyTool, level: Long) {
-    val needs = if (level > 0) listOfNotNull(copyToolModel(tool)) else emptyList()
-    runAI(copyToolName(tool), clip, needs, { editor, progress ->
-        editor.setCopyLevel(clip, tool, level, progress)
-        0L
-    })
-}
-
-/** The clip's light; null when it is not relit. */
-fun EditorModel.relightOf(clip: String): ClipRelight? = reading("relight:$clip", fallback = null) { it.relightOf(clip) }
-
-/** Light the clip with `preset` at `strength`, or turn it off with "". */
-fun EditorModel.relight(clip: String, preset: String, strength: Double) {
-    val needs = if (preset.isEmpty()) emptyList() else listOf(AiModelKind.DEPTH)
-    runAI("Relight", clip, needs, { editor, progress ->
-        editor.relight(clip, preset, strength, "", 135.0, progress)
+/** Turn Remove flicker on (1) or off (0), making the clip's copy first when the project lacks it. */
+fun EditorModel.setDeflicker(clip: String, level: Long) {
+    runAI("Remove flicker", clip, emptyList(), { editor, progress ->
+        editor.setDeflicker(clip, level, progress)
         0L
     })
 }

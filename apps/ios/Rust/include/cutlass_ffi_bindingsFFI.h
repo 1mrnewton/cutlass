@@ -988,9 +988,9 @@ int64_t uniffi_cutlass_ffi_bindings_fn_method_editor_auto_beats(uint64_t ptr, Ru
 int8_t uniffi_cutlass_ffi_bindings_fn_method_editor_can_auto_beats(uint64_t ptr, RustBuffer clip_id, RustCallStatus *_Nonnull out_status
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_COPY_LEVELS
-#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_COPY_LEVELS
-RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_copy_levels(uint64_t ptr, RustBuffer clip_id, RustCallStatus *_Nonnull out_status
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_DEFLICKER_OF
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_DEFLICKER_OF
+RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_deflicker_of(uint64_t ptr, RustBuffer clip_id, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_REFRAME
@@ -1003,19 +1003,9 @@ void uniffi_cutlass_ffi_bindings_fn_method_editor_reframe(uint64_t ptr, RustBuff
 RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_reframe_of(uint64_t ptr, RustBuffer clip_id, RustCallStatus *_Nonnull out_status
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_RELIGHT
-#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_RELIGHT
-void uniffi_cutlass_ffi_bindings_fn_method_editor_relight(uint64_t ptr, RustBuffer clip_id, RustBuffer preset, double strength, RustBuffer color, double angle, uint64_t progress, RustCallStatus *_Nonnull out_status
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_RELIGHT_OF
-#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_RELIGHT_OF
-RustBuffer uniffi_cutlass_ffi_bindings_fn_method_editor_relight_of(uint64_t ptr, RustBuffer clip_id, RustCallStatus *_Nonnull out_status
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_COPY_LEVEL
-#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_COPY_LEVEL
-void uniffi_cutlass_ffi_bindings_fn_method_editor_set_copy_level(uint64_t ptr, RustBuffer clip_id, RustBuffer tool, int64_t level, uint64_t progress, RustCallStatus *_Nonnull out_status
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_DEFLICKER
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_SET_DEFLICKER
+void uniffi_cutlass_ffi_bindings_fn_method_editor_set_deflicker(uint64_t ptr, RustBuffer clip_id, int64_t level, uint64_t progress, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_METHOD_EDITOR_BLEND
@@ -1734,11 +1724,6 @@ int8_t uniffi_cutlass_ffi_bindings_fn_func_ai_model_ready(RustBuffer root, RustB
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_ai_processor(RustBuffer root, RustCallStatus *_Nonnull out_status
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_COPY_TOOL_MODEL
-#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_COPY_TOOL_MODEL
-RustBuffer uniffi_cutlass_ffi_bindings_fn_func_copy_tool_model(RustBuffer tool, RustCallStatus *_Nonnull out_status
-);
-#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_DOWNLOAD_AI_MODEL
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_DOWNLOAD_AI_MODEL
 void uniffi_cutlass_ffi_bindings_fn_func_download_ai_model(RustBuffer root, RustBuffer model, uint64_t progress, RustCallStatus *_Nonnull out_status
@@ -1747,12 +1732,6 @@ void uniffi_cutlass_ffi_bindings_fn_func_download_ai_model(RustBuffer root, Rust
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_REFRAME_RATIOS
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_REFRAME_RATIOS
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_reframe_ratios(RustCallStatus *_Nonnull out_status
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_RELIGHT_PRESETS
-#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_RELIGHT_PRESETS
-RustBuffer uniffi_cutlass_ffi_bindings_fn_func_relight_presets(RustCallStatus *_Nonnull out_status
     
 );
 #endif
@@ -2456,12 +2435,6 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_ai_processor(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_COPY_TOOL_MODEL
-#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_COPY_TOOL_MODEL
-uint16_t uniffi_cutlass_ffi_bindings_checksum_func_copy_tool_model(void
-    
-);
-#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_DOWNLOAD_AI_MODEL
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_DOWNLOAD_AI_MODEL
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_download_ai_model(void
@@ -2471,12 +2444,6 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_download_ai_model(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_REFRAME_RATIOS
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_REFRAME_RATIOS
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_reframe_ratios(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_RELIGHT_PRESETS
-#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_RELIGHT_PRESETS
-uint16_t uniffi_cutlass_ffi_bindings_checksum_func_relight_presets(void
     
 );
 #endif
@@ -3410,9 +3377,9 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_can_auto_beats(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_COPY_LEVELS
-#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_COPY_LEVELS
-uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_copy_levels(void
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_DEFLICKER_OF
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_DEFLICKER_OF
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_deflicker_of(void
     
 );
 #endif
@@ -3428,21 +3395,9 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_reframe_of(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_RELIGHT
-#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_RELIGHT
-uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_relight(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_RELIGHT_OF
-#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_RELIGHT_OF
-uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_relight_of(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_COPY_LEVEL
-#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_COPY_LEVEL
-uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_set_copy_level(void
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_DEFLICKER
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_METHOD_EDITOR_SET_DEFLICKER
+uint16_t uniffi_cutlass_ffi_bindings_checksum_method_editor_set_deflicker(void
     
 );
 #endif

@@ -877,13 +877,9 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_ai_processor(
     ): Int
-    external fun uniffi_cutlass_ffi_bindings_checksum_func_copy_tool_model(
-    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_download_ai_model(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_reframe_ratios(
-    ): Int
-    external fun uniffi_cutlass_ffi_bindings_checksum_func_relight_presets(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_set_ai_device(
     ): Int
@@ -1195,17 +1191,13 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_can_auto_beats(
     ): Int
-    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_copy_levels(
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_deflicker_of(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_reframe(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_reframe_of(
     ): Int
-    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_relight(
-    ): Int
-    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_relight_of(
-    ): Int
-    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_copy_level(
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_deflicker(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_blend(
     ): Int
@@ -1651,17 +1643,13 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_can_auto_beats(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
-    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_copy_levels(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_deflicker_of(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_reframe(`ptr`: Long,`clipId`: RustBuffer.ByValue,`ratio`: RustBuffer.ByValue,`stability`: Long,`speed`: Long,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_reframe_of(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
-    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_relight(`ptr`: Long,`clipId`: RustBuffer.ByValue,`preset`: RustBuffer.ByValue,`strength`: Double,`color`: RustBuffer.ByValue,`angle`: Double,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_relight_of(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_copy_level(`ptr`: Long,`clipId`: RustBuffer.ByValue,`tool`: RustBuffer.ByValue,`level`: Long,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_deflicker(`ptr`: Long,`clipId`: RustBuffer.ByValue,`level`: Long,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_blend(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -1941,13 +1929,9 @@ internal object UniffiLib {
     ): Byte
     external fun uniffi_cutlass_ffi_bindings_fn_func_ai_processor(`root`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
-    external fun uniffi_cutlass_ffi_bindings_fn_func_copy_tool_model(`tool`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_download_ai_model(`root`: RustBuffer.ByValue,`model`: RustBuffer.ByValue,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_func_reframe_ratios(uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    external fun uniffi_cutlass_ffi_bindings_fn_func_relight_presets(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_set_ai_device(`device`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
@@ -2271,16 +2255,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_ai_processor() and 0xFFFF) != 36602) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_copy_tool_model() and 0xFFFF) != 50673) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_download_ai_model() and 0xFFFF) != 17674) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_reframe_ratios() and 0xFFFF) != 44945) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_relight_presets() and 0xFFFF) != 8556) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_set_ai_device() and 0xFFFF) != 18823) {
@@ -2748,7 +2726,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_can_auto_beats() and 0xFFFF) != 31345) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_copy_levels() and 0xFFFF) != 1349) {
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_deflicker_of() and 0xFFFF) != 26934) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_reframe() and 0xFFFF) != 9987) {
@@ -2757,13 +2735,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_reframe_of() and 0xFFFF) != 48999) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_relight() and 0xFFFF) != 35077) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_relight_of() and 0xFFFF) != 54374) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_copy_level() and 0xFFFF) != 15521) {
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_deflicker() and 0xFFFF) != 49229) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_blend() and 0xFFFF) != 8787) {
@@ -4671,9 +4643,10 @@ public interface EditorInterface {
     fun `canAutoBeats`(`clipId`: kotlin.String): kotlin.Boolean
     
     /**
-     * The clip's copy levels; nil when it is not a video clip.
+     * The clip's Remove flicker level, 0 or 1; nil when it is not a
+     * video clip.
      */
-    fun `copyLevels`(`clipId`: kotlin.String): CopyLevels?
+    fun `deflickerOf`(`clipId`: kotlin.String): kotlin.Long?
     
     /**
      * Cut the clip to `ratio` (from `reframe_ratios`) around its subject,
@@ -4689,24 +4662,11 @@ public interface EditorInterface {
     fun `reframeOf`(`clipId`: kotlin.String): ClipReframe?
     
     /**
-     * Light the clip with `preset` (an id from `relight_presets`) at
-     * `strength`, or turn it off with an empty preset: one undo step. The
-     * clip's depth is guessed first when the project lacks it, which is
-     * slow: call it off the main thread.
+     * Turn Remove flicker on the clip on (1) or off (0): one undo step.
+     * When the project lacks the clip's copy without flicker, the copy is
+     * made first, which is slow: call it off the main thread.
      */
-    fun `relight`(`clipId`: kotlin.String, `preset`: kotlin.String, `strength`: kotlin.Double, `color`: kotlin.String, `angle`: kotlin.Double, `progress`: AiProgress)
-    
-    /**
-     * The clip's light; nil when it is not relit.
-     */
-    fun `relightOf`(`clipId`: kotlin.String): ClipRelight?
-    
-    /**
-     * Set the clip's `tool` level, or turn it off at 0: one undo step.
-     * When the project lacks the clip's copy at its new levels, the copy
-     * is made first, which is slow: call it off the main thread.
-     */
-    fun `setCopyLevel`(`clipId`: kotlin.String, `tool`: CopyTool, `level`: kotlin.Long, `progress`: AiProgress)
+    fun `setDeflicker`(`clipId`: kotlin.String, `level`: kotlin.Long, `progress`: AiProgress)
     
     /**
      * The picture's blend; nil for a clip that takes none.
@@ -7722,13 +7682,14 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
 
     
     /**
-     * The clip's copy levels; nil when it is not a video clip.
+     * The clip's Remove flicker level, 0 or 1; nil when it is not a
+     * video clip.
      */
-    @Throws(EditorException::class)override fun `copyLevels`(`clipId`: kotlin.String): CopyLevels? {
-            return FfiConverterOptionalTypeCopyLevels.lift(
+    @Throws(EditorException::class)override fun `deflickerOf`(`clipId`: kotlin.String): kotlin.Long? {
+            return FfiConverterOptionalLong.lift(
     callWithHandle {
     uniffiRustCallWithError(EditorException) { _status ->
-    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_copy_levels(
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_deflicker_of(
         it,
         
         FfiConverterString.lower(`clipId`),_status)
@@ -7782,62 +7743,18 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
 
     
     /**
-     * Light the clip with `preset` (an id from `relight_presets`) at
-     * `strength`, or turn it off with an empty preset: one undo step. The
-     * clip's depth is guessed first when the project lacks it, which is
-     * slow: call it off the main thread.
+     * Turn Remove flicker on the clip on (1) or off (0): one undo step.
+     * When the project lacks the clip's copy without flicker, the copy is
+     * made first, which is slow: call it off the main thread.
      */
-    @Throws(EditorException::class)override fun `relight`(`clipId`: kotlin.String, `preset`: kotlin.String, `strength`: kotlin.Double, `color`: kotlin.String, `angle`: kotlin.Double, `progress`: AiProgress)
+    @Throws(EditorException::class)override fun `setDeflicker`(`clipId`: kotlin.String, `level`: kotlin.Long, `progress`: AiProgress)
         = 
     callWithHandle {
     uniffiRustCallWithError(EditorException) { _status ->
-    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_relight(
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_set_deflicker(
         it,
         
         FfiConverterString.lower(`clipId`),
-        FfiConverterString.lower(`preset`),
-        FfiConverterDouble.lower(`strength`),
-        FfiConverterString.lower(`color`),
-        FfiConverterDouble.lower(`angle`),
-        FfiConverterTypeAiProgress.lower(`progress`),_status)
-}
-    }
-    
-    
-
-    
-    /**
-     * The clip's light; nil when it is not relit.
-     */
-    @Throws(EditorException::class)override fun `relightOf`(`clipId`: kotlin.String): ClipRelight? {
-            return FfiConverterOptionalTypeClipRelight.lift(
-    callWithHandle {
-    uniffiRustCallWithError(EditorException) { _status ->
-    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_relight_of(
-        it,
-        
-        FfiConverterString.lower(`clipId`),_status)
-}
-    }
-    )
-    }
-    
-
-    
-    /**
-     * Set the clip's `tool` level, or turn it off at 0: one undo step.
-     * When the project lacks the clip's copy at its new levels, the copy
-     * is made first, which is slow: call it off the main thread.
-     */
-    @Throws(EditorException::class)override fun `setCopyLevel`(`clipId`: kotlin.String, `tool`: CopyTool, `level`: kotlin.Long, `progress`: AiProgress)
-        = 
-    callWithHandle {
-    uniffiRustCallWithError(EditorException) { _status ->
-    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_set_copy_level(
-        it,
-        
-        FfiConverterString.lower(`clipId`),
-        FfiConverterTypeCopyTool.lower(`tool`),
         FfiConverterLong.lower(`level`),
         FfiConverterTypeAiProgress.lower(`progress`),_status)
 }
@@ -11123,66 +11040,6 @@ public object FfiConverterTypeClipReframe: FfiConverterRustBuffer<ClipReframe> {
 
 
 /**
- * A clip's light.
- */
-data class ClipRelight (
-    var `preset`: kotlin.String
-    , 
-    /**
-     * 0 to 1.
-     */
-    var `strength`: kotlin.Double
-    , 
-    /**
-     * The Custom light's `#rrggbb`, empty for the preset's own.
-     */
-    var `color`: kotlin.String
-    , 
-    /**
-     * The Custom light's direction in degrees.
-     */
-    var `angle`: kotlin.Double
-    
-){
-    
-
-    
-
-    
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeClipRelight: FfiConverterRustBuffer<ClipRelight> {
-    override fun read(buf: ByteBuffer): ClipRelight {
-        return ClipRelight(
-            FfiConverterString.read(buf),
-            FfiConverterDouble.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterDouble.read(buf),
-        )
-    }
-
-    override fun allocationSize(value: ClipRelight) = (
-            FfiConverterString.allocationSize(value.`preset`) +
-            FfiConverterDouble.allocationSize(value.`strength`) +
-            FfiConverterString.allocationSize(value.`color`) +
-            FfiConverterDouble.allocationSize(value.`angle`)
-    )
-
-    override fun write(value: ClipRelight, buf: ByteBuffer) {
-            FfiConverterString.write(value.`preset`, buf)
-            FfiConverterDouble.write(value.`strength`, buf)
-            FfiConverterString.write(value.`color`, buf)
-            FfiConverterDouble.write(value.`angle`, buf)
-    }
-}
-
-
-
-/**
  * How a clip plays its source.
  */
 data class ClipSpeed (
@@ -11437,60 +11294,6 @@ public object FfiConverterTypeCompoundWords: FfiConverterRustBuffer<CompoundWord
     override fun write(value: CompoundWords, buf: ByteBuffer) {
             FfiConverterString.write(value.`textId`, buf)
             FfiConverterString.write(value.`words`, buf)
-    }
-}
-
-
-
-/**
- * A clip's copy levels, 0 where off.
- */
-data class CopyLevels (
-    var `enhance`: kotlin.Long
-    , 
-    var `denoise`: kotlin.Long
-    , 
-    var `deflicker`: kotlin.Long
-    , 
-    /**
-     * The Optical flow frame rate.
-     */
-    var `interpolate`: kotlin.Long
-    
-){
-    
-
-    
-
-    
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeCopyLevels: FfiConverterRustBuffer<CopyLevels> {
-    override fun read(buf: ByteBuffer): CopyLevels {
-        return CopyLevels(
-            FfiConverterLong.read(buf),
-            FfiConverterLong.read(buf),
-            FfiConverterLong.read(buf),
-            FfiConverterLong.read(buf),
-        )
-    }
-
-    override fun allocationSize(value: CopyLevels) = (
-            FfiConverterLong.allocationSize(value.`enhance`) +
-            FfiConverterLong.allocationSize(value.`denoise`) +
-            FfiConverterLong.allocationSize(value.`deflicker`) +
-            FfiConverterLong.allocationSize(value.`interpolate`)
-    )
-
-    override fun write(value: CopyLevels, buf: ByteBuffer) {
-            FfiConverterLong.write(value.`enhance`, buf)
-            FfiConverterLong.write(value.`denoise`, buf)
-            FfiConverterLong.write(value.`deflicker`, buf)
-            FfiConverterLong.write(value.`interpolate`, buf)
     }
 }
 
@@ -12943,47 +12746,6 @@ public object FfiConverterTypeProjectSummary: FfiConverterRustBuffer<ProjectSumm
             FfiConverterString.write(value.`name`, buf)
             FfiConverterLong.write(value.`durationUs`, buf)
             FfiConverterLong.write(value.`modifiedMs`, buf)
-    }
-}
-
-
-
-/**
- * A Relight preset.
- */
-data class RelightPresetInfo (
-    var `id`: kotlin.String
-    , 
-    var `name`: kotlin.String
-    
-){
-    
-
-    
-
-    
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeRelightPresetInfo: FfiConverterRustBuffer<RelightPresetInfo> {
-    override fun read(buf: ByteBuffer): RelightPresetInfo {
-        return RelightPresetInfo(
-            FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
-        )
-    }
-
-    override fun allocationSize(value: RelightPresetInfo) = (
-            FfiConverterString.allocationSize(value.`id`) +
-            FfiConverterString.allocationSize(value.`name`)
-    )
-
-    override fun write(value: RelightPresetInfo, buf: ByteBuffer) {
-            FfiConverterString.write(value.`id`, buf)
-            FfiConverterString.write(value.`name`, buf)
     }
 }
 
@@ -14540,19 +14302,7 @@ public object FfiConverterTypeWave: FfiConverterRustBuffer<Wave> {
 enum class AiModelKind {
     
     /**
-     * Enhance quality.
-     */
-    ENHANCE,
-    /**
-     * Reduce image noise.
-     */
-    DENOISE,
-    /**
-     * Optical flow.
-     */
-    INTERPOLATE,
-    /**
-     * Relight and Auto reframe.
+     * Auto reframe.
      */
     DEPTH,
     /**
@@ -14768,57 +14518,6 @@ public object FfiConverterTypeCaptionCase: FfiConverterRustBuffer<CaptionCase> {
     override fun allocationSize(value: CaptionCase) = 4UL
 
     override fun write(value: CaptionCase, buf: ByteBuffer) {
-        buf.putInt(value.ordinal + 1)
-    }
-}
-
-
-
-
-
-/**
- * Which of a clip's copy levels a change sets.
- */
-
-enum class CopyTool {
-    
-    /**
-     * Enhance quality: 1 HD, 2 UHD.
-     */
-    ENHANCE,
-    /**
-     * Reduce image noise: 1 Weak, 2 Strong.
-     */
-    DENOISE,
-    /**
-     * Remove flicker: 1.
-     */
-    DEFLICKER,
-    /**
-     * Optical flow: the frame rate, 30, 50 or 60.
-     */
-    INTERPOLATE;
-
-    
-
-
-    companion object
-}
-
-
-/**
- * @suppress
- */
-public object FfiConverterTypeCopyTool: FfiConverterRustBuffer<CopyTool> {
-    override fun read(buf: ByteBuffer) = try {
-        CopyTool.values()[buf.getInt() - 1]
-    } catch (e: IndexOutOfBoundsException) {
-        throw RuntimeException("invalid enum value, something is very wrong!!", e)
-    }
-
-    override fun allocationSize(value: CopyTool) = 4UL
-
-    override fun write(value: CopyTool, buf: ByteBuffer) {
         buf.putInt(value.ordinal + 1)
     }
 }
@@ -15971,8 +15670,7 @@ enum class ToolKind {
     EFFECT_SETTINGS,
     CHROMA_KEY,
     STABILIZE,
-    ENHANCE,
-    RELIGHT,
+    DEFLICKER,
     AUTO_REFRAME,
     AUTO_BEATS,
     TEMPLATE,
@@ -16368,38 +16066,6 @@ public object FfiConverterOptionalTypeClipReframe: FfiConverterRustBuffer<ClipRe
 /**
  * @suppress
  */
-public object FfiConverterOptionalTypeClipRelight: FfiConverterRustBuffer<ClipRelight?> {
-    override fun read(buf: ByteBuffer): ClipRelight? {
-        if (buf.get().toInt() == 0) {
-            return null
-        }
-        return FfiConverterTypeClipRelight.read(buf)
-    }
-
-    override fun allocationSize(value: ClipRelight?): ULong {
-        if (value == null) {
-            return 1UL
-        } else {
-            return 1UL + FfiConverterTypeClipRelight.allocationSize(value)
-        }
-    }
-
-    override fun write(value: ClipRelight?, buf: ByteBuffer) {
-        if (value == null) {
-            buf.put(0)
-        } else {
-            buf.put(1)
-            FfiConverterTypeClipRelight.write(value, buf)
-        }
-    }
-}
-
-
-
-
-/**
- * @suppress
- */
 public object FfiConverterOptionalTypeClipSpeed: FfiConverterRustBuffer<ClipSpeed?> {
     override fun read(buf: ByteBuffer): ClipSpeed? {
         if (buf.get().toInt() == 0) {
@@ -16454,38 +16120,6 @@ public object FfiConverterOptionalTypeClipState: FfiConverterRustBuffer<ClipStat
         } else {
             buf.put(1)
             FfiConverterTypeClipState.write(value, buf)
-        }
-    }
-}
-
-
-
-
-/**
- * @suppress
- */
-public object FfiConverterOptionalTypeCopyLevels: FfiConverterRustBuffer<CopyLevels?> {
-    override fun read(buf: ByteBuffer): CopyLevels? {
-        if (buf.get().toInt() == 0) {
-            return null
-        }
-        return FfiConverterTypeCopyLevels.read(buf)
-    }
-
-    override fun allocationSize(value: CopyLevels?): ULong {
-        if (value == null) {
-            return 1UL
-        } else {
-            return 1UL + FfiConverterTypeCopyLevels.allocationSize(value)
-        }
-    }
-
-    override fun write(value: CopyLevels?, buf: ByteBuffer) {
-        if (value == null) {
-            buf.put(0)
-        } else {
-            buf.put(1)
-            FfiConverterTypeCopyLevels.write(value, buf)
         }
     }
 }
@@ -16806,38 +16440,6 @@ public object FfiConverterOptionalTypeTextPattern: FfiConverterRustBuffer<TextPa
         } else {
             buf.put(1)
             FfiConverterTypeTextPattern.write(value, buf)
-        }
-    }
-}
-
-
-
-
-/**
- * @suppress
- */
-public object FfiConverterOptionalTypeAiModelKind: FfiConverterRustBuffer<AiModelKind?> {
-    override fun read(buf: ByteBuffer): AiModelKind? {
-        if (buf.get().toInt() == 0) {
-            return null
-        }
-        return FfiConverterTypeAiModelKind.read(buf)
-    }
-
-    override fun allocationSize(value: AiModelKind?): ULong {
-        if (value == null) {
-            return 1UL
-        } else {
-            return 1UL + FfiConverterTypeAiModelKind.allocationSize(value)
-        }
-    }
-
-    override fun write(value: AiModelKind?, buf: ByteBuffer) {
-        if (value == null) {
-            buf.put(0)
-        } else {
-            buf.put(1)
-            FfiConverterTypeAiModelKind.write(value, buf)
         }
     }
 }
@@ -17960,34 +17562,6 @@ public object FfiConverterSequenceTypeProjectSummary: FfiConverterRustBuffer<Lis
 /**
  * @suppress
  */
-public object FfiConverterSequenceTypeRelightPresetInfo: FfiConverterRustBuffer<List<RelightPresetInfo>> {
-    override fun read(buf: ByteBuffer): List<RelightPresetInfo> {
-        val len = buf.getInt()
-        return List<RelightPresetInfo>(len) {
-            FfiConverterTypeRelightPresetInfo.read(buf)
-        }
-    }
-
-    override fun allocationSize(value: List<RelightPresetInfo>): ULong {
-        val sizeForLength = 4UL
-        val sizeForItems = value.map { FfiConverterTypeRelightPresetInfo.allocationSize(it) }.sum()
-        return sizeForLength + sizeForItems
-    }
-
-    override fun write(value: List<RelightPresetInfo>, buf: ByteBuffer) {
-        buf.putInt(value.size)
-        value.iterator().forEach {
-            FfiConverterTypeRelightPresetInfo.write(it, buf)
-        }
-    }
-}
-
-
-
-
-/**
- * @suppress
- */
 public object FfiConverterSequenceTypeShapeChoice: FfiConverterRustBuffer<List<ShapeChoice>> {
     override fun read(buf: ByteBuffer): List<ShapeChoice> {
         val len = buf.getInt()
@@ -19079,20 +18653,6 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     
 
         /**
-         * The model a copy tool loads, nil for Remove flicker.
-         */ fun `copyToolModel`(`tool`: CopyTool): AiModelKind? {
-            return FfiConverterOptionalTypeAiModelKind.lift(
-    uniffiRustCall() { _status ->
-    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_copy_tool_model(
-    
-        
-        FfiConverterTypeCopyTool.lower(`tool`),_status)
-}
-    )
-    }
-    
-
-        /**
          * Download `model` into the Cutlass folder at `root`. Slow: call it off
          * the main thread. Stopped, it keeps what came in for the next try.
          */
@@ -19115,19 +18675,6 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
             return FfiConverterSequenceString.lift(
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_reframe_ratios(
-    
-        _status)
-}
-    )
-    }
-    
-
-        /**
-         * The Relight presets, in the order the desktop lists them.
-         */ fun `relightPresets`(): List<RelightPresetInfo> {
-            return FfiConverterSequenceTypeRelightPresetInfo.lift(
-    uniffiRustCall() { _status ->
-    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_relight_presets(
     
         _status)
 }

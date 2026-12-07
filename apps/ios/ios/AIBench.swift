@@ -10,8 +10,8 @@ import SwiftUI
 ///
 /// - `download`: downloads every AI model not on the phone yet, through
 ///   the call the download question makes.
-/// - `bench`: times each model on the GPU and the CPU on a made-up 720p
-///   frame (Auto beats: 30 s of sound).
+/// - `bench`: times the Auto reframe and Auto beats models on the GPU and
+///   the CPU, on a made-up 720p frame and 30 s of sound.
 /// - `tools`: brings in `Documents/ai-clip.mp4` and `Documents/ai-song.wav`
 ///   when the project has no clip yet, then runs each tool on them through
 ///   the same calls the panels make, and reads back what landed.
@@ -37,7 +37,7 @@ enum AIBench {
         return arguments[at + 1].split(separator: ",").map(String.init)
     }()
 
-    /// `-cutlassAISkip enhance,denoise` leaves those tools out of `tools`.
+    /// `-cutlassAISkip deflicker` leaves Remove flicker out of `tools`.
     static let skip: [String] = {
         let arguments = ProcessInfo.processInfo.arguments
         guard let at = arguments.firstIndex(of: "-cutlassAISkip"), at + 1 < arguments.count else {
@@ -85,7 +85,7 @@ enum AIBench {
     }
 
     private static func download(_ root: String) async {
-        let models: [AiModelKind] = [.enhance, .denoise, .interpolate, .depth, .beats]
+        let models: [AiModelKind] = [.depth, .beats]
         for kind in models where !aiModelReady(root: root, model: kind) {
             let started = ContinuousClock.now
             let listener = AIListener { _, _ in }
@@ -101,10 +101,6 @@ enum AIBench {
 
     /// Each model on each processor: (model, width, height, GPU runs, CPU runs).
     private static let benches: [(AiModelKind, UInt32, UInt32, UInt32, UInt32)] = [
-        (.enhance, 640, 360, 5, 2),
-        (.enhance, 1280, 720, 4, 2),
-        (.denoise, 1280, 720, 6, 3),
-        (.interpolate, 1280, 720, 5, 3),
         (.depth, 1280, 720, 5, 3),
         (.beats, 0, 0, 3, 2),
     ]
@@ -172,27 +168,25 @@ enum AIBench {
             return
         }
         say("tools: video \(video), sound \(sound ?? "none")")
-        let levels = { (try? editor.copyLevels(clipId: video)).flatMap { $0 } }
-        // Each tool off first, so every run makes its copy again.
-        for tool in [CopyTool.enhance, .denoise, .deflicker, .interpolate] {
-            model.setCopyLevel(video, tool, 0)
-            await settle(model, "off \(tool)")
+        let flicker = { (try? editor.deflickerOf(clipId: video)).flatMap { $0 } }
+        // Off first, so the run makes the copy again.
+        model.setDeflicker(video, 0)
+        await settle(model, "flicker off")
+        if !skip.contains("deflicker") {
+            // A stopped job changes nothing.
+            model.setDeflicker(video, 1)
+            try? await Task.sleep(for: .milliseconds(300))
+            model.stopAI()
+            await settle(model, "stopped flicker")
+            say("after stop: \(String(describing: flicker()))")
+            model.setDeflicker(video, 1)
+            await settle(model, "flicker on")
+            say("flicker: \(String(describing: flicker()))")
         }
-        // A stopped job changes nothing.
-        model.setCopyLevel(video, .enhance, 2)
-        try? await Task.sleep(for: .seconds(3))
-        model.stopAI()
-        await settle(model, "stopped enhance UHD")
-        say("after stop: \(String(describing: levels()))")
-        for (tool, level) in [(CopyTool.deflicker, Int64(1)), (.denoise, 1), (.interpolate, 60), (.enhance, 1)]
-        where !skip.contains("\(tool)") {
-            model.setCopyLevel(video, tool, level)
-            await settle(model, "\(tool) \(level)")
-            say("levels: \(String(describing: levels()))")
-        }
-        model.relight(video, "warm_key", 0.8)
-        await settle(model, "relight warm_key")
-        say("light: \(String(describing: (try? editor.relightOf(clipId: video)).flatMap { $0 }))")
+        // Off first, so the run finds the subject again only when the
+        // project lacks it.
+        model.reframe(video, "")
+        await settle(model, "reframe off")
         model.reframe(video, "9:16")
         await settle(model, "reframe 9:16")
         say("reframe: \(String(describing: (try? editor.reframeOf(clipId: video)).flatMap { $0 }))")

@@ -53,10 +53,7 @@ mod transition;
 mod writer;
 
 pub use about::{PHONE_LICENSE, PhoneNotice, notice_text, phone_notices};
-pub use ai::{
-    CopyKind, PhoneAiJob, ai_compute, ai_model_ready, download_ai_model, relight_presets,
-    set_ai_device,
-};
+pub use ai::{PhoneAiJob, ai_compute, ai_model_ready, download_ai_model, set_ai_device};
 pub use animate::{
     AnimationSide, PhoneAnimation, PhoneAnimationPreset, PhoneAnimations, animation_choices,
     animation_presets,
@@ -74,7 +71,6 @@ pub use codecs::{decoders, readers};
 pub use compound::PhoneCompoundText;
 pub use cover::PhoneCover;
 pub use cutlass_ai::bench::time_model as time_ai_model;
-pub use cutlass_ai::copies::ClipLevels;
 pub use cutlass_ai::{AiModel, Job as AiJobProgress};
 pub use cutlass_editor::{
     Bar, CAPTION_PRESETS, CaptionRow, EVEN_CURVE, LetterCase, PRESET_CATEGORIES, Tool, ToolId,
@@ -85,9 +81,9 @@ pub use cutlass_editor::{
 pub use cutlass_effects::{bundled_look, look_poster};
 pub use cutlass_export::video_bitrate;
 pub use cutlass_logger::InitError as LogError;
+pub use cutlass_model::Reframe;
 pub use cutlass_model::TrackType;
 pub use cutlass_model::{PatternChange, SlotTakes};
-pub use cutlass_model::{Reframe, Relight};
 pub use cutlass_playback::AudioHost;
 pub use cutlass_probe::{ProbeError, Probed};
 pub use cutlass_session::{Arrange, Micros, SegmentId, TrackId};

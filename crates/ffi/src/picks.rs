@@ -82,11 +82,15 @@ pub const fn phone_auto(still: bool) -> PickModel {
     if still { PHONE_AUTO_PHOTO } else { PHONE_AUTO }
 }
 
-/// The most a phone may take to follow one frame of a video for Custom
-/// removal to be offered on videos there: a ten-second clip at 30 frames
-/// a second then takes about two minutes. Photos are one frame and are
-/// always offered.
-pub const FOLLOW_LIMIT_MS: f64 = 400.0;
+/// The most a phone may take to follow one frame of a video, timed cool
+/// over a few frames, for Custom removal to be offered on videos there.
+/// The rule is a whole clip at 0.4 s a frame (a ten-second clip at 30
+/// frames a second in about two minutes), and a whole clip runs slower
+/// than a few frames: on an iPhone 16 Pro Max that timed 341 ms, a
+/// 391-frame clip ran at 0.47 s a frame at best (1.38 times) and up to
+/// 1 s once the phone warmed. So 400 ms over 1.38. Photos are one frame
+/// and are always offered.
+pub const FOLLOW_LIMIT_MS: f64 = 290.0;
 
 /// Where this phone's follower speed is kept, beside its GPU check: named
 /// for the setting it was timed at, so a new setting is timed again.
@@ -138,7 +142,12 @@ pub fn check_follow(home: &Home) -> Option<f64> {
 }
 
 fn measure_follow(models: &Path, folder: &Path, compute: Compute) -> Option<f64> {
-    match cutlass_picks::bench::follow_frame_ms(models, compute, FollowAt::PHONE_VIDEO) {
+    match cutlass_picks::bench::follow_frame_ms(
+        models,
+        compute,
+        FollowAt::PHONE_VIDEO,
+        Some(FOLLOW_LIMIT_MS),
+    ) {
         Ok(ms) => {
             cutlass_logger::info!(
                 "picks: this phone follows a video frame in {ms:.0} ms on the {compute:?}; \

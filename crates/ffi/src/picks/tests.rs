@@ -381,7 +381,7 @@ fn custom_removal_on_a_video_waits_on_how_fast_this_phone_follows() {
     assert_eq!(host.revision(), before);
     assert!(pick(&mut host, &photo, 0).unwrap().is_some());
     // Quick enough: the video takes it too.
-    std::fs::write(follow_record(&home.gpu_checks()), "390.0").unwrap();
+    std::fs::write(follow_record(&home.gpu_checks()), "280.0").unwrap();
     assert!(custom_on_video(&home));
     assert!(pick(&mut host, &movie, 2_500_000).unwrap().is_some());
 }

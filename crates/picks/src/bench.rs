@@ -203,6 +203,10 @@ pub fn time_pick_model(
 /// memory is full, reading frames as `at` says: a run of 720 by 1280
 /// frames, the middle of the frames after the memory filled, in ms. What
 /// a phone decides by whether its Custom removal can follow a video.
+/// A frame after the first that takes over `enough_ms` ends it there with
+/// that time: a frame before the memory is full is quicker than one
+/// after, so a full one would take longer still (a slow phone learns it in
+/// two frames, not eight).
 ///
 /// # Errors
 ///
@@ -211,6 +215,7 @@ pub fn follow_frame_ms(
     models: &Path,
     compute: Compute,
     at: crate::jobs::FollowAt,
+    enough_ms: Option<f64>,
 ) -> Result<f64, String> {
     let (width, height) = (720, 1280);
     let text = |error: cutlass_vision::VisionError| error.to_string();
@@ -243,8 +248,13 @@ pub fn follow_frame_ms(
         follower
             .step(&image, (k == 0).then_some(&prompt))
             .map_err(text)?;
+        let took = run.elapsed();
+        if k > 0 && enough_ms.is_some_and(|enough| ms(took) > enough) {
+            times = vec![took];
+            break;
+        }
         if k >= full {
-            times.push(run.elapsed());
+            times.push(took);
         }
     }
     drop(follower);

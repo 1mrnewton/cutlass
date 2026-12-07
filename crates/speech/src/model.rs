@@ -76,6 +76,53 @@ const WHISPER_FILES: &[ModelFile] = &[
     },
 ];
 
+/// Not hosted yet: Whisper's encoder compiled for Core ML has no URL, so
+/// nothing downloads it. Until the cloud assets plan hosts it, it is
+/// copied by hand into `Models/whisper-large-v3-turbo/coreml/`.
+pub const WHISPER_COREML_HOSTED: bool = false;
+
+/// Whisper's encoder as `tools/whisper-coreml` converts and compiles it
+/// from the weights above (coremltools 9.0, 7 Dec 2026): the five files of
+/// `coreml/WhisperEncoder.mlmodelc` beside Whisper's own, 1.27 GB. The
+/// URLs are empty until it is hosted ([`WHISPER_COREML_HOSTED`]).
+pub const WHISPER_COREML_FILES: &[ModelFile] = &[
+    ModelFile {
+        folder: "whisper-large-v3-turbo/coreml/WhisperEncoder.mlmodelc/analytics",
+        file: "coremldata.bin",
+        url: "",
+        sha256: "e2c2da9b86b0ae8a678efb6d2d9c46780398d156e2cab19cc1c01303afce264c",
+        bytes: 243,
+    },
+    ModelFile {
+        folder: "whisper-large-v3-turbo/coreml/WhisperEncoder.mlmodelc",
+        file: "coremldata.bin",
+        url: "",
+        sha256: "b921797bebf8d718fc809cd7811e17f0b5eddee65e1bf688543421bfedaf8463",
+        bytes: 516,
+    },
+    ModelFile {
+        folder: "whisper-large-v3-turbo/coreml/WhisperEncoder.mlmodelc",
+        file: "metadata.json",
+        url: "",
+        sha256: "98a20b738715989ccae685bd83c74c3dae67a5c7a96d92401cf1f1c89137abfc",
+        bytes: 2_089,
+    },
+    ModelFile {
+        folder: "whisper-large-v3-turbo/coreml/WhisperEncoder.mlmodelc",
+        file: "model.mil",
+        url: "",
+        sha256: "8d6d7bc1067f4d8d91da83dc6c6b8ab84a34572519e18a5fc5f1b79222f4f13c",
+        bytes: 374_242,
+    },
+    ModelFile {
+        folder: "whisper-large-v3-turbo/coreml/WhisperEncoder.mlmodelc/weights",
+        file: "weight.bin",
+        url: "",
+        sha256: "e77bb855473f07c5e56a2343dcf1f3af9c80b6e61ce4247268d67f929e47a1c8",
+        bytes: 1_273_971_776,
+    },
+];
+
 /// Which recognizer a catalogue entry loads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -584,6 +631,30 @@ mod tests {
         assert_eq!(WHISPER.languages.len(), 100);
         assert_eq!(WHISPER.bytes(), 1_620_538_973);
         assert!(WHISPER.question().contains("1.6 GB"));
+    }
+
+    /// The Core ML files sit in Whisper's folder where the loader looks,
+    /// pinned, and are not downloaded until they are hosted.
+    #[test]
+    fn the_core_ml_encoder_files_are_pinned_and_unhosted() {
+        use super::{WHISPER, WHISPER_COREML_FILES, WHISPER_COREML_HOSTED};
+
+        let model = format!(
+            "{}/{}/{}",
+            WHISPER.id,
+            crate::fast::FOLDER,
+            crate::fast::MODEL
+        );
+        for file in WHISPER_COREML_FILES {
+            assert!(file.folder.starts_with(&model), "{}", file.folder);
+            assert_eq!(file.sha256.len(), 64);
+            assert!(file.bytes > 0);
+            assert_eq!(file.url.is_empty(), !WHISPER_COREML_HOSTED);
+        }
+        let total: u64 = WHISPER_COREML_FILES.iter().map(|file| file.bytes).sum();
+        assert_eq!(total, 1_274_348_866);
+        // Not part of what Whisper's download fetches.
+        assert!(WHISPER.files.iter().all(|file| file.folder == WHISPER.id));
     }
 
     #[test]

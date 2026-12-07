@@ -30,8 +30,10 @@ import uniffi.cutlass_ffi_bindings.setPicksOnCpu
  * the project "AI test picks", brings in `picks/picks-clip.mp4` from the
  * app's external files when it has no clip yet, and runs each step named
  * (joined by commas) through the same calls the panels make: `cpu`,
- * `download`, `bench`, `select`, `auto`, `custom`, `remove`, `track` and `off`, as
- * the iPhone's. Every line goes to the `cutlass-picks` log tag. It does
+ * `download`, `bench`, `select`, `auto`, `custom`, `remove`, `photo`, `track`
+ * and `off`, as the iPhone's. `photo` brings in `picks/picks-photo.jpg` after
+ * the video and AI removes what a tap in its middle picks, on the GPU, then
+ * on the CPU with a new grow, timing each. Every line goes to the `cutlass-picks` log tag. It does
  * not quit: the app is left open on the project.
  */
 object PicksBench {
@@ -105,6 +107,7 @@ object PicksBench {
                 }
                 "custom" -> pick(model, video, middle, PickTarget.KEEP)
                 "remove" -> pick(model, video, middle, PickTarget.REMOVE)
+                "photo" -> photo(model, video, middle)
                 "track" -> track(model)
                 "off" -> {
                     model.clearRemoveBg(video)
@@ -208,9 +211,43 @@ object PicksBench {
         delay(300)
     }
 
-    private suspend fun pick(model: EditorModel, clip: String, middle: Offset, target: PickTarget) {
-        val what = if (target == PickTarget.KEEP) "custom" else "remove"
-        model.seek(1_000_000)
+    /** Whether clip `clip`'s bar offers AI remove, as the selection bar reads it. */
+    private suspend fun offersAiRemove(model: EditorModel, clip: String): Boolean {
+        model.selectedClip = clip
+        waitFor { model.clipState(clip) != null }
+        return model.clipState(clip)?.canAiRemove == true
+    }
+
+    private suspend fun photo(model: EditorModel, video: String, middle: Offset) {
+        say("photo: the video offers AI remove: ${offersAiRemove(model, video)}")
+        val before = model.lanes.flatMap { it.clips }.map { it.id }.toSet()
+        model.selectedClip = null
+        model.importFile(File(media, "picks-photo.jpg").path)
+        waitFor { model.lanes.flatMap { it.clips }.size > before.size }
+        val clip = model.lanes.firstOrNull { it.main }?.clips?.firstOrNull { it.id !in before }
+            ?: return say("photo: it did not land")
+        say("photo: the photo offers AI remove: ${offersAiRemove(model, clip.id)}")
+        val at = clip.startUs + clip.durationUs / 2
+        pick(model, clip.id, middle, PickTarget.REMOVE, at, "photo gpu")
+        setPicksOnCpu(true)
+        model.setAiRemoveGrow(clip.id, 0.75)
+        settle(model, "photo cpu")
+        say("photo cpu: ${state(model, clip.id)}")
+        setPicksOnCpu(false)
+        model.selectedClip = clip.id
+        model.seek(at)
+    }
+
+    private suspend fun pick(
+        model: EditorModel,
+        clip: String,
+        middle: Offset,
+        target: PickTarget,
+        at: Long = 1_000_000,
+        label: String? = null,
+    ) {
+        val what = label ?: if (target == PickTarget.KEEP) "custom" else "remove"
+        model.seek(at)
         delay(500)
         model.startPicking(target)
         settle(model, "$what models")

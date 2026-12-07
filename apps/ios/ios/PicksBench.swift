@@ -18,7 +18,11 @@ import SwiftUI
 ///   and says how long each selection took (the first reads the frame).
 /// - `auto`: turns Auto removal on and makes the matte.
 /// - `custom`: Custom removal from a tap in the middle at 1 s.
-/// - `remove`: AI remove from a tap in the middle at 1 s.
+/// - `remove`: AI remove from a tap in the middle at 1 s (a phone hides it
+///   on videos; the step shows that it is refused there).
+/// - `photo`: brings in `Documents/picks-photo.jpg` after the video, and
+///   AI removes what a tap in its middle picks, on the GPU, then once more
+///   on the CPU (with a new grow, so a new fill is made), timing each.
 /// - `track`: puts a shape over the video, finds a face (else a body,
 ///   else the box around the shape) and makes the shape follow it.
 /// - `off`: takes Remove BG and AI remove off again.
@@ -84,6 +88,7 @@ enum PicksBench {
                 say("remove bg: \(String(describing: state(model, video)))")
             case "custom": await pick(model, video, middle, .keep)
             case "remove": await pick(model, video, middle, .remove)
+            case "photo": await photo(model, video, middle)
             case "track": await track(model, video)
             case "off":
                 model.clearRemoveBg(video)
@@ -209,11 +214,42 @@ enum PicksBench {
         try? await Task.sleep(for: .milliseconds(300))
     }
 
+    /// The selected clip's AI remove tool, as its bar shows it.
+    private static func offersAiRemove(_ model: EditorModel, _ clip: String) async -> Bool {
+        model.selectedClip = clip
+        await wait { model.selectionRead == clip && model.clipState != nil }
+        return model.clipState?.canAiRemove == true
+    }
+
+    private static func photo(_ model: EditorModel, _ video: String, _ middle: CGPoint) async {
+        say("photo: the video offers AI remove: \(await offersAiRemove(model, video))")
+        let before = Set(model.lanes.flatMap(\.clips).map(\.id))
+        model.selectedClip = nil
+        model.importFile(at: URL.documentsDirectory.appending(path: "picks-photo.jpg"))
+        await wait { model.lanes.flatMap(\.clips).count > before.count }
+        guard let clip = model.lanes.first(where: \.main)?.clips.first(where: { !before.contains($0.id) })
+        else {
+            say("photo: it did not land")
+            return
+        }
+        say("photo: the photo offers AI remove: \(await offersAiRemove(model, clip.id))")
+        let at = clip.startUs + clip.durationUs / 2
+        await pick(model, clip.id, middle, .remove, at: at, what: "photo gpu")
+        setPicksOnCpu(cpu: true)
+        model.setAiRemoveGrow(clip.id, 0.75)
+        await settle(model, "photo cpu")
+        say("photo cpu: \(String(describing: state(model, clip.id)))")
+        setPicksOnCpu(cpu: false)
+        model.selectedClip = clip.id
+        model.seek(at)
+    }
+
     private static func pick(
-        _ model: EditorModel, _ clip: String, _ middle: CGPoint, _ target: PickTarget
+        _ model: EditorModel, _ clip: String, _ middle: CGPoint, _ target: PickTarget,
+        at: Int64 = 1_000_000, what: String? = nil
     ) async {
-        let what = target == .keep ? "custom" : "remove"
-        model.seek(1_000_000)
+        let what = what ?? (target == .keep ? "custom" : "remove")
+        model.seek(at)
         try? await Task.sleep(for: .milliseconds(500))
         model.startPicking(clip, target)
         await settle(model, "\(what) models")

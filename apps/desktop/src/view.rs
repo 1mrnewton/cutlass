@@ -310,8 +310,7 @@ pub struct ViewState {
     library_sort: cutlass_editor::LibrarySort,
     /// The media shelf shows free stock instead of the project's files.
     library_stock: bool,
-    /// Which part of the sticker shelf shows: Yours, Stickers, Shapes or
-    /// GIPHY.
+    /// Which part of the sticker shelf shows: Yours, Stickers or GIPHY.
     sticker_group: usize,
     /// Which part of the effects shelf shows: Video effects or Body
     /// effects.
@@ -3094,9 +3093,6 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
                         }),
                 );
             }
-            if shelf == Shelf::Stickers && group == SHAPES {
-                cards = shape_cards(&query);
-            }
             if shelf == Shelf::Effects {
                 // Body effects in their group, the rest by the picked
                 // category in theirs.
@@ -3283,11 +3279,10 @@ fn own_sticker_menu(shell: &mut Shell, ui: &Ui, view: &mut ViewState) {
 }
 
 /// The parts of the sticker shelf, in switch order.
-const STICKER_GROUPS: [&str; 4] = ["Yours", "Stickers", "Shapes", "GIPHY"];
+const STICKER_GROUPS: [&str; 3] = ["Yours", "Stickers", "GIPHY"];
 const YOURS: usize = 0;
 const STICKERS: usize = 1;
-const SHAPES: usize = 2;
-const GIPHY: usize = 3;
+const GIPHY: usize = 2;
 
 /// A shelf's categories as a row of chips, All first, that scrolls
 /// sideways when there are more than fit; the mouse wheel scrolls it too.
@@ -17344,7 +17339,7 @@ mod tests {
     }
 
     #[test]
-    fn the_shapes_on_the_sticker_shelf_add_a_shape_on_a_sticker_row() {
+    fn the_shape_shelf_adds_a_shape_on_a_sticker_row() {
         let temp = std::env::temp_dir().join(format!("cutlass-shapes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&temp);
         cutlass_store::Folder::new(cutlass_model::Draft::empty("draft"))
@@ -17380,9 +17375,14 @@ mod tests {
             frame(shell, view, vec![press(true), press(false)]);
         };
         let output = frame(&mut shell, &mut view, Vec::new());
-        for label in ["Yours", "Stickers", "Shapes", "GIPHY"] {
-            assert!(text_pos(&output, label).is_some(), "{label}");
-        }
+        // The sticker shelf's parts. Stickers is also the shelf's own name
+        // on the rail, and Shapes is only there: a shelf of its own.
+        let lines = galleys(&output);
+        let shown = |label: &str| lines.iter().filter(|line| *line == label).count();
+        assert_eq!(shown("Yours"), 1);
+        assert_eq!(shown("Stickers"), 2);
+        assert_eq!(shown("GIPHY"), 1);
+        assert_eq!(shown("Shapes"), 1);
         // GIPHY waits on its client.
         let giphy = text_pos(&output, "GIPHY").unwrap() + Vec2::new(4.0, 4.0);
         click(&mut shell, &mut view, giphy);
@@ -17394,8 +17394,10 @@ mod tests {
         );
         assert!(lines.iter().any(|line| line == "Later"));
         let output = frame(&mut shell, &mut view, Vec::new());
+        // The rail's Shapes button opens the shape shelf.
         let shapes = text_pos(&output, "Shapes").unwrap() + Vec2::new(4.0, 4.0);
         click(&mut shell, &mut view, shapes);
+        assert!(view.library_shelf == Shelf::Shapes);
         let output = frame(&mut shell, &mut view, Vec::new());
         for kind in cutlass_model::ShapeKind::ALL {
             assert!(text_pos(&output, kind.name()).is_some(), "{}", kind.name());
@@ -17628,8 +17630,7 @@ mod tests {
         let mut shell = Shell::new(decoders, encoders, Settings::default());
         shell.open_folder(&temp).unwrap();
         let mut view = ViewState::new();
-        view.library_shelf = Shelf::Stickers;
-        view.sticker_group = SHAPES;
+        view.library_shelf = Shelf::Shapes;
         let ctx = egui::Context::default();
         let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 1600.0)));
         let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
@@ -17737,8 +17738,7 @@ mod tests {
         let mut shell = Shell::new(decoders, encoders, Settings::default());
         shell.open_folder(&temp).unwrap();
         let mut view = ViewState::new();
-        view.library_shelf = Shelf::Stickers;
-        view.sticker_group = SHAPES;
+        view.library_shelf = Shelf::Shapes;
         let ctx = egui::Context::default();
         let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 1600.0)));
         let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {

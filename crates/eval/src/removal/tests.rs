@@ -188,3 +188,33 @@ fn a_clip_draws_from_its_filled_video_once_there_is_one() {
     assert_eq!(draw(&other), own);
     assert_eq!(removed_copy(&draft, None, &"v".into()), None);
 }
+
+#[test]
+fn a_photo_draws_from_its_filled_picture_all_through_the_clip() {
+    let (temp, mut draft) = project(Some(picked()));
+    draft.materials.videos[0].kind = "photo".into();
+    let draw = |draft: &Draft, at: i64| {
+        let mut clips = OpenClips::new();
+        frame_in(
+            &Snapshot::new(draft),
+            Micros(at),
+            &mut SoftwareDevice::new(),
+            &stills(),
+            &mut clips,
+            0,
+            Some(&temp.0),
+        )
+        .unwrap()
+        .rgba
+    };
+    let own = draw(&draft, 500_000);
+    let ask = removal_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
+    assert!(ask.still);
+    let file = removed_file(&temp.0, &ask.key(), &ask.range).unwrap();
+    fs::copy(fixture("pattern.jpg"), &file).unwrap();
+    for at in [0, 500_000, 900_000] {
+        let filled = draw(&draft, at);
+        assert_ne!(filled, own, "at {at}");
+        assert!(filled.iter().any(|v| *v != 0), "black at {at}");
+    }
+}

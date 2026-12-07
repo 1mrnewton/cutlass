@@ -785,6 +785,53 @@ fn a_big_photo_is_followed_smaller_and_filled_at_its_own_size() {
     assert_eq!(&rgba[at(2950)..at(2950) + 3], &[90, 120, 150]);
 }
 
+/// A photo's hole is what the follower found grown by the user's grow
+/// alone: no video margin past it, which on a big photo filled a wide
+/// band of what was not picked with a grey haze.
+#[test]
+fn a_photo_is_filled_only_where_the_object_is() {
+    let mut removal = picked();
+    removal.grow = 0.0;
+    let (temp, mut draft) = project(&removal);
+    let side = 600_u32;
+    let rgb: Vec<u8> = (0..side * side).flat_map(|_| [90, 120, 150]).collect();
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png)
+        .write_image(&rgb, side, side, ExtendedColorType::Rgb8)
+        .unwrap();
+    fs::write(temp.0.join("square.png"), png).unwrap();
+    let video = &mut draft.materials.videos[0];
+    video.kind = "photo".into();
+    video.path = "square.png".into();
+    video.width = side as i32;
+    video.height = side as i32;
+    let ask = cutlass_eval::removal_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
+    let readers = crate::matte_job::tests::readers_with_stills();
+    let mut asked = 0;
+    let file = remove_with(
+        &readers,
+        &encoders(),
+        &mut MiddleThird { seen: Vec::new() },
+        &mut green(&mut asked),
+        &ask,
+        &temp.0,
+        &mut |_| true,
+    )
+    .unwrap();
+    let mut media = readers.open(&file).unwrap();
+    let held = media.decode_at(Micros(0), &ask.range).unwrap();
+    let Ok(cutlass_picture::Picture::Cpu(picture)) = decoded_picture(&held.frame) else {
+        panic!("not in memory");
+    };
+    let rgba = picture.rgba();
+    let at = |x: u32| ((300 * side + x) * 4) as usize;
+    // The middle third (200 to 400) is filled; ten pixels past it is not.
+    assert!(rgba[at(300) + 1] > 200, "{:?}", &rgba[at(300)..at(300) + 4]);
+    for x in [190, 410] {
+        assert_eq!(&rgba[at(x)..at(x) + 3], &[90, 120, 150], "at {x}");
+    }
+}
+
 #[test]
 fn a_stopped_job_leaves_nothing() {
     let (temp, draft) = project(&picked());

@@ -805,17 +805,17 @@ fn finish_still(
     }
     #[allow(clippy::cast_possible_truncation)]
     let grow = ask.removal.grow_pixels(w as u32, h as u32);
+    // Only the user's grow widens a photo's hole, not a video's
+    // [`FILL_GROW`] as well: that guards what other frames lend, which a
+    // photo has none of, and on a 24 megapixel photo it was 160 pixels
+    // more of hole, filled from a crop scaled down three times, a grey
+    // haze over what was not picked.
     let mut left: Vec<u8> = soft
         .iter()
         .map(|v| if *v >= HOLE_LEVEL { 255 } else { 0 })
         .collect();
     drop(soft);
     grow_hole(&mut left, w, h, grow);
-    if left.contains(&255) {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let r = (FILL_GROW * w.min(h) as f64).round() as usize;
-        grow_hole(&mut left, w, h, r);
-    }
     let borrowed = Borrowed {
         rgb,
         left,

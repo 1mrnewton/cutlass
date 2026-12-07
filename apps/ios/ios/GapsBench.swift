@@ -34,6 +34,16 @@ enum GapsBench {
     nonisolated static func say(_ text: String) {
         print("GAPSB " + text)
         fflush(stdout)
+        // Also kept in Documents/gapsb.txt, for when the console drops.
+        let file = URL.documentsDirectory.appending(path: "gapsb.txt")
+        let line = Data((Date().ISO8601Format() + " " + text + "\n").utf8)
+        if let handle = try? FileHandle(forWritingTo: file) {
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: line)
+            try? handle.close()
+        } else {
+            try? line.write(to: file)
+        }
     }
 
     private static var ran = false
@@ -135,8 +145,10 @@ enum GapsBench {
             say("loudness: exported \(exported.frames) frames \(exported.width)x\(exported.height) in \(seconds(since: started))")
             // Read the file back as a clip of a project of its own, as it sums.
             let check = try project("Gaps test loudness check", fresh: true)
+            say("loudness: check project made")
             let reader = try open(check)
             _ = try reader.append(materialId: try reader.import(path: file))
+            say("loudness: export brought in")
             let heard = try reader.measureMix(mastering: asMixed)
             say("loudness: the export read back measures \(levels(heard)); target \(target)")
             try? FileManager.default.removeItem(atPath: file)
@@ -264,20 +276,22 @@ enum GapsBench {
         let path = try project("Gaps test presets", fresh: true)
         let editor = try open(path)
         _ = try speechClip(editor, seconds: 5)
-        let effect = try editor.addEffect(effectId: "fractal-clouds", atUs: 0)
-        let size = try editor.effectPresetSize(clipId: effect, atUs: 500_000)
-        let name = try editor.saveEffectPreset(clipId: effect, atUs: 500_000, name: "Gaps test noise")
-        say("presets: saved \"\(name)\" keeping \(size) effect")
-        let yours = effectChoicesIn(query: "", category: "Yours")
-        let mine = yours.first { $0.name == name }
-        say("presets: Yours lists \(yours.map(\.name)); found \(mine?.id ?? "nothing")")
-        let folder = URL(filePath: root).appending(path: "Presets/Effects")
-        let files = (try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? []
-        say("presets: Presets/Effects holds \(files)")
-        if let mine {
-            try editor.forgetEffectPreset(effectId: mine.id)
-            let after = (try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? []
-            say("presets: deleted again; Presets/Effects holds \(after)")
+        let folder = URL(filePath: root).appending(path: "Presets/Effects").path(percentEncoded: false)
+        for (recipe, wanted) in [("recipe/fractal-clouds", "Gaps test noise"), ("recipe/bulge-pulse", "Gaps test distortion")] {
+            let effect = try editor.addEffect(effectId: recipe, atUs: 0)
+            let size = try editor.effectPresetSize(clipId: effect, atUs: 500_000)
+            let name = try editor.saveEffectPreset(clipId: effect, atUs: 500_000, name: wanted)
+            say("presets: \(recipe) saved as \"\(name)\" keeping \(size) effect")
+            let yours = effectChoicesIn(query: "", category: "Yours")
+            let mine = yours.first { $0.name == name }
+            say("presets: Yours lists \(yours.map(\.name)); found \(mine?.id ?? "nothing")")
+            say("presets: Presets/Effects holds \((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? [])")
+            if let mine {
+                let placed = try editor.addEffect(effectId: mine.id, atUs: 6_000_000)
+                say("presets: the preset placed again as clip \(placed)")
+                try editor.forgetEffectPreset(effectId: mine.id)
+                say("presets: deleted again; Presets/Effects holds \((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? [])")
+            }
         }
         try editor.save()
     }

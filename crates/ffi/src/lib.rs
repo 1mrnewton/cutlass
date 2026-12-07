@@ -71,7 +71,7 @@ pub use codecs::{decoders, readers};
 pub use compound::PhoneCompoundText;
 pub use cover::PhoneCover;
 pub use cutlass_ai::bench::time_model as time_ai_model;
-pub use cutlass_ai::{AiModel, Job as AiJobProgress};
+pub use cutlass_ai::{AiModel, AiTool, Device as AiDevice, Job as AiJobProgress};
 pub use cutlass_editor::{
     Bar, CAPTION_PRESETS, CaptionRow, EVEN_CURVE, LetterCase, PRESET_CATEGORIES, Tool, ToolId,
     add_curve_point, clock, curve_height, curve_line, curve_point_near, curve_speed_of_height,

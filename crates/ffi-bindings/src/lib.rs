@@ -3977,6 +3977,24 @@ mod tests {
     }
 
     #[test]
+    fn the_phone_bars_offer_exactly_the_phones_ai_tools() {
+        use super::{ToolBar, tool_bar};
+        use cutlass_ffi::{AiDevice, AiTool};
+        let labels: Vec<String> = [ToolBar::MainClip, ToolBar::OverlayClip, ToolBar::AudioClip]
+            .into_iter()
+            .flat_map(tool_bar)
+            .map(|tool| tool.label)
+            .collect();
+        for tool in AiTool::ALL {
+            assert_eq!(
+                labels.iter().any(|label| label == tool.name()),
+                AiDevice::Phone.offers(tool),
+                "{tool:?}"
+            );
+        }
+    }
+
+    #[test]
     fn the_control_curves_cross_the_boundary() {
         assert_eq!(super::volume_at(0.5), 1.0);
         assert_eq!(super::volume_position(1.0), 0.5);

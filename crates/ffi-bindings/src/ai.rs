@@ -9,7 +9,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use cutlass_ffi::{AiModel, PhoneAiJob, SegmentId};
+use cutlass_ffi::{AiDevice, AiModel, PhoneAiJob, SegmentId};
 
 use crate::{Editor, EditorError, open_home};
 
@@ -90,7 +90,7 @@ pub fn ai_model_ready(root: String, model: AiModelKind) -> bool {
 #[uniffi::export]
 #[must_use]
 pub fn ai_model_question(model: AiModelKind) -> String {
-    AiModel::from(model).question()
+    AiModel::from(model).question(AiDevice::Phone)
 }
 
 /// Download `model` into the Cutlass folder at `root`. Slow: call it off
@@ -191,7 +191,10 @@ impl Editor {
             .find(|model| !cutlass_ffi::ai_model_ready(&self.home, *model))
         {
             return Err(EditorError::Failed {
-                message: format!("the {} model is not on this phone", model.tools()),
+                message: format!(
+                    "the {} model is not on this phone",
+                    model.tools_on(AiDevice::Phone)
+                ),
             });
         }
         if !job.models().is_empty() {
@@ -289,6 +292,8 @@ mod tests {
         assert_eq!(AiModel::from(AiModelKind::Depth), AiModel::Depth);
         assert_eq!(AiModel::from(AiModelKind::Beats), AiModel::Beats);
         assert!(ai_model_question(AiModelKind::Beats).contains("Auto beats"));
+        // A phone names only the tools it has.
+        assert!(ai_model_question(AiModelKind::Depth).starts_with("Auto reframe needs"));
         assert_eq!(
             reframe_ratios().first().map(String::as_str),
             Some("original")

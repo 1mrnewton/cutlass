@@ -110,6 +110,88 @@ def conv(get, name, inputs, stride):
     return layer
 
 
+class AneNorm(nn.Module):
+    """A layer norm over the channels of [batch, width, 1, frames]."""
+
+    def __init__(self, get, name):
+        super().__init__()
+        self.register_buffer("weight", tensor(get(f"{name}.weight")).view(1, WIDTH, 1, 1))
+        self.register_buffer("bias", tensor(get(f"{name}.bias")).view(1, WIDTH, 1, 1))
+
+    def forward(self, x):
+        mean = x.mean(dim=1, keepdim=True)
+        centred = x - mean
+        variance = (centred * centred).mean(dim=1, keepdim=True)
+        return centred * torch.rsqrt(variance + 1e-5) * self.weight + self.bias
+
+
+def pointwise(get, name, bias):
+    """A linear layer as a 1x1 convolution over [batch, width, 1, frames]."""
+    weight = get(f"{name}.weight")
+    layer = nn.Conv2d(weight.shape[1], weight.shape[0], 1, bias=bias)
+    layer.weight.data = tensor(weight).view(weight.shape[0], weight.shape[1], 1, 1)
+    if bias:
+        layer.bias.data = tensor(get(f"{name}.bias"))
+    return layer
+
+
+class AneBlock(nn.Module):
+    """A block in the layout the Neural Engine prefers, [batch, width, 1,
+    frames], with each head's attention on its own."""
+
+    def __init__(self, get, name):
+        super().__init__()
+        self.attention_norm = AneNorm(get, f"{name}.self_attn_layer_norm")
+        self.query = pointwise(get, f"{name}.self_attn.q_proj", True)
+        self.key = pointwise(get, f"{name}.self_attn.k_proj", False)
+        self.value = pointwise(get, f"{name}.self_attn.v_proj", True)
+        self.out = pointwise(get, f"{name}.self_attn.out_proj", True)
+        self.feed_norm = AneNorm(get, f"{name}.final_layer_norm")
+        self.up = pointwise(get, f"{name}.fc1", True)
+        self.down = pointwise(get, f"{name}.fc2", True)
+
+    def forward(self, x):
+        normed = self.attention_norm(x)
+        scale = HEAD ** -0.25
+        q = self.query(normed) * scale
+        k = self.key(normed) * scale
+        v = self.value(normed)
+        mixed = []
+        for head in range(HEADS):
+            part = slice(head * HEAD, (head + 1) * HEAD)
+            # [batch, frames(q), 1, frames(k)]
+            scores = torch.einsum("bchq,bchk->bkhq", q[:, part], k[:, part])
+            weights = torch.softmax(scores, dim=1)
+            mixed.append(torch.einsum("bkhq,bchk->bchq", weights, v[:, part]))
+        x = x + self.out(torch.cat(mixed, dim=1))
+        x = x + self.down(F.gelu(self.up(self.feed_norm(x))))
+        return x
+
+
+class AneEncoder(nn.Module):
+    def __init__(self, get):
+        super().__init__()
+        self.conv1 = conv(get, "model.encoder.conv1", MELS, 1)
+        self.conv2 = conv(get, "model.encoder.conv2", WIDTH, 2)
+        self.register_buffer(
+            "positions",
+            tensor(get("model.encoder.embed_positions.weight")).t().contiguous().view(1, WIDTH, 1, FRAMES),
+        )
+        self.blocks = nn.ModuleList(
+            AneBlock(get, f"model.encoder.layers.{at}") for at in range(BLOCKS)
+        )
+        self.norm = AneNorm(get, "model.encoder.layer_norm")
+
+    def forward(self, mel):
+        x = mel.transpose(1, 2)
+        x = F.gelu(self.conv1(x))
+        x = F.gelu(self.conv2(x))
+        x = x.unsqueeze(2) + self.positions
+        for block in self.blocks:
+            x = block(x)
+        return self.norm(x).squeeze(2).transpose(1, 2)
+
+
 class Encoder(nn.Module):
     def __init__(self, get):
         super().__init__()
@@ -150,6 +232,14 @@ def main():
         help="the oldest system the model loads on (macOS 14 or 15 alike)",
     )
     parser.add_argument(
+        "--layout",
+        default="ane",
+        choices=["rows", "ane"],
+        help="ane (the shipped model): [batch, width, 1, frames] with each "
+        "head on its own, faster on the Neural Engine; rows: [batch, frames, "
+        "width] as OpenAI's model, faster on a Mac's GPU",
+    )
+    parser.add_argument(
         "--no-check-hash", action="store_true", help="skip the SHA-256 check"
     )
     args = parser.parse_args()
@@ -165,7 +255,7 @@ def main():
             sys.exit(f"{name} is missing from {args.weights}")
         return stored[name].astype(np.float32)
 
-    model = Encoder(get).eval()
+    model = (AneEncoder if args.layout == "ane" else Encoder)(get).eval()
     del stored
     batches = [int(part) for part in args.batch.split(",")]
     example = torch.zeros(batches[0], WINDOW, MELS)

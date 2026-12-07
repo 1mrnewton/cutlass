@@ -82,7 +82,8 @@ const WHISPER_FILES: &[ModelFile] = &[
 pub const WHISPER_COREML_HOSTED: bool = false;
 
 /// Whisper's encoder as `tools/whisper-coreml` converts and compiles it
-/// from the weights above (coremltools 9.0, 7 Dec 2026): the five files of
+/// from the weights above (coremltools 9.0, its default `--layout ane`, 7 Dec
+/// 2026): the five files of
 /// `coreml/WhisperEncoder.mlmodelc` beside Whisper's own, 1.27 GB. The
 /// URLs are empty until it is hosted ([`WHISPER_COREML_HOSTED`]).
 pub const WHISPER_COREML_FILES: &[ModelFile] = &[
@@ -90,36 +91,36 @@ pub const WHISPER_COREML_FILES: &[ModelFile] = &[
         folder: "whisper-large-v3-turbo/coreml/WhisperEncoder.mlmodelc/analytics",
         file: "coremldata.bin",
         url: "",
-        sha256: "e2c2da9b86b0ae8a678efb6d2d9c46780398d156e2cab19cc1c01303afce264c",
+        sha256: "9b39fbaeed1f8f8eceb1a8adddf013952833b28f0e931a744b01a15041f05854",
         bytes: 243,
     },
     ModelFile {
         folder: "whisper-large-v3-turbo/coreml/WhisperEncoder.mlmodelc",
         file: "coremldata.bin",
         url: "",
-        sha256: "b921797bebf8d718fc809cd7811e17f0b5eddee65e1bf688543421bfedaf8463",
+        sha256: "d3037e95f6184863fdab2d22a9f741f3e916059e68a516b3bf7759289a2249bb",
         bytes: 516,
     },
     ModelFile {
         folder: "whisper-large-v3-turbo/coreml/WhisperEncoder.mlmodelc",
         file: "metadata.json",
         url: "",
-        sha256: "98a20b738715989ccae685bd83c74c3dae67a5c7a96d92401cf1f1c89137abfc",
-        bytes: 2_089,
+        sha256: "201fab20e3befe338aec1f76be52303f24a13f2abdd5f1d975b11b6c55fa9cc1",
+        bytes: 2_220,
     },
     ModelFile {
         folder: "whisper-large-v3-turbo/coreml/WhisperEncoder.mlmodelc",
         file: "model.mil",
         url: "",
-        sha256: "8d6d7bc1067f4d8d91da83dc6c6b8ab84a34572519e18a5fc5f1b79222f4f13c",
-        bytes: 374_242,
+        sha256: "7d33b82c780a03ce6cd3245eb35cee0e84aa27b97c594dec1acbbdf3085d420c",
+        bytes: 3_695_134,
     },
     ModelFile {
         folder: "whisper-large-v3-turbo/coreml/WhisperEncoder.mlmodelc/weights",
         file: "weight.bin",
         url: "",
-        sha256: "e77bb855473f07c5e56a2343dcf1f3af9c80b6e61ce4247268d67f929e47a1c8",
-        bytes: 1_273_971_776,
+        sha256: "4e8bcac548d96346230de78ee0333a58b1c40fee18b92bdb01ca184aaa8e6b13",
+        bytes: 1_273_974_400,
     },
 ];
 
@@ -490,13 +491,16 @@ fn core_ml_units() -> Option<cutlass_platform_apple::ComputeUnits> {
     }
 }
 
-/// The default compute units for Whisper's encoder on Core ML.
+/// The default compute units for Whisper's encoder on Core ML: the CPU and
+/// the Neural Engine. Measured 7 Dec 2026 on 60 s of English with the
+/// shipped model, encoder per 30 s window in a recognition: the iPhone 16
+/// Pro Max 0.55 s (our Metal encoder 3.7 s; Core ML's CPU 2.1 s; its GPU
+/// gave rows that are not finite and failed the check); the M5 Pro 0.37 s
+/// (its GPU 0.45 s, our Metal encoder 0.81 s), and the least memory on
+/// both.
 #[cfg(target_vendor = "apple")]
-const DEFAULT_UNITS: cutlass_platform_apple::ComputeUnits = if cfg!(target_os = "macos") {
-    cutlass_platform_apple::ComputeUnits::CpuAndGpu
-} else {
-    cutlass_platform_apple::ComputeUnits::CpuAndNeuralEngine
-};
+const DEFAULT_UNITS: cutlass_platform_apple::ComputeUnits =
+    cutlass_platform_apple::ComputeUnits::CpuAndNeuralEngine;
 
 /// Whisper with its encoder on Core ML, when the compiled encoder is in
 /// `dir`'s [`crate::fast::FOLDER`] and its rows have matched ours on this
@@ -652,7 +656,7 @@ mod tests {
             assert_eq!(file.url.is_empty(), !WHISPER_COREML_HOSTED);
         }
         let total: u64 = WHISPER_COREML_FILES.iter().map(|file| file.bytes).sum();
-        assert_eq!(total, 1_274_348_866);
+        assert_eq!(total, 1_277_672_513);
         // Not part of what Whisper's download fetches.
         assert!(WHISPER.files.iter().all(|file| file.folder == WHISPER.id));
     }

@@ -164,10 +164,11 @@ extension EditorModel {
 
     // MARK: The tools
 
-    /// The clip's Remove flicker level, 0 or 1; nil for a clip that is not
-    /// a video.
-    func deflickerOf(_ clip: String) -> Int64? {
-        reading("deflicker:" + clip, or: nil) { try $0.deflickerOf(clipId: clip) }
+    /// The clip's Remove flicker: its level, 0 or 1, and whether its other
+    /// enhancements were made on a computer; nil for a clip that is not a
+    /// video.
+    func flickerOf(_ clip: String) -> ClipFlicker? {
+        reading("flicker:" + clip, or: nil) { try $0.flickerOf(clipId: clip) }
     }
 
     /// Turn Remove flicker on (1) or off (0), making the clip's copy first

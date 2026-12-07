@@ -53,7 +53,10 @@ mod transition;
 mod writer;
 
 pub use about::{PHONE_LICENSE, PhoneNotice, notice_text, phone_notices};
-pub use ai::{PhoneAiJob, ai_compute, ai_model_ready, download_ai_model, set_ai_device};
+pub use ai::{
+    Flicker, MADE_ELSEWHERE, PhoneAiJob, ai_compute, ai_model_ready, download_ai_model,
+    set_ai_device,
+};
 pub use animate::{
     AnimationSide, PhoneAnimation, PhoneAnimationPreset, PhoneAnimations, animation_choices,
     animation_presets,

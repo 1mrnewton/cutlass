@@ -80,6 +80,12 @@ impl Device {
         }
     }
 
+    /// Whether one of its tools loads `model`.
+    #[must_use]
+    pub fn loads(self, model: AiModel) -> bool {
+        self.tools().iter().any(|tool| tool.model() == Some(model))
+    }
+
     /// Whether it offers `tool`.
     #[must_use]
     pub fn offers(self, tool: AiTool) -> bool {
@@ -106,6 +112,13 @@ mod tests {
         assert!(Device::Phone.offers(AiTool::AutoReframe));
         assert!(!Device::Phone.offers(AiTool::Relight));
         assert!(!Device::Phone.offers(AiTool::EnhanceQuality));
+        assert!(Device::Phone.loads(AiModel::Depth));
+        assert!(!Device::Phone.loads(AiModel::Denoise));
+        assert!(
+            AiModel::ALL
+                .iter()
+                .all(|model| Device::Desktop.loads(*model))
+        );
     }
 
     #[test]

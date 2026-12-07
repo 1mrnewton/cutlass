@@ -21,7 +21,7 @@ use std::sync::OnceLock;
 
 use cutlass_ai::copies::{clip_levels, is_movie, missing_copies};
 use cutlass_ai::depth::has_subject;
-use cutlass_ai::{AiModel, Job, JobError};
+use cutlass_ai::{AiModel, Device as AiDevice, Job, JobError};
 use cutlass_engine::ReaderFactory;
 use cutlass_eval::{EnhanceAsk, ReframeAsk, reframe_ask};
 use cutlass_model::{MaterialId, MaterialRef, Reframe};
@@ -78,6 +78,25 @@ pub fn download_ai_model(
     model
         .fetch(&home.models(), cancelled, fraction)
         .map_err(refused)
+}
+
+/// Said when a clip's copy was made with tools only a computer has.
+pub const MADE_ELSEWHERE: &str = "This clip's other enhancements were made on a computer. \
+     Change its Remove flicker there.";
+
+/// A clip's Remove flicker on a phone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Flicker {
+    /// 0 off, 1 on.
+    pub level: i64,
+    /// The clip has levels set with tools only a computer has (Enhance
+    /// quality, Reduce image noise, Optical flow, Motion blur): the phone
+    /// keeps them, and the copy made for them, and leaves Remove flicker
+    /// as it is.
+    pub made_elsewhere: bool,
+    /// The copy the clip plays, when it has levels and the copy is in the
+    /// project.
+    pub copy: Option<PathBuf>,
 }
 
 /// What a job makes.
@@ -179,11 +198,20 @@ impl PhoneHost {
         }
     }
 
-    /// Clip `segment_id`'s Remove flicker level, 0 or 1; `None` when it
-    /// is not a movie.
+    /// Clip `segment_id`'s Remove flicker; `None` when it is not a movie.
     #[must_use]
-    pub fn deflicker_of(&self, segment_id: &SegmentId) -> Option<i64> {
-        is_movie(self.draft(), segment_id).then(|| clip_levels(self.draft(), segment_id).deflicker)
+    pub fn flicker_of(&self, segment_id: &SegmentId) -> Option<Flicker> {
+        if !is_movie(self.draft(), segment_id) {
+            return None;
+        }
+        let levels = clip_levels(self.draft(), segment_id);
+        let root = self.ai_root();
+        Some(Flicker {
+            level: levels.deflicker,
+            made_elsewhere: levels.made_elsewhere(AiDevice::Phone),
+            copy: cutlass_eval::enhanced_copy(self.draft(), Some(&root), segment_id)
+                .map(|(path, _)| path),
+        })
     }
 
     /// Turn Remove flicker on clip `segment_id` on (1) or off (0). When the
@@ -194,7 +222,9 @@ impl PhoneHost {
     /// # Errors
     ///
     /// [`FfiError::Refused`] for a clip that is not a movie, is locked or
-    /// has no file, or a level other than 0 or 1.
+    /// has no file, a level other than 0 or 1, or a clip whose other
+    /// enhancements were made on a computer ([`Flicker::made_elsewhere`]):
+    /// its copy and levels are kept as they are.
     pub fn deflickering(
         &mut self,
         segment_id: &SegmentId,
@@ -205,6 +235,9 @@ impl PhoneHost {
             return Err(refused("that level is not offered"));
         }
         let mut levels = clip_levels(self.draft(), segment_id);
+        if levels.made_elsewhere(AiDevice::Phone) {
+            return Err(refused(MADE_ELSEWHERE));
+        }
         levels.deflicker = level;
         let request = Request::SetDeflicker {
             segment_id: segment_id.clone(),
@@ -227,6 +260,37 @@ impl PhoneHost {
         }
         self.apply(self.revision(), &[request])?;
         Ok(None)
+    }
+
+    /// Stand in for a computer: the job that makes clip `segment_id`'s
+    /// copy with Reduce image noise at `denoise`, a level a phone does not
+    /// set, and stores it. Only in tests and the phones' test builds, which
+    /// check that a phone keeps such a clip's copy.
+    ///
+    /// # Errors
+    ///
+    /// [`FfiError::Refused`] as [`Self::deflickering`] refuses, or when
+    /// the copy is already in the project.
+    #[cfg(any(test, feature = "ai-test-levels"))]
+    pub fn denoising_as_a_computer(
+        &self,
+        segment_id: &SegmentId,
+        denoise: i64,
+    ) -> Result<PhoneAiJob, FfiError> {
+        self.movie_clip(segment_id, "only a video clip can be denoised")?;
+        let mut levels = clip_levels(self.draft(), segment_id);
+        levels.denoise = denoise;
+        let request = Request::SetDenoise {
+            segment_id: segment_id.clone(),
+            level: denoise,
+        };
+        let root = self.ai_root();
+        let asks = missing_copies(self.draft(), &root, &[(segment_id.clone(), levels)])
+            .map_err(refused)?;
+        if asks.is_empty() {
+            return Err(refused("the copy is in the project already"));
+        }
+        Ok(self.job(segment_id, Work::Copies(asks), vec![request]))
     }
 
     /// Clip `segment_id`'s Auto reframe; `None` when it is off.

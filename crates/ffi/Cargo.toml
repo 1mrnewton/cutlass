@@ -8,6 +8,9 @@ description = "The calls the phone shells make."
 
 [features]
 public-release = ["cutlass-logger/public-release"]
+# A call that stands in for a computer setting levels a phone does not
+# (`PhoneHost::denoising_as_a_computer`), for the phones' test builds only.
+ai-test-levels = []
 
 [dependencies]
 cutlass-session = { path = "../session", version = "0.8.0" }

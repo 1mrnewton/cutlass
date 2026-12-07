@@ -171,7 +171,7 @@ enum AIBench {
             return
         }
         say("tools: video \(video), sound \(sound ?? "none")")
-        let flicker = { (try? editor.deflickerOf(clipId: video)).flatMap { $0 } }
+        let flicker = { (try? editor.flickerOf(clipId: video)).flatMap { $0 }?.level }
         // Off first, so the run makes the copy again.
         model.setDeflicker(video, 0)
         await settle(model, "flicker off")

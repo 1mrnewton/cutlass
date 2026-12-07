@@ -129,6 +129,19 @@ private fun OnlyVideo(what: String) {
     )
 }
 
+/** A clip whose other enhancements were made on a computer: the phone keeps them and its copy, and says where they can be changed. */
+@Composable
+private fun MadeElsewhere(on: Boolean) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+        Text(if (on) "On" else "Off", fontSize = 16.sp, color = Color.White)
+        Text(
+            "This clip's other enhancements were made on a computer and can be changed there.",
+            fontSize = 13.sp,
+            color = Color.White.copy(alpha = 0.6f),
+        )
+    }
+}
+
 @Composable
 private fun RowName(name: String) {
     Text(name, fontSize = 12.sp, color = Color.White.copy(alpha = 0.7f))
@@ -144,13 +157,14 @@ private fun EditorModel.aiFor(clip: String): AIWork? = ai?.takeIf { it.clip == c
  */
 @Composable
 fun DeflickerPanel(model: EditorModel, clip: String, done: () -> Unit) {
-    val level = model.deflickerOf(clip)
+    val flicker = model.flickerOf(clip)
     val work = model.aiFor(clip)
     PanelFrame(title = "Remove flicker", close = done) {
         when {
-            level == null -> OnlyVideo("cleared of flicker")
+            flicker == null -> OnlyVideo("cleared of flicker")
+            flicker.madeElsewhere -> MadeElsewhere(on = flicker.level != 0L)
             work != null -> AIProgressRow(model, work)
-            else -> AIChoices(listOf(0L to "Off", 1L to "On"), level) { model.setDeflicker(clip, it) }
+            else -> AIChoices(listOf(0L to "Off", 1L to "On"), flicker.level) { model.setDeflicker(clip, it) }
         }
     }
 }
@@ -164,7 +178,7 @@ private val ratios by lazy { listOf("" to "Off") + reframeRatios().filter { it !
 @Composable
 fun ReframePanel(model: EditorModel, clip: String, done: () -> Unit) {
     val reframe = model.reframeOf(clip)
-    val video = model.deflickerOf(clip) != null
+    val video = model.flickerOf(clip) != null
     val work = model.aiFor(clip)
     PanelFrame(title = "Auto reframe", close = done) {
         when {

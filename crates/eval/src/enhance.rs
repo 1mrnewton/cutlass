@@ -359,7 +359,7 @@ fn slowest_speed(draft: &Draft, segment: &cutlass_model::Segment) -> f64 {
 /// The copy that draws `segment_id` and where in the file it starts, when
 /// the clip asks for a level that makes a copy and its copy is in the
 /// project.
-pub(crate) fn enhanced_copy(
+pub fn enhanced_copy(
     draft: &Draft,
     root: Option<&Path>,
     segment_id: &SegmentId,

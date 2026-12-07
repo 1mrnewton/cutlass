@@ -12,6 +12,11 @@ name = "cutlass_ffi_bindings"
 # `tools/uniffi-bindgen` on the host to write the Swift and Kotlin files.
 crate-type = ["lib", "staticlib", "cdylib"]
 
+[features]
+# A call that stands in for a computer setting levels a phone does not, for
+# the phones' test builds only.
+ai-test-levels = ["cutlass-ffi/ai-test-levels"]
+
 [dependencies]
 cutlass-ffi = { path = "../ffi", version = "0.8.0" }
 uniffi = { version = "0.32.2", default-features = false }

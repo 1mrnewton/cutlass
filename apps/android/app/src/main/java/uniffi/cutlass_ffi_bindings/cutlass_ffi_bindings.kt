@@ -1191,7 +1191,7 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_can_auto_beats(
     ): Int
-    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_deflicker_of(
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_flicker_of(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_reframe(
     ): Int
@@ -1643,7 +1643,7 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_can_auto_beats(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
-    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_deflicker_of(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_flicker_of(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_reframe(`ptr`: Long,`clipId`: RustBuffer.ByValue,`ratio`: RustBuffer.ByValue,`stability`: Long,`speed`: Long,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
@@ -2726,7 +2726,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_can_auto_beats() and 0xFFFF) != 31345) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_deflicker_of() and 0xFFFF) != 26934) {
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_flicker_of() and 0xFFFF) != 27745) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_reframe() and 0xFFFF) != 9987) {
@@ -4643,10 +4643,9 @@ public interface EditorInterface {
     fun `canAutoBeats`(`clipId`: kotlin.String): kotlin.Boolean
     
     /**
-     * The clip's Remove flicker level, 0 or 1; nil when it is not a
-     * video clip.
+     * The clip's Remove flicker; nil when it is not a video clip.
      */
-    fun `deflickerOf`(`clipId`: kotlin.String): kotlin.Long?
+    fun `flickerOf`(`clipId`: kotlin.String): ClipFlicker?
     
     /**
      * Cut the clip to `ratio` (from `reframe_ratios`) around its subject,
@@ -7682,14 +7681,13 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
 
     
     /**
-     * The clip's Remove flicker level, 0 or 1; nil when it is not a
-     * video clip.
+     * The clip's Remove flicker; nil when it is not a video clip.
      */
-    @Throws(EditorException::class)override fun `deflickerOf`(`clipId`: kotlin.String): kotlin.Long? {
-            return FfiConverterOptionalLong.lift(
+    @Throws(EditorException::class)override fun `flickerOf`(`clipId`: kotlin.String): ClipFlicker? {
+            return FfiConverterOptionalTypeClipFlicker.lift(
     callWithHandle {
     uniffiRustCallWithError(EditorException) { _status ->
-    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_deflicker_of(
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_flicker_of(
         it,
         
         FfiConverterString.lower(`clipId`),_status)
@@ -10783,6 +10781,62 @@ public object FfiConverterTypeClipFilter: FfiConverterRustBuffer<ClipFilter> {
             FfiConverterString.write(value.`layerId`, buf)
             FfiConverterString.write(value.`filterId`, buf)
             FfiConverterDouble.write(value.`strength`, buf)
+    }
+}
+
+
+
+/**
+ * A clip's Remove flicker on a phone.
+ */
+data class ClipFlicker (
+    /**
+     * 0 off, 1 on.
+     */
+    var `level`: kotlin.Long
+    , 
+    /**
+     * The clip's other enhancements were made on a computer: the phone
+     * keeps them and their copy, and leaves Remove flicker as it is.
+     */
+    var `madeElsewhere`: kotlin.Boolean
+    , 
+    /**
+     * The copy the clip plays, when it has one in the project.
+     */
+    var `copy`: kotlin.String?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeClipFlicker: FfiConverterRustBuffer<ClipFlicker> {
+    override fun read(buf: ByteBuffer): ClipFlicker {
+        return ClipFlicker(
+            FfiConverterLong.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ClipFlicker) = (
+            FfiConverterLong.allocationSize(value.`level`) +
+            FfiConverterBoolean.allocationSize(value.`madeElsewhere`) +
+            FfiConverterOptionalString.allocationSize(value.`copy`)
+    )
+
+    override fun write(value: ClipFlicker, buf: ByteBuffer) {
+            FfiConverterLong.write(value.`level`, buf)
+            FfiConverterBoolean.write(value.`madeElsewhere`, buf)
+            FfiConverterOptionalString.write(value.`copy`, buf)
     }
 }
 
@@ -15960,6 +16014,38 @@ public object FfiConverterOptionalTypeClipFilter: FfiConverterRustBuffer<ClipFil
         } else {
             buf.put(1)
             FfiConverterTypeClipFilter.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeClipFlicker: FfiConverterRustBuffer<ClipFlicker?> {
+    override fun read(buf: ByteBuffer): ClipFlicker? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeClipFlicker.read(buf)
+    }
+
+    override fun allocationSize(value: ClipFlicker?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeClipFlicker.allocationSize(value)
+        }
+    }
+
+    override fun write(value: ClipFlicker?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeClipFlicker.write(value, buf)
         }
     }
 }

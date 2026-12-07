@@ -1691,10 +1691,9 @@ nonisolated public protocol EditorProtocol: AnyObject, Sendable {
     func canAutoBeats(clipId: String) throws  -> Bool
     
     /**
-     * The clip's Remove flicker level, 0 or 1; nil when it is not a
-     * video clip.
+     * The clip's Remove flicker; nil when it is not a video clip.
      */
-    func deflickerOf(clipId: String) throws  -> Int64?
+    func flickerOf(clipId: String) throws  -> ClipFlicker?
     
     /**
      * Cut the clip to `ratio` (from `reframe_ratios`) around its subject,
@@ -4047,13 +4046,12 @@ nonisolated open func canAutoBeats(clipId: String)throws  -> Bool  {
 }
     
     /**
-     * The clip's Remove flicker level, 0 or 1; nil when it is not a
-     * video clip.
+     * The clip's Remove flicker; nil when it is not a video clip.
      */
-nonisolated open func deflickerOf(clipId: String)throws  -> Int64?  {
-    return try  FfiConverterOptionInt64.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
+nonisolated open func flickerOf(clipId: String)throws  -> ClipFlicker?  {
+    return try  FfiConverterOptionTypeClipFlicker.lift(try rustCallWithError(FfiConverterTypeEditorError_lift) {
         uniffiCallStatus in
-    uniffi_cutlass_ffi_bindings_fn_method_editor_deflicker_of(
+    uniffi_cutlass_ffi_bindings_fn_method_editor_flicker_of(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(clipId),uniffiCallStatus
     )
@@ -6637,6 +6635,87 @@ nonisolated public func FfiConverterTypeClipFilter_lift(_ buf: RustBuffer) throw
 #endif
 nonisolated public func FfiConverterTypeClipFilter_lower(_ value: ClipFilter) -> RustBuffer {
     return FfiConverterTypeClipFilter.lower(value)
+}
+
+
+/**
+ * A clip's Remove flicker on a phone.
+ */
+nonisolated public struct ClipFlicker: Equatable, Hashable {
+    /**
+     * 0 off, 1 on.
+     */
+    public var level: Int64
+    /**
+     * The clip's other enhancements were made on a computer: the phone
+     * keeps them and their copy, and leaves Remove flicker as it is.
+     */
+    public var madeElsewhere: Bool
+    /**
+     * The copy the clip plays, when it has one in the project.
+     */
+    public var copy: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * 0 off, 1 on.
+         */level: Int64, 
+        /**
+         * The clip's other enhancements were made on a computer: the phone
+         * keeps them and their copy, and leaves Remove flicker as it is.
+         */madeElsewhere: Bool, 
+        /**
+         * The copy the clip plays, when it has one in the project.
+         */copy: String?) {
+        self.level = level
+        self.madeElsewhere = madeElsewhere
+        self.copy = copy
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+nonisolated extension ClipFlicker: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public struct FfiConverterTypeClipFlicker: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ClipFlicker {
+        return
+            try ClipFlicker(
+                level: FfiConverterInt64.read(from: &buf), 
+                madeElsewhere: FfiConverterBool.read(from: &buf), 
+                copy: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ClipFlicker, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.level, into: &buf)
+        FfiConverterBool.write(value.madeElsewhere, into: &buf)
+        FfiConverterOptionString.write(value.copy, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeClipFlicker_lift(_ buf: RustBuffer) throws -> ClipFlicker {
+    return try FfiConverterTypeClipFlicker.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+nonisolated public func FfiConverterTypeClipFlicker_lower(_ value: ClipFlicker) -> RustBuffer {
+    return FfiConverterTypeClipFlicker.lower(value)
 }
 
 
@@ -13359,6 +13438,30 @@ nonisolated fileprivate struct FfiConverterOptionTypeClipFilter: FfiConverterRus
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+nonisolated fileprivate struct FfiConverterOptionTypeClipFlicker: FfiConverterRustBuffer {
+    typealias SwiftType = ClipFlicker?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeClipFlicker.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeClipFlicker.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 nonisolated fileprivate struct FfiConverterOptionTypeClipGrade: FfiConverterRustBuffer {
     typealias SwiftType = ClipGrade?
 
@@ -16540,7 +16643,7 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_can_auto_beats() != 31345) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_deflicker_of() != 26934) {
+    if (uniffi_cutlass_ffi_bindings_checksum_method_editor_flicker_of() != 27745) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_method_editor_reframe() != 9987) {

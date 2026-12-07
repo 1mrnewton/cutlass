@@ -63,7 +63,11 @@ fn a_photo_is_refused_and_a_level_not_offered_is_refused() {
         .import_probed(&fixture("pattern.png"), still(2_000_000))
         .unwrap();
     let photo = host.append(&id).unwrap();
-    assert!(host.deflicker_of(&photo).is_none());
+    assert!(
+        host.flicker_of(&photo)
+            .map(|flicker| flicker.level)
+            .is_none()
+    );
     assert!(host.deflickering(&photo, 1).is_err());
     assert!(host.reframing(&photo, "9:16", 2, 2).is_err());
     assert!(host.beat_finding(&photo).is_err());
@@ -86,7 +90,7 @@ fn a_copy_is_made_by_a_job_and_lands_its_level_in_one_undo_step() {
     let Some(clip) = short_movie(&mut host) else {
         return;
     };
-    assert_eq!(host.deflicker_of(&clip), Some(0));
+    assert_eq!(host.flicker_of(&clip).map(|flicker| flicker.level), Some(0));
     // Remove flicker needs no model.
     let mut job = host.deflickering(&clip, 1).unwrap().expect("no copy yet");
     assert!(job.models().is_empty());
@@ -94,21 +98,21 @@ fn a_copy_is_made_by_a_job_and_lands_its_level_in_one_undo_step() {
     // Stopped at once: nothing is kept and the level waits.
     let stop = Watch::new(0);
     assert!(job.run(&models, Compute::Cpu, &stop).is_err());
-    assert_eq!(host.deflicker_of(&clip).unwrap(), 0);
+    assert_eq!(host.flicker_of(&clip).unwrap().level, 0);
     let watch = Watch::new(usize::MAX);
     job.run(&models, Compute::Cpu, &watch).unwrap();
     assert!(watch.heard.get() > 0);
     assert_eq!(*watch.stages.borrow(), ["Processing"]);
     assert_eq!(host.land_ai(&job).unwrap(), 0);
-    assert_eq!(host.deflicker_of(&clip).unwrap(), 1);
+    assert_eq!(host.flicker_of(&clip).unwrap().level, 1);
     host.undo().unwrap();
-    assert_eq!(host.deflicker_of(&clip).unwrap(), 0);
+    assert_eq!(host.flicker_of(&clip).unwrap().level, 0);
     // The copy is in the project now: the level lands at once.
     assert!(host.deflickering(&clip, 1).unwrap().is_none());
-    assert_eq!(host.deflicker_of(&clip).unwrap(), 1);
+    assert_eq!(host.flicker_of(&clip).unwrap().level, 1);
     // Turning it off needs no copy.
     assert!(host.deflickering(&clip, 0).unwrap().is_none());
-    assert_eq!(host.deflicker_of(&clip).unwrap(), 0);
+    assert_eq!(host.flicker_of(&clip).unwrap().level, 0);
 }
 
 #[test]
@@ -192,4 +196,46 @@ fn beats_are_found_on_audio_only_and_marked_in_one_undo_step() {
         host.redo().unwrap();
         assert_eq!(host.land_ai(&job).unwrap(), 0);
     }
+}
+
+#[test]
+fn a_clip_with_levels_from_a_computer_keeps_them_and_its_copy() {
+    let Some(models) = local("models") else {
+        return;
+    };
+    if !AiModel::Denoise.ready(&models) {
+        return;
+    }
+    let temp = Temp::new();
+    let roots = Roots::new(&temp);
+    let mut host = roots.create();
+    let Some(clip) = short_movie(&mut host) else {
+        return;
+    };
+    let mut job = host.denoising_as_a_computer(&clip, 1).unwrap();
+    assert_eq!(job.models(), [AiModel::Denoise]);
+    let compute = if cutlass_vision::gpu_trusted() {
+        Compute::Gpu
+    } else {
+        Compute::Cpu
+    };
+    job.run(&models, compute, &Watch::new(usize::MAX)).unwrap();
+    host.land_ai(&job).unwrap();
+    let flicker = host.flicker_of(&clip).unwrap();
+    assert_eq!(flicker.level, 0);
+    assert!(flicker.made_elsewhere);
+    // The clip plays the copy the computer made.
+    let copy = flicker.copy.expect("the copy plays");
+    assert!(copy.is_file(), "{}", copy.display());
+    assert!(copy.to_string_lossy().contains("video_denoise"));
+    // Remove flicker is left as it is, and says why; nothing changes.
+    let revision = host.revision();
+    let Err(refusal) = host.deflickering(&clip, 1) else {
+        panic!("Remove flicker changed a computer's clip");
+    };
+    let refusal = refusal.to_string();
+    assert!(refusal.contains("made on a computer"), "{refusal}");
+    assert!(host.deflickering(&clip, 0).is_err());
+    assert_eq!(host.revision(), revision);
+    assert_eq!(host.flicker_of(&clip).unwrap().copy, Some(copy));
 }

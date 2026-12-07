@@ -31,6 +31,18 @@ impl From<AiModelKind> for AiModel {
     }
 }
 
+/// A clip's Remove flicker on a phone.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ClipFlicker {
+    /// 0 off, 1 on.
+    pub level: i64,
+    /// The clip's other enhancements were made on a computer: the phone
+    /// keeps them and their copy, and leaves Remove flicker as it is.
+    pub made_elsewhere: bool,
+    /// The copy the clip plays, when it has one in the project.
+    pub copy: Option<String>,
+}
+
 /// A clip's Auto reframe.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct ClipReframe {
@@ -212,10 +224,14 @@ impl Editor {
 
 #[uniffi::export]
 impl Editor {
-    /// The clip's Remove flicker level, 0 or 1; nil when it is not a
-    /// video clip.
-    pub fn deflicker_of(&self, clip_id: String) -> Result<Option<i64>, EditorError> {
-        self.run(move |host| host.deflicker_of(&SegmentId::new(clip_id)))
+    /// The clip's Remove flicker; nil when it is not a video clip.
+    pub fn flicker_of(&self, clip_id: String) -> Result<Option<ClipFlicker>, EditorError> {
+        let flicker = self.run(move |host| host.flicker_of(&SegmentId::new(clip_id)))?;
+        Ok(flicker.map(|flicker| ClipFlicker {
+            level: flicker.level,
+            made_elsewhere: flicker.made_elsewhere,
+            copy: flicker.copy.map(|path| path.to_string_lossy().into_owned()),
+        }))
     }
 
     /// Turn Remove flicker on the clip on (1) or off (0): one undo step.
@@ -276,6 +292,30 @@ impl Editor {
         let segment = SegmentId::new(clip_id);
         let job = self.run(move |host| host.beat_finding(&segment))??;
         self.run_ai(Some(job), progress)
+    }
+}
+
+#[cfg(feature = "ai-test-levels")]
+#[uniffi::export]
+impl Editor {
+    /// Stand in for a computer: make the clip's copy with Reduce image
+    /// noise at `denoise`, a level a phone does not set, and store it. Only
+    /// in the phones' test builds (`ai-test-levels`). Downloads the noise
+    /// model first when the phone lacks it. Slow: call it off the main
+    /// thread.
+    pub fn test_denoise_as_a_computer(
+        &self,
+        clip_id: String,
+        denoise: i64,
+        progress: Arc<dyn AiProgress>,
+    ) -> Result<(), EditorError> {
+        if !cutlass_ffi::ai_model_ready(&self.home, AiModel::Denoise) {
+            progress.stage("Downloading".to_owned());
+            cutlass_ffi::download_ai_model(&self.home, AiModel::Denoise, &|| false, &|_| {})?;
+        }
+        let segment = SegmentId::new(clip_id);
+        let job = self.run(move |host| host.denoising_as_a_computer(&segment, denoise))??;
+        self.run_ai(Some(job), progress).map(drop)
     }
 }
 

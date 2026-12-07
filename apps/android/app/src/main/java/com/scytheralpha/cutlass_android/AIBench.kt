@@ -181,7 +181,7 @@ object AIBench {
         val sound = model.lanes.firstOrNull { it.kind == LaneKind.AUDIO }?.clips?.firstOrNull()?.id
         say("tools: video $video, sound $sound")
         val editor = model.offMain ?: return say("tools: no editor")
-        suspend fun flicker() = withContext(Dispatchers.Default) { runCatching { editor.deflickerOf(video) }.getOrNull() }
+        suspend fun flicker() = withContext(Dispatchers.Default) { runCatching { editor.flickerOf(video)?.level }.getOrNull() }
         // Off first, so the run makes the copy again.
         model.setDeflicker(video, 0)
         settle(model, "flicker off")

@@ -45,6 +45,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.cutlass_ffi_bindings.ClipFlicker
 import uniffi.cutlass_ffi_bindings.AiModelKind
 import uniffi.cutlass_ffi_bindings.AiProgress
 import uniffi.cutlass_ffi_bindings.ClipReframe
@@ -197,8 +198,11 @@ fun EditorModel.stopAI() {
 
 // The tools
 
-/** The clip's Remove flicker level, 0 or 1; null for a clip that is not a video. */
-fun EditorModel.deflickerOf(clip: String): Long? = reading("deflicker:$clip", fallback = null) { it.deflickerOf(clip) }
+/**
+ * The clip's Remove flicker: its level, 0 or 1, and whether its other
+ * enhancements were made on a computer; null for a clip that is not a video.
+ */
+fun EditorModel.flickerOf(clip: String): ClipFlicker? = reading("flicker:$clip", fallback = null) { it.flickerOf(clip) }
 
 /** Turn Remove flicker on (1) or off (0), making the clip's copy first when the project lacks it. */
 fun EditorModel.setDeflicker(clip: String, level: Long) {

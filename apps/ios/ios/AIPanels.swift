@@ -72,17 +72,34 @@ struct DeflickerPanel: View {
 
     var body: some View {
         let _ = model.edits
-        let level = model.deflickerOf(clip)
+        let flicker = model.flickerOf(clip)
         PanelFrame(title: "Remove flicker", close: close) {
-            if level == nil {
+            if let flicker, flicker.madeElsewhere {
+                MadeElsewhere(on: flicker.level != 0)
+            } else if flicker == nil {
                 OnlyVideo(what: "cleared of flicker")
             } else if let work = model.ai, work.clip == clip {
                 AIProgressRow(model: model, work: work)
             } else {
-                AIChoices(choices: [(Int64(0), "Off"), (1, "On")], chosen: level) {
+                AIChoices(choices: [(Int64(0), "Off"), (1, "On")], chosen: flicker?.level) {
                     model.setDeflicker(clip, $0)
                 }
             }
+        }
+    }
+}
+
+/// A clip whose other enhancements were made on a computer: the phone keeps
+/// them and its copy, and says where they can be changed.
+private struct MadeElsewhere: View {
+    let on: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(on ? "On" : "Off").font(.headline).foregroundStyle(.white)
+            Text("This clip's other enhancements were made on a computer and can be changed there.")
+                .font(.footnote)
+                .foregroundStyle(.white.opacity(0.6))
         }
     }
 }
@@ -100,7 +117,7 @@ struct ReframePanel: View {
     var body: some View {
         let _ = model.edits
         let reframe = model.reframeOf(clip)
-        let video = model.deflickerOf(clip) != nil
+        let video = model.flickerOf(clip) != nil
         PanelFrame(title: "Auto reframe", close: close) {
             if !video {
                 OnlyVideo(what: "reframed")

@@ -18,11 +18,13 @@ pub const PHONE_LICENSE: &str = cutlass_licenses::CUTLASS_LICENSE;
 /// Every notice, sticker sets first.
 #[must_use]
 pub fn phone_notices() -> Vec<PhoneNotice> {
-    let stickers = cutlass_stickers::CREDITS.iter().map(|credit| PhoneNotice {
-        title: format!("{} stickers", credit.set),
-        license: format!("{} by {}", credit.license, credit.author),
-        link: credit.link.to_owned(),
-    });
+    let stickers = cutlass_stickers::credits()
+        .into_iter()
+        .map(|credit| PhoneNotice {
+            title: format!("{} stickers", credit.set),
+            license: format!("{} by {}", credit.license, credit.author),
+            link: credit.link.to_owned(),
+        });
     let notices = cutlass_licenses::notices();
     let crates = notices.crates.iter().map(|krate| PhoneNotice {
         title: format!("{} {}", krate.name, krate.version),
@@ -36,7 +38,7 @@ pub fn phone_notices() -> Vec<PhoneNotice> {
 /// several files are joined by a blank line. Empty past the end.
 #[must_use]
 pub fn notice_text(index: usize) -> String {
-    let credits = cutlass_stickers::CREDITS;
+    let credits = cutlass_stickers::credits();
     if let Some(credit) = credits.get(index) {
         return credit.text.to_owned();
     }
@@ -54,10 +56,13 @@ mod tests {
 
     #[test]
     fn the_notices_start_with_the_sticker_sets_and_each_opens_to_its_text() {
+        crate::tests::read_test_sticker_sets();
         let notices = phone_notices();
         assert!(notices.len() > 50);
         assert!(notices[0].title.contains("Noto"));
-        assert!(notice_text(0).contains("Apache"));
+        assert!(notices[1].title.contains("Noto"));
+        assert!(notice_text(0).contains("Attribution 4.0"));
+        assert!(notice_text(1).contains("Apache"));
         let last = notices.len() - 1;
         assert!(!notices[last].license.is_empty());
         assert!(notice_text(notices.len()).is_empty());

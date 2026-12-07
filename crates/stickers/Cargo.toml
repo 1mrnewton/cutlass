@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "The sticker catalog: Cutlass's own pack and the open sets it ships."
+description = "The sticker catalog: Cutlass's drawn stickers and the sets downloaded into the Cutlass folder."
 
 [dependencies]
 cutlass-container = { path = "../container", version = "0.8.0" }
@@ -14,6 +14,7 @@ cutlass-lottie = { path = "../lottie", version = "0.8.0" }
 cutlass-png = { path = "../codecs/png", version = "0.8.0" }
 cutlass-still = { path = "../containers/still", version = "0.8.0" }
 cutlass-webp = { path = "../codecs/webp", version = "0.8.0" }
+serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 
 [dev-dependencies]

@@ -426,8 +426,10 @@ mod tests {
     fn a_lottie_sticker_reads_its_length_and_draws_its_pose() {
         let temp = Temp::new("lottie");
         let folder = temp.0.join("Stickers");
-        let animated = crate::STICKERS
-            .iter()
+        let sets = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/sets");
+        let (loaded, _) = crate::sets::read_folder(&sets);
+        let animated = loaded
+            .into_iter()
             .find(|sticker| sticker.kind() == Kind::Animation)
             .unwrap();
         let source = temp.0.join("party.json");

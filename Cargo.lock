@@ -572,6 +572,7 @@ dependencies = [
  "cutlass-codec",
  "cutlass-color",
  "cutlass-container",
+ "cutlass-content",
  "cutlass-decode",
  "cutlass-download",
  "cutlass-editor",
@@ -1532,6 +1533,7 @@ dependencies = [
  "cutlass-png",
  "cutlass-still",
  "cutlass-webp",
+ "serde",
  "serde_json",
 ]
 

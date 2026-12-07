@@ -246,6 +246,8 @@ impl Own {
         let loaded = crate::load_settings_file(settings_path);
         let (decoders, encoders) = crate::register_codecs_with(&loaded.settings.hardware);
         let mut shell = Shell::new(decoders, encoders, loaded.settings);
+        // The sticker sets downloaded in the app; no index is asked for.
+        shell.keep_content_folder(Shell::home().content());
         match shell.open_folder(path) {
             Ok(()) => {}
             Err(ShellError::Store(cutlass_store::StoreError::Held { .. })) => {

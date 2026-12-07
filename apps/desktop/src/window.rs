@@ -80,6 +80,8 @@ pub fn run() -> eframe::Result {
             shell.keep_presets_file(Shell::home().text_presets_file());
             shell.keep_grades_file(Shell::home().colour_presets_file());
             shell.keep_stickers_folder(Shell::home().stickers());
+            shell.keep_content_folder(Shell::home().content());
+            shell.refresh_content();
             shell.keep_effects_folder(Shell::home().effect_presets());
             shell.keep_notes_file(Shell::home().assistant_notes_file());
             // At most once a day, and never with the switch off.

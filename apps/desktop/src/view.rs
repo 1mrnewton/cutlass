@@ -502,6 +502,10 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(200));
     }
+    if shell.poll_content() || shell.content_refreshing() {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(200));
+    }
     if shell.serve_forwarded() {
         ui.ctx().request_repaint();
     }
@@ -1754,11 +1758,11 @@ fn licenses_window(ui: &mut Ui, view: &mut ViewState) {
     }
 }
 
-/// The open sticker sets the app ships: each set, who made it, its license
+/// The open sticker sets downloaded: each set, who made it, its license
 /// and its home, and the license text under it.
 fn sticker_credits(ui: &mut Ui) {
     ui.label(RichText::new("Stickers").strong());
-    for credit in cutlass_stickers::CREDITS {
+    for credit in cutlass_stickers::credits() {
         ui.label(format!(
             "{} by {}, licensed {}.",
             credit.set, credit.author, credit.license
@@ -3179,8 +3183,104 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
                     shell.notice_error(&error);
                 }
             }
+            if shelf == Shelf::Stickers && query.trim().is_empty() {
+                sticker_sets(shell, ui);
+            }
         });
     library_menu(shell, &column, view);
+}
+
+/// A size in bytes as the shelf shows it: KB under a megabyte, else MB.
+fn size_label(bytes: u64) -> String {
+    if bytes < 1_000_000 {
+        format!("{} KB", bytes.div_ceil(1000))
+    } else {
+        format!("{:.1} MB", bytes as f64 / 1_000_000.0)
+    }
+}
+
+/// Under the sticker shelf's cards: the sticker sets Cutlass offers, each
+/// with Download, Update or Remove. With none listed it says why, and
+/// offers to look again.
+fn sticker_sets(shell: &mut Shell, ui: &mut Ui) {
+    ui.add_space(16.0);
+    ui.label(RichText::new("Sticker sets").strong());
+    ui.add_space(4.0);
+    let sets = shell.sticker_sets();
+    if sets.is_empty() {
+        let (message, retry) = if shell.content_refreshing() {
+            ("Looking for sticker sets…", false)
+        } else if shell.content_failed().is_some() {
+            (
+                "Sticker sets download from cutlass.sh. Connect to the internet and try again.",
+                true,
+            )
+        } else {
+            ("No sticker sets are offered yet.", true)
+        };
+        ui.label(
+            RichText::new(message)
+                .size(tokens::TYPE_SIZE)
+                .color(tokens::MUTED),
+        );
+        if retry
+            && ui
+                .add(ui::Button::new("Try again").min_size(Vec2::new(0.0, 28.0)))
+                .clicked()
+        {
+            shell.refresh_content();
+        }
+        return;
+    }
+    let busy = shell.job().is_some();
+    let mut picked: Option<(String, bool)> = None;
+    for set in &sets {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(RichText::new(&set.name).size(tokens::TYPE_SIZE));
+                let mut meta = Vec::new();
+                if set.stickers > 0 {
+                    meta.push(format!("{} stickers", set.stickers));
+                }
+                if set.bytes > 0 && set.installed.is_none() {
+                    meta.push(size_label(set.bytes));
+                }
+                if !set.license.is_empty() {
+                    meta.push(set.license.clone());
+                }
+                ui.label(
+                    RichText::new(meta.join(" · "))
+                        .size(tokens::TYPE_SIZE - 1.0)
+                        .color(tokens::MUTED),
+                );
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let (label, download) = match (&set.installed, set.update) {
+                    (None, _) => ("Download", true),
+                    (Some(_), true) => ("Update", true),
+                    (Some(_), false) => ("Remove", false),
+                };
+                let button = ui.add_enabled(
+                    !busy || !download,
+                    ui::Button::new(label).min_size(Vec2::new(0.0, 26.0)),
+                );
+                if button.clicked() {
+                    picked = Some((set.id.clone(), download));
+                }
+            });
+        });
+    }
+    if let Some((id, download)) = picked {
+        let done = if download {
+            shell.download_sticker_set(&id)
+        } else {
+            shell.remove_sticker_set(&id)
+        };
+        if let Err(error) = done {
+            shell.notice_error(&error);
+        }
+    }
 }
 
 /// Project or Free stock, over the media shelf.

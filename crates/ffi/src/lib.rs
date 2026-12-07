@@ -33,6 +33,7 @@ mod link;
 mod look;
 mod mask;
 mod media;
+mod move_blur;
 mod picks;
 mod place;
 mod player;
@@ -40,6 +41,7 @@ mod preview;
 mod project;
 mod screen;
 mod shape;
+mod slip;
 mod speech;
 mod speed;
 mod stable;
@@ -126,6 +128,7 @@ pub use look::{
     PhoneAdjust, PhoneClipFilter, PhoneFilter, adjust_sliders, clip_filter, phone_filters,
 };
 pub use mask::{PhoneBrush, PhoneMask, PhoneMaskHandles, PhoneMaskShape, mask_shapes};
+pub use move_blur::MAX_MOVE_BLUR;
 pub use picks::{
     FOLLOW_LIMIT_MS, PhoneMatting, PhonePickFeature, PhonePickFor, PhonePickJob, PhonePickRow,
     PhoneRemoval, PhoneSelecting, PhoneStroke, PhoneTap, check_follow, custom_on_video,
@@ -143,6 +146,7 @@ pub use screen::WindowScreen;
 #[cfg(any(target_vendor = "apple", target_os = "android"))]
 pub use screen::{View, ViewScreen};
 pub use shape::{PhoneShapeStyle, SHAPE_STYLE_RANGES, ShapeStyleChange, ShapeStyleRanges};
+pub use slip::PhoneSlip;
 pub use speech::{
     PhoneHearing, SPEECH_MODEL_QUESTION, download_speech_model, load_speech_model,
     speech_model_ready,

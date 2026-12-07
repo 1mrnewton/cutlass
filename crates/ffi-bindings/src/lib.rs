@@ -29,6 +29,7 @@ mod effect;
 mod grade;
 mod picks;
 mod place;
+mod slip;
 mod speed;
 mod stable;
 mod template;

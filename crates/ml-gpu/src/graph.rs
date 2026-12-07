@@ -257,6 +257,9 @@ pub(crate) struct Pipelines {
     /// Few rows and long sums: four rows a workgroup, the sum split four
     /// ways.
     conv_rows: wgpu::ComputePipeline,
+    /// Linear layers over rows of tokens for a Mali GPU: four rows by
+    /// four columns an invocation, without shared memory.
+    linear4: wgpu::ComputePipeline,
     /// 32 outputs or fewer, in f32: by eight, sixteen or 32 columns
     /// ([`NARROW`]), then by channels one or four a load.
     conv_narrow: [[wgpu::ComputePipeline; 2]; 3],
@@ -328,6 +331,9 @@ const ATTENTION_SPLITS: usize = 2;
 #[derive(Clone, Copy, Debug)]
 struct Tiled {
     width: usize,
+    /// For a Mali GPU: fewer sums an invocation, within the 64 words of
+    /// registers it keeps before it runs fewer invocations at once.
+    mali: bool,
     threads: usize,
     rows: usize,
     keys: usize,
@@ -380,9 +386,21 @@ impl Tiled {
 /// than in steps or attention.wgsl, Hiera's global attention (4 heads of
 /// 96 over 4096) 7.1 ms where steps took 9.7, and its windows from 30 to
 /// 75% less.
-const TILED: [Tiled; 3] = [
+const TILED: [Tiled; 4] = [
     Tiled {
         width: 64,
+        mali: true,
+        threads: 128,
+        rows: 32,
+        keys: 32,
+        score_rows: 2,
+        score_keys: 4,
+        out_rows: 2,
+        out_fours: 2,
+    },
+    Tiled {
+        width: 64,
+        mali: false,
         threads: 128,
         rows: 64,
         keys: 32,
@@ -393,6 +411,7 @@ const TILED: [Tiled; 3] = [
     },
     Tiled {
         width: 96,
+        mali: false,
         threads: 128,
         rows: 64,
         keys: 32,
@@ -403,6 +422,7 @@ const TILED: [Tiled; 3] = [
     },
     Tiled {
         width: 96,
+        mali: false,
         threads: 128,
         rows: 16,
         keys: 16,
@@ -564,6 +584,11 @@ impl Pipelines {
             conv_rows: build(
                 "graph conv rows",
                 include_str!("../shaders/graph/conv_rows.wgsl"),
+                true,
+            ),
+            linear4: build(
+                "graph linear4",
+                include_str!("../shaders/graph/linear4.wgsl"),
                 true,
             ),
             conv_narrow: NARROW.map(|(cols, rows)| {
@@ -759,6 +784,8 @@ pub struct GpuGraph {
     /// Whether it was made to keep its maps in f16, which
     /// [`Backend::set_full_precision`] turns off for a while.
     half_maps: bool,
+    /// Whether linear layers run as linear4.wgsl, as on a Mali GPU.
+    linear4: bool,
 }
 
 impl Drop for GpuGraph {
@@ -913,12 +940,19 @@ struct Gemm<'a> {
     out: &'a wgpu::Buffer,
 }
 
+/// Whether `gpu` is a Mali GPU (Arm's vendor id), whose shaders want few
+/// registers an invocation and gain nothing from shared memory.
+fn gpu_is_mali(gpu: &Gpu) -> bool {
+    gpu.mali.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 impl GpuGraph {
     /// The graph operations on `gpu` in f32; the first graph to record
     /// an operation builds the shaders.
     #[must_use]
     pub fn new(gpu: Arc<Gpu>) -> Self {
         let id = gpu.pool.graph();
+        let linear4 = gpu_is_mali(&gpu);
         Self {
             gpu,
             id,
@@ -931,7 +965,16 @@ impl GpuGraph {
             plain: false,
             half_store: false,
             half_maps: false,
+            linear4,
         }
+    }
+
+    /// The same with linear layers run as on a Mali GPU or not, for the
+    /// timings to set side by side.
+    #[cfg(test)]
+    pub(crate) fn linear4(mut self, on: bool) -> Self {
+        self.linear4 = on;
+        self
     }
 
     /// The same with the shaders written for subgroups told to meet in
@@ -1067,6 +1110,12 @@ impl GpuGraph {
     /// [`Self::mine`] of each of `maps`.
     fn all_mine(&mut self, maps: &[&GpuTensor]) -> Result<Vec<GpuTensor>, MlError> {
         maps.iter().map(|map| self.mine(map)).collect()
+    }
+
+    /// The dispatches recorded since it was made, for profiles.
+    #[must_use]
+    pub fn dispatches(&self) -> usize {
+        self.recorded
     }
 
     /// Run what has been recorded; [`Backend::read`] does this itself.
@@ -1319,6 +1368,17 @@ impl GpuGraph {
             g.residual.unwrap_or(&nothing),
             g.out,
         ];
+        if self.linear4
+            && g.groups == 1
+            && g.plain.is_some_and(|stride| stride.is_multiple_of(4))
+            && [g.n, g.k, g.out_c, g.first]
+                .iter()
+                .all(|v| v.is_multiple_of(4))
+        {
+            let groups = (word(g.n.div_ceil(4 * 16))?, word(g.m.div_ceil(4 * 16))?, 1);
+            let pipes = self.pipes();
+            return self.run(&pipes.linear4, &buffers, &params, groups);
+        }
         let tiles = g.n.div_ceil(64) * g.m.div_ceil(128) * g.groups;
         if tiles < ROWS_BELOW && g.k >= ROWS_FROM_K && g.m <= ROWS_UP_TO {
             // Too few tiles to fill the GPU: four rows a workgroup instead.
@@ -1717,15 +1777,17 @@ const PASSES_KEYS: usize = 1024;
 /// and `extras` maps added, if one does: of those for the width, the one
 /// taking the fewest rows that are still at least `queries`, or else the
 /// one taking the most.
-fn tiled_for(width: usize, queries: usize, extras: usize) -> Option<usize> {
+fn tiled_for(width: usize, queries: usize, extras: usize, mali: bool) -> Option<usize> {
     if extras > 0 {
         return None;
     }
+    // A Mali GPU's own cut where it has one for the width.
+    let mali = mali && TILED.iter().any(|tiled| tiled.mali && tiled.width == width);
     let fits = || {
         TILED
             .iter()
             .enumerate()
-            .filter(|(_, tiled)| tiled.width == width)
+            .filter(move |(_, tiled)| tiled.width == width && tiled.mali == mali)
     };
     fits()
         .filter(|(_, tiled)| tiled.rows >= queries)
@@ -2415,7 +2477,7 @@ impl Backend for GpuGraph {
         let extra = &extra.iter().collect::<Vec<_>>()[..];
         let (sq, sk, sv) = (q.shape, k.shape, v.shape);
         let (m, d, n) = (sq.w, sq.c, sk.w);
-        if let Some(at) = tiled_for(d, m, extra.len())
+        if let Some(at) = tiled_for(d, m, extra.len(), gpu_is_mali(&self.gpu))
             && sk == sv
         {
             return attention_tiled(self, at, q, k, v, false);
@@ -2447,7 +2509,7 @@ impl Backend for GpuGraph {
         let extra = self.all_mine(extra)?;
         let extra = &extra.iter().collect::<Vec<_>>()[..];
         let (sq, sk) = (q.shape, k.shape);
-        if let Some(at) = tiled_for(sq.c, sq.w, extra.len())
+        if let Some(at) = tiled_for(sq.c, sq.w, extra.len(), gpu_is_mali(&self.gpu))
             && sk == v.shape
         {
             return attention_tiled(self, at, q, k, v, true);

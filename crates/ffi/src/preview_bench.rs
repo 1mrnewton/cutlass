@@ -10,11 +10,16 @@ use std::time::Instant;
 use cutlass_effects::{PREVIEW_RATE, Recipe, bundled, preview_scene, preview_subject};
 use cutlass_model::Micros;
 use cutlass_render::{
-    Canvas, CardScene, Picture, Pixels, Renderer, Rgba, draw_effect_card, middle_square,
+    Batch, Canvas, CardScene, Layer, Picture, Pixels, Placement, RenderError, Renderer, Rgba,
+    draw_effect_card, middle_square,
 };
+
+use crate::tile::CHUNK;
 
 /// A phone tile's side, as `draw_tiles` draws it.
 const SIDE: u32 = 192;
+/// A smaller tile, to see how much of a tile's cost is its pixels.
+const SMALL: u32 = 128;
 /// Seconds each grid plays for.
 const PLAY_SECONDS: u32 = 3;
 /// How many tiles play at once in each grid run.
@@ -37,12 +42,12 @@ impl Tile<'_> {
 
 /// Every bundled effect's scene cut to a tile and kept on the GPU, as the
 /// phone's tiles keep theirs.
-fn tiles(renderer: &Renderer) -> Vec<Tile<'static>> {
+fn kept_tiles(renderer: &Renderer, side: u32) -> Vec<Tile<'static>> {
     let keep = |bytes: &[u8]| {
         renderer
             .picture(&Rgba {
-                width: SIDE,
-                height: SIDE,
+                width: side,
+                height: side,
                 bytes,
             })
             .ok()
@@ -56,14 +61,14 @@ fn tiles(renderer: &Renderer) -> Vec<Tile<'static>> {
                 scene.width,
                 scene.height,
                 &scene.rgba,
-                SIDE,
+                side,
             )?)?;
             let subject = match preview_subject(name) {
                 Some(subject) if recipe.reads_subject() => Some(keep(&middle_square(
                     scene.width,
                     scene.height,
                     subject,
-                    SIDE,
+                    side,
                 )?)?),
                 _ => None,
             };
@@ -116,7 +121,7 @@ pub fn bench_live_previews() -> String {
     };
     let _ = writeln!(out, "PREVIEWBENCH gpu open: {:.0} ms", ms(opened));
     let prepared = Instant::now();
-    let tiles = tiles(&renderer);
+    let tiles = kept_tiles(&renderer, SIDE);
     let _ = writeln!(
         out,
         "PREVIEWBENCH scenes: {} of {} effects, {SIDE}x{SIDE}, cut in {:.0} ms",
@@ -124,13 +129,19 @@ pub fn bench_live_previews() -> String {
         bundled().len(),
         ms(prepared)
     );
-    if let Err(error) = run(&renderer, &tiles, &mut out) {
+    let small = kept_tiles(&renderer, SMALL);
+    if let Err(error) = run(&renderer, &tiles, &small, &mut out) {
         let _ = writeln!(out, "PREVIEWBENCH failed: {error}");
     }
     out
 }
 
-fn run(renderer: &Renderer, tiles: &[Tile<'_>], out: &mut String) -> Result<(), String> {
+fn run(
+    renderer: &Renderer,
+    tiles: &[Tile<'_>],
+    small: &[Tile<'_>],
+    out: &mut String,
+) -> Result<(), String> {
     let canvas = renderer
         .canvas(SIDE, SIDE)
         .map_err(|error| error.to_string())?;
@@ -209,22 +220,123 @@ fn run(renderer: &Renderer, tiles: &[Tile<'_>], out: &mut String) -> Result<(), 
     };
     // How many tiles go to the GPU in one list of commands: one by one,
     // a few, or all at once.
-    let shelf: Vec<&Tile<'_>> = tiles.iter().take(12).collect();
     for chunk in [1, 2, 4, 12] {
-        let played = play(renderer, &shelf, &canvases, chunk)?;
+        let played = play(renderer, 12, &canvases, chunk, &effect(tiles))?;
         report(out, format!("12 tiles in batches of {chunk:>2}"), played);
     }
-    for (label, picked) in [
-        ("shelf order", (0..tiles.len()).collect::<Vec<_>>()),
-        ("slowest first", order.clone()),
-    ] {
-        for count in GRIDS {
-            let grid: Vec<&Tile<'_>> = picked.iter().take(count).map(|i| &tiles[*i]).collect();
-            let played = play(renderer, &grid, &canvases, crate::tile::CHUNK)?;
-            report(out, format!("grid {count:>2} tiles, {label}"), played);
+    // What part of a tile is the effect and what part its pixels.
+    let only_picture = |batch: &mut Batch<'_>, canvas: &Canvas, index: usize, _: Micros| {
+        let place = Placement::canvas(SIDE, SIDE);
+        batch.draw(canvas, &[Layer::Picture(&tiles[index].picture, place)])
+    };
+    let played = play(renderer, 12, &canvases, CHUNK, &only_picture)?;
+    report(out, "12 tiles, picture only, no effect".to_owned(), played);
+    let smaller = (0..12)
+        .map(|_| renderer.canvas(SMALL, SMALL))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    let played = play(renderer, 12, &smaller, CHUNK, &effect(small))?;
+    report(out, format!("12 tiles at {SMALL} px"), played);
+    let played = play(renderer, 12, &canvases, CHUNK, &effect(tiles))?;
+    report(out, format!("12 tiles at {SIDE} px again"), played);
+    // The GPU's own time for each tile, where it writes timestamps.
+    let only_picture: &DrawTile<'_> = &only_picture;
+    let effects = effect(tiles);
+    let effects: &DrawTile<'_> = &effects;
+    for (what, draw) in [("effect", effects), ("picture only", only_picture)] {
+        if let Some(line) = gpu_time(renderer, &canvases[..12], CHUNK, draw)? {
+            let _ = writeln!(out, "PREVIEWBENCH gpu, 12 tiles, {what}: {line}");
         }
     }
+    for count in GRIDS {
+        let played = play(renderer, count, &canvases, CHUNK, &effect(tiles))?;
+        report(out, format!("grid {count:>2} tiles, shelf order"), played);
+    }
     Ok(())
+}
+
+/// What drawing one tile into a batch gives.
+type Drawn = Result<(), RenderError>;
+
+/// Draws tile `index` on a canvas at a moment.
+type DrawTile<'a> = dyn Fn(&mut Batch<'_>, &Canvas, usize, Micros) -> Drawn + 'a;
+
+/// Draw tile `index` of `tiles`, its effect over its scene.
+fn effect<'a>(
+    tiles: &'a [Tile<'_>],
+) -> impl Fn(&mut Batch<'_>, &Canvas, usize, Micros) -> Drawn + 'a {
+    move |batch, canvas, index, time| {
+        let tile = &tiles[index];
+        draw_effect_card(batch, canvas, tile.recipe, tile.scene(), time)
+    }
+}
+
+/// What the GPU itself spends on each tile of `canvases`, `chunk` to a
+/// batch, over a second of ticks: the mean of each tile's draw, the gaps
+/// between one batch ending and the next starting, and the whole span.
+/// None where the GPU writes no timestamps.
+fn gpu_time(
+    renderer: &Renderer,
+    canvases: &[Canvas],
+    chunk: usize,
+    draw: &DrawTile<'_>,
+) -> Result<Option<String>, String> {
+    let count = canvases.len();
+    let batches = count.div_ceil(chunk);
+    // A mark before each tile and one after each batch's last tile.
+    let marks = (count + batches) as u32;
+    let Some(clock) = renderer.gpu_clock(marks) else {
+        return Ok(None);
+    };
+    let shown: Vec<&Canvas> = canvases.iter().collect();
+    let (mut tile_ms, mut gap_ms, mut span_ms) = (Vec::new(), Vec::new(), Vec::new());
+    for tick in 0..PREVIEW_RATE {
+        let time = Micros(i64::from(tick) * 1_000_000 / i64::from(PREVIEW_RATE));
+        let mut mark = 0;
+        for (index, canvases) in shown.chunks(chunk).enumerate() {
+            renderer
+                .batch(|batch| {
+                    for (offset, canvas) in canvases.iter().enumerate() {
+                        batch.mark(&clock, mark);
+                        mark += 1;
+                        draw(batch, canvas, index * chunk + offset, time)?;
+                    }
+                    batch.mark(&clock, mark);
+                    mark += 1;
+                    Ok(())
+                })
+                .map_err(|error| error.to_string())?;
+        }
+        renderer
+            .read_all(&shown)
+            .map_err(|error| error.to_string())?;
+        let at = renderer
+            .read_clock(&clock)
+            .map_err(|error| error.to_string())?;
+        let mut mark = 0;
+        for (index, canvases) in shown.chunks(chunk).enumerate() {
+            if index > 0 {
+                gap_ms.push(at[mark] - at[mark - 1]);
+            }
+            for _ in canvases {
+                tile_ms.push(at[mark + 1] - at[mark]);
+                mark += 1;
+            }
+            mark += 1;
+        }
+        span_ms.push(at[at.len() - 1]);
+    }
+    let mean = |values: &[f64]| values.iter().sum::<f64>() / values.len().max(1) as f64;
+    let mut sorted = tile_ms.clone();
+    sorted.sort_by(f64::total_cmp);
+    Ok(Some(format!(
+        "tile mean {:.3} ms (median {:.3}, p95 {:.3}), gap between batches {:.3} ms, whole tick {:.2} ms",
+        mean(&tile_ms),
+        at(&sorted, 0.5),
+        at(&sorted, 0.95),
+        mean(&gap_ms),
+        mean(&span_ms),
+    )))
 }
 
 /// What playing a grid cost a tick, in milliseconds.
@@ -234,32 +346,34 @@ struct Played {
     p95: f64,
 }
 
-/// Play `grid` for [`PLAY_SECONDS`] at the preview rate, `chunk` tiles to
-/// a batch, reading every tile back each tick.
+/// Play `count` tiles for [`PLAY_SECONDS`] at the preview rate, `chunk`
+/// tiles to a batch, each drawn by `draw` from its index, and read every
+/// tile back each tick.
 fn play(
     renderer: &Renderer,
-    grid: &[&Tile<'_>],
+    count: usize,
     canvases: &[Canvas],
     chunk: usize,
+    draw: &DrawTile<'_>,
 ) -> Result<Played, String> {
     let ticks = PREVIEW_RATE * PLAY_SECONDS;
     let mut per_tick = Vec::with_capacity(ticks as usize);
     let mut drawing = 0.0;
+    let shown: Vec<&Canvas> = canvases.iter().take(count).collect();
     for tick in 0..ticks {
         let time = Micros(i64::from(tick) * 1_000_000 / i64::from(PREVIEW_RATE));
         let started = Instant::now();
-        for (tiles, canvases) in grid.chunks(chunk).zip(canvases.chunks(chunk)) {
+        for (indices, canvases) in shown.chunks(chunk).enumerate() {
             renderer
                 .batch(|batch| {
-                    for (tile, canvas) in tiles.iter().zip(canvases) {
-                        draw_effect_card(batch, canvas, tile.recipe, tile.scene(), time)?;
+                    for (offset, canvas) in canvases.iter().enumerate() {
+                        draw(batch, canvas, indices * chunk + offset, time)?;
                     }
                     Ok(())
                 })
                 .map_err(|error| error.to_string())?;
         }
         drawing += ms(started);
-        let shown: Vec<_> = canvases.iter().take(grid.len()).collect();
         renderer
             .read_all(&shown)
             .map_err(|error| error.to_string())?;

@@ -63,6 +63,7 @@ enum Shelf {
     Audio,
     Text,
     Stickers,
+    Shapes,
     Effects,
     Transitions,
     Filters,
@@ -72,11 +73,12 @@ enum Shelf {
 }
 
 impl Shelf {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Media,
         Self::Audio,
         Self::Text,
         Self::Stickers,
+        Self::Shapes,
         Self::Effects,
         Self::Transitions,
         Self::Filters,
@@ -91,6 +93,7 @@ impl Shelf {
             Self::Audio => "Audio",
             Self::Text => "Text",
             Self::Stickers => "Stickers",
+            Self::Shapes => "Shapes",
             Self::Effects => "Effects",
             Self::Transitions => "Transitions",
             Self::Filters => "Filters",
@@ -106,6 +109,7 @@ impl Shelf {
             Self::Audio => "Search audio",
             Self::Text => "Search text",
             Self::Stickers => "Search stickers",
+            Self::Shapes => "Search shapes",
             Self::Effects => "Search effects",
             Self::Transitions => "Search transitions",
             Self::Filters => "Search filters",
@@ -121,6 +125,7 @@ impl Shelf {
             Self::Audio => "audio",
             Self::Text => "text",
             Self::Stickers => "stickers",
+            Self::Shapes => "shapes",
             Self::Effects => "effects",
             Self::Transitions => "transitions",
             Self::Filters => "filters",
@@ -136,6 +141,7 @@ impl Shelf {
             Self::Audio => "No audio yet. Use File › Import.",
             Self::Text => "No title matches the search.",
             Self::Stickers => "No stickers.",
+            Self::Shapes => "No shapes.",
             Self::Effects => "No effect matches the search.",
             Self::Transitions => "No transitions in this project.",
             Self::Filters => "No filters in this project.",
@@ -304,8 +310,7 @@ pub struct ViewState {
     library_sort: cutlass_editor::LibrarySort,
     /// The media shelf shows free stock instead of the project's files.
     library_stock: bool,
-    /// Which part of the sticker shelf shows: Yours, Stickers, Shapes or
-    /// GIPHY.
+    /// Which part of the sticker shelf shows: Yours, Stickers or GIPHY.
     sticker_group: usize,
     /// Which part of the effects shelf shows: Video effects or Body
     /// effects.
@@ -3088,9 +3093,6 @@ fn asset_column(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, rect: Rect
                         }),
                 );
             }
-            if shelf == Shelf::Stickers && group == SHAPES {
-                cards = shape_cards(&query);
-            }
             if shelf == Shelf::Effects {
                 // Body effects in their group, the rest by the picked
                 // category in theirs.
@@ -3277,11 +3279,10 @@ fn own_sticker_menu(shell: &mut Shell, ui: &Ui, view: &mut ViewState) {
 }
 
 /// The parts of the sticker shelf, in switch order.
-const STICKER_GROUPS: [&str; 4] = ["Yours", "Stickers", "Shapes", "GIPHY"];
+const STICKER_GROUPS: [&str; 3] = ["Yours", "Stickers", "GIPHY"];
 const YOURS: usize = 0;
 const STICKERS: usize = 1;
-const SHAPES: usize = 2;
-const GIPHY: usize = 3;
+const GIPHY: usize = 2;
 
 /// A shelf's categories as a row of chips, All first, that scrolls
 /// sideways when there are more than fit; the mouse wheel scrolls it too.
@@ -4668,6 +4669,7 @@ fn bin_cards(
                 });
             }
         }
+        Shelf::Shapes => cards.extend(shape_cards(&query)),
         Shelf::Camera => {
             for (id, preset) in cutlass_editor::camera_cards() {
                 if !query.is_empty() && !preset.name.to_lowercase().contains(&query) {
@@ -15189,6 +15191,34 @@ mod tests {
     }
 
     #[test]
+    fn the_shape_shelf_lists_every_shape_then_the_pen_and_the_brush() {
+        let draft = cutlass_model::Draft::empty("draft");
+        let kinds = cutlass_model::ShapeKind::ALL;
+        let cards = top_cards(&draft, Shelf::Shapes, "");
+        assert_eq!(cards.len(), kinds.len() + 2);
+        for (card, kind) in cards.iter().zip(kinds) {
+            assert_eq!(card.name, kind.name());
+            assert_eq!(card.look, CardLook::Shape(kind));
+            assert_eq!(cutlass_editor::shape_of_card(&card.id), Some(kind));
+        }
+        assert_eq!(cards[kinds.len()].id, cutlass_editor::PEN_CARD);
+        assert_eq!(cards[kinds.len()].look, CardLook::Pen);
+        assert_eq!(cards[kinds.len() + 1].id, cutlass_editor::DRAW_CARD);
+        assert_eq!(cards[kinds.len() + 1].look, CardLook::Brush);
+        // A search finds a shape or a tool in whatever case it is typed.
+        let found = top_cards(&draft, Shelf::Shapes, " Rect ");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "Rectangle");
+        let pen = top_cards(&draft, Shelf::Shapes, "PEN");
+        assert_eq!(pen.len(), 1);
+        assert_eq!(pen[0].id, cutlass_editor::PEN_CARD);
+        let brush = top_cards(&draft, Shelf::Shapes, "Draw");
+        assert_eq!(brush.len(), 1);
+        assert_eq!(brush[0].id, cutlass_editor::DRAW_CARD);
+        assert!(top_cards(&draft, Shelf::Shapes, "nope").is_empty());
+    }
+
+    #[test]
     fn a_video_on_the_main_lane_is_a_media_card() {
         let mut draft = cutlass_model::Draft::empty("draft");
         let mut video = cutlass_model::MaterialVideo::new("mat");
@@ -17309,7 +17339,7 @@ mod tests {
     }
 
     #[test]
-    fn the_shapes_on_the_sticker_shelf_add_a_shape_on_a_sticker_row() {
+    fn the_shape_shelf_adds_a_shape_on_a_sticker_row() {
         let temp = std::env::temp_dir().join(format!("cutlass-shapes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&temp);
         cutlass_store::Folder::new(cutlass_model::Draft::empty("draft"))
@@ -17345,9 +17375,14 @@ mod tests {
             frame(shell, view, vec![press(true), press(false)]);
         };
         let output = frame(&mut shell, &mut view, Vec::new());
-        for label in ["Yours", "Stickers", "Shapes", "GIPHY"] {
-            assert!(text_pos(&output, label).is_some(), "{label}");
-        }
+        // The sticker shelf's parts. Stickers is also the shelf's own name
+        // on the rail, and Shapes is only there: a shelf of its own.
+        let lines = galleys(&output);
+        let shown = |label: &str| lines.iter().filter(|line| *line == label).count();
+        assert_eq!(shown("Yours"), 1);
+        assert_eq!(shown("Stickers"), 2);
+        assert_eq!(shown("GIPHY"), 1);
+        assert_eq!(shown("Shapes"), 1);
         // GIPHY waits on its client.
         let giphy = text_pos(&output, "GIPHY").unwrap() + Vec2::new(4.0, 4.0);
         click(&mut shell, &mut view, giphy);
@@ -17359,8 +17394,10 @@ mod tests {
         );
         assert!(lines.iter().any(|line| line == "Later"));
         let output = frame(&mut shell, &mut view, Vec::new());
+        // The rail's Shapes button opens the shape shelf.
         let shapes = text_pos(&output, "Shapes").unwrap() + Vec2::new(4.0, 4.0);
         click(&mut shell, &mut view, shapes);
+        assert!(view.library_shelf == Shelf::Shapes);
         let output = frame(&mut shell, &mut view, Vec::new());
         for kind in cutlass_model::ShapeKind::ALL {
             assert!(text_pos(&output, kind.name()).is_some(), "{}", kind.name());
@@ -17593,8 +17630,7 @@ mod tests {
         let mut shell = Shell::new(decoders, encoders, Settings::default());
         shell.open_folder(&temp).unwrap();
         let mut view = ViewState::new();
-        view.library_shelf = Shelf::Stickers;
-        view.sticker_group = SHAPES;
+        view.library_shelf = Shelf::Shapes;
         let ctx = egui::Context::default();
         let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 1600.0)));
         let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
@@ -17702,8 +17738,7 @@ mod tests {
         let mut shell = Shell::new(decoders, encoders, Settings::default());
         shell.open_folder(&temp).unwrap();
         let mut view = ViewState::new();
-        view.library_shelf = Shelf::Stickers;
-        view.sticker_group = SHAPES;
+        view.library_shelf = Shelf::Shapes;
         let ctx = egui::Context::default();
         let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 1600.0)));
         let frame = |shell: &mut Shell, view: &mut ViewState, events: Vec<egui::Event>| {
@@ -24013,6 +24048,10 @@ mod tests {
             picture(&mut harness, name);
         }
         harness.state_mut().1.library_query.clear();
+        // The shape shelf: the shapes, the pen and the brush.
+        harness.state_mut().1.library_shelf = Shelf::Shapes;
+        harness.run_steps(4);
+        picture(&mut harness, "shapes");
         // A search with no match: the empty shelf's line has a glyph the
         // test fonts lack.
         harness.state_mut().1.library_shelf = Shelf::Media;

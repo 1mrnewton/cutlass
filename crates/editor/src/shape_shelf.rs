@@ -1,4 +1,4 @@
-//! The shapes the sticker shelf offers, as library cards.
+//! The shapes the library offers, as cards.
 
 use cutlass_model::ShapeKind;
 

@@ -362,7 +362,23 @@ impl Recognizer for Speech {
     fn recognize(&self, pcm: &Pcm) -> Result<Vec<Utterance>, RecognizeError> {
         match self {
             Self::Parakeet(model) => model.recognize(pcm),
-            Self::Whisper(model) => model.recognize(pcm),
+            Self::Whisper(model) => {
+                let started = std::time::Instant::now();
+                let mut stages = cutlass_transcription::WhisperStages::default();
+                let heard = model.recognize_timed(pcm, &mut stages);
+                cutlass_logger::info!(
+                    "Whisper on {} heard {:.1} s in {:.2} s: mel {:.2}, encoder {:.2} over {} windows, decoder {:.2}, word times {:.2}",
+                    model.engine(),
+                    pcm.samples.len() as f32 / pcm.sample_rate.max(1) as f32,
+                    started.elapsed().as_secs_f32(),
+                    stages.mel.as_secs_f32(),
+                    stages.encoder.as_secs_f32(),
+                    stages.windows,
+                    stages.decoder.as_secs_f32(),
+                    stages.words.as_secs_f32()
+                );
+                heard
+            }
         }
     }
 }

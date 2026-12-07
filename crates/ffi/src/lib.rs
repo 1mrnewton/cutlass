@@ -39,6 +39,7 @@ mod picks;
 mod place;
 mod player;
 mod preview;
+mod preview_bench;
 mod project;
 mod screen;
 mod shape;
@@ -117,6 +118,7 @@ pub use export::{
     PHONE_EXPORT_RATES, PHONE_EXPORT_SIDES, PhoneExport, PhoneExportOptions, PhoneQuality, encoders,
 };
 pub use gpu::{guard_gpu_pipelines, wait_for_gpu, warm_up_gpu};
+pub use preview_bench::bench_live_previews;
 pub use grade::{
     CURVE_SAMPLES, PhoneCurve, PhoneGrade, PhoneWheel, curve_shape, grade_add_point,
     grade_curve_points, grade_move_point, grade_remove_point, hsl_colors,

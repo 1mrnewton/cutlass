@@ -1630,6 +1630,15 @@ pub fn start(root: String) -> Result<(), EditorError> {
     Ok(())
 }
 
+/// Draw every bundled effect's card live on this device's GPU, and play
+/// grids of them at the preview rate, and say what it cost, one
+/// `PREVIEWBENCH` line each. It waits for the GPU: call it off the main
+/// thread.
+#[uniffi::export]
+pub fn bench_live_previews() -> String {
+    cutlass_ffi::bench_live_previews()
+}
+
 /// A step of getting or using the speech model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum SpeechStage {

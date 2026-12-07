@@ -17572,6 +17572,19 @@ nonisolated public func backgroundColors() -> [String]  {
 })
 }
 /**
+ * Draw every bundled effect's card live on this device's GPU, and play
+ * grids of them at the preview rate, and say what it cost, one
+ * `PREVIEWBENCH` line each. It waits for the GPU: call it off the main
+ * thread.
+ */
+nonisolated public func benchLivePreviews() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_bench_live_previews(uniffiCallStatus
+    )
+})
+}
+/**
  * The transport clock at `time_us`: whole seconds as `MM:SS`, or
  * `HH:MM:SS` from an hour.
  */
@@ -18650,6 +18663,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_background_colors() != 63200) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_bench_live_previews() != 24905) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_clock() != 41822) {

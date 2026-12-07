@@ -1626,6 +1626,12 @@ RustBuffer uniffi_cutlass_ffi_bindings_fn_func_background_colors(RustCallStatus 
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_BENCH_LIVE_PREVIEWS
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_BENCH_LIVE_PREVIEWS
+RustBuffer uniffi_cutlass_ffi_bindings_fn_func_bench_live_previews(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_CLOCK
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_FN_FUNC_CLOCK
 RustBuffer uniffi_cutlass_ffi_bindings_fn_func_clock(int64_t time_us, RustCallStatus *_Nonnull out_status
@@ -2384,6 +2390,12 @@ uint16_t uniffi_cutlass_ffi_bindings_checksum_func_background_blurs(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_BACKGROUND_COLORS
 #define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_BACKGROUND_COLORS
 uint16_t uniffi_cutlass_ffi_bindings_checksum_func_background_colors(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_BENCH_LIVE_PREVIEWS
+#define UNIFFI_FFIDEF_UNIFFI_CUTLASS_FFI_BINDINGS_CHECKSUM_FUNC_BENCH_LIVE_PREVIEWS
+uint16_t uniffi_cutlass_ffi_bindings_checksum_func_bench_live_previews(void
     
 );
 #endif

@@ -32,6 +32,7 @@ mod layer;
 mod link;
 mod look;
 mod mask;
+mod mastering;
 mod media;
 mod picks;
 mod place;
@@ -85,7 +86,7 @@ pub use cutlass_editor::{
 };
 pub use cutlass_effects::MattingMode;
 pub use cutlass_effects::{bundled_look, look_poster};
-pub use cutlass_export::video_bitrate;
+pub use cutlass_export::{LIMITER_CEILINGS, LOUDNESS_TARGETS, video_bitrate};
 pub use cutlass_logger::InitError as LogError;
 pub use cutlass_model::Reframe;
 pub use cutlass_model::TrackType;
@@ -126,6 +127,7 @@ pub use look::{
     PhoneAdjust, PhoneClipFilter, PhoneFilter, adjust_sliders, clip_filter, phone_filters,
 };
 pub use mask::{PhoneBrush, PhoneMask, PhoneMaskHandles, PhoneMaskShape, mask_shapes};
+pub use mastering::PhoneMastering;
 pub use picks::{
     FOLLOW_LIMIT_MS, PhoneMatting, PhonePickFeature, PhonePickFor, PhonePickJob, PhonePickRow,
     PhoneRemoval, PhoneSelecting, PhoneStroke, PhoneTap, check_follow, custom_on_video,
@@ -245,6 +247,8 @@ pub struct PhoneHost {
     all_captions: bool,
     /// How many times a compound clip was opened.
     visits: u64,
+    /// The gain playback plays the project's loudness target at.
+    play_gain: cutlass_export::PlayGain,
 }
 
 impl PhoneHost {
@@ -295,6 +299,7 @@ impl PhoneHost {
             outer: Vec::new(),
             all_captions: true,
             visits: 0,
+            play_gain: cutlass_export::PlayGain::default(),
         })
     }
 
@@ -419,7 +424,8 @@ impl PhoneHost {
     /// Play from the playhead with sound. An empty cut does not play.
     pub fn play(&mut self) -> Result<(), FfiError> {
         let end = self.draft().duration;
-        let program = program(&self.commands, &self.project, &self.preview);
+        let gain_db = self.play_gain_db();
+        let program = program(&self.commands, &self.project, &self.preview, gain_db);
         self.player.play(program, end)?;
         self.strip.set_paused(self.player.is_playing());
         Ok(())
@@ -443,7 +449,8 @@ impl PhoneHost {
     /// Move the playhead, held inside the cut. Playing goes on from there.
     pub fn seek(&mut self, time: Micros) {
         let end = self.draft().duration;
-        let program = program(&self.commands, &self.project, &self.preview);
+        let gain_db = self.play_gain_db();
+        let program = program(&self.commands, &self.project, &self.preview, gain_db);
         self.player.seek(program, time, end);
     }
 
@@ -452,7 +459,8 @@ impl PhoneHost {
     /// while playing is heard from the playhead on.
     pub fn tick(&mut self, elapsed: i64) -> Micros {
         let end = self.draft().duration;
-        let program = program(&self.commands, &self.project, &self.preview);
+        let gain_db = self.play_gain_db();
+        let program = program(&self.commands, &self.project, &self.preview, gain_db);
         self.player.tick(program, elapsed, end)
     }
 
@@ -2122,16 +2130,21 @@ impl PhoneHost {
     }
 }
 
-/// What playback hears: the session draft, read from the project folder.
-/// The phones measure no loudness target yet, so a target plays at 0 dB;
-/// the limiter is the desktop's.
-fn program<'a>(commands: &'a Commands, project: &'a Project, preview: &'a Preview) -> Program<'a> {
+/// What playback hears: the session draft, read from the project folder,
+/// mastered as the desktop masters it: under the project's limiter, and at
+/// its loudness target by `gain_db` (see [`PhoneHost::play_gain_db`]).
+fn program<'a>(
+    commands: &'a Commands,
+    project: &'a Project,
+    preview: &'a Preview,
+    gain_db: f64,
+) -> Program<'a> {
     Program {
         draft: commands.session().draft(),
         revision: commands.revision(),
         root: Some(project.root()),
         readers: preview.readers(),
-        gain_db: 0.0,
+        gain_db,
     }
 }
 
@@ -2281,7 +2294,7 @@ mod tests {
             PhoneHost::create(&self.project, "D", &self.bundle, &self.cache, 0).unwrap()
         }
 
-        fn open(&self) -> PhoneHost {
+        pub(crate) fn open(&self) -> PhoneHost {
             PhoneHost::open(&self.project, &self.bundle, &self.cache, 0).unwrap()
         }
     }

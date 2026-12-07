@@ -931,6 +931,7 @@ dependencies = [
  "cutlass-gpu",
  "cutlass-h264",
  "cutlass-isobmff",
+ "cutlass-logger",
  "cutlass-matroska",
  "cutlass-model",
  "cutlass-mp3",

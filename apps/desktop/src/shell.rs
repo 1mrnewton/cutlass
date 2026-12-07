@@ -60,7 +60,6 @@ mod enhance;
 mod hear;
 mod inspector;
 mod listen;
-mod loudness;
 mod masks;
 mod offscreen;
 
@@ -581,10 +580,10 @@ impl SoundFormat {
     pub const SAMPLE_RATES: [u32; 2] = [44_100, 48_000];
     pub const BITRATES: [u32; 3] = [128_000, 192_000, 320_000];
     /// The limiter ceilings the export dialog offers, in dBTP.
-    pub const CEILINGS: [f32; 2] = [-1.0, -2.0];
+    pub const CEILINGS: [f32; 2] = cutlass_export::LIMITER_CEILINGS;
     /// The loudness targets the export dialog offers, in LUFS: online
     /// video, podcasts, and broadcast (EBU R128).
-    pub const LOUDNESS_TARGETS: [f32; 3] = [-14.0, -16.0, -23.0];
+    pub const LOUDNESS_TARGETS: [f32; 3] = cutlass_export::LOUDNESS_TARGETS;
 
     fn export(self) -> cutlass_export::AudioExport {
         cutlass_export::AudioExport {
@@ -885,7 +884,7 @@ pub struct Shell {
     readers: ReaderFactory,
     transport: Transport,
     /// The loudness gain playback plays the project's target at.
-    play_gain: loudness::PlayGain,
+    play_gain: cutlass_export::PlayGain,
     preview_cache: RefCell<FrameCache>,
     /// The mask the Mask page has in hand.
     mask_focus: MaskFocus,
@@ -1142,7 +1141,7 @@ impl Shell {
                 crate::register_codecs_with(&settings.hardware).0,
             ),
             transport: Transport::new(),
-            play_gain: loudness::PlayGain::default(),
+            play_gain: cutlass_export::PlayGain::default(),
             preview_cache: RefCell::new(FrameCache::new()),
             mask_focus: MaskFocus::default(),
             mask_page_seen: false,
@@ -2910,7 +2909,7 @@ impl Shell {
                 session.revision(),
                 session.draft().mastering.loudness.is_some(),
                 || {
-                    Some(loudness::Measure {
+                    Some(cutlass_export::GainMeasure {
                         revision: session.revision(),
                         draft: session.draft().clone(),
                         range: TimeRange::new(0, self.cut_duration().0),
@@ -8859,7 +8858,7 @@ impl Shell {
     ) -> Result<cutlass_export::SoundMeasure, ShellError> {
         let draft = self.session_draft()?.clone();
         let range = self.export_range(&draft, ExportSpan::Whole)?;
-        let request = loudness::mix_request(&draft, range, sound);
+        let request = cutlass_export::mix_request(&draft, range, sound.export());
         let root = self.path.clone();
         let audio = cutlass_export::file_audio(&self.readers, &draft, root.as_deref());
         cutlass_export::measure_sound(&draft, &request, audio, None).map_err(export_failure)

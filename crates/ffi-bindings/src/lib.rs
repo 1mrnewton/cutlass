@@ -27,6 +27,7 @@ mod compound;
 mod cover;
 mod effect;
 mod grade;
+mod mastering;
 mod picks;
 mod place;
 mod speed;

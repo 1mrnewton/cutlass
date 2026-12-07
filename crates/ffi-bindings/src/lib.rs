@@ -1454,6 +1454,8 @@ pub enum ToolKind {
     CaptionList,
     CaptionPresets,
     DeselectAll,
+    Slip,
+    Frameless,
 }
 
 /// A tool as a bar shows it. `ready` says it works on the phone today;
@@ -1590,6 +1592,8 @@ fn tool_kind(id: cutlass_ffi::ToolId) -> ToolKind {
         T::CaptionList => ToolKind::CaptionList,
         T::CaptionPresets => ToolKind::CaptionPresets,
         T::DeselectAll => ToolKind::DeselectAll,
+        T::Slip => ToolKind::Slip,
+        T::Frameless => ToolKind::Frameless,
     }
 }
 

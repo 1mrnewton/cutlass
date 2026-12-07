@@ -408,15 +408,24 @@ mod tests {
             assert_eq!(out, [1.0, 3.0, -3.0, 2.0, 201.0, 0.5], "{units:?}");
             // From another thread, as a job calls it.
             let out = std::thread::scope(|scope| {
-                scope.spawn(|| model.predict(&input, &[2, 3])).join().unwrap()
+                scope
+                    .spawn(|| model.predict(&input, &[2, 3]))
+                    .join()
+                    .unwrap()
             });
             assert_eq!(out.unwrap().len(), 6);
             assert_eq!(model.predict(&input[..5], &[2, 3]), Err(CoreMlError::Shape));
             assert_eq!(model.predict(&input, &[]), Err(CoreMlError::Shape));
-            assert!(matches!(model.predict(&input, &[3, 2]), Err(CoreMlError::Predict(_))));
+            assert!(matches!(
+                model.predict(&input, &[3, 2]),
+                Err(CoreMlError::Predict(_))
+            ));
         }
         let named_wrong = CoreMlModel::load(&path, ComputeUnits::Cpu, "x", "z").unwrap();
-        assert_eq!(named_wrong.predict(&input, &[2, 3]), Err(CoreMlError::Output));
+        assert_eq!(
+            named_wrong.predict(&input, &[2, 3]),
+            Err(CoreMlError::Output)
+        );
     }
 
     #[test]

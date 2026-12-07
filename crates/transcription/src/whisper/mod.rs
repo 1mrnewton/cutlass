@@ -247,7 +247,10 @@ impl Whisper {
     /// the caller to fall back to [`Self::load`]; else as [`Self::load`].
     pub fn on_gpu(folder: &Path) -> Result<Self, ModelError> {
         let weights = weights::SafeFile::open(&folder.join("model.safetensors"))?;
-        let encoder = Encoder::Ours(Box::new(Ours::on_gpu(&weights, crate::unified::checked_gpu()?)?));
+        let encoder = Encoder::Ours(Box::new(Ours::on_gpu(
+            &weights,
+            crate::unified::checked_gpu()?,
+        )?));
         Self::with_encoder(folder, &weights, encoder, Precision::Bytes)
     }
 
@@ -1031,7 +1034,10 @@ mod tests {
             }
         }
         let window = vec![0.0; MEL_WINDOW];
-        for rows in [vec![0.0; ENCODED_WINDOW - 1], vec![f32::NAN; ENCODED_WINDOW]] {
+        for rows in [
+            vec![0.0; ENCODED_WINDOW - 1],
+            vec![f32::NAN; ENCODED_WINDOW],
+        ] {
             let encoder = Encoder::Fast(Box::new(Short(rows)));
             assert_eq!(encoder.engine(), "short");
             assert_eq!(encoder.encode(&window).err(), Some(ModelError::Shape));

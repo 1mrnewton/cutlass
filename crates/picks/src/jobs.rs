@@ -64,13 +64,15 @@ impl FollowAt {
         half: false,
     };
     /// A phone following a video: 640 a side, three frames back, about a
-    /// third of the work, in 16-bit floats. On a real clip it kept what the
-    /// trained setting keeps at IoU 0.94 to 0.98, the same in 16-bit floats
-    /// as in 32; 512 a side lost an object.
+    /// third of the work. On a real clip it kept what the trained setting
+    /// keeps at IoU 0.94 to 0.98; 576 and 512 a side each lost an object.
+    /// In 32-bit floats: 16-bit ones were a quarter quicker on a cool
+    /// iPhone 16 Pro Max, but once it warmed a whole clip ran at 0.8 s a
+    /// frame where 32-bit floats kept 0.47 s.
     pub const PHONE_VIDEO: Self = Self {
         side: 640,
         recent: 3,
-        half: true,
+        half: false,
     };
 }
 

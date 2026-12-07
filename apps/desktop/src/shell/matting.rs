@@ -545,6 +545,7 @@ impl Shell {
                 &auto_dir,
                 cutlass_picks::jobs::AutoMatter::Subject,
                 &follow_dir,
+                cutlass_picks::jobs::FollowAt::TRAINED,
                 compute,
                 &readers,
                 &encoders,

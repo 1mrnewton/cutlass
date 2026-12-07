@@ -43,8 +43,44 @@ pub fn load_matter(dir: &Path, compute: Compute) -> Result<Box<dyn Matter + Send
 ///
 /// Why it did not load.
 pub fn load_follower(dir: &Path, compute: Compute) -> Result<Box<dyn Follower + Send>, String> {
-    let model =
-        cutlass_vision::FollowModel::load(dir, compute).map_err(|error| error.to_string())?;
+    load_follower_at(dir, compute, FollowAt::TRAINED)
+}
+
+/// The side the follower reads frames at and how many frames before each
+/// it looks back at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FollowAt {
+    pub side: u32,
+    pub recent: usize,
+}
+
+impl FollowAt {
+    /// As SAM 2.1 was trained: 1024 a side, six frames back.
+    pub const TRAINED: Self = Self {
+        side: cutlass_vision::FOLLOW_SIDE,
+        recent: 6,
+    };
+    /// A phone following a video: 640 a side, three frames back, about a
+    /// third of the work. On a real clip it kept what the trained setting
+    /// keeps at IoU 0.94 to 0.98; 512 a side lost an object.
+    pub const PHONE_VIDEO: Self = Self {
+        side: 640,
+        recent: 3,
+    };
+}
+
+/// The follower from `dir`, reading frames as `at` says.
+///
+/// # Errors
+///
+/// Why it did not load.
+pub fn load_follower_at(
+    dir: &Path,
+    compute: Compute,
+    at: FollowAt,
+) -> Result<Box<dyn Follower + Send>, String> {
+    let model = cutlass_vision::FollowModel::load_sized(dir, compute, at.side, at.recent)
+        .map_err(|error| error.to_string())?;
     Ok(Box::new(model))
 }
 
@@ -59,8 +95,8 @@ pub enum AutoMatter {
 }
 
 /// Make `ask`'s matte in the project at `root`: Auto removal's model, as
-/// `auto` says, from `auto_dir`, or the follower from `follow_dir` for
-/// Custom removal. `loaded` hears when the model is in and the clip is
+/// `auto` says, from `auto_dir`, or the follower from `follow_dir`, read
+/// as `follow_at` says, for Custom removal. `loaded` hears when the model is in and the clip is
 /// being read.
 ///
 /// # Errors
@@ -72,6 +108,7 @@ pub fn make_matte(
     auto_dir: &Path,
     auto: AutoMatter,
     follow_dir: &Path,
+    follow_at: FollowAt,
     compute: Compute,
     readers: &ReaderFactory,
     encoders: &EncodeFactory,
@@ -81,7 +118,7 @@ pub fn make_matte(
     progress: &mut dyn FnMut(f32) -> bool,
 ) -> Result<PathBuf, Stopped> {
     if ask.matting.mode == MattingMode::Custom {
-        let mut follower = load_follower(follow_dir, compute).map_err(Some)?;
+        let mut follower = load_follower_at(follow_dir, compute, follow_at).map_err(Some)?;
         loaded();
         cutlass_vision::follow_clip(readers, encoders, follower.as_mut(), ask, root, progress)
             .map_err(stopped_or)

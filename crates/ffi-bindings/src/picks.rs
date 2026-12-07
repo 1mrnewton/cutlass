@@ -28,8 +28,10 @@ fn failed(message: impl Into<String>) -> EditorError {
 /// A feature whose models download together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum PickFeature {
-    /// Remove BG's Auto removal.
+    /// Remove BG's Auto removal on a video.
     AutoRemoval,
+    /// Remove BG's Auto removal on a photo, by the desktop's model.
+    AutoRemovalPhoto,
     /// Remove BG's Custom removal: select by taps or paint, followed.
     CustomRemoval,
     /// AI remove: select or paint, follow, fill.
@@ -42,6 +44,7 @@ impl From<PickFeature> for PhonePickFeature {
     fn from(feature: PickFeature) -> Self {
         match feature {
             PickFeature::AutoRemoval => Self::AutoRemoval,
+            PickFeature::AutoRemovalPhoto => Self::AutoRemovalPhoto,
             PickFeature::CustomRemoval => Self::CustomRemoval,
             PickFeature::AiRemove => Self::AiRemove,
             PickFeature::Tracking => Self::Tracking,

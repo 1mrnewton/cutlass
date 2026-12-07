@@ -196,6 +196,8 @@ pub struct ClipState {
     pub can_splice: bool,
     /// A photo: on a phone AI remove fills photos only.
     pub can_ai_remove: bool,
+    /// A photo: Remove BG's Auto is `PickFeature::AutoRemovalPhoto` there.
+    pub is_photo: bool,
 }
 
 impl From<cutlass_ffi::PhoneClipState> for ClipState {
@@ -219,6 +221,7 @@ impl From<cutlass_ffi::PhoneClipState> for ClipState {
             on_main: state.on_main,
             can_splice: state.can_splice,
             can_ai_remove: state.can_ai_remove,
+            is_photo: state.is_photo,
         }
     }
 }

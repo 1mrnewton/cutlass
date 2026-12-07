@@ -50,13 +50,24 @@ fn with_its_model_here_auto_removal_lands_in_one_step_and_asks_for_its_matte() {
     let mut host = roots.create();
     let home = home(&temp);
     // A stand-in file: the job is only made here, not run.
-    let dir = home.models().join(PHONE_AUTO.folder());
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join(cutlass_vision::PORTRAIT_WEIGHTS), b"x").unwrap();
     let id = host
         .import_probed(&fixture("pattern.png"), still(2_000_000))
         .unwrap();
     let photo = host.append(&id).unwrap();
+    // A photo is cut by the desktop's model, not the video's portrait one.
+    let dir = home.models().join(PHONE_AUTO.folder());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(cutlass_vision::PORTRAIT_WEIGHTS), b"x").unwrap();
+    assert!(host.set_auto_removal(&home, &photo, true).is_err());
+    assert!(host.matting_of(&photo).unwrap().mode.is_none());
+    assert!(!pick_models_ready(
+        &home,
+        PhonePickFeature::AutoRemovalPhoto
+    ));
+    let dir = home.models().join(PHONE_AUTO_PHOTO.folder());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(cutlass_vision::MATTING_WEIGHTS), b"x").unwrap();
+    assert!(pick_models_ready(&home, PhonePickFeature::AutoRemovalPhoto));
     let job = host.set_auto_removal(&home, &photo, true).unwrap();
     assert!(job.is_some_and(|job| !job.removes()));
     let state = host.matting_of(&photo).unwrap();

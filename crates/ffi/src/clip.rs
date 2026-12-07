@@ -51,6 +51,9 @@ pub struct PhoneClipState {
     /// A photo, which AI remove fills on the phone: filling every frame
     /// of a video is too heavy for a phone, so it is the desktop's.
     pub can_ai_remove: bool,
+    /// A photo: its Remove BG Auto uses the desktop's model
+    /// ([`crate::PhonePickFeature::AutoRemovalPhoto`]).
+    pub is_photo: bool,
 }
 
 /// The crop ratios the Crop panel offers after the whole frame.
@@ -128,6 +131,7 @@ pub fn clip_state(draft: &Draft, segment_id: &SegmentId, time: Micros) -> Option
         on_main: track.is_main(),
         can_splice: !track.is_main() && track.kind == TrackType::Video && video.is_some(),
         can_ai_remove: video.is_some_and(|video| is_still(&video.kind)),
+        is_photo: video.is_some_and(|video| is_still(&video.kind)),
     })
 }
 

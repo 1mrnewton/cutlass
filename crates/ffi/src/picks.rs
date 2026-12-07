@@ -51,8 +51,10 @@ pub enum PhonePickFor {
 /// A feature whose models a phone downloads together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PhonePickFeature {
-    /// Remove BG's Auto removal.
+    /// Remove BG's Auto removal on a video.
     AutoRemoval,
+    /// Remove BG's Auto removal on a photo, by the desktop's model.
+    AutoRemovalPhoto,
     /// Remove BG's Custom removal: select by taps, follow through the clip.
     CustomRemoval,
     /// AI remove: select, follow, fill.
@@ -61,10 +63,23 @@ pub enum PhonePickFeature {
     Tracking,
 }
 
-/// Auto removal's model on a phone: portrait matting, which runs on every
-/// frame there in a fraction of the time the desktop's model takes (on a
-/// Pixel 6 Pro, BiRefNet_lite took 19 s a 720 by 1280 frame on its CPU).
+/// Auto removal's model on a phone for a video: portrait matting, which
+/// runs on every frame there in a fraction of the time the desktop's
+/// model takes (on a Pixel 6 Pro, BiRefNet_lite took 19 s a 720 by 1280
+/// frame on its CPU).
 pub const PHONE_AUTO: PickModel = PickModel::Portrait;
+
+/// Auto removal's model on a phone for a photo: the desktop's own
+/// (BiRefNet_lite), so a photo is cut as the desktop cuts it, any subject
+/// and not only people. One picture is worth its second or so.
+pub const PHONE_AUTO_PHOTO: PickModel = PickModel::Auto;
+
+/// Auto removal's model on a phone for a clip that is a photo (`still`)
+/// or not.
+#[must_use]
+pub const fn phone_auto(still: bool) -> PickModel {
+    if still { PHONE_AUTO_PHOTO } else { PHONE_AUTO }
+}
 
 impl PhonePickFeature {
     /// The models it needs.
@@ -73,6 +88,7 @@ impl PhonePickFeature {
         use cutlass_vision::Part;
         match self {
             Self::AutoRemoval => &[PHONE_AUTO],
+            Self::AutoRemovalPhoto => &[PHONE_AUTO_PHOTO],
             Self::CustomRemoval => &[PickModel::Select, PickModel::Follow],
             Self::AiRemove => &[PickModel::Select, PickModel::Follow, PickModel::Inpaint],
             Self::Tracking => &[
@@ -87,7 +103,7 @@ impl PhonePickFeature {
 
     fn name(self) -> &'static str {
         match self {
-            Self::AutoRemoval => "Auto removal",
+            Self::AutoRemoval | Self::AutoRemovalPhoto => "Auto removal",
             Self::CustomRemoval => "Custom removal",
             Self::AiRemove => "AI remove",
             Self::Tracking => "Tracking",
@@ -259,8 +275,12 @@ impl PhonePickJob {
         let_go_of_gpu_memory();
         let made = match &self.making {
             Making::Matte(ask) => cutlass_picks::jobs::make_matte(
-                &dir(PHONE_AUTO),
-                cutlass_picks::jobs::AutoMatter::Portrait,
+                &dir(phone_auto(ask.still)),
+                if ask.still {
+                    cutlass_picks::jobs::AutoMatter::Subject
+                } else {
+                    cutlass_picks::jobs::AutoMatter::Portrait
+                },
                 &dir(PickModel::Follow),
                 compute,
                 &self.readers,
@@ -472,7 +492,7 @@ impl PhoneHost {
             return Ok(None);
         }
         let model = match ask.matting.mode {
-            MattingMode::Auto => PHONE_AUTO,
+            MattingMode::Auto => phone_auto(ask.still),
             MattingMode::Custom => PickModel::Follow,
         };
         if !model.ready(&home.models()) {
@@ -535,7 +555,7 @@ impl PhoneHost {
         mut before: Vec<Request>,
     ) -> Result<Option<PhonePickJob>, FfiError> {
         if let Some(matting) = matting.as_ref().filter(|matting| matting.ready()) {
-            cutlass_eval::matte_ask_with(
+            let ask = cutlass_eval::matte_ask_with(
                 self.draft(),
                 Some(self.root()),
                 segment_id,
@@ -543,7 +563,7 @@ impl PhoneHost {
             )
             .map_err(|error| refused(error.to_string()))?;
             let model = match matting.mode {
-                MattingMode::Auto => PHONE_AUTO,
+                MattingMode::Auto => phone_auto(ask.still),
                 MattingMode::Custom => PickModel::Follow,
             };
             if !model.ready(&home.models()) {

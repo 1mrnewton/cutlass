@@ -52,6 +52,7 @@ mod strip;
 mod template;
 mod text;
 mod text_catalog;
+mod tile;
 mod timeline;
 pub mod timing;
 mod track;
@@ -119,6 +120,7 @@ pub use export::{
 };
 pub use gpu::{guard_gpu_pipelines, wait_for_gpu, warm_up_gpu};
 pub use preview_bench::bench_live_previews;
+pub use tile::{TILE_SIDE, draw_tiles, warm_tiles};
 pub use grade::{
     CURVE_SAMPLES, PhoneCurve, PhoneGrade, PhoneWheel, curve_shape, grade_add_point,
     grade_curve_points, grade_move_point, grade_remove_point, hsl_colors,

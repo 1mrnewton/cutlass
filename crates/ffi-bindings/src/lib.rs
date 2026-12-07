@@ -1627,7 +1627,30 @@ pub fn start(root: String) -> Result<(), EditorError> {
     })?;
     cutlass_ffi::guard_gpu_pipelines(&home.gpu_checks());
     cutlass_ffi::warm_up_gpu();
+    // The pickers' tiles are drawn live: build what they need early, on a
+    // thread of its own, so a picker opens with its tiles ready.
+    let _ = std::thread::Builder::new()
+        .name("warm tiles".to_owned())
+        .spawn(cutlass_ffi::warm_tiles);
     Ok(())
+}
+
+/// The pixels on a side of a picker tile [`draw_tiles`] draws.
+#[uniffi::export]
+#[must_use]
+pub fn tile_side() -> u32 {
+    cutlass_ffi::TILE_SIDE
+}
+
+/// Each picker tile of `ids` (effect ids from the effects picker, card ids
+/// from the transitions picker) as it shows after playing for
+/// `elapsed_us`: opaque RGBA, [`tile_side`] square, top row first; empty
+/// for one with no picture. It waits for the GPU: call it off the main
+/// thread.
+#[uniffi::export]
+#[must_use]
+pub fn draw_tiles(ids: Vec<String>, elapsed_us: i64) -> Vec<Vec<u8>> {
+    cutlass_ffi::draw_tiles(&ids, Micros(elapsed_us))
 }
 
 /// Draw every bundled effect's card live on this device's GPU, and play

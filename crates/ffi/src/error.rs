@@ -160,6 +160,16 @@ fn edit_cause(error: &EditError) -> String {
         EditError::Scale => "the scale must be greater than zero".to_owned(),
         EditError::Fade => "a fade cannot be negative".to_owned(),
         EditError::Volume => "the volume must be zero or more".to_owned(),
+        EditError::Normalize => {
+            "the loudness target is outside -40 to -5 LUFS, or the gain is past 30 dB".to_owned()
+        }
+        EditError::Voice => {
+            "that voice is not one the app offers, or its amount is outside 0 to 1".to_owned()
+        }
+        EditError::SoundTarget => "a title, sticker, effect or filter has no sound".to_owned(),
+        EditError::VoiceTarget => {
+            "change a compound clip's voice on the clips inside it".to_owned()
+        }
         EditError::Opacity => "the opacity must be from zero to one".to_owned(),
         EditError::MoveBlur => "the move blur must be from zero to four frames".to_owned(),
         EditError::MoveBlurTarget => "a sound or an effect has no picture to blur".to_owned(),

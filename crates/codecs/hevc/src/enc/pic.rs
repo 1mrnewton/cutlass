@@ -46,16 +46,6 @@ impl Planes {
         if c == 0 { self.h } else { self.h / 2 }
     }
 
-    /// Copy a `w`×`h` block at (`x`, `y`) of plane `c` out to `dst`, rows
-    /// `w` apart.
-    pub fn read(&self, c: usize, (x, y): (usize, usize), (w, h): (usize, usize), dst: &mut [u8]) {
-        let stride = self.stride(c);
-        let plane = self.plane(c);
-        for row in 0..h {
-            dst[row * w..row * w + w].copy_from_slice(&plane[(y + row) * stride + x..][..w]);
-        }
-    }
-
     /// Write a `w`×`h` block from `src` (rows `w` apart) at (`x`, `y`).
     pub fn write(&mut self, c: usize, (x, y): (usize, usize), (w, h): (usize, usize), src: &[u8]) {
         let stride = self.stride(c);
@@ -148,10 +138,6 @@ impl Maps {
         }
     }
 
-    pub fn clear(&mut self) {
-        self.info.fill(Info::default());
-    }
-
     #[inline]
     pub fn at(&self, x: usize, y: usize) -> &Info {
         &self.info[(y >> 2) * self.w4 + (x >> 2)]
@@ -164,23 +150,6 @@ impl Maps {
         let h4 = (h >> 2).min(self.h4.saturating_sub(y4));
         for row in y4..y4 + h4 {
             self.info[row * self.w4 + x4..][..w4].fill(info);
-        }
-    }
-
-    /// Change the blocks of an area in place.
-    pub fn update(
-        &mut self,
-        (x, y): (usize, usize),
-        (w, h): (usize, usize),
-        mut f: impl FnMut(&mut Info),
-    ) {
-        let (x4, y4) = (x >> 2, y >> 2);
-        let w4 = (w >> 2).min(self.w4 - x4);
-        let h4 = (h >> 2).min(self.h4.saturating_sub(y4));
-        for row in y4..y4 + h4 {
-            for cell in &mut self.info[row * self.w4 + x4..][..w4] {
-                f(cell);
-            }
         }
     }
 

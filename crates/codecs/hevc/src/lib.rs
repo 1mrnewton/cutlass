@@ -60,4 +60,5 @@ mod slice;
 mod transform;
 
 pub use dec::{HevcDecoder, HevcPicture, register_decoders};
+pub use enc::{HevcEncoder, register_encoders};
 pub use sei::PicTiming;

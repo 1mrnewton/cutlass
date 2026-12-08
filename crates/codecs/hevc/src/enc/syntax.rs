@@ -128,17 +128,6 @@ pub fn mpm(maps: &Maps, (x, y): (usize, usize), log2_ctb: u32) -> [u8; 3] {
     }
 }
 
-/// The bins of `intra_chroma_pred_mode` 4 select the luma mode; 0 to 3
-/// select planar, vertical, horizontal and DC, or mode 34 in place of
-/// the one equal to the luma mode.
-pub fn chroma_mode(code: u8, luma: u8) -> u8 {
-    if code == 4 {
-        return luma;
-    }
-    let mode = [0u8, 26, 10, 1][usize::from(code)];
-    if mode == luma { 34 } else { mode }
-}
-
 /// One coding unit (its `split_cu_flag` written by the caller).
 pub fn coding_unit<B: Bins>(b: &mut B, s: &SliceInfo, maps: &Maps, cu: &Cu, log2_ctb: u32) {
     let (x, y) = (cu.x, cu.y);

@@ -51,7 +51,7 @@ pub fn ssd(a: Block<'_>, b: Block<'_>, w: usize, h: usize) -> u64 {
 
 /// SATD of one 8×8 difference block, halved as x264 and HM scale it.
 fn hadamard8(d: &mut [i32; 64]) -> u32 {
-    for row in d.chunks_exact_mut(8) {
+    for row in d.as_chunks_mut::<8>().0 {
         let mut t = [0i32; 8];
         for i in 0..4 {
             t[i] = row[i] + row[i + 4];
@@ -88,7 +88,7 @@ fn hadamard8(d: &mut [i32; 64]) -> u32 {
 }
 
 fn hadamard4(d: &mut [i32; 16]) -> u32 {
-    for row in d.chunks_exact_mut(4) {
+    for row in d.as_chunks_mut::<4>().0 {
         let (a, b) = (row[0] + row[2], row[0] - row[2]);
         let (c, e) = (row[1] + row[3], row[1] - row[3]);
         row[0] = a + c;
@@ -111,7 +111,7 @@ fn hadamard4(d: &mut [i32; 16]) -> u32 {
 /// SATD over 8×8 tiles, or 4×4 tiles when an edge is 4.
 pub fn satd(a: Block<'_>, b: Block<'_>, w: usize, h: usize) -> u32 {
     let mut sum = 0;
-    if w % 8 == 0 && h % 8 == 0 {
+    if w.is_multiple_of(8) && h.is_multiple_of(8) {
         for by in (0..h).step_by(8) {
             for bx in (0..w).step_by(8) {
                 let mut d = [0i32; 64];

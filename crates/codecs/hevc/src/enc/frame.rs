@@ -283,7 +283,8 @@ impl<'a> Picture<'a> {
             pu,
             qp: self.qp as i8,
         };
-        if cu.log2 == 6 {
+        // A 64×64 unit has four transform units, or none when skipped.
+        if cu.log2 == 6 && !cu.tus.is_empty() {
             for (i, tu) in cu.tus.iter().enumerate() {
                 let (dx, dy) = ((i & 1) * 32, (i >> 1) * 32);
                 let id = self.next_id;
@@ -323,7 +324,7 @@ impl<'a> Picture<'a> {
         est: &Estimator,
     ) -> Option<Leaf> {
         let mut best: Option<Leaf> = None;
-        let mut keep = |cand: Option<Leaf>, best: &mut Option<Leaf>| {
+        let keep = |cand: Option<Leaf>, best: &mut Option<Leaf>| {
             if let Some(c) = cand
                 && best.as_ref().is_none_or(|b| c.cost < b.cost)
             {
@@ -621,7 +622,7 @@ impl<'a> Picture<'a> {
         }
         merge_scores.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut best: Option<Leaf> = None;
-        let mut consider = |leaf: Leaf, best: &mut Option<Leaf>| {
+        let consider = |leaf: Leaf, best: &mut Option<Leaf>| {
             if best.as_ref().is_none_or(|b| leaf.cost < b.cost) {
                 *best = Some(leaf);
             }

@@ -54,22 +54,12 @@ impl BitWriter {
         self.ue(code);
     }
 
-    pub fn aligned(&self) -> bool {
-        self.used == 0
-    }
-
     /// `rbsp_trailing_bits()`: a one, then zeros to the byte boundary.
     pub fn trailing(&mut self) {
         self.bit(true);
         while self.used != 0 {
             self.bit(false);
         }
-    }
-
-    /// Whole bytes appended at a byte boundary.
-    pub fn bytes(&mut self, data: &[u8]) {
-        debug_assert!(self.aligned());
-        self.bytes.extend_from_slice(data);
     }
 
     pub fn finish(mut self) -> Vec<u8> {

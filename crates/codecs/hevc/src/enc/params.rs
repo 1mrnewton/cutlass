@@ -62,16 +62,6 @@ pub struct Seq {
     pub max_th_depth_inter: u32,
 }
 
-impl Seq {
-    pub fn ctb_cols(&self) -> u32 {
-        self.width.div_ceil(1 << self.log2_ctb)
-    }
-
-    pub fn ctb_rows(&self) -> u32 {
-        self.height.div_ceil(1 << self.log2_ctb)
-    }
-}
-
 /// `profile_tier_level(1, 0)`: Main profile, Main tier, progressive frames.
 fn profile_tier_level(w: &mut BitWriter, level_idc: u8) {
     w.u(2, 0); // general_profile_space
@@ -338,7 +328,7 @@ pub fn hvcc(seq: &Seq, vps: &[u8], sps: &[u8], pps: &[u8]) -> Vec<u8> {
     out.extend_from_slice(&[0, 0]); // avgFrameRate
     // constantFrameRate 0, numTemporalLayers 1, temporalIdNested 1,
     // lengthSizeMinusOne 3.
-    out.push(0b00_001_1_11);
+    out.push(0b0000_1111);
     out.push(3);
     for (kind, nal) in [(VPS, vps), (SPS, sps), (PPS, pps)] {
         out.push(0x80 | kind);

@@ -18,8 +18,6 @@ pub trait Bins {
     /// The low `n` bits of `value` as bypass bins, most significant first.
     fn bypass_bits(&mut self, value: u32, n: u32);
     fn terminate(&mut self, bin: bool);
-    fn contexts(&self) -> &Contexts;
-    fn contexts_mut(&mut self) -> &mut Contexts;
 }
 
 /// The cost in fractional bits of each bin value by context state
@@ -87,14 +85,6 @@ impl Bins for Estimator {
         // a one ends the slice.
         self.bits += if bin { 7 * ONE_BIT } else { 0 };
     }
-
-    fn contexts(&self) -> &Contexts {
-        &self.ctx
-    }
-
-    fn contexts_mut(&mut self) -> &mut Contexts {
-        &mut self.ctx
-    }
 }
 
 /// The arithmetic coder.
@@ -119,11 +109,6 @@ impl Writer {
             buffered_count: 0,
             out: Vec::new(),
         }
-    }
-
-    /// Bytes written so far, the pending ones not counted.
-    pub fn len(&self) -> usize {
-        self.out.len()
     }
 
     #[inline(always)]
@@ -268,14 +253,6 @@ impl Bins for Writer {
         }
         self.test_and_write();
     }
-
-    fn contexts(&self) -> &Contexts {
-        &self.ctx
-    }
-
-    fn contexts_mut(&mut self) -> &mut Contexts {
-        &mut self.ctx
-    }
 }
 
 #[cfg(test)]
@@ -326,8 +303,15 @@ mod tests {
 
     #[test]
     fn the_decoder_reads_what_the_writer_wrote() {
-        for seed in 0..40u64 {
-            let ops = script(seed, 200 + seed as usize * 97);
+        for seed in 0..400u64 {
+            let ops = script(
+                seed,
+                if seed < 200 {
+                    seed as usize / 4
+                } else {
+                    200 + seed as usize * 97
+                },
+            );
             let ctx = init_contexts(1, 30);
             let mut w = Writer::new(ctx);
             for &op in &ops {

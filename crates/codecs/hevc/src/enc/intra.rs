@@ -91,8 +91,7 @@ mod tests {
                 recon.y[y * 64 + x] = (y * 3) as u8;
             }
         }
-        let mut maps = Maps::new(64, 64, 6);
-        maps.clear();
+        let maps = Maps::new(64, 64, 6);
         let r = refs(&recon, &maps, 0, (8, 0), 8);
         let mut out = [0u8; 64];
         predict(&r, 0, 10, &mut out);

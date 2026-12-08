@@ -73,8 +73,11 @@ fn check(enc: &HevcEncoder, packets: &[Packet], w: usize, h: usize, annex_b: boo
     }
     let mut dec = HevcDecoder::open_with_threads(&params, 1).unwrap();
     let mut out = Vec::new();
-    for p in packets {
-        out.extend(VideoDecoder::push(&mut dec, p).unwrap());
+    for (i, p) in packets.iter().enumerate() {
+        match VideoDecoder::push(&mut dec, p) {
+            Ok(o) => out.extend(o),
+            Err(e) => panic!("packet {i}: {e:?}"),
+        }
     }
     out.extend(VideoDecoder::drain(&mut dec).unwrap());
     assert_eq!(out.len(), enc.recons.len());
@@ -130,5 +133,27 @@ fn a_size_off_the_block_grid_is_cropped() {
     let params = CodecParams::video(CodecId::Hevc, w as u32, h as u32);
     let mut enc = HevcEncoder::open(&params).unwrap();
     let packets = encode(&mut enc, 5, w, h, false);
+    check(&enc, &packets, w, h, false);
+}
+
+#[test]
+fn still_pictures_skip_whole_coding_tree_blocks() {
+    // A still scene codes 64×64 skipped units, whose neighbours read
+    // their skip flag and motion.
+    let (w, h) = (192, 128);
+    let params = CodecParams::video(CodecId::Hevc, w as u32, h as u32);
+    let mut enc = HevcEncoder::open(&params).unwrap();
+    let mut packets = Vec::new();
+    for t in 0..6 {
+        let input = VideoInput {
+            picture: scene(w, h, 0),
+            pts: t,
+            duration: 1,
+            timescale: 30,
+            force_keyframe: false,
+        };
+        packets.extend(enc.push(&input).unwrap());
+    }
+    packets.extend(enc.drain().unwrap());
     check(&enc, &packets, w, h, false);
 }

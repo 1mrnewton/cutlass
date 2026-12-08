@@ -194,6 +194,33 @@ impl Weights {
             .collect();
         Self { tensors }
     }
+
+    /// As [`Weights::under`], but moving those tensors out and keeping
+    /// the others here: a large model is built a part at a time and each
+    /// part's weights are let go as it is, without a second copy of the
+    /// file's values in memory. An empty prefix takes everything.
+    #[must_use]
+    pub fn split_under(&mut self, prefix: &str) -> Self {
+        if prefix.is_empty() {
+            return std::mem::take(self);
+        }
+        let names: Vec<String> = self
+            .tensors
+            .keys()
+            .filter(|name| {
+                name.strip_prefix(prefix)
+                    .is_some_and(|rest| rest.starts_with('.'))
+            })
+            .cloned()
+            .collect();
+        let mut tensors = BTreeMap::new();
+        for name in names {
+            if let Some(stored) = self.tensors.remove(&name) {
+                tensors.insert(name[prefix.len() + 1..].to_owned(), stored);
+            }
+        }
+        Self { tensors }
+    }
 }
 
 /// How a tensor's elements are stored.
@@ -529,5 +556,17 @@ mod tests {
         let under = weights.clone().under("params");
         assert_eq!(under.names().collect::<Vec<_>>(), ["a", "b.c"]);
         assert_eq!(weights.clone().under(""), weights);
+        // Split out, the same tensors move and the others stay.
+        let mut rest = weights.clone();
+        assert_eq!(rest.split_under("params"), under);
+        assert!(rest.names().all(|name| !name.starts_with("params.")));
+        assert_eq!(
+            rest.names().count() + under.names().count(),
+            weights.names().count()
+        );
+        assert_eq!(rest.split_under("params").names().count(), 0);
+        let mut all = weights.clone();
+        assert_eq!(all.split_under(""), weights);
+        assert_eq!(all.names().count(), 0);
     }
 }

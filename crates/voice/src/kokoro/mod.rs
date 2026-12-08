@@ -219,8 +219,7 @@ impl Kokoro {
     ///
     /// [`VoiceError::Model`] when the file is not Kokoro's.
     pub fn load(path: &Path) -> Result<Self, VoiceError> {
-        let weights = Weights::read(path)?;
-        Ok(Self::new(&weights)?)
+        Ok(Self::new(Weights::read(path)?)?)
     }
 
     /// From weights read from Kokoro's checkpoint: a dictionary of `bert`,
@@ -230,8 +229,11 @@ impl Kokoro {
     /// # Errors
     ///
     /// [`MlError::File`] when a weight is missing or the wrong shape.
-    pub fn new(weights: &Weights) -> Result<Self, MlError> {
-        let part = |name: &str| weights.clone().under(&format!("{name}.module"));
+    pub fn new(mut weights: Weights) -> Result<Self, MlError> {
+        // Each part's weights leave the file's as it is built and are let
+        // go after it, so the file's values are never in memory twice
+        // over: copying them for every part took 1.5 GB to load 327 MB.
+        let mut part = |name: &str| weights.split_under(&format!("{name}.module"));
         Ok(Self {
             bert: Albert::load(&part("bert"), TOKENS)?,
             bert_encoder: plain_linear(&part("bert_encoder"), HIDDEN, BERT)?,

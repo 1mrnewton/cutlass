@@ -121,7 +121,7 @@ private fun PickSlider(name: String, current: Double, send: (Double) -> Unit) {
 
 /** A picking job under way in a panel: its share and a Stop. The screen stays on meanwhile. */
 @Composable
-private fun PicksProgress(model: EditorModel, work: PicksWork) {
+internal fun PicksProgress(model: EditorModel, work: PicksWork) {
     val view = LocalView.current
     DisposableEffect(view) {
         view.keepScreenOn = true

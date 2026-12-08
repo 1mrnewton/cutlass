@@ -298,6 +298,7 @@ class EditorModel(project: String, private val scope: CoroutineScope) {
                 reload()
                 // A surface laid out while the project opened is shown on now.
                 tellView()
+                findMissingFaces()
             }.onFailure { show(it) }
             isOpening = false
         }

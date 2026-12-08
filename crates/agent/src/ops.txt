@@ -113,6 +113,15 @@ set_matte: Show a clip only where another picture clip of the same timeline (sou
 set_volume: Set a clip's gain, 0 or more; 1 is as recorded, 0 is silent, above 1 louder.
 {"op":"set_volume","segment_id":"a","volume":0.5}
 
+set_normalize: Store the loudness a sound or picture clip was brought to: normalize has target (LUFS, -40 to -5; -14 for online video, -16 podcasts, -23 broadcast) and gain_db (the gain that brings the clip there, up to 30 dB either way), and plays under the clip's volume; null takes it off. It stores the gain it is given and measures nothing, so to bring clips to a loudness use the audio.normalize tool, which measures each clip and sends this. Refused on a title, sticker, effect or filter clip.
+{"op":"set_normalize","segment_id":"a","normalize":{"target":-14.0,"gain_db":4.5}}
+
+set_fill_channel: Play one side of a stereo clip's sound in both ears: side left or right; null plays each side where it is. A mono clip is already in both. Refused on a title, sticker, effect or filter clip.
+{"op":"set_fill_channel","segment_id":"a","side":"left"}
+
+set_voice: Change a clip's voice: voice has id and amount (0 to 1, default 1, the voice as designed); null is the original voice. Filters: deep, high, echo, bass_boost, full_voice, studio, radio, phone, megaphone, hall, church, underwater, whisper, robot, glitch, low_battery, left_ear, right_ear, no_bass, crisp, bleep. Characters: chipmunk, giant, elf, robot_character, alien, monster, announcer, narrator, child, elder, villain, ghost, doll, kitten. Pitch moves without the speed changing and the voice is about 20 ms late; an id this build does not know plays the sound as it is. Refused on a title, sticker, effect or filter clip, and on a compound clip (change the clips inside it).
+{"op":"set_voice","segment_id":"a","voice":{"id":"radio","amount":0.8}}
+
 set_fade: Fade a clip's sound in and out over fade_in and fade_out microseconds (0 for none, negative refused); fade_id (optional) names the new fade material when the clip has none, else it is <clip id>-fade.
 {"op":"set_fade","segment_id":"a","fade_id":"a-fade","fade_in":500000,"fade_out":1000000}
 

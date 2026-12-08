@@ -21,12 +21,12 @@ struct Node {
     symbol: i32,
 }
 
-struct Tree {
+pub(crate) struct Tree {
     nodes: Vec<Node>,
 }
 
 impl Tree {
-    fn read(&self, bits: &mut BitReader<'_>) -> Result<usize, CodecError> {
+    pub(crate) fn read(&self, bits: &mut BitReader<'_>) -> Result<usize, CodecError> {
         let mut node = 0usize;
         loop {
             if self.nodes[node].symbol >= 0 {
@@ -45,7 +45,7 @@ impl Tree {
     }
 }
 
-fn build(codes: &[u32], lens: &[u8]) -> Result<Tree, CodecError> {
+pub(crate) fn build(codes: &[u32], lens: &[u8]) -> Result<Tree, CodecError> {
     let mut nodes = vec![Node {
         child: [-1, -1],
         symbol: -1,

@@ -908,6 +908,124 @@ fn build_model(settings: &Settings, notes: &str) -> Result<AnyModel, String> {
     }
 }
 
+/// How long a local model may take over one batch of captions before the
+/// translation gives up on it.
+const TRANSLATE_WITHIN: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// How long the local runner has to list its models before a translation.
+const REACH_WITHIN: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// What Translate says of the model it will use, read from `settings` alone
+/// with no request: where the captions go, or, when no model is set up,
+/// how to set one up.
+pub fn translator_note(settings: &Settings) -> Result<String, String> {
+    note_with_key(settings, &cloud_key(settings))
+}
+
+/// The cloud model's key while the cloud model is on; empty otherwise, so
+/// the keys file is read only when it is needed.
+fn cloud_key(settings: &Settings) -> String {
+    if chosen_model(settings) != Chosen::Cloud {
+        return String::new();
+    }
+    crate::cloud::key(&crate::cloud::keys_file(), &settings.model.cloud_provider)
+}
+
+/// [`translator_note`] with the cloud model's `key`.
+fn note_with_key(settings: &Settings, key: &str) -> Result<String, String> {
+    let model = &settings.model;
+    match chosen_model(settings) {
+        Chosen::Neither => Err(
+            "Translate uses the assistant's model, and both are off. Turn on the local model (such as Ollama) or the cloud model with your own key in Settings › Assistant."
+                .to_owned(),
+        ),
+        Chosen::Local if model.local_name.trim().is_empty() => Err(
+            "Name the local model in Settings › Assistant first: Translate uses the assistant's model."
+                .to_owned(),
+        ),
+        Chosen::Local => Ok(format!(
+            "Translated by {} on this machine. The captions stay on this computer.",
+            model.local_name.trim()
+        )),
+        Chosen::Cloud => {
+            if key.trim().is_empty() {
+                return Err(
+                    "The cloud model has no key yet. Paste yours in Settings › Assistant, or turn the cloud model off to translate on this machine."
+                        .to_owned(),
+                );
+            }
+            if model.cloud_name.trim().is_empty() {
+                return Err("Name the cloud model in Settings › Assistant first.".to_owned());
+            }
+            Ok(format!(
+                "Translated by {} in the cloud: the captions' words are sent to {} with your key and leave this computer.",
+                model.cloud_name.trim(),
+                cloud_host(settings)
+            ))
+        }
+    }
+}
+
+/// Who the cloud model's requests go to, for the user to read.
+fn cloud_host(settings: &Settings) -> String {
+    let model = &settings.model;
+    if model.cloud_provider != cutlass_settings::ModelChoice::OPENAI {
+        return "Anthropic".to_owned();
+    }
+    let url = model.cloud_url.trim();
+    if url.is_empty() {
+        return "OpenAI".to_owned();
+    }
+    url.strip_prefix("https://")
+        .and_then(|rest| rest.split('/').next())
+        .unwrap_or(url)
+        .to_owned()
+}
+
+/// The assistant's model as `settings` choose it, told to translate
+/// captions and given no tools. A local runner is asked first whether it
+/// is there and has the model, so a missing one says how to fix it at once.
+/// The caller runs this off the window's thread.
+pub fn caption_translator(settings: &Settings) -> Result<Box<dyn Model + Send>, String> {
+    let key = cloud_key(settings);
+    note_with_key(settings, &key)?;
+    let prompt = cutlass_agent::TRANSLATE_PROMPT;
+    match chosen_model(settings) {
+        Chosen::Cloud => {
+            let model = crate::cloud::model(settings, &key, "")?.with_system(prompt);
+            Ok(Box::new(CloudModel::from_settings(settings, model)))
+        }
+        Chosen::Local => {
+            let transport =
+                LoopbackHttp::new(&settings.model.local_url).map_err(|error| error.to_string())?;
+            let name = settings.model.local_name.trim();
+            let listed = transport
+                .clone()
+                .with_timeout(REACH_WITHIN)
+                .models()
+                .map_err(|error| error.to_string())?;
+            if !has_model(&listed, name) {
+                return Err(format!(
+                    "The local model runner has no {name}. Download it there (for Ollama, ollama pull {name}), or pick one it has with Find models in Settings › Assistant."
+                ));
+            }
+            Ok(Box::new(
+                ChatModel::new(transport.with_timeout(TRANSLATE_WITHIN), name).with_system(prompt),
+            ))
+        }
+        Chosen::Neither => Err("Both models are off.".to_owned()),
+    }
+}
+
+/// The runner lists `name`, or `name` is a model it lists under its
+/// latest tag. A runner that lists nothing is taken at its word later.
+fn has_model(listed: &[String], name: &str) -> bool {
+    listed.is_empty()
+        || listed
+            .iter()
+            .any(|model| model == name || *model == format!("{name}:latest"))
+}
+
 /// The model a turn runs on.
 enum AnyModel {
     Local(ChatModel<LoopbackHttp>),
@@ -1088,6 +1206,79 @@ mod tests {
 
     use super::{Assistant, Entry};
     use crate::shell::Shell;
+
+    #[test]
+    fn translate_says_where_the_captions_go_or_how_to_set_a_model_up() {
+        use cutlass_settings::{ModelChoice, Settings};
+        let mut settings = Settings::default();
+        let local = super::note_with_key(&settings, "").unwrap();
+        assert!(local.contains(&settings.model.local_name), "{local}");
+        assert!(local.contains("stay on this computer"), "{local}");
+        settings.model.local_name = " ".to_owned();
+        assert!(
+            super::note_with_key(&settings, "")
+                .unwrap_err()
+                .contains("Name the local model")
+        );
+        settings.model.local = false;
+        let off = super::note_with_key(&settings, "").unwrap_err();
+        assert!(
+            off.contains("both are off") && off.contains("Settings › Assistant"),
+            "{off}"
+        );
+        // The cloud model: the user is told the words leave, and to whom.
+        settings.model.cloud = true;
+        let keyless = super::note_with_key(&settings, " ").unwrap_err();
+        assert!(keyless.contains("no key"), "{keyless}");
+        let claude = super::note_with_key(&settings, "sk-test").unwrap();
+        assert!(
+            claude.contains("sent to Anthropic") && claude.contains("leave this computer"),
+            "{claude}"
+        );
+        settings.model.cloud_provider = ModelChoice::OPENAI.to_owned();
+        assert!(
+            super::note_with_key(&settings, "k")
+                .unwrap()
+                .contains("sent to OpenAI")
+        );
+        settings.model.cloud_url = "https://router.example.com/v1/chat/completions".to_owned();
+        let routed = super::note_with_key(&settings, "k").unwrap();
+        assert!(routed.contains("sent to router.example.com"), "{routed}");
+        settings.model.cloud_name.clear();
+        assert!(
+            super::note_with_key(&settings, "k")
+                .unwrap_err()
+                .contains("Name the cloud model")
+        );
+    }
+
+    #[test]
+    fn a_local_runner_must_list_the_model_unless_it_lists_none() {
+        let listed = ["qwen2.5:7b".to_owned(), "llama3:latest".to_owned()];
+        assert!(super::has_model(&listed, "qwen2.5:7b"));
+        assert!(super::has_model(&listed, "llama3"));
+        assert!(!super::has_model(&listed, "qwen2.5"));
+        assert!(super::has_model(&[], "anything"));
+    }
+
+    #[test]
+    fn a_local_runner_that_is_not_there_is_named_before_any_caption_is_sent() {
+        // A port nothing listens on.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut settings = cutlass_settings::Settings::default();
+        settings.model.local_url = format!("http://127.0.0.1:{port}/v1/chat/completions");
+        let error = super::caption_translator(&settings).err().unwrap();
+        assert!(error.contains("no local model answered"), "{error}");
+        assert!(error.contains("Ollama"), "{error}");
+        // A runner on another machine is refused: this path stays local.
+        settings.model.local_url = "http://example.com/v1/chat/completions".to_owned();
+        let error = super::caption_translator(&settings).err().unwrap();
+        assert!(error.contains("this machine"), "{error}");
+    }
 
     fn shell_with_project(name: &str) -> (Shell, std::path::PathBuf) {
         let path =

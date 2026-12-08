@@ -597,7 +597,7 @@ fn caption_list(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
 /// What the Captions list's "?" says.
 const CAPTION_LIST_HELP: &str = "Search shows the captions that say it. Replace swaps what the \
 search finds in every caption, as one undo step. Re-run hears the clip a caption was heard from \
-again and keeps its look. Translate puts the captions, in another language, on a new lane with \
+again and keeps its look; on a translated lane it translates the new words too. Translate puts the captions, in another language, on a new lane with \
 the same times and look, using the assistant's model. Click a line to type over it; + adds a caption after it.";
 
 /// The Captions list's replace row opens under the search.

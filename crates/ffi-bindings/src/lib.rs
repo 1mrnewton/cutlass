@@ -376,7 +376,6 @@ pub fn transition_choices() -> Vec<TransitionChoice> {
             id: item.id,
             name: item.name,
             category: item.category,
-            preview: item.preview,
         })
         .collect()
 }
@@ -1009,29 +1008,26 @@ impl From<cutlass_ffi::PhoneStage> for Stage {
     }
 }
 
-/// An effect the picker shows. `id` is what `add_effect` takes; `preview`
-/// is the file name of its looping preview video in the app bundle, empty
-/// for your own.
+/// An effect the picker shows. `id` is what `add_effect` takes, and what
+/// `draw_tiles` draws its playing tile from; your own have no tile.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct EffectChoice {
     pub id: String,
     pub name: String,
-    pub preview: String,
     /// Its shelf category; "Yours" for your own.
     pub category: String,
     /// Saved with "Save as preset"; it can be deleted.
     pub mine: bool,
 }
 
-/// A transition the shelf shows. `id` is what `set_transition` takes;
-/// `preview` is the file name of its looping preview video in the app.
+/// A transition the shelf shows. `id` is what `set_transition` takes, and
+/// what `draw_tiles` draws its playing tile from.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct TransitionChoice {
     pub id: String,
     pub name: String,
     /// The shelf tab it sits under.
     pub category: String,
-    pub preview: String,
 }
 
 /// A cut between two touching clips on the main row, and its transition.
@@ -1627,7 +1623,39 @@ pub fn start(root: String) -> Result<(), EditorError> {
     })?;
     cutlass_ffi::guard_gpu_pipelines(&home.gpu_checks());
     cutlass_ffi::warm_up_gpu();
+    // The pickers' tiles are drawn live: build what they need early, on a
+    // thread of its own, so a picker opens with its tiles ready.
+    let _ = std::thread::Builder::new()
+        .name("warm tiles".to_owned())
+        .spawn(cutlass_ffi::warm_tiles);
     Ok(())
+}
+
+/// The pixels on a side of a picker tile [`draw_tiles`] draws.
+#[uniffi::export]
+#[must_use]
+pub fn tile_side() -> u32 {
+    cutlass_ffi::TILE_SIDE
+}
+
+/// Each picker tile of `ids` (effect ids from the effects picker, card ids
+/// from the transitions picker) as it shows after playing for
+/// `elapsed_us`: opaque RGBA, [`tile_side`] square, top row first; empty
+/// for one with no picture. It waits for the GPU: call it off the main
+/// thread.
+#[uniffi::export]
+#[must_use]
+pub fn draw_tiles(ids: Vec<String>, elapsed_us: i64) -> Vec<Vec<u8>> {
+    cutlass_ffi::draw_tiles(&ids, Micros(elapsed_us))
+}
+
+/// Draw every bundled effect's card live on this device's GPU, and play
+/// grids of them at the preview rate, and say what it cost, one
+/// `PREVIEWBENCH` line each. It waits for the GPU: call it off the main
+/// thread.
+#[uniffi::export]
+pub fn bench_live_previews() -> String {
+    cutlass_ffi::bench_live_previews()
 }
 
 /// A step of getting or using the speech model.

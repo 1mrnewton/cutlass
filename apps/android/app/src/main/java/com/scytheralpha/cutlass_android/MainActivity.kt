@@ -67,6 +67,7 @@ class MainActivity : ComponentActivity() {
             setAiDevice(aiDeviceName)
             GapsBenchB.read(this, intent)
             GapsBenchB.run()
+            PreviewBench.run(intent)
         } catch (error: Exception) {
             Log.e("cutlass", error.message ?: "start failed")
         }

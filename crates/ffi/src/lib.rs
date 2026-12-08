@@ -39,6 +39,7 @@ mod picks;
 mod place;
 mod player;
 mod preview;
+mod preview_bench;
 mod project;
 mod screen;
 mod shape;
@@ -51,6 +52,7 @@ mod strip;
 mod template;
 mod text;
 mod text_catalog;
+mod tile;
 mod timeline;
 pub mod timing;
 mod track;
@@ -142,6 +144,7 @@ pub use picks::{
 pub use place::{LARGEST_SCALE, PhonePlace, PlaceChange, SMALLEST_SCALE};
 pub use player::PhonePlayer;
 pub use preview::{Picture, Preview};
+pub use preview_bench::bench_live_previews;
 pub use project::Project;
 #[cfg(target_vendor = "apple")]
 pub use screen::LayerScreen;
@@ -170,6 +173,7 @@ pub use text_catalog::{
     PhoneCatalogItem, PhoneTextPreset, TextCatalog, text_catalog, text_catalog_categories,
     text_presets,
 };
+pub use tile::{TILE_SIDE, draw_tiles, warm_tiles};
 pub use timeline::{Drag, PhoneClip, PhoneLane, phone_lanes};
 pub use track::{PhoneFinding, PhoneFollowing, PhoneTrackStart, PhoneTracking, load_detector};
 pub use transition::{
@@ -2873,11 +2877,7 @@ mod tests {
 
         let shelf = crate::phone_transitions();
         assert!(shelf.len() > 20);
-        assert!(
-            shelf
-                .iter()
-                .all(|item| item.preview.starts_with("transition-"))
-        );
+        assert!(shelf.iter().all(|item| !item.name.is_empty()));
         assert!(!crate::phone_transition_categories().is_empty());
 
         let cuts = host.cuts();
@@ -3253,33 +3253,6 @@ mod tests {
         host.undo().unwrap();
         host.undo().unwrap();
         assert_eq!(host.text(&title), None);
-    }
-
-    #[test]
-    fn every_effect_has_its_preview_video_in_the_phone_app() {
-        let folder = crate::crate_dir().join("../../apps/ios/ios/EffectPreviews");
-        let effects = crate::phone_effects();
-        assert_eq!(effects.len(), cutlass_effects::bundled().len());
-        for effect in effects {
-            assert!(effect.id.starts_with("recipe/"), "{}", effect.id);
-            assert!(!effect.name.is_empty());
-            assert!(folder.join(&effect.preview).is_file(), "{}", effect.preview);
-        }
-    }
-
-    #[test]
-    fn every_transition_has_its_preview_video_in_the_phone_app() {
-        let folder =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/ios/ios/TransitionPreviews");
-        let transitions = crate::phone_transitions();
-        assert_eq!(transitions.len(), cutlass_editor::transition_offers().len());
-        for transition in transitions {
-            assert!(
-                folder.join(&transition.preview).is_file(),
-                "{}",
-                transition.preview
-            );
-        }
     }
 
     #[test]

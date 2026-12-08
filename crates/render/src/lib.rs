@@ -21,6 +21,8 @@
 
 mod blur;
 mod body;
+mod card;
+mod clock;
 mod colour;
 mod cross;
 mod cut;
@@ -33,6 +35,7 @@ mod layer;
 mod mix;
 mod on_use;
 mod package;
+mod picture;
 mod pool;
 mod relight;
 mod show;
@@ -41,18 +44,39 @@ mod target;
 mod transition;
 mod vector;
 
+pub use card::{CardScene, draw_effect_card, draw_transition_card, middle_square};
+pub use clock::GpuClock;
 pub use cut::Selected;
 pub use cutlass_decode::Surface;
 pub use cutlass_effects::{Block, Recipe, Step};
 pub use cutlass_gpu::{Affine, Placement, Projective};
 pub use guard::{guard_pipelines, pipelines_turned_off};
 pub use layer::{Layer, Plane, PlaneSource, Planes, Rgba};
+pub use picture::{Picture, Pixels};
 pub use relight::Relit;
 pub use show::fitted_rect;
 pub use target::Canvas;
 pub use wgpu;
 
 use std::fmt;
+
+/// Draws that go to the GPU together, from [`Renderer::batch`].
+pub struct Batch<'r> {
+    renderer: &'r Renderer,
+    encoder: wgpu::CommandEncoder,
+}
+
+impl Batch<'_> {
+    /// Clear `canvas` and draw `layers` into it, as [`Renderer::draw`] does.
+    ///
+    /// # Errors
+    /// When a layer's picture or size is refused.
+    pub fn draw(&mut self, canvas: &Canvas, layers: &[Layer<'_>]) -> Result<(), RenderError> {
+        let size = canvas.size();
+        self.renderer
+            .draw_into(&mut self.encoder, canvas.view(), size, layers, size)
+    }
+}
 
 /// Set in CI so a test that needs a GPU fails instead of skipping.
 pub const REQUIRE_GPU: &str = "CUTLASS_REQUIRE_GPU";
@@ -115,6 +139,14 @@ pub struct Renderer {
     /// refuses to set a view up when work arrives from another thread
     /// while it waits for the GPU to go idle.
     submitting: std::sync::Mutex<()>,
+    /// Held while a frame draws: its working textures come from the pool
+    /// and go back when it ends, so a frame drawn on another thread at the
+    /// same time would be handed the same ones.
+    framing: std::sync::Mutex<()>,
+    /// Whether an effect over a lone plain picture reads it in place, and a
+    /// last effect writes straight into the canvas, instead of copying in
+    /// and out. Off only in tests, to check both draw the same.
+    shortcuts: bool,
 }
 
 /// Imports a platform surface on `device` as two textures the layer shader
@@ -226,6 +258,8 @@ impl Renderer {
             pool,
             opened: None,
             submitting: std::sync::Mutex::new(()),
+            framing: std::sync::Mutex::new(()),
+            shortcuts: true,
         }
     }
 
@@ -291,15 +325,23 @@ impl Renderer {
         )?;
         // Ask for what this adapter has, not wgpu's desktop defaults: the iOS
         // simulator, for one, falls short of them and its device would not open.
+        // GPU timestamps when the adapter has them, for the benches' clock.
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("cutlass-render"),
             required_limits: adapter.limits(),
+            required_features: adapter.features() & clock::FEATURES,
             ..wgpu::DeviceDescriptor::default()
         }))
         .map_err(|error| RenderError::NoDevice(error.to_string()))?;
         let mut renderer = Self::new(device, queue);
         renderer.opened = Some((instance, adapter));
         Ok(renderer)
+    }
+
+    /// Turn the effect shortcuts off or on, to check they draw the same.
+    #[cfg(test)]
+    pub(crate) fn set_shortcuts(&mut self, on: bool) {
+        self.shortcuts = on;
     }
 
     /// A headless renderer for a test. `Ok(None)` means this machine has no
@@ -344,16 +386,7 @@ impl Renderer {
 
     /// Clear `canvas` to transparent and draw `layers` back to front.
     pub fn draw(&self, canvas: &Canvas, layers: &[Layer<'_>]) -> Result<(), RenderError> {
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("cutlass-render frame"),
-            });
-        let size = canvas.size();
-        self.draw_into(&mut encoder, canvas.view(), size, layers, size)?;
-        self.submit(encoder.finish());
-        self.pool.recycle();
-        Ok(())
+        self.batch(|batch| batch.draw(canvas, layers))
     }
 
     /// Clear `canvas` and draw `layers`, laid out for a `full` sized
@@ -365,6 +398,7 @@ impl Renderer {
         layers: &[Layer<'_>],
         full: (u32, u32),
     ) -> Result<(), RenderError> {
+        let _frame = self.frame();
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -399,6 +433,21 @@ impl Renderer {
             match layer {
                 Layer::Rgba(rgba, placement) => {
                     let uploaded = layer::Pipelines::upload_rgba(&self.pool, device, queue, rgba)?;
+                    bound.push(self.layers.bind(
+                        &self.pool,
+                        device,
+                        queue,
+                        &uploaded,
+                        fit(*placement),
+                    ));
+                }
+                Layer::Picture(picture, placement) => {
+                    let uploaded = layer::Pipelines::upload_pixels(
+                        &self.pool,
+                        device,
+                        queue,
+                        &Pixels::Kept(picture),
+                    )?;
                     bound.push(self.layers.bind(
                         &self.pool,
                         device,
@@ -610,7 +659,8 @@ impl Renderer {
                     outgoing,
                     incoming,
                 } => {
-                    let (outgoing, incoming, size) = self.two_sides(outgoing, incoming, full)?;
+                    let (outgoing, incoming, size) =
+                        self.two_sides(&(*outgoing).into(), &(*incoming).into(), full)?;
                     let canvas = Placement::canvas(size.0, size.1);
                     let uploaded = self.crossed(encoder, &outgoing, &incoming, crossing, size);
                     bound.push(
@@ -859,8 +909,28 @@ impl Renderer {
                     // run over, and that result is the bottom layer again.
                     // The steps leave their input as it was, so a masked
                     // effect keeps it as the picture outside the mask.
-                    let first = blur::scratch(&self.pool, device, size);
-                    Self::paint(&self.layers, encoder, &first, &bound);
+                    // A lone plain picture the canvas's size is read in
+                    // place: copying it first would change nothing.
+                    let sole = match bound.as_slice() {
+                        [only] if self.shortcuts => only
+                            .plain
+                            .as_ref()
+                            .filter(|(_, at)| *at == size)
+                            .map(|(view, _)| view.clone()),
+                        _ => None,
+                    };
+                    let first = sole.unwrap_or_else(|| {
+                        let first = blur::scratch(&self.pool, device, size);
+                        Self::paint(&self.layers, encoder, &first, &bound);
+                        first
+                    });
+                    // The last layer, unmasked, writes the canvas itself:
+                    // painting its result there would only copy it.
+                    let last = std::ptr::eq(layer, &layers[layers.len() - 1]);
+                    if self.shortcuts && last && mask.is_none() {
+                        effects.run_into(device, queue, encoder, &first, size, steps, target);
+                        return Ok(());
+                    }
                     let before = mask.map(|_| first.clone());
                     let mut result = effects.run(device, queue, encoder, &first, size, steps);
                     // A masked effect shows only inside its shape.
@@ -903,23 +973,23 @@ impl Renderer {
     /// shrunk onto the canvas.
     fn two_sides(
         &self,
-        outgoing: &Rgba<'_>,
-        incoming: &Rgba<'_>,
+        outgoing: &Pixels<'_>,
+        incoming: &Pixels<'_>,
         full: (u32, u32),
     ) -> Result<(layer::Uploaded, layer::Uploaded, (u32, u32)), RenderError> {
-        let whole = (outgoing.width, outgoing.height);
+        let whole = outgoing.size();
         for side in [outgoing, incoming] {
-            if (side.width, side.height) != whole || whole != full {
+            if side.size() != whole || whole != full {
                 return Err(RenderError::Size {
-                    width: side.width,
-                    height: side.height,
+                    width: side.size().0,
+                    height: side.size().1,
                 });
             }
         }
         let outgoing =
-            layer::Pipelines::upload_rgba(&self.pool, &self.device, &self.queue, outgoing)?;
+            layer::Pipelines::upload_pixels(&self.pool, &self.device, &self.queue, outgoing)?;
         let incoming =
-            layer::Pipelines::upload_rgba(&self.pool, &self.device, &self.queue, incoming)?;
+            layer::Pipelines::upload_pixels(&self.pool, &self.device, &self.queue, incoming)?;
         Ok((outgoing, incoming, whole))
     }
 
@@ -1044,6 +1114,22 @@ impl Renderer {
     /// The canvas as premultiplied RGBA bytes, row by row with no padding.
     pub fn read(&self, canvas: &Canvas) -> Result<Vec<u8>, RenderError> {
         canvas.read(&self.device, &|commands| self.submit(commands))
+    }
+
+    /// Every one of `canvases` as [`Renderer::read`] gives it, copied in one
+    /// pass and read after a single wait for the GPU.
+    ///
+    /// # Errors
+    /// When the GPU fails a copy or a buffer cannot be mapped.
+    pub fn read_all(&self, canvases: &[&Canvas]) -> Result<Vec<Vec<u8>>, RenderError> {
+        target::read_all(&self.device, &|commands| self.submit(commands), canvases)
+    }
+
+    /// Hold the frame lock: one frame draws at a time.
+    fn frame(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.framing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Send `commands` to the GPU, never while a view is being set up.

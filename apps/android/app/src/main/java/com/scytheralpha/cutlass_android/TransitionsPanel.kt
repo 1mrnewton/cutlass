@@ -110,6 +110,7 @@ fun TransitionsPanel(model: EditorModel, done: () -> Unit) {
     var seconds by remember { mutableDoubleStateOf((cut?.durationUs ?: 0) / 1e6) }
     LaunchedEffect(cut?.durationUs) { cut?.durationUs?.let { seconds = it / 1e6 } }
     val shown = remember(category) { transitionList.filter { it.category == category } }
+    val live = rememberLiveTiles()
     // Set by a tap, so the cut plays once the edit has landed, whether the
     // edit ran at once or was queued.
     var playCut by remember { mutableStateOf(false) }
@@ -176,7 +177,7 @@ fun TransitionsPanel(model: EditorModel, done: () -> Unit) {
                         description = transition.name,
                         chosen = cut?.transition == transition.id,
                         tap = { pick(transition.id) },
-                    ) { LoopingVideo(transition.preview, Modifier.size(60.dp)) }
+                    ) { LiveTile(transition.id, live, Modifier.size(60.dp)) }
                 }
             }
         }

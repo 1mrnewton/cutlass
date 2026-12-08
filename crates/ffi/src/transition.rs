@@ -1,4 +1,4 @@
-//! Transitions on the phone: the shelf with each one's preview video, the
+//! Transitions on the phone: the shelf, the
 //! cuts between touching clips on the main row, and the requests that put
 //! a blend on one, make it longer or shorter, copy it to every cut, or
 //! take it off.
@@ -14,14 +14,13 @@ use cutlass_session::Request;
 use crate::error::FfiError;
 
 /// A transition the shelf shows. `id` is what
-/// [`crate::PhoneHost::set_transition`] takes; `preview` is the file name
-/// of its looping preview video in the app bundle.
+/// [`crate::PhoneHost::set_transition`] takes, and [`crate::draw_tiles`]
+/// draws its playing tile from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PhoneTransition {
     pub id: String,
     pub name: String,
     pub category: String,
-    pub preview: String,
 }
 
 /// Every transition the app ships, in shelf order.
@@ -33,7 +32,6 @@ pub fn phone_transitions() -> Vec<PhoneTransition> {
             id: offer.card_id(),
             name: offer.name.to_owned(),
             category: offer.category.to_owned(),
-            preview: format!("transition-{}.mp4", offer.id),
         })
         .collect()
 }

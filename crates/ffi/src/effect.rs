@@ -1,5 +1,5 @@
-//! Effects on the phone: the bundled list with each one's preview video,
-//! and adding one at the playhead.
+//! Effects on the phone: the bundled list and your own, and adding one at
+//! the playhead.
 
 use std::path::PathBuf;
 
@@ -13,15 +13,12 @@ use crate::{FfiError, PhoneHost};
 pub const NEW_EFFECT_LENGTH: Micros = cutlass_editor::EFFECT_LENGTH;
 
 /// An effect the picker shows. `id` is what [`crate::PhoneHost::add_effect`]
-/// takes; `preview` is the file name of its looping preview video in the
-/// app bundle.
-/// Your own effects have no preview video: `preview` is empty and `mine`
-/// is set.
+/// takes, and [`crate::draw_tiles`] draws its playing tile from. Your own
+/// effects have `mine` set, and no tile.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PhoneEffect {
     pub id: String,
     pub name: String,
-    pub preview: String,
     /// Its shelf category; "Yours" for your own.
     pub category: String,
     pub mine: bool,
@@ -45,17 +42,9 @@ pub fn phone_effects_in(query: &str, category: &str) -> Vec<PhoneEffect> {
         })
         .map(|card| {
             let mine = cutlass_effects::is_mine(&card.effect_id);
-            let preview = if mine {
-                String::new()
-            } else {
-                cutlass_effects::recipe(&card.effect_id)
-                    .map(|recipe| format!("{}.mp4", recipe.id))
-                    .unwrap_or_default()
-            };
             PhoneEffect {
                 id: card.effect_id,
                 name: card.name,
-                preview,
                 category: card.category,
                 mine,
             }
@@ -251,7 +240,7 @@ mod tests {
                     .is_some_and(|recipe| !recipe.controls.is_empty())
             })
             .unwrap();
-        assert!(!effect.mine && !effect.preview.is_empty());
+        assert!(!effect.mine);
         let clip = host.add_effect(&effect.id, Micros(0)).unwrap();
 
         let controls = host.effect_controls(&clip, Micros(500_000)).unwrap();
@@ -284,7 +273,7 @@ mod tests {
             .iter()
             .find(|effect| effect.name == "My Phone Look")
             .unwrap();
-        assert!(mine.mine && mine.preview.is_empty());
+        assert!(mine.mine);
         assert!(phone_effect_categories().contains(&"Yours".to_owned()));
         assert!(
             phone_effects_in("phone lo", "")

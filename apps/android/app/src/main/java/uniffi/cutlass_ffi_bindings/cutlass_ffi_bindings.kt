@@ -783,6 +783,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_background_colors(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_bench_live_previews(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_clock(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_create_project(
@@ -796,6 +798,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_func_delete_template(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_download_speech_model(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_draw_tiles(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_duplicate_project(
     ): Int
@@ -856,6 +860,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_func_text_colors(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_text_style_ranges(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_tile_side(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_tool_bar(
     ): Int
@@ -1991,6 +1997,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_background_colors(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_bench_live_previews(uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_clock(`timeUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_create_project(`root`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2005,6 +2013,8 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_func_download_speech_model(`root`: RustBuffer.ByValue,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_func_draw_tiles(`ids`: RustBuffer.ByValue,`elapsedUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_duplicate_project(`root`: RustBuffer.ByValue,`project`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_effect_choices(uniffi_out_err: UniffiRustCallStatus, 
@@ -2065,6 +2075,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_text_style_ranges(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_tile_side(uniffi_out_err: UniffiRustCallStatus, 
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_fn_func_tool_bar(`bar`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_transition_categories(uniffi_out_err: UniffiRustCallStatus, 
@@ -2302,6 +2314,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_background_colors() and 0xFFFF) != 63200) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_bench_live_previews() and 0xFFFF) != 24905) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_clock() and 0xFFFF) != 41822) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2321,6 +2336,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_download_speech_model() and 0xFFFF) != 59676) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_draw_tiles() and 0xFFFF) != 24264) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_duplicate_project() and 0xFFFF) != 36546) {
@@ -2411,6 +2429,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_text_style_ranges() and 0xFFFF) != 50735) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_tile_side() and 0xFFFF) != 59523) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_tool_bar() and 0xFFFF) != 18374) {
@@ -12763,16 +12784,13 @@ public object FfiConverterTypeCut: FfiConverterRustBuffer<Cut> {
 
 
 /**
- * An effect the picker shows. `id` is what `add_effect` takes; `preview`
- * is the file name of its looping preview video in the app bundle, empty
- * for your own.
+ * An effect the picker shows. `id` is what `add_effect` takes, and what
+ * `draw_tiles` draws its playing tile from; your own have no tile.
  */
 data class EffectChoice (
     var `id`: kotlin.String
     , 
     var `name`: kotlin.String
-    , 
-    var `preview`: kotlin.String
     , 
     /**
      * Its shelf category; "Yours" for your own.
@@ -12802,7 +12820,6 @@ public object FfiConverterTypeEffectChoice: FfiConverterRustBuffer<EffectChoice>
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
             FfiConverterBoolean.read(buf),
         )
     }
@@ -12810,7 +12827,6 @@ public object FfiConverterTypeEffectChoice: FfiConverterRustBuffer<EffectChoice>
     override fun allocationSize(value: EffectChoice) = (
             FfiConverterString.allocationSize(value.`id`) +
             FfiConverterString.allocationSize(value.`name`) +
-            FfiConverterString.allocationSize(value.`preview`) +
             FfiConverterString.allocationSize(value.`category`) +
             FfiConverterBoolean.allocationSize(value.`mine`)
     )
@@ -12818,7 +12834,6 @@ public object FfiConverterTypeEffectChoice: FfiConverterRustBuffer<EffectChoice>
     override fun write(value: EffectChoice, buf: ByteBuffer) {
             FfiConverterString.write(value.`id`, buf)
             FfiConverterString.write(value.`name`, buf)
-            FfiConverterString.write(value.`preview`, buf)
             FfiConverterString.write(value.`category`, buf)
             FfiConverterBoolean.write(value.`mine`, buf)
     }
@@ -16053,8 +16068,8 @@ public object FfiConverterTypeToolItem: FfiConverterRustBuffer<ToolItem> {
 
 
 /**
- * A transition the shelf shows. `id` is what `set_transition` takes;
- * `preview` is the file name of its looping preview video in the app.
+ * A transition the shelf shows. `id` is what `set_transition` takes, and
+ * what `draw_tiles` draws its playing tile from.
  */
 data class TransitionChoice (
     var `id`: kotlin.String
@@ -16065,8 +16080,6 @@ data class TransitionChoice (
      * The shelf tab it sits under.
      */
     var `category`: kotlin.String
-    , 
-    var `preview`: kotlin.String
     
 ){
     
@@ -16086,22 +16099,19 @@ public object FfiConverterTypeTransitionChoice: FfiConverterRustBuffer<Transitio
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
         )
     }
 
     override fun allocationSize(value: TransitionChoice) = (
             FfiConverterString.allocationSize(value.`id`) +
             FfiConverterString.allocationSize(value.`name`) +
-            FfiConverterString.allocationSize(value.`category`) +
-            FfiConverterString.allocationSize(value.`preview`)
+            FfiConverterString.allocationSize(value.`category`)
     )
 
     override fun write(value: TransitionChoice, buf: ByteBuffer) {
             FfiConverterString.write(value.`id`, buf)
             FfiConverterString.write(value.`name`, buf)
             FfiConverterString.write(value.`category`, buf)
-            FfiConverterString.write(value.`preview`, buf)
     }
 }
 
@@ -19290,6 +19300,34 @@ public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.Str
 /**
  * @suppress
  */
+public object FfiConverterSequenceByteArray: FfiConverterRustBuffer<List<kotlin.ByteArray>> {
+    override fun read(buf: ByteBuffer): List<kotlin.ByteArray> {
+        val len = buf.getInt()
+        return List<kotlin.ByteArray>(len) {
+            FfiConverterByteArray.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<kotlin.ByteArray>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterByteArray.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<kotlin.ByteArray>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterByteArray.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeAdjustSlider: FfiConverterRustBuffer<List<AdjustSlider>> {
     override fun read(buf: ByteBuffer): List<AdjustSlider> {
         val len = buf.getInt()
@@ -20627,6 +20665,22 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     
 
         /**
+         * Draw every bundled effect's card live on this device's GPU, and play
+         * grids of them at the preview rate, and say what it cost, one
+         * `PREVIEWBENCH` line each. It waits for the GPU: call it off the main
+         * thread.
+         */ fun `benchLivePreviews`(): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_bench_live_previews(
+    
+        _status)
+}
+    )
+    }
+    
+
+        /**
          * The transport clock at `time_us`: whole seconds as `MM:SS`, or
          * `HH:MM:SS` from an hour.
          */ fun `clock`(`timeUs`: kotlin.Long): kotlin.String {
@@ -20730,6 +20784,25 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
         FfiConverterTypeSpeechProgress.lower(`progress`),_status)
 }
     
+    
+
+        /**
+         * Each picker tile of `ids` (effect ids from the effects picker, card ids
+         * from the transitions picker) as it shows after playing for
+         * `elapsed_us`: opaque RGBA, [`tile_side`] square, top row first; empty
+         * for one with no picture. It waits for the GPU: call it off the main
+         * thread.
+         */ fun `drawTiles`(`ids`: List<kotlin.String>, `elapsedUs`: kotlin.Long): List<kotlin.ByteArray> {
+            return FfiConverterSequenceByteArray.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_draw_tiles(
+    
+        
+        FfiConverterSequenceString.lower(`ids`),
+        FfiConverterLong.lower(`elapsedUs`),_status)
+}
+    )
+    }
     
 
         /**
@@ -21170,6 +21243,19 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
             return FfiConverterTypeTextStyleRanges.lift(
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_text_style_ranges(
+    
+        _status)
+}
+    )
+    }
+    
+
+        /**
+         * The pixels on a side of a picker tile [`draw_tiles`] draws.
+         */ fun `tileSide`(): kotlin.UInt {
+            return FfiConverterUInt.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_tile_side(
     
         _status)
 }

@@ -8374,14 +8374,12 @@ nonisolated public func FfiConverterTypeCut_lower(_ value: Cut) -> RustBuffer {
 
 
 /**
- * An effect the picker shows. `id` is what `add_effect` takes; `preview`
- * is the file name of its looping preview video in the app bundle, empty
- * for your own.
+ * An effect the picker shows. `id` is what `add_effect` takes, and what
+ * `draw_tiles` draws its playing tile from; your own have no tile.
  */
 nonisolated public struct EffectChoice: Equatable, Hashable {
     public var id: String
     public var name: String
-    public var preview: String
     /**
      * Its shelf category; "Yours" for your own.
      */
@@ -8393,7 +8391,7 @@ nonisolated public struct EffectChoice: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, name: String, preview: String, 
+    public init(id: String, name: String, 
         /**
          * Its shelf category; "Yours" for your own.
          */category: String, 
@@ -8402,7 +8400,6 @@ nonisolated public struct EffectChoice: Equatable, Hashable {
          */mine: Bool) {
         self.id = id
         self.name = name
-        self.preview = preview
         self.category = category
         self.mine = mine
     }
@@ -8425,7 +8422,6 @@ nonisolated public struct FfiConverterTypeEffectChoice: FfiConverterRustBuffer {
             try EffectChoice(
                 id: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
-                preview: FfiConverterString.read(from: &buf), 
                 category: FfiConverterString.read(from: &buf), 
                 mine: FfiConverterBool.read(from: &buf)
         )
@@ -8434,7 +8430,6 @@ nonisolated public struct FfiConverterTypeEffectChoice: FfiConverterRustBuffer {
     public static func write(_ value: EffectChoice, into buf: inout [UInt8]) {
         FfiConverterString.write(value.id, into: &buf)
         FfiConverterString.write(value.name, into: &buf)
-        FfiConverterString.write(value.preview, into: &buf)
         FfiConverterString.write(value.category, into: &buf)
         FfiConverterBool.write(value.mine, into: &buf)
     }
@@ -12584,8 +12579,8 @@ nonisolated public func FfiConverterTypeToolItem_lower(_ value: ToolItem) -> Rus
 
 
 /**
- * A transition the shelf shows. `id` is what `set_transition` takes;
- * `preview` is the file name of its looping preview video in the app.
+ * A transition the shelf shows. `id` is what `set_transition` takes, and
+ * what `draw_tiles` draws its playing tile from.
  */
 nonisolated public struct TransitionChoice: Equatable, Hashable {
     public var id: String
@@ -12594,18 +12589,16 @@ nonisolated public struct TransitionChoice: Equatable, Hashable {
      * The shelf tab it sits under.
      */
     public var category: String
-    public var preview: String
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(id: String, name: String, 
         /**
          * The shelf tab it sits under.
-         */category: String, preview: String) {
+         */category: String) {
         self.id = id
         self.name = name
         self.category = category
-        self.preview = preview
     }
 
     
@@ -12626,8 +12619,7 @@ nonisolated public struct FfiConverterTypeTransitionChoice: FfiConverterRustBuff
             try TransitionChoice(
                 id: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
-                category: FfiConverterString.read(from: &buf), 
-                preview: FfiConverterString.read(from: &buf)
+                category: FfiConverterString.read(from: &buf)
         )
     }
 
@@ -12635,7 +12627,6 @@ nonisolated public struct FfiConverterTypeTransitionChoice: FfiConverterRustBuff
         FfiConverterString.write(value.id, into: &buf)
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterString.write(value.category, into: &buf)
-        FfiConverterString.write(value.preview, into: &buf)
     }
 }
 
@@ -16406,6 +16397,31 @@ nonisolated fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffe
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+nonisolated fileprivate struct FfiConverterSequenceData: FfiConverterRustBuffer {
+    typealias SwiftType = [Data]
+
+    public static func write(_ value: [Data], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterData.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [Data] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [Data]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterData.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 nonisolated fileprivate struct FfiConverterSequenceTypeAdjustSlider: FfiConverterRustBuffer {
     typealias SwiftType = [AdjustSlider]
 
@@ -17596,6 +17612,19 @@ nonisolated public func backgroundColors() -> [String]  {
 })
 }
 /**
+ * Draw every bundled effect's card live on this device's GPU, and play
+ * grids of them at the preview rate, and say what it cost, one
+ * `PREVIEWBENCH` line each. It waits for the GPU: call it off the main
+ * thread.
+ */
+nonisolated public func benchLivePreviews() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_bench_live_previews(uniffiCallStatus
+    )
+})
+}
+/**
  * The transport clock at `time_us`: whole seconds as `MM:SS`, or
  * `HH:MM:SS` from an hour.
  */
@@ -17675,6 +17704,22 @@ nonisolated public func downloadSpeechModel(root: String, progress: SpeechProgre
         FfiConverterTypeSpeechProgress_lower(progress),uniffiCallStatus
     )
 }
+}
+/**
+ * Each picker tile of `ids` (effect ids from the effects picker, card ids
+ * from the transitions picker) as it shows after playing for
+ * `elapsed_us`: opaque RGBA, [`tile_side`] square, top row first; empty
+ * for one with no picture. It waits for the GPU: call it off the main
+ * thread.
+ */
+nonisolated public func drawTiles(ids: [String], elapsedUs: Int64) -> [Data]  {
+    return try!  FfiConverterSequenceData.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_draw_tiles(
+        FfiConverterSequenceString.lower(ids),
+        FfiConverterInt64.lower(elapsedUs),uniffiCallStatus
+    )
+})
 }
 /**
  * Copy project `project` in the Cutlass folder at `root`, media and all,
@@ -18024,6 +18069,16 @@ nonisolated public func textStyleRanges() -> TextStyleRanges  {
     return try!  FfiConverterTypeTextStyleRanges_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_cutlass_ffi_bindings_fn_func_text_style_ranges(uniffiCallStatus
+    )
+})
+}
+/**
+ * The pixels on a side of a picker tile [`draw_tiles`] draws.
+ */
+nonisolated public func tileSide() -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_cutlass_ffi_bindings_fn_func_tile_side(uniffiCallStatus
     )
 })
 }
@@ -18688,6 +18743,9 @@ nonisolated private let initializationResult: InitializationResult = {
     if (uniffi_cutlass_ffi_bindings_checksum_func_background_colors() != 63200) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_bench_live_previews() != 24905) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_cutlass_ffi_bindings_checksum_func_clock() != 41822) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -18707,6 +18765,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_download_speech_model() != 59676) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_draw_tiles() != 24264) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_duplicate_project() != 36546) {
@@ -18797,6 +18858,9 @@ nonisolated private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_text_style_ranges() != 50735) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cutlass_ffi_bindings_checksum_func_tile_side() != 59523) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cutlass_ffi_bindings_checksum_func_tool_bar() != 18374) {

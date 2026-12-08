@@ -35,6 +35,7 @@ struct AppScreen: View {
         .onAppear { if open == nil { open = Bench.summary() } }
         .task { await GapsBenchB.run() }
         .task { await CoreMLBench.run() }
+        .task { await PreviewBench.run() }
         #endif
     }
 }

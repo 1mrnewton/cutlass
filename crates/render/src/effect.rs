@@ -946,6 +946,34 @@ impl Effects {
         self.run_with(device, queue, encoder, input, size, steps, None)
     }
 
+    /// [`Self::run`] with its result drawn into `output`, a `size`
+    /// texture of the canvas format that is not `input`, in place of one
+    /// of its own. Some steps always draw it.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn run_into(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        input: &wgpu::TextureView,
+        size: (u32, u32),
+        steps: &[Step],
+        output: &wgpu::TextureView,
+    ) {
+        if !steps.is_empty() {
+            self.run_full(
+                device,
+                queue,
+                encoder,
+                input,
+                size,
+                steps,
+                None,
+                Some(output),
+            );
+        }
+    }
+
     /// [`Self::run`] with `subject`, a `size` picture whose alpha is the
     /// subject of the clip the steps are bound to, for the blocks that
     /// read it. With none they leave the picture as it is.
@@ -959,6 +987,22 @@ impl Effects {
         size: (u32, u32),
         steps: &[Step],
         subject: Option<&wgpu::TextureView>,
+    ) -> wgpu::TextureView {
+        self.run_full(device, queue, encoder, input, size, steps, subject, None)
+    }
+
+    /// [`Self::run_with`], its result drawn into `into` when given.
+    #[allow(clippy::too_many_arguments)]
+    fn run_full(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        input: &wgpu::TextureView,
+        size: (u32, u32),
+        steps: &[Step],
+        subject: Option<&wgpu::TextureView>,
+        into: Option<&wgpu::TextureView>,
     ) -> wgpu::TextureView {
         let subject = subject.unwrap_or(&self.no_subject);
         if steps.is_empty() {
@@ -999,7 +1043,9 @@ impl Effects {
                 .last()
                 .and_then(|plan| plan.draws.last())
                 .is_some_and(|draw| draw.write == Picture::Current);
-        let output = crate::blur::scratch(&self.pool, device, size);
+        let output = into
+            .cloned()
+            .unwrap_or_else(|| crate::blur::scratch(&self.pool, device, size));
         for (index, (step, plan)) in steps.iter().zip(&plans).enumerate() {
             // Converted here only when the step before could not: it drew
             // nothing, or it kept its picture.

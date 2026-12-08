@@ -12813,7 +12813,7 @@ fn deblock_whole<S: Sample>(
             let open = current.deblock != 2 || neighbor.is_some_and(|mb| mb.slice == current.slice);
             if open {
                 let bs = if current.intra || neighbor.is_some_and(|mb| mb.intra) {
-                    [4; 4]
+                    [intra_edge_strength(pic.field, vertical); 4]
                 } else {
                     let across = if vertical { beside } else { over };
                     boundary_strength(current, neighbor, own, across, vertical)
@@ -13069,6 +13069,13 @@ struct ChromaEdge {
     format: u8,
 }
 
+/// The strength of a macroblock edge with an intra macroblock on either
+/// side, clause 8.7.2.1: 4, except a horizontal edge of a field picture,
+/// whose two sides are field macroblocks, which is 3.
+fn intra_edge_strength(field_picture: bool, vertical: bool) -> u8 {
+    if field_picture && !vertical { 3 } else { 4 }
+}
+
 /// `known` is the current macroblock's [`coded_mask`] and whether it has a
 /// [`single_motion`], then the same for the macroblock across edge 0 when
 /// the caller has it.
@@ -13097,7 +13104,7 @@ fn edge_strength<S: Sample>(
     // Intra covers the whole macroblock, so every sample of the edge agrees.
     if edge == 0 {
         if current.intra || neighbor.is_some_and(|mb| mb.intra) {
-            return [4; 4];
+            return [intra_edge_strength(pic.field, vertical); 4];
         }
     } else if current.intra {
         return [3; 4];

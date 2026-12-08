@@ -119,6 +119,12 @@ extension ToolKind {
         case .frameless: "frameless"
         case .captionList: "subtitles"
         case .captionPresets: "captionPresets"
+        case .normalize: "normalize"
+        case .fillChannel: "fillChannel"
+        case .voiceChanger: "voiceChanger"
+        case .reduceNoise: "reduceNoise"
+        case .enhanceVoice: "enhanceVoice"
+        case .isolateVoice: "isolateVoice"
         }
     }
 }

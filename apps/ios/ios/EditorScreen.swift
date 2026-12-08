@@ -61,6 +61,7 @@ struct EditorScreen: View {
         case removeBg, aiRemove, tracking
         case captionList, captionPresets
         case slip, frameless
+        case normalize, fillChannel, voiceChanger, reduceNoise, enhanceVoice, isolateVoice
         /// Add text, or change the text clip with this id.
         case text(String?)
     }
@@ -454,6 +455,30 @@ struct EditorScreen: View {
             DeflickerPanel(model: model, clip: clip) { self.panel = nil }
                 .id(clip)
                 .transition(.move(edge: .bottom))
+        } else if panel == .normalize, let clip = model.selectedClip {
+            NormalizePanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .fillChannel, let clip = model.selectedClip {
+            FillChannelPanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .voiceChanger, let clip = model.selectedClip {
+            VoiceChangerPanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .reduceNoise, let clip = model.selectedClip {
+            ReduceNoisePanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .enhanceVoice, let clip = model.selectedClip {
+            EnhanceVoicePanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
+        } else if panel == .isolateVoice, let clip = model.selectedClip {
+            IsolateVoicePanel(model: model, clip: clip) { self.panel = nil }
+                .id(clip)
+                .transition(.move(edge: .bottom))
         } else if panel == .reframe, let clip = model.selectedClip {
             ReframePanel(model: model, clip: clip) { self.panel = nil }
                 .id(clip)
@@ -511,7 +536,9 @@ struct EditorScreen: View {
                      .filters, .adjust, .clipEffects, .stickers, .draw, .transitions, .shapeStyle,
                      .basic, .layers, .effectSettings, .chromaKey, .stabilize, .template,
                      .templateMark, .captionList, .captionPresets, .deflicker, .reframe,
-                     .removeBg, .aiRemove, .tracking, .slip, .frameless:
+                     .removeBg, .aiRemove, .tracking, .slip, .frameless,
+                     .normalize, .fillChannel, .voiceChanger, .reduceNoise, .enhanceVoice,
+                     .isolateVoice:
                     EmptyView()
                 }
             }
@@ -642,6 +669,12 @@ struct EditorScreen: View {
             model.pause()
             panel = .tracking
         case .autoBeats: model.autoBeats()
+        case .normalize: panel = .normalize
+        case .fillChannel: panel = .fillChannel
+        case .voiceChanger: panel = .voiceChanger
+        case .reduceNoise: panel = .reduceNoise
+        case .enhanceVoice: panel = .enhanceVoice
+        case .isolateVoice: panel = .isolateVoice
         case .template: panel = .template
         case .templateMark: panel = .templateMark
         case .captionList: panel = .captionList

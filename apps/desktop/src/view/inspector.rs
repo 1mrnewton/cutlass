@@ -317,6 +317,9 @@ fn video_panel(
                 &["Basic", "Remove BG", "Mask", "Retouch"],
                 &mut state.page,
             );
+            if state.page != 3 {
+                shell.leave_retouch();
+            }
             if state.page == 1 {
                 super::remove_bg::remove_bg_page(shell, ui, state, inspection);
                 return;
@@ -326,6 +329,7 @@ fn video_panel(
                 return;
             }
             if state.page == 3 {
+                shell.open_retouch();
                 super::retouch::retouch_page(shell, ui, state);
                 return;
             }

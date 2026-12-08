@@ -2,8 +2,9 @@
 //! sliders are, and the job that finds the faces they touch up. The faces
 //! are found once for the clip's whole file with the face detector and kept
 //! in the project's `Resources/video_faces`; the preview and export touch
-//! up the skin inside them as soon as the job lands. Another slider, a key,
-//! a trim or a split needs no new search.
+//! up the skin inside them as soon as the job lands. The search starts when
+//! the Retouch page opens on the clip, or with its first slider. Another
+//! slider, a key, a trim or a split needs no new search.
 //!
 //! A slider set some other way, by the assistant, over `cutlass mcp` or in
 //! a project made on another machine, has its faces found by
@@ -14,11 +15,10 @@
 use std::path::Path;
 
 use cutlass_effects::{Skin, SkinKey, segment_skin_at};
-use cutlass_eval::{FacesAsk, faces_ask, wants_faces};
+use cutlass_eval::{FacesAsk, FacesFound, faces_ask, faces_found, kept_faces, missing_faces};
 use cutlass_model::{MaterialId, MaterialRef, SegmentId};
 use cutlass_picks::models::{FACE_DOWNLOAD, PickModel};
 use cutlass_session::Request;
-use cutlass_store::{load_faces, save_faces};
 use cutlass_vision::Part;
 
 use super::select::{detect_model_dir, load_detector};
@@ -60,34 +60,33 @@ pub fn face_model_question() -> Option<String> {
 }
 
 impl Shell {
-    /// The selected clip, when it is a movie that can be retouched.
+    /// The selected clip, when it is a movie or a photo, which can be
+    /// retouched.
     fn retouch_segment(&self) -> Result<SegmentId, ShellError> {
-        let refusal = "only a video clip can be retouched";
+        let refusal = "only a video or photo clip can be retouched";
         let segment_id = self.picture_segment(refusal)?;
         let draft = self.session_draft()?;
-        let movie = super::placed(draft, &segment_id).is_some_and(|(segment, _)| {
+        let picture = super::placed(draft, &segment_id).is_some_and(|(segment, _)| {
             matches!(
                 draft.materials.get(segment.material_id.as_str()),
-                Some(MaterialRef::Video(video)) if video.kind != "photo"
+                Some(MaterialRef::Video(_))
             )
         });
-        if !movie {
+        if !picture {
             return Err(ShellError::Unavailable(refusal.to_owned()));
         }
         Ok(segment_id)
     }
 
     /// The selected clip's skin sliders at the playhead, keyed ones as
-    /// keyed; `None` when it is not a movie.
+    /// keyed; `None` when it is not a movie or a photo.
     #[must_use]
     pub fn skin(&self) -> Option<Skin> {
         let draft = self.draft()?;
         let segment_id = self.selected()?;
         let (segment, _) = super::placed(draft, segment_id)?;
         match draft.materials.get(segment.material_id.as_str()) {
-            Some(MaterialRef::Video(video)) if video.kind != "photo" => {
-                Some(segment_skin_at(draft, segment, self.playhead))
-            }
+            Some(MaterialRef::Video(_)) => Some(segment_skin_at(draft, segment, self.playhead)),
             _ => None,
         }
     }
@@ -115,6 +114,35 @@ impl Shell {
         })
     }
 
+    /// The Retouch page shows the selected clip: find its faces now, as
+    /// the phones do, so the sliders act the moment one moves and a clip
+    /// with no face says so. Called while the page shows; the search is
+    /// started once for a clip, so one the user stopped waits for a slider.
+    /// It waits for a running job and for the face detector's download.
+    pub fn open_retouch(&mut self) {
+        let Some(selected) = self.selected().cloned() else {
+            self.retouch_opened = None;
+            return;
+        };
+        if self.retouch_opened.as_ref() == Some(&selected)
+            || self.job.is_some()
+            || !face_detector_here()
+        {
+            return;
+        }
+        self.retouch_opened = Some(selected.clone());
+        // A clip that cannot be retouched, or a project not saved yet, has
+        // nothing to find; the sliders say why when one is moved.
+        if self.retouch_segment().is_ok() {
+            let _ = self.find_faces(&selected);
+        }
+    }
+
+    /// The Retouch page went away: the next time it shows, it looks again.
+    pub fn leave_retouch(&mut self) {
+        self.retouch_opened = None;
+    }
+
     /// Start a job finding clip `segment_id`'s faces when the project has
     /// none for it, no job runs and the detector is here. A running job
     /// leaves it to the sweep after it.
@@ -127,7 +155,7 @@ impl Shell {
             .map_err(|error| ShellError::Unavailable(error.to_string()))?;
         if !face_detector_here()
             || self.job.is_some()
-            || load_faces(&root, &ask.key()).is_some()
+            || kept_faces(&root, &ask).is_some()
             || self.matte_failed.contains(&failure_key(&ask))
         {
             return Ok(());
@@ -163,22 +191,20 @@ impl Shell {
                     progress.stage("Finding faces");
                     let started = std::time::Instant::now();
                     let found =
-                        cutlass_vision::find_faces(&readers, &detector, &ask, &mut |done| {
+                        cutlass_vision::keep_faces(&readers, &detector, &ask, &root, &mut |done| {
                             progress.fraction(done);
                             !progress.cancelled()
                         })
-                        .map_err(|error| match error {
-                            cutlass_vision::EnhanceJobError::Stopped => None,
-                            other => Some(other.to_string()),
-                        })
-                        .and_then(|faces| {
+                        .map(|faces| {
                             cutlass_logger::info!(
                                 "{RETOUCH_JOB}: {} samples in {:.1?}",
                                 faces.track.samples.len(),
                                 started.elapsed()
                             );
-                            save_faces(&root, &ask.key(), &faces)
-                                .map_err(|error| Some(error.to_string()))
+                        })
+                        .map_err(|error| match error {
+                            cutlass_vision::EnhanceJobError::Stopped => None,
+                            other => Some(other.to_string()),
                         });
                     (Some(detector), found)
                 }
@@ -228,17 +254,19 @@ impl Shell {
         if !face_detector_here() {
             return None;
         }
-        let draft = self.draft()?;
-        draft
-            .tracks
-            .iter()
-            .flat_map(|track| &track.segments)
-            .filter(|segment| wants_faces(draft, segment))
-            .filter_map(|segment| faces_ask(draft, Some(root), &segment.id).ok())
-            .find(|ask| {
-                load_faces(root, &ask.key()).is_none()
-                    && !self.matte_failed.contains(&failure_key(ask))
-            })
+        missing_faces(self.draft()?, root, &|ask| {
+            self.matte_failed.contains(&failure_key(ask))
+        })
+    }
+
+    /// What the selected clip's face search came to, for the Retouch page
+    /// to say when the clip has no face; `None` when it cannot be
+    /// retouched or the project is not saved.
+    #[must_use]
+    pub fn faces_found(&self) -> Option<FacesFound> {
+        let root = self.path.as_deref()?;
+        let ask = faces_ask(self.draft()?, Some(root), self.selected()?).ok()?;
+        Some(faces_found(root, &ask))
     }
 
     /// How far the face search is, 0 to 1, while one runs.

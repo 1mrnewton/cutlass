@@ -132,6 +132,7 @@ sealed interface Panel {
     data object Stabilize : Panel
     data object RemoveBg : Panel
     data object AiRemove : Panel
+    data object Retouch : Panel
     data object Tracking : Panel
     data object Deflicker : Panel
     data object Reframe : Panel
@@ -625,6 +626,7 @@ private fun Bottom(
             panel == Panel.Stabilize && selection != null -> key(selection.id) { StabilizePanel(model, selection.id, done) }
             panel == Panel.RemoveBg && selection != null -> key(selection.id) { RemoveBgPanel(model, selection.id, done) }
             panel == Panel.AiRemove && selection != null -> key(selection.id) { AiRemovePanel(model, selection.id, done) }
+            panel == Panel.Retouch && selection != null -> key(selection.id) { RetouchPanel(model, selection.id, done) }
             panel == Panel.Tracking && selection != null -> key(selection.id) { TrackingPanel(model, selection.id, done) }
             panel == Panel.Deflicker && selection != null -> key(selection.id) { DeflickerPanel(model, selection.id, done) }
             panel == Panel.Reframe && selection != null -> key(selection.id) { ReframePanel(model, selection.id, done) }
@@ -726,6 +728,10 @@ private fun useTool(
         ToolKind.AI_REMOVE -> {
             model.pause()
             setPanel(Panel.AiRemove)
+        }
+        ToolKind.RETOUCH -> {
+            model.pause()
+            setPanel(Panel.Retouch)
         }
         ToolKind.TRACKING -> {
             model.pause()
@@ -909,6 +915,7 @@ val ToolKind.icon: String
         ToolKind.STABILIZE -> "stabilize"
         ToolKind.REMOVE_BG -> "removeBg"
         ToolKind.AI_REMOVE -> "aiRemove"
+        ToolKind.RETOUCH -> "retouch"
         ToolKind.TRACKING -> "tracking"
         ToolKind.DEFLICKER -> "deflicker"
         ToolKind.AUTO_REFRAME -> "autoReframe"

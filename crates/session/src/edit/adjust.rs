@@ -111,7 +111,7 @@ pub fn set_adjust(
 }
 
 /// Set the Retouch skin slider named `key` (such as `skin_smooth`) on video
-/// clip `segment_id` to `value`, from 0 to 1. Zero takes the slider off. A
+/// or photo clip `segment_id` to `value`, from 0 to 1. Zero takes the slider off. A
 /// new material is named `material_id`; a material another clip shares is
 /// left to that clip. Stored as the adjust sliders are.
 pub fn set_skin(
@@ -129,11 +129,11 @@ pub fn set_skin(
     let track = &draft.tracks[track_index];
     ensure_unlocked(track.attribute)?;
     let segment = &track.segments[segment_index];
-    let movie = matches!(
+    let picture = matches!(
         draft.materials.get(segment.material_id.as_str()),
-        Some(MaterialRef::Video(video)) if video.kind != "photo"
+        Some(MaterialRef::Video(_))
     );
-    if !movie || matches!(track.kind, TrackType::Audio | TrackType::Effect) {
+    if !picture || matches!(track.kind, TrackType::Audio | TrackType::Effect) {
         return Err(EditError::EffectTarget);
     }
     store_slider(
@@ -476,11 +476,10 @@ mod tests {
                 Err(EditError::EffectStrength)
             ));
         }
+        // A portrait photo is retouched as a movie is.
         let mut photo = movie("photo");
-        assert!(matches!(
-            set_skin(&mut photo, &a, &id, "skin_clear", 0.5),
-            Err(EditError::EffectTarget)
-        ));
+        set_skin(&mut photo, &a, &id, "skin_clear", 0.5).unwrap();
+        assert_eq!(skin(&photo, cutlass_effects::SkinKey::Clear), 0.5);
         let mut colour = self::draft();
         assert!(matches!(
             set_skin(&mut colour, &a, &id, "skin_clear", 0.5),

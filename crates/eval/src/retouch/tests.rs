@@ -236,23 +236,54 @@ fn draw(draft: &Draft, root: &Path, at: i64) -> Vec<u8> {
 }
 
 #[test]
-fn the_ask_is_the_whole_file_at_the_sample_rate_and_a_photo_is_refused() {
+fn the_ask_is_the_whole_file_at_the_sample_rate_and_a_photo_is_one_sample() {
     let (temp, draft) = project(0.5);
     let ask = faces_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
     assert_eq!(ask.source, temp.0.join("face.png").canonicalize().unwrap());
     assert_eq!(ask.range, TimeRange::new(0, 5_000_000));
     assert_eq!(ask.rate, FACES_RATE);
+    assert!(!ask.still);
     assert_eq!(ask.key().model, FACES_MODEL);
     assert_eq!(ask.frames().range, ask.range);
-    let mut photo = draft.clone();
-    photo.materials.videos[0].kind = "photo".into();
-    let Err(EnhanceError::Clip { reason }) = faces_ask(&photo, Some(&temp.0), &"v".into()) else {
-        panic!("a photo was retouched");
-    };
-    assert!(reason.contains("retouched"), "{reason}");
+    // A photo, or a still a phone calls an image, is searched once
+    // however long its material says it is.
+    for kind in ["photo", "image"] {
+        let mut photo = draft.clone();
+        photo.materials.videos[0].kind = kind.into();
+        let ask = faces_ask(&photo, Some(&temp.0), &"v".into()).unwrap();
+        assert!(ask.still, "{kind}");
+        assert_eq!(ask.range, TimeRange::new(0, 100_000), "{kind}");
+        assert_eq!(ask.rate, FACES_RATE);
+    }
     let mut text = draft;
     text.tracks[0].kind = TrackType::Text;
     assert!(faces_ask(&text, Some(&temp.0), &"v".into()).is_err());
+}
+
+#[test]
+fn a_photo_is_touched_up_through_its_whole_clip_by_its_one_sample() {
+    let (temp, mut draft) = project(1.0);
+    draft.materials.videos[0].kind = "photo".into();
+    let (_, mut plain) = project(0.0);
+    plain.materials.videos[0].kind = "photo".into();
+    let own = draw(&plain, &temp.0, 2_500_000);
+    keep_faces(&temp, &draft);
+    let ask = faces_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
+    let kept = load_faces(&temp.0, &ask.key()).unwrap();
+    assert_eq!(kept.track.samples.len(), 1);
+    let segment = draft.tracks[0].segments[0].clone();
+    // The clip's start, middle and last frame all read the one sample.
+    for at in [2_000_000, 2_500_000, 2_900_000] {
+        let mut clips = OpenClips::new();
+        clips.set_project(Some(&temp.0));
+        let retouch = retouch_at(&mut clips, &draft, &segment, Micros(at)).unwrap();
+        assert_eq!(retouch.faces.len(), 1, "{at}");
+        assert_eq!(retouch.faces[0].weight, 1.0, "{at}");
+        let mut expected = own.clone();
+        retouch.apply(&mut expected, SIDE, SIDE);
+        assert_ne!(expected, own);
+        assert_eq!(draw(&draft, &temp.0, at), expected, "{at}");
+    }
 }
 
 #[test]
@@ -317,4 +348,107 @@ fn a_clip_is_touched_up_inside_its_face_once_the_faces_are_kept() {
         retouch_at(&mut loose, &draft, &segment, Micros(2_500_000)),
         None
     );
+}
+
+#[test]
+fn a_computer_reads_ten_a_second_and_a_phone_five_for_a_long_file() {
+    for length in [1, 30_000_000, 30_000_001, 3_600_000_000] {
+        assert_eq!(faces_rate(false, Micros(length)), FACES_RATE, "{length}");
+    }
+    assert_eq!(faces_rate(true, Micros(5_000_000)), FACES_RATE);
+    assert_eq!(faces_rate(true, FACES_LONG), FACES_RATE);
+    assert_eq!(faces_rate(true, Micros(FACES_LONG.0 + 1)), FACES_RATE_LONG);
+    assert_eq!(faces_rate(true, Micros(3_600_000_000)), FACES_RATE_LONG);
+    assert_eq!(FACES_RATES, [10.0, 5.0]);
+}
+
+/// Keeps one face moving right through the file, found at `rate`.
+fn keep_moving_face(temp: &Temp, ask: &FacesAsk, rate: f64) {
+    let samples = (ask.range.duration.0 as f64 * rate / 1e6).ceil() as usize;
+    let seen: Vec<Vec<Seen>> = (0..samples)
+        .map(|k| {
+            let x = 0.1 + 0.5 * k as f32 / (samples - 1) as f32;
+            vec![Seen {
+                x0: x,
+                y0: 0.2,
+                x1: x + 0.3,
+                y1: 0.8,
+                score: 0.9,
+                points: POINTS.map(|(px, py)| ((px - 0.2) / 2.0 + x, py)),
+            }]
+        })
+        .collect();
+    let faces = ClipFaces {
+        width: SIDE,
+        height: SIDE,
+        track: link_faces(&seen),
+    };
+    let mut key = ask.key();
+    key.rate = rate;
+    save_faces(&temp.0, &key, &faces).unwrap();
+}
+
+#[test]
+fn faces_kept_at_the_other_rate_are_read_at_the_same_place_in_the_file() {
+    let (temp, draft) = project(1.0);
+    let ask = faces_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
+    assert_eq!(ask.rate, FACES_RATE);
+    assert_eq!(kept_faces(&temp.0, &ask), None);
+    assert_eq!(faces_found(&temp.0, &ask), FacesFound::NotLooked);
+    // Only a phone's five a second are kept: they are used, not searched
+    // for again.
+    keep_moving_face(&temp, &ask, FACES_RATE_LONG);
+    let (rate, _) = kept_faces(&temp.0, &ask).unwrap();
+    assert_eq!(rate, FACES_RATE_LONG);
+    assert_eq!(faces_found(&temp.0, &ask), FacesFound::Faces);
+    assert_eq!(missing_faces(&draft, &temp.0, &|_| false), None);
+    let segment = draft.tracks[0].segments[0].clone();
+    let at = |time: i64| {
+        let mut clips = OpenClips::new();
+        clips.set_project(Some(&temp.0));
+        retouch_at(&mut clips, &draft, &segment, Micros(time))
+            .unwrap()
+            .faces[0]
+            .x0
+    };
+    // The clip shows the file from 1 s to 2 s: the face is a fifth of the
+    // way along at its start, whatever rate it was sampled at.
+    let slow = [at(2_000_000), at(2_500_000)];
+    assert!(
+        (slow[0] - (0.1 + 0.5 * 5.0 / 24.0)).abs() < 0.01,
+        "{slow:?}"
+    );
+    assert!(slow[1] > slow[0]);
+    // The rate asked for wins once it is kept too.
+    keep_moving_face(&temp, &ask, FACES_RATE);
+    assert_eq!(kept_faces(&temp.0, &ask).unwrap().0, FACES_RATE);
+    let fast = [at(2_000_000), at(2_500_000)];
+    assert!((fast[0] - slow[0]).abs() < 0.01, "{fast:?} {slow:?}");
+    assert!((fast[1] - slow[1]).abs() < 0.01, "{fast:?} {slow:?}");
+}
+
+#[test]
+fn a_search_that_found_no_face_is_told_from_one_not_made() {
+    let (temp, draft) = project(0.5);
+    let ask = faces_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
+    // A retouched clip with no search is the next one to run, unless it
+    // failed before.
+    assert_eq!(
+        missing_faces(&draft, &temp.0, &|_| false),
+        Some(ask.clone())
+    );
+    assert_eq!(missing_faces(&draft, &temp.0, &|skip| skip == &ask), None);
+    let (_, plain) = project(0.0);
+    assert_eq!(missing_faces(&plain, &temp.0, &|_| false), None);
+    let none = ClipFaces {
+        width: SIDE,
+        height: SIDE,
+        track: link_faces(&vec![Vec::new(); 50]),
+    };
+    save_faces(&temp.0, &ask.key(), &none).unwrap();
+    assert_eq!(faces_found(&temp.0, &ask), FacesFound::NoFace);
+    assert_eq!(missing_faces(&draft, &temp.0, &|_| false), None);
+    // A face in part of the file is a face.
+    keep_faces(&temp, &draft);
+    assert_eq!(faces_found(&temp.0, &ask), FacesFound::Faces);
 }

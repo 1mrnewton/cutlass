@@ -217,6 +217,7 @@ fun EditorModel.runPicks(
     clip: String,
     feature: PickFeature,
     done: () -> Unit = {},
+    stage: String = "Working",
     work: (EditorInterface, JobProgress) -> Unit,
 ) {
     withPickModels(feature) {
@@ -225,7 +226,7 @@ fun EditorModel.runPicks(
         if (state.work != null) return@withPickModels say("${state.work?.tool} is still working")
         pause()
         val stop = AtomicBoolean(false)
-        state.work = PicksWork(tool, clip, "Working", 0.0)
+        state.work = PicksWork(tool, clip, stage, 0.0)
         state.stop = stop
         val progress = listener(stop)
         val started = System.nanoTime()

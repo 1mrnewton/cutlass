@@ -752,7 +752,7 @@ impl Shell {
                 KeyedSetting::RelightStrength
                 | KeyedSetting::RelightColor
                 | KeyedSetting::RelightAngle => "pick a light first".to_owned(),
-                KeyedSetting::Skin(_) => "skin keys belong on a video clip".to_owned(),
+                KeyedSetting::Skin(_) => "skin keys belong on a video or photo clip".to_owned(),
                 KeyedSetting::CanvasColor => "switch Canvas on first".to_owned(),
                 KeyedSetting::MotionBlurLength | KeyedSetting::MotionBlurBlend => {
                     "switch Motion blur on first".to_owned()

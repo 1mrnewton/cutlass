@@ -244,6 +244,7 @@ final class EditorModel {
                     self.tellView()
                     self.fonts = fonts
                     self.reload()
+                    self.findMissingFaces()
                 case let .failure(error):
                     self.show(error)
                 }

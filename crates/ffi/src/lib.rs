@@ -42,6 +42,7 @@ mod player;
 mod preview;
 mod preview_bench;
 mod project;
+mod retouch;
 mod screen;
 mod shape;
 mod slip;
@@ -153,6 +154,7 @@ pub use player::PhonePlayer;
 pub use preview::{Picture, Preview};
 pub use preview_bench::bench_live_previews;
 pub use project::Project;
+pub use retouch::{NO_FACE, PhoneFaces, PhoneFacesJob, PhoneRetouch, face_detector_ready};
 #[cfg(target_vendor = "apple")]
 pub use screen::LayerScreen;
 pub use screen::Screen;

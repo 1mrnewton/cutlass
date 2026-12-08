@@ -38,6 +38,8 @@ pub enum PickFeature {
     AiRemove,
     /// Tracking: face, body and hand detectors, the box tracker, a tap.
     Tracking,
+    /// Retouch: the face detector.
+    Retouch,
 }
 
 impl From<PickFeature> for PhonePickFeature {
@@ -48,6 +50,7 @@ impl From<PickFeature> for PhonePickFeature {
             PickFeature::CustomRemoval => Self::CustomRemoval,
             PickFeature::AiRemove => Self::AiRemove,
             PickFeature::Tracking => Self::Tracking,
+            PickFeature::Retouch => Self::Retouch,
         }
     }
 }

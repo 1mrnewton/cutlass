@@ -142,6 +142,7 @@ chromaKey      DropperIcon
 stabilize      CameraTripodIcon
 removeBg       UserSquareIcon
 aiRemove       EraserAutoIcon
+retouch        SmileIcon
 tracking       FocusPointIcon
 deflicker      FlashOffIcon
 autoReframe    CenterFocusIcon

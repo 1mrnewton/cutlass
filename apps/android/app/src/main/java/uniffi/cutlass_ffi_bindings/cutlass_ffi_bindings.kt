@@ -931,6 +931,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_place_scale_range(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_no_face_message(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_max_move_blur(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_decline_speech_speedup(
@@ -1378,6 +1380,16 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_place(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_place(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_find_faces(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_reset_skin(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_retouch(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_set_skin(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_toggle_skin_key(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_method_editor_can_slip(
     ): Int
@@ -1893,6 +1905,16 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_place(`ptr`: Long,`clipId`: RustBuffer.ByValue,`atUs`: Long,`change`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_find_faces(`ptr`: Long,`clipId`: RustBuffer.ByValue,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_reset_skin(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_retouch(`ptr`: Long,`clipId`: RustBuffer.ByValue,`atUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_set_skin(`ptr`: Long,`clipId`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`value`: Double,`atUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_toggle_skin_key(`ptr`: Long,`clipId`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`atUs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_can_slip(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_move_blur(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2152,6 +2174,8 @@ internal object UniffiLib {
     external fun uniffi_cutlass_ffi_bindings_fn_func_set_picks_on_cpu(`cpu`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_func_place_scale_range(uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_no_face_message(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_max_move_blur(uniffi_out_err: UniffiRustCallStatus, 
     ): Double
@@ -2550,6 +2574,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_place_scale_range() and 0xFFFF) != 28328) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_no_face_message() and 0xFFFF) != 25085) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_max_move_blur() and 0xFFFF) != 51672) {
@@ -3222,6 +3249,21 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_place() and 0xFFFF) != 60262) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_find_faces() and 0xFFFF) != 32912) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_reset_skin() and 0xFFFF) != 53819) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_retouch() and 0xFFFF) != 43640) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_set_skin() and 0xFFFF) != 23715) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_toggle_skin_key() and 0xFFFF) != 23048) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_can_slip() and 0xFFFF) != 53051) {
@@ -5425,6 +5467,40 @@ public interface EditorInterface {
      * that keys its pose.
      */
     fun `setPlace`(`clipId`: kotlin.String, `atUs`: kotlin.Long, `change`: PlaceChange)
+    
+    /**
+     * Find the faces of the clip, or with nil of the first retouched clip
+     * the project lacks them for, and have the preview touch them up.
+     * Slow: call it off the main thread; the editor answers other calls
+     * meanwhile, and a stopped search changes nothing. Returns whether a
+     * search ran: false when the faces are kept already, no clip lacks
+     * them, or the face detector is not on this phone.
+     */
+    fun `findFaces`(`clipId`: kotlin.String?, `progress`: JobProgress): kotlin.Boolean
+    
+    /**
+     * Take every skin slider off the clip, with their keyframes: one undo
+     * step.
+     */
+    fun `resetSkin`(`clipId`: kotlin.String)
+    
+    /**
+     * The clip's Retouch at `at_us`; nil for a clip that is not a video
+     * or a photo.
+     */
+    fun `retouch`(`clipId`: kotlin.String, `atUs`: kotlin.Long): ClipRetouch?
+    
+    /**
+     * Set skin slider `key` of the clip to `value`, 0 to 1; a keyed
+     * slider is keyed at `at_us`. One undo step.
+     */
+    fun `setSkin`(`clipId`: kotlin.String, `key`: kotlin.String, `value`: kotlin.Double, `atUs`: kotlin.Long)
+    
+    /**
+     * The slider's keyframe button: take off skin slider `key`'s keyframe
+     * under `at_us`, else key the slider there. One undo step.
+     */
+    fun `toggleSkinKey`(`clipId`: kotlin.String, `key`: kotlin.String, `atUs`: kotlin.Long)
     
     /**
      * Whether the clip has a stretch of video or sound to slip.
@@ -9596,6 +9672,109 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
 
     
     /**
+     * Find the faces of the clip, or with nil of the first retouched clip
+     * the project lacks them for, and have the preview touch them up.
+     * Slow: call it off the main thread; the editor answers other calls
+     * meanwhile, and a stopped search changes nothing. Returns whether a
+     * search ran: false when the faces are kept already, no clip lacks
+     * them, or the face detector is not on this phone.
+     */
+    @Throws(EditorException::class)override fun `findFaces`(`clipId`: kotlin.String?, `progress`: JobProgress): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_find_faces(
+        it,
+        
+        FfiConverterOptionalString.lower(`clipId`),
+        FfiConverterTypeJobProgress.lower(`progress`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Take every skin slider off the clip, with their keyframes: one undo
+     * step.
+     */
+    @Throws(EditorException::class)override fun `resetSkin`(`clipId`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_reset_skin(
+        it,
+        
+        FfiConverterString.lower(`clipId`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * The clip's Retouch at `at_us`; nil for a clip that is not a video
+     * or a photo.
+     */
+    @Throws(EditorException::class)override fun `retouch`(`clipId`: kotlin.String, `atUs`: kotlin.Long): ClipRetouch? {
+            return FfiConverterOptionalTypeClipRetouch.lift(
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_retouch(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterLong.lower(`atUs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Set skin slider `key` of the clip to `value`, 0 to 1; a keyed
+     * slider is keyed at `at_us`. One undo step.
+     */
+    @Throws(EditorException::class)override fun `setSkin`(`clipId`: kotlin.String, `key`: kotlin.String, `value`: kotlin.Double, `atUs`: kotlin.Long)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_set_skin(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterString.lower(`key`),
+        FfiConverterDouble.lower(`value`),
+        FfiConverterLong.lower(`atUs`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * The slider's keyframe button: take off skin slider `key`'s keyframe
+     * under `at_us`, else key the slider there. One undo step.
+     */
+    @Throws(EditorException::class)override fun `toggleSkinKey`(`clipId`: kotlin.String, `key`: kotlin.String, `atUs`: kotlin.Long)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_method_editor_toggle_skin_key(
+        it,
+        
+        FfiConverterString.lower(`clipId`),
+        FfiConverterString.lower(`key`),
+        FfiConverterLong.lower(`atUs`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * Whether the clip has a stretch of video or sound to slip.
      */
     @Throws(EditorException::class)override fun `canSlip`(`clipId`: kotlin.String): kotlin.Boolean {
@@ -12374,6 +12553,50 @@ public object FfiConverterTypeClipReframe: FfiConverterRustBuffer<ClipReframe> {
 
 
 /**
+ * A clip's Retouch at a moment.
+ */
+data class ClipRetouch (
+    /**
+     * The eight skin sliders, in the panel's order.
+     */
+    var `sliders`: List<SkinSliderInfo>
+    , 
+    var `faces`: FaceSearch
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeClipRetouch: FfiConverterRustBuffer<ClipRetouch> {
+    override fun read(buf: ByteBuffer): ClipRetouch {
+        return ClipRetouch(
+            FfiConverterSequenceTypeSkinSliderInfo.read(buf),
+            FfiConverterTypeFaceSearch.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ClipRetouch) = (
+            FfiConverterSequenceTypeSkinSliderInfo.allocationSize(value.`sliders`) +
+            FfiConverterTypeFaceSearch.allocationSize(value.`faces`)
+    )
+
+    override fun write(value: ClipRetouch, buf: ByteBuffer) {
+            FfiConverterSequenceTypeSkinSliderInfo.write(value.`sliders`, buf)
+            FfiConverterTypeFaceSearch.write(value.`faces`, buf)
+    }
+}
+
+
+
+/**
  * How a clip plays its source.
  */
 data class ClipSpeed (
@@ -14756,6 +14979,74 @@ public object FfiConverterTypeShown: FfiConverterRustBuffer<Shown> {
 
 
 /**
+ * One skin slider at a moment.
+ */
+data class SkinSliderInfo (
+    /**
+     * What `set_skin` takes, such as `skin_smooth`.
+     */
+    var `key`: kotlin.String
+    , 
+    var `label`: kotlin.String
+    , 
+    /**
+     * 0 to 1, as it plays at the moment asked.
+     */
+    var `value`: kotlin.Double
+    , 
+    /**
+     * The slider has keyframes on this clip.
+     */
+    var `keyed`: kotlin.Boolean
+    , 
+    /**
+     * One of them is under the playhead.
+     */
+    var `keyHere`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSkinSliderInfo: FfiConverterRustBuffer<SkinSliderInfo> {
+    override fun read(buf: ByteBuffer): SkinSliderInfo {
+        return SkinSliderInfo(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: SkinSliderInfo) = (
+            FfiConverterString.allocationSize(value.`key`) +
+            FfiConverterString.allocationSize(value.`label`) +
+            FfiConverterDouble.allocationSize(value.`value`) +
+            FfiConverterBoolean.allocationSize(value.`keyed`) +
+            FfiConverterBoolean.allocationSize(value.`keyHere`)
+    )
+
+    override fun write(value: SkinSliderInfo, buf: ByteBuffer) {
+            FfiConverterString.write(value.`key`, buf)
+            FfiConverterString.write(value.`label`, buf)
+            FfiConverterDouble.write(value.`value`, buf)
+            FfiConverterBoolean.write(value.`keyed`, buf)
+            FfiConverterBoolean.write(value.`keyHere`, buf)
+    }
+}
+
+
+
+/**
  * Where a slip would leave a clip's media, and its filmstrip then.
  */
 data class SlipLook (
@@ -16743,6 +17034,57 @@ public object FfiConverterTypeExportQuality: FfiConverterRustBuffer<ExportQualit
 
 
 /**
+ * Where a clip's face search stands.
+ */
+
+enum class FaceSearch {
+    
+    /**
+     * The face detector is not on this phone: offer its download.
+     */
+    NO_DETECTOR,
+    /**
+     * Not searched yet: `find_faces` searches it.
+     */
+    NOT_LOOKED,
+    /**
+     * Searched, and the clip has no face: say `no_face_message`.
+     */
+    NO_FACE,
+    /**
+     * A face is in at least part of the clip.
+     */
+    FACES;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFaceSearch: FfiConverterRustBuffer<FaceSearch> {
+    override fun read(buf: ByteBuffer) = try {
+        FaceSearch.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: FaceSearch) = 4UL
+
+    override fun write(value: FaceSearch, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
  * What a row holds.
  */
 
@@ -17018,7 +17360,11 @@ enum class PickFeature {
     /**
      * Tracking: face, body and hand detectors, the box tracker, a tap.
      */
-    TRACKING;
+    TRACKING,
+    /**
+     * Retouch: the face detector.
+     */
+    RETOUCH;
 
     
 
@@ -18107,6 +18453,7 @@ enum class ToolKind {
     STABILIZE,
     REMOVE_BG,
     AI_REMOVE,
+    RETOUCH,
     TRACKING,
     DEFLICKER,
     AUTO_REFRAME,
@@ -18656,6 +19003,38 @@ public object FfiConverterOptionalTypeClipReframe: FfiConverterRustBuffer<ClipRe
         } else {
             buf.put(1)
             FfiConverterTypeClipReframe.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeClipRetouch: FfiConverterRustBuffer<ClipRetouch?> {
+    override fun read(buf: ByteBuffer): ClipRetouch? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeClipRetouch.read(buf)
+    }
+
+    override fun allocationSize(value: ClipRetouch?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeClipRetouch.allocationSize(value)
+        }
+    }
+
+    override fun write(value: ClipRetouch?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeClipRetouch.write(value, buf)
         }
     }
 }
@@ -20366,6 +20745,34 @@ public object FfiConverterSequenceTypeShapeChoice: FfiConverterRustBuffer<List<S
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeSkinSliderInfo: FfiConverterRustBuffer<List<SkinSliderInfo>> {
+    override fun read(buf: ByteBuffer): List<SkinSliderInfo> {
+        val len = buf.getInt()
+        return List<SkinSliderInfo>(len) {
+            FfiConverterTypeSkinSliderInfo.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<SkinSliderInfo>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeSkinSliderInfo.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<SkinSliderInfo>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeSkinSliderInfo.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeSpeechLanguage: FfiConverterRustBuffer<List<SpeechLanguage>> {
     override fun read(buf: ByteBuffer): List<SpeechLanguage> {
         val len = buf.getInt()
@@ -21918,6 +22325,19 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
             return FfiConverterSequenceDouble.lift(
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_place_scale_range(
+    
+        _status)
+}
+    )
+    }
+    
+
+        /**
+         * Said in place of the sliders when a clip has no face.
+         */ fun `noFaceMessage`(): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_no_face_message(
     
         _status)
 }

@@ -84,6 +84,8 @@ cutlass-platform-android = { path = "../platform-android", version = "0.8.0" }
 [dev-dependencies]
 # Signs a test index; already in the tree under rustls and the content crate.
 ring = "0.17.14"
+# Builds the faces a search keeps, for the Retouch tests.
+cutlass-motion = { path = "../motion", version = "0.8.0" }
 
 [lints]
 workspace = true

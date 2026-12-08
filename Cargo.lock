@@ -1015,6 +1015,7 @@ dependencies = [
  "cutlass-logger",
  "cutlass-mjpeg",
  "cutlass-model",
+ "cutlass-motion",
  "cutlass-mp3",
  "cutlass-mp3-container",
  "cutlass-mpeg2",

@@ -101,6 +101,14 @@ impl Preview {
         self.shown = (width > 0 && height > 0).then_some((width, height));
     }
 
+    /// Read each retouched clip's faces from the project again, and draw
+    /// the next picture anew: a face search landed.
+    pub fn forget_faces(&mut self) {
+        self.cache.forget_faces();
+        self.last = None;
+        self.on_screen = None;
+    }
+
     /// The readers playback mixes sound with.
     #[must_use]
     pub fn readers(&self) -> &ReaderFactory {

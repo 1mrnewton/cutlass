@@ -1,4 +1,4 @@
-//! A video clip's Retouch page: face and body touch-ups, laid out as the
+//! A video or photo clip's Retouch page: face and body touch-ups, laid out as the
 //! reference lays them out.
 //!
 //! The Skin sliders edit the clip: each stores its strength at once, and
@@ -10,7 +10,8 @@
 
 use egui::{Color32, RichText, Sense, Stroke, Ui, Vec2};
 
-use cutlass_effects::SkinKey;
+use cutlass_effects::{Skin, SkinKey};
+use cutlass_eval::FacesFound;
 
 use crate::shell::{KeyedSetting, Shell, face_model_question};
 use crate::{tokens, ui};
@@ -25,6 +26,9 @@ use super::inspector::{
 /// face's surface, not five points.
 const PLUMP_LATER: &str = "Later: plumping needs the face's shape in 3D, from a face mesh \
                            model; Cutlass finds only the eyes, nose and mouth corners";
+
+/// Said in place of sliders that would do nothing.
+pub(crate) const NO_FACE: &str = "No face found in this clip";
 
 /// What the page touches up.
 const PARTS: [&str; 5] = ["Face", "Body", "Hair", "Face presets", "Body presets"];
@@ -314,6 +318,26 @@ fn skin(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
         if let Some(done) = finding {
             note(ui, &format!("Finding faces {:.0}%", done * 100.0));
         }
+        // A clip with no face anywhere has nothing for the sliders to
+        // touch up: say so, and dim them.
+        let faceless = finding.is_none() && shell.faces_found() == Some(FacesFound::NoFace);
+        if faceless {
+            note(ui, NO_FACE);
+        }
+        ui.add_enabled_ui(!faceless, |ui| skin_sliders(shell, ui, state, &worn));
+        ui.add_enabled_ui(false, |ui| {
+            ui.label(RichText::new("Skin tone").size(12.0).color(tokens::MUTED));
+            ui.add_space(4.0);
+            skin_tones(ui);
+        })
+        .response
+        .on_disabled_hover_text(LATER);
+    });
+}
+
+/// The eight sliders that edit the clip, and Plump, which waits.
+fn skin_sliders(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, worn: &Skin) {
+    {
         for entry in SKIN {
             let Some(key) = entry else {
                 ui.add_enabled_ui(false, |ui| dim_slider(ui, "Plump", false))
@@ -337,14 +361,7 @@ fn skin(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState) {
                 send(shell, move |shell| shell.set_skin(key, value / 100.0));
             }
         }
-        ui.add_enabled_ui(false, |ui| {
-            ui.label(RichText::new("Skin tone").size(12.0).color(tokens::MUTED));
-            ui.add_space(4.0);
-            skin_tones(ui);
-        })
-        .response
-        .on_disabled_hover_text(LATER);
-    });
+    }
 }
 
 /// A row of chips that can be picked; the pick is kept under `key`. With

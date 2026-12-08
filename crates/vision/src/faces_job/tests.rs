@@ -219,15 +219,149 @@ fn a_face_in_every_sample_is_one_face_followed_through_the_clip() {
         // The same face from sample to sample.
         assert_eq!(near.id, faces.track.samples[0][0].id);
     }
-    // Stopped half way: nothing.
+    // Stopped half way: nothing, and nothing kept.
     assert!(matches!(
-        find_faces(&readers(), &detector, &ask, &mut |done| done < 0.5),
+        keep_faces(&readers(), &detector, &ask, &temp.0, &mut |done| done < 0.5),
         Err(EnhanceJobError::Stopped)
     ));
+    assert_eq!(cutlass_eval::kept_faces(&temp.0, &ask), None);
+    // Run to its end, the job keeps what it found where eval reads it.
+    let kept = keep_faces(&readers(), &detector, &ask, &temp.0, &mut |_| true).unwrap();
+    assert_eq!(kept, faces);
+    assert_eq!(
+        cutlass_eval::faces_found(&temp.0, &ask),
+        cutlass_eval::FacesFound::Faces
+    );
     // A file that is gone.
     fs::remove_file(temp.0.join("face.mp4")).unwrap();
     assert!(matches!(
         find_faces(&readers(), &detector, &ask, &mut |_| true),
         Err(EnhanceJobError::Clip(_))
     ));
+}
+
+#[test]
+fn a_photo_is_searched_once_and_keeps_the_faces_of_its_one_picture() {
+    use image::codecs::png::PngEncoder;
+    use image::{ExtendedColorType, ImageEncoder};
+
+    let Some((detector, width, height, rgb)) = face_frame() else {
+        return;
+    };
+    let image = Image {
+        width,
+        height,
+        rgb: &rgb,
+    };
+    let want = shares(
+        &detector.faces_with_points(&image).unwrap(),
+        (width, height),
+    );
+    let (temp, mut draft) = project(width, height, &rgb);
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png)
+        .write_image(&rgb, width, height, ExtendedColorType::Rgb8)
+        .unwrap();
+    fs::write(temp.0.join("face.png"), png).unwrap();
+    let video = &mut draft.materials.videos[0];
+    video.kind = "photo".into();
+    video.path = "face.png".into();
+    video.duration = Micros(10_800_000_000);
+    let ask = cutlass_eval::faces_ask(&draft, Some(&temp.0), &"v".into()).unwrap();
+    assert!(ask.still);
+    let readers = crate::matte_job::tests::readers_with_stills();
+    let mut heard = Vec::new();
+    let faces = find_faces(&readers, &detector, &ask, &mut |done| {
+        heard.push(done);
+        true
+    })
+    .unwrap();
+    assert_eq!(heard, vec![1.0], "one picture");
+    assert_eq!((faces.width, faces.height), (width, height));
+    // One sample, and a face found once in it is kept, not dropped as a
+    // false find.
+    assert_eq!(faces.track.samples.len(), 1);
+    assert_eq!(faces.track.samples[0].len(), want.len().min(MAX_FACES));
+    let (found, first) = (&faces.track.samples[0][0].seen, &want[0]);
+    assert!((found.x0 - first.x0).abs() < 0.02 && (found.y1 - first.y1).abs() < 0.02);
+    // A movie's reader refuses the picture: the still must be asked for.
+    let mut movie = ask.clone();
+    movie.still = false;
+    assert!(find_faces(&readers, &detector, &movie, &mut |_| true).is_err());
+}
+
+/// How long the face search takes on this machine, for the sample-rate
+/// rule in `cutlass_eval::faces_rate`: the whole job on a real movie at
+/// each rate, and the detector alone. Run it in a release build:
+/// `cargo test -p cutlass-vision --release -- --ignored face_search_cost --nocapture`.
+#[test]
+#[ignore = "a measurement, on real files"]
+fn face_search_cost() {
+    let dir = local_models();
+    let files = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../local-files");
+    if !dir.join(crate::FACE_WEIGHTS).is_file() {
+        eprintln!("skipped: the face detector is missing");
+        return;
+    }
+    let detector = Detector::load(&dir, Part::Face).unwrap();
+    for name in [
+        "16929689_1920_1080_30fps.mp4",
+        "7150172-hd_720_1280_50fps.mp4",
+        "12129324_3840_2160_30fps.mp4",
+    ] {
+        let source = files.join(name);
+        if !source.is_file() {
+            eprintln!("skipped: {name} is missing");
+            continue;
+        }
+        let Ok(media) = readers().open(&source) else {
+            eprintln!("skipped: {name} does not open with the test readers");
+            continue;
+        };
+        let length = media
+            .info()
+            .duration
+            .map_or(10_000_000, |d| d.0)
+            .min(20_000_000);
+        drop(media);
+        for rate in [10.0, 5.0] {
+            let ask = FacesAsk {
+                source: source.clone(),
+                range: TimeRange::new(0, length),
+                rate,
+                still: false,
+            };
+            let started = std::time::Instant::now();
+            let found = find_faces(&readers(), &detector, &ask, &mut |_| true);
+            let took = started.elapsed();
+            match found {
+                Ok(faces) => {
+                    let samples = faces.track.samples.len();
+                    eprintln!(
+                        "{name}: {rate}/s, {samples} samples of {:.1} s in {took:.2?}: \
+                         {:.1} ms a sample, {:.2} s for each second of video",
+                        length as f64 / 1e6,
+                        took.as_secs_f64() * 1e3 / samples as f64,
+                        took.as_secs_f64() / (length as f64 / 1e6),
+                    );
+                }
+                Err(error) => eprintln!("{name}: {error}"),
+            }
+        }
+    }
+    if let Some((detector, width, height, rgb)) = face_frame() {
+        let image = Image {
+            width,
+            height,
+            rgb: &rgb,
+        };
+        let started = std::time::Instant::now();
+        for _ in 0..50 {
+            detector.faces_with_points(&image).unwrap();
+        }
+        eprintln!(
+            "the detector alone on a {width} by {height} frame: {:.1} ms",
+            started.elapsed().as_secs_f64() * 1e3 / 50.0
+        );
+    }
 }

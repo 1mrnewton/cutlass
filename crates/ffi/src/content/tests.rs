@@ -227,3 +227,26 @@ fn the_library_is_the_cutlass_folders_content() {
         temp.path.join("Content").join("Sticker sets")
     );
 }
+
+/// The real index and the smallest set it offers, over the network:
+/// `cargo test -p cutlass-ffi live_sticker_sets -- --ignored`.
+#[test]
+#[ignore = "needs the network and assets.cutlass.sh"]
+fn live_sticker_sets_list_download_and_come_off() {
+    let catalog = read_test_sticker_sets();
+    let temp = Temp::new();
+    let library = Library::new(temp.path.join("Content"));
+    let http = crate::Http::new();
+    refresh_sticker_index(&library, &http).unwrap();
+    let offered = offered_sticker_sets(&library);
+    assert!(!offered.is_empty());
+    let smallest = offered.iter().min_by_key(|set| set.bytes).unwrap();
+    assert!(download_sticker_set(&library, &http, &smallest.id, &|| false, &|_| {}).unwrap());
+    let on_shelf = crate::phone_stickers_in("", &smallest.name);
+    assert_eq!(on_shelf.len(), smallest.stickers as usize);
+    remove_sticker_set(&library, &smallest.id).unwrap();
+    assert!(crate::phone_stickers_in("", &smallest.name).is_empty());
+    // Leave the catalog as the other tests read it.
+    cutlass_stickers::load_sets(&test_sets());
+    drop(catalog);
+}

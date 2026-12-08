@@ -2953,6 +2953,68 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Normalize: a clip is measured alone, whatever its volume, and the
+    /// gain stored for it brings it to the target in the export.
+    #[test]
+    fn a_clip_measured_alone_meets_its_target_with_the_gain_it_stores() {
+        let root =
+            std::env::temp_dir().join(format!("cutlass-export-clip-lufs-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("root");
+        write_sine_wav(&root.join("sine.wav"));
+        let mut draft = color_draft(240, 135, 2_000_000);
+        draft.materials.audios.push(cutlass_model::MaterialAudio {
+            id: MaterialId::new("sine"),
+            path: "sine.wav".to_owned(),
+            duration: Micros(2_000_000),
+            ..cutlass_model::MaterialAudio::default()
+        });
+        push_sound(&mut draft, "sine", 1.0, 0, false);
+        let id = {
+            let segment = &mut draft.tracks.last_mut().expect("audio").segments[0];
+            segment.target = TimeRange::new(0, 2_000_000);
+            segment.source_range = Some(TimeRange::new(0, 2_000_000));
+            segment.id.clone()
+        };
+        let readers = wav_readers();
+        let loud = crate::clip_loudness(&draft, &id, &readers, Some(&root)).expect("measured");
+        // The clip's own volume and a muted track do not change what it
+        // measures: the gain goes under the volume.
+        let mut quieter = draft.clone();
+        {
+            let track = quieter.tracks.last_mut().expect("audio");
+            track.segments[0].volume = 0.25;
+            track.attribute = TrackAttribute(TrackAttribute::MUTE);
+        }
+        let same = crate::clip_loudness(&quieter, &id, &readers, Some(&root)).expect("measured");
+        assert!((same - loud).abs() < 1e-9, "{same} {loud}");
+
+        let gain = crate::normalize_gain(loud, -23.0);
+        draft.tracks.last_mut().expect("audio").segments[0].normalize =
+            Some(cutlass_model::Normalize::new(-23.0, gain));
+        let sound = AudioExport {
+            ceiling: None,
+            loudness: None,
+            ..crate::MOVIE_SOUND
+        };
+        let heard = crate::measure_mix(
+            &draft,
+            TimeRange::new(0, 2_000_000),
+            sound,
+            &readers,
+            Some(&root),
+        )
+        .expect("mix")
+        .levels
+        .integrated
+        .expect("loudness");
+        assert!((heard + 23.0).abs() < 0.1, "{heard} after {gain} dB");
+        // Measured again, a normalized clip reads as before: its own gain
+        // is not counted twice.
+        let again = crate::clip_loudness(&draft, &id, &readers, Some(&root)).expect("measured");
+        assert!((again - loud).abs() < 1e-9);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A clip's voice, normalize gain and filled side are heard alike in
     /// playback's windows and the export's frames, sample for sample.
     #[test]

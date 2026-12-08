@@ -30,6 +30,7 @@ mod grade;
 mod mastering;
 mod picks;
 mod place;
+mod retouch;
 mod slip;
 mod speech_models;
 mod speed;
@@ -4310,5 +4311,75 @@ mod tests {
         let root = file.display().to_string();
         assert!(list_projects(root.clone()).is_empty());
         assert!(create_project(root).is_err());
+    }
+
+    struct Hears;
+
+    impl crate::stable::JobProgress for Hears {
+        fn fraction(&self, _: f32) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn a_photos_retouch_is_eight_sliders_keyed_and_reset_through_the_editor() {
+        use crate::retouch::{FaceSearch, no_face_message};
+
+        let temp = Temp::new();
+        let editor = temp.open();
+        let clip = editor.append(editor.import(pattern()).unwrap()).unwrap();
+        let retouch = editor.retouch(clip.clone(), 0).unwrap().unwrap();
+        let labels: Vec<&str> = retouch.sliders.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Clear",
+                "Smooth",
+                "Whitening",
+                "Clear blemishes",
+                "Dewrinkle",
+                "Even",
+                "Smile lines",
+                "Dark circles"
+            ]
+        );
+        // The face detector is not in this Cutlass folder: nothing to run.
+        assert_eq!(retouch.faces, FaceSearch::NoDetector);
+        assert!(!super::picks::pick_models_ready(
+            temp.root(),
+            super::picks::PickFeature::Retouch
+        ));
+        assert!(
+            !editor
+                .find_faces(Some(clip.clone()), Arc::new(Hears))
+                .unwrap()
+        );
+        assert!(!editor.find_faces(None, Arc::new(Hears)).unwrap());
+        assert_eq!(no_face_message(), "No face found in this clip");
+
+        let smooth = |at: i64| {
+            let retouch = editor.retouch(clip.clone(), at).unwrap().unwrap();
+            retouch
+                .sliders
+                .into_iter()
+                .find(|s| s.key == "skin_smooth")
+                .unwrap()
+        };
+        editor
+            .set_skin(clip.clone(), "skin_smooth".into(), 0.5, 0)
+            .unwrap();
+        assert_eq!(smooth(0).value, 0.5);
+        editor
+            .toggle_skin_key(clip.clone(), "skin_smooth".into(), 0)
+            .unwrap();
+        assert!(smooth(0).keyed && smooth(0).key_here);
+        editor.reset_skin(clip.clone()).unwrap();
+        assert!(!smooth(0).keyed && smooth(0).value == 0.0);
+        assert!(
+            editor
+                .set_skin(clip.clone(), "skin_plump".into(), 0.5, 0)
+                .is_err()
+        );
+        assert!(editor.retouch("gone".into(), 0).unwrap().is_none());
     }
 }

@@ -76,6 +76,7 @@ mod transition;
 pub use cutlass_editor::{SlotView, TemplateClip, TemplateText};
 pub use template::{TemplateAsk, template_card_id};
 pub use transition::TransitionDrop;
+pub use translate::translation_languages;
 mod matting;
 mod precompile;
 mod reframe;
@@ -94,6 +95,7 @@ pub use subject::install as find_subjects_live;
 mod sync;
 mod template;
 mod thumbnail;
+mod translate;
 mod update;
 
 pub use assistant::AgentRun;

@@ -50,6 +50,7 @@ mod assistant;
 mod beats;
 mod bundled;
 mod camera;
+mod clip_sound;
 mod compound;
 mod content;
 mod cover;

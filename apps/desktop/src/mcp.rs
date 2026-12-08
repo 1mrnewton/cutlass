@@ -865,6 +865,14 @@ impl Speech for Headless {
             .find_clip_beats(segment_id)
             .map_err(|error| error.to_string())
     }
+
+    /// Measures the clip before it answers, as Normalize loudness does.
+    fn loudness(&mut self, segment_id: &cutlass_model::SegmentId) -> Result<f64, String> {
+        self.0
+            .borrow()
+            .clip_loudness_now(segment_id)
+            .map_err(|error| error.to_string())
+    }
 }
 
 impl Tracking for Headless {

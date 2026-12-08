@@ -10,7 +10,7 @@ use cutlass_ml::weights::Weights;
 use crate::catalog::{self, DICTIONARY, MODEL, SPELLING, VoiceEntry};
 use crate::text::g2p::G2p;
 use crate::text::lexicon::Lexicon;
-use crate::{Kokoro, Noise, Phonemizer, Voice, VoiceError};
+use crate::{Kokoro, Noise, Phonemizer, Pieces, Voice, VoiceError};
 
 /// The voice model, loaded from its folder.
 pub struct Speaker {
@@ -18,6 +18,7 @@ pub struct Speaker {
     phonemizer: Phonemizer,
     model: Kokoro,
     voices: HashMap<&'static str, Voice>,
+    pieces: Pieces,
 }
 
 impl Speaker {
@@ -37,12 +38,20 @@ impl Speaker {
             phonemizer: Phonemizer::new(lexicon, Some(g2p), crate::Accent::American),
             model,
             voices: HashMap::new(),
+            pieces: Pieces::for_this_device(),
         })
+    }
+
+    /// How much one pass says: a sentence on a phone, as much as fits
+    /// elsewhere ([`Pieces::for_this_device`]) until set here.
+    pub fn set_pieces(&mut self, pieces: Pieces) {
+        self.pieces = pieces;
     }
 
     /// `text` said by the voice `voice` (an id; an unknown one is the
     /// default) at `speed`, as samples at [`crate::RATE`]. Long text is
-    /// said a few sentences at a time; `fraction` hears how many are done,
+    /// said a piece at a time, a few sentences or on a phone one
+    /// ([`Pieces`]); `fraction` hears how many are done,
     /// 0 to 1. The same text, voice and speed always give the same
     /// samples.
     ///
@@ -61,7 +70,7 @@ impl Speaker {
     ) -> Result<Vec<f32>, VoiceError> {
         let entry = catalog::voice(voice);
         self.phonemizer.set_accent(entry.accent);
-        let pieces = self.phonemizer.sentences(text);
+        let pieces = self.phonemizer.pieces(text, self.pieces);
         let seed = seed(&key(text, entry.id, speed));
         let style = self.voice(entry)?.clone();
         let mut samples = Vec::new();

@@ -8,6 +8,12 @@ import os
 /// shows the frames done, stops it on request, and hands the finished file
 /// to Photos or the share sheet. The file is written in the temporary
 /// folder and removed when the sheet closes.
+///
+/// A clip with Reduce noise or Enhance voice on must not go out playing
+/// its file uncleaned, and Rust refuses to write such a movie. So before
+/// the frames the sheet has Rust make any cleaned sound the project
+/// lacks, with its progress and a Stop, after asking to download the
+/// voice model when the phone has none.
 struct ExportSheet: View {
     let model: EditorModel
     let name: String
@@ -18,9 +24,17 @@ struct ExportSheet: View {
     @State private var quality: ExportQuality = .recommended
     @State private var phase: Phase = .choosing
     @State private var listener: ExportListener?
+    /// The editor while this sheet holds it for an export.
+    @State private var exporting: Editor?
+    /// Hears the sounds cleaned before the frames, and keeps their Stop.
+    @State private var cleaner: AIListener?
+    /// The voice model's download question, while it is asked.
+    @State private var question: String?
 
     enum Phase: Equatable {
         case choosing
+        /// Cleaned sounds are made first: the step, and its share once known.
+        case cleaning(String, Double?)
         /// The share of the frames written, 0 to 1.
         case writing(Double)
         case saving
@@ -37,6 +51,7 @@ struct ExportSheet: View {
             header
             switch phase {
             case .choosing: choosing
+            case let .cleaning(step, share): cleaning(step, share)
             case let .writing(share): writing(share)
             case .saving: writing(1)
             case let .finished(file, saved): finished(file, saved: saved)
@@ -53,11 +68,20 @@ struct ExportSheet: View {
         .presentationDragIndicator(busy ? .hidden : .visible)
         .interactiveDismissDisabled(busy)
         .onDisappear { removeFile() }
+        .alert("Download the model?", isPresented: Binding(
+            get: { question != nil },
+            set: { if !$0 { declineModel() } }
+        )) {
+            Button("Download") { clean(download: true) }
+            Button("Not now", role: .cancel) { declineModel() }
+        } message: {
+            Text(question ?? "")
+        }
     }
 
     private var busy: Bool {
         switch phase {
-        case .writing, .saving: true
+        case .cleaning, .writing, .saving: true
         default: false
         }
     }
@@ -139,6 +163,25 @@ struct ExportSheet: View {
         .padding(.top, 12)
     }
 
+    private func cleaning(_ step: String, _ share: Double?) -> some View {
+        VStack(spacing: 14) {
+            if let share {
+                ProgressView(value: share).tint(Palette.accent)
+            } else {
+                ProgressView().tint(Palette.accent)
+            }
+            Text(step + (share.map { " \(Int(($0 * 100).rounded()))%" } ?? "…"))
+                .font(.footnote.monospacedDigit())
+                .foregroundStyle(Palette.muted)
+            if cleaner != nil {
+                Button("Stop") { cleaner?.stop() }
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.top, 8)
+            }
+        }
+        .padding(.top, 12)
+    }
+
     private func finished(_ file: URL, saved: Bool) -> some View {
         VStack(spacing: 16) {
             HStack(spacing: 8) {
@@ -186,13 +229,92 @@ struct ExportSheet: View {
         side >= 2160 ? "4K" : "\(side)p"
     }
 
-    /// Write the movie off the main thread, then save it to Photos.
+    /// Take the editor for the export and see whether cleaned sounds are
+    /// missing: make them first, or go straight to the frames.
     private func start() {
+        // The sweep after an edit gives way: this one makes what is left.
+        if model.ai?.tool == EditorModel.sweepTool { model.stopAI() }
         guard let editor = model.beginExport() else {
             dismiss()
             return
         }
+        exporting = editor
         removeFile()
+        phase = .cleaning("Checking the sound", nil)
+        Task {
+            let due = await Task.detached(priority: .userInitiated) {
+                (try? editor.voiceSweepDue(forExport: true)) ?? 0
+            }.value
+            if due == 0 {
+                write()
+            } else if aiModelReady(root: Places.root, model: .voice) {
+                clean(download: false)
+            } else {
+                question = aiModelQuestion(model: .voice)
+            }
+        }
+    }
+
+    /// Without the model the sounds cannot be made, and the movie does
+    /// not go out uncleaned: back to the choices.
+    private func declineModel() {
+        guard question != nil else { return }
+        question = nil
+        giveBack()
+        phase = .choosing
+    }
+
+    private func giveBack() {
+        exporting = nil
+        cleaner = nil
+        model.endExport()
+    }
+
+    /// Download the voice model when asked to, make the missing sounds,
+    /// then write the movie.
+    private func clean(download: Bool) {
+        question = nil
+        guard let editor = exporting else { return }
+        phase = .cleaning(download ? "Downloading the model" : "Cleaning sound", download ? 0 : nil)
+        let listener = AIListener { step, share in
+            Task { @MainActor in
+                guard case let .cleaning(was, shown) = phase else { return }
+                // The download names no steps of its own.
+                phase = .cleaning(download ? was : (step ?? was), step == nil ? (share ?? shown) : nil)
+            }
+        }
+        cleaner = listener
+        let root = Places.root
+        Task {
+            let made = await Task.detached(priority: .userInitiated) {
+                Result {
+                    if download {
+                        try downloadAiModel(root: root, model: .voice, progress: listener)
+                    } else {
+                        try editor.sweepVoices(forExport: true, progress: listener)
+                    }
+                }
+            }.value
+            cleaner = nil
+            switch made {
+            case .success:
+                if download { clean(download: false) } else { write() }
+            case let .failure(error):
+                giveBack()
+                if listener.stopped {
+                    phase = .choosing
+                } else if case let EditorError.Failed(message) = error {
+                    phase = .failed(message)
+                } else {
+                    phase = .failed(error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    /// Write the movie off the main thread, then save it to Photos.
+    private func write() {
+        guard let editor = exporting else { return }
         let file = Self.file(named: name)
         let options = ExportOptions(shortSide: side, frameRate: rate, quality: quality)
         phase = .writing(0)
@@ -212,7 +334,7 @@ struct ExportSheet: View {
                     )
                 }
             }.value
-            model.endExport()
+            giveBack()
             self.listener = nil
             switch written {
             case .success:

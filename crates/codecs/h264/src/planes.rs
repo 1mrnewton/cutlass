@@ -117,6 +117,36 @@ fn separate_colour_planes_follow_the_recommendation() {
     }
 }
 
+/// Clause 7.4.1.2.5 lets the slices of the three colour planes of one
+/// picture come in any order. Here each plane of a two-macroblock picture
+/// is two slices, interleaved with the others' (as PPH444I6_Mitsubishi_A of
+/// H.264.1 does); the picture must be the one the slices give in plane order.
+#[test]
+fn interleaved_colour_plane_slices_make_the_same_picture() {
+    let decode = |order: &[(u8, u32)]| {
+        let mut unit = annex_b_nal(3, 7, &sps_mbs_wide(3, 2));
+        unit.extend(annex_b_nal(3, 8, &pps()));
+        for &(plane, first_mb) in order {
+            unit.extend(annex_b_nal(3, 5, &slice_at(true, plane, first_mb)));
+        }
+        let mut params = CodecParams::video(CodecId::H264, 32, 16);
+        params.nal_length_size = 0;
+        let mut decoder = H264Decoder::open(&params).expect("open");
+        let mut pictures = decoder
+            .push(&Packet::video(unit, 0, 1, 30, true))
+            .expect("interleaved planes decode");
+        pictures.extend(decoder.drain().expect("drain"));
+        assert_eq!(pictures.len(), 1);
+        pictures.remove(0).yuv444.expect("4:4:4 planes")
+    };
+    let in_turn = decode(&[(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1)]);
+    let interleaved = decode(&[(0, 0), (1, 0), (0, 1), (2, 0), (1, 1), (2, 1)]);
+    assert!(in_turn.y().iter().all(|sample| *sample == 128));
+    assert!(in_turn.u().iter().all(|sample| *sample == 40));
+    assert!(in_turn.v().iter().all(|sample| *sample == 80));
+    assert_eq!(interleaved, in_turn);
+}
+
 fn picture(intra: bool, planes: &[u8]) -> Vec<u8> {
     let mut out = annex_b_nal(3, 7, &sps(3));
     out.extend(annex_b_nal(3, 8, &pps()));
@@ -135,6 +165,10 @@ fn picture_plane(plane: u8) -> Vec<u8> {
 }
 
 fn sps(chroma: u32) -> Vec<u8> {
+    sps_mbs_wide(chroma, 1)
+}
+
+fn sps_mbs_wide(chroma: u32, mbs: u32) -> Vec<u8> {
     let mut w = Writer::new();
     w.bits(244, 8);
     w.bits(0, 8);
@@ -153,7 +187,7 @@ fn sps(chroma: u32) -> Vec<u8> {
     w.ue(0);
     w.ue(1);
     w.bit(false);
-    w.ue(0);
+    w.ue(mbs - 1);
     w.ue(0);
     w.bit(true);
     w.bit(true);
@@ -185,8 +219,12 @@ fn pps() -> Vec<u8> {
 }
 
 fn slice(intra: bool, plane: u8) -> Vec<u8> {
+    slice_at(intra, plane, 0)
+}
+
+fn slice_at(intra: bool, plane: u8, first_mb: u32) -> Vec<u8> {
     let mut w = Writer::new();
-    w.ue(0);
+    w.ue(first_mb);
     w.ue(if intra { 2 } else { 0 });
     w.ue(0);
     w.bits(u32::from(plane), 2);

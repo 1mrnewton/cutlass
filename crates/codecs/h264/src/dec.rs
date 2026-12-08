@@ -1117,7 +1117,10 @@ impl VideoDecoder for H264Decoder {
         let mut poc = self.poc.clone();
         let mut grain = self.grain.clone();
         // The unit is split into NAL units once, for both passes over it.
-        let nals = nal::access_unit(&packet.data, self.length_size)?;
+        let nals = colour_planes_in_turn(
+            &self.sets,
+            nal::access_unit(&packet.data, self.length_size)?,
+        )?;
         let slices = nals
             .iter()
             .any(|nal| matches!(nal.kind, 1 | 2 | 5 | 20 | 21));
@@ -1216,6 +1219,64 @@ impl VideoDecoder for H264Decoder {
             let _ = self.apply_extra(&extra);
         }
     }
+}
+
+/// Puts the slices of a picture coded as separate colour planes in plane
+/// order, each plane's slices in the order they came. Clause 7.4.1.2.5
+/// lets slices of the three planes interleave; each plane is decoded on its
+/// own (clause 8, `separate_colour_plane_flag`), and the decoder finishes
+/// one plane before it starts the next. A unit without such a picture is
+/// returned as it is.
+fn colour_planes_in_turn(sets: &Sets, nals: Vec<Nal>) -> Result<Vec<Nal>, CodecError> {
+    let maybe =
+        nals.iter().any(|nal| nal.kind == 7) || sets.sps.iter().flatten().any(|sps| sps.separate);
+    if !maybe {
+        return Ok(nals);
+    }
+    let mut sps_of = sets.sps.clone();
+    let mut pps_of = sets.pps.clone();
+    let mut planes: Vec<(usize, u8)> = Vec::new();
+    for (index, nal) in nals.iter().enumerate() {
+        match nal.kind {
+            7 => {
+                let sps = set::parse_sps(&nal.rbsp)?;
+                let id = usize::from(sps.id);
+                sps_of[id] = Some(sps);
+            }
+            8 => {
+                let pps = set::parse_pps_in(&nal.rbsp, &sps_of, &sets.subset)?;
+                let id = usize::from(pps.id);
+                pps_of[id] = Some(pps);
+            }
+            1 | 5 => {
+                let mut bits = Bits::new(&nal.rbsp);
+                bits.ue()?;
+                bits.ue()?;
+                let pps_id = bits.ue()?;
+                let separate = pps_of
+                    .get(pps_id as usize)
+                    .and_then(Option::as_ref)
+                    .and_then(|pps| sps_of.get(usize::from(pps.sps_id)))
+                    .and_then(Option::as_ref)
+                    .is_some_and(|sps| sps.separate);
+                if !separate {
+                    return Ok(nals);
+                }
+                planes.push((index, u8::try_from(bits.u(2)?).unwrap_or(u8::MAX)));
+            }
+            _ => {}
+        }
+    }
+    if planes.windows(2).all(|pair| pair[0].1 <= pair[1].1) {
+        return Ok(nals);
+    }
+    let mut order = planes.clone();
+    order.sort_by_key(|&(_, plane)| plane);
+    let mut out = nals.clone();
+    for (&(slot, _), &(from, _)) in planes.iter().zip(&order) {
+        out[slot] = nals[from].clone();
+    }
+    Ok(out)
 }
 
 fn au_depth(sets: &Sets, nals: &[Nal], current: u8) -> Result<u8, CodecError> {

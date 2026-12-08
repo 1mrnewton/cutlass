@@ -32,6 +32,22 @@ pub const READING: &str = "Reading the clip's sound";
 /// whole while it is cleaned.
 pub const LONGEST: i64 = 3_600_000_000;
 
+/// Said for a stretch longer than [`LONGEST`].
+pub const TOO_LONG: &str = "the voice tools take a clip of up to an hour";
+
+/// Whether `ask`'s stretch is short enough to clean, so a shell can say
+/// so before a job starts.
+///
+/// # Errors
+///
+/// [`TOO_LONG`] for more than [`LONGEST`].
+pub fn fits(ask: &VoiceAsk) -> Result<(), &'static str> {
+    if ask.range.duration.0 > LONGEST {
+        return Err(TOO_LONG);
+    }
+    Ok(())
+}
+
 /// The most sample frames asked of the file in one read.
 const WINDOW: u32 = 240_000;
 
@@ -233,9 +249,7 @@ fn read_stretch(
     part: &Part<'_>,
 ) -> Result<(Vec<f32>, Layout), JobError> {
     let failed = |reason: &str| JobError::Failed(reason.to_owned());
-    if ask.range.duration.0 > LONGEST {
-        return Err(failed("the voice tools take a clip of up to an hour"));
-    }
+    fits(ask).map_err(failed)?;
     part.job.stage(READING);
     let mut media = readers
         .open(&ask.source)

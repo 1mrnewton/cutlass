@@ -327,8 +327,14 @@ fn a_clip_longer_than_an_hour_or_with_no_file_is_refused() {
         from: 0.0,
         share: 1.0,
     };
+    ask.range = TimeRange::new(0, LONGEST);
+    assert_eq!(fits(&ask), Ok(()));
     ask.range = TimeRange::new(0, LONGEST + 1);
-    assert!(read_stretch(&readers(), &ask, &part).is_err());
+    assert_eq!(fits(&ask), Err(TOO_LONG));
+    assert_eq!(
+        read_stretch(&readers(), &ask, &part).unwrap_err(),
+        JobError::Failed(TOO_LONG.to_owned())
+    );
     ask.range = TimeRange::new(0, 1_000);
     ask.source = root.0.join("gone.wav");
     assert!(read_stretch(&readers(), &ask, &part).is_err());

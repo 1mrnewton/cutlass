@@ -1,0 +1,18 @@
+[package]
+name = "cutlass-voice"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Text to speech on the device: an English front end and the Kokoro voice model on Cutlass's own engine."
+
+[dependencies]
+cutlass-logger = { path = "../logger", version = "0.8.0" }
+cutlass-ml = { path = "../ml", version = "0.8.0" }
+rayon = "1.12.0"
+
+[dev-dependencies]
+serde_json = "1.0.154"
+
+[lints]
+workspace = true

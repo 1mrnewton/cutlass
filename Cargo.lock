@@ -1639,6 +1639,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cutlass-voice"
+version = "0.8.0"
+dependencies = [
+ "cutlass-logger",
+ "cutlass-ml",
+ "rayon",
+ "serde_json",
+]
+
+[[package]]
 name = "cutlass-vorbis"
 version = "0.8.0"
 dependencies = [

@@ -40,6 +40,19 @@ use net::{Network, ORDER};
 pub use frames::RATE;
 pub use polish::voice_polish;
 
+/// The file the app keeps the model in: the author's checkpoint's tensors,
+/// as safetensors.
+pub const VOICE_WEIGHTS: &str = "deepfilternet3.safetensors";
+
+/// The author's release archive, as it downloads.
+pub const VOICE_ARCHIVE: &str = "DeepFilterNet3.zip";
+
+/// The checkpoint inside [`VOICE_ARCHIVE`].
+pub const VOICE_ARCHIVED: &str = "DeepFilterNet3/checkpoints/model_120.ckpt.best";
+
+/// The most [`VOICE_ARCHIVED`] may unpack to; it is 8.7 MB.
+pub const VOICE_ARCHIVED_LIMIT: usize = 64 << 20;
+
 /// Frames the network runs on at once: ten seconds, so a long sound's
 /// maps stay small.
 const CHUNK: usize = 1_000;
@@ -136,6 +149,28 @@ impl Denoiser {
             network: Network::load(weights)?,
             bands: bin_bands(),
         })
+    }
+
+    /// The model in the folder `dir`, from [`VOICE_WEIGHTS`].
+    ///
+    /// # Errors
+    ///
+    /// [`VoiceError::Weights`] when the file is not there or not the
+    /// model.
+    pub fn load(dir: &std::path::Path) -> Result<Self, VoiceError> {
+        Self::new(&Weights::read(&dir.join(VOICE_WEIGHTS))?)
+    }
+
+    /// The author's checkpoint, `checkpoint` (a PyTorch file), as the
+    /// [`VOICE_WEIGHTS`] file's bytes, once it is known to build the model.
+    ///
+    /// # Errors
+    ///
+    /// [`VoiceError::Weights`] when it does not read or is not the model.
+    pub fn prepare(checkpoint: &[u8]) -> Result<Vec<u8>, VoiceError> {
+        let weights = Weights::pytorch(checkpoint)?;
+        Self::new(&weights)?;
+        Ok(weights.to_safetensors())
     }
 
     /// One channel at 48 kHz with the noise taken out, as long as it was:

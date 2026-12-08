@@ -215,6 +215,34 @@ fn weights_of_another_model_are_refused() {
 }
 
 #[test]
+fn the_checkpoint_prepares_to_weights_that_load_and_clean_alike() {
+    let checkpoint = local_models().join("model_120.ckpt.best");
+    if !checkpoint.is_file() {
+        assert!(std::env::var_os(REQUIRE).is_none(), "{REQUIRE} is set");
+        return;
+    }
+    let prepared = Denoiser::prepare(&std::fs::read(&checkpoint).unwrap()).unwrap();
+    let dir = std::env::temp_dir().join(format!("cutlass-voice-prepare-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(VOICE_WEIGHTS), &prepared).unwrap();
+    let loaded = Denoiser::load(&dir).unwrap();
+    let direct = Denoiser::new(&Weights::read(&checkpoint).unwrap()).unwrap();
+    let input: Vec<f32> = signal().into_iter().take(9_600).collect();
+    let mut go = |_| true;
+    assert_eq!(
+        loaded.denoise(&input, None, &mut go).unwrap(),
+        direct.denoise(&input, None, &mut go).unwrap()
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+    // Not a checkpoint; a folder with none.
+    assert_eq!(
+        Denoiser::prepare(b"not a model").err(),
+        Some(VoiceError::Weights)
+    );
+    assert_eq!(Denoiser::load(&dir).err(), Some(VoiceError::Weights));
+}
+
+#[test]
 fn the_tools_set_their_limit_and_polish() {
     assert_eq!(Clean::ReduceNoise.limit_db(), None);
     assert_eq!(

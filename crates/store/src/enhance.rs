@@ -151,6 +151,17 @@ pub(crate) fn copy_file(
     folder: &str,
     range: &TimeRange,
 ) -> Result<PathBuf, StoreError> {
+    copy_file_as(project, stems, folder, range, "mp4")
+}
+
+/// [`copy_file`] for a file with the extension `extension`.
+pub(crate) fn copy_file_as(
+    project: &Path,
+    stems: &[String],
+    folder: &str,
+    range: &TimeRange,
+    extension: &str,
+) -> Result<PathBuf, StoreError> {
     if range.start.0 < 0 || range.duration.0 <= 0 {
         return Err(StoreError::PathEscapes {
             name: format!("{}+{}", range.start.0, range.duration.0),
@@ -166,7 +177,10 @@ pub(crate) fn copy_file(
     let stem = stems.first().ok_or_else(|| StoreError::PathEscapes {
         name: String::new(),
     })?;
-    let file = folder.join(format!("{stem}-{}-{}.mp4", range.start.0, range.duration.0));
+    let file = folder.join(format!(
+        "{stem}-{}-{}.{extension}",
+        range.start.0, range.duration.0
+    ));
     stay_inside(&project, &file)?;
     Ok(file)
 }
@@ -179,9 +193,20 @@ pub(crate) fn find_copy(
     folder: &str,
     range: &TimeRange,
 ) -> Option<(PathBuf, TimeRange)> {
+    find_copy_as(project, stems, folder, range, "mp4")
+}
+
+/// [`find_copy`] for files with the extension `extension`.
+pub(crate) fn find_copy_as(
+    project: &Path,
+    stems: &[String],
+    folder: &str,
+    range: &TimeRange,
+    extension: &str,
+) -> Option<(PathBuf, TimeRange)> {
     stems
         .iter()
-        .find_map(|stem| find_named(project, stem, folder, range))
+        .find_map(|stem| find_named(project, stem, folder, range, extension))
 }
 
 /// [`find_copy`] for the files named `stem`.
@@ -190,6 +215,7 @@ fn find_named(
     stem: &str,
     folder: &str,
     range: &TimeRange,
+    extension: &str,
 ) -> Option<(PathBuf, TimeRange)> {
     let project = project.canonicalize().ok()?;
     let folder = project.join(RESOURCES_DIR).join(folder);
@@ -198,7 +224,10 @@ fn find_named(
     let mut best: Option<(PathBuf, TimeRange)> = None;
     for entry in fs::read_dir(&folder).ok()?.take(MAX_LISTED).flatten() {
         let name = entry.file_name();
-        let Some(held) = name.to_str().and_then(|name| stretch(name, stem)) else {
+        let Some(held) = name
+            .to_str()
+            .and_then(|name| stretch(name, stem, extension))
+        else {
             continue;
         };
         let held_end = held.start.0.saturating_add(held.duration.0);
@@ -277,9 +306,9 @@ fn named(source: &Path, called: &Path, extra: &[u8]) -> Result<String, StoreErro
 }
 
 /// The stretch a copy named `name` holds, when it starts with `stem`.
-fn stretch(name: &str, stem: &str) -> Option<TimeRange> {
+fn stretch(name: &str, stem: &str, extension: &str) -> Option<TimeRange> {
     let rest = name.strip_prefix(stem)?.strip_prefix('-')?;
-    let rest = rest.strip_suffix(".mp4")?;
+    let rest = rest.strip_suffix(extension)?.strip_suffix('.')?;
     let (start, duration) = rest.split_once('-')?;
     let start = start.parse::<i64>().ok()?;
     let duration = duration.parse::<i64>().ok()?;

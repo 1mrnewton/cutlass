@@ -25,6 +25,7 @@ mod reframe;
 mod relight;
 mod removed;
 mod repair;
+mod sound;
 mod stable;
 mod templates;
 mod upgrade;
@@ -55,6 +56,7 @@ pub use reframe::{ReframeKey, SubjectPath, load_subject_path, save_subject_path}
 pub use relight::{RelightKey, find_relight, relight_file};
 pub use removed::{RemoveKey, find_removed, remove_removed_but, removed_file};
 pub use repair::{RepairNote, repair};
+pub use sound::{SoundKey, SoundKind, find_sound, sound_file};
 pub use stable::{StableKey, load_camera_path, save_camera_path};
 pub use templates::{
     ListedTemplate, TEMPLATE_FILE, TEMPLATE_FORMAT_VERSION, TEMPLATE_PREVIEW_DIR, TemplateInfo,

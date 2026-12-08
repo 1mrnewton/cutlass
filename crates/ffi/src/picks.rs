@@ -62,6 +62,8 @@ pub enum PhonePickFeature {
     AiRemove,
     /// Tracking: the box tracker, the detectors, select by a tap.
     Tracking,
+    /// Retouch: the face detector.
+    Retouch,
 }
 
 /// Auto removal's model on a phone for a video: portrait matting, which
@@ -186,6 +188,7 @@ impl PhonePickFeature {
                 PickModel::Detect(Part::Hand),
                 PickModel::Select,
             ],
+            Self::Retouch => &[PickModel::Detect(Part::Face)],
         }
     }
 
@@ -195,6 +198,7 @@ impl PhonePickFeature {
             Self::CustomRemoval => "Custom removal",
             Self::AiRemove => "AI remove",
             Self::Tracking => "Tracking",
+            Self::Retouch => "Retouch",
         }
     }
 }

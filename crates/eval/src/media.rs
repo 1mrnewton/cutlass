@@ -449,6 +449,12 @@ impl OpenClips {
         &mut self.reframes
     }
 
+    /// Read retouched clips' faces from the project again: a search
+    /// landed.
+    pub fn forget_faces(&mut self) {
+        self.faces.clear();
+    }
+
     /// Retouched clips' kept faces, read once until the clips are
     /// dropped.
     pub(crate) fn faces(&mut self) -> &mut HashMap<SegmentId, Arc<crate::retouch::Faced>> {

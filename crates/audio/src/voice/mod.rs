@@ -141,6 +141,21 @@ impl Voice {
             && self.channels == channels
     }
 
+    /// Frames a run that starts mid-clip should hear before its first
+    /// window, so its echoes and rooms are full: the longest memory of its
+    /// steps, never more than [`VOICE_LEAD_SECONDS`].
+    #[must_use]
+    pub fn lead_frames(&self) -> u64 {
+        let rate = f64::from(self.rate);
+        let seconds = self
+            .stages
+            .iter()
+            .map(|stage| stage.memory(rate))
+            .fold(0.0_f64, f64::max)
+            .min(VOICE_LEAD_SECONDS);
+        (seconds * rate).ceil() as u64
+    }
+
     /// The frame index the next [`Voice::run`] starts at.
     #[must_use]
     pub fn next(&self) -> u64 {

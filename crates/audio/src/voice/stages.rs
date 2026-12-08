@@ -377,6 +377,8 @@ pub(crate) struct Reverb {
     damp: f64,
     scale: f64,
     mix: f64,
+    /// Seconds for the tail to fall 60 dB, after the pre-delay.
+    tail: f64,
 }
 
 impl Reverb {
@@ -429,6 +431,7 @@ impl Reverb {
                 / (COMBS_MS.len() as f64).sqrt()
                 / 4.0,
             mix,
+            tail: seconds + pre_ms.max(0.0) / 1000.0,
         }
     }
 
@@ -763,6 +766,32 @@ impl Stage {
             Self::Bleep(bleep) => bleep.run(index, frame, channels),
             Self::Glitch(glitch) => glitch.run(index, frame, channels),
             Self::Pan(pan) => pan.run(frame, channels),
+        }
+    }
+
+    /// Seconds of the past this step still sounds or acts on: how long
+    /// before a window a run must start for this step to be as full as
+    /// when it ran from the start. An echo counts until it falls 60 dB.
+    pub(crate) fn memory(&self, rate: f64) -> f64 {
+        match self {
+            Self::Reverb(reverb) => reverb.tail,
+            Self::Echo(echo) => {
+                let delay = echo.back as f64 / rate;
+                if echo.feedback > 0.0 {
+                    delay * (1.0 + (1.0e-3_f64).ln() / echo.feedback.ln())
+                } else {
+                    delay
+                }
+            }
+            Self::Glitch(glitch) => glitch.cycle as f64 / rate,
+            Self::Compressor(_) | Self::Whisper(_) | Self::Bleep(_) => 0.3,
+            Self::Pitch(_) | Self::Vibrato(_) | Self::Filter(_) => 0.06,
+            Self::Gain(_)
+            | Self::Drive(_)
+            | Self::Crush(_)
+            | Self::Ring(_)
+            | Self::Tremolo(_)
+            | Self::Pan(_) => 0.0,
         }
     }
 

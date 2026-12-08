@@ -252,3 +252,40 @@ fn a_voice_runs_well_ahead_of_real_time() {
         assert!(took.as_secs_f64() < 1.0, "{id} took {took:?}");
     }
 }
+
+#[test]
+fn a_voice_hears_as_far_back_as_its_longest_tail() {
+    let lead = |id: &str| Voice::new(id, 1.0, RATE, 1).expect("voice").lead_frames();
+    assert_eq!(lead("left_ear"), 0);
+    assert!(lead("deep") > 0 && lead("deep") < u64::from(RATE / 10));
+    assert!(lead("church") > lead("hall"));
+    assert!(lead("echo") > u64::from(RATE));
+    assert!(lead("church") <= (super::VOICE_LEAD_SECONDS * f64::from(RATE)) as u64);
+}
+
+#[test]
+fn a_run_given_its_lead_sounds_as_one_from_the_start() {
+    // A run that starts two seconds before a window, as a seek does, comes
+    // out as a run from the clip's start would, under the room's noise.
+    let pcm = speech(RATE as usize * 6, 1);
+    let at = RATE as usize * 5;
+    let frames = 4_800;
+    for id in every_id() {
+        let mut whole = Voice::new(id, 1.0, RATE, 1).expect("voice");
+        let all = whole.run(&pcm).expect("run");
+        let channels = all.layout.len();
+        let expected = &all.as_f32().expect("f32")[at * channels..(at + frames) * channels];
+        let mut seek = Voice::new(id, 1.0, RATE, 1).expect("voice");
+        let lead = seek.lead_frames() as usize;
+        seek.start((at - lead) as u64);
+        seek.run(&cut(&pcm, at - lead, at)).expect("lead");
+        let heard = seek.run(&cut(&pcm, at, at + frames)).expect("run");
+        let off = heard
+            .as_f32()
+            .expect("f32")
+            .iter()
+            .zip(expected)
+            .fold(0.0_f32, |off, (a, b)| off.max((a - b).abs()));
+        assert!(off < 2.0e-3, "{id} is {off} off after a seek");
+    }
+}

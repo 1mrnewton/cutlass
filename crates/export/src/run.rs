@@ -2953,6 +2953,102 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A clip's voice, normalize gain and filled side are heard alike in
+    /// playback's windows and the export's frames, sample for sample.
+    #[test]
+    fn playback_hears_the_voice_and_gain_the_export_writes() {
+        use cutlass_playback::{MixJob, PlayMastering, mastered_mix};
+
+        let root =
+            std::env::temp_dir().join(format!("cutlass-export-voice-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("root");
+        write_sine_wav(&root.join("sine.wav"));
+        let mut draft = color_draft(240, 135, 2_000_000);
+        draft.materials.audios.push(cutlass_model::MaterialAudio {
+            id: MaterialId::new("sine"),
+            path: "sine.wav".to_owned(),
+            duration: Micros(2_000_000),
+            ..cutlass_model::MaterialAudio::default()
+        });
+        push_sound(&mut draft, "sine", 0.5, 0, false);
+        draft.mastering = cutlass_model::Mastering {
+            ceiling: None,
+            loudness: None,
+            ..draft.mastering.clone()
+        };
+        let readers = wav_readers();
+        for voice in ["church", "deep", "right_ear", "glitch"] {
+            {
+                let segment = &mut draft.tracks.last_mut().expect("audio").segments[0];
+                segment.target = TimeRange::new(0, 2_000_000);
+                segment.source_range = Some(TimeRange::new(0, 2_000_000));
+                segment.voice = Some(cutlass_model::VoiceChange::new(voice, 0.9));
+                segment.normalize = Some(cutlass_model::Normalize::new(-14.0, 3.0));
+                segment.fill_channel = Some(cutlass_model::FillChannel::Left);
+            }
+            let mut request = gif_request(TimeRange::new(0, 2_000_000));
+            request.audio = Some(AudioExport {
+                codec: CodecId::Opus,
+                sample_rate: 48_000,
+                channels: 2,
+                ceiling: None,
+                loudness: None,
+                ..audio_settings()
+            });
+            let mut mux = MuxDraft::new(
+                ContainerId::Isobmff,
+                MuxMode::Progressive,
+                IndexPlace::End,
+                Limits::standard(),
+            );
+            let exported: Vec<f32> = export_sound(
+                &draft,
+                &request,
+                &factory(),
+                &mut mux,
+                crate::file_audio(&readers, &draft, Some(&root)),
+                None,
+            )
+            .expect("exported")
+            .packets()
+            .iter()
+            .flat_map(samples_of)
+            .collect();
+            assert_eq!(exported.len(), 2 * 2 * 48_000);
+            let job = MixJob {
+                draft: draft.clone(),
+                revision: 0,
+                root: Some(root.clone()),
+                start: Micros(0),
+                end: Micros(2_000_000),
+                mastering: PlayMastering::of(&draft, 0.0),
+            };
+            let played = mastered_mix(&job, &readers, 2 * 48_000);
+            assert_eq!(played.len(), exported.len());
+            let apart = played
+                .iter()
+                .zip(&exported)
+                .fold(0.0_f32, |most, (a, b)| most.max((a - b).abs()));
+            assert!(apart < 1e-5, "{voice}: {apart}");
+            // The voice is heard: the export is not the plain clip's.
+            let plain = {
+                let mut plain = draft.clone();
+                plain.tracks.last_mut().expect("audio").segments[0].voice = None;
+                let job = MixJob {
+                    draft: plain,
+                    ..job
+                };
+                mastered_mix(&job, &readers, 2 * 48_000)
+            };
+            let changed = plain
+                .iter()
+                .zip(&exported)
+                .fold(0.0_f32, |most, (a, b)| most.max((a - b).abs()));
+            assert!(changed > 1e-2, "{voice} changed nothing");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn file_audio_reads_each_clip_from_the_project_and_a_path_outside_is_silent() {
         let root =

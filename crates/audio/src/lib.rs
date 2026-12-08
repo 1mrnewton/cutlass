@@ -6,6 +6,8 @@
 //! clip is faded by where it sits in that clip. The limiter runs on the
 //! mixed buffer; [`Limiter`] is the true-peak one an export masters with.
 //!
+//! [`Voice`] changes a voice with plain signal steps, a window at a time.
+//!
 //! [`Meter`] measures a mix's loudness and peaks.
 //!
 //! [`align`] lines two recordings of the same moment up by their sound.
@@ -23,6 +25,7 @@ mod limit;
 mod meter;
 mod resample;
 mod stretch;
+mod voice;
 
 pub use align::{Alignment, ENVELOPE_RATE, Envelope, align};
 pub use downmix::{downmix, downmix_into};
@@ -31,6 +34,9 @@ pub use limit::{LOSSY_HEADROOM_DB, Limiter, MAX_CEILING_DB, MIN_CEILING_DB, limi
 pub use meter::{Levels, Meter, channel_weight};
 pub use resample::resample;
 pub use stretch::stretch;
+pub use voice::{
+    VOICE_CHARACTERS, VOICE_FILTERS, VOICE_LEAD_SECONDS, Voice, VoicePreset, voice_preset,
+};
 
 use std::fmt;
 

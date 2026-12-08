@@ -136,6 +136,7 @@ impl Shell {
         self.apply_requests(&[Request::TranslateCaptions {
             track_id,
             name: language.to_owned(),
+            language: language.to_owned(),
             lines,
         }])?;
         // The list shows the new lane, so the translation can be read over.
@@ -318,6 +319,14 @@ mod tests {
                 ("Au revoir".to_owned(), TimeRange::new(1_500_000, 1_000_000)),
             ]
         );
+        // The lane sits right after the captions' lane and keeps its language.
+        let tracks = &shell.draft().unwrap().tracks;
+        let subs = tracks
+            .iter()
+            .position(|track| track.id.as_str() == "subs")
+            .unwrap();
+        assert_eq!(tracks[subs + 1].name, "French");
+        assert_eq!(tracks[subs + 1].translated_to, "French");
         // What was sent: the captions' words, under short ids, with no tools.
         let sent = asks.recv().unwrap();
         assert!(sent.get("tools").is_none());

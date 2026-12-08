@@ -346,6 +346,7 @@ pub fn translate_captions(
     draft: &mut Draft,
     track_id: &TrackId,
     name: &str,
+    language: &str,
     lines: &[TranslatedLine],
 ) -> Result<(), EditError> {
     if lines.is_empty()
@@ -397,9 +398,25 @@ pub fn translate_captions(
         let length_ms = model.target.duration.0 / 1_000;
         planned.push((text, segment, owner_of(draft, &line.like), length_ms));
     }
-    super::track::insert_track(draft, track_id, &TrackType::Text)?;
+    // The new lane sits right after the captions it translates, where a
+    // text lane may go there; elsewhere where a new text lane opens.
+    let beside = lines
+        .first()
+        .and_then(|line| super::locate(draft, &line.like).ok())
+        .map(|(track_index, _)| track_index + 1)
+        .filter(|index| super::track::lane_fits(&draft.tracks, &TrackType::Text, *index));
+    match beside {
+        Some(index) => super::track::insert_track_at(draft, track_id, &TrackType::Text, index)?,
+        None => super::track::insert_track(draft, track_id, &TrackType::Text)?,
+    }
+    let language = if language.trim().is_empty() {
+        name
+    } else {
+        language
+    };
     if let Some(track) = draft.tracks.iter_mut().find(|track| &track.id == track_id) {
         track.flag = TrackFlag::TextSubtitle;
+        language.trim().clone_into(&mut track.translated_to);
     }
     super::track::rename_track(draft, track_id, name)?;
     for ((text, segment, owner, length_ms), line) in planned.into_iter().zip(lines) {
@@ -1301,6 +1318,7 @@ mod tests {
         Request::TranslateCaptions {
             track_id: track.into(),
             name: "French".to_owned(),
+            language: String::new(),
             lines,
         }
     }
@@ -1361,6 +1379,7 @@ mod tests {
             .find(|track| track.id.as_str() == "captions-fr")
             .unwrap();
         assert_eq!(lane.name, "French");
+        assert_eq!(lane.translated_to, "French");
         assert!(!lane.is_default_name);
         assert_eq!(lane.flag, TrackFlag::TextSubtitle);
         let times: Vec<_> = lane.segments.iter().map(|s| s.target.clone()).collect();
@@ -1491,5 +1510,95 @@ mod tests {
         assert_eq!(words.end_time, [200, 400, 400, 800]);
         assert!(words_over("  ", 500).text.is_empty());
         assert_eq!(words_over("x", -5).end_time, [0]);
+    }
+
+    #[test]
+    fn a_translation_lane_opens_right_after_the_captions_it_translates() {
+        use crate::Session;
+        let subtitles = Request::AddSubtitles {
+            track_id: "subs".into(),
+            cues: vec![cue("one", 0, 1_000_000, "hello")],
+            face: "sample.ttf".to_owned(),
+        };
+        let other = Request::InsertTrack {
+            track_id: "titles".into(),
+            kind: TrackType::Text,
+        };
+        let order = |draft: &Draft| -> Vec<String> {
+            draft
+                .tracks
+                .iter()
+                .map(|track| track.id.as_str().to_owned())
+                .collect()
+        };
+        let translation = translate("fr", vec![translated("one", "un", "un")]);
+        // The first lane is the top row. The captions are the top lane.
+        let mut session = Session::open(Draft::empty("D"));
+        session
+            .apply(0, &[other.clone(), subtitles.clone()])
+            .unwrap();
+        let main = order(session.draft())[2].clone();
+        assert_eq!(order(session.draft()), ["subs", "titles", main.as_str()]);
+        let revision = session.revision();
+        session
+            .apply(revision, std::slice::from_ref(&translation))
+            .unwrap();
+        assert_eq!(
+            order(session.draft()),
+            ["subs", "fr", "titles", main.as_str()]
+        );
+        // The captions are the lowest text lane, just over the main track.
+        let mut session = Session::open(Draft::empty("D"));
+        session
+            .apply(0, &[subtitles.clone(), other.clone()])
+            .unwrap();
+        assert_eq!(order(session.draft()), ["titles", "subs", main.as_str()]);
+        let revision = session.revision();
+        session
+            .apply(revision, std::slice::from_ref(&translation))
+            .unwrap();
+        assert_eq!(
+            order(session.draft()),
+            ["titles", "subs", "fr", main.as_str()]
+        );
+        // The captions are the bottom lane of all.
+        let mut draft = session.draft().clone();
+        draft
+            .tracks
+            .retain(|track| track.id.as_str() == "titles" || track.id.as_str() == "subs");
+        draft.materials.texts.retain(|text| text.id.as_str() != "un");
+        let mut session = Session::open(draft);
+        assert_eq!(order(session.draft()), ["titles", "subs"]);
+        session
+            .apply(0, std::slice::from_ref(&translation))
+            .unwrap();
+        assert_eq!(order(session.draft()), ["titles", "subs", "fr"]);
+        let lane = &session.draft().tracks[2];
+        assert_eq!(lane.translated_to, "French");
+        // A language of its own wins over the name.
+        let mut session = Session::open(Draft::empty("D"));
+        session.apply(0, &[subtitles]).unwrap();
+        let revision = session.revision();
+        session
+            .apply(
+                revision,
+                &[Request::TranslateCaptions {
+                    track_id: "fr".into(),
+                    name: "Sous-titres".to_owned(),
+                    language: " French ".to_owned(),
+                    lines: vec![translated("one", "un", "un")],
+                }],
+            )
+            .unwrap();
+        let lane = session
+            .draft()
+            .tracks
+            .iter()
+            .find(|t| t.id.as_str() == "fr")
+            .unwrap();
+        assert_eq!(
+            (lane.name.as_str(), lane.translated_to.as_str()),
+            ("Sous-titres", "French")
+        );
     }
 }

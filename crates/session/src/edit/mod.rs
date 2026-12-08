@@ -761,8 +761,9 @@ pub fn apply_request(draft: &mut Draft, request: &Request) -> Result<(), EditErr
         Request::TranslateCaptions {
             track_id,
             name,
+            language,
             lines,
-        } => words::translate_captions(draft, track_id, name, lines),
+        } => words::translate_captions(draft, track_id, name, language, lines),
         Request::RecaptionClip {
             source_id,
             like,

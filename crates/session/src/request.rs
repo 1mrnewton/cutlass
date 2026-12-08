@@ -186,7 +186,8 @@ pub enum Request {
     /// unlocked text lane, and the cue must fit beside the lane's clips.
     InsertCaption { like: SegmentId, cue: SubtitleCue },
     /// Place a translation of captions on a new subtitle lane `track_id`
-    /// named `name`. Each line copies the look, canvas place, time and link
+    /// named `name`, right after the lane of the first caption it
+    /// translates. Each line copies the look, canvas place, time and link
     /// of the caption it translates and says its own text, so the captions
     /// it came from stay as they are. No lines, a blank or overlong line, a
     /// `like` that is not a caption, and an existing `track_id` are refused.
@@ -195,6 +196,10 @@ pub enum Request {
         /// The lane's name, such as the language; empty keeps the default.
         #[serde(default)]
         name: String,
+        /// The language the lines are in, by name, which the lane keeps so
+        /// a re-run translates into it again; empty takes `name`.
+        #[serde(default)]
+        language: String,
         lines: Vec<TranslatedLine>,
     },
     /// Give the clip `source_id` was heard from new caption lines: every

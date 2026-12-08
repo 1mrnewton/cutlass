@@ -15770,6 +15770,12 @@ mod tests {
 
     #[test]
     fn the_licenses_window_lists_the_crates_and_the_log_exports() {
+        // Sticker sets are credited once downloaded: read the few the
+        // stickers crate keeps for tests, as a download would.
+        let sets = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/stickers/testdata/sets");
+        let problems = cutlass_stickers::load_sets(&sets);
+        assert!(problems.is_empty(), "{problems:?}");
         let (decoders, encoders) = crate::register_codecs();
         let mut shell = Shell::new(decoders, encoders, Settings::default());
         let mut view = ViewState::new();

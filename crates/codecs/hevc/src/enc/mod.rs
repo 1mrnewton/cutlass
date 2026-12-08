@@ -321,7 +321,13 @@ impl HevcEncoder {
         let mut decided = Vec::new();
         if self.seq.sao {
             let lambda = picture.lambda;
-            decided = sao::decide(planes, &picture.recon, self.seq.log2_ctb, lambda, lambda);
+            decided = sao::decide(
+                planes,
+                &picture.recon,
+                self.seq.log2_ctb,
+                (lambda, lambda),
+                self.threads,
+            );
             header.sao = (
                 decided.iter().any(|p| p.uses(true)),
                 decided.iter().any(|p| p.uses(false)),

@@ -216,27 +216,48 @@ pub fn decide(
     src: &Planes,
     rec: &Planes,
     log2_ctb: u32,
-    lambda: f64,
-    chroma_lambda: f64,
+    (lambda, chroma_lambda): (f64, f64),
+    threads: usize,
 ) -> Vec<Sao> {
     let size = 1usize << log2_ctb;
     let cols = src.w.div_ceil(size);
     let rows = src.h.div_ceil(size);
+    // The statistics of each CTB, rows shared out among the threads.
+    let ctb = |index: usize| -> [Stats; 3] {
+        let (row, col) = (index / cols, index % cols);
+        std::array::from_fn(|c| {
+            let sub = usize::from(c > 0);
+            let (x0, y0) = ((col * size) >> sub, (row * size) >> sub);
+            let w = (size >> sub).min(rec.stride(c) - x0);
+            let h = (size >> sub).min(rec.height(c) - y0);
+            stats(src, rec, c, (x0, y0), (w, h))
+        })
+    };
+    let threads = threads.clamp(1, rows);
+    let mut all: Vec<Option<[Stats; 3]>> = vec![None; cols * rows];
+    if threads == 1 {
+        for (i, slot) in all.iter_mut().enumerate() {
+            *slot = Some(ctb(i));
+        }
+    } else {
+        let chunk = cols * rows.div_ceil(threads);
+        std::thread::scope(|scope| {
+            for (k, part) in all.chunks_mut(chunk).enumerate() {
+                let ctb = &ctb;
+                scope.spawn(move || {
+                    for (i, slot) in part.iter_mut().enumerate() {
+                        *slot = Some(ctb(k * chunk + i));
+                    }
+                });
+            }
+        });
+    }
     let mut out: Vec<Sao> = Vec::with_capacity(cols * rows);
     for row in 0..rows {
         for col in 0..cols {
-            let mut all = [None; 3];
-            for (c, slot) in all.iter_mut().enumerate() {
-                let sub = usize::from(c > 0);
-                let (x0, y0) = ((col * size) >> sub, (row * size) >> sub);
-                let w = (size >> sub).min(rec.stride(c) - x0);
-                let h = (size >> sub).min(rec.height(c) - y0);
-                *slot = Some(stats(src, rec, c, (x0, y0), (w, h)));
-            }
-            let [Some(sy), Some(su), Some(sv)] = all else {
+            let Some(st) = all[row * cols + col] else {
                 continue;
             };
-            let st = [sy, su, sv];
             let mut p = Sao::default();
             // Luma: off, four edge classes, or bands; one bin says off.
             let mut best: Choice = (0, 0, 0, [0; 4], lambda);

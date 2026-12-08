@@ -38,6 +38,7 @@ mod time;
 mod track;
 mod tracking;
 mod typing;
+mod voice;
 
 pub use animation::{
     ANIMATION_PRESETS, AnimationPreset, Letter, LetterMotion, LetterPose, LetterStep, LoopMotion,
@@ -125,3 +126,4 @@ pub use tracking::{
     FollowWith, LOCK_OBJECT, LockWith, TrackMode, TrackPath, TrackSample, VIDEO_TRACKING,
 };
 pub use typing::{TEXT_TYPED_KEYS, Typed, typed_at};
+pub use voice::Voice;

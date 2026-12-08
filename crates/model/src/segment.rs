@@ -217,6 +217,14 @@ pub struct Segment {
         skip_serializing_if = "is_false"
     )]
     pub frameless: bool,
+    /// Reduce noise and Enhance voice: the clip plays a cleaned copy of
+    /// its sound. `None` plays its file. The app's own.
+    #[serde(
+        default,
+        rename = "cutlass_voice",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub voice: Option<crate::Voice>,
     /// Keys this model does not name yet. Video-only fields land here.
     #[serde(flatten, default)]
     pub rest: Map<String, Value>,
@@ -300,6 +308,7 @@ impl Segment {
             template_mark: None,
             matte: None,
             frameless: false,
+            voice: None,
             rest: Map::new(),
         }
     }

@@ -447,4 +447,34 @@ mod tests {
         assert_eq!(shell.draft().unwrap(), &before);
         let _ = std::fs::remove_dir_all(&path);
     }
+
+    /// A real translation by the model the settings name, on a runner on
+    /// this machine (Ollama with qwen2.5:7b by default):
+    /// `cargo test -p cutlass --lib real_local_translation -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs a local model runner at the default address"]
+    fn a_real_local_translation_lands() {
+        let (mut shell, path) = shell_with_captions("real", 0);
+        shell.update_settings(|settings| {
+            settings.model.local_url = cutlass_settings::DEFAULT_LOCAL_URL.to_owned();
+            settings.model.local_name = cutlass_settings::DEFAULT_LOCAL_NAME.to_owned();
+        });
+        let started = Instant::now();
+        shell.translate_captions("French", false).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(300);
+        while shell.poll_job() {
+            assert!(Instant::now() < deadline, "the job did not finish");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let lines = texts(&shell, "French");
+        println!(
+            "{:?} in {:.1?}: {}",
+            lines,
+            started.elapsed(),
+            shell.notice()
+        );
+        assert_eq!(lines.len(), 2, "{}", shell.notice());
+        assert!(lines.iter().all(|(text, _)| !text.trim().is_empty()));
+        let _ = std::fs::remove_dir_all(&path);
+    }
 }

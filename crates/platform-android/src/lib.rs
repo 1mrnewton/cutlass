@@ -23,17 +23,17 @@ mod preview;
 
 #[cfg(target_os = "android")]
 mod aaudio;
-#[cfg(target_os = "android")]
-mod window;
 #[cfg(not(target_os = "android"))]
 mod off;
+#[cfg(target_os = "android")]
+mod window;
 
 #[cfg(target_os = "android")]
 pub use aaudio::{OutputQueue, StreamSink};
-#[cfg(target_os = "android")]
-pub use window::NativeWindow;
 #[cfg(not(target_os = "android"))]
 pub use off::{OutputQueue, StreamSink};
+#[cfg(target_os = "android")]
+pub use window::NativeWindow;
 
 pub use preview::QueueError;
 

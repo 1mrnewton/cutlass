@@ -110,35 +110,55 @@ pub const WHISPER_COREML_FILES: &[ModelFile] = &[
     ModelFile {
         folder: "whisper-large-v3-turbo/coreml/WhisperEncoder.mlmodelc/analytics",
         file: "coremldata.bin",
-        url: coreml_url!("/analytics", "9b39fbaeed1f8f8eceb1a8adddf013952833b28f0e931a744b01a15041f05854", "coremldata.bin"),
+        url: coreml_url!(
+            "/analytics",
+            "9b39fbaeed1f8f8eceb1a8adddf013952833b28f0e931a744b01a15041f05854",
+            "coremldata.bin"
+        ),
         sha256: "9b39fbaeed1f8f8eceb1a8adddf013952833b28f0e931a744b01a15041f05854",
         bytes: 243,
     },
     ModelFile {
         folder: "whisper-large-v3-turbo/coreml/WhisperEncoder.mlmodelc",
         file: "coremldata.bin",
-        url: coreml_url!("", "d3037e95f6184863fdab2d22a9f741f3e916059e68a516b3bf7759289a2249bb", "coremldata.bin"),
+        url: coreml_url!(
+            "",
+            "d3037e95f6184863fdab2d22a9f741f3e916059e68a516b3bf7759289a2249bb",
+            "coremldata.bin"
+        ),
         sha256: "d3037e95f6184863fdab2d22a9f741f3e916059e68a516b3bf7759289a2249bb",
         bytes: 516,
     },
     ModelFile {
         folder: "whisper-large-v3-turbo/coreml/WhisperEncoder.mlmodelc",
         file: "metadata.json",
-        url: coreml_url!("", "201fab20e3befe338aec1f76be52303f24a13f2abdd5f1d975b11b6c55fa9cc1", "metadata.json"),
+        url: coreml_url!(
+            "",
+            "201fab20e3befe338aec1f76be52303f24a13f2abdd5f1d975b11b6c55fa9cc1",
+            "metadata.json"
+        ),
         sha256: "201fab20e3befe338aec1f76be52303f24a13f2abdd5f1d975b11b6c55fa9cc1",
         bytes: 2_220,
     },
     ModelFile {
         folder: "whisper-large-v3-turbo/coreml/WhisperEncoder.mlmodelc",
         file: "model.mil",
-        url: coreml_url!("", "7d33b82c780a03ce6cd3245eb35cee0e84aa27b97c594dec1acbbdf3085d420c", "model.mil"),
+        url: coreml_url!(
+            "",
+            "7d33b82c780a03ce6cd3245eb35cee0e84aa27b97c594dec1acbbdf3085d420c",
+            "model.mil"
+        ),
         sha256: "7d33b82c780a03ce6cd3245eb35cee0e84aa27b97c594dec1acbbdf3085d420c",
         bytes: 3_695_134,
     },
     ModelFile {
         folder: "whisper-large-v3-turbo/coreml/WhisperEncoder.mlmodelc/weights",
         file: "weight.bin",
-        url: coreml_url!("/weights", "4e8bcac548d96346230de78ee0333a58b1c40fee18b92bdb01ca184aaa8e6b13", "weight.bin"),
+        url: coreml_url!(
+            "/weights",
+            "4e8bcac548d96346230de78ee0333a58b1c40fee18b92bdb01ca184aaa8e6b13",
+            "weight.bin"
+        ),
         sha256: "4e8bcac548d96346230de78ee0333a58b1c40fee18b92bdb01ca184aaa8e6b13",
         bytes: 1_273_974_400,
     },
@@ -839,7 +859,11 @@ mod tests {
 
         let dir = scratch("speedup").join(WHISPER.id);
         std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(WHISPER.speedup(&dir), None, "no Whisper, nothing to speed up");
+        assert_eq!(
+            WHISPER.speedup(&dir),
+            None,
+            "no Whisper, nothing to speed up"
+        );
         for file in WHISPER.files {
             std::fs::write(dir.join(file.file), b"").unwrap();
         }
@@ -860,7 +884,10 @@ mod tests {
         let weights = WHISPER_COREML_FILES.last().unwrap();
         assert_eq!(WHISPER.speedup(&dir), Some(weights.bytes));
         assert!(WHISPER.speedup_question(weights.bytes).contains("1.3 GB"));
-        assert!(!super::core_ml_complete(&dir), "Core ML waits for every file");
+        assert!(
+            !super::core_ml_complete(&dir),
+            "Core ML waits for every file"
+        );
         WHISPER.decline_speedup(&dir);
         assert_eq!(WHISPER.speedup(&dir), None);
         assert_eq!(super::PARAKEET.speedup(&dir), None);

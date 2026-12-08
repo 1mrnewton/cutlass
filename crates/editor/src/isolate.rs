@@ -11,6 +11,9 @@
 //! stored volume, so a clip with them gives them to the new clips, each
 //! value at its time, and keeps none.
 
+use std::ffi::OsStr;
+use std::path::Path;
+
 use cutlass_model::{
     CommonKeyframeGroup, Draft, MaterialAudio, MaterialId, Micros, Segment, SegmentId, TimeRange,
     TrackAttribute, TrackId, TrackType, VOLUME_KEY, put_key, segment_speed_curve,
@@ -26,6 +29,55 @@ pub struct IsolatedSounds {
     pub voice: String,
     pub rest: Option<String>,
     pub duration: Micros,
+}
+
+impl IsolatedSounds {
+    /// The sounds at `voice` and `rest`, made from the file `source` for a
+    /// clip the user knows as `clip_name`, as the project at `root` stores
+    /// them: a sound inside the project is named from the project's
+    /// folder, so the project moves with its sounds, and a clip named by
+    /// its file is named by it without its extension.
+    #[must_use]
+    pub fn in_project(
+        root: &Path,
+        clip_name: &str,
+        source: &Path,
+        voice: &Path,
+        rest: Option<&Path>,
+        duration: Micros,
+    ) -> Self {
+        let name = match Path::new(clip_name).file_stem() {
+            Some(stem) if source.file_name() == Some(OsStr::new(clip_name)) => {
+                stem.to_string_lossy().into_owned()
+            }
+            _ => clip_name.to_owned(),
+        };
+        Self {
+            name,
+            voice: stored_path(root, voice),
+            rest: rest.map(|rest| stored_path(root, rest)),
+            duration,
+        }
+    }
+}
+
+/// `path` as a material stores it: inside the project `root`, from the
+/// project's folder; anywhere else, whole.
+fn stored_path(root: &Path, path: &Path) -> String {
+    let inside = root
+        .canonicalize()
+        .ok()
+        .zip(path.canonicalize().ok())
+        .and_then(|(root, path)| {
+            path.strip_prefix(&root).ok().map(|inside| {
+                inside
+                    .components()
+                    .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
+        });
+    inside.unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
 /// Why a clip's voice cannot be put on a clip of its own.

@@ -254,3 +254,34 @@ fn a_clip_with_volume_keys_goes_silent_and_its_voice_takes_the_keys() {
     session.undo().unwrap();
     assert_eq!(session.draft(), &before);
 }
+
+#[test]
+fn sounds_in_the_project_are_stored_from_its_folder_and_named_by_the_clip() {
+    let root = std::env::temp_dir().join(format!("cutlass-isolate-{}", std::process::id()));
+    let folder = root.join("Resources").join("audio_separated");
+    std::fs::create_dir_all(&folder).unwrap();
+    let voice = folder.join("v.wav");
+    std::fs::write(&voice, b"v").unwrap();
+    let outside = std::env::temp_dir().join(format!("cutlass-rest-{}.wav", std::process::id()));
+    std::fs::write(&outside, b"r").unwrap();
+    let source = Path::new("/media/Talk.take.mp4");
+    let sounds = IsolatedSounds::in_project(
+        &root,
+        "Talk.take.mp4",
+        source,
+        &voice,
+        Some(&outside),
+        Micros(7),
+    );
+    // Named by its file, the clip loses the extension; inside the project
+    // the sound is stored from the project's folder, outside it whole.
+    assert_eq!(sounds.name, "Talk.take");
+    assert_eq!(sounds.voice, "Resources/audio_separated/v.wav");
+    assert_eq!(sounds.rest.as_deref(), outside.to_str());
+    assert_eq!(sounds.duration, Micros(7));
+    let renamed = IsolatedSounds::in_project(&root, "My talk.v2", source, &voice, None, Micros(7));
+    assert_eq!(renamed.name, "My talk.v2");
+    assert_eq!(renamed.rest, None);
+    std::fs::remove_dir_all(&root).unwrap();
+    std::fs::remove_file(&outside).unwrap();
+}

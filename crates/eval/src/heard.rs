@@ -93,8 +93,17 @@ impl Heard {
         };
         let span = i64::try_from(u64::from(ask.frames) * 1_000_000 / u64::from(ask.rate.max(1)))
             .unwrap_or(i64::MAX);
-        let Some(at) = source_at(owner, segment, ask.time, span) else {
+        let Some(mut at) = source_at(owner, segment, ask.time, span) else {
             return Ok(ClipPcm::Missing);
+        };
+        // Reduce noise and Enhance voice play the clip's cleaned sound once
+        // it is made: the same stretch of the file, lined up with it.
+        let path = match crate::voice::cleaned_sound(ask.root, &path, segment) {
+            Some((cleaned, held)) if held.start.0 <= at.source.0 && at.source.0 <= held.end().0 => {
+                at.shift(held.start);
+                cleaned
+            }
+            _ => path,
         };
         let Ok(media) = self.cached(ask.readers, &path) else {
             return Ok(ClipPcm::Missing);
@@ -191,6 +200,16 @@ struct SourceAt {
     source: Micros,
     speed: f64,
     read: Read,
+}
+
+impl SourceAt {
+    /// The same window in a file that starts `start` into this one.
+    fn shift(&mut self, start: Micros) {
+        self.source = Micros(self.source.0.saturating_sub(start.0));
+        if let Read::Backward(first) = self.read {
+            self.read = Read::Backward(Micros(first.0.saturating_sub(start.0).max(0)));
+        }
+    }
 }
 
 /// Where the window that starts at `time` and runs `span` microseconds
@@ -305,7 +324,7 @@ fn source_frames(timeline: u32, mix_rate: u32, file_rate: u32, speed: f64) -> u3
     }
 }
 
-fn media_file(root: Option<&Path>, stored: &str) -> Option<PathBuf> {
+pub(crate) fn media_file(root: Option<&Path>, stored: &str) -> Option<PathBuf> {
     if stored.is_empty() {
         return None;
     }

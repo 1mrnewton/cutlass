@@ -1,0 +1,301 @@
+# libFuzzer targets for the codec decoders and container demuxers, run with
+# cargo-fuzz on a nightly toolchain:
+#
+#     cargo +nightly fuzz run h264 -- -max_total_time=120
+#
+# This crate is its own workspace, outside the main one: libfuzzer-sys
+# builds LLVM's libFuzzer (C++), which nothing the app ships may do, and
+# the targets need a nightly compiler for the sanitizer flags.
+[package]
+name = "cutlass-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+cutlass-codec = { path = "../crates/codec" }
+cutlass-container = { path = "../crates/container" }
+cutlass-decode = { path = "../crates/decode" }
+cutlass-h264-kernels = { path = "../crates/codecs/h264-kernels" }
+cutlass-aac = { path = "../crates/codecs/aac" }
+cutlass-ac3 = { path = "../crates/codecs/ac3" }
+cutlass-alac = { path = "../crates/codecs/alac" }
+cutlass-av1 = { path = "../crates/codecs/av1" }
+cutlass-flac = { path = "../crates/codecs/flac" }
+cutlass-gif = { path = "../crates/codecs/gif" }
+cutlass-h264 = { path = "../crates/codecs/h264" }
+cutlass-hevc = { path = "../crates/codecs/hevc" }
+cutlass-jpeg = { path = "../crates/codecs/jpeg" }
+cutlass-mjpeg = { path = "../crates/codecs/mjpeg" }
+cutlass-mp3 = { path = "../crates/codecs/mp3" }
+cutlass-mpeg2 = { path = "../crates/codecs/mpeg2" }
+cutlass-mpeg4 = { path = "../crates/codecs/mpeg4" }
+cutlass-opus = { path = "../crates/codecs/opus" }
+cutlass-pcm = { path = "../crates/codecs/pcm" }
+cutlass-png = { path = "../crates/codecs/png" }
+cutlass-prores = { path = "../crates/codecs/prores" }
+cutlass-vorbis = { path = "../crates/codecs/vorbis" }
+cutlass-vp8 = { path = "../crates/codecs/vp8" }
+cutlass-vp9 = { path = "../crates/codecs/vp9" }
+cutlass-webp = { path = "../crates/codecs/webp" }
+cutlass-adts = { path = "../crates/containers/adts" }
+cutlass-aiff = { path = "../crates/containers/aiff" }
+cutlass-avi = { path = "../crates/containers/avi" }
+cutlass-caf = { path = "../crates/containers/caf" }
+cutlass-flac-container = { path = "../crates/containers/flac" }
+cutlass-isobmff = { path = "../crates/containers/isobmff" }
+cutlass-matroska = { path = "../crates/containers/matroska" }
+cutlass-mp3-container = { path = "../crates/containers/mp3" }
+cutlass-mpegts = { path = "../crates/containers/mpegts" }
+cutlass-ogg = { path = "../crates/containers/ogg" }
+cutlass-riff = { path = "../crates/containers/riff" }
+cutlass-still = { path = "../crates/containers/still" }
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "aac"
+path = "fuzz_targets/aac.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ac3"
+path = "fuzz_targets/ac3.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "alac"
+path = "fuzz_targets/alac.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "av1"
+path = "fuzz_targets/av1.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "flac"
+path = "fuzz_targets/flac.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gif"
+path = "fuzz_targets/gif.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "h264"
+path = "fuzz_targets/h264.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hevc"
+path = "fuzz_targets/hevc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jpeg"
+path = "fuzz_targets/jpeg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mjpeg"
+path = "fuzz_targets/mjpeg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mp3"
+path = "fuzz_targets/mp3.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mpeg2"
+path = "fuzz_targets/mpeg2.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mpeg4"
+path = "fuzz_targets/mpeg4.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "opus"
+path = "fuzz_targets/opus.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pcm"
+path = "fuzz_targets/pcm.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "png"
+path = "fuzz_targets/png.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "prores"
+path = "fuzz_targets/prores.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vorbis"
+path = "fuzz_targets/vorbis.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vp8"
+path = "fuzz_targets/vp8.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vp9"
+path = "fuzz_targets/vp9.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "webp"
+path = "fuzz_targets/webp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "h264-kernels"
+path = "fuzz_targets/h264_kernels.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "adts"
+path = "fuzz_targets/adts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "aiff"
+path = "fuzz_targets/aiff.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "avi"
+path = "fuzz_targets/avi.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "caf"
+path = "fuzz_targets/caf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "flac-container"
+path = "fuzz_targets/flac_container.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "isobmff"
+path = "fuzz_targets/isobmff.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "matroska"
+path = "fuzz_targets/matroska.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mp3-container"
+path = "fuzz_targets/mp3_container.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mpegts"
+path = "fuzz_targets/mpegts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ogg"
+path = "fuzz_targets/ogg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "riff"
+path = "fuzz_targets/riff.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "still"
+path = "fuzz_targets/still.rs"
+test = false
+doc = false
+bench = false

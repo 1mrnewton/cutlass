@@ -208,6 +208,57 @@ fn mbaff_pairs_match_ffmpeg() {
     }
 }
 
+/// Clause 8.7.2.1: the horizontal edge between two macroblocks of a field
+/// picture is filtered at strength 3 even beside an intra macroblock, where
+/// a frame picture uses 4. Each field here is a PCM macroblock over an
+/// intra one whose DC prediction leaves a small step at the edge, at a
+/// quantiser where strength 3 and 4 filter it differently.
+#[test]
+fn field_intra_edges_filter_at_strength_three() {
+    let Some(ffmpeg) = ffmpeg_bin() else {
+        eprintln!("skipped: ffmpeg is not installed");
+        return;
+    };
+    let mut annex = annex_b_nal(3, 7, &sps_rows(1));
+    annex.extend(annex_b_nal(3, 8, &pps()));
+    for (bottom, poc) in [(false, 0), (true, 1)] {
+        let mut w = Writer::new();
+        header_qp(&mut w, Some(bottom), poc, 25);
+        w.ue(25);
+        w.align();
+        for _ in 0..16 {
+            w.bytes.extend(std::iter::repeat_n(100, 8));
+            w.bytes.extend(std::iter::repeat_n(112, 8));
+        }
+        w.bytes.extend(std::iter::repeat_n(128, 128));
+        w.bit = w.bytes.len() * 8;
+        // I_16x16, DC prediction, no coded blocks. The PCM macroblock above
+        // counts 16 coefficients, so the DC block's coeff_token is the
+        // 6-bit fixed code (nC >= 8): 0000 11 for none.
+        w.ue(3);
+        w.ue(0);
+        w.se(0);
+        w.bits(0b11, 6);
+        w.trailing();
+        annex.extend(annex_b_nal(3, 5, &w.bytes));
+    }
+    let raw = ffmpeg_raw_size(&ffmpeg, &annex, 16, 64)
+        .unwrap_or_else(|err| panic!("ffmpeg did not decode the fields: {err}"));
+    let mut params = CodecParams::video(CodecId::H264, 16, 64);
+    params.nal_length_size = 0;
+    let mut decoder = H264Decoder::open(&params).expect("open");
+    let mut pictures = decoder
+        .push(&Packet::video(annex, 0, 1, 30, true))
+        .expect("decode");
+    pictures.extend(decoder.drain().expect("drain"));
+    assert_eq!(pictures.len(), 1, "picture count");
+    let picture = &pictures[0].picture;
+    let (y, u, v) = split_420_at(&raw, 16, 64);
+    same("y", picture.y(), &y);
+    same("u", picture.u(), &u);
+    same("v", picture.v(), &v);
+}
+
 fn decode(annex: &[u8]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let mut params = CodecParams::video(CodecId::H264, 16, 32);
     params.nal_length_size = 0;
@@ -278,6 +329,12 @@ fn access(slices: &[Vec<u8>]) -> Vec<u8> {
 }
 
 fn sps() -> Vec<u8> {
+    sps_rows(0)
+}
+
+/// The Baseline field SPS, 16 wide and `pairs` + 1 macroblock pairs
+/// (32 rows each) tall.
+fn sps_rows(pairs: u32) -> Vec<u8> {
     let mut w = Writer::new();
     w.bits(66, 8);
     w.bits(0, 8);
@@ -289,7 +346,7 @@ fn sps() -> Vec<u8> {
     w.ue(1);
     w.bit(false);
     w.ue(0);
-    w.ue(0);
+    w.ue(pairs);
     w.bit(false);
     w.bit(false);
     w.bit(true);
@@ -407,6 +464,10 @@ fn frame_picture() -> Vec<u8> {
 }
 
 fn header(w: &mut Writer, bottom: Option<bool>, poc: u32) {
+    header_qp(w, bottom, poc, 0);
+}
+
+fn header_qp(w: &mut Writer, bottom: Option<bool>, poc: u32, qp_delta: i32) {
     w.ue(0);
     w.ue(2);
     w.ue(0);
@@ -422,7 +483,7 @@ fn header(w: &mut Writer, bottom: Option<bool>, poc: u32) {
     w.bits(poc, 4);
     w.bit(false);
     w.bit(false);
-    w.se(0);
+    w.se(qp_delta);
 }
 
 fn intra16(w: &mut Writer) {

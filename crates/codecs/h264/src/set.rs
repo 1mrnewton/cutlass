@@ -43,6 +43,10 @@ pub struct Sps {
     pub mb_height: usize,
     pub weight4: [[u8; 16]; 6],
     pub weight8: [[u8; 64]; 6],
+    /// `seq_scaling_matrix_present_flag`. A picture parameter set that
+    /// leaves a list out falls back to this set's list when it is set
+    /// (fall-back rule B of Table 7-2), else to the default list (rule A).
+    pub scaling_present: bool,
     pub range: ColorRange,
     pub primaries: ColorPrimaries,
     pub transfer: Transfer,
@@ -446,6 +450,7 @@ fn parse_sequence(rbsp: &[u8], subset: bool) -> Result<Sps, CodecError> {
     let mut bypass = false;
     let mut weight4 = flat4();
     let mut weight8 = flat8();
+    let mut scaling_present = false;
     if matches!(
         profile,
         100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135
@@ -462,7 +467,8 @@ fn parse_sequence(rbsp: &[u8], subset: bool) -> Result<Sps, CodecError> {
         bit_depth = (8 + bit_depth_luma) as u8;
         bypass = bits.bit()?;
         if bits.bit()? {
-            (weight4, weight8) = scaling_lists(&mut bits, true, chroma_format == 3)?;
+            scaling_present = true;
+            (weight4, weight8) = scaling_lists(&mut bits, true, chroma_format == 3, None)?;
         }
     }
     if chroma_format == 0 || chroma_format > 3 {
@@ -693,6 +699,7 @@ fn parse_sequence(rbsp: &[u8], subset: bool) -> Result<Sps, CodecError> {
         mb_height: height_mbs as usize,
         weight4,
         weight8,
+        scaling_present,
         range: vui.range,
         primaries: vui.primaries,
         transfer: vui.transfer,
@@ -1650,7 +1657,9 @@ pub(crate) fn parse_pps_in(
     if bits.more_rbsp() {
         transform_8x8 = bits.bit()?;
         if bits.bit()? {
-            (weight4, weight8) = scaling_lists(&mut bits, transform_8x8, sps.chroma == 3)?;
+            let fallback = sps.scaling_present.then_some((&sps.weight4, &sps.weight8));
+            (weight4, weight8) =
+                scaling_lists(&mut bits, transform_8x8, sps.chroma == 3, fallback)?;
         }
         if bits.more_rbsp() {
             second = bits.se()?;
@@ -1763,7 +1772,17 @@ fn rectangle(top: u32, bottom: u32, width: u32, units: u32) -> bool {
 
 type Scaling = ([[u8; 16]; 6], [[u8; 64]; 6]);
 
-fn scaling_lists(bits: &mut Bits<'_>, with8: bool, chroma444: bool) -> Result<Scaling, CodecError> {
+/// The scaling lists of an SPS (`fallback` `None`) or a PPS. A list left
+/// out is the one before it of the same kind (Table 7-2), except the first
+/// intra and the first inter list of each size: those are the default
+/// lists (fall-back rule A), or, in a PPS whose SPS carried lists, that
+/// SPS's lists (rule B, clause 7.4.2.2).
+fn scaling_lists(
+    bits: &mut Bits<'_>,
+    with8: bool,
+    chroma444: bool,
+    fallback: Option<(&[[u8; 16]; 6], &[[u8; 64]; 6])>,
+) -> Result<Scaling, CodecError> {
     let mut w4 = flat4();
     let mut w8 = flat8();
     for i in 0..6 {
@@ -1778,10 +1797,12 @@ fn scaling_lists(bits: &mut Bits<'_>, with8: bool, chroma444: bool) -> Result<Sc
                 };
             }
             w4[i] = inverse4(&list);
-        } else if i == 0 {
-            w4[i] = inverse4(&DEFAULT4_INTRA);
-        } else if i == 3 {
-            w4[i] = inverse4(&DEFAULT4_INTER);
+        } else if i == 0 || i == 3 {
+            w4[i] = match fallback {
+                Some((sps4, _)) => sps4[i],
+                None if i == 0 => inverse4(&DEFAULT4_INTRA),
+                None => inverse4(&DEFAULT4_INTER),
+            };
         } else {
             w4[i] = w4[i - 1];
         }
@@ -1802,10 +1823,12 @@ fn scaling_lists(bits: &mut Bits<'_>, with8: bool, chroma444: bool) -> Result<Sc
                     };
                 }
                 w8[i] = inverse8(&list);
-            } else if i == 0 {
-                w8[i] = inverse8(&DEFAULT8_INTRA);
-            } else if i == 1 {
-                w8[i] = inverse8(&DEFAULT8_INTER);
+            } else if i < 2 {
+                w8[i] = match fallback {
+                    Some((_, sps8)) => sps8[i],
+                    None if i == 0 => inverse8(&DEFAULT8_INTRA),
+                    None => inverse8(&DEFAULT8_INTER),
+                };
             } else {
                 w8[i] = w8[i - 2];
             }
@@ -1939,5 +1962,143 @@ mod scans {
         assert_eq!(scan4(true), &FIELD4);
         assert_eq!(scan4(false), &ZIGZAG4);
         assert_eq!(scan8(true), &FIELD8);
+    }
+}
+
+#[cfg(test)]
+mod fallback {
+    use super::{Sps, parse_pps_in, parse_sps};
+
+    #[derive(Default)]
+    struct Writer {
+        bits: Vec<bool>,
+    }
+
+    impl Writer {
+        fn bit(&mut self, on: bool) {
+            self.bits.push(on);
+        }
+
+        fn bits(&mut self, value: u32, count: u32) {
+            for shift in (0..count).rev() {
+                self.bit(value >> shift & 1 == 1);
+            }
+        }
+
+        fn ue(&mut self, value: u32) {
+            let code = value + 1;
+            let len = 32 - code.leading_zeros();
+            self.bits(0, len - 1);
+            self.bits(code, len);
+        }
+
+        fn se(&mut self, value: i32) {
+            let code = if value > 0 { value * 2 - 1 } else { -value * 2 };
+            self.ue(code.unsigned_abs());
+        }
+
+        fn rbsp(mut self) -> Vec<u8> {
+            self.bit(true);
+            while self.bits.len() % 8 != 0 {
+                self.bit(false);
+            }
+            self.bits
+                .chunks(8)
+                .map(|byte| byte.iter().fold(0u8, |acc, &on| acc << 1 | u8::from(on)))
+                .collect()
+        }
+    }
+
+    /// A High profile SPS whose first 4×4 list (intra Y) is all 20 and
+    /// whose other lists are left out.
+    fn sps_with_one_list() -> Sps {
+        let mut w = Writer::default();
+        w.bits(100, 8);
+        w.bits(0, 8);
+        w.bits(30, 8);
+        w.ue(0);
+        w.ue(1);
+        w.ue(0);
+        w.ue(0);
+        w.bit(false);
+        w.bit(true);
+        w.bit(true);
+        w.se(12);
+        for _ in 1..16 {
+            w.se(0);
+        }
+        for _ in 1..8 {
+            w.bit(false);
+        }
+        w.ue(0);
+        w.ue(2);
+        w.ue(1);
+        w.bit(false);
+        w.ue(0);
+        w.ue(0);
+        w.bit(true);
+        w.bit(true);
+        w.bit(false);
+        w.bit(false);
+        parse_sps(&w.rbsp()).expect("the sps parses")
+    }
+
+    /// A PPS with `pic_scaling_matrix_present_flag` set and every list left out.
+    fn pps_without_lists() -> Vec<u8> {
+        let mut w = Writer::default();
+        w.ue(0);
+        w.ue(0);
+        w.bit(false);
+        w.bit(false);
+        w.ue(0);
+        w.ue(0);
+        w.ue(0);
+        w.bit(false);
+        w.bits(0, 2);
+        w.se(0);
+        w.se(0);
+        w.se(0);
+        w.bit(true);
+        w.bit(false);
+        w.bit(false);
+        w.bit(true);
+        w.bit(true);
+        for _ in 0..8 {
+            w.bit(false);
+        }
+        w.se(0);
+        w.rbsp()
+    }
+
+    /// Table 7-2, fall-back rule B: a PPS that leaves out its first intra
+    /// and inter lists takes the SPS's, not the default lists, when the SPS
+    /// carried lists. FRExt1_Panasonic and FRExt3_Panasonic of H.264.1 use it.
+    #[test]
+    fn a_pps_without_lists_falls_back_to_the_sps_lists() {
+        let sps = sps_with_one_list();
+        assert!(sps.scaling_present);
+        assert_eq!(sps.weight4[0], [20; 16]);
+        let pps =
+            parse_pps_in(&pps_without_lists(), &[Some(sps.clone())], &[]).expect("the pps parses");
+        assert_eq!(pps.weight4[0], [20; 16], "intra Y falls back to the SPS");
+        assert_eq!(pps.weight4[1], [20; 16], "intra Cb copies intra Y");
+        assert_eq!(
+            pps.weight4[3], sps.weight4[3],
+            "inter Y falls back to the SPS"
+        );
+        assert_eq!(pps.weight8[0], sps.weight8[0]);
+        assert_eq!(pps.weight8[1], sps.weight8[1]);
+    }
+
+    /// Rule A: with no lists in the SPS, a PPS that leaves a list out
+    /// takes the default list, not the SPS's flat one.
+    #[test]
+    fn a_pps_over_an_sps_without_lists_falls_back_to_the_defaults() {
+        let mut sps = sps_with_one_list();
+        sps.scaling_present = false;
+        sps.weight4 = [[16; 16]; 6];
+        let pps = parse_pps_in(&pps_without_lists(), &[Some(sps)], &[]).expect("the pps parses");
+        assert_ne!(pps.weight4[0], [16; 16]);
+        assert_ne!(pps.weight4[0], [20; 16]);
     }
 }

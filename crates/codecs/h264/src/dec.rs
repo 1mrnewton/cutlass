@@ -6250,6 +6250,7 @@ mod tests {
             mb_height: 1,
             weight4: [[16; 16]; 6],
             weight8: [[16; 64]; 6],
+            scaling_present: false,
             range: ColorRange::Limited,
             primaries: ColorPrimaries::Unspecified,
             transfer: Transfer::Unspecified,

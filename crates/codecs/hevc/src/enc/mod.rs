@@ -23,6 +23,7 @@ mod intra;
 mod params;
 mod pic;
 mod rate;
+mod sao;
 mod syntax;
 mod tables;
 
@@ -153,7 +154,7 @@ impl HevcEncoder {
             reorder: 1,
             log2_ctb: 6,
             log2_min_cb: 3,
-            sao: false,
+            sao: true,
             amp: false,
             sign_hiding: false,
             qp_delta_depth: None,
@@ -302,7 +303,17 @@ impl HevcEncoder {
             self.seq.log2_ctb,
         );
         let ctbs = picture.analyze();
-        let data = picture.write(&ctbs);
+        let mut header = header;
+        let mut decided = Vec::new();
+        if self.seq.sao {
+            let lambda = picture.lambda;
+            decided = sao::decide(planes, &picture.recon, self.seq.log2_ctb, lambda, lambda);
+            header.sao = (
+                decided.iter().any(|p| p.uses(true)),
+                decided.iter().any(|p| p.uses(false)),
+            );
+        }
+        let data = picture.write(&ctbs, &decided, header.sao);
         let mut rbsp = params::slice_header(&self.seq, &header, &[]);
         rbsp.extend_from_slice(&data);
         let mut unit = Vec::new();

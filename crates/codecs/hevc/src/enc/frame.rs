@@ -7,6 +7,7 @@ use super::dist::{self, Block};
 use super::inter::{Mc, Neighbours, RefPic, Search, mvd_bits};
 use super::intra;
 use super::pic::{Info, Maps, Motion, Planes};
+use super::sao::{self, Sao};
 use super::syntax::{self, Cu, Pred, SliceInfo, Tu};
 use crate::cabac::{Contexts, init_contexts};
 
@@ -149,13 +150,19 @@ impl<'a> Picture<'a> {
         ctbs
     }
 
-    /// The slice data of the decided CTBs.
-    pub fn write(&self, ctbs: &[Vec<Cu>]) -> Vec<u8> {
+    /// The slice data of the decided CTBs, with the SAO parameters `sao`
+    /// of each when the slice turns SAO on for luma or chroma (`on`).
+    pub fn write(&self, ctbs: &[Vec<Cu>], sao: &[Sao], on: (bool, bool)) -> Vec<u8> {
         let mut w = Writer::new(self.contexts());
         let size = 1usize << self.log2_ctb;
         let cols = self.src.w.div_ceil(size);
         for (i, cus) in ctbs.iter().enumerate() {
             let (x, y) = ((i % cols) * size, (i / cols) * size);
+            if (on.0 || on.1)
+                && let Some(p) = sao.get(i)
+            {
+                sao::write(&mut w, p, x > 0, y > 0, on);
+            }
             let mut next = 0;
             self.write_tree(&mut w, cus, &mut next, (x, y), self.log2_ctb, 0);
             w.terminate(i + 1 == ctbs.len());

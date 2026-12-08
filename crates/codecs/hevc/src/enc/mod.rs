@@ -8,6 +8,10 @@
 //! anchor before. Every coding unit is searched by rate and distortion
 //! over the quadtree from 64×64 down to 8×8: skip and merge, a searched
 //! vector of each list and both, and intra prediction.
+//!
+//! The loop filters run in a mirror decoder: each coded picture goes
+//! through this crate's decoder, and what it shows is the picture later
+//! ones predict from, so references match every decoder's bit for bit.
 
 mod bitw;
 mod cabac;
@@ -18,20 +22,25 @@ mod inter;
 mod intra;
 mod params;
 mod pic;
+mod rate;
 mod syntax;
 mod tables;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use cutlass_decode::{CodecError, CodecId, CodecParams, ColorRange, MatrixCoefficients, Packet};
+use cutlass_decode::{
+    CodecError, CodecId, CodecParams, ColorRange, MatrixCoefficients, Packet, VideoDecoder,
+};
 use cutlass_encode::{VideoEncoder, VideoInput};
 
 use self::frame::Picture;
 use self::inter::RefPic;
 use self::params::{IDR_W_RADL, Seq, Signal, SliceHeader, SliceType, TRAIL_N, TRAIL_R};
 use self::pic::Planes;
+use self::rate::Rate;
 use self::syntax::SliceInfo;
+use crate::HevcDecoder;
 
 /// Two seconds between IDR pictures when the caller names no interval.
 const KEYFRAME_MS: u32 = 2000;
@@ -57,9 +66,14 @@ pub struct HevcEncoder {
     sps: Vec<u8>,
     pps: Vec<u8>,
     extra: Vec<u8>,
+    /// Decodes each coded picture to the samples decoders show.
+    mirror: HevcDecoder,
+    /// Parameter sets for the mirror: no crop and no reordering, so each
+    /// picture comes out whole as soon as it is decoded.
+    mirror_sets: Vec<u8>,
     cancel: Arc<AtomicBool>,
     drained: bool,
-    qp: i32,
+    rate: Rate,
     /// The last anchor's reconstruction and order count.
     anchor: Option<RefPic>,
     held: Option<Held>,
@@ -143,7 +157,7 @@ impl HevcEncoder {
             amp: false,
             sign_hiding: false,
             qp_delta_depth: None,
-            deblock: false,
+            deblock: true,
             wavefronts: false,
             max_th_depth_intra: 0,
             max_th_depth_inter: 0,
@@ -152,6 +166,18 @@ impl HevcEncoder {
         let sps = params::sps(&seq);
         let pps = params::pps(&seq);
         let extra = params::hvcc(&seq, &vps, &sps, &pps);
+        let whole = Seq {
+            crop: (0, 0),
+            reorder: 0,
+            ..seq
+        };
+        let mut mirror_sets = Vec::new();
+        for nal in [&vps, &params::sps(&whole), &pps] {
+            bitw::frame(&mut mirror_sets, nal, 0);
+        }
+        let mut mirror_params = CodecParams::video(CodecId::Hevc, coded_w, coded_h);
+        mirror_params.nal_length_size = 0;
+        let mirror = HevcDecoder::open_with_threads(&mirror_params, 1)?;
         Ok(Self {
             width: params.width,
             height: params.height,
@@ -161,9 +187,16 @@ impl HevcEncoder {
             sps,
             pps,
             extra,
+            mirror,
+            mirror_sets,
             cancel: Arc::new(AtomicBool::new(false)),
             drained: false,
-            qp: 30,
+            rate: Rate::new(
+                params.bitrate,
+                params.constant_rate,
+                (params.width, params.height),
+                30.0,
+            ),
             anchor: None,
             held: None,
             next_poc: 0,
@@ -181,9 +214,27 @@ impl HevcEncoder {
         self.keyframe_ms = milliseconds;
     }
 
-    /// Code every picture at this QP (0 to 51).
+    /// Code every picture at this QP (0 to 51, B pictures two above),
+    /// rate control off.
     pub fn set_qp(&mut self, qp: i32) {
-        self.qp = qp.clamp(0, 51);
+        self.rate.fix(qp);
+    }
+
+    /// The QP of the next picture of type `kind`, shown as long as `frame`.
+    fn plan(&mut self, kind: SliceType, frame: &Held) -> i32 {
+        let seconds = frame.duration as f64 / f64::from(frame.timescale.max(1));
+        let group = if self.keyframe_ms == 0 || seconds <= 0.0 {
+            600.0
+        } else {
+            f64::from(self.keyframe_ms) / 1000.0 / seconds
+        };
+        self.rate.qp(kind, seconds, group)
+    }
+
+    /// Tell rate control what a picture cost.
+    fn spent(&mut self, kind: SliceType, qp: i32, unit: &[u8], frame: &Held) {
+        let seconds = frame.duration as f64 / f64::from(frame.timescale.max(1));
+        self.rate.record(kind, qp, unit.len() * 8, seconds);
     }
 
     fn hold(&self, input: &VideoInput, duration: i64) -> Held {
@@ -226,13 +277,14 @@ impl HevcEncoder {
         self.gop_ticks = self.gop_ticks.saturating_add(duration.max(0));
     }
 
-    /// Code one picture and return its access unit and reconstruction.
+    /// Code one picture and return its access unit and the picture
+    /// decoders show.
     fn code(
         &mut self,
         planes: &Planes,
         header: SliceHeader,
         refs: [Vec<RefPic>; 2],
-    ) -> (Vec<u8>, Planes) {
+    ) -> Result<(Vec<u8>, Planes), CodecError> {
         let slice = SliceInfo {
             intra_only: header.kind == SliceType::I,
             b: header.kind == SliceType::B,
@@ -261,11 +313,40 @@ impl HevcEncoder {
         }
         let nal = bitw::nal_unit(header.nal_type, &rbsp);
         bitw::frame(&mut unit, &nal, self.length_size);
-        (unit, picture.recon)
+        let shown = self.shown(header.nal_type == IDR_W_RADL, &nal)?;
+        Ok((unit, shown))
     }
 
-    fn encode_idr(&mut self, frame: Held) -> Packet {
+    /// Decode a coded picture in the mirror and return it, uncropped.
+    fn shown(&mut self, idr: bool, nal: &[u8]) -> Result<Planes, CodecError> {
+        let mut data = Vec::new();
+        if idr {
+            data.extend_from_slice(&self.mirror_sets);
+        }
+        bitw::frame(&mut data, nal, 0);
+        let mut out = self.mirror.push(&Packet::video(data, 0, 1, 1, idr))?;
+        let (w, h) = (self.seq.width as usize, self.seq.height as usize);
+        let picture = match out.pop() {
+            Some(o) if out.is_empty() && o.picture.y().len() == w * h => o.picture,
+            _ => {
+                return Err(CodecError::Malformed {
+                    at_bit: 0,
+                    what: "reference picture",
+                });
+            }
+        };
+        Ok(Planes {
+            y: picture.y().to_vec(),
+            u: picture.u().to_vec(),
+            v: picture.v().to_vec(),
+            w,
+            h,
+        })
+    }
+
+    fn encode_idr(&mut self, frame: Held) -> Result<Packet, CodecError> {
         self.next_poc = 1;
+        let qp = self.plan(SliceType::I, &frame);
         let header = SliceHeader {
             nal_type: IDR_W_RADL,
             kind: SliceType::I,
@@ -275,21 +356,29 @@ impl HevcEncoder {
             refs: (0, 0),
             sao: (false, false),
             max_merge: 5,
-            qp: self.qp,
+            qp,
         };
-        let (unit, recon) = self.code(&frame.planes, header, [Vec::new(), Vec::new()]);
+        let (unit, recon) = self.code(&frame.planes, header, [Vec::new(), Vec::new()])?;
+        self.spent(SliceType::I, qp, &unit, &frame);
         self.keep(&recon);
         self.anchor = Some(RefPic {
             planes: Arc::new(recon),
             poc: 0,
         });
-        Packet::video(unit, frame.pts, frame.duration, frame.timescale, true)
+        Ok(Packet::video(
+            unit,
+            frame.pts,
+            frame.duration,
+            frame.timescale,
+            true,
+        ))
     }
 
     fn encode_p(&mut self, frame: Held, poc: i32) -> Result<Packet, CodecError> {
         let anchor = self.anchor.clone().ok_or(CodecError::InvalidApi {
             what: "reference picture",
         })?;
+        let qp = self.plan(SliceType::P, &frame);
         let header = SliceHeader {
             nal_type: TRAIL_R,
             kind: SliceType::P,
@@ -299,9 +388,10 @@ impl HevcEncoder {
             refs: (1, 0),
             sao: (false, false),
             max_merge: 5,
-            qp: self.qp,
+            qp,
         };
-        let (unit, recon) = self.code(&frame.planes, header, [vec![anchor], Vec::new()]);
+        let (unit, recon) = self.code(&frame.planes, header, [vec![anchor], Vec::new()])?;
+        self.spent(SliceType::P, qp, &unit, &frame);
         self.keep(&recon);
         self.anchor = Some(RefPic {
             planes: Arc::new(recon),
@@ -316,7 +406,14 @@ impl HevcEncoder {
         ))
     }
 
-    fn encode_b(&mut self, frame: Held, poc: i32, past: RefPic, future: RefPic) -> Packet {
+    fn encode_b(
+        &mut self,
+        frame: Held,
+        poc: i32,
+        past: RefPic,
+        future: RefPic,
+    ) -> Result<Packet, CodecError> {
+        let qp = self.plan(SliceType::B, &frame);
         let header = SliceHeader {
             nal_type: TRAIL_N,
             kind: SliceType::B,
@@ -326,11 +423,18 @@ impl HevcEncoder {
             refs: (1, 1),
             sao: (false, false),
             max_merge: 5,
-            qp: (self.qp + 2).min(51),
+            qp,
         };
-        let (unit, recon) = self.code(&frame.planes, header, [vec![past], vec![future]]);
+        let (unit, recon) = self.code(&frame.planes, header, [vec![past], vec![future]])?;
+        self.spent(SliceType::B, qp, &unit, &frame);
         self.keep(&recon);
-        Packet::video(unit, frame.pts, frame.duration, frame.timescale, false)
+        Ok(Packet::video(
+            unit,
+            frame.pts,
+            frame.duration,
+            frame.timescale,
+            false,
+        ))
     }
 
     #[cfg(test)]
@@ -374,7 +478,7 @@ impl VideoEncoder for HevcEncoder {
                 let poc = self.next_poc;
                 packets.push(self.encode_p(held, poc)?);
             }
-            packets.push(self.encode_idr(arrival));
+            packets.push(self.encode_idr(arrival)?);
             return Ok(packets);
         }
         let Some(held) = self.held.take() else {
@@ -391,7 +495,7 @@ impl VideoEncoder for HevcEncoder {
         let future = self.anchor.clone().ok_or(CodecError::InvalidApi {
             what: "reference picture",
         })?;
-        let b = self.encode_b(held, b_poc, past, future);
+        let b = self.encode_b(held, b_poc, past, future)?;
         Ok(vec![p, b])
     }
 
@@ -415,6 +519,8 @@ impl VideoEncoder for HevcEncoder {
         self.next_poc = 0;
         self.gop_ticks = 0;
         self.gop_timescale = 0;
+        self.mirror.reset();
+        self.rate.reset();
         self.cancel.store(false, Ordering::Relaxed);
     }
 

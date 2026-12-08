@@ -2,15 +2,17 @@
 //! Annex B stream.
 //!
 //! Usage: hevcenc <in.yuv> <width> <height> <out.hevc> [--qp N]
-//! [--bitrate BITS] [--fps N] [--frames N]
+//! [--bitrate BITS] [--fps N] [--frames N] [--h264]
 //!
 //! Prints the frame count, the stream size, the bitrate at `--fps` and
-//! the time the encoder took.
+//! the time the encoder took. `--h264` codes with this repository's
+//! H.264 encoder instead, to compare the two at one bitrate.
 
 #![allow(clippy::print_stdout)]
 
 use cutlass_decode::{CodecId, CodecParams, Yuv420p};
 use cutlass_encode::{VideoEncoder, VideoInput};
+use cutlass_h264::H264Encoder;
 use cutlass_hevc::HevcEncoder;
 
 fn main() -> Result<(), String> {
@@ -32,13 +34,20 @@ fn main() -> Result<(), String> {
     let c_len = y_len / 4;
     let frame_len = y_len + 2 * c_len;
     let frames = (raw.len() / frame_len).min(option("--frames").unwrap_or(u64::MAX) as usize);
-    let mut params = CodecParams::video(CodecId::Hevc, width, height);
+    let h264 = args.iter().any(|a| a == "--h264");
+    let codec = if h264 { CodecId::H264 } else { CodecId::Hevc };
+    let mut params = CodecParams::video(codec, width, height);
     params.nal_length_size = 0;
     params.bitrate = option("--bitrate").unwrap_or(0) as u32;
-    let mut encoder = HevcEncoder::open(&params).map_err(|e| e.to_string())?;
-    if let Some(qp) = option("--qp") {
-        encoder.set_qp(qp as i32);
-    }
+    let mut encoder: Box<dyn VideoEncoder> = if h264 {
+        Box::new(H264Encoder::open(&params).map_err(|e| e.to_string())?)
+    } else {
+        let mut hevc = HevcEncoder::open(&params).map_err(|e| e.to_string())?;
+        if let Some(qp) = option("--qp") {
+            hevc.set_qp(qp as i32);
+        }
+        Box::new(hevc)
+    };
     let started = std::time::Instant::now();
     let mut stream = Vec::new();
     for index in 0..frames {

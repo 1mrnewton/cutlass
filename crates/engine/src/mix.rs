@@ -3,7 +3,8 @@
 //! The mix is mono or stereo. A clip with more channels, or two channels
 //! that are not left and right, is first folded into stereo by
 //! `cutlass-audio`'s downmix; a mono or stereo clip is passed on as it is.
-//! Each audible clip is then resampled, stretched, gained, and faded through
+//! A clip that fills both ears from one side then has that side copied
+//! into the other. Each audible clip is then resampled, stretched, gained, and faded through
 //! `cutlass-audio`. The mix is asked for one window of the timeline at a
 //! time, so a clip's buffer is a window of that clip: its fades are placed by
 //! where the window sits in the clip, and a window clear of both fades is
@@ -14,9 +15,13 @@
 //! and shapes are refused before any of that runs. The limiter runs on the
 //! sum.
 
-use cutlass_audio::{FadeCurve, FadeSpan, downmix, fade_window, limit, resample, stretch};
+use cutlass_audio::{
+    Ear, FadeCurve, FadeSpan, downmix, fade_window, fill_channel, limit, resample, stretch,
+};
 use cutlass_codec::access::{ChannelLayout, Pcm};
-use cutlass_model::{Draft, KeyframeGraph, MaterialRef, Micros, Segment, Track, TrackAttribute};
+use cutlass_model::{
+    Draft, FillChannel, KeyframeGraph, MaterialRef, Micros, Segment, Track, TrackAttribute,
+};
 
 use crate::clock::ClockKind;
 use crate::error::EngineError;
@@ -84,6 +89,9 @@ pub struct MixClip {
     pub fade_in_us: i64,
     pub fade_out_us: i64,
     pub fade_curve: i32,
+    /// The side of a stereo clip that plays in both ears; `None` keeps
+    /// both sides.
+    pub fill: Option<Ear>,
     pub muted: bool,
     pub role: ClipRole,
 }
@@ -283,8 +291,14 @@ fn clip_for(draft: &Draft, track: &Track, segment: &Segment, part: ClipPart, rat
             .0
             .saturating_add(part_micros(part.frames.saturating_sub(1), rate)),
     );
-    let volume = clip_volume(segment, &draft.keyframe_graph_list, offset);
-    let volume_end = clip_volume(segment, &draft.keyframe_graph_list, last);
+    // A normalized clip plays its volume on top of the gain that brought
+    // it to its loudness.
+    let normalize = segment
+        .normalize
+        .as_ref()
+        .map_or(1.0, |normalize| normalize.linear());
+    let volume = clip_volume(segment, &draft.keyframe_graph_list, offset) * normalize;
+    let volume_end = clip_volume(segment, &draft.keyframe_graph_list, last) * normalize;
     let (fade_in_us, fade_out_us, fade_curve) = fade_of(draft, segment);
     let speed = map::placement_of(draft, segment)
         .and_then(|placement| {
@@ -305,6 +319,10 @@ fn clip_for(draft: &Draft, track: &Track, segment: &Segment, part: ClipPart, rat
         fade_in_us,
         fade_out_us,
         fade_curve,
+        fill: segment.fill_channel.map(|side| match side {
+            FillChannel::Left => Ear::Left,
+            FillChannel::Right => Ear::Right,
+        }),
         muted: track_is_muted(track),
         role: ClipRole::Sound,
     }
@@ -373,6 +391,14 @@ fn process(mix: &Mix, clip: &MixClip) -> Result<Pcm, EngineError> {
     } else {
         folded = downmix(pcm, &ChannelLayout::stereo())?;
         &folded
+    };
+    let filled;
+    let pcm = match clip.fill {
+        Some(side) => {
+            filled = fill_channel(pcm, side)?;
+            &filled
+        }
+        None => pcm,
     };
     let pcm = resample(pcm, mix.rate)?;
     let pcm = stretch(&pcm, clip.speed, !clip.pitch_follows_speed)?;
@@ -623,6 +649,7 @@ mod tests {
             fade_in_us: 0,
             fade_out_us: 0,
             fade_curve: 0,
+            fill: None,
             muted: false,
             role: ClipRole::Sound,
         }
@@ -738,6 +765,52 @@ mod tests {
         assert_eq!(clips[0].fade_in_us, 10);
         assert_eq!(clips[0].fade_curve, 2);
         assert!(matches!(clips[0].pcm, ClipPcm::Missing));
+    }
+
+    #[test]
+    fn a_normalized_clip_plays_its_gain_under_its_volume_and_a_filled_side_plays_twice() {
+        let mut draft = Draft::empty("D");
+        let mut segment = Segment::new("a", "audio", TimeRange::new(0, 1_000));
+        segment.volume = 0.5;
+        segment.normalize = Some(cutlass_model::Normalize::new(-14.0, 20.0 * 2_f64.log10()));
+        segment.fill_channel = Some(FillChannel::Right);
+        draft.tracks[0].segments.push(segment.clone());
+        let clips = mix_inputs(&draft, at(0));
+        assert!(
+            (clips[0].volume - 1.0).abs() < 1.0e-9,
+            "{}",
+            clips[0].volume
+        );
+        assert!((clips[0].volume_end - 1.0).abs() < 1.0e-9);
+        assert_eq!(clips[0].fill, Some(Ear::Right));
+
+        // A gain no clip may store is no gain, and no fill keeps both sides.
+        segment.normalize = Some(cutlass_model::Normalize::new(-14.0, f64::NAN));
+        segment.fill_channel = None;
+        draft.tracks[0].segments[0] = segment;
+        let clips = mix_inputs(&draft, at(0));
+        assert_eq!(clips[0].volume, 0.5);
+        assert_eq!(clips[0].fill, None);
+
+        let mix = Mix {
+            rate: 8_000,
+            limiter: 0,
+        };
+        let stereo = Pcm::from_f32(8_000, ChannelLayout::stereo(), vec![0.25, 0.75, -0.5, 0.0])
+            .expect("stereo");
+        let mut left = sound(stereo.clone());
+        left.fill = Some(Ear::Left);
+        let heard = render(&mix, &[left], ClockKind::Export).expect("left");
+        assert_eq!(heard.pcm.as_f32(), Some(&[0.25, 0.25, -0.5, -0.5][..]));
+        let mut right = sound(stereo);
+        right.fill = Some(Ear::Right);
+        let heard = render(&mix, &[right], ClockKind::Export).expect("right");
+        assert_eq!(heard.pcm.as_f32(), Some(&[0.75, 0.75, 0.0, 0.0][..]));
+        // A mono clip is already in both ears.
+        let mut mono_clip = sound(mono(8_000, vec![0.5, 0.25]));
+        mono_clip.fill = Some(Ear::Left);
+        let heard = render(&mix, &[mono_clip], ClockKind::Export).expect("mono");
+        assert_eq!(heard.pcm.as_f32(), Some(&[0.5, 0.25][..]));
     }
 
     #[test]

@@ -736,6 +736,8 @@ name = "cutlass-audio"
 version = "0.8.0"
 dependencies = [
  "cutlass-codec",
+ "cutlass-ml",
+ "rustfft",
 ]
 
 [[package]]

@@ -10,6 +10,9 @@
 //!
 //! [`align`] lines two recordings of the same moment up by their sound.
 //!
+//! [`voice`] takes noise out of speech with DeepFilterNet3 on
+//! `cutlass-ml`, for Reduce noise, Enhance voice and Isolate voice.
+//!
 //! Volume keyframes, mute, and the output device stay in the engine and
 //! the player. This crate does not open a file.
 
@@ -23,6 +26,7 @@ mod limit;
 mod meter;
 mod resample;
 mod stretch;
+pub mod voice;
 
 pub use align::{Alignment, ENVELOPE_RATE, Envelope, align};
 pub use downmix::{downmix, downmix_into};

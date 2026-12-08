@@ -20575,6 +20575,59 @@ mod tests {
         assert!(rest.is_empty() && pixels.iter().all(near));
     }
 
+    /// With the platform encoder off, HEVC export runs the Rust encoder,
+    /// and the movie it writes plays back through the Rust decoder.
+    #[test]
+    fn an_hevc_export_without_the_platform_plays_back() {
+        let temp = Temp::new();
+        movie_project(&temp.path);
+        let (mut desktop, readers) = rust_only_shell();
+        desktop.open_folder(&temp.path).unwrap();
+        assert!(desktop.encodes(CodecId::Hevc));
+        let destination = temp.path.join("hevc.mp4");
+        desktop
+            .export(ExportRequest {
+                path: destination.clone(),
+                short_side: 480,
+                codec: CodecId::Hevc,
+                sound: false,
+                ..ExportRequest::default()
+            })
+            .unwrap();
+        land_job(&mut desktop);
+        assert_eq!(desktop.notice(), "Exported hevc.mp4");
+        let bytes = std::fs::read(&destination).unwrap();
+        assert!(bytes.windows(4).any(|w| w == b"hvcC"));
+
+        // The clip is one flat blue-grey: one luma level, blue above grey
+        // and red below it, everywhere.
+        let mut media = readers.open(&destination).unwrap();
+        let held = media
+            .decode_at(Micros(1_500_000), &TimeRange::new(0, 10_000_000))
+            .unwrap();
+        let cutlass_engine::DecodedFrame::Coded {
+            width,
+            height,
+            pixel,
+            bytes,
+            ..
+        } = held.frame
+        else {
+            panic!("a coded picture");
+        };
+        assert_eq!((width, height, pixel), (960, 480, PixelFormat::Yuv420p));
+        let luma = (width * height) as usize;
+        let (y, chroma) = bytes.split_at(luma);
+        let (u, v) = chroma.split_at(luma / 4);
+        assert_eq!(v.len(), luma / 4);
+        let flat = |plane: &[u8]| {
+            let first = plane[0];
+            plane.iter().all(|&s| s.abs_diff(first) <= 2)
+        };
+        assert!(flat(y) && flat(u) && flat(v));
+        assert!(u[0] > 140 && v[0] < 116, "{} {}", u[0], v[0]);
+    }
+
     #[test]
     fn motion_jpeg_is_given_five_times_the_h264_rate() {
         use super::ExportQuality;

@@ -14,11 +14,14 @@ pub enum AiTool {
     Relight,
     AutoReframe,
     AutoBeats,
+    ReduceNoise,
+    EnhanceVoice,
+    IsolateVoice,
 }
 
 impl AiTool {
     /// Every tool, in the order the desktop lists them.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 10] = [
         Self::EnhanceQuality,
         Self::ReduceImageNoise,
         Self::RemoveFlicker,
@@ -26,6 +29,9 @@ impl AiTool {
         Self::Relight,
         Self::AutoReframe,
         Self::AutoBeats,
+        Self::ReduceNoise,
+        Self::EnhanceVoice,
+        Self::IsolateVoice,
     ];
 
     /// Its name, as its button shows it.
@@ -39,6 +45,9 @@ impl AiTool {
             Self::Relight => "Relight",
             Self::AutoReframe => "Auto reframe",
             Self::AutoBeats => "Auto beats",
+            Self::ReduceNoise => "Reduce noise",
+            Self::EnhanceVoice => "Enhance voice",
+            Self::IsolateVoice => "Isolate voice",
         }
     }
 
@@ -52,6 +61,7 @@ impl AiTool {
             Self::OpticalFlow => Some(AiModel::Interpolate),
             Self::Relight | Self::AutoReframe => Some(AiModel::Depth),
             Self::AutoBeats => Some(AiModel::Beats),
+            Self::ReduceNoise | Self::EnhanceVoice | Self::IsolateVoice => Some(AiModel::Voice),
         }
     }
 }
@@ -62,7 +72,8 @@ pub enum Device {
     /// Every tool.
     Desktop,
     /// Only the tools light enough per frame for a phone: Enhance quality,
-    /// Reduce image noise, Optical flow and Relight stay on the desktop.
+    /// Reduce image noise, Optical flow and Relight stay on the desktop,
+    /// and the voice tools are the desktop's for now.
     Phone,
 }
 
@@ -114,6 +125,11 @@ mod tests {
         assert!(!Device::Phone.offers(AiTool::EnhanceQuality));
         assert!(Device::Phone.loads(AiModel::Depth));
         assert!(!Device::Phone.loads(AiModel::Denoise));
+        assert!(!Device::Phone.loads(AiModel::Voice));
+        assert_eq!(
+            AiModel::Voice.tools(),
+            "Reduce noise, Enhance voice and Isolate voice"
+        );
         assert!(
             AiModel::ALL
                 .iter()

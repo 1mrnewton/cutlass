@@ -103,6 +103,7 @@ pub use humanseg::{
 };
 pub use inpaint::{
     INPAINT_MAX_SIDE, INPAINT_SIDE, INPAINT_SOURCE, INPAINT_WEIGHTS, Inpainter, prepare_inpaint,
+    zip_entry,
 };
 pub use interpolate::{
     INTERPOLATE_ARCHIVE, INTERPOLATE_MAX_SIDE, INTERPOLATE_WEIGHTS, Interpolator, Prepared,

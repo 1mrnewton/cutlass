@@ -64,8 +64,8 @@ fn median(mut times: Vec<Duration>) -> Duration {
 }
 
 /// Time `model` from `dirs` on `compute`: loaded once, then run `runs`
-/// times (at least 2) on a `width` by `height` frame (Auto beats hears 30
-/// seconds and ignores the size).
+/// times (at least 2) on a `width` by `height` frame (Auto beats and the
+/// voice model hear 30 seconds and ignore the size).
 ///
 /// # Errors
 ///
@@ -132,6 +132,23 @@ pub fn time_model(
             for at in 0..runs {
                 let run = Instant::now();
                 depth.estimate_at(&image(at), RELIGHT_SIDE).map_err(text)?;
+                times.push(run.elapsed());
+            }
+        }
+        AiModel::Voice => {
+            // DeepFilterNet3 runs on the processor only.
+            let denoiser = cutlass_audio::voice::Denoiser::load(&dir).map_err(|e| e.to_string())?;
+            load = started.elapsed();
+            let rate = cutlass_audio::voice::RATE as usize;
+            let sound: Vec<f32> = (0..rate * 30)
+                .map(|at| 0.3 * ((at % 97) as f32 / 97.0 - 0.5))
+                .collect();
+            size = (30, 0);
+            for _ in 0..runs {
+                let run = Instant::now();
+                denoiser
+                    .denoise(&sound, None, &mut |_| true)
+                    .map_err(|e| e.to_string())?;
                 times.push(run.elapsed());
             }
         }

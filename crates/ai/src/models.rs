@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 use cutlass_download::{ModelFile, fetch_model};
 
 use crate::tools::{Device, listed};
+use cutlass_audio::voice::{
+    Denoiser, VOICE_ARCHIVE, VOICE_ARCHIVED, VOICE_ARCHIVED_LIMIT, VOICE_WEIGHTS,
+};
 use cutlass_vision::{
     BEATS_WEIGHTS, DENOISE_WEIGHTS, DEPTH_WEIGHTS, ENHANCE_WEIGHTS, INTERPOLATE_ARCHIVE,
     INTERPOLATE_WEIGHTS,
@@ -30,6 +33,9 @@ pub enum AiModel {
     Depth,
     /// Beat This!'s small model (MIT): Auto beats.
     Beats,
+    /// DeepFilterNet3 (MIT or Apache-2.0): Reduce noise, Enhance voice and
+    /// Isolate voice.
+    Voice,
 }
 
 const ENHANCE: ModelFile = ModelFile {
@@ -80,14 +86,27 @@ const BEATS: ModelFile = ModelFile {
     bytes: 8_451_101,
 };
 
+/// DeepFilterNet's author ships DeepFilterNet3 in the repository at the
+/// v0.5.6 release; the checkpoint is taken out of the archive once it is
+/// in ([`prepare_voice`]).
+const VOICE: ModelFile = ModelFile {
+    folder: "voice",
+    file: VOICE_ARCHIVE,
+    url: "https://raw.githubusercontent.com/Rikorose/DeepFilterNet/\
+          978576aa8400552a4ce9730838c635aa30db5e61/models/DeepFilterNet3.zip",
+    sha256: "49c52edc8947ae1f9bf50d81530beaf3a2c3245aeaf34b6f31ff535cd22284d2",
+    bytes: 7_986_207,
+};
+
 impl AiModel {
     /// Every model, in the order the tools list them.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Enhance,
         Self::Denoise,
         Self::Interpolate,
         Self::Depth,
         Self::Beats,
+        Self::Voice,
     ];
 
     /// The file downloaded for it.
@@ -99,6 +118,7 @@ impl AiModel {
             Self::Interpolate => INTERPOLATE,
             Self::Depth => DEPTH,
             Self::Beats => BEATS,
+            Self::Voice => VOICE,
         }
     }
 
@@ -117,6 +137,7 @@ impl AiModel {
             Self::Interpolate => INTERPOLATE_WEIGHTS,
             Self::Depth => DEPTH_WEIGHTS,
             Self::Beats => BEATS_WEIGHTS,
+            Self::Voice => VOICE_WEIGHTS,
         }
     }
 
@@ -183,12 +204,40 @@ impl AiModel {
             cutlass_vision::prepare_interpolate(&file, &self.dir(models))
                 .map_err(|error| error.to_string())?;
         }
+        if self == Self::Voice {
+            prepare_voice(&file, &self.dir(models))?;
+        }
         if self.ready(models) {
             Ok(())
         } else {
             Err(format!("the {} model did not land", self.tools()))
         }
     }
+}
+
+/// Take DeepFilterNet3's checkpoint out of the author's archive at `zip`
+/// into `folder` as the file the voice tools load, once it builds the
+/// model, then remove the archive.
+///
+/// # Errors
+///
+/// Why the archive did not give the model.
+pub fn prepare_voice(zip: &Path, folder: &Path) -> Result<(), String> {
+    let refused = |message: String| format!("{}: {message}", zip.display());
+    let bytes = std::fs::read(zip).map_err(|error| refused(error.to_string()))?;
+    let checkpoint = cutlass_vision::zip_entry(&bytes, VOICE_ARCHIVED, VOICE_ARCHIVED_LIMIT)
+        .ok_or_else(|| refused("no readable checkpoint inside".to_owned()))?;
+    drop(bytes);
+    let prepared = Denoiser::prepare(&checkpoint).map_err(|error| refused(error.to_string()))?;
+    drop(checkpoint);
+    let part = folder.join(format!("{VOICE_WEIGHTS}.part"));
+    std::fs::write(&part, &prepared).map_err(|error| refused(error.to_string()))?;
+    std::fs::rename(&part, folder.join(VOICE_WEIGHTS)).map_err(|error| {
+        let _ = std::fs::remove_file(&part);
+        refused(error.to_string())
+    })?;
+    let _ = std::fs::remove_file(zip);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -207,10 +256,10 @@ mod tests {
             assert!(!download.url.contains(' '), "{model:?}");
             assert_eq!(download.sha256.len(), 64, "{model:?}");
             assert!(download.bytes > 1_000_000, "{model:?}");
-            // Only the archive is saved under another name than it loads.
+            // Only the archives are saved under another name than they load.
             assert_eq!(
                 download.file == model.weights(),
-                model != AiModel::Interpolate,
+                !matches!(model, AiModel::Interpolate | AiModel::Voice),
                 "{model:?}"
             );
         }
@@ -259,10 +308,37 @@ mod tests {
         }
     }
 
+    /// Downloads the voice model as the app does, from the mirror or else
+    /// its author, and checks it loads: run with `cargo test -p cutlass-ai
+    /// fetches_the_voice_model -- --ignored`.
+    #[test]
+    #[ignore = "downloads 8 MB"]
+    fn fetches_the_voice_model() {
+        let models = std::env::temp_dir().join(format!("cutlass-ai-voice-{}", std::process::id()));
+        AiModel::Voice.fetch(&models, &|| false, &|_| {}).unwrap();
+        assert!(AiModel::Voice.ready(&models));
+        // The archive goes once the checkpoint is out of it.
+        assert!(!AiModel::Voice.dir(&models).join(VOICE_ARCHIVE).exists());
+        Denoiser::load(&AiModel::Voice.dir(&models)).unwrap();
+        std::fs::remove_dir_all(&models).unwrap();
+    }
+
+    #[test]
+    fn a_voice_archive_without_the_checkpoint_is_refused() {
+        let dir = std::env::temp_dir().join(format!("cutlass-ai-voice-zip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let zip = dir.join(VOICE_ARCHIVE);
+        std::fs::write(&zip, b"PK not a zip").unwrap();
+        assert!(prepare_voice(&zip, &dir).is_err());
+        assert!(!dir.join(VOICE_WEIGHTS).exists());
+        assert!(prepare_voice(&dir.join("gone.zip"), &dir).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Downloads every model from its source and checks it loads: run with
     /// `cargo test -p cutlass-ai fetches_every_model -- --ignored`.
     #[test]
-    #[ignore = "downloads about 145 MB"]
+    #[ignore = "downloads about 153 MB"]
     fn fetches_every_model() {
         let models = std::env::temp_dir().join(format!("cutlass-ai-fetch-{}", std::process::id()));
         for model in AiModel::ALL {
@@ -275,6 +351,7 @@ mod tests {
         cutlass_vision::Denoiser::load(&AiModel::Denoise.dir(&models), cpu).unwrap();
         cutlass_vision::DepthModel::load(&AiModel::Depth.dir(&models), cpu).unwrap();
         cutlass_vision::BeatModel::load(&AiModel::Beats.dir(&models), cpu).unwrap();
+        Denoiser::load(&AiModel::Voice.dir(&models)).unwrap();
         std::fs::remove_dir_all(&models).unwrap();
     }
 }

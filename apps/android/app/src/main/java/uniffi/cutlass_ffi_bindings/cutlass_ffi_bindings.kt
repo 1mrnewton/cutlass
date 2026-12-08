@@ -1015,9 +1015,13 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_release_voice(
     ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_set_voice_choice(
+    ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_speech_speeds(
     ): Int
-    external fun uniffi_cutlass_ffi_bindings_checksum_func_voice_download(
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_voice_choice(
+    ): Int
+    external fun uniffi_cutlass_ffi_bindings_checksum_func_voice_model(
     ): Int
     external fun uniffi_cutlass_ffi_bindings_checksum_func_voice_sample(
     ): Int
@@ -2018,7 +2022,7 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_undo_state(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
-    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_speak(`ptr`: Long,`clipId`: RustBuffer.ByValue,`voice`: RustBuffer.ByValue,`speed`: Float,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_cutlass_ffi_bindings_fn_method_editor_speak(`ptr`: Long,`clipId`: RustBuffer.ByValue,`memory`: Long,`voice`: RustBuffer.ByValue,`speed`: Float,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Int
     external fun uniffi_cutlass_ffi_bindings_fn_method_editor_speech_line_count(`ptr`: Long,`clipId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Int
@@ -2272,17 +2276,21 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_cutlass_ffi_bindings_fn_func_clear_undo_question(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
-    external fun uniffi_cutlass_ffi_bindings_fn_func_download_voice_model(`root`: RustBuffer.ByValue,`voice`: RustBuffer.ByValue,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_cutlass_ffi_bindings_fn_func_download_voice_model(`root`: RustBuffer.ByValue,`memory`: Long,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_func_release_voice(uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    external fun uniffi_cutlass_ffi_bindings_fn_func_set_voice_choice(`root`: RustBuffer.ByValue,`choice`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_cutlass_ffi_bindings_fn_func_speech_speeds(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
-    external fun uniffi_cutlass_ffi_bindings_fn_func_voice_download(`root`: RustBuffer.ByValue,`voice`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_cutlass_ffi_bindings_fn_func_voice_choice(`root`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
-    external fun uniffi_cutlass_ffi_bindings_fn_func_voice_sample(`root`: RustBuffer.ByValue,`voice`: RustBuffer.ByValue,`speed`: Float,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_cutlass_ffi_bindings_fn_func_voice_model(`root`: RustBuffer.ByValue,`memory`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
-    external fun uniffi_cutlass_ffi_bindings_fn_func_voices(`root`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_cutlass_ffi_bindings_fn_func_voice_sample(`root`: RustBuffer.ByValue,`memory`: Long,`voice`: RustBuffer.ByValue,`speed`: Float,`progress`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_cutlass_ffi_bindings_fn_func_voices(uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun ffi_cutlass_ffi_bindings_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2706,22 +2714,28 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_clear_undo_question() and 0xFFFF) != 21848) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_download_voice_model() and 0xFFFF) != 18450) {
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_download_voice_model() and 0xFFFF) != 53489) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_release_voice() and 0xFFFF) != 2308) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_set_voice_choice() and 0xFFFF) != 32166) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_speech_speeds() and 0xFFFF) != 32112) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_voice_download() and 0xFFFF) != 25710) {
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_voice_choice() and 0xFFFF) != 57183) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_voice_sample() and 0xFFFF) != 45155) {
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_voice_model() and 0xFFFF) != 50223) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_voices() and 0xFFFF) != 29725) {
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_voice_sample() and 0xFFFF) != 56562) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_func_voices() and 0xFFFF) != 4900) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_add_adjustment() and 0xFFFF) != 38275) {
@@ -3429,7 +3443,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_undo_state() and 0xFFFF) != 21538) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_speak() and 0xFFFF) != 59695) {
+    if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_speak() and 0xFFFF) != 38381) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_cutlass_ffi_bindings_checksum_method_editor_speech_line_count() and 0xFFFF) != 15091) {
@@ -5740,10 +5754,11 @@ public interface EditorInterface {
      * Say clip `clip_id`'s words in `voice` at `speed` and place the
      * sound under them on free audio rows: one undo step. A caption says
      * every caption on its list, each from its own start. Returns how
-     * many lines landed. Slow: call it off the main thread. The editor
-     * is free while the model speaks, and the model is let go afterwards.
+     * many lines landed. `memory` is as [`voice_model`]'s. Slow: call it
+     * off the main thread. The editor is free while the model speaks,
+     * and the model is let go afterwards.
      */
-    fun `speak`(`clipId`: kotlin.String, `voice`: kotlin.String, `speed`: kotlin.Float, `progress`: VoiceProgress): kotlin.UInt
+    fun `speak`(`clipId`: kotlin.String, `memory`: kotlin.ULong, `voice`: kotlin.String, `speed`: kotlin.Float, `progress`: VoiceProgress): kotlin.UInt
     
     /**
      * How many lines Text to speech would say for clip `clip_id`: one
@@ -10380,10 +10395,11 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
      * Say clip `clip_id`'s words in `voice` at `speed` and place the
      * sound under them on free audio rows: one undo step. A caption says
      * every caption on its list, each from its own start. Returns how
-     * many lines landed. Slow: call it off the main thread. The editor
-     * is free while the model speaks, and the model is let go afterwards.
+     * many lines landed. `memory` is as [`voice_model`]'s. Slow: call it
+     * off the main thread. The editor is free while the model speaks,
+     * and the model is let go afterwards.
      */
-    @Throws(EditorException::class)override fun `speak`(`clipId`: kotlin.String, `voice`: kotlin.String, `speed`: kotlin.Float, `progress`: VoiceProgress): kotlin.UInt {
+    @Throws(EditorException::class)override fun `speak`(`clipId`: kotlin.String, `memory`: kotlin.ULong, `voice`: kotlin.String, `speed`: kotlin.Float, `progress`: VoiceProgress): kotlin.UInt {
             return FfiConverterUInt.lift(
     callWithHandle {
     uniffiRustCallWithError(EditorException) { _status ->
@@ -10391,6 +10407,7 @@ open class Editor: Disposable, AutoCloseable, EditorInterface
         it,
         
         FfiConverterString.lower(`clipId`),
+        FfiConverterULong.lower(`memory`),
         FfiConverterString.lower(`voice`),
         FfiConverterFloat.lower(`speed`),
         FfiConverterTypeVoiceProgress.lower(`progress`),_status)
@@ -16940,11 +16957,6 @@ data class VoiceCard (
      * "Female" or "Male".
      */
     var `kind`: kotlin.String
-    , 
-    /**
-     * Its own file is on this phone.
-     */
-    var `ready`: kotlin.Boolean
     
 ){
     
@@ -16965,7 +16977,6 @@ public object FfiConverterTypeVoiceCard: FfiConverterRustBuffer<VoiceCard> {
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
-            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -16973,8 +16984,7 @@ public object FfiConverterTypeVoiceCard: FfiConverterRustBuffer<VoiceCard> {
             FfiConverterString.allocationSize(value.`id`) +
             FfiConverterString.allocationSize(value.`name`) +
             FfiConverterString.allocationSize(value.`accent`) +
-            FfiConverterString.allocationSize(value.`kind`) +
-            FfiConverterBoolean.allocationSize(value.`ready`)
+            FfiConverterString.allocationSize(value.`kind`)
     )
 
     override fun write(value: VoiceCard, buf: ByteBuffer) {
@@ -16982,24 +16992,72 @@ public object FfiConverterTypeVoiceCard: FfiConverterRustBuffer<VoiceCard> {
             FfiConverterString.write(value.`name`, buf)
             FfiConverterString.write(value.`accent`, buf)
             FfiConverterString.write(value.`kind`, buf)
-            FfiConverterBoolean.write(value.`ready`, buf)
     }
 }
 
 
 
 /**
- * What the first use of a voice has to download.
+ * The voice and speed Text to speech used last.
  */
-data class VoiceDownload (
+data class VoiceChoice (
+    var `voice`: kotlin.String
+    , 
     /**
-     * The voice model is on this phone: nothing to ask. The voice's own
-     * half megabyte, when missing, comes with its first use.
+     * 1 is the voice's own pace.
+     */
+    var `speed`: kotlin.Float
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeVoiceChoice: FfiConverterRustBuffer<VoiceChoice> {
+    override fun read(buf: ByteBuffer): VoiceChoice {
+        return VoiceChoice(
+            FfiConverterString.read(buf),
+            FfiConverterFloat.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: VoiceChoice) = (
+            FfiConverterString.allocationSize(value.`voice`) +
+            FfiConverterFloat.allocationSize(value.`speed`)
+    )
+
+    override fun write(value: VoiceChoice, buf: ByteBuffer) {
+            FfiConverterString.write(value.`voice`, buf)
+            FfiConverterFloat.write(value.`speed`, buf)
+    }
+}
+
+
+
+/**
+ * How Text to speech stands on this phone.
+ */
+data class VoiceModel (
+    /**
+     * Why this phone cannot run Text to speech, to show in place of the
+     * picker; empty when it can. When it is set, offer nothing.
+     */
+    var `refusal`: kotlin.String
+    , 
+    /**
+     * The voice model and its voices are on this phone: nothing to ask.
      */
     var `ready`: kotlin.Boolean
     , 
     /**
-     * Bytes the download brings: the model and this voice.
+     * Bytes the download brings.
      */
     var `bytes`: kotlin.ULong
     , 
@@ -17020,22 +17078,25 @@ data class VoiceDownload (
 /**
  * @suppress
  */
-public object FfiConverterTypeVoiceDownload: FfiConverterRustBuffer<VoiceDownload> {
-    override fun read(buf: ByteBuffer): VoiceDownload {
-        return VoiceDownload(
+public object FfiConverterTypeVoiceModel: FfiConverterRustBuffer<VoiceModel> {
+    override fun read(buf: ByteBuffer): VoiceModel {
+        return VoiceModel(
+            FfiConverterString.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterULong.read(buf),
             FfiConverterString.read(buf),
         )
     }
 
-    override fun allocationSize(value: VoiceDownload) = (
+    override fun allocationSize(value: VoiceModel) = (
+            FfiConverterString.allocationSize(value.`refusal`) +
             FfiConverterBoolean.allocationSize(value.`ready`) +
             FfiConverterULong.allocationSize(value.`bytes`) +
             FfiConverterString.allocationSize(value.`question`)
     )
 
-    override fun write(value: VoiceDownload, buf: ByteBuffer) {
+    override fun write(value: VoiceModel, buf: ByteBuffer) {
+            FfiConverterString.write(value.`refusal`, buf)
             FfiConverterBoolean.write(value.`ready`, buf)
             FfiConverterULong.write(value.`bytes`, buf)
             FfiConverterString.write(value.`question`, buf)
@@ -18886,10 +18947,6 @@ enum class VoiceStage {
      * The model's first download.
      */
     DOWNLOADING,
-    /**
-     * The picked voice's own file, half a megabyte.
-     */
-    FETCHING_VOICE,
     LOADING,
     SPEAKING;
 
@@ -23079,19 +23136,20 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     
 
         /**
-         * Download the voice model and `voice` into the Cutlass folder at
-         * `root`, each file checked against its pinned checksum. Slow; call it
+         * Download the voice model with every voice into the Cutlass folder at
+         * `root`, each file checked against its pinned checksum. `memory` is as
+         * [`voice_model`]'s; a phone with too little is refused. Slow; call it
          * off the main thread, after the user said yes to
-         * [`VoiceDownload::question`]. Stopped, it keeps what came in.
+         * [`VoiceModel::question`]. Stopped, it keeps what came in.
          */
-    @Throws(EditorException::class) fun `downloadVoiceModel`(`root`: kotlin.String, `voice`: kotlin.String, `progress`: VoiceProgress)
+    @Throws(EditorException::class) fun `downloadVoiceModel`(`root`: kotlin.String, `memory`: kotlin.ULong, `progress`: VoiceProgress)
         = 
     uniffiRustCallWithError(EditorException) { _status ->
     UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_download_voice_model(
     
         
         FfiConverterString.lower(`root`),
-        FfiConverterString.lower(`voice`),
+        FfiConverterULong.lower(`memory`),
         FfiConverterTypeVoiceProgress.lower(`progress`),_status)
 }
     
@@ -23112,6 +23170,21 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     
 
         /**
+         * Keep `choice` in the settings in `root`.
+         */
+    @Throws(EditorException::class) fun `setVoiceChoice`(`root`: kotlin.String, `choice`: VoiceChoice)
+        = 
+    uniffiRustCallWithError(EditorException) { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_set_voice_choice(
+    
+        
+        FfiConverterString.lower(`root`),
+        FfiConverterTypeVoiceChoice.lower(`choice`),_status)
+}
+    
+    
+
+        /**
          * The speeds speech can be made at.
          */ fun `speechSpeeds`(): SpeechSpeeds {
             return FfiConverterTypeSpeechSpeeds.lift(
@@ -23125,16 +23198,31 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     
 
         /**
-         * What speaking in `voice` would download into the Cutlass folder at
-         * `root`, and what to ask first.
-         */ fun `voiceDownload`(`root`: kotlin.String, `voice`: kotlin.String): VoiceDownload {
-            return FfiConverterTypeVoiceDownload.lift(
+         * The voice and speed the settings in `root` keep: the first voice at
+         * its own pace until one is picked.
+         */ fun `voiceChoice`(`root`: kotlin.String): VoiceChoice {
+            return FfiConverterTypeVoiceChoice.lift(
     uniffiRustCall() { _status ->
-    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_voice_download(
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_voice_choice(
+    
+        
+        FfiConverterString.lower(`root`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * How Text to speech stands on this phone, whose system reports
+         * `memory` bytes of memory in all, with the Cutlass folder at `root`.
+         */ fun `voiceModel`(`root`: kotlin.String, `memory`: kotlin.ULong): VoiceModel {
+            return FfiConverterTypeVoiceModel.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_voice_model(
     
         
         FfiConverterString.lower(`root`),
-        FfiConverterString.lower(`voice`),_status)
+        FfiConverterULong.lower(`memory`),_status)
 }
     )
     }
@@ -23143,16 +23231,18 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
         /**
          * Say a few words in `voice` at `speed` and answer the sound file, a WAV
          * in the cache of the Cutlass folder at `root`, for the picker to play.
+         * `memory` is as [`voice_model`]'s.
          * Slow the first time; call it off the main thread. The model stays
          * loaded for the next call until [`release_voice`].
          */
-    @Throws(EditorException::class) fun `voiceSample`(`root`: kotlin.String, `voice`: kotlin.String, `speed`: kotlin.Float, `progress`: VoiceProgress): kotlin.String {
+    @Throws(EditorException::class) fun `voiceSample`(`root`: kotlin.String, `memory`: kotlin.ULong, `voice`: kotlin.String, `speed`: kotlin.Float, `progress`: VoiceProgress): kotlin.String {
             return FfiConverterString.lift(
     uniffiRustCallWithError(EditorException) { _status ->
     UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_voice_sample(
     
         
         FfiConverterString.lower(`root`),
+        FfiConverterULong.lower(`memory`),
         FfiConverterString.lower(`voice`),
         FfiConverterFloat.lower(`speed`),
         FfiConverterTypeVoiceProgress.lower(`progress`),_status)
@@ -23162,15 +23252,13 @@ public object FfiConverterSequenceTypeWave: FfiConverterRustBuffer<List<Wave>> {
     
 
         /**
-         * Every voice, the default first, and whether each is in the Cutlass
-         * folder at `root`.
-         */ fun `voices`(`root`: kotlin.String): List<VoiceCard> {
+         * Every voice, the default first.
+         */ fun `voices`(): List<VoiceCard> {
             return FfiConverterSequenceTypeVoiceCard.lift(
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_cutlass_ffi_bindings_fn_func_voices(
     
-        
-        FfiConverterString.lower(`root`),_status)
+        _status)
 }
     )
     }

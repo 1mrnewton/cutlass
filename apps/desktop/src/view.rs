@@ -615,6 +615,9 @@ pub fn show(shell: &mut Shell, ui: &mut Ui, view: &mut ViewState, parent: Option
     if shell.wants_speech_model() {
         speech_model_dialog(shell, ui);
     }
+    if shell.wants_voice_model() {
+        voice_model_dialog(shell, ui);
+    }
     if shell.update_offer().is_some() {
         update_dialog(shell, ui);
     }
@@ -2345,6 +2348,40 @@ fn speech_model_dialog(shell: &mut Shell, ui: &mut Ui) {
         }
         Some(false) => shell.decline_speech_model(),
         None if declined => shell.decline_speech_model(),
+        None => {}
+    }
+}
+
+/// Text to speech found no voice model: offer to download it.
+fn voice_model_dialog(shell: &mut Shell, ui: &mut Ui) {
+    let mut answer = None;
+    let ((), closed) = widgets::dialog(ui, "Download the voice model?", |ui| {
+        ui.horizontal(|ui| {
+            ui.add_space(16.0);
+            ui.vertical(|ui| {
+                ui.set_max_width(372.0);
+                ui.label(shell.voice_model_question());
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.add(ui::Button::primary("Download")).clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.add(ui::Button::new("Not now")).clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+        });
+    });
+    let declined = closed || ui.input(|input| input.key_pressed(egui::Key::Escape));
+    match answer {
+        Some(true) => {
+            if let Err(error) = shell.download_voice_model() {
+                shell.notice_error(&error);
+            }
+        }
+        Some(false) => shell.decline_voice_model(),
+        None if declined => shell.decline_voice_model(),
         None => {}
     }
 }
@@ -13059,15 +13096,25 @@ mod tests {
                     "Glow",
                     "Shadow",
                     "Hello",
+                    "Text to speech",
                 ],
-                &["Volume", "Rotate", "Mode", "Text to speech", "AI avatars"],
+                &["Volume", "Rotate", "Mode", "AI avatars"],
             ),
             (
                 "said",
                 &[
-                    "Captions", "Text", "Tracking", "Search", "Replace", "Re-run", "?", "1", "+",
+                    "Captions",
+                    "Text",
+                    "Tracking",
+                    "Search",
+                    "Replace",
+                    "Re-run",
+                    "?",
+                    "1",
+                    "+",
+                    "Text to speech",
                 ],
-                &["Volume", "Font size", "Text to speech", "AI avatars"],
+                &["Volume", "Font size", "AI avatars"],
             ),
             (
                 "look",

@@ -95,6 +95,8 @@ mod sync;
 mod template;
 mod thumbnail;
 mod update;
+mod voiceover;
+pub use voiceover::{FASTEST as SPEECH_FASTEST, SLOWEST as SPEECH_SLOWEST, SpeechLine};
 
 pub use assistant::AgentRun;
 pub(crate) use assistant::log_tool_call;
@@ -1055,6 +1057,8 @@ pub struct Shell {
     /// The speech model a transcript or hearing found missing; the window
     /// offers its download.
     wants_speech_model: Option<&'static cutlass_speech::model::SpeechModel>,
+    /// Text to speech: the voice model, loaded once, and the voice picked.
+    voice: voiceover::VoiceState,
     /// The update check, the offer, and the restart after an install.
     updates: update::Updates,
     content: content::Content,
@@ -1232,6 +1236,7 @@ impl Shell {
             heard: std::collections::HashMap::new(),
             hearings: 0,
             wants_speech_model: None,
+            voice: voiceover::VoiceState::default(),
             updates: update::Updates::default(),
             content: content::Content::default(),
             mcp_servers: crate::mcp_servers::McpServers::default(),

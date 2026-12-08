@@ -627,6 +627,7 @@ dependencies = [
  "cutlass-transcription",
  "cutlass-update",
  "cutlass-vision",
+ "cutlass-voice",
  "cutlass-vorbis",
  "cutlass-vp8",
  "cutlass-vp9",

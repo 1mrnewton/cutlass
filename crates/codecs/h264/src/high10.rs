@@ -136,7 +136,7 @@ fn matches_ffmpeg(source: &str) {
     }
 }
 
-fn ffmpeg_bin() -> Option<PathBuf> {
+pub(crate) fn ffmpeg_bin() -> Option<PathBuf> {
     for candidate in [
         "/opt/homebrew/bin/ffmpeg",
         "/usr/local/bin/ffmpeg",
@@ -183,7 +183,7 @@ fn same(index: usize, name: &str, got: &[u16], want: &[u16]) {
     }
 }
 
-fn access_units(data: &[u8]) -> Vec<Vec<u8>> {
+pub(crate) fn access_units(data: &[u8]) -> Vec<Vec<u8>> {
     let mut starts = Vec::new();
     let mut index = 0usize;
     while index + 3 < data.len() {

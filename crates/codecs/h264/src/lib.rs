@@ -128,6 +128,8 @@ mod high10;
 #[cfg(test)]
 mod lossless;
 #[cfg(test)]
+mod native;
+#[cfg(test)]
 mod part;
 #[cfg(test)]
 mod planes;

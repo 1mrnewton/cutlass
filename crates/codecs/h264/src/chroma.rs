@@ -10,7 +10,9 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use cutlass_decode::{CodecError, CodecId, CodecParams, Packet, VideoDecoder, VideoOutput};
+use cutlass_decode::{
+    CodecError, CodecId, CodecParams, Packet, PixelFormat, VideoDecoder, VideoOutput,
+};
 
 use crate::H264Decoder;
 use crate::nal::annex_b_nal;
@@ -46,6 +48,8 @@ fn hand_built_422_and_444_match_the_oracle() {
                 let annex = annex(format, depth, picture);
                 let decoded = decode_one(&annex, format, depth);
                 let (y, u, v) = planes(&decoded, format, depth);
+                let pixel = engine_format(format, depth);
+                crate::native::assert_engine_samples(&annex, depth, pixel, [&y, &u, &v]);
                 let (y_len, c_len) = lengths(format);
                 assert_eq!(y.len(), y_len);
                 assert_eq!(u.len(), c_len);
@@ -403,6 +407,20 @@ fn planes(picture: &VideoOutput, format: Format, depth: u32) -> (Vec<u16>, Vec<u
             assert!(picture.yuv444.is_none());
             (frame.y().to_vec(), frame.u().to_vec(), frame.v().to_vec())
         }
+    }
+}
+
+/// The format the engine gets a hand-built picture of `format` and
+/// `depth` in.
+fn engine_format(format: Format, depth: u32) -> PixelFormat {
+    use PixelFormat as P;
+    match (format, depth) {
+        (Format::C422, 8) => P::Yuv422p,
+        (Format::C422, 9 | 10) => P::Yuv422p10,
+        (Format::C422, _) => P::Yuv422p12,
+        (Format::C444, 8) => P::Yuv444p,
+        (Format::C444, 9 | 10) => P::Yuv444p10,
+        (Format::C444, _) => P::Yuv444p12,
     }
 }
 

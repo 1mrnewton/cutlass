@@ -151,7 +151,7 @@ extension EditorModel {
         aiListener?.stop()
     }
 
-    private func makeAIListener() -> AIListener {
+    func makeAIListener() -> AIListener {
         AIListener { [weak self] stage, fraction in
             Task { @MainActor in
                 guard let self, var now = self.ai else { return }

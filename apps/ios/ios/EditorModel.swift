@@ -124,6 +124,8 @@ final class EditorModel {
     var aiAsk: AIAsk?
     /// The AI tool that runs once the model asked about is in.
     var aiWaiting: (() -> Void)?
+    /// The project is being asked what a voice sweep is due to make.
+    var askingVoiceSweep = false
     /// The last AI tool to end: its name, how long it took, and whether it
     /// landed.
     var aiTook: (tool: String, took: Duration, landed: Bool)?
@@ -1654,6 +1656,7 @@ final class EditorModel {
         }
         playheadUs = min(playheadUs, durationUs)
         refreshStage(thenDraw: true)
+        sweepVoices()
     }
 
     /// Show the cover at `path`, decoding it only when it is a new file

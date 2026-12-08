@@ -48,6 +48,42 @@ extension EditorModel {
         }
     }
 
+    /// What the banner calls the sweep that cleans sounds again.
+    static let sweepTool = "Cleaning sound"
+
+    /// After an edit, make the cleaned sounds that went missing, in the
+    /// background with the banner's progress and Stop: a cleaned clip was
+    /// trimmed longer, or its setting came from another device. Rust says
+    /// what is due and leaves what failed or was stopped. Nothing is
+    /// downloaded for it: without the voice model it waits for the export
+    /// or the clip's own panel, which ask.
+    func sweepVoices() {
+        guard let editor, ai == nil, aiAsk == nil, !exporting, !askingVoiceSweep else { return }
+        guard aiModelReady(root: Places.root, model: .voice) else { return }
+        askingVoiceSweep = true
+        Task.detached(priority: .utility) {
+            let due = (try? editor.voiceSweepDue(forExport: false)) ?? 0
+            await MainActor.run {
+                self.askingVoiceSweep = false
+                guard due > 0, self.ai == nil, self.aiAsk == nil, !self.exporting else { return }
+                self.ai = AIWork(tool: Self.sweepTool, clip: "", stage: "Starting")
+                let listener = self.makeAIListener()
+                self.aiListener = listener
+                Task.detached(priority: .utility) {
+                    let swept = Result { try editor.sweepVoices(forExport: false, progress: listener) }
+                    await MainActor.run {
+                        self.ai = nil
+                        self.aiListener = nil
+                        switch swept {
+                        case .success: self.reload()
+                        case let .failure(error): if !listener.stopped { self.show(error) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Put the clip's voice, and the rest when kept, on clips of their own.
     func isolateVoice(_ clip: String, keepRest: Bool) {
         runAI("Isolate voice", clip: clip, needs: [.voice]) { editor, listener in
@@ -233,20 +269,23 @@ private struct CleanVoiceFrame<Controls: View>: View {
         let _ = model.edits
         let tools = model.voiceToolsOf(clip)
         PanelFrame(title: title, close: close) {
-            if let work = model.ai, work.clip == clip || work.tool == "Download" {
+            if let work = model.ai,
+                work.clip == clip || work.tool == "Download" || work.tool == EditorModel.sweepTool
+            {
                 AIProgressRow(model: model, work: work)
             } else if let tools {
                 controls(tools)
                 if (tools.reduceNoise || tools.enhance != nil) && !tools.made {
-                    // The clip changed, or was cleaned on another device:
-                    // it plays its file until the sound is made again.
+                    // The sweep cleans a changed clip again by itself; this
+                    // is for a sweep that failed, was stopped, or waits for
+                    // the model. The clip plays its file meanwhile.
                     Button("Clean again") {
                         model.cleanVoice(
                             title, clip: clip, reduceNoise: tools.reduceNoise, enhance: tools.enhance)
                     }
                     .font(.footnote.weight(.semibold))
                     .tint(Palette.accent)
-                    SoundNote(text: "The clip changed since it was cleaned.")
+                    SoundNote(text: "This clip's cleaned sound is not made yet.")
                 } else {
                     SoundNote(text: note)
                 }

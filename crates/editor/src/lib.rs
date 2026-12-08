@@ -70,8 +70,10 @@ mod tools;
 mod transition_shelf;
 mod transport;
 mod view_zoom;
+mod voiceover;
 mod zoom;
 
+pub use voiceover::{SpeechLine, SpokenFile, speech_lines, speech_requests, speech_rows};
 pub use act::{can_cut_at, clip_under, delete_side, frame_margin};
 pub use animation::{ClipAnimation, ClipAnimations, animation_choices, clip_animations};
 pub use append::{Append, AppendLane, append_placement, free_row, material_span};

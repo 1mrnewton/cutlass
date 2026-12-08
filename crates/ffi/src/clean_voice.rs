@@ -12,13 +12,22 @@
 //! same as the desktop's, with its limits: a clip of up to an hour, and
 //! for Isolate voice one that plays at one speed.
 //!
+//! A cleaned sound goes missing without its setting changing: the clip is
+//! trimmed longer, or the setting was made on another device. The app
+//! sweeps for those as the desktop does, with [`PhoneHost::sweeping_voices`]
+//! after an edit, and an export refuses to go out while one is missing, so
+//! the app sweeps once more before it, this time for the sounds an earlier
+//! sweep failed at or was stopped on too.
+//!
 //! The model is not in the app. It downloads into the Cutlass folder's
 //! `Models` the first time a tool needs it, after the app asks, and runs
 //! on the CPU.
 
 use std::path::{Path, PathBuf};
 
-use cutlass_ai::clean_voice::{Isolated, fits, isolate, make_sounds};
+use cutlass_ai::clean_voice::{
+    Isolated, due_sounds, failure_key, fits, isolate, make_sounds, missing_sounds,
+};
 use cutlass_ai::{AiModel, Job, JobError};
 use cutlass_editor::{FreshIds, IsolatedSounds, isolable, isolate_requests};
 use cutlass_engine::ReaderFactory;
@@ -113,7 +122,103 @@ impl PhoneVoiceJob {
     }
 }
 
+/// Said by an export while a clip's cleaned sound is missing.
+pub const UNCLEANED: &str = "a clip's sound is still to be cleaned";
+
+/// The cleaned sounds the clips ask for that the project lacks, made on
+/// one job: run it off the editor's thread with [`Self::run`]. Nothing
+/// lands after it; the clips play each sound once it is in the project.
+pub struct PhoneSweepJob {
+    asks: Vec<VoiceAsk>,
+    root: PathBuf,
+    readers: ReaderFactory,
+}
+
+impl PhoneSweepJob {
+    /// How many sounds the job makes.
+    #[must_use]
+    pub fn sounds(&self) -> usize {
+        self.asks.len()
+    }
+
+    /// Make the sounds with the model in the `Models` folder `models`.
+    /// Slow: run it off the editor's thread. `job` hears the stages and
+    /// the share done, and stops it. The sounds made before a stop or a
+    /// failure are kept.
+    ///
+    /// # Errors
+    ///
+    /// [`FfiError::Refused`] with why, or "stopped" when `job` asked;
+    /// tell [`PhoneHost::hold_voices`], so the next sweep leaves them.
+    pub fn run(&self, models: &Path, job: &dyn Job) -> Result<(), FfiError> {
+        let dirs = |model: AiModel| model.dir(models);
+        make_sounds(&self.readers, &dirs, &self.asks, &self.root, job).map_err(
+            |error| match error {
+                JobError::Stopped => refused("stopped"),
+                JobError::Failed(reason) => {
+                    refused(format!("the clip's sound could not be cleaned: {reason}"))
+                }
+            },
+        )
+    }
+}
+
 impl PhoneHost {
+    /// The job making every cleaned sound the clips ask for that the
+    /// project lacks; `None` when it lacks none. A sweep after an edit
+    /// leaves the sounds an earlier one failed at or was stopped on;
+    /// `for_export` asks for those again, and first closes any compound
+    /// open for editing, as the export does. A clip of more than an hour
+    /// is left to play its file, as on the desktop.
+    ///
+    /// # Errors
+    ///
+    /// A compound that cannot be closed, `for_export`.
+    pub fn sweeping_voices(&mut self, for_export: bool) -> Result<Option<PhoneSweepJob>, FfiError> {
+        if for_export {
+            self.close_all_compounds()?;
+        }
+        let none = std::collections::HashSet::new();
+        let held = if for_export { &none } else { &self.voices_held };
+        let asks: Vec<VoiceAsk> = due_sounds(self.draft(), self.root(), held)
+            .into_iter()
+            .filter(|ask| fits(ask).is_ok())
+            .collect();
+        if asks.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(PhoneSweepJob {
+            asks,
+            root: self.root().to_path_buf(),
+            readers: self.preview.readers().clone(),
+        }))
+    }
+
+    /// Remember that `job` failed or was stopped: the sweeps after an edit
+    /// leave what it did not make, so one bad file is not tried after
+    /// every edit. An export, and the clip's own Clean again, still try.
+    pub fn hold_voices(&mut self, job: &PhoneSweepJob) {
+        let root = self.root().to_path_buf();
+        self.voices_held.extend(
+            job.asks
+                .iter()
+                .filter(|ask| !ask.made(&root))
+                .map(failure_key),
+        );
+    }
+
+    /// Refuse an export while a clip with Reduce noise or Enhance voice on
+    /// would play its file uncleaned.
+    pub(crate) fn refuse_uncleaned(&self) -> Result<(), FfiError> {
+        let missing = missing_sounds(self.draft(), self.root())
+            .iter()
+            .any(|ask| fits(ask).is_ok());
+        if missing {
+            return Err(refused(UNCLEANED));
+        }
+        Ok(())
+    }
+
     /// Clip `segment_id`'s voice tools; `None` for a clip with no sound of
     /// its own to clean: a photo, text, a compound, or a video whose sound
     /// is a clip of its own.

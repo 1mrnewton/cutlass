@@ -363,3 +363,58 @@ fn a_clip_on_a_speed_curve_is_refused_as_on_the_desktop() {
         said
     );
 }
+
+#[test]
+fn a_sweep_makes_the_sounds_that_went_missing_and_an_export_waits_for_it() {
+    let temp = Temp::new();
+    let Some(models) = models(&temp) else {
+        return;
+    };
+    let (mut host, clip) = sound_project(&temp);
+    let photo = host
+        .import_probed(&fixture("pattern.png"), still(2_000_000))
+        .unwrap();
+    host.append(&photo).unwrap();
+    let end = |time: i64| crate::Drag {
+        row: 0,
+        time: Micros(time),
+        snap: Micros(0),
+        playhead: Micros(0),
+    };
+    host.trim(&clip, false, end(1_000_000)).unwrap();
+    assert!(
+        host.sweeping_voices(false).unwrap().is_none(),
+        "no tool is on"
+    );
+    let mut job = host.cleaning_voice(&clip, true, None).unwrap().unwrap();
+    job.run(&models, &Watch::new(usize::MAX)).unwrap();
+    host.land_voice(&job).unwrap();
+    assert!(host.sweeping_voices(false).unwrap().is_none());
+
+    // Trimmed longer, the clip plays more of its file than was cleaned.
+    host.trim(&clip, false, end(2_000_000)).unwrap();
+    assert!(!host.clean_voice_of(&clip).unwrap().made);
+    let out = temp.path.join("cut.mp4");
+    let refused = host.export(&out, 720, &mut |_, _| true).unwrap_err();
+    assert_eq!(refused.to_string(), UNCLEANED);
+    assert!(!out.exists());
+
+    // A stopped sweep is not started again after the next edit.
+    let sweep = host.sweeping_voices(false).unwrap().unwrap();
+    assert_eq!(sweep.sounds(), 1);
+    let stopped = sweep.run(&models, &Watch::new(2)).unwrap_err();
+    assert_eq!(stopped.to_string(), "stopped");
+    host.hold_voices(&sweep);
+    assert!(host.sweeping_voices(false).unwrap().is_none());
+    assert!(host.export(&out, 720, &mut |_, _| true).is_err());
+
+    // The export asks again, and goes out with the cleaned sound.
+    let sweep = host.sweeping_voices(true).unwrap().unwrap();
+    let revision = host.revision();
+    sweep.run(&models, &Watch::new(usize::MAX)).unwrap();
+    assert_eq!(host.revision(), revision, "the sound is made apart");
+    assert!(host.clean_voice_of(&clip).unwrap().made);
+    assert!(host.sweeping_voices(true).unwrap().is_none());
+    host.export(&out, 720, &mut |_, _| true).unwrap();
+    assert!(out.is_file());
+}

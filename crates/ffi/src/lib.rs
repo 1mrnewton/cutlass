@@ -80,7 +80,7 @@ pub use canvas::{
 };
 pub use card::project_card;
 pub use chroma::PhoneChroma;
-pub use clean_voice::{PhoneCleanVoice, PhoneVoiceJob};
+pub use clean_voice::{PhoneCleanVoice, PhoneSweepJob, PhoneVoiceJob, UNCLEANED};
 pub use clip::{CROP_RATIOS, PhoneClipState, clip_state, clockwise_quarter, crop_for};
 pub use clip_sound::PhoneNormalizeJob;
 pub use codecs::{decoders, readers};
@@ -277,6 +277,9 @@ pub struct PhoneHost {
     visits: u64,
     /// The gain playback plays the project's loudness target at.
     play_gain: cutlass_export::PlayGain,
+    /// The cleaned sounds whose sweep failed or was stopped, which the
+    /// next sweep leaves until an export asks again.
+    voices_held: std::collections::HashSet<String>,
 }
 
 impl PhoneHost {
@@ -330,6 +333,7 @@ impl PhoneHost {
             all_captions: true,
             visits: 0,
             play_gain: cutlass_export::PlayGain::default(),
+            voices_held: std::collections::HashSet::new(),
         })
     }
 
@@ -966,6 +970,7 @@ impl PhoneHost {
         self.pause();
         // The whole project is the movie, not an inside open for editing.
         self.close_all_compounds()?;
+        self.refuse_uncleaned()?;
         let draft = self.commands.draft();
         let readers = self.preview.readers().clone();
         let root = self.project.root().to_path_buf();

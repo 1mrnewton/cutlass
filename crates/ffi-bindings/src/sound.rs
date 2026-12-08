@@ -244,6 +244,52 @@ impl Editor {
         let job = self.run(move |host| host.isolating_voice(&segment, keep_rest))??;
         self.run_voice(Some(job), progress)
     }
+
+    /// How many cleaned sounds the clips ask for that the project lacks:
+    /// a clip was trimmed longer, or its Reduce noise or Enhance voice
+    /// came from another device. Those clips play their file uncleaned
+    /// until [`Self::sweep_voices`] makes the sounds, and an export is
+    /// refused meanwhile. After an edit ask with `for_export` false, which
+    /// leaves the sounds an earlier sweep failed at or was stopped on;
+    /// before an export ask with it true, which counts those again and
+    /// closes a compound open for editing, as the export does.
+    pub fn voice_sweep_due(&self, for_export: bool) -> Result<u32, EditorError> {
+        let job = self.run(move |host| host.sweeping_voices(for_export))??;
+        Ok(job.map_or(0, |job| u32::try_from(job.sounds()).unwrap_or(u32::MAX)))
+    }
+
+    /// Make the sounds [`Self::voice_sweep_due`] counts, on one job; none
+    /// due does nothing. Slow, and it needs the voice model: call it off
+    /// the main thread. Nothing in the draft changes: each clip plays its
+    /// sound once made. A sweep that fails or is stopped keeps the sounds
+    /// it made, and the rest wait for an export or the clip's own Clean
+    /// again.
+    pub fn sweep_voices(
+        &self,
+        for_export: bool,
+        progress: Arc<dyn AiProgress>,
+    ) -> Result<(), EditorError> {
+        let Some(job) = self.run(move |host| host.sweeping_voices(for_export))?? else {
+            return Ok(());
+        };
+        if !cutlass_ffi::ai_model_ready(&self.home, AiModel::Voice) {
+            return Err(EditorError::Failed {
+                message: format!(
+                    "the {} model is not on this phone",
+                    AiModel::Voice.tools_on(AiDevice::Phone)
+                ),
+            });
+        }
+        let heard = Heard {
+            progress,
+            stopped: AtomicBool::new(false),
+        };
+        let ran = job.run(&self.home.models(), &heard);
+        if ran.is_err() {
+            self.run(move |host| host.hold_voices(&job))?;
+        }
+        Ok(ran?)
+    }
 }
 
 #[cfg(test)]
